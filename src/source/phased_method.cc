@@ -100,6 +100,19 @@ bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal& refusal) {
     else return IsOmittablePhasedControl(f);
   },refusal);
 }
+std::optional<PhasedFlowFailure> RetainFrameOmission(PhasedOmissionRefusal& earlier,
+    const ConditionalFrameBinding& binding, ExceptionControlError later, std::size_t bytes, std::uint64_t work) {
+  auto* frame = std::get_if<PhasedFlowFailure>(&earlier);
+  if (!binding.ordinary_frame_approximation || later == ExceptionControlError::kResourceLimit ||
+      later == ExceptionControlError::kWorkLimit || !frame || frame->method != binding.method ||
+      frame->pc != binding.join || !IsOmittablePhasedFrame(*frame)) return {};
+  // A rejected representative body still has the original, checked frame
+  // omission. Preserve it with the cost and cause of the failed refinement.
+  frame->later_control_refusal = later;
+  frame->allocated_bytes = bytes;
+  frame->work = work;
+  return std::move(*frame);
+}
 struct PhasedBody::Storage {
   RouteInputIdentity identity;
   abc::EntityOffset target;
@@ -607,19 +620,26 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
   quota.Admit(reached, sizeof(FrameReadChoice));
   reads.reserve(reached);
   quota.Admit(reads.capacity()-reached, sizeof(FrameReadChoice));
+  bool exact_reads = true;
+  const bool check_slot_range = capture_gap && entry_frames.coverage != EntryFrameCoverage::kModuleChain;
   for (std::size_t i = 0; i < routes->sites.size(); ++i) {
     quota.Step();
     const auto& site = routes->sites[i];
     if (site.phase != observations[i].phase || !site.before || view->Before()[site.phase.value] != site.before)
       return {};
     if (!site.after) continue;
-    // The source consumer can defer a GetValue. Creation and mutation need
-    // separate identity or assignment proofs on the selected physical frame.
+    // A deferred GetValue has an exact source projection. Other observations
+    // still leave the representative binding view available for a later,
+    // independently proved slot-range approximation.
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
-    if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead) return {};
+    if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead) {
+      exact_reads = false;
+      if (!check_slot_range) return {};
+      continue;
+    }
     const auto ordinary = declaration(view->Environments().Resolve(*site.before, cell->address));
     const auto alternate_storage = view->Environments().Resolve(*site.after, cell->address);
-    if (capture_gap && ordinary && entry_frames.coverage != EntryFrameCoverage::kModuleChain) {
+    if (check_slot_range && ordinary) {
       const auto* error = std::get_if<EnvironmentError>(&alternate_storage);
       if (error && *error == EnvironmentError::kSlotRange) {
         const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
@@ -635,6 +655,7 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
             gap.slot_range = FrameSlotRangeEvidence{gap.pc, method, install.origin.value_or(install.pc),
                 cell->address.slot, definition->allocation.slots};
         }
+        gap.approximate_from_join = !exact_reads || !reads.empty();
         *capture_gap = gap;
         // A known out-of-range physical read has no JavaScript value proof.
         // Keep the checked ordinary view as an explicit approximation; unknown
@@ -644,10 +665,13 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
       }
     }
     const auto alternate = declaration(alternate_storage);
-    if (!ordinary || !alternate) return {};
-    reads.push_back({site.phase, *ordinary, *alternate});
+    if (!ordinary || !alternate) {
+      exact_reads = false;
+      if (!check_slot_range) return {};
+    }
+    if (exact_reads) reads.push_back({site.phase, *ordinary, *alternate});
   }
-  if (reads.empty()) return {};
+  if (!exact_reads || reads.empty()) return {};
   selection.alternatives = std::move(alternatives);
   return view;
 }
@@ -1190,7 +1214,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       }
     };
     std::shared_ptr<ConditionalFrameBinding> conditional_binding_join;
-    std::shared_ptr<const PhasedOmissionRefusal> frame_omission_refusal;
+    std::shared_ptr<PhasedOmissionRefusal> frame_omission_refusal;
     const auto prepare_environments = [&]() -> std::variant<EnvironmentFlow, PhasedFlowFailure> {
       const auto& ssa = *ssa_owner;
       std::shared_ptr<const EnvironmentDemand> unresolved_demand;
@@ -1407,7 +1431,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                       !reads && candidate->CaptureAncestry() == EnvironmentCaptureAncestry::kPreserveChain,
                                       std::move(failure.frame_close_arrivals), std::move(reads), terminal_scope_exit});
                               if (out_of_range_read) {
-                                condition->ordinary_frame_approximation = (*capture_gap)->pc;
+                                condition->approximation_at_join = (*capture_gap)->approximate_from_join;
+                                condition->ordinary_frame_approximation = condition->approximation_at_join
+                                    ? condition->join : (*capture_gap)->pc;
                                 condition->frame_slot_range = (*capture_gap)->slot_range;
                                 condition->frame_reads.reset();
                                 condition->preserve_ancestry = false;
@@ -1438,7 +1464,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                 // The conditional import has no source lifetime proof yet.
                 const auto before = physical.Bytes();
                 const auto demand_bytes = failure.close_capture_demands.capacity() * sizeof(CloseCaptureDemand);
-                frame_omission_refusal = physical.Shared<const PhasedOmissionRefusal>(std::move(failure));
+                frame_omission_refusal = physical.Shared<PhasedOmissionRefusal>(std::move(failure));
                 quota.Admit(demand_bytes);
                 quota.Admit(error->frame_join->allocated_bytes + physical.Bytes() - before);
               }
@@ -2202,6 +2228,10 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         // Resource refusal keeps its established API alternative and class;
         // ownership/location evidence describes semantic control refusals only.
         if (kind == Error::kResourceLimit || kind == Error::kWorkLimit) return kind;
+        if (frame_omission_refusal && conditional_binding_join) {
+          if (auto omitted = RetainFrameOmission(*frame_omission_refusal,
+                  *conditional_binding_join, *error, peak_bytes(), quota.Work())) return std::move(*omitted);
+        }
         return PhasedControlFailure{kind, *error, context.Target()};
       }
       auto control = std::get<ExceptionControl>(std::move(controlled));

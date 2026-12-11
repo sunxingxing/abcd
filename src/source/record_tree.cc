@@ -1336,12 +1336,18 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             item.later_location=TreeLocation{.method=later.method,.pc=later.pc,.working_pc=later.working_pc};
             item.later_reference=later.call_reference;
           } else if (const auto* frame = std::get_if<PhasedFlowFailure>(&gap.failure);
-                     !item.elapsed && position_output == RecordPositionOutput::kInclude &&
-                     frame && frame->frame_binding_refusal) {
-            const auto& later = *frame->frame_binding_refusal;
-            append_later([&](auto& causes) { CollectFailureCauses(later.cause, causes); });
-            item.later_location = TreeLocation{.method = frame->method, .pc = later.pc,
-                .working_pc = later.cause.offset};
+                     !item.elapsed && position_output == RecordPositionOutput::kInclude && frame) {
+            if (frame->later_control_refusal) {
+              append_later([&](auto& causes) {
+                AppendFailureCause(causes, PhasedMethodError::kControl);
+                AppendFailureCause(causes, *frame->later_control_refusal);
+              });
+              item.later_location = TreeLocation{.method = frame->method};
+            } else if (const auto& later = frame->frame_binding_refusal) {
+              append_later([&](auto& causes) { CollectFailureCauses(later->cause, causes); });
+              item.later_location = TreeLocation{.method = frame->method, .pc = later->pc,
+                  .working_pc = later->cause.offset};
+            }
           }
           omitted_members.push_back(std::move(item));
         };

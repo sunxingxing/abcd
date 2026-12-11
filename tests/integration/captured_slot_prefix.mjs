@@ -119,9 +119,12 @@ const phasedSource = `export function open(primary, value) {
   return { echo, probe };
 }`;
 
-function keepNestedFrame(input, listing) {
+function keepNestedFrame(input, listing, readSlot) {
   const method = /^\.function [^\n]*#probe\([^\n]+\n([\s\S]*?)^}/m.exec(listing);
   assert.ok(method);
+  const finish = method[1].indexOf('"finish"');
+  assert.notEqual(finish, -1);
+  assert.match(method[1].slice(finish), new RegExp(`\\bldlexvar 0x0, 0x${readSlot}\\b`));
   const handler = /^handler_begin_label_0_0:\n((?:\t[^\n]*\n)+)/m.exec(method[1]);
   assert.ok(handler);
   assert.match(handler[1], /\bthrow\b/);
@@ -137,8 +140,8 @@ function keepNestedFrame(input, listing) {
 }
 
 function observePhased(open, bound, thrownAt, stopAt) {
-  const events = [], saved = [], original = {}, injected = {}, primary = {}, value = {};
-  const label = input => input === original ? 'original' : input;
+  const events = [], saved = [], captured = [], original = {}, injected = {}, primary = {}, value = {}, changed = {};
+  const label = input => input === original ? 'original' : input === changed ? 'changed' : input === primary ? 'primary' : input;
   function visit(name, ...args) {
     events.push([name, ...args.map(label)]);
     if (thrownAt === name) throw original;
@@ -148,6 +151,8 @@ function observePhased(open, bound, thrownAt, stopAt) {
     save(fn) { assert.equal(this, hooks); saved.push(fn); visit('save'); },
     work(inside) { assert.equal(this, hooks); visit(inside ? 'inner' : 'outer'); },
     effect(error) { assert.equal(this, hooks); visit('catch', error); },
+    update() { assert.equal(this, hooks); visit('update'); return changed; },
+    capture(fn) { assert.equal(this, hooks); visit('capture'); captured.push(fn); },
     get finish() {
       assert.equal(this, hooks);
       visit('get finish');
@@ -159,18 +164,27 @@ function observePhased(open, bound, thrownAt, stopAt) {
   try { events.push(['result', probe(bound, [], hooks)]); }
   catch (error) { assert.equal(error, injected); events.push(['threw']); }
   assert.deepEqual(saved.map(fn => fn()), bound === 0 ? [] : [0]);
+  events.push(['outer binding', label(echo()), ...captured.map(fn => label(fn()))]);
   return events;
 }
 
 async function checkPhasedCaptureGap(directory, variant = 'plain') {
   const carried = variant === 'carried' || variant === 'combined';
   const defaults = variant === 'default' || variant === 'combined';
+  const inRange = variant === 'write-in-range';
+  const writes = variant === 'write' || variant === 'write-capture' || inRange;
+  const captures = variant === 'capture' || variant === 'write-capture';
   let source = carried ? phasedSource.replace('return { echo, probe };', `
     function carry(bound, log) {
       for (let i = 0; i < bound; ++i) log.save(() => i);
     }
     return { echo, probe, carry };`) : phasedSource;
   if (defaults) source = source.replace('probe(bound,', 'probe(bound = 1,');
+  if (writes || captures) source = source.replace('log.effect(error);', `log.effect(error);
+      ${writes ? 'primary = log.update();' : ''}
+      ${captures ? 'log.capture(() => primary);' : ''}`);
+  if (inRange) source = source.replace('log.finish(value)', 'log.finish(primary)')
+    .replace('return { echo, probe };', 'return { echo, probe, echoValue: () => value };');
   const original = await load(source);
   const input = join(directory, 'phased-frame-' + variant + '.js');
   writeFileSync(input, source);
@@ -191,11 +205,17 @@ async function checkPhasedCaptureGap(directory, variant = 'plain') {
       assert.equal(full.source_capture_slot_gaps, undefined);
       checkGapPosition(control, full, 0);
     }
-    writeFileSync(edited, keepNestedFrame(readFileSync(abc), readFileSync(listing, 'utf8')));
+    writeFileSync(edited, keepNestedFrame(readFileSync(abc), readFileSync(listing, 'utf8'), inRange ? 0 : 1));
     const output = stem + '-draft';
     execFileSync(engine, [edited, output, '--workers', '8', '--debug-artifacts']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const draft = records.find(record => record.source_status !== 2);
+    if (inRange) {
+      assert.equal(draft.source_status, 3, 'a selected write alone cannot authorize the capacity approximation');
+      assert.ok(draft.source_failure.causes.some(cause =>
+        cause.domain === 'abcd::analysis::EnvironmentRenewalError' && cause.value === 9));
+      continue;
+    }
     assert.equal(draft.source_status, 5, JSON.stringify(draft.source_failure));
     assert.equal(draft.source_complete, false);
     assert.equal(draft.source_approximate, true);
@@ -204,13 +224,17 @@ async function checkPhasedCaptureGap(directory, variant = 'plain') {
     const [condition] = draft.source_conditional_bindings;
     const range = condition.frame_slot_range;
     assert.equal(condition.approximation, 'ordinary-lexical-bindings');
-    assert.equal(range.pc, condition.approximation_read_pc);
+    if (writes || captures) assert.equal(condition.approximation_join_pc, condition.pc);
+    else assert.equal(range.pc, condition.approximation_read_pc);
     assert.equal(range.creator, condition.method);
     assert.equal(range.slot, 1);
     assert.equal(range.slots, 1);
     assert.ok(range.creation_pc < range.pc);
     const text = readFileSync(join(output, draft.approximate_source), 'utf8');
     assert.match(text, /APPROXIMATE/);
+    if (writes || captures) {
+      assert.match(text, new RegExp(`frame join at input PC ${condition.pc}\\. A read at input PC ${range.pc} exceeds`));
+    }
     assert.doesNotMatch(text, /UNRECOVERED/);
     assert.match(text, /\.finish\(/);
     const recovered = await load(text);
@@ -224,7 +248,10 @@ async function checkPhasedCaptureGap(directory, variant = 'plain') {
       assert.deepEqual(observePhased(recovered, bound), observePhased(original, bound));
       ++retained;
       for (const thrownAt of bound || (defaults && bound === undefined) ? ['inner', 'outer'] : ['outer']) {
-        for (const stopAt of ['catch', 'get finish']) {
+        const stops = ['catch', 'get finish'];
+        if (writes) stops.push('update');
+        if (captures) stops.push('capture');
+        for (const stopAt of stops) {
           assert.deepEqual(observePhased(recovered, bound, thrownAt, stopAt),
             observePhased(original, bound, thrownAt, stopAt));
           ++retained;
@@ -236,7 +263,8 @@ async function checkPhasedCaptureGap(directory, variant = 'plain') {
       }
     }
   }
-  assert.equal(retained, defaults ? 26 : 16);
+  if (inRange) return {retained, gaps};
+  assert.equal(retained, (defaults ? 26 : 16) + 6 * (Number(writes) + Number(captures)));
   assert.equal(gaps, defaults ? 10 : 6);
   return {retained, gaps};
 }
@@ -308,7 +336,12 @@ try {
   const carried = await checkPhasedCaptureGap(directory, 'carried');
   const defaults = await checkPhasedCaptureGap(directory, 'default');
   const combined = await checkPhasedCaptureGap(directory, 'combined');
-  console.log(`${retained + phased.retained + carried.retained + defaults.retained + combined.retained} retained traces, ${phased.gaps + carried.gaps + defaults.gaps + combined.gaps} approximate tails, ${gaps} unresolved gap prefixes and two crossed-edge rejections`);
+  const effects = [];
+  for (const variant of ['write', 'capture', 'write-capture']) effects.push(await checkPhasedCaptureGap(directory, variant));
+  await checkPhasedCaptureGap(directory, 'write-in-range');
+  for (const result of [phased, carried, defaults, combined, ...effects]) retained += result.retained;
+  const tails = [phased, carried, defaults, combined, ...effects].reduce((total, result) => total + result.gaps, 0);
+  console.log(`${retained} retained traces, ${tails} approximate tails, ${gaps} unresolved gap prefixes and two crossed-edge rejections`);
 } finally {
   rmSync(directory, {recursive:true, force:true});
 }

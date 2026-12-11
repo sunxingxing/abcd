@@ -2171,13 +2171,20 @@ class TreePrinter {
       Run(EndFunction{start.grouped}); return;
     }
     if (Tree().conditional_binding_join && Tree().conditional_binding_join->ordinary_frame_approximation) {
+      const auto& binding = *Tree().conditional_binding_join;
       Append("/* 近似恢复 (APPROXIMATE): ordinary lexical bindings are assumed after "
              "exceptional frame changes; ");
-      Append(Tree().conditional_binding_join->approximation_at_join
+      Append(binding.approximation_at_join
           ? "unresolved frame join at input PC " : "first unresolved read at input PC ");
-      Append(std::to_string(Tree().conditional_binding_join->ordinary_frame_approximation->value));
-      Append(". Alternate physical-frame reads, including native out-of-range/internal-frame "
-             "behavior, are not reproduced. */ ");
+      Append(std::to_string(binding.ordinary_frame_approximation->value));
+      if (binding.approximation_at_join && binding.frame_slot_range) {
+        Append(". A read at input PC ");
+        Append(std::to_string(binding.frame_slot_range->pc.value));
+        Append(" exceeds an alternate frame's slot capacity. Reads, writes and closures use the ordinary frame. */ ");
+      } else {
+        Append(". Alternate physical-frame reads, including native out-of-range/internal-frame "
+               "behavior, are not reproduced. */ ");
+      }
     }
     if (Result().incomplete) {
       if (Tree().conditional_binding_join) {
