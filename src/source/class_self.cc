@@ -98,20 +98,11 @@ std::variant<ClassSelfStores, ClassSelfError> FindClassSelfStores(
           !order.Before(graph,local->allocation,creation.block,creation.order) ||
           !order.Before(graph,source->op,write.block,write.order) ||
           !order.Before(graph,*store,invoke.block,invoke.order)) continue;
-      // Only the fresh base-class creation may intervene before this first
-      // store. No call/closure/other effect can expose the new environment.
-      // Shared past identity and future must-reach discharge the private
-      // allocation-to-store interval. Equal counts or block layout cannot prove
-      // no observer, bypass, divergence or an earlier allocation activation.
-      // A derived class evaluates its heritage inside the fresh class scope
-      // (ECMA-262 ClassDefinitionEvaluation steps 5-8), so that evaluation's
-      // own linear effects may lie between allocation and creation. None may
-      // create a closure or class (which could capture the new environment),
-      // read the new environment itself (depth 0; outer bindings such as a
-      // captured base class are depth >= 1), store to any environment, or
-      // push/pop one; the chain must be one predecessor path.
-      const auto* heritage = std::get_if<ValueId>(&graph.uses[creation.first_use.value].operand);
-      const bool derived = !heritage || graph.values[heritage->value].domain != ValueKinds::Hole();
+      // One effect corridor proves this allocation has no earlier exposure
+      // before the class captures it. Heritage and computed keys can both
+      // evaluate in the fresh frame (ClassDefinitionEvaluation). Ambient
+      // effects cannot access it unless an operation captures or observes
+      // it. The source scheduler still owns their placement and exceptions.
       if (creation.use_count != 1 || order->before[store->value] != EffectPredecessor{source->op} ||
           order->after[source->op.value] != *store) continue;
       bool linear = true;
@@ -121,13 +112,11 @@ std::variant<ClassSelfStores, ClassSelfError> FindClassSelfStores(
         if (!previous || order->after[previous->value] != at) { linear = false; break; }
         if (*previous == local->allocation) break;
         const auto& event = graph.ops[previous->value];
-        if (!derived || std::holds_alternative<ValueFunctionCreation>(event.operation) ||
-            std::holds_alternative<ValueClassCreation>(event.operation) ||
-            (std::holds_alternative<ValueLexicalLoad>(event.operation) &&
-             std::get<ValueLexicalLoad>(event.operation).address.depth.value == 0) ||
-            std::holds_alternative<ValueLexicalStore>(event.operation) ||
-            std::holds_alternative<ValueEnvironmentPush>(event.operation) ||
-            std::holds_alternative<ValueEnvironmentPop>(event.operation)) { linear = false; break; }
+        const auto* read = std::get_if<ValueLexicalLoad>(&event.operation);
+        if (ObservesValueEnvironment(event) && (!read || !read->address.depth.value)) {
+          linear = false;
+          break;
+        }
         at = *previous;
       }
       if (!linear) continue;

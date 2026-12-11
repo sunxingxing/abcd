@@ -30,8 +30,8 @@ enum class ClassSelfError : std::uint8_t {
   kRecoveryGate
 };
 // Discover class-result initialization of a fresh, otherwise unwritten local
-// cell before its static initializer, with absent heritage, no intervening
-// observer. Common SSA/effect identity and must-reach prove the private interval;
+// cell before its static initializer with no intervening frame observer.
+// Common SSA/effect identity and must-reach prove the private interval;
 // all cell reads must follow the call on every path. This does not authorize moving the store:
 // descendant capture ownership, name shadowing and native class scope must be
 // proved by the eventual source owner. Never infer self from names or slot zero.

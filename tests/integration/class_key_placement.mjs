@@ -56,6 +56,43 @@ function keyOperations(assembly) {
     match => match[1]);
 }
 
+async function observeClassSelf(text, fault, accessor, pair, tag) {
+  const events = [], sentinel = {};
+  const first = Symbol('first'), second = Symbol('second');
+  function note(event) {
+    events.push(event);
+    if (event === fault) throw sentinel;
+  }
+  function read(name, key) {
+    note(name + ' read');
+    return {[Symbol.toPrimitive](hint) {
+      assert.equal(hint, 'string');
+      note(name + ' conversion');
+      return key;
+    }};
+  }
+  globalThis.classKeyTest = {
+    get first() { return read('first', first); },
+    get second() { return read('second', second); },
+    initialize() { note('initializer'); return 37; },
+  };
+  try {
+    const url = `data:text/javascript;base64,${Buffer.from(text).toString('base64')}#${tag}`;
+    const {C} = await import(url);
+    assert.equal(fault, null);
+    const instance = new C();
+    assert.equal(accessor ? instance[first] : instance[first](), C);
+    if (pair) assert.equal(instance[second], instance);
+    assert.equal(C.value, 37);
+    return {events, completed: true};
+  } catch (error) {
+    assert.equal(error, sentinel);
+    return {events, completed: false};
+  } finally {
+    delete globalThis.classKeyTest;
+  }
+}
+
 try {
   for (const {name: label, derived, isStatic, numeric, method, second, ark} of cases) {
     const heritage = derived ? ' extends base()' : '';
@@ -100,6 +137,35 @@ try {
       const expected = await asModule(text);
       for (const fault of [null, 'read', 'convert'])
         assert.deepEqual(observe(actual.make, isStatic, numeric, fault), observe(expected.make, isStatic, numeric, fault), name);
+    }
+  }
+  for (const pair of [false, true]) {
+    const kind = pair ? 'self-mixed-keys' : 'self-accessor-key';
+    const text = `export const C = class Inner {
+      ${pair ? '' : 'get '}[globalThis.classKeyTest.first]() { return Inner; }
+      ${pair ? 'get [globalThis.classKeyTest.second]() { return this; }' : ''}
+      static value = globalThis.classKeyTest.initialize();
+    };`;
+    const input = join(root, kind + '.js');
+    writeFileSync(input, text);
+    for (const optimization of [0, 2]) {
+      const name = `${kind}-O${optimization}`;
+      const destination = join(root, name);
+      const abc = destination + '.abc';
+      const assembly = compile(input, abc, optimization);
+      assert.match(assembly, /\bstlexvar\b/, name);
+      execFileSync(engine, [abc, destination, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(destination, 'manifest.json'), 'utf8'));
+      const [record] = records.filter(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, JSON.stringify(record?.source_failure));
+      const restored = readFileSync(join(destination, record.source));
+      const failures = [null, 'first read', 'first conversion', 'initializer'];
+      if (pair) failures.push('second read', 'second conversion');
+      for (const fault of failures) {
+        const tag = `${name}-${fault}`;
+        assert.deepEqual(await observeClassSelf(restored, fault, !pair, pair, tag),
+          await observeClassSelf(text, fault, !pair, pair, tag), tag);
+      }
     }
   }
   const script = join(root, 'script.js');
