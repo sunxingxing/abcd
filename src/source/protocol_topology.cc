@@ -17,7 +17,7 @@ struct EntryIndex {
 };
 struct ProtocolTopology {
   ExceptionTopology topology;
-  bool ordinary;
+  bool compose_enclosures;
 };
 ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPlan& plan,
     const PhasedValueInput& input, const VerifiedProtocolRegionOwnership& ownership, ControlQuota& q,
@@ -94,8 +94,8 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
   }
   // Retain ordinary enclosures around sealed statements. Only independently
   // proved transparent routes are erased; effectful user catches stay ordinary.
-  bool ordinary=false;
-  for(const auto role:t.mapping.region_roles) {q.Work();ordinary|=role==ExceptionRegionRole::kOrdinaryTry;}
+  bool compose_enclosures=false;
+  for(const auto role:t.mapping.region_roles) {q.Work();compose_enclosures|=role==ExceptionRegionRole::kOrdinaryTry;}
   Require(g.blocks.size()<=UINT32_MAX-summary.entries.size());
   q.Size(t.mapping.units,g.blocks.size()+summary.entries.size());
   q.Size(t.mapping.protocol_ports,ports);
@@ -246,7 +246,10 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
                   exhausted.successor<input.flow.nodes[exhausted.source.value].successor_count);
               destination=input.flow.nodes[exhausted.source.value].successors[exhausted.successor].target;
             } else if (node.completion == ControlCompletion::kAfterClose) {
-              Require(ordinary);
+              // A retained close continuation away from the exhaustion
+              // entry needs the same loop ownership proof with or without
+              // an ordinary try wrapper.
+              compose_enclosures = true;
             }
           }
           Require(destination.value<raw.size() && raw[destination.value]);
@@ -311,7 +314,7 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
     }
     t.loop_exit_constraints.resize(cuts);
   }
-  return {std::move(t), ordinary};
+  return {std::move(t), compose_enclosures};
 }
 }  // namespace
 ExceptionTopology ProjectProtocolControl(const ValueProgram& graph, const ExceptionPlan& regions,
@@ -323,7 +326,7 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& graph, const Except
   quota.Work(quota.RemainingWork() - projection.RemainingWork());
   // The phase/edge indexes already died. The enclosure extends this owned
   // topology and admits any old/new reserve overlap.
-  if (base.ordinary) {
+  if (base.compose_enclosures) {
     auto topology = ComposeOrdinaryEnclosures(std::move(base.topology), regions, graph,
         owner.Summary().iterations, quota, peak_bytes, owner.Summary().completion_ports.get(), owner.Forwarding());
     if (peak_bytes) *peak_bytes = std::max(*peak_bytes, grant.bytes - projection.Remaining().bytes);

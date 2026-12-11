@@ -1224,16 +1224,33 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     });
   };
 
-  struct Transfer { ControlId id; std::optional<ForOfLoopResume> resume; };
+  struct Transfer { ControlId id; std::optional<ForOfResume> resume; };
   const auto close_transfer = [&](ControlId close, const ForOfEmissionClose& entry,
-                                  IteratorProtocolId last) -> std::optional<Transfer> {
+                                  IteratorProtocolId last, std::optional<EdgeId> copies) -> std::optional<Transfer> {
     const auto transfer = entry.transfer ? entry.transfer : close_transfers.Find(view, close, entry);
     if (!transfer) return {};
     if (*transfer == close) {
       if (last != entry.protocol) return {};
       return Transfer{close, {}};
     }
-    const auto* jump = std::get_if<LoopTransfer>(&control.skeleton.nodes[transfer->value].synthetic);
+    const auto& syntax = control.skeleton.nodes[transfer->value].synthetic;
+    if (const auto* label = std::get_if<RegionTransfer>(&syntax)) {
+      // Resume the original label after the last native close and its
+      // copies. Both the pending completion and the representative outcome
+      // must land at that label's verified target.
+      const auto& forward = control.skeleton.forward_regions;
+      const auto* original = std::get_if<WorkBlockId>(&label->source);
+      if (!forward || !original || original->value != close.value ||
+          label->scope.value >= forward->regions.size()) return {};
+      const auto target = forward->regions[label->scope.value].target;
+      const auto* phase = target && target->value < control.units.size()
+          ? std::get_if<PhaseControlUnit>(&control.units[target->value]) : nullptr;
+      if (!phase || entry.pending.target != CompletionTarget{graph.phases[phase->block.value].input} ||
+          (copies && graph.edges[copies->value].target != phase->block))
+        return {};
+      return Transfer{*transfer, label->scope};
+    }
+    const auto* jump = std::get_if<LoopTransfer>(&syntax);
     if (!jump) return {};
     const auto& loop = control.skeleton.loops[jump->loop.value];
     const bool breaking = jump->kind == LoopTransferKind::kBreak;
@@ -1307,7 +1324,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
   };
   const auto place = [&](ControlId id, const ForOfEmissionClose& close, IteratorProtocolId last,
                          std::optional<EdgeId> representative, bool modeled) -> std::optional<std::uint32_t> {
-    const auto transfer = close_transfer(id, close, last);
+    const auto transfer = close_transfer(id, close, last, representative);
     if (!representative) {
       if (transfer) {
         quota.Require(!result.transfers[transfer->id.value]);

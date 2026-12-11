@@ -500,7 +500,7 @@ class TreeBuilder {
           const bool resume = (enumeration_ || iteration_) &&
               std::holds_alternative<RegionControl>(region.synthetic) && following && following != task.stop;
           if (resume) PushSyntax(tasks_, {*following, task.draft, task.stop});
-          EmitRegion(region, task.draft);
+          EmitRegion(*next, region, task.draft);
           if (resume) { next = task.stop; break; }
         }
         else if (!std::holds_alternative<std::monostate>(region.synthetic)) EmitLoop(*next, region, task.draft);
@@ -2931,13 +2931,19 @@ class TreeBuilder {
         Append(target, Statement(BreakStmt{drafts_[outer].statement}, origin));
       target = r + 1 == end ? outer : break_drafts_[r + 1];
       EmitEdge(exits.routes[r].edge, target);
-      if (const auto& jump = exits.routes[r].resume) {
-        Require(loops_[jump->loop.value].has_value(), Error::kControl);
-        const auto destination = *loops_[jump->loop.value];
-        const auto resume = jump->kind == LoopTransferKind::kContinue ?
+      if (const auto& resume = exits.routes[r].resume) {
+        if (const auto* label = std::get_if<ForwardScopeId>(&*resume)) {
+          Require(regions_[label->value].has_value(), Error::kControl);
+          Append(target, Statement(BreakStmt{*regions_[label->value]}, origin));
+          continue;
+        }
+        const auto& jump = std::get<ForOfLoopResume>(*resume);
+        Require(loops_[jump.loop.value].has_value(), Error::kControl);
+        const auto destination = *loops_[jump.loop.value];
+        const auto statement = jump.kind == LoopTransferKind::kContinue ?
             TreeStatement{ContinueStmt{destination}} :
-            TreeStatement{BreakStmt{LoopBreakTarget(jump->loop, destination)}};
-        Append(target, Statement(resume, origin));
+            TreeStatement{BreakStmt{LoopBreakTarget(jump.loop, destination)}};
+        Append(target, Statement(statement, origin));
       }
     }
     PushSyntax(tasks_, {body, *iteration_drafts_[i]});
@@ -3029,7 +3035,7 @@ class TreeBuilder {
     Require(drafts_[acquisition].activation == drafts_[wrapper].activation, Error::kControl);
     tree_.scopes[drafts_[body].scope.value].parent = drafts_[wrapper].scope;
   }
-  void EmitRegion(const ControlNode& node,std::size_t draft) {
+  void EmitRegion(ControlId id, const ControlNode& node,std::size_t draft) {
     Require(control_.forward_regions != nullptr,Error::kControl);
     if(const auto* wrapper=std::get_if<RegionControl>(&node.synthetic); !exceptions_ && wrapper &&
         control_.forward_regions->regions[wrapper->scope.value].prefix && !forward_prefixes_[node.block.value]) {
@@ -3057,7 +3063,9 @@ class TreeBuilder {
     const auto source = RegionTransferOrigin(control_, transfer, exceptions_, iteration_ ? &*iteration_ : nullptr);
     Require(source.has_value(), Error::kOrigin);
     tree_.origins.push_back(*source);
-    Append(draft,Statement(BreakStmt{*regions_[transfer.scope.value]},origin));
+    const auto route = iteration_ ? iteration_->exit_copies.Transfer(id) : std::nullopt;
+    const auto target = route ? drafts_[break_drafts_[*route]].statement : *regions_[transfer.scope.value];
+    Append(draft,Statement(BreakStmt{target},origin));
   }
   void EmitLoop(ControlId id, const ControlNode& region, std::size_t draft) {
     const TreeOriginId origin{static_cast<std::uint32_t>(tree_.origins.size())};
