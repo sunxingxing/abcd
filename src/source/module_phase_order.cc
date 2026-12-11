@@ -138,10 +138,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyModulePhaseOrder(
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 std::variant<std::uint64_t, EvaluationFailure> VerifyModuleCatchCopies(
-    const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance) {
+    const ValueProgram& graph, const EvaluationPlan& plan,
+    std::span<const ValueId> identities, SemanticBudget allowance) {
   try {
     if (plan.modules.empty() || plan.flow != EvaluationFlow::kPhased || !plan.phis) return std::uint64_t{0};
     Require(plan.exceptions.has_value(), Error::kLivePhi);
+    Require(identities.size() == graph.values.size(), Error::kOwnership);
     ModuleBudget budget(allowance);
     // Called after independent phi/staging verification. Index once, then compare
     // equal slot sources; do not assume bundle copy order or scan per load.
@@ -178,9 +180,17 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyModuleCatchCopies(
         budget.Step();
         if(ProtocolConsumedCopy(*plan.exceptions,*plan.phis,i))continue;
         const auto prior = staged[plan.exceptions->staging[i]->value];
-        Require(prior && *prior >= load.first && *prior < std::size_t(load.first) + load.count &&
-            SameOperand(SpillRoot(graph, plan, plan.phis->copies[*prior].source, budget),
-                        SpillRoot(graph, plan, plan.phis->copies[i].source, budget)), Error::kOrder);
+        Require(prior && *prior >= load.first && *prior < std::size_t(load.first) + load.count, Error::kOrder);
+        const auto& load_source = plan.phis->copies[*prior].source;
+        const auto& guard_source = plan.phis->copies[i].source;
+        const auto* load_value = std::get_if<ValueId>(&load_source);
+        const auto* guard_value = std::get_if<ValueId>(&guard_source);
+        // GuardChain excludes a second activation between the ports. Even
+        // when source storage needs distinct names, the raw SSA equations
+        // can prove both spills carry the same value of a mutable phi.
+        if (load_value && guard_value && identities[load_value->value] == identities[guard_value->value]) continue;
+        Require(SameOperand(SpillRoot(graph, plan, load_source, budget),
+                            SpillRoot(graph, plan, guard_source, budget)), Error::kOrder);
       }
     }
     // Guard staging may still execute on normal flow, but a TDZ throw at the

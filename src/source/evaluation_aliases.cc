@@ -901,7 +901,7 @@ std::variant<SelectionSnapshotAliases, EvaluationFailure> ProposeSelectionSnapsh
 std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,
     const analysis::DominatorTree* dominators, const VerifiedPhiCopies* verified,
-    const VerifiedCellEvaluation* verified_cells) {
+    const VerifiedCellEvaluation* verified_cells, std::vector<ValueId>* retained_identities) {
   try {
     Require(plan.aliases.size() == graph.values.size(), Error::kOwnership);
     AliasQuota quota(budget);
@@ -990,6 +990,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
       Require(retained && !retained->empty() && (*retained)[i] && plan.aliases[(*retained)[i]->value] == root,
               Error::kOwnership);
     }
+    if (retained_identities && independent) *retained_identities = std::move(independent->canonical);
     return quota.Cost().work;
   } catch (Error error) { return error; }
     catch (PhiCopyError error) {

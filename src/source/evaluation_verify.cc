@@ -413,10 +413,41 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       step(verified_phis->Work());
     }
     const auto* checked_phis = verified_phis ? &*verified_phis : nullptr;
-    const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work}, dominators.Get(), checked_phis,
-        verified_cells ? &*verified_cells : nullptr);
-    if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
-    step(std::get<std::uint64_t>(aliases));
+    const bool has_phi = EvaluationHasLivePhi(graph, step);
+    Require(has_phi == plan.phis.has_value(), Error::kLivePhi);
+    Require(plan.exceptions.has_value() == (flow == EvaluationFlow::kPhased && has_phi), Error::kLivePhi);
+    if (plan.exceptions) {
+      const auto projection = plan.for_of ? ExceptionCopyProjection::kForOfProtocol :
+          ExceptionCopyProjection::kOriginal;
+      const auto checked = VerifyExceptionCopies(graph, *plan.phis, *plan.exceptions, {bytes, work},
+          for_of_uses, projection, checked_phis);
+      if (const auto* error = std::get_if<ExceptionCopyError>(&checked)) {
+        if (*error == ExceptionCopyError::kResourceLimit) return Error::kResourceLimit;
+        if (*error == ExceptionCopyError::kWorkLimit) return Error::kWorkLimit;
+        return Error::kLivePhi;
+      }
+      step(std::get<std::uint64_t>(checked));
+    }
+    {
+      const bool verify_module_copies = plan.exceptions && !plan.modules.empty();
+      std::vector<analysis::ValueId> retained_identities;
+      const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work}, dominators.Get(), checked_phis,
+          verified_cells ? &*verified_cells : nullptr,
+          verify_module_copies && !verified_cells ? &retained_identities : nullptr);
+      if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
+      step(std::get<std::uint64_t>(aliases));
+      if (verify_module_copies) {
+        const auto identities = verified_cells
+            ? std::span(verified_cells->Identities(graph, *plan.cells)->canonical)
+            : std::span<const analysis::ValueId>(retained_identities);
+        const auto retained_bytes = retained_identities.capacity() * sizeof(analysis::ValueId);
+        admit(retained_bytes, 1);
+        const auto module_copies = VerifyModuleCatchCopies(graph, plan, identities, {bytes, work});
+        if (const auto* error = std::get_if<EvaluationFailure>(&module_copies)) return *error;
+        step(std::get<std::uint64_t>(module_copies));
+        bytes += retained_bytes;
+      }
+    }
     const auto release_order = [&] {
       bytes += dominators.Bytes();
       dominators = {};
@@ -529,21 +560,6 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         plan.cells ? &*plan.cells : nullptr,plan.receiver_guards,use_budget);
     admit(use_budget.Bytes(),1); step(use_budget.Work());
 
-    const bool has_phi = EvaluationHasLivePhi(graph, step);
-    Require(has_phi == plan.phis.has_value(), Error::kLivePhi);
-    Require(plan.exceptions.has_value() == (flow == EvaluationFlow::kPhased && has_phi), Error::kLivePhi);
-    if (plan.exceptions) {
-      const auto projection = plan.for_of ? ExceptionCopyProjection::kForOfProtocol :
-          ExceptionCopyProjection::kOriginal;
-      const auto checked = VerifyExceptionCopies(graph, *plan.phis, *plan.exceptions, {bytes, work},
-          for_of_uses, projection, checked_phis);
-      if (const auto* error = std::get_if<ExceptionCopyError>(&checked)) {
-        if (*error == ExceptionCopyError::kResourceLimit) return Error::kResourceLimit;
-        if (*error == ExceptionCopyError::kWorkLimit) return Error::kWorkLimit;
-        return Error::kLivePhi;
-      }
-      step(std::get<std::uint64_t>(checked));
-    }
     std::vector<std::optional<analysis::UseId>> phi_inputs;
     if (plan.phis) {
       TreeCheckBudget phi_budget({bytes, work});
@@ -592,9 +608,6 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     // These independent replays borrow the same allowance. Their scratch
     // storage dies before the next proof; only work is cumulative.
     step(fusion_budget.Work());
-    const auto module_copies = VerifyModuleCatchCopies(graph, plan, {bytes, work});
-    if (const auto* error = std::get_if<EvaluationFailure>(&module_copies)) return *error;
-    step(std::get<std::uint64_t>(module_copies));
     { TreeCheckBudget numeric({bytes,work});VerifyNumericUpdates(graph,plan,numeric);step(numeric.Work()); }
     { TreeCheckBudget members({bytes,work});VerifyMemberUpdates(graph,plan,members);step(members.Work()); }
     ExceptionCopyEmission rebuilt_emission;

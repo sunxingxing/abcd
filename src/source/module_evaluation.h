@@ -38,7 +38,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyModulePhaseOrder(
     analysis::SemanticBudget budget);
 std::variant<std::uint64_t, EvaluationFailure> VerifyModuleCatchCopies(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-    analysis::SemanticBudget budget);
+    std::span<const analysis::ValueId> identities, analysis::SemanticBudget budget);
 struct EvaluationUses {
   std::optional<analysis::UseId> first;
   bool multiple = false;
