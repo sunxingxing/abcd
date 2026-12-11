@@ -8,6 +8,7 @@
 #include <new>
 #include <stdexcept>
 
+#include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
 #include "evaluation_plan.h"
 #include "recovery_scratch.h"
@@ -393,10 +394,10 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildDeadUndefined(
       const auto& op = original.ops[id.value];
       if (std::holds_alternative<ValueNop>(op.operation)) continue;
       if (op.life == ValueLife::kLive) {
-        // An inert undefined default preserves its entry value. Retain
-        // raw-formal stores before the test even for later captured parameters.
+        // The inert default preserves all entry values. Hoisted pure work
+        // and captured arguments keep their body owners and execution order.
         // Effectful defaults still use the pre-default parameter frontier.
-        if (!ParameterEnvironmentOperation(original, id, formals) &&
+        if (!CanErasePureOp(op) && !ParameterEnvironmentOperation(original, id, formals) &&
             !ArgumentSnapshotSetup(original, cells, block.first_op, id)) break;
         continue;
       }
