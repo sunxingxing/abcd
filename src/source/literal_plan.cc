@@ -399,6 +399,18 @@ void NestUse(const analysis::ValueProgram& graph, LiteralPlan& plan,
     analysis::OpId producer, analysis::UseId use, LiteralBudget& budget,
     std::span<const std::optional<analysis::OpId>> owners, LiteralStaging* staging) {
   if (!plan.repeated_immediates.empty() && plan.repeated_immediates[producer.value]) return;
+  const auto& occurrence = graph.uses[use.value];
+  if (occurrence.role == analysis::OperandRole::kReceiver) {
+    const auto* call = std::get_if<analysis::OpId>(&occurrence.owner);
+    const auto* invoke = call ? std::get_if<analysis::ValueInvoke>(&graph.ops[call->value].operation) : nullptr;
+    if (invoke && invoke->form == analysis::CallArgumentForm::kApplyArray &&
+        ImmediateCopyOperand(graph, producer) == analysis::ValueOperand{analysis::SpecialValue::kUndefined}) {
+      // A plain spread call supplies undefined implicitly. Preserve the
+      // checked immediate rather than owning an operand with no source site.
+      RepeatImmediate(plan, producer, budget);
+      return;
+    }
+  }
   auto& previous = plan.nested[producer.value];
   if (!previous) {
     previous = use;
