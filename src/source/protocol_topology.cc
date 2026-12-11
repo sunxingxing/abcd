@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "exception_topology.h"
+#include "close_loop_body.h"
 #include "completion_ports.h"
 #include <algorithm>
 #include <limits>
@@ -18,7 +19,98 @@ struct EntryIndex {
 struct ProtocolTopology {
   ExceptionTopology topology;
   bool compose_enclosures;
+  std::vector<std::optional<ControlId>> protected_entries;
 };
+// Cache the first retained phase and the original extent of each erased
+// prefix. The original try plan has already verified its lexical entries.
+// Relocation is valid only when every path stays in that protected arm,
+// completes without an observation, and reaches the same retained phase.
+class CloseEntryProjection {
+ public:
+  using Phases = std::span<const std::optional<ControlId>>;
+  CloseEntryProjection(const ExceptionFlow& flow, const std::vector<bool>& members,
+      Phases retained, ControlQuota& quota)
+      : flow_(flow), members_(members), retained_(retained), quota_(quota) {}
+
+  std::optional<ControlId> Entry(ExceptionNodeId start, InstructionRange protection) {
+    if (states_.empty()) {
+      quota_.Size(states_, flow_.nodes.size());
+      quota_.Size(stack_, flow_.nodes.size());
+    }
+    std::size_t pending = 0;
+    Offer(start, pending);
+    while (pending) {
+      quota_.Work();
+      auto& visit = stack_[pending - 1];
+      const auto& node = flow_.nodes[visit.node.value];
+      if (visit.next < node.successor_count) {
+        const auto& edge = node.successors[visit.next++];
+        if (edge.kind != ExceptionArcKind::kException) Offer(edge.target, pending);
+        continue;
+      }
+      Finish(visit.node);
+      --pending;
+    }
+    const auto& prefix = states_[start.value].prefix;
+    if (prefix && protection.begin <= prefix->first && prefix->last < protection.end)
+      return prefix->destination;
+    return {};
+  }
+
+ private:
+  struct Prefix {
+    ControlId destination;
+    InstructionId first, last;
+  };
+  struct State {
+    bool seen = false;
+    std::optional<Prefix> prefix;
+  };
+  struct Visit {
+    ExceptionNodeId node;
+    std::uint8_t next;
+  };
+
+  void Offer(ExceptionNodeId id, std::size_t& pending) {
+    quota_.Work();
+    Require(id.value < states_.size());
+    auto& state = states_[id.value];
+    if (state.seen) return;
+    state.seen = true;
+    const auto& node = flow_.nodes[id.value];
+    if (const auto phase = retained_[id.value]) {
+      state.prefix = Prefix{*phase, node.instruction, node.instruction};
+    } else if (members_[id.value] && IsInertCloseEvent(flow_, id)) {
+      stack_[pending++] = {id, 0};
+    }
+  }
+
+  void Finish(ExceptionNodeId id) {
+    const auto& node = flow_.nodes[id.value];
+    std::optional<Prefix> prefix;
+    for (std::uint8_t next = 0; next < node.successor_count; ++next) {
+      quota_.Work();
+      const auto& edge = node.successors[next];
+      if (edge.kind == ExceptionArcKind::kException) return;
+      const auto& tail = states_[edge.target.value].prefix;
+      // An unfinished successor is a cycle. Erasing it can alter execution
+      // even when its terminating paths agree on the destination.
+      if (!tail || (prefix && prefix->destination != tail->destination)) return;
+      if (!prefix) prefix = Prefix{tail->destination, node.instruction, node.instruction};
+      prefix->first = std::min(prefix->first, tail->first);
+      prefix->last = std::max(prefix->last, tail->last);
+    }
+    states_[id.value].prefix = prefix;
+  }
+
+  const ExceptionFlow& flow_;
+  const std::vector<bool>& members_;
+  Phases retained_;
+  ControlQuota& quota_;
+  std::vector<State> states_;
+  std::vector<Visit> stack_;
+};
+
 ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPlan& plan,
     const PhasedValueInput& input, const VerifiedProtocolRegionOwnership& ownership, ControlQuota& q,
     std::shared_ptr<const IteratorContinuationProof> continuations) {
@@ -106,6 +198,22 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
     const ControlId id{static_cast<std::uint32_t>(count++)};
     Require(!raw[site.input.value]);raw[site.input.value]=id;phase[b]=id;
     t.mapping.units[id.value]=PhaseControlUnit{{b}};
+  }
+  std::vector<std::optional<ControlId>> protected_entries;
+  {
+    CloseEntryProjection projection(input.flow, members, raw, q);
+    for (const auto region : plan.layout.source_order) {
+      q.Work();
+      if (t.mapping.region_roles[region.value] != ExceptionRegionRole::kOrdinaryTry) continue;
+      const auto body = plan.regions[region.value].body;
+      if (phase[body.value]) continue;
+      const auto start = g.phases[body.value].input;
+      Require(members[start.value]);
+      const auto entry = projection.Entry(start, plan.layout.regions[region.value].body);
+      Require(entry.has_value());
+      if (protected_entries.empty()) q.Size(protected_entries, plan.regions.size());
+      protected_entries[region.value] = entry;
+    }
   }
   std::size_t port=0,entry_count=0;
   std::uint32_t local=0;
@@ -314,7 +422,7 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
     }
     t.loop_exit_constraints.resize(cuts);
   }
-  return {std::move(t), compose_enclosures};
+  return {std::move(t), compose_enclosures, std::move(protected_entries)};
 }
 }  // namespace
 ExceptionTopology ProjectProtocolControl(const ValueProgram& graph, const ExceptionPlan& regions,
@@ -328,7 +436,8 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& graph, const Except
   // topology and admits any old/new reserve overlap.
   if (base.compose_enclosures) {
     auto topology = ComposeOrdinaryEnclosures(std::move(base.topology), regions, graph,
-        owner.Summary().iterations, quota, peak_bytes, owner.Summary().completion_ports.get(), owner.Forwarding());
+        owner.Summary().iterations, quota, peak_bytes, owner.Summary().completion_ports.get(),
+        owner.Forwarding(), std::move(base.protected_entries));
     if (peak_bytes) *peak_bytes = std::max(*peak_bytes, grant.bytes - projection.Remaining().bytes);
     return topology;
   }

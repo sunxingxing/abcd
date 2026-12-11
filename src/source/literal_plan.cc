@@ -551,6 +551,8 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
   std::vector<std::optional<analysis::OpId>> value_owners;
   budget.Size(value_owners, graph.ops.size());
   budget.Size(ends, graph.ops.size()); budget.Size(stack, graph.ops.size());
+  std::vector<std::optional<analysis::OpId>> catch_sites;
+  if (evaluation) budget.Size(catch_sites, stack.size());
   PhaseBudget phase_budget(budget.Remaining());
   std::optional<PhaseCorridors> phases;
   // This pass proves literal intervals; it needs catch indexing, not a second
@@ -702,7 +704,20 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     budget.Admit(proof.allocated_bytes, 1); budget.Step(proof.work);
   }
   std::size_t depth = 0;
-  std::optional<analysis::OpId> catch_site, previous_effect;
+  std::optional<analysis::OpId> previous_effect;
+  const auto observe_throw = [&](std::size_t frame, analysis::OpId site) {
+    auto& first = catch_sites[frame];
+    if (!first) {
+      first = site;
+      return;
+    }
+    if (phases->SameCatch(*first, site)) return;
+    // An initializer needs its own uniform snapshot even after an enclosing
+    // object is staged. Close() propagates requests to its enclosing owners.
+    EvaluationInputScope input(failure, {EvaluationInputCheck::kLiteralNesting, site});
+    Require(staging != nullptr, Error::kObserved);
+    staging->Preserve(stack[frame], graph.ops.size(), budget);
+  };
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const auto& op = graph.ops[i];
     if (depth && !(path.ComputedNames() && !path.Phased()))
@@ -732,29 +747,15 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     const auto guard_read = path.GuardPeer(guards, {static_cast<std::uint32_t>(i)});
     const bool nested_guard = guard_read &&
         std::holds_alternative<analysis::ValueGuard>(op.operation) && plan.nested[guard_read->value];
-    if (depth && phases &&
+    const bool aggregate = Aggregate(op.operation) && (plan.nested[i] || (ends[i] && (!array || in_array)));
+    // An allocation's own throw belongs to the child frame if it opens one.
+    // Its parent consumes the child's checked snapshot when the frame closes.
+    if (depth && phases && !(aggregate && ends[i]) &&
         (in_array || owners[i] || plan.nested[i] || nested_guard || own_member) &&
         OrderedEvaluation(op) && op.exceptional == analysis::ExceptionalCompletion::kMayThrow) {
-      const auto site = id;
-      // A nonthrowing allocation has no catch signature. Its first real throw
-      // anchors the initializer's signature; original lexical try ownership is
-      // independently checked by TreeFlow against actual expression scopes.
-      // The common exception emission proof saves a uniform snapshot before
-      // evaluating the aggregate and covers each of its original throw edges.
-      if (!phases->SameCatch(site, catch_site.value_or(site))) {
-        // Different snapshots require independent execution sites for the
-        // initializer. Rebuild through the staged storage and lifetime proof.
-        EvaluationInputScope input(failure, {EvaluationInputCheck::kLiteralNesting, site});
-        Require(staging != nullptr, Error::kObserved);
-        staging->Preserve(stack[0], graph.ops.size(), budget);
-      }
-      if (!catch_site) {
-        Require(graph.ops[stack[0].value].exceptional == analysis::ExceptionalCompletion::kImpossible,
-            Error::kObserved);
-        catch_site = site;
-      }
+      observe_throw(depth - 1, id);
     }
-    if (Aggregate(op.operation) && (plan.nested[i] || (ends[i] && (!array || in_array)))) {
+    if (aggregate) {
       if (depth) {
         if (!in_array) {
           Require(plan.nested[i].has_value(), Error::kObserved);
@@ -765,10 +766,12 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
               Error::kDefinition);
       } else {
         Require(!plan.nested[i], Error::kDefinition);
-        catch_site = op.exceptional == analysis::ExceptionalCompletion::kMayThrow ?
-            std::optional{analysis::OpId{static_cast<std::uint32_t>(i)}} : std::nullopt;
       }
-      if (ends[i]) stack[depth++] = id;
+      if (ends[i]) {
+        if (phases) catch_sites[depth] =
+            op.exceptional == analysis::ExceptionalCompletion::kMayThrow ? std::optional{id} : std::nullopt;
+        stack[depth++] = id;
+      }
     } else if (depth && !in_array) {
       if (owners[i]) {
         Require(owners[i] == stack[depth - 1], Error::kDefinition);
@@ -831,7 +834,10 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
         }
       }
     }
-    if (depth && ends[stack[depth - 1].value] == analysis::OpId{static_cast<std::uint32_t>(i)}) --depth;
+    if (depth && ends[stack[depth - 1].value] == id) {
+      --depth;
+      if (phases && depth && catch_sites[depth]) observe_throw(depth - 1, *catch_sites[depth]);
+    }
   }
   Require(depth == 0, Error::kDefinition);
   budget.Step(phase_budget.Cost().work);

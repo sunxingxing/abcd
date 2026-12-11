@@ -40,8 +40,10 @@ using NormalPorts = std::array<std::optional<ControlId>, kOrdinaryArms>;
 class Enclosure {
  public:
   Enclosure(ExceptionTopology base, const ExceptionPlan& plan,
-      const ValueProgram& graph, std::span<const CloseIterationBoundary> iterations, ControlQuota& quota)
-      : topology_(std::move(base)), plan_(plan), graph_(graph), iterations_(iterations), q_(quota) {}
+      const ValueProgram& graph, std::span<const CloseIterationBoundary> iterations,
+      std::vector<std::optional<ControlId>> protected_entries, ControlQuota& quota)
+      : topology_(std::move(base)), plan_(plan), graph_(graph), iterations_(iterations),
+        protected_entries_(std::move(protected_entries)), q_(quota) {}
   EnclosedTopology Build() {
     const auto count = topology_.blocks.size(), regions = plan_.regions.size();
     Require(count < UINT32_MAX && regions < UINT32_MAX-count && topology_.edges.size()<UINT32_MAX,
@@ -119,7 +121,7 @@ class Enclosure {
     for (const auto r:plan_.layout.source_order) {
       q_.Work();if(!Ordinary(r))continue;
       wrappers_[r.value]=ControlId{next_++};
-      const auto body=phase_[plan_.regions[r.value].body.value];
+      const auto body=Body(r);
       Require(body && plan_.regions[r.value].binding);
       entries_[entry_count++]={parents_[r.value],*body,r};
     }
@@ -186,7 +188,7 @@ class Enclosure {
     for(const auto r:plan_.layout.source_order) {
       q_.Work();if(!Ordinary(r))continue;
       const auto wrapper=*wrappers_[r.value];const auto& region=plan_.regions[r.value];
-      const auto body=Target(*phase_[region.body.value],ControlScope{r,CatchPart::kProtected});
+      const auto body=Target(*Body(r),ControlScope{r,CatchPart::kProtected});
       const auto handler=phase_[region.binding->block.value];Require(handler);
       topology_.mapping.units[wrapper.value]=TryControlUnit{r};
       topology_.mapping.regions[r.value]=TryControlRegion{wrapper,body,*handler,{}};
@@ -233,6 +235,11 @@ class Enclosure {
     rows.resize(count);
   }
   bool Ordinary(TryId r) const {return topology_.mapping.region_roles[r.value]==ExceptionRegionRole::kOrdinaryTry;}
+  std::optional<ControlId> Body(TryId region) const {
+    const auto original = phase_[plan_.regions[region.value].body.value];
+    if (original || protected_entries_.empty()) return original;
+    return protected_entries_[region.value];
+  }
   Scope Resolve(Scope scope) const {
     if(!scope || Ordinary(scope->region))return scope;
     return parents_[scope->region.value];
@@ -250,7 +257,7 @@ class Enclosure {
   bool Leaves(ControlScope scope,ControlId target) const {
     const auto owner=scopes_[target.value];
     const bool inside=owner && begin_[scope.region.value]<=begin_[owner->region.value] && begin_[owner->region.value]<end_[scope.region.value];
-    return !inside || (scope.part==CatchPart::kHandler && phase_[plan_.regions[scope.region.value].body.value]==target);
+    return !inside || (scope.part==CatchPart::kHandler && Body(scope.region)==target);
   }
   void Exit(TryId r,ControlId target) {
     Require(port_count_<max_ports_,ExceptionControlError::kResourceLimit);++port_count_;
@@ -278,7 +285,9 @@ class Enclosure {
     topology_.mapping.units[id.value]=TryExitUnit{scope->region,scope->part,scope->region,phase->block};topology_.owners[id.value]=scope->region;return id;
   }
   ExceptionTopology topology_;const ExceptionPlan& plan_;const ValueProgram& graph_;
-  std::span<const CloseIterationBoundary> iterations_;ControlQuota& q_;
+  std::span<const CloseIterationBoundary> iterations_;
+  std::vector<std::optional<ControlId>> protected_entries_;
+  ControlQuota& q_;
   std::vector<Scope> scopes_,parents_;
   std::vector<std::optional<ControlId>> wrappers_,phase_;
   std::vector<std::vector<ControlId>> exits_;
@@ -292,12 +301,13 @@ class Enclosure {
 ExceptionTopology ComposeOrdinaryEnclosures(ExceptionTopology base, const ExceptionPlan& plan,
     const ValueProgram& graph, std::span<const CloseIterationBoundary> iterations,
     ControlQuota& quota, std::size_t* peak_bytes, const CompletionPorts* completion_ports,
-    const ProtocolForwarding& forwarding) {
+    const ProtocolForwarding& forwarding, std::vector<std::optional<ControlId>> protected_entries) {
   const auto grant = quota.Remaining();
   ControlQuota wrapping(grant);
   wrapping.Admit(ControlTopologyBytes(base, wrapping), 1);
+  wrapping.Admit(protected_entries.capacity(), sizeof(std::optional<ControlId>));
   wrapping.Admit(1, sizeof(Enclosure));
-  auto enclosed = Enclosure(std::move(base), plan, graph, iterations, wrapping).Build();
+  auto enclosed = Enclosure(std::move(base), plan, graph, iterations, std::move(protected_entries), wrapping).Build();
   // Superseded growth buffers and wrapping indexes die before loop discovery.
   // The same topology and the new lexical layout remain charged together.
   ControlQuota composition({grant.bytes, wrapping.RemainingWork()});

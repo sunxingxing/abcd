@@ -94,6 +94,49 @@ function observe(make, keyKind, throwsAt) {
     identities: identities.size, observedIdentities: new Set(copies).size};
 }
 
+async function checkNestedCatchSnapshots() {
+  const cases = [
+    ['nested-mutable', '{head: fn(0), inner: {first: fn(1), last: fn(state = 2)}, tail: fn(3)}'],
+    ['nested-uniform', '{head: fn(0), inner: {first: fn(1), last: fn(2)}, tail: fn(state = 3)}'],
+    ['three-levels', '{head: fn(0), mid: {read: fn(state = 1), inner: {first: fn(2), last: fn(state = 3)}}}'],
+  ];
+  const observe = (run, throwsAt) => {
+    const calls = [];
+    const result = run(value => {
+      calls.push(value);
+      if (calls.length === throwsAt) throw failure;
+      return {value};
+    });
+    return {calls, result};
+  };
+  let comparisons = 0;
+  for (const [name, literal] of cases) {
+    const reference = `export function run(fn) {
+      let state = 1;
+      try { return ${literal}; } catch (error) { return [error, state]; }
+    }`;
+    const original = await import('data:text/javascript,' + encodeURIComponent(reference));
+    for (const opt of [0, 2]) {
+      const stem = `${name}-O${opt}`;
+      const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
+      writeFileSync(input, reference);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${stem} ${JSON.stringify(record?.source_failure)}`);
+      const source = readFileSync(join(output, record.source), 'utf8');
+      const restored = await import('data:text/javascript,' + encodeURIComponent(source) + '#' + stem);
+      for (const throwsAt of [0, 1, 2, 3, 4]) {
+        assert.deepEqual(observe(restored.run, throwsAt), observe(original.run, throwsAt), stem);
+        ++comparisons;
+      }
+    }
+  }
+  return comparisons;
+}
+
 let comparisons = 0;
 try {
   for (const [name, body, kind] of cases) {
@@ -180,6 +223,7 @@ try {
       }
     }
   }
+  comparisons += await checkNestedCatchSnapshots();
   console.log(JSON.stringify({comparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});

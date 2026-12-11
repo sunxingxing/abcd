@@ -27,6 +27,42 @@ function methodOf(output, record) {
   return method.entity;
 }
 
+function checkProtectedCloseEntry() {
+  for (const [name, copy, exit, cause] of [
+    ['direct', '', 'ops.catch(error, saved);', ['ForOfIterationError', 7]],
+    ['copied', 'const moved = saved; saved = moved;', 'ops.catch(error, saved);', ['ForOfIterationError', 7]],
+    ['overriding-handler', '', 'return ops.catch(error, saved);', ['CloseOwnershipGap', 4]],
+  ]) {
+    const input = join(directory, `protected-${name}.js`);
+    writeFileSync(input, `export function run(items, ops) {
+      let saved = ops.initial();
+      try {
+        for (const item of items) { if (ops.pick(item)) return saved; ops.visit(item); }
+      } finally {
+        try { ${copy} ops.finish(saved); } catch (error) { ${exit} }
+      }
+      return ops.done(saved);
+    }`);
+    for (const opt of [0, 2]) {
+      const label = `protected-${name}-O${opt}`;
+      const output = join(directory, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(entry => entry.source_status !== 2);
+      // The protected entry can survive close projection. Native placement
+      // still needs to prove the cleanup dispatch. An overriding handler
+      // reaches the earlier close-ownership refusal even after this repair.
+      assert.ok(record, label);
+      assert.equal(record.source_status, 3, label);
+      assert.deepEqual(record.source_failure.causes.at(-1), {
+        domain: 'abcd::source::' + cause[0], value: cause[1],
+      }, label);
+    }
+  }
+}
+
 function checkArkSource(file, output, run, name) {
   for (const level of [0, 2]) {
     const abc = `${output}-roundtrip-O${level}.abc`;
@@ -687,6 +723,7 @@ try {
     }
   }
   if (completionProbe) {
+    checkProtectedCloseEntry();
     checkComposedReentry();
     const input = join(directory, 'separate-handlers.js');
     writeFileSync(input, `export class Example {
