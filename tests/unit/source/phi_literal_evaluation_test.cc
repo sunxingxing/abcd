@@ -273,11 +273,14 @@ void PrefixDependencies() {
   const std::array<const SelectionRegion*,1> route{outer};
   const auto exercise=[&](TreeCheckBudget& budget) {
     SelectionDependencies dependencies(graph,regions,budget);
+    test::Check(!dependencies.PrefixesReady(outer->branch));
     test::Check(!dependencies.Ready(route));
     test::Check(dependencies.Ready(all));
     // A successful query is not publication, and must restore every prefix.
+    test::Check(!dependencies.PrefixesReady(outer->branch));
     test::Check(!dependencies.Ready(route));
     for(const auto& region:regions)dependencies.Publish(region);
+    test::Check(dependencies.PrefixesReady(outer->branch));
     test::Check(dependencies.Ready(route));
     test::Check(budget.ActiveBytes()<budget.Bytes());
   };

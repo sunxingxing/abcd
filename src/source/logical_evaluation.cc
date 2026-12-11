@@ -4256,8 +4256,10 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     const auto branch = *plan.logical_values[value.value];
     return index.consumers[branch.value].keep == joint_proposals[*joint_values[value.value]].keep;
   };
+  bool pending_forwarding = false;
   for (const auto& region : regions) {
     budget.Step(); if (!region.forwarded) continue;
+    Require(region.parent.has_value());
     const auto parent = std::get<ValueId>(graph.uses[region.forwarded->value].owner);
     // A speculative joint owner cannot transfer its child before its own
     // keep occurrence is sealed. Reference completion publishes any children
@@ -4265,10 +4267,31 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     if (!joint_values.empty() && joint_values[parent.value] &&
         (!locally_sealed(parent) || plan.logical_values[parent.value] != region.parent))
       continue;
+    if (!pending_forwarding) pending_forwarding = !prefixes.PrefixesReady(*region.parent);
     if (plan.logical_values.empty()) budget.Array(plan.logical_values, graph.values.size());
     plan.logical_values[region.merged.value] = region.branch;
     plan.operations[region.branch.value] = {EvaluationKind::kLogicalValue, region.forwarded, {}};
   }
+  // A member call may seal a prefix and its forwarded child together.
+  // Keep proposals available to that proof, then restore ordinary edge
+  // copies if a statement prefix prevents replay of the parent expression.
+  const auto finish_forwarding = [&] {
+    if (!pending_forwarding) return;
+    for (const auto& region : regions) {
+      budget.Step();
+      if (region.prefix_parent && plan.operations[region.branch.value].kind == EvaluationKind::kLogicalValue)
+        prefixes.Publish(region);
+    }
+    for (const auto& region : regions) {
+      budget.Step();
+      if (!region.forwarded || plan.logical_values[region.merged.value] != region.branch ||
+          prefixes.PrefixesReady(*region.parent)) continue;
+      auto& placement = plan.operations[region.branch.value];
+      if (placement.consumer != region.forwarded) continue;
+      placement = BeforeLogicalFusion(graph, plan, region.branch.value);
+      plan.logical_values[region.merged.value].reset();
+    }
+  };
   const auto retain_initial_joints = [&](std::span<const std::uint8_t> reference_owned) {
     if (joint_proposals.empty() || (local_domains.empty() && plan.logical_reference_routes.empty())) return;
     // The same discoveries can be sealed by a local domain or by the first
@@ -4300,6 +4323,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     if (const auto property=MemberProperty(graph,plan,call); property && !MemberReferenceInline(graph,plan,call,*property)) ++unmet;
   }
   if (!unmet) {
+    finish_forwarding();
     publish_nested_constructions();
     retain_initial_joints({});
     PublishJointOwners(plan, local_joint_values, budget);
@@ -4424,6 +4448,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   construction_dependencies.reset();
   const auto completed = CompleteReferenceRoutes(graph, plan, budget, *control, local_domains,
       index.consumers, local_joint_values, module_peers, regions, closed_operands, argument_prefixes, field_prefixes);
+  finish_forwarding();
   const auto prefix_bytes = argument_prefixes.capacity() * sizeof(ReferenceArgumentPrefix) +
       field_prefixes.capacity() * sizeof(ReferenceFieldPrefix);
   std::vector<ReferenceArgumentPrefix>{}.swap(argument_prefixes);

@@ -675,7 +675,51 @@ async function observeForwardedPredicate(run, choose, value, fault, replace) {
   }
 }
 
+function observeChain(run, choose, values, failure) {
+  const events = [];
+  const token = {};
+  const api = {f(key) {
+    assert.equal(this, api);
+    events.push(key);
+    if (key === failure) throw token;
+    return values[events.length - 1];
+  }};
+  try { return {result: run(choose, api), events}; }
+  catch (error) { assert.equal(error, token); return {events, threw: true}; }
+}
+
+async function checkForwardedChains() {
+  const yes = 'api.f(0) && api.f(1) && api.f(2)';
+  const no = 'api.f(3) && api.f(4) && api.f(5)';
+  let comparisons = 0;
+  for (const [name, body] of [
+    ['chain', `return choose ? ${yes} : ${no};`],
+    ['assigned', `let result; if (choose) result = ${yes}; else result = ${no}; return result;`],
+    ['opposite', `return choose ? ${yes.replaceAll('&&', '||')} : ${no};`],
+  ]) {
+    const source = `export function run(choose, api) { ${body} }`;
+    const input = join(work, name + '.js');
+    writeFileSync(input, source);
+    const original = await load(source);
+    for (const level of [0, 2]) {
+      const recovered = await recoverSavedPredicate(input, name, level);
+      for (const choose of [false, true]) {
+        for (const values of [[0, 1, 2], [1, '', 3], [1, 2, {}], [null, false, 0]]) {
+          const {events} = observeChain(original, choose, values);
+          for (const failure of [undefined, ...events]) {
+            assert.deepEqual(observeChain(recovered, choose, values, failure),
+              observeChain(original, choose, values, failure), `${name}/O${level}/${choose}/${failure}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} forwarded chain comparisons`);
+}
+
 async function checkForwardedPredicates() {
+  await checkForwardedChains();
   const first = 'choose ? a?.detail?.value || "" : ""';
   const variants = [
     ['direct', 'async ', `return await owner.member(${first});`],

@@ -47,9 +47,9 @@ struct SelectionDependencies::Index {
     }
     budget.Release(budget.ActiveBytes() - retained);
   }
-  std::size_t At(const SelectionRegion& region) const {
-    RequireTree(region.branch.value < branches.size() && branches[region.branch.value].has_value(), TreeStructureError::kOwnership);
-    return *branches[region.branch.value];
+  std::size_t At(analysis::OpId branch) const {
+    RequireTree(branch.value < branches.size() && branches[branch.value].has_value(), TreeStructureError::kOwnership);
+    return *branches[branch.value];
   }
   void Set(std::size_t at, bool value) {
     budget.Step(); if (pending[at] == value) return;
@@ -63,18 +63,23 @@ struct SelectionDependencies::Index {
     for (auto p = at; p; p -= p & (~p + 1)) { budget.Step(); sum += sums[p]; }
     return sum;
   }
+  bool PrefixesReady(analysis::OpId branch) const {
+    const auto at = At(branch);
+    const auto first_child = begin[at] + 1;
+    return first_child == end[at] || Sum(end[at]) == Sum(first_child);
+  }
   bool Ready(std::span<const SelectionRegion* const> route) {
     changed.clear();
     // Temporarily exclude exactly the members this complete route will seal.
     // Restore before returning; a failed candidate publishes no readiness.
     for (const auto* region : route) {
-      budget.Step(); const auto at = At(*region);
+      budget.Step(); const auto at = At(region->branch);
       if (pending[at]) { changed.push_back(at); Set(at, false); }
     }
     bool ready = true;
     for (const auto* region : route) {
-      budget.Step(); const auto at = At(*region);
-      if (Sum(end[at]) != Sum(begin[at])) ready = false;
+      budget.Step();
+      if (!PrefixesReady(region->branch)) ready = false;
     }
     for (const auto at : changed) { budget.Step(); Set(at, true); }
     return ready;
@@ -87,5 +92,6 @@ SelectionDependencies::SelectionDependencies(const analysis::ValueProgram& graph
 }
 SelectionDependencies::~SelectionDependencies() { index_.reset(); budget_.Release(bytes_); }
 bool SelectionDependencies::Ready(std::span<const SelectionRegion* const> route) { return index_->Ready(route); }
-void SelectionDependencies::Publish(const SelectionRegion& region) { index_->Set(index_->At(region), false); }
+bool SelectionDependencies::PrefixesReady(analysis::OpId parent) const { return index_->PrefixesReady(parent); }
+void SelectionDependencies::Publish(const SelectionRegion& region) { index_->Set(index_->At(region.branch), false); }
 }

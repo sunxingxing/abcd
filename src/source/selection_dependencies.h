@@ -17,6 +17,9 @@ class SelectionDependencies {
   SelectionDependencies(const SelectionDependencies&) = delete;
   SelectionDependencies& operator=(const SelectionDependencies&) = delete;
   bool Ready(std::span<const SelectionRegion* const>);
+  // A statement-owned parent can receive a child value without being
+  // inlined itself, but all its nested prefixes must already be expressions.
+  bool PrefixesReady(analysis::OpId parent) const;
   void Publish(const SelectionRegion&);
  private:
   struct Index;
