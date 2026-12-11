@@ -243,6 +243,13 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   std::vector<ExitEntries> exit_entries;
   if (!enclosing_exits.empty()) quota.Size(exit_entries, graph.NodeCount());
   bool has_narrower_owner = false;
+  // An independent entry or a normal exit port must stay in the enclosing
+  // scope. In particular a try-exit port resumes at the wrapper's successor.
+  const auto requires_continuation = [&](ControlNodeId target) {
+    const auto node = graph.Node(target);
+    return root[target.value] || preserving[target.value] ||
+        (!node.arc_count && node.termination != ControlTermination::kAbrupt);
+  };
   // Child-before-parent prevents an outer pass from claiming a corridor first
   // and then replaying it once per nested loop. Each node changes owner once.
   for (std::uint32_t l = 0; l < loop_count; ++l) {
@@ -258,12 +265,14 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     std::optional<ControlArcId> following;
     bool following_preserving = false, following_abrupt = false;
     std::optional<ControlArcId> shared;
+    bool needs_continuation = false;
     bool competing_shared_destinations = false;
     for (auto seed = seeds[l]; seed; seed = next[seed->value]) {
       quota.Work();
       if (!forced.empty() && forced[l] && seed != forced[l]) continue;
       const auto edge = graph.Arc(*seed);
       if (!exit_entries.empty()) {
+        needs_continuation |= requires_continuation(edge.target);
         auto& arrivals = exit_entries[edge.target.value];
         const auto source = loops.owners[edge.source.value];
         if (arrivals.crossing != loop) arrivals = {loop, source};
@@ -293,7 +302,11 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     // candidate continuation of their common crossing. Keep its boundary
     // while admitting private arms, including arms that return early. The
     // remaining exits and original edges still have to agree with this layout.
-    if (!retained_exit && shared && !competing_shared_destinations && !following_preserving)
+    // A shared destination may instead be an early return reached both
+    // through and around a child loop. When another continuation is required,
+    // let the full arrival census decide whether this join belongs inside.
+    if (!retained_exit && shared && !competing_shared_destinations && !following_preserving &&
+        !needs_continuation)
       retained_exit = shared;
     if (retained_exit) following = retained_exit;
     // A cell lifetime witness can require an exit corridor to stay inside
@@ -342,12 +355,11 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       const auto& node = graph.Node(target);
       if (owner != loop || (exits[l] < 2 && !extend_required_scope) ||
           (extend_required_scope && node.completion != ControlCompletion::kOrdinary) ||
-          !adoptable(loop, loops.owners[target.value]) || root[target.value] ||
+          !adoptable(loop, loops.owners[target.value]) || requires_continuation(target) ||
           // An outer loop can adopt the acquisition of its proved child.
           // Without that relation, retain it at the next wrapper's boundary.
           (!fixed_exit && node.acquires_iterator && !acquires_child(loop, target)) ||
-          preserving[target.value] || (retained_exit && graph.Arc(*retained_exit).target == target) ||
-          (node.arc_count == 0 && node.termination != ControlTermination::kAbrupt))
+          (retained_exit && graph.Arc(*retained_exit).target == target))
         continue;
       const auto origin = loops.owners[edge.source.value];
       const auto source_scope = [&] {
