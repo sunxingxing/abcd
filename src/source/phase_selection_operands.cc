@@ -1665,9 +1665,13 @@ class OperandSelections {
       auto count = PredicatePrefix(first, execution, Placement::kConsumer, dispatch, &inline_calls,
                                    enclosing_lookup, lexical_anchor);
       if (!count) return {};
-      if (begin && !Inert(*begin, first.header, previous.has_value()) &&
+      // Several proved short-circuit tests can enter the same arm. Permit
+      // their shared landing, while still checking each later corridor block,
+      // edge copy and original operation on the path to the predicate.
+      const bool joined_entry = previous.has_value() || arm_start != nullptr;
+      if (begin && !Inert(*begin, first.header, joined_entry) &&
           !SiblingPrefix(*begin, first.header, std::span(prefix_).first(*count)) &&
-          !Prefix(*begin, first.header, consumer, first.branch, prefix_count, previous.has_value(), input,
+          !Prefix(*begin, first.header, consumer, first.branch, prefix_count, joined_entry, input,
                   previous_input, dispatch, *count, nullptr, &inline_calls)) return {};
       if (&first != &region) {
         count = PredicatePrefix(region, execution, Placement::kConsumer, dispatch, &inline_calls,

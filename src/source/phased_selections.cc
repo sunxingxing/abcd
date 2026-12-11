@@ -1498,6 +1498,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   budget.Admit(result.capacity() - candidate_bound, sizeof(SelectionRegion));
   std::vector<std::size_t> arm_prefixes;
   bool incomplete_copy_arm = false;
+  bool incomplete_linked_arm = false;
   const auto consider = [&](std::size_t b, bool nest, bool with_immediates = false) {
     budget.Step(); const WorkBlockId header_id{static_cast<std::uint32_t>(b)};
     const auto& phase = graph.phases[b];
@@ -1540,7 +1541,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     const auto consequent_prefixes = arm_prefixes.size();
     const auto consequent_effects = arm_effects.size();
     const auto no = arm(fallback, 1, nest, arm_prefixes, requires_consumer);
-    if (!yes || !no || yes->edge == no->edge || yes->merged != no->merged ||
+    if (!yes || !no) {
+      incomplete_linked_arm |= first_link != nullptr;
+      return;
+    }
+    if (yes->edge == no->edge || yes->merged != no->merged ||
         (nest && !yes->child && !no->child && arm_prefixes.empty())) return;
     // A forwarded value or a borrowed callee proof can feed a later
     // predicate. Discover that prefix only for a pending operand whose
@@ -1657,7 +1662,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   for (std::size_t b = 0; b < graph.blocks.size(); ++b) consider(b, false);
   // Close predicate selections before enclosing decisions, using graph postorder
   // rather than physical block order. Inner phis remain independent values.
-  bool needs_prefixes = incomplete_copy_arm;
+  // A linked decision can have an eager selection inside its shared arm.
+  // Its root already has a condition link, so the scan of unlinked tests
+  // below cannot request nested discovery on its behalf.
+  bool needs_prefixes = incomplete_copy_arm || (expanded_prefix && incomplete_linked_arm);
   std::size_t existing = 0;  // Initial candidates were indexed in header order.
   for (std::size_t b = 0; b < graph.blocks.size() && !needs_prefixes; ++b) {
     budget.Step(); const auto& phase = graph.phases[b]; const auto& block = graph.blocks[b];

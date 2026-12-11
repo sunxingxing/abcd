@@ -744,8 +744,74 @@ try {
     rmSync(scratch, {recursive: true, force: true});
 }
 
+async function checkSelectionInSharedArm() {
+    const variants = {
+        joinedArm: '(value.test(argument) >= 0 || second === 1) ? argument + (inner ? "x" : "z") : "no"',
+        orArm: '(value.test() >= 0 || flags.second) ? value + (flags.inner ? "x" : "z") : "no"',
+        andArm: '(value.test() >= 0 && flags.second) ? "no" : value + (flags.inner ? "x" : "z")',
+        scalarArm: '(value.test() >= 0 || flags.second) ? value + "x" : "no"',
+    };
+    const observe = (module, joined, test, second, inner, fault) => {
+        const events = [];
+        const marker = {};
+        const step = (name, value) => {
+            events.push(name);
+            if (name === fault) throw marker;
+            return value;
+        };
+        const target = {get send() {
+            return step('lookup send', function (value) {
+                assert.equal(this, target);
+                return step('send', value);
+            });
+        }};
+        const value = {
+            get test() {
+                return step('lookup test', function () {
+                    assert.equal(this, value);
+                    return step('test', test);
+                });
+            },
+            [Symbol.toPrimitive]() { return step('coerce', 'arg'); },
+        };
+        const flags = {
+            get second() { return step('second', second); },
+            get inner() { return step('inner', inner); },
+        };
+        const result = joined ? module.run(target, value, 'arg', Number(second), inner)
+            : module.run(target, value, flags);
+        return {events, result: result === marker ? 'caught' : result};
+    };
+    let traces = 0;
+    for (const [variant, expression] of Object.entries(variants)) {
+        const joined = variant === 'joinedArm';
+        const parameters = joined ? 'argument, second, inner' : 'flags';
+        const code = `export function run(target, value, ${parameters}) {
+            try { return target.send(${expression}); } catch (error) { return error; }
+        }`;
+        const original = await import('data:text/javascript,' + encodeURIComponent(code));
+        const input = join(compiled, variant + '.js');
+        writeFileSync(input, code);
+        for (const level of [0, 2]) {
+            const recovered = await recover(variant, 18, level, input);
+            for (const test of [-1, 1]) for (const second of [false, true]) for (const inner of [false, true]) {
+                const expected = observe(original, joined, test, second, inner);
+                assert.deepEqual(observe(recovered, joined, test, second, inner), expected);
+                ++traces;
+                for (const fault of expected.events) {
+                    assert.deepEqual(observe(recovered, joined, test, second, inner, fault),
+                        observe(original, joined, test, second, inner, fault), `${variant} O${level} ${fault}`);
+                    ++traces;
+                }
+            }
+        }
+    }
+    return traces;
+}
+
 async function checkPhasedPredicates() {
-    let scenarios = await checkConditionalArgumentPrefix();
+    let scenarios = await checkSelectionInSharedArm();
+    scenarios += await checkConditionalArgumentPrefix();
     scenarios += await checkNestedOptional();
     scenarios += await checkNestedPredicateReference();
     scenarios += await checkLazyComparison();
