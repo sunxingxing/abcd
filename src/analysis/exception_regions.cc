@@ -479,12 +479,13 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     // CatchBinding or edited ValueProgram. Dispatch targets already implement
     // the pinned first matching file-order try (BuildExceptionFlow contract).
     // Prefix sums make nested protected/handler range queries O(1), not O(I*R).
-    std::vector<std::uint32_t> nonthrowing, throwing, entered;
+    std::vector<std::uint32_t> nonthrowing, throwing;
+    std::vector<InstructionId> selected_end;
     const bool live_indexed = !live.empty();
     if (!live_indexed) { reserve(live, count + 1); live.resize(count + 1); }
     reserve(nonthrowing, count + 1); nonthrowing.resize(count + 1);
     reserve(throwing, count + 1); throwing.resize(count + 1);
-    reserve(entered, body.tries.size()); entered.resize(body.tries.size());
+    reserve(selected_end, body.tries.size()); selected_end.resize(body.tries.size());
     for (std::size_t n = 0; n < flow.nodes.size(); ++n) {
       charge(); const auto& node = flow.nodes[n];
       if (node.instruction.value >= count) return fail(Error::kInvalidFlow);
@@ -505,7 +506,8 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           if (!Contains(region.body, i) || target->handler != region.handler_id ||
               target->handler_pc != body.instructions[region.handler.begin.value].offset)
             return fail(Error::kInvalidFlow);
-          ++entered[target->region.value];
+          auto& end = selected_end[target->region.value];
+          end = std::max(end, InstructionId{i + 1});
         }
       }
     }
@@ -527,14 +529,14 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     for (std::uint32_t r = 0; r < result.regions.size(); ++r) {
       charge();
       const auto& region = result.regions[r];
-      if (!entered[r]) {
+      if (!selected_end[r].value) {
         if (live[region.handler.end.value] == live[region.handler.begin.value]) {
           mark_inactive({r});
           continue;
         }
         shared_entry_possible = true;
       }
-      if (entered[r] && region.body.begin == region.body.end)
+      if (selected_end[r].value && region.body.begin == region.body.end)
         return fail(Error::kHandlerShape, abc::CodeOffset{}, TryId{r});
       order[active++] = {r};
     }
@@ -553,13 +555,13 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         bool unique = true;
         for (; end < order.size() && entry(order[end]) == start; ++end) {
           charge(); const auto id = order[end];
-          if (!entered[id.value]) continue;
+          if (!selected_end[id.value].value) continue;
           unique &= !owner.has_value();
           owner = id;
         }
         for (auto i = first; i < end; ++i) {
           charge(); const auto id = order[i];
-          if (owner && unique && !entered[id.value]) {
+          if (owner && unique && !selected_end[id.value].value) {
             mark_inactive(id, owner);
             continue;
           }
@@ -602,6 +604,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       return covers(scope, {{static_cast<std::uint32_t>(instruction)},
                             {static_cast<std::uint32_t>(instruction + 1)}});
     };
+    bool separated_protection = false;
     for (const auto id : order) {
       charge();
       auto& region = result.regions[id.value];
@@ -616,10 +619,23 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       auto top = stack.size();
       while (top != 0) {
         const auto open_id = stack[top - 1];
-        const auto& open = result.regions[open_id.value];
+        auto& open = result.regions[open_id.value];
         if (region.body.begin >= open.handler.begin && !parts(open_id).empty() &&
             !contains({open_id, CatchPart::kHandler}, region.body.begin.value)) {
           charge(); --top; continue;
+        }
+        // A higher-priority sibling can shadow the rest of an encoded
+        // protected range. Its catch may lie physically before the first
+        // handler even though both catches belong to the surrounding scope.
+        // Shorten only a tail that never dispatches to the encoded owner.
+        // Sweep actual arms and replay original entries/dispatch before
+        // publishing; handler envelopes alone no longer identify ownership.
+        if (open.body.begin < region.body.begin && region.body.begin < open.body.end &&
+            open.body.end < region.handler.end && region.handler.end <= open.handler.begin &&
+            selected_end[open_id.value] <= region.body.begin &&
+            !(region.body.end <= open.body.end && inert(open.body.end, region.handler.end))) {
+          open.body.end = region.body.begin;
+          separated_protection = true;
         }
         if (region.body.begin < open.body.end || region.handler.end > open.handler.begin) break;
         charge(); --top;
@@ -674,9 +690,9 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           result.regions[region.parent->region.value].body.begin == region.body.begin)
         entry_parents[id.value] = entry_parents[region.parent->region.value];
     }
-    if (!handler_parts.empty()) {
-      // Only outlined handlers need a scope-run sweep. The same per-site
-      // scope table feeds normal entry, dispatch, tree and protocol owners.
+    if (!handler_parts.empty() || separated_protection) {
+      // Outlined handlers and separated protection can interleave physical
+      // envelopes. The same per-site scope table feeds every consumer.
       struct ScopeRun { InstructionRange range; CatchScope scope; std::size_t precedence; };
       std::vector<ScopeRun> runs;
       if (order.size() > (std::numeric_limits<std::size_t>::max() - handler_runs.size()) / 2)
