@@ -131,6 +131,95 @@ async function recoverSavedPredicate(input, name, level, complete = true) {
   return await load(readFileSync(join(output, record.source), 'utf8'));
 }
 
+async function checkSelectedFieldReferences() {
+  const chosen = `guard ? literalMath.PI : literalMath.max(
+      literalNumbers.parse(input?.level ?? "4", 10) + cap,
+      literalMath.abs(hooks.amount(input) - cap) + limit)`;
+  const variants = {
+    selectedFirst: `{grade: ${chosen}, notes: input.notes}`,
+    selectedBetween: `{notes: input.notes, grade: ${chosen}, count: hooks.count(input)}`,
+    independentArgument: chosen,
+  };
+  const observe = (run, guard, level, fault) => {
+    const marker = {};
+    const events = [];
+    const step = (name, result) => {
+      events.push(name);
+      if (name === fault) throw marker;
+      return result;
+    };
+    const install = (name, value) => {
+      const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+      Object.defineProperty(globalThis, name, {configurable: true, value});
+      return () => {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else delete globalThis[name];
+      };
+    };
+    const math = {
+      get PI() { return step('constant', Math.PI); },
+      get max() { return step('lookup max', function (a, b) {
+        assert.equal(this, math);
+        return step('max', Math.max(a, b));
+      }); },
+      get abs() { return step('lookup abs', function (x) {
+        assert.equal(this, math);
+        return step('abs', Math.abs(x));
+      }); },
+    };
+    const parser = {get parse() { return step('lookup parse', function (text, radix) {
+      assert.equal(this, parser);
+      return step('parse', Number.parseInt(text, radix));
+    }); }};
+    const input = {
+      get level() {
+        // The first lookup must retain the original method and receiver.
+        Object.defineProperty(math, 'max', {value: () => step('replacement', -1)});
+        return step('level', level);
+      },
+      get notes() { return step('notes', 'memo'); },
+    };
+    const hooks = {
+      get send() { return step('lookup send', function (result) {
+        assert.equal(this, hooks);
+        return step('send', result);
+      }); },
+      amount: () => step('amount', -3),
+      count: () => step('count', 1),
+    };
+    const restoreMath = install('literalMath', math);
+    const restoreParser = install('literalNumbers', parser);
+    try {
+      const result = run(hooks, input, guard, 7, 2);
+      return {events, result: result === marker ? 'caught' : result};
+    } finally {
+      restoreParser();
+      restoreMath();
+    }
+  };
+  let comparisons = 0;
+  for (const [name, arg] of Object.entries(variants)) {
+    const source = `export function run(hooks, input, guard, limit, cap) {
+      try { return hooks.send(${arg}); } catch (error) { return error; }
+    }`;
+    const original = await load(source);
+    const input = join(work, name + '.js');
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const output = await recoverSavedPredicate(input, name, opt);
+      for (const guard of [false, true]) for (const value of [undefined, '6']) {
+        const normal = observe(original, guard, value);
+        for (const fault of [undefined, ...new Set(normal.events)]) {
+          assert.deepEqual(observe(output, guard, value, fault),
+            observe(original, guard, value, fault), `${name} O${opt}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} selected field Reference comparisons`);
+}
+
 async function checkNormalParallelCopies() {
   const variants = [
     ['saved', [2], '(!(config !== null && config !== void 0) || !((saved = config.child) !== null) || !(saved !== void 0) ? void 0 : saved.value) || no'],
@@ -849,7 +938,10 @@ try {
   else if (mode === 'parallel-copy-suffix') await checkParallelCopySuffix();
   else if (mode === 'enclosing-references') await checkEnclosingReferences();
   else if (mode === 'forwarded-predicates') await checkForwardedPredicates();
-  else await checkLiteralPredicates();
+  else {
+    await checkSelectedFieldReferences();
+    await checkLiteralPredicates();
+  }
 } finally {
   rmSync(work, {recursive: true, force: true});
 }
