@@ -539,7 +539,68 @@ function observeEnclosingReference(run, input, fault, replace) {
   }
 }
 
+function observeSavedArguments(run, enabled, flag, fault) {
+  const events = [];
+  const token = {};
+  function note(name) {
+    events.push(name);
+    if (name === fault) throw token;
+  }
+  let version = 'original';
+  const api = {get send() {
+    note('lookup');
+    const selected = version;
+    return function (...args) {
+      assert.equal(this, api);
+      note(selected);
+      return args;
+    };
+  }};
+  function read(n) {
+    note(`read ${n}`);
+    if (n === 1) version = 'replacement';
+    return n * 10;
+  }
+  try { return {result: run(api, read, enabled, flag), events}; }
+  catch (error) { assert.equal(error, token); return {events, threw: true}; }
+}
+
+async function checkSavedArguments() {
+  const variants = [
+    ['one', 'const saved = read(1); result = api.send(flag ? 5 : 6, saved);', ['read 1', 'lookup', 'replacement']],
+    ['two', 'const one = read(1), two = read(2); result = api.send(flag ? {items: []} : {ids: []}, one, two);',
+      ['read 1', 'read 2', 'lookup', 'replacement']],
+    ['later', 'result = api.send(flag ? 5 : 6, read(1));', ['lookup', 'read 1', 'original']],
+    ['earlier', 'result = api.send(read(1), flag ? 5 : 6);', ['lookup', 'read 1', 'original']],
+  ];
+  let comparisons = 0;
+  for (const [name, body, order] of variants) {
+    const source = `export function run(api, read, enabled, flag) {
+      let result;
+      if (enabled) { ${body} } else result = 0;
+      return result;
+    }`;
+    const file = join(work, `saved-${name}.js`);
+    writeFileSync(file, source);
+    const original = await load(source);
+    for (const level of [0, 2]) {
+      const recovered = await recoverSavedPredicate(file, `saved-${name}`, level);
+      for (const enabled of [false, true]) for (const flag of [false, true]) {
+        const expected = enabled ? order : [];
+        assert.deepEqual(observeSavedArguments(original, enabled, flag).events, expected);
+        for (const fault of [undefined, ...expected]) {
+          assert.deepEqual(observeSavedArguments(recovered, enabled, flag, fault),
+            observeSavedArguments(original, enabled, flag, fault), `${name}/O${level}/${enabled}/${flag}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} saved argument comparisons`);
+}
+
 async function checkEnclosingReferences() {
+  await checkSavedArguments();
   const predicate = '((value !== null && value !== void 0) && ((saved = value.child) !== null) && saved !== void 0 ? saved.read()[index] : void 0)';
   const call = `inner.method(${predicate})`;
   const variants = [
