@@ -48,6 +48,136 @@ void Emit(const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t loc
     CompositionStage stage = CompositionStage::kSource, std::size_t finalizer_count = 1,
     std::span<const AwaitSite> awaits = {}, bool reject_decision = false, std::uint64_t* draft_work = nullptr);
 
+void ClosedTailInheritance() {
+  enum class Boundary { kClosed, kUnqualifiedArrival, kOuterHandler };
+  std::uint64_t previous = 0;
+  for (const auto [boundary, padding] : {std::pair{Boundary::kClosed, 0U},
+      std::pair{Boundary::kUnqualifiedArrival, 0U}, std::pair{Boundary::kOuterHandler, 0U},
+      std::pair{Boundary::kClosed, 200U}, std::pair{Boundary::kClosed, 201U},
+      std::pair{Boundary::kClosed, 400U}, std::pair{Boundary::kClosed, 800U}}) {
+    // Raw close transport is summarized at close. Its successful port
+    // enters a nested try that otherwise inherits the enclosing loop.
+    constexpr ControlId entry{0}, header{1}, protected_entry{2}, close{3},
+        cleanup{4}, caught{5}, returned{6}, catcher{7}, exhausted{8},
+        outer_try{9}, inner_try{10}, outer_exit{11}, body_exit{12}, catch_exit{13};
+    constexpr TryId outer{0}, inner{1};
+    constexpr IteratorProtocolId protocol{0};
+    constexpr std::array order{outer, inner};
+    constexpr auto first_phase = exhausted.value + 1;
+    constexpr auto first_unit = catch_exit.value + 1;
+    const analysis::PendingCompletion pending{PendingCompletionKind::kBreak, {}, ExceptionNodeId{cleanup.value}};
+    const CompletionEdge after_close{{close.value}, 0};
+    ValueProgram graph;
+    graph.blocks.resize(first_phase + padding);
+    const auto raw = [&](ControlId from, ControlId to, FlowEdgeKind kind, std::uint8_t successor) {
+      auto& block = graph.blocks[from.value];
+      if (!block.edge_count) block.first_edge = {static_cast<std::uint32_t>(graph.edges.size())};
+      ++block.edge_count;
+      const EdgeId id{static_cast<std::uint32_t>(graph.edges.size())};
+      graph.edges.push_back({{from.value}, {to.value}, kind, successor});
+      return id;
+    };
+    for (std::uint32_t i = 0; i < graph.blocks.size(); ++i)
+      graph.phases.emplace_back(ExceptionNodeId{i}, InputSiteId{i},
+          i == caught.value || i == catcher.value ? ExceptionPhase::kCatch : ExceptionPhase::kBefore);
+    const auto entry_edge = raw(entry, header, FlowEdgeKind::kFallthrough, 0);
+    const auto visit_edge = raw(header, protected_entry, FlowEdgeKind::kTaken, 0);
+    const auto exhausted_edge = raw(header, exhausted, FlowEdgeKind::kFallthrough, 1);
+    const auto close_edge = raw(protected_entry, close, FlowEdgeKind::kFallthrough, 0);
+    raw(close, cleanup, FlowEdgeKind::kFallthrough, after_close.successor);
+    const auto cleanup_edge = raw(cleanup, padding ? ControlId{first_phase} : returned, FlowEdgeKind::kFallthrough, 0);
+    const auto handler = boundary == Boundary::kOuterHandler ? catcher : caught;
+    raw(cleanup, handler, FlowEdgeKind::kException, 1);
+    const auto caught_edge = raw(caught, returned, FlowEdgeKind::kFallthrough, 0);
+    const auto repeat_edge = raw(catcher, header, FlowEdgeKind::kFallthrough, 0);
+    if (boundary == Boundary::kUnqualifiedArrival) raw(catcher, cleanup, FlowEdgeKind::kTaken, 1);
+    auto result_edge = cleanup_edge;
+    for (std::uint32_t i = 0; i < padding; ++i)
+      result_edge = raw({first_phase + i}, i + 1 == padding ? returned : ControlId{first_phase + i + 1},
+          FlowEdgeKind::kFallthrough, 0);
+    graph.exceptional_exits.push_back({{0}, {}, LanguageEffect::kNone,
+        ValueHandler{{boundary == Boundary::kOuterHandler ? outer : inner, {}}, {handler.value}}});
+    graph.ops.resize(1);
+    graph.ops[0].block = {cleanup.value};
+    graph.blocks[cleanup.value].op_count = 1;
+
+    ExceptionTopology topology;
+    topology.blocks.resize(first_unit + padding);
+    topology.owners.resize(topology.blocks.size());
+    topology.mapping.units.resize(topology.blocks.size());
+    topology.entries = {entry, protected_entry, catcher, cleanup, caught};
+    topology.mapping.regions = {
+        TryControlRegion{outer_try, protected_entry, catcher, {protected_entry.value}, {}},
+        TryControlRegion{inner_try, cleanup, caught, {cleanup.value}, {}},
+    };
+    topology.ports = {{{{header.value}, {header.value}, {}}},
+                      {{{returned.value}, {returned.value}, {}}}};
+    topology.close_headers = {ControlNodeId{header.value}};
+    topology.mapping.protocol_ports = {{0, after_close, pending, {CloseOutcomeKind::kSuccessObject}}};
+    for (std::uint32_t n = 0; n < first_phase; ++n)
+      topology.mapping.units[n] = PhaseControlUnit{{n}};
+    for (std::uint32_t i = 0; i < padding; ++i) {
+      topology.mapping.units[first_unit + i] = PhaseControlUnit{{first_phase + i}};
+      topology.owners[first_unit + i] = inner;
+    }
+    topology.mapping.units[close.value] = ProtocolCloseUnit{
+        protocol, {{protected_entry.value}, 0}, pending, 0, 1};
+    topology.blocks[close.value].completion = ControlCompletion::kAfterClose;
+    topology.mapping.units[outer_try.value] = TryControlUnit{outer};
+    topology.mapping.units[inner_try.value] = TryControlUnit{inner};
+    topology.mapping.units[outer_exit.value] = TryExitUnit{outer, CatchPart::kHandler, repeat_edge, {header.value}};
+    topology.mapping.units[body_exit.value] = TryExitUnit{inner, CatchPart::kProtected, result_edge, {returned.value}};
+    topology.mapping.units[catch_exit.value] = TryExitUnit{inner, CatchPart::kHandler, caught_edge, {returned.value}};
+    for (const auto n : {protected_entry, close, returned, catcher, inner_try, outer_exit})
+      topology.owners[n.value] = outer;
+    for (const auto n : {cleanup, caught, body_exit, catch_exit}) topology.owners[n.value] = inner;
+    for (const auto n : {returned, exhausted}) topology.blocks[n.value].termination = ControlTermination::kAbrupt;
+    const auto add = [&](ControlId from, ControlId to, FlowEdgeKind kind, std::optional<EdgeId> original) {
+      auto& block = topology.blocks[from.value];
+      topology.mapping.arcs.push_back({original});
+      topology.edges.push_back({{from.value}, {to.value}, kind, block.arc_count++});
+    };
+    for (std::uint32_t n = 0; n < topology.blocks.size(); ++n) {
+      topology.blocks[n].first_arc = {static_cast<std::uint32_t>(topology.edges.size())};
+      const ControlId from{n};
+      if (from == entry) add(from, header, FlowEdgeKind::kFallthrough, entry_edge);
+      else if (from == header) {
+        add(from, outer_try, FlowEdgeKind::kTaken, visit_edge);
+        add(from, exhausted, FlowEdgeKind::kFallthrough, exhausted_edge);
+      } else if (from == protected_entry) add(from, close, FlowEdgeKind::kFallthrough, close_edge);
+      else if (from == close) add(from, inner_try, FlowEdgeKind::kFallthrough, {});
+      else if (from == cleanup)
+        add(from, padding ? ControlId{first_unit} : body_exit, FlowEdgeKind::kFallthrough, cleanup_edge);
+      else if (from == caught) add(from, catch_exit, FlowEdgeKind::kFallthrough, caught_edge);
+      else if (from == catcher) add(from, outer_exit, FlowEdgeKind::kFallthrough, repeat_edge);
+      else if (n >= first_unit) {
+        const auto original = graph.blocks[first_phase + n - first_unit].first_edge;
+        add(from, n + 1 == topology.blocks.size() ? body_exit : ControlId{n + 1}, FlowEdgeKind::kFallthrough, original);
+      }
+    }
+    std::array<CatchRegion, 2> regions{};
+    regions[inner.value].parent = CatchScope{outer, CatchPart::kProtected};
+    ControlQuota quota{{}};
+    const auto before = quota.RemainingWork();
+    ComposeExceptionLoops(topology, {order, regions}, graph, quota, TryExitMode::kLexical);
+    if (padding) {
+      const auto work = before - quota.RemainingWork();
+      if (previous) test::Check(work < previous * 3);
+      previous = work;
+    }
+    const auto& action = std::get<ProtocolCloseUnit>(topology.mapping.units[close.value]);
+    if (boundary == Boundary::kClosed) {
+      test::Check(action.continuation == CloseContinuationPlacement::kOrdinary &&
+          topology.nested_transfers.size() == 1 && topology.nested_transfers.front().source.value == close.value &&
+          topology.nested_transfers.front().exit.target.value == inner_try.value);
+      test::Check(!topology.loops.owners[inner_try.value]);
+    } else {
+      test::Check(action.continuation == CloseContinuationPlacement::kRequiresFinalizer &&
+          topology.loops.owners[inner_try.value].has_value());
+    }
+  }
+}
+
 void SharedTryLoopExits() {
   std::uint64_t previous = 0;
   for (const auto count : {2U, 3U, 200U, 201U, 400U, 800U}) {
@@ -1604,7 +1734,10 @@ int main(int argc, char** argv) {
     return 0;
   }
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
-  if (!emit) SharedTryLoopExits();
+  if (!emit) {
+    SharedTryLoopExits();
+    ClosedTailInheritance();
+  }
   if (emit) std::cout << "export const functions = [\n";
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                             abc::ProfileId::kDynamic1301}) {

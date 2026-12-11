@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "exception_topology.h"
+#include "post_close_control.h"
 #include "completion_ports.h"
 #include "iterator_continuation.h"
 
@@ -32,7 +33,8 @@ class Composition {
     // topology keeps only the resulting loops, stable owners and constraints.
     Require(discovery.retired <= grant.bytes - left.bytes);
     quota_ = ControlQuota({left.bytes + discovery.retired, left.work});
-    Inherit(); IndexLoops();
+    const auto inheritance_peak = Inherit(grant.bytes);
+    IndexLoops();
     if (const auto& scope = t_.mapping.loop_scope) {
       // Real projected phases keep their original prefix coordinates. Only
       // retry the tree if its witness is now in the requested loop.
@@ -41,7 +43,8 @@ class Composition {
       Require(loop && Contains(*loop, t_.loops.owners[scope->access.value]));
     }
     Route(); Compact();
-    if (peak_bytes) *peak_bytes = std::max(discovery.peak, grant.bytes - quota_.Remaining().bytes);
+    if (peak_bytes) *peak_bytes = std::max({discovery.peak, inheritance_peak,
+        grant.bytes - quota_.Remaining().bytes});
   }
  private:
   struct DiscoveryCost { std::size_t peak, retired; };
@@ -152,7 +155,7 @@ class Composition {
         grant.bytes - quota_.Remaining().bytes);
     return {peak, retired};
   }
-  void Inherit() {
+  std::size_t Inherit(std::size_t grant_bytes) {
     quota_.Size(inherited_, t_.ports.size());
     for (const auto region : regions_.order) {
       quota_.Work(); const auto wrapper = t_.mapping.regions[region.value]->wrapper;
@@ -162,6 +165,12 @@ class Composition {
         if (parent) inherited_[region.value] = inherited_[parent->region.value];
       }
     }
+    const auto before = quota_.Remaining();
+    ControlQuota suffix_quota(before);
+    auto moved = ReanchorClosedTails(t_, graph_, inherited_, suffix_quota);
+    const auto peak = grant_bytes - suffix_quota.Remaining().bytes;
+    quota_.Work(before.work - suffix_quota.Remaining().work);
+    quota_.Admit(moved.capacity(), sizeof(moved.front()));
     for (auto& loop : t_.loops.loops) {
       quota_.Work();
       if (!loop.parent && t_.owners[loop.header.value])
@@ -169,9 +178,13 @@ class Composition {
     }
     for (std::size_t n = 0; n < t_.loops.owners.size(); ++n) {
       quota_.Work();
-      if (!t_.loops.owners[n] && t_.owners[n])
+      if ((moved.empty() || !moved[n]) && !t_.loops.owners[n] && t_.owners[n])
         t_.loops.owners[n] = inherited_[t_.owners[n]->value];
     }
+    const auto bytes = moved.capacity() * sizeof(moved.front());
+    std::vector<std::uint8_t>{}.swap(moved);
+    const auto remaining = quota_.Remaining();
+    quota_ = ControlQuota({remaining.bytes + bytes, remaining.work});
     // A contained arm's loops were discovered at independent roots. Restore
     // child-before-parent IDs once, in O(L), after lexical parent composition.
     const auto remap = OrderLoopParents(t_.loops, quota_);
@@ -182,6 +195,7 @@ class Composition {
       const auto region = t_.owners[node.value];
       t_.scoped_entries[i] = {{node.value}, region ? inherited_[region->value] : std::nullopt};
     }
+    return peak;
   }
   void IndexLoops() {
     const auto count = t_.loops.loops.size();
