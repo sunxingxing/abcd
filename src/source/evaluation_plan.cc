@@ -2206,15 +2206,28 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       return selected;
     }
     prior->work += trial.Work();
+    // Changed argument placements can expose a selection inside a saved
+    // result. Finish that schedule on the rebuilt plan before judging the
+    // enclosing Reference. Keep already placed calls byte-stable.
+    const auto finish_argument = [&](std::variant<EvaluationPlan, EvaluationFailure>& replacement,
+        analysis::SemanticBudget allowance, std::uint64_t& spent) -> EvaluationPlan* {
+      auto* candidate = std::get_if<EvaluationPlan>(&replacement);
+      if (!candidate || MemberProperty(graph, *candidate, missing->call) != missing->property) return nullptr;
+      if (represented(*candidate, missing->call, missing->property)) return candidate;
+      replacement = FinishResultSavedEvaluation(graph, std::move(*candidate), allowance, for_of, exception_regions);
+      candidate = std::get_if<EvaluationPlan>(&replacement);
+      spent = candidate ? candidate->work : allowance.work;
+      if (!candidate || MemberProperty(graph, *candidate, missing->call) != missing->property ||
+          !represented(*candidate, missing->call, missing->property)) return nullptr;
+      return candidate;
+    };
     if (!repeats.empty()) {
       auto allowance = trial.Remaining();
       allowance.work /= 2;
       std::uint64_t spent = 0;
       auto replacement = build_selected(allowance, prior->exception_stage_domain, {}, &spent, nullptr,
           CatchPhiBindings::kPreserve, nullptr, repeats);
-      if (auto* proved = std::get_if<EvaluationPlan>(&replacement);
-          proved && MemberProperty(graph, *proved, missing->call) == missing->property &&
-          represented(*proved, missing->call, missing->property)) {
+      if (auto* proved = finish_argument(replacement, allowance, spent)) {
         proved->work = prior->work + 2 * proved->work;
         return replacement;
       }
@@ -2238,9 +2251,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     std::uint64_t spent = 0;
     auto replacement = build_selected(allowance, prior->exception_stage_domain, snapshots->values, &spent,
         nullptr, CatchPhiBindings::kPreserve, nullptr, repeats);
-    if (auto* proved = std::get_if<EvaluationPlan>(&replacement);
-        proved && MemberProperty(graph, *proved, missing->call) == missing->property &&
-        represented(*proved, missing->call, missing->property)) {
+    if (auto* proved = finish_argument(replacement, allowance, spent)) {
       proved->work = prior->work + 2 * proved->work;
       if (std::holds_alternative<std::monostate>(first_missing(*proved))) return replacement;
       prior->work = proved->work;

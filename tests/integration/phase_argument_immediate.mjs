@@ -92,6 +92,17 @@ function observeSelectedArm(run, enabled, existing, fail) {
   return {events, result};
 }
 
+async function recover(input, name, level) {
+  const out = join(work, `${name}-O${level}`);
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+    `--opt-level=${level}`, `--output=${out}.abc`, input]);
+  execFileSync(engine, [out + '.abc', out, '--workers', '8', '--debug-artifacts']);
+  const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+  const record = records.find(row => row.source_status !== 2);
+  assert.equal(record?.source_complete, true, `${name} O${level} ${JSON.stringify(record?.source_failure)}`);
+  return (await import(pathToFileURL(join(out, record.source)))).run;
+}
+
 async function checkSelectedLiteralArms() {
   // The shared constant is also an incoming edge value. The selected member
   // call and its enclosing literal must account for the same original reads.
@@ -107,14 +118,7 @@ async function checkSelectedLiteralArms() {
     }`);
     const original = (await import(pathToFileURL(input))).run;
     for (const level of [0, 2]) {
-      const out = join(work, `selected-arm-${kind}-O${level}`);
-      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
-        `--opt-level=${level}`, `--output=${out}.abc`, input]);
-      execFileSync(engine, [`${out}.abc`, out, '--workers', '8', '--debug-artifacts']);
-      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
-      const record = records.find(row => row.source_status !== 2);
-      assert.equal(record?.source_complete, true, `${kind} O${level} ${JSON.stringify(record?.source_failure)}`);
-      const recovered = (await import(pathToFileURL(join(out, record.source)))).run;
+      const recovered = await recover(input, `selected-arm-${kind}`, level);
       for (const enabled of [false, true]) for (const existing of [false, true]) {
         const {events} = observeSelectedArm(original, enabled, existing);
         assert.equal(events.includes('list'), enabled && !existing);
@@ -130,24 +134,72 @@ async function checkSelectedLiteralArms() {
   console.log(`Selected literal arms: ${comparisons} behavioral comparisons`);
 }
 
+async function observeAwaited(run, n, mode) {
+  const events = [];
+  const fault = new Error(mode);
+  const target = {
+    get send() {
+      events.push('get send');
+      if (mode === 'getter') throw fault;
+      return function (value) { events.push(['send', this === target, value]); };
+    },
+  };
+  const reader = {
+    read(seed, options) {
+      events.push(['read', this === reader, seed, options.n]);
+      if (mode === 'throw') throw fault;
+      return Promise.resolve().then(() => {
+        events.push('resume');
+        Object.defineProperty(target, 'send', {value(value) { events.push(['replacement', value]); }});
+        if (mode === 'reject') throw fault;
+        return options.n;
+      });
+    },
+  };
+  const make = () => {
+    events.push('make');
+    return mode === 'absent' ? null : reader;
+  };
+  try {
+    events.push(['result', await run(target, make, 'seed', n)]);
+  } catch (error) {
+    assert.equal(error, fault);
+    events.push('caught');
+  }
+  return events;
+}
+
+async function checkAwaitedArguments() {
+  const bodies = {
+    fallback: 'target.send(await make()?.read(seed, {n: n || 42}));',
+    nullish: 'target.send(await make()?.read(seed, {n: n ?? 4}));',
+    copied: 'const limit = 42; target.send(await make()?.read(seed, {n: n || limit}));',
+    // An earlier await must observe the replacement installed before send is read.
+    prior: 'const value = await make()?.read(seed, {n: n || 42}); target.send(value);',
+  };
+  for (const [name, body] of Object.entries(bodies)) {
+    const input = join(work, name + '.mjs');
+    writeFileSync(input, `export async function run(target, make, seed, n) { ${body} }`);
+    const original = (await import(pathToFileURL(input))).run;
+    for (const level of [0, 2]) {
+      const recovered = await recover(input, name, level);
+      for (const n of [null, 0, 7]) for (const mode of ['normal', 'absent', 'getter', 'throw', 'reject']) {
+        assert.deepEqual(await observeAwaited(recovered, n, mode), await observeAwaited(original, n, mode),
+          JSON.stringify({name, level, n, mode}));
+      }
+    }
+  }
+}
+
 try {
   for (const {name, level, result, before = ''} of shapes) {
     const input = join(work, `${name}-O${level}.mjs`);
-    const abc = join(work, `${name}-O${level}.abc`);
-    const out = join(work, `${name}-O${level}`);
     writeFileSync(input, `export async function run(receiver, item, inputs) {
       try { ${before} const row = ${result}; return await inputs.consume(row); }
       catch (error) { return inputs.fail(error); }
     }`);
-    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
-      `--opt-level=${level}`, `--output=${abc}`, input]);
-    execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
-    const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
-    const record = records.find(row => row.source_status !== 2);
-    assert.equal(record?.source_complete, true, `${name} O${level} ${JSON.stringify(record?.source_failure)}`);
-    const output = join(out, record.source);
     const original = (await import(pathToFileURL(input))).run;
-    const recovered = (await import(pathToFileURL(output))).run;
+    const recovered = await recover(input, name, level);
     for (const kind of ['one', 'two', 'three', 'four', 'absent', 'vanishes', 'empty', 'element']) {
       for (const fail of ['', 'reference', 'list2', 'length', 'index', 'value', 'fallback', 'call', 'consume', 'readIndex']) {
         const expected = await observe(original, kind, fail);
@@ -157,6 +209,7 @@ try {
     }
   }
   await checkSelectedLiteralArms();
+  await checkAwaitedArguments();
 } finally {
   rmSync(work, {recursive: true, force: true});
 }
