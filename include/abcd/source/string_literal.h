@@ -10,7 +10,7 @@
 
 namespace abcd::source {
 
-// Emits one double-quoted, ASCII-only JS string expression, preserving UTF-16
+// Emits one double-quoted UTF-8 JS string expression, preserving UTF-16
 // units exactly. This is JS source escaping, not HTML/script-element escaping.
 // O(input units), fixed scratch storage. An IO
 // failure may leave partial output. Caller owns input and output storage.

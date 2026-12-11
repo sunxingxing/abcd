@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const text=readFileSync(process.argv[2],'utf8');
 assert.doesNotMatch(text,/UNRECOVERED|INCOMPLETE/);
-const method=/\{\["queryFusionSearch"\]: (async function\([\s\S]*?\n\})\}\["queryFusionSearch"\];/.exec(text);
+const method=/(async function queryFusionSearch\([\s\S]*?\n\});/.exec(text) ??
+ /\{\["queryFusionSearch"\]: (async function\([\s\S]*?\n\})\}\["queryFusionSearch"\];/.exec(text);
 assert.ok(method);
 const make=new Function('uuid','Logger','globalContext','globalContextKey','ModulationTable',
  'CardEnums','FusionSearchService','getHistoryFilterClause',`"use strict"; return (${method[1]});`);

@@ -58,6 +58,20 @@ int main(int argc,char**){
  {auto x=t;x.statements[2].statement=DeclarationStmt{{0},{}};Check(Plan(x).statements[1]==BraceReason::kContent);}
  {auto x=t;x.statements[2].statement=BreakStmt{{1},{}};Check(Plan(x).statements[1]==BraceReason::kLabel);}
  {auto x=t;x.statements[0].statement=LoopStmt{{1},{}};x.body={2};Check(Plan(x).statements[1]==BraceReason::kRequired);}
+ {
+  // The update moved to the header. The retained prefix can be printed
+  // directly, unless it owns a lexical binding, label or projected declaration.
+  auto x=t;
+  x.children.push_back({3});x.statements.push_back({ContinueStmt{{0},{}},{0}});
+  std::get<BlockStmt>(x.statements[1].statement).child_count=2;
+  Inputs inputs(x.statements.size());inputs.l.tail_starts[1]=1;
+  const auto reason=[&]{TreeCheckBudget budget({});
+    return BuildBracePlan(x,inputs.b,inputs.n,inputs.l,budget).statements[1];};
+  Check(reason()==BraceReason::kStatementList);
+  inputs.b.statements[2]=BindingInitializer{{0},{0},DeclarationKind::kLet};
+  Check(reason()==BraceReason::kContent);inputs.b.statements[2].reset();
+  x.capture_scope=ScopeId{2};Check(reason()==BraceReason::kBinding);
+ }
  for(auto kind:{DeclarationKind::kLet,DeclarationKind::kConst}){auto x=t;x.names={u"x"};x.symbols.push_back({{2},{0},BindingKind::kLocal,kind,NameEvidence::kSynthesized,{}});Check(Plan(x).statements[1]==BraceReason::kBinding);}
  {Inputs x(t.statements.size());x.b.statements[2]=BindingInitializer{{0},{0},DeclarationKind::kLet};
   TreeCheckBudget budget({});Check(BuildBracePlan(t,x.b,x.n,x.l,budget).statements[1]==BraceReason::kContent);}

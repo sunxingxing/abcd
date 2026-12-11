@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {parseJavaScript} from './class_reference.mjs';
 const rows = execFileSync(process.argv[2], ['--emit'], {encoding: 'utf8', timeout: 60_000, maxBuffer: 8_000_000}).trim().split('\n').map(JSON.parse);
-assert.equal(rows.length, 108);
+assert.equal(rows.length, 120);
 const object = {}, symbol = Symbol('state'), failure = Symbol('throw');
 function reference(form, count) {
   const update = form === 5 ? 'next = await step(state)' : form === 6 ? 'next = yield step(state)' : 'next = step(state)';
@@ -40,6 +40,11 @@ for(const row of rows){
   while(pending.length){const node=pending.pop();if(['ForStatement','WhileStatement'].includes(node.type))loops.push(node);
     for(const child of Object.values(node)){if(Array.isArray(child))pending.push(...child.filter(value=>value?.type));else if(child?.type)pending.push(child);}}
   assert.equal(loops.length,1);assert.equal(loops[0].type,row.native?'ForStatement':'WhileStatement');
+  if (row.form === 12) {
+    assert.equal(loops[0].body.body.length, row.count + 1);
+    assert.ok(loops[0].body.body.every(item => item.type === 'ExpressionStatement'));
+  }
+  if (row.form === 7) assert.ok(loops[0].body.body.some(item => item.type === 'BlockStatement'));
   for(const [initial,next] of [[false,[]],[NaN,[]],[-0,[]],[object,[symbol,0]],[1n,[0n]]]){
     const baseline=await observe(original,row.form,initial,next,Infinity);
     compare(await observe(generated,row.form,initial,next,Infinity),baseline);++comparisons;

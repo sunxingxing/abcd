@@ -1,5 +1,29 @@
 # 当前状态
 
+## 循环体、函数名、中文字符串与发布缓存（2026-12-11）
+
+- [花括号规划](../../../src/source/brace_plan.cc) 按恢复后的位置检查循环的继续分支，
+  只检查移走更新表达式后保留的语句。标签、作用域绑定和重定位的词法声明仍保留块。
+  [循环测试](../../../tests/integration/loop_transition.mjs) 覆盖正反存储顺序、
+  更新顺序、异常和局部作用域。
+- [名称规划](../../../src/source/class_names.cc) 复用类名的词法作用域遍历，
+  在具名函数表达式不会遮蔽外部引用时移除对象包装。保留同名可变捕获、
+  无法作为标识符的名字和特殊调用形式的原有处理。
+  [函数测试](../../../tests/integration/native_function_names.mjs) 检查名称、长度、
+  构造能力以及对外部赋值的观察。
+- [字符串打印](../../../src/source/string_literal.cc) 直接写出常用汉字和中文标点的
+  UTF-8 字节，保留控制字符和代理码元的转义。Node 逐个核对 65,536 个 UTF-16
+  码元。macOS Release 构建和 [74 项定向 CTest](../../../artifacts/build/goal-shared/readability-1211/ctest.log) 通过。
+  奇妙记账本的 [三个复现记录](../../../artifacts/decompile/readable-loops-1211/named/)
+  关闭缓存并指定 8 个 worker，实际使用 3 个，全部完整。按块、具名函数和字符串
+  拼写归一化后，三个模块的语法树与改动前一致。25 组数组合并用例通过。
+  [另 4 项定向测试](../../../artifacts/build/goal-shared/function-form-1211/ctest.log)
+  覆盖 AppHistoryDataUtil、CloneRecoverBase、操作队列快照和捕获槽缺口。
+  两组合计 78 项通过，无跳过。大样本回归仍暂停。
+- [发布工作流](../../../.github/workflows/build-abcd.yml) 分开缓存依赖和各平台
+  的 sccache 编译结果，仍执行链接、版本校验、测试和打包。已检查工作流语法、
+  Bash 语法和三个启动器的归档摘要。首次构建会填充缓存，复用率需观察后续运行。
+
 ## 合成变量命名与语句括号（2026-12-11）
 
 - 缺少原名时，形参、局部变量、保存的值和合流结果采用 `arg0`、`local1`、

@@ -47,7 +47,7 @@ struct Fixture {
     tree.statements = {{BlockStmt{{1}, 0, 0, {}}, {0}}, {LoopStmt{{0}, {}}, {0}}};
     const auto protected_scope = Scope({1}), scope = Scope(protected_scope);
     std::vector<StmtId> body{Stmt(IfStmt{Expr(UnaryExpr{TreeUnary::kNot, Read(5)}), Block(Scope(scope), {Stmt(BreakStmt{loop, {}})}), {}})};
-    if(form>=9) {
+    if(form>=9 && form<=11) {
       StmtId retained;
       if(form==11)retained=Stmt(ReturnStmt{Read(5)});
       else {
@@ -94,6 +94,12 @@ struct Fixture {
       body.push_back(Stmt(TryStmt{Block(Scope(scope), update), {}, finalizer}));
     } else body.insert(body.end(), update.begin(), update.end());
     body.push_back(Stmt(ContinueStmt{loop, {}}));
+    if (form == 12) {
+      // Keep the transition in the guard's continuing arm with the loop work.
+      const auto retained = Block(Scope(scope), {body.begin() + 1, body.end()});
+      std::get<IfStmt>(tree.statements[body.front().value].statement).alternate = retained;
+      body.resize(1);
+    }
     std::get<LoopStmt>(tree.statements[loop.value].statement).body = Block(scope, body);
     const auto catch_scope = Scope({1}, ScopeKind::kCatch);
     const SymbolId caught{static_cast<std::uint32_t>(tree.symbols.size())};
@@ -368,7 +374,7 @@ int main(int argc, char** argv) {
   }
   if(phase_scopes)return 0;
   std::array<std::uint64_t, 2> small{}, large{};
-  for (unsigned form = 0; form < 9; ++form) for (unsigned count : {0U, 1U, 200U, 201U, 400U, 800U}) for (bool reverse : {false, true}) {
+  for (unsigned form : {0U,1U,2U,3U,4U,5U,6U,7U,8U,12U}) for (unsigned count : {0U, 1U, 200U, 201U, 400U, 800U}) for (bool reverse : {false, true}) {
     Fixture fixture(form, count, reverse);
     const auto planned = PlanLoopSyntax(fixture.tree); test::Check(std::holds_alternative<LoopSyntax>(planned));
     const auto& plan = std::get<LoopSyntax>(planned); const bool native = form != 2 && form != 7 && form != 8;

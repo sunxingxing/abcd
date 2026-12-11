@@ -46,8 +46,29 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Cache pinned ISA and JSON inputs
+        id: inputs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: dependencies
+          key: inputs-v1-${{ runner.os }}-${{ hashFiles('tools/fetch_build_inputs.py', 'cmake/IsaDependency.cmake', 'cmake/JsonDependency.cmake') }}
       - name: Fetch pinned build inputs
+        if: steps.inputs.outputs.cache-hit != 'true'
         run: python3 tools/fetch_build_inputs.py dependencies
+      - name: Install pinned compiler cache
+        run: python3 tools/install_sccache.py
+      - name: Restore compiled objects
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .ci-cache/objects
+          key: objects-v1-${{ matrix.artifact }}-${{ hashFiles('tools/install_sccache.py') }}-${{ github.sha }}
+          restore-keys: |
+            objects-v1-${{ matrix.artifact }}-${{ hashFiles('tools/install_sccache.py') }}-
+      - name: Cache host Ruby and target OpenSSL
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .ci-cache/deps
+          key: linux-deps-v1-${{ matrix.artifact }}-${{ hashFiles('tools/build_linux_release.sh', '.github/workflows/build-abcd.yml') }}
       - name: Build and check the glibc ABI ceiling
         shell: bash
         env:
@@ -62,6 +83,8 @@ jobs:
             -e ARTIFACT -e TARGET_ARCH -e ELF_CLASS -e ELF_MACHINE \
             almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342 \
             bash tools/build_linux_release.sh
+          # The build runs as container root. The runner archives the files.
+          sudo chown -R "$(id -u):$(id -g)" .ci-cache
       - name: Run the packaged binary on glibc 2.34
         shell: bash
         env:
@@ -104,34 +127,67 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Cache pinned ISA and JSON inputs
+        id: inputs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: dependencies
+          key: inputs-v1-${{ runner.os }}-${{ hashFiles('tools/fetch_build_inputs.py', 'cmake/IsaDependency.cmake', 'cmake/JsonDependency.cmake') }}
       - name: Fetch pinned build inputs
+        if: steps.inputs.outputs.cache-hit != 'true'
         run: python tools/fetch_build_inputs.py dependencies
+      - name: Install pinned compiler cache
+        run: python tools/install_sccache.py
+      - name: Restore compiled objects
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .ci-cache/objects
+          key: objects-v1-abcd-windows-x86-${{ hashFiles('tools/install_sccache.py') }}-${{ github.sha }}
+          restore-keys: |
+            objects-v1-abcd-windows-x86-${{ hashFiles('tools/install_sccache.py') }}-
+      - name: Identify the Windows build environment
+        id: win
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual C++ tools unavailable' }
+          "VSROOT=$vs" >> $env:GITHUB_ENV
+          "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Cache vcpkg binary packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .ci-cache/vcpkg
+          key: vcpkg-x86-static-v1-${{ hashFiles('.github/workflows/build-abcd.yml') }}-${{ steps.win.outputs.image }}
+          restore-keys: |
+            vcpkg-x86-static-v1-${{ hashFiles('.github/workflows/build-abcd.yml') }}-
       - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973
         with:
           ruby-version: '3.2.3'
       - name: Install target libraries
         run: |
+          $cache = New-Item -ItemType Directory -Force -Path .ci-cache/vcpkg
+          $env:VCPKG_BINARY_SOURCES = "clear;files,$($cache.FullName),readwrite"
           & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install openssl:x86-windows-static zlib:x86-windows-static
-      - name: Configure Win32 Release
+      - name: Configure and build Win32 Release
+        shell: cmd
         env:
-          # Most compilation is inside the source-recovery library. Parallel
-          # project scheduling alone leaves that library compiling serially.
-          CXXFLAGS: /MP3 /Z7
+          # Ninja launches one compiler per source. /Z7 keeps debug data in
+          # each cacheable object instead of a shared compiler PDB.
+          CXXFLAGS: /Z7
+          SCCACHE_DIR: ${{ github.workspace }}\.ci-cache\objects
+          SCCACHE_CACHE_SIZE: 1G
         run: |
-          $configure = @(
-            '-S', '.', '-B', 'build', '-A', 'Win32',
-            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake",
-            '-DVCPKG_TARGET_TRIPLET=x86-windows-static', '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded',
-            '-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG:FULL /INCREMENTAL:NO /OPT:REF /OPT:ICF',
-            "-DABCD_ISA_ROOT=$pwd/dependencies/runtime-core/isa",
-            "-DABCD_JSON_ROOT=$pwd/dependencies/json"
-          )
-          cmake @configure
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build Win32 executable and tests
-        run: |
-          cmake --build build --config Release --target abc_structure record_pipeline_test record_failure_json_test export_directory_test --parallel 1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          cd /d "%GITHUB_WORKSPACE%" || exit /b 1
+          set "PATH=%CD%\.ci-tools;%PATH%"
+          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER_LAUNCHER=sccache ^
+            "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake" ^
+            -DVCPKG_TARGET_TRIPLET=x86-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ^
+            "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG:FULL /INCREMENTAL:NO /OPT:REF /OPT:ICF" ^
+            "-DABCD_ISA_ROOT=%CD%/dependencies/runtime-core/isa" ^
+            "-DABCD_JSON_ROOT=%CD%/dependencies/json" || exit /b 1
+          cmake --build build --target abc_structure record_pipeline_test record_failure_json_test export_directory_test --parallel 3 || exit /b 1
+          sccache --show-stats || exit /b 1
+          sccache --stop-server
       - name: Verify and package Win32 executable
         id: verify_win32
         run: |
@@ -149,6 +205,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "from pathlib import Path; p = Path('stage/bin/abcd.exe').read_bytes(); h = int.from_bytes(p[60:64], 'little'); assert p[:2] == b'MZ' and p[h:h+4] == bytes((80, 69, 0, 0)) and int.from_bytes(p[h+4:h+6], 'little') == 0x14c and int.from_bytes(p[h+24:h+26], 'little') == 0x10b"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $revision = git rev-parse --short=12 HEAD
+          if ((& ./stage/bin/abcd.exe --version) -ne "abcd $revision") { throw 'Unexpected build revision' }
           & ./stage/bin/abcd.exe decompile tests/fixtures/isa/completion_ports/ports-O0.abc -o smoke-output -j 8 --debug-artifacts
           if ($LASTEXITCODE -ne 0 -or !(Test-Path smoke-output/manifest.json)) { exit 1 }
           Compress-Archive -LiteralPath stage/bin/abcd.exe -DestinationPath stage/abcd-windows-x86.zip
@@ -164,5 +222,5 @@ jobs:
           name: abcd-win32-test-crash
           path: |
             build/win32-crashes/*.dmp
-            build/Release/abcd.pdb
+            build/abcd.pdb
           retention-days: 7

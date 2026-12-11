@@ -36,6 +36,10 @@ int main(int argc, char** argv) {
   }
   Expect(u"", "\"\"");
   Expect(u"hello", "\"hello\"");
+  Expect(u"\u542f\u52a8\uff01", "\"\xe5\x90\xaf\xe5\x8a\xa8\xef\xbc\x81\"");
+  Expect(u"\u202e\u200b\ufeff\u3000", "\"\\u202e\\u200b\\ufeff\\u3000\"");
+  Expect(u"\\u542f", "\"\\\\u542f\"");
+  Expect(std::u16string(1022, u'a') + u'\u542f', '"' + std::string(1022, 'a') + "\xe5\x90\xaf\"");
   Expect(u"\"\\'", "\"\\\"\\\\'\"");
   Expect(std::u16string({0, u'9', 0x2028, 0x2029, 0xd800, 0xdfff}),
          "\"\\u00009\\u2028\\u2029\\ud800\\udfff\"");

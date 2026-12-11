@@ -18,6 +18,10 @@ struct ClassNames {
   std::vector<Rename> renames;
   std::vector<std::u16string> replacements;
   [[nodiscard]] std::u16string_view BindingName(const std::u16string&) const;
+  // A named function expression introduces an immutable lexical self binding.
+  // Only allow it after checking free references throughout the subtree.
+  std::vector<const FunctionTree*> named_functions;
+  [[nodiscard]] bool CanNameFunction(const FunctionTree& tree) const;
   struct Entry { const ClassTree* definition; bool named; };
   struct Use { bool named; std::uint64_t work; };
   std::vector<Entry> entries;

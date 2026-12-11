@@ -3,10 +3,10 @@ import {readFileSync} from 'node:fs';
 const text=readFileSync(process.argv[2],'utf8');
 assert.doesNotMatch(text,/UNRECOVERED|INCOMPLETE/);
 const start=text.indexOf('APPROXIMATE'); assert.ok(start>=0);
-const method=/\{\["([^"]+)"\]: (async function\([\s\S]*?\n\})\}\["\1"\];/.exec(text.slice(start));
+const method=/(?:(async function [\w$]+\([\s\S]*?\n\});|\{\["([^"]+)"\]: (async function\([\s\S]*?\n\})\}\["\2"\];)/.exec(text.slice(start));
 assert.ok(method);
 const make=new Function('ResourceUtil','DeviceConfig','AccountHelper','LogUtil','StringUtil',
-  'local10','local22','local24','local25',`return (${method[2]});`);
+  'local10','local22','local24','local25',`return (${method[1] ?? method[3]});`);
 let checked=0;
 for(const mode of ['empty','resource','sequence','query','close','warn-get','warn-call','existing','no-host','insert','signatures']) {
  const trace=[], cause={code:7,message:'failed'}, sink={};

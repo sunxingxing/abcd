@@ -113,6 +113,9 @@ const reference = (() => {
 assert.equal(recovered.name, reference.name);
 assert.equal(recovered(), reference());
 assert.equal(recovered(), 42);
+const captured = vm.runInNewContext(emit('--captured-name') + '\nreader;');
+assert.equal(captured.name, 'state');
+assert.equal(captured(), 42);
 const scaled = emit('--name-scale').trim().split('\n').map(line => JSON.parse(line));
 assert.deepEqual(scaled.map(test => test.count), [1, 200, 201, 402]);
 assert(scaled[2].work > scaled[1].work && scaled[2].work < 2 * scaled[1].work);

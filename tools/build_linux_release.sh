@@ -23,32 +23,41 @@ esac
 
 test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
 dnf install -y --setopt=install_weak_deps=False --enablerepo=powertools \
-  clang gcc-toolset-14-gcc-c++ cmake ninja-build make perl-core curl tar xz python3.11 \
+  git-core clang gcc-toolset-14-gcc-c++ cmake ninja-build make perl-core curl tar xz python3.11 \
   libyaml-devel "zlib-devel.$TARGET_ARCH" "zlib-static.$TARGET_ARCH" "${multilib[@]}"
 export PATH="/opt/rh/gcc-toolset-14/root/usr/bin:$PATH"
+# The runner owns this checkout, while CMake runs as root in the container.
+git config --global --add safe.directory "$PWD"
 
-deps=$(mktemp -d)
-trap 'rm -rf "$deps"' EXIT
-(
-  cd "$deps"
-  curl --fail --silent --show-error --location -O https://cache.ruby-lang.org/pub/ruby/3.2/ruby-3.2.3.tar.xz
-  echo 'cfb231954b8c241043a538a4c682a1cca0b2016d835fee0b9e4a0be3ceba476b  ruby-3.2.3.tar.xz' | sha256sum --check
-  tar -xf ruby-3.2.3.tar.xz
-  cd ruby-3.2.3
-  ./configure --prefix="$deps/ruby" --disable-install-doc --with-out-ext=openssl
-  make -j3
-  make install
-)
-(
-  cd "$deps"
-  curl --fail --silent --show-error --location -O https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
-  echo '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  openssl-3.5.10.tar.gz' | sha256sum --check
-  tar -xf openssl-3.5.10.tar.gz
-  cd openssl-3.5.10
-  ./Configure "$openssl_target" --prefix="$deps/openssl" --libdir=lib no-shared no-tests
-  make -j3 build_libs
-  make install_dev
-)
+# Use the same install prefix across jobs. Ruby embeds it in its load path.
+deps="$PWD/.ci-cache/deps"
+mkdir -p "$deps"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+if [[ ! -x "$deps/ruby/bin/ruby" ]]; then
+  (
+    cd "$work"
+    curl --fail --silent --show-error --location -O https://cache.ruby-lang.org/pub/ruby/3.2/ruby-3.2.3.tar.xz
+    echo 'cfb231954b8c241043a538a4c682a1cca0b2016d835fee0b9e4a0be3ceba476b  ruby-3.2.3.tar.xz' | sha256sum --check
+    tar -xf ruby-3.2.3.tar.xz
+    cd ruby-3.2.3
+    ./configure --prefix="$deps/ruby" --disable-install-doc --with-out-ext=openssl
+    make -j3
+    make install
+  )
+fi
+if [[ ! -s "$deps/openssl/lib/libcrypto.a" || ! -s "$deps/openssl/include/openssl/crypto.h" ]]; then
+  (
+    cd "$work"
+    curl --fail --silent --show-error --location -O https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+    echo '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  openssl-3.5.10.tar.gz' | sha256sum --check
+    tar -xf openssl-3.5.10.tar.gz
+    cd openssl-3.5.10
+    ./Configure "$openssl_target" --prefix="$deps/openssl" --libdir=lib no-shared no-tests
+    make -j3 build_libs
+    make install_dev
+  )
+fi
 
 link_args=()
 link_flags="-static-libstdc++ -static-libgcc"
@@ -66,7 +75,9 @@ if [[ "$TARGET_ARCH" == i686 ]]; then
 fi
 # Keep Clang as the release compiler and select the target's static C++ runtime.
 gcc_install_dir=$(dirname "$(g++ -print-libgcc-file-name)")
-cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
+export SCCACHE_DIR="$PWD/.ci-cache/objects" SCCACHE_CACHE_SIZE=512M
+export PATH="$PWD/.ci-tools:$PATH"
+cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="--gcc-install-dir=$gcc_install_dir $arch_flags" \
   -DCMAKE_EXE_LINKER_FLAGS="$link_flags" \
   -DOPENSSL_USE_STATIC_LIBS=ON -DZLIB_USE_STATIC_LIBS=ON \
@@ -78,8 +89,11 @@ cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
   -DABCD_ISA_ROOT="$PWD/dependencies/runtime-core/isa" \
   -DABCD_JSON_ROOT="$PWD/dependencies/json" "${link_args[@]}"
 cmake --build build --target abc_structure abc_file_test record_pipeline_test record_failure_json_test export_directory_test --parallel 3
+sccache --show-stats
+sccache --stop-server
 ctest --test-dir build --no-tests=error -R '^(abc_file|record_pipeline|record_failure_json|export_directory|abcd_cli)_test$' --output-on-failure
 cmake --install build --prefix stage --strip
+test "$(stage/bin/abcd --version)" = "abcd $(git rev-parse --short=12 HEAD)"
 readelf -h stage/bin/abcd | tee build/elf-header.txt
 grep -Eq "Class:[[:space:]]+$ELF_CLASS$" build/elf-header.txt
 grep -Eq "Machine:[[:space:]]+$ELF_MACHINE$" build/elf-header.txt
