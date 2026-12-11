@@ -228,10 +228,14 @@ async function checkLazyComparison() {
         }
     }
     let scenarios = 0;
-    for (const [variant, condition] of [
+    for (const [variant, condition, levels = [0, 2]] of [
         ['lazyAnd', '!!item && item.key !== target.current?.key'],
         ['lazyOr', '!item || item.key === target.current?.key'],
         ['lazyTernary', 'item ? item.key !== target.current?.key : false'],
+        ['lazyNullish', '!!item && item.key !== (target.current?.key ?? 1)'],
+        // O2 carries this predicate through the same eager operand interval.
+        // O0 still lacks the enclosing call Reference before this stage.
+        ['lazyFallback', '!!item && item.key !== (target.current?.key || 1)', [2]],
     ]) {
         const code = `export async function run(target, item, tag) {
             return target.sink.report(tag, ${condition}, item ? 1 : 0);
@@ -239,9 +243,9 @@ async function checkLazyComparison() {
         const original = await import('data:text/javascript,' + encodeURIComponent(code));
         const input = join(compiled, variant + '.js');
         writeFileSync(input, code);
-        for (const level of [0, 2]) {
+        for (const level of levels) {
             const restored = await recover(variant, 18, level, input);
-            for (const present of [false, true]) for (const current of [null, undefined, 1, 2]) {
+            for (const present of [false, true]) for (const current of [null, undefined, 0, 1, 2]) {
                 const {events} = await observe(original.run, present, current, 0);
                 for (let failure = 0; failure <= events.length; ++failure) {
                     assert.deepEqual(await observe(restored.run, present, current, failure),
