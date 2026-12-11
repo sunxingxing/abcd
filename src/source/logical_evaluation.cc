@@ -3080,7 +3080,11 @@ class ReferencePrefixIntervals {
     for (const auto member : members_) { budget.Step(); owners_[member] = {}; }
     members_.clear();
   }
-  bool Owns(std::size_t region) const { return owners_[region].kind == Kind::kClaimed; }
+  bool Owns(std::size_t region) const {
+    // Every prefix may already belong to an inner call. In that case Add
+    // never allocated the table and this interval claimed no regions.
+    return !owners_.empty() && owners_[region].kind == Kind::kClaimed;
+  }
 
   template<typename Check>
   bool Each(const ValueProgram& graph, const EvaluationPlan& plan,

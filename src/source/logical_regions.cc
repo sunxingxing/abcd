@@ -1145,13 +1145,13 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           }
           // The original arm owns a saved eager operand before the child
           // test. A suffix proof cannot place it at that earlier occurrence.
-          // Direct invocations have no independently open member Reference
-          // to postpone publication of the enclosing ordinary candidate.
+          // A member Reference can place the lookup but does not own saved
+          // arguments. Require their interval proof in discovery and replay,
+          // or the tree can fold a branch around still-independent statements.
           const auto* call = callee ? std::get_if<ValueInvoke>(&graph.ops[consumer->value].operation) : nullptr;
           const bool direct = call && call->receiver == InvokeReceiver::kUndefined;
           if (following && !evaluation.argument_prefixes.Owns(OpId{id}) &&
-              ((direct && DiscoversCandidates(construction_mode)) ||
-               (!callee && construction_mode == ConstructionArmDiscovery::kPendingReferences)))
+              (!callee || (direct && DiscoversCandidates(construction_mode))))
             effect_path = true;
         }
         std::optional<PredicatePrefixRange> predicate_prefix;
