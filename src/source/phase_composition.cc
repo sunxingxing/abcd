@@ -93,7 +93,8 @@ std::size_t Storage(const std::vector<T>& values) {
 class Composition {
  public:
   Composition(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget, bool checked = false, bool transitive = false, const ExceptionResultStages* normal = nullptr,
-      bool propose_native_fields = false, bool checked_staged_arguments = false)
+      bool propose_native_fields = false, bool checked_staged_arguments = false,
+      std::optional<ReferenceArguments>* argument_ancestry = nullptr)
       : graph_(graph), plan_(plan), budget_(budget), phase_budget_(budget.Remaining()),
         corridors_(normal ? PhaseCorridors(graph, plan, phase_budget_, *normal, normal->entry,
             PhaseLiteralIntervals::kInclude, checked ? CheckedReadFusion::kCompose : CheckedReadFusion::kStandalone) :
@@ -111,7 +112,7 @@ class Composition {
     }
     std::optional<ReferenceArguments> saved_arguments;
     regions_ = FindPhasedPhiSelections(graph, plan, budget,
-        normal && !plan.phase_selections.empty() ? &saved_arguments : nullptr);
+        normal && !plan.phase_selections.empty() ? &saved_arguments : argument_ancestry);
     if (!checked || transitive) {
       // The transitive pass repairs a retained member Reference across a
       // complete argument tree. The initial pass keeps its original schedule
@@ -698,6 +699,27 @@ class Composition {
     // consuming call is reached through the merged value.
     return plan_.operations[root.value].kind == EvaluationKind::kPhiInput ||
         FeedsUnplacedReference(root);
+  }
+  bool ExposesNestedReferenceSelection(std::span<const OpId> roots,
+      std::optional<ReferenceArguments>& ancestry) {
+    if (plan_.phase_prefix_domain != PhasePrefixDomain::kSelection ||
+        std::ranges::none_of(regions_, [&](const SelectionRegion& region) {
+          budget_.Step(); return region.complete_phi && !Committed(region.branch);
+        })) return false;
+    // A checked call can be an earlier operand of a constructor or another
+    // eager expression in a pending member argument. Use the original
+    // argument ancestry to request selection replay. The result is only a
+    // proposal: selection replay still proves the lookup and all operands.
+    for (const auto root : roots) {
+      budget_.Step();
+      const auto input = ArgumentUse(root);
+      if (!input) continue;
+      if (!ancestry) ancestry.emplace(graph_, plan_, budget_,
+          std::span<const std::uint8_t>{}, ReferenceArgumentCalls::kAllMembers,
+          std::span<const SelectionRegion>{}, plan_.phase_selections);
+      if (ancestry->PendingArgumentCall(graph_, plan_, graph_.uses[input->value])) return true;
+    }
+    return false;
   }
   bool ExposesReferencePredicate(std::span<const OpId> roots) {
     // A repaired call may still supply a saved value to a test. Follow the
@@ -2138,7 +2160,10 @@ static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
   bool discover_selections = false;
   const auto before = budget.ActiveBytes();
   {
-    Composition proof(graph, plan, budget, true, transitive, nullptr, false, checked_staged_arguments);
+    std::optional<ReferenceArguments> argument_ancestry;
+    const bool can_discover = plan.phase_prefix_domain == PhasePrefixDomain::kSelection;
+    Composition proof(graph, plan, budget, true, transitive, nullptr, false, checked_staged_arguments,
+        can_discover ? &argument_ancestry : nullptr);
     proof.ReplayReferences(replay_references);
     roots = proof.Build(edges, transitive && !replay_references ? &pending : nullptr);
     // An unsuccessful fallback keeps the earlier located refusal.
@@ -2165,8 +2190,9 @@ static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
       }
       // A checked call can also feed a predicate before its enclosing
       // member argument has any selection to retain.
-      if (!discover_selections && plan.phase_prefix_domain == PhasePrefixDomain::kSelection)
-        discover_selections = proof.ExposesReferencePredicate(roots);
+      if (!discover_selections && can_discover)
+        discover_selections = proof.ExposesReferencePredicate(roots) ||
+            proof.ExposesNestedReferenceSelection(roots, argument_ancestry);
       if (!plan.phase_reference_replays.empty())
         replays = proof.MergeRoots(plan.phase_reference_replays, std::move(replays));
       roots = proof.MergeRoots(plan.checked_compositions, std::move(roots));

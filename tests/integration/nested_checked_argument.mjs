@@ -112,6 +112,72 @@ function observeJoin(create, early, take, fault, replace) {
   return {events, value};
 }
 
+function observeConstruction(factory, {early, ready, select, begin, fault, replace}) {
+  const events = [];
+  const marker = {};
+  const event = (name, value) => {
+    events.push(name);
+    if (name === fault) throw marker;
+    return value;
+  };
+  const owner = {
+    get accept() {
+      return event('outer lookup', function(value) {
+        assert.equal(this, owner);
+        return event('outer call', value);
+      });
+    },
+    skip(item) { return event('skip', item); },
+  };
+  const service = {
+    eligible(item) { assert.equal(this, service); return event('eligible', {enabled: item === 'item'}); },
+    get project() {
+      return event('inner lookup', function(item) {
+        assert.equal(this, service);
+        return event('inner call', item);
+      });
+    },
+  };
+  function Construct(...values) {
+    assert.equal(new.target, Construct);
+    event('construct');
+    this.values = values;
+  }
+  const types = {get Result() { return event('constructor lookup', Construct); }};
+  const hooks = {
+    ready() { return event('ready', ready); },
+    pre() {
+      if (replace) Object.defineProperty(owner, 'accept', {value() { return event('replacement'); }});
+      return event('pre', 'first');
+    },
+    begin() { return event('begin', begin); },
+    get flag() { return event('flag', select); },
+    get otherFlag() { return event('other flag', true); },
+    get value() { return event('value', 'last'); },
+    project(value) { assert.equal(this, hooks); assert.equal(value, service); return event('project', 'inner'); },
+    fail(error) {
+      assert.equal(error, marker);
+      return event('caught');
+    },
+  };
+  const invoke = run => {
+    try {
+      const result = run('item', 'saved');
+      return result instanceof Construct ? result.values : result;
+    } catch (error) {
+      if (error === marker) return 'threw marker';
+      if (error instanceof ReferenceError) return 'threw TDZ';
+      throw error;
+    }
+  };
+  let result;
+  const run = factory(owner, Construct, hooks, types, service, exposed => {
+    if (early) result = invoke(exposed);
+  }, 'fallback');
+  if (!early) result = invoke(run);
+  return {events, result};
+}
+
 function observePredicate(setup, early, take, fault, replace) {
   const trace = [];
   const marker = {};
@@ -266,6 +332,39 @@ try {
           ++comparisons;
         }
       }
+    }
+  }
+  const constructions = [
+    ['checked-receiver-operand', 'C', 'service.project(item)', 'hooks.flag'],
+    ['selected-constructor-operands', 'types.Result', 'service.project(item)', '!!(hooks.flag && hooks.otherFlag)'],
+    ['checked-value-operand', 'C', 'hooks.project(service)', 'hooks.flag'],
+  ];
+  for (const [name, constructor, inner, predicate] of constructions) {
+    const source = `export function factory(owner, C, hooks, types, init, expose, rawFallback) {
+      const fallback = rawFallback;
+      const run = (item, kept) => {
+        if (!hooks.ready(item) || !service.eligible(item).enabled) return owner.skip(item);
+        try {
+          return owner.accept(new ${constructor}(hooks.pre(), hooks.begin() ?? fallback, kept, ${inner},
+            (${predicate}) ? hooks.value : undefined));
+        } catch (error) { return hooks.fail(error); }
+      };
+      expose(run);
+      let service = init;
+      return run;
+    }`;
+    const original = await load(source);
+    for (const opt of [0, 2]) {
+      const actual = await load(published(name, source, opt));
+      const faults = [undefined, 'ready', 'eligible', 'outer lookup', 'constructor lookup', 'pre', 'begin',
+        'inner lookup', 'inner call', 'project', 'flag', 'other flag', 'value', 'construct', 'outer call'];
+      for (const early of [false, true]) for (const ready of [false, true]) for (const select of [false, true])
+        for (const begin of [undefined, null, 'chosen']) for (const fault of faults) for (const replace of [false, true]) {
+          const args = {early, ready, select, begin, fault, replace};
+          assert.deepEqual(observeConstruction(actual, args), observeConstruction(original, args),
+            JSON.stringify([name, opt, args]));
+          ++comparisons;
+        }
     }
   }
   console.log(`${comparisons} checked argument comparisons`);
