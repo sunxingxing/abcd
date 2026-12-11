@@ -264,9 +264,18 @@ class LiteralPath {
   }
   std::uint32_t Position(analysis::OpId id) const { return effects_->position[id.value]; }
   bool ComputedNames() const { return computed_names_; }
-  bool MustFollow(analysis::OpId before, analysis::OpId after) const {
-    return effects_->after[before.value] == after &&
-        effects_->before[after.value] == EffectPredecessor{before};
+  bool MustFollow(analysis::OpId before, analysis::OpId after, LiteralBudget& budget) const {
+    // Both directions must agree at every step. An initialized cell guard
+    // can occupy an event in the original graph but has no source effect.
+    // These mutually unique links give each skipped guard one predecessor.
+    while (const auto next = effects_->after[before.value]) {
+      budget.Step();
+      if (effects_->before[next->value] != EffectPredecessor{before}) return false;
+      if (*next == after) return true;
+      if (!InitializedGuard(*next)) return false;
+      before = *next;
+    }
+    return false;
   }
   bool NativeBefore(analysis::OpId allocation, const analysis::ValueOp& write) const {
     // Candidate only. VerifyNesting independently proves the complete exact
@@ -709,7 +718,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
          !projected_array(*projected[i])) ||
         op.life != analysis::ValueLife::kLive || path.Alias({static_cast<std::uint32_t>(i)}) || path.InitializedGuard({static_cast<std::uint32_t>(i)})) continue;
     if (path.ComputedNames() && !path.Phased() && HasOrderedEffect(op)) {
-      if (depth) Require(previous_effect && path.MustFollow(*previous_effect, id), Error::kFlow);
+      if (depth) Require(previous_effect && path.MustFollow(*previous_effect, id, budget), Error::kFlow);
       previous_effect = id;
     }
     // Every effect folded into native aggregate syntax retains the outer
