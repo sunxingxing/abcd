@@ -114,6 +114,16 @@ store is on an alternate normal arm. Every normal outcome must have the same
 result in that slot, and exit liveness decides whether the original store or
 dependent register copy must survive.
 
+When steps share a literal, the step proof intersects stored primitive values
+over all normal outcomes. A later default can use that value until a write or
+retained binding invalidates its slot. The same liveness pass can keep a
+temporary store as a dependency of the selected result. That temporary cannot
+establish its own final value. If an integer is also used after the pattern,
+the original load and store can survive when the retained accumulator is
+unused until the next Step or Close and the original exit proves the integer.
+The [default tests](../../../tests/integration/array_pattern_default.mjs)
+exercise shared and distinct defaults, gaps, independent uses and exceptions.
+
 Close checks the
 equivalent outcomes for the `return` getter, call and result validation, as
 well as the original throw taking priority. The anchor keeps its original

@@ -77,6 +77,8 @@ struct ScalarSeed {
     abc::RegisterId slot;
   };
   std::optional<ResultTransport> result_transport;
+  // A following Step or Close reads the iterator record, never acc.
+  std::optional<std::size_t> accumulator_end;
 };
 struct PatternMatch {
   explicit PatternMatch(std::pmr::memory_resource* memory)
@@ -876,23 +878,25 @@ class PatternParser {
   }
   void NormalWrites(PatternMatch& match, std::span<const abc::RegisterId> writes) {
     for (const auto reg : writes) {
+      saved_literals_.erase(reg);
       match.normal_writes.insert(reg);
       std::erase(match.normal_bindings, reg);
       std::erase_if(match.live_result_candidates, [&](const auto& entry) { return entry.slot == reg; });
     }
   }
   void RecordResultCopies(PatternMatch& match, std::span<const ArrayStepResultCopy> copies) {
-    const auto first = match.result_copies.size();
-    for (std::size_t index = 0; index < copies.size(); ++index) {
+    // A transfer depends on the last retained definition in this Step.
+    // A direct binding already lives in match.kept.
+    std::pmr::map<abc::RegisterId, std::size_t> definitions(&replay_->memory);
+    for (const auto& copy : copies) {
       MethodTiming::Poll();
-      const auto& copy = copies[index];
       std::optional<std::size_t> source;
       if (copy.source) {
-        const auto prior = copies.first(index);
-        const auto origin = std::ranges::find(prior, *copy.source, &ArrayStepResultCopy::target);
-        if (origin != prior.end()) source = first + (origin - prior.begin());
+        const auto origin = definitions.find(*copy.source);
+        if (origin != definitions.end()) source = origin->second;
       }
-      match.live_result_candidates.push_back({copy.target, match.result_copies.size()});
+      if (!copy.temporary) match.live_result_candidates.push_back({copy.target, match.result_copies.size()});
+      definitions.insert_or_assign(copy.target, match.result_copies.size());
       match.result_copies.push_back({copy.instruction, source});
     }
   }
@@ -1237,6 +1241,11 @@ class PatternParser {
               [&](auto slot, auto origin) {
                 return !aliases.Invalidated(slot) && !aliases.Invalidated(origin) &&
                     replay_->Flow(body_, frame_, names_.header.profile).SameEntryValue(begin_, slot, origin);
+              },
+              [&](auto slot) -> std::optional<analysis::PatternDefault> {
+                const auto found = saved_literals_.find(slot);
+                if (found == saved_literals_.end() || aliases.Retained(slot)) return {};
+                return found->second;
               }},
           replay_->memory.Available());
     };
@@ -1260,6 +1269,10 @@ class PatternParser {
     match.steps.back().fallback = proof->fallback;
     while (match.scalar_seeds.size() > first_seed && match.scalar_seeds.back().store >= end)
       match.scalar_seeds.pop_back();
+    if (next_step || end == context_end) {
+      for (auto& seed : std::span(match.scalar_seeds).subspan(first_seed))
+        seed.accumulator_end = end;
+    }
     if (reload && proof->accumulator_value && reload->first < end && proof->binding &&
         body_.instructions[*proof->binding].decoded.opcode == Opcode::kSTA_V8 &&
         reload->second == BindingOperand(body_.instructions[*proof->binding])) {
@@ -1271,6 +1284,7 @@ class PatternParser {
     }
     for (const auto reg : proof->removed_writes) Use(reg);
     NormalWrites(match, proof->normal_writes);
+    for (const auto& [slot, literal] : proof->saved_literals) saved_literals_.insert_or_assign(slot, literal);
     // The context catch is shared by every step. It may only rely on
     // a snapshot fact common to all of their original exceptional exits.
     RecordStepExits(*proof,match.steps.size()==1);
@@ -1376,6 +1390,7 @@ class PatternParser {
   std::pmr::set<abc::RegisterId> retained_writes_;
   std::pmr::vector<abc::RegisterId> target_done_;
   std::optional<abc::RegisterId> initialized_undefined_;
+  std::map<abc::RegisterId, analysis::PatternDefault> saved_literals_;
   std::optional<std::size_t> throwing_binding_;
   std::vector<std::size_t> binding_sites_;
   bool has_target_preparation_throw_ = false;
@@ -1659,6 +1674,11 @@ void RestoreLiveScalarSeeds(const abc::MethodBody& body, const abc::FrameLayout&
   std::ranges::sort(accesses, {}, &RegisterRange::first);
   std::ranges::sort(match.kept);
   const auto kept_count = match.kept.size();
+  std::pmr::vector<std::size_t> accumulator_uses(match.scalar_seeds.get_allocator().resource());
+  for (const auto at : match.kept) {
+    const auto& decoded = body.instructions[at].decoded;
+    if (decoded.accumulator_read || decoded.accumulator_write) accumulator_uses.push_back(at);
+  }
   std::ranges::sort(match.scalar_seeds, [](const auto& a, const auto& b) {
     return a.slot != b.slot ? a.slot < b.slot : a.store > b.store;
   });
@@ -1669,7 +1689,7 @@ void RestoreLiveScalarSeeds(const abc::MethodBody& body, const abc::FrameLayout&
     MethodTiming::Poll();
     if (previous == seed.slot) continue;
     previous = seed.slot;
-    if (!seed.result_transport) continue;
+    if (!seed.result_transport && !seed.accumulator_end) continue;
     const auto slot = match.RegisterIndex(seed.slot);
     auto& live = remaining[slot / kLiveWordBits];
     if (!(live & LiveBit(slot))) continue;
@@ -1678,13 +1698,20 @@ void RestoreLiveScalarSeeds(const abc::MethodBody& body, const abc::FrameLayout&
       accessed_end = std::max(accessed_end, access++->end);
     }
     if (seed.slot.value < accessed_end) continue;
-    const auto save = seed.result_transport->save;
-    const auto reload = seed.result_transport->reload;
     const auto kept = std::span(match.kept).first(kept_count);
-    const auto next = std::ranges::upper_bound(kept, save);
-    if (next != kept.end() && *next < reload) continue;
+    if (seed.result_transport) {
+      const auto next = std::ranges::upper_bound(kept, seed.result_transport->save);
+      if (next != kept.end() && *next < seed.result_transport->reload) continue;
+    } else {
+      // The selected result is already in storage. No surviving operation
+      // may consume the old accumulator or replace the literal before Store.
+      const auto next = std::ranges::lower_bound(accumulator_uses, seed.load);
+      if (next != accumulator_uses.end() && *next < *seed.accumulator_end) continue;
+    }
     if (!topology.IntegerAt(match.continuation.value_or(match.end), seed.slot, seed.value)) continue;
-    match.kept.insert(match.kept.end(), {save, seed.load, seed.store, reload});
+    if (seed.result_transport)
+      match.kept.insert(match.kept.end(), {seed.result_transport->save, seed.result_transport->reload});
+    match.kept.insert(match.kept.end(), {seed.load, seed.store});
     live &= ~LiveBit(slot);
   }
 }

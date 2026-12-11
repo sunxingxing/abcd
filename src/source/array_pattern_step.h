@@ -35,6 +35,9 @@ struct ArrayStepInput {
   bool nested_binding = false;
   // A copy across a join can still restore its incoming version.
   std::function<bool(abc::RegisterId, abc::RegisterId)> same_entry = {};
+  // Primitive definitions established on every normal route of an earlier
+  // step and still available at this entry.
+  std::function<std::optional<analysis::PatternDefault>(abc::RegisterId)> saved_literal = {};
 };
 
 struct ArrayStepResultCopy {
@@ -42,6 +45,9 @@ struct ArrayStepResultCopy {
   abc::RegisterId target;
   // An absent register denotes an original accumulator store of the step result.
   std::optional<abc::RegisterId> source;
+  // Only a dependency of a later copy. The original final value of this
+  // register may differ, so it cannot discharge exit liveness itself.
+  bool temporary = false;
 };
 struct ArrayStepProof {
   // One existing StoreAccumulator site, when the step itself binds the value.
@@ -51,6 +57,11 @@ struct ArrayStepProof {
   // Each retained transport receives the exact step value from the accumulator,
   // the direct binding or an earlier transport in physical instruction order.
   std::vector<ArrayStepResultCopy> result_copies;
+  struct SavedLiteral {
+    abc::RegisterId slot;
+    analysis::PatternDefault value;
+  };
+  std::vector<SavedLiteral> saved_literals;
   std::vector<abc::RegisterId> removed_writes;
   std::vector<abc::RegisterId> normal_writes;
   // The enclosing handler must read one of these values before any close.
