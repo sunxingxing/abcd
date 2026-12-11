@@ -1,20 +1,6 @@
 # Captured prefix updates in call arguments
 
-## Original refusal evidence
-
-ThemeManager record 4375799 in `samples/big.abc` originally refused method
-4377434, PC 324: CallPlanError4 / CallReferenceError::kNotInline, property Op92,
-call Op113, root placement with TemporaryReason::kEffectSnapshot. Its original
-instructions show the member read at PC272 followed by a lexical-cell load and
-hole guard, INC at PC293, another guarded cell load before STLEXVAR at PC305,
-argument additions and the explicit-receiver call at PC324. These observations
-locate the issue; no production rule may dispatch on those PCs or names.
-
-Standalone conditional-values/family inspection of this method fails earlier
-at PC202 because it lacks the actual enclosing occurrence context. Those probe
-failures are not evidence that record-context preparation regressed. The
-record route is authoritative; the original refusal below has since advanced. Evidence is retained under
-`build/review/codex-big-object-accessors/call324-*` and `flow-batch/`.
+## Independent reproduction
 
 A small independent program now reproduces the same typed receiver refusal:
 `tests/fixtures/isa/captured_prefix_arguments/source.js`. It returns closures
@@ -24,7 +10,7 @@ initializers are needed to reproduce the call-planning gap.
 
 The manifest pins compiler SHA, commands, source/ABC hashes and exact refusal
 for default/O0 ABC24 and API12/default/O0 ABC12.0.2. They are distinct explicit
-profiles, not a claim of byte-for-byte equivalence to big.abc's 12.0.6 profile.
+profiles.
 The original four refusals are archived as prior_refusal. Current regressions
 require successful emitted source for all four profiles.
 
@@ -84,8 +70,3 @@ The emitted update uses a private temporary for ToNumeric and prefix update,
 then assigns its result back to the captured binding within the call argument.
 This preserves getter-before-read, conversion callbacks, commit visibility and
 Number/BigInt behavior in the oracle. It does not assert Ark execution equivalence.
-
-The targeted big record now advances past PC324 to FunctionTreeError9 /
-TreeSemanticError5 / obligation10: the explicit descriptor-object operand gate.
-The second twelve records remain 7 complete, with those seven sources byte equal
-to flow-batch and the other four refusals unchanged. Full big/RSS remains paused.

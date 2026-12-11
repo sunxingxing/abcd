@@ -63,8 +63,7 @@ address-space cap, not whole-engine or concurrent full-corpus compliance.
 ## Remaining Goal
 
 No source emitter or sample file was changed. No source coverage increase is
-claimed and no redundant full-corpus source scan was run; the latest source
-probe remains `tests/corpus/source-block-loops.json`. No complete application
+claimed and no redundant full-corpus source scan was run. No complete application
 record source file has been recovered. Exact cell lifetimes/value recovery,
 source declarations and Hole-check semantics, function wrappers, record output,
 the bounded asynchronous service and end-to-end validation remain incomplete.

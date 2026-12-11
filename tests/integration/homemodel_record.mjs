@@ -9,7 +9,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 import {verifyHomeModel} from './homemodel_observation.mjs';
 const [tool, root] = process.argv.slice(2);
-const identity = JSON.parse(readFileSync(new URL('../corpus/abc-index.json', import.meta.url))).entries.find(row =>
+const identity = JSON.parse(readFileSync(new URL('../corpus/paired-index.json', import.meta.url))).entries.find(row =>
   row.corpus_id === 'paired' && row.relative_path === 'Immersive/modules.abc');
 const input = readFileSync(join(root, 'modules.abc'));
 assert.ok(identity);assert.equal(input.length,identity.size);

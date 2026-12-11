@@ -32,9 +32,3 @@ intervening instructions. `record_constructor_source_test` runs the emitted
 record with a hilog test module and checks the exported instance, fields,
 method lengths, receiver identity, and all four call argument lists. This is
 evidence for this record, not complete coverage of every CALLTHIS form.
-
-The preceding full method-body probe processed 900 paths, 402 dynamic and
-498 cached static, with zero file failures and 176,762,880-byte peak RSS.
-It still admitted 1,500,536 of 5,486,254 method bodies. That run preceded
-record-entry constructor integration and does not prove full record output
-or the process-memory limit for every possible output path.

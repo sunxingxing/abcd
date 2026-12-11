@@ -14,7 +14,7 @@ C++20 项目，目标是从动态 ABC 恢复语义可信的 JS/TS/ArkTS，并为
 分别输出文件。参考版本固定为官方 `OpenHarmony-v7.0-Release`，旧版 ABC 仍在范围内。
 
 **当前已有受证明的局部源码输出，但尚不能完整反编译动态语料。**
-读取、分类、元数据索引、方法体解码、普通控制流及异常派发映射已覆盖本地动态语料；
+支持动态 ABC 的读取、分类、元数据索引、方法体解码、普通控制流及异常派发映射。
 record 结构和部分函数体可输出源码。解码、方法体源码准入与整个 record 的行为等价
 是不同验收层级，不能互相替代。
 
@@ -86,7 +86,7 @@ Windows 支持含中文的输入文件、输入目录和输出目录。PowerShel
 
 ```bash
 python3 tools/artifacts.py build release -- -G Ninja -DBUILD_TESTING=OFF
-python3 tools/artifacts.py decompile samples/big.abc big-run -- --workers 8
+python3 tools/artifacts.py decompile "$INPUT_ABC" export-run -- --workers 8
 python3 tools/artifacts.py clean
 ```
 
@@ -119,8 +119,8 @@ O0 和 O2 字节码做行为对照，验证范围见 [源码恢复状态](docs/d
 加载器，移动后的本地文件路径不会自动成为描述符。
 
 对于未限定部署模块和 bundle 的 normalized OHMURL，源码显示其包路径或原生库名。
-例如 `@normalized:N&&&@alipay/antcube/Index&1.0.260312161853` 显示为
-`@alipay/antcube/Index`。该路径来自编译后的模块请求，原项目的别名、相对路径写法
+例如 `@normalized:N&&&@scope/pkg/Index&1` 显示为
+`@scope/pkg/Index`。该路径来自编译后的模块请求，原项目的别名、相对路径写法
 和依赖锁定信息可能需要原工程配置才能确定。调试元数据保留原始静态请求。
 同一模块的不同静态请求如会缩写成相同路径则保留原文。
 
@@ -228,13 +228,12 @@ ctest --preset source-regression
 
 ```sh
 build/release/abc_scan tests/corpus/abc-index.json \
-  batch /Users/sun/abcd/samples/abc \
-  paired /Users/sun/abcd/samples/abc_with_code
+  batch "$INPUT_ROOT" \
+  paired "$PAIRED_ROOT"
 ```
 
-实际语料目录为 `~/sample/`，不是 `~/samples/`。扫描器只读取 ABC，不读取配套源码。
-首次扫描分类并写入清单；之后流式重算文件指纹，复用相同 SHA-256、检测规则版本
-的结果。静态 ABC 的证据已写入 [abc-index.json](tests/corpus/abc-index.json)。
+将 `INPUT_ROOT`、`PAIRED_ROOT` 设为本地输入目录。扫描器只读取 ABC。分类清单
+保存在本机，按内容指纹和检测规则版本复用结果，不进入版本库。
 未知、损坏和静态分类分开记录，不以解析失败推断静态。
 
 选中的 corpus ID 会以当前目录快照替换，其他 ID 的记录保留；路径更新、内容变化、
@@ -249,8 +248,8 @@ Linux CLI 使用 1,500,000,000 字节的虚拟地址空间上限，并报告峰�
 
 ```sh
 build/release/abc_index tests/corpus/abc-index.json \
-  batch /Users/sun/abcd/samples/abc \
-  paired /Users/sun/abcd/samples/abc_with_code
+  batch "$INPUT_ROOT" \
+  paired "$PAIRED_ROOT"
 ```
 
 索引器核对清单中的文件哈希及检测规则版本，直接跳过已确认的静态文件；内容变化
@@ -265,9 +264,9 @@ build/release/abc_index tests/corpus/abc-index.json \
 
 ```sh
 build/release/abc_decode tests/corpus/abc-index.json \
-  batch /Users/sun/abcd/samples/abc paired /Users/sun/abcd/samples/abc_with_code
+  batch "$INPUT_ROOT" paired "$PAIRED_ROOT"
 build/release/abc_flow tests/corpus/abc-index.json \
-  batch /Users/sun/abcd/samples/abc paired /Users/sun/abcd/samples/abc_with_code
+  batch "$INPUT_ROOT" paired "$PAIRED_ROOT"
 ```
 
 解码保留强类型操作数、原始数值位模式、分支目标以及有序异常范围与处理器。
@@ -284,7 +283,7 @@ macOS 和 Windows 通过检查点读取进程峰值，发现超限后停止。�
 
 ```sh
 build/release/abc_exceptions tests/corpus/abc-index.json \
-  batch /Users/sun/abcd/samples/abc paired /Users/sun/abcd/samples/abc_with_code
+  batch "$INPUT_ROOT" paired "$PAIRED_ROOT"
 ```
 
 该阶段按固定版本动态解释器的规则，选择文件顺序中第一个覆盖当前 PC 且有 catch
@@ -299,7 +298,7 @@ build/release/abc_exceptions tests/corpus/abc-index.json \
 
 ```sh
 build/release/abc_references tests/corpus/abc-index.json \
-  batch /Users/sun/abcd/samples/abc paired /Users/sun/abcd/samples/abc_with_code
+  batch "$INPUT_ROOT" paired "$PAIRED_ROOT"
 ```
 
 该阶段在方法解码、普通图和异常派发验证后，按实体角色和池索引去重解析引用，
@@ -313,7 +312,7 @@ build/release/abc_references tests/corpus/abc-index.json \
 
 ```sh
 build/release/abc_modules tests/corpus/abc-index.json \
-  batch /Users/sun/abcd/samples/abc paired /Users/sun/abcd/samples/abc_with_code
+  batch "$INPUT_ROOT" paired "$PAIRED_ROOT"
 ```
 
 该工具只运行字段、封装和模块元数据检查，不重复方法体分析。merged 文件按运行时
@@ -347,19 +346,9 @@ ASan 需要巨大的虚拟 shadow 映射，因此该配置验证库和扫描工�
 
 - [项目规则](AGENTS.md)
 - [总体设计](docs/superpowers/specs/2026-09-22-abc-decompiler-design.md)
-- [语料分类验证记录](docs/validation/2026-09-22-corpus-ingestion.md)
-- [Record 索引验证记录](docs/validation/2026-09-22-record-index.md)：402 个动态文件，
-  281,067 个 record、5,486,254 个方法；索引阶段峰值 RSS 约 151MB。
-- [方法解码验证记录](docs/validation/2026-09-22-method-decode.md)
-- [普通控制流验证记录](docs/validation/2026-09-22-normal-flow.md)：全部动态方法通过
-  编码与普通构图验证，尚不代表源码语义正确。
-- [异常派发验证记录](docs/validation/2026-09-22-exception-dispatch.md)：所有动态方法
-  通过派发映射及处理器基本块边界检查，峰值 RSS 约 150 MB。
-- [直接引用验证记录](docs/validation/2026-09-22-direct-references.md)：全部动态方法
-  通过引用范围及直接字符串/字面量解析检查，峰值 RSS 150,278,144 字节。
-- [构造调用源码验证](docs/design/constructor-calls.md)：最新 900 文件探测中，402 个动态
-  ABC 的 5,486,254 个方法有 1,500,536 个方法体准入源码输出；498 个已分类静态文件
-  跳过，报告峰值 RSS 178,135,040 字节。该数字不代表完整 record 数或行为等价。
+- [输入分类和本地回归](tests/corpus/README.md)
+- [源码恢复状态](docs/design/source-recovery/status.md)
+- [构造调用源码验证](docs/design/constructor-calls.md)
 - 当前未过关：实例字段、全局声明、完整源码签名与函数体整合；精确异常状态、一般
   控制流结构化、历史版本源码语义和默认有界异步并行懒加载方法调度器也未完成。
   ISA 按上游 group 顺序推进；`constant object loaders` 已有类型化语义，但只有经证明

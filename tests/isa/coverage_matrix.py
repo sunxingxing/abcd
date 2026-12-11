@@ -102,11 +102,11 @@ def inputs(root):
     cfg = json.loads((root / 'tests/corpus/source-cohorts.json').read_text())
     cohort = next(c for c in cfg['cohorts'] if c['id'] == 'harmony-exploration-2026-10-12')
     for i, item in enumerate(cohort['inputs']):
-        yield 'exploration', f'o{i}', pathlib.Path(cfg['roots'][cohort['root']]) / item['path']
+        yield 'exploration', f'o{i}', root / cfg['roots'][cohort['root']] / item['path']
     for group, base in [('paired', root / 'samples/abc_with_code'), ('fixtures', root / 'tests')]:
         for i, path in enumerate(sorted(base.rglob('*.abc'))):
             # User-owned large input is explicitly outside this measurement.
-            if path == root / 'tests/samples/big.abc':
+            if (root / 'tests/samples') in path.parents:
                 continue
             yield group, str(i), path
 

@@ -62,7 +62,7 @@ Files: `include/abcd/corpus/scan.h`, `src/corpus/scan.cc`,
 - [x] Lock a sibling lock file, bound manifest input size, and write to a unique
   sibling temporary file; flush and rename atomically. Never modify corpus ABCs.
   Preserve entries from other corpus roots when updating one root.
-- [x] Run the actual 900-file corpus twice; second run must rehash bytes but
+- [x] Run the configured corpus twice; second run must rehash bytes but
   reuse classification. Persist classifications, report every category separately,
   and record peak RSS under 1,000,000,000 bytes. This measurement covers scanning
   only, not future full decompilation. Review and commit.
@@ -70,8 +70,7 @@ Files: `include/abcd/corpus/scan.h`, `src/corpus/scan.cc`,
 ## Remaining Objective
 
 Tasks 1 and 2 are implemented and reviewed. Actual artifact/test evidence is in
-`docs/validation/2026-09-22-corpus-ingestion.md`; the committed manifest contains
-all 900 files. Scanner, JSON schema validation and file fingerprinting were split
+`docs/validation/2026-09-22-corpus-ingestion.md`. Scanner, JSON schema validation and file fingerprinting were split
 into focused modules. Atomic replacement distinguishes post-commit durability
 failure from pre-commit failure; it does not promise rollback after rename.
 

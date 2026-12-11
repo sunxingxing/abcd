@@ -12,16 +12,6 @@ admit any new function or record source.
   iterator, private-property, register-effect, SSA, value-flow and source
   refusal tests passed. Invalid widths/kinds/counts and frame boundaries are
   covered by negative tests.
-- Full source-body probe over 900 paths: 402 dynamic, 498 hash-verified static
-  skips, zero failures; 5,486,254 methods decoded. Ready 1,500,536,
-  rejected 3,985,718; 261,735,459 output bytes sent to the counting sink.
-  Ready + rejected and the obstacle histogram both reconcile to the method
-  total. These are body-admission counts, not whole-record source or behavior
-  equivalence.
-- The probe reported 176,902,144 bytes peak process RSS. External
-  `/usr/bin/time` measured 172,756 KiB peak RSS and 114.19 seconds elapsed.
-  Its 1,000,000,000-byte address-space cap remained enabled. No child workers
-  were used. This is not a complete end-to-end decompilation memory proof.
 
 The optimized probe used `build/decode-release` with `-Wall -Wextra` but not
 `-Werror`. The existing Release build fails under `-Werror` on unrelated

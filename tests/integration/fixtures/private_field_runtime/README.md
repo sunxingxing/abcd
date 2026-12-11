@@ -18,11 +18,7 @@ returns false for the descendant brand check, and updates the private value afte
 The supplied binary represents the previewer SDK. The locked OpenHarmony
 VM revision remains a separate runtime oracle.
 
-On a checkout with the repository sample, add
-`--queue samples/abc/dynamic/d5b949ccc77d1fd9fd02e5e1cad0507c.abc`.
-This runs only the requested `&yocto-queue/index&1.2.2` module, which has zero
-module requests. It obtains the default export and runs `queue.js` against it.
-With a separately compiled equivalent merged module, pass its ABC to `--queue`
+For an independently compiled merged module, pass its ABC to `--queue`
 and its record name to `--record`. The trace checks initial symbol data and
 descriptors, subclass `clear()` dispatch during construction, queue operations,
 and the method/iterator prototypes of the ordinary methods that start generators.

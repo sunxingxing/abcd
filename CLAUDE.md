@@ -57,7 +57,7 @@ They all take the same arguments, a manifest followed by labelled corpus roots:
 
 ```sh
 build/release/abc_scan tests/corpus/abc-index.json \
-  batch samples/abc paired samples/abc_with_code
+  batch "$INPUT_ROOT" paired samples/abc_with_code
 ```
 
 `abc_scan` classifies files and writes the manifest. The other tools (`abc_index`,
@@ -120,9 +120,7 @@ must follow `docs/design/method-tasks.md`.
 
 - `references/openharmony/...` are pinned upstream submodules, used read-only as the
   authority for format and interpreter semantics.
-- `samples/` is gitignored local corpus data: `abc/` (batch, roughly 900 files, includes
-  static), `abc_with_code/` (paired with source), and `applications_app_samples/` (DevEco
-  builds). Never modify input ABCs. Paired source is only for evaluation and must never reach
+- Keep local inputs outside version control. Never modify input ABCs. Paired source is only for evaluation and must never reach
   the engine.
 - `tests/support` and `tests/tools` are test-only helpers. Production code (`src/`,
   `include/`, `tools/`) must not depend on them.

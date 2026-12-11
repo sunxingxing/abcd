@@ -16,5 +16,4 @@ values, falsy results, getter/call faults, receiver identity and late callee
 mutation. It observes the final property read only after successful invocation.
 Mutants read that property too early or substitute truthiness for nullishness.
 Passing the O0 refusal is not recovery; the Node observations are not Ark/device
-execution. This fixture mirrors the semantic issue in big method 4047196 without
-using its name, offsets, instruction layout or register choices as engine rules.
+execution.

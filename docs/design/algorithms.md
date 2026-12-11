@@ -18,7 +18,7 @@
 以 I 条指令、B 条原及合成分支计，时间 O(I+B log I)，额外宽度缓冲
 O(I)，输入目标继续二分复用原指令排序。固定 SDK 几何回归有
 70、127、241、469、925 条指令与 1、2、4、8、16 处宽度变化。
-[回归及真实记录](source-recovery/status.md)。
+[源码恢复状态](source-recovery/status.md)。
 
 ### 异常相位 SSA 的图复用（2026-12-01）
 
@@ -52,7 +52,7 @@ O((S+F) log(S+1)+S log(L+1))，索引及结果附加空间 O(S+F+S log(L+1))。
 
 O0 分支夹具在 0、200、201、400、800 条前置空指令下始终有 43 个合格状态，
 含既有控制重放预扣的 work 分别为 42,981,202、86,735,754、86,935,661、
-137,042,970、240,446,994。源码行为和真实记录验证见 [状态记录](source-recovery/status.md)。
+137,042,970、240,446,994。当前验证范围见[状态记录](source-recovery/status.md)。
 
 ### 异常模块入口的捕获初始化（2026-11-14）
 
@@ -123,7 +123,6 @@ ReceiverSnapshots 复用实例字段接收者分析。SSA 的公共复制/phi �
 既有 SSA 身份和初始化证明之外，操作、块、边、单元和读写的扫描为线性，
 另有每条独立绑定需求对应的对数查询。候选读取存在时使用 O(操作数 + 块数 +
 单元数) 暂存空间，不逐用点遍历复制链或 CFG。
-
 
 本专项设计落实根目录 [AGENTS.md](../../AGENTS.md) 的算法、类型、性能与测试规则。
 属于方案审阅内容，尚未实现或测量。
@@ -221,7 +220,6 @@ SourceEffects::Ordering负责效果分类；分配身份、读写及scope/loop u
 所有事实及索引均有工作/内存预算，耗尽显式失败。原图节点不因槽数扩张。
 200/201/400/800槽、反向编号、竞争来源、循环和精确预算的测量见
 [call-references.md](source-recovery/call-references.md)末节。这些局部预算不是全进程RSS。
-
 
 ### 条件构造的依赖就绪与独立覆盖（2026-11-13）
 
@@ -1537,7 +1535,6 @@ self-review regression alternating two entities with the same growing long
 text found 42526/43545/164838 work before content interning. The final fixture
 keeps this case so entity-only deduplication cannot pass the scaling assertion.
 
-
 Native anonymous-default syntax uses the already-checked sole default export
 slot; there is at most one candidate per record because public export names are
 unique. Inventory/declaration selection is O(A+S+M), for alias rows, root
@@ -1656,7 +1653,6 @@ dependency. Three-profile decoded fixtures exercise 1/2/200/201/402 compositions
 402 evaluation work remains below three times 201. This is bounded work-counter
 evidence, not physical RSS or latency measurement.
 
-
 ### Conditional primitive normal-result facts (2026-10-04)
 
 The existing finite-height sparse value solver stores one typed normal-result
@@ -1674,7 +1670,6 @@ producer list. Source fixtures include 200/201/402 phi dimensions and bounded
 work tests. These are correctness/accounting evidence, not RSS or latency
 measurements; full corpus/RSS/benchmarks remain paused. Provenance and coverage
 are recorded in source-recovery/numeric-facts.md.
-
 
 ### Joint phased call selections and ancestor references (2026-10-04)
 
@@ -1720,7 +1715,6 @@ exact verifier work admission, one-step-short failure, and zero-byte refusal.
 These are bounded regression/work-accounting checks; paused benchmarks,
 full-corpus peak RSS and aggregate process-memory validation have not resumed.
 
-
 ### All-path inert phi-expression tails (2026-10-04, rules 88)
 
 IndexPhiExpressionInputs consumes freshly checked PhiCopies and checked native
@@ -1757,7 +1751,6 @@ foreign debugger effects, repeated observations, intervening copies and
 1/200/201/402-block chains. Joint member-call evaluation work at
 50/100/200/201 arguments is 574601/1133946/2252576/2263762; geometric checks pass.
 These checks do not claim latency or full-process RSS; those remain paused.
-
 
 ### Read-only phi/copy identities and observation projection (2026-10-04, rules 89)
 
@@ -1823,7 +1816,6 @@ covers three profiles and 435 cases. Recorded evaluation work at 50/100/200/201
 arguments is 625937/1234982/2453012/2465192, with geometric checks and exact quota
 negative cases. These are scoped work-accounting checks, not whole-pipeline
 latency, allocation measurements or full-process RSS; those checks remain paused.
-
 
 ### Module phi-expression admission (2026-10-04, rules 90)
 
@@ -1916,7 +1908,6 @@ tests separately cover receiver/effects/errors. Scaling assertions compare
 charged work across the geometric cases; physical memory and full-corpus
 benchmarks remain paused.
 
-
 ### Native callable tail completion (2026-10-04, rules 100)
 
 The shared syntax projection inspects only the last direct child of the actual
@@ -1947,7 +1938,6 @@ No dependency or external implementation is added. Tests cover six native
 callable kinds, retained effects/control/finalizers, asynchronous job order and
 queued iterator requests; actual paired HomeModel verifies source style and
 observable callback behavior independently.
-
 
 ### Constructor receiver tail completion (2026-10-04, rules 103)
 
@@ -2130,7 +2120,6 @@ exceptions, opaque fallback sequences and outside value calls. Actual decoded
 HotListItemView and retained-selection methods receive separate paired behavior
 and source-style checks; fixtures are not decoded-body publication evidence.
 
-
 ## Ordered reference formation in nullish syntax (rule 107)
 
 The existing ECMA-262 2024 assignment/sequence semantics supply the transfer:
@@ -2211,7 +2200,6 @@ benchmarks or all-record behavior/style acceptance. The older remaining-gap
 lists above describe their historical rule boundaries; optional call leaves
 have since been delivered and this rule covers their member spines.
 
-
 ## Conditional statement roots in shared decisions (rules 108)
 
 The existing ControlDecision ownership determines the original predicate path,
@@ -2235,7 +2223,6 @@ are representation capacity bounds, not VM constants or acceptance thresholds.
 Decoded 200/201/402 fixtures exercise geometric work through the existing
 counters. They do not constitute process RSS, a timing benchmark, full-corpus
 validation, or completion of the pending fields/signatures/body gate.
-
 
 ### Shared exact-import identity projection (2026-10-05, rules 113)
 
@@ -2261,7 +2248,6 @@ and work remain in the existing grants and plan reports. Three-profile exact
 and simplified 200/201/402 copy variants check evaluation-work scaling; existing
 phi tests retain 200/201/4096 identity and actual parallel-copy cases. These
 scoped checks do not measure physical RSS or full-corpus latency.
-
 
 ### Closed initializer values (2026-10-05, rules 114)
 
@@ -2318,7 +2304,6 @@ self-maintained Kahn/effect-order implementation documented in this file.
 Three-profile decoded 1/200/201/402 cases and 769 independent JS observations
 check count/order, aliases, exceptions and descriptors; this is targeted
 semantic/work-growth evidence, not a physical RSS or full-corpus measurement.
-
 
 ## Private binding initialization syntax (source rules 154/155/156/157)
 
@@ -2970,7 +2955,6 @@ effects still use the documented legacy initialization adapter. Layout/scaling,
 shared-analysis budget and independent source behavior tests cover the migrated
 reference-order decisions without claiming process RSS or whole-phase completion.
 
-
 ### Shared projected expression facts (rules186)
 
 AnalyzeExpressions computes result-binding, normal-store and composed evaluation
@@ -2988,7 +2972,6 @@ one fact still computes the combined result: this is a consistency tradeoff, not
 a claimed overall latency or memory improvement. Existing exact/short quota and
 200/201/geometric tests cover the changed accounting. No new algorithm dependency,
 external implementation or license is introduced; full-process RSS remains paused.
-
 
 ### Read-origin coverage for constant propagation (rules187)
 
@@ -3010,7 +2993,6 @@ is used. Independent tiny forward-dataflow tests check coverage, and source test
 retain 200/201/geometric and arena-remapping checks. Whole-process RSS is not
 claimed by these bounded checks.
 
-
 ### Shared coverage adapter for aliases (rules188)
 
 Constants and Aliases use one AnalyzeBindingReadCoverage implementation. Besides
@@ -3028,7 +3010,6 @@ exclusions. No producer is replayed. No dependency or external implementation is
 added. Geometric copy chains, arena/symbol/scope remapping, independent behavior
 and existing exact/short budgets remain gates; extra analysis costs are charged,
 and no latency/RSS improvement is claimed.
-
 
 ### Snapshot read coverage and batch application (rules189)
 
@@ -3053,7 +3034,6 @@ No dependency/external algorithm is added and no net speed or RSS improvement is
 claimed. Independent source execution, repeated-work mutants, exact/short quotas
 and 200/201/geometric cases remain validation obligations.
 
-
 ### Alias reference queries from semantic events (rules190)
 
 Alias name/lifetime queries now iterate R current FlowReference events rather
@@ -3066,7 +3046,6 @@ only until the local pass returns; RunPass invalidates its owner on commit.
 Costs remain charged to the existing budget. Composition and name-shadow
 counterexamples, layout permutations and 200/201/400/800 remain validation gates;
 this is a shared-fact migration, not a claim of whole-corpus speed or completion.
-
 
 ### Initialization bootstrap and completion adjacency (rules191)
 
@@ -3098,7 +3077,6 @@ Scratch still uses RecoveryScratch. No budget is increased or refunded. Fresh
 and reused graph equivalence plus existing exact/short quotas check the contract;
 no net latency or process-RSS improvement is claimed.
 
-
 ### Universal next observation for source motion (rules195)
 
 AnalyzeFlowMotion is an original repository implementation of backward universal
@@ -3125,7 +3103,6 @@ mixed normal/throw/resume edges. Separate chain and cycle families check
 200/201/400/800/1600 scaling, exact budget and one-unit-short behavior. The
 production solver is iterative; the deliberately small oracle is test-only.
 
-
 ### Bidirectional observation pairing (rules196)
 
 The rules195 solver now runs over both adjacency directions using the same
@@ -3145,7 +3122,6 @@ the second output vector is explicitly charged. The independent 4,096 graph
 oracle now enumerates reverse reachable histories too, with entry as the boundary.
 Linear/cyclic geometric families and exact/short budgets cover both results.
 
-
 ### Immutable loop declaration proposals (rules197)
 
 PlanLoopDeclarations applies the ECMAScript ForDeclaration grammar to already
@@ -3160,7 +3136,6 @@ Planning takes const references and commit consumes only the completed delta.
 A second plan on the applied state is empty. Multi-loop/reversed-order tests
 cover 1/200/201/400/800 loops with exact and short resource/work budgets. This
 is a grammar projection split, not a convergence proof for the whole pipeline.
-
 
 ### Compound copy results and retention dependencies (rules198)
 
@@ -3179,7 +3154,6 @@ source identity is independent of writable destination identity. This follows
 the language's normal completion and declarative-binding semantics; calls,
 throw paths and capture activation remain represented in existing shared facts.
 
-
 ### Expression value-use transport (rules199)
 
 The existing source-side flow builder transports a typed value-use fact along
@@ -3190,7 +3164,6 @@ remain unmodeled. Buffer reuse resets all facts, and effect refinement leaves
 value use unchanged. Sequence-right elision queries this fact in constant time
 per candidate and batches edits. No new ancestor scans or iterative whole-tree
 fixed-point rounds are added.
-
 
 ### Complete interference graph and storage-group contraction (rules220)
 
@@ -3224,7 +3197,6 @@ whole group. Independent dense tiny graphs, non-affinity conflict counterexample
 source/symbol reversal and 200/201/geometric chain work checks verify the contracts;
 no 200-item production cutoff or repeated per-binding CFG walk is added.
 
-
 ### Native lexical initializer projection (rules221)
 
 The existing source-side semantic adapter now publishes a lexical initializer's
@@ -3245,7 +3217,6 @@ new arrays/events and loops use the same byte/work budgets. Tests at
 0/1/200/201/400/800 statements check geometric work (<3 for doubling) and typed
 resource failure. These tests are not process peak-RSS or performance benchmarks;
 the paused full-process RSS and corpus gates remain paused.
-
 
 ### Initialization binding dependencies (rules222)
 
@@ -3278,7 +3249,6 @@ never selects a quadratic fallback at 200. Chain tests exercise 200/201/400/800
 bindings, growth and exact/short budgets, with source execution covering retained
 RHS effects, TDZ failures, overwrites and repeated loop effects. See status.md for
 measured verification and record acceptance scope.
-
 
 ### Typed write-site dead-definition deltas (rules223)
 
@@ -3342,7 +3312,6 @@ loop grammar clearing is exercised at 1/200/201/400/800 without a quadratic fall
 These are bounded semantic/cost tests; full-process RSS and broad corpus remain
 paused. See status.md for measured verification and record scope.
 
-
 ### Recovered source region publication (rules225)
 
 This uses the standard lexical-tree DFS ancestry interval index already built by
@@ -3368,7 +3337,6 @@ Forward/reverse identities and 200/201/400/800 cases check indexed membership,
 with missing facts, invalid IDs, budget exhaustion and stale-capacity clearing.
 Existing source semantic/cost cases remain the end-to-end evidence; full-process
 RSS, benchmarks and broad corpus remain paused. See status.md for measured runs.
-
 
 ### Primitive normal-result propagation (rules226)
 
@@ -3399,7 +3367,6 @@ selected/unknown branches, signed zero, NaN, TDZ and catch reads. Forward/revers
 text/arena IDs must retain recovery and behavior. A deleted-initializer or early
 write must change the independent observation. These are bounded semantic/cost
 checks; broad corpus, full-process RSS and benchmarks remain paused.
-
 
 ### Primitive definition joins over copy components (rules227)
 
@@ -3447,7 +3414,6 @@ iterations and consumed prefix update, with reversed arenas and both declaration
 encodings. Semantic mutants must differ. Status.md owns measured times/counts;
 full suite, wider corpus, benchmarks and RSS remain paused.
 
-
 ### Immutable source primitive pool (rules228)
 
 This extends the project-owned primitive completion/definition lattice with a
@@ -3477,7 +3443,6 @@ loop cycles, selected parameter values and required calls, and rejects early-TDZ
 unknown-write and wrong-value variants. Native/store encodings, reversed arenas,
 200/201/400/800 and exact/short byte/work budgets remain the bounded evidence;
 full suite, wider corpus, RSS/DFX and benchmarks remain paused.
-
 
 ### Sparse normal-value equations and preparation reuse (rules229)
 
@@ -3525,7 +3490,6 @@ was retained and resolved with compact facts/owner reuse at unchanged budgets.
 Measured verification belongs in status.md; full-suite/corpus/RSS/DFX/benchmarks
 remain paused.
 
-
 ### Revision-owned source pass scheduling (2026-10-08, rules230)
 
 RecoverySchedule is an allocation-free finite state machine over declared pass
@@ -3548,7 +3512,6 @@ source and sparse-graph budget tests remain the meaningful scaling evidence;
 controller repetition tests exercise version/checkpoint stability. Final selected
 timing and unchanged-budget record evidence are in status.md. RSS/full-corpus and
 benchmarks remain paused.
-
 
 ### Sparse per-read normal values (2026-10-08, rules231)
 
@@ -3815,7 +3778,6 @@ establishes occurrence resolution. Independent small rank/subset oracles and gen
 source composition/mutants/layout/geometric/exact-short tests verify these contracts.
 Full process RSS and expanded-corpus benchmarking remain paused.
 
-
 ### Stable storage-boundary snapshot refresh (2026-10-09, rules241)
 
 Provenance: revision-stamped compiler pass dependency invalidation and lazy analysis;
@@ -3842,7 +3804,6 @@ All graph/index/proposal buffers and nested analysis work remain under the origi
 semantic budgets. State/stage/partial-cleanup negatives, independent generated-source
 execution and 200/201/400/800 composition verify contracts and bounded work. This is
 not a new whole-process RSS claim; full RSS and expanded-corpus runs remain paused.
-
 
 ### Symbolic entry identities in the flat value domain (2026-10-09, rules242)
 
@@ -3872,7 +3833,6 @@ live/dead undefined, missing/written entry roots, reversed IDs, 200/201/400/800 
 exact/short/invalid-input tests verify results and cost. Generated source checks
 return/error/event/object identity and syntax; full process RSS stays paused.
 
-
 ### Constant-cost binding projection composition (2026-10-09, rules243)
 
 Provenance: local typed view over existing committed source alias/storage/read-value
@@ -3893,7 +3853,6 @@ lexical-shadow counterexamples with reversed arenas and 0/1/200/201/400/800 bloc
 composition. Eight common-flow alias/storage/read projections separately verify
 actual read identity, assignment targets and both update halves, immutable earlier
 results and exact/short budgets. Full process RSS remains paused.
-
 
 ### Shared normal-result copy affinities (2026-10-09, rules244)
 
@@ -3920,7 +3879,6 @@ without borrowing current normal-result precision. Tests cover composed source
 values, live/exception/postfix counterexamples, native initialization, 200/201/
 geometric/reversed layouts, explicit unknown facts, malformed span/ID boundaries
 and exact/short budgets. No new whole-process RSS claim is made.
-
 
 ### Contextual symbolic values and shared reachability (2026-10-09, rules245)
 
@@ -3965,7 +3923,6 @@ one batch advances once. Independent stale/phase/non-preserving and 200/201/
 geometric protocol cases plus existing generated-source execution verify the
 boundary. Full process RSS remains paused, so no new peak-memory claim is made.
 
-
 ### Available current-cell copies (2026-10-09, rules247)
 
 Provenance: classical available-copy gen/kill dataflow, implemented internally in
@@ -3996,7 +3953,6 @@ No full-function retry, new pass round or eager reanalysis is added. Independent
 and exact/short quotas verify this boundary. Full process RSS remains paused;
 these bounds and quota checks do not constitute a measured peak-memory claim.
 
-
 ### Transitive available copies and completion queries (2026-10-09, rules248)
 
 Provenance: the same internal classical available-copy gen/kill solver and sparse
@@ -4024,7 +3980,6 @@ counterexamples verify that proof facts do not authorize observable work or exte
 cell assumptions. Actual source execution remains independent of engine inputs.
 No new peak RSS or benchmark claim is made; those measurements remain paused.
 
-
 ### 共同语句观测汇总（2026-10-09，规则249）
 
 复用RecoveryFlow的source语义适配器，发布retained父先子后ownership forest，
@@ -4045,7 +4000,6 @@ may-observation分量；生产只fold一次。反向StmtId/event布局、200/201
 chain/star、exact/short字节与work预算验证成本。真实源码另验证调用、coercion、
 TDZ、保留声明、return/throw、break、finally、私有复制清理与来源边界。
 loop终止和精确handled/finally完成仍保守，不能据body为空删除无限循环。
-
 
 ### 完成图循环性与区域跳转汇总（2026-10-09，规则250）
 
@@ -4070,7 +4024,6 @@ missing metadata和conservative cleanup保持保守；source另外覆盖nested f
 exits、empty infinite、continue周期、effects和finally。VM timeout只是有界行为
 证据，不能作为一般终止证明。数值有界循环与outer SCC内精确子区域仍未解决。
 
-
 ### Statement entry residual observations (rules251)
 
 This extends the existing ownership-forest may-observation fold, without a new
@@ -4090,7 +4043,6 @@ lazy. The slow independent 3-node ancestor reference covers 16384 entry forests;
 actual source tests cover equivalent layouts, 200/201 and geometric growth, retained
 entry effects/receiver/exception/suspension and adverse semantic transformations.
 These bounded work counters are not resumed process RSS or benchmark evidence.
-
 
 ### Retained original SSA facts and source normal domains (rules252)
 
@@ -4133,7 +4085,6 @@ Tests cover200/201/400/800 reference forests, exact/one-short budgets and revers
 source arenas. This is not a claim about total recovery convergence or peak RSS.
 Provenance and version prerequisites: docs/reference/source-property-references.md.
 
-
 ## Shared projected normal-value domains (rules255)
 
 Provenance: existing verified SSA parameter correspondence, existing ValueKinds
@@ -4160,7 +4111,6 @@ and scratch allocation. Boundary200/201 and geometric400/800 tests, exact/short
 budgets and an independent small-graph dense state oracle measure these dimensions.
 This does not establish process RSS or full-pass convergence; those scopes remain
 paused/open respectively.
-
 
 ## Checked successful-definition precision (rules256)
 
@@ -4198,7 +4148,6 @@ ordinary binding activation and declaration/lifetime candidate deltas remain
 explicit precision gaps. Unknown precision falls back to current source equations,
 without withdrawing otherwise valid partial source.
 
-
 ## Canonical activation gen/kill (rules257)
 
 The verified syntax owns each lexical scope once statically; repeated execution
@@ -4227,7 +4176,6 @@ Projected per-iteration units, abrupt unwind and closure transport are explicit
 precision gaps; this algorithm does not substitute static ScopeId equality for
 runtime unit equality.
 
-
 ## Indexed lexical presence and abrupt edge transfer (rules258)
 
 One iterative forest traversal builds Euler containment intervals for Q lexical
@@ -4254,7 +4202,6 @@ figures exclude test-appended events and are not full graph costs. Existing grap
 and emitted-source boundary/geometric gates remain independent. Current projected
 lifetime deltas and precise finally/closure unit transport remain capability gaps.
 
-
 ## Projected allocation correspondence (rules259)
 
 The existing lexical census now publishes one region-to-current-block allocation
@@ -4275,7 +4222,6 @@ and printing path, not only this lookup. Exact/one-short flow budgets and indepe
 reversed region/scope IDs cover correspondence ownership. No budget increase, graph
 cutoff, process-RSS or global-pass-convergence claim is made. Native-for copied units
 remain an explicitly incomplete model, not an ordinary block allocation theorem.
-
 
 ## Loop entry projection ownership (rules260)
 
@@ -4310,7 +4256,6 @@ Boundary stability is an allocation-plan obligation; it is not a numerical/updat
 heuristic or a performance cutoff. Independent execution of the deliberate
 prefix-promotion mutant detects the later out-of-scope read.
 
-
 ### Rules261 native header allocation ownership
 
 The existing complete LoopDeclarations provider publishes one entry per retained
@@ -4332,7 +4277,6 @@ nonmember peers. Complete/no-op and omitted native groups are tested in
 1/200/201/400/800 independent batches. Exact/one-short budgets and work growth
 checks are component tests, not resumed RSS/benchmarks or full convergence proof.
 The copied iteration environment algorithm remains an explicit mainline gap.
-
 
 ### Rules262 source loop phase graph costs
 
@@ -4388,7 +4332,6 @@ mutants check input demand, dead input roots, captured-value equations, first an
 continue routes, unsafe mutable-root substitution, and captured type input position. Invocation dominance must
 reject a disconnected first-copy program even when conservative structural
 liveness still sees its retained nodes. Paused RSS/global benchmarks remain paused.
-
 
 ### Rules264 reset-aware must initialization and batched unit certificates
 
@@ -4486,7 +4429,6 @@ the same sizes reports 15392632/15419998/30774056/61536904 bytes and
 9459371/9510402/19736968/41194586 work. These admission/cumulative-work measures
 are not process RSS or a benchmark; no resumed RSS/benchmark was used.
 
-
 ### Snapshot candidate transactions (rules266)
 
 Private snapshot transaction construction copies only changed statement and
@@ -4500,7 +4442,6 @@ Temporary graphs die before admission credit; old plan arrays die before replace
 credit. The shared 64MiB allowance and cumulative work remain unchanged. Semantic
 cost tests include 200/201/400/800, independently permuted IDs, exact and one-short
 allowances. Full-process RSS/performance and expanded corpora stay paused.
-
 
 ### Inline original result correspondence (rules267)
 
@@ -4520,7 +4461,6 @@ byte/work tests. Raw operation count grows with copies while source normalizatio
 can keep E constant; these are component admission/work facts, not latency or RSS.
 The existing byte/work allowances are unchanged and full-process benchmarks/RSS
 stay paused.
-
 
 ### Pending exception value joins (rules268)
 
@@ -4544,7 +4484,6 @@ Copied/split/reallocated decoded exception graphs test 200/201/400/800 and exact
 one-short allowances; current byte/work limits remain unchanged. Measured costs
 and final bounded validation are recorded in status.md; full-process performance,
 RSS, expanded corpora and other paused checks remain paused.
-
 
 ### Completion-specific source effects (rules269)
 
@@ -4573,7 +4512,6 @@ and every effect fact while returning the event to 128 bytes. The same default
 resource allowance or semantic fact was removed; the first failure is retained
 in completion-effects-verification/final-attempt-1. This is an admission
 regression repair required by the semantic change, not a process RSS claim.
-
 
 ### Current scoped-root copy transfer (rules270)
 
@@ -4734,7 +4672,6 @@ bound for future whole-pipeline fixed-point reruns. Tests exhaust commit/no-op
 combinations, interrupted prerequisite groups and illegal phase requests, and
 200/201/400/800 consumer requests produce600/603/1200/2400 dependency attempts.
 
-
 ### Stable pass requests (rules278)
 
 One optional revision per typed pass records completed no-op attempts, O(P)
@@ -4748,7 +4685,6 @@ attempts cannot publish stability. Tests exercise 200/201/400/800 repeated
 requests plus cross-owner changes and stage transitions. This reduces duplicate
 work within the existing schedule; it is not a global convergence proof or
 fine-grained invalidation across different revisions.
-
 
 ### Joint executable-completion projection solve
 
@@ -4787,7 +4723,6 @@ Dense dependencies are charged as D, not claimed linear in source variables.
 200/201/400/800 cases measure input dimensions, work and admitted bytes; these
 are cost/accounting tests, not process-RSS evidence or broader corpus benchmarks.
 
-
 The first fixed-record run exposed a caller lifetime accounting error: each
 returned SourceVariables charged the binding planner's dead peak scratch as
 permanently retained storage. A complete projection increases that peak and
@@ -4800,7 +4735,6 @@ TreePrinter retains a separate high-water mark so this release cannot erase
 peak reporting. Exact/one-byte-short preparation tests and refusal with only
 retained-storage capacity exercise the boundary. No budget was increased.
 
-
 Earlier failed acceptance: the provider obtained L by expanding all
 per-event live binding states before the value solve. The existing 800-binding
 self-read/copy composition reaches1,210,170 facts and exhausts its remaining
@@ -4808,7 +4742,6 @@ self-read/copy composition reaches1,210,170 facts and exhausts its remaining
 is not a closure of this construction cost. Value def-use preparation must move
 to sparse SSA/joins independently of full storage liveness; neither larger
 quotas nor a self-copy/layout-specific bypass meets the delivery contract.
-
 
 Sparse value-state preparation now replaces that full-liveness dependency.
 The implementation uses a sparse evaluation graph and a path-copying binary
@@ -4835,7 +4768,6 @@ The independent per-event solver remains a test oracle, not a second production
 provider. Existing arbitrary-graph, scope, callback, loop and raw-domain tests
 now compare both representations. The formerly failing Alias27/28 growth cases
 pass 200/201/400/800 in both layouts; final fixed acceptance passes below.
-
 
 The full selected source oracle exposed a separate construction-cost regression:
 the unchanged binding-interference generator exceeded its 60-second subprocess
@@ -4864,7 +4796,6 @@ unchanged during acceptance. Evidence: joint-projection-verification/final-attem
 This closes trial-provider precision within the common model, not global pass
 scheduling, complete original correspondence or process-RSS acceptance.
 
-
 Original result correspondence adds one optional ExprId per retained operation,
 charged by the existing OriginalOperation array admission. Operand verification
 publishes it during its existing O(operations + operands) traversal. Recovery's
@@ -4873,7 +4804,6 @@ source coverage. No graph walk, sort, new optimizer admission or second semantic
 interpreter is introduced. Control composition keeps its independent truth and
 coverage proofs without certifying source-result equality.
 
-
 FindOriginalResult performs constant-time indexed lookup with no allocation.
 Inline range indexing and stored-definition propagation share this identity
 query; their existing traversals account for it. Withdrawing raw result identity
@@ -4881,7 +4811,6 @@ cannot be undone by the stored-result consumer. This adds no per-value graph
 walk or solver node, and preserves source-domain propagation when the cap is
 absent. Existing layout/copy/block variations and200/201/400/800 scaling remain
 the validation dimensions; no additional corpus or RSS claim is made.
-
 
 Original intrinsic bounds add one optional ExprId per raw operation, one optional
 SourceEffects per source expression and one validity byte per flow event in the
@@ -4894,7 +4823,6 @@ withdraw, value domains only widen and completion edges only activate during
 joint solving. Final refinement uses the same pure effect adapter. Independent
 source semantics remain available when an intrinsic correspondence is absent.
 
-
 Composite unary correspondence uses the already admitted expression-indexed
 OriginalSourceDefinition array. Operand verification adds one constant-time
 publication per saved input and returns the checked native action ID. Existing
@@ -4902,7 +4830,6 @@ sparse captured-value and provenance equations consume these relations. There
 is no added graph traversal, per-variable scan or allocation. Decoded tests
 retain the 200/201/400 update and copy/block growth dimensions and add local
 register reallocation; process RSS and the full suite remain unmeasured here.
-
 
 Captured action inputs (rules285) reuse FlowCapturedValue and the sparse value
 query index. The builder publishes a typed input ID at the native action and
@@ -4926,7 +4853,6 @@ time; it adds no array or independent inference. The 200/201/400/800 tests
 report events, edges, work and admitted bytes, and compare sparse/full products.
 These are local accounting checks, not process RSS or a resumed benchmark.
 
-
 Normal and abrupt source statements (rules298) share one optional action record
 per statement only when raw phases exist. Existing O(operations + statements +
 phases) projection loops publish it; no additional graph walk. PureBranchTruth
@@ -4934,7 +4860,6 @@ reuses the existing typed predicate and constant-time BooleanEvaluation adapter.
 The decoded completion test measures 200/201/400/800 copies with geometric work/
 owned-byte checks and exact/one-short budgets. Source tests share fresh producer
 output. These are local analysis costs, not whole-pass or process RSS evidence.
-
 
 Verified native action regions (rules299) retain O(R) region records and an
 optional O(O) operation-membership index, allocated only for inputs with such
@@ -5062,7 +4987,6 @@ flow work is 4715/4738/9315/18515 and owned bytes 164477/164559/328333/656045,
 unchanged after reversing SymbolIds. Exact/one-short budgets and graph reuse are
 checked. These are local construction figures, not whole-pass or process costs.
 
-
 ### Initialized guard identity and conditional exclusion (rules306)
 
 CellEvaluation retains the existing AnalyzeValueIdentities copy/phi SCC index;
@@ -5090,7 +5014,6 @@ Decoded guard counts 200/201/400/800 produce common graph nodes
 size do not. Exact and one-short budgets pass. These are local graph construction
 measurements, not whole optimizer costs or process RSS; C/P5 remains open.
 
-
 ### Control transport and retained protocol consumers (rules306 acceptance)
 
 A value-less raw jump has no expression action/result. The checked TreeFlow
@@ -5109,7 +5032,6 @@ missing original actions and source-only models for async/direct-yield/finally
 families with sibling captures. Receiver guards similarly have no standalone
 source action; mandatory super effects remain on the native call. No production
 algorithm, dependency, representation threshold or complexity changed here.
-
 
 ### Projection ownership after construction (rules307)
 
@@ -5242,7 +5164,7 @@ The scoped-call work counters are 9,870,255 / 9,919,150 / 19,994,230 /
 `scoped_joint_arguments` adds source-paired current-SDK/API12 default/O0 fixtures
 and an execution oracle observing skipped getters, exceptions, method replacement,
 receiver identity and literal field order. These tests do not close the separate
-conditional object-construction gap or establish whole-big.abc acceptance.
+conditional object-construction gap or establish whole-input acceptance.
 
 ### Native selection-arm event coverage (2026-11-13)
 
@@ -5351,7 +5273,7 @@ and 200/201/400/800 scaling. Joint-construction plan work is
 local_joint_constructions each execute 105204 differential cases including getter
 order/count, callee replacement, receiver, nested identity and exceptions. These
 are planner counters and independent Node oracles, not Ark execution or proof of
-whole-application equivalence; final big.abc acceptance is recorded in status.md.
+whole-application equivalence.
 
 ## Optional-call programs with common loop transfers (2026-11-13)
 
@@ -5564,9 +5486,7 @@ three-profile and 200/201/400/800 tests include early pure conditions and forged
 stage entries. Compiler default/O0/API12 oracles cover coercions, branch choice,
 getter/call/receiver order, arbitrary exceptions and catch-visible values. An
 early effectful producer still retains its original boundary and may refuse.
-The investigated big.abc module read remains a real boundary; precise unoptimized
-debugging subsequently located its next refusal at the root await, not that
-module read. Remaining scheduling gaps do not make the source program invalid.
+Remaining scheduling gaps do not make the source program invalid.
 
 ## Catch saves at native suspension roots (2026-11-13)
 
@@ -5858,7 +5778,6 @@ this correspondence does not enable phased postfix placement or supply a new
 original-result expression for the updated value. Those consumers must still
 prove snapshot and value availability independently.
 
-
 ### Phased numeric update placement
 
 Phased scalar postfix proposals now use the existing EffectOrder successful
@@ -5897,12 +5816,11 @@ The original proof route is retained explicitly as NumericReadOrder. Normal
 candidates keep their checked original-schedule use-order proof; phased
 candidates carry the deferred source-writeback obligation. Applying ordinary
 source dominance to the old route would reject correlated selected paths that
-its existing proof already accepts (the big.abc BASE64 decode regression).
+its existing proof already accepts.
 This preserves an existing fast path rather than expanding it. The phased
 proof runs after the joint solve refines executable completions; a read before
 write or an executable exceptional bypass is still rejected. General correlated
 path reasoning for newly proposed phased updates remains a representation gap.
-
 
 ### Retained literal RHS ancestry in member arguments
 
@@ -6003,7 +5921,6 @@ rather than a separate symbol-read node. Semantic checking ties that edge to
 the exact verified logical LHS and first saving occurrence; it never admits
 a fresh evaluation of the save. Existing predicate-selection-span and chained
 logical differential suites cover this distinction.
-
 
 ## Native expression arms inside member References
 

@@ -21,11 +21,7 @@ constructor: the final declared field remains absent.
 Verification: the full Debug build and 167/167 CTest cases passed. A fresh
 `abc_structure --source` run on Immersive wrote 10/45 records and measured
 11,136 KiB external peak RSS (11,403,264 bytes); its own `ru_maxrss` report
-was 11,272,192 bytes. Under a 1,000,000,000-byte address-space limit, the
-paired+batch `abc_source_probe` finished with 498 cached static skips and
-173,792 KiB external peak RSS (177,963,008 bytes). The working corpus index
-copy remained byte-identical to the tracked index. The probe measures
-source-body admission, not full-corpus record output or equivalence.
+was 11,272,192 bytes.
 
 This does not claim general control-flow, exception-region or arbitrary
 receiver-call recovery. The arrow IIFE still introduces a JS frame and

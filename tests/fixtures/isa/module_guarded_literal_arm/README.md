@@ -2,8 +2,7 @@
 
 An outer member-call argument contains a conditional field. One arm performs a
 nested conditional; the other calls an imported object's method with a fresh
-object argument. This independently reproduces the missing outer selection
-encountered in big method 4292605. Removing the nested object argument or using
+object argument. This independently reproduces the missing outer selection. Removing the nested object argument or using
 a parameter in place of the imported binding recovers in the old controls.
 
 The common module index proves the original read/guard pair. Arm coverage now

@@ -16,7 +16,6 @@ from tools import artifacts
 
 SDK = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
 FIXTURES = Path(__file__).parent / 'fixtures/private_field_runtime'
-QUEUE_RECORD = '&yocto-queue/index&1.2.2'
 TRACE_PREFIX = 'ABCD-ARK-TRACE '
 ARK_TRACE = {
     'keyCount': 1, 'symbolCount': 1, 'description': None, 'reflected': 1,
@@ -69,8 +68,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk', type=Path, default=SDK)
     parser.add_argument('--queue', type=Path, help='also run the Queue trace on this merged ABC')
-    parser.add_argument('--record', default=QUEUE_RECORD, help='record for the Queue trace')
+    parser.add_argument('--record', help='record for the Queue trace')
     args = parser.parse_args()
+    if bool(args.queue) != bool(args.record):
+        parser.error("--queue and --record must be supplied together")
 
     _, shared, worktrees = artifacts.project_paths()
     build = shared / 'build'

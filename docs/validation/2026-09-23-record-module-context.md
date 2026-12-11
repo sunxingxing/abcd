@@ -25,7 +25,7 @@ module fixture with a real `TabBarsInfo` import and a complete admitted class
 expression. `node --check` passed. An isolated Node VM module oracle supplied a
 controlled import and verified constructor assignment and `getTabList()`
 return the same imported object. The opt-in CTest is enabled with
-`-DABCD_PAIRED_CORPUS_ROOT=/home/rabbit/sample/abc_with_code`.
+`-DABCD_PAIRED_CORPUS_ROOT="$PAIRED_ROOT"`.
 
 The module-aware MultiCommunityApplication probe used 9,856 KiB peak RSS;
 Immersive used 9,344 KiB. These are individual fixture processes under a

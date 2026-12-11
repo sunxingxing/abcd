@@ -5,7 +5,7 @@ operand, and an outer conditional inside a native member-call argument. Default
 compilation previously failed CallReference::kNotInline for the saved callee.
 Default and O0 now must both fully decompile. The simpler nullish argument and
 nullish comparison argument both recover in diagnostic controls. This reproduces the normal-flow
-boundary encountered by big method 4212753; it is distinct from the phased
+boundary separately from the phased
 optional-chain and literal-field fixes.
 
 The manifest pins source/compiler/ABC hashes, commands and the prior default

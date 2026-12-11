@@ -3,10 +3,9 @@
 ## 问题
 
 `func_main_0`（模块初始化函数）只要含有真实的 `try/catch`，整条记录就会被拒
-（`CleanupError::kHandler`）。big.abc 中 12,660 条拒绝里有 11,175 条（88%）属于这种
-情况，主要来自两类代码：
+（`CleanupError::kHandler`）。常见的两类代码如下。
 
-- 工具注入的顶层 `try { … } catch (e) { _qf_globals_*["get$e$…"] = e; }`；
+- 顶层 `try { run(); } catch (e) { state.error = e; }`。
 - 空的 `catch {}`：handler 的 `code_size` 为 0，handler 直接就是正常的后续代码。
 
 根因有两层：
@@ -40,16 +39,14 @@ cleanup-entry 路线只能擦除"poplexenv 后 rethrow"这一种环境清理 han
 
 | 步骤 | 内容 | 验收 |
 |---|---|---|
-| A | 入口上下文、按结构选路、family 根成员的 phased 构建（先只支持首次写入不在 `try` 内的模块变量） | fixture 差分；cohort 零回退、零文本变化；big.abc 完成数上升 |
-| B | try/catch 内首次写入的模块变量：顶层 `let` 加原位赋值 | fixture 差分（含 TDZ 与 catch 路径）；big.abc |
-| C | 清理 big.abc 中剩余的长尾原因 | 同上 |
+| A | 入口上下文、按结构选路、family 根成员的 phased 构建（先只支持首次写入不在 `try` 内的模块变量） | fixture 差分；cohort 零回退、零文本变化 |
+| B | try/catch 内首次写入的模块变量：顶层 `let` 加原位赋值 | fixture 差分（含 TDZ 与 catch 路径） |
+| C | 检查剩余的拒绝原因 | 同上 |
 
 不新增 source premise：顶层 `try/catch` 和模块级 `let` 都是标准 ES module 语义。
 
 ## 实现记录（步骤 A）
 
-- big.abc 中有真实 try/catch 的 11,180 个模块入口，其 `stmodulevar` 全部位于真实
-  try 之外，因此步骤 B（try 内首次写入的提升声明）目前不需要。
 - 还发现一个更早被拒的独立问题：新编译器常把 catch handler 的 code_size 记为 0。
   现由 `BuildExceptionRegions` 按正常汇合点推断 handler 范围，并支持空 catch。
 - 实现位置：

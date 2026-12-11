@@ -2,16 +2,11 @@
   "schema": 1,
   "purpose": "Corpus-wide grouping and holdout policy for the unified source recovery effort. Groups reference content hashes; classification evidence is reused from the existing manifest, never duplicated here.",
   "roots": {
-    "paired": "/Users/sun/abcd/samples/abc_with_code",
-    "batch": "/Users/sun/abcd/samples/abc",
-    "batch-current": "/Users/sun/abcd/samples/abc",
-    "external-dynamic": "/Users/sun/abc/dynamic",
-    "external-static": "/Users/sun/abc/static",
-    "harmony": "/Users/sun/abcd/samples/applications_app_samples/harmonysample"
+    "paired": "samples/abc_with_code",
+    "harmony": "samples/applications_app_samples/harmonysample"
   },
-  "classification_manifest": "tests/corpus/abc-index.json",
-  "manifest_summary": "Historical batch and paired snapshot: 900 files, 894 unique contents, 402 dynamic, 498 static, 0 unknown/malformed. For current classified roots and totals, see tests/corpus/README.md.",
-  "deduplication": "Same sha256 counts as one sample regardless of path; pasteboard appears in both roots under one identity.",
+  "classification_manifest": "tests/corpus/paired-index.json",
+  "deduplication": "Count each unique SHA-256 once, independent of path.",
   "membership": {
     "key": "sha256",
     "precedence": [
@@ -1020,16 +1015,6 @@
           "note": "Third evaluation, after the guarded-capture (TDZ) increments 98d806ec/3cfb5b45/31db00d2, which were developed on the exploration cohort only. No per-record regression against the second evaluation; the 9 newly complete records pass node --check. Not used for tuning."
         }
       ]
-    },
-    {
-      "id": "batch-anonymous",
-      "kind": "development_pool",
-      "inputs": "Dynamic entries in batch-current after hash-based holdout and named-development exclusions. batch remains a historical snapshot.",
-      "excluded_sha256": [
-        "45ffdc7d5075b4de3f1c6860dcbc929bae048097af4478d09136afbec1b6c5a8"
-      ],
-      "role": "Bulk robustness and coverage pool.",
-      "leakage_note": "Application family is unknown for anonymous files; any cross-application claim built on them must be flagged as unproven family association."
     }
   ],
   "profile_layering": {
@@ -1047,8 +1032,7 @@
   "status": {
     "scans_executed": false,
     "hash_verification_date": "2026-09-26",
-    "hash_verification_method": "sha256sum read-only over the five paired inputs; all five match abc-index.json entries under corpus_id paired",
-    "notes": "No batch validation, JS execution or RSS measurement has run; those remain suspended by the user.",
+    "hash_verification_method": "Read-only SHA-256 checks against the public paired index.",
     "historical_snapshot": "The scan and verification fields in this status object describe the 2026-09-26 registration. See docs/design/source-recovery/status.md for current classification, exploration and decompilation evidence."
   }
 }

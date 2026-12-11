@@ -20,5 +20,5 @@ Command:
 
 ```sh
 build/decode/abc_source_probe tests/corpus/abc-index.json \
-  paired /home/rabbit/sample/abc_with_code
+  paired "$PAIRED_ROOT"
 ```

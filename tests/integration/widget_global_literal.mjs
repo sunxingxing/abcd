@@ -87,7 +87,7 @@ async function trace(source, image, fail, replace) {
 try {
   let scenarios = 0, constructors = 0, throws = 0, mutations = 0;
   const sources = [];
-  const index = JSON.parse(readFileSync(new URL('../corpus/abc-index.json', import.meta.url), 'utf8')).entries;
+  const index = JSON.parse(readFileSync(new URL('../corpus/paired-index.json', import.meta.url), 'utf8')).entries;
   for (const [file, entity] of [['modules.abc', 12347], ['widgets.abc', 564]]) {
     const output = join(temporary, file);
     const selection = join(temporary, file + '.entities.txt');

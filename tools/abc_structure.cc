@@ -360,7 +360,7 @@ int Export(const std::filesystem::path& input,
     return Fail(ExportError::kOpen);
   }
   const auto& file = **owned;
-  // The measured shared-input configuration in big-abc-time-audit.md.
+  // Shared input measurement is described in docs/design/export-timing.md.
   // This bounds an optional cache once per file. Larger inputs still stream.
   constexpr std::size_t kSharedInputBytes = 128 * 1024 * 1024;
   if (const auto error = (*owned)->PrepareSnapshot(kSharedInputBytes))

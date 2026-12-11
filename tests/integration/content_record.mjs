@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {mapPool, runWorker} from './worker_pool.mjs';
 
 const [tool, root] = process.argv.slice(2), abc = join(root, 'modules.abc');
-const index = JSON.parse(readFileSync(new URL('../corpus/abc-index.json', import.meta.url)));
+const index = JSON.parse(readFileSync(new URL('../corpus/paired-index.json', import.meta.url)));
 const identity = index.entries.find(row => row.corpus_id === 'paired' && row.relative_path === 'Immersive/modules.abc');
 assert.ok(identity); const bytes = readFileSync(abc);
 assert.equal(bytes.length, identity.size); assert.equal(createHash('sha256').update(bytes).digest('hex'), identity.sha256);

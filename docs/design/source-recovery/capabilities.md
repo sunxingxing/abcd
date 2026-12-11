@@ -20,8 +20,8 @@ Validated：测试、生成 JS 执行、基准与 RSS 测量仍被用户暂停�
 | ID | 能力 | 状态 | 说明与阻塞 |
 |---|---|---|---|
 | CAP-ROUTE | 路线策略/收据/义务闭合（RoutePolicy、MethodRouteReceipt、版本化边界） | BuildChecked | 当前源码 evidence rules 23（不等同 schema 版本）；收据绑定输入身份与工作修订。条件函数族诊断不授予源码收据。方法片段证据见 progress.md；回归未执行。 |
-| CAP-DECODE | 容器/版本识别、指令解码、方法体解码 | BuildChecked | 既有能力；历史 normal-flow 记录曾覆盖 5,486,254 动态方法（早期证据，非新路成功数）。 |
-| CAP-CLASSIFY | 静态/动态分类与持久化 | BuildChecked | 900 文件/894 唯一内容/402 动态/498 静态为已记录证据；静态一律 skip，不计成功。 |
+| CAP-DECODE | 容器/版本识别、指令解码、方法体解码 | BuildChecked | 解码验证与源码恢复分别验收。 |
+| CAP-CLASSIFY | 静态/动态分类与持久化 | BuildChecked | 静态输入保留跳过原因，不计成功。 |
 
 ## 2. 语义提升（analysis 层，输入证明）
 
