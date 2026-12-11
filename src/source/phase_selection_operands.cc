@@ -211,6 +211,7 @@ class OperandSelections {
     std::optional<std::size_t> parent, child, sibling;
     std::optional<OpId> execution, prefix_dispatch, enclosing_reference, lexical_anchor;
     std::optional<LaterArgumentSlot> later_argument;
+    const SelectionRegion* arm_start = nullptr;
   };
   struct LaterSelectionStep {
     enum class Kind : std::uint8_t { kReference, kPrefix, kDecision };
@@ -838,11 +839,30 @@ class OperandSelections {
       if (invoke) calls[consumer.value] = groups.size();
       groups.push_back({first, end}); first = end;
     }
-    // A nested arm shares the selection's execution root. Index its scalar
-    // predicates too, so an operand of one of those predicates joins the
-    // same dependency family as an operand of the enclosing test.
     for (std::size_t i = regions.size(); i-- > 0;) {
       budget_.Step(); const auto& region = regions[i];
+      // A sequence of selections can form a single eager operand. Its earlier
+      // siblings precede the first test, even when it consumes the final join.
+      // Bind that interval only once per original arm.
+      const SelectionRegion* start = nullptr;
+      for (const auto branch : region.arm_prefixes) {
+        budget_.Step();
+        const auto index = region_index.Find(branch);
+        const auto owner = branches[branch.value];
+        if (!index || !owner || regions[*index].prefix_parent != region.branch) {
+          start = nullptr;
+          continue;
+        }
+        if (regions[*index].arm_entry) start = &regions[*index];
+        if (!start) continue;
+        auto& group = groups[*owner];
+        const auto& input = operands[group.first];
+        if (BeforeLogicalFusion(graph_, plan_, input.consumer.value).kind != EvaluationKind::kPhiInput)
+          continue;
+        if (input.region == *index) group.arm_start = start;
+        start = nullptr;
+      }
+      // Index nested arm predicates under the same execution root.
       if (!region.parent || !branches[region.parent->value]) continue;
       const auto group = branches[region.parent->value];
       branches[region.branch.value] = group;
@@ -991,7 +1011,7 @@ class OperandSelections {
         std::optional<OpId> local_dispatch;
         auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, enclosing_argument,
                            prefix_dispatch, inline_calls, outer_property, enclosing_lookup, group.lexical_anchor,
-                           local_dispatch);
+                           local_dispatch, previous ? nullptr : group.arm_start);
         if (!entry) { complete = false; break; }
         if (local_dispatch) group.prefix_dispatch = local_dispatch;
         const auto children_dispatch = local_dispatch ? local_dispatch : prefix_dispatch;
@@ -1562,7 +1582,8 @@ class OperandSelections {
       std::optional<UseId> assignment, std::optional<UseId> enclosing_argument,
       std::optional<OpId> prefix_dispatch, InlineReferences& inline_calls,
       std::optional<OpId> outer_property, std::optional<OpId> enclosing_lookup,
-      std::optional<OpId>& lexical_anchor, std::optional<OpId>& local_dispatch) {
+      std::optional<OpId>& lexical_anchor, std::optional<OpId>& local_dispatch,
+      const SelectionRegion* arm_start) {
     const auto consumer = selected_operand.consumer;
     const auto input = selected_operand.input;
     const auto transport = selected_operand.transport;
@@ -1637,21 +1658,22 @@ class OperandSelections {
     if (!reference) {
       inline_calls.used.clear();
       operands_.clear();
-      // Eager consumers need no synthetic callee. Reuse the ordered prefix
-      // proof when a sibling gap includes earlier inputs or a nested test.
-      // Only this predicate's already proved prefix may move into the test.
-      const auto count = PredicatePrefix(region, execution, Placement::kConsumer, dispatch, &inline_calls,
-                                         enclosing_lookup, lexical_anchor);
+      // Check the eager reads up to the first predicate on this path.
+      // Publish only the current predicate's own prefix with its operand.
+      const auto& first = arm_start ? *arm_start : region;
+      const auto begin = arm_start ? arm_start->arm_entry : previous;
+      auto count = PredicatePrefix(first, execution, Placement::kConsumer, dispatch, &inline_calls,
+                                   enclosing_lookup, lexical_anchor);
       if (!count) return {};
-      // The first selected operand can follow an eager read that is lazy
-      // with respect to its parent. Prove its order inside the same arm.
-      auto begin = previous;
-      if (!begin && region.prefix_parent && consumer_kind == EvaluationKind::kPhiInput)
-        begin = region.arm_entry;
-      if (begin && !Inert(*begin, region.header, previous.has_value()) &&
-          !SiblingPrefix(*begin, region.header, std::span(prefix_).first(*count)) &&
-          !Prefix(*begin, region.header, consumer, region.branch, prefix_count, previous.has_value(), input,
+      if (begin && !Inert(*begin, first.header, previous.has_value()) &&
+          !SiblingPrefix(*begin, first.header, std::span(prefix_).first(*count)) &&
+          !Prefix(*begin, first.header, consumer, first.branch, prefix_count, previous.has_value(), input,
                   previous_input, dispatch, *count, nullptr, &inline_calls)) return {};
+      if (&first != &region) {
+        count = PredicatePrefix(region, execution, Placement::kConsumer, dispatch, &inline_calls,
+                                enclosing_lookup, lexical_anchor);
+        if (!count) return {};
+      }
       prefix_count = *count;
     } else prefix_count = reference->count;
     const bool staged_arm = plan_.retained_copy_arms && reference && reference->separate_stages;
