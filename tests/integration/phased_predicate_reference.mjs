@@ -869,9 +869,89 @@ async function checkRetainedConditionInput() {
     return traces;
 }
 
+async function checkReferencesAfterFieldRecovery() {
+    const retained = 'state.choose ? state.left : state.read()';
+    const earlierCall = value =>
+        `state.api.take(state.key, state.first + (${value} ?? state.backup()).value);`;
+    const laterCall = `return state.sink.take({
+        tone: state.a ? (state.b ? "x" : "z") : "plain", title: state.title
+    }, state.select ? state.yes : state.no);`;
+    const cases = {
+        savedReference: `try { const input = ${retained}; ${earlierCall('input')}
+            ${laterCall} } catch (error) { return error; }`,
+        savedReferenceInCatch: `try { const input = ${retained}; ${earlierCall('input')}
+            state.work(); } catch (error) { ${laterCall} }`,
+        selectedInsideReference: `try { ${earlierCall(`(${retained})`)}
+            ${laterCall} } catch (error) { return error; }`,
+    };
+
+    const observe = (module, choose, missing, flag, fault) => {
+        const events = [];
+        const marker = {};
+        const step = (name, value) => {
+            events.push(name);
+            if (events.length === fault) throw marker;
+            return value;
+        };
+        const receiver = name => ({get take() {
+            const owner = this;
+            return step(`lookup ${name}`, function (...values) {
+                assert.equal(this, owner);
+                return step(name, values);
+            });
+        }});
+        const api = receiver('first call'), sink = receiver('second call');
+        const entry = name => ({get value() { return step(name, 4); }});
+        const state = {
+            get choose() { return step('choose', choose); },
+            get left() { return step('left', missing ? null : entry('left value')); },
+            read() { return step('read', missing ? undefined : entry('read value')); },
+            backup() { return step('backup', entry('backup value')); },
+            get api() { return step('get first receiver', api); },
+            get sink() { return step('get second receiver', sink); },
+            get key() { return step('key', 'entry'); },
+            get first() { return step('first operand', 3); },
+            get a() { return step('a', flag); },
+            get b() { return step('b', !choose); },
+            get title() { return step('title', 'title'); },
+            get select() { return step('select', missing); },
+            get yes() { return step('yes', 1); },
+            get no() { return step('no', 2); },
+            work() { step('work'); throw marker; },
+        };
+        try {
+            const result = module.run(state);
+            return {events, result: result === marker ? 'caught' : result};
+        } catch (error) {
+            assert.equal(error, marker);
+            return {events, result: 'propagated'};
+        }
+    };
+    let traces = 0;
+    for (const [name, body] of Object.entries(cases)) {
+        const text = `export function run(state) { ${body} }`;
+        const original = await import('data:text/javascript,' + encodeURIComponent(text));
+        const input = join(compiled, name + '.js');
+        writeFileSync(input, text);
+        for (const level of [0, 2]) {
+            const output = await recover(name, 18, level, input);
+            for (const choose of [false, true]) for (const missing of [false, true]) for (const flag of [false, true]) {
+                const expected = observe(original, choose, missing, flag);
+                for (let fault = 0; fault <= expected.events.length; ++fault) {
+                    assert.deepEqual(observe(output, choose, missing, flag, fault),
+                        observe(original, choose, missing, flag, fault), `${name} O${level} event ${fault}`);
+                    ++traces;
+                }
+            }
+        }
+    }
+    return traces;
+}
+
 async function checkPhasedPredicates() {
     let scenarios = await checkSelectionInSharedArm();
     scenarios += await checkRetainedConditionInput();
+    scenarios += await checkReferencesAfterFieldRecovery();
     scenarios += await checkConditionalArgumentPrefix();
     scenarios += await checkNestedOptional();
     scenarios += await checkNestedPredicateReference();
