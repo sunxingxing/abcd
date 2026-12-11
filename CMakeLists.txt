@@ -3513,7 +3513,8 @@ if(BUILD_TESTING)
       add_test(NAME class_initializer_module_reads_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_initializer_module_reads.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm")
       add_test(NAME logical_reference_ownership_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/logical_reference_ownership.mjs
         $<TARGET_FILE:abc_structure>

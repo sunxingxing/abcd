@@ -1621,9 +1621,9 @@ class FamilyTrees {
   }
   void BindSendableModuleDeclarations(const FunctionTree& tree, const TreeFlow& flow,
       std::span<const SendableModuleBinding> slots, const ClassProjection& projection, CreatorClasses& classes) {
-    // The module's closures can run before initialization. The class must
-    // own a declaration in the same lexical layer, at its original execution
-    // owner. Moving a nested or value-producing expression would change that.
+    // Keep the class declaration at the original module execution owner.
+    // A standalone write to a private local can retain that owner: the
+    // class initializes first and the local takes its value on success.
     const auto* body = std::get_if<BlockStmt>(&tree.statements[tree.body.value].statement);
     Require(body, FamilyTreeError::kModules);
     std::vector<std::uint8_t> declarations;
@@ -1632,9 +1632,19 @@ class FamilyTrees {
       Step(1);
       const auto id = tree.children[body->first_child + i];
       const auto& node = tree.statements[id.value].statement;
-      if (const auto* effect = std::get_if<ExpressionStmt>(&node);
-          effect && std::holds_alternative<ClassExpr>(tree.expressions[effect->expression.value].expression))
-        declarations[effect->expression.value] = 1;
+      if (const auto* effect = std::get_if<ExpressionStmt>(&node)) {
+        auto value = effect->expression;
+        if (const auto* assignment = std::get_if<AssignmentExpr>(&tree.expressions[value.value].expression)) {
+          const auto* target = std::get_if<SymbolTarget>(&assignment->target);
+          if (!target) continue;
+          const auto& storage = tree.symbols[target->symbol.value];
+          if (storage.kind != BindingKind::kCompilerTemporary || storage.scope != tree.body_scope ||
+              storage.declaration != DeclarationKind::kLet) continue;
+          value = assignment->value;
+        }
+        if (std::holds_alternative<ClassExpr>(tree.expressions[value.value].expression))
+          declarations[value.value] = 1;
+      }
     }
     std::vector<std::u16string_view> body_names;
     Reserve(body_names, tree.symbols.size());

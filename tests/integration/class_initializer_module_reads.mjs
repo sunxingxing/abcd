@@ -7,7 +7,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const [engine, compiler] = process.argv.slice(2);
+const [engine, compiler, disassembler] = process.argv.slice(2);
 const bindings = 'export enum Switch { OFF = "off", ON = "on" }';
 const fields = 'static list = [Switch.OFF, Switch.ON];';
 const configs = `export class Config { ${fields} }
@@ -129,6 +129,53 @@ async function observeSendable(module, construct) {
 }
 
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-class-module-reads-'));
+function savedClassExports(abc, assembly, level) {
+  execFileSync(disassembler, ['--verbose', abc, assembly]);
+  const entry = readFileSync(assembly, 'utf8').split('\n.function ').find(text =>
+    text.slice(0, text.indexOf('\n')).includes('.func_main_0('));
+  assert.ok(entry);
+  const creation = entry.match(/\tcallruntime\.definesendableclass[^\n]*\n/);
+  const save = entry.match(/\tcallruntime\.stsendablevar 0x0, 0x0\s+# offset: 0x([\da-f]+)/);
+  const load = entry.match(/\tcallruntime\.ldsendablevar 0x0, 0x0\s+# offset: 0x([\da-f]+)/);
+  const exported = entry.match(/\tstmodulevar 0x0\s+# offset: 0x([\da-f]+)/);
+  assert.ok(creation && save && load && exported);
+  assert.ok(creation.index < save.index && save.index < load.index && load.index < exported.index);
+  const start = parseInt(load[1], 16);
+  const end = parseInt(exported[1], 16);
+  // Pinned dynamic ISA in isa.yaml. Replace the already-initialized slot
+  // read with its saved class result and keep offsets and debug ranges valid.
+  // In the optimized lowering the slot write leaves the class in the accumulator.
+  const lda = 0x60, sta = 0x61, nop = 0xd5, ldundefined = 0x00;
+  const registerWrites = [...entry.slice(creation.index + creation[0].length, save.index).matchAll(/\tsta v(\d+)\s+#/g)];
+  const guardedWrite = entry.slice(load.index, exported.index).match(/\tsta v(\d+)\s+#/);
+  const variants = level === 0
+    ? registerWrites.map(([, register]) => [`register-${register}`, [lda, Number(register)]])
+    : [['accumulator', [sta, Number(guardedWrite?.[1]), lda, Number(guardedWrite?.[1])]]];
+  assert.ok(variants.length >= (level === 0 ? 2 : 1));
+  const original = readFileSync(abc);
+  return [...variants, ['different-export', [ldundefined]]].map(([name, replacement]) => {
+    assert.ok(replacement.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255));
+    assert.ok(end - start >= replacement.length);
+    const bytes = Buffer.from(original);
+    bytes.fill(nop, start, end);
+    bytes.set(replacement, start);
+    const checksumOffset = 8, versionOffset = 12, modulus = 65521;
+    let low = 1, high = 0;
+    for (const byte of bytes.subarray(versionOffset)) {
+      low = (low + byte) % modulus;
+      high = (high + low) % modulus;
+    }
+    bytes.writeUInt32LE(high * 65536 + low, checksumOffset);
+    return [name, bytes];
+  });
+}
+
+function observeClassExport(module) {
+  let read;
+  new module.Reader(callback => { read = callback; });
+  const cls = read();
+  return [cls.name, new cls() instanceof cls, module.default?.name, cls === module.default];
+}
 let cases = 0;
 try {
   for (const [name, source] of Object.entries(variants)) {
@@ -209,6 +256,34 @@ try {
       assert.equal(refusal?.source_status, 3, JSON.stringify(refusal));
       assert.ok(refusal.source_failure?.causes.some(cause =>
         cause.domain === 'abcd::analysis::InternalValueInput'), JSON.stringify(refusal));
+    }
+  }
+  const classExport = `${sendableClass}
+    export default Cell;
+    export class Reader {
+      constructor(publish) { "use sendable"; publish(() => Cell); }
+    }`;
+  for (const level of [0, 2]) {
+    const stem = join(scratch, `saved-class-O${level}`);
+    const input = stem + '.ts', abc = stem + '.abc';
+    const compile = (file, output) => execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts',
+      '--target-api-version=18', `--opt-level=${level}`, `--output=${output}`, file]);
+    writeFileSync(input, classExport);
+    compile(input, abc);
+    for (const [name, bytes] of savedClassExports(abc, stem + '.pa', level)) {
+      const out = `${stem}-${name}`;
+      writeFileSync(out + '.abc', bytes);
+      execFileSync(engine, [out + '.abc', out, '--value-source', '--workers', '8']);
+      const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, `${name}/O${level} ${JSON.stringify(record)}`);
+      const recovered = join(out, record.source);
+      const text = readFileSync(recovered, 'utf8');
+      const sameClass = name !== 'different-export';
+      const expected = sameClass ? classExport : classExport.replace('export default Cell;', 'export default undefined;');
+      assert.deepEqual(observeClassExport(await load(text)), observeClassExport(await load(expected)));
+      compile(recovered, out + '-recompiled.abc');
+      ++cases;
     }
   }
 } finally {

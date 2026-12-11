@@ -242,6 +242,12 @@ struct Indent { std::size_t depth; };
 struct PropertyKey { MemberKey key; bool optional = false; };
 struct PrivateFieldName { std::uint16_t ordinal; };
 struct SymbolName { SymbolId id; };
+struct ClassSnapshotWrite {
+  SymbolId symbol;
+  std::u16string_view name;
+  std::optional<DeclarationKind> declaration;
+  std::size_t depth;
+};
 struct ArrayRestCursor { const ArrayPatternSurface* pattern; };
 struct ArrayPatternCursor { const ArrayPatternSurface* pattern; std::uint32_t index; };
 struct ArrayPatternFallback { const TreeLiteral* value; };
@@ -278,7 +284,7 @@ struct BeginGeneratorContinuation { std::size_t depth; };
 struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
-using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishEffects, QuotedKey,
+using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishEffects, QuotedKey, ClassSnapshotWrite,
     Statement, EndStatement, ArkAsyncIteratorBody, RestoreAsyncIterator, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, ArrayPatternFallback, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody,
@@ -2674,6 +2680,11 @@ class TreePrinter {
   }
   void Run(std::string_view token) { Append(token); }
   void Run(SymbolName symbol) { Name(symbol.id); }
+  void Run(ClassSnapshotWrite write) {
+    Append("\n"); Run(Indent{write.depth});
+    if (write.declaration) Append(*write.declaration == DeclarationKind::kConst ? "const " : "let ");
+    Name(write.symbol); Append(" = "); Identifier(write.name); Append(";");
+  }
   void Run(PrivateFieldName name) {
     Append("#field");
     WriteNumericText(name.ordinal, [&](std::string_view text) { Append(text); });
@@ -3439,6 +3450,23 @@ class TreePrinter {
       ClassCreation(*created, node.expression, ClassPrintForm::kDeclaration);
       return;
     }
+    const auto& initializer = Initializers().statements[at.id.value];
+    const auto source = initializer ? initializer->assignment : node.expression;
+    if (const auto* assignment = std::get_if<AssignmentExpr>(&Tree().expressions[source.value].expression)) {
+      if (const auto* created = std::get_if<ClassExpr>(&Tree().expressions[assignment->value.value].expression);
+          created && created->definition && created->definition->sendable_module_declaration) {
+        const auto* target = std::get_if<SymbolTarget>(&assignment->target);
+        if (!target) throw Error::kUnsupportedContext;
+        BeginDeclarationExpression(node.expression, source);
+        // The private write follows successful creation. Use the declaration
+        // plan when it fused the write with initialization of that local.
+        Push(ClassSnapshotWrite{initializer ? initializer->symbol : target->symbol, created->definition->name,
+            initializer ? std::optional{initializer->declaration} : std::nullopt, at.depth});
+        BeginExpression(assignment->value);
+        ClassCreation(*created, assignment->value, ClassPrintForm::kDeclaration);
+        return;
+      }
+    }
     if(!Variables().array_patterns.statements.empty()&&Variables().array_patterns.statements[at.id.value]) {
       const auto& patterns=Variables().array_patterns;
       const auto& pattern=patterns.patterns[*patterns.statements[at.id.value]];
@@ -3516,7 +3544,7 @@ class TreePrinter {
       Push(ArrayPatternCursor{&pattern, 0});
       return;
     }
-    if (const auto& initializer = Initializers().statements[at.id.value]) {
+    if (initializer) {
       const auto& assignment = std::get<AssignmentExpr>(Tree().expressions[initializer->assignment.value].expression);
       BeginDeclarationExpression(node.expression, initializer->assignment);
       if (FunctionDeclaration(initializer->symbol, assignment.value)) return;
