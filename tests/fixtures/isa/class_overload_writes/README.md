@@ -29,6 +29,3 @@ wrong keys and changed insertion order refuse on both homes.
 The key-order proof conservatively preserves pool-key first-definition order;
 it does not exploit numeric-key enumeration or distinct pool entries containing
 the same spelling to admit additional reorderings.
-
-The bounded real-bytecode regression requires WindowManager (4387579) to emit
-complete source. Its ArkTS output is not counted as Node syntax validation.

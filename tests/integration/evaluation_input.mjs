@@ -21,7 +21,7 @@ const run=(exe,args)=>{const p=spawnSync(exe,args,{encoding:'utf8',timeout:18000
 const dir=mkdtempSync(join(tmpdir(),'abcd-evaluation-input-'));
 try {
  for(const [ci,[record,method]] of cases.entries()) {
-  const abc=join(config.roots[cohort.root],cohort.inputs[ordinals[ci]].path);
+  const abc=join(root,config.roots[cohort.root],cohort.inputs[ordinals[ci]].path);
   for(const [name,flags] of [['default',[]],['source',['--language-source']]]) {
    const out=join(dir,`${ci}-${name}`),p=run(structure,[abc,out,'--value-source',...flags]);
    assert.equal(p.status,0,p.stderr);

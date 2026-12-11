@@ -15,7 +15,7 @@ targets; observable ABI-context reads and conflicting method roles still reject
 without partial class output.
 
 `ctest --test-dir build/decode --output-on-failure -j4`: 113/113 passed with
-`ABCD_PAIRED_CORPUS_ROOT=/home/rabbit/sample/abc_with_code`. On the real
+`ABCD_PAIRED_CORPUS_ROOT="$PAIRED_ROOT"`. On the real
 MultiCommunityApplication class-site fixture, 6/32 sites were ready and peak
 process RSS was 9,984 KiB (`/usr/bin/time -f '%M'`). This is not a full-corpus
 or whole-decompiler memory bound measurement.

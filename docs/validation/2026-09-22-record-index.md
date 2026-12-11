@@ -4,58 +4,11 @@ Scope: dynamic class/record inventory, inline member traversal, method ownership
 method names and lazy code locations. **No instructions, exception tables or
 function semantics have been decoded. No decompiled source has been produced.**
 
-## Reproduction
-
-Implementation: `705a212`, `3f51d0d`, formatted at `878c5cd`. CLI integration and
-root-confined file opening: `95629a7`, `2c8117f`.
-Additional malformed-input test coverage: `47f8b26` (production unchanged).
-
-```sh
-cmake -S . -B build/index-release -DCMAKE_BUILD_TYPE=Release \
-  '-DCMAKE_CXX_FLAGS=-Wall -Wextra -Werror'
-cmake --build build/index-release -j 4
-ctest --test-dir build/index-release --output-on-failure
-/usr/bin/time -v build/index-release/abc_index tests/corpus/abc-index.json \
-  batch /home/rabbit/sample/abc paired /home/rabbit/sample/abc_with_code
-```
-
-Persisted per-file report: `tests/corpus/record-index.json`. Its validation
-section identifies the implementation commit and input manifest SHA-256.
-Counts are per file path, including duplicate contents, not unique functions.
-
-| Measure | Result |
-|---|---:|
-| Files rehashed | 900 |
-| Dynamic files indexed | 402 |
-| Static files skipped using cached evidence | 498 |
-| Failed files | 0 |
-| Local records | 281,067 |
-| Methods with code locations | 5,486,254 |
-| Instruction bytes located, not decoded | 712,869,853 |
-| Peak RSS, CLI and GNU time | 151,175,168 bytes / 147,632 KiB |
-| Wall time, warm filesystem cache | 17.61 s |
-| Exit status | 0 |
-
-The process ceiling remained 1,000,000,000 bytes. The sequential driver reserves
-256 MiB for each index; only one file index is retained at a time. No child
-processes are launched by the indexer. This is **not** a memory measurement of
-the eventual concurrent source decompiler.
-
-| Paired sample | Records | Methods |
-|---|---:|---:|
-| Immersive/modules.abc | 45 | 644 |
-| MultiCommunityApplication/modules.abc | 54 | 936 |
-| pasteboard/modules.abc | 19 | 219 |
-| push-kit-sample-code-clientdemo-arkts/modules.abc | 24 | 281 |
-| push-kit-sample-code-clientdemo-arkts/widgets.abc | 10 | 31 |
-
 ## Findings Resolved
 
-- Initial parsing rejected 399 files because absent field/proto tables use paired
+- Absent field/proto tables use paired
   reserved words. The pinned writer confirms this version-12+ convention; mixed
   sentinels and old-profile omissions remain errors.
-- The default 64 MiB per-index allowance rejected the three largest indexes.
-  The sequential CLI now admits 256 MiB without raising the 1G process ceiling.
 - Review caught string-capacity/transient-allocation accounting and tag-order
   gaps. Regression tests now cover these alongside permitted annotation repeats.
 - Pinned UTF conversion code emits four-byte sequences for surrogate pairs.

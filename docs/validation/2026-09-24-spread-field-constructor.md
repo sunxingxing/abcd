@@ -39,8 +39,3 @@ CTest cases passed. `abc_structure` on pasteboard exited 0 with process peak
 RSS 10,880 KiB (11,141,120 bytes) and left record 4767 without a source
 path; debugger
 inspection confirmed `FunctionEmitError::kSuperclass` at its class site.
-The complete paired+batch `abc_source_probe` run exited 0 with peak RSS
-173,948 KiB (178,122,752 bytes). It reused 498 cached static
-classifications; its working index copy remained byte-identical to
-`tests/corpus/abc-index.json`. The probe measures source-body admission, not
-complete-record source equivalence or a full corpus output-memory proof.

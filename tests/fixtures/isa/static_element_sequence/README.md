@@ -8,4 +8,4 @@ state. Manifest pins compiler, sources, ABCs and four SDK/API12 default/O0 comma
 
 Source is an evaluation oracle only, never an engine input. The fixture requires
 the existing class-inner-scope proof. The separate no-self-scope variant remains
-an earlier unsupported context, retained under build/review/codex-big-static-composition.
+an earlier unsupported context.

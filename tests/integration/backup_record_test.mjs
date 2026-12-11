@@ -7,7 +7,7 @@ import {stripTypeScriptTypes} from 'node:module';
 import {verifyBackupRecords} from './backup_records.mjs';
 
 const [tool,corpus] = process.argv.slice(2);
-const index = JSON.parse(readFileSync(new URL('../corpus/abc-index.json',import.meta.url),'utf8'));
+const index = JSON.parse(readFileSync(new URL('../corpus/paired-index.json',import.meta.url),'utf8'));
 // Generate every complete record before reading any independent paired source.
 const records = [
   ['Immersive',9308,9460,'Immersive_src/default/src/main/ets/entrybackupability/EntryBackupAbility.ts'],

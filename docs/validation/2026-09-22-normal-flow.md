@@ -1,34 +1,5 @@
 # Normal Control Flow Validation
 
-Implementation: `b65bb68`, including pinned generated transfers from `714b5b1`
-and compact operands from `9595858`. No input ABC or paired source was modified.
-
-```sh
-/usr/bin/time -v build/decode-release/abc_flow tests/corpus/abc-index.json \
-  batch /home/rabbit/sample/abc paired /home/rabbit/sample/abc_with_code
-```
-
-| Metric | Observed |
-| --- | ---: |
-| Input files | 900 |
-| Dynamic files | 402 |
-| Cached static exclusions | 498 |
-| Decoded methods / built normal graphs | 5,486,254 |
-| Decode failures / graph failures | 0 / 0 |
-| Instructions | 264,106,514 |
-| Basic blocks | 27,756,181 |
-| Normal edges, including resume edges | 29,814,291 |
-| Resume edges | 395,295 |
-| Peak process RSS, bytes | 150,364,160 |
-| Address-space limit, bytes | 1,000,000,000 |
-| Wall time, seconds | 49.98 |
-| Exit status | 0 |
-
-Machine-readable per-file results are `tests/corpus/normal-flow.json`; its
-validation metadata pins the implementation and classification-manifest hash.
-Counts include repeated content at distinct corpus paths. Timing reflects this
-machine and warm filesystem cache, not a universal latency guarantee.
-
 ## Tests and Review
 
 Debug and Release CTest each passed 15/15 tests for the implementation above.

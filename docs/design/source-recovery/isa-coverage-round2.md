@@ -288,7 +288,7 @@ recorded in `build/review/isa-r2-work/rss2/`. `/usr/bin/time -l` could not repor
 RSS in the sandbox because sysctl kern.clockrate is denied; wait4 supplies the
 actual kernel process high-water mark without that dependency.
 
-No commit, push or stash. The unrelated `sample.tar.gz` is untouched.
+No commit, push or stash. The unrelated local archive is untouched.
 
 ## Requested 25-variant checkpoint
 

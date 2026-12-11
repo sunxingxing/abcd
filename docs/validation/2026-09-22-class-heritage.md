@@ -7,7 +7,7 @@ Reference: pinned OpenHarmony-v7.0-Release runtime_stubs-inl.h,
 RuntimeSetClassInheritanceRelationship. Hole selects CLASS_CONSTRUCTOR;
 null selects DERIVED_CONSTRUCTOR. Initial method kind is not heritage proof.
 
-Paired runs used only the five ABC files under /home/rabbit/sample/abc_with_code;
+Paired runs used only the five ABC files under "$PAIRED_ROOT";
 sidecar source was not an engine input. Fresh outputs: build/structure-heritage.
 TypeScript 5.9.3 parsed all 152 declaration files and the integration verifier
 checked 2111 method metadata entries and class target membership.

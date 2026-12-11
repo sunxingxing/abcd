@@ -49,8 +49,7 @@ admitted under the analysis API contract.
 ## Coverage Boundary
 
 No source emitter or corpus classification was changed, so no source coverage
-increase or new full-corpus run is claimed. The latest source probe remains
-`tests/corpus/source-block-loops.json`. No complete application record source
+increase or new full-corpus run is claimed. No complete application record source
 file has been recovered. Cell initialization/value recovery, function wrappers,
 record publication and the bounded asynchronous function service remain work
 for subsequent increments.

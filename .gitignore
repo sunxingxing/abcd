@@ -4,3 +4,9 @@
 /out/
 /samples/
 /tests/corpus/*.lock
+# Input fingerprints, private classification and validation reports stay local.
+/tests/corpus/*.json
+!/tests/corpus/paired-index.json
+!/tests/corpus/source-cohorts.json
+!/tests/corpus/pasteboard.json
+!/tests/corpus/pasteboard-value-tree.json

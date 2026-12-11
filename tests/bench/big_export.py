@@ -1,6 +1,7 @@
-"""Gate the pinned big.abc export on elapsed time, kernel RSS and every output byte.
+"""Gate a pinned export on elapsed time, kernel RSS and every output byte.
 
-Usage: python3 tests/bench/big_export.py ABC_STRUCTURE BIG_ABC VERIFIED_TREE OUTPUT_ROOT
+Usage: python3 tests/bench/big_export.py ABC_STRUCTURE INPUT VERIFIED_TREE OUTPUT_ROOT
+Set ABCD_EXPORT_BASELINE to a local JSON file with sha256 and counts.
 The two child processes share no decompiler state. OS file caches are untouched.
 """
 import hashlib
@@ -11,8 +12,6 @@ import subprocess
 import sys
 import time
 
-SHA256 = "d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242"
-EXPECTED = {"written": 13964, "incomplete": 1, "skipped": 9}
 LIMIT_BYTES = 1_000_000_000
 
 
@@ -45,10 +44,15 @@ def compare_output(expected, root, workers):
 
 def main():
     tool, abc, reference, root = (Path(arg).resolve() for arg in sys.argv[1:])
-    if digest(abc).hex() != SHA256:
-        raise SystemExit("the input differs from the pinned big.abc")
+    baseline_path = os.environ.get("ABCD_EXPORT_BASELINE")
+    if not baseline_path:
+        raise SystemExit("set ABCD_EXPORT_BASELINE to a verified local baseline")
+    baseline = json.loads(Path(baseline_path).read_text(encoding="utf-8"))
+    counts = baseline["counts"]
+    if digest(abc).hex() != baseline["sha256"]:
+        raise SystemExit("the input differs from the pinned input")
     expected = contents(reference)
-    if len(expected) != EXPECTED["written"] + EXPECTED["incomplete"]:
+    if len(expected) != counts["written"] + counts["incomplete"]:
         raise SystemExit("the verified tree does not contain the expected source files")
     root.mkdir(exist_ok=False)
     env = os.environ.copy()
@@ -67,7 +71,7 @@ def main():
         if child.returncode or elapsed > seconds or rss > LIMIT_BYTES:
             failures.append(workers)
         result = {} if child.returncode else json.loads((root / f"{workers}.json").read_text())
-        if result.get("workers") != workers or result.get("counts") != EXPECTED:
+        if result.get("workers") != workers or result.get("counts") != counts:
             failures.append(workers)
         print(json.dumps({"workers": workers, "elapsed_s": elapsed, "limit_s": seconds,
                           "peak_rss_bytes": rss, "limit_rss_bytes": LIMIT_BYTES,
@@ -76,7 +80,7 @@ def main():
         if not compare_output(expected, root, workers):
             failures.append(workers)
     if failures:
-        raise SystemExit(f"big.abc acceptance failed for {sorted(set(failures))}")
+        raise SystemExit(f"export acceptance failed for {sorted(set(failures))}")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import {classMethodProfiles} from './record_style.mjs';
 import {verifySignatures} from './signature_shapes.mjs';
 
 const [tool, root, option] = process.argv.slice(2), sources = {}, reference = {};
-const identity = JSON.parse(readFileSync(new URL('../corpus/abc-index.json', import.meta.url))).entries
+const identity = JSON.parse(readFileSync(new URL('../corpus/paired-index.json', import.meta.url))).entries
   .find(row => row.corpus_id === 'paired' && row.relative_path === 'pasteboard/modules.abc');
 const bytes = readFileSync(join(root, 'modules.abc'));
 assert.equal(bytes.length, identity.size); assert.equal(createHash('sha256').update(bytes).digest('hex'), identity.sha256);

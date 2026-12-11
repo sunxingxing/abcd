@@ -333,12 +333,6 @@ without using the frame. A handler that pops an environment and continues the
 loop can leave a different parent for the next allocation. The next lexical
 read, write, or closure creation may then observe a different cell.
 
-For `VCDataHelper.ts` method 9099169, the original catch starts at PC 5557.
-Body exceptions such as PC 4418 enter with two local frames. The return path
-pops at PC 4470. Its iterator-close rethrow at PC 5406 and result check at
-PC 5455 enter the same catch with one local frame. PC 5732 pops again before
-the backedge to PC 130. The subsequent allocation at PC 180 installs a fresh
-frame over that path's actual parent. A read at PC 562 requests depth 2, slot 0.
 The pinned interpreter's `EXCEPTION` preserves the current frame environment
 when dispatching to a handler in that frame.
 
@@ -399,10 +393,6 @@ Child capture addresses can compose with the creator's selector through the
 same index. The work is linear in the frame definitions plus the common
 ancestry-index cost per allocation and indexed slot lookup. There is no
 walk of the phi graph for each access or captured cell.
-
-The real method has 16 observations. The reads at PC 562 and PC 10032 both
-select slot zero above the frame chosen by the loop re-entry phi at PC 132.
-The function created at PC 22993 captures the current PC 180 allocation.
 
 The framed importer now attaches that proof to the working scalar graph.
 The common importer and independent correspondence check preserve the

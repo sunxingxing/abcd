@@ -58,40 +58,6 @@ prlimit --as=1000000000 -- /usr/bin/time -v build/decode/local_lexical_body_test
 Exit **0**, **1.97 seconds**, peak RSS **130104 KiB = 133226496 bytes**, no children.
 This includes fixtures and captured source strings, not just allocator counters.
 
-## Full Corpus
-
-Release probe, after other builds/tests finished:
-
-```sh
-prlimit --as=1000000000 -- /usr/bin/time -v \
-  build/decode-release/abc_source_probe tests/corpus/abc-index.json \
-  batch /home/rabbit/sample/abc paired /home/rabbit/sample/abc_with_code \
-  > build/source-local-lexicals.json
-jq 'del(.results)' build/source-local-lexicals.json \
-  > tests/corpus/source-local-lexicals.json
-```
-
-Exit **0**, **94.67 seconds**, peak RSS **159916 KiB = 163753984 bytes**.
-Configured address-space cap: **1000000000 bytes**. No child workers.
-
-- 900 paths: 402 dynamic, 498 cached static skips.
-- 5486254 decoded methods; zero base/decode failures.
-- **719829** source-body-ready, **4766425** rejected.
-- **143247749** source bytes rendered into the probe's discard sink, NOT record
-  source files written to disk.
-- Versus `source-block-loops.json`: **+4 bodies**, **+108 bytes**, across three
-  batch files; zero per-file regressions. All four were previously blocked on
-  NEWLEXENV (opcode 9). Other obstacle counts are unchanged.
-- Batch deltas: `017615cd2d24a72b15bb6503b629d646.abc` +1,
-  `d16ea822a38173e00972a975dedb3f7f.abc` +2,
-  `f28faf17103f0675fecb6202ea8bf156.abc` +1.
-- Paired source-body coverage is unchanged: 323/2111 methods. Sidecar source was
-  neither read nor copied.
-- Per-file ready/rejected/byte sums match totals; ready + rejected = decoded.
-  All non-source summary fields except measured RSS match the previous probe.
-- Classification manifest SHA-256 unchanged:
-  `3026acad938cd8a14b38e2e6b22f8c57534900dce7cb9097943729de02fd0d81`.
-
 ## Remaining Goal
 
 This is a small verified body-coverage increase, not complete application

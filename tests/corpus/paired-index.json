@@ -1,0 +1,115 @@
+{
+  "entries": [
+    {
+      "abc_version": [
+        13,
+        0,
+        1,
+        0
+      ],
+      "checked_at": 1790012186,
+      "corpus_id": "paired",
+      "detector_revision": 1,
+      "evidence": {
+        "observed": 218104064,
+        "offset": 12,
+        "rule": "dynamic_header"
+      },
+      "header_error": null,
+      "kind": "dynamic",
+      "profile": "dynamic_13_0_1_0",
+      "relative_path": "Immersive/modules.abc",
+      "sha256": "8de95a4c6579b38133367422d43ffac146cba5e8222a874df4c3d7942380dc6a",
+      "size": 293544
+    },
+    {
+      "abc_version": [
+        12,
+        0,
+        2,
+        0
+      ],
+      "checked_at": 1790012186,
+      "corpus_id": "paired",
+      "detector_revision": 1,
+      "evidence": {
+        "observed": 201327104,
+        "offset": 12,
+        "rule": "dynamic_header"
+      },
+      "header_error": null,
+      "kind": "dynamic",
+      "profile": "dynamic_12_0_2_0",
+      "relative_path": "MultiCommunityApplication/modules.abc",
+      "sha256": "45ffdc7d5075b4de3f1c6860dcbc929bae048097af4478d09136afbec1b6c5a8",
+      "size": 514872
+    },
+    {
+      "abc_version": [
+        12,
+        0,
+        6,
+        0
+      ],
+      "checked_at": 1790012186,
+      "corpus_id": "paired",
+      "detector_revision": 1,
+      "evidence": {
+        "observed": 201328128,
+        "offset": 12,
+        "rule": "dynamic_header"
+      },
+      "header_error": null,
+      "kind": "dynamic",
+      "profile": "dynamic_12_0_6_0",
+      "relative_path": "pasteboard/modules.abc",
+      "sha256": "854fb0d9bbc1df0e0e9b2ab4b0b5adedaf78831561dbe8692e323128f572ba9e",
+      "size": 112024
+    },
+    {
+      "abc_version": [
+        12,
+        0,
+        6,
+        0
+      ],
+      "checked_at": 1790012186,
+      "corpus_id": "paired",
+      "detector_revision": 1,
+      "evidence": {
+        "observed": 201328128,
+        "offset": 12,
+        "rule": "dynamic_header"
+      },
+      "header_error": null,
+      "kind": "dynamic",
+      "profile": "dynamic_12_0_6_0",
+      "relative_path": "push-kit-sample-code-clientdemo-arkts/modules.abc",
+      "sha256": "b2074425e0e2a4a20b547c8b711727b0160d299efc8eeb2af266aa6983eab44f",
+      "size": 113684
+    },
+    {
+      "abc_version": [
+        12,
+        0,
+        6,
+        0
+      ],
+      "checked_at": 1790012186,
+      "corpus_id": "paired",
+      "detector_revision": 1,
+      "evidence": {
+        "observed": 201328128,
+        "offset": 12,
+        "rule": "dynamic_header"
+      },
+      "header_error": null,
+      "kind": "dynamic",
+      "profile": "dynamic_12_0_6_0",
+      "relative_path": "push-kit-sample-code-clientdemo-arkts/widgets.abc",
+      "sha256": "ea57a51cb1c6c474363410ec48fd014249fe3bf55d178de3d9544eff6b426687",
+      "size": 12476
+    }
+  ],
+  "schema_version": 1
+}

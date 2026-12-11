@@ -86,7 +86,7 @@ The enlarged index was also exercised by the complete creation corpus probe:
 ```sh
 cmake --build build/decode-release --target abc_creations -j2
 /usr/bin/time -v build/decode-release/abc_creations tests/corpus/abc-index.json \
-  batch /home/rabbit/sample/abc paired /home/rabbit/sample/abc_with_code \
+  batch "$INPUT_ROOT" paired "$PAIRED_ROOT" \
   > build/creation-bindings-wide.json
 jq 'del(.results)' build/creation-bindings-wide.json > tests/corpus/creation-bindings-wide.json
 jq -e --slurpfile previous tests/corpus/creation-bindings.json \

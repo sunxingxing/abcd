@@ -171,8 +171,7 @@ With only the guard replaced by no-ops, the property access throws `TypeError`
 on the raw Hole. Starting with the reader makes the exporter store the array
 before the same access, and both forms return `7`. The initialized case and the
 two uninitialized paths establish why the proof must cover the actual read,
-including exception behavior. See the
-[eight execution traces](../../../artifacts/decompile/f1568-tdz/ark-tdz-runtime-matrix.json).
+including exception behavior.
 
 A separate acyclic pair exercises later mutation. The reader first gets `7`
 from the initialized export. An exported setter then writes to the same slot.
@@ -182,20 +181,10 @@ makes the guarded read throw `ReferenceError` and the unguarded property
 access throw `TypeError` with the raw-Hole diagnostic. Both O0 and O2 show this
 difference after successful module initialization. A file-owned proof must
 close the reachable writers for the importer and check their stored domains.
-See the [late-write traces](../../../artifacts/decompile/f1568-tdz/ark-tdz-late-store-matrix.json)
-and [replay driver](../../../artifacts/decompile/f1568-tdz/replay-ark-tdz-late-store.py).
 
 For a file-local writer census, the current frame's function chooses the
 module for a store. A method's physical record alone therefore cannot close
-the owner set. A focused check of one exporter borrowed the file's existing
-creation occurrence index and followed all its function targets. All 16
-targets remained within the exporter's 17 declared methods. No class or open
-literal target appeared, and the only writes to the two relevant slots were
-directly preceded by fresh array allocations in the entry. Including the
-Sendable child in the census is conservative. Its runtime uses an empty
-lexical environment and a Sendable module, and its body contains no store
-to either slot. This leaves the host entry order as a separate obligation.
-See the [writer census](../../../artifacts/decompile/f1568-tdz/support-slot-writes.tsv).
+the owner set. Follow all creation targets and check host entry order independently.
 
 When initialization order is open, retain both possible slot states. The
 Hole arm must keep the original consumer and its completion, including which
@@ -347,7 +336,6 @@ It specifies external/local/namespace bindings, adjacent export aliases, stable
 sibling identity, nonzero name-arena bases, guard-name mismatch, changed AST
 spelling/target/access, altered evaluation targets, revisions, resource/work
 limits and 200/201/geometric sizes. It remains uncompiled/unrun.
-
 
 ## Callable module writes (rules 77)
 

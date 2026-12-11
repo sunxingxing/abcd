@@ -1,8 +1,8 @@
 # Captured parameter initialized by a closure
 
-This reproduces Decorators method 4373794: its fourth formal is stored in a
-local environment, tested for undefined, and initialized by a genuine function
-creation. The original default closure 4372964 returns false. CellParameterDefaultProof now distinguishes the actual function creation from
+The fourth formal is stored in a local environment, tested for undefined,
+and initialized by a function creation. CellParameterDefaultProof distinguishes
+the function creation from
 an incoming lexical load followed by a TDZ guard. Its certificate proves only
 the raw private initialization relation, not a source signature or family binding.
 The fixture does not ask the engine to use the paired source.

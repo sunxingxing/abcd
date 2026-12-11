@@ -2,8 +2,7 @@
 
 `collect(value)` returns `[...(value ?? [])]`. Both pinned compiler modes refuse
 with ArrayInitializationError::kOperand; the exact failure and compiler/source/ABC
-identities are recorded in manifest.json. This is an independent reproduction of
-the operand category now blocking big.abc record 4380458 / method 4381330.
+identities are recorded in manifest.json.
 
 The Node oracle uses a nullish test and for-of accumulation independently of spread
 syntax. Its 129 cases cover undefined/null, other falsy noniterables, strings,

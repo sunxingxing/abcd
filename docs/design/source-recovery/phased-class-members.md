@@ -2,7 +2,7 @@
 
 ## 问题
 
-big.abc 中 4,342 条记录被拒，原因是 `CreationContextError::kKind`。复现只需两行：
+以下代码可复现 `CreationContextError::kKind`。
 
 ```js
 export class A { static x = 1; }
@@ -44,7 +44,7 @@ try { f(); } catch (e) {}
 
 - fixture 差分：模块入口 try 加静态字段、实例字段、computed member；
 - 负例：try 内的类仍被拒绝；
-- cohort 零回退、零文本变化；big.abc 完成数上升，且无"完整 → 拒绝"。
+- cohort 零回退、零文本变化，且无"完整 → 拒绝"。
 
 ## 原型结论（2026-10-29，已撤回，未提交代码）
 
@@ -103,18 +103,17 @@ phased 图要接受 `VerifyImportedPhases` 的逐 PC 对应校验（导入后的
   `kClassPreparationInput` 处拒绝。
 - 证据：
   - fixture `phased_static_fields`（default 与 O0）：Node 差分 3 个场景；
-  - cohort 零变化；big.abc 仍为 1,522 条。
 
 ## 剩余
 
-big.abc 的这 4,342 条几乎都是自引用形态（成员或静态字段里引用类名），会产生
+自引用形态（在成员或静态字段里引用类名）会产生
 类绑定的词法槽和 class-self 证明（`FindClassSelfStores`、`ClassSelfOrder`、
 `ConsumeClassSelfInitialization`），而这些目前只支持 normal creator。下一步把
 class-self 接入 `ClassCreator`，复用同一个拷贝根查询。
 
 ## class-self 移植计划（2026-10-29，cc；尚未实现）
 
-自引用类（成员或静态字段中写类名）占 big.abc 被拒记录中的 4,342 条。es2abc 为这类
+对于自引用类，es2abc 为这类
 类建立类绑定的词法槽（`newlexenv`、`stlexvar`），并用环境清理 handler 包住；
 record 路线依靠 class-self 证明链把它打印成原生的类内名字。以下各步把这条证明链
 接入 `ClassCreator`，逐项替换对 normal 路线的依赖，不新建平行机制：
@@ -137,4 +136,4 @@ record 路线依靠 class-self 证明链把它打印成原生的类内名字。�
 3. `family_file` 的 `SelfOrder` 与 `creator_classes` 的 certified initializer 同时
    接受 phased creator。
 4. 验收：fixture `static y = A.x`、方法内读 `A`（default、O0），Node 差分；cohort
-   零变化；big.abc 中 `CaptureEvaluationError:1` 的 3,264 条显著下降。
+   零变化。

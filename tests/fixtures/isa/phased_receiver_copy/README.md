@@ -5,7 +5,7 @@ across try/catch, then invokes a method with four arguments. Default compilation
 uses distinct pure reads of the merged value for the property base and the
 explicit range-call receiver. The receiver copy is retained, while the property
 base copy is inlined. The prior CallPlan rejected their unequal source identities
-with kReceiver, also seen in big method 4094543. Both verifier layers now use
+with kReceiver. Both verifier layers now use
 common SSA identity analysis for the candidate equality, while actual source
 reads and the suppressed receiver retain final value-flow obligations.
 

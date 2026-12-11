@@ -18,14 +18,6 @@ version-sensitive source rewrite refuses them until separately validated.
 No dependency was added. The matcher uses fixed-size scratch and at most 16
 instructions, so its time and memory costs are constant per candidate body.
 
-`/home/rabbit/sample/abc/4655acad3603c111523c7c96488f06bf.abc` has a
-matching dynamic method at entity `16986016` in record
-`L&@douyin/google-protobuf/google-protobuf&3.21.2;`. Its frame has 2 locals,
-one user parameter at register 5, and a 16-instruction body with one setup
-try and one untyped rethrow handler. The test-only `iterator_candidates` tool
-reports `first_for_in=true` for that method. This is real bytecode evidence,
-not an assertion that the containing record is source-ready.
-
 Verification after the change: full build succeeded; CTest passed 154/154.
 The Node oracle covers own keys, inherited keys, empty enumeration, and Proxy
 errors. The selected-file diagnostic used 138,204 KiB peak RSS. No full-corpus

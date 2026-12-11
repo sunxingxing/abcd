@@ -9,7 +9,7 @@ import {tmpdir} from 'node:os';
 const [engine,root]=process.argv.slice(2);
 const config=JSON.parse(readFileSync(join(root,'tests/corpus/source-cohorts.json')));
 const cohort=config.cohorts.find(c=>c.id==='harmony-exploration-2026-10-12');
-const input=join(config.roots[cohort.root],cohort.inputs[32].path);
+const input=join(root,config.roots[cohort.root],cohort.inputs[32].path);
 const oracle=join(dirname(input),'src/oh_modules/.ohpm/@ohos+hypium@1.0.19/oh_modules/@ohos/hypium/src/main/module/mock');
 const temp=mkdtempSync(join(tmpdir(),'abcd-native-argument-records-'));
 try{

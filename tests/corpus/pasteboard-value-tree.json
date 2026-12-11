@@ -4,12 +4,11 @@
   "route_policy": "require_value_tree",
   "input": {
     "paths": [
-      "/Users/sun/abcd/samples/abc_with_code/pasteboard/modules.abc",
-      "/Users/sun/abcd/samples/abc/pasteboard.abc"
+      "samples/abc_with_code/pasteboard/modules.abc"
     ],
     "sha256": "854fb0d9bbc1df0e0e9b2ab4b0b5adedaf78831561dbe8692e323128f572ba9e",
-    "content_identity_note": "Both paths carry the same content hash and count once; verified read-only 2026-09-26.",
-    "classification_manifest": "tests/corpus/abc-index.json",
+    "content_identity_note": "Verified read-only against the paired index.",
+    "classification_manifest": "tests/corpus/paired-index.json",
     "index_profile": "dynamic_12_0_6_0",
     "records": 19,
     "methods": 219,

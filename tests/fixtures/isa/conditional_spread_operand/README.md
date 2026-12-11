@@ -1,6 +1,5 @@
 # Conditional spread operand
 
-Targeted regression for LazyArray record 4380458, method 4381330 in big.abc.
 The engine receives only ABC. The paired source and independent Node model are
 validation inputs, never engine recovery hints.
 

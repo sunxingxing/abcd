@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import {classReference} from './class_reference.mjs';
 import {verifyEntryAbilities} from './entry_ability_lifecycle.mjs';
 const [tool,root]=process.argv.slice(2);
-const identity=JSON.parse(readFileSync(new URL('../corpus/abc-index.json',import.meta.url))).entries
+const identity=JSON.parse(readFileSync(new URL('../corpus/paired-index.json',import.meta.url))).entries
     .find(row=>row.corpus_id==='paired'&&row.relative_path==='pasteboard/modules.abc');
 const bytes=readFileSync(join(root,'modules.abc'));
 assert.equal(bytes.length,identity.size);assert.equal(createHash('sha256').update(bytes).digest('hex'),identity.sha256);

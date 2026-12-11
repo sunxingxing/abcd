@@ -491,7 +491,6 @@ atom; already-valid reference plans keep their placements. See
 [guarded-captures.md §11](guarded-captures.md#11-checked-capture-arguments-round-44)
 for event identity, catch-state limits, independent verification and tests.
 
-
 ### 5.6 Uniform exception snapshots for composed phased expressions (2026-10-26)
 
 `ExceptionCopies` remains the authoritative original per-throw snapshot/commit
@@ -646,16 +645,6 @@ mutation, receiver and RHS identity, abrupt completion and deferred TDZ.
 
 ## Shared phased argument and changing catch state (2026-11-13)
 
-At74997b03, bytebuffer record3956114 fails next at method3958840/PC385.
-The retained callee read is op145; op150 supplies an earlier argument, and op153
-produces a later argument also used after invocation and in an exceptional phi.
-These IDs identify diagnostics only, never production admission conditions.
-The common phase-corridor probe reports uniform staging, catch copies at all
-four throw points145/150/153/157, and unequal snapshots for each earlier point
-versus the outer invocation157. `FuseSemantics` additionally rejects153's multiple
-canonical observations. Merely allowing a shared use or relaxing SameCatch
-would not establish the required saved-state semantics.
-
 An independent small compiler fixture reproduces the failure under default/O0:
 `target.m(first(), saved = make())` inside try, with catch and later return both
 reading saved. The callee getter, first argument and producer exceptions observe
@@ -675,12 +664,6 @@ flow definitions, dominance/liveness and exception-stage verification, not a
 per-variable CFG walk, opcode sequence or a special two-call pattern. A changed
 snapshot cannot be admitted simply because the handler identity is equal.
 
-Diagnostic evidence:`build/review/codex-big-call-after-loop/` contains the original
-instructions, typed operation/use/placement trace, corridor snapshot results,
-paired minimal reproduction and boundary-test log. No production change or
-new complete record is claimed by this investigation.
-
-
 ### 可查询的异常快照索引（2026-11-13）
 
 `BuildExceptionSnapshotIndex` 与既有 `IndexExceptionSnapshots` 共用同一精确
@@ -695,18 +678,11 @@ new complete record is claimed by this investigation.
 执行顺序、逐 throw 到达定义及执行次数证明验证；不得把结果产生位置本身当成
 赋值可移动的充分条件。
 
-live big.abc 方法3958840中，op145/150/153的快照均为slot0 <- value16
-（producer6），op157为slot0 <- value44（producer153）。这确认差异是同一个
-槽的正常完成更新，不是缺失 handler 或额外槽。诊断工具的ID过滤仅存在于
-`build/review/codex-big-catch-snapshot-index/probe.py`，没有进入生产恢复逻辑。
-该记录仍拒绝；不是新增完整恢复。
-
 原生测试覆盖副本顺序置换、槽排序、别名、未 staging 副本、同位但不同类型的
 整数/浮点常量、空快照与无出口、无异常副本计划、重复驻留、精确工作/内存预算
 及短一个单位的拒绝；规模为0/1/200/201/400/800。独立小型两两测试 oracle
 检验等价类，生产没有两两快照比较。定向 exception_copies、phase_composition
 和编译共享调用边界测试通过，日志见上述 review 目录的 tests.json。
-
 
 ### 正常结果保存规划与原始图证明（2026-11-13）
 
@@ -735,14 +711,6 @@ live big.abc 方法3958840中，op145/150/153的快照均为slot0 <- value16
 状态需求拒绝；精确预算及少一个单位、字面量缺口、正常/异常分叉和同点incoming
 查询都有原生测试。见exception_result_stages_test。
 
-最终本地诊断：big.abc方法3958840的slot0为Proven，两个写入分别为
-value16/producer6/Commit13及value44/producer153/Commit307；分析预算91,554字节、
-14,415工作单位（不是进程RSS）。默认优化最小样例亦证明slot0，两写入在Commit3
-和Commit23。6项定向原生回归18.68秒通过，默认/O0编译边界0.725秒通过；记录
-仍拒绝完整输出。证据见`build/review/codex-big-result-stages/`，该诊断不是源码执行
-差分或Ark/device验收，没有增加完整记录数。
-
-
 ### 给定正常提交方案的独立校验（2026-11-14）
 
 `VerifyExceptionResultStages` 在当前图/CFG revision及真实entry下检查调用者给定的
@@ -756,17 +724,11 @@ Before、越界槽、撤证但保留写入及合法撤证；写入列表重排�
 反向仍通过。构建和校验各自都有exact及少一个单位的工作/内存测试。200/201/400/
 800校验工作量121379/122577/266684/581481，构建预算保持原值。
 
-实际big.abc方法3958840的方案校验通过（91,554预算字节、14,420工作单位），删除
-新值写入正确拒绝；默认优化最小样例亦通过并拒绝同一变异。以上均为原图证明，
-不是源码生成成功。3项定向原生回归6.682秒通过，默认/O0编译边界3.929秒通过。
-证据见`build/review/codex-big-result-stage-verification/`。
-
 后续源树衔接仍需独立完成：当前OriginalSavedDefinition的OpId表示Before保存，
 不能借用它冒充正常完成；ExpressionForest/TreeEdgeFlow需要表示正常结果赋值，
 源流再证明其输入身份、每次正常完成的写入次数和各throw到达状态。尤其不能把
 保持成员Reference的callee位置直接包成普通赋值表达式而丢失receiver。该规划和
 校验仍未接入默认源码恢复，不增加完整记录数。
-
 
 ### 正常结果保存的源流验证（2026-11-14）
 
@@ -790,10 +752,6 @@ throw读取准确的保存定义及原handler。原有Before保存仍走独立�
 源码生成尚未发出这种正常结果保存。下一步仍须接入ExpressionForest/TreeEdgeFlow
 及共享结果的求值归属，再做实际输出差分；本次没有新增完整big记录。
 
-8/8定向原生回归20.12秒、4/4固定编译源码回归50.64秒通过；证据见
-`build/review/codex-big-result-source-flow/`。没有全量构建、全量big导出或RSS复测。
-
-
 ### 正常保存的物理写入与copy对应（2026-11-14）
 
 `IndexExceptionResultStages` 先运行独立的给定方案校验，再建立按producer/slot排序的
@@ -803,17 +761,8 @@ throw读取准确的保存定义及原handler。原有Before保存仍走独立�
 方案写入重排不改变索引；别名只通过已有规范值接口解析。该索引不放宽表达式
 移动、成员Reference、普通结果使用或源流计数条件。
 
-测试覆盖混合已证明/未证明、循环、反向ID、方案重排、别名、无需求槽、精确预算
-及少一单位；无效方案必须在索引发布前拒绝。200/201/400/800含方案验证的工作量
-129823/131067/284760/620021，预算字节264441/265631/527017/1052169。
-实际big方法3958840的copy4至8映射到producer6/Commit13，copy9映射到producer153/
-Commit307；默认优化最小样例copy0至2映射到producer1/Commit3、copy3到producer11/
-Commit23。两者索引含验证的预算字节/工作分别94722/14647、12750/1399，非RSS。
-证据在`build/review/codex-big-result-stage-index/`。生成器仍未消费此索引，无完整数增益。
-
 重新编译、重建静态库和链接后，3/3定向原生回归0.880秒、默认/O0编译边界
 0.724秒通过；未作全量构建、全量big导出或RSS复测。
-
 
 ### 正常结果的赋值节点构造（2026-11-14）
 
@@ -828,13 +777,6 @@ CatchSlotBinding身份，不能借用普通结果、参数或cell。重复生产
 该组件尚未接入默认ForestBuilder、TreeEdgeFlow及原始copy覆盖生成。后续须保留
 原始结果节点的正常完成对应、在值消费处使用外层赋值并取消被覆盖的旧前缀保存，
 再由源流独立证明每次完成次数、异常状态和正常结果使用；组件成功不是最终恢复。
-
-原生测试复用真实规划/索引的正反编号、多槽、未证明槽和循环变体；验证原始调用
-RHS未复制、保存映射唯一，以及重复/遗漏/Reference/错绑定/容量反例。200/201/400/
-800的构造工作2006/2016/4006/8006，额外对应表预算4800/4824/9600/19200字节
-（调用方已有forest和节点容量不计入这组额外数值）；exact/少一预算通过。3/3
-定向原生回归1.289秒通过，证据见`build/review/codex-big-result-stage-expressions/`。
-
 
 ### 正常保存表达式森林草稿（2026-11-14）
 
@@ -859,11 +801,6 @@ call验证及独立结果方案验证，然后使用同一个ForestBuilder构造
 指向外层赋值，而原始结果必须对应内层RHS；后续不得以外层赋值冒充原始调用。
 当前big的共享调用Reference/多用值归属问题也仍存在，不能以草稿成功增加完整数。
 
-修改单元和原生测试重新编译、静态库重建并重新链接后，5/5定向原生回归7.893秒、
-4/4固定编译源码回归50.241秒通过，git diff --check通过。证据见
-`build/review/codex-big-result-stage-forest/`；没有全量big导出、全量构建或RSS复测。
-
-
 ### 正常保存的完整树对应（2026-11-14）
 
 ExceptionTreeInput借用显式ResultStageTreeInput（给定方案及实际entry）；构造/校验
@@ -881,19 +818,9 @@ TreeEdgeFlow只消费剩余旧前缀；TreeOperands为每个原始throw建立正
 原始操作校验负责，正常状态、支配关系、handler、值及执行次数仍由公共源流证明。
 无效方案报告Snapshot错误，资源/工作预算失败保持各自类型。
 
-新增三种profile的getter/call完整构造、fresh flow/semantics检查，并打印真实函数
-供Node执行。1,440场景覆盖初始化/两处读取或调用的异常、undefined异常值、对象/
-Symbol返回身份和求值trace；三种负实现分别被168/288/720场景检出。实际树目标改
-成参数、两个保存的RHS交换、方案缺失写入均被拒绝。Node属于生成源码差分，不是
-Ark或设备验收。证据及生成的result-saves.mjs位于`build/review/codex-big-result-stage-tree/`。
-
-默认求值规划尚未选择此显式路径。big方法3958840的共享调用结果及成员Reference
-仍需要共同可用性/次数/效果顺序证明后再融合，不能仅删除SameCatch或单用值检查。
-
 CMake重建相关生产依赖、8项原生测试及abc_structure目标通过；8/8原生回归
 20.441秒、4/4固定编译源码回归51.126秒、Node差分和生成模块语法检查通过，新增
 CTest已注册。未作全量big导出或RSS复测；没有新增完整记录计数。
-
 
 ### 正常保存下的前缀兼容性（2026-11-14）
 
@@ -908,18 +835,6 @@ PhaseCorridors的显式正常保存构造入口重证方案，保存残余快照
 丢失receiver或越过效果/异常边界；FuseSemantics的单用值等其余证明保持不变。
 新增重证的dense reaching facts和快照排序均计入预算，失败时也合并已消费成本。
 
-原生覆盖原始快照不同但全部正常槽已证明、部分未证明仍不兼容、不同handler仍
-拒绝、反向编号、循环、预算exact/少一与200/201/400/800几何增长。实际big方法
-3958840的ops145/150/153/157在新模式中均无本地前缀并兼容；145/150的融合语义
-结果表示仍需顺序证明，153/use151仍拒绝。默认优化样例11/use17同样被拒绝，
-handler不同的op19不兼容。这将剩余问题定位到共享结果首次用值保存的共同证明，
-不是允许删掉多个use条件。默认规划尚未传入该模式，无新增完整记录。
-
-200/201/400/800前缀索引（含正常保存重证）的工作量121997/123198/267902/583899，
-预算字节262853/264035/523829/1045781；倍增小于三倍。CMake相关目标构建通过，
-3/3定向原生回归4.546秒、默认/O0边界0.768秒、1,440场景Node差分通过。实际big
-与最小样例诊断在`build/review/codex-big-result-prefixes/`；没有全量导出或RSS复测。
-
 ### 共享结果候选的原始读取可用性（2026-11-14）
 
 PhaseSnapshotReads在包含全部异常边的原始CFG上复用LT支配分析。规范结果的
@@ -932,10 +847,6 @@ PhaseSnapshotReads在包含全部异常边的原始CFG上复用LT支配分析。
 子树可能改变语法读取顺序，循环可重复候选而不重复producer。组合规划必须
 证明原始效果/次数与输入顺序，最终TreeFlow必须重证真实赋值及所有读取。
 未把候选证明当作删除单用值检查的依据，默认路径暂未启用它。
-
-big的153/use151与最小样例11/use17通过；big的receiver143/use149存在更早需求
-而拒绝。反向编号、真实copy、两类绕过、phi边、循环和几何预算回归通过。
-证据见`build/review/codex-big-snapshot-reads/`；这不是新增完整记录验收。
 
 ### 正常保存与共享结果的组合方案（2026-11-14）
 
@@ -956,211 +867,9 @@ VerifyResultSavedExpressions从同一原图重证正常槽与读取可用性，�
 成普通inline、遗漏保存边均拒绝。它尚未替代最终投影后的源码读取/次数验证，
 也尚未接入默认恢复；不能将规划证书当作可发布源码。
 
-三种profile的实际字节码导入覆盖基础、copy与纯跳转拆块；额外getter以及不同
-handler仍无可用修复。big方法3958840现在形成145/use148、150/use150的inline边，
-153/use151的保存边，1个根、3条边并通过独立方案复核。最小默认样例5/8/11
-得到对应方案。证据：`build/review/codex-big-saved-composition/`。
+## 异常路径与 Phi 复制
 
-## 外部动态语料的异常路径与 Phi 复制（2026-11-29）
-
-`f0892` 方法 `25236` 在原始 PC 410 读取被调用成员，在 PC 503 执行
-`CALLTHIS2`。参数内从 PC 433 开始的第一个可选属性读取已可进入现有
-相位组合证明。从 PC 467 开始的第二个选择在每条到达边均有两项保留复制。
-`v33` 合并选值，其中一个分支在 PC 484 读取可能抛出的属性。
-`v34` 的两个输入均通过原始纯复制读取较早的 Phi `v44`。现有选择发现
-拒绝有副作用且带多项复制的分支，后续组合被未归属的汇合点挡住。
-越过汇合点重读成员会改变 getter 的执行顺序及观察结果。
-
-独立编译的 ES 模块在 `try` 中把两个可选属性连接成成员调用参数，O0/O2
-均能由 Claude 基线恢复。给两个可选读取加 `??` 后，两档都报同一种最终
-成员引用诊断。仍需核对该夹具最早失败的证明条件。`f0927` 的最终诊断
-相同，其参数与复制路径待独立核对。
-
-`v44` 在 catch 入口定义。只允许它作为普通汇合点 `v34`、`v35` 的
-身份根时，最终仍在 PC 503 拒绝。`v45` 在下一 catch 入口也携带同一个
-值，加入同一份证明后，record `24582` 从拒绝变为完整。可选选值 `v33`
-的实际入边及可能抛出的属性读取继续参与原有验证。独立字面量校验使用
-已建好的相位支配树和已核验的身份方程检查新增别名。Phi 复制构建使用
-已求出的身份和可用性证明校验边复制布局。独立入口仍重新核验提交的计划。
-
-直接投影 catch 别名的初版改变了 5 份已有完整源码。最终顺序优先保留原来
-的求值计划，包括已有的异常快照试案。原试案仍无法表达成员调用且在已有
-Phi 输入扫描中发现候选时，才使用同一构建器试一次复用 catch 绑定。Phi
-复制位置改变后，选择、异常暂存和作用域仍须重新核验。额外试案借用同一
-控制流、已核验的支配树和迭代器证明，在原工量内扣除上一试案已用资源。
-支配树沿已有 DFS 记录入口能否到达环，无环方法可直接复用这个结论。
-`f0892` 目标 record 的 99 次 Phi 可用性检查中有 94 次直接借用支配树，
-环求解从直接投影版的 20 次降到 0。保留原试案优先增加了 6 次 Phi 可用性
-检查和 6 次身份求解，均发生在本来无法完成的记录上。相关计数见同目录下
-的 `catch-count-{before,after,scoped-final}.log`。
-
-单 worker 交错各三次后，`f0724` 的进程 CPU 中位数均约 0.125 秒。
-`f0892` 从 0.967 秒变为 1.077 秒，并新增 1 份完整源码。记录见
-`bench-phi-focused.log`。
-
-现有相位 Phi 检查同时覆盖普通目标与嵌套 catch 目标。复用需要活跃语言
-绑定、共同身份根和支配关系。锚点所在环可再次执行时，每个输入还必须
-证明它携带当前激活。绕过锚点、循环重入时缺少输入证明，以及没有源码
-存储位置的迭代器临时量均保留其原有处理。已有异常复制单测验证这两类目标、
-绕过及异常重入。链式用例验证有当前激活证明时的循环传播。
-
-Release 定向对照覆盖 `f0724`、`f0892`、`f0927` 与 26 份编译夹具，
-130 份既有源码逐字节一致。6 项模拟依赖的 `initCache` 检查覆盖 getter
-顺序、接收者、属性读取或调用抛出和后续清理。独立编译的 12 份 O0/O2
-夹具包括普通 catch、嵌套 catch、循环重新进入、`await` 与 `finally`，
-均已通过 8 项逐行为比较。它们是临近形态的行为回归，新增 Phi 投影由
-低层变体与 `f0892` 验证。尚无独立源码夹具重现该 record 的完整字节码
-结构。清单、对照和行为脚本见 `artifacts/decompile/dynamic-call-reference/`。
-
-## 派生接收者与成员实参（语料回路 第 1 轮 · C04/C13）
-
-1. **共因。** `f1572` 四条先前的 C04 记录通过局部绑定校验后，在成员调用
-   报 `kNotInline`、`kRoot`、`kEffectSnapshot`。方法 `5042495` 在原始 PC
-   561 检查词法接收者，566 读取实参属性，574 发起调用。旧计划给已初始化
-   的接收者读安排了独立求值位置，隔开被调成员读取与实参求值。独立编译的
-   O0/O2 提前返回夹具都复现这个拒绝，诊断指向调用 PC 115 / 102。
-2. **邻近形态。** O0/O2 都覆盖显式 range、spread、闭包捕获、可能提前返回
-   对象和可能抛出的实参 getter。普通异常效果和真正能抛错的接收者读继续参加
-   求值顺序验证。`f0927` 方法 `22729` 的 `kCrossRegionValue` 需要另行证明
-   跨区域实参。编号 C13 下的自增、计算字段等真实副作用也仍需要各自的证明。
-3. **适用条件。** 原始协议已经证明读取值等于接收者，且每条进入守卫的路径
-   都已完成绑定时，才允许省略该独立读取。单测同时覆盖已初始化和混合路径，
-   验证混合路径保留守卫。O0/O2 行为夹具对照属性、实参和调用顺序、接收者、
-   提前返回、原样抛出实参异常、不可调用值以及实参替换成员后的旧调用目标。
-4. **共用机制。** 构造器协议直接发布已求出的接收者状态。源码投影沿原工作图
-   倒序查找直接成员值的读取到调用区间，区间外保留既有输出。工作操作编号只
-   选择哪些已证明不会抛错的读取可省略。调用规划和独立校验仍核对实际值、
-   接收者、执行路径和效果顺序。选择只扫描一次操作列表并保留少量守卫编号，
-   无需复制邻接关系、重建图或再次求接收者状态。间接被调值和其他未归属的
-   实参效果仍使用原有拒绝与诊断。
-
-五个输入的定向对照验证了 4 条原拒绝恢复、235 份既有源码逐字节一致。新恢复
-的 4 份源码通过语法检查。基线拒绝和逐记录结果见
-`artifacts/build/corpus-c03/`，永久行为回归见 `tests/fixtures/isa/explicit_super_branches/`。
-
-## 多条短路边直达同一 Phi（语料回路 第 1 轮 · C03）
-
-1. **共因。** `f0927` 的 record `21712` 在方法 `22729` 的 PC 19 读取外层成员，
-   PC 37、43 各有一个直接进入同一 Phi 的短路结果，另一路在 PC 45 传入正常值。
-   PC 49、53 的内层成员调用以该选择值作接收者，PC 60 才调用外层成员。
-   旧发现能够识别两个输出值，却只登记两条入边。完整性检查发现三条输入后
-   留下未归属的汇合点，最终报外层成员引用跨区域。独立编译的 O2 `async`
-   和 `try` 夹具均在相同的 `2/3` 输入证明缺口失败。现有路径中，直接传入
-   `??` 的值、同步变体和单层条件实参是已通过的对照。
-2. **邻近形态。** O0/O2 行为夹具覆盖等待后返回、显式 catch、计算属性、三个
-   谓词组合和不同的回退值。Node 对照覆盖兄弟 getter 顺序、两层接收者、
-   计算键、空值、被调目标改写、不可调用以及异常身份。`f0927` 的下一处失败
-   `26687` PC 140 中，两个给出相同回退值的路径先进入各自的复制块；这轮仍由
-   原控制处理。`f0696` 属于普通求值路径，O0 可选链组合仍报原跨区域拒绝。
-3. **适用条件。** 每条共享边都须正好供应一次正常 Phi 复制，读取同一个已核验的
-   SSA 绑定并写入同一目标。副本汇合前有独立执行步骤、不同输入值或其他写入时，
-   各边的既有执行保持原样。构建与独立验证各自核对现有控制所有者、实际入边及
-   复制归属。两个回退值可区分的夹具逐行为检查对应结果，现有拒绝的实参独立
-   根效果也继续参与调用引用回归。
-4. **共用机制。** 相位选择在现有谓词行中保留共享入边。源码绑定借用原控制计划
-   已验的嵌套臂和条件通路。表达式复用同一个已证明的 consequent，逐边在原
-   `TreeEdgeFlow` 结算各自的 Phi 复制。异常捕获、调用引用和最后源码校验沿用
-   原入口。既有扩展阶段用原实参归属索引确认该值参与尚未闭合的成员引用。
-   沿现有谓词链线性走查，无需额外构图、复制邻接表或增加试案。
-
-定向矩阵共 44 份 O0/O2 编译结果，8 份从拒绝变为完整，34 份既有源码不变，
-2 份 O0 可选链组合仍拒绝。永久夹具 `phireceiver` 两档各 45 项 Node 行为
-对照通过。真实语料对照中 `21712` 越过旧方法，随后在 `26687` 拒绝；五个旧
-样本的 250 份完整源码逐字节一致。另一批 30 条 C03 定向复扫状态保持一致。
-逐样本和诊断见 `artifacts/build/corpus-cross-region/`。
-
-初版在所有扩展阶段候选上启用，`big.abc` 中 5 份既有源码发生变化，另有
-1 条在求值校验拒绝。沿原实参归属收窄接入后，6 条定向重放的状态和源码均与
-基线一致。扩展阶段仍恢复同一批 8 份拒绝夹具。
-
-### 分支复制后的成员接收者
-
-1. **共因。** `f0927` 方法 `26687` 在 PC 113、119 派发回退，两个回退经过
-   不同的纯复制，另一个分支直接进入汇合点。阶段轨迹显示直接边 95 和复制边
-   100、102 均写入 Phi `v11`。原嵌套发现把 PC 127 的属性基值复制和 PC 133
-   的 VM 接收者算作两个源码观察，因此排除了直接边。外层 PC 140 的引用从
-   此处失去实参所有者。同一份脉络适用于异步和 `try` 中的嵌套成员调用。
-2. **邻近形态。** O0/O2 矩阵覆盖不同回退值、不同分支的可抛调用、计算属性、
-   空值及 `for…of` 中的调用。三个 O2 分支夹具和一个 O2 循环夹具独立复现
-   原跨区域错误，修复后均完整输出。普通直接实参仍覆盖上一轮机制。
-3. **适用条件。** 两次 VM 读取须属于同一个待恢复外层实参，内层属性基值与
-   VM 接收者须经已有纯复制追根确认为同一 SSA 值。其余实际观察保持可见，
-   额外效果仍由原作用域、引用和 Catch 证明核对。Node 对照覆盖两个不同回退、
-   getter 及计算键顺序、真正抛出的回退异常、接收者身份和迭代器关闭。
-4. **共用机制。** 嵌套选择继续逐边归属原 Phi 输入。接收者判定复用同一个
-   `IsMemberReceiver`，扩展阶段在必要时借用纯复制追根，普通路径保留原检查。
-   每个 Phi 的观察结论记录在已有输入计数项，多个入口只核对一次。无需构图、
-   复制邻接、求新的身份图或增加求值试案。生成的嵌套条件仍走原控制及实参
-   校验，保留各枝真实回退值。
-
-`DownloadManage` record `21712` 已完整输出并通过语法检查。五个动态输入的
-250 份既有源码逐字节一致，另抽查 30 条 C03 状态稳定。24 份编译矩阵中
-4 份从拒绝变为完整，其余 20 份源码一致。永久夹具两档各通过 80 项行为对照。
-证据见 `artifacts/build/corpus-copy-arms/`。
-
-## 带内部选择的短路谓词（语料回路 第 1 轮 · C03）
-
-1. **共因。** `f0927` 的 `TreeNodeResource` record `45346` 在方法
-   `45867` 的 PC 33 读取成员，PC 756 才调用。实参中嵌套对象的
-   `path` 字段在 PC 333 接收三路 Phi。两条短路边去同一个回退块，
-   其中第二个测试在运算之前先结束一个独立的可选链。旧发现只在
-   已内联的谓词树查这个选择值的唯一消费者，漏掉已索引的保留前缀。
-   即使识别两个测试共享回退，使用平面臂证明仍漏掉正常臂中的部分
-   选择。首次失败因此发生在相位选择发现，字段效果序列无法穿过
-   该汇合点，最终报告调用引用跨区域。独立 O0 夹具复现同一拒绝，
-   移去复合谓词后的对象字段在基线已可恢复。
-2. **邻近形态。** 34 份独立 O0/O2 编译结果中，单层对象、嵌套对象
-   加等待字段、嵌套对象加尾随实参的三个 O0 变体恢复。基础字面量、
-   计算成员及相邻实参成功样本作为对照。对应 O2、取反后交换臂的编译
-   变体，以及带独立逗号效果的嵌套臂仍有拒绝。需先识别这些结果中
-   的实际选择和效果所有者，再决定能否复用本修复。
-3. **适用条件。** 内部选择完整覆盖自己的 Phi，输出只有一个已证明
-   的谓词消费者。后续测试须在原路径上消费这个值，且另一条边实际
-   到达同一个回退。正常臂中的选择仍须在原入边上证明覆盖、执行次序
-   和异常去向。永久夹具将 getter 返回值在不同访问间改写，分别从
-   callee、三个 getter、长度读取、所选值、前后字段、尾随实参及调用
-   抛出，并检查接收者、callee 被替换时的原调用目标、继承 setter 与
-   own 属性描述符。原 TDZ 反例继续完整拒绝。
-4. **共用机制。** 两个发现入口均查询同一个谓词消费者索引。
-   当共享回退的平面证明无法接纳另一臂时，立即对同一候选使用已存在
-   的嵌套证明，复用现有快照、控制和 Phi 数据。只在已有复合谓词候选
-   的平面形态未闭合时进行这次检查。后续仍由原字段森林、调用计划
-   和独立校验核对顺序，不新建图、保存图副本或引入求值试案。
-
-五个动态输入复验共 295 条记录，包括 `f1572` 的 40 条切片。
-`TreeNodeResource` 是唯一状态变化，251 份已有完整源码同路径、逐字节
-一致。新源码通过模块语法检查。可复现 O0 夹具和 Node 对照在
-`tests/integration/fixtures/literal_field_forests/`，阶段证据和编译矩阵
-在 `artifacts/build/corpus-tree-node/`。
-
-### O2 共用立即数的短路谓词
-
-1. **共因。** O2 将同一个数字 `0` 置于第二个短路测试的执行路径，
-   同时让该测试的比较和后续的所选臂使用这个 SSA 值。旧逻辑把这一
-   纯值作为必须独立排程的多用快照。第一次失败发生在复合谓词沿
-   原始正常边查找续接测试时。O2 还会把布尔值先汇入 Phi 再测试，
-   该链仍由原选择发现处理。跳过快照做候选实验能识别完整区域，
-   但如果保持原值绑定，字段和调用的独立效果校验仍会拒绝发布。
-2. **邻近形态。** 对照 34 份独立 O0/O2 编译结果。四份已知拒绝的
-   O2 变体恢复，分别覆盖单层对象、嵌套对象和等待字段、反向谓词
-   极性以及尾随实参。16 份既有完整输出逐字节一致。O0 的反向
-   极性及带独立逗号效果的变体仍有拒绝。反向 O0 的正常臂完整汇入
-   `v30` 后经纯跳转向字段 Phi `v31` 转发，需要核对现有选择证书
-   在独立汇合点之间的交接。
-3. **适用条件。** 使用 `ImmediateCopyOperand` 核对无效果、无异常、
-   有语言值的立即数复制，且现有归属还不能消费该多用快照。旧的
-   字面量证明和独立校验在每次观察位置使用原值。布尔测试、
-   属性读取、接收者调用及转换都留在原来执行的路径内。Node 对照
-   覆盖重复 getter、长度转换的 `valueOf`、转换或 getter 抛出、
-   短路跳过后续动作、替换被调属性，以及 own 写入避开继承 setter。
-4. **共用机制。** 复合谓词发现只在已有归属无法跨过立即数时提出
-   复用。先沿已有的相位边识别共享回退及完整选择，成功后才把
-   成员实参候选写进已有的 `LiteralPlan::repeated_immediates`。表达式和
-   独立 verifier 使用同一个立即数证明。草案状态最多占线性空间，
-   只在确有阻塞的候选中分配，无需建图或再次发现同一候选。
-
-初版对扩展域中的所有多用立即数生效，`f0927` 和 `f0936` 各有一条
-已完成记录退回拒绝，`big.abc` 有 13 条退回拒绝和 8 份源码变化。
-改为登记实际阻塞复合谓词的立即数后，五个
-动态输入的 295 条记录状态不变，252 份完整源码逐字节一致。单层
-夹具中值流、求值排程和恢复证据位于 `artifacts/build/corpus-selection-o2/`。
+对每个可能抛出的求值点，分别核对异常边上可观察的存储和正常完成后的写入。
+调用前保存的成员引用必须保持接收者身份，后续参数即使挂起、赋值或抛出，也不能
+重新读取成员。复制块拆分后使用原始入边和定义身份核对合流值。相同的回退值不能
+单独证明两条路径上的求值顺序、清理和异常状态相同。

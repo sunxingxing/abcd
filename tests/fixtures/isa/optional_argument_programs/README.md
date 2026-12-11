@@ -8,8 +8,7 @@ only the pinned ABC files. `manifest.json` records compiler commands and hashes.
 `arguments.js` has default/O0 and API12/default/O0 pairs. `guarded.js` has default
 and API12 optimized pairs. Its O0 variants still fail earlier in call-reference
 analysis (`CallPlanError:4 / CallReferenceError:1`); this printer recovery does
-not claim to solve that admission gap. The focused investigation retained both
-failed configurations under `build/review/codex-big-print-refusals/`.
+not claim to solve that admission gap.
 
 The Node harness compares per-event traces, original receiver, argument values,
 constructor identity, returns and throws (including thrown `undefined`) across

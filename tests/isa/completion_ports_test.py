@@ -120,22 +120,26 @@ class CompletionPorts(unittest.TestCase):
    self.assertRegex(text,rf'if \({flag} === {choice}\)')
 
  def check_prior_closed_continuation(self,abc,out):
-  self.assertEqual(sha(abc),'d35051cb52ddd6770c297fb8c3ee67666fe08a178a3c5a51576fc7cef41fa097')
+  config=Path(os.environ['ABCD_COMPLETION_PORTS_BASELINE'])
+  baseline=json.loads(config.read_text(encoding='utf-8'))
+  self.assertEqual(sha(abc),baseline['sha256'])
+  entity=baseline['entity']
   entities=out.with_suffix('.entities')
-  entities.write_text('585769\n')
+  entities.write_text(f'{entity}\n')
   subprocess.run([ENGINE,abc,out,'--debug-artifacts','--workers','8','--entities',entities],
                  check=True,capture_output=True)
   records=json.loads((out/'manifest.json').read_text())['records']
-  self.assertEqual([record['entity'] for record in records],[585769])
+  self.assertEqual([record['entity'] for record in records],[entity])
   record=records[0]
   self.assertEqual(record['source_status'],0,record)
   self.assertFalse(record.get('source_omitted_members'),record)
   positions=json.loads((out/record['method_positions']).read_text())['positions']
-  method=[position for position in positions if position.get('method')==587059]
+  method=[position for position in positions if position.get('method')==baseline['method']]
   # Retain both original failed outer-close edges and the private inner
   # handler in the body that passed independent native target verification.
-  outer={1195,16676,18126,18272,18710}
-  inner={8050,44746,45091}
+  outer=set(baseline['outer'])
+  inner=set(baseline['inner'])
+  self.assertTrue(outer and inner)
   included={position['pc'] for position in method if position.get('origin_kind')=='instruction'}
   self.assertLessEqual(outer|inner,included)
 

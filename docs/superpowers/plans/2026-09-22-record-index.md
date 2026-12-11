@@ -41,7 +41,7 @@ manifest boundary. Reference evidence: docs/reference/record-layout.md.
   per-file failures; do not label index success as decompilation success.
 - [x] Add integration tests for invalid arguments, changed content and a
   repeatable small valid corpus. Keep tool outputs outside source directories.
-- [x] Run all 402 dynamic paths from paired and batch roots; preserve diagnostic
+- [x] Run all dynamic paths from paired and batch roots; preserve diagnostic
   evidence for every failure, fix supported metadata gaps rather than relabeling
   those files static. Record counts and measured memory in docs/validation.
 
@@ -53,7 +53,5 @@ manifest boundary. Reference evidence: docs/reference/record-layout.md.
   Full objective still requires correct JS/TS/ArkTS, one file per record,
   asynchronous bounded function tasks and behavior-based corpus verification.
 
-Validation evidence: `docs/validation/2026-09-22-record-index.md` and generated
-`tests/corpus/record-index.json`. Debug/Release 9/9, ASan/UBSan 7/7; all 402
-dynamic paths indexed. Test-only audit coverage completed in `47f8b26` after
+Validation evidence: `docs/validation/2026-09-22-record-index.md` and the local report. Debug/Release 9/9, ASan/UBSan 7/7; all dynamic paths indexed. Test-only audit coverage completed in `47f8b26` after
 the full-corpus production snapshot `878c5cd`.

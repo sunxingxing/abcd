@@ -565,176 +565,13 @@ if(ABCD_BUILD_TOOLS)
   target_link_libraries(abc_creations PRIVATE abcd_inspection)
 endif()
 
-option(ABCD_BIG_ABC_REGRESSION "Register regressions for the local big.abc sample" OFF)
+option(ABCD_BIG_ABC_REGRESSION "Enable optional large-input regressions" OFF)
+set(ABCD_LOCAL_TEST_SUITE "" CACHE FILEPATH "Trusted local CMake file registering additional CTest cases")
 if(BUILD_TESTING)
   include(tests/support/source/generated_fixture.cmake)
   if(ABCD_NODE_EXECUTABLE)
     add_test(NAME generated_fixture_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/support/source/generated_fixture_test.mjs)
-  endif()
-  if(ABCD_BIG_ABC_REGRESSION AND ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS
-     AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc")
-    add_test(NAME big_filter_credentials_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_filter_credentials.mjs
-      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc
-      $<TARGET_FILE:abc_semantic>)
-    set_tests_properties(big_filter_credentials_test PROPERTIES TIMEOUT 90)
-    add_test(NAME big_close_frame_slot_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_close_frame_slot.mjs
-      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)
-    set_tests_properties(big_close_frame_slot_test PROPERTIES TIMEOUT 90)
-    add_test(NAME big_aix_feature_info_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_aix_feature_info.mjs
-      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)
-    set_tests_properties(big_aix_feature_info_test PROPERTIES TIMEOUT 90)
-    add_test(NAME big_for_of_close_state_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_for_of_close_state.mjs
-      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)
-    set_tests_properties(big_for_of_close_state_test PROPERTIES TIMEOUT 90)
-    add_test(NAME big_checked_call_prefix_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_checked_call_prefix.mjs
-      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)
-    set_tests_properties(big_checked_call_prefix_test PROPERTIES TIMEOUT 90)
-    add_test(NAME big_chat_media_call_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_chat_media_call.mjs
-      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)
-    set_tests_properties(big_chat_media_call_test PROPERTIES TIMEOUT 90)
-    add_test(NAME big_await_selection_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_await_selection.mjs
-      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)
-    set_tests_properties(big_await_selection_test PROPERTIES TIMEOUT 90)
-    add_test(NAME big_carried_exception_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_carried_exception.mjs
-      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)
-    set_tests_properties(big_carried_exception_test PROPERTIES TIMEOUT 90)
-    add_test(NAME big_selection_arm_root_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_selection_arm_root.mjs
-      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)
-    set_tests_properties(big_selection_arm_root_test PROPERTIES TIMEOUT 90)
-  endif()
-  set(ABCD_OPERATION_WORKER_ABC
-      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/46efcc39cb0c7fe01c9ef60b2d139f43.abc")
-  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_OPERATION_WORKER_ABC}")
-    add_test(NAME operation_worker_phi_snapshots_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/operation_worker_phi_snapshots.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_OPERATION_WORKER_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(operation_worker_phi_snapshots_source_test PROPERTIES TIMEOUT 90)
-  endif()
-  set(ABCD_CAST_UTILS_ABC
-      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/8317a3692f7930b663c88918f49e6f31.abc")
-  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_CAST_UTILS_ABC}")
-    add_test(NAME cast_utils_awaited_field_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/cast_utils_awaited_field.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_CAST_UTILS_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(cast_utils_awaited_field_source_test PROPERTIES TIMEOUT 30)
-  endif()
-  set(ABCD_DEVICE_DETAIL_ABC
-      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/002974edf05b0ed8068861109aba3d33.abc")
-  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_DEVICE_DETAIL_ABC}")
-    add_test(NAME device_detail_selection_owner_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/device_detail_selection_owner.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_DEVICE_DETAIL_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(device_detail_selection_owner_source_test PROPERTIES TIMEOUT 30)
-  endif()
-  set(ABCD_UPLOAD_CONFIG_ABC
-      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/17d18368edaa52caed0653505387e5c2.abc")
-  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_UPLOAD_CONFIG_ABC}")
-    add_test(NAME staged_file_entry_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/staged_file_entry.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_UPLOAD_CONFIG_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(staged_file_entry_source_test PROPERTIES TIMEOUT 30)
-  endif()
-  set(ABCD_SHARE_SERVICE_ABC
-      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/951674b3d2f090212fbba41f45b96a7f.abc")
-  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_SHARE_SERVICE_ABC}")
-    add_test(NAME share_field_staging_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/share_field_staging.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_SHARE_SERVICE_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(share_field_staging_source_test PROPERTIES TIMEOUT 30)
-  endif()
-  set(ABCD_AUDIO_CARD_ABC
-      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/fd92b2b28bdd0af719cb01b36dca0033.abc")
-  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_AUDIO_CARD_ABC}")
-    add_test(NAME audio_card_close_snapshot_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/audio_card_close_snapshot.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_AUDIO_CARD_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(audio_card_close_snapshot_source_test PROPERTIES TIMEOUT 30)
-  endif()
-  set(ABCD_JSON_UTIL_ABC
-      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/fb8b0c857e49de70edec37bf78e33ddc.abc")
-  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_JSON_UTIL_ABC}")
-    add_test(NAME json_util_postfix_argument_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/json_util_postfix_argument.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_JSON_UTIL_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(json_util_postfix_argument_source_test PROPERTIES TIMEOUT 30)
-  endif()
-  set(ABCD_NOTIFICATION_ABC
-      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/fe4f00a0c24748547cb0723be074a096.abc")
-  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_NOTIFICATION_ABC}")
-    add_test(NAME notification_awaited_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/notification_awaited_selection.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_NOTIFICATION_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(notification_awaited_selection_source_test PROPERTIES TIMEOUT 30)
-  endif()
-  set(ABCD_RELATIONAL_STORE_ABC
-      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/8a563da18926b77974f0f88479fb52f8.abc")
-  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_RELATIONAL_STORE_ABC}")
-    add_test(NAME relational_store_carried_environment_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/relational_store_carried_environment.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_RELATIONAL_STORE_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(relational_store_carried_environment_source_test PROPERTIES TIMEOUT 30)
-  endif()
-  set(ABCD_COLLECTION_COMMONLIBS_ABC
-      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/d0de4fe4e29c56b5178cccdb2846ba68.abc")
-  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_COLLECTION_COMMONLIBS_ABC}")
-    add_test(NAME util_checked_argument_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/util_checked_argument.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(util_checked_argument_source_test PROPERTIES TIMEOUT 30)
-    add_test(NAME chat_view_catch_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/chat_view_catch_selection.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(chat_view_catch_selection_source_test PROPERTIES TIMEOUT 30)
-    add_test(NAME activity_list_close_frame_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/activity_list_close_frame.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}"
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
-    set_tests_properties(activity_list_close_frame_source_test PROPERTIES TIMEOUT 30)
-    add_test(NAME llm_client_reentry_guard_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/llm_client_reentry_guard.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}"
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
-    set_tests_properties(llm_client_reentry_guard_source_test PROPERTIES TIMEOUT 60)
-  endif()
-  set(ABCD_CONTACT_AGGREGATOR_ABC
-      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/f9ba3f52ddb64dd1c311cb4271ea1a23.abc")
-  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_CONTACT_AGGREGATOR_ABC}")
-    add_test(NAME contact_iterator_tail_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/contact_iterator_tail.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_CONTACT_AGGREGATOR_ABC}")
-    # This sample exercises a method near the production recovery deadline.
-    set_tests_properties(contact_iterator_tail_source_test PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
-    add_test(NAME contact_pull_down_frame_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/contact_pull_down_frame.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_CONTACT_AGGREGATOR_ABC}"
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
-    set_tests_properties(contact_pull_down_frame_source_test PROPERTIES TIMEOUT 30)
-  endif()
-  set(ABCD_TARO_CART_ABC
-      "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/d16ea822a38173e00972a975dedb3f7f.abc")
-  if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${ABCD_TARO_CART_ABC}")
-    add_test(NAME taro_cart_record_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/taro_cart_record.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_TARO_CART_ABC}")
-    set_tests_properties(taro_cart_record_source_test PROPERTIES TIMEOUT 30)
-    add_test(NAME taro_style_host_bindings_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/taro_style_host_bindings.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_TARO_CART_ABC}")
-    set_tests_properties(taro_style_host_bindings_source_test PROPERTIES TIMEOUT 30)
-    add_test(NAME mpd_close_frames_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/mpd_close_frames.mjs
-      $<TARGET_FILE:abc_structure> "${ABCD_TARO_CART_ABC}")
-    set_tests_properties(mpd_close_frames_source_test PROPERTIES TIMEOUT 30)
   endif()
   add_executable(snapshot_operands_test tests/unit/analysis/snapshot_operands_test.cc)
   target_include_directories(snapshot_operands_test PRIVATE src/analysis tests/support)
@@ -787,31 +624,6 @@ if(BUILD_TESTING)
     target_include_directories(isa_coverage_probe PRIVATE tools)
     target_link_libraries(isa_coverage_probe PRIVATE abcd_source abcd_analysis abcd_corpus abcd_json abcd_process)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
-    if(ABCD_NODE_EXECUTABLE AND EXISTS "${ABCD_COLLECTION_COMMONLIBS_ABC}")
-      add_test(NAME recent_activity_prefix_source_test COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/recent_activity_prefix.py
-        $<TARGET_FILE:abc_structure> "${ABCD_COLLECTION_COMMONLIBS_ABC}" "${ABCD_NODE_EXECUTABLE}")
-      set_tests_properties(recent_activity_prefix_source_test PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
-    endif()
-    if(ABCD_NODE_EXECUTABLE AND
-       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/46efcc39cb0c7fe01c9ef60b2d139f43.abc" AND
-       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/7acd63c8a3b372e9319ef7b808687bf5.abc")
-      add_test(NAME clone_recovery_source_test COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/clone_recovery_source.py $<TARGET_FILE:abc_structure>
-        "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/46efcc39cb0c7fe01c9ef60b2d139f43.abc"
-        "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc/dynamic/7acd63c8a3b372e9319ef7b808687bf5.abc"
-        "${ABCD_NODE_EXECUTABLE}")
-      set_tests_properties(clone_recovery_source_test PROPERTIES TIMEOUT 600)
-    endif()
-    # Serialized artifact quota checks are included in the test wall time.
-    if(ABCD_NODE_EXECUTABLE)
-      foreach(case IN ITEMS app_history permission shopcart product_detail web_message aix_cloud)
-        add_test(NAME conditional_frame_${case}_source_test COMMAND ${Python3_EXECUTABLE}
-          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/conditional_frame_source.py
-          $<TARGET_FILE:abc_structure> "${case}" "${ABCD_NODE_EXECUTABLE}")
-        set_tests_properties(conditional_frame_${case}_source_test PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
-      endforeach()
-    endif()
     add_test(NAME grouping_bytecode_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/grouping_bytecode_test.py)
     add_test(NAME isa_deprecated_evidence_test COMMAND ${Python3_EXECUTABLE}
@@ -944,32 +756,6 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/compiled_sources_test.py CompiledSources.test_cyclic_derived_receivers)
     add_test(NAME isa_explicit_super_branches_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/compiled_sources_test.py CompiledSources.test_explicit_super_branches)
-    if(ABCD_BIG_ABC_REGRESSION AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc")
-      add_test(NAME big_decision_prefix_test COMMAND ${CMAKE_COMMAND} -E env
-        ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_decision_prefix_test.py)
-      set_tests_properties(big_decision_prefix_test PROPERTIES TIMEOUT 90)
-      add_test(NAME big_lexical_super_test COMMAND ${CMAKE_COMMAND} -E env
-        ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_lexical_super_test.py)
-      set_tests_properties(big_lexical_super_test PROPERTIES TIMEOUT 90)
-      add_test(NAME big_phased_module_captures_test COMMAND ${CMAKE_COMMAND} -E env
-        ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_phased_module_captures_test.py)
-      set_tests_properties(big_phased_module_captures_test PROPERTIES TIMEOUT 90)
-      add_test(NAME big_class_overwrites_test COMMAND ${CMAKE_COMMAND} -E env
-        ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_class_overwrites_test.py)
-      set_tests_properties(big_class_overwrites_test PROPERTIES TIMEOUT 90)
-      add_test(NAME big_namespace_reexports_test COMMAND ${CMAKE_COMMAND} -E env
-        ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_namespace_reexports_test.py)
-      set_tests_properties(big_namespace_reexports_test PROPERTIES TIMEOUT 90)
-      add_test(NAME big_optional_transport_test COMMAND ${CMAKE_COMMAND} -E env
-        ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_optional_transport_test.py)
-      set_tests_properties(big_optional_transport_test PROPERTIES TIMEOUT 90)
-    endif()
     add_test(NAME isa_deprecated_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/deprecated_source_test.py)
     add_test(NAME isa_completion_ports_source_test COMMAND ${CMAKE_COMMAND} -E env
@@ -4578,7 +4364,7 @@ if(BUILD_TESTING)
       add_test(NAME paired_model_record_source_test COMMAND ${CMAKE_COMMAND}
         "-DABCD_STRUCTURE=$<TARGET_FILE:abc_structure>"
         "-DABCD_SAMPLE=${ABCD_PAIRED_CORPUS_ROOT}/Immersive/modules.abc"
-        "-DABCD_INDEX=${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/abc-index.json"
+        "-DABCD_INDEX=${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/paired-index.json"
         "-DABCD_NODE=${ABCD_NODE_EXECUTABLE}"
         "-DABCD_ORACLE=${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/record_model_calls.mjs"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/record_model_calls.cmake)
@@ -5594,6 +5380,11 @@ endif()
 
 # Evidence-oriented regression harnesses consume manifest and source maps.
 if(BUILD_TESTING)
+  # Local cases use the same tools, test environment and timeouts. Only
+  # include a suite explicitly configured by the developer, never input data.
+  if(ABCD_LOCAL_TEST_SUITE)
+    include("${ABCD_LOCAL_TEST_SUITE}")
+  endif()
   get_property(abcd_regression_tests DIRECTORY PROPERTY TESTS)
   if(abcd_regression_tests)
     set_property(TEST ${abcd_regression_tests} APPEND PROPERTY ENVIRONMENT "ABCD_DEBUG_ARTIFACTS=1")

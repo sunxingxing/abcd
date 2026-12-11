@@ -105,7 +105,6 @@ extension drift, complete structural artifacts unchanged. Each manifest set
 changes only the two target witnesses; first causes stay unchanged. Full logs
 and comparisons are in /private/tmp/abcd-round74. Increment II is not started.
 
-
 ## Round 74 increment II: closed class publication
 
 The common ClassMethodSites index now retains typed Sendable member/field
@@ -162,7 +161,6 @@ poisoning unrelated records. Resource/work exhaustion remains an index-owner
 failure. The class refusal retains the field ordinal, known raw mask and leaf
 field-decoder cause.
 
-
 ## Round 74 increments III/IV: imported types and shared initialization
 
 Baseline 646fb819. The shared access proof is separate from ordinary synchronous
@@ -207,7 +205,6 @@ guarded Sendable external slot-0 reads, constructor [[Set]] and four put calls i
 order. The richer test probe compares these facts and async protocol counts; it
 does not replace the engine's independent SSA/control/exception recovery proof.
 See the fixture README for compiler identity and oracle limitations.
-
 
 Acceptance for III/IV (workspace WIP, no commit): full build passed; fixed65/65;
 new tests3/3; targeted105/113 (the eight registered class/captured-receiver/async
@@ -276,9 +273,7 @@ or full-suite run was performed.
 
 ## Type references spelled as ESObject (2026-11-30)
 
-The first non-complete record of the corpus in file order (`f0519` record 1660,
-`UmmdcConfig`) stopped at `SendableError::kTypeSpelling` for a field with mask
-`TYPE_REF`. The pinned frontend's `ClassDefinition::AddFieldTypeForTypeReference`
+The pinned frontend's `ClassDefinition::AddFieldTypeForTypeReference`
 maps a type name bound in the class's own scope (a static field of the class's
 own type, a nested or ambient class) to `TS_TYPE_REF`; a module-level, imported
 or qualified name becomes GENERIC and an enum becomes STRING|NUMBER. Compiled
@@ -336,8 +331,7 @@ field identity proof changes.
 types with O0 and O2. Recompiled masks and placement, static initialization order,
 own undefined storage, instance construction and same-named static and instance
 storage are checked by the metadata probe and Node. A compiler-produced mixed
-GENERIC/TYPE_REF field still reports its original mask. See the
-[real record and performance comparison](status.md).
+GENERIC/TYPE_REF field still reports its original mask.
 
 ## Guarded reads of private class slots in shared modules
 
@@ -381,8 +375,7 @@ Sendable reads, in record order, and never copies the creator graph.
 The independently compiled checks use O0 and O2. The shared test compares
 the static instance's constructor identity using Node. The class and module
 probes keep identical facts apart from private environment allocation when
-it becomes unnecessary in those fixtures. The real `f0519` records 1660 and
-4307 also retain their environment count when recompiled. A separate class
+it becomes unnecessary in those fixtures. A separate class
 slot before its write retains refusal. This proof requires the existing
 checked guard correspondence for source emission. Untested surfaces include
 equivalent unguarded reads and arbitrary Ark VM exception paths.

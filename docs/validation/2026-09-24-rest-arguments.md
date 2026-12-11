@@ -33,18 +33,3 @@ real `Logger` record now emits
 source and its paired-corpus Node oracle verifies the module export, instance
 fields, method lengths, hilog receiver, and arguments. This does not establish
 general whole-record semantic equivalence.
-
-Final Release source-body probe, with a 1,000,000,000-byte address-space cap,
-processed 900 paths: 402 dynamic and 498 cached static skips. It decoded
-5,486,254 methods with zero file/method failures. Method-body readiness stayed
-1,500,536; the standalone probe intentionally has no proven source rest
-binding, so this feature is admitted only through the complete function
-writer. The measured whole-process peak RSS was 176,857,088 bytes; wall time
-was 144.57 seconds. Command:
-
-```sh
-prlimit --as=1000000000 -- /usr/bin/time -f 'wall_s=%e peak_rss_kib=%M' \
-  build/decode-release/abc_source_probe tests/corpus/abc-index.json \
-  batch /home/rabbit/sample/abc paired /home/rabbit/sample/abc_with_code \
-  > build/rest-source-probe-release.json
-```

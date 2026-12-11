@@ -29,6 +29,3 @@ The observation frontier currently includes all later effects, possible throws
 and publication exits; it does not yet distinguish unrelated private/heap effects.
 This is a conservative implementation gap, not a language constraint. Dominator
 Euler extrema index the frontier once, avoiding per-cell observer/CFG scans.
-
-On big.abc record 4380458 (LazyArray), this removes the rest/ABI refusal. The
-record remains incomplete at method 4381330, ArrayInitializationError::kOperand.

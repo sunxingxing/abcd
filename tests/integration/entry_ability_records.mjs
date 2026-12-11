@@ -7,7 +7,7 @@ import {stripTypeScriptTypes} from 'node:module';
 import {verifyEntryAbilities} from './entry_ability_lifecycle.mjs';
 
 const [tool,corpus] = process.argv.slice(2);
-const index = JSON.parse(readFileSync(new URL('../corpus/abc-index.json',import.meta.url),'utf8'));
+const index = JSON.parse(readFileSync(new URL('../corpus/paired-index.json',import.meta.url),'utf8'));
 // Finish actual ABC-only generation before opening any independent paired TS.
 const records = [
   ['pasteboard',4767,4917,'pasteboard_src/src/main/ets/entryability/EntryAbility.ts'],

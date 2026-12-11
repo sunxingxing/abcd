@@ -1,8 +1,5 @@
 # Normal expression domains inside selected arms
 
-Status: full acceptance passes against c8f479b3. big.abc has 12,324 complete
-records, 1,595 refusals and 55 nonexecuting records (+11/-0).
-
 ## Original ownership and execution coordinates
 
 A selected call can own a literal operand, including all original definitions.
@@ -65,8 +62,6 @@ There are no per-literal graph walks or retry-to-fixed-point loops.
 
 ## Evidence and remaining acceptance
 
-The actual miss is record3916677/method3917087: saved member Reference, a
-conditional renderKey([key], index, dots) argument, then a conversion argument.
 The original strict split counterexample remains required. Focused native
 checks cover 40 field/copy/register/split/foreign-effect variants, including
 200/201/400/800 scaling. Coordinate tests cover reversed physical order,
@@ -74,24 +69,4 @@ external entries, phi copies, closed cycles and exact budget boundaries.
 Certificate mutations remove the relation or change its original UseId.
 
 Default and O0 compiler fixtures each pass 5,824 controlled runtime cases and
-four destructive mutants. The actual emitted callback passes 3,724 cases
-against original instruction order with controlled dependencies. These are
-source oracles, not engine inputs or Ark/whole-app acceptance.
-
-Evidence: build/review/codex-big-next-reference/{producer-tests.log,focused.log,
-corridor-actual-runtime.log}. The first focused driver omitted Node's required
---expose-internals flag for the existing parser harness; the separate actual
-runtime log records the successful corrected invocation. The final compiled
-suite passes all three groups (52.415 seconds). The first
-fixed run passed 80/81: the reverse class-initializer failure exposed the missing
-ExpressionForest construction order and is now fixed. The full class oracle
-passes 3,228 comparisons/scenarios; the final fixed regression passes 81/81 in
-184.13 seconds. Full big
-export, syntax and comparison pass: 33 old complete sources change, 12,280
-remain byte-identical, and all 13,974 metadata/declaration pairs are identical.
-Export/deduplication/merge/syntax take 373.2 seconds. The sum of exporter peaks
-is 714,817,536 bytes; including the orchestrator peak gives a conservative
-842,088,448-byte bound. Final evidence is in final-validation/ under that review
-root, including comparison.json, big-final-summary.json and identities.json. The
-first ten optional/composition fixture regressions were rejected; fresh child
-census and native-arm admission preserve the existing valid recoveries.
+four destructive mutants. These source oracles do not establish Ark execution.

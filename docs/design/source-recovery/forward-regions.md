@@ -1,10 +1,7 @@
 # Forward control regions
 
 Status: normal DAG and natural-loop forward fallbacks **enabled** after existing
-structured, forwarding and switch recovery. Latest full big.abc acceptance is
-12,327 complete records (+2/-0 versus the preceding12,325); all previous complete
-sources are byte-identical. Initial normal-DAG acceptance recovered17 records.
-This does not complete big.abc or phased-exception integration.
+structured, forwarding and switch recovery.
 
 ## Problem and representation
 
@@ -124,16 +121,7 @@ lexical cells read beyond a label boundary. It checks
 fresh semantics, bad break targets/origins and reordered phi assignment/break.
 The Node oracle executes printed source with normal and throwing dependencies;
 removing the break must change observations. This is source-level acceptance of
-these fixtures, not general Ark execution or big.abc acceptance.
-
-The full export and syntax check completed in 340.2 seconds. Sum of three
-exporter peak RSS values was 718,258,176 bytes. Fixed regression passed 81/81;
-compiled-source tests passed all three groups. All 17 newly complete records have
-unchanged structural metadata/declarations. The emitted getBooleanValue method
-5987786 additionally matched an original-instruction-CFG oracle in 13,248
-controlled-dependency cases, including thrown undefined; deleting a break was
-detected. This is not Ark/device or whole-application execution. Evidence lives
-under `build/review/codex-big-control-owner/final-validation/`.
+these fixtures, not general Ark execution.
 
 The eight optional-tail O0 cases now reach a guarded-member call print refusal:
 flat labelled control does not let the current optional-call projection combine
@@ -153,34 +141,10 @@ the same runtime oracle; they do not count these inputs as recovered.
   structure/decision refusals without cloning effects or re-reading callees.
 - Retain terminal completion and lexical binding activation; never make a try
   exit, loop transfer or return into an ordinary fallthrough.
-- Keep O0 source/ABC, fixed/source and full big.abc zero-regression/RSS acceptance
+- Keep O0 source/ABC, fixed/source and whole-input zero-regression/RSS acceptance
   for further recovery changes; current remaining refusals are not completion.
 
-## Live loop-projection evidence (2026-11-13)
-
-The accepted engine at `1a3149d8` still refuses record3956114, method3958728.
-A diagnostic-only rebuild of `control_plan.cc` captures the final failed borrowed
-projection: 122 vertices, 166 arcs, entries0/1, duplicate vertex79 on arc108.
-The competing regions are79..97 and78..97. Locally,75 reaches79 or76;
-76 reaches78 or77;78 reaches79;77 and79 reach97. Bounding both arms by97
-cannot own79 twice. Omitting79, cloning it, or treating77 as an unconditional
-loop exit is not an admissible fix. These numbers locate evidence only; no
-production recovery may dispatch on them.
-
-A reachability census assigns every projected vertex to exactly one root:
-entry0 owns18 vertices/22 arcs and entry1 owns104 vertices/144 arcs. No vertex
-or arc crosses these components. Dense local IDs retain an explicit original-ID
-map; the isolated probe copies vertex termination/statement facts and original
-successor ordering. Both components pass `BuildForwardLayout` and the separate
-`VerifyForwardLayout`: respectively9/97 scopes,332/2078 build work and148/1052
-verification work. This establishes layout feasibility for this input, **not**
-source recovery, loop semantics, phi-transfer fidelity or end-to-end acceptance.
-
-Evidence is under `build/review/codex-big-bytebuffer-next/`:
-`control-values2.log`, `control-projection.json`, `projection-layout.cc`, and
-`projection-layout.log`. The diagnostic exporter has no production changes;
-its output retains the same refusal. The probe is not part of the engine and
-its local numeric mapping is not a proposed semantic adapter.
+## Loop projections
 
 The next implementation must compose forward regions inside the existing
 loop projection, retaining separate projection and original CFG identities.
@@ -206,7 +170,7 @@ Use a single bounded component census and compact per-component adjacency;
 repeated full-graph allocations/scans for every loop would be quadratic.
 Acceptance still requires decoded loop/phi/capture/exception adversaries,
 register/copy/block variations,200/201 and geometric scaling, independent source
-flow checking, and full big.abc zero-regression/RSS validation. No recovery
+flow checking, and whole-input zero-regression/RSS validation. No recovery
 increase is claimed by this diagnostic result.
 
 ### Shared multi-entry layout implementation
@@ -232,13 +196,6 @@ pattern or a claim that such graphs are invalid language constructs.
 Native tests cover1/200/201/400/800 components, reversed physical node IDs,
 exact construction/verification work and memory limits, duplicate roots, cycles,
 shared suffixes across roots, mutated component boundaries and label targets.
-The captured122-node/166-arc projection now passes as one forest with original
-IDs:106 scopes,2539 construction work,1202 verification work. Native layout/tree
-and Node source regressions pass. This is the layout prerequisite; loop plan,
-source emission and flow verification integration remain outstanding. No new
-big.abc record is claimed complete, and no full-corpus/RSS run was performed for
-this prerequisite-only change. Evidence: `forest-projection-layout.log`,
-`forest-final-build.log`, `forest-final.log` under the diagnostic directory above.
 
 ### Projected forward control plans
 
@@ -263,10 +220,6 @@ entry, for1/200/201/400/800 components in both physical numbering orders. It
 mixes normal, return and throw sinks; mutates roots, port targets, anchor blocks
 and view identity; and checks exact build/verify budgets. Native layout/tree and
 Node source regressions pass4/4 in1.20 seconds (`forest-control-final.log`).
-The captured bytebuffer projection independently verifies as a375-node control
-plan with166 retained projected arcs and2 outer entries; construction work4341,
-verification work3619 (`forest-control-projection.log`). This is still a borrowed
-projection plan, not a recovered function or whole-record acceptance.
 
 Next, the loop owner must install original loop wrapper/transfer identities,
 map synthetic continuation arcs explicitly, choose each loop's new body entry,
@@ -310,19 +263,3 @@ scaling are checked. Decoded source tests force the new plan through register
 copies, split blocks, phi results and lexical cells; Node tests observe zero/many
 iterations, condition/call throws (including undefined), effect order and result
 identity, and detect deletion of a required break. This is not Ark/device proof.
-
-The actual bytebuffer record now advances past method3958728 to method3958840,
-PC385, CallReferenceError1. The record remains refused. Focused evidence is
-`build/review/codex-big-bytebuffer-next/loop-forward-focused/`; full acceptance
-is tracked separately under`build/review/codex-big-loop-forward/final-validation/`.
-
-The loop integration passed full big.abc acceptance:12,327 complete /1,592 refused /
-55 nonexecuting records, +2/-0, with all preceding12,325 complete sources and all
-13,974 metadata/declaration pairs byte-identical. Published syntax passes. Export,
-merge and syntax took368.7 seconds; conservative aggregate peak RSS was841,515,008
-bytes. Fixed regression passed81/81 (187.49 seconds), compiled-source differential
-passed3 groups (54.570 seconds), and decoded Node tests passed64 graph variants /
-6,400 scenarios /64 negative mutations. Final reverse-numbered loop/budget checks
-passed1.01 seconds. Full evidence lives in the acceptance directory above.
-No Ark/device or whole-application execution is claimed; the next bytebuffer
-CallReferenceError1 at3958840/PC385 and phased-exception integration remain open.

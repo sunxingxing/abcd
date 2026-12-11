@@ -66,7 +66,7 @@ The default/O0 buffered_object_accessors fixtures now require complete source
 and emitted-source runtime differential checks; prior refusals are historical.
 Their independent model covers 80 cases, including replacement of a getter while
 retaining an existing setter, and four semantic mutants. This is not a claim
-that object accessor recovery is implemented or that the full big.abc passes.
+that object accessor recovery is implemented for all inputs.
 
 ## Shared occurrence discovery
 
@@ -175,12 +175,6 @@ unit method bodies exercise the adapter but do not claim child-method resolution
 Native tests cover buffer data-to-accessor conversion, alternating getter/setter
 replacement, distinct pool indices sharing a spelling, wrong-key unresolved
 placeholders, early escape, unsupported profile and exact/one-below budgets.
-One isolated family-reader probe also exercised the actual compiled default/O0
-fixture and big.abc ThemeManager. It only called this adapter for diagnostics;
-it retained the normal buffer refusal and did not replace the production binary.
-The ThemeManager method 4377434 yielded six sites, two objects and 69 properties.
-After family integration, production export remains incomplete at the source
-source-expression stage (ExpressionError::kUnsupportedOperation).
 
 ## Family preparation and capture correspondence
 
@@ -203,9 +197,6 @@ barrier witness is available, rather than counting them as primitive objects.
 Diagnostic family inspection reports their separate counts and descriptor-plan
 size. Default/O0 fixtures verify complete family preparation for both functions;
 their exported source remains refused at descriptor-backed source construction.
-The current ThemeManager batch failure is ExpressionError::kUnsupportedOperation
-at method 4377434. Connecting descriptor-backed source properties and
-method expressions is the next required stage.
 
 Object constants now carry a variant of TreeLiteral, BufferedMethodConstant and
 BufferedAccessorConstant. Buffer-cache reuse contains no allocation-specific
@@ -215,7 +206,6 @@ retain their existing verified-child path. Native accessor cases at 200/201/400/
 resolve typed constants but refuse source trees, with positive primitive/method
 controls for staged names. This is representation support, not an accessor
 publication proof.
-
 
 ## Native accessor syntax representation
 
@@ -245,7 +235,6 @@ object-method and fixed compiled-source regressions remain separate evidence.
 The real default/O0 accessor fixtures now pass evaluation planning and refuse
 at descriptor-backed source construction.
 
-
 ## Member evaluation scheduling
 
 EvaluationKind::kMemberProjection replaces the class-specific name at the same
@@ -273,7 +262,6 @@ Native tests check isolated and mixed class/object plans, missing bindings,
 changed sites/owners/placements, domain collisions, exact/one-below verifier work,
 200/201/400/800 scaling and the existing adverse effect/escape cases. Actual
 compiled default/O0 captured accessors reach the explicit source-stage refusal.
-
 
 ## Descriptor update occurrences
 
@@ -421,6 +409,4 @@ This integration does not broaden that admission domain or infer arbitrary key
 conversion/name-setting safety. Publication no longer has the blanket operand
 refusal: it must pass these combined fresh proofs.
 
-Default/O0 each pass 80 independent source differential cases and four mutants;
-ThemeManager (record 4375799) now emits complete source in the targeted big.abc
-batch. That record's Ark/device behavior is not independently executed here.
+Default/O0 each pass 80 independent source differential cases and four mutants.

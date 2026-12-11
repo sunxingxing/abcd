@@ -203,7 +203,7 @@ and **172,998,656 bytes** (source), below 1GB.
 
 Raw commands/results, target before/after IR, all disassembly differences and
 baseline-failure reproductions: `build/review/member-updates/`. No commit,
-push or stash. The unrelated `sample.tar.gz` is unchanged.
+push or stash. The unrelated local archive is unchanged.
 
 ## Native retained member References (2026-10-21, baseline 78278c38)
 

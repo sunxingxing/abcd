@@ -15,6 +15,5 @@ Both default and O0 official assembly show that range; a throwing `g()` enters
 that catch in the emitted ABC, whereas Node running the original JS propagates it
 outside the catch. Both the previous accepted CLI and the candidate emit the same
 source for that ABC. Do not change decompilation to reproduce the pre-compilation
-JS behavior. The raw source, ABCs, failed differential and assembly are retained
-in build/review/codex-big-catch-routing/early-return-source-mismatch/ and probes/.
+JS behavior.
 This is assembly evidence of a source/bytecode mismatch, not an Ark runtime test.

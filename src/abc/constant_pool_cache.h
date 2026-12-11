@@ -113,8 +113,8 @@ class ConstantPoolCache {
   }
   inline static std::atomic<std::uint64_t> next_identity_{1};
   const std::uint64_t identity_ = next_identity_.fetch_add(1, std::memory_order_relaxed);
-  // Pointer-only hot lookups. The probe in big-abc-time-audit.md measures
-  // locality separately from how many entries the file retains.
+  // Pointer-only hot lookups. Measure lookup locality separately
+  // from how many entries the file retains.
   static constexpr std::size_t kRecentStrings = 512;
   static constexpr std::size_t kRecentLiterals = 128;
   static constexpr std::size_t kRecentSlots = 512;

@@ -124,14 +124,12 @@ throw/catch约束保留。228份完整生成源码、8724行为、8个有效负�
 更新，原行为对照保留。source_complete数量仍10/0，整体SSA/结构gate
 及阶段一验收未完成；实际范围、命名目的/作用域覆盖缺口见status.md。
 
-
 2026-10-07规则168：共同表达式完成事实消除已保存同一结果的可写绑定
 重复PutValue，RHS及原异常/副作用发生点保持。480份生成函数、16560组
 独立行为、12个有效错误变异通过；AST表示与对象身份分别检查。15项
 定向全部通过，新增暂停边界及身份检查补跑通过。fresh pasteboard只有
 两个loop update各少一次外层赋值，另九份正文不变，仍10complete/
 0partial/9noModule。条件快照、phi及原结构gate保持开放；见status.md。
-
 
 2026-10-07规则167：修复ValueTree record artifact丢失所选语义合同，
 PrintedSource携带实际identity.contract；完整/部分结果共用该路径，
@@ -141,7 +139,6 @@ abc_semantic JSON与abc_structure record manifest均明确输出实际合同。
 定向项通过。fresh pasteboard十份正文与规则166逐字一致，合同均匹配
 显式numeric+constructors；覆盖数量和默认模式不变。不把合同修复当作
 剩余正文、结构gate或阶段一整体完成，细节见status.md。
-
 
 2026-10-07规则166：phase候选forest现在将normal branch纳入原一次
 拒绝/重分区流程，让throwing producer保留原异常点而纯比较后缀进入
@@ -153,7 +150,6 @@ fresh pasteboard仍10complete/0partial/9noModule，EntryAbility/Home/
 PasteBoard/ProgressBar共少9项私有快照，其余六份正文不变。尚不代表
 其余record、高层表示或原结构集成gate完成；证据见status.md规则166。
 
-
 2026-10-07规则165：分阶段await/yield root可消费暂停前eager operand，
 暂停不搬移，原单次使用/效果顺序/异常快照证明保持。48个forest与反例
 变异通过；实际解码/生成源的11个定向回归最终通过（两旧mutation编号
@@ -161,7 +157,6 @@ PasteBoard/ProgressBar共少9项私有快照，其余六份正文不变。尚不
 PageA/PageB/PasteBoard/ProgressBar恢复直接await调用；仍10complete/
 0partial/9noModule，十mjs解析通过。生产没有样本/图形/同块定制；该
 表示改善不代表全部record、高层表示及原结构gate完成，详见status.md。
-
 
 2026-10-07 HomeModel补充：当前rules164默认ValueTree，固定ABC与manifest
 内容身份核对，原四record实际连接保留。record16474增加20组同步/延迟/
@@ -173,7 +168,6 @@ setter及init getter/call；Node initialized field的DefineField不作为
 Ark assignment oracle。AST检查native高层表示，四有效JS错误变异检出。
 相关3/3定向回归与最终新增变异1/1通过；这扩充指定record证据，仍不代表
 所有record、平台或原结构集成门槛已完成。详见status.md当前小节。
-
 
 2026-10-07规则164：源级Local与私有存储共用首次完成/全部观察/词法
 包含证明，恢复原赋值发生处的let initializer。真实let不推const或删
@@ -693,7 +687,6 @@ VM context触发Node OOM；改为128项一批顺序子进程后全场景通过�
 总数核对不允许漏项。这不是生产RSS/benchmark证明或恢复暂停工作的授权。
 最终20/20定向回归与后续Widget复验、失败保留日志及剩余门槛见status.md。
 
-
 2026-10-06补充：规则142的原生class声明复用共同ClassNames词法证明，
 保持可写外层绑定、TDZ、真实runtime name及原创建/heritage求值时机。
 const、同名外层binding引用、未知body和未融合snapshot继续原表达式表示。
@@ -934,7 +927,6 @@ Origin evidence 记录 retained effects、control、elisions、signature placeme
 - 输入：`/Users/sun/abcd/samples/abc_with_code/pasteboard/modules.abc`。
 - SHA-256：`854fb0d9bbc1df0e0e9b2ab4b0b5adedaf78831561dbe8692e323128f572ba9e`。
 - 19 records、219 methods。身份变化时重新核对任务选择，不能只按名称沿用实体号。
-- 另一份路径 `/Users/sun/abcd/samples/abc/pasteboard.abc` 按同一内容身份处理，不重复算样本。
 - 不读配对源码、sourcesMap.map 或 IDE sidecar；旧输出只作对照参考，不作 oracle。
 
 | Slice | 真实实体 | 检查重点 | 边界 |

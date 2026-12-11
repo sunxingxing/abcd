@@ -24,12 +24,7 @@ These are reference-source observations, not corpus classification results.
 The corpus classifier must verify header structure and record evidence before
 persisting a static exclusion. Unknown or malformed inputs remain distinct.
 
-## Historical Static Corpus
-
-Subsequent read-only investigation of both corpus roots found 900 ABC files:
-498 version 0.0.0.6, 2 version 9.0.0.0, 1 version 11.0.2.0,
-35 version 12.0.2.0, 117 version 12.0.6.0, 247 version 13.0.1.0.
-These counts are not decompilation results.
+## Historical Static Layout
 
 Static layout is **72 bytes**, per `static_core/libarkfile/file.h:59`:
 quickened flag at 28, class count/index at 32/36, export count/index at 40/44,

@@ -63,7 +63,7 @@ authorized. Linked specialist contracts remain binding.
   against docs/design/source-recovery/shape-restrictions-audit.md; exercise
   equivalent register/copy/block variations and adverse semantic cases.
 
-### Required generality review for every `big.abc` decompilation issue
+### Required generality review for every large-input decompilation issue
 
 - **Review the recovery rule as well as the failing record.** Before selecting
   a fix, identify the potential shared cause, the conditions under which the
@@ -71,7 +71,7 @@ authorized. Linked specialist contracts remain binding.
   Validate whether one shared mechanism handles those cases. If the repair
   only restores the original record, document which part of the generality
   review is still open and what evidence would resolve it.
-- Apply this review to every decompilation issue found in `big.abc`, including
+- Apply this review to every decompilation issue found in a large input, including
   wrong or partial output, explicit refusals, timeouts, and memory exhaustion.
   This includes regressions in previously recovered records and each distinct
   failing obligation within the same record. Reuse the review evidence across
@@ -227,7 +227,13 @@ authorized. Linked specialist contracts remain binding.
   Keep build/test outputs untracked. Verify before claiming success.
 
 ## 5. Corpus Validation
-- Pause regression and benchmark runs using `samples/big.abc`, including
+
+- Keep real applications and private corpus details out of all tracked text,
+  including source comments, tests, documentation, reports and configuration.
+  Store private regressions and evidence outside the checkout. Public examples
+  and independently authored fixtures may remain. Record general verification
+  results without identifying inputs.
+- Pause regression and benchmark runs using the designated large input, including
   direct invocations of its record-level tests, until all ABC inputs in the
   active recovery scope decompile completely. Keep `ABCD_BIG_ABC_REGRESSION`
   off during the pause.
@@ -235,9 +241,8 @@ authorized. Linked specialist contracts remain binding.
   new runs to direct reproductions and minimal checks of the current repair.
   Hold whole-package comparisons, batch exports for regression, and benchmarks
   until corpus regression scans resume.
-- Include paired and batch corpora; actual local roots are currently
-  `/Users/sun/abcd/samples/abc_with_code`, `/Users/sun/abcd/samples/abc`, and
-  the external corpus under `/Users/sun/abc`. Keep confirmed dynamic and static
+- Include paired, batch and external corpora from local configuration.
+  Keep confirmed dynamic and static
   inputs in their respective `dynamic/` and `static/` trees, preserving relative
   paths. Prioritize dynamic ABC recovery. Check readers before changing paths
   and retain paths still used by concurrent validation.

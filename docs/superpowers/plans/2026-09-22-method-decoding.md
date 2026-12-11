@@ -58,7 +58,7 @@ build time only, existing positional AbcFile IO and corpus manifest.
   opening; keep successful index counts distinct from decoded-method counts.
 - [x] Enforce the same 1,000,000,000-byte process ceiling, retain at most one
   method body at a time, and report typed per-method failures with offsets.
-- [x] Run all 402 dynamic paths and all indexed methods, not just paired
+- [x] Run all dynamic paths and all indexed methods, not just paired
   examples. Record instruction/exception counts, failures, timings and RSS.
 - [x] Run Debug/Release and ASan/UBSan tests; review spec then quality, fix
   findings, commit evidence and keep the worktree clean.

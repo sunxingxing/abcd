@@ -12,7 +12,7 @@ import {editExpression, callsMember} from './expression_edits.mjs';
 // Host stubs exercise ordering/identity, not a HarmonyOS telephony service.
 const [tool, root] = process.argv.slice(2);
 const input = readFileSync(join(root,'modules.abc'));
-const index = JSON.parse(readFileSync(new URL('../corpus/abc-index.json',import.meta.url),'utf8'));
+const index = JSON.parse(readFileSync(new URL('../corpus/paired-index.json',import.meta.url),'utf8'));
 const identity = index.entries.find(row => row.corpus_id === 'paired' && row.relative_path === 'push-kit-sample-code-clientdemo-arkts/modules.abc');
 assert.ok(identity); assert.equal(input.length,identity.size);
 assert.equal(createHash('sha256').update(input).digest('hex'),identity.sha256);

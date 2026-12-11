@@ -3,7 +3,7 @@
 The outer conditional arm evaluates a left arithmetic operand before an inner
 conditional, then combines both values after the inner join. The member callee
 is read before the entire argument. This independent source reproduces the
-ownership gap exposed by big method 4212641 without using its names or constants.
+ownership gap.
 Single-selection arithmetic and nested selections without the spanning operand
 recover in diagnostic controls.
 

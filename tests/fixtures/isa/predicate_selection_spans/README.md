@@ -11,7 +11,6 @@ The manifest pins SDK and API12 default compilations used by the compiled-source
 suite. `unresolved_probes` pins the corresponding O0 ABCs, which currently refuse:
 the inner selection is not sealed by the earlier multiple-use/copy proof, before
 the interval composer can use it. They are not passing runtime fixtures. An
-expanded two-independent-selection predicate also remains refused; its evidence
-is under build/review/codex-big-predicate-spans/individual and expanded-probes.js.
+expanded two-independent-selection predicate also remains refused.
 These are implementation gaps, not language restrictions. Source oracles never
 enter the decompiler engine.

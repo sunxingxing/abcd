@@ -1,40 +1,5 @@
 # Exception Dispatch Validation
 
-Implementation: `181910d`, including dispatch core `b2254ec` and hardening
-`7ec3146`. Reference semantics and complexity are documented in
-`docs/reference/exception-dispatch.md`.
-
-```sh
-/usr/bin/time -v build/decode-release/abc_exceptions tests/corpus/abc-index.json \
-  batch /home/rabbit/sample/abc paired /home/rabbit/sample/abc_with_code
-```
-
-| Metric | Observed |
-| --- | ---: |
-| Input files | 900 |
-| Dynamic files | 402 |
-| Hash-verified cached static exclusions | 498 |
-| Decoded methods / normal graphs / dispatch maps | 5,486,254 each |
-| Failed files / methods at any stage | 0 / 0 |
-| Try entries / catch entries | 868,111 / 868,114 |
-| Selected dispatch spans | 976,946 |
-| Protected basic blocks | 5,904,939 |
-| Protected instructions | 55,308,142 |
-| Peak process RSS, bytes | 150,142,976 |
-| Address-space limit, bytes | 1,000,000,000 |
-| Wall time, seconds | 52.47 |
-| Exit status | 0 |
-
-Methods with no local handlers count as successful empty dispatch maps.
-Protected coverage means a local handler is selected if an exception occurs;
-it is not a may-throw classification or a count of executed exceptions. Splitting
-overlapping source ranges may yield more dispatch spans than try entries.
-
-`tests/corpus/exception-dispatch.json` preserves all per-file results, the
-implementation revision and the input classification-manifest SHA-256. No ABC
-or paired source file was modified or used as generated output. Timing is local
-measurement, not a universal throughput guarantee.
-
 ## Verification
 
 - Fresh Debug and Release builds with `-Wall -Wextra -Werror`: 18/18 CTest tests

@@ -24,8 +24,8 @@ python3 tests/isa/coverage_matrix.py --root . --output /private/tmp/isa-coverage
 ```
 
 The driver reads `harmony-exploration-2026-10-12`, the five paired ABCs under
-`samples/abc_with_code`, and ABC fixtures under `tests/`. The user-owned
-`tests/samples/big.abc` is excluded. Sources and paired-source text are not engine
+`samples/abc_with_code`, and ABC fixtures under `tests/`.
+Untracked local inputs under `tests/samples/` are excluded. Sources and paired-source text are not engine
 inputs. Only ABC paths are passed to production tools.
 
 For every input, `abcd` runs once under each requested contract, before

@@ -12,7 +12,7 @@ import {verifyRecordInventory} from './record_inventory.mjs';
 import {verifyModuleSurface} from './module_surface.mjs';
 
 const [tool, root] = process.argv.slice(2);
-const index = JSON.parse(readFileSync(new URL('../corpus/abc-index.json', import.meta.url)));
+const index = JSON.parse(readFileSync(new URL('../corpus/paired-index.json', import.meta.url)));
 // Source-root mapping belongs only to the independent paired oracle.
 const inputs = [
   ['Immersive/modules.abc', 'Immersive/Immersive_src', 'sources/'],

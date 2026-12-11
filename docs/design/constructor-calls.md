@@ -28,9 +28,3 @@ default-export instance.
 Dynamic 12.0.2 and 12.0.6 function bodies also use the same validated
 `NEWOBJRANGE` lowering. The paired MultiCommunity `CardArray` record now
 emits its captured arrow and nested `new CardItem(item, index)` call.
-The post-change source-body probe over the 900-file local corpus processed
-402 dynamic files and skipped 498 classified static files with zero failures.
-It admitted 1,500,536 of 5,486,254 dynamic methods, 52 more than the preceding
-probe, at 178,135,040 bytes peak RSS (external `/usr/bin/time`: 173,960 KiB).
-These are method-body admission counts, not a claim of whole-record behavioral
-equivalence or complete dynamic-corpus decompilation.
