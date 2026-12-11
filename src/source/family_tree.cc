@@ -705,7 +705,6 @@ class FamilyTrees {
       const auto demands = member.function.Cells() ? std::span<const CellDemand>(member.function.Cells()->demands) : std::span<const CellDemand>{};
       // Preserve the phased file input's conditional write domain. The complete
       // family below still discharges every original store and capture barrier.
-      ArraySourceInput array_source{context.Identity().contract, syntax.View(), syntax.syntax.names};
       std::optional<IncomingCaptureTree> incoming;
       if (member.incoming) {
         const auto parent = member.incoming->parent.value;
@@ -872,6 +871,11 @@ class FamilyTrees {
       };
       // Destroy the evaluation before its temporary charge is refunded.
       MemberCharge evaluation_charge{left_.bytes};
+      // Captured loop cells can grow the name table, and draft retries
+      // restore moved syntax. Borrow the current storage for each solve.
+      const auto array_source = [&] {
+        return ArraySourceInput{context.Identity().contract, syntax.View(), syntax.syntax.names};
+      };
       const auto build_phased_evaluation = [&] {
         return CheckedPhasedEvaluation::Build(graph, left_,
             i == 0 && !family.root_capture
@@ -880,7 +884,7 @@ class FamilyTrees {
             body_functions, module_evaluations,
             demands, phase->Phases().Classes().initializers,
             phase->Locals().writes,
-            array_source, guarded,
+            array_source(), guarded,
             for_of ? &*for_of : nullptr,
             phase->SelfOrder(),
             phase->Phases().Classes().definitions, deferred[i], object_definitions, guards,
@@ -902,7 +906,7 @@ class FamilyTrees {
             function.Normal().self_order ? &*function.Normal().self_order : nullptr,
             named_prototypes ? std::span<const ClassPrototypeRead>(named_prototypes->reads)
                              : std::span<const ClassPrototypeRead>{},
-            array_source,
+            array_source(),
             derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings,
             cell_coverage, receiver_uses, EvaluationClassInput{}, lexical_receiver_checks));
       };
@@ -1071,7 +1075,6 @@ class FamilyTrees {
                 Step(failure->work); Step(*work);
                 Admit(phase->Phases().AllocatedBytes() - before, 1);
                 phased_check.reset();
-                array_source.names = syntax.syntax.names;
                 auto replacement = Take<CheckedPhasedEvaluation, EvaluationFailure>(build_phased_evaluation());
                 Account(replacement.Plan());
                 *checked_phased = std::move(replacement);
@@ -1103,11 +1106,10 @@ class FamilyTrees {
               Admit(phase->Phases().AllocatedBytes()-before,1); Step(std::get<std::uint64_t>(retried));
               for_of.reset();
               if (auto fresh = phase->Phases().ForOfInput()) for_of.emplace(*fresh);
-              array_source.names = syntax.syntax.names;
               auto rebuilt = CheckedPhasedEvaluation::Build(graph,left_,
                   i == 0 && !family.root_capture ? IncomingCells::kReject : IncomingCells::kConditional,
                   body_functions,module_evaluations,demands,std::span<const ClassInitializerCall>{},
-                  phase->Locals().writes,array_source,guarded,
+                  phase->Locals().writes,array_source(),guarded,
                   for_of ? &*for_of : nullptr, nullptr, std::span<const ClassDefinitionSite>{},
                   deferred[i], std::span<const MemberDefinitionSite>{}, guards,
                   PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorInvocationEnd()},
