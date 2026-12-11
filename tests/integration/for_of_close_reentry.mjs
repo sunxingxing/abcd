@@ -338,6 +338,109 @@ async function checkManyIterators() {
   }
 }
 
+async function checkCloseAcrossLoops() {
+  const bodies = {
+    whileReturn: ['while (actions.again())', 'actions.save(item); return item;'],
+    countedReturn: ['for (let i = 0; i < actions.count(); ++i)', 'return actions.save(item);'],
+    innerBreak: ['while (actions.again())', 'break;'],
+  };
+  const observe = async (run, stop, fault) => {
+    const events = [];
+    const marker = {};
+    const step = (name, value) => {
+      events.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const make = (name, values) => ({
+      [Symbol.iterator]() {
+        step(`acquire ${name}`);
+        let index = 0;
+        const iterator = {
+          next() {
+            assert.equal(this, iterator);
+            const done = index === values.length;
+            return step(`advance ${name}`, {done, value: done ? undefined : values[index++]});
+          },
+          get return() {
+            if (fault === `absent ${name}`) {
+              step(`lookup close ${name}`);
+              return undefined;
+            }
+            return step(`lookup close ${name}`, function () {
+              assert.equal(this, iterator);
+              return step(`close ${name}`, fault === `primitive ${name}` ? null : {});
+            });
+          },
+        };
+        return iterator;
+      },
+    });
+    let loop = 0;
+    const actions = {
+      again: () => step('while', loop++ < 2),
+      count: () => step('count', 2),
+      stop: item => step('stop', item === stop),
+      save: item => step('save', item),
+      step: () => step('step'),
+      end: () => step('end'),
+      cleanup: () => step('cleanup'),
+      done: () => step('done', 'done'),
+    };
+    try {
+      return {events, value: await run(make('inner', [1, 2]), actions)};
+    } catch (error) {
+      if (error === marker) return {events, threw: 'fault'};
+      if (error instanceof TypeError && /^primitive /.test(fault ?? '')) return {events, threw: 'type'};
+      throw error;
+    }
+  };
+  let comparisons = 0;
+  for (const [name, [loop, completion]] of Object.entries(bodies)) {
+    const source = `export function run(items, actions) {
+      try {
+        ${loop} {
+          for (const item of items) {
+            if (actions.stop(item)) { ${completion} }
+            actions.step(item);
+          }
+          actions.end();
+        }
+      } finally { actions.cleanup(); }
+      return actions.done();
+    }`;
+    const input = join(directory, name + '.js');
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const label = name + '-O' + level;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const restored = await import(pathToFileURL(join(output, record.source)));
+      // The compiler can protect the inlined finalizer with its own handler.
+      // Replay the SDK's actual exception intervals for throwing cleanup.
+      const assembly = output + '.pa';
+      execFileSync(disassembler, ['--verbose', abc, assembly]);
+      const original = sdkFixtureReplay(readFileSync(assembly, 'utf8'));
+      for (const stop of [0, 1, 2]) {
+        const normal = await observe(original, stop);
+        const faults = [undefined, ...new Set(normal.events), 'absent inner', 'primitive inner'];
+        for (const fault of faults) {
+          assert.deepEqual(await observe(restored.run, stop, fault),
+            await observe(original, stop, fault), `${label}/${stop}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} comparisons for iterator closes across enclosing loops`);
+}
+
 async function observeImports(run, fault) {
   const marker = {};
   const events = [];
@@ -540,6 +643,8 @@ try {
   if (!disassembler) {
     await checkManyIterators();
     await checkImportsInsideIterators();
+  } else {
+    await checkCloseAcrossLoops();
   }
 } finally {
   rmSync(directory, {recursive: true, force: true});

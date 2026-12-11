@@ -219,10 +219,12 @@ class LoopControlBuilder {
           Error::kInvalidGraph);
       if (const auto loop = headers_[anchor.value]; loop && Inside(*loop, transfer.source) &&
           !Inside(*loop, transfer.exit.target)) {
-        // The action executes in the loop body. Its ordinary landing belongs
-        // to the wrapper's component, after the native iterator has closed.
-        const auto target = EntryTarget(transfer.exit.target, forest_.loops[loop->value].parent);
-        result[i] = {transfer.source, {{Wrapper(*loop).value}, {target.value}}};
+        // The close stays in the iterator's body. Order its landing at
+        // the outermost loop the transfer leaves, just as for an ordinary
+        // exit. Its target can be outside several nested loop scopes.
+        const auto owner = ExitOwner(*loop, transfer.exit.target);
+        const auto target = EntryTarget(transfer.exit.target, forest_.loops[owner.value].parent);
+        result[i] = {transfer.source, {{Wrapper(owner).value}, {target.value}}};
       } else {
         const auto target = EntryTarget(transfer.exit.target, forest_.owners[anchor.value]);
         result[i] = {transfer.source, {anchor, {target.value}}};

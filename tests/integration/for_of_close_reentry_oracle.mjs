@@ -59,6 +59,8 @@ function replay({code, target, handlers}, args, calls) {
       case 'eq': acc = equal(read(y), acc); break;
       case 'noteq': acc = !equal(read(y), acc); break;
       case 'stricteq': acc = read(y) === acc; break;
+      case 'less': acc = read(y) < acc; break;
+      case 'inc': ++acc; break;
       case 'istrue':
       case 'callruntime.istrue': acc = !!acc; break;
       case 'isfalse':
@@ -70,6 +72,7 @@ function replay({code, target, handlers}, args, calls) {
       }
       case 'ldobjbyname': acc = acc[JSON.parse(y)]; break;
       case 'callthis0': calls.push({pc: current, callee: acc}); acc = apply(acc, read(y), []); break;
+      case 'callthis1': calls.push({pc: current, callee: acc}); acc = apply(acc, read(y), [read(z)]); break;
       case 'callarg0': acc = apply(acc, undefined, []); break;
       case 'callarg1': acc = apply(acc, undefined, [read(y)]); break;
       case 'callargs2': acc = apply(acc, undefined, [read(y), read(z)]); break;
