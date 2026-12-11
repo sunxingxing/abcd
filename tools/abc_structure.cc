@@ -961,13 +961,14 @@ enum class Command { kDecompile, kInspect };
 
 std::optional<Command> ParseCommand(std::string_view name) {
   if (name == "d" || name == "decompile") return Command::kDecompile;
-  if (name == "inspect") return Command::kInspect;
+  if (name == "i" || name == "inspect") return Command::kInspect;
   return std::nullopt;
 }
 
 void PrintHelp(std::ostream& out, Command command) {
   if (command == Command::kInspect) {
     out << "usage: abcd inspect [--json] [--] <input.abc>\n\n"
+           "Alias: abcd i\n"
            "Report the ABC kind, bytecode version, and file size.\n"
            "  --json      Print a machine-readable result\n"
            "  -h, --help  Show this help\n";
@@ -1006,7 +1007,7 @@ void PrintHelp(std::ostream& out) {
          "usage: abcd <command> [options]\n\n"
          "Commands\n"
          "  d, decompile    Export recovered source files\n"
-         "  inspect         Identify an ABC file and report its version\n"
+         "  i, inspect      Report the ABC kind, bytecode version, and file size\n"
          "  help [command]  Show help for abcd or a command\n\n"
          "Options\n"
          "  -h, --help      Show this help\n"
@@ -1101,7 +1102,7 @@ int Run(std::span<const std::string_view> args) {
   };
   if (args.front() == "help") {
     const auto command = args.size() == 2 ? ParseCommand(args[1]) : std::nullopt;
-    if (!command) return cli_error("expected 'help', 'help d', 'help decompile', or 'help inspect'");
+    if (!command) return cli_error("expected 'help', 'help d', 'help decompile', 'help i', or 'help inspect'");
     PrintHelp(std::cout, *command);
     return EXIT_SUCCESS;
   }

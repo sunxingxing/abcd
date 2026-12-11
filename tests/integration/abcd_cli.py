@@ -34,7 +34,7 @@ def main():
 
         top_help = run("--help").stdout
         assert top_help.isascii(), top_help
-        assert "d, decompile" in top_help and "inspect" in top_help
+        assert "d, decompile" in top_help and "i, inspect" in top_help
         assert run().stdout == top_help
         decompile_help = run("decompile", "--help").stdout
         assert "--output" in decompile_help and "--require-complete" in decompile_help
@@ -42,14 +42,22 @@ def main():
         assert decompile_help == run("d", "--help").stdout == run("help", "d").stdout
         assert decompile_help == run("help", "decompile").stdout
         inspect_help = run("inspect", "-h").stdout
-        assert "--json" in inspect_help
+        assert "--json" in inspect_help and "Alias: abcd i" in inspect_help
+        assert inspect_help == run("i", "--help").stdout == run("help", "i").stdout
+        assert inspect_help == run("help", "inspect").stdout
         assert decompile_help in top_help and inspect_help in top_help
         assert re.fullmatch(r"abcd (?:[0-9a-f]{12,40}|source-archive)\n", run("--version").stdout)
-        assert "Kind: dynamic" in run("inspect", sample.name).stdout
+        before_inspect = set(root.iterdir())
+        inspection = run("inspect", sample.name).stdout
+        assert "Kind: dynamic" in inspection and inspection == run("i", sample.name).stdout
         report = json.loads(run("inspect", "--json", "--", "-sample.abc").stdout)
         assert report["kind"] == "dynamic"
         assert report["size_bytes"] == fixture.stat().st_size
         assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", report["abc_version"])
+        short_report = json.loads(run("i", "--json", "--", "-sample.abc").stdout)
+        for field in ("input", "kind", "abc_version", "size_bytes"):
+            assert short_report[field] == report[field]
+        assert set(root.iterdir()) == before_inspect
 
         args = ("--workers", "8", "--debug-artifacts")
         new = json.loads(run("decompile", "--output=explicit", sample.name, "--json",
@@ -141,6 +149,8 @@ def main():
         assert "--require-complete" in legacy_empty.stderr
         assert (root / "legacy-empty").is_dir() and not artifacts(root / "legacy-empty")
         assert "--require-complete" in run("inspect", sample.name, "--require-complete", status=2).stderr
+        assert run("i", sample.name, "-j", "2", status=2).stderr == run(
+            "inspect", sample.name, "-j", "2", status=2).stderr
 
         # Existing destinations are never reused, even when they are empty or files.
         for occupied in ("plain", "occupied-empty", "occupied-file"):
@@ -208,6 +218,7 @@ def main():
 
         (root / "invalid.abc").write_bytes(b"invalid ABC")
         invalid = json.loads(run("inspect", "--json", "invalid.abc", status=1).stdout)
+        assert json.loads(run("i", "--json", "invalid.abc", status=1).stdout)["kind"] == invalid["kind"]
         assert invalid["kind"] == "invalid"
 
 
