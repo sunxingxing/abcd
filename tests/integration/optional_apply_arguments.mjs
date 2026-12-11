@@ -20,6 +20,12 @@ const fixtures = {
   conditionalArguments: 'return obj.method?.(key(), ...input());',
   protected: 'try { return obj.method?.(key(), ...input()); } catch (error) { return error; }',
   twoSpreads: 'return obj.method?.(...input(), key(), ...input());',
+  loopReturn: 'for (const item of [obj]) return item.method?.(key());',
+  loopContinue: 'for (const item of [obj]) { if (!item) continue; return item.method?.(); }',
+  loopThrow: 'for (const item of [obj]) throw item.method?.(key());',
+  paired: 'let a, b; if (obj) { a = obj.method?.(); b = obj.method?.(key()); } return [a, b];',
+  initialized: 'let a = 3, b = 8; if (obj) { a = obj.method?.(key()); b = obj.method?.(); } return [a, b];',
+  independent: 'let a, b; if (obj) { a = key(); b = obj.method?.(key()); } return [a, b];',
 };
 const load = text => import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'));
 
@@ -73,7 +79,7 @@ function observe(module, mode, length, fail) {
     if (obj) Object.defineProperty(obj, 'method', {value() { return step('replacement'); }});
     return iterable;
   }
-  const describe = value => value === token ? 'original exception' :
+  const describe = value => Array.isArray(value) ? value.map(describe) : value === token ? 'original exception' :
     value === result ? 'result object' : value instanceof Error ? value.constructor.name : value;
   let outcome;
   try { outcome = ['return', describe(module.run(obj, () => step('key', 'method'), input))]; }

@@ -16,7 +16,7 @@ void Check(bool value,const std::source_location at=std::source_location::curren
 enum class Adverse { kNone,kDifferentExit,kExtraEffect,kLaterRead,kSharedEntry };
 enum class CopyTail { kNone, kEquivalent, kSharedNullRoutes, kDifferentValue, kEscapingRead };
 enum class TransferScope { kLoop, kSwitch, kSwitchFallthrough, kFunction };
-enum class Completion { kLoopOrSwitch, kReturn, kThrow };
+enum class Completion { kLoopOrSwitch, kReturn, kThrow, kSavedReturn };
 struct Syntax {
   FunctionTree tree{};StmtId loop,root;ExprId call;
   ExprId E(TreeExpression e){const ExprId id{static_cast<std::uint32_t>(tree.expressions.size())};tree.expressions.push_back({std::move(e),{0}});return id;}
@@ -77,11 +77,26 @@ struct Syntax {
     };
     const auto argument=Invoke(1);tree.arguments.push_back(argument);
     call=E(CallExpr{E(SymbolExpr{{3}}),{0,1},CallReference::kGuardedMember});
-    std::vector<StmtId> suffix{S(ExpressionStmt{call})};
-    if(adverse==Adverse::kExtraEffect)suffix.push_back(S(ExpressionStmt{Invoke(2)}));
-    if(adverse==Adverse::kLaterRead)suffix.push_back(S(ExpressionStmt{E(SymbolExpr{{3}})}));
-    append_tail(suffix, 2);
-    if (flow != TransferScope::kSwitchFallthrough) suffix.push_back(transfer());
+    const auto save_result = [&](std::vector<StmtId>& arm, ExprId value, bool different) {
+      for (unsigned i = 0; i <= copy_count; ++i) {
+        const auto local = binding(u"saved", BindingKind::kCompilerTemporary);
+        arm.push_back(S(ExpressionStmt{E(AssignmentExpr{SymbolTarget{local}, value})}));
+        value = E(SymbolExpr{local});
+      }
+      if (adverse == Adverse::kExtraEffect) arm.push_back(S(ExpressionStmt{Invoke(2)}));
+      return different ? S(ThrowStmt{value}) : S(ReturnStmt{value});
+    };
+    std::vector<StmtId> suffix;
+    if (completion == Completion::kSavedReturn) {
+      const auto exit = save_result(suffix, call, false);
+      suffix.push_back(exit);
+    } else {
+      suffix.push_back(S(ExpressionStmt{call}));
+      if (adverse == Adverse::kExtraEffect) suffix.push_back(S(ExpressionStmt{Invoke(2)}));
+      if (adverse == Adverse::kLaterRead) suffix.push_back(S(ExpressionStmt{E(SymbolExpr{{3}})}));
+      append_tail(suffix, 2);
+      if (flow != TransferScope::kSwitchFallthrough) suffix.push_back(transfer());
+    }
     std::vector<std::pair<ExprId,StmtId>> tests;
     for(unsigned i=0;i<count;++i)for(const bool nil:{true,false}) {
       if (copies==CopyTail::kSharedNullRoutes && !nil) continue;
@@ -94,8 +109,10 @@ struct Syntax {
         condition=E(LogicalExpr{TreeLogical::kOr,condition,undefined});
       }
       const bool different_exit = adverse==Adverse::kDifferentExit && i==0 && nil;
-      const auto exit = transfer(different_exit);
       std::vector<StmtId> arm;
+      const auto exit = completion == Completion::kSavedReturn
+          ? save_result(arm, E(TreeLiteral{UndefinedLiteral{}}), different_exit)
+          : transfer(different_exit);
       append_tail(arm, nil ? 0 : 1);
       arm.push_back(exit);
       tests.emplace_back(condition,B(arm));
@@ -172,6 +189,20 @@ struct Syntax {
 };
 }
 int main(int argc,char**) {
+  // The nullish and invocation paths use distinct private return slots.
+  // A changed completion or observable operation must defeat coalescing.
+  for (const auto adverse : {Adverse::kNone, Adverse::kDifferentExit, Adverse::kExtraEffect}) {
+    std::uint64_t work = 0;
+    for (const unsigned copies : {0u, 3u, 200u, 201u, 402u}) {
+      Syntax syntax(1, false, true, copies != 0, adverse, CopyTail::kNone, copies,
+          TransferScope::kFunction, false, Completion::kSavedReturn);
+      Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+      const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
+      Check(plan.statement_assignments[syntax.root.value].has_value() == (adverse == Adverse::kNone));
+      if (copies == 201) work = plan.work;
+      if (copies == 402) Check(plan.work < 3 * work);
+    }
+  }
   std::uint64_t baseline[8]{};
   for(unsigned count:{1u,200u,201u,402u})for(bool nested:{false,true})for(bool split:{false,true})for(bool reverse:{false,true}){
     Syntax syntax(count,nested,split,reverse);Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));

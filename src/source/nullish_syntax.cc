@@ -1046,7 +1046,96 @@ bool EquivalentTailCopies(const FunctionTree& tree, const std::vector<TextId>& t
   return true;
 }
 
-struct StatementTailChoice { StatementChoice choice; NullishEffectId tail; };
+struct StatementTailChoice { StatementChoice choice; std::optional<NullishEffectId> tail; };
+
+// A conditional call may save its result in different temporaries on the
+// nullish and taken routes. Interpret private copies in execution order.
+// An empty source denotes the optional result, a symbol its incoming value.
+std::optional<StatementTailChoice> ChooseSavedResult(const FunctionTree& tree,
+    const StatementMeaning& meaning, const std::vector<TextId>& texts, const std::vector<PostfixPath>& paths,
+    const std::array<std::pmr::vector<NullishEffect>*, kDomains>& rows,
+    NullishSyntax& plan, std::optional<PrivateReads>& reads, TreeCheckBudget& budget,
+    std::optional<StmtId> scope, std::pmr::memory_resource& memory) {
+  constexpr auto taken = static_cast<std::size_t>(NullishDomain::kOther);
+  const auto& live = meaning.results[taken];
+  const auto store = EffectExpression(rows[taken]->front());
+  if (!store) return {};
+  const auto* saved = std::get_if<AssignmentExpr>(&tree.expressions[store->value].expression);
+  if (!saved) return {};
+  auto prefix = meaning;
+  for (auto& result : prefix.results) {
+    result = StatementResult{{}, result.formation, result.valid};
+    result.completion = live.completion;
+    result.transfer_statement = live.transfer_statement;
+  }
+  prefix.results[taken].expression = saved->value;
+  auto choice = ChooseStatement(tree, prefix, texts, paths, &plan, reads, budget, scope);
+  if (!choice) return {};
+  if (!reads) reads.emplace(tree, budget);
+  using Source = std::optional<SymbolId>;
+  std::pmr::map<SymbolId, Source> outputs(&memory);
+  for (std::size_t domain = 0; domain < rows.size(); ++domain) {
+    const auto& row = *rows[domain];
+    std::pmr::map<SymbolId, Source> values(&memory);
+    std::pmr::map<SymbolId, std::uint32_t> uses(&memory);
+    const auto read = [&](SymbolId symbol) -> Source {
+      budget.Step(1 + std::bit_width(row.size()));
+      const auto found = values.find(symbol);
+      if (found == values.end()) return symbol;
+      ++uses[symbol];
+      return found->second;
+    };
+    for (std::size_t i = 0; i < row.size(); ++i) {
+      budget.Step(1 + std::bit_width(row.size()));
+      const auto effect = EffectExpression(row[i]);
+      const auto* assignment = effect ? std::get_if<AssignmentExpr>(&tree.expressions[effect->value].expression) : nullptr;
+      const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
+      if (!target || !reads->Private(tree, target->symbol)) return {};
+      const auto& rhs = tree.expressions[assignment->value.value].expression;
+      Source source;
+      if (i) {
+        const auto* input = std::get_if<SymbolExpr>(&rhs);
+        if (!input || !reads->Private(tree, input->symbol)) return {};
+        source = read(input->symbol);
+      } else if (domain != taken) {
+        const auto* literal = std::get_if<TreeLiteral>(&rhs);
+        if (!literal || !std::holds_alternative<UndefinedLiteral>(*literal)) return {};
+      }
+      values.insert_or_assign(target->symbol, source);
+    }
+    // Return/throw must observe the same saved result on every route.
+    const auto& result = meaning.results[domain];
+    if (result.completion != live.completion ||
+        result.transfer_statement.has_value() != live.transfer_statement.has_value())
+      return {};
+    if (result.transfer_statement) {
+      const auto& node = tree.statements[result.transfer_statement->value].statement;
+      const auto& representative = tree.statements[live.transfer_statement->value].statement;
+      if (node.index() != representative.index()) return {};
+      std::optional<ExprId> operand;
+      if (const auto* ret = std::get_if<ReturnStmt>(&node); ret && !ret->implicit_receiver) operand = ret->value;
+      if (const auto* thrown = std::get_if<ThrowStmt>(&node)) operand = thrown->value;
+      const auto* value = operand ? std::get_if<SymbolExpr>(&tree.expressions[operand->value].expression) : nullptr;
+      if (!value || read(value->symbol)) return {};
+    }
+    // Remove only route-local intermediates. Other writes, including loop
+    // state and copies of unrelated values, must agree at the join.
+    for (auto it = values.begin(); it != values.end();) {
+      budget.Step(1 + std::bit_width(row.size()));
+      const auto symbol = it->first;
+      if (uses[symbol] == reads->reads[symbol.value].occurrences &&
+          reads->WritesWithin(symbol, tree.body, budget) == 1) it = values.erase(it);
+      else ++it;
+    }
+    if (!domain) outputs.swap(values);
+    else if (values != outputs) return {};
+  }
+  choice->assignment = store;
+  std::optional<NullishEffectId> tail;
+  for (const auto& effect : std::span(*rows[taken]).subspan(1))
+    tail = FollowEffects(plan, tail, AppendEffect(plan, effect, budget), budget);
+  return StatementTailChoice{*choice, tail};
+}
 std::optional<StatementTailChoice> ChooseStatementWithTail(const FunctionTree& tree,
     const StatementMeaning& meaning, const std::vector<TextId>& texts, const std::vector<PostfixPath>& paths,
     NullishSyntax& plan, std::optional<PrivateReads>& reads, TreeCheckBudget& budget,
@@ -1070,6 +1159,8 @@ std::optional<StatementTailChoice> ChooseStatementWithTail(const FunctionTree& t
     }
     rows[domain]->push_back(ResultEffect(result));
   }
+  if (const auto saved = ChooseSavedResult(tree, meaning, texts, paths, rows, plan, reads, budget, effect_scope, memory))
+    return saved;
   if (nil.size() != absent.size() || other.size() <= nil.size()) return {};
   const auto tail = std::span(other).last(nil.size());
   bool same = true;
@@ -1870,8 +1961,10 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
                   plan,private_reads,budget,id);
               if(shared && GuardedAccess(tree,shared->choice.syntax)) {
                 chosen=shared->choice;
-                if(plan.statement_tail_effects.empty())budget.Array(plan.statement_tail_effects,total);
-                plan.statement_tail_effects[id.value]=shared->tail;
+                if (shared->tail) {
+                  if (plan.statement_tail_effects.empty()) budget.Array(plan.statement_tail_effects, total);
+                  plan.statement_tail_effects[id.value] = shared->tail;
+                }
               }
             }
           }

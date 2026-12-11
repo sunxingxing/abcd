@@ -3558,21 +3558,21 @@ class TreePrinter {
       Push(std::string_view(", "));
       observation=ExpressionObservation::kDiscarded;
     }
-    if (!Nullish().statement_tail_effects.empty()) {
-      if (const auto tail = Nullish().statement_tail_effects[id.value]) {
-        statement_start = false;
-        in = InOperatorGrammar::kAllowed;
-        Append("(");
-        Push(std::string_view(")"));
-        Push(NullishEffects{*tail,false});
-        Push(std::string_view(", "));
-        observation = ExpressionObservation::kDiscarded;
-      }
-    }
     PrintNullish(*Nullish().statement_projections[id.value],observation,statement_start,in);
   }
   void PrintNullishStatementValue(StmtId id,bool statement_start = false) {
     const auto assignment=Nullish().statement_assignments[id.value];
+    // Schedule copies outside the store so they read the optional result.
+    // ComposeOptional excludes tails from nested postfix continuations.
+    const auto tail = !Nullish().statement_tail_effects.empty()
+        ? Nullish().statement_tail_effects[id.value] : std::nullopt;
+    if (tail) {
+      Append("(");
+      Push(std::string_view(")"));
+      Push(NullishEffects{*tail,false});
+      Push(std::string_view(", "));
+      statement_start = false;
+    }
     bool writes = false;
     if (assignment) {
       BeginExpression(*assignment);
