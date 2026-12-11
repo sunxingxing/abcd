@@ -134,6 +134,30 @@ void OutlinedHandlerReentry(abc::ProfileId profile, bool split, bool reenters,
   recorded.handlers[0].length = expected_end - kHandler;
   Same(*layout, std::get<ExceptionRegions>(InferRegions(recorded, profile)));
 }
+void PrivateNestedCatchTail(abc::ProfileId profile, bool split, bool reversed) {
+  // The raw enclosing protection cuts off the nested catch. Its private
+  // transport can be kept, but the subsequent observable read stays outside.
+  constexpr unsigned kParentHandler = 6, kChildHandler = 12;
+  std::vector<std::uint8_t> bytes{G, 0, 0, 0, J, 0, G, 0, 0, 0, J, 0, S, 0};
+  if (split) bytes.insert(bytes.end(), {J, 2, S, 0});
+  bytes.insert(bytes.end(), {J, 2});
+  const auto follow = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {G, 0, 0, 0, T, R, U, R});
+  bytes[5] = static_cast<std::uint8_t>(follow);
+  bytes[11] = static_cast<std::uint8_t>(follow - 10);
+  auto body = test::Body(bytes);
+  const TryId child{reversed ? 1U : 0U}, parent{reversed ? 0U : 1U};
+  if (reversed) Region(body, 0, 4, kParentHandler, 0);
+  Region(body, kParentHandler, 4, kChildHandler, 0);
+  if (!reversed) Region(body, 0, 4, kParentHandler, 0);
+  Region(body, 0, kChildHandler, follow + 6, 0);
+  const auto inferred = InferRegions(body, profile);
+  const auto* layout = std::get_if<ExceptionRegions>(&inferred);
+  test::Check(layout && layout->regions[child.value].parent == CatchScope{parent, CatchPart::kHandler});
+  const auto end = layout->regions[parent.value].handler.end;
+  test::Check(end == layout->regions[child.value].handler.end &&
+      body.instructions[end.value].offset == abc::CodeOffset{follow} && !layout->scopes[end.value]);
+}
 void ForwardingTail(abc::ProfileId profile, bool split, bool outer) {
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
   constexpr unsigned kParentBody = 1, kChildBody = 5, kChildHandler = 12;
@@ -408,6 +432,8 @@ int main() {
     for (const bool written_extent : {false, true}) FirstDispatchedHandler(profile, written_extent);
     for (const bool split : {false, true}) for (const bool outer : {false, true})
       ForwardingTail(profile, split, outer);
+    for (const bool split : {false, true}) for (const bool reversed : {false, true})
+      PrivateNestedCatchTail(profile, split, reversed);
     for (const bool split : {false, true}) for (const bool effectful : {false, true})
       OutlinedHandlerCopies(profile, split, effectful);
     for (const bool split : {false, true}) for (const bool written_extent : {false, true}) {
