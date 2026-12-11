@@ -77,6 +77,9 @@ enum class SourceStatus : unsigned {
 enum class SourceMode { kNone, kValueTree };
 enum class ResultFormat { kText, kJson, kLegacyJson };
 constexpr int kIncompleteExport = 3;
+constexpr std::string_view kBundleModuleNote =
+    "\n/* 近似恢复 (APPROXIMATE): Bundle source assumes the loader selects the module. "
+    "The runtime descriptor is unknown. */\n";
 struct IteratorBindingNames {
   std::u16string acquire;
   std::u16string check_object;
@@ -426,12 +429,18 @@ int Export(const std::filesystem::path& input,
   };
   const auto bundle_owner = bundle_entry ? bundle_entry->owner() : std::nullopt;
   std::optional<source::RecordModuleResult> bundle_context;
+  bool conditional_module = false;
   if (bundle_owner) {
     const auto record = std::lower_bound(index->records.begin(), index->records.end(), *bundle_owner,
         [](const auto& record, auto offset) { return record.offset < offset; });
-    if (record != index->records.end() && record->offset == *bundle_owner)
+    if (record != index->records.end() && record->offset == *bundle_owner) {
+      const bool infer = emit_source && std::holds_alternative<std::monostate>(bundle_descriptor);
+      if (infer) bundle_descriptor = abc::ConditionalBundleModule{};
       bundle_context = source::ReadRecordModuleContext(file, *header, *index, *record, *packaging,
           {}, &*bundle_entry, bundle_descriptor);
+      const auto* ready = std::get_if<source::RecordModuleContext>(&*bundle_context);
+      conditional_module = infer && ready && ready->ForOwner(file, *bundle_owner);
+    }
     if (const auto code = process_failed(bundle_owner->value)) return *code;
   }
   const abc::RecordAttributes auxiliary_bundle_attributes{};
@@ -566,7 +575,7 @@ int Export(const std::filesystem::path& input,
     if (!emit_source || file_failure || source_paths.empty() ||
         !std::holds_alternative<structure::RecordPath>(source_paths[i])) return std::monostate{};
     if (bundle_context && bundle_owner != record.offset) return std::monostate{};
-    if (source_cache) {
+    if (source_cache && !conditional_module) {
       if (auto cached = source_cache->Load(record.offset)) {
         source::PrintedSource printed;
         printed.text = source::SourceText(std::move(cached->text));
@@ -615,6 +624,7 @@ int Export(const std::filesystem::path& input,
     const auto recovery_ns = performance_summary ? ElapsedNs(recovering) : 0;
     session.reset();
     if (auto* printed = std::get_if<source::PrintedSource>(&result)) {
+      if (conditional_module) printed->approximate = true;
       if (printed->arkts) language = SourceLanguage::kArkTs;
       if (source_cache && !printed->incomplete && !printed->approximate &&
           !tools::AllocationFailureObserved() && !file.ReadFailed() && !file.CheckUnchanged())
@@ -681,7 +691,8 @@ int Export(const std::filesystem::path& input,
       if (bundle_context) {
         if (bundle_owner != record.offset) {
           resolved_module.emplace(auxiliary_bundle_attributes);
-        } else if (const auto* context = std::get_if<source::RecordModuleContext>(&*bundle_context)) {
+        } else if (const auto* context = std::get_if<source::RecordModuleContext>(&*bundle_context);
+                   context && !conditional_module) {
           resolved_module.emplace(*context->Attributes(file, record.offset),
               context->ForOwner(file, record.offset).get());
         }
@@ -818,6 +829,12 @@ int Export(const std::filesystem::path& input,
               (output / source_stem).parent_path());
           std::ofstream source_file(output / source_path, std::ios::binary);
           source_file << artifact->text;
+          // A suffix preserves every byte offset in the generated position maps.
+          if (conditional_module) {
+            source_file << kBundleModuleNote;
+            source_bytes += kBundleModuleNote.size();
+            record_manifest["bundle_descriptor_required"] = true;
+          }
           source_file.close();
           if (!source_file) return Fail(ExportError::kOutput, record.offset.value);
           source_bytes += artifact->text.size();

@@ -205,14 +205,17 @@ AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
   attributes.top_level_await = false;
   const auto* exact = std::get_if<std::string_view>(&descriptor);
   const bool anonymous = std::holds_alternative<AnonymousBundleBuffer>(descriptor);
+  const bool conditional = std::holds_alternative<ConditionalBundleModule>(descriptor);
   for (const auto& record : index.records) {
     // External class-name schema of InitializeUnMergedPF. Field enumeration
     // does not short-circuit: the last non-excluded value in this class wins.
-    if (!attributes.module && record.descriptor == "L_ESModuleRecord;") {
+    // With no descriptor a whole class can be excluded, exposing a later
+    // class. Check every field across classes before offering a candidate.
+    if ((!attributes.module || conditional) && record.descriptor == "L_ESModuleRecord;") {
       if (record.first_field > index.fields.size() ||
           record.field_count > index.fields.size() - record.first_field)
         return fail(AttributeError::kFieldRange, record.offset);
-      if (record.field_count && !anonymous && (!exact || exact->empty()))
+      if (record.field_count && !anonymous && !conditional && (!exact || exact->empty()))
         return fail(AttributeError::kDescriptorRequired, record.offset);
       for (const auto& field :
            std::span(index.fields)
@@ -241,10 +244,13 @@ AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
         }
         const auto bits = field.value->bits;
         if (bits == kNoModule) {
+          if (conditional) return fail(AttributeError::kDescriptorRequired, field.offset);
           attributes.module.reset();
         } else {
           if (bits < kDynamicHeaderSize || bits >= header.file_size)
             return fail(AttributeError::kReference, field.offset);
+          if (conditional && attributes.module && attributes.module->value != bits)
+            return fail(AttributeError::kDescriptorRequired, field.offset);
           attributes.module = EntityOffset{bits};
         }
       }

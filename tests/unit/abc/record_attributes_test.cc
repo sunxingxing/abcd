@@ -155,6 +155,13 @@ int main() {
   const auto read_unnamed = [&] {
     return ReadBundleRecordAttributes(file, header, bundle, AnonymousBundleBuffer{});
   };
+  const auto read_candidate = [&] {
+    return ReadBundleRecordAttributes(file, header, bundle, ConditionalBundleModule{});
+  };
+  Check(std::get<AttributeFailure>(read_candidate()).kind == AttributeError::kDescriptorRequired);
+  bundle.fields[0].value->bits = 440;
+  Check(std::get<RecordAttributes>(read_candidate()).module->value == 440);
+  bundle.fields[0].value->bits = 420;
   Check(std::get<RecordAttributes>(read_unnamed()).module->value == 440);
   bundle.fields[1].name_offset = decimal_name;
   const auto collision = std::get<AttributeFailure>(read_unnamed());
@@ -164,8 +171,10 @@ int main() {
   Check(std::get<RecordAttributes>(read_bundle("456")).module->value == 440);
   bundle.fields[1].name_offset = index.fields[1].name_offset;
   bundle.fields[1].value->bits = UINT32_MAX;
+  Check(std::get<AttributeFailure>(read_candidate()).kind == AttributeError::kDescriptorRequired);
   Check(!std::get<RecordAttributes>(read_bundle("entry.abc")).module);
   bundle.fields[1].value.reset();
+  Check(std::get<AttributeFailure>(read_candidate()).kind == AttributeError::kMissingValue);
   Check(std::get<RecordAttributes>(read_bundle("jsonFileContent"))
             .module->value == 420);
   Check(std::get<AttributeFailure>(read_bundle("entry.abc")).kind ==
@@ -176,6 +185,12 @@ int main() {
   bundle.records.back().field_count = 1;
   bundle.fields.push_back(bundle.fields[0]);
   bundle.fields.back().value->bits = 460;
+  bundle.fields[0].value->bits = 440;
+  Check(std::get<AttributeFailure>(read_candidate()).kind == AttributeError::kDescriptorRequired);
+  bundle.fields.back().value->bits = 440;
+  Check(std::get<RecordAttributes>(read_candidate()).module->value == 440);
+  bundle.fields.back().value->bits = 460;
+  bundle.fields[0].value->bits = 420;
   Check(std::get<RecordAttributes>(read_bundle("entry.abc")).module->value ==
         440);
   bundle.fields[1].value->bits = UINT32_MAX;
