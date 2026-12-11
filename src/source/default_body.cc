@@ -460,22 +460,40 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildLengthMarker(
       tested |= (undefined(left) && formal(right)) || (formal(left) && undefined(right));
     }
     Require(tested, Error::kShape);
-    auto graph = original;
-    graph.revision = {original.revision.value + 1};
-    graph.cfg_revision = {original.cfg_revision.value + 1};
-    const std::size_t bytes = sizeof(ValueProgram) + graph.ops.size() * sizeof(ValueOp) +
-        graph.values.size() * sizeof(ValueDefinition) + graph.uses.size() * sizeof(OperandUse) +
-        graph.origins.size() * sizeof(graph.origins[0]) + graph.blocks.size() * sizeof(graph.blocks[0]) +
-        graph.edges.size() * sizeof(graph.edges[0]);
-    Require(bytes <= budget.bytes, Error::kResourceLimit);
-    DefaultBody body{std::move(graph), DeadDefaultProof{},
-        {DefaultInitializer{length, SpecialValue::kUndefined, OpId{0}, std::nullopt}}, {}, bytes, original.ops.size()};
-    body.formal_count_ = static_cast<std::uint32_t>(parameters.formals.size());
-    body.length_ = length;
-    return body;
+    return MakeLengthMarker(original, static_cast<std::uint32_t>(parameters.formals.size()), length, budget);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+DefaultBody DefaultBody::MakeLengthMarker(const analysis::ValueProgram& original,
+    std::uint32_t formal_count, std::uint32_t length, analysis::SemanticBudget budget) {
+  using namespace analysis;
+  Require(original.ops.size() <= budget.work && original.revision.value < UINT64_MAX &&
+      original.cfg_revision.value < UINT64_MAX, Error::kWorkLimit);
+  const auto remaining = budget.bytes;
+  const auto admit = [&](std::size_t count, std::size_t width) {
+    Require(count <= budget.bytes / width, Error::kResourceLimit);
+    budget.bytes -= count * width;
+  };
+  admit(1, sizeof(DefaultBody) + sizeof(DefaultInitializer));
+  admit(original.ops.size(), sizeof(ValueOp));
+  admit(original.values.size(), sizeof(ValueDefinition));
+  admit(original.uses.size(), sizeof(OperandUse));
+  admit(original.origins.size(), sizeof(ValueOrigin));
+  admit(original.blocks.size(), sizeof(WorkBlock));
+  admit(original.edges.size(), sizeof(WorkEdge));
+  admit(original.exceptional_exits.size(), sizeof(ValueExceptionalExit));
+  admit(original.input.sites.size(), sizeof(std::optional<OpId>));
+  admit(original.input.values.size(), sizeof(ValueId));
+  auto graph = original;
+  graph.revision = {original.revision.value + 1};
+  graph.cfg_revision = {original.cfg_revision.value + 1};
+  DefaultBody body{std::move(graph), DeadDefaultProof{},
+      {DefaultInitializer{length, SpecialValue::kUndefined, OpId{0}, std::nullopt}},
+      {}, remaining - budget.bytes, original.ops.size()};
+  body.formal_count_ = formal_count;
+  body.length_ = length;
+  return body;
 }
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
     const analysis::ValueProgram& original, const ParameterPlan& parameters,

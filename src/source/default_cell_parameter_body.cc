@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "default_body.h"
+#include "evaluation_plan.h"
 #include "recovery_scratch.h"
 #include "../analysis/value_flow.h"
 #include <algorithm>
@@ -119,13 +120,38 @@ ValueProgram Residual(const ValueProgram& g,const CellParameterDefaultProof& pro
 }
 std::variant<DefaultBody,DefaultBodyError> DefaultBody::BuildCellParameter(const analysis::ValueProgram& g,
     const analysis::ValueEnvironments& env,const CellPlan& cells,const ParameterPlan& parameters,
-    std::uint32_t length,analysis::SemanticBudget budget){
+    std::uint32_t length,analysis::SemanticBudget budget,const DefaultCaptureBindings* body_bindings){
   try{
     Budget q(budget);auto result=CellParameterDefaultProof::Build(g,env,cells,parameters,length,q.left);
     if(const auto* e=std::get_if<CellParameterDefaultFailure>(&result))CheckFailure(*e);
     auto proof=std::get<CellParameterDefaultProof>(std::move(result));q.Cost(proof.Cost());
     const auto independent=VerifyCellParameterDefaults(g,env,cells,parameters,length,proof.Defaults(),q.left);
     if(const auto* e=std::get_if<CellParameterDefaultFailure>(&independent))CheckFailure(*e);q.Cost(std::get<CellParameterDefaultCost>(independent));
+    if (body_bindings) Require(body_bindings->cells.revision == g.revision &&
+        body_bindings->cells.cfg_revision == g.cfg_revision, Error::kRevision);
+    if (body_bindings) for (const auto& entry : proof.Defaults()) {
+      q.Step();
+      const auto* closure = std::get_if<CellParameterFunction>(&entry.source);
+      if (!closure) continue;
+      const auto functions = body_bindings->functions;
+      const auto& capture_cells = body_bindings->cells.cells;
+      q.Step(std::bit_width(functions.size()) + 1);
+      const auto binding = std::ranges::lower_bound(functions, closure->creation, {}, &FunctionBinding::creation);
+      Require(binding != functions.end() && binding->creation == closure->creation &&
+          binding->property == kNoLiteralProperty, Error::kProof);
+      const bool captures_body = std::ranges::any_of(binding->captures, [&](auto cell) {
+        q.Step(); Require(cell.value < capture_cells.size(), Error::kProof);
+        return std::holds_alternative<AllocatedCell>(capture_cells[cell.value].storage);
+      });
+      if (!captures_body) continue;
+      // The original closure sees the allocated cell, which the source tree
+      // declares in the body. Preserve the conditional creation and capture
+      // there. The checked undefined test supplies the inert arity default.
+      auto marker = MakeLengthMarker(g, static_cast<std::uint32_t>(parameters.formals.size()), length, q.left);
+      marker.allocated_bytes_ += budget.bytes - q.left.bytes;
+      marker.work_ += budget.work - q.left.work;
+      return marker;
+    }
     // Build once per owner, never once per child or captured variable. The
     // residual's environment IDs are a different namespace after projection.
     // Release planner scratch before the two retained graph copies are allocated.

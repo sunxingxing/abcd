@@ -31,21 +31,14 @@ class PhasedDefaults(unittest.TestCase):
       self.assertIn(entry['refusal'], record['source_failure']['causes'])
       self.assertNotIn('source', record)
       continue
-     if entry['kind'] == 'effectful':
-      # Kept in the body; `= void 0` only holds the function's length.
-      self.assertEqual(record['source_status'], 0, record)
-      text = (out / record['source']).read_text()
-      self.assertIn('= void 0', text)
-      self.assertIn('=== (void 0)', text)
-      subprocess.run(['node', '--check', out / record['source']], check=True, capture_output=True)
-      continue
      self.assertEqual(record['source_status'], 0, record)
      emitted = out / record['source']
      text = emitted.read_text()
-     if entry['kind'] == 'rest': self.assertIn('...', text)
-     elif entry['kind'] == 'scale': self.assertIn('= 0', text)
-     else: self.assertIn('= 8', text)
-     self.assertNotIn('=== void 0', text)
+     if entry['kind'] != 'effectful':
+      if entry['kind'] == 'rest': self.assertIn('...', text)
+      elif entry['kind'] == 'scale': self.assertIn('= 0', text)
+      else: self.assertIn('= 8', text)
+      self.assertNotIn('=== void 0', text)
      self.assertNotIn('({});', text)
      subprocess.run(['node', '--check', emitted], check=True, capture_output=True)
      observed = json.loads(subprocess.check_output(['node', HARNESS, source, emitted, entry['kind']], text=True))

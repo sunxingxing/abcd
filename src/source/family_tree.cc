@@ -2389,6 +2389,7 @@ class FamilyTrees {
       MethodTiming timing(member.function.Method(), member.function.Elapsed());
       const auto length = i == 0 ? root->Length() : member.context->Length();
       const auto& frame = i == 0 ? root->Frame() : member.context->Frame();
+      const auto callable = i == 0 ? root->Callable() : member.context->Callable();
       if (const auto* phase = member.function.Phase()) {
         if (const auto& defaults = phase->ParameterDefaults()) {
           Require(defaults->Frame() == frame && defaults->Evidence().length == length,
@@ -2488,9 +2489,13 @@ class FamilyTrees {
           // The literal fast path only recognizes candidates. Its prefix
           // refusal does not rule out the joint cell initialization proof.
           if (!projected) {
+            // A generator would delay body defaults until the first next().
+            const auto* capture_cells = member.function.Cells();
+            Require(capture_cells != nullptr, FamilyTreeError::kContext);
+            const DefaultCaptureBindings body_bindings{*capture_cells, member.children};
             auto joint = DefaultBody::BuildCellParameter(
                 values.graph, *values.environments, *values.cells, parameters,
-                length, left_);
+                length, left_, IsGeneratorCallable(callable) ? nullptr : &body_bindings);
             if (const auto* error = std::get_if<DefaultBodyError>(&joint)) {
               if (*error == DefaultBodyError::kResourceLimit ||
                   *error == DefaultBodyError::kWorkLimit)
@@ -2526,7 +2531,6 @@ class FamilyTrees {
           if (op.life != analysis::ValueLife::kLive) continue;
           if (const auto* item = std::get_if<analysis::ValueRestArguments>(&op.operation)) rest |= item->first_argument == length;
         }
-        const auto callable = i == 0 ? root->Callable() : member.context->Callable();
         if (rest || IsGeneratorCallable(callable)) {
           timing.Finish();
           continue;
@@ -2553,7 +2557,6 @@ class FamilyTrees {
       Step(residual.blocks.size()); Step(residual.edges.size()); Step(residual.ops.size());
       Step(residual.values.size()); Step(residual.uses.size()); Step(residual.origins.size());
       Step(residual.exceptional_exits.size()); Step(residual.input.sites.size()); Step(residual.input.values.size());
-      const auto callable = i == 0 ? root->Callable() : member.context->Callable();
       body.InstallWorkingGraph(values.graph, callable == CallableKind::kDerivedConstructor);
       family.members[i].function.SetDefaults(std::move(body));
       changed = true;

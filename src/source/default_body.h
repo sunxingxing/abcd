@@ -13,6 +13,11 @@
 #include "parameter_expression.h"
 
 namespace abcd::source {
+struct FunctionBinding;
+struct DefaultCaptureBindings {
+  const CellPlan& cells;
+  std::span<const FunctionBinding> functions;
+};
 enum class DefaultBodyError : std::uint8_t {
   kRevision, kShape, kProof, kFlow, kOrigin, kResourceLimit, kWorkLimit
 };
@@ -107,9 +112,12 @@ class DefaultBody {
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildDeadUndefined(
       const analysis::ValueProgram&, const ParameterPlan&, std::uint32_t length,
       analysis::SemanticBudget budget = {}, const CellPlan* cells = nullptr);
+  // The family may supply original creation bindings where body evaluation
+  // still runs at invocation. A default closure must keep its actual cells.
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildCellParameter(
       const analysis::ValueProgram&, const analysis::ValueEnvironments&, const CellPlan&,
-      const ParameterPlan&, std::uint32_t length, analysis::SemanticBudget budget = {});
+      const ParameterPlan&, std::uint32_t length, analysis::SemanticBudget budget = {},
+      const DefaultCaptureBindings* body_bindings = nullptr);
   std::shared_ptr<const analysis::ValueProgram> CellParameterOriginal() const { return original_; }
   std::uint32_t FormalCount() const { return formal_count_; }
   std::uint32_t Length() const { return length_; }
@@ -146,6 +154,8 @@ class DefaultBody {
   [[nodiscard]] std::size_t AllocatedBytes() const { return allocated_bytes_; }
   [[nodiscard]] std::uint64_t Work() const { return work_; }
  private:
+  static DefaultBody MakeLengthMarker(const analysis::ValueProgram&, std::uint32_t formal_count,
+      std::uint32_t length, analysis::SemanticBudget);
   DefaultBody(analysis::ValueProgram graph,
               std::variant<DefaultValueProof, CellDefaultProof,
                            CellParameterDefaultProof, ParameterExpressionProof, DeadDefaultProof>

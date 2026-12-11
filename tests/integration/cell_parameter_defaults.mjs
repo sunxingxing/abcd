@@ -52,6 +52,51 @@ async function traceHoistedInitializers(path) {
     assert.deepEqual(other(),[15,false,'fallback']);
   }
 }
+async function checkClosureDefaults(file, capturesFormal) {
+  const { make } = await import(pathToFileURL(file));
+  assert.equal(make.length, capturesFormal ? 1 : 0);
+  const updated = {};
+  for (const args of [[], [undefined]]) {
+    if (capturesFormal) {
+      const first = {};
+      const [read, setValue, setRead] = make(first, ...args);
+      assert.equal(read(), first);
+      setValue(updated);
+      assert.equal(read(), updated);
+      setRead(() => first);
+      assert.equal(read(), first);
+      assert.equal(make(updated)[0](), updated);
+    } else {
+      const [read, set] = make(...args);
+      const [other] = make();
+      assert.equal(read(), read);
+      assert.equal(other(), other);
+      assert.notEqual(read, other);
+      set(updated);
+      assert.equal(read(), updated);
+      assert.equal(other(), other);
+    }
+  }
+  if (capturesFormal) {
+    const failure = new Error('provided callback');
+    const [read, setValue] = make(updated, () => { throw failure; });
+    setValue(null);
+    assert.throws(read, caught => caught === failure);
+  } else {
+    for (const value of [false, null, 0, updated]) assert.equal(make(value)[0], value);
+  }
+}
+async function checkOuterDefault(file) {
+  const { bind } = await import(pathToFileURL(file));
+  const value = {};
+  const make = bind(value);
+  assert.equal(make.length, 0);
+  const [read, set] = make();
+  assert.equal(read(), value);
+  set(() => null);
+  assert.equal(read(), null);
+  assert.equal(make(undefined)[0](), value);
+}
 try {
   const fixture=dirname(abc);const oracle=join(dir,'oracle.mjs');writeFileSync(oracle,readFileSync(join(fixture,'behavior.js')));
   const expected=await trace(oracle);
@@ -174,6 +219,31 @@ try {
         }
         ++foldedCases;
       }
+    }
+  }
+  for (const [name, source, check] of [
+    ['closure-self', `export function make(read = () => read) {
+      return [read, next => { read = next; }];
+    }`, file => checkClosureDefaults(file, false)],
+    ['closure-formal', `export function make(value, read = () => value) {
+      return [() => read(), next => { value = next; }, next => { read = next; }];
+    }`, file => checkClosureDefaults(file, true)],
+    ['closure-outer', `export function bind(value) {
+      return function make(read = () => value) {
+        return [() => read(), next => { read = next; }];
+      };
+    }`, checkOuterDefault],
+  ]) {
+    const input = join(dir, name + '.mjs');
+    writeFileSync(input, source);
+    await check(input);
+    for (const optimization of [0, 2]) {
+      const output = join(dir, `${name}-o${optimization}`);
+      const compiled = output + '.abc';
+      run(compile, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${optimization}`, '--output=' + compiled, input]);
+      const result = exported(compiled, output, ['--workers', '8']);
+      await check(result.path);
     }
   }
 

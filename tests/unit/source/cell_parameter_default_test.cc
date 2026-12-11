@@ -509,8 +509,9 @@ void Signature(unsigned count=2) {
   Check(std::holds_alternative<CellParameterDefaultFailure>(body.VerifyCellParameterSource({})));
 }
 enum class DefaultCapture { kNone, kOuter, kBodyLocal };
-void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool creation_throws = true) {
-  auto g = Chain(count, true, true, Adverse::kNone, true, true, mixed);
+void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool creation_throws = true,
+                       bool copies = true, bool split = true) {
+  auto g = Chain(count, copies, split, Adverse::kNone, true, true, mixed);
   if (!creation_throws) {
     for (auto& op : g.ops) if (std::holds_alternative<ValueFunctionCreation>(op.operation)) {
       op.exceptional = ExceptionalCompletion::kImpossible; op.before_throw = LanguageEffect::kNone;
@@ -563,6 +564,20 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool
   const auto signature = BuildDefaultSignature(body, tree, {}, &context);
   if (captured == DefaultCapture::kBodyLocal) {
     Check(std::get<DefaultSignatureError>(signature) == DefaultSignatureError::kStructure);
+    const auto original_cell = FindCell(input.cells, AllocatedCell{{0}, {0}});
+    Check(original_cell.has_value());
+    for (auto& binding : bindings) binding.captures = {*original_cell};
+    const DefaultCaptureBindings body_bindings{input.cells, bindings};
+    const auto retained = Input::Take(DefaultBody::BuildCellParameter(
+        g, input.environments, input.cells, input.parameters, 0, {}, &body_bindings));
+    Check(retained.SignatureCreations().empty() && retained.Signature().Operations().empty());
+    const auto kept = Input::Take(PartitionDefaultFunctions(retained, bindings));
+    Check(kept.body.size() == bindings.size() && kept.signature.empty());
+    Check(retained.Graph().exceptional_exits.size() == g.exceptional_exits.size());
+    for (const auto& binding : bindings) {
+      Check(retained.Graph().ops[binding.creation.value].life == ValueLife::kLive);
+      Check(retained.Graph().ops[binding.creation.value].block == g.ops[binding.creation.value].block);
+    }
     return;
   }
   if (const auto* error = std::get_if<DefaultSignatureError>(&signature)) std::cerr << "function signature " << static_cast<unsigned>(*error) << '\n';
@@ -593,6 +608,14 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool
   auto extra = context; extra.functions = duplicate;
   Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, {}, &extra)));
   if (captured == DefaultCapture::kOuter) {
+    if (const auto original_cell = FindCell(input.cells, IncomingCell{{0}, {0}})) {
+      auto original = bindings;
+      for (auto& binding : original) binding.captures = {*original_cell};
+      const DefaultCaptureBindings body_bindings{input.cells, original};
+      const auto projected = Input::Take(DefaultBody::BuildCellParameter(
+          g, input.environments, input.cells, input.parameters, 0, {}, &body_bindings));
+      Check(projected.SignatureCreations().size() == body.SignatureCreations().size());
+    }
     incorrect = partition.signature;
     const auto local = FindCell(evaluation.cells->cells, AllocatedCell{{0}, {0}}); Check(local.has_value());
     incorrect[0].binding.captures[0] = *local; wrong_context.functions = incorrect;
@@ -741,7 +764,9 @@ int main(){
   FunctionSignature(2, true, DefaultCapture::kOuter);
   FunctionSignature(2, false, DefaultCapture::kOuter);
   FunctionSignature(2, true, DefaultCapture::kOuter, false);
-  FunctionSignature(2, false, DefaultCapture::kBodyLocal);
+  for (const bool copies : {false, true}) for (const bool split : {false, true})
+    FunctionSignature(2, false, DefaultCapture::kBodyLocal, true, copies, split);
+  for (auto n : {200U, 201U, 400U}) FunctionSignature(n, false, DefaultCapture::kBodyLocal);
   AggregateDefaults();
   LiteralDefaults();
   RetainedLocalInitializers();
