@@ -142,6 +142,44 @@ try {
       assert.equal(inheritedWrites, 0, stem);
     }
   }
+  const initialized = [
+    ['initialized-object', '{__proto__: null, first: entry, second: entry}', 'keyName()'],
+    ['initialized-arrays', '[[entry, entry], [entry]]', 'Symbol.iterator'],
+    ['initialized-mixed', '{first: [entry], second: entry}', 'keyName()'],
+  ];
+  for (const [name, literal, key] of initialized) {
+    const reference = `let entry = 3;
+      export function setEntry(value) { entry = value; }
+      export function keyName() { return 'method'; }
+      export const ready = ${literal};
+      export const named = {[${key}]: function () { return entry; }};
+    `;
+    const expected = await import('data:text/javascript,' + encodeURIComponent(reference));
+    for (const opt of [0, 2]) {
+      expected.setEntry(3);
+      const stem = `${name}-O${opt}`;
+      const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
+      writeFileSync(input, reference);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${stem} ${JSON.stringify(record?.source_evaluation)}`);
+      const restored = readFileSync(join(output, record.source), 'utf8');
+      const actual = await import('data:text/javascript,' + encodeURIComponent(restored) + '#' + stem);
+      const keys = Reflect.ownKeys(expected.named);
+      assert.deepEqual(Reflect.ownKeys(actual.named), keys);
+      assert.equal(actual.named[keys[0]].name, expected.named[keys[0]].name);
+      for (const value of [3, undefined, null, 7]) {
+        actual.setEntry(value);
+        expected.setEntry(value);
+        assert.deepEqual(actual.ready, expected.ready);
+        assert.equal(actual.named[keys[0]](), expected.named[keys[0]]());
+        ++comparisons;
+      }
+    }
+  }
   console.log(JSON.stringify({comparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});
