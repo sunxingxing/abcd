@@ -194,6 +194,66 @@ async function recover(variant, api, level, input) {
     assert.ok(record?.source_complete, `${variant}/O${level}: ${JSON.stringify(record?.source_failure)}`);
     return import(pathToFileURL(join(destination, record.source)));
 }
+async function checkLazyComparison() {
+    async function observe(run, present, current, failure) {
+        const events = [];
+        const fault = Symbol('access');
+        function track(...args) {
+            events.push(args);
+            if (events.length === failure) throw fault;
+        }
+        const sink = {
+            get report() {
+                track('lookup');
+                return function (...args) {
+                    assert.equal(this, sink);
+                    track('invoke', ...args);
+                    return args[1];
+                };
+            },
+        };
+        const target = {
+            get sink() { track('receiver'); return sink; },
+            get current() {
+                track('current');
+                return current == null ? current : {get key() { track('right'); return current; }};
+            },
+        };
+        const item = present ? {get key() { track('left'); return 1; }} : null;
+        try {
+            return {result: await run(target, item, 'tag'), events};
+        } catch (error) {
+            assert.equal(error, fault);
+            return {threw: true, events};
+        }
+    }
+    let scenarios = 0;
+    for (const [variant, condition] of [
+        ['lazyAnd', '!!item && item.key !== target.current?.key'],
+        ['lazyOr', '!item || item.key === target.current?.key'],
+        ['lazyTernary', 'item ? item.key !== target.current?.key : false'],
+    ]) {
+        const code = `export async function run(target, item, tag) {
+            return target.sink.report(tag, ${condition}, item ? 1 : 0);
+        }`;
+        const original = await import('data:text/javascript,' + encodeURIComponent(code));
+        const input = join(compiled, variant + '.js');
+        writeFileSync(input, code);
+        for (const level of [0, 2]) {
+            const restored = await recover(variant, 18, level, input);
+            for (const present of [false, true]) for (const current of [null, undefined, 1, 2]) {
+                const {events} = await observe(original.run, present, current, 0);
+                for (let failure = 0; failure <= events.length; ++failure) {
+                    assert.deepEqual(await observe(restored.run, present, current, failure),
+                        await observe(original.run, present, current, failure));
+                    ++scenarios;
+                }
+            }
+        }
+    }
+    return scenarios;
+}
+
 async function checkNestedOptional() {
     const code = `export function run(api, input, fail) {
         try { return api.outer(input?.a?.inner(0, input?.a?.b)); }
@@ -684,6 +744,7 @@ async function checkPhasedPredicates() {
     let scenarios = await checkConditionalArgumentPrefix();
     scenarios += await checkNestedOptional();
     scenarios += await checkNestedPredicateReference();
+    scenarios += await checkLazyComparison();
     await checkGuardedPredicateComposition();
     await checkPreviousCatchPrefix();
     for (const variant of ['catchLocal', 'catchReceiver', 'ignoreCatchState']) {

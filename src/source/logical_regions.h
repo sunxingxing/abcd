@@ -129,6 +129,9 @@ struct SelectionRegion {
   // An arm may apply one owned suffix to an inner selected value before
   // supplying its outer phi. The child join stays on that arm's path.
   std::vector<analysis::OpId> arm_prefixes;
+  // The first nested selection on each arm can have earlier eager inputs
+  // evaluated after the outer decision. Keep the original path boundary.
+  std::optional<analysis::WorkBlockId> arm_entry;
   // Original phase blocks on short-circuited scalar-test paths. The control
   // adapter binds these to condition_blocks without conflating the ID spaces.
   std::vector<analysis::WorkBlockId> condition_phases;

@@ -1643,9 +1643,14 @@ class OperandSelections {
       const auto count = PredicatePrefix(region, execution, Placement::kConsumer, dispatch, &inline_calls,
                                          enclosing_lookup, lexical_anchor);
       if (!count) return {};
-      if (previous && !Inert(*previous, region.header, true) &&
-          !SiblingPrefix(*previous, region.header, std::span(prefix_).first(*count)) &&
-          !Prefix(*previous, region.header, consumer, region.branch, prefix_count, true, input,
+      // The first selected operand can follow an eager read that is lazy
+      // with respect to its parent. Prove its order inside the same arm.
+      auto begin = previous;
+      if (!begin && region.prefix_parent && consumer_kind == EvaluationKind::kPhiInput)
+        begin = region.arm_entry;
+      if (begin && !Inert(*begin, region.header, previous.has_value()) &&
+          !SiblingPrefix(*begin, region.header, std::span(prefix_).first(*count)) &&
+          !Prefix(*begin, region.header, consumer, region.branch, prefix_count, previous.has_value(), input,
                   previous_input, dispatch, *count, nullptr, &inline_calls)) return {};
       prefix_count = *count;
     } else prefix_count = reference->count;
