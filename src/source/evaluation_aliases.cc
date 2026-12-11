@@ -685,7 +685,22 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
     if (!phi || definition.life != ValueLife::kLive) continue;
     const auto root = identities[i];
     if (root.value == i) continue;
-    if (SourceIdentityRoot(graph, root)) {
+    // A definite Hole is one immutable token within the invocation. A
+    // native close may copy it through storage with no emitted binding.
+    // AnalyzeHoleProtocol still checks every observation and CheckPhiDomain
+    // still gates transport. Never admit a mixed pending exception here.
+    const auto& anchor = graph.values[root.value];
+    const auto* producer = std::get_if<OpResult>(&anchor.origin);
+    const bool hole = definition.domain == ValueKinds::Hole() &&
+        anchor.life == ValueLife::kLive && anchor.domain == ValueKinds::Hole() &&
+        producer && producer->op.value < graph.ops.size() &&
+        graph.ops[producer->op.value].life == ValueLife::kLive &&
+        graph.ops[producer->op.value].result == root &&
+        std::holds_alternative<ValueHole>(graph.ops[producer->op.value].operation) &&
+        (native.empty() || !native[i].protocol) &&
+        ValueAvailableAt(graph, dominators, root, phi->block, 0);
+    if (hole || SourceIdentityRoot(graph, root)) {
+      has_phi_binding_roots |= hole;
       if (aliases.empty()) budget.Array(aliases, graph.values.size());
       aliases[i] = root;
       continue;
@@ -697,9 +712,13 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
       has_phi_binding_roots = true;
       continue;
     }
-    const auto& anchor = graph.values[root.value];
     const auto* source = std::get_if<PhiDefinition>(&anchor.origin);
-    if (!source || anchor.life != ValueLife::kLive || !anchor.domain.IsLanguage()) continue;
+    if (!source || anchor.life != ValueLife::kLive) continue;
+    // A pending exception may itself be a retained phi. Reuse that exact
+    // binding only under the same activation and lifetime checks below.
+    if (!anchor.domain.IsLanguage() &&
+        (!IsHoleTransportDomain(anchor.domain) || !IsHoleTransportDomain(definition.domain) ||
+         anchor.domain.Join(definition.domain) != definition.domain)) continue;
     const bool source_catch = graph.phases[source->block.value].phase == ExceptionPhase::kCatch;
     const bool target_catch = graph.phases[phi->block.value].phase == ExceptionPhase::kCatch;
     const bool in_close = !native.empty() && native[i].close;

@@ -272,6 +272,24 @@ void NativePhiAliasActivation() {
     if (flow == Flow::kSingle) test::Check(close.size() == graph.values.size() && close[alias.value] == root);
     else test::Check(close.empty());
 
+    // The same identity can carry a pending exception through close. It
+    // cannot narrow to a normal value or outlive its current activation.
+    const auto pending = ValueKinds::Language().Join(ValueKinds::Hole());
+    const auto check_transport = [&](ValueKinds source, ValueKinds target, bool accepted) {
+      auto transport = graph;
+      transport.values[root.value].domain = source;
+      transport.values[alias.value].domain = target;
+      TreeCheckBudget checked({});
+      const auto roots = IndexPhasedPhiAliases(transport, identities, order, checked, has_binding_roots, uses);
+      test::Check(has_binding_roots == accepted);
+      if (accepted) test::Check(roots.size() == graph.values.size() && roots[alias.value] == root);
+      else test::Check(roots.empty());
+    };
+    check_transport(pending, pending, flow == Flow::kSingle);
+    check_transport(pending, ValueKinds::Language(), false);
+    check_transport(pending, ValueKinds::Hole(), false);
+    check_transport(ValueKinds::Environment(), ValueKinds::Environment(), false);
+
     // A single unplaced close input also disqualifies an otherwise
     // source-placed anchor. Its slot would miss the hidden assignment.
     graph.uses.push_back(graph.uses.front());
