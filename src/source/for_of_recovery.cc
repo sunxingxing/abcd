@@ -281,7 +281,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   for(std::uint32_t b=0;b<raw.phases.size();++b){budget.Step();const auto n=raw.phases[b].input.value;Need(!raw_blocks[n]);raw_blocks[n]=WorkBlockId{b};}
   const auto* certificate=native.view.completion_ports.get();
   std::pmr::vector<std::optional<StmtId>> enclosing(tree.statements.size(),{},&scratch);
-  if(certificate || native.view.continuations || native.view.single_pass) {
+  if(native.view.NeedsEnclosure()) {
     struct Task {StmtId id;std::optional<StmtId> loop;};
     std::pmr::vector<Task> tasks(&scratch);tasks.push_back({tree.body,{}});
     std::pmr::vector<std::uint8_t> seen(tree.statements.size(),0,&scratch);
@@ -364,7 +364,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
       Need(first == end);
       break_targets.emplace_back(statement, port.exit);
     }
-    if(certificate || native.view.continuations || native.view.single_pass) {
+    if(native.view.NeedsEnclosure()) {
       const auto expected=native.view.loops[l].enclosing;
       Need(!expected || expected->value<native.statements.size());
       const auto parent=expected?std::optional{native.statements[expected->value]}:std::nullopt;

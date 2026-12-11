@@ -1799,7 +1799,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
   if(out.single_pass) {
     q.Require(out.single_pass->parents.size()==out.loops.size());
     for(auto& loop:out.loops){q.Step();loop.enclosing=out.single_pass->parents[loop.protocol.value];}
-  } else if(out.completion_ports || out.continuations || (evaluation && evaluation->phis)) {
+  } else if(out.NeedsEnclosure() || (evaluation && evaluation->phis)) {
     std::pmr::vector<std::uint8_t> ready(control.skeleton.loops.size(),0,&q.memory);
     nearest.resize(control.skeleton.loops.size());
     std::pmr::vector<LoopId> path(&q.memory);
@@ -1817,7 +1817,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
         nearest[id]=parent;ready[id]=1;
       }
     }
-    if (out.completion_ports || out.continuations) for(auto& loop:out.loops) {
+    if (out.NeedsEnclosure()) for(auto& loop:out.loops) {
       q.Step();const auto parent=control.skeleton.loops[loop.loop->value].parent;
       loop.enclosing=parent?nearest[parent->value]:std::nullopt;
     }

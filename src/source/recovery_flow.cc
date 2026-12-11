@@ -1745,6 +1745,11 @@ class FlowBuilder {
       }
       Link(point,continuation,completion);return;
     }
+    if(context.iteration && yield_close) {
+      const auto loop=*context.iteration;
+      RequireTree(loop.value<result_.iterations.size() && result_.iterations[loop.value],Error::kOwnership);
+      RequireTree(!result_.iterations[loop.value]->enclosing,Error::kUnsupportedSyntax);
+    }
     if(context.iteration && completion!=FlowCompletion::kResumeReturn) {
       const auto loop=*context.iteration;
       bool leaves = true;
@@ -1762,6 +1767,11 @@ class FlowBuilder {
       if(leaves) {
         RequireTree(!context.finalizer,Error::kUnsupportedSyntax);
         RequireTree(loop.value<result_.iterations.size()&&result_.iterations[loop.value].has_value(),Error::kOwnership);
+        // A local exception handler does not intercept a nonlocal transfer.
+        // Without a port certificate this route may close only one iterator.
+        const auto parent=result_.iterations[loop.value]->enclosing;
+        RequireTree(!parent || (destination && iteration_scopes_[destination->value]->loop==parent),
+            Error::kUnsupportedSyntax);
         const auto pending=transfer.value_or(analysis::PendingCompletionKind::kReturn);
         const auto close=Close(loop,pending,target,CloseFailureTarget(loop,context),completion);Link(point,result_.iteration_closes[close].entry,completion);return;
       }
@@ -2529,8 +2539,15 @@ class FlowBuilder {
         Link(ports[static_cast<std::size_t>(ForOfEventKind::kValueRead)].commit,write);Link(done,context.next,FlowCompletion::kTaken);Link(done,value,FlowCompletion::kNotTaken);
         repeats_[at.id.value]=next;exits_[at.id.value]=context.next;
         auto body_context=context.Child(next,at.id,FlowStatementRetention::kRequired);body_context.thrown=thrown;body_context.iteration=at.id;
-        RequireTree(!context.finalizer && (!context.iteration ||
-            result_.original->iterations->view.completion_ports),Error::kUnsupportedSyntax);
+        RequireTree(!context.finalizer,Error::kUnsupportedSyntax);
+        if(context.iteration && !result_.original->iterations->view.completion_ports) {
+          // A nearer catch handles failures of this iterator before the
+          // enclosing iterator sees them. Chained closes still need ports.
+          const auto& parent=result_.iterations[context.iteration->value];
+          RequireTree(parent && parent->throw_close<result_.iteration_closes.size(),Error::kOwnership);
+          RequireTree(!context.throw_cleanup && context.thrown!=result_.iteration_closes[parent->throw_close].entry,
+              Error::kUnsupportedSyntax);
+        }
         const auto body=Stmt(node.body,body_context);Link(commit,body);
         const auto rhs=Expr(node.iterable,context.Operand(acquire));Link(start,rhs);
         semantics.progress=FlowStatementProgress::kMayRepeat;semantics.repeat_point=next;semantics.entry_value=node.iterable;

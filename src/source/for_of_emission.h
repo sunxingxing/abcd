@@ -214,6 +214,11 @@ struct ForOfEmissionView {
   std::shared_ptr<const SinglePassScopes> single_pass;
   ProtocolForwarding forwarding;
   std::vector<ForOfEmissionLoop> loops;
+  // A local catch can isolate nested iterators without a shared close
+  // route. Their control ancestry must still agree with source nesting.
+  [[nodiscard]] bool NeedsEnclosure() const {
+    return completion_ports || continuations || single_pass || loops.size() > 1;
+  }
   std::vector<std::optional<std::uint32_t>> wrappers;
   ForOfEmissionCloses closes;
   std::vector<ForOfClosePort> ports;
