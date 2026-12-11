@@ -147,6 +147,7 @@ struct DerivedClassBody { std::shared_ptr<const ClassTree> definition; ExprId ex
 struct EndExpression { ExprId id; };
 struct ProjectedExpression { ExprId id; std::size_t begin, end; GeneratedExtent extent = GeneratedExtent::kSpan; std::optional<ExprId> retained; };
 struct ProjectElidedOperands { ExprId expression, retained; };
+enum class FunctionNameForm : std::uint8_t { kWrapped, kInferred, kExplicit };
 struct NoInferredName {};
 struct DefaultInferredName {};
 struct PrivateFieldInferredName {};
@@ -820,7 +821,7 @@ class TreePrinter {
     }
     Result().arkts = true;
   }
-  bool NativeName() const { return family_ && native_names_[current_]; }
+  bool NativeName() const { return family_ && native_names_[current_] != FunctionNameForm::kWrapped; }
   bool SendableFunction() const { return Tree().sendable && !Tree().sendable->literal; }
   void PrepareNativeNames() {
     const auto set = [&](ExprId id, NameContext context, ObjectPropertyKind kind) {
@@ -834,7 +835,7 @@ class TreePrinter {
       if (computed || std::holds_alternative<PropertyInferredName>(context)) {
         const auto setting = computed ? computed->setting : analysis::PropertyNameSetting::kPropertyKey;
         if (!CanInferPropertyFunctionName(target, setting)) throw Error::kUnsupportedContext;
-        native_names_[child->member] = true;
+        native_names_[child->member] = FunctionNameForm::kInferred;
         return;
       }
       const auto expected = ContextName(context);
@@ -843,16 +844,24 @@ class TreePrinter {
       Step(prefix.size());
       if (target.inferred_name)
         Step(std::min(target.names[target.inferred_name->value].size(), expected.size()) + 1);
-      native_names_[child->member] = target.inferred_name && !target.self &&
+      const bool inferred = target.inferred_name && !target.self &&
           target.invocation == InvocationForm::kDeclared &&
           std::u16string_view(target.names[target.inferred_name->value]).starts_with(prefix) &&
           std::u16string_view(target.names[target.inferred_name->value]).substr(prefix.size()) == expected;
+      auto& form = native_names_[child->member];
+      if (inferred) form = FunctionNameForm::kInferred;
+      else if (std::holds_alternative<NameId>(context)) {
+        // A named initializer keeps the original evaluation point and .name.
+        // Its new immutable self scope must not hide an outer read or write.
+        Step(1 + std::bit_width(Names().named_functions.size()));
+        if (Names().CanNameFunction(target)) form = FunctionNameForm::kExplicit;
+      }
     };
     // ECMA IsAnonymousFunctionDefinition/NamedEvaluation belongs to the actual
     // expression destination. Identifier bindings and own data properties infer
     // names; calls, returns, arrays, sequence/conditional/logical operands and
     // member assignments do not. Parentheses preserve this grammar context.
-    // No inner self binding is introduced. Retain creation-self envelopes and
+    // Retain creation-self envelopes and
     // arrow-method argument carriers. Standalone fragments have no destination
     // proof and retain their naming wrapper. Regression: native_function_names.
     // Walk retained destinations once. A forwarded value suppresses name
@@ -2137,7 +2146,7 @@ class TreePrinter {
           Initializers().frame_transfers_before.empty() && Initializers().frame_transfers_return.empty();
       Result().incomplete |= !selection->returns.empty() && !Initializers().frame_returns_verified;
     }
-    if(start.declaration && family_)native_names_[current_]=true;
+    if(start.declaration && family_)native_names_[current_] = FunctionNameForm::kInferred;
     if (family_) {
       if (printed_[current_]) throw Error::kUnsupportedContext;
       printed_[current_] = true; draft_.functions[current_].begin = written_;
@@ -2255,12 +2264,15 @@ class TreePrinter {
           Tree().names[Tree().inferred_name->value]!=*start.declaration ||
           Tree().self)throw Error::kUnsupportedContext;
       Append("function ");Identifier(*start.declaration);Append("(");
-    } else if (Tree().self && Tree().self_form == SelfForm::kNamedFunction) {
+    } else if ((Tree().self && Tree().self_form == SelfForm::kNamedFunction) ||
+               (family_ && native_names_[current_] == FunctionNameForm::kExplicit)) {
       if (start.grouped) Append("(");
       Append(Tree().callable == CallableKind::kAsyncGenerator ? "async function* " :
           Tree().callable == CallableKind::kGenerator ? "function* " :
           Tree().callable == CallableKind::kAsyncFunction ? "async function " : "function ");
-      Name(*Tree().self); Append("(");
+      if (Tree().self) Name(*Tree().self);
+      else Identifier(Tree().names[Tree().inferred_name->value]);
+      Append("(");
     } else if (SendableFunction()) {
       if (!Tree().inferred_name) throw Error::kUnsupportedContext;
       const auto& name = Tree().names[Tree().inferred_name->value];
@@ -2529,7 +2541,7 @@ class TreePrinter {
       if (child == owners_.end() || child->owner != function->child) throw Error::kUnsupportedContext;
       const auto& method = family_->members[child->member].tree;
       const auto callable = method.callable;
-      const bool retain_name = property.kind == ObjectPropertyKind::kMethod && !native_names_[child->member];
+      const bool retain_name = property.kind == ObjectPropertyKind::kMethod && native_names_[child->member] == FunctionNameForm::kWrapped;
       if (retain_name && property.name_setting != analysis::PropertyNameSetting::kNone)
         throw Error::kUnsupportedContext;
       if (property.computed_key && (property.kind != ObjectPropertyKind::kMethod || retain_name ||
@@ -4014,9 +4026,7 @@ class TreePrinter {
   void Run(LoopBody at) {
     Result().statements[at.block.value].begin = written_; Push(EndStatement{at.block});
     Append("{\n"); Push(BlockCursor{at.block, at.syntax.header_count, at.depth});
-    if (at.syntax.body) {
-      Push(std::string_view("\n")); Push(Statement{*at.syntax.body, at.depth + 1}); Push(Indent{at.depth + 1});
-    }
+    if (at.syntax.body) PushListItem(*at.syntax.body, at.depth + 1);
   }
   void Label(LabelId label) {
     const auto target = Tree().labels[label.value];
@@ -4210,11 +4220,14 @@ class TreePrinter {
     }
     if(at.form==BlockForm::kElseIf){Push(Statement{child,at.depth});return;}
     const auto depth = !root || private_scope ? at.depth + 1 : at.depth;
+    PushListItem(child, depth, at.predicate_cases);
+  }
+  void PushListItem(StmtId child, std::size_t depth, bool predicate_cases = false) {
     if(Variables().braces.statements[child.value]==BraceReason::kStatementList){
       Push(Statement{child,depth,BlockForm::kList});return;
     }
     Push(std::string_view("\n"));
-    Push(Statement{child, depth, BlockForm::kBraced, true, at.predicate_cases});
+    Push(Statement{child, depth, BlockForm::kBraced, true, predicate_cases});
     Push(Indent{depth});
   }
   void StaticScope(std::optional<StmtId> scope,std::size_t depth) {
@@ -4547,7 +4560,7 @@ class TreePrinter {
   std::vector<std::vector<LocatedAnchor>> locations_;
   std::vector<OwnerTree> owners_;
   std::vector<std::uint8_t> printed_;
-  std::vector<std::uint8_t> native_names_;
+  std::vector<FunctionNameForm> native_names_;
   ClassNames class_names_;
   const ClassNames* enclosing_names_=nullptr;
   std::vector<const SourceVariables*> borrowed_variables_;

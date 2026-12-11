@@ -1,3 +1,4 @@
+#include "abcd/source/scalar_expression.h"
 #include <iostream>
 #include "../../../src/source/family_print.h"
 #include <cstdlib>
@@ -225,7 +226,11 @@ void Names() {
           const auto& ranges = std::get<PrintedFamilyDraft>(printed);
           const auto at = ranges.functions[0];
           const auto child = output.str().substr(at.begin, at.end - at.begin);
-          Check((child.find("{[") == std::string::npos) == native);
+          const bool named = !native && !sequence && AllowsNamedSelf(kind) &&
+              (place == NamingPlace::kDeclaration || place == NamingPlace::kAssignment ||
+               place == NamingPlace::kProperty) && IsSourceIdentifier(std::string_view(wanted));
+          Check((child.find("{[") == std::string::npos) == (native || named));
+          if (named) Check(child.find(std::string(" ") + wanted + "(") != std::string::npos);
           std::cout << nlohmann::json{{"callable", CallableLabel(kind)}, {"place", static_cast<unsigned>(place)},
               {"wanted", wanted}, {"key", key}, {"native", native}, {"sequence",sequence}, {"source", output.str()}} << '\n';
           // Historical Source identities share the same naming/resource premise.
@@ -411,6 +416,10 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--name-scale") { NameScale(); return 0; }
   auto family = Fixture();
   const std::string_view mode = argc > 1 ? argv[1] : "";
+  if (mode == "--captured-name") {
+    // A function named state must keep observing the outer mutable state.
+    family.members[0].tree.inferred_name = NameId{0};
+  }
   auto& receiver = family.members[1].tree;
   if (mode == "--undefined-result") {
     auto& root = family.members[2].tree;

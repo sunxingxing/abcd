@@ -33,6 +33,12 @@ BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bin
       if(const auto* exit=std::get_if<BreakStmt>(&node))target.at(exit->target.value)=1;
       if(const auto* exit=std::get_if<ContinueStmt>(&node))target.at(exit->target.value)=1;
     }
+    // The continuing arm becomes the first statement of the recovered loop,
+    // even when it originally occupied an if/else grammar position.
+    for (const auto& condition : loops.conditions) {
+      budget.Step();
+      if (condition && condition->body) positions.at(condition->body->value) = Position::kList;
+    }
     for(std::size_t i=0;i<tree.statements.size();++i) {
       budget.Step();auto& reason=result.statements[i];reason=BraceReason::kRequired;
       const auto* block=std::get_if<BlockStmt>(&tree.statements[i].statement);
@@ -43,13 +49,16 @@ BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bin
       const auto& origin=tree.origins.at(tree.statements[i].origin.value);
       if(std::holds_alternative<LoopOrigin>(origin)||std::holds_alternative<TryOrigin>(origin)||
           std::holds_alternative<BindingOrigin>(origin)||std::holds_alternative<RegionOrigin>(origin)){reason=BraceReason::kScope;continue;}
-      if(Projected({static_cast<std::uint32_t>(i)},bindings,nullish)||loops.tail_starts[i]){
+      if(Projected({static_cast<std::uint32_t>(i)},bindings,nullish)){
         reason=BraceReason::kProjection;continue;
       }
       reason=BraceReason::kContent;
-      if(!block->child_count)continue; // retain empty-block spans/completions conservatively
+      // The update clause already owns the suffix. BlockCursor emits only
+      // the prefix and preserves its boundaries in either block form.
+      const auto end = loops.tail_starts[i].value_or(block->child_count);
+      if (!end) continue;
       bool clear=true;
-      for(std::uint32_t j=0;j<block->child_count;++j){
+      for(std::uint32_t j=0;j<end;++j){
         budget.Step();const auto child=tree.children.at(block->first_child+j);
         const auto& statement=tree.statements.at(child.value).statement;
         if(std::holds_alternative<DeclarationStmt>(statement)||std::holds_alternative<UnrecoveredStmt>(statement)||

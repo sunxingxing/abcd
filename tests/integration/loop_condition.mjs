@@ -10,6 +10,8 @@ for (const row of rows) {
   const parsed = parseJavaScript('(' + row.source + ')');
   const loop = parsed.body[0].expression.body.body.find(node => node.type === 'WhileStatement');
   assert.equal(loop.type, 'WhileStatement');
+  if (!row.decoded && row.form !== 4)
+    assert.notEqual(loop.body.body[0].type, 'BlockStatement', 'transparent continuing arm');
   assert.equal(loop.test.type === 'Literal' && loop.test.value === true, row.form === 4);
   let reference = (prefix, condition, exit, body, choice) => {
     while (true) {

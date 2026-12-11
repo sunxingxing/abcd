@@ -1,5 +1,21 @@
 # Dependency Baseline
 
+## Release build cache
+
+- [Mozilla sccache v0.21.0](https://github.com/mozilla/sccache/releases/tag/v0.21.0)
+  is an Apache-2.0 CI build tool. Update the version and all three upstream
+  archive digests in `tools/install_sccache.py` together. The host launcher
+  runs under Ninja and is absent from the product.
+- GitHub Actions caches each target's local object store by launcher pin and
+  revision. Prefix restoration seeds the next commit. The compiler cache
+  checks individual inputs, flags and compiler identity. Windows embeds debug
+  information with `/Z7`. The local cache caps are 512 MiB per Linux target
+  and 1 GiB for Windows. Every run links, checks the revision and tests.
+- Linux installs host Ruby and target OpenSSL under the same container path
+  across runs. Changes to the release script or workflow invalidate those
+  installs. Windows vcpkg validates package ABI keys after restoration.
+  CMake still checks the ISA and JSON pins on cache hits.
+
 ## OpenHarmony ISA Generator
 
 - Reference: runtime_core `3e147bb76e0b622cc2e4399ef954b030c0639691`,

@@ -43,6 +43,10 @@ abcd --version                            # 查看构建版本
 Windows 支持含中文的输入文件、输入目录和输出目录。PowerShell 示例：
 `./abcd.exe d "./输入 目录/应用.abc" -o "./输出 目录/源码"`。
 
+源码使用无 BOM 的 UTF-8。字符串中的常用汉字和中文标点直接显示，控制字符、
+行分隔符和 UTF-16 代理码元保留转义。`void 0` 是合法的 JavaScript 表达式，
+即使当前作用域有名为 `undefined` 的变量，它也会得到真正的未定义值。
+
 `decompile` 和 `inspect` 均支持 `--json`，标准输出为一份 JSON，诊断写到标准错误。
 正式 `decompile` 命令的 `recovery` 对象在普通和调试模式使用同一组字段。
 `selected` 是选中的 record 数，`complete`、`incomplete`、`approximate`、
@@ -168,6 +172,11 @@ git submodule update --init --depth 1
 Linux 任务检查 glibc 2.34 ABI 上限，并在 glibc 2.34 环境执行打包后的
 反编译冒烟测试。Windows 任务验证 PE32 架构和打包后的反编译。各任务也执行
 相应的定向 CTest。
+
+流水线缓存固定版本的 ISA 和 JSON 输入、Linux 的 Ruby 和 OpenSSL 安装目录，
+以及 Windows 的 vcpkg 二进制包。三个目标分别用 sccache 复用未变化的 C++
+编译结果。首次运行需要填充缓存，后续可在构建日志中查看 `Cache hits` 和
+`Cache misses`。每次都会重新链接并检查版本号、测试和打包。
 
 源码和构建配置的变更会触发流水线。只更新 README 等文档时，可在 Actions
 选择 **Run workflow**，或使用以下命令手动构建当前分支。

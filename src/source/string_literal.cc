@@ -6,22 +6,19 @@
 
 namespace abcd::source {
 namespace {
-constexpr char16_t kFirstPrintable = 0x20;
-constexpr char16_t kLastPrintable = 0x7e;
-constexpr std::size_t kPlainBytes = 1;
-constexpr std::size_t kShortEscapeBytes = 2;
-constexpr std::size_t kUnicodeEscapeBytes = 6;
 constexpr unsigned kHexDigitsPerUnit = 4;
 constexpr unsigned kHexBits = 4;
 constexpr unsigned kHexMask = 0xf;
 constexpr unsigned kTopHexShift = 12;
 constexpr std::string_view kHexDigits = "0123456789abcdef";
 
-std::size_t EncodedSize(char16_t unit) {
-  if (unit == u'"' || unit == u'\\') return kShortEscapeBytes;
-  return unit >= kFirstPrintable && unit <= kLastPrintable
-             ? kPlainBytes
-             : kUnicodeEscapeBytes;
+// Unicode Blocks.txt: BMP CJK unified ideographs (including Extension A),
+// compatibility ideographs, CJK punctuation and fullwidth forms. Keep
+// invisible separators, controls and surrogate units explicit in source.
+bool ReadableCjk(char16_t unit) {
+  return (unit >= 0x3400 && unit <= 0x4dbf) || (unit >= 0x4e00 && unit <= 0x9fff) ||
+         (unit >= 0xf900 && unit <= 0xfaff) || (unit >= 0x3001 && unit <= 0x303f) ||
+         (unit >= 0xff01 && unit <= 0xff60) || (unit >= 0xffe0 && unit <= 0xffe6);
 }
 }  // namespace
 
@@ -42,24 +39,20 @@ std::variant<std::size_t, EmitError> WriteStringLiteral(
     };
     append('"');
     for (const auto unit : value) {
-      switch (EncodedSize(unit)) {
-        case kPlainBytes:
-          append(static_cast<char>(unit));
-          break;
-        case kShortEscapeBytes:
-          append('\\');
-          append(static_cast<char>(unit));
-          break;
-        default:
-          // Fixed-width escapes avoid octal ambiguities, source line breaks,
-          // encoding dependencies and accidental surrogate normalization.
-          append('\\');
-          append('u');
-          for (unsigned digit = 0; digit < kHexDigitsPerUnit; ++digit)
-            append(kHexDigits[(static_cast<std::uint16_t>(unit) >>
-                               (kTopHexShift - digit * kHexBits)) &
-                              kHexMask]);
-          break;
+      if (unit >= u' ' && unit <= u'~') {
+        if (unit == u'"' || unit == u'\\') append('\\');
+        append(static_cast<char>(unit));
+      } else if (ReadableCjk(unit)) {
+        // RFC 3629 UTF8-3. This range excludes surrogate code points.
+        append(static_cast<char>(0xe0 | (unit >> 12)));
+        append(static_cast<char>(0x80 | ((unit >> 6) & 0x3f)));
+        append(static_cast<char>(0x80 | (unit & 0x3f)));
+      } else {
+        append('\\');
+        append('u');
+        for (unsigned digit = 0; digit < kHexDigitsPerUnit; ++digit)
+          append(kHexDigits[(static_cast<std::uint16_t>(unit) >>
+                             (kTopHexShift - digit * kHexBits)) & kHexMask]);
       }
       if (!output) return EmitError::kWrite;
     }
