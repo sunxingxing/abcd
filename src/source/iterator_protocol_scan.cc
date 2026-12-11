@@ -89,12 +89,26 @@ struct Facts {
     // every acquisition. The layout's source order is already parent-first.
     for (const auto id : regions.layout.source_order) {
       q.Step(); q.Require(id.value < regions.layout.regions.size());
-      if (const auto scope = regions.layout.regions[id.value].parent) {
-        q.Require(scope->region.value < enclosing_handler.size());
-        enclosing_handler[id.value] = scope->part == CatchPart::kHandler ?
-            std::optional{scope->region} : enclosing_handler[scope->region.value];
-      }
+      enclosing_handler[id.value] = Handler(regions.layout.regions[id.value].parent, q);
     }
+  }
+  std::optional<TryId> Handler(std::optional<CatchScope> scope, Quota& q) const {
+    if (!scope) return {};
+    q.Require(scope->region.value < enclosing_handler.size());
+    return scope->part == CatchPart::kHandler ?
+        std::optional{scope->region} : enclosing_handler[scope->region.value];
+  }
+  std::optional<TryId> CloseHandler(TryId protection, const IteratorOccurrence& acquisition,
+      const PhasedControlInput& input, const ExceptionRegions& layout, Quota& q) const {
+    q.Require(protection.value < enclosing_handler.size());
+    const auto handler = enclosing_handler[protection.value];
+    if (!handler) return {};
+    // A loop acquired inside a catch cannot be unwound by the throw
+    // that entered that catch. Use lexical scopes, including nested
+    // protected bodies, since inferred handler envelopes can have gaps.
+    const auto instruction = input.flow.nodes[acquisition.before.value].instruction;
+    q.Require(instruction.value < layout.scopes.size());
+    return Handler(layout.scopes[instruction.value], q) == handler ? std::nullopt : handler;
   }
   std::optional<IteratorProtocolId> Base(const ValueProgram& g, OpId operation, Quota& q) const {
     const auto& op = g.ops[operation.value];
@@ -152,7 +166,8 @@ std::variant<IteratorProtocolScan, IteratorScanFailure> ScanIteratorProtocols(
       const auto parent = regions.layout.regions[region->value].parent;
       result.regions.push_back({*owner, *region, IteratorRegionRole::kReturnProtection, site,
           parent ? std::optional{parent->region} : std::nullopt});
-      if (const auto outer = facts.enclosing_handler[region->value]) {
+      if (const auto outer = facts.CloseHandler(*region, result.candidates[owner->value].acquisition,
+              input, regions.layout, q)) {
         const auto above = regions.layout.regions[outer->value].parent;
         result.regions.push_back({*owner, *outer, IteratorRegionRole::kEnclosingHandler, site,
             above ? std::optional{above->region} : std::nullopt});
@@ -199,7 +214,8 @@ std::variant<std::uint64_t, IteratorScanFailure> VerifyIteratorCandidates(
             actual.parent == (parent ? std::optional{parent->region} : std::nullopt));
       };
       check(*region, IteratorRegionRole::kReturnProtection);
-      if (const auto outer = facts.enclosing_handler[region->value]) check(*outer, IteratorRegionRole::kEnclosingHandler);
+      if (const auto outer = facts.CloseHandler(*region, scan.candidates[owner->value].acquisition,
+              input, regions.layout, q)) check(*outer, IteratorRegionRole::kEnclosingHandler);
     }
     q.Require(occurrence == scan.regions.size()); return q.initial - q.left;
   } catch (IteratorScanFailure failure) { return failure;

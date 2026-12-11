@@ -27,6 +27,16 @@ const capturedCounter = update => `
   result = [reads[0](), reads[1](), reads[2]()];
 `;
 const bodies = {
+  // Iterator setup happens after entering the catch. Only the nested
+  // handler can observe failures from this loop's ordinary early exit.
+  protectedInCatch: {body: `try { after('enter handler'); } catch (outer) {
+    ${iteration} return outer;
+  }`},
+  breakInCatch: {body: `try { after('enter handler'); } catch (outer) {
+    try { for (const item of iterable) { if (choose(item)) break; after(item); } }
+    catch (inner) { return inner; }
+    return before(outer);
+  }`},
   sharedCatch: {reentry: true,
     body: `try { after('enter handler'); } catch (error) { ${loop} ${loop} return error; }`},
   sequential: {body: `${forwarding} ${iteration} after(result);`},
@@ -47,10 +57,11 @@ const bodies = {
 
 function trace(assess, selected, failure, selectedLoop) {
   const events = [];
-  const exception = {};
+  const exception = {}, entry = {};
+  const identify = value => value === exception ? 'loop exception' : value === entry ? 'entry exception' : value;
   const count = new Map();
   const call = (name, input) => {
-    events.push([name, input === exception ? 'same exception' : input]);
+    events.push([name, identify(input)]);
     const occurrence = (count.get(name) ?? 0) + 1;
     count.set(name, occurrence);
     if (name === failure || `${name}:${occurrence}` === failure) throw exception;
@@ -89,11 +100,11 @@ function trace(assess, selected, failure, selectedLoop) {
       input => {
         if (input === 'enter handler') {
           call('enter handler');
-          throw exception;
+          throw entry;
         }
         call(input === exception ? 'after exception' : 'after value', input);
       });
-    return {events, result: result === exception ? 'same exception' : result};
+    return {events, result: identify(result)};
   } catch (error) {
     assert.equal(error, exception);
     return {events, threw: true};

@@ -19,6 +19,10 @@ ExceptionFlow/SSA input. It independently checks import correspondence before
 using shared copy/phi SCC identities. It records acquisitions, a unique
 candidate next-property definition, and actual return-read dispatch regions.
 The nearest enclosing handler is computed once in parent-first region order.
+When the acquisition already executes in that handler, the exception that
+entered it predates the iterator. Exclude it from the candidate body handlers
+for that acquisition. Both inventory passes use the instruction's lexical
+scope, including nested protected blocks and gaps in handler envelopes.
 An enclosing-handler association is not a claim that it is the loop's body
 protection region.
 
