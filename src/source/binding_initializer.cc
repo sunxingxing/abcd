@@ -116,6 +116,16 @@ class Initializers {
     budget.Array(loop_entry_occurrences_,tree.statements.size());
     budget.Array(canonical_scopes_,tree.statements.size());
     budget.Array(expression_owners_,tree.expressions.size());budget.Array(expression_projections_,tree.expressions.size());
+    // A projected result now covers all arms. Moving just the taken arm's
+    // original RHS to a copy or return would detach the call from its guard.
+    for (std::size_t i = 0; i < nullish_.statement_assignments.size(); ++i) {
+      budget.Step();
+      const auto assignment = nullish_.statement_assignments[i];
+      if (!assignment || (!nullish_.statement_transfers[i] &&
+          (nullish_.statement_tail_effects.empty() || !nullish_.statement_tail_effects[i]))) continue;
+      const auto& store = std::get<AssignmentExpr>(tree.expressions[assignment->value].expression);
+      uses_[std::get<SymbolTarget>(store.target).symbol.value].required_snapshot = true;
+    }
     // Shared exception stages are physical prefix writes. Eliminating their
     // storage would require the deferred catch-entry/bypass certificate; do
     // not let ordinary copy/slot cleanup silently invent that projection.
