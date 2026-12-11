@@ -268,6 +268,9 @@ authorized. Linked specialist contracts remain binding.
   for bounded hashing, atomic persistence, concurrent access and reporting.
 
 ## 6. Agents and Git
+- Keep GitHub Actions builds manual-only (`workflow_dispatch`) to conserve
+  the account's build quota. Dispatch a workflow only on explicit user request.
+  Verify normal pushes locally.
 - Continue development in the primary checkout on `feat/abc-foundation`.
   After verifying each integration, push this branch to
   `origin/feat/abc-foundation`. Preserve unrelated local edits and keep them

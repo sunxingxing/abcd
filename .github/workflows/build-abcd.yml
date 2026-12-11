@@ -4,24 +4,6 @@
 name: Build abcd
 
 on:
-  push:
-    branches: [feat/abc-foundation]
-    paths:
-      - .github/workflows/build-abcd.yml
-      - CMakeLists.txt
-      - LICENSE
-      - NOTICE
-      - docs/licenses/**
-      - cmake/**
-      - include/**
-      - references/openharmony/arkcompiler/runtime_core
-      - src/**
-      - tools/**
-      - tests/unit/tools/record_pipeline_test.cc
-      - tests/unit/tools/export_directory_test.cc
-      - tests/unit/corpus/abc_file_test.cc
-      - tests/integration/abcd_cli.py
-      - tests/fixtures/isa/completion_ports/ports-O0.abc
   workflow_dispatch:
 
 permissions:
