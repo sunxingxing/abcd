@@ -1220,7 +1220,8 @@ class Derivation {
     const auto owner=ExitingLoop(arriving,target);
     return !owner || position<=loop_begin_[owner->value] || position>=loop_end_[owner->value];
   }
-  Continuation Continue(ExceptionNodeId n,std::optional<LoopId> loop,ExceptionNodeId exhausted,CompletionEdge incoming) {
+  Continuation Continue(const Guard& start,std::optional<LoopId> loop,ExceptionNodeId exhausted,CompletionEdge incoming) {
+    auto n=start.bypass;
     const auto stamp=Stamp();
     std::optional<ExceptionNodeId> continuation;
     auto completion_exit=exhausted;
@@ -1272,16 +1273,18 @@ class Derivation {
           std::optional<SsaValueId> carrier;
           if(const auto value=Read(n,ret->value)) {
             carrier=ReturnCarrier(*value,stamp,order);
-            // A selected literal Undefined is available as a language value
-            // even when the register is written only after IteratorClose.
-            // Replay still checks the actual value returned on every exit.
+            const auto identity=Canonical(*value);
             const auto* origin=std::get_if<InstructionValue>(&in_.ssa.Values()[carrier->value].origin);
             const auto* assignment=origin ?
                 std::get_if<ScalarAssignment>(&Instruction({origin->instruction.value}).operation) : nullptr;
             const auto* literal=assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
             const auto* special=literal ? std::get_if<SpecialValue>(literal) : nullptr;
-            if(special && *special==SpecialValue::kUndefined) carrier.reset();
-            else payload=Canonical(*value);
+            // Keep an available undefined definition so enclosing closes
+            // see the same SSA identity through copies and trivial phis.
+            // A path-selected or late literal needs no register at entry.
+            if(special && *special==SpecialValue::kUndefined &&
+                (identity!=*carrier || !Dominates({origin->instruction.value},start.first))) carrier.reset();
+            else payload=identity;
           }
           else q_.Require(std::get_if<SpecialValue>(&ret->value) && std::get<SpecialValue>(ret->value)==SpecialValue::kUndefined,CloseEntryError::kPayload,n);
           return {{PendingCompletionKind::kReturn,payload,CompletionCaller{}},n,{},continuation,carrier};
@@ -1739,7 +1742,7 @@ class Derivation {
     q_.Require(Dominates(success,guard.first),CloseEntryError::kExternalEntry,guard.first);
     State(region,guard,*acquisition_commit,advance);
     const auto bypass_edge=BypassEdge(guard);
-    const auto pending=Continue(guard.bypass,loop,exit,bypass_edge);
+    const auto pending=Continue(guard,loop,exit,bypass_edge);
     DerivedClose close{region.protocol,region.read.operation,iteration,guard.predicate,guard.write,guard.storage};
     if (UsesAsyncIterator(region.protocol)) {
       const auto result = g_.ops[region.read.operation.value].result;

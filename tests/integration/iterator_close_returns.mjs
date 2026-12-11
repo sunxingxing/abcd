@@ -13,6 +13,24 @@ const variants = {
   two: `export function select(groups, make) {
     for (const group of groups) for (const item of group) if (item) return make(item);
   }`,
+  explicitUndefined: `export function select(groups) {
+    for (const group of groups) for (const item of group) if (item) return undefined;
+  }`,
+  discarded: `export function select(groups, make) {
+    for (const group of groups) for (const item of group) if (item) return void make(item);
+  }`,
+  copiedUndefined: `export function select(groups, make) {
+    for (const group of groups) for (const item of group) {
+      if (!item) continue;
+      const saved = void make(item);
+      return saved;
+    }
+  }`,
+  mixed: `export function select(groups, make) {
+    for (const group of groups) for (const item of group) if (item) {
+      return item === 'discard' ? undefined : make(item);
+    }
+  }`,
   three: `export function select(groups, make) {
     for (const outer of groups) for (const group of outer)
       for (const item of group) if (item) return make(item);
@@ -78,7 +96,7 @@ function trace(select, scenario, name) {
     return iterator;
   }});
   const groups = [wrap('earlier', [false, false], 'call'),
-    wrap('inner', scenario.noMatch ? [false] : [false, 'match', 'unused'], scenario.inner)];
+    wrap('inner', scenario.noMatch ? [false] : [false, scenario.item ?? 'match', 'unused'], scenario.inner)];
   const input = wrap('outer', name === 'three' ? [wrap('middle', groups, scenario.middle)] : groups,
     scenario.outer);
   let completion;
@@ -103,7 +121,7 @@ try {
       const out = join(scratch, `${name}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
-      execFileSync(engine, [out + '.abc', out, '--value-source']);
+      execFileSync(engine, [out + '.abc', out, '--value-source', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(item => item.source_status !== 2);
       assert.equal(record.source_complete, true, `${name}/O${level}: ${JSON.stringify(record)}`);
@@ -116,6 +134,12 @@ try {
           assert.deepEqual(trace(actual.select, scenario, name), trace(expected.select, scenario, name),
             `${name}/O${level} ${JSON.stringify(scenario)}`);
           compared++;
+          if (name === 'mixed') {
+            const discard = {...scenario, item: 'discard'};
+            assert.deepEqual(trace(actual.select, discard, name), trace(expected.select, discard, name),
+              `${name}/O${level} ${JSON.stringify(discard)}`);
+            compared++;
+          }
         }
       }
       const scenario = {inner: 'call', outer: 'call', middle: 'call', noMatch: true};
