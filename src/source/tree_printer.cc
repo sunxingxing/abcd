@@ -860,7 +860,7 @@ class TreePrinter {
           std::u16string_view(target.names[target.inferred_name->value]).substr(prefix.size()) == expected;
       auto& form = native_names_[child->member];
       if (inferred) form = FunctionNameForm::kInferred;
-      else if (std::holds_alternative<NameId>(context)) {
+      else if (!target.sendable && std::holds_alternative<NameId>(context)) {
         // A named initializer keeps the original evaluation point and .name.
         // Its new immutable self scope must not hide an outer read or write.
         Step(1 + std::bit_width(Names().named_functions.size()));
@@ -2115,6 +2115,12 @@ class TreePrinter {
                 site->creation.constructor, site->creation.literal}) throw Error::kUnsupportedContext;
       } else if (ClassRoot() || ProgramBody()) {
         throw Error::kUnsupportedContext;
+      } else if (!Tree().self && Tree().inferred_name &&
+          !Tree().names[Tree().inferred_name->value].empty()) {
+        // An explicit name changes lookup in nested closures as well as in
+        // this body. Consume the same printed-scope proof as ordinary names.
+        Step(1 + std::bit_width(Names().named_functions.size()));
+        if (!Names().CanNameFunction(Tree())) throw Error::kUnsupportedContext;
       }
       Result().arkts = true;
     }

@@ -86,32 +86,15 @@ void CheckCallable(const FunctionTree& tree, TreeCheckBudget& budget) {
       budget.Step(name.size());
       if (!name.empty()) {
         // A native name avoids a SetFunctionName operation on the shared
-        // object. The new lexical self binding cannot change any lookup.
+        // object. Publication checks its added scope over the whole family.
         RequireTree(IsSourceIdentifier(std::u16string_view{name}) && name != u"eval" && name != u"arguments",
             Error::kUnsupportedSyntax);
-        for (const auto& alias : tree.modules) {
-          budget.Step();
-          RequireTree(alias.symbol.value < tree.symbols.size(), Error::kBinding);
-          const auto binding = tree.symbols[alias.symbol.value].name;
-          RequireTree(binding.value < tree.names.size(), Error::kName);
-          const auto& spelling = tree.names[binding.value];
-          budget.Step(std::min(name.size(), spelling.size()) + 1);
-          RequireTree(spelling != name, Error::kUnsupportedSyntax);
-        }
         for (const auto& node : tree.expressions) {
           budget.Step();
           const auto& expression = node.expression;
-          RequireTree(!std::holds_alternative<FunctionExpr>(expression) &&
-              !std::holds_alternative<ClassExpr>(expression) &&
-              !std::holds_alternative<RealmObjectExpr>(expression) &&
+          RequireTree(!std::holds_alternative<RealmObjectExpr>(expression) &&
               !std::holds_alternative<SymbolConstructorExpr>(expression) &&
               !HostOperationOf(expression), Error::kUnsupportedSyntax);
-          if (const auto* global = std::get_if<GlobalNameExpr>(&expression)) {
-            RequireTree(global->name.value < tree.names.size(), Error::kUnsupportedSyntax);
-            const auto& spelling = tree.names[global->name.value];
-            budget.Step(std::min(name.size(), spelling.size()) + 1);
-            RequireTree(spelling != name, Error::kUnsupportedSyntax);
-          }
         }
       }
     }
