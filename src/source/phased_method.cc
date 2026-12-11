@@ -622,7 +622,9 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
   reads.reserve(reached);
   quota.Admit(reads.capacity()-reached, sizeof(FrameReadChoice));
   bool exact_reads = true;
-  const bool check_slot_range = capture_gap && entry_frames.coverage != EntryFrameCoverage::kModuleChain;
+  // A frame allocated by this invocation has a known slot capacity even
+  // when the method's inherited frame chain reaches the module.
+  const bool check_slot_range = capture_gap != nullptr;
   for (std::size_t i = 0; i < routes->sites.size(); ++i) {
     quota.Step();
     const auto& site = routes->sites[i];

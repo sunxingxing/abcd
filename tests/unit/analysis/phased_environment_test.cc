@@ -725,6 +725,73 @@ void CheckManyBindingArrivals(std::uint32_t count) {
       flow, frames, alternatives)).kind == EnvironmentFlowError::kAmbiguousJoin);
 }
 
+enum class LoopFrames { kBalanced, kRetainedInner, kReplacedOuter };
+
+std::uint64_t CheckLoopFramePartition(std::uint32_t calls, LoopFrames variant) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  // The backedge pops the loop-local frame. Its incoming frame value still
+  // needs a phi, whose shallow input comes from the invocation allocation.
+  std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 2};
+  const auto first_call = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0});
+  const auto loop = static_cast<std::uint32_t>(bytes.size());
+  for (std::uint32_t i = 0; i < calls; ++i)
+    bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0});
+  bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1});
+  const auto deep_call = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0});
+  const auto protected_end = static_cast<std::uint32_t>(bytes.size());
+  bytes.push_back(byte(variant == LoopFrames::kRetainedInner ? Op::kNOP : Op::kPOPLEXENV));
+  if (variant == LoopFrames::kReplacedOuter)
+    bytes.insert(bytes.end(), {byte(Op::kPOPLEXENV), byte(Op::kNEWLEXENV_IMM8), 2});
+  const auto backedge = static_cast<std::uint16_t>(loop - bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kJMP_IMM16), static_cast<std::uint8_t>(backedge),
+      static_cast<std::uint8_t>(backedge >> 8)});
+  const auto handler = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0x10, byte(Op::kRETURN)});
+  auto body = test::Body(bytes);
+  body.tries = {{{first_call}, protected_end - first_call, 0, 1}};
+  body.handlers = {{std::nullopt, {handler}, 3}};
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  EnvironmentFrameEdge alternate{};
+  std::optional<ExceptionNodeId> entry;
+  for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+    const auto& node = flow.nodes[n];
+    if (flow.instructions[node.instruction.value].pc.value != deep_call) continue;
+    for (std::uint8_t e = 0; e < node.successor_count; ++e) {
+      const auto& arc = node.successors[e];
+      if (arc.kind != ExceptionArcKind::kException) continue;
+      alternate = {{n}, e, arc.kind};
+      entry = arc.target;
+    }
+  }
+  test::Check(entry.has_value());
+  const auto grouped = frames.NestedExceptionArrivals(flow, *entry);
+  if (variant == LoopFrames::kRetainedInner) {
+    test::Check(std::get<EnvironmentFrameError>(grouped) == EnvironmentFrameError::kCorrespondence);
+    return 0;
+  }
+  const auto* partition = std::get_if<EnvironmentFramePartition>(&grouped);
+  test::Check(partition && partition->nested == std::vector{alternate});
+  const auto view = ExceptionBindingView::Build(flow, frames, partition->nested);
+  if (variant == LoopFrames::kReplacedOuter) {
+    // Equal slot capacities and equal depths at the backedge do not make
+    // a new allocation the same declaration as the original frame.
+    const auto* error = std::get_if<EnvironmentFlowFailure>(&view);
+    test::Check(error && error->kind == EnvironmentFlowError::kAmbiguousJoin);
+    return partition->work;
+  }
+  const auto& binding = std::get<ExceptionBindingView>(view);
+  const std::array reads{frames.Observations().back().phase};
+  const auto replay = AnalyzeEnvironmentBindingTransitions(flow, binding, partition->nested, reads);
+  const auto& site = std::get<EnvironmentBindingTransitions>(replay).sites.front();
+  test::Check(site.before == EnvironmentRef{EnvironmentId{0}} &&
+      site.after == EnvironmentRef{EnvironmentId{1}});
+  return partition->work;
+}
+
 void CheckPoppedRethrowRepresentative() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -2683,6 +2750,12 @@ int main() {
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckSlotWriterProvenance(padding);
   CheckFrameEntryAndParallelEdges();
   for (const auto count : {3U, 200U, 201U, 402U}) CheckManyBindingArrivals(count);
+  CheckLoopFramePartition(1, LoopFrames::kRetainedInner);
+  CheckLoopFramePartition(1, LoopFrames::kReplacedOuter);
+  CheckLoopFramePartition(1, LoopFrames::kBalanced);
+  const auto loop_200 = CheckLoopFramePartition(200, LoopFrames::kBalanced);
+  const auto loop_201 = CheckLoopFramePartition(201, LoopFrames::kBalanced);
+  test::Check(CheckLoopFramePartition(402, LoopFrames::kBalanced) < 3 * std::max(loop_200, loop_201));
   CheckCapturePastEntry();
   CheckCaptureAfterReplacingEntry();
   const auto capture_200 = CheckCaptureTransition(200);

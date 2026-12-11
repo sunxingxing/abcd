@@ -4,6 +4,7 @@
 #include "abcd/analysis/environment_frames.h"
 
 #include <algorithm>
+#include <limits>
 #include <type_traits>
 
 #include "abcd/analysis/detail/idf_scratch.h"
@@ -22,6 +23,18 @@ EnvironmentFrameAncestor Extend(EnvironmentFrameAncestor ancestor, std::uint32_t
   if (distance > UINT32_MAX - ancestor.depth.value) throw Error::kBinding;
   ancestor.depth.value += distance;
   return ancestor;
+}
+
+std::int64_t AddFrameOffsets(std::int64_t left, std::int64_t right) {
+  if ((right > 0 && left > std::numeric_limits<std::int64_t>::max() - right) ||
+      (right < 0 && left < std::numeric_limits<std::int64_t>::min() - right))
+    throw Error::kBinding;
+  return left + right;
+}
+
+std::int64_t InvertFrameOffset(std::int64_t value) {
+  if (value == std::numeric_limits<std::int64_t>::min()) throw Error::kBinding;
+  return -value;
 }
 }  // namespace
 
@@ -70,6 +83,7 @@ std::variant<EnvironmentFramePartition, EnvironmentFrameError> EnvironmentFrames
     return {tail.frame, std::int64_t{chain->locals} - tail.depth.value};
   };
   std::optional<EnvironmentFrameId> base;
+  bool common_tail = true;
   auto shallowest = std::numeric_limits<std::int64_t>::max();
   EnvironmentFramePartition result;
   const auto step = [&]() {
@@ -87,16 +101,85 @@ std::variant<EnvironmentFramePartition, EnvironmentFrameError> EnvironmentFrames
           source.successors[edge->ordinal].kind != edge->kind || source.successors[edge->ordinal].target != join)
         return Error::kCorrespondence;
       const auto [tail, offset] = prefix(input.value);
-      if (base && *base != tail) return Error::kCorrespondence;
-      base = tail;
+      if (!base) base = tail;
+      common_tail &= base == tail;
       shallowest = std::min(shallowest, offset);
     }
-    if (incoming.size() > budget.bytes / sizeof(EnvironmentFrameEdge)) return Error::kResourceLimit;
+    detail::IdfScratch memory(budget.bytes);
+    struct Depth {
+      std::optional<std::int64_t> offset;
+      bool grounded = false;
+    };
+    std::pmr::vector<Depth> depths(&memory);
+    if (!common_tail) {
+      if (definitions_.size() > budget.work - result.work) return Error::kWorkLimit;
+      result.work += definitions_.size();
+      depths.resize(definitions_.size());
+      std::pmr::vector<EnvironmentFrameId> pending(&memory);
+      const auto solve = [&](EnvironmentFrameId root) {
+        if (depths[root.value].grounded) return;
+        pending.clear();
+        depths[root.value].offset = 0;
+        pending.push_back(root);
+        std::optional<std::int64_t> origin;
+        const auto anchor = [&](std::int64_t absolute, std::int64_t relative) {
+          const auto candidate = AddFrameOffsets(absolute, InvertFrameOffset(relative));
+          if (origin && *origin != candidate) throw Error::kCorrespondence;
+          origin = candidate;
+        };
+        // All phi inputs must have the same stack depth. A normalized input
+        // gives a single offset equation, so check a cycle once and ground it
+        // at the actual invocation entry. This proves depth only. Frame
+        // identity and address validity still require the binding replay.
+        for (std::size_t i = 0; i < pending.size(); ++i) {
+          step();
+          const auto frame = pending[i];
+          const auto current = *depths[frame.value].offset;
+          if (std::holds_alternative<EnvironmentFrameEntry>(Definition(frame))) {
+            anchor(0, current);
+            continue;
+          }
+          const auto arms = Inputs(frame);
+          if (arms.empty()) throw Error::kCorrespondence;
+          for (const auto& arm : arms) {
+            step();
+            const auto [tail, offset] = prefix(arm.value);
+            const auto required = AddFrameOffsets(current, InvertFrameOffset(offset));
+            auto& depth = depths[tail.value];
+            if (depth.grounded) {
+              anchor(*depth.offset, required);
+            } else if (depth.offset) {
+              if (*depth.offset != required) throw Error::kCorrespondence;
+            } else {
+              depth.offset = required;
+              pending.push_back(tail);
+            }
+          }
+        }
+        if (!origin) throw Error::kCorrespondence;
+        for (const auto frame : pending) {
+          step();
+          auto& depth = depths[frame.value];
+          depth.offset = AddFrameOffsets(*origin, *depth.offset);
+          depth.grounded = true;
+        }
+      };
+      shallowest = std::numeric_limits<std::int64_t>::max();
+      for (const auto& input : incoming) {
+        step();
+        const auto [tail, offset] = prefix(input.value);
+        solve(tail);
+        shallowest = std::min(shallowest, AddFrameOffsets(*depths[tail.value].offset, offset));
+      }
+    }
+    if (incoming.size() > memory.Available() / sizeof(EnvironmentFrameEdge)) return Error::kResourceLimit;
     result.nested.reserve(incoming.size());
-    if (result.nested.capacity() > budget.bytes / sizeof(EnvironmentFrameEdge)) return Error::kResourceLimit;
+    memory.Retain(result.nested.capacity() * sizeof(EnvironmentFrameEdge));
     for (const auto& input : incoming) {
       step();
-      if (prefix(input.value).second > shallowest)
+      const auto [tail, offset] = prefix(input.value);
+      const auto depth = common_tail ? offset : AddFrameOffsets(*depths[tail.value].offset, offset);
+      if (depth > shallowest)
         result.nested.push_back(std::get<EnvironmentFrameEdge>(input.edge));
     }
     std::sort(result.nested.begin(), result.nested.end(), [&](auto a, auto b) { step(); return a < b; });

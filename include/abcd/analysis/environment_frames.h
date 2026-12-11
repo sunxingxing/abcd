@@ -134,9 +134,9 @@ class EnvironmentFrames {
     return definitions_[id.value];
   }
   [[nodiscard]] std::span<const EnvironmentFrameInput> Inputs(EnvironmentFrameId) const;
-  // Compare incoming prefixes over the same unresolved physical SSA operand.
-  // This proposes a two-way partition only. Replaying all original arcs must
-  // still establish a nameable binding for each observation on either side.
+  // Compare incoming depths relative to their common tail, or solve exact
+  // depth equations back to the invocation entry if tails differ. The
+  // partition requires independent replay of each observation and binding.
   [[nodiscard]] std::variant<EnvironmentFramePartition, EnvironmentFrameError>
   NestedExceptionArrivals(const ExceptionFlow&, ExceptionNodeId, SemanticBudget = {}) const;
   [[nodiscard]] std::size_t Size() const { return definitions_.size(); }

@@ -269,6 +269,81 @@ async function checkPhasedCaptureGap(directory, variant = 'plain') {
   return {retained, gaps};
 }
 
+async function checkModuleClassSlots(directory) {
+  const loadClass = async text => (await import('data:text/javascript,' + encodeURIComponent(text))).Runner;
+  function observe(Runner, bound, throws, failUpdate = false) {
+    const events = [], saved = [], error = {};
+    let bindings;
+    const log = {
+      seed(...readers) { bindings = readers; },
+      save(read) { saved.push(read); },
+      work(inner) { events.push(inner); if (throws === inner) throw error; },
+      effect(value) { assert.equal(value, error); events.push('caught'); },
+      update() { events.push('write'); if (failUpdate) throw error; return 37; },
+      finish(value) { events.push(value); return value; },
+    };
+    try { events.push(new Runner().probe(bound, log)); }
+    catch (thrown) { assert.equal(thrown, error); events.push('thrown'); }
+    return [events, bindings.map(read => read()), saved.map(read => read())];
+  }
+  let comparisons = 0;
+  for (const inRange of [false, true]) {
+    const code = `export class Runner {
+      probe(bound, log) {
+        let primary = 11;
+        let value = 23;
+        log.seed(() => primary, () => value);
+        try {
+          for (let i = 0; i < bound;) { log.save(() => i); log.work(true); break; }
+          log.work(false);
+          return "safe";
+        } catch (error) {
+          log.effect(error);
+          primary = log.update();
+          return log.finish(${inRange ? 'primary' : 'value'});
+        }
+      }
+    }`;
+    const original = await loadClass(code);
+    for (const opt of [0, 2]) {
+      const stem = join(directory, `module-class-${Number(inRange)}-O${opt}`);
+      const js = stem + '.js', abc = stem + '.abc', listing = stem + '.pa';
+      const edited = stem + '-retained-frame.abc', out = stem + '-draft';
+      writeFileSync(js, code);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        '--record-name=module-class', '--opt-level=' + opt, '--output=' + abc, js]);
+      execFileSync(disassembler, ['--verbose', abc, listing]);
+      const exportRecord = (input, destination) => {
+        execFileSync(engine, [input, destination, '--workers', '8', '--debug-artifacts']);
+        const {records} = JSON.parse(readFileSync(join(destination, 'manifest.json'), 'utf8'));
+        return records.find(item => item.source_status !== 2);
+      };
+      assert.equal(exportRecord(abc, stem + '-control').source_status, 0);
+      writeFileSync(edited, keepNestedFrame(readFileSync(abc), readFileSync(listing, 'utf8'), inRange ? 0 : 1));
+      const record = exportRecord(edited, out);
+      if (inRange) {
+        assert.equal(record.source_status, 4);
+        assert.equal(record.source_approximate, undefined);
+        assert.equal(record.source_omitted_members.length, 1);
+        continue;
+      }
+      assert.equal(record.source_status, 5, JSON.stringify(record.source_omitted_members));
+      const [selection] = record.source_conditional_bindings;
+      assert.equal(selection.approximation_join_pc, selection.pc);
+      assert.equal(selection.frame_slot_range.slot, 1);
+      assert.equal(selection.frame_slot_range.slots, 1);
+      assert.equal(selection.frame_slot_range.creator, selection.method);
+      const recovered = await loadClass(readFileSync(join(out, record.approximate_source), 'utf8'));
+      for (const bound of [0, 1]) for (const throws of [null, false, ...(bound ? [true] : [])])
+        for (const failUpdate of [false, true]) {
+          assert.deepEqual(observe(recovered, bound, throws, failUpdate), observe(original, bound, throws, failUpdate));
+          ++comparisons;
+        }
+    }
+  }
+  assert.equal(comparisons, 20);
+}
+
 const directory = mkdtempSync(join(build, 'captured-slot-prefix-'));
 let retained = 0, gaps = 0;
 try {
@@ -339,6 +414,7 @@ try {
   const effects = [];
   for (const variant of ['write', 'capture', 'write-capture']) effects.push(await checkPhasedCaptureGap(directory, variant));
   await checkPhasedCaptureGap(directory, 'write-in-range');
+  await checkModuleClassSlots(directory);
   for (const result of [phased, carried, defaults, combined, ...effects]) retained += result.retained;
   const tails = [phased, carried, defaults, combined, ...effects].reduce((total, result) => total + result.gaps, 0);
   console.log(`${retained} retained traces, ${tails} approximate tails, ${gaps} unresolved gap prefixes and two crossed-edge rejections`);
