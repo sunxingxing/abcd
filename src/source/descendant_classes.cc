@@ -333,12 +333,15 @@ class Preparation {
         const auto* projection = plan.initialization_projection ? &*plan.initialization_projection : nullptr;
         if (owner == FileFamily::kRoot && family.sendable_slots && member.class_projection)
           projection = &*member.class_projection;
+        const auto slots = family.sendable_slots &&
+            (family.sendable_slots->class_storage || member.module_sendable_head)
+            ? family.sendable_slots : std::nullopt;
         auto prepared = Take<ClassPreparation>(PrepareClassTree(file, header, index, lookup,
             input.roles, input.functions, input.classes, input.creator, task.operation,
             input.identity, globals, left, task.initializer, task.definitions,
             {static_cast<std::uint32_t>(task_start)}, recovery, input.storage, ClassRootBinding::kRequirements,
             projection,
-            {.lexical_bindings = family.lexical_bindings, .sendable_slots = family.sendable_slots},
+            {.lexical_bindings = family.lexical_bindings, .sendable_slots = slots},
             FamilyClassMode::kRetainDescendants));
         Account(prepared);
         PrepareMembers(result, prepared);

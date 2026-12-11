@@ -30,6 +30,7 @@ using Error = FamilyFileError;
 struct CaptureCreation {
   FamilyId parent;
   analysis::InstructionId site;
+  bool module_sendable_head = false;
 };
 enum class SendableStorageAccess : std::uint8_t { kRead, kWrite };
 // literal: next object-literal method of the current object site (Children()[next]).
@@ -101,6 +102,12 @@ class FamilyReader {
         Require(creation && creation->creator == creator_method, Error::kOccurrence);
       }
       result_.sendable_slots = *sendable_slots;
+      // Ordinary methods keep the creator's module. A clone made directly in
+      // the module body must copy the already installed head at its own site.
+      // Descendant creators are admitted with the same lineage by their family.
+      const auto* phase = root_creator.Phase();
+      inherited_sendable_head_ = owner->ModuleDomain() == analysis::ModuleDomain::kOrdinary ||
+          !phase || !phase->IsModuleEntry() || SharesModuleHeadAt(*phase, *root_site);
     }
     const auto inherited = root_site && root_creator.Phase()
         ? root_creator.Phase()->ModuleInputBefore(*root_site) : std::nullopt;
@@ -134,6 +141,7 @@ class FamilyReader {
     }
     if (root_modules) result_.root_modules.emplace(*root_modules);
     Add(std::move(function), {}, {}, root);
+    result_.members.front().module_sendable_head = inherited_sendable_head_ || (owner && owner->IsModuleEntry());
     if (private_scope) stack_.back().private_depth = private_scope->depth;
     while (!stack_.empty()) {
       const auto cursor = stack_.back();
@@ -328,6 +336,11 @@ class FamilyReader {
       const auto private_owner = private_depth
           ? std::optional{PrivateClassOwner{private_scope->creator, private_scope->creation}} : std::nullopt;
       FunctionContext context{resolve(), creator.ModuleDomain(), private_owner};
+      const auto* parent_phase = parent.Phase();
+      // Both ordinary creation and Ark's Sendable clone retain the established
+      // head. Only a direct clone from the module entry can precede installation.
+      const bool sendable_head = member.module_sendable_head && (!context.IsSendableFunction() ||
+          !parent_phase || !parent_phase->IsModuleEntry() || SharesModuleHeadAt(*parent_phase, site));
       Require(index_.methods[target.value].code.has_value(), Error::kMethod);
       const auto module_input = !context.IsSendableFunction() && !parent.Phase()
           ? std::optional<ParentModuleInput>{{parent.Normal().input, site}} : std::nullopt;
@@ -338,7 +351,7 @@ class FamilyReader {
       const auto read_child = [&](std::span<const analysis::PrivateFieldSite> fields) {
         return ReadMethod(target, &context, InputCaptureMode::kConditional,
             module_input ? &*module_input : nullptr, inherited ? &*inherited : nullptr, carried_environment,
-            CaptureCreation{cursor.member, site}, fields);
+            CaptureCreation{cursor.member, site, sendable_head}, fields);
       };
       auto child = [&] {
         if (!private_depth) return read_child({});
@@ -404,13 +417,16 @@ class FamilyReader {
       FamilyCreation incoming{cursor.member, site, *binding, std::move(cells)};
       if (phase_creation) incoming.phase_operation = phase_creation->operation;
       Add(std::move(child), std::move(context), std::move(incoming), target);
+      result_.members.back().module_sendable_head = sendable_head;
       stack_.back().carried_environment = carried_environment;
       if (private_depth) stack_.back().private_depth = private_depth;
     }
-    // A module may only read its slots inside class bodies, prepared after the
-    // DFS. Complete the same census before releasing this entry's input.
-    if (result_.members.front().class_projection &&
-        result_.members.front().class_projection->sendable_allocation)
+    // Class bodies are prepared after the DFS. Either storage proof can own
+    // their reads, even when ordinary function bodies never requested a slot.
+    const auto& member = result_.members.front();
+    const auto* phase = member.function.Phase();
+    if ((member.class_projection && member.class_projection->sendable_allocation) ||
+        (phase && phase->SendableInitialization()))
       (void)ProveModuleSlots(root);
     BindEvaluations(owner, root_creator, root_storage, root_binding);
     if (file_.CheckReadConsistency()) Fail(FunctionFileFailure{FunctionFileError::kChanged});
@@ -617,6 +633,12 @@ class FamilyReader {
       module_storage.emplace(std::get<NativeModuleClassStorage>(std::move(read)));
       QualifyModuleSlots(member, module_storage->Allocation());
     }
+    if (storage == ClassStorageSource::kModulePrologue && phase->SendableInitialization() &&
+        !creator.Initializers().empty() && !sendable_slots_checked_ &&
+        IsModuleFamilyDestination(result_.destination) && SupportsModuleSendableSlots(creator.Record())) {
+      timing.emplace(member.function.Method(), member.function.Elapsed());
+      QualifyModuleSlots(member, std::nullopt);
+    }
     // Requirement readers schedule class edges through their own worklist.
     if (class_mode_ != FamilyClassMode::kRetainDescendants) {
       if (phase) SelfOrder(*phase, id);
@@ -646,29 +668,23 @@ class FamilyReader {
         site.value < topology->flow.before.size() &&
         topology->flow.before[site.value] == analysis::EnvironmentRef{topology->flow.allocations.front().environment};
   }
-  bool CanReadModuleFunctionSlots(const FunctionContext& owner, const FilePhasedFunction* entry) const {
-    if (owner.ModuleDomain() == analysis::ModuleDomain::kOrdinary) return true;
-    // A Sendable DEFINEFUNC clones the head at creation. The ordinary module
-    // and its own direct creations are covered by the same initialization.
-    const auto* creation = owner.CreationSite();
-    if (!entry || !entry->SendableInitialization() || !owner.IsSendableFunction() ||
-        !creation || creation->creator != entry->Phases().Target()) return false;
-    const auto site = ClassCreator{*entry}.Site(owner);
-    const auto& sites = entry->Phases().Graph().input.sites;
-    return site && site->value < sites.size() && sites[site->value] &&
-        SharesModuleHead(*entry, entry->SendableInitialization()->head, *sites[site->value]);
+  bool SharesModuleHeadAt(const FilePhasedFunction& entry, analysis::InstructionId site) const {
+    const auto* initialized = entry.SendableInitialization();
+    const auto& sites = entry.Phases().Graph().input.sites;
+    return initialized && site.value < sites.size() && sites[site.value] &&
+        SharesModuleHead(entry, initialized->head, *sites[site.value]);
   }
-  const SendableModuleSlots* ModuleSlots(const FunctionContext& owner) {
+  const SendableModuleSlots* ModuleSlots(const FunctionContext& owner, bool sendable_head) {
     const auto& method = index_.methods[owner.Position().value];
     if (owner.IsModuleEntry()) return nullptr;
     const auto* entry = result_.members.empty() ? nullptr : result_.members.front().function.Phase();
     if (result_.sendable_slots) {
       const auto& slots = *result_.sendable_slots;
       return slots.record == method.owner_offset && slots.Reads(owner.Position()) &&
-          (slots.class_storage || CanReadModuleFunctionSlots(owner, entry)) ? &slots : nullptr;
+          (slots.class_storage || sendable_head) ? &slots : nullptr;
     }
     if (sendable_slots_checked_ || !SupportsModuleSendableSlots(method.owner_offset) ||
-        !CanReadModuleFunctionSlots(owner, entry) || !entry || !entry->IsModuleEntry() ||
+        !sendable_head || !entry || !entry->IsModuleEntry() ||
         entry->Record() != method.owner_offset ||
         !entry->Phases().SendableEnvironments() ||
         entry->Phases().SendableEnvironments()->flow.allocations.empty() ||
@@ -911,6 +927,7 @@ class FamilyReader {
     const bool regions = index_.methods[position.value].code->try_count &&
         !TransparentRegionsOnly(index_.methods[position.value], owner, count_hint);
     const bool cleanup_entry = !owner && modules_ && class_mode_ == FamilyClassMode::kRetainRoot && regions;
+    const bool sendable_head = occurrence ? occurrence->module_sendable_head : inherited_sendable_head_;
     // The phase graph retains an original exceptional port even for a guard
     // which propagates to the caller. A native binding's implicit TDZ cannot
     // replace that guard once an enclosing generation uses private storage.
@@ -949,7 +966,7 @@ class FamilyReader {
         const auto* error = std::get_if<PhasedFileFailure>(&read);
         const auto* failed = error ? std::get_if<PhasedInputFailure>(error) : nullptr;
         if (failed && failed->cause.kind == analysis::ExceptionInputError::kInternalValue) {
-          if (const auto* slots = ModuleSlots(*owner)) {
+          if (const auto* slots = ModuleSlots(*owner, sendable_head)) {
             read = read_body(slots);
           }
         }
@@ -1010,7 +1027,7 @@ class FamilyReader {
             return read_phased();
           }
           if (owner && failed->kind == analysis::SemanticProofError::kInternalValue) {
-            if (const auto* sendable = ModuleSlots(*owner)) {
+            if (const auto* sendable = ModuleSlots(*owner, sendable_head)) {
               return read_phased(sendable);
             }
           }
@@ -1079,11 +1096,14 @@ class FamilyReader {
   bool ConsumeClassSelf(FamilyFileFailure& failure, Parent& parent,
       const ClassInitializerCall& call, FamilyId creator, analysis::SemanticBudget& left) {
     if (!class_sites_) return false;
+    const auto slots = result_.sendable_slots && (result_.sendable_slots->class_storage ||
+        (creator.value < result_.members.size() && result_.members[creator.value].module_sendable_head))
+        ? result_.sendable_slots : std::nullopt;
     failure.class_self_initialization = ConsumeClassSelfInitialization(
         file_, header_, index_, lookup_, roles_, sites_, *class_sites_,
         parent, call, {*root_, result_.first_owner, {creator.value}},
         left, {modules_, module_owner_, result_.destination, iterator_surface_, result_.lexical_bindings,
-               result_.sendable_slots});
+               slots});
     if (!failure.class_self_initialization->recovery) return false;
     const auto& recovery = *failure.class_self_initialization->recovery;
     const auto* self = ClassCreator{parent}.Self(call.creation);
@@ -1173,6 +1193,7 @@ class FamilyReader {
   const analysis::ClassMethodSites* class_sites_ = nullptr;
   FileFamily result_;
   bool sendable_slots_checked_ = false;
+  bool inherited_sendable_head_ = false;
   FamilyClassMode class_mode_ = FamilyClassMode::kReject;
   IteratorSurface iterator_surface_ = IteratorSurface::kNative;
   std::vector<FamilyCursor> stack_;

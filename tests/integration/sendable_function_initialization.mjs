@@ -10,10 +10,10 @@ import { pathToFileURL } from 'node:url';
 
 const [check, compiler, exporter] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-sendable-function-initialization-'));
-const run = (command, args) => {
+const run = (command, args, expectedStatus = 0) => {
   const result = spawnSync(command, args, { encoding: 'utf8', timeout: 30000 });
   assert.ifError(result.error);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.status, expectedStatus, result.stdout + result.stderr);
   return result.stdout;
 };
 const functions = [
@@ -57,6 +57,35 @@ const observe = async ({ read, worker }) => {
 const sendableEvents = assembly => [...assembly.matchAll(
   /\b(?:wide)?(?:newsendableenv|stsendablevar|ldsendablevar)\b[^\n]*/g,
 )].map(event => event[0].trim());
+const classReaders = [
+  ['ordinary method', 'export class Reader { read(call) { return call(first, second); } }',
+    (Reader, call) => new Reader().read(call)],
+  ['static method', 'export class Reader { static read(call) { return call(first, second); } }',
+    (Reader, call) => Reader.read(call)],
+  ['constructor', 'export class Reader { value; constructor(call) { this.value = call(first, second); } }',
+    (Reader, call) => new Reader(call).value],
+  ['Sendable method', 'export class Reader { "use sendable"; read(call) { return call(first, second); } }',
+    (Reader, call) => new Reader().read(call)],
+  ['Sendable method closure', `export class Reader {
+    "use sendable";
+    read() { return (call) => call(first, second); }
+  }`, (Reader, call) => new Reader().read()(call)],
+  ['nested Sendable function', `export function Reader() {
+    "use sendable";
+    return function read(call) { "use sendable"; return call(first, second); };
+  }`, (Reader, call) => Reader()(call)],
+];
+const observeReader = ({ Reader }, invoke) => {
+  const reference = invoke(Reader, (a, b) => [a, b]);
+  const behavior = invoke(Reader, (a, b) => {
+    assert.equal(a, reference[0]);
+    assert.equal(b, reference[1]);
+    return [a.name, a.length, a(), b.name, b.length, b(4)];
+  });
+  const error = new Error('reader callback failed');
+  assert.throws(() => invoke(Reader, () => { throw error; }), caught => caught === error);
+  return behavior;
+};
 try {
   writeFileSync(join(directory, 'constants.mjs'), 'export const firstValue = 7;');
   let fixture = 0;
@@ -95,6 +124,46 @@ try {
         ++fixture;
       }
     }
+  }
+  // No other function reads these slots before family preparation reaches
+  // the actual class or nested function occurrence.
+  for (const [label, reader, invoke] of classReaders) {
+    const original = ['import { firstValue } from "./constants.mjs";', ...functions, reader].join('\n');
+    const source = join(directory, 'class-reader.ts');
+    const abc = join(directory, 'class-reader.abc');
+    writeFileSync(source, original);
+    for (const level of [0, 2]) {
+      const options = ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
+        '--dump-assembly', `--opt-level=${level}`];
+      const assembly = run(compiler, [...options, `--output=${abc}`, source]);
+      assert.ok(sendableEvents(assembly).some(event => event.includes('ldsendablevar')), label);
+      const out = join(directory, `source-${fixture}`);
+      run(exporter, ['d', abc, '-o', out, '--workers', '8', '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} O${level} ${JSON.stringify(record)}`);
+      const emitted = join(out, record.source);
+      const rebuilt = run(compiler, [...options, `--output=${join(directory, 'round-trip.abc')}`, emitted]);
+      assert.deepEqual(sendableEvents(rebuilt).sort(), sendableEvents(assembly).sort(), label);
+      assert.deepEqual(observeReader(await load(readFileSync(emitted, 'utf8'), `recovered-${fixture}`), invoke),
+        observeReader(await load(original, `original-${fixture}`), invoke), label);
+      ++fixture;
+    }
+  }
+  // A method that can replace a slot invalidates the closed storage proof.
+  const rewritten = join(directory, 'mutable-reader.ts');
+  writeFileSync(rewritten, ['import { firstValue } from "./constants.mjs";', ...functions,
+    classReaders[0][1], 'export function replace() { first = second; }'].join('\n'));
+  for (const level of [0, 2]) {
+    const abc = join(directory, 'mutable-reader.abc');
+    const assembly = run(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
+      '--dump-assembly', `--opt-level=${level}`, `--output=${abc}`, rewritten]);
+    assert.equal(sendableEvents(assembly).filter(event => event.includes('stsendablevar')).length, 3);
+    const out = join(directory, `mutable-${level}`);
+    run(exporter, ['d', abc, '-o', out, '--workers', '8', '--debug-artifacts'], 3);
+    const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+    const [record] = manifest.records.filter(entry => entry.source_status !== 2);
+    assert.ok(record?.source_failure?.internal_value?.input && !record.source_complete);
   }
 } finally {
   rmSync(directory, { recursive: true, force: true });
