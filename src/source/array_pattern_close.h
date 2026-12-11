@@ -45,6 +45,13 @@ struct ArrayCloseRestore {
   auto operator<=>(const ArrayCloseRestore&) const = default;
 };
 
+// Inert assignments on the exhausted path whose final local values agree
+// on every normal close exit. The caller still checks exit liveness.
+struct ArrayCloseNumbers {
+  std::vector<std::size_t> instructions;
+  std::vector<abc::RegisterId> outputs;
+};
+
 struct ArrayCloseProof {
   std::size_t end;
   // When every normal outcome skips unrelated code, keep one original jump
@@ -62,6 +69,7 @@ struct ArrayCloseProof {
   // Both versions come from unchanged slots at the pattern entry. Their
   // equality is checked against the original predecessors before folding.
   std::vector<ArrayCloseRestore> restores;
+  ArrayCloseNumbers numbers;
 };
 
 // Replay IteratorClose outcomes and the enclosing array-pattern handler.
