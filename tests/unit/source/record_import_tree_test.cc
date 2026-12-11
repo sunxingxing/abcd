@@ -30,11 +30,12 @@ void Check(bool value, std::source_location at = std::source_location::current()
 enum class FixtureCase { kValid, kCleanupEntry, kCleanupOverwrite, kBindingCollision, kBindingGuardMismatch, kExportCollision, kBranch, kArmStore, kFunction, kCapture, kCapturedDefault, kCapturedUnusedDefault, kStringDefault, kPublishedCapture, kReentrantCapture, kPublishedCaptureV1, kPublishedBadSlot, kLocalFunction, kClassFunction, kClassCapture, kGlobal, kGlobalShadow, kGlobalLocalShadow, kAnonymous, kAnonymousFunction, kAnonymousSingleClass, kAnonymousClassRead, kClassCell, kClassNamedCell, kClassNamedShadow, kClassCellHole, kClassCellUninitialized, kUnknownName, kClassBinding, kClassBindingMismatch, kClassBindingAssignment, kModuleWriter, kModuleWriterBranch, kModuleWriterEarly, kModuleWriterLiteral, kModuleWriterCatch, kModuleWriterParentBranch, kModuleWriterParentBranchCatch, kModuleWriterParentBranchRaw, kModuleWriterParentBranchRawCatch };
 enum class DirectDefault { kAbsent, kFunction, kClass };
 enum class ClassDeclarationCase { kAbsent, kSafe, kOuterRead, kDerived, kDerivedNameConflict };
+enum class SendablePrefixEffect { kNone, kAllocation, kLocalStore, kEarlierAllocation, kParentStore, kOutsideSlot };
 std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::kDynamic1206, bool inspect_prefix = false,
     DirectDefault direct = DirectDefault::kAbsent, ClassDeclarationCase class_declaration = ClassDeclarationCase::kAbsent,
     unsigned class_copies = 0, bool class_split = false,
     std::optional<source::SourceContract> contract = {}, unsigned capture_padding = 0,
-    bool capture_split = false) {
+    bool capture_split = false, SendablePrefixEffect sendable = SendablePrefixEffect::kNone) {
   constexpr std::uint32_t kTypes = 256, kPool = 272, kRecord = 512,
       kMethod = 600, kChild = 640, kConstructor = 680, kLiteral = 3000, kModule = 1024, kCode = 4096, kChildCode = 5000, kConstructorCode = 6000, kFileBytes = 8192;
   const bool parent_raw = mode == FixtureCase::kModuleWriterParentBranchRaw || mode == FixtureCase::kModuleWriterParentBranchRawCatch;
@@ -209,6 +210,10 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
         op(abc::Opcode::kSTA_V8); body.push_back(0);
       }
       if (captured) {
+        if (sendable == SendablePrefixEffect::kEarlierAllocation) {
+          constexpr auto push = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_NEWSENDABLEENV_PREF_IMM8);
+          body.insert(body.end(), {static_cast<std::uint8_t>(push), static_cast<std::uint8_t>(push >> kByteBits), 1});
+        }
         op(abc::Opcode::kNEWLEXENV_IMM8); body.push_back(1);
         if (!published_capture) {
           if (mixed) { op(abc::Opcode::kLDA_V8); body.push_back(0); }
@@ -224,6 +229,20 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
         op(abc::Opcode::kDEFINEFUNC_IMM8_ID16_IMM8);
         body.insert(body.end(), {0, static_cast<std::uint8_t>(guards.size()), 0, static_cast<std::uint8_t>(module_writer ? 1 : 0)});
         store(mode == FixtureCase::kPublishedBadSlot ? 99 : 0);
+        if (sendable != SendablePrefixEffect::kNone) {
+          if (sendable != SendablePrefixEffect::kEarlierAllocation) {
+            constexpr auto push = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_NEWSENDABLEENV_PREF_IMM8);
+            body.insert(body.end(), {static_cast<std::uint8_t>(push), static_cast<std::uint8_t>(push >> kByteBits), 1});
+          }
+          if (sendable != SendablePrefixEffect::kAllocation) {
+            op(abc::Opcode::kLDUNDEFINED);
+            constexpr auto write = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_STSENDABLEVAR_PREF_IMM4_IMM4);
+            constexpr std::uint8_t kParentDepth = 0x01, kSlotBeyondSingleCell = 0x10;
+            const auto address = sendable == SendablePrefixEffect::kParentStore ? kParentDepth :
+                sendable == SendablePrefixEffect::kOutsideSlot ? kSlotBeyondSingleCell : std::uint8_t{0};
+            body.insert(body.end(), {static_cast<std::uint8_t>(write), static_cast<std::uint8_t>(write >> kByteBits), address});
+          }
+        }
         if (mode == FixtureCase::kReentrantCapture) {
           load(false, 1, 3); op(abc::Opcode::kCALLARG0_IMM8); body.push_back(0);
         }
@@ -422,13 +441,22 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     const auto& prefix = std::get<std::optional<source::ModuleCapturePrefix>>(proof);
     const auto has_proof = prefix && std::any_of(prefix->For(function.input).begin(),prefix->For(function.input).end(),
         [](const auto& value){ return value.has_value(); });
-    Check(has_proof == (!capture_split && (mode == FixtureCase::kPublishedCapture || mode == FixtureCase::kPublishedCaptureV1)));
+    const bool allowed = sendable != SendablePrefixEffect::kParentStore && sendable != SendablePrefixEffect::kOutsideSlot;
+    Check(has_proof == (allowed && !capture_split && (mode == FixtureCase::kPublishedCapture || mode == FixtureCase::kPublishedCaptureV1)));
     if (has_proof) {
       const auto other = source::ReadFunctionValues(*file,header,index,{0},identity,source::InputCaptureMode::kConditional,{},&context);
       Check(prefix->For(std::get<source::FileFunction>(other).input).empty());
       analysis::SemanticBudget limited; limited.work = 0;
       Check(std::get<source::ModulePrefixError>(source::ModuleCapturePrefix::Build(
           *file,header,index,lookup,index.methods[0],context,function.input,limited)) == source::ModulePrefixError::kWorkLimit);
+      if (sendable != SendablePrefixEffect::kNone) {
+        limited.work = prefix->Work();
+        Check(std::holds_alternative<std::optional<source::ModuleCapturePrefix>>(source::ModuleCapturePrefix::Build(
+            *file, header, index, lookup, index.methods[0], context, function.input, limited)));
+        --limited.work;
+        Check(std::get<source::ModulePrefixError>(source::ModuleCapturePrefix::Build(
+            *file, header, index, lookup, index.methods[0], context, function.input, limited)) == source::ModulePrefixError::kWorkLimit);
+      }
     }
     // Exercise the same real metadata through the phase owner, including an
     // early user call and a module store outside the actual slot table.
@@ -438,7 +466,7 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     const source::PhasedModuleBinding phase_modules{*file, header, index, context, {}};
     auto phase_read = source::FilePhasedFunction::Read(*file, header, index, phase_owner, {},
         &phase_modules, source::InputCaptureMode::kConditional);
-    if (mode == FixtureCase::kPublishedBadSlot) {
+    if (mode == FixtureCase::kPublishedBadSlot || sendable == SendablePrefixEffect::kOutsideSlot) {
       Check(std::holds_alternative<source::PhasedFileFailure>(phase_read));
       Check(unlink(path) == 0); return {};
     }
@@ -450,7 +478,7 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     const auto& captured = std::get<source::PhasedCapturePrefixes>(phase_proof);
     const auto phase_has_proof = std::any_of(captured.initializations.begin(), captured.initializations.end(),
         [](const auto& value) { return value.has_value(); });
-    Check(phase_has_proof == (mode == FixtureCase::kPublishedCapture || mode == FixtureCase::kPublishedCaptureV1));
+    Check(phase_has_proof == (allowed && (mode == FixtureCase::kPublishedCapture || mode == FixtureCase::kPublishedCaptureV1)));
     if (phase_has_proof) {
       // Without qualification this module write could expose the closure
       // before its private slot is initialized.
@@ -632,9 +660,19 @@ int main(int argc, char** argv) {
       Recover(FixtureCase::kPublishedBadSlot,profile,true);
     }
     for (unsigned size : {200U, 201U, 400U, 800U})
-      for (bool split : {false, true})
+      for (bool split : {false, true}) {
         Recover(FixtureCase::kPublishedCapture, abc::ProfileId::kDynamic1206, true,
             DirectDefault::kAbsent, ClassDeclarationCase::kAbsent, 0, false, {}, size, split);
+        Recover(FixtureCase::kPublishedCapture, abc::ProfileId::kDynamic1301, true,
+            DirectDefault::kAbsent, ClassDeclarationCase::kAbsent, 0, false, {}, size, split,
+            SendablePrefixEffect::kLocalStore);
+      }
+    for (auto effect : {SendablePrefixEffect::kAllocation, SendablePrefixEffect::kLocalStore,
+             SendablePrefixEffect::kEarlierAllocation, SendablePrefixEffect::kParentStore, SendablePrefixEffect::kOutsideSlot})
+      Recover(FixtureCase::kPublishedCapture, abc::ProfileId::kDynamic1301, true,
+          DirectDefault::kAbsent, ClassDeclarationCase::kAbsent, 0, false, {}, 0, false, effect);
+    Recover(FixtureCase::kReentrantCapture, abc::ProfileId::kDynamic1301, true,
+        DirectDefault::kAbsent, ClassDeclarationCase::kAbsent, 0, false, {}, 0, false, SendablePrefixEffect::kLocalStore);
     return 0;
   }
   if (mode == "--cleanup-entry") {

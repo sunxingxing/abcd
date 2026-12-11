@@ -33,6 +33,13 @@ class Quota {
   SemanticBudget initial_, left_;
 };
 constexpr std::uint64_t kAncestrySteps = std::numeric_limits<std::uint32_t>::digits;
+// EnvironmentFlow visits a site at most four times. The ancestry index and
+// the binding query each have a fixed-width depth bound.
+constexpr std::uint64_t kEnvironmentSiteWork = 4 + 2 * kAncestrySteps;
+Error TopologyFailure(const EnvironmentFlowFailure& failure) {
+  return failure.kind == EnvironmentFlowError::kResourceLimit ||
+      failure.environment_error == EnvironmentError::kResourceLimit ? Error::kResourceLimit : Error::kState;
+}
 const EnvironmentDemand* PopDemand(const ValueProgram& graph, EnvironmentGraph kind) {
   const auto* projection = graph.environment_demand.get();
   if (!projection) return nullptr;
@@ -83,23 +90,24 @@ void Flow(const ValueProgram& graph, Quota& quota, EnvironmentGraph kind) {
 bool SameBinding(const LexicalBinding& a, const LexicalBinding& b) {
   return a.environment == b.environment && a.slot.value == b.slot.value;
 }
+template<class Operation>
+EnvironmentOperation SendableEnvironmentOperation(const Operation& operation) {
+  // Keep module storage separate from ordinary locals and SFunctionEnv.
+  if (const auto* push = std::get_if<PushSendableEnvironment>(&operation))
+    return PushEnvironment{push->slots, {}};
+  if (const auto* load = std::get_if<SendableLoad>(&operation))
+    return LexicalLoad{{load->address.depth, load->address.slot}};
+  if (const auto* store = std::get_if<SendableStore>(&operation))
+    return LexicalStore{{store->address.depth, store->address.slot}, Accumulator{}};
+  return std::monostate{};
+}
 EnvironmentOperation Operation(const ValueOp& op,
     ValueEnvironmentSpace space = ValueEnvironmentSpace::kFrame) {
   if (op.life != ValueLife::kLive) {
     Require(CanErasePureOp(op), Error::kFlow);
     return std::monostate{};
   }
-  if (space == ValueEnvironmentSpace::kSendableModule) {
-    // Reuse the chain equations, keeping this projection's IDs separate from
-    // frame storage. A class self-read is an SFunctionEnv access on the frame.
-    if (const auto* push = std::get_if<PushSendableEnvironment>(&op.operation))
-      return PushEnvironment{push->slots, {}};
-    if (const auto* load = std::get_if<SendableLoad>(&op.operation))
-      return LexicalLoad{{load->address.depth, load->address.slot}};
-    if (const auto* store = std::get_if<SendableStore>(&op.operation))
-      return LexicalStore{{store->address.depth, store->address.slot}, Accumulator{}};
-    return std::monostate{};
-  }
+  if (space == ValueEnvironmentSpace::kSendableModule) return SendableEnvironmentOperation(op.operation);
   if (const auto* push = std::get_if<ValueEnvironmentPush>(&op.operation)) return PushEnvironment{push->slots, push->scope};
   if (std::holds_alternative<ValueEnvironmentPop>(op.operation)) return PopEnvironment{};
   if (const auto* load = std::get_if<ValueLexicalLoad>(&op.operation)) return LexicalLoad{load->address};
@@ -538,19 +546,10 @@ std::variant<ValueEnvironments, ValueEnvironmentError> BuildEnvironments(
         adapted.successors[adapted.successor_count++] = {{edge.target.value}, edge_kind};
       }
     }
-    // EnvironmentFlow contract: <=4 visits/site, plus ancestry construction
-    // and queries each bounded by the uint32 depth domain. Debit up front.
-    constexpr std::uint64_t kTopologyVisits = 4;
-    constexpr auto kSiteWork = kTopologyVisits + 2 * kAncestrySteps;
-    Require(sites.size() <= quota.Remaining().work / kSiteWork, Error::kWorkLimit);
-    quota.Step(sites.size() * kSiteWork);
+    Require(sites.size() <= quota.Remaining().work / kEnvironmentSiteWork, Error::kWorkLimit);
+    quota.Step(sites.size() * kEnvironmentSiteWork);
     auto built = AnalyzeEnvironmentSites(sites, topology, {quota.Remaining().bytes}, demand);
-    const auto* failure = std::get_if<EnvironmentFlowFailure>(&built);
-    if (failure) {
-      if (failure->kind == EnvironmentFlowError::kResourceLimit ||
-          failure->environment_error == EnvironmentError::kResourceLimit) return Error::kResourceLimit;
-      return Error::kState;
-    }
+    if (const auto* failure = std::get_if<EnvironmentFlowFailure>(&built)) return TopologyFailure(*failure);
     auto flow = std::get<EnvironmentFlow>(std::move(built));
     quota.Admit(flow.allocated_bytes, 1);
     ValueEnvironments result{graph.revision, graph.cfg_revision, std::move(flow)};
@@ -622,6 +621,25 @@ std::variant<ValueEnvironments, ValueEnvironmentError> BuildEnvironments(
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 }  // namespace
+std::variant<SemanticSendableEnvironments, ValueEnvironmentError> BuildSemanticSendableEnvironments(
+    const SemanticMethod& method, SemanticBudget budget) {
+  try {
+    Quota quota(budget);
+    std::vector<EnvironmentSite> sites;
+    quota.Size(sites, method.instructions.size());
+    Require(sites.size() <= quota.Remaining().work / kEnvironmentSiteWork, Error::kWorkLimit);
+    quota.Step(sites.size() * kEnvironmentSiteWork);
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+      const auto& instruction = method.instructions[i];
+      sites[i] = {instruction.pc, SendableEnvironmentOperation(instruction.operation)};
+    }
+    auto analyzed = AnalyzeEnvironmentSites(sites, method.flow, {quota.Remaining().bytes});
+    if (const auto* failure = std::get_if<EnvironmentFlowFailure>(&analyzed)) return TopologyFailure(*failure);
+    return SemanticSendableEnvironments{std::get<EnvironmentFlow>(std::move(analyzed)), quota.Work()};
+  } catch (Error error) { return error; }
+  catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+  catch (const std::length_error&) { return Error::kResourceLimit; }
+}
 std::variant<ValueEnvironments, ValueEnvironmentError> BuildValueEnvironments(
     const ValueProgram& graph, SemanticBudget budget) {
   return BuildEnvironments(graph, budget, EnvironmentGraph::kNormal);

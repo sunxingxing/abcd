@@ -9,13 +9,20 @@
 namespace abcd::source {
 class FilePhasedFunction;
 enum class ModulePrefixError { kResourceLimit, kWorkLimit, kRead, kChanged };
-// OpenHarmony-v7.0-Release RuntimeDefinefunc creates and binds the private
-// function object without invoking its body, including Concurrent targets.
-// Sendable allocation has separate module/environment handling.
+// OpenHarmony-v7.0-Release RuntimeDefinefunc does not invoke the new body.
+// For a qualified module entry, its Sendable branch clones import binding
+// metadata and installs the module head without accessing ordinary cells.
 inline bool PrivateCaptureCreation(const abc::MetadataIndex& index,
-    const abc::MethodTarget* target, abc::EntityOffset record) {
-  return target && !target->attributes.sendable &&
+    const abc::MethodTarget* target, abc::EntityOffset record, bool module_entry) {
+  return target && (module_entry || !target->attributes.sendable) &&
       index.methods[target->position.value].owner_offset == record;
+}
+inline bool WritesLocalSendableSlot(const analysis::EnvironmentFlow& flow,
+    std::size_t site, analysis::SendableAddress address) {
+  if (site >= flow.before.size() || !flow.before[site]) return false;
+  const auto resolved = flow.environments.Resolve(*flow.before[site], {address.depth, address.slot});
+  const auto* slot = std::get_if<analysis::LexicalBinding>(&resolved);
+  return slot && std::holds_alternative<analysis::EnvironmentId>(slot->environment);
 }
 class ModuleCapturePrefix {
  public:

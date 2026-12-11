@@ -66,6 +66,8 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
     }
     const auto source = input.Phases().TreeInput(input.Body());
     const auto& flow = source.input.flow;
+    const auto& graph = input.Phases().Graph();
+    const auto* sendable = input.Phases().SendableEnvironments().get();
     if (locals.capture_entries.size() != flow.nodes.size()) return Error::kRead;
     std::vector<std::uint8_t> private_effect;
     std::vector<std::uint32_t> commits;
@@ -119,6 +121,15 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
       // runs user code. Its module write remains ordered in the source graph.
       if (input.IsModuleEntry() && std::holds_alternative<PushSendableEnvironment>(operation))
         private_effect[i] = 1;
+      if (const auto* store = std::get_if<SendableStore>(&operation);
+          store && result.module_publications && sendable && i < graph.input.sites.size()) {
+        const auto site = graph.input.sites[i];
+        const auto* working = site && site->value < graph.ops.size()
+            ? std::get_if<SendableStore>(&graph.ops[site->value].operation) : nullptr;
+        step(std::numeric_limits<std::uint32_t>::digits);
+        if (working && *working == *store && WritesLocalSendableSlot(sendable->flow, site->value, store->address))
+          private_effect[i] = 1;
+      }
       if (const auto* store = std::get_if<ModuleStore>(&operation))
         private_effect[i] = store->slot.value < module_slots;
       if (const auto* creation = std::get_if<FunctionCreation>(&operation);
@@ -129,7 +140,7 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
           return *error == abc::MetadataError::kFileChanged ? Error::kChanged :
               *error == abc::MetadataError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
         const auto* resolved = std::get_if<abc::MethodTarget>(&target);
-        private_effect[i] = PrivateCaptureCreation(index, resolved, input.Record());
+        private_effect[i] = PrivateCaptureCreation(index, resolved, input.Record(), result.module_publications);
       }
     }
     // Join all possible observations reachable after any local allocation.

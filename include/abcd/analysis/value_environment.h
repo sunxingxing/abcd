@@ -33,6 +33,14 @@ struct ValueEnvironments {
 enum class ValueEnvironmentError : std::uint8_t {
   kRevision, kFlow, kOrigin, kState, kAllocation, kBinding, kResourceLimit, kWorkLimit
 };
+struct SemanticSendableEnvironments {
+  EnvironmentFlow flow;
+  std::uint64_t work;
+};
+// Borrow the normal semantic CFG before value lowering. This is a separate
+// storage domain from the ordinary lexical frames on that same CFG.
+[[nodiscard]] std::variant<SemanticSendableEnvironments, ValueEnvironmentError>
+BuildSemanticSendableEnvironments(const SemanticMethod&, SemanticBudget = {});
 // Unchanged normal work graph with input/effect correspondence already proved.
 // Computes cell/environment topology, not initialization, mutability, source
 // scopes or capture permission. Removed operations must be proved pure elisions.
