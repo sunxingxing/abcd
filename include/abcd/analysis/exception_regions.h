@@ -70,7 +70,9 @@ struct CatchRegionFailure {
 // handlers may occupy several runs of original instructions.
 // Gaps between protected body and handler belong to the surrounding scope,
 // except a trailing back edge within the body or an inert tail required to
-// contain a nested handler. Normal entries and actual dispatch are replayed.
+// contain a nested handler. A shadowed protection tail can end before a
+// sibling arm when its live dispatches all precede that arm. Normal entries
+// and actual dispatch are replayed after laying out both arms.
 // kProposeForwarding may also extend a crossing protected range. Its caller
 // must discharge each forwarding_tail before any source layout is published.
 // No inferred finally, shared/typed handlers, dispatcher lowering or code

@@ -68,10 +68,12 @@ void NestedHandlerExit(abc::ProfileId profile, bool split, bool written_extent, 
   Region(body, kLoopEntry, kInnerHandler - kLoopEntry, outer_handler, 0);
   const auto inferred = InferRegions(body, profile);
   if (ordered) {
-    const auto* failure = std::get_if<CatchRegionFailure>(&inferred);
-    test::Check(failure && failure->kind == CatchRegionError::kCrossingScopes && failure->region == TryId{0});
-    test::Check(failure->pc == abc::CodeOffset{kInnerTry} &&
-        failure->conflicting_scope == CatchScope{{1}, CatchPart::kProtected});
+    // The observable tail raises to the caller. No dispatch still needs
+    // the earlier protection after the nested handler's try starts.
+    const auto* regions = std::get_if<ExceptionRegions>(&inferred);
+    test::Check(regions && !regions->requires_forwarding && !regions->regions[0].parent &&
+        !regions->regions[0].outer_dispatch &&
+        regions->regions[1].body.end == regions->regions[0].body.begin);
     return;
   }
   const auto* regions = std::get_if<ExceptionRegions>(&inferred);
@@ -180,8 +182,10 @@ void SharedExceptionalCatchEntry(abc::ProfileId profile, bool split) {
 }
 void ForwardingTail(abc::ProfileId profile, bool split, bool outer) {
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
-  constexpr unsigned kParentBody = 1, kChildBody = 5, kChildHandler = 12;
-  std::vector<std::uint8_t> bytes{U, G, 0, 0, 0, G, 0, 0, 0, T, J, 247, G, 0, 0, 0};
+  constexpr unsigned kParentBody = 1, kChildBody = 5, kChildHandler = 15;
+  // The parent still catches the read between the child arm and handler.
+  // Its raw range cannot be shortened to the beginning of that child.
+  std::vector<std::uint8_t> bytes{U, G, 0, 0, 0, G, 0, 0, 0, G, 0, 0, 0, J, 244, G, 0, 0, 0};
   if (split) bytes.insert(bytes.end(), {S, 0, J, 2});
   const auto backedge = static_cast<unsigned>(bytes.size());
   bytes.insert(bytes.end(), {J, static_cast<std::uint8_t>(kParentBody - backedge)});
@@ -207,6 +211,51 @@ void ForwardingTail(abc::ProfileId profile, bool split, bool outer) {
   test::Check(layout.requires_forwarding && parent.forwarding_tail &&
       body.instructions[parent.forwarding_tail->value].offset == abc::CodeOffset{kChildHandler} &&
       parent.outer_dispatch == TryId{2} && parent.body.end == layout.regions[0].handler.end);
+}
+void ShadowedProtection(abc::ProfileId profile, bool split, bool recorded, bool still_selected) {
+  // The first arm's raw range overlaps a later arm. The later arm's
+  // handler is physically before the first handler. Both handlers can
+  // raise to their enclosing catch, so neither can be discarded.
+  constexpr unsigned kFirst = 4, kLater = 8, kLaterCatch = 18;
+  std::vector<std::uint8_t> bytes{G, 0, 0, 0, G, 0, 0, 0, G, 0, 0, 0,
+      G, 0, 0, 0, J, 0, G, 0, 0, 0};
+  if (split) bytes.insert(bytes.end(), {S, 0, J, 2});
+  const auto later_exit = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {J, 0});
+  const auto first_catch = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {G, 0, 0, 0, J, 0});
+  const auto outer_catch = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {U, R});
+  const auto join = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {T, R});
+  bytes[17] = static_cast<std::uint8_t>(join - 16);
+  bytes[later_exit + 1] = static_cast<std::uint8_t>(join - later_exit);
+  bytes[first_catch + 5] = static_cast<std::uint8_t>(join - first_catch - 4);
+  auto body = test::Body(bytes);
+  Region(body, kLater, still_selected ? 4 : 8, kLaterCatch, recorded ? first_catch - kLaterCatch : 0);
+  Region(body, kFirst, still_selected ? 12 : 8, first_catch, recorded ? outer_catch - first_catch : 0);
+  Region(body, 0, outer_catch, outer_catch, recorded ? join - outer_catch : 0);
+  const auto regions = InferRegions(body, profile);
+  if (still_selected) {
+    const auto* failure = std::get_if<CatchRegionFailure>(&regions);
+    test::Check(failure && failure->kind == CatchRegionError::kCrossingScopes);
+    return;
+  }
+  const auto* layout = std::get_if<ExceptionRegions>(&regions);
+  test::Check(layout && !layout->requires_forwarding);
+  // Equivalent layout with disjoint encoded protection must have exactly
+  // the same owners, entrances and original handler IDs.
+  auto disjoint = body;
+  disjoint.tries[1].length = kLater - kFirst;
+  const auto expected = InferRegions(disjoint, profile);
+  test::Check(std::holds_alternative<ExceptionRegions>(expected));
+  Same(*layout, std::get<ExceptionRegions>(expected));
+  for (const auto id : {0U, 1U}) {
+    test::Check(layout->regions[id].parent == CatchScope{{2}, CatchPart::kProtected});
+    test::Check(layout->regions[id].outer_dispatch == TryId{2});
+    test::Check(layout->scopes[layout->regions[id].handler.begin.value] ==
+        CatchScope{{id}, CatchPart::kHandler});
+  }
 }
 std::uint64_t SharedExceptionalFollow(std::size_t copies, bool reverse_groups) {
   // The ordinary path skips the suffix. The inner catch can raise into the
@@ -452,6 +501,10 @@ int main() {
     for (const bool written_extent : {false, true}) FirstDispatchedHandler(profile, written_extent);
     for (const bool split : {false, true}) for (const bool outer : {false, true})
       ForwardingTail(profile, split, outer);
+    for (const bool split : {false, true}) for (const bool recorded : {false, true}) {
+      ShadowedProtection(profile, split, recorded, false);
+      ShadowedProtection(profile, split, recorded, true);
+    }
     for (const bool split : {false, true}) for (const bool reversed : {false, true})
       PrivateNestedCatchTail(profile, split, reversed);
     for (const bool split : {false, true}) SharedExceptionalCatchEntry(profile, split);
