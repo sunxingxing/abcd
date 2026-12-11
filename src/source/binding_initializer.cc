@@ -1103,6 +1103,10 @@ class Initializers {
       // moved RHS. Shared write effects prove initialized writable storage;
       // lexical initialization is a separate, non-PutValue definition kind.
       if(definition.kind==FlowDefinitionKind::kAssignment && definition.effect!=FlowWriteEffect::kInert)continue;
+      // The family proof assigned this creation a module declaration owner.
+      // A later read can take the local's value but cannot host that declaration.
+      if (const auto* created = std::get_if<ClassExpr>(&tree_.expressions[definition.value->value].expression);
+          created && created->definition && created->definition->sendable_module_declaration) continue;
       const auto read=std::get<ExprId>(reads[i]->site);
       // Array rest collection expands into statements. Preserve both the
       // collection result and its acquired iterator record at their owners.
