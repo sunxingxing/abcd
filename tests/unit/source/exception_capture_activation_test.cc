@@ -221,6 +221,11 @@ void Native(unsigned width, bool copies, bool repeat = false) {
   const auto* witness = capture_escape ? std::get_if<DeferredCaptureScopeEscape>(&*capture_escape) : nullptr;
   test::Check(witness && witness->declaration == store && witness->creation == outside &&
               witness->captures == std::vector{graph.ops[outside.value].block});
+  // An outer creation cannot see a declaration private to a protected arm.
+  const auto rejected_scope = BuildExceptionControl(raw.body, graph, input, regions, {},
+      nullptr, {}, {}, TryExitMode::kLexical,
+      ForwardCaptureScopeDemand{graph.ops[store.value].block, witness->captures});
+  test::Check(std::get<ExceptionControlError>(rejected_scope) == ExceptionControlError::kCrossEntry);
   test::Check(std::holds_alternative<CellLifetimes>(build(evaluation.cells)) && !capture_escape);
   auto wrong = evaluation; wrong.deferred[0] = creation;
   test::Check(!VerifyDeferredCells(graph, wrong, {}));

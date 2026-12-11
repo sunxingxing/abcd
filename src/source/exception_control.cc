@@ -70,6 +70,66 @@ template <typename T> void Compare(const std::vector<T>& expected, const std::ve
     quota.Work(); Require(expected[i] == actual[i], Error::kStructure);
   }
 }
+// A protected body and its handler are separate forward components. Constrain
+// their enclosing try in the declaration's component, keeping the actual
+// creation sites for CellLifetimes and the independent tree check.
+ForwardCaptureScopeDemand CaptureAnchors(const ExceptionTopology& topology,
+    const ExceptionPlan& plan, ForwardCaptureScopeDemand demand, ControlQuota& quota,
+    std::vector<WorkBlockId>& projected) {
+  const auto owner = [&](WorkBlockId block) {
+    quota.Work();
+    Require(block.value < topology.mapping.units.size() && block.value < topology.owners.size(),
+            Error::kStructure);
+    const auto* phase = std::get_if<PhaseControlUnit>(&topology.mapping.units[block.value]);
+    Require(phase && phase->block == block, Error::kStructure);
+    return topology.owners[block.value];
+  };
+  const auto declaration = owner(demand.declaration);
+  bool nested = false;
+  for (const auto capture : demand.captures) {
+    if (owner(capture) != declaration) nested = true;
+  }
+  if (!nested) return demand;
+  struct Anchor {
+    std::optional<TryId> enclosing;
+    bool emitted = false;
+  };
+  std::vector<Anchor> anchors;
+  quota.Size(anchors, topology.mapping.regions.size());
+  // Parents precede children. One pass shares the outermost enclosing
+  // wrapper across all captures, even in deeply nested handlers.
+  for (const auto id : plan.layout.source_order) {
+    quota.Work();
+    Require(id.value < anchors.size(), Error::kStructure);
+    const auto& region = topology.mapping.regions[id.value];
+    if (!region) continue;
+    Require(region->wrapper.value < topology.owners.size(), Error::kStructure);
+    const auto parent = topology.owners[region->wrapper.value];
+    if (parent == declaration) anchors[id.value].enclosing = id;
+    else if (parent) {
+      Require(parent->value < anchors.size(), Error::kStructure);
+      anchors[id.value].enclosing = anchors[parent->value].enclosing;
+    }
+  }
+  quota.Size(projected, demand.captures.size());
+  std::size_t count = 0;
+  for (const auto capture : demand.captures) {
+    quota.Work();
+    const auto region = topology.owners[capture.value];
+    if (region == declaration) {
+      projected[count++] = capture;
+      continue;
+    }
+    Require(region && region->value < anchors.size(), Error::kCrossEntry);
+    const auto outer = anchors[region->value].enclosing;
+    Require(outer.has_value(), Error::kCrossEntry);
+    if (anchors[outer->value].emitted) continue;
+    anchors[outer->value].emitted = true;
+    projected[count++] = {topology.mapping.regions[outer->value]->wrapper.value};
+  }
+  projected.resize(count);
+  return {demand.declaration, projected};
+}
 void LoopEntries(ExceptionControl& mapping, const ControlPlan& plan, ControlQuota& quota) {
   // O(V+R+L): a try arm beginning at a loop header enters its wrapper once;
   // the loop body itself still starts at the original projected node.
@@ -247,19 +307,11 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
       try {
         if (const auto* deferred = scope ? std::get_if<ForwardCaptureScopeDemand>(&*scope) : nullptr) {
           Require(topology.loops.loops.empty(), Error::kStructure);
-          // The ordinary projection preserves the real-phase prefix. Check
-          // the named units directly; the witness and anchors stay borrowed.
-          const auto check_phase = [&](analysis::WorkBlockId block) {
-            skeleton_quota.Work();
-            Require(block.value < topology.mapping.units.size(), Error::kStructure);
-            const auto* phase = std::get_if<PhaseControlUnit>(&topology.mapping.units[block.value]);
-            Require(phase && phase->block == block, Error::kStructure);
-          };
-          check_phase(deferred->declaration);
-          for (const auto capture : deferred->captures) check_phase(capture);
+          std::vector<WorkBlockId> projected;
+          const auto anchors = CaptureAnchors(topology, regions, *deferred, skeleton_quota, projected);
           const auto roots = Roots(topology, skeleton_quota);
           return BuildScopedForwardControl(view, roots, topology.nested_transfers, skeleton_quota,
-              std::nullopt, *deferred, phased_values);
+              std::nullopt, anchors, phased_values);
         }
         if (!topology.loops.loops.empty())
           return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), skeleton_quota,
