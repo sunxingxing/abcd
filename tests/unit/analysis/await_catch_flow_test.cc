@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/await_catch_flow.h"
 #include "abcd/analysis/await_catch.h"
 #include "abcd/analysis/exception_dispatch.h"

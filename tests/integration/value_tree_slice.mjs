@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // T03/S03/S09/A04 regression specification. Not executed during the test pause.
 // Inputs are ABC-only. This independent trace oracle follows the frozen
 // read@14/branch@24/read@36/write@40/return@46 sequence, not paired source.

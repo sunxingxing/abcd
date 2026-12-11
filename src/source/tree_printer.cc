@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "static_elements.h"
 #include "record_close_frames.h"
 #include "sendable_class.h"

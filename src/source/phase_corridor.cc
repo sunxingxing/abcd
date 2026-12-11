@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "phase_corridor.h"
 #include "../analysis/value_edits.h"
 #include "phase_snapshot_reads.h"

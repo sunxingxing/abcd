@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Native arguments source/engine round-trip, with strict assembly diffs retained.
 No opcode/register/exception normalization; Node semantics is a separate oracle.
 """

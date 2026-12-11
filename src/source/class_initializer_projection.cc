@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "class_initializers.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_phi.h"

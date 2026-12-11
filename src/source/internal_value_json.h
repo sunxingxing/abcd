@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_INTERNAL_VALUE_JSON_H_
 #define ABCD_SOURCE_INTERNAL_VALUE_JSON_H_
 #include "abcd/analysis/internal_value_failure.h"

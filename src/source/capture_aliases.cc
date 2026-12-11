@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "capture_aliases.h"
 #include "class_inner_scope.h"
 

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/named_invocation.h"
 #include "abcd/analysis/derived_constructor.h"
 #include "call_operands.h"

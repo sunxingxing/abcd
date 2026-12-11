@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 // Differential oracle for class static fields created by a phased module

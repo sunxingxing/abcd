@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "constructor_tail_syntax.h"
 #include "../../src/source/class_tree_context.h"
 #include "../../src/source/family_print.h"

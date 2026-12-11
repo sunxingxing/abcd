@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "nullish_syntax.h"
 #include "expression_grammar.h"
 #include "recovery_scratch.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "flow_copies.h"
 #include "point_binding_index.h"
 #include "tree_checks.h"

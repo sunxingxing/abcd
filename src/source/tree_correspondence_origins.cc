@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "carried_declarations.h"
 #include "tree_correspondence.h"
 

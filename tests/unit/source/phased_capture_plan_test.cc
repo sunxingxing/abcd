@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/capture_plan.h"
 #include "../../../src/source/capture_cell_targets.h"
 #include "../../../src/analysis/phased_value_import.h"

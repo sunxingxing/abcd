@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 let serial=0;

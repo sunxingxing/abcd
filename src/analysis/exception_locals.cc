@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/exception_locals.h"
 #include "capture_writes.h"
 

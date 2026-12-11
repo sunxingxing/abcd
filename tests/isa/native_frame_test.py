@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Owner-bound frame reads; constructed ABCs are independent of JS oracles."""
 import json, os, re, subprocess, sys, tempfile, unittest
 from dataclasses import replace

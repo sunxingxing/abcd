@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "for_in_evaluation.h"
 #include "../analysis/value_edits.h"
 namespace abcd::source {

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/exception_topology.h"
 #include "../../../src/source/completion_plan.h"

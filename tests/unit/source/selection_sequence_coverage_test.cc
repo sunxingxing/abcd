@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/selection_arm_coverage.h"
 #include "../../../src/source/function_values.h"
 #include "../../../src/source/module_evaluation.h"

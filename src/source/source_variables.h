@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_SOURCE_VARIABLES_H_
 #define ABCD_SOURCE_SOURCE_VARIABLES_H_
 #include "array_pattern_surface.h"

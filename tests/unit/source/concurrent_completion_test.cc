@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/concurrent_completion.h"
 #include "../../../src/source/concurrent_boundary.h"
 #include "abcd/analysis/value_import.h"

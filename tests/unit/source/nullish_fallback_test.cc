@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/source/tree_printer.h"
 #include "../../../src/source/nullish_syntax.h"
 #include "../../../tools/tree_position_json.h"

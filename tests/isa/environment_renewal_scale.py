@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Real compiler, geometric lexical-cell scale; assert charged work, not clocks."""
 import json
 import math

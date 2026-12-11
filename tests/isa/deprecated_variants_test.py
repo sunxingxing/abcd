@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Deprecated encodings: measured decode/lift, never inferred execution support."""
 import argparse
 from functools import lru_cache

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/exception_binding_view.h"
 #include "abcd/analysis/exception_ssa.h"

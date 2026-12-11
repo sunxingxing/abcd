@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Record failure isolation (S3): a malformed scope-name string of one record
 // is a format error of that record, even though the recovery stage folds it
 // into RecordProgramError::kRead. Without an out-of-band process fault

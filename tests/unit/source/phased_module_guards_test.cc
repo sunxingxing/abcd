@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/module_guards.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "abcd/analysis/exception_modules.h"

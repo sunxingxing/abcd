@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_TEST_SOURCE_PROTOCOL_VALUES_H_
 #define ABCD_TEST_SOURCE_PROTOCOL_VALUES_H_
 #include "../../../src/source/source_variables.h"

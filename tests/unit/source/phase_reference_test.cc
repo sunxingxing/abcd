@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/phase_evaluation.h"
 #include "../../../src/source/call_plan.h"

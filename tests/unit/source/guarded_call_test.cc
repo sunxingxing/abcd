@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "analysis/guarded_fixture.h"
 #include "source/action_regions.h"
 #include "../../../src/source/call_plan.h"

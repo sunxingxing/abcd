@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Wide encodings (TYPEOF_IMM16, 32-bit jumps) in complete records, with a Node oracle."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path

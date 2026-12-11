@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "phase_composition.h"
 #include "logical_evaluation.h"
 #include "literal_field_forest.h"

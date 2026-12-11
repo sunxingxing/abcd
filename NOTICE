@@ -1,0 +1,22 @@
+ABC Decompiler (abcd)
+Copyright 2026 sunxingxing
+
+ABC Decompiler is licensed under the Apache License, Version 2.0.
+See LICENSE for the full terms.
+
+Third-party attributions
+
+The instruction tables are generated from OpenHarmony ArkCompiler ISA
+definitions, Copyright (c) 2021-2026 Huawei Device Co., Ltd. (Apache-2.0).
+
+The iterated dominance frontier implementation in src/analysis/iterated_frontier.cc
+adapts a traversal strategy from LLVM 19.1.7. Its Apache-2.0 WITH LLVM-exception
+terms are preserved in licenses/llvm-19.1.7.txt.
+
+The program uses JSON for Modern C++, Copyright (c) 2013-2025 Niels Lohmann,
+under the MIT license in licenses/nlohmann-json-MIT.txt.
+
+The program uses OpenSSL (Apache-2.0) and zlib (zlib license).
+Their respective copyright notices and license terms continue to apply.
+
+In the source repository the license files referenced above are in docs/licenses/.

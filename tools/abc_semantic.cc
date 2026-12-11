@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../src/source/non_executable_json.h"
 #include <algorithm>
 #include <array>

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Strict native super stores with original receiver and inert RHS timing."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/family_file.h"
 #include "../../../src/source/module_aliases.h"
 #include "../../../src/source/runtime_name.h"

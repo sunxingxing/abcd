@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Async completions whose private promise alias is re-copied before almost
 every instruction (`mov alias, promise`), including inside the await protocol
 and between a resolve and its return. A newer ArkTS compiler emits this layout;

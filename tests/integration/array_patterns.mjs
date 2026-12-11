@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential: native array destructuring keeps the iterator protocol order:
 // one cached next per pattern, a step per element (holes included), return()
 // only when not done, no return() after a throwing step, and rethrow on errors.

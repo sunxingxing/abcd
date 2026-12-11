@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential for derived-class construction: implicit forwarding constructors,
 // explicit super(...spread), built-in heritage and empty bases.
 import assert from 'node:assert/strict';

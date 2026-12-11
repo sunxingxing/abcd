@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "method_performance.h"
 #include "tree_semantics.h"
 #include "admitted_tree_environments.h"

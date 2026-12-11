@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/cell_names.h"
 #include "../../../src/source/parameter_cell_names.h"
 #include "../../support/analysis/ssa_fixture.h"

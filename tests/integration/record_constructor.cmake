@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 string(RANDOM LENGTH 12 token)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/record-constructor-${token}")
 execute_process(COMMAND "${ABCD_STRUCTURE}" "${ABCD_SAMPLE}" "${root}" --value-source

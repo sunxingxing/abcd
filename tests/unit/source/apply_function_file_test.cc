@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/prepared_family.h"
 #include "abcd/abc/method_attributes.h"
 #include "analysis/ssa_fixture.h"

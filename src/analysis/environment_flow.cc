@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/environment_flow.h"
 #include "phase_environment.h"
 #include "abcd/analysis/detail/idf_scratch.h"

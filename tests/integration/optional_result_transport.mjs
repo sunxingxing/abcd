@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const load=path=>import('data:text/javascript;base64,'+readFileSync(path).toString('base64'));

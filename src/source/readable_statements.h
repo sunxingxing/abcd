@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_READABLE_STATEMENTS_H_
 #define ABCD_SOURCE_READABLE_STATEMENTS_H_
 #include "binding_initializer.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "recovery_flow.h"
 #include "recovery_projection.h"
 #include "recovery_scratch.h"

@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 string(RANDOM LENGTH 12 token)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/environments-${token}")
 foreach(mode IN ITEMS --environment-method --source-loop --environment-conflict --source-exception --invalid-method)

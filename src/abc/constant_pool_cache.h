@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SRC_ABC_CONSTANT_POOL_CACHE_H_
 #define ABCD_SRC_ABC_CONSTANT_POOL_CACHE_H_
 

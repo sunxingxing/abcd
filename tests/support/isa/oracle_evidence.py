@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Test-only occurrence evidence. Called only after a suite's differential assertions.
 
 ABC is the sole engine input. Originals/runners are evaluation artifacts, retained

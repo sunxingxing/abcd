@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "exception_family_probe.h"
 
 #include "../../src/source/syntax_resolution.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "for_of_events.h"
 #include "for_of_derivation.h"
 #include "../analysis/idf_scratch.h"

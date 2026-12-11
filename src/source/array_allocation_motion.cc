@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "array_allocation_motion.h"
 #include "array_initialization.h"
 #include "tree_checks.h"

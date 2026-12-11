@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Real exporter, native class-inner semantics and conservative family gates."""
 import json
 from pathlib import Path

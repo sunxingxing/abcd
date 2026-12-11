@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "module_aliases.h"
 #include "effect_order.h"
 #include "module_binding_name.h"

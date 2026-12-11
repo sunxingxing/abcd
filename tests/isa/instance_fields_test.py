@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """native instance fields from stored instance initializers (CALLRUNTIME_CALLINIT), with a Node oracle."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path

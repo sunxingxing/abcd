@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_EXCEPTION_REGION_FAILURE_H_
 #define ABCD_SOURCE_EXCEPTION_REGION_FAILURE_H_
 #include "abcd/analysis/environment_frames.h"

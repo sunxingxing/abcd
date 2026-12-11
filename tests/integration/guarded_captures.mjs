@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Guarded captures before initialization (docs/design/source-recovery/guarded-captures.md).
 // A child whose capture reads are TDZ-guarded may be created before its cell's
 // first store; the owner must then declare the binding exactly at that store.

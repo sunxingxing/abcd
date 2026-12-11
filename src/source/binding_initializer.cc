@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "binding_normalization.h"
 #include "binding_storage.h"
 #include "recovery_changes.h"

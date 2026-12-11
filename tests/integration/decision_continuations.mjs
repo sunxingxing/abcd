@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Bytecode is the engine input; the independently executed source is oracle-only.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

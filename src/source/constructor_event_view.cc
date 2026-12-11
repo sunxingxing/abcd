@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "constructor_event_view.h"
 
 #include "evaluation_aliases.h"

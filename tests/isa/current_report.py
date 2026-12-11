@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Reproduce the reviewed current-variant inventory from measured evidence."""
 import argparse
 import collections

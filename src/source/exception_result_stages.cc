@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "exception_result_stages.h"
 
 #include "evaluation_aliases.h"

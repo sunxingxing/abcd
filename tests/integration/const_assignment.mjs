@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential: assignment to a const evaluates the right-hand side, then
 // throws a realm TypeError (THROW_CONSTASSIGNMENT).
 import assert from 'node:assert/strict';

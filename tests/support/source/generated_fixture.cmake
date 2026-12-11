@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 # Emit mode runs all the producer's assertions plus source serialization. A
 # fixture shares that successful output with execution tests in this CTest run;
 # it never skips a producer based on a previous run's output.

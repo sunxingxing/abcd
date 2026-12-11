@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "flow_units.h"
 #include "flow_cycles.h"
 #include "flow_dominance.h"

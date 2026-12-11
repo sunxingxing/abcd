@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // SDK-resolved fixture OHMURLs map to source package paths.
 export function fixtureRequest(request) {
   const match = /^@normalized:N&&&([^&]+)&[^&]*$/.exec(request);

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Original/constructed JS is an oracle only. No source is passed to the engine.
 import assert from 'node:assert/strict';
 import vm from 'node:vm';

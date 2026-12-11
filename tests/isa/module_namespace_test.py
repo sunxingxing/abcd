@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """V10 namespace imports: GETMODULENAMESPACE (imm8, WIDE) -> `import * as ns`."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path

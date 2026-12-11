@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_CORPUS_MANIFEST_H_
 #define ABCD_CORPUS_MANIFEST_H_
 

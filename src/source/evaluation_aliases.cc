@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "evaluation_aliases.h"
 #include "for_of_evaluation.h"
 #include "flow_cycles.h"

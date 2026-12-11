@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Install only the digest-pinned compiler launcher on the GitHub runner."""
 import hashlib
 import io

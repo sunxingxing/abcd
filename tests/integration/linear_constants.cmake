@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 if(NOT DEFINED ABCD_OUTPUT_NAME)
   set(ABCD_OUTPUT_NAME "linear-constants.mjs")
 endif()

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../analysis/value_edits.h"
 #include "object_member_placements.h"
 #include "assignment_values.h"

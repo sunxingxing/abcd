@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_POINT_BINDING_INDEX_H_
 #define ABCD_SOURCE_POINT_BINDING_INDEX_H_
 

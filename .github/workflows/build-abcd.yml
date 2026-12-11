@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 name: Build abcd
 
 on:
@@ -6,6 +9,9 @@ on:
     paths:
       - .github/workflows/build-abcd.yml
       - CMakeLists.txt
+      - LICENSE
+      - NOTICE
+      - docs/licenses/**
       - cmake/**
       - include/**
       - references/openharmony/arkcompiler/runtime_core
@@ -106,6 +112,9 @@ jobs:
               test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.34"
               work_dir=$(mktemp -d)
               tar -xzf "/workspace/stage/$ARTIFACT.tar.gz" -C "$work_dir"
+              for entry in LICENSE NOTICE licenses/llvm-19.1.7.txt licenses/nlohmann-json-MIT.txt; do
+                test -s "$work_dir/$entry"
+              done
               "$work_dir/abcd" decompile \
                 /workspace/tests/fixtures/isa/completion_ports/ports-O0.abc \
                 -o "$work_dir/smoke-output" -j 8 --debug-artifacts
@@ -209,7 +218,12 @@ jobs:
           if ((& ./stage/bin/abcd.exe --version) -ne "abcd $revision") { throw 'Unexpected build revision' }
           & ./stage/bin/abcd.exe decompile tests/fixtures/isa/completion_ports/ports-O0.abc -o smoke-output -j 8 --debug-artifacts
           if ($LASTEXITCODE -ne 0 -or !(Test-Path smoke-output/manifest.json)) { exit 1 }
-          Compress-Archive -LiteralPath stage/bin/abcd.exe -DestinationPath stage/abcd-windows-x86.zip
+          $package = 'stage/abcd-windows-x86.zip'
+          Compress-Archive -LiteralPath stage/bin/abcd.exe,stage/LICENSE,stage/NOTICE,stage/licenses -DestinationPath $package
+          Expand-Archive -LiteralPath $package -DestinationPath unpacked
+          foreach ($entry in 'LICENSE','NOTICE','licenses/llvm-19.1.7.txt','licenses/nlohmann-json-MIT.txt') {
+            if (!(Test-Path -LiteralPath "unpacked/$entry" -PathType Leaf)) { throw "Missing $entry in release" }
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: abcd-windows-x86

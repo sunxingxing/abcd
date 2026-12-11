@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../abc/module_request_spellings.h"
 #include "concurrent_print.h"
 #include "abcd/source/module_imports.h"

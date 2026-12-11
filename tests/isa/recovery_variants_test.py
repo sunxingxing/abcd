@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Complete SDK records for wide/property/pool-literal ISA occurrences."""
 import json
 from pathlib import Path

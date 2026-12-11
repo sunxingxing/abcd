@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/loop_syntax.h"
 #include "../../../src/source/recovery_flow.h"
 #include "../../../src/source/flow_dominance.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // ABC inputs, never paired source, drive recovery. Staged indexed arrays now
 // complete; the unrelated module-contract and decision failures remain checked.
 import assert from 'node:assert/strict';

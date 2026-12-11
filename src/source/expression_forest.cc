@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "object_descriptor_file.h"
 #include "assignment_values.h"
 #include "for_in_emission.h"

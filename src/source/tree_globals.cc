@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "tree_print_trace.h"
 #include "tree_globals.h"
 #include "abcd/source/module_enclosure.h"

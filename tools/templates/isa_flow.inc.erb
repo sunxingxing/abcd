@@ -1,4 +1,5 @@
-<%# Generated switch cases from pinned runtime_core isapi.rb predicates. %>
+<%# Copyright 2026 sunxingxing
+    SPDX-License-Identifier: Apache-2.0 %><%# Generated switch cases from pinned runtime_core isapi.rb predicates. %>
 <% Panda.instructions.each do |instruction| %>
 case Opcode::k<%= instruction.opcode.upcase %>:
   return ControlTransfer::<%=

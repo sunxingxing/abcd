@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "phi_copy_checks.h"
 #include "for_in_plan.h"
 

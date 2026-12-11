@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef nonce)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/decode_cli_fixture_${nonce}")
 foreach(kind IN ITEMS method invalid-method many-invalid-methods)

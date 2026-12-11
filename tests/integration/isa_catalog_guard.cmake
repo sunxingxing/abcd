@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 # Mutate a build-directory copy only. New group titles must never silently
 # inherit another group's typed identity.
 file(MAKE_DIRECTORY "${OUTPUT_DIR}")

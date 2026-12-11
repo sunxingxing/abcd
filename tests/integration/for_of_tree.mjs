@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Syntax-only tree fixture: not engine-produced ForOfPlan/recovery acceptance.
 import assert from 'node:assert/strict';
 import {mkdtemp, rm} from 'node:fs/promises';

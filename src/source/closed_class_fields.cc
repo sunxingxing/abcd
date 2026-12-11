@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "closed_class_fields.h"
 #include "effect_order.h"
 #include "../analysis/value_flow.h"

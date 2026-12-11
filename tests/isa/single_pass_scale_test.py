@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Single-pass scope proof: shared indexes, fixed K, 200/201 and geometric N."""
 import json
 from pathlib import Path

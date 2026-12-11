@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "guarded_reads.h"
 #include "value_phi.h"
 #include "idf_scratch.h"

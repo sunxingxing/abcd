@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_FUNCTION_ABI_BUILD_H_
 #define ABCD_SOURCE_FUNCTION_ABI_BUILD_H_
 

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 const emitted = await import(pathToFileURL(process.argv[2]).href);

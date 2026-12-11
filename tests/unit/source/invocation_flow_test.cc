@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/recovery_flow.h"
 #include "analysis/ssa_fixture.h"
 using namespace abcd;using namespace abcd::source;

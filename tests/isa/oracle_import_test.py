@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Importer rejects profile transfer, stale proof artifacts and fake passes."""
 import copy
 import gzip

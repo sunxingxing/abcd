@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_TEST_LEAF_FUNCTION_CHECKS_H_
 #define ABCD_TEST_LEAF_FUNCTION_CHECKS_H_
 #include "abcd/source/created_function.h"

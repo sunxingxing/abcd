@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import assert from 'node:assert/strict';
 import {checkGroupingTokens, inferGroupingRemovals} from '../tools/grouping_tokens.mjs';
 const old = 'f(({p: "((中文))", r: /[(]/, t: `(()${x}` }));';

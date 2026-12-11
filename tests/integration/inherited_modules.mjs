@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential for unguarded local module reads in closures created by
 // phased creators (try regions, async, generator): values, live bindings
 // (module `var` writes through a closure), call order and errors.

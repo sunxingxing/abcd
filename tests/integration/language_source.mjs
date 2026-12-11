@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // LanguageSourceV1 premises (docs/design/source-recovery/language-source.md).
 // Each fixture executes like its original source under both the default
 // contract and its explicit --language-source alias.

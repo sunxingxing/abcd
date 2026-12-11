@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Paired Logger.ts is the independent specification. Only ABC goes to the
 // production CLI; the test supplies its imported module and class enclosure.
 import assert from 'node:assert/strict';

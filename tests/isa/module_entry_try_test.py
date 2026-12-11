@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Module entries with real top-level try/catch: the phased family-root route."""
 import json
 from pathlib import Path

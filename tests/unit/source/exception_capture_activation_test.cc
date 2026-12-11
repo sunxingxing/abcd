@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/capture_plan.h"
 #include "abcd/analysis/exception_locals.h"
 #include "analysis/ssa_fixture.h"

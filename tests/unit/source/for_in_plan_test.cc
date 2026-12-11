@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/phased_evaluation_check.h"
 #include "../../../src/source/for_in_plan.h"
 #include "../../../src/source/for_in_emission.h"

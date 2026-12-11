@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // The paired .ets callback is evaluation only; only the ABC enters the engine.
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';

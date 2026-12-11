@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/native_arguments.h"
 #include "../../../src/source/cell_plan.h"
 #include <cstdlib>

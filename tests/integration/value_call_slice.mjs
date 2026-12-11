@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // ABC-only call/reference trace specification. Execution remains paused.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

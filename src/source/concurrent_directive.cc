@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/source/concurrent_directive.h"
 #include "concurrent_completion.h"
 #include "concurrent_async.h"

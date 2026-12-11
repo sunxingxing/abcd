@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Real compiler evidence and exact resource boundaries, never production inputs."""
 import pathlib
 import subprocess

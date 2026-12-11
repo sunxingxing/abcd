@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_FLOW_DOMINANCE_H_
 #define ABCD_SOURCE_FLOW_DOMINANCE_H_
 #include "recovery_flow.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "joint_selection_use.h"
 #include "evaluation_plan.h"
 #include "evaluation_aliases.h"

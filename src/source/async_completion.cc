@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/source/async_completion.h"
 #include "abcd/abc/branch_encoding.h"
 #include "abcd/abc/profile_capabilities.h"

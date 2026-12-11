@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_SOURCE_FAMILY_CREATION_JSON_H_
 #define ABCD_SOURCE_FAMILY_CREATION_JSON_H_
 #include "abcd/source/family_creation_failure.h"

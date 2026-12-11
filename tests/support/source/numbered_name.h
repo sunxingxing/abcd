@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_TESTS_SUPPORT_SOURCE_NUMBERED_NAME_H_
 #define ABCD_TESTS_SUPPORT_SOURCE_NUMBERED_NAME_H_
 

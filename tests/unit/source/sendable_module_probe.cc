@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Test-only independent ABC oracle; no output syntax is trusted as metadata.
 #include "../../../src/source/sendable_metadata.h"
 #include "../../../src/source/function_file.h"

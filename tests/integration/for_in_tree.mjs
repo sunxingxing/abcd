@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Syntax/recovery-flow test only. The trees come from for_in_tree_test, not
 // ABC recovery. This is deliberately separate from the real-es2abc fixture.
 import assert from 'node:assert/strict';

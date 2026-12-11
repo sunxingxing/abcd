@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential: RHS getter/call throws, enumeration order, break.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';

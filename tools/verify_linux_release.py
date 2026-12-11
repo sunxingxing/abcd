@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Check the runtime dependencies of the staged Linux executable."""
 import re
 import subprocess

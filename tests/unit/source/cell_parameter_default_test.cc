@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/cell_parameter_default.h"
 #include "../../../src/source/default_body.h"
 #include "../../../src/source/parameter_recovery.h"

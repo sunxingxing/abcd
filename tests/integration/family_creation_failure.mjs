@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Evidence only: no class admission or source-body oracle is added by this round.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "concurrent_boundary.h"
 namespace abcd::source {
 std::variant<std::uint64_t,ConcurrentFailure> VerifyConcurrentBoundary(

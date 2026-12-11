@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 # Source target/usage checks include filesystem non-effects and exact typed errors.
 execute_process(COMMAND "${ABCD_PYTHON}" "${CMAKE_CURRENT_LIST_DIR}/source_contract_cli.py"
   "${ABCD_STRUCTURE}" "${ABCD_SEMANTIC}"

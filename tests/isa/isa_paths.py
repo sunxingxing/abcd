@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Resolve the binaries and generated files from the same ISA test build."""
 
 import os

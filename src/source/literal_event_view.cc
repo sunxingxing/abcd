@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "literal_event_view.h"
 #include "evaluation_plan.h"
 #include <algorithm>

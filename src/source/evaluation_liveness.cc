@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "evaluation_liveness.h"
 #include "edge_copy_index.h"
 #include "evaluation_aliases.h"

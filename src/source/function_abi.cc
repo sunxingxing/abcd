@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "phased_parameter_defaults.h"
 #include "function_abi.h"
 #include "rest_ownership.h"

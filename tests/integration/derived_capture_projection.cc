@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../src/source/derived_projection.h"
 #include "abcd/source/capture_preservation.h"
 #include "abcd/corpus/abc_file.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "readable_statements.h"
 #include "discarded_read.h"
 #include "original_flow.h"

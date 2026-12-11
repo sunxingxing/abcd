@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Historical script probes: emission, V9 publication gates and old-contract refusals."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import assert from 'node:assert/strict';
 import {classLayouts} from './class_reference.mjs';
 import {moduleShape,clean,profile,parameter,nodes,renameConstructorParameters} from './record_style.mjs';

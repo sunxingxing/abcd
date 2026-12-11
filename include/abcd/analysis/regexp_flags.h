@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_ANALYSIS_REGEXP_FLAGS_H_
 #define ABCD_ANALYSIS_REGEXP_FLAGS_H_
 #include <array>

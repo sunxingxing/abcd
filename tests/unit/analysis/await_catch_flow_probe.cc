@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Read-only test boundary for original methods with an async reject wrapper.
 #include "abcd/abc/metadata_index.h"
 #include "abcd/corpus/abc_file.h"

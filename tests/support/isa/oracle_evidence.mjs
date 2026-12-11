@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Test-only evidence transaction, invoked after the suite's Node assertions.
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';

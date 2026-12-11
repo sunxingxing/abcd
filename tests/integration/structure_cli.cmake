@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 string(RANDOM LENGTH 12 token)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/structure-${token}")
 execute_process(COMMAND "${ABCD_FIXTURE}" "${root}/input" --module-record RESULT_VARIABLE status)

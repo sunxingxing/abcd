@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 # Value-tree route CLI regression specification (corrections R1/R5/R6).
 # It requires:
 #   - prohibited, removed (legacy) and duplicate/conflicting option

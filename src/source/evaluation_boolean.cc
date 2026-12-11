@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "evaluation_plan.h"
 #include "../analysis/register_value_rule.h"
 #include "../analysis/value_flow.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "private_class_receiver.h"
 #include "../analysis/value_phi.h"
 #include "effect_order.h"

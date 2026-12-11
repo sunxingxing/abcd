@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Private literal prototype mutations, distinct from spread/data definitions."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path

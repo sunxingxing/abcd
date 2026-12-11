@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """OLD/NEW grouping acceptance. Sequential compilers; no register/CFG normalization.
 Usage: grouping_bytecode.py --old OLD_DIR --new NEW_DIR --out SCRATCH_DIR
 Directories contain cohort subdirectories (or are one record-export directory).

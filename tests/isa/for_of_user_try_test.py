@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """for-of bodies with nested user try statements, with a Node oracle."""
 import json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path

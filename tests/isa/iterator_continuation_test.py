@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Iterator exhaustion continuation placement, independently checked by Node."""
 import json
 from pathlib import Path

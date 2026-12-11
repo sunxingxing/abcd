@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 # This is a separate execution configuration, not a reduced test selection.
 # Keep Debug symbols and assertions; never use Release/NDEBUG to speed a gate.
 if(ABCD_SOURCE_REGRESSION)

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "flow_definitions.h"
 #include "flow_definition_index.h"
 #include "recovery_scratch.h"

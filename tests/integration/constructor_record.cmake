@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 string(RANDOM LENGTH 12 token)
 set(output "${CMAKE_CURRENT_BINARY_DIR}/constructor-record-${token}")
 execute_process(

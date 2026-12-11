@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../support/source/numbered_name.h"
 #include "../../../src/source/logical_regions.h"
 #include "../../../src/source/literal_arm_view.h"

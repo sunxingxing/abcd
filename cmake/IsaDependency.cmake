@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 # Pinned OpenHarmony-v7.0-Release runtime_core ISA generator inputs.
 set(ABCD_ISA_ROOT
     "${CMAKE_SOURCE_DIR}/../arkruntime/arkcompiler/runtime_core/isa"

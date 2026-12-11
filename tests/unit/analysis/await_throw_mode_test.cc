@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/await_region.h"
 #include "abcd/analysis/coroutine.h"
 #include "analysis/ssa_fixture.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "sendable_metadata.h"
 #include "abcd/abc/pool_reference.h"
 #include "abcd/abc/string_entity.h"

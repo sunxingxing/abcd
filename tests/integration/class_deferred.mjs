@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // External class-root demands must be returned before freezing the creator.
 // JS is an independent oracle, never an engine input. Compare exception class
 // and observable traces, not message/stack or Ark VM execution.

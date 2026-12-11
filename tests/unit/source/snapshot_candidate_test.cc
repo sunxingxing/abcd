@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/logical_evaluation.h"
 #include "../../../src/source/evaluation_failure_json.h"
 #include "../../support/analysis/ssa_fixture.h"

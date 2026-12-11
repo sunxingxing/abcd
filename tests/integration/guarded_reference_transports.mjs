@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Real compiler fixture -> engine output, with an independently executed oracle.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

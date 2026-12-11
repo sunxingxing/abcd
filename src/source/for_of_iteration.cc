@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "for_of_iteration.h"
 #include "for_of_derivation.h"
 #include "exception_topology.h"

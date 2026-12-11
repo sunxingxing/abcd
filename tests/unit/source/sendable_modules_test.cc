@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/creator_classes.h"
 #include "../../../src/source/sendable_types.h"
 #include "../../../src/source/sendable_class.h"

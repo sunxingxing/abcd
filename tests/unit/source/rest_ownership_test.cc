@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/rest_ownership.h"
 #include "../../../src/source/function_values.h"
 #include "../../../src/analysis/phased_value_import.h"

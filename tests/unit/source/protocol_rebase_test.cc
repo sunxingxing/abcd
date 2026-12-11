@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/protocol_rebase.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include <bit>

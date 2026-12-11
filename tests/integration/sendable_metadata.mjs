@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Metadata/diagnostic consistency: old contracts refuse; V3 publishes verified classes/shared modules.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

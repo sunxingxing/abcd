@@ -1,3 +1,6 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Exercise the public export modes on the same SDK-compiled module."""
 import json
 import os

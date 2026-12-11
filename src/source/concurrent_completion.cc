@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "concurrent_completion.h"
 #include "../analysis/value_phi.h"
 #include <algorithm>

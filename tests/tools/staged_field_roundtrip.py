@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """Staged-field/captured-loop SDK evidence; retain unnormalized per-method differences.
 
 This compares the independent fixture source with engine output, using the

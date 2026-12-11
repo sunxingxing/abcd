@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
 """SDK emitter boundaries and native source checks for recovered class keys."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path

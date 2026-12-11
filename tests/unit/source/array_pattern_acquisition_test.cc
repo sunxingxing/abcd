@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/array_pattern_normalize.h"
 #include "../../../src/source/array_pattern_surface.h"
 #include "../../../src/source/module_aliases.h"

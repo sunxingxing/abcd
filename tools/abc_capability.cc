@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Capability report over abc_structure --value-source exports (S2).
 //
 // usage: abc_capability EXPORT_DIR... | abc_capability --list FILE

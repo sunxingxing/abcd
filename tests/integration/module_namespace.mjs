@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Observes one namespace-import module in a fresh process and prints a trace.
 // Original and emitted modules each run in their own process: the imported
 // data: modules are shared per process, so mutation must not leak between them.

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential oracle for constructed deprecated instruction forms. Both
 // modules export `f`; results (settled, for promises), thrown errors and
 // observable effects (conversions, getters, callee receiver and arguments,

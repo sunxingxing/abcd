@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Symmetric, test-only per-method wrappers for grouping_bytecode.py. Preserve
 // every body/signature token; give both methods the same record/export identity.
 import assert from 'node:assert/strict';

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Test-only boundary: examine original ABC metadata, not printed source.
 #include "../../../src/source/sendable_metadata.h"
 #include "../../../src/source/sendable_failure_json.h"

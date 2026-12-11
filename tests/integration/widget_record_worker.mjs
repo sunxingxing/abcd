@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import {readFileSync} from 'node:fs';
 import {verifyWidgetRecordBatch} from './widget_record_state.mjs';
 

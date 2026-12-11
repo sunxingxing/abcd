@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/analysis/private_property.h"
 #include "abcd/analysis/environment_layout_projection.h"
 #include "abcd/analysis/environment_renewal.h"

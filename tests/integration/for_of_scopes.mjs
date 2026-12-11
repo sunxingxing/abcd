@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Differential for for-of bodies whose per-iteration environment is protected
 // by a cleanup handler, and for sequential loops: values, order, deferred
 // closure captures (fresh binding per iteration), body/getter/iterator throws

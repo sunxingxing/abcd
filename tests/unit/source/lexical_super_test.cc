@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/lexical_super.h"
 #include "../../../src/source/class_tree.h"
 #include "../../../src/source/original_flow.h"

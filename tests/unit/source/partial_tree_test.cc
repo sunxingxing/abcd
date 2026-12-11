@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "abcd/source/tree_printer.h"
 #include "../../../src/source/tree_structure.h"
 #include "../../../src/source/family_print.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/concurrent_async.h"
 #include "../../../src/source/concurrent_tree.h"
 #include "../../../src/source/family_file.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Unpublished production draft rendered through the direct AST test printer.
 // No ConstructedFunction/VerifiedFunction/source receipt is manufactured.
 import assert from 'node:assert/strict';

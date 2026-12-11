@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 // Source-language oracle, not Ark runtime equivalence; see fixture README.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

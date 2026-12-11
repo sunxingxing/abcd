@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 const outputs=execFileSync(process.argv[2],{encoding:'utf8'}).trim().split('\n').map(JSON.parse);

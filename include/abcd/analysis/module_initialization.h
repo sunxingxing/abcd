@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef ABCD_ANALYSIS_MODULE_INITIALIZATION_H_
 #define ABCD_ANALYSIS_MODULE_INITIALIZATION_H_
 #include "abcd/analysis/module_slot_set.h"

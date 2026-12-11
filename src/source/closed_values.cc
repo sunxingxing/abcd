@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "closed_values.h"
 #include "evaluation_plan.h"
 #include "../analysis/register_value_rule.h"

@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "prepared_family.h"
 #include "parameter_names.h"
 #include "abcd/source/module_enclosure.h"

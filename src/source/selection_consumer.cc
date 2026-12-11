@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "selection_consumer.h"
 #include "assignment_values.h"
 #include "reference_arguments.h"

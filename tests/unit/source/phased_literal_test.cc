@@ -1,3 +1,6 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
 #include "../../../src/source/literal_arm_view.h"
 #include "../../../src/source/literal_event_view.h"
 #include "../../../src/source/literal_reference_view.h"
