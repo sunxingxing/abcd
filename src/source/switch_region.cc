@@ -746,7 +746,12 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
                      ControlCompletion::kOrdinary, ControlPrefixPlacement::kExcluded};
       v.arcs[continuation++] = {{id}, {follow.value}, FlowEdgeKind::kFallthrough, 0};
     } else {
-      v.nodes[id] = {{continuation}, 0, ControlTermination::kAbrupt};
+      // A fall-through port has no emitted statement. Its enclosing arm
+      // must reach the end of the case before control can enter the next
+      // case. Do not structure it like a return or explicit break.
+      const auto completion = port.kind == SwitchPortKind::kFallThrough
+          ? ControlTermination::kNormal : ControlTermination::kAbrupt;
+      v.nodes[id] = {{continuation}, 0, completion};
     }
   }
   // Forest entries are selected by reachability once. An already reachable

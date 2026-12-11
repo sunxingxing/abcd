@@ -16,7 +16,18 @@ const dispatch = `switch (mode) {
 }`;
 const optional = '"prefix " + input.key?.name + "!"';
 const nestedOptional = '"prefix " + input.key?.name?.detail + "!"';
+const withFallthrough = arm => `switch (mode) {
+  case 0: hooks.first(); break;
+  case 1: ${arm}
+  case 2: hooks.third(); break;
+  default: hooks.second();
+}
+return hooks.finish(input.tag);`;
 const cases = {
+  optionalWithinFallthrough: withFallthrough('hooks.notify?.();'),
+  optionalConditionalFallthrough: withFallthrough('if (input.pick) hooks.notify?.(input.tag);'),
+  optionalExitFromCase: withFallthrough('hooks.notify?.(); if (input.pick) break;'),
+  conditionalFallthrough: withFallthrough('if (input.pick) hooks.first();'),
   nullish: `${dispatch} return hooks.finish(input.key ?? input.fallback);`,
   separateSwitch: `${dispatch}
     switch (input.tag) {
@@ -55,6 +66,14 @@ function observe(module, mode, tag, value, fail) {
       assert.equal(this, hooks);
       tick(name);
     };
+  Object.defineProperty(hooks, 'notify', {get() {
+    tick('lookup notify');
+    if (value === null || value === undefined) return value;
+    return function (...args) {
+      assert.equal(this, hooks);
+      tick('notify', args);
+    };
+  }});
   Object.defineProperty(hooks, 'finish', {
     configurable: true,
     get() {
@@ -127,8 +146,10 @@ try {
           ...(nested ? ['innerMissing', 'innerNull'] : [])]) for (const fail of
           ['', 'first', 'second', 'third', 'lookup finish', 'key', 'fallback', 'call original finish',
             'tag', ...(optionalCase ? ['name', 'convert'] : []), ...(nested ? ['detail'] : []),
-            ...(name === 'distinctValues' ? ['null value'] : [])]) {
-          assert.deepEqual(observe(actual, mode, tag, value, fail), observe(original, mode, tag, value, fail));
+            ...(name === 'distinctValues' ? ['null value'] : []),
+            ...(name.endsWith('Fallthrough') || name === 'optionalExitFromCase' ? ['pick', 'lookup notify', 'notify'] : [])]) {
+          assert.deepEqual(observe(actual, mode, tag, value, fail), observe(original, mode, tag, value, fail),
+            `${name}/O${level}/${mode}/${tag}/${value}/${fail}`);
           ++scenarios;
           if (optionalCase) ++optionalScenarios;
         }
