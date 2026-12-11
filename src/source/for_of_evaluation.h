@@ -5,6 +5,10 @@
 #define ABCD_SOURCE_FOR_OF_EVALUATION_H_
 #include "evaluation_plan.h"
 namespace abcd::source {
+// Populate retained phi sources after ownership and binding classification,
+// before scheduling parallel copies. The graph and plan must be paired.
+[[nodiscard]] std::variant<std::uint64_t, ForOfIterationFailure> IndexForOfCopySources(
+    const analysis::ValueProgram&, ForOfEvaluationPlan&, analysis::SemanticBudget = {});
 EvaluationFailure ForOfEvaluationFailure(const analysis::ValueProgram&,ForOfIterationFailure,const CompletionPorts* = nullptr);
 std::optional<EvaluationFailure> BuildForOfEvaluation(const analysis::ValueProgram&,
     const ForOfEvaluationInput&, EvaluationPlan&, analysis::SemanticBudget&,

@@ -1405,6 +1405,43 @@ void MixedPlacements() {
   auto wrong = copies; wrong.flow = PhiFlow::kNormal;
   test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph, wrong)) == PhiCopyError::kFlow);
 }
+void SharedTransportChains() {
+  constexpr auto language = ValueKinds::Language();
+  constexpr auto none = LanguageEffect::kNone;
+  for (const auto count : {200U, 201U, 402U, 804U}) {
+    ValueProgram graph;
+    graph.values.push_back({PhiDefinition{{0}}, language, {}});
+    for (std::uint32_t i = 0; i < count; ++i) {
+      graph.values.push_back({OpResult{{i}, WorkBlockId{i + 1}}, language, {}});
+      graph.ops.push_back({ValueCopy{}, {i}, 0, {i}, 1, ValueId{i + 1}, none, none,
+          ExceptionalCompletion::kImpossible, {i}});
+      Append(graph, {OpId{i}, OperandRole::kInput, ReadPurpose::kOperand, ValueId{i}});
+    }
+    for (std::uint32_t i = 0; i < count; ++i) {
+      graph.values.push_back({PhiDefinition{{count + 1}}, language, {}});
+      Append(graph, {ValueId{count + 1 + i}, OperandRole::kPhiInput, ReadPurpose::kOperand,
+          ValueId{count - i}, IncomingKey{EdgeId{0}}});
+    }
+    ForOfEvaluationPlan plan;
+    plan.operations.resize(graph.ops.size());
+    plan.uses.resize(graph.uses.size());
+    plan.values.resize(graph.values.size());
+    plan.bindings.resize(graph.values.size());
+    const auto check = [&](std::optional<UseId> source) {
+      const auto work = std::get<std::uint64_t>(IndexForOfCopySources(graph, plan));
+      test::Check(work <= graph.uses.size() * 2 + graph.values.size() + graph.ops.size() * 2);
+      for (std::uint32_t i = count; i < graph.uses.size(); ++i)
+        test::Check(plan.uses[i].transport_source == source);
+    };
+    plan.operations[0] = ForOfMember{IteratorProtocolId{0}, ForOfRole::kClose};
+    check(UseId{0});
+    plan.bindings[1] = IteratorProtocolId{0};
+    check({});
+    plan.bindings[1].reset();
+    plan.operations[0].reset();
+    check({});
+  }
+}
 void ProjectedLoopCopies() {
   using enum abc::Opcode;
   const auto op=[](abc::Opcode code){return static_cast<std::uint8_t>(code);};
@@ -1430,26 +1467,32 @@ void ProjectedLoopCopies() {
   const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,work));
   const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values));
   const auto graph=std::get<ValueProgram>(ImportPhasedValues({flow,ssa,env,values,proof,frame}));
-  std::vector<ForOfUseDisposition> coverage(graph.uses.size());
-  unsigned projected=0;
-  for(std::size_t i=0;i<graph.uses.size();++i) {
-    const auto& use=graph.uses[i];
-    if(use.role!=OperandRole::kPhiInput)continue;
-    auto operand=use.operand;
-    while(const auto* value=std::get_if<ValueId>(&operand)) {
-      const auto* result=std::get_if<OpResult>(&graph.values[value->value].origin);
-      if(!result)break;
-      const auto& copy=graph.ops[result->op.value];
-      const auto pc=graph.origins[copy.origin.value].pc.value;
-      if(pc<8 || pc>=14)break;
-      test::Check(std::holds_alternative<ValueCopy>(copy.operation));
-      coverage[i].transport_source=copy.first_use;
-      operand=graph.uses[copy.first_use.value].operand;
-    }
-    projected+=coverage[i].transport_source.has_value();
-  }
-  test::Check(projected==2);
   const auto raw=std::get<PhiCopies>(BuildPhasedPhiCopies(graph));
+  const auto project = [&](bool saved, bool relay) {
+    ForOfEvaluationPlan plan;
+    plan.operations.resize(graph.ops.size());
+    plan.uses.resize(graph.uses.size());
+    plan.values.resize(graph.values.size());
+    plan.bindings.resize(graph.values.size());
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      const auto& copy = graph.ops[i];
+      const auto pc = graph.origins[copy.origin.value].pc.value;
+      if (pc < 8 || pc >= 14 || (saved && pc == 8) || (relay && pc == 12)) continue;
+      test::Check(std::holds_alternative<ValueCopy>(copy.operation));
+      plan.operations[i] = ForOfMember{IteratorProtocolId{0}, ForOfRole::kForwarded};
+    }
+    test::Check(std::holds_alternative<std::uint64_t>(IndexForOfCopySources(graph, plan)));
+    return plan.uses;
+  };
+  const auto coverage = project(false, false);
+  test::Check(std::ranges::count_if(coverage, [](const auto& use) { return use.transport_source.has_value(); }) == 2);
+  // An ordinary alias after a forwarded move still reads the old phi.
+  // An ordinary snapshot before it already saved that value independently.
+  test::Check(project(false, true) == coverage);
+  const auto saved = project(true, false);
+  test::Check(saved != coverage);
+  const auto retained = std::get<PhiCopies>(BuildPhasedPhiCopies(graph, {}, PhiDomain::kLanguage, nullptr, saved));
+  for (const auto& bundle : retained.bundles) test::Check(bundle.schedule.temporaries == 0);
   const auto source=std::get<PhiCopies>(BuildPhasedPhiCopies(graph,{},PhiDomain::kLanguage,nullptr,coverage));
   test::Check(source.inputs==raw.inputs && source.bundles.size()==raw.bundles.size());
   std::size_t cycles=0;
@@ -1679,6 +1722,7 @@ int main(int argc, char** argv) {
   }
   MixedPlacements();
   FieldStaging();
+  SharedTransportChains();
   ProjectedLoopCopies();
   CatchCarriesCurrentLoopValue();
   NativePhiAliases();

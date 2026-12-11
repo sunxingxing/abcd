@@ -412,12 +412,12 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     p.uses[u].protocol=member.protocol;
   }
 }
-std::optional<UseId> CloseCopySource(const ValueProgram& graph,
+std::optional<UseId> TransportInput(const ValueProgram& graph,
     const ForOfEvaluationPlan& plan, ValueId value) {
   if (plan.values[value.value] || plan.bindings[value.value] ||
       !graph.values[value.value].domain.IsLanguage()) return {};
   const auto* origin = std::get_if<OpResult>(&graph.values[value.value].origin);
-  if (!origin || !plan.operations[origin->op.value]) return {};
+  if (!origin) return {};
   const auto& op = graph.ops[origin->op.value];
   if (op.life != ValueLife::kLive || op.result != value || op.use_count != 1 ||
       !std::holds_alternative<ValueCopy>(op.operation) || !CanErasePureOp(op)) return {};
@@ -429,9 +429,10 @@ std::optional<UseId> CloseCopySource(const ValueProgram& graph,
           graph.values[from->value].domain.Join(graph.values[value.value].domain) != graph.values[value.value].domain)) return {};
   return op.first_use;
 }
-void IndexCloseCopySources(const ValueProgram& graph, const ForOfEvaluationInput& source,
+void IndexImplicitClose(const ValueProgram& graph, const ForOfEvaluationInput& source,
     ForOfEvaluationPlan& plan, Quota& quota) {
   const auto& regions = source.ownership.Summary().regions;
+  if (regions.empty()) return;
   constexpr std::uint8_t kCloseMember = 1U << kMaxNormalSuccessors;
   std::pmr::vector<std::uint8_t> close(source.input.flow.nodes.size(), 0, &quota.memory);
   quota.Step(close.size());
@@ -441,8 +442,7 @@ void IndexCloseCopySources(const ValueProgram& graph, const ForOfEvaluationInput
   // A normal edge retained by the source control can store the entry phi
   // before the native close. Only copies without that placement are private
   // to the close. Reuse the raw-node flags to mark the retained successors.
-  const auto arcs = regions.empty() ? std::span<const ControlArc>{} : std::span{source.control.arcs};
-  for (const auto& arc : arcs) {
+  for (const auto& arc : source.control.arcs) {
     quota.Step();
     if (!arc.edge) continue;
     quota.Require(arc.edge->value < graph.edges.size());
@@ -456,8 +456,6 @@ void IndexCloseCopySources(const ValueProgram& graph, const ForOfEvaluationInput
     if (!(close[from.value] & kCloseMember) && (close[to.value] & kCloseMember))
       close[from.value] |= 1U << edge.successor;
   }
-  std::pmr::vector<std::optional<UseId>> resolved(&quota.memory);
-  std::pmr::vector<ValueId> path(&quota.memory);
   for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
     quota.Step();
     const auto& use = graph.uses[i];
@@ -481,36 +479,74 @@ void IndexCloseCopySources(const ValueProgram& graph, const ForOfEvaluationInput
         }
       }
     }
-    if (plan.uses[i].protocol) continue;
+  }
+}
+}  // namespace
+std::variant<std::uint64_t, ForOfIterationFailure> IndexForOfCopySources(
+    const ValueProgram& graph, ForOfEvaluationPlan& plan, SemanticBudget budget) try {
+  Quota quota(budget);
+  quota.Require(plan.uses.size() == graph.uses.size() && plan.operations.size() == graph.ops.size() &&
+      plan.bindings.size() == graph.values.size() && plan.values.size() == graph.values.size());
+  struct Resolution {
+    std::optional<UseId> source;
+    bool checked = false;
+  };
+  std::pmr::vector<Resolution> resolved(&quota.memory);
+  std::pmr::vector<ValueId> path(&quota.memory);
+  for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
+    quota.Step();
+    const auto& use = graph.uses[i];
+    plan.uses[i].transport_source.reset();
+    if (use.life != ValueLife::kLive || use.role != OperandRole::kPhiInput || plan.uses[i].protocol) continue;
     const auto* value = std::get_if<ValueId>(&use.operand);
     if (!value) continue;
-    auto input = CloseCopySource(graph, plan, *value);
+    auto input = TransportInput(graph, plan, *value);
     if (!input) continue;
     if (resolved.empty()) { quota.Step(graph.values.size()); resolved.resize(graph.values.size()); }
-    path.clear();
     auto cursor = *value;
-    // The graph certifies availability at every original operand use. Follow
-    // only these copy definitions, leaving phis and source bindings as roots.
-    // Memoize shared suffixes so each copied value is resolved once.
+    // Evaluation can alias ordinary register moves after an erased event.
+    // Expose the same source before parallel scheduling, including cycles.
+    // Cache misses too: many phi inputs can share an ordinary copy chain.
+    std::optional<UseId> source;
     for (;;) {
       quota.Step();
-      if (resolved[cursor.value]) { input = resolved[cursor.value]; break; }
+      if (resolved[cursor.value].checked) { source = resolved[cursor.value].source; break; }
       quota.Require(path.size() < graph.values.size());
       path.push_back(cursor);
       const auto* next = std::get_if<ValueId>(&graph.uses[input->value].operand);
       if (!next) break;
-      const auto next_source = CloseCopySource(graph, plan, *next);
+      const auto next_source = TransportInput(graph, plan, *next);
       if (!next_source) break;
       cursor = *next;
       input = next_source;
     }
+    // Stop at the input of the earliest erased move. An ordinary snapshot
+    // before it may hold a mutable phi or a handler-local exception.
+    while (!path.empty()) {
+      quota.Step();
+      const auto copy = path.back();
+      path.pop_back();
+      const auto op = std::get<OpResult>(graph.values[copy.value].origin).op;
+      if (!source && plan.operations[op.value]) source = graph.ops[op.value].first_use;
+      resolved[copy.value] = {source, true};
+    }
+    if (!source) continue;
     // A private alias can only supply a retained copy through ordinary storage.
-    if (const auto* root = std::get_if<ValueId>(&graph.uses[input->value].operand))
-      quota.Require(!plan.values[root->value] || !plan.values[plan.identity.canonical[root->value].value]);
-    for (const auto copy : path) { quota.Step(); resolved[copy.value] = input; }
-    plan.uses[i].transport_source = input;
+    if (const auto* root = std::get_if<ValueId>(&graph.uses[source->value].operand);
+        root && plan.values[root->value]) {
+      quota.Require(root->value < plan.identity.canonical.size());
+      const auto anchor = plan.identity.canonical[root->value];
+      quota.Require(anchor.value < plan.values.size() && !plan.values[anchor.value]);
+    }
+    plan.uses[i].transport_source = source;
   }
-}
+  return quota.initial - quota.left;
+} catch (const ForOfIterationFailure& failure) {
+  return failure;
+} catch (const std::bad_alloc&) {
+  return ForOfIterationFailure{Error::kResourceLimit};
+} catch (const std::length_error&) {
+  return ForOfIterationFailure{Error::kResourceLimit};
 }
 std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan(
     const ValueProgram& g,const ForOfEvaluationInput& i,SemanticBudget budget) {
@@ -537,7 +573,10 @@ std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan
       auto& owner=p.bindings[definition.value.value];
       q.Require(!owner || *owner==definition.protocol);owner=definition.protocol;
     }
-    IndexCloseCopySources(g,i,p,q);
+    IndexImplicitClose(g,i,p,q);
+    const auto copies = IndexForOfCopySources(g, p, q.Remaining());
+    if (const auto* failure = std::get_if<ForOfIterationFailure>(&copies)) return *failure;
+    q.Step(std::get<std::uint64_t>(copies));
     p.allocated_bytes=p.identity.allocated_bytes+p.iteration.allocated_bytes+p.events.allocated_bytes+(p.operations.capacity()+p.values.capacity())*sizeof(std::optional<ForOfMember>)+p.uses.capacity()*sizeof(ForOfUseDisposition)+p.bindings.capacity()*sizeof(std::optional<IteratorProtocolId>)+p.outputs.capacity()*sizeof(ForOfNativeOutput)+p.yield_returns.capacity()*sizeof(ForOfYieldReturn);p.work=q.initial-q.left;return p;
   }catch(const ForOfIterationFailure& f){return f;}catch(const std::bad_alloc&){return ForOfIterationFailure{Error::kResourceLimit};}catch(const std::length_error&){return ForOfIterationFailure{Error::kResourceLimit};}
 }
