@@ -150,7 +150,7 @@ void GuardedCloseInputs(GuardTransport variant, unsigned copies = 1) {
     if (copies_value) Check(steps < 200 * copies + 100);
   }
 }
-enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,kCopyDone,kInitializeDone,kCopyState,kObserveCopiedState,kBackedgeGuard };
+enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,kCopyDone,kInitializeDone,kCopyState,kObserveCopiedState,kBackedgeGuard,kSpillReturn,kExposeState };
 enum class ConstantClose { kNone, kExecutes, kExecutesInverted, kBypasses };
 void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,bool nested=false,unsigned register_shift=0,unsigned copies=0,ConstantClose constant_close=ConstantClose::kNone) {
   auto body=std::get<abc::MethodBody>(abc::DecodeMethodBody(file.file,file.header.profile,*method.code));
@@ -214,6 +214,36 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     jump.decoded.operands[0].raw_bits=static_cast<std::uint32_t>(*jump.decoded.branch_delta);
     body.instructions.push_back(jump);
   }
+  const auto insert = [&](unsigned at, std::vector<abc::BodyInstruction> inserted) {
+    auto next=at;
+    for(auto& i:inserted){i.offset.value=next;next+=i.decoded.size;}
+    const auto shift=[&](std::uint32_t pc){return pc>=at?pc+next-at:pc;};
+    for(auto& i:body.instructions) {
+      i.offset.value=shift(i.offset.value);
+      if(i.branch_target){i.branch_target->value=shift(i.branch_target->value);i.decoded.branch_delta=std::int64_t(i.branch_target->value)-i.offset.value;}
+    }
+    for(auto& t:body.tries){const auto end=shift(t.offset.value+t.length);t.offset.value=shift(t.offset.value);t.length=end-t.offset.value;}
+    for(auto& h:body.handlers){const auto end=shift(h.offset.value+h.length);h.offset.value=shift(h.offset.value);h.length=end-h.offset.value;}
+    const auto pos=std::lower_bound(body.instructions.begin(),body.instructions.end(),at,[](const auto& i,unsigned pc){return i.offset.value<pc;});
+    body.instructions.insert(pos,inserted.begin(),inserted.end());
+  };
+  const bool spill = mutation == Mutation::kSpillReturn || mutation == Mutation::kExposeState;
+  if (spill) {
+    // In ordinary(), compute a true return value before the close. Test
+    // the flag through a temporary, then reuse that slot for a return copy.
+    using Op = abc::Opcode;
+    const auto op = [](Op code) { return static_cast<std::uint8_t>(code); };
+    constexpr std::uint8_t temp = 0, flag = 7, payload = 13;
+    for (auto& i : body.instructions) {
+      if (i.offset.value == 178 || (i.offset.value == 246 && mutation == Mutation::kExposeState)) {
+        Check(i.decoded.opcode == Op::kLDA_V8);
+        i.decoded.operands[0].raw_bits = i.offset.value == 178 ? temp : flag;
+      }
+    }
+    insert(194, test::Body({op(Op::kMOV_V8_V8), temp, payload}).instructions);
+    insert(178, test::Body({op(Op::kLDTRUE), op(Op::kSTA_V8), payload,
+                            op(Op::kMOV_V8_V8), temp, flag}).instructions);
+  }
   if(mutation==Mutation::kReset || copy_state) {
     const unsigned at=method.offset.value==423?103:94;
     auto inserted=mutation==Mutation::kReset?test::Body({0x03,0x61,0x07}).instructions:
@@ -238,17 +268,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
         source=target;
       }
     }
-    auto next=at;
-    for(auto& i:inserted){i.offset.value=next;next+=i.decoded.size;}
-    const auto shift=[&](std::uint32_t pc){return pc>=at?pc+next-at:pc;};
-    for(auto& i:body.instructions) {
-      i.offset.value=shift(i.offset.value);
-      if(i.branch_target){i.branch_target->value=shift(i.branch_target->value);i.decoded.branch_delta=std::int64_t(i.branch_target->value)-i.offset.value;}
-    }
-    for(auto& t:body.tries){const auto end=shift(t.offset.value+t.length);t.offset.value=shift(t.offset.value);t.length=end-t.offset.value;}
-    for(auto& h:body.handlers){const auto end=shift(h.offset.value+h.length);h.offset.value=shift(h.offset.value);h.length=end-h.offset.value;}
-    const auto pos=std::lower_bound(body.instructions.begin(),body.instructions.end(),at,[](const auto& i,unsigned pc){return i.offset.value<pc;});
-    body.instructions.insert(pos,inserted.begin(),inserted.end());
+    insert(at, std::move(inserted));
   }
   if(mutation!=Mutation::kNone)for(auto& i:body.instructions) {
     if(mutation==Mutation::kBackedgeGuard && i.offset.value==92) {
@@ -333,11 +353,12 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     return;
   }
   if(mutation!=Mutation::kNone && mutation!=Mutation::kRegisters && mutation!=Mutation::kSplitDone &&
-      mutation!=Mutation::kCopyDone && mutation!=Mutation::kInitializeDone && mutation!=Mutation::kCopyState) {
+      mutation!=Mutation::kCopyDone && mutation!=Mutation::kInitializeDone && mutation!=Mutation::kCopyState &&
+      mutation!=Mutation::kSpillReturn) {
     Check(std::holds_alternative<CloseEntryFailure>(result));
     const auto kind=std::get<CloseEntryFailure>(result).kind;
     switch(mutation) {
-      case Mutation::kInitiallyClosed:case Mutation::kReset:case Mutation::kObserveCopiedState:
+      case Mutation::kInitiallyClosed:case Mutation::kReset:case Mutation::kObserveCopiedState:case Mutation::kExposeState:
         Check(kind==CloseEntryError::kGuard);break;
       case Mutation::kReceiver:Check(kind==CloseEntryError::kAcquisition);break;
       case Mutation::kInvertedDone:Check(kind==CloseEntryError::kExternalEntry);break;
@@ -347,7 +368,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
         Check(std::get<CloseEntryFailure>(result).node==Node(flow,39+padding,ExceptionPhase::kBefore));
         break;
       case Mutation::kNone:case Mutation::kRegisters:case Mutation::kSplitDone:case Mutation::kCopyDone:
-      case Mutation::kInitializeDone:case Mutation::kCopyState:Check(false);break;
+      case Mutation::kInitializeDone:case Mutation::kCopyState:case Mutation::kSpillReturn:Check(false);break;
     }
     return;
   }
@@ -359,6 +380,23 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   const auto& derived=std::get<CloseEntries>(result);
   Check(nested?derived.closes.size()>=4:derived.closes.size()==(method.offset.value==423?3:1));
   Check(std::holds_alternative<std::uint64_t>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,derived)));
+  if (mutation == Mutation::kSpillReturn) {
+    const auto& close = derived.closes.at(1);
+    Check(close.state_write == Node(flow, 192 + padding, ExceptionPhase::kCommit));
+    Check(close.entries.size() == 1);
+    const auto& pending = close.entries.front().entry.pending;
+    Check(pending.kind == PendingCompletionKind::kReturn);
+    Check(pending.payload == CompletionPayload{*ssa.Write(Node(flow, 178 + padding, ExceptionPhase::kCommit))});
+    const auto summary = AnalyzeCloseCompletion(body, file.header.profile, graph, input, regions,
+        keys, scan, {}, SourceContract::kLanguageSourceV4);
+    const auto& completion = std::get<CloseCompletionSummary>(summary);
+    Check(completion.entries.at(1).obligations[static_cast<unsigned>(CloseObligation::kPriority)].state ==
+          CloseProofState::kVerified);
+    auto forged = derived;
+    forged.closes[1].state_write = Node(flow, 200 + padding, ExceptionPhase::kCommit);
+    Check(std::holds_alternative<CloseEntryFailure>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,forged)));
+    return;
+  }
   if(mutation==Mutation::kCopyState) {
     const auto expected=method.offset.value==423?PendingCompletionKind::kBreak:PendingCompletionKind::kThrow;
     const auto at=method.offset.value==423?103u:94u;
@@ -530,6 +568,9 @@ int main(int argc,char** argv) {
     Method({*file,header,index},method,0,Mutation::kObserveCopiedState,false,1,2);
     for(auto mutation:{Mutation::kInitiallyClosed,Mutation::kReset,Mutation::kReceiver,Mutation::kInvertedDone,Mutation::kCycleExit})Method({*file,header,index},method,0,mutation);
     if(method.offset.value==423) {
+      Method({*file,header,index},method,0,Mutation::kSpillReturn);
+      Method({*file,header,index},method,201,Mutation::kSpillReturn,false,1);
+      Method({*file,header,index},method,0,Mutation::kExposeState);
       Method({*file,header,index},method,0,Mutation::kNone,false,0,0,ConstantClose::kExecutes);
       for (unsigned n : {200, 201, 400, 800})
         Method({*file,header,index},method,n,Mutation::kNone,false,1,0,ConstantClose::kExecutes);

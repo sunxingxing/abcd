@@ -719,13 +719,22 @@ class Derivation {
   }
   std::uint32_t Stamp() {q_.Require(generation_!=UINT32_MAX,CloseEntryError::kResourceLimit);return ++generation_;}
   Guard GuardFor(ExceptionNodeId read) {
-    auto guard=DiscoverGuard(read);
-    // A close nested under another close's handler sees that close's `true`
-    // store first; the test actually guarding this read is the nearer branch.
-    if(const auto nearer=ElidedGuard(read);nearer && nearer->predicate!=guard.predicate && Dominates(guard.predicate,nearer->predicate)) {
-      guards_[read.value]=*nearer;return *nearer;
+    const auto guard=DiscoverGuard(read);
+    const auto nearer=ElidedGuard(read);
+    if(!nearer)return guard;
+    if(nearer->predicate!=guard.predicate) {
+      // A nested handler may see the outer close's store before its own test.
+      if(!Dominates(guard.predicate,nearer->predicate))return guard;
+    } else {
+      // A pending result can reuse a tested slot. If its literal predates
+      // the test, prefer the literal written on the executing arm. Preserve
+      // transfers of a flag actually produced there (see GuardLiteral).
+      if(!guard.write || !nearer->write || guard.write==nearer->write)return guard;
+      const auto origin=deps_[Write(*guard.write)->value].literal_write;
+      if(!origin || !Dominates(*origin,guard.predicate))return guard;
     }
-    return guard;
+    guards_[read.value]=*nearer;
+    return *nearer;
   }
   Guard DiscoverGuard(ExceptionNodeId read) {
     if(guards_[read.value])return *guards_[read.value];
