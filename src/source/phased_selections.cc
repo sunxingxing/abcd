@@ -1537,6 +1537,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     if (nest) ++prefix_epoch;
     bool requires_consumer = false;
     const auto yes = arm(shared, condition_count, nest, arm_prefixes, requires_consumer);
+    const auto consequent_prefixes = arm_prefixes.size();
     const auto consequent_effects = arm_effects.size();
     const auto no = arm(fallback, 1, nest, arm_prefixes, requires_consumer);
     if (!yes || !no || yes->edge == no->edge || yes->merged != no->merged ||
@@ -1633,6 +1634,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       for (std::size_t p = 0; p < arm_prefixes.size(); ++p) {
         budget.Step(); auto& prefix = result[arm_prefixes[p]];
         prefix.prefix_parent = branch; region.arm_prefixes[p] = prefix.branch;
+        if (p == 0 || p == consequent_prefixes) {
+          const auto entry = p < consequent_prefixes ? shared : fallback;
+          prefix.arm_entry = graph.edges[entry.value].target;
+        }
       }
     }
     if (!header_regions.empty()) header_regions[b] = static_cast<std::uint32_t>(result.size() + 1);
