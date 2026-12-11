@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,7 +33,7 @@ try {
     const output = join(directory, name + level);
     writeFileSync(input, source);
     execFileSync(compiler, [...flags, '--extension=js', `--opt-level=${level}`, `--output=${abc}`, input]);
-    execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '2']);
+    execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
     const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     assert.equal(manifest.packaging, 1);
     const programs = manifest.records.filter(record => record.source_status !== 2);
@@ -42,16 +42,37 @@ try {
     const metadata = JSON.parse(readFileSync(join(output, record.metadata), 'utf8'));
     assert.equal(record.source_path_origin, 2);
     if (name === 'module') {
-      assert.equal(record.source_failure_domain, 'module_context');
-      assert.equal(record.source_causes[0].domain, 'abcd::abc::AttributeError');
+      assert.equal(record.source_status, 5);
+      assert.equal(record.source_approximate, true);
+      assert.equal(record.source_complete, false);
+      assert.equal(record.bundle_descriptor_required, true);
       assert.equal(record.source, undefined);
       assert.equal(metadata.module_status, 'bundle_ownership_unresolved');
+      const candidate = join(output, record.approximate_source);
+      const text = readFileSync(candidate, 'utf8');
+      assert.match(text, /APPROXIMATE.*[Bb]undle/);
+      const original = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+      assert.equal((await import(pathToFileURL(candidate).href)).marker, original.marker);
+      for (const strict of [false, true]) {
+        const dest = join(directory, `source-${level}-${strict}`);
+        const run = spawnSync(engine, ['d', abc, '-o', dest, '-j', '8', '--json',
+          ...(strict ? ['--require-complete'] : [])], {
+          encoding: 'utf8',
+          env: { ...process.env, ABCD_DEBUG_ARTIFACTS: '0', ABCD_CACHE_DIR: join(directory, 'cache') },
+        });
+        assert.equal(run.status, strict ? 3 : 0, run.stderr);
+        const report = JSON.parse(run.stdout);
+        assert.equal(report.recovery.approximate, 1);
+        assert.equal(report.recovery.complete, 0);
+        assert.equal(report.record_cache_hits, 0);
+        assert.equal(readFileSync(join(dest, 'module.mjs'), 'utf8'), text);
+      }
       const loaded = join(directory, `anonymous${level}`);
       execFileSync(engine, [abc, loaded, '--debug-artifacts', '--bundle-anonymous-buffer']);
       const recoveredManifest = JSON.parse(readFileSync(join(loaded, 'manifest.json'), 'utf8'));
       const recovered = recoveredManifest.records.find(candidate => candidate.entity === record.entity);
       assert.equal(recovered.source_status, 0, JSON.stringify(recovered));
-      const original = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+      assert.equal(recovered.bundle_descriptor_required, undefined);
       const result = await import(pathToFileURL(join(loaded, recovered.source)).href);
       assert.equal(result.marker, original.marker);
 
@@ -62,6 +83,7 @@ try {
       const namedMetadata = JSON.parse(readFileSync(join(named, excluded.metadata), 'utf8'));
       assert.equal(namedMetadata.module, null);
       assert.equal(namedMetadata.module_status, undefined);
+      assert.equal(excluded.approximate_source, undefined);
       assert.notEqual(excluded.source_status, 0);
       continue;
     }

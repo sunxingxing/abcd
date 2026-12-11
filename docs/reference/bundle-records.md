@@ -36,10 +36,20 @@ regional lookup for word-encoded fields. No method bodies are loaded.
 
 `abc_structure` accepts an exact loader descriptor via `--bundle-descriptor VALUE`
 or the pinned unnamed-buffer premise via `--bundle-anonymous-buffer`. Omit the
-options when no loader fact is available. A nonempty module class then requires
-descriptor evidence. The corpus inspection CLI accepts an exact descriptor
+options when no loader fact is available. Inspection still requires descriptor
+evidence for a nonempty module class. The corpus inspection CLI accepts an exact descriptor
 before MANIFEST and applies it to all selected Bundle files. The options leave
 merged-record discovery independent of the descriptor.
+
+For source export with an unknown descriptor, the reader checks all module
+classes in one pass. A descriptor may exclude every field of an earlier class.
+Every candidate field must therefore contain a valid reference to the same
+module table. Conflicting tables, missing values and the reset sentinel prevent
+this inference. A unique reference proves which table can be selected, while
+the loader may still exclude it. The source carries an APPROXIMATE comment
+and the manifest retains unresolved ownership and `bundle_descriptor_required`.
+The strict completeness check rejects this output and the complete-source
+cache excludes it. Explicit descriptors retain their original selection rules.
 
 The public ArkUI `ExecuteCustomTitleAbc` reads bytes from the system file or
 linked default and calls `ExecuteJs` without passing the file name. The

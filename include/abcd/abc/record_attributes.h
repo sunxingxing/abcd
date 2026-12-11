@@ -45,11 +45,14 @@ inline constexpr std::string_view kDefaultEntryMethod = "func_main_0";
 
 // The pinned VM gives an unnamed normal buffer a decimal memory-hash descriptor.
 struct AnonymousBundleBuffer {};
+// Source-only hypothesis: the loader selects a module. All possible nonempty
+// selections must agree. This supplies no evidence of actual loader ownership.
+struct ConditionalBundleModule {};
 using BundleDescriptor =
-    std::variant<std::monostate, std::string_view, AnonymousBundleBuffer>;
+    std::variant<std::monostate, std::string_view, AnonymousBundleBuffer, ConditionalBundleModule>;
 
-// The descriptor is a fact about the loader. An exact descriptor is the byte
-// string passed to JSPandaFile. The caller must establish bundle packaging.
+// An exact descriptor is the byte string passed to JSPandaFile. Inspection
+// uses monostate for unknown descriptors. Callers establish bundle packaging.
 [[nodiscard]] AttributeResult ReadBundleRecordAttributes(
     const corpus::AbcFile& file, const Header& header,
     const MetadataIndex& index, BundleDescriptor descriptor = {},
