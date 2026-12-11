@@ -116,7 +116,7 @@ class Projection {
       if (const auto parent = regions_.layout.regions[r].parent) result_.owners[wrapper.value] = parent->region;
       auto& planned = result_.mapping.regions[r].emplace();
       planned = {wrapper, Target(original.body, ControlScope{region, CatchPart::kProtected}),
-          {original.binding->block.value}, {}};
+          {original.binding->block.value}, original.body, {}};
       result_.blocks[wrapper.value].first_arc = {edge_count_};
       // No exit port: every path through body and handler returns, throws or
       // diverges, so the wrapper never falls through to an enclosing arm's

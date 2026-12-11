@@ -49,6 +49,9 @@ struct TryControlRegion {
   ControlId wrapper;
   ControlId body;
   ControlId handler;
+  // Control layout may wrap the protected arm in a label or loop. Its
+  // incoming completion edges still name this original retained phase.
+  analysis::WorkBlockId entry_phase;
   std::optional<analysis::WorkBlockId> exit;  // Unique implicit continuation, if any.
   bool operator==(const TryControlRegion&) const = default;
 };

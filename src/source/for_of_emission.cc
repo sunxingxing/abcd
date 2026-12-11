@@ -926,6 +926,17 @@ class CloseTransferIndex {
  public:
   CloseTransferIndex(const ExceptionControl& control, Quota& quota)
       : control_(control), quota_(quota), targets_(&quota.memory), path_(&quota.memory) {}
+  std::optional<WorkBlockId> EntryPhase(std::optional<WorkBlockId> target) const {
+    if (!target || target->value >= control_.units.size()) return {};
+    const auto& unit = control_.units[target->value];
+    if (const auto* phase = std::get_if<PhaseControlUnit>(&unit)) return phase->block;
+    if (const auto* attempt = std::get_if<TryControlUnit>(&unit);
+        attempt && attempt->region.value < control_.regions.size()) {
+      const auto& region = control_.regions[attempt->region.value];
+      if (region && region->wrapper.value == target->value) return region->entry_phase;
+    }
+    return {};
+  }
   std::optional<ControlId> Find(const ForOfEmissionView& view,
       ControlId close, const ForOfEmissionClose& entry) {
     if (entry.pending.kind == PendingCompletionKind::kBreak &&
@@ -1243,10 +1254,9 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
       if (!forward || !original || original->value != close.value ||
           label->scope.value >= forward->regions.size()) return {};
       const auto target = forward->regions[label->scope.value].target;
-      const auto* phase = target && target->value < control.units.size()
-          ? std::get_if<PhaseControlUnit>(&control.units[target->value]) : nullptr;
-      if (!phase || entry.pending.target != CompletionTarget{graph.phases[phase->block.value].input} ||
-          (copies && graph.edges[copies->value].target != phase->block))
+      const auto phase = close_transfers.EntryPhase(target);
+      if (!phase || entry.pending.target != CompletionTarget{graph.phases[phase->value].input} ||
+          (copies && graph.edges[copies->value].target != *phase))
         return {};
       return Transfer{*transfer, label->scope};
     }
@@ -1269,9 +1279,8 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     if ((breaking ? parent : nearest[jump->loop.value]) != enclosing)
       return {};
     const auto destination = breaking ? loop.exit : std::optional{loop.header};
-    if (!destination || destination->value >= control.units.size()) return {};
-    const auto* phase = std::get_if<PhaseControlUnit>(&control.units[destination->value]);
-    if (!phase || entry.pending.target != CompletionTarget{graph.phases[phase->block.value].input})
+    const auto phase = close_transfers.EntryPhase(destination);
+    if (!phase || entry.pending.target != CompletionTarget{graph.phases[phase->value].input})
       return {};
     return Transfer{*transfer, ForOfLoopResume{jump->kind, jump->loop}};
   };
@@ -1887,19 +1896,17 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
         const auto& forward = control.skeleton.forward_regions;
         q.Require(original && original->value == n && forward && label->scope.value < forward->regions.size());
         const auto target = forward->regions[label->scope.value].target;
-        q.Require(target && target->value < control.units.size());
-        const auto* phase = std::get_if<PhaseControlUnit>(&control.units[target->value]);
-        q.Require(phase && unit->pending.target == CompletionTarget{g.phases[phase->block.value].input});
+        const auto phase = close_transfers.EntryPhase(target);
+        q.Require(phase && unit->pending.target == CompletionTarget{g.phases[phase->value].input});
         close.transfer = next;
         continue;
       }
       if (const auto transfer = close_transfers.Find(out,{n},close); transfer && transfer->value != n) {
         const auto& jump=std::get<LoopTransfer>(control.skeleton.nodes[transfer->value].synthetic);
         const auto destination=control.skeleton.loops[jump.loop.value].exit;
-        if (jump.kind==LoopTransferKind::kBreak && !out.wrappers[jump.loop.value] &&
-            destination && destination->value<control.units.size()) {
-          const auto* phase=std::get_if<PhaseControlUnit>(&control.units[destination->value]);
-          if (phase && unit->pending.target==CompletionTarget{g.phases[phase->block.value].input}) {
+        if (jump.kind==LoopTransferKind::kBreak && !out.wrappers[jump.loop.value]) {
+          const auto phase = close_transfers.EntryPhase(destination);
+          if (phase && unit->pending.target==CompletionTarget{g.phases[phase->value].input}) {
             close.transfer=transfer;
             close.enclosing_break=jump.loop;
           }
