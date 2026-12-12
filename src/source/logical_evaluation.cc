@@ -607,7 +607,7 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
   IndexLogicalObjectConsumers(graph, plan, regions, uses, member_owners, next, index, budget);
 }
 bool KeepsSelection(const ValueProgram& graph, const SelectionConsumer& consumer, ValueId merged) {
-  if (!consumer.keep || consumer.saves_value) return false;
+  if (!consumer.keep) return false;
   const auto* owner = std::get_if<ValueId>(&graph.uses[consumer.keep->value].owner);
   return owner && *owner == merged;
 }
@@ -909,11 +909,12 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     if (expression_roots[owner.value] != following.branch || following.branch <= region.branch) continue;
     index.continuations[region.branch.value] = next;
     const auto& exit = index.consumers[region.branch.value];
-    // A selected operand can depend on a single predicate observation or a
-    // predicate with a proved keep edge. Both already use the same continuation;
-    // the array domain independently checks their complete event intervals.
-    if (index.array_regions.empty() || exit.saves_value || SelectedArrayInput(plan, *use) ||
-        (exit.keep && !KeepsSelection(graph, exit, following.merged))) continue;
+    // A saved value can supply the next selection at its checked first
+    // observation, or have a proved keep edge into that selection. The array
+    // domain still checks the full interval, including the saving expression.
+    const bool saved_at_input = exit.saves_value && exit.keep == use;
+    if (index.array_regions.empty() || SelectedArrayInput(plan, *use) ||
+        (exit.keep && !saved_at_input && !KeepsSelection(graph, exit, following.merged))) continue;
     if (index.array_prefixes.empty()) budget.Array(index.array_prefixes, regions.size());
     auto& prefix = index.array_prefixes[*next];
     if (prefix.predecessor) prefix.ambiguous = true;
@@ -2617,7 +2618,7 @@ struct ReferenceRouteIndex {
         // the same parent forest. Its roots and Domain decide call ownership
         // and order independently of branch numbering.
         const auto next = index.continuations[region.branch.value];
-        if (selections != ReferenceSelections::kKeepPrefixes || !next ||
+        if (selections != ReferenceSelections::kKeepPrefixes || !next || consumer.saves_value ||
             !KeepsSelection(graph, consumer, regions[*next].merged)) return {};
       }
       const auto input = consumer.InlineUse();
