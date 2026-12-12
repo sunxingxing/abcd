@@ -187,12 +187,14 @@ void Run(std::uint32_t count, bool caught, bool wide, bool external, abc::Profil
     test::Check(rejected.reads.empty() && rejected.loads.empty());
   }
 }
-enum class SnapshotSource { kOriginal, kRecopiedPhi, kIdentityPhi, kForwardedPhi };
+enum class SnapshotSource { kOriginal, kRecopiedPhi, kIdentityPhi, kForwardedPhi, kCyclicPhi, kChangedPhi };
 void Snapshots(abc::ProfileId profile, std::ostream* output,
-               SnapshotSource input_source = SnapshotSource::kOriginal) {
+               SnapshotSource input_source = SnapshotSource::kOriginal, bool split = false) {
   const bool recopy = input_source == SnapshotSource::kRecopiedPhi;
   const bool identity = input_source == SnapshotSource::kIdentityPhi;
   const bool forwarded = input_source == SnapshotSource::kForwardedPhi;
+  const bool changes_value = input_source == SnapshotSource::kChangedPhi;
+  const bool cyclic = input_source == SnapshotSource::kCyclicPhi || changes_value;
   constexpr auto kGuard = abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16;
   constexpr unsigned kByteBits = 8;
   const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
@@ -203,18 +205,51 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
     body_bytes = {op(abc::Opcode::kLDA_V8), 2, op(abc::Opcode::kJEQZ_IMM8), 6,
         op(abc::Opcode::kMOV_V4_V4), 0x30, op(abc::Opcode::kJMP_IMM8), 4,
         op(abc::Opcode::kMOV_V4_V4), 0x30};
-  } else if (recopy || forwarded) {
+  } else if (recopy || forwarded || cyclic) {
     // A branch selects the value in v1. The spill into v0 is materialized
     // before the checked read, and again between its two raw throw ports.
     body_bytes = {op(abc::Opcode::kLDA_V8), 2, op(abc::Opcode::kJEQZ_IMM8), 6,
         op(abc::Opcode::kMOV_V4_V4), 0x31, op(abc::Opcode::kJMP_IMM8), 4,
         op(abc::Opcode::kMOV_V4_V4), 0x41};
-    if (forwarded) {
+    if (forwarded || cyclic) {
       // Both inputs of the second phi carry the current value of the first.
       // Guard staging reads that first phi through a new copy.
+      const auto header = body_bytes.size();
       body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kLDA_V8), 2,
           op(abc::Opcode::kJEQZ_IMM8), 6, op(abc::Opcode::kMOV_V4_V4), 0x10,
-          op(abc::Opcode::kJMP_IMM8), 4, op(abc::Opcode::kMOV_V4_V4), 0x10});
+          op(abc::Opcode::kJMP_IMM8), 4, op(abc::Opcode::kMOV_V4_V4),
+          static_cast<std::uint8_t>(changes_value ? 0x40 : 0x10)});
+      if (cyclic) {
+        const auto jump = [&](abc::Opcode opcode) {
+          const auto at = body_bytes.size();
+          body_bytes.insert(body_bytes.end(), {op(opcode), 0});
+          return at;
+        };
+        const auto link = [&](std::size_t at, std::size_t target) {
+          const auto delta = static_cast<std::ptrdiff_t>(target) - static_cast<std::ptrdiff_t>(at);
+          test::Check(delta >= INT8_MIN && delta <= INT8_MAX);
+          body_bytes[at + 1] = static_cast<std::uint8_t>(delta);
+        };
+        // One retry carries the joined value around the loop. The other can
+        // install an independent value, so the outer and inner phis share a
+        // component with multiple anchors. Registers 5 and 6 select retry.
+        body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kLDA_V8), 5});
+        const auto finish = jump(abc::Opcode::kJEQZ_IMM8);
+        body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kLDA_V8), 6});
+        const auto keep = jump(abc::Opcode::kJEQZ_IMM8);
+        body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kMOV_V4_V4), 0x41});
+        const auto reset = jump(abc::Opcode::kJMP_IMM8);
+        link(keep, body_bytes.size());
+        body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kMOV_V4_V4), 0x01});
+        if (split) {
+          const auto next = jump(abc::Opcode::kJMP_IMM8);
+          link(next, body_bytes.size());
+        }
+        link(reset, body_bytes.size());
+        body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kLDFALSE), op(abc::Opcode::kSTA_V8), 5});
+        link(jump(abc::Opcode::kJMP_IMM8), header);
+        link(finish, body_bytes.size());
+      }
     } else {
       body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kMOV_V4_V4), 0x10});
     }
@@ -223,7 +258,7 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
   }
   const auto protected_pc = static_cast<std::uint32_t>(body_bytes.size());
   body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kLDEXTERNALMODULEVAR_IMM8), 0});
-  if (recopy || identity || forwarded)
+  if (recopy || identity || forwarded || cyclic)
     body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kMOV_V4_V4),
         static_cast<std::uint8_t>(identity ? 0x30 : 0x10)});
   body_bytes.insert(body_bytes.end(), {
@@ -240,8 +275,8 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
   abc::CatchHandler handler; handler.offset = {handler_pc};
   handler.length = static_cast<std::uint32_t>(body_bytes.size()) - handler_pc;
   body.tries.push_back(region); body.handlers.push_back(handler);
-  const bool branch = recopy || identity || forwarded;
-  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(branch ? 2 : 1, branch ? 3 : 1, {}));
+  const bool branch = recopy || identity || forwarded || cyclic;
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(branch ? 2 : 1, cyclic ? 5 : branch ? 3 : 1, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
 
   const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
@@ -266,6 +301,11 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
     bindings.push_back({pair, read, {{1}, {read.slot.value}}});
   }
   const auto planned = BuildPhasedEvaluationPlan(graph, IncomingCells::kReject, {}, bindings);
+  if (changes_value) {
+    test::Check(std::holds_alternative<EvaluationFailure>(planned) &&
+        std::get<EvaluationFailure>(planned) == EvaluationError::kOrder);
+    return;
+  }
   test::Check(std::holds_alternative<EvaluationPlan>(planned));
   const auto& evaluation = std::get<EvaluationPlan>(planned);
   test::Check(evaluation.exceptions && !evaluation.exceptions->slots.empty());
@@ -381,6 +421,12 @@ int main(int argc, char** argv) {
   for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                        abc::ProfileId::kDynamic1301}) Snapshots(profile, emit ? &std::cout : nullptr, SnapshotSource::kForwardedPhi);
   if (emit) std::cout << "];\n";
+  if (emit) std::cout << "export const cyclicSnapshots = [\n";
+  for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
+                       abc::ProfileId::kDynamic1301})
+    for (bool split : {false, true})
+      Snapshots(profile, emit ? &std::cout : nullptr, SnapshotSource::kCyclicPhi, split);
+  if (emit) std::cout << "];\n";
   if (emit) std::cout << "export const properties = [\n";
   for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                        abc::ProfileId::kDynamic1301})
@@ -389,6 +435,7 @@ int main(int argc, char** argv) {
   for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                        abc::ProfileId::kDynamic1301}) {
     Snapshots(profile, nullptr, SnapshotSource::kIdentityPhi);
+    Snapshots(profile, nullptr, SnapshotSource::kChangedPhi);
     Run(1, true, false, true, profile, nullptr, true, true);
     for (auto count : {200U, 201U, 402U}) Run(count, true, false, true, profile, nullptr, true);
   }
