@@ -721,8 +721,86 @@ async function checkAsyncIteratorResumeReturn() {
   }
 }
 
+async function observeIteratorResume(run, asyncIterator, select, action, fault) {
+  const events = [];
+  const yielded = {}, returned = {}, resumed = {}, payloadError = {}, closeError = {}, terminal = {};
+  const identity = new Map([[yielded, 'yielded'], [returned, 'returned'], [resumed, 'resumed'],
+    [payloadError, 'payload error'], [closeError, 'close error'], [terminal, 'terminal']]);
+  const tag = value => identity.get(value) ?? (value instanceof Error ? value.name : value);
+  const thenable = (name, value, reject) => ({get then() {
+    events.push(['get then', name]);
+    return (resolve, fail) => { events.push(['settle', name]); (reject ? fail : resolve)(value); };
+  }});
+  let count = 0;
+  const iterator = {
+    next() {
+      assert.equal(this, iterator);
+      const done = count++ > 0;
+      events.push(['next', done]);
+      return {done, value: done ? undefined : yielded};
+    },
+    get return() {
+      events.push('get return');
+      if (fault === 'getter') throw closeError;
+      if (fault === 'missing') return undefined;
+      return function (...args) {
+        assert.equal(this, iterator);
+        events.push(['close', args.map(tag)]);
+        if (fault === 'call') throw closeError;
+        if (fault === 'primitive') return 1;
+        if (asyncIterator) return thenable('close', fault === 'reject' ? closeError : {}, fault === 'reject');
+        return {};
+      };
+    },
+  };
+  const protocol = asyncIterator ? Symbol.asyncIterator : Symbol.iterator;
+  const items = {[protocol]() { events.push('acquire'); return iterator; }};
+  const hooks = {
+    read(value) { events.push(['read', tag(value)]); },
+    fail(reason) { events.push(['catch', tag(reason)]); },
+    done() { events.push('done'); return terminal; },
+  };
+  const generator = run(items, hooks, select);
+  const observe = request => request.then(({value, done}) => [done, tag(value)], reason => ['error', tag(reason)]);
+  const first = await observe(generator.next());
+  if (first[0] !== false) return {first, events};
+  const request = action === 'next' ? generator.next(resumed) : action === 'throw' ? generator.throw(payloadError) :
+    generator.return(thenable('payload', action === 'reject' ? payloadError : returned, action === 'reject'));
+  const queued = generator.next();
+  return {first, resumed: await observe(request), queued: await observe(queued), events};
+}
+
+async function checkIteratorReturnPayload() {
+  const cases = {
+    sync: 'for (const item of items) { yield item; hooks.read(item); } return hooks.done();',
+    async: 'for await (const item of items) { const value = yield item; hooks.read(value); if (select) break; } return hooks.done();',
+    guarded: 'try { for await (const item of items) { if (select) yield item; } } catch (error) { hooks.fail(error); }',
+  };
+  for (const [name, body] of Object.entries(cases)) {
+    const code = `export async function* run(items, hooks, select) { ${body} }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    const label = `yield-iterator-payload-${name}-O2`, input = join(root, `${label}.js`);
+    const output = join(root, label), abc = `${output}.abc`;
+    writeFileSync(input, code);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      '--opt-level=2', `--output=${abc}`, input]);
+    const published = record(abc, output);
+    assert.ok(published?.source_complete, `${label} ${JSON.stringify(published?.source_failure)}`);
+    const source = readFileSync(join(output, published.source), 'utf8');
+    const {run} = await import('data:text/javascript,' + encodeURIComponent(source));
+    for (const select of [false, true])
+      for (const action of ['next', 'throw', 'return', 'reject'])
+        for (const fault of [undefined, 'missing', 'getter', 'call', 'primitive', 'reject']) {
+          const args = [name !== 'sync', select, action, fault];
+          assert.deepEqual(await observeIteratorResume(run, ...args), await observeIteratorResume(original, ...args),
+            `${label} ${select} ${action} ${fault}`);
+        }
+  }
+}
+
 let comparisons = 0;
 try {
+  await checkIteratorReturnPayload();
   for (const [name, body] of Object.entries(sources)) {
     const code = `export async function* run(work) { ${body} }`;
     const original = await import('data:text/javascript,' + encodeURIComponent(code));
