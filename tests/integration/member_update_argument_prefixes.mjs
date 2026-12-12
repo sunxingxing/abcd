@@ -20,6 +20,13 @@ const fixtures = {
   selectedBefore: 'return owner.send(flag ? tail(1) : tail(2), first.value++);',
   savedBefore: 'const old = first.value++; return owner.send(old, flag ? tail(1) : tail(2));',
 };
+const unprotected = {
+  inlinePostfix: 'return owner.send(first.value++, "tag");',
+  nestedPostfix: 'if (flag) return owner.channel.send(first.value++, "tag"); return tail(0);',
+  computedCallee: 'return owner[choose("send")](first.value++, "tag");',
+  selectedReceiver: 'return (flag ? owner.channel : owner).send(first.value++, "tag");',
+  standalonePostfix: 'const old = first.value++; return owner.channel.send(old, "tag");',
+};
 
 function observe(run, value, fault, flag) {
   const log = [];
@@ -29,14 +36,16 @@ function observe(run, value, fault, flag) {
     if (name === fault) throw marker;
   };
   const callee = label => function (...args) {
-    event(label, this === owner, args);
+    event(label, this === owner ? 'owner' : this === channel ? 'channel' : 'unexpected receiver', args);
     return args;
   };
+  const channel = {get send() { event('get callee', 'channel'); return callee('original call'); }};
   const owner = {
     get send() {
-      event('get callee');
+      event('get callee', 'owner');
       return callee('original call');
     },
+    get channel() { event('get channel'); return channel; },
   };
   const counter = label => ({
     get value() {
@@ -49,19 +58,27 @@ function observe(run, value, fault, flag) {
     set value(next) {
       event('set ' + label, next);
       Object.defineProperty(owner, 'send', {value: callee('replacement call'), configurable: true});
+      Object.defineProperty(channel, 'send', {value: callee('replacement call'), configurable: true});
     },
   });
-  const choose = () => { event('key'); return 'value'; };
+  const choose = (key = 'value') => { event('key'); return key; };
   const report = error => { event('catch', error === marker, error === marker ? null : error.name); };
   const tail = value => { event('tail', value); return value; };
-  const result = run(owner, counter('first'), counter('second'), choose, report, flag, tail);
-  return {result, log};
+  try {
+    const result = run(owner, counter('first'), counter('second'), choose, report, flag, tail);
+    return {result, log};
+  } catch (error) {
+    assert.ok(error === marker || error instanceof TypeError);
+    return {threw: error === marker ? 'marker' : error.name, log};
+  }
 }
 
 try {
-  for (const [name, body] of Object.entries(fixtures)) {
+  for (const [name, body] of Object.entries({...fixtures, ...unprotected})) {
+    const checkedBody = Object.hasOwn(unprotected, name) ? body :
+      `try { ${body} } catch (error) { return report(error); }`;
     const code = `export function run(owner, first, second, choose, report, flag, tail) {
-      try { ${body} } catch (error) { return report(error); }
+      ${checkedBody}
     }`;
     const original = await import('data:text/javascript,' + encodeURIComponent(code));
     const input = join(root, name + '.js');
@@ -78,7 +95,7 @@ try {
       const recovered = await import(pathToFileURL(join(output, record.source)));
       for (const flag of [false, true, 0, null, '', {}]) {
         for (const value of [-0, NaN, '4', 3n, Symbol('invalid')]) {
-          for (const fault of ['none', 'get callee', 'key', 'get first', 'convert first', 'set first',
+          for (const fault of ['none', 'get channel', 'get callee', 'key', 'get first', 'convert first', 'set first',
             'get second', 'convert second', 'set second', 'tail', 'original call', 'replacement call']) {
             assert.deepEqual(observe(recovered.run, value, fault, flag), observe(original.run, value, fault, flag),
               `${name}/O${level}/${String(value)}/${fault}/${String(flag)}`);

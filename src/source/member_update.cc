@@ -744,6 +744,10 @@ void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p,
     budget.Step();
     const auto move = MemberUpdates(p).reference_moves[i];
     if (!move) continue;
+    // The checked Reference now owns this operand at its original use. Its
+    // placement must no longer depend on the provisional argument snapshot
+    // that the member update replaced with its native result.
+    if (i < p.snapshot_operands.size()) p.snapshot_operands[i] = 0;
     p.operations[i] = {EvaluationKind::kInline, move, {}};
     const auto owner = std::get<OpId>(g.uses[move->value].owner);
     if (g.ops[i].block != g.ops[owner.value].block) {
@@ -797,7 +801,8 @@ void VerifyMemberUpdates(const ValueProgram& g, const EvaluationPlan& p,
     budget.Step();
     if (expected.reference_moves[i])
       Require(p.operations[i].kind == EvaluationKind::kInline &&
-              p.operations[i].consumer == expected.reference_moves[i]);
+              p.operations[i].consumer == expected.reference_moves[i] &&
+              (i >= p.snapshot_operands.size() || !p.snapshot_operands[i]));
   }
 }
 }  // namespace abcd::source
