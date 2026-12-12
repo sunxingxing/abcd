@@ -202,6 +202,59 @@ void EquivalentResultLiterals() {
     test::Check(accepted == (change == Change::kNone));
   }
 }
+void ProjectedSavedReads() {
+  enum class Change { kNone, kMissingProjection, kDifferentOperand, kInterveningWrite, kWrongReadSite };
+  for (const auto change : {Change::kNone, Change::kMissingProjection, Change::kDifferentOperand,
+                            Change::kInterveningWrite, Change::kWrongReadSite}) {
+    Fixture fixture(2, false);
+    auto& flow = fixture.flow;
+    auto& original = fixture.original;
+    constexpr SymbolId saved{0}, observed{1};
+    constexpr ExprId source{0}, repeated{1}, replacement{4}, root{3};
+    constexpr StmtId owner{1};
+    constexpr FlowPoint query{9};
+    flow.expressions.push_back(FlowPoint{1});
+    flow.actions.resize(flow.expressions.size());
+    flow.expression_owners.resize(flow.expressions.size());
+    flow.expression_owners[root.value] = owner;
+    flow.events[query.value].owner = owner;
+    original.canonical_values = {analysis::ValueId{0},
+        analysis::ValueId{change == Change::kDifferentOperand ? 1U : 0U}};
+    for (const auto id : {replacement, repeated}) {
+      const FlowPoint point{id == replacement ? 1U : 7U};
+      flow.actions[id.value] = FlowAction{point, FlowPoint{point.value + 1}, {flow.terminal, {}}};
+      auto& event = flow.events[point.value];
+      event.kind = FlowEventKind::kRead;
+      event.read = observed;
+      event.expression = id == replacement && change == Change::kWrongReadSite ? source : id;
+    }
+    for (auto& stage : original.exception_stages) {
+      auto& definition = *original.definitions.Find(stage.assignment);
+      definition = {OriginalSavedDefinition{analysis::ValueId{definition.input.value}, stage.operation},
+          saved, definition.input};
+      stage.entry = stage.operation;
+      stage.root = root;
+      stage.after_operands = true;
+      flow.original_actions[stage.operation.value]->before = query;
+    }
+    flow.definitions[1].binding = saved;
+    flow.events[0].definition = FlowDefinitionId{2};
+    flow.definitions.push_back({FlowPoint{0}, observed, FlowDefinitionKind::kInitializer});
+    if (change == Change::kInterveningWrite) {
+      flow.events[5].definition = FlowDefinitionId{3};
+      flow.definitions.push_back({FlowPoint{5}, observed, FlowDefinitionKind::kAssignment});
+    }
+    std::vector<FlowOptionalId<ExprId>> projected_reads(flow.expressions.size());
+    if (change != Change::kMissingProjection) projected_reads[source.value] = replacement;
+    bool accepted = false;
+    try {
+      TreeCheckBudget budget({});
+      test::Check(!VerifyExceptionStageRecovery(flow, budget, nullptr, nullptr, nullptr, {}, projected_reads).empty());
+      accepted = true;
+    } catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
+    test::Check(accepted == (change == Change::kNone));
+  }
+}
 void EquivalentReceiverSnapshots() {
   enum class Change { kNone, kMissingTree, kForeignOwner, kOtherEvaluation,
                       kBypassNormalRead, kExceptionToLaterRead };
@@ -542,6 +595,7 @@ int main() {
   SharedResult();
   EquivalentResultReads();
   EquivalentResultLiterals();
+  ProjectedSavedReads();
   EquivalentReceiverSnapshots();
   RetainedWrites();
   RetainedBeforeSnapshots();

@@ -9,7 +9,7 @@ class FlowDominanceCache;
 [[nodiscard]] bool IsPatternExceptionSave(const FunctionTree&, const OriginalFlow&, const OriginalSourceDefinition&);
 [[nodiscard]] std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow&, TreeCheckBudget&,
     const FunctionTree* = nullptr, const LegacyFlowProjection* = nullptr, FlowDominanceCache* = nullptr,
-    std::span<const FlowCloseFailureArrival> = {});
+    std::span<const FlowCloseFailureArrival> = {}, std::span<const FlowOptionalId<ExprId>> projected_reads = {});
 void VerifyExceptionStageCounts(const RecoveryFlow&, TreeCheckBudget&);
 }
 #endif

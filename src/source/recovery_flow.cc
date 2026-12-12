@@ -245,9 +245,6 @@ class FlowBuilder {
     RequireTree(projection_.read_sources.empty()||projection_.read_sources.size()==tree_.expressions.size(),Error::kOwnership);
     RequireTree(projection_.normal_bindings.empty()||projection_.normal_bindings.size()==tree_.expressions.size(),Error::kOwnership);
     RequireTree(projection_.source_scopes.loop_owners.empty()||projection_.source_scopes.loop_owners.size()==tree_.statements.size(),Error::kOwnership);
-    // Current production flow consumes shared normal-result facts. Unproved
-    // trial/legacy projections retain only the direct-read fallback.
-    if(projection_.normal_bindings.empty())ProjectedReads();
     initializers_.resize(tree_.expressions.size());
     catch_parameters_.resize(tree_.statements.size());
     scope_lifetimes_.resize(tree_.scopes.size());
@@ -382,6 +379,9 @@ class FlowBuilder {
     Context body{terminal_,terminal_,{}};body.retention=FlowStatementRetention::kRequired;
     tasks_.push_back(Statement{tree_.body,body});
     while(!tasks_.empty()) {budget_.Step();const auto task=tasks_.back();tasks_.pop_back();std::visit([&](auto at){Build(at);},task);}
+    const auto read_state_bytes = projected_read_states_.capacity() * sizeof(ReadState);
+    decltype(projected_read_states_){}.swap(projected_read_states_);
+    budget_.Release(read_state_bytes);
     auto& result=result_;
     result.identity=tree_.identity;result.value_revision=tree_.value_revision;result.cfg_revision=tree_.cfg_revision;
     result.entry=entry_;result.terminal=terminal_;
@@ -539,10 +539,14 @@ class FlowBuilder {
     VerifyForInRecovery(tree_, result, budget_);
     IndexOriginalEvaluationDemand(result,budget_);
     FlowDominanceCache topology(result, budget_);
-    result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_, &tree_, &projection_, &topology, close_arrivals);
+    result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_, &tree_, &projection_, &topology,
+        close_arrivals, projected_reads_);
     const auto close_arrival_bytes = close_arrivals.capacity() * sizeof(FlowCloseFailureArrival);
     decltype(close_arrivals){}.swap(close_arrivals);
     budget_.Release(close_arrival_bytes);
+    const auto projected_read_bytes = projected_reads_.capacity() * sizeof(projected_reads_[0]);
+    decltype(projected_reads_){}.swap(projected_reads_);
+    budget_.Release(projected_read_bytes);
     // The expression port builder already runs the same check and publishes
     // its result for this flow. The verifier remains available for edits.
     RequireTree(!tree_.parameter_expressions || !tree_.phased_defaults,
@@ -1574,33 +1578,48 @@ class FlowBuilder {
   SymbolId Resolve(SymbolId symbol) const {
     return BindingProjection{projection_.aliases,projection_.storage,projection_.read_bindings}.Storage(symbol);
   }
-  void ProjectedReads() {
-    reads_.resize(tree_.expressions.size());read_states_.resize(tree_.expressions.size());
-    std::pmr::vector<ExprId> path;
-    // Resolve replacement chains once, including forwarded copy RHSs. Arena
-    // order is immaterial and each edge is visited once, not per affinity.
-    for (std::size_t i=0;i<tree_.expressions.size();++i) {
-      budget_.Step();ExprId id{static_cast<std::uint32_t>(i)};path.clear();
-      while (read_states_[id.value]==ReadState::kUnseen) {
-        budget_.Step();read_states_[id.value]=ReadState::kPending;path.push_back(id);
-        if(!projection_.transports.empty()&&projection_.transports[id.value]) {
-          read_states_[id.value]=ReadState::kDone;break;
-        }
-        if (const auto replacement=projection_.replacements[id.value]) {id=*replacement;continue;}
-        if (const auto* read=std::get_if<SymbolExpr>(&tree_.expressions[id.value].expression);
-            read&&!projection_.ReadLiteral(id,read->symbol))reads_[id.value]=ResolveRead(id,read->symbol);
-        read_states_[id.value]=ReadState::kDone;break;
-      }
-      RequireTree(read_states_[id.value]==ReadState::kDone,Error::kOwnership);
-      for (const auto at:path) {budget_.Step();reads_[at.value]=reads_[id.value];read_states_[at.value]=ReadState::kDone;}
+  FlowOptionalId<ExprId> ProjectedRead(ExprId entry) {
+    if (projected_reads_.empty()) {
+      budget_.Array(projected_reads_, tree_.expressions.size());
+      budget_.Array(projected_read_states_, tree_.expressions.size());
     }
+    auto id = entry;
+    // Copy inference and snapshot validation share the final reader. Resolve
+    // only requested chains and memoize every traversed replacement.
+    while (projected_read_states_[id.value] == ReadState::kUnseen) {
+      budget_.Step();
+      auto& state = projected_read_states_[id.value];
+      if (projection_.transports.empty() || !projection_.transports[id.value]) {
+        if (const auto replacement = projection_.replacements[id.value]) {
+          state = ReadState::kPending;
+          id = *replacement;
+          continue;
+        }
+        const auto* read = std::get_if<SymbolExpr>(&tree_.expressions[id.value].expression);
+        if (read && !projection_.ReadLiteral(id, read->symbol)) projected_reads_[id.value] = id;
+      }
+      state = ReadState::kDone;
+    }
+    RequireTree(projected_read_states_[id.value] == ReadState::kDone, Error::kOwnership);
+    const auto read = projected_reads_[id.value];
+    while (projected_read_states_[entry.value] == ReadState::kPending) {
+      budget_.Step();
+      projected_reads_[entry.value] = read;
+      projected_read_states_[entry.value] = ReadState::kDone;
+      entry = *projection_.replacements[entry.value];
+    }
+    return read;
   }
   SymbolId ResolveRead(ExprId expression,SymbolId symbol) const {
     const auto target=BindingProjection{projection_.aliases,projection_.storage,projection_.read_bindings,projection_.read_sources}.Read(expression,symbol);
     RequireTree(target.value<tree_.symbols.size(),Error::kBinding);return target;
   }
-  std::optional<SymbolId> CopyValue(ExprId id) const {
-    if(projection_.normal_bindings.empty())return reads_[id.value];
+  std::optional<SymbolId> CopyValue(ExprId id) {
+    if(projection_.normal_bindings.empty()) {
+      const auto read = ProjectedRead(id);
+      return read ? std::optional{ResolveRead(*read, std::get<SymbolExpr>(tree_.expressions[read->value].expression).symbol)}
+                  : std::nullopt;
+    }
     const auto result=projection_.normal_bindings[id.value];
     if(result)RequireTree(result->value<tree_.symbols.size(),Error::kBinding);
     return result;
@@ -1862,6 +1881,9 @@ class FlowBuilder {
       Link(start,context.next);return;
     }
     if(auto replacement=projection_.replacements[at.id.value]) {
+      // Preserve the final read occurrence for snapshot validation. An
+      // original expression ID retains its entry, but has no action here.
+      if (projection_.original) ProjectedRead(at.id);
       events_[result_.expressions[replacement->value].value].provenance=FlowProvenance::kChanged;
       auto destination=context;
       if(!destination.transport&&!projection_.transported_reads.empty())
@@ -2790,7 +2812,8 @@ class FlowBuilder {
   std::vector<RetainedSyntax> retained_syntax_;
   std::vector<std::optional<Point>> retained_handlers_;
   std::pmr::vector<std::uint8_t> seen_;std::vector<FlowDefinition> definitions_;
-  std::pmr::vector<std::optional<SymbolId>> reads_;std::pmr::vector<ReadState> read_states_;
+  std::vector<FlowOptionalId<ExprId>> projected_reads_;
+  std::vector<ReadState> projected_read_states_;
   std::pmr::vector<std::optional<StmtId>> initializers_;
   std::pmr::vector<std::optional<SymbolId>> catch_parameters_;
   std::pmr::vector<std::optional<ScopeBindingLifetime>> scope_lifetimes_;
