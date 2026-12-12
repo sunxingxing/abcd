@@ -19,7 +19,52 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
-enum class Variant { kBase, kCopies, kSplit, kUndefined, kCatchRead, kForeign, kOtherHandler };
+enum class Variant { kBase, kCopies, kSplit, kUndefined, kCatchRead, kForeign, kOtherHandler, kPostfix, kSplitPostfix };
+void CheckPostfixStages(const ValueProgram& graph, EvaluationPlan plan, UnaryOperator operation) {
+  if (plan.result_saved) {
+    plan.operations = std::move(plan.result_saved->original);
+    plan.result_saved.reset();
+  }
+  const auto increment = std::find_if(graph.ops.begin(), graph.ops.end(), [&](const auto& op) {
+    const auto* unary = std::get_if<ValueUnary>(&op.operation);
+    return unary && unary->op == operation;
+  });
+  test::Check(increment != graph.ops.end());
+  const OpId update{static_cast<std::uint32_t>(increment - graph.ops.begin())};
+  const auto conversion = PostfixSource(graph, plan, update);
+  test::Check(conversion && graph.ops[conversion->value].result && increment->result);
+  plan.operations[update.value] = {EvaluationKind::kPostfixUpdate, {}, {}};
+
+  TreeCheckBudget budget({});
+  const auto stages = BuildExceptionResultStages(graph, plan, WorkBlockId{0}, budget);
+  const auto saved = std::find_if(stages.writes.begin(), stages.writes.end(),
+      [&](const auto& write) { return write.producer == update; });
+  test::Check(saved != stages.writes.end() && saved->value == increment->result);
+  const auto proposal = PlanResultSavedExpressions(graph, plan, stages, budget);
+  test::Check(proposal.roots.size() == 1);
+  test::Check(std::ranges::any_of(proposal.operands, [&](const auto& operand) {
+    return operand.producer == *conversion && operand.placement.kind == EvaluationKind::kInline;
+  }));
+  (void)VerifyResultSavedExpressions(graph, plan, stages, proposal, budget);
+  ApplyResultSavedExpressions(graph, plan, stages, proposal, budget);
+  const auto call = proposal.roots.front();
+  const auto member = MemberProperty(graph, plan, call);
+  test::Check(member && MemberReferenceInline(graph, plan, call, *member));
+
+  // A successful conversion produces the old operand. That operand cannot
+  // supply the catch save after the increment/decrement committed.
+  auto stale = stages;
+  auto& write = stale.writes[saved - stages.writes.begin()];
+  write.producer = conversion;
+  write.value = *graph.ops[conversion->value].result;
+  write.commit = *std::get<OpResult>(graph.values[write.value.value].origin).commit;
+  bool rejected = false;
+  try {
+    TreeCheckBudget check({});
+    VerifyExceptionResultStages(graph, plan, WorkBlockId{0}, stale, check);
+  } catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+  test::Check(rejected);
+}
 void Run(abc::ProfileId profile, Variant variant, std::ostream* output) {
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr std::uint8_t kCallee = 0, kSaved = 1, kFirst = 2, kCopy = 3;
@@ -30,16 +75,23 @@ void Run(abc::ProfileId profile, Variant variant, std::ostream* output) {
     bytes = {op(abc::Opcode::kLDUNDEFINED), op(abc::Opcode::kSTA_V8), kSaved};
   const auto start = static_cast<std::uint32_t>(bytes.size());
   bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kTarget,
-      op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0, op(abc::Opcode::kSTA_V8), kCallee,
+      op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0, op(abc::Opcode::kSTA_V8), kCallee});
+  const bool postfix = variant == Variant::kPostfix || variant == Variant::kSplitPostfix;
+  if (postfix) {
+    const auto arithmetic = variant == Variant::kPostfix ? abc::Opcode::kINC_IMM8 : abc::Opcode::kDEC_IMM8;
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kMake, op(abc::Opcode::kTONUMERIC_IMM8), 0,
+        op(abc::Opcode::kSTA_V8), kFirst, op(arithmetic), 0, op(abc::Opcode::kSTA_V8), kSaved});
+  } else bytes.insert(bytes.end(), {
       op(abc::Opcode::kLDA_V8), kFirstCall, op(abc::Opcode::kCALLARG0_IMM8), 0,
       op(abc::Opcode::kSTA_V8), kFirst, op(abc::Opcode::kLDA_V8), kMake,
       op(abc::Opcode::kCALLARG0_IMM8), 0, op(abc::Opcode::kSTA_V8), kSaved});
-  auto argument = kSaved;
+  auto argument = postfix ? kFirstCall : kSaved;
   if (variant == Variant::kCopies) {
     bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kSaved, op(abc::Opcode::kSTA_V8), kCopy});
     argument = kCopy;
   }
-  if (variant == Variant::kSplit) bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 2});
+  if (variant == Variant::kSplit || variant == Variant::kSplitPostfix)
+    bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 2});
   if (variant == Variant::kForeign) bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kTarget,
       op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0});
   const auto outer = static_cast<std::uint32_t>(bytes.size());
@@ -78,6 +130,10 @@ void Run(abc::ProfileId profile, Variant variant, std::ostream* output) {
   const PhasedValueInput input{flow, ssa, env, values, inputs, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
   auto plan = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject));
+  if (postfix) {
+    CheckPostfixStages(graph, std::move(plan), variant == Variant::kPostfix ? UnaryOperator::kIncrement : UnaryOperator::kDecrement);
+    return;
+  }
   const bool expected_saved = variant != Variant::kForeign && variant != Variant::kOtherHandler;
   test::Check(plan.result_saved.has_value() == expected_saved);
   if (expected_saved) {
@@ -222,8 +278,10 @@ int main(int argc, char** argv) {
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
   test::Check(argc == 1 || emit);
   if (emit) std::cout << "export default [\n";
-  for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+  for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
     for (auto variant : {Variant::kBase, Variant::kCopies, Variant::kSplit, Variant::kUndefined, Variant::kCatchRead, Variant::kForeign, Variant::kOtherHandler})
       Run(profile, variant, emit ? &std::cout : nullptr);
+    if (!emit) for (auto variant : {Variant::kPostfix, Variant::kSplitPostfix}) Run(profile, variant, nullptr);
+  }
   if (emit) std::cout << "];\n";
 }
