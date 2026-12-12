@@ -206,8 +206,6 @@ struct Statement {
   bool predicate_cases = false;
 };
 struct EndStatement { StmtId id; };
-struct ArkAsyncIteratorBody { Statement body; };
-struct RestoreAsyncIterator { std::optional<std::size_t> owner; };
 // top: the piece fills a whole for/while slot (a full Expression context);
 // its own outer grouping is then redundant.
 struct LoopHeader {
@@ -286,7 +284,7 @@ struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishEffects, QuotedKey, ClassSnapshotWrite,
-    Statement, EndStatement, ArkAsyncIteratorBody, RestoreAsyncIterator, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
+    Statement, EndStatement, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, ArrayPatternFallback, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody, EndStaticField,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
@@ -1257,6 +1255,7 @@ class TreePrinter {
       }
       const auto& structure=std::get<TreeStructure>(checked);
       peak=structure.allocated_bytes;work=structure.work;
+      if (const auto* original = Original()) Result().arkts |= original->requires_ark_generator;
     }
     Observe(peak);Step(work);
     for(const auto& expression:Tree().expressions) {
@@ -1605,16 +1604,12 @@ class TreePrinter {
     // enclosing operand context adds grouping where the grammar needs it.
     switch (node.form) {
       case YieldForm::kDirect:
-        // TreeOperands checked a direct async-generator RETURN settlement.
-        // Ark leaves this iterator without closing it on a fulfilled injected
-        // return. The same native loop would close in ECMAScript.
-        if (ark_async_iterator_owner_ == current_) Result().arkts = true;
         Append("yield ");
         break;
       case YieldForm::kDelegate:
         // Ark awaits delegated yield values and forwards a rejected return
         // payload to the iterator's throw method.
-        if (Tree().callable == CallableKind::kAsyncGenerator) Result().arkts = true;
+        if (Tree().callable == CallableKind::kAsyncGenerator && !Original()) Result().arkts = true;
         Append("yield* ");
         break;
     }
@@ -2360,9 +2355,10 @@ class TreePrinter {
     if (Tree().generator_invocation_end && !IsGeneratorCallable(Tree().callable)) {
       if (!ClassRoot() || !class_root_->MayHavePrivateGeneratorBody() || !Names().private_generator_group || !Original())
         throw Error::kUnsupportedContext;
-      // In a proved private class the wrapper is recompiled for Ark, which
-      // retains the ordinary-method ABI and the intrinsic generator result.
-      Result().javascript_only |= !private_scope_;
+      // The same verified invocation prefix and private continuation preserve
+      // the ordinary method ABI and intrinsic generator prototype in Ark.
+      Result().javascript_only |= !private_scope_ &&
+          (!scope_ || scope_->family_destination != FamilySourceDestination::kArkTsModule);
       Push(BeginGeneratorMethodBody{});
     } else Push(Statement{Tree().body, depth_});
     Push(std::string_view(IsArrowCallable(Tree().callable) &&
@@ -3798,7 +3794,7 @@ class TreePrinter {
   }
   void StatementNode(ReturnStmt node, Statement at) {
     if (StaticBody()) return;
-    if (Tree().ark_async_generator_return) Result().arkts = true;
+    if (Tree().ark_async_generator_return && !Original()) Result().arkts = true;
     if (const auto* selection = CloseSelection()) {
       Step(1 + std::bit_width(selection->returns.size()));
       const auto exit = std::ranges::lower_bound(selection->returns, at.id);
@@ -3894,12 +3890,6 @@ class TreePrinter {
     Push(Statement{node.body, at.depth}); Push(std::string_view(") "));
     Push(ExpressionOperand{node.object, {ExpressionGrammar::kExpression}});
   }
-  void Run(ArkAsyncIteratorBody iterator) {
-    Push(RestoreAsyncIterator{ark_async_iterator_owner_});
-    ark_async_iterator_owner_ = current_;
-    Push(iterator.body);
-  }
-  void Run(RestoreAsyncIterator restore) { ark_async_iterator_owner_ = restore.owner; }
   void StatementNode(ForOfStmt node, Statement at) {
     if (node.binding != ForOfBinding::kAssignment) throw Error::kUnsupportedContext;
     if (node.lowering == ForOfLowering::kArkInlineClose) Result().arkts = true;
@@ -3913,13 +3903,7 @@ class TreePrinter {
     Name(node.target);
     if (grouped) Append(")");
     Append(" of ");
-    const Statement body{node.body, at.depth};
-    // The iterable expression precedes activation. A nested callable gets an
-    // independent owner even when printed by the same family printer.
-    if (node.mode == analysis::IteratorMode::kAsync &&
-        Tree().callable == CallableKind::kAsyncGenerator && Original())
-      Push(ArkAsyncIteratorBody{body});
-    else Push(body);
+    Push(Statement{node.body, at.depth});
     Push(std::string_view(") "));
     Push(ExpressionOperand{node.iterable, {ExpressionGrammar::kAssignmentValue}});
   }
@@ -4661,7 +4645,6 @@ class TreePrinter {
   PrintedFunction result_;
   PrintedFamilyDraft draft_;
   std::size_t current_ = 0;
-  std::optional<std::size_t> ark_async_iterator_owner_;
   std::size_t depth_ = 0;
   std::size_t written_ = 0;
   bool generator_method_body_ = false;

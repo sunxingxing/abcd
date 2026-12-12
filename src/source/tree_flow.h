@@ -112,6 +112,7 @@ struct TreeFlow {
   std::vector<std::optional<std::uint32_t>> forwarded_operations, forwarded_blocks;
   analysis::IrRevision value_revision;
   analysis::CfgRevision cfg_revision;
+  bool requires_ark_generator = false;
   // Indexed by OpId. Branches/returns map to their condition/returned value;
   // jumps and removed operations have no expression. Snapshot symbols come
   // from actual assignment targets, never from regenerated binding decisions.

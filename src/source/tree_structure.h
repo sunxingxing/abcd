@@ -24,6 +24,7 @@ struct TreeStructure {
   // Required for creation-point enclosure checks across function boundaries;
   // a function-wide union of bindings incorrectly includes sibling blocks.
   std::vector<ScopeId> expression_scopes;
+  bool requires_ark_generator = false;
 };
 // Independently checks syntax ownership, lexical name resolution, declaration
 // census and provenance shape. The caller owns the immutable input.

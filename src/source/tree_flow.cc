@@ -3614,6 +3614,7 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
     }();
     // The verifier's private arrays were destroyed after moving out TreeFlow.
     result.released_bytes += live_before_teardown - checked.ActiveBytes() + sizeof(FlowCheck);
+    result.requires_ark_generator = syntax.requires_ark_generator;
     // The structural verifier's scope map was borrowed only during FlowCheck.
     result.released_bytes += syntax.allocated_bytes;
     return result;

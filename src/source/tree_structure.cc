@@ -44,6 +44,7 @@ struct SyntaxFrame {
   std::optional<StmtId> breakable;
   bool prototype = false;
   bool module_tail = false;
+  bool inside_async_iteration = false;
   std::uint32_t elisions = 0;
 };
 bool ValidUnary(TreeUnary operation) {
@@ -141,12 +142,13 @@ void CheckCallable(const FunctionTree& tree, TreeCheckBudget& budget) {
 class StructureCheck {
  public:
   StructureCheck(const FunctionTree& tree, TreeCheckBudget& budget,
-                 std::vector<ScopeId>& expression_scopes,
+                 TreeStructure& structure,
                  const GlobalScope* destination, bool class_draft, TreeCensusFailure* census, bool module_entry)
       : tree_(tree),
         budget_(budget),
         scopes_(tree, budget),
-        expression_scopes_(expression_scopes),
+        expression_scopes_(structure.expression_scopes),
+        requires_ark_generator_(structure.requires_ark_generator),
         destination_(destination),
         class_draft_(class_draft), census_(census), module_entry_(module_entry) {
     budget.Array(expression_scopes_, tree.expressions.size());
@@ -337,12 +339,15 @@ class StructureCheck {
         RequireTree(depth < stack_.size(), Error::kOwnership);
         std::optional<SymbolId> caught;
         bool module_tail = false;
+        bool inside_async_iteration = frame.inside_async_iteration;
         if (const auto* parent = std::get_if<StmtId>(&frame.node)) {
           const auto& owner = tree_.statements[parent->value].statement;
           const auto* region = std::get_if<TryStmt>(&owner);
           const auto* statement = std::get_if<StmtId>(&*child);
           if (region && region->handler && statement && *statement == region->handler->body)
             caught = region->handler->parameter;
+          if (const auto* loop = std::get_if<ForOfStmt>(&owner); loop && statement && *statement == loop->body)
+            inside_async_iteration |= loop->mode == analysis::IteratorMode::kAsync;
           if (frame.module_tail && statement) {
             // A block's remaining statements may have effects. Loop bodies
             // have a back edge. A finalizer's return can replace a pending
@@ -359,6 +364,7 @@ class StructureCheck {
         }
         stack_[depth++] = {*child, frame.scope, 0, false, frame.loop, caught, frame.breakable};
         stack_[depth - 1].module_tail = module_tail;
+        stack_[depth - 1].inside_async_iteration = inside_async_iteration;
         maximum_depth = std::max(depth, maximum_depth);
       } else {
         if (const auto* statement = std::get_if<StmtId>(&frame.node)) {
@@ -723,7 +729,15 @@ class StructureCheck {
       RequireTree(!expressions_[expression->value], Error::kOwnership);
       expressions_[expression->value] = 1;
       expression_scopes_[expression->value] = frame.scope;
-      Expression(tree_.expressions[expression->value], *expression);
+      const auto& node = tree_.expressions[expression->value];
+      if (!requires_ark_generator_ && tree_.callable == CallableKind::kAsyncGenerator) {
+        // Ark awaits delegated values. A direct yield inside a for-await body
+        // can bypass iterator closing on injected RETURN. The iterable itself
+        // is evaluated before activation and a child callable owns its own body.
+        const auto* yield = std::get_if<YieldExpr>(&node.expression);
+        requires_ark_generator_ = yield && (yield->form == YieldForm::kDelegate || frame.inside_async_iteration);
+      }
+      Expression(node, *expression);
       return;
     }
     const auto id = std::get<StmtId>(frame.node);
@@ -732,6 +746,7 @@ class StructureCheck {
     statements_[id.value] = 1;
     const auto& node = tree_.statements[id.value];
     RequireTree(node.origin.value < tree_.origins.size(), Error::kOrigin);
+    requires_ark_generator_ |= tree_.ark_async_generator_return && std::holds_alternative<ReturnStmt>(node.statement);
     if (module_entry_ && std::holds_alternative<ReturnStmt>(node.statement))
       RequireTree(frame.module_tail, Error::kUnsupportedSyntax);
     if (const auto* block = std::get_if<BlockStmt>(&node.statement)) {
@@ -1180,6 +1195,7 @@ class StructureCheck {
   TreeCheckBudget& budget_;
   TreeScopeCheck scopes_;
   std::vector<ScopeId>& expression_scopes_;
+  bool& requires_ark_generator_;
   const GlobalScope* destination_;
   bool class_draft_ = false;
   TreeCensusFailure* census_;
@@ -1229,7 +1245,7 @@ static std::variant<TreeStructure, TreeStructureError> VerifyStructure(
     checked.Admit(1, sizeof(TreeStructure));
     TreeStructure result{tree.value_revision, tree.cfg_revision};
     result.maximum_depth =
-        StructureCheck(tree, checked, result.expression_scopes, destination,
+        StructureCheck(tree, checked, result, destination,
                        class_draft, census, module_entry)
             .Run();
     CheckTreeOrigins(tree, checked);
