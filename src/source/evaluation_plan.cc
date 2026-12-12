@@ -68,11 +68,13 @@ struct EvaluationInputFacts {
 };
 enum class RetainedNativeFields { kDefer, kRetry };
 struct LiteralProjectionRetry {
+  bool expand_selection_domain = false;
   bool uniform_catch = false;
   std::optional<analysis::OpId> retain_indexed_selections;
   bool native_after_retention = false;
   RetainedNativeFields retained_native = RetainedNativeFields::kDefer;
   void ResetEvidence() {
+    expand_selection_domain = false;
     uniform_catch = false;
     retain_indexed_selections.reset();
     native_after_retention = false;
@@ -1584,6 +1586,28 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
       step(literal_storage.Work());
     }
+    if (literal_retry && phased_prefixes == PhasePrefixDomain::kPredicate &&
+        plan.phase_selection_placement != PhaseSelectionPlacement::kStatements && HasArraySelections(plan)) {
+      // A private array names the exact input that must have a sealed
+      // selection before its ordered span can be replayed. The expanded
+      // domain can prove additional effects inside the original arms.
+      for (const auto input : ArrayInitializations(plan)->selection_order) {
+        step();
+        const auto value = SelectedArrayInput(plan, input);
+        Require(value.has_value(), Error::kOwnership);
+        const auto branch = plan.logical_values.empty() ? std::nullopt : plan.logical_values[value->value];
+        const auto* selected = branch ? FindPhaseSelectionOperand(graph, plan, *branch) : nullptr;
+        if (selected && selected->input == input) continue;
+        const auto consumer = std::get<analysis::OpId>(graph.uses[input.value].owner);
+        auto evidence = EvaluationAt(graph, plan, consumer, EvaluationObligation::kProjection);
+        evidence.input_check = EvaluationInputCheck::kArrayOperandUse;
+        evidence.use = input;
+        evidence.value = value;
+        literal_retry->expand_selection_domain = true;
+        measured = true;
+        return EvaluationFailure{Error::kOrder, evidence};
+      }
+    }
     return {};
   };
   try {
@@ -2138,18 +2162,19 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   };
   {
     std::uint64_t original_work = 0;
+    LiteralProjectionRetry original_retry;
     auto original = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
         EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, entry_demands,
         self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kPredicate,
         selection_placement, ExceptionStageDomain::kOriginal, &original_work, nullptr, {}, {}, cell_coverage, receiver_uses,
         exception_regions, &iterator_proof, sendable_environments, class_storage, CatchPhiBindings::kPreserve,
-        nullptr, {}, {}, lexical_receiver_checks, &prepared_cells, nullptr, &settled_syntax, &checked_input);
+        &original_retry, {}, {}, lexical_receiver_checks, &prepared_cells, nullptr, &settled_syntax, &checked_input);
     auto* plan = std::get_if<EvaluationPlan>(&original);
     if (!plan) {
       const auto& error = std::get<EvaluationFailure>(original);
-      if (error != Error::kUnsupportedOperation ||
+      if (!original_retry.expand_selection_domain && (error != Error::kUnsupportedOperation ||
           error.evaluation.input_check != EvaluationInputCheck::kLiteralStagedStorage ||
-          error.evaluation.obligation != EvaluationObligation::kProjection) return original;
+          error.evaluation.obligation != EvaluationObligation::kProjection)) return original;
       if (original_work > remaining.work) return Error::kWorkLimit;
       remaining.work -= original_work;
     } else {

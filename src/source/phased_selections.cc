@@ -71,12 +71,12 @@ struct DiscardedPhaseOrder {
     return DiscardedEvent::kRoot;
   }
 };
-// A staged field or enclosing argument selection can consume a value through
+// An array operand, staged field or enclosing argument can consume a value through
 // a phi even when its other uses are tests of that selection. Demand
 // follows original inputs and the decisions that choose between them.
 // Discovery proposes operands; scheduling and verification still prove
 // ownership, effects and exceptional exits.
-enum SelectionDependency : std::uint8_t { kArgumentOrField = 1, kRetainedArgument = 2 };
+enum SelectionDependency : std::uint8_t { kArgumentOrField = 1, kRetainedArgument = 2, kArrayOperand = 4 };
 class SelectionDependencies {
  public:
   SelectionDependencies(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
@@ -123,6 +123,13 @@ class SelectionDependencies {
       }
     }
     Propagate(kArgumentOrField);
+    if (const auto* arrays = ArrayInitializations(plan)) {
+      for (const auto input : arrays->selection_order) {
+        budget_.Step();
+        if (const auto value = SelectedArrayInput(plan, input)) Mark(*value, kArrayOperand);
+      }
+      Propagate(kArrayOperand);
+    }
     if (has_retained_arguments) {
       for (std::uint32_t i = 0; i < seen_.size(); ++i) {
         budget_.Step(); if (seen_[i] & kRetainedArgument) queue_[queued_++] = ValueId{i};
@@ -138,7 +145,8 @@ class SelectionDependencies {
     if (indexed_regions_ != regions.size()) {
       const auto added = regions.subspan(indexed_regions_);
       for (const auto& region : added) IndexConditions(region);
-      for (const auto kind : {kArgumentOrField, kRetainedArgument}) {
+      for (const auto kind : {kArgumentOrField, kRetainedArgument, kArrayOperand}) {
+        if (kind == kArrayOperand && !HasArraySelections(plan_)) continue;
         for (const auto& region : added) {
           budget_.Step();
           if (!region.complete_phi || !(seen_[region.merged.value] & kind)) continue;
@@ -745,10 +753,13 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     return false;
   };
-  const auto argument_dependency = [&](ValueId value, SelectionDependency demand) {
+  const auto selection_dependency = [&](ValueId value, SelectionDependency demand) {
     if (!selection_dependencies)
       selection_dependencies.emplace(graph, evaluation, references(), result, budget);
     return selection_dependencies->Contains(value, demand, result);
+  };
+  const auto array_dependency = [&](ValueId value) {
+    return HasArraySelections(evaluation) && selection_dependency(value, kArrayOperand);
   };
   // An assignment result can carry this selection to a later predicate.
   // Operand placement still has to tie the RHS and the result read to the
@@ -1561,7 +1572,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     // predicate. Discover that prefix only for a pending operand whose
     // placement still verifies the original copies, order and scope.
     if (requires_consumer && !blocked_argument(yes->merged) &&
-        !argument_dependency(yes->merged, kArgumentOrField)) return;
+        !selection_dependency(yes->merged, kArgumentOrField) && !array_dependency(yes->merged)) return;
     std::size_t yes_leaves = yes->leaves;
     if (condition_count > 1 && !yes->tail && copies[shared.value] == 1 &&
         evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection) {
@@ -1590,7 +1601,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     if (nest && arm_prefixes.empty() && !(yes->child ? Undefined(no->value) : Undefined(yes->value))) {
       if (evaluation.phase_prefix_domain != PhasePrefixDomain::kSelection) return;
       const auto& ancestry = references();
-      if (!ancestry.value_roots[yes->merged.value] && !argument_dependency(yes->merged, kArgumentOrField)) {
+      if (!ancestry.value_roots[yes->merged.value] && !selection_dependency(yes->merged, kArgumentOrField) &&
+          !array_dependency(yes->merged)) {
         // An enclosing condition cannot expose its argument or field demand
         // until its own predicate prefix exists. A complete phi with one
         // original predicate use can supply that candidate prefix. The
@@ -1616,8 +1628,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     // occurrence, evaluation order and exceptional dispatch.
     if ((!arm_effects.empty() || effect_count) &&
         ((region.copy_arms && effect_count) || uses[yes->merged.value] != leaves ||
-         (!blocked_argument(region.merged) && !argument_dependency(region.merged, kRetainedArgument) &&
-          !assigned_observation(region.merged) &&
+         (!blocked_argument(region.merged) && !selection_dependency(region.merged, kRetainedArgument) &&
+          !array_dependency(region.merged) && !assigned_observation(region.merged) &&
           !(region.copy_arms && reads_predicate(region.merged))))) return;
     if (!arm_effects.empty()) {
       budget.Array(region.arm_effects, arm_effects.size());
