@@ -851,7 +851,19 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         if (prepared_body >= bodies.size()) throw ClassTreeFailure{Error::kMember};
         const auto* prepared = std::get_if<FamilyPreparation>(&bodies[prepared_body]);
         if (!prepared) throw ClassTreeFailure{Error::kMember};
-        check_instance_home(instance, prepared->Input().members.front().function.Graph());
+        if (!instance.prototype_home) {
+          const auto& members = prepared->Input().members;
+          std::vector<std::uint8_t> inherits_home(members.size());
+          for (std::size_t i = 0; i < members.size(); ++i) {
+            const auto& member = members[i];
+            // An arrow can observe its enclosing initializer's home. A
+            // separately owned method keeps its own home and is independent.
+            inherits_home[i] = i == 0 ||
+                (member.incoming && member.context && IsArrowCallable(member.context->Callable()) &&
+                 member.incoming->parent.value < i && inherits_home[member.incoming->parent.value]);
+            if (inherits_home[i]) check_instance_home(instance, member.function.Graph());
+          }
+        }
         auto [context, family] = finish_fields();
         tree.instance_fields.emplace(instance, std::move(context), std::move(family));
         continue;
