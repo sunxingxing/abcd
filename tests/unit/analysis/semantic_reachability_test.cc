@@ -106,6 +106,37 @@ void BranchPhi(abc::ProfileId profile) {
   test::Check(VerifyImportedValues(graph, method, proof, frame, {scratch - 1, UINT64_MAX}).has_value());
   test::Check(std::holds_alternative<ValueSimplifyStats>(SimplifyValues(graph, graph.revision)));
 }
+void CreationBarriers(abc::ProfileId profile) {
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 1, {false, false, false, false}));
+  const std::vector<std::vector<std::uint8_t>> creations{
+      {Wire(abc::Opcode::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 0, 0, 0},
+      {Wire(abc::Opcode::kDEFINEFUNC_IMM16_ID16_IMM8), 0, 0, 0, 0, 0},
+      {Wire(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8), 0, 0, 0, 0},
+      {Wire(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16), 0, 0, 0},
+      {Wire(abc::Opcode::kCREATEARRAYWITHBUFFER_IMM8_ID16), 0, 0, 0},
+      {Wire(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8), 0, 0, 0, 0, 0, 0, 0, 0},
+  };
+  for (const auto& creation : creations) for (const bool dead : {false, true}) {
+    const auto offset = static_cast<std::uint8_t>(2 + creation.size() + 1);
+    std::vector<std::uint8_t> code{Wire(abc::Opcode::kLDA_V8), 0,
+        Wire(dead ? abc::Opcode::kJMP_IMM8 : abc::Opcode::kJEQZ_IMM8), offset};
+    code.insert(code.end(), creation.begin(), creation.end());
+    code.insert(code.end(), {Wire(abc::Opcode::kRETURN), Wire(abc::Opcode::kLDA_V8), 0});
+    code.insert(code.end(), creation.begin(), creation.end());
+    code.push_back(Wire(abc::Opcode::kRETURN));
+    const auto body = test::Body(code);
+    const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, profile, frame.registers));
+    const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, frame.registers, frame.locals));
+    const auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
+    constexpr InstructionId first{2}, final{5};
+    test::Check(proof.environments.Reachable(first.value) == !dead);
+    test::Check(graph.ops[first.value].life == (dead ? ValueLife::kRemoved : ValueLife::kLive));
+    test::Check(graph.ops[final.value].life == ValueLife::kLive);
+    const auto expected = dead ? std::vector<InstructionId>{final} : std::vector<InstructionId>{first, final};
+    test::Check(proof.locals.capture_barriers == expected);
+    test::Check(!VerifyImportedValues(graph, method, proof, frame));
+  }
+}
 void FrameLocals(abc::ProfileId profile, std::uint8_t local) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(local + 1, 1, {}));
   const auto body = test::Body({Wire(abc::Opcode::kMOV_V8_V8), 0, local,
@@ -138,6 +169,7 @@ int main() {
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
     {
     BranchPhi(profile);
+    CreationBarriers(profile);
     FrameLocals(profile, 0);
     FrameLocals(profile, 4);
     for (const auto count : {1U, 200U, 201U, 400U})

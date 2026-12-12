@@ -52,6 +52,8 @@ std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
     const SemanticMethod& method, const EnvironmentFlow& environments,
     SemanticBudget budget, ClosureWrites closure_writes,
     std::span<const CapturePreservation> preserved) {
+  if (environments.before.size() != method.instructions.size())
+    return SemanticProofFailure{SemanticProofError::kEnvironment, {}};
   const auto resource = [] {
     return SemanticProofFailure{SemanticProofError::kResourceLimit, {}};
   };
@@ -74,9 +76,9 @@ std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
                                sizeof(std::optional<InstructionId>);
     if (count > budget.bytes / kCellBytes) return resource();
     std::size_t captures_count = 0;
-    for (const auto& instruction : method.instructions) {
+    for (std::size_t i = 0; i < method.instructions.size(); ++i) {
       charge();
-      captures_count += CapturesEnvironment(instruction.operation);
+      captures_count += environments.Reachable(i) && CapturesEnvironment(method.instructions[i].operation);
     }
     if (captures_count > (budget.bytes - count * kCellBytes) / sizeof(InstructionId))
       return resource();
@@ -235,7 +237,9 @@ std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
         read_only = preserved[preservation].writes.empty();
         ++preservation;
       }
-      if (captures && !read_only) {
+      // Use the same entry-reachable domain as value import. A decoded dead
+      // creation has an origin but cannot expose locals or own a child body.
+      if (captures && !read_only && environments.Reachable(i)) {
         creation = InstructionId{static_cast<std::uint32_t>(i)};
         plan.capture_barriers.push_back(*creation);
       }

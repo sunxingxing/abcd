@@ -442,17 +442,19 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     }
     if (buffered) {
       constexpr std::uint8_t kLocals = 1, kInput = 4, kObject = 0, kCell = 0,
-          kBytes = 26, kCallPc = 14, kCallBytes = 3, kHandlerPc = 21, kHandlerBytes = 5,
+          kBytes = 31, kCallPc = 14, kCallBytes = 3, kHandlerPc = 21, kHandlerBytes = 5,
           kBufferPool = 3;
+      const auto allocation = op(array_buffer ? abc::Opcode::kCREATEARRAYWITHBUFFER_IMM8_ID16 :
+          abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);
       member = {kLocals, 4, kBytes, kSingleTry,
           op(abc::Opcode::kNEWLEXENV_IMM8), 1, kLoad, kInput,
           op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), kCell,
-          op(array_buffer ? abc::Opcode::kCREATEARRAYWITHBUFFER_IMM8_ID16 :
-              abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16), 0, kBufferPool, 0,
+          allocation, 0, kBufferPool, 0,
           kStore, kObject, kLoad, kInput, op(abc::Opcode::kCALLARG1_IMM8_V8), 0, kObject,
           op(abc::Opcode::kLDLEXVAR_IMM4_IMM4), kCell, op(abc::Opcode::kPOPLEXENV), kReturn,
           op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), kCell,
           op(abc::Opcode::kLDLEXVAR_IMM4_IMM4), kCell, kReturn,
+          allocation, 0, kBufferPool, 0, kReturn,
           kCallPc, kCallBytes, kSingleTry, kCatchAll, kHandlerPc, kHandlerBytes};
     }
     if (exception == ExceptionShape::kReceiver) {
@@ -1031,6 +1033,11 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
           built.writes->primitive_arrays == (array_buffer ? 1U : 0U));
       auto inputs = std::get<FileFamily>(ReadFunctionFamily(file, header, index, lookup, roles,
           functions, owner.Position(), identity, {}, nullptr, &owner));
+      const auto& phase = *inputs.members[0].function.Phase();
+      const auto& graph = phase.Phases().Graph();
+      const auto unreachable = graph.input.sites[phase.Body().instructions.size() - 2];
+      Check(!unreachable || graph.ops[unreachable->value].life == analysis::ValueLife::kRemoved);
+      Check(phase.Children().size() == 1);
       Check(std::holds_alternative<FamilyWrites>(VerifyFamilyWrites(index, inputs, built, {}, &lookup)));
       if (!array_buffer) {
         // Isolate the write-domain census from source publication: an empty
@@ -1041,7 +1048,6 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
         Check(!buffer.values.empty());
         auto& value = buffer.literal.entries[buffer.values.front()];
         value = {abc::LiteralTag::kAccessor, abc::LiteralBits{UINT8_MAX}};
-        const auto& phase = *inputs.members[0].function.Phase();
         const FamilyWriteInput descriptor{PhasedFamilyInput{phase.Phases(), phase.Body(), phase.Locals(), lookup, &phase},
             {}, objects};
         const auto checked = VerifyFamilyWrites(index, std::span{&descriptor, 1}, built);
@@ -1055,7 +1061,6 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
             FamilyWriteError::kCoverage);
       }
       auto locals = inputs.members[0].function.Phase()->Locals(); locals.writes = analysis::ClosureWrites::kUnknown;
-      const auto& phase = *inputs.members[0].function.Phase();
       const FamilyWriteInput forged{PhasedFamilyInput{phase.Phases(), phase.Body(), locals, lookup, &phase},
           {}, inputs.members[0].objects};
       Check(std::get<FamilyWriteFailure>(VerifyFamilyWrites(index, std::span{&forged, 1}, built)).kind == FamilyWriteError::kDomain);
