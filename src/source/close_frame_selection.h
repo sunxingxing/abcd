@@ -10,7 +10,6 @@ class FilePhasedFunction;
 class ClassCreator;
 struct ClassCaptureParent;
 struct CaptureCells;
-struct ExternalFamilyCapture;
 class TreeCheckBudget;
 struct TreeFlow;
 struct RecoveryFlow;
@@ -62,7 +61,7 @@ struct FrameMarkerPlacement {
 [[nodiscard]] std::optional<FrameMarkerPlacement> PlaceFrameMarkers(
     const FunctionTree&, const RecoveryFlow&, const LiveFrameSelection&, const NullishSyntax&, TreeCheckBudget&);
 [[nodiscard]] bool VerifyTerminalCloseFrame(const ConditionalFrameBinding&,
-    const TreeFlow&, const ExternalFamilyCapture&);
+    const TreeFlow&, analysis::EntryFrameCount);
 // Publish the validated ordinary source tree as an explicit assumption when
 // exact physical-frame selection remains conditional. No graph is rebuilt.
 void PublishOrdinaryFrameApproximation(FunctionTree&);

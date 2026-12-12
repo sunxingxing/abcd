@@ -42,6 +42,68 @@ const independentHandlers = `export class Subject {
     return 0;
   }
 }`;
+const nestedEntry = (condition, entries, iterates = false) => `let Subject, snapshot;
+  {
+    ${entries.map((value, i) => `let cell${i} = ${value};`).join(' ')}
+    ${iterates ? 'for (const step of [7]) {' : ''}
+    Subject = class {
+      run(rows, schedule, observe, enabled) {
+        let disabled = false;
+        try {
+          for (const row of rows) {
+            if (!row.ready || row.key !== "target") continue;
+            schedule(() => row.value);
+            break;
+          }
+        } catch (error) {
+          if (${condition}) observe(() => cell0);
+          throw error;
+        }
+      }
+    };
+    snapshot = () => [${entries.map((_, i) => `cell${i}`).join(', ')}${iterates ? ', step' : ''}];
+    ${iterates ? '}' : ''}
+  }
+  export { Subject, snapshot };`;
+
+function traceNestedEntry(module, mode) {
+  const events = [];
+  const thrown = {};
+  const pending = [];
+  let count = 0;
+  const iterable = {[Symbol.iterator]() {
+    events.push('iterator');
+    return {
+      next() {
+        events.push('next');
+        if (count++ === 0) return {done: false, value: {ready: false}};
+        if (count > 2 || mode === 'exhausted') return {done: true};
+        return {done: false, value: {ready: true, key: 'target', value: 6}};
+      },
+      get return() {
+        events.push('get return');
+        if (mode === 'getter') throw thrown;
+        if (mode === 'absent') return undefined;
+        return function () {
+          events.push('call return');
+          if (mode === 'call') throw thrown;
+          return mode === 'primitive' ? 2 : {};
+        };
+      },
+    };
+  }};
+  try {
+    new module.Subject().run(iterable, read => {
+      events.push('schedule');
+      pending.push(read);
+      if (mode === 'body') throw thrown;
+    }, () => events.push('observable catch'), true);
+    events.push('returned');
+  } catch (error) {
+    events.push(error === thrown ? 'original exception' : error.name);
+  }
+  return [events, pending.map(read => read()), module.snapshot()];
+}
 
 function exportRecord(name, text, api, level) {
   const input = join(directory, name + '.js');
@@ -134,6 +196,7 @@ function traceIndependentHandlers(Subject, modes) {
 let comparisons = 0;
 let closureComparisons = 0;
 let handlerComparisons = 0;
+let entryComparisons = 0;
 try {
   const original = (await load(source)).Subject;
   for (const api of [18, 24]) for (const level of [0, 2]) {
@@ -204,9 +267,30 @@ try {
       ++handlerComparisons;
     }
   }
+  for (const api of [18, 24]) {
+    for (const [name, condition, entries, iterates] of [
+      ['terminal-entry', 'disabled', [3]],
+      ['terminal-entry-two-cells', 'disabled === true', [3, 5]],
+      ['terminal-iteration-entry', 'disabled', [3], true],
+    ]) {
+      const text = nestedEntry(condition, entries, iterates);
+      const {out, record} = exportRecord(name, text, api, 0);
+      assert.equal(record.source_complete, true, JSON.stringify(record));
+      assert.equal(record.source_conditional_bindings, undefined);
+      const original = await load(text);
+      const recovered = await load(readFileSync(join(out, record.source), 'utf8'));
+      for (const mode of ['normal', 'exhausted', 'absent', 'getter', 'call', 'primitive', 'body']) {
+        assert.deepEqual(traceNestedEntry(recovered, mode), traceNestedEntry(original, mode), `${api} ${name} ${mode}`);
+        ++entryComparisons;
+      }
+    }
+    const observedEntry = exportRecord('terminal-entry-observed', nestedEntry('enabled', [3]), api, 0).record;
+    assert.equal(observedEntry.source_complete, false, JSON.stringify(observedEntry));
+    assert.ok(observedEntry.source_conditional_bindings?.length);
+  }
   console.log(`${comparisons} terminal-close and ${closureComparisons} checked closure-path comparisons, ` +
     `${handlerComparisons} independent-handler comparisons, eight complete ArkTS closure outputs, ` +
-    'four class observer counterexamples and four unsupported alternate slots');
+    `four class observer counterexamples, four unsupported alternate slots and ${entryComparisons} module entry comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

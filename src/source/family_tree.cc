@@ -1437,11 +1437,12 @@ class FamilyTrees {
       if (!class_plans.creators.empty() && class_plans.creators[i])
         PreserveCaptureScopes(constructed.tree, flow, phase ? ClassCreator{*phase} : ClassCreator{function.Normal()});
       if (phase) constructed.tree.conditional_binding_join = phase->Phases().ConditionalBindingJoin();
-      if (constructed.tree.conditional_binding_join && external && i == family.kRoot.value &&
-          VerifyTerminalCloseFrame(*constructed.tree.conditional_binding_join, flow, *external))
-        constructed.tree.conditional_binding_join.reset();
       const auto certify_close_frames = [&](ClassCreator creator, const ClassCaptureParent& parent,
                                             analysis::EntryFrameCount frames) {
+        if (VerifyTerminalCloseFrame(*constructed.tree.conditional_binding_join, flow, frames)) {
+          constructed.tree.conditional_binding_join.reset();
+          return;
+        }
         TreeCheckBudget budget(left_);
         try {
           constructed.tree.close_frame_selection = ProveCloseFrameSelection(
