@@ -129,6 +129,60 @@ async function trace(run, action, close) {
   return {events, first, second, third: await read(generator.next('after')), last: await read(generator.next())};
 }
 
+async function traceEnclosed(run, action, delegated, enclosing) {
+  const events = [];
+  const reason = {};
+  let innerNext = 0, outerNext = 0;
+  const inner = {
+    [Symbol.asyncIterator]() { return this; },
+    next(value) {
+      assert.equal(this, inner);
+      events.push(['inner next', value]);
+      return {done: innerNext++ !== 0, value: 'element'};
+    },
+    get return() {
+      events.push('inner return lookup');
+      if (delegated === 'absent') return undefined;
+      return function (value) {
+        assert.equal(this, inner);
+        events.push(['inner return', arguments.length, value]);
+        if (delegated === 'reject') return Promise.reject(reason);
+        return {done: delegated !== 'continues', value: 'delegated return'};
+      };
+    },
+  };
+  const outer = {
+    [Symbol.asyncIterator]() { return this; },
+    next() {
+      assert.equal(this, outer);
+      events.push('outer next');
+      return {done: outerNext++ !== 0, value: inner};
+    },
+    get return() {
+      events.push('outer return lookup');
+      if (enclosing === 'absent') return undefined;
+      if (enclosing === 'lookup') throw reason;
+      return function () {
+        assert.equal(this, outer);
+        assert.equal(arguments.length, 0);
+        events.push('outer return');
+        if (enclosing === 'call') throw reason;
+        if (enclosing === 'reject') return Promise.reject(reason);
+        return enclosing === 'primitive' ? 1 : {done: true};
+      };
+    },
+  };
+  const generator = run({items() { return outer; }});
+  const observe = promise => promise.then(({done, value}) => [done, value],
+    error => error === reason ? 'reason' : error instanceof TypeError ? 'TypeError' : String(error));
+  const first = await observe(generator.next());
+  assert.deepEqual(first, [false, 'element']);
+  const second = await observe(action === 'throw' ? generator.throw(reason) :
+    generator.return(action === 'reject-return' ? Promise.reject(reason) : 'returned'));
+  const later = await observe(generator.next());
+  return {events, first, second, later};
+}
+
 function exportRecord(abc, output) {
   execFileSync(structure, [abc, output, '--value-source', '--debug-artifacts', '--workers', '8']);
   const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
@@ -198,6 +252,37 @@ try {
       assert.equal(completed.pending_await, false);
       const asyncIteration = label === 'for-await';
       assert.equal(routes[0].close_and_return, asyncIteration, `${label}/O${opt}`);
+      assert.equal(routes[0].normalized_close, asyncIteration, `${label}/O${opt}`);
+      if (asyncIteration) {
+        const output = abc.replace(/\.abc$/, '-source');
+        const record = exportRecord(abc, output);
+        assert.ok(record?.source_complete, JSON.stringify(record?.source_failure));
+        const recovered = readFileSync(join(output, record.source), 'utf8');
+        assert.match(recovered, /\bfor\s+await\s*\(/);
+        assert.match(recovered, /\byield\s*\*/);
+        const load = code => import('data:text/javascript,' + encodeURIComponent(code));
+        const original = (await load(readFileSync(source, 'utf8'))).run;
+        const emitted = (await load(recovered)).run;
+        for (const action of ['return', 'throw', 'reject-return']) {
+          for (const delegated of ['absent', 'done', 'continues', 'reject']) {
+            for (const enclosing of ['absent', 'done', 'lookup', 'call', 'reject', 'primitive']) {
+              assert.deepEqual(await traceEnclosed(emitted, action, delegated, enclosing),
+                await traceEnclosed(original, action, delegated, enclosing),
+                `${label}/O${opt}/${action}/${delegated}/${enclosing}`);
+            }
+          }
+        }
+        const [comparison] = routes[0].close_comparisons;
+        assert.ok(comparison);
+        const modified = readFileSync(abc);
+        assert.ok([0x0f, 0x10].includes(modified[comparison])); // EQ/NOTEQ imm8, v8.
+        modified[comparison] = 0x0a; // ADD2 imm8, v8 can invoke coercion hooks.
+        const changed = abc.replace(/\.abc$/, '-effectful-comparison.abc');
+        writePatched(changed, modified);
+        const [refused] = inspectReturns(changed);
+        assert.ok(refused);
+        assert.equal(refused.normalized_close, false);
+      }
       for (const [role, other] of [['without_method', 'completed_method'], ['completed_method', 'without_method']]) {
         const changed = abc.replace(/\.abc$/, `-${role}-foreign-payload.abc`);
         changePendingReturn(abc, changed, routes[0][role]);

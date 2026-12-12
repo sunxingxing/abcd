@@ -34,6 +34,46 @@ std::optional<std::int32_t> ResumeInteger(const ValueProgram& graph, const ForOf
   const auto* integer = constant ? std::get_if<analysis::IntegerLiteral>(&*constant) : nullptr;
   return integer ? std::optional{integer->value} : std::nullopt;
 }
+
+void IndexDelegateReturns(const ValueProgram& graph, const ForOfEvaluationInput& input,
+    ForOfEvaluationPlan& plan, Quota& quota) {
+  quota.Step(input.input.flow.yields.size());
+  const auto count = std::ranges::count_if(input.input.flow.yields, [](const auto& site) {
+    return site.origin.return_iterator.has_value();
+  });
+  if (!count) return;
+  std::pmr::vector<std::pair<abc::CodeOffset, IteratorProtocolId>> acquisitions(&quota.memory);
+  acquisitions.reserve(plan.identity.loops.size());
+  for (const auto& loop : plan.identity.loops) {
+    quota.Step();
+    if (!loop.await) continue;
+    const auto& origin = graph.origins[graph.ops[loop.acquisition.value].origin.value];
+    acquisitions.emplace_back(origin.original.value_or(origin.pc), loop.protocol);
+  }
+  std::ranges::sort(acquisitions, [&](const auto& left, const auto& right) {
+    quota.Step();
+    return left < right;
+  });
+  quota.Array(plan.delegate_returns, count);
+  std::size_t next = 0;
+  for (std::uint32_t index = 0; index < graph.ops.size(); ++index) {
+    quota.Step();
+    const auto* yield = std::get_if<ValueYield>(&graph.ops[index].operation);
+    if (!yield || !yield->origin.return_iterator) continue;
+    const auto pc = *yield->origin.return_iterator;
+    const auto owner = std::lower_bound(acquisitions.begin(), acquisitions.end(), pc,
+        [&](const auto& entry, abc::CodeOffset offset) {
+          quota.Step();
+          return entry.first < offset;
+        });
+    quota.Require(owner != acquisitions.end() && owner->first == pc &&
+        (std::next(owner) == acquisitions.end() || std::next(owner)->first != pc) &&
+        next < plan.delegate_returns.size());
+    plan.delegate_returns[next++] = {{index}, owner->second};
+  }
+  quota.Require(next == plan.delegate_returns.size());
+}
+
 void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& input,
     ForOfEvaluationPlan& plan, Quota& quota) {
   if (!plan.completion_ports || input.input.flow.yields.empty()) return;
@@ -560,6 +600,7 @@ std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan
     p.iteration=std::get<ForOfIterationProof>(std::move(y));q.Retain(p.iteration.allocated_bytes);q.Step(p.iteration.work);
     auto z=proofs.BuildEvents(p.iteration,q.Remaining());if(const auto* f=std::get_if<ForOfIterationFailure>(&z))return *f;
     p.events=std::get<ForOfEvents>(std::move(z));q.Retain(p.events.allocated_bytes);q.Step(p.events.work);
+    IndexDelegateReturns(g,i,p,q);
     IndexYieldReturns(g,i,p,q);
     try{Index(g,i,p,q,false);}
     catch(const ForOfIterationFailure& f) {
@@ -577,7 +618,7 @@ std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan
     const auto copies = IndexForOfCopySources(g, p, q.Remaining());
     if (const auto* failure = std::get_if<ForOfIterationFailure>(&copies)) return *failure;
     q.Step(std::get<std::uint64_t>(copies));
-    p.allocated_bytes=p.identity.allocated_bytes+p.iteration.allocated_bytes+p.events.allocated_bytes+(p.operations.capacity()+p.values.capacity())*sizeof(std::optional<ForOfMember>)+p.uses.capacity()*sizeof(ForOfUseDisposition)+p.bindings.capacity()*sizeof(std::optional<IteratorProtocolId>)+p.outputs.capacity()*sizeof(ForOfNativeOutput)+p.yield_returns.capacity()*sizeof(ForOfYieldReturn);p.work=q.initial-q.left;return p;
+    p.allocated_bytes=p.identity.allocated_bytes+p.iteration.allocated_bytes+p.events.allocated_bytes+(p.operations.capacity()+p.values.capacity())*sizeof(std::optional<ForOfMember>)+p.uses.capacity()*sizeof(ForOfUseDisposition)+p.bindings.capacity()*sizeof(std::optional<IteratorProtocolId>)+p.outputs.capacity()*sizeof(ForOfNativeOutput)+p.yield_returns.capacity()*sizeof(ForOfYieldReturn)+p.delegate_returns.capacity()*sizeof(ForOfDelegateReturn);p.work=q.initial-q.left;return p;
   }catch(const ForOfIterationFailure& f){return f;}catch(const std::bad_alloc&){return ForOfIterationFailure{Error::kResourceLimit};}catch(const std::length_error&){return ForOfIterationFailure{Error::kResourceLimit};}
 }
 class ForOfEvaluationPublication {
@@ -624,10 +665,10 @@ std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEvaluationPlan(
     return std::uint64_t{1};
   }
   auto built=BuildForOfEvaluationPlan(g,i,budget);if(const auto* f=std::get_if<ForOfIterationFailure>(&built))return *f;const auto& e=std::get<ForOfEvaluationPlan>(built);
-  const auto cost=e.outputs.size()+e.operations.size()+e.values.size()+e.uses.size()+e.bindings.size()+e.events.events.size()+e.events.commits.size()+e.events.ports.size()+e.identity.loops.size()+e.iteration.definitions.size()+e.iteration.phis.size()+e.iteration.references.size()+e.iteration.iterations.size()+e.identity.operations.size()+e.identity.values.size()+e.identity.uses.size()+e.identity.canonical.size()+e.yield_returns.size()+1;
+  const auto cost=e.outputs.size()+e.operations.size()+e.values.size()+e.uses.size()+e.bindings.size()+e.events.events.size()+e.events.commits.size()+e.events.ports.size()+e.identity.loops.size()+e.iteration.definitions.size()+e.iteration.phis.size()+e.iteration.references.size()+e.iteration.iterations.size()+e.identity.operations.size()+e.identity.values.size()+e.identity.uses.size()+e.identity.canonical.size()+e.yield_returns.size()+e.delegate_returns.size()+1;
   if(cost>budget.work-e.work)return ForOfIterationFailure{Error::kWorkLimit};
   if(p.identity.canonical!=e.identity.canonical)return ForOfIterationFailure{Error::kCorrespondence};
-  if(p.yield_returns!=e.yield_returns)return ForOfIterationFailure{Error::kCorrespondence};
+  if(p.yield_returns!=e.yield_returns || p.delegate_returns!=e.delegate_returns)return ForOfIterationFailure{Error::kCorrespondence};
   if(p.completion_ports!=e.completion_ports || p.outputs!=e.outputs || p.bindings!=e.bindings || p.operations!=e.operations || p.values!=e.values || p.uses!=e.uses || p.identity.loops!=e.identity.loops || p.identity.operations!=e.identity.operations || p.identity.values!=e.identity.values || p.identity.uses!=e.identity.uses || p.identity.revision!=g.revision || p.identity.cfg_revision!=g.cfg_revision || p.iteration.revision!=g.revision || p.iteration.cfg_revision!=g.cfg_revision || p.iteration.iterations!=e.iteration.iterations || p.iteration.definitions!=e.iteration.definitions || p.iteration.phis!=e.iteration.phis || p.iteration.references!=e.iteration.references || p.events.revision!=g.revision || p.events.cfg_revision!=g.cfg_revision || p.events.events!=e.events.events || p.events.commits!=e.events.commits || p.events.ports!=e.events.ports)return ForOfIterationFailure{Error::kCorrespondence};
   return e.work+cost;
 }

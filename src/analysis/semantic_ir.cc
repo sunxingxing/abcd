@@ -777,6 +777,7 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
             opcode == abc::Opcode::kGETITERATOR_IMM8 || opcode == abc::Opcode::kGETITERATOR_IMM16;
         if (next_yield_ != next_yield_mode_ || yielded.mode_pc || !yielded.origin.private_registers ||
             yielded.origin.return_route || yielded.origin.awaited_rejections || !acquisition ||
+            (yielded.origin.return_iterator && (!asynchronous || *yielded.origin.return_iterator >= yielded.origin.create)) ||
             (asynchronous && !std::holds_alternative<DelegateErasedDefinitions>(*yielded.origin.private_registers)))
           return Fail(SemanticError::kMalformedInstruction, site.offset);
         ++next_yield_; ++next_yield_mode_;
@@ -785,6 +786,7 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
         const auto effects = Effects(operation, registers);
         return SemanticInstruction{site.offset, std::move(operation), effects};
       }
+      if (yielded.origin.return_iterator) return Fail(SemanticError::kMalformedInstruction, site.offset);
       if (yielded.origin.execution == YieldExecution::kAsynchronous) {
         if (yielded.origin.form != YieldForm::kDirect || !yielded.origin.private_registers || !yielded.origin.awaited_rejections ||
             next_yield_ != next_yield_mode_ || !yielded.mode_pc || *yielded.mode_pc <= yielded.pc ||

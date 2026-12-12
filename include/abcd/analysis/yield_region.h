@@ -61,6 +61,9 @@ struct YieldRegion {
   YieldExecution execution = YieldExecution::kSynchronous;
   // Native async yield owns both implicit waits, in addition to THROW.
   std::optional<YieldAwaitRejections> awaited_rejections;
+  // Original acquisition of the surrounding iterator whose closed RETURN
+  // paths were absorbed. Source must prove this exact activation owns yield*.
+  std::optional<abc::CodeOffset> return_iterator;
   bool operator==(const YieldRegion&) const = default;
 };
 struct YieldSite {

@@ -1823,12 +1823,7 @@ class FlowBuilder {
       }
       Link(point,continuation,completion);return;
     }
-    if(context.iteration && yield_close) {
-      const auto loop=*context.iteration;
-      RequireTree(loop.value<result_.iterations.size() && result_.iterations[loop.value],Error::kOwnership);
-      RequireTree(!result_.iterations[loop.value]->enclosing,Error::kUnsupportedSyntax);
-    }
-    if(context.iteration && completion!=FlowCompletion::kResumeReturn) {
+    if(context.iteration && (completion!=FlowCompletion::kResumeReturn || yield_close)) {
       const auto loop=*context.iteration;
       bool leaves = true;
       if (completion == FlowCompletion::kJump) {
@@ -1851,7 +1846,9 @@ class FlowBuilder {
         RequireTree(!parent || (destination && iteration_scopes_[destination->value]->loop==parent),
             Error::kUnsupportedSyntax);
         const auto pending=transfer.value_or(analysis::PendingCompletionKind::kReturn);
-        const auto close=Close(loop,pending,target,CloseFailureTarget(loop,context),completion);Link(point,result_.iteration_closes[close].entry,completion);return;
+        const auto close_completion = yield_close ? FlowCompletion::kReturn : completion;
+        const auto close=Close(loop,pending,target,CloseFailureTarget(loop,context),close_completion);
+        Link(point,result_.iteration_closes[close].entry,completion);return;
       }
     }
     Link(point,target,completion); // Bypass is a may-path, never evidence that cleanup is absent.
@@ -2241,6 +2238,15 @@ class FlowBuilder {
         if (at_route != native.yield_returns.end() && at_route->expression == at.id) {
           RequireTree(context.iteration == native.statements[at_route->route.protocol.value] &&
               !context.finalizer, Error::kOwnership);
+          closes = true;
+        }
+        const auto delegate = std::ranges::lower_bound(native.delegate_returns, at.id,
+            [&](auto a, auto b) { budget_.Step(); return a < b; }, &OriginalDelegateClose::expression);
+        if (delegate != native.delegate_returns.end() && delegate->expression == at.id) {
+          const auto loop = native.statements[delegate->route.protocol.value];
+          RequireTree(!closes && context.iteration == loop && !context.finalizer &&
+              result_.iterations[loop.value] && !result_.iterations[loop.value]->enclosing,
+              Error::kOwnership);
           closes = true;
         }
       }
