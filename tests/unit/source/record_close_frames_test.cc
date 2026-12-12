@@ -8,6 +8,7 @@
 #include "../../../src/source/recovery_flow.h"
 #include "../../../src/source/original_flow.h"
 #include "../../../src/source/phased_body.h"
+#include "../../../src/source/tree_flow.h"
 #include "abcd/source/exception_region_failure.h"
 #include "analysis/ssa_fixture.h"
 
@@ -16,6 +17,28 @@ using namespace abcd::source;
 using test::Check;
 
 namespace {
+void TerminalEntryFrames() {
+  using analysis::EntryFrameCoverage;
+  ConditionalFrameBinding binding{};
+  binding.terminal_scope_exit = true;
+  TreeFlow flow{};
+  const auto module = EntryFrameCoverage::kModuleChain;
+  Check(!VerifyTerminalCloseFrame(binding, flow, {1, module}));
+  auto original = std::make_shared<OriginalFlow>();
+  flow.original = original;
+  Check(!VerifyTerminalCloseFrame(binding, flow, {1, module}));
+  TreeCheckBudget budget({});
+  original->iterations.Emplace(budget);
+  for (const auto frames : {0U, 1U, 2U, 5U}) {
+    Check(VerifyTerminalCloseFrame(binding, flow, {frames, module}));
+    Check(!VerifyTerminalCloseFrame(binding, flow, {frames, EntryFrameCoverage::kKnownPrefix}));
+  }
+  binding.ordinary_frame_approximation = abc::CodeOffset{5};
+  Check(!VerifyTerminalCloseFrame(binding, flow, {1, module}));
+  binding.ordinary_frame_approximation.reset();
+  binding.terminal_scope_exit = false;
+  Check(!VerifyTerminalCloseFrame(binding, flow, {1, module}));
+}
 struct Family {
   std::vector<FunctionTree> trees;
   std::vector<RecordPositionOwner> owners;
@@ -390,6 +413,7 @@ int main() {
   }
   OptionalMarkerBoundary();
   ReceiverCopies();
+  TerminalEntryFrames();
   for (const auto size : {0, 200, 201, 400, 800}) {
     Family family(size);
     const auto proof = family.Prove();

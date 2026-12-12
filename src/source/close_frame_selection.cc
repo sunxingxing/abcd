@@ -107,14 +107,6 @@ std::optional<ExceptionNodeId> Commit(const ValueProgram& graph, const ValueOp& 
   return graph.phases[def->commit->value].input;
 }
 
-std::optional<std::uint32_t> ModuleCreatorFrames(const ExternalFamilyCapture& parent) {
-  const auto creator = parent.creator;
-  if (!parent.source.tree.module_entry || parent.source.tree.tree.method != creator.Method()) return {};
-  const auto frames = creator.AsModuleEntry().EntryFramesAt(parent.source.creation);
-  if (frames.coverage != EntryFrameCoverage::kModuleChain) return {};
-  return frames.value;
-}
-
 std::optional<abc::CodeOffset> FindModuleEntryAccess(const ExceptionFlow& flow,
     std::span<const EnvironmentCaptureTransitionSite> sites,
     EntryFrameCount frames, TreeCheckBudget& budget) {
@@ -1250,12 +1242,13 @@ std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePh
   return proof;
 }
 bool VerifyTerminalCloseFrame(const ConditionalFrameBinding& binding, const TreeFlow& flow,
-    const ExternalFamilyCapture& creator) {
-  if (!binding.terminal_scope_exit || !flow.original || !flow.original->iterations) return false;
-  // GenerateProgram installs GlobalEnv for this entry. The release
-  // POPLEXENV implementations read its BaseEnv slot at PARENT_ENV_INDEX
-  // in bounds, even though the result is no longer an environment. The
-  // terminal proof excludes every use of that result, including another pop.
-  return ModuleCreatorFrames(creator) == 0;
+    analysis::EntryFrameCount frames) {
+  if (!binding.terminal_scope_exit || binding.ordinary_frame_approximation ||
+      !flow.original || !flow.original->iterations) return false;
+  // The creator proves an ordinary captured chain rooted at GlobalEnv.
+  // A pop from any lexical frame reads its parent. At GlobalEnv the
+  // release POPLEXENV reads the BaseEnv slot in bounds. The terminal proof
+  // excludes every observation of the result, including another pop.
+  return frames.coverage == analysis::EntryFrameCoverage::kModuleChain;
 }
 }  // namespace abcd::source
