@@ -92,3 +92,42 @@ for (const mutated of [
   assert.ok(detected);
 }
 console.log(`decision selection: ${scenarios} independent getter/receiver/identity/exception scenarios, 3 valid-syntax mutations`);
+
+const recoveredArrays = runInNewContext(execFileSync(process.argv[2], ['--array-decision-sources'], {encoding: 'utf8'}));
+assert.equal(recoveredArrays.length, 4);
+const arrayReference = ports => [...(ports.first && (ports.observe, ports.second) ? ports.items : [])];
+function arrayTrace(run, first, second, fault) {
+  const events = [];
+  function event(name, result) {
+    events.push(name);
+    if (fault === name) throw error;
+    return result;
+  }
+  const iterable = {
+    [Symbol.iterator]() {
+      event('iterator');
+      let consumed = false;
+      return {next() {
+        event('next');
+        if (consumed) return {done: true};
+        consumed = true;
+        return {get value() { return event('value', marker); }, done: false};
+      }};
+    },
+  };
+  const ports = {
+    get first() { return event('first', first); },
+    get observe() { return event('observe'); },
+    get second() { return event('second', second); },
+    get items() { return event('items', iterable); },
+  };
+  try { return {events, result: [...run(ports)]}; }
+  catch (caught) { return {events, caught}; }
+}
+for (const fn of recoveredArrays) {
+  for (const first of [false, true]) for (const second of [false, true]) {
+    for (const fault of [null, 'first', 'observe', 'second', 'items', 'iterator', 'next', 'value']) {
+      assert.deepEqual(arrayTrace(fn, first, second, fault), arrayTrace(arrayReference, first, second, fault));
+    }
+  }
+}

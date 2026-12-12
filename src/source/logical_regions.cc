@@ -1436,6 +1436,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         node.decision ? SelectionDecisionJoin(graph, control, branch_id, decision_joins) : std::nullopt;
     const auto enclosing_value = result_join && !multiple[result_join->value]
         ? phis[result_join->value] : std::nullopt;
+    // A late array operand can own the same short-circuit prefix as a
+    // member argument. The array domain still has to replay its full span.
+    const bool array_operand = enclosing_value && !value_uses[enclosing_value->value].multiple &&
+        value_uses[enclosing_value->value].use &&
+        SelectedArrayInput(evaluation, *value_uses[enclosing_value->value].use) == enclosing_value;
     auto& sequence_scratch = *std::pmr::new_delete_resource();
     std::pmr::vector<ConditionPrefix> condition_prefixes(&sequence_scratch);
     std::size_t condition_count = 0, condition_block_count = 0, prefix_count = 0;
@@ -1506,7 +1511,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
                 argument_literal_member(OpId{id}, enclosing_value) || argument_prefix(OpId{id}) ||
                 paired_prefix || pending_callee(OpId{id})) continue;
             if (!test_root || evaluation.argument_prefixes.Owns(OpId{id}) || !condition_root(OpId{id}) ||
-                !has_member_arguments()) {
+                (!array_operand && !has_member_arguments())) {
               decision_closed = false;
               break;
             }
@@ -1601,11 +1606,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         evaluation.operations[branch_id.value].logical_observations == LogicalObservations::kJoint &&
         !joint_values.empty() && joint_values[merged.value].has_value();
     if (!condition_prefixes.empty()) {
-      if (!proposed || !argument || (!joint_replay &&
+      if (!proposed || !argument || (!array_operand && !joint_replay &&
           !references.ArgumentCall(graph.uses[argument->value]) && !nested_argument(merged))) continue;
       // A comma prefix precedes the complete scalar test. Reuse the arm
-      // ownership census on the existing condition blocks only after an
-      // eager argument needs this selection. Never reorder a test operand.
+      // ownership census on the existing condition blocks when an eager
+      // operand needs this selection. Never reorder a test operand.
       auto& coverage = expression_coverage();
       std::size_t block_at = 0, prefix_at = 0;
       for (std::size_t i = 1; i < condition_count && decision_closed; ++i) {
