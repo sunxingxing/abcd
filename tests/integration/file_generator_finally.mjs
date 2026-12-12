@@ -4,9 +4,9 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 
-const scratchMethods = execFileSync(process.argv[2], ['--yield-return-mode-scratch-json'],
+const scratchMethods = execFileSync(process.argv[2], ['--yield-return-scratch-json'],
   {encoding: 'utf8', timeout: 60_000}).trim().split('\n').map(line => JSON.parse(line));
-assert.equal(scratchMethods.length, 27);
+assert.equal(scratchMethods.length, 45);
 execFileSync(process.argv[2], ['--yield-return-local-catch'], {timeout: 60_000});
 for (const {source} of scratchMethods) {
   const {capture} = await import(`data:text/javascript;base64,${Buffer.from(`export const capture = ${source};`).toString('base64')}`);
@@ -23,6 +23,11 @@ for (const {source} of scratchMethods) {
     assert.equal(cleanups, Number(request === 'return'));
     assert.deepEqual(iterator.next(), {value: undefined, done: true});
   }
+  // A falsey callee uses the other scratch-merge edge and fails at the call.
+  const yielded = {}, iterator = get(() => yielded, 0);
+  assert.deepEqual(iterator.next(), {value: yielded, done: false});
+  assert.throws(() => iterator.return({}), TypeError);
+  assert.deepEqual(iterator.next(), {value: undefined, done: true});
 }
 
 for (const mode of ['return', 'override-return', 'override-throw']) {
