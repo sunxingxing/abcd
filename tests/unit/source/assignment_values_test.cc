@@ -137,6 +137,37 @@ void CompetingAssignmentConsumers() {
   Check(plan.operations[store.value].kind == EvaluationKind::kRoot);
   Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
 }
+std::uint64_t SharedArguments(std::uint32_t count) {
+  Fixture fixture;
+  std::vector<std::pair<OpId, OpId>> writes;
+  const ValueId receiver{0}, input{1};
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const auto before = fixture.Add(ValueNamedWrite{{0}}, false,
+        {{OperandRole::kBase, receiver}, {OperandRole::kStoredValue, input}});
+    const auto lookup = fixture.Add(ValueNamedRead{{1}}, true, {{OperandRole::kBase, receiver}});
+    const auto after = fixture.Add(ValueNamedWrite{{2}}, false,
+        {{OperandRole::kBase, receiver}, {OperandRole::kStoredValue, input}});
+    fixture.Add(ValueInvoke{InvokeReceiver::kExplicit, 2}, true,
+        {{OperandRole::kCallee, *fixture.graph.ops[lookup.value].result}, {OperandRole::kReceiver, receiver},
+         {OperandRole::kArgument, input}, {OperandRole::kArgument, input}});
+    writes.emplace_back(before, after);
+  }
+  const auto plan = fixture.Evaluation();
+  Check(plan.assignment_values.empty());
+  Check(std::holds_alternative<CallPlan>(BuildCallPlan(fixture.graph, plan)));
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
+  for (const auto [before, after] : writes) {
+    Check(!plan.argument_prefixes.Owns(before) && plan.argument_prefixes.Owns(after));
+    Check(plan.operations[after.value].kind == EvaluationKind::kRoot);
+  }
+  auto forged = plan;
+  const auto [before, after] = writes.front();
+  forged.argument_prefixes.owners[before.value] = forged.argument_prefixes.owners[after.value];
+  forged.argument_prefixes.owners[after.value].reset();
+  forged.argument_prefixes.roots.front() = before;
+  Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, forged)));
+  return plan.work;
+}
 // Assignment value identity does not depend on the consumer being a call.
 void ComposedAssignment(bool intervening) {
   Fixture fixture;
@@ -516,6 +547,12 @@ int main(int argc,char** argv) {
     previous = work;
   }
   CompetingAssignmentConsumers();
+  previous = 0;
+  for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+    const auto work = SharedArguments(count);
+    if (count >= 201) Check(work <= previous * 3);
+    previous = work;
+  }
   MultipleArguments(false); MultipleArguments(true);
   for (const auto copies : {0U, 4U, 200U, 201U, 400U, 800U}) Phased(false, false, copies, true);
   for (const auto copies : {0U, 201U}) Phased(false, false, copies, true, true);

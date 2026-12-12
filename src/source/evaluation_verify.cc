@@ -669,8 +669,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           const auto& root = graph.ops[prefix.value];
           const auto& placement = plan.operations[prefix.value];
           const bool owned = range.logical_reference ? DiscardedArgumentEffect(root, placement) :
-              linear_entry ? LinearArgumentEffect(root, placement) : NormalDiscardedExpression(root, placement) ||
-                  (flow == EvaluationFlow::kPhased && DiscardedCheckedRead(plan, prefix));
+              ArgumentWriteEffect(graph, plan, prefix) ||
+              (linear_entry ? LinearArgumentEffect(root, placement) : NormalDiscardedExpression(root, placement)) ||
+              (flow == EvaluationFlow::kPhased && DiscardedCheckedRead(plan, prefix));
           const bool saved_prefix = !owned && !range.logical_reference &&
               position + 1 < prefixes.size() &&
               (ArgumentPrefixSnapshot(graph, plan, prefixes[position + 1],

@@ -352,7 +352,8 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
         later = receiver.value_or(prefix);
       }
     }
-    if (native_prefixes && base && intervals[i].count && NormalDiscardedExpression(op, plan.operations[i]))
+    if (native_prefixes && base && intervals[i].count &&
+        (NormalDiscardedExpression(op, plan.operations[i]) || ArgumentWriteEffect(graph, plan, id)))
       index_prefix(id, *base + intervals[i].end);
   }
   Retire(discarded, budget);

@@ -86,3 +86,23 @@ done
 dbcb1dd46fd8d22ece1ff9cdcdaf1e90bdc07a186ba5928243391624279a61b0  argument-store-O0.abc
 10a4f8df309c51b20a0fba89c0d5622b07f7e5e9e0d65b9b3f6915cb1599e657  argument-store-O2.abc
 ```
+
+`shared-argument.js` uses the same input in multiple writes and call
+arguments. The comparisons cover lexical, named and computed writes. They
+check that the first write precedes member lookup, later writes and key
+conversion occur at the original position, and the invocation keeps its
+original member and receiver if a setter replaces the property.
+
+```sh
+for opt in 0 2; do
+  "$ES2ABC" --module --merge-abc --extension=js --target-api-version=18 --opt-level="$opt" \
+    --record-name=shared-argument --source-file=shared-argument.js \
+    --output="tests/integration/fixtures/guarded_stores/shared-argument-O${opt}.abc" \
+    tests/integration/fixtures/guarded_stores/shared-argument.js
+done
+```
+
+```text
+7c0b08d2ee5cdff95e0b7b2593fbf59d386c6afe196d309c34bb6979e96aa3c9  shared-argument-O0.abc
+a908311767796e7fc3142cd8ee1c4c4d9ade49716b840bfc139f72d28bb9cee5  shared-argument-O2.abc
+```
