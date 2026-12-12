@@ -4,6 +4,7 @@
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/phase_evaluation.h"
 #include "../../../src/source/call_plan.h"
+#include "../../../src/source/class_key_operands.h"
 #include "../../../src/source/evaluation_aliases.h"
 #include "analysis/ssa_fixture.h"
 #include "abcd/analysis/exception_locals.h"
@@ -238,12 +239,16 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
     }
     test::Check(writes >= count - 1);
     const auto source = candidate;
-    const auto cost = std::get<PhaseEvaluationCost>(BuildPhaseExpressions(graph, candidate, {}));
+    TreeCheckBudget key_budget({});
+    const ClassKeyOperands class_keys(graph, source, key_budget);
+    const auto cost = std::get<PhaseEvaluationCost>(BuildPhaseExpressions(graph, candidate, {}, class_keys));
     test::Check(candidate.operations == evaluation.operations);
     auto exact = source;
-    test::Check(std::holds_alternative<PhaseEvaluationCost>(BuildPhaseExpressions(graph, exact, {cost.bytes, cost.work})));
+    test::Check(std::holds_alternative<PhaseEvaluationCost>(
+        BuildPhaseExpressions(graph, exact, {cost.bytes, cost.work}, class_keys)));
     auto refused = source;
-    test::Check(std::get<EvaluationFailure>(BuildPhaseExpressions(graph, refused, {cost.bytes - 1, cost.work})) ==
+    test::Check(std::get<EvaluationFailure>(
+        BuildPhaseExpressions(graph, refused, {cost.bytes - 1, cost.work}, class_keys)) ==
         EvaluationError::kResourceLimit);
     std::cout << writes << " rollback writes, " << cost.bytes << " bytes, " << cost.work << " work\n";
     return cost.work;
@@ -474,9 +479,12 @@ std::uint64_t CatchSnapshots(abc::ProfileId profile, std::uint32_t count, bool c
   };
   const auto initial = result_at(first);
   const auto final = result_at(last);
-  test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
-  if (path == SnapshotPath::kDirect)
+  if (path == SnapshotPath::kDirect) {
+    // A proved common value can use the original schedule. The later-copy
+    // forgery below still requires the verifier to reject a missing write.
+    if (!changed) test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kOriginal);
     test::Check((evaluation.aliases[initial.value] == evaluation.aliases[final.value]) == !changed);
+  }
   test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == !changed);
   const auto work = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation));
   if (path == SnapshotPath::kInnerHandler) {

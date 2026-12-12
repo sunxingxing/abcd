@@ -87,23 +87,95 @@ function observe(module, mode, length, fail) {
   return {outcome, trace};
 }
 
+const catchFixtures = {
+  branched: `export function run(receiver, left, right, tail) {
+    let state;
+    try {
+      if (left) state = tail(right);
+      else if (right) state = tail(left);
+      receiver.action?.(left, right);
+      tail(state);
+    } catch (error) { return [state, error]; }
+    return state;
+  }`,
+  suspended: `export async function run(receiver, left, right, tail) {
+    let state;
+    try {
+      if (left) { await tail(); state = right; }
+      receiver.action?.(left, right);
+      tail(state);
+    } catch (error) { return [state, error]; }
+    return state;
+  }`,
+  changed: `export function run(receiver, left, right, tail) {
+    let state;
+    try {
+      if (left) state = tail(right);
+      else if (right) state = tail(left);
+      receiver.action?.(left, right);
+      state = tail(state);
+      receiver.action?.(left, right);
+    } catch (error) { return [state, error]; }
+    return state;
+  }`,
+};
+
+function decompile(name, source, opt) {
+  const input = join(work, name + '.js');
+  const output = join(work, `${name}-${opt}`);
+  const abc = output + '.abc';
+  writeFileSync(input, source);
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+    `--opt-level=${opt}`, `--output=${abc}`, input]);
+  execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+  const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
+  const record = records.find(row => row.source_status !== 2);
+  assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_printing ?? record?.source_failure)}`);
+  return load(readFileSync(join(output, record.source), 'utf8'));
+}
+
+async function observeCatch(module, mode, left, right, fail) {
+  const trace = [];
+  const error = new Error('original failure');
+  const mark = (event, value) => {
+    trace.push([event, value]);
+    if (event === fail) throw error;
+  };
+  let lookups = 0, calls = 0, tails = 0;
+  const receiver = {
+    get action() {
+      mark(`lookup${++lookups}`);
+      if (mode === 'null') return null;
+      if (mode === 'undefined') return undefined;
+      if (mode === 'not callable') return 5;
+      return function (...args) {
+        assert.equal(this, receiver);
+        mark(`call${++calls}`, args);
+      };
+    },
+  };
+  const tail = (...args) => {
+    const step = `tail${++tails}`;
+    if (!args.length) {
+      trace.push([step, undefined]);
+      return step === fail ? Promise.reject(error) : Promise.resolve();
+    }
+    mark(step, args[0]);
+    return {step, input: args[0]};
+  };
+  const result = await module.run(receiver, left, right, tail);
+  if (!Array.isArray(result)) return {trace, result};
+  assert.ok(result[1] === error || (mode === 'not callable' && result[1] instanceof TypeError));
+  return {trace, state: result[0], error: result[1] === error ? 'original' : 'TypeError'};
+}
+
 let comparisons = 0;
 try {
   for (const [name, body] of Object.entries(fixtures)) {
     const source = `export function run(obj, key, input) { ${body} }\n`;
     const oracle = await load(source);
-    const input = join(work, name + '.js');
-    writeFileSync(input, source);
     for (const opt of name === 'protected' ? [2] : [0, 2]) {
-      const output = join(work, `${name}-${opt}`);
-      const abc = output + '.abc';
-      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
-        `--opt-level=${opt}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
-      const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
-      const record = records.find(row => row.source_status !== 2);
-      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
-      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      const recovered = await decompile(name, source, opt);
       for (const mode of ['method', 'null base', 'undefined method', 'null method', 'bad method']) {
         for (const length of [0, 2]) {
           for (const fail of ['', 'key', 'method', 'input', 'iterator getter', 'next', 'done', 'value', 'callee', 'field', 'finish']) {
@@ -116,6 +188,23 @@ try {
     }
   }
   console.log(`optional apply arguments: ${comparisons} differential executions`);
+  let catchComparisons = 0;
+  for (const [name, source] of Object.entries(catchFixtures)) {
+    const oracle = await load(source);
+    for (const opt of [0, 2]) {
+      const recovered = await decompile(`catch-${name}`, source, opt);
+      for (const mode of ['method', 'null', 'undefined', 'not callable']) {
+        for (const [left, right] of [[1, 2], [0, 2], [0, 0]]) {
+          for (const fail of ['', 'lookup1', 'lookup2', 'call1', 'call2', 'tail1', 'tail2']) {
+            assert.deepEqual(await observeCatch(recovered, mode, left, right, fail),
+              await observeCatch(oracle, mode, left, right, fail), `${name}/O${opt} ${mode} ${fail}`);
+            ++catchComparisons;
+          }
+        }
+      }
+    }
+  }
+  console.log(`guarded catch snapshots: ${catchComparisons} differential executions`);
 } finally {
   rmSync(work, {recursive: true, force: true});
 }
