@@ -91,7 +91,7 @@ bool IsPatternExceptionSave(const FunctionTree& tree, const OriginalFlow& flow,
 }
 std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, TreeCheckBudget& budget,
     const FunctionTree* tree, const LegacyFlowProjection* projection, FlowDominanceCache* topology,
-    std::span<const FlowCloseFailureArrival> close_failures) {
+    std::span<const FlowCloseFailureArrival> close_failures, std::span<const FlowOptionalId<ExprId>> projected_reads) {
   using Error = TreeStructureError;
   const OriginalStageCoverage* current = nullptr;
   const auto need = [&](bool ok) {
@@ -703,11 +703,28 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   // just as a projected close store can refresh a loop snapshot. A second
   // definition is equivalent only when both capture the same runtime value.
   std::optional<FlowCycles> cycles;
-  const auto input_read = [&](const FlowDefinition& definition) -> std::optional<LiveBinding> {
+  const auto read_expression = [&](const FlowDefinition& definition) -> std::optional<ExprId> {
     if (!definition.original) return {};
     const auto input = definition.original->input;
-    if (input.value >= flow.actions.size() || !flow.actions[input.value]) return {};
-    const auto point = flow.actions[input.value]->before;
+    if (input.value >= flow.actions.size()) return {};
+    if (flow.actions[input.value]) return input;
+    if (input.value >= projected_reads.size() || !projected_reads[input.value] ||
+        definition.value != input) return {};
+    const auto current = *projected_reads[input.value];
+    if (current.value >= flow.actions.size() || !flow.actions[current.value]) return {};
+    const auto before = flow.actions[current.value]->before;
+    const auto& event = flow.events[before.value];
+    // The builder already resolved the value's replacement chain. Require
+    // the read that ran for this save, and still check the captured version.
+    if (event.kind != FlowEventKind::kRead || event.expression != current ||
+        !order.Dominates(flow.expressions[input.value], before) ||
+        !order.Dominates(before, definition.point)) return {};
+    return current;
+  };
+  const auto input_read = [&](const FlowDefinition& definition) -> std::optional<LiveBinding> {
+    const auto input = read_expression(definition);
+    if (!input) return {};
+    const auto point = flow.actions[input->value]->before;
     const auto read = flow.events[point.value].read;
     if (!read) return {};
     return LiveBinding{point, *read};
@@ -740,7 +757,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     // An expression whose first operand is a read does not yield that read.
     if (definition.value != definition.original->input) return {};
     const auto read = input_read(definition);
-    if (!read || flow.events[read->point.value].expression != definition.original->input) return {};
+    if (!read || flow.events[read->point.value].expression != read_expression(definition)) return {};
     return read;
   };
   std::optional<FlowReadVersions> versions;
