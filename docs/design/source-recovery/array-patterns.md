@@ -277,6 +277,11 @@ construction and verification (`ArrayPatternExpr`, record operands typed
 in one block, `r = Acquire(e)`, then each `t_k = Step(r)` / `Step(r)`, then
 `Close(r)`. A private Step result store may be omitted when the following
 retained binding consumes its exact RHS through the committed binding plan.
+When a private result remains materialized, the same scope-use proof may
+associate its sole read with an inner acquisition's iterable. The inner
+acquisition still needs the enclosing Step's result, with no default and no
+intervening effect. The source projection folds the private store while
+preserving both iterator records and their close order.
 Other projections that move or replace pattern operations, including loop
 header moves, still prevent the surface from being used.
 The surface may cross a private exception save whose removal was committed by
@@ -284,7 +289,9 @@ binding recovery, provided it carries no forwarded evaluation or frame marker.
 A retained save may disappear only when the shared exception proof finds an
 earlier dominating write of the same runtime value to that slot, and the
 current read and write complete normally without user effects. The saved value
-before acquisition remains available to its handler throughout the run. With
+remains available to its handler throughout the run. This also applies to a
+save before an inner acquisition. A save outside the pattern stays at its
+original position. With
 no remaining intervening effect, the run is `[t_0, …, t_n] = e` under the
 approved premise.
 Each discarded step gets a private name through the existing family naming
