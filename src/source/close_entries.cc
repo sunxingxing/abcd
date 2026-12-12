@@ -1233,6 +1233,7 @@ class Derivation {
       continuation_arrivals_.resize(in_.flow.nodes.size());
     }
     std::uint32_t order=0, after_close=0;
+    std::pmr::vector<SsaValueId> transport_writes(&q_.memory);
     for(;;) {
       q_.Step();q_.Require(stamps_[n.value]!=stamp,CloseEntryError::kContinuation,n);stamps_[n.value]=stamp;
       continuation_arrivals_[n.value]={incoming,order++};
@@ -1260,6 +1261,7 @@ class Derivation {
         const auto guard=GuardFor(next->read.before);
         incoming=BypassEdge(guard);
         after_close=order;
+        transport_writes.clear();
         n=guard.bypass;continue;
       }
       const auto& node=Node(n);const auto& instruction=Instruction(n);
@@ -1309,12 +1311,14 @@ class Derivation {
         // A headerless iteration can still have an ordinary continuation
         // after close. Its lexical placement is verified separately from
         // the close outcome and original operand producers.
-        const auto boundary=ObservedContinuation(n,loop,stamp,after_close);
+        const auto boundary=ObservedContinuation(n,loop,stamp,after_close,transport_writes);
         const auto edge=continuation_arrivals_[boundary.value].edge;
         return {{PendingCompletionKind::kBreak,{},boundary},edge.source,edge,continuation,{},true};
       }
       q_.Require(pure || scope_exit,CloseEntryError::kContinuation,n);
       q_.Require(node.successor_count==1,CloseEntryError::kContinuation,n);
+      if (replay_ == CompletionReplay::kAllProtocols && node.phase == ExceptionPhase::kCommit)
+        if (const auto written = Write(n)) transport_writes.push_back(*written);
       const auto next=node.successors[0].target;
       if(node.phase==ExceptionPhase::kCommit && std::holds_alternative<JumpOperation>(instruction.operation) && loop && !Inside(*loop,next)) {
         const auto outer=header_loop_[next.value];
@@ -1325,7 +1329,7 @@ class Derivation {
     }
   }
   ExceptionNodeId ObservedContinuation(ExceptionNodeId action,std::optional<LoopId> loop,std::uint32_t stamp,
-      std::uint32_t after_close) {
+      std::uint32_t after_close, std::span<const SsaValueId> transport_writes) {
     auto boundary=action;
     auto first=continuation_arrivals_[action.value].order;
     // A pure producer can belong to ordinary code even when its operand is
@@ -1344,6 +1348,34 @@ class Derivation {
       const auto root=deps_[read.value.value].copy_root;
       retain(root);
       if(root!=read.value)retain(read.value);
+    }
+    if (transport_writes.empty()) return boundary;
+    // The first ordinary action may check a different operand, for example a
+    // binding's TDZ, before the continuation consumes an earlier RHS. Use
+    // original def-use and dominance to keep that preparation with its use.
+    if (!observable_reads_) {
+      observable_reads_.emplace(&q_.memory);
+      for (const auto& read : in_.ssa.AllReads()) {
+        q_.Step();
+        const ExceptionNodeId use{read.instruction.value};
+        const auto visit = dom_.nodes[use.value].begin;
+        if (!visit || BoundaryTransport(use)) continue;
+        observable_reads_->emplace_back(read.value, visit);
+        const auto root = deps_[read.value.value].copy_root;
+        if (root != read.value) observable_reads_->emplace_back(root, visit);
+      }
+      std::sort(observable_reads_->begin(), observable_reads_->end(), [&](const auto& left, const auto& right) {
+        q_.Step();
+        return left < right;
+      });
+    }
+    const auto& subtree = dom_.nodes[action.value];
+    for (const auto written : transport_writes) {
+      q_.Step(1 + std::bit_width(observable_reads_->size()));
+      const auto use = std::lower_bound(observable_reads_->begin(), observable_reads_->end(),
+          std::pair{written, subtree.begin});
+      if (use != observable_reads_->end() && use->first == written && use->second < subtree.end)
+        retain(written);
     }
     return boundary;
   }
@@ -1884,6 +1916,7 @@ class Derivation {
   std::pmr::vector<abc::RegisterId> alias_slots_;
   std::pmr::vector<std::optional<ExceptionNodeId>> boundaries_;
   std::pmr::vector<ContinuationArrival> continuation_arrivals_;
+  std::optional<std::pmr::vector<std::pair<SsaValueId, std::uint32_t>>> observable_reads_;
   std::pmr::vector<ExitWitness> exit_witnesses_;
   std::pmr::map<ExceptionNodeId,ExitWitnessRange> exit_witness_ranges_;
   std::pmr::vector<std::optional<SsaValueId>> writes_;
