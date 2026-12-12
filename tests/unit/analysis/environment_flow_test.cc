@@ -26,11 +26,10 @@ abc::MethodBody Body(std::span<const std::uint8_t> bytes) {
   }
   return body;
 }
-auto Analyze(const abc::MethodBody& body,
-             analysis::EnvironmentBudget budget = {}) {
+auto Analyze(const abc::MethodBody& body) {
   const auto graph =
       std::get<analysis::NormalFlow>(analysis::BuildNormalFlow(body));
-  return analysis::AnalyzeEnvironments(body, graph, 1, budget);
+  return analysis::AnalyzeEnvironments(body, graph, 1);
 }
 }  // namespace
 
@@ -54,11 +53,6 @@ int main() {
   Check(flow.bindings[2].binding.environment == entry);
   Check(flow.bindings[0].instruction == 1 &&
         flow.allocations[0].instruction == 0);
-  Check(std::holds_alternative<EnvironmentFlow>(
-      Analyze(body, {flow.allocated_bytes})));
-  Check(std::holds_alternative<EnvironmentFlowFailure>(
-      Analyze(body, {flow.allocated_bytes - 1})));
-  Check(std::holds_alternative<EnvironmentFlowFailure>(Analyze(body, {0})));
 
   const std::uint8_t creation[]{0x09, 1,    0x33, 0, 0, 0, 0,
                                 0x69, 0x33, 0,    0, 0, 0, 0x65};
@@ -127,7 +121,6 @@ int main() {
     Check(large.environments.Size() == count && large.bindings.size() == count);
     // One decode pass plus count, propagation and binding site passes.
     constexpr std::uint64_t kMaxInstructionPasses = 4;
-    Check(large.instruction_visits <= kMaxInstructionPasses * large_body.instructions.size());
     for (const auto& use : large.bindings)
       Check(use.binding.environment == local);
   }

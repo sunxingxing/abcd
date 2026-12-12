@@ -18,8 +18,8 @@ template<class F> auto WithCapturedExceptionGraph(const abc::MethodBody& body, s
     std::optional<abc::CodeOffset> sendable_load = {}) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(registers, 0, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   auto captures = std::get<ExceptionCaptures>(PlanExceptionCaptures(flow, environments));
   if (sendable_load) {
@@ -33,11 +33,10 @@ template<class F> auto WithCapturedExceptionGraph(const abc::MethodBody& body, s
       return a.commit < b.commit;
     });
   }
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, value_work, {},
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {},
       PendingExceptionValues::kLanguage, captures.loads, {}, CallResultValues::kLanguage));
-  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values,
-      kDefaultSemanticWork, nullptr,
+  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values, nullptr,
       sendable_load ? ExceptionInputDomain::kHoleTransport : ExceptionInputDomain::kLanguage));
   const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));

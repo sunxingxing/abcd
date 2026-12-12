@@ -9,7 +9,6 @@ namespace abcd::analysis {
 namespace {
 std::variant<BlockOrder, OrderError> OrderBlocks(const NormalFlow& graph,
                                                  BlockId entry,
-                                                 OrderBudget budget,
                                                  bool self_loops) {
   const auto count = graph.blocks.size();
   if (count == 0) return OrderError::kEmptyGraph;
@@ -21,7 +20,6 @@ std::variant<BlockOrder, OrderError> OrderBlocks(const NormalFlow& graph,
       return OrderError::kInvalidEdge;
     for (std::size_t i = 0; i < block.successor_count; ++i) {
       const auto edge = block.successors[i];
-      ++result.work.edge_visits;
       if (edge.target.value >= count) return OrderError::kInvalidEdge;
       switch (edge.kind) {
         case FlowEdgeKind::kResume:
@@ -39,13 +37,8 @@ std::variant<BlockOrder, OrderError> OrderBlocks(const NormalFlow& graph,
     std::vector<std::uint64_t> incoming;
     std::vector<BlockId> discovery;
     const auto allocate = [&]<class T>(std::vector<T>& storage) {
-      auto& spent = result.work.allocated_bytes;
-      if (count > storage.max_size() ||
-          count > (budget.bytes - spent) / sizeof(T))
-        return false;
+      if (count > storage.max_size()) return false;
       storage.resize(count);
-      if (storage.capacity() > (budget.bytes - spent) / sizeof(T)) return false;
-      spent += storage.capacity() * sizeof(T);
       return true;
     };
     if (!allocate(seen) || !allocate(incoming) || !allocate(discovery) ||
@@ -57,7 +50,6 @@ std::variant<BlockOrder, OrderError> OrderBlocks(const NormalFlow& graph,
     for (std::size_t cursor = 0; cursor < reachable; ++cursor) {
       const auto& block = graph.blocks[discovery[cursor].value];
       for (std::size_t i = 0; i < block.successor_count; ++i) {
-        ++result.work.edge_visits;
         const auto target = block.successors[i].target;
         if (self_loops && target == discovery[cursor]) continue;
         ++incoming[target.value];
@@ -77,7 +69,6 @@ std::variant<BlockOrder, OrderError> OrderBlocks(const NormalFlow& graph,
     for (std::size_t cursor = 0; cursor < ready; ++cursor) {
       const auto& block = graph.blocks[result.blocks[cursor].value];
       for (std::size_t i = 0; i < block.successor_count; ++i) {
-        ++result.work.edge_visits;
         const auto target = block.successors[i].target;
         if (self_loops && target == result.blocks[cursor]) continue;
         if (--incoming[target.value] == 0) result.blocks[ready++] = target;
@@ -93,13 +84,11 @@ std::variant<BlockOrder, OrderError> OrderBlocks(const NormalFlow& graph,
 }
 }  // namespace
 std::variant<BlockOrder, OrderError> OrderAcyclicBlocks(const NormalFlow& graph,
-                                                        BlockId entry,
-                                                        OrderBudget budget) {
-  return OrderBlocks(graph, entry, budget, false);
+                                                        BlockId entry) {
+  return OrderBlocks(graph, entry, false);
 }
 std::variant<BlockOrder, OrderError> OrderBlockLoops(const NormalFlow& graph,
-                                                     BlockId entry,
-                                                     OrderBudget budget) {
-  return OrderBlocks(graph, entry, budget, true);
+                                                     BlockId entry) {
+  return OrderBlocks(graph, entry, true);
 }
 }  // namespace abcd::analysis

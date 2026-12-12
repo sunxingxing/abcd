@@ -33,8 +33,7 @@ ReferenceResult ResolveMethodReferences(const corpus::AbcFile& file,
                                         const Header& header,
                                         const MetadataIndex& index,
                                         EntityOffset method,
-                                        const MethodBody& body,
-                                        ReferenceBudget budget) {
+                                        const MethodBody& body) {
   const auto fail = [](ReferenceError kind, CodeOffset pc) {
     return ReferenceFailure{kind, pc, std::nullopt};
   };
@@ -53,8 +52,6 @@ ReferenceResult ResolveMethodReferences(const corpus::AbcFile& file,
       if (!std::holds_alternative<PoolEntityKind>(role)) continue;
       if (operand.raw_bits > UINT32_MAX)
         return fail(ReferenceError::kIndexOverflow, instruction.offset);
-      if (count >= budget.bytes / sizeof(MethodReference))
-        return fail(ReferenceError::kResourceLimit, instruction.offset);
       ++count;
     }
   }
@@ -63,8 +60,6 @@ ReferenceResult ResolveMethodReferences(const corpus::AbcFile& file,
     result.operand_count = count;
     auto& references = result.references;
     references.reserve(count);
-    if (references.capacity() > budget.bytes / sizeof(MethodReference))
-      return fail(ReferenceError::kResourceLimit, {});
     for (const auto& instruction : body.instructions) {
       for (const auto& operand :
            std::span(instruction.decoded.operands)

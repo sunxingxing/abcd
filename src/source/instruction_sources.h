@@ -43,7 +43,7 @@ enum class InstructionSourceError : std::uint8_t {
 // O(input sites + work ops + placements), with bounded dense ordinal indexes.
 [[nodiscard]] std::variant<InstructionSources, InstructionSourceError> BuildInstructionSources(
     const FunctionInput& input, const analysis::ValueProgram& graph,
-    const FunctionTree& tree, analysis::SemanticBudget budget = {},
+    const FunctionTree& tree,
     const CleanupBody* cleanup = nullptr);
 // Same census over original phased instructions, not Before/Commit/Catch node
 // ordinals. Requires fresh exception tree/control/flow proofs. Projected pure
@@ -52,6 +52,6 @@ enum class InstructionSourceError : std::uint8_t {
 // not create a source publication receipt.
 [[nodiscard]] std::variant<InstructionSources, InstructionSourceError> BuildInstructionSources(
     const PhasedBody& input, const abc::MethodBody& body,
-    const FunctionTree& tree, analysis::SemanticBudget budget = {});
+    const FunctionTree& tree);
 }  // namespace abcd::source
 #endif

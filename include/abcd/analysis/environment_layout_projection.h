@@ -57,6 +57,6 @@ struct EnvironmentLayoutProjection {
 [[nodiscard]] std::variant<EnvironmentLayoutProjection, EnvironmentFrameError>
 ProjectEnvironmentLayout(const ExceptionFlow& flow, const EnvironmentFrames& frames,
     const ExceptionSsa&, const EnvironmentLayoutBindings&, std::span<const EnvironmentCreationCaptures>,
-    EnvironmentRenewalResources, SemanticBudget = {});
+    EnvironmentRenewalResources);
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_ENVIRONMENT_LAYOUT_PROJECTION_H_

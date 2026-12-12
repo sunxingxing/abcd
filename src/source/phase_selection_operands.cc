@@ -87,43 +87,36 @@ bool Pure(const ValueOp& op) {
 class OperandSelections {
  public:
   enum class Mode { kDiscover, kReplay };
-  OperandSelections(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
-      std::span<const SelectionRegion> regions, std::span<const OpId> literal_roots,
+  OperandSelections(const ValueProgram& graph, const EvaluationPlan& plan, std::span<const SelectionRegion> regions, std::span<const OpId> literal_roots,
       const ReferenceArguments* arguments = nullptr,
       std::span<const PhaseArgumentOperand> earlier_arguments = {})
-      : graph_(graph), plan_(plan), budget_(budget),
-        roots_([&] {
+      : graph_(graph), plan_(plan), roots_([&] {
           root_inputs_.resize(graph.ops.size());
           argument_inputs_.resize(graph.ops.size());
-          return IndexPhaseInlineRoots(graph, plan, budget, root_inputs_, argument_inputs_);
+          return IndexPhaseInlineRoots(graph, plan, root_inputs_, argument_inputs_);
         }()),
         // Predicate ownership follows a proved literal's whole interval.
         // Keep original inline roots for callee and argument occurrences.
         predicates_(IndexPhasePredicatePrefixes(graph, plan,
-            literal_roots.empty() ? std::span<const OpId>{roots_} : literal_roots, budget,
-            UsesPhasePredicateEnclosures(plan) ? regions : std::span<const SelectionRegion>{}, arguments,
+            literal_roots.empty() ? std::span<const OpId>{roots_} : literal_roots, UsesPhasePredicateEnclosures(plan) ? regions : std::span<const SelectionRegion>{}, arguments,
             PhasePredicateOwnerIndex::kRetain, PhasedAvailabilityScope::Dominators(graph))),
-        phase_budget_(budget.Remaining()),
-        corridors_(graph, plan, phase_budget_) {
+        corridors_(graph, plan) {
     // Selection indexes live only for this traversal. Their containers own
     // the storage directly. Only published plan storage crosses this boundary.
-    phase_budget_.AccountStorage(budget);
-    accounted_work_ = phase_budget_.Cost().work; budget.Step(accounted_work_);
     incoming_.resize(graph.blocks.size());
     copied_.resize(graph.edges.size());
     callees_.resize(graph.values.size());
     heads_.resize(graph.values.size()); next_.resize(graph.uses.size());
     regions_ = regions;
     for (const auto& edge : graph.edges) {
-      budget.Step(); if (edge.kind != FlowEdgeKind::kException) ++incoming_[edge.target.value];
+      if (edge.kind != FlowEdgeKind::kException) ++incoming_[edge.target.value];
     }
     if (plan.phis) for (const auto& bundle : plan.phis->bundles) {
-      budget.Step(); if (const auto* edge = std::get_if<EdgeId>(&bundle.incoming)) copied_[edge->value] = !bundle.schedule.steps.empty();
+      if (const auto* edge = std::get_if<EdgeId>(&bundle.incoming)) copied_[edge->value] = !bundle.schedule.steps.empty();
     }
     std::optional<ValueIdentities> receiver_identities;
-    const auto receiver_bytes = budget_.ActiveBytes();
     for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-      budget.Step(); const auto& use = graph.uses[i];
+      const auto& use = graph.uses[i];
       if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||
           IsArrayCursorInput(graph, plan, use)) continue;
       if (i < plan.assignment_values.size() && plan.assignment_values[i]) {
@@ -159,33 +152,24 @@ class OperandSelections {
       }
     }
     receiver_identities.reset();
-    budget_.Release(budget_.ActiveBytes() - receiver_bytes);
     const auto index_argument = [&](const PhaseArgumentOperand& argument) {
       if (!argument.first) return;
       Require(argument.composed_prefix && argument.first->value < graph.ops.size() &&
           argument.producer.value < graph.ops.size() && argument.argument.value < graph.uses.size());
       if (earlier_arguments_.size() == earlier_arguments_.capacity()) {
         const auto previous = earlier_arguments_.capacity();
-        auto available = budget.Remaining().bytes;
-        budget.Step(previous);
-        RequireTree(GrowSyntax(earlier_arguments_, 1, available), TreeStructureError::kResourceLimit);
-        budget.Admit(earlier_arguments_.capacity(), sizeof(earlier_arguments_.front()));
-        budget.Release(previous * sizeof(earlier_arguments_.front()));
+        RequireTree(GrowSyntax(earlier_arguments_, 1), TreeStructureError::kResourceLimit);
       }
       earlier_arguments_.push_back(&argument);
     };
-    for (const auto& argument : earlier_arguments) { budget.Step(); index_argument(argument); }
+    for (const auto& argument : earlier_arguments) { index_argument(argument); }
     for (const auto& row : plan.phase_selections) {
-      budget.Step(1 + row.operands.size());
       for (const auto& argument : row.operands) index_argument(argument);
     }
-    budget.Step(earlier_arguments_.size() * std::bit_width(earlier_arguments_.size()));
     std::ranges::sort(earlier_arguments_, {}, ArgumentStart);
   }
   ~OperandSelections() {
-    const auto bytes = earlier_arguments_.capacity() * sizeof(earlier_arguments_.front());
     decltype(earlier_arguments_){}.swap(earlier_arguments_);
-    if (bytes) budget_.Release(bytes);
   }
 
   struct OperandSelection {
@@ -229,8 +213,8 @@ class OperandSelections {
   class LaterSelections {
    public:
     using Kind = LaterSelectionStep::Kind;
-    LaterSelections(std::span<const Group> groups, const SelectionScopeIndex& region_index, TreeCheckBudget& budget)
-        : groups_(groups), region_index_(region_index), budget_(budget) {}
+    LaterSelections(std::span<const Group> groups, const SelectionScopeIndex& region_index)
+        : groups_(groups), region_index_(region_index) {}
     LaterArgumentSlot Bind(std::size_t group, UseId argument, OpId consumer) {
       Require(group < groups_.size() && groups_[group].execution &&
           group <= std::numeric_limits<std::uint32_t>::max());
@@ -248,14 +232,14 @@ class OperandSelections {
       }
       if (indices_.empty() && site == *first_) { first_claim_ = kAmbiguous; return; }
       if (indices_.empty()) {
-        budget_.Step(region_index_.Operations()); indices_.resize(region_index_.Operations());
+        indices_.resize(region_index_.Operations());
         indices_[first_->value] = first_claim_;
       }
       auto& claim = indices_[site.value];
       claim = claim ? kAmbiguous : encoded;
     }
     void Save(OpId root, UseId argument) {
-      if (saved_.empty()) { budget_.Step(region_index_.Operations()); saved_.resize(region_index_.Operations()); }
+      if (saved_.empty()) { saved_.resize(region_index_.Operations()); }
       saved_[root.value] = argument;
     }
     std::optional<UseId> Saved(OpId root) const { return saved_.empty() ? std::nullopt : saved_[root.value]; }
@@ -288,7 +272,6 @@ class OperandSelections {
     }
     std::span<const Group> groups_;
     const SelectionScopeIndex& region_index_;
-    TreeCheckBudget& budget_;
     std::optional<OpId> first_;
     std::uint32_t first_claim_ = kMissing;
     std::optional<Argument> first_argument_;
@@ -299,13 +282,11 @@ class OperandSelections {
   struct GroupDependencies {
     struct Dependent { std::size_t group; std::optional<std::size_t> next; };
     struct InlineExecution { std::size_t prerequisite, dependent, enclosure; PhaseCallReference reference; };
-    GroupDependencies(std::size_t groups, TreeCheckBudget& budget)
-        : budget(budget) {
-      budget.Step(groups);
+    GroupDependencies(std::size_t groups)
+         {
       heads.resize(groups);
     }
     void Add(std::size_t prerequisite, std::size_t dependent) {
-      budget.Step();
       if (prerequisite == dependent) return;
       edges.push_back({dependent, heads[prerequisite]});
       heads[prerequisite] = edges.size() - 1;
@@ -314,17 +295,13 @@ class OperandSelections {
         PhaseCallReference reference) {
       if (inline_executions.size() == inline_executions.capacity()) {
         const auto previous = inline_executions.capacity();
-        auto available = budget.Remaining().bytes;
-        RequireTree(GrowSyntax(inline_executions, 1, available), TreeStructureError::kResourceLimit);
-        budget.Admit(inline_executions.capacity(), sizeof(InlineExecution));
-        budget.Release(previous * sizeof(InlineExecution));
+        RequireTree(GrowSyntax(inline_executions, 1), TreeStructureError::kResourceLimit);
       }
       inline_executions.push_back({prerequisite, dependent, enclosure, reference});
     }
     std::vector<std::optional<std::size_t>> heads;
     std::vector<Dependent> edges;
     std::vector<InlineExecution> inline_executions;
-    TreeCheckBudget& budget;
   };
   bool ReferenceReceiver(const OperandUse& use, ValueId receiver,
       std::optional<ValueIdentities>& identities) {
@@ -338,15 +315,13 @@ class OperandSelections {
     if (!base) return false;
     if (*base == receiver) return true;
     if (!identities) {
-      auto analyzed = AnalyzeValueIdentities(graph_, budget_.Remaining());
+      auto analyzed = AnalyzeValueIdentities(graph_);
       if (const auto* error = std::get_if<ValueSimplifyError>(&analyzed)) {
         if (*error == ValueSimplifyError::kWorkLimit) throw EvaluationError::kWorkLimit;
         if (*error == ValueSimplifyError::kResourceLimit) throw EvaluationError::kResourceLimit;
         throw EvaluationError::kOwnership;
       }
       identities = std::get<ValueIdentities>(std::move(analyzed));
-      budget_.Admit(identities->allocated_bytes, 1);
-      budget_.Step(identities->work);
     }
     return identities->canonical[base->value] == identities->canonical[receiver.value];
   }
@@ -355,10 +330,8 @@ class OperandSelections {
     // for these occurrences. Export only the choice of replay domain; replay
     // still proves the original read, guard, catch state and every later event.
     for (const auto& pair : plan_.guarded_reads) {
-      budget_.Step();
       const auto value = ResolveEvaluationValue(plan_, pair.value);
       for (auto at = FirstUse(value); at; at = NextUse(*at)) {
-        budget_.Step();
         const auto& use = graph_.uses[at->value];
         if (const auto* owner = std::get_if<OpId>(&use.owner); owner && *owner == pair.guard) continue;
         if (arguments.NeedsMemberArgument(graph_, plan_, use)) return true;
@@ -378,7 +351,6 @@ class OperandSelections {
     // Use the original SSA completion point for every retained observation.
     const auto& availability = Availability();
     for (auto at = FirstUse(observed); at; at = NextUse(*at)) {
-      budget_.Step();
       if (*at == saved_at) continue;
       const auto* use = &graph_.uses[at->value];
       if (const auto* owner = std::get_if<OpId>(&use->owner)) {
@@ -409,15 +381,15 @@ class OperandSelections {
       // Built on first use: most selections are read once.
       headers_.resize(graph_.blocks.size());
       for (std::size_t i = 0; i < regions_.size(); ++i) {
-        budget_.Step(); headers_[regions_[i].header.value] = static_cast<std::uint32_t>(i + 1);
+        headers_[regions_[i].header.value] = static_cast<std::uint32_t>(i + 1);
       }
     }
     auto at_block = region.join;
     for (std::size_t visited = 0; !headers_[at_block.value]; ++visited) {
-      budget_.Step(); const auto& block = graph_.blocks[at_block.value];
+      const auto& block = graph_.blocks[at_block.value];
       if (block.edge_count != 1 || visited == graph_.blocks.size()) return {};
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
-        budget_.Step(); const auto& op = graph_.ops[block.first_op.value + i];
+        const auto& op = graph_.ops[block.first_op.value + i];
         if (op.life == ValueLife::kLive && !Pure(op)) return {};
       }
       const auto& edge = graph_.edges[block.first_edge.value];
@@ -435,7 +407,7 @@ class OperandSelections {
     };
     std::optional<UseId> first;
     for (auto at = FirstUse(observed); at; at = NextUse(*at)) {
-      budget_.Step(); const auto& use = graph_.uses[at->value];
+      const auto& use = graph_.uses[at->value];
       const auto* owner = std::get_if<OpId>(&use.owner);
       if (!owner || roots_[owner->value] != guard.branch || !Test(*owner, use)) continue;
       const auto& op = graph_.ops[owner->value];
@@ -470,7 +442,6 @@ class OperandSelections {
     // Follow only single-consumer SSA transport. A phi on this path still
     // observes the original value at its own edge, through the original copy.
     for (;;) {
-      budget_.Step();
       const auto& use = graph_.uses[input.value];
       const auto* owner = std::get_if<OpId>(&use.owner);
       if (!owner) return use.role == OperandRole::kPhiInput;
@@ -549,7 +520,7 @@ class OperandSelections {
   bool ControlOwns(const SelectionRegion& region) const {
     const auto& controls = plan_.phase_selection_controls;
     const auto control = std::lower_bound(controls.begin(), controls.end(), region.header,
-        [&](const auto& entry, const auto header) { budget_.Step(); return entry.header < header; });
+        [&](const auto& entry, const auto header) { return entry.header < header; });
     const bool found = control != controls.end() && control->header == region.header;
     if (plan_.phase_selection_placement == PhaseSelectionPlacement::kValueRegions)
       return found && (control->join == region.join || (region.parent && !control->join));
@@ -570,7 +541,6 @@ class OperandSelections {
     // A later argument to another call is also an observation. In the
     // dominator order, only the earliest candidate can precede all of them.
     for (auto at = FirstUse(region.merged); at; at = NextUse(*at)) {
-      budget_.Step();
       const auto& use = graph_.uses[at->value];
       const auto* owner = std::get_if<OpId>(&use.owner);
       if (!owner || use.role != OperandRole::kArgument ||
@@ -616,7 +586,7 @@ class OperandSelections {
       std::optional<UseId> test; std::optional<OpId> carrier; std::size_t count = 0, tests = 0; bool kept = false;
       std::optional<OpId> forwarded_keep;
       for (auto at = FirstUse(region.merged); at; at = NextUse(*at)) {
-        budget_.Step(); ++count; const auto& use = graph_.uses[at->value];
+        ++count; const auto& use = graph_.uses[at->value];
         if (const auto* owner = std::get_if<OpId>(&use.owner)) {
           const auto& op = graph_.ops[owner->value];
           if (ChainedTest(region, *owner, &use)) { ++tests; if (!test || *at < *test) test = *at; }
@@ -694,7 +664,6 @@ class OperandSelections {
     if (plan_.assignment_values.empty() || region.copy_arms) return {};
     std::optional<UseId> result, stored;
     for (auto input = FirstUse(region.merged); input; input = NextUse(*input)) {
-      budget_.Step();
       auto& occurrence = plan_.assignment_values[input->value] ? result : stored;
       if (occurrence) return {};
       occurrence = input;
@@ -722,7 +691,6 @@ class OperandSelections {
     selection_branches_.resize(graph_.ops.size());
     bool reference_arguments = false;
     for (const auto& region : regions) {
-      budget_.Step();
       const auto observed = UniqueUse(region.merged);
       const auto kind = arguments && observed &&
           arguments->NeedsMemberArgument(graph_, plan_, graph_.uses[observed->value])
@@ -730,14 +698,12 @@ class OperandSelections {
       reference_arguments |= kind == SelectionBranch::kReferenceArgument;
       MarkSelection(region, kind);
     }
-    const SelectionScopeIndex region_index(graph_.ops.size(), regions, budget_);
+    const SelectionScopeIndex region_index(graph_.ops.size(), regions);
     std::vector<OperandSelection> operands;
-    budget_.Admit(regions.size(), sizeof(OperandSelection)); operands.reserve(regions.size());
-    budget_.Admit(operands.capacity() - regions.size(), sizeof(OperandSelection));
+    operands.reserve(regions.size());
     std::vector<std::uint8_t> committed;
     if (mode == Mode::kReplay) committed = IndexCommittedBranches();
     for (std::size_t i = 0; i < regions.size(); ++i) {
-      budget_.Step();
       // Replay the published placement before grouping dependencies. An
       // uncommitted operand can change another group's execution owner.
       // All regions still participate in proving arms, scope and order.
@@ -747,7 +713,6 @@ class OperandSelections {
     if (reference_arguments) PropagateReferencePrefixes(operands, region_index);
     std::size_t owned = 0;
     for (auto input : operands) {
-      budget_.Step();
       const auto& region = regions[input.region];
       // An invocation selection can supply a saved value to a resumption.
       // Its arms cannot execute there as inline operands.
@@ -771,13 +736,12 @@ class OperandSelections {
         const bool eager = root != region.branch && IsSelectionBranch(root) &&
             !std::holds_alternative<ValueInvoke>(graph_.ops[input.consumer.value].operation);
         input.eager = eager;
-        if (chained_.size() == chained_.capacity()) budget_.Step(chained_.size());
         chained_.push_back({region.branch, region.join,
             eager ? std::optional{input.consumer} : std::nullopt});
         const auto range = predicates_.ranges[region.branch.value];
         if (chain_prefix_.empty() && (input.transport || range.count)) chain_prefix_.resize(graph_.ops.size());
         if (input.transport) chain_prefix_[input.transport->value] = 1;
-        for (std::size_t p = 0; p < range.count; ++p) { budget_.Step(); chain_prefix_[predicates_.operations[range.first + p].value] = 1; }
+        for (std::size_t p = 0; p < range.count; ++p) { chain_prefix_[predicates_.operations[range.first + p].value] = 1; }
       }
       if (input.transport) {
         if (transport_owners_.empty()) transport_owners_.resize(graph_.ops.size());
@@ -787,31 +751,27 @@ class OperandSelections {
     }
     operands.resize(owned);
     std::sort(chained_.begin(), chained_.end(), [&](const auto& left, const auto& right) {
-      budget_.Step(); return left.branch < right.branch;
+      return left.branch < right.branch;
     });
     std::sort(operands.begin(), operands.end(), [&](const auto& a, const auto& b) {
-      budget_.Step(); return a.consumer != b.consumer ? a.consumer < b.consumer : a.input < b.input;
+      return a.consumer != b.consumer ? a.consumer < b.consumer : a.input < b.input;
     });
     IndexEagerSuffixes(operands);
     std::vector<PhaseSelectionOperand> selected;
     std::vector<std::size_t> publication_groups;
     std::vector<UseId> publication_inputs;
-    budget_.Admit(regions.size(), sizeof(std::size_t)); publication_groups.reserve(regions.size());
-    budget_.Admit(publication_groups.capacity() - regions.size(), sizeof(std::size_t));
-    budget_.Admit(regions.size(), sizeof(UseId)); publication_inputs.reserve(regions.size());
-    budget_.Admit(publication_inputs.capacity() - regions.size(), sizeof(UseId));
-    budget_.Admit(regions.size(), sizeof(PhaseSelectionOperand)); selected.reserve(regions.size());
-    budget_.Admit(selected.capacity() - regions.size(), sizeof(PhaseSelectionOperand));
+    publication_groups.reserve(regions.size());
+    publication_inputs.reserve(regions.size());
+    selected.reserve(regions.size());
     std::vector<Group> groups;
     std::vector<std::optional<std::size_t>> branches, calls;
     std::vector<std::size_t> queue;
-    budget_.Array(branches, graph_.ops.size()); budget_.Array(queue, operands.size());
-    budget_.Admit(operands.size(), sizeof(Group)); groups.reserve(operands.size());
-    budget_.Admit(groups.capacity() - operands.size(), sizeof(Group));
+    branches.resize(graph_.ops.size()); queue.resize(operands.size());
+    groups.reserve(operands.size());
     bool eager_arguments = false;
     for (std::size_t first = 0; first < operands.size();) {
       auto end = first + 1;
-      while (end < operands.size() && operands[end].consumer == operands[first].consumer) { budget_.Step(); ++end; }
+      while (end < operands.size() && operands[end].consumer == operands[first].consumer) { ++end; }
       const auto consumer = operands[first].consumer;
       const bool invoke = std::holds_alternative<ValueInvoke>(graph_.ops[consumer.value].operation);
       const bool find_eager_arguments = !invoke && !eager_arguments &&
@@ -819,14 +779,13 @@ class OperandSelections {
           PhaseCorridors::ConsumesOperands(graph_.ops[consumer.value].operation);
       bool copy_arms = false;
       for (auto i = first; i < end; ++i) {
-        budget_.Step();
         const auto& region = regions[operands[i].region];
         const auto branch = region.branch;
         if (find_eager_arguments) eager_arguments |= graph_.uses[operands[i].input.value].role == OperandRole::kArgument;
         copy_arms |= region.copy_arms;
         Require(!branches[branch.value]); branches[branch.value] = groups.size();
         for (const auto& condition : regions[operands[i].region].conditions) {
-          budget_.Step(); Require(!branches[condition.branch.value] || branches[condition.branch.value] == groups.size());
+          Require(!branches[condition.branch.value] || branches[condition.branch.value] == groups.size());
           branches[condition.branch.value] = groups.size();
         }
       }
@@ -838,18 +797,17 @@ class OperandSelections {
           (arguments && NestedReferenceArgument(consumer, roots_[consumer.value])) ||
           (copy_arms && plan_.exception_stage_domain == ExceptionStageDomain::kUniform &&
            EnclosingArgument(consumer, roots_[consumer.value]))))
-        budget_.Array(calls, graph_.ops.size());
+        calls.resize(graph_.ops.size());
       if (invoke) calls[consumer.value] = groups.size();
       groups.push_back({first, end}); first = end;
     }
     for (std::size_t i = regions.size(); i-- > 0;) {
-      budget_.Step(); const auto& region = regions[i];
+      const auto& region = regions[i];
       // A sequence of selections can form a single eager operand. Its earlier
       // siblings precede the first test, even when it consumes the final join.
       // Bind that interval only once per original arm.
       const SelectionRegion* start = nullptr;
       for (const auto branch : region.arm_prefixes) {
-        budget_.Step();
         const auto index = region_index.Find(branch);
         const auto owner = branches[branch.value];
         if (!index || !owner || regions[*index].prefix_parent != region.branch) {
@@ -870,7 +828,7 @@ class OperandSelections {
       const auto group = branches[region.parent->value];
       branches[region.branch.value] = group;
       for (const auto& condition : region.conditions) {
-        budget_.Step(); branches[condition.branch.value] = group;
+        branches[condition.branch.value] = group;
       }
     }
     std::size_t begin = 0, finish = 0;
@@ -879,7 +837,7 @@ class OperandSelections {
       return lookup && ExecutionBeforeLookup(roots_[operands[group.first].consumer.value], *lookup);
     };
     for (std::size_t i = 0; i < groups.size(); ++i) {
-      budget_.Step(); auto& group = groups[i];
+      auto& group = groups[i];
       group.parent = branches[OperandOwner(operands[group.first]).value];
       if (group.parent) {
         auto& parent = groups[*group.parent];
@@ -889,7 +847,7 @@ class OperandSelections {
         // and catches. Only dependent evaluations inside the interval must
         // publish together.
         if (std::all_of(operands.begin() + group.first, operands.begin() + group.end, [&](const auto& item) {
-              budget_.Step(); return RetainedBeforeReference(regions[item.region], consumer);
+              return RetainedBeforeReference(regions[item.region], consumer);
             })) {
           group.parent.reset();
           // If the local consumer itself already completed before the later
@@ -911,17 +869,16 @@ class OperandSelections {
         return std::tuple{dom.nodes[op.block.value].begin, op.order, group};
       };
       std::sort(queue.begin(), queue.begin() + finish, [&](auto a, auto b) {
-        budget_.Step(); return position(a) < position(b);
+        return position(a) < position(b);
       });
     }
     std::vector<std::size_t> nested;
-    budget_.Array(nested, regions.size());
-    GroupDependencies dependencies(groups.size(), budget_);
-    std::optional<LaterSelections> later(std::in_place, groups, region_index, budget_);
+    nested.resize(regions.size());
+    GroupDependencies dependencies(groups.size());
+    std::optional<LaterSelections> later(std::in_place, groups, region_index);
     InlineReferences inline_calls{calls, {}};
     const auto depend_on_inline_calls = [&](std::size_t group, std::size_t enclosure) {
       for (const auto& reference : inline_calls.used) {
-        budget_.Step();
         const auto call = reference.call;
         const auto prerequisite = calls.empty() ? std::nullopt : calls[call.value];
         if (!prerequisite) return false;
@@ -943,7 +900,6 @@ class OperandSelections {
     // groups that do not certify a later argument.
     auto pending = queue.size();
     while (begin < finish || pending < queue.size()) {
-      budget_.Step();
       const auto group_index = pending < queue.size() ? queue[pending++] : queue[begin++];
       auto& group = groups[group_index];
       const auto first = group.first, end = group.end;
@@ -955,7 +911,6 @@ class OperandSelections {
         group.parent.reset();
       auto reference_boundary = group.parent ? groups[*group.parent].enclosing_reference : std::nullopt;
       if (reference_boundary && std::all_of(operands.begin() + first, operands.begin() + end, [&](const auto& item) {
-            budget_.Step();
             return RetainedBeforeReference(regions[item.region], *reference_boundary);
           })) {
         // Keep a value already materialized before the enclosing callee read
@@ -1001,7 +956,7 @@ class OperandSelections {
       group.prefix_dispatch = prefix_dispatch;
       if (!complete) Refuse(operands[first].consumer, CallRouteGate::kParentSelection);
       for (auto i = first; i < end && complete; ++i) {
-        budget_.Step(); const auto& region = regions[operands[i].region];
+        const auto& region = regions[operands[i].region];
         if (i != first && operands[i - 1].input == operands[i].input) { complete = false; break; }
         const auto previous_input = i == first ? std::nullopt : std::optional{operands[i - 1].input};
         const auto argument = i == first && !calls.empty() && !calls[execution->value]
@@ -1028,7 +983,7 @@ class OperandSelections {
         publication_inputs.push_back(operands[i].input);
         std::size_t child_begin = 0, child_end = 1; nested[0] = operands[i].region;
         while (child_begin < child_end && complete) {
-          budget_.Step(); const auto& parent = regions[nested[child_begin++]];
+          const auto& parent = regions[nested[child_begin++]];
           for (const auto* arm : {&parent.right, &*parent.consequent}) {
             const auto* child = std::get_if<SelectionChild>(arm); if (!child) continue;
             const auto index = region_index.At(child->branch);
@@ -1076,7 +1031,6 @@ class OperandSelections {
             IndexLaterReference(*reference, *execution, group_index, *later);
           }
           for (const auto& ancestor : first_operand.ancestors) {
-            budget_.Step();
             auto& owner = calls[ancestor.call.value];
             // An ancestor with its own selection group needs that group's
             // completed interval. Its callee proof alone cannot seal it.
@@ -1099,7 +1053,6 @@ class OperandSelections {
           RecordLaterSelection(*binding, std::span(selected).subspan(base), *later);
         }
         for (const auto& selection : std::span(selected).subspan(base)) {
-          budget_.Step();
           for (const auto& input : selection.operands) {
             RecordCompletedOperand(input.producer, input.argument, selection.execution);
             auto* suffix = Suffix(input.producer);
@@ -1110,16 +1063,15 @@ class OperandSelections {
         }
       }
       for (auto child = group.child; child; child = groups[*child].sibling) {
-        budget_.Step();
         if (group.later_argument) queue[--pending] = *child;
         else queue[finish++] = *child;
       }
     }
     later.reset();
     if (!eager_suffixes_.empty()) for (std::size_t i = 0; i < selected.size(); ++i) {
-      budget_.Step(); auto& entry = selected[i];
+      auto& entry = selected[i];
       const auto owned = [&](OpId operation, OpId test) {
-        budget_.Step(); const auto* suffix = Suffix(operation);
+        const auto* suffix = Suffix(operation);
         if (!suffix || !suffix->group || !PredicateOwns(test, suffix->consumer)) return false;
         // The later-operand interval already owns this operation inside the
         // test. If that interval loses its proof, the test cannot publish
@@ -1135,31 +1087,30 @@ class OperandSelections {
     // A predicate prefix is part of the enclosing expression, not an optional
     // earlier statement. Publish only complete dependency families; otherwise
     // retain the original snapshots and let the existing fallback try its domain.
-    std::vector<std::uint8_t> closed; budget_.Array(closed, groups.size());
-    for (std::size_t i = 0; i < groups.size(); ++i) { budget_.Step(); closed[i] = groups[i].execution.has_value(); }
+    std::vector<std::uint8_t> closed; closed.resize(groups.size());
+    for (std::size_t i = 0; i < groups.size(); ++i) { closed[i] = groups[i].execution.has_value(); }
     // All candidate dependency groups are now known. A child selection used
     // by a parent's predicate belongs to that source enclosure, even though
     // its phi has a different identity. Never infer this from block layout.
     std::vector<SelectionScopeParent> parents;
     std::vector<std::uint8_t> failures;
-    budget_.Array(parents, regions.size());
+    parents.resize(regions.size());
     {
       // Only parent selection needs this operation-to-owner index. The
       // independent scope check consumes the resulting typed parent links.
       std::vector<SelectionScopeClaim> owners;
-      budget_.Step(graph_.ops.size()); owners.resize(graph_.ops.size());
-      budget_.Array(failures, graph_.ops.size());
-      for (std::size_t i = 0; i < regions.size(); ++i) { budget_.Step(); parents[i].branch = regions[i].parent; }
+      owners.resize(graph_.ops.size());
+      failures.resize(graph_.ops.size());
+      for (std::size_t i = 0; i < regions.size(); ++i) { parents[i].branch = regions[i].parent; }
       for (const auto& entry : selected) {
-        budget_.Step(); owners[entry.branch.value].Assign(entry.branch);
+        owners[entry.branch.value].Assign(entry.branch);
         for (const auto& condition : regions[region_index.At(entry.branch)].conditions) {
-          budget_.Step(); owners[condition.branch.value].Assign(entry.branch);
+          owners[condition.branch.value].Assign(entry.branch);
         }
       }
       if (!calls.empty()) for (std::size_t i = 0; i < selected.size(); ++i) {
-        budget_.Step(); const auto& entry = selected[i];
+        const auto& entry = selected[i];
         for (const auto prefix : entry.prefix) {
-          budget_.Step();
           const auto child = calls[prefix.value];
           if (!child || *child == publication_groups[i] || groups[*child].execution != prefix) continue;
           // The prefix walk already consumed the complete call interval. Its
@@ -1168,7 +1119,7 @@ class OperandSelections {
         }
       }
       for (std::size_t i = 0; i < selected.size(); ++i) {
-        budget_.Step(); const auto& entry = selected[i]; const auto group = publication_groups[i];
+        const auto& entry = selected[i]; const auto group = publication_groups[i];
         auto& parent = parents[region_index.At(entry.branch)];
         if (parent.branch) continue;
         if (groups[group].parent) {
@@ -1180,10 +1131,10 @@ class OperandSelections {
         }
       }
     }
-    const SelectionScopeTree scope(std::cref(region_index), budget_, parents);
+    const SelectionScopeTree scope(std::cref(region_index), parents);
     (void)ClosedScope(selected, scope, failures, publication_inputs);
     for (std::size_t i = 0; i < selected.size(); ++i) {
-      budget_.Step(); if (!failures[selected[i].branch.value]) continue;
+      if (!failures[selected[i].branch.value]) continue;
       const auto group = publication_groups[i]; closed[group] = 0;
       Refuse(operands[groups[group].first].consumer, CallRouteGate::kScope, selected[i].branch);
     }
@@ -1191,27 +1142,26 @@ class OperandSelections {
         closed, queue, mode, dependencies);
     std::size_t kept = 0;
     for (std::size_t i = 0; i < selected.size(); ++i) {
-      budget_.Step(); if (!closed[publication_groups[i]]) continue;
+      if (!closed[publication_groups[i]]) continue;
       if (kept != i) selected[kept] = std::move(selected[i]);
       ++kept;
     }
     selected.resize(kept);
     if (independent_arm) {
       const auto staged = [&](const PhaseSelectionOperand& entry) {
-        budget_.Step();
         const auto* reference = entry.StagedCall();
         if (!reference || reference->call != independent_arm->call) return false;
         // Use the already checked region of the published selection. The
         // alias fallback only needs a new route for a distinct arm save.
         const auto& region = regions[region_index.At(entry.branch)];
         return std::any_of(region.arm_effects.begin(), region.arm_effects.end(), [&](const auto effect) {
-          budget_.Step(); return IndependentArmStage(effect, reference->callee);
+          return IndependentArmStage(effect, reference->callee);
         });
       };
       independent_arm->proved = std::any_of(selected.begin(), selected.end(), staged);
     }
     std::sort(selected.begin(), selected.end(), [&](const auto& a, const auto& b) {
-      budget_.Step(); return a.branch < b.branch;
+      return a.branch < b.branch;
     });
     return selected;
   }
@@ -1221,25 +1171,22 @@ class OperandSelections {
     if (!plan_.literals || groups.empty() || plan_.phase_prefix_domain != PhasePrefixDomain::kSelection) return;
     const auto group_for = [&](const ArrayInitializationStep& step) -> std::optional<std::size_t> {
       const auto group = std::lower_bound(groups.begin(), groups.end(), step.operation, [&](const auto& entry, OpId op) {
-        budget_.Step(); return operands[entry.first].consumer < op;
+        return operands[entry.first].consumer < op;
       });
       if (group == groups.end() || operands[group->first].consumer != step.operation) return {};
       for (std::size_t i = group->first; i < group->end; ++i) {
-        budget_.Step();
         if (operands[i].input == *step.value) return static_cast<std::size_t>(group - groups.begin());
       }
       return {};
     };
     const auto& literal = *plan_.literals;
     for (const auto& object : literal.objects) {
-      budget_.Step();
       if (object.form != LiteralForm::kStatements || !object.indexed_first) continue;
       const auto steps = std::span(literal.indexed_commits).subspan(*object.indexed_first, object.count);
       if (plan_.retain_indexed_selections == object.allocation) {
         // The retained literal has no source statement at an earlier write.
         // Keep its original conditional values available through their phis.
         for (const auto& step : steps.first(steps.size() - 1)) {
-          budget_.Step();
           if (const auto group = group_for(step)) closed[*group] = 0;
         }
         continue;
@@ -1258,11 +1205,9 @@ class OperandSelections {
       };
       std::optional<std::size_t> pivot;
       for (const auto& step : steps) {
-        budget_.Step();
         const auto group = group_for(step);
         if (!group) continue;
         for (std::size_t i = groups[*group].first; i < groups[*group].end; ++i) {
-          budget_.Step();
           if (operands[i].input != *step.value) continue;
           const auto& region = regions[operands[i].region];
           if (!available(region.merged) && ((region.logical && retained_phi(region.logical->value)) ||
@@ -1279,7 +1224,6 @@ class OperandSelections {
       // fields for the existing retained-commit proof. An already available
       // field value has no such dependency. Each field adds at most two links.
       for (const auto& step : steps) {
-        budget_.Step();
         if (const auto group = group_for(step)) {
           add(*pivot, *group);
           add(*group, *pivot);
@@ -1301,25 +1245,21 @@ class OperandSelections {
       dependencies.Add(prerequisite, dependent);
     };
     for (std::size_t i = 0; i < groups.size(); ++i) {
-      budget_.Step();
       if (const auto parent = groups[i].parent) { add(i, *parent); add(*parent, i); }
     }
     for (const auto& region : regions) {
-      budget_.Step(); if (!region.prefix_parent) continue;
+      if (!region.prefix_parent) continue;
       const auto parent = branches[region.prefix_parent->value], child = branches[region.branch.value];
       if (!parent) continue;
       if (child) add(*child, *parent);
       else closed[*parent] = 0;
     }
     if (!calls.empty() && (!completed_operands_.empty() || !earlier_groups_.empty())) for (std::size_t i = 0; i < selected.size(); ++i) {
-      budget_.Step();
       for (const auto prefix : selected[i].prefix) {
-        budget_.Step();
         if (const auto call = calls[prefix.value]; call && groups[*call].execution)
           add(*call, publication_groups[i]);
       }
       for (const auto& operand : selected[i].operands) {
-        budget_.Step();
         if (const auto call = calls[operand.producer.value]; call && groups[*call].execution)
           add(*call, publication_groups[i]);
         if (!earlier_groups_.empty()) {
@@ -1333,7 +1273,6 @@ class OperandSelections {
     // has established that Reference's execution root. Check both plans as
     // one dependency family, using the original inline occurrence.
     for (const auto& use : dependencies.inline_executions) {
-      budget_.Step();
       const auto call = use.reference.call;
       const auto& prerequisite = groups[use.prerequisite];
       // Prefix reached the original inline call before the predicate. Its
@@ -1354,12 +1293,10 @@ class OperandSelections {
     }
     std::size_t read = 0, write = 0;
     for (std::size_t i = 0; i < closed.size(); ++i) {
-      budget_.Step(); if (!closed[i]) queue[write++] = i;
+      if (!closed[i]) queue[write++] = i;
     }
     while (read < write) {
-      budget_.Step();
       for (auto next = dependencies.heads[queue[read++]]; next; next = dependencies.edges[*next].next) {
-        budget_.Step();
         const auto owner = dependencies.edges[*next].group;
         if (closed[owner]) { closed[owner] = 0; queue[write++] = owner; }
       }
@@ -1367,12 +1304,11 @@ class OperandSelections {
   }
   std::vector<PhaseSelectionOperand> Bindings(std::span<const SelectionRegion> regions) {
     std::vector<PhaseSelectionOperand> selected;
-    budget_.Admit(regions.size(), sizeof(PhaseSelectionOperand)); selected.reserve(regions.size());
-    budget_.Admit(selected.capacity() - regions.size(), sizeof(PhaseSelectionOperand));
-    const SelectionScopeIndex region_index(graph_.ops.size(), regions, budget_);
+    selected.reserve(regions.size());
+    const SelectionScopeIndex region_index(graph_.ops.size(), regions);
     std::optional<SelectionScopeTree> scope;
     std::vector<std::size_t> nested;
-    budget_.Array(nested, regions.size());
+    nested.resize(regions.size());
     // Unfused families retain their original control position and phi slot.
     // A later observation need not be eager or unique: it reads that slot.
     // Root predicate snapshots remain before the original branch; only child
@@ -1380,13 +1316,12 @@ class OperandSelections {
     // control binding and ExpressionScopes independently prove the same catch.
     auto owned = IndexCommittedBranches();
     for (std::size_t i = 0; i < regions.size(); ++i) {
-      budget_.Step(); const auto& root = regions[i];
+      const auto& root = regions[i];
       if (root.parent || !root.complete_phi || root.copy_arms) continue;
       const PhaseSelectionOperand* fused = nullptr;
       if (owned[root.branch.value]) {
         if (!std::holds_alternative<SelectionChild>(root.right) &&
             !std::holds_alternative<SelectionChild>(*root.consequent)) continue;
-        budget_.Step(1 + std::bit_width(plan_.phase_selections.size()));
         fused = FindPhaseSelectionOperand(graph_, plan_, root.branch);
         if (!fused || !fused->input || fused->value != root.merged) continue;
       }
@@ -1400,7 +1335,7 @@ class OperandSelections {
       }
       std::size_t child_begin = 0, child_end = 1; nested[0] = i; bool complete = true;
       while (child_begin < child_end && complete) {
-        budget_.Step(); const auto& parent = regions[nested[child_begin++]];
+        const auto& parent = regions[nested[child_begin++]];
         for (const auto* arm : {&parent.right, &*parent.consequent}) {
           const auto* child = std::get_if<SelectionChild>(arm); if (!child) continue;
           const auto index = region_index.At(child->branch);
@@ -1422,21 +1357,20 @@ class OperandSelections {
         }
       }
       if (complete && !fused) {
-        if (!scope) scope.emplace(std::cref(region_index), budget_);
+        if (!scope) scope.emplace(std::cref(region_index));
         complete = ClosedScope(std::span(selected).subspan(base), *scope);
       }
       if (!complete) selected.resize(base);
       else for (auto at = base; at < selected.size(); ++at) {
-        budget_.Step(); Require(!owned[selected[at].branch.value]); owned[selected[at].branch.value] = 1;
+        Require(!owned[selected[at].branch.value]); owned[selected[at].branch.value] = 1;
       }
     }
     return selected;
   }
   std::vector<std::uint8_t> IndexCommittedBranches() {
     std::vector<std::uint8_t> committed;
-    budget_.Array(committed, graph_.ops.size());
+    committed.resize(graph_.ops.size());
     for (const auto& entry : plan_.phase_selections) {
-      budget_.Step();
       Require(entry.branch.value < committed.size() && !committed[entry.branch.value]);
       committed[entry.branch.value] = 1;
     }
@@ -1692,16 +1626,16 @@ class OperandSelections {
     selected.copy_arms = region.copy_arms;
     selected.separate_stages = reference && reference->separate_stages;
     if (region.copy_arms && !TrailingDefinitions(region.join, consumer, selected)) return {};
-    budget_.Array(selected.prefix, prefix_count);
+    selected.prefix.resize(prefix_count);
     std::copy_n(prefix_.begin(), prefix_count, selected.prefix.begin());
     if (!operands_.empty()) {
-      budget_.Array(selected.operands, operands_.size());
+      selected.operands.resize(operands_.size());
       std::copy(operands_.begin(), operands_.end(), selected.operands.begin());
     }
     if (reference && !invoke && !reference->literal_callee) {
       // Publish the enclosing Reference while retaining the selected
       // value's actual operand owner.
-      budget_.Array(selected.ancestors, 1);
+      selected.ancestors.resize(1);
       selected.ancestors.front() = reference->reference;
     }
     if (!ConditionPrefixes(region, selected, Placement::kConsumer, dispatch, &inline_calls, lexical_anchor,
@@ -1721,10 +1655,8 @@ class OperandSelections {
     if (!Inert(at, end, true)) return false;
     std::size_t count = 0;
     while (true) {
-      budget_.Step();
       const auto& block = graph_.blocks[at.value];
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
-        budget_.Step();
         const OpId id{block.first_op.value + i};
         if (id == call) break;
         // The selected occurrence already owns its transparent transport.
@@ -1743,7 +1675,6 @@ class OperandSelections {
       if (at == end) break;
       std::optional<WorkBlockId> next;
       for (std::uint32_t i = 0; i < block.edge_count; ++i) {
-        budget_.Step();
         const auto& edge = graph_.edges[block.first_edge.value + i];
         if (edge.kind == FlowEdgeKind::kException) continue;
         if (next) return false;
@@ -1752,7 +1683,7 @@ class OperandSelections {
       Require(next.has_value());
       at = *next;
     }
-    budget_.Array(selected.trailing, count);
+    selected.trailing.resize(count);
     std::copy_n(trailing_.begin(), count, selected.trailing.begin());
     return true;
   }
@@ -1790,7 +1721,6 @@ class OperandSelections {
           (value.value >= plan_.logical_values.size() || !plan_.logical_values[value.value]);
     };
     for (std::uint32_t i = 0; i < property.use_count; ++i) {
-      budget_.Step();
       const auto operand = ResolveEvaluationOperand(plan_, graph_.uses[property.first_use.value + i].operand);
       const auto* value = std::get_if<ValueId>(&operand);
       if (!value || retained(*value)) continue;
@@ -1802,7 +1732,6 @@ class OperandSelections {
         return false;
     }
     for (auto i = argument.value + 1; i < end; ++i) {
-      budget_.Step();
       const auto operand = ResolveEvaluationOperand(plan_, graph_.uses[i].operand);
       const auto* value = std::get_if<ValueId>(&operand);
       if (!value || retained(*value)) continue;
@@ -1816,7 +1745,6 @@ class OperandSelections {
     for (const auto part : region.condition_phases) {
       const auto& block = graph_.blocks[part.value];
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
-        budget_.Step();
         const auto& op = graph_.ops[block.first_op.value + i];
         if (op.life == ValueLife::kLive && !Pure(op)) return false;
       }
@@ -1828,9 +1756,8 @@ class OperandSelections {
     if (plan_.literal_arm_inputs.empty() || !plan_.literal_arm_inputs[root.value]) return root;
     if (literal_throwers_.empty()) {
       literal_throwers_.resize(graph_.ops.size());
-      const auto events = BuildLiteralEventView(graph_, plan_, budget_);
+      const auto events = BuildLiteralEventView(graph_, plan_);
       for (const auto& event : events.events) {
-        budget_.Step();
         if (event && event->exception_exit && plan_.literal_arm_inputs[event->allocation.value])
           literal_throwers_[event->allocation.value] = event->operation;
       }
@@ -1849,9 +1776,8 @@ class OperandSelections {
       // An arm ending in a pure operation can still own throwing inline
       // operands. Index their actual exits by the already checked inline
       // owner so a later consumer has to preserve the whole arm's catch state.
-      budget_.Array(arm_catches_, graph_.ops.size());
+      arm_catches_.resize(graph_.ops.size());
       for (const auto& exit : graph_.exceptional_exits) {
-        budget_.Step();
         const auto owner = roots_[exit.op.value];
         if (owner == exit.op || EvaluationMayThrow(graph_, plan_, owner) ||
             !PhaseCorridors::Event(graph_.ops[exit.op.value], BeforeLogicalFusion(graph_, plan_, exit.op.value)))
@@ -1905,7 +1831,6 @@ class OperandSelections {
       return PreservesSelectionCatch(operation, execution, lexical ? std::optional{execution} : std::nullopt);
     };
     for (const auto effect : region.arm_effects) {
-      budget_.Step();
       if (corridors_.NeedsLocalStage(effect)) return false;
       if (placement != Placement::kConsumer || !EvaluationMayThrow(graph_, plan_, effect) ||
           preserves(effect)) continue;
@@ -1934,16 +1859,14 @@ class OperandSelections {
       const auto& bundles = plan_.phis->bundles;
       const IncomingKey incoming{*edge};
       const auto bundle = std::lower_bound(bundles.begin(), bundles.end(), incoming,
-          [&](const auto& item, const auto& key) { budget_.Step(); return IncomingLess(item.incoming, key); });
+          [&](const auto& item, const auto& key) { return IncomingLess(item.incoming, key); });
       Require(bundle != bundles.end() && SameIncoming(bundle->incoming, incoming));
       for (std::size_t i = bundle->first; i < std::size_t(bundle->first) + bundle->count; ++i) {
-        budget_.Step();
         if (plan_.phis->projection[i] == PhiCopyUse::kRetained)
           record(std::pair{plan_.phis->copies[i].destination, *edge});
       }
     }
     if (region.HasSharedInputs()) for (const auto& condition : region.conditions) {
-      budget_.Step();
       if (condition.shared_input) record(std::pair{region.merged, *condition.shared_input});
     }
   }
@@ -1957,23 +1880,20 @@ class OperandSelections {
       std::span<const UseId> inputs, const SelectionScopeTree& scope,
       std::span<const SelectionScopeOwner> owned) {
     std::vector<std::optional<UseId>> by_ordinal;
-    budget_.Array(by_ordinal, scope.Index().Regions().size());
+    by_ordinal.resize(scope.Index().Regions().size());
     std::vector<OperandRead> reads;
     const auto capacity = owned.size();
-    budget_.Admit(capacity, sizeof(OperandRead)); reads.reserve(capacity);
-    budget_.Admit(reads.capacity() - capacity, sizeof(OperandRead));
+    reads.reserve(capacity);
     const auto add = [&](UseId input, SelectionScopeRead reader) {
-      budget_.Step();
       reads.emplace_back(std::get<OpId>(graph_.uses[input.value].owner), reader, input);
     };
     for (std::size_t i = 0; i < selected.size(); ++i) {
-      budget_.Step();
       const auto index = scope.Index().At(selected[i].branch);
       by_ordinal[scope.intervals[index].begin] = inputs[i];
     }
     for (const auto& site : owned) add(*by_ordinal[site.argument], site.read);
     std::sort(reads.begin(), reads.end(), [&](const auto& a, const auto& b) {
-      budget_.Step(); return a < b;
+      return a < b;
     });
     return reads;
   }
@@ -1988,15 +1908,14 @@ class OperandSelections {
       return;
     bool selected = false;
     for (auto at = FirstUse(*graph_.ops[producer.value].result); at; at = NextUse(*at)) {
-      budget_.Step();
       const auto& use = graph_.uses[at->value];
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
         const auto root = roots_[owner->value];
         const auto execution = PhasePredicateExecutionRoot(graph_, plan_, roots_, root);
-        selected = SelectionOwns(owned, execution, interval, budget_);
+        selected = SelectionOwns(owned, execution, interval);
       } else if (use.role == OperandRole::kPhiInput && use.incoming) {
         if (const auto* edge = std::get_if<EdgeId>(&*use.incoming))
-          selected = SelectionOwns(owned, std::pair{std::get<ValueId>(use.owner), *edge}, interval, budget_);
+          selected = SelectionOwns(owned, std::pair{std::get<ValueId>(use.owner), *edge}, interval);
       }
       if (selected) break;
     }
@@ -2008,10 +1927,7 @@ class OperandSelections {
     if (candidates.size() == candidates.capacity()) {
       const auto previous = candidates.capacity();
       const auto next = previous ? 2 * previous : 1;
-      budget_.Admit(next, sizeof(PhaseArgumentOperand));
       candidates.reserve(next);
-      budget_.Admit(candidates.capacity() - next, sizeof(PhaseArgumentOperand));
-      budget_.Release(previous * sizeof(PhaseArgumentOperand));
     }
     candidates.push_back({producer, *entry.input});
   }
@@ -2037,7 +1953,6 @@ class OperandSelections {
       // Attribute that read to the enclosing arm that consumes the call,
       // never to the later predicate whose operand uses the Reference.
       for (const auto* arm : {&parent.right, &*parent.consequent}) {
-        budget_.Step();
         if (SelectionArmProducer(graph_, plan_, *arm) == roots_[reference->call.value]) {
           const auto ordinal = scope.intervals[*parent_index].begin;
           return Owned{reference->callee, ordinal, ordinal};
@@ -2048,24 +1963,23 @@ class OperandSelections {
     std::vector<Owned> owned;
     std::size_t capacity = 0;
     for (const auto& entry : selected) {
-      budget_.Step(); const auto& region = regions[scope.Index().At(entry.branch)];
+      const auto& region = regions[scope.Index().At(entry.branch)];
       capacity += 1 + region.conditions.size() + entry.prefix.size() + entry.trailing.size() +
           entry.condition_prefixes.size() + region.arm_effects.size();
       capacity += arm_reference(entry, region).has_value();
-      PhiReads(region, [&](auto) { budget_.Step(); ++capacity; });
+      PhiReads(region, [&](auto) { ++capacity; });
       for (const auto* arm : {&region.right, &*region.consequent}) {
-        budget_.Step(); if (SelectionArmProducer(graph_, plan_, *arm)) ++capacity;
+        if (SelectionArmProducer(graph_, plan_, *arm)) ++capacity;
       }
     }
-    budget_.Array(owned, capacity); std::size_t count = 0;
+    owned.resize(capacity); std::size_t count = 0;
     for (const auto& entry : selected) {
-      budget_.Step(); const auto index = scope.Index().At(entry.branch);
+      const auto index = scope.Index().At(entry.branch);
       const auto& region = regions[index]; const auto& interval = scope.intervals[index];
       const auto add = [&](OpId operation) {
-        budget_.Step(); owned[count++] = {operation, interval.begin, interval.begin};
+        owned[count++] = {operation, interval.begin, interval.begin};
       };
       PhiReads(region, [&](auto read) {
-        budget_.Step();
         // The selected arm owns this exact incoming read even when it
         // supplies an inner predicate of a later argument selection.
         const auto owner = region.copy_arms ? interval.begin : interval.call_prefix.value_or(interval.begin);
@@ -2083,7 +1997,7 @@ class OperandSelections {
       }
     }
     Require(count == capacity);
-    std::sort(owned.begin(), owned.end(), [&](const Owned& a, const Owned& b) { budget_.Step(); return a < b; });
+    std::sort(owned.begin(), owned.end(), [&](const Owned& a, const Owned& b) { return a < b; });
     std::optional<std::vector<OperandRead>> operand_reads;
     const auto later_operand = [&](const PhaseSelectionOperand& entry, WorkBlockId join,
         SelectionScopeRead reader, WorkBlockId observation) {
@@ -2094,7 +2008,7 @@ class OperandSelections {
       const auto key = std::pair{consumer, reader};
       const auto found = std::lower_bound(operand_reads->begin(), operand_reads->end(),
           key, [&](const auto& item, const auto& target) {
-            budget_.Step(); return std::pair{item.consumer, item.location} < target;
+            return std::pair{item.consumer, item.location} < target;
           });
       // These slots were checked together and publish atomically. An arm
       // inherits its argument slot, but cannot export a conditional save.
@@ -2107,19 +2021,19 @@ class OperandSelections {
       const auto index = scope.Index().At(entry.branch);
       const auto& region = regions[index]; const auto interval = scope.intervals[index];
       for (const auto prefix : entry.prefix) {
-        budget_.Step(); const auto value = *graph_.ops[prefix.value].result;
+        const auto value = *graph_.ops[prefix.value].result;
         for (auto at = FirstUse(value); at; at = NextUse(*at)) {
-          budget_.Step(); const auto& use = graph_.uses[at->value];
+          const auto& use = graph_.uses[at->value];
           const auto* owner = std::get_if<OpId>(&use.owner);
           const auto execution = owner ? std::optional{
               PhasePredicateExecutionRoot(graph_, plan_, roots_, roots_[owner->value])} : std::nullopt;
-          if (execution && SelectionOwns(owned, *execution, interval, budget_)) continue;
+          if (execution && SelectionOwns(owned, *execution, interval)) continue;
           // A checked member Reference keeps its lookup before the selected
           // arguments. When this enclosure owns the completed invocation, it
           // also owns the lookup's original operand reads.
           if (owner && scope.UsesProjectedParents()) {
             const auto call = CompletedReference(*owner);
-            if (call && SelectionOwns(owned, *call, interval, budget_)) continue;
+            if (call && SelectionOwns(owned, *call, interval)) continue;
           }
           // Only eager groups name the completed enclosing expression here.
           // Original-control bindings name an entry branch, not completion.
@@ -2130,7 +2044,7 @@ class OperandSelections {
           const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
           if (merged && edge && use.role == OperandRole::kPhiInput) {
             const auto& incoming = graph_.edges[edge->value];
-            if (SelectionOwns(owned, std::pair{*merged, *edge}, interval, budget_)) continue;
+            if (SelectionOwns(owned, std::pair{*merged, *edge}, interval)) continue;
             if (*merged == region.merged &&
                 (*edge == region.keep_input || *edge == region.evaluate_input || incoming.target == region.join))
               continue;
@@ -2154,8 +2068,7 @@ class OperandSelections {
     bool visiting = false;
   };
   void RecordCompletedOperand(OpId producer, UseId input, std::optional<OpId> execution = {}) {
-    budget_.Step();
-    if (completed_operands_.empty()) budget_.Array(completed_operands_, graph_.ops.size());
+    if (completed_operands_.empty()) completed_operands_.resize(graph_.ops.size());
     auto& saved = completed_operands_[producer.value];
     Require(!saved.input || saved.input == input);
     saved.input = input;
@@ -2194,7 +2107,6 @@ class OperandSelections {
     auto at = *first;
     completed_operands_[source.value].visiting = true;
     while (!result) {
-      budget_.Step();
       const auto parent = next(at);
       if (!parent || *parent == at) break;
       auto& visited = completed_operands_[at.value].visiting;
@@ -2204,7 +2116,6 @@ class OperandSelections {
       result = retained(at);
     }
     while (source != at) {
-      budget_.Step();
       const auto parent = next(source);
       auto& completed = completed_operands_[source.value];
       Require(parent && completed.visiting);
@@ -2243,7 +2154,7 @@ class OperandSelections {
         (enclosing_lookup ? enclosing_lookup : MemberProperty(graph_, plan_, execution)) : std::nullopt;
     std::size_t count = 0, retained = 0;
     for (std::size_t p = 0; p < range.count; ++p) {
-      budget_.Step(); const auto id = predicates_.operations[range.first + p];
+      const auto id = predicates_.operations[range.first + p];
       // A proved selection transport already belongs to the exact operand of
       // this predicate. Replay can see its former root placement, but must
       // not schedule a second execution as a separate prefix root.
@@ -2271,7 +2182,6 @@ class OperandSelections {
         // Storage and Commit availability apply independently of the two
         // arm values. The consumer still owns its interval and catch proof.
         for (; retained <= p; ++retained) {
-          budget_.Step();
           const auto saved = predicates_.operations[range.first + retained];
           if (OwnsTransport(region.branch, saved)) continue;
           // A member argument cannot retain an independent root inside the
@@ -2310,7 +2220,7 @@ class OperandSelections {
         region.forwarded, {}, execution};
     result.copy_arms = region.copy_arms;
     result.prefix_dispatch = dispatch;
-    budget_.Array(result.prefix, *count); std::copy_n(prefix_.begin(), *count, result.prefix.begin());
+    result.prefix.resize(*count); std::copy_n(prefix_.begin(), *count, result.prefix.begin());
     if (!ConditionPrefixes(region, result, placement, dispatch, inline_calls,
         lexical_anchor ? *lexical_anchor : std::nullopt)) return {};
     return result;
@@ -2323,17 +2233,17 @@ class OperandSelections {
       std::optional<OpId> lexical_anchor = {}, std::optional<OpId> enclosing_lookup = {}) {
     std::size_t count = 0;
     for (std::size_t c = 1; c < region.conditions.size(); ++c) {
-      budget_.Step(); count += predicates_.ranges[region.conditions[c].branch.value].count;
+      count += predicates_.ranges[region.conditions[c].branch.value].count;
     }
-    budget_.Array(selected.condition_prefixes, count); count = 0;
+    selected.condition_prefixes.resize(count); count = 0;
     std::size_t covered_effects = 0;
     const auto reference = placement == Placement::kConsumer && !selected.condition_prefixes.empty()
         ? (enclosing_lookup ? enclosing_lookup : MemberProperty(graph_, plan_, selected.execution)) : std::nullopt;
     for (std::size_t c = 1; c < region.conditions.size(); ++c) {
-      budget_.Step(); const auto branch = region.conditions[c].branch;
+      const auto branch = region.conditions[c].branch;
       const auto range = predicates_.ranges[branch.value];
       for (std::size_t p = 0; p < range.count; ++p) {
-        budget_.Step(); const auto id = predicates_.operations[range.first + p];
+        const auto id = predicates_.operations[range.first + p];
         if (OwnsTransport(branch, id)) continue;
         // A later test can be the only reader of a value materialized before
         // the choice. Keep the original execution when its result already
@@ -2363,8 +2273,6 @@ class OperandSelections {
     selected.condition_prefixes.resize(count);
     return covered_effects == region.condition_effect_candidates.size();
   }
-  std::uint64_t UnchargedWork() const { return phase_budget_.Cost().work - accounted_work_; }
-  void Account() { budget_.Step(UnchargedWork()); }
   void Record(std::vector<CallRouteNote>& refusals) { refusals_ = &refusals; }
   void RetainImmediateCandidates(std::vector<PhaseArgumentOperand>& output) {
     repeat_candidates_ = &output;
@@ -2405,7 +2313,7 @@ class OperandSelections {
     };
     mark(region.branch);
     // Shared-arm decisions have several scalar tests for one result.
-    for (const auto& condition : region.conditions) { budget_.Step(); mark(condition.branch); }
+    for (const auto& condition : region.conditions) { mark(condition.branch); }
   }
   bool IsSelectionBranch(OpId id) const {
     return selection_branches_[id.value] != SelectionBranch::kAbsent;
@@ -2425,9 +2333,7 @@ class OperandSelections {
       enum class Visit : std::uint8_t { kUnseen, kActive, kDone } visit = Visit::kUnseen;
     };
     std::vector<Demand> pending;
-    const auto active = budget_.ActiveBytes();
     for (const auto& operand : operands) {
-      budget_.Step();
       // A test can already be the exact inline root of the operand. The
       // predicate index describes the separate retained roots, so follow
       // the inline root as well when it names a selection.
@@ -2436,19 +2342,17 @@ class OperandSelections {
       const auto parent = index.Find(owner);
       if (!parent || *parent == operand.region ||
           CrossesInvocation(index.Regions()[operand.region].branch, owner)) continue;
-      if (pending.empty()) budget_.Array(pending, index.Regions().size());
+      if (pending.empty()) pending.resize(index.Regions().size());
       pending[operand.region].parent = parent;
     }
     if (pending.empty()) return;
     for (const auto& operand : operands) {
-      budget_.Step();
       std::optional<SelectionScopeOrdinal> at{static_cast<SelectionScopeOrdinal>(operand.region)}, path;
       // One eager predicate owner per operand. Reverse the temporary path
       // while resolving it, then mark every prefix that reaches a demanded
       // Reference. A cycle without that anchor acquires no demand.
       while (at && !InReferenceArgument(index.Regions()[*at].branch) &&
           pending[*at].visit == Demand::Visit::kUnseen) {
-        budget_.Step();
         auto& item = pending[*at];
         item.visit = Demand::Visit::kActive;
         const auto parent = item.parent;
@@ -2458,14 +2362,12 @@ class OperandSelections {
       }
       const bool demanded = at && InReferenceArgument(index.Regions()[*at].branch);
       while (path) {
-        budget_.Step();
         auto& item = pending[*path];
         item.visit = Demand::Visit::kDone;
         if (demanded) MarkSelection(index.Regions()[*path], SelectionBranch::kReferencePrefix);
         path = item.parent;
       }
     }
-    budget_.Release(budget_.ActiveBytes() - active);
   }
   std::optional<OpId> PhiArmOwner(const OperandSelection& operand) const {
     const auto root = roots_[operand.consumer.value];
@@ -2517,13 +2419,9 @@ class OperandSelections {
       prefix_[index] = id;
       return;
     }
-    if (prefix_.size() == prefix_.capacity()) budget_.Step(prefix_.size());
-    budget_.Step();
     prefix_.push_back(id);
   }
   void AppendOperand(PhaseArgumentOperand operand) {
-    if (operands_.size() == operands_.capacity()) budget_.Step(operands_.size());
-    budget_.Step();
     operands_.push_back(operand);
   }
   bool ChildPrefix(OpId branch, OpId operation, WorkBlockId end) const {
@@ -2538,7 +2436,7 @@ class OperandSelections {
   }
   const ChainedSelection* Chain(OpId branch) {
     const auto row = std::lower_bound(chained_.begin(), chained_.end(), branch,
-        [&](const ChainedSelection& item, OpId wanted) { budget_.Step(); return item.branch < wanted; });
+        [&](const ChainedSelection& item, OpId wanted) { return item.branch < wanted; });
     return row != chained_.end() && row->branch == branch ? &*row : nullptr;
   }
   struct ReferencePosition {
@@ -2564,19 +2462,16 @@ class OperandSelections {
     // corridor, or observe its boundary without entering a shared target.
     // Retain its ordinal in the existing adjacency, not a second edge.
     std::vector<ReferenceLink> links(graph_.blocks.size());
-    budget_.Step(links.size());
     reference_positions_.resize(graph_.blocks.size());
     reference_bad_catches_.resize(graph_.ops.size());
     const auto joins_corridor = [&](WorkBlockId target) {
       return incoming_[target.value] == 1 && graph_.phases[target.value].phase != ExceptionPhase::kCatch;
     };
     for (std::size_t b = 0; b < graph_.blocks.size(); ++b) {
-      budget_.Step();
       if (graph_.phases[b].phase == ExceptionPhase::kCatch) continue;
       const auto& block = graph_.blocks[b];
       auto successor = ReferenceLink::kNoSuccessor;
       for (ReferenceLink::Ordinal i = 0; i < block.edge_count; ++i) {
-        budget_.Step();
         if (graph_.edges[block.first_edge.value + i].kind == FlowEdgeKind::kException) continue;
         if (successor != ReferenceLink::kNoSuccessor) { successor = ReferenceLink::kNoSuccessor; break; }
         successor = i;
@@ -2592,15 +2487,15 @@ class OperandSelections {
     // Closed cycles have no head. Only a real cross-corridor exit needs an
     // endpoint coordinate in addition to the block's own position.
     for (std::size_t head = 0; head < graph_.blocks.size(); ++head) {
-      budget_.Step(); if (links[head].has_previous) continue;
+      if (links[head].has_previous) continue;
       ReferencePosition position{WorkBlockId{static_cast<std::uint32_t>(head)}};
       auto at = head;
       for (;;) {
-        budget_.Step(); Require(!reference_positions_[at].head);
+        Require(!reference_positions_[at].head);
         reference_positions_[at] = position;
         const auto& block = graph_.blocks[at];
         for (std::uint32_t i = 0; i < block.op_count; ++i) {
-          budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
+          const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
           if (op.life != ValueLife::kLive) continue;
           const bool copies = corridors_.NeedsLocalStage(id);
           if (Pure(op) && !copies) continue;
@@ -2616,7 +2511,6 @@ class OperandSelections {
         const auto target = graph_.edges[block.first_edge.value + successor].target;
         if (!joins_corridor(target)) {
           if (reference_exit_indices_.empty()) reference_exit_indices_.resize(graph_.blocks.size());
-          if (reference_exits_.size() == reference_exits_.capacity()) budget_.Step(reference_exits_.size());
           reference_exits_.push_back({target, position});
           reference_exit_indices_[head] = static_cast<std::uint32_t>(reference_exits_.size());
           break;
@@ -2635,7 +2529,7 @@ class OperandSelections {
     return reference_positions_[end.value];
   }
   bool ReferenceInterval(WorkBlockId at, WorkBlockId end, OpId owner, OpId call, bool join_entry = false) {
-    budget_.Step(); if (at == end) return true;
+    if (at == end) return true;
     if (incoming_[at.value] != 1 && !join_entry) return false;
     IndexReferences();
     const auto& begin = reference_positions_[at.value];
@@ -2670,14 +2564,9 @@ class OperandSelections {
     if (count > operands.capacity()) {
       Require(count <= graph_.ops.size());
       const auto capacity = std::max(count, std::min(graph_.ops.size(), operands.capacity() * 2));
-      budget_.Admit(capacity, sizeof(PhaseArgumentOperand));
-      budget_.Step(operands.size());
       const auto previous = operands.capacity();
       operands.reserve(capacity);
-      budget_.Admit(operands.capacity() - capacity, sizeof(PhaseArgumentOperand));
-      budget_.Release(previous * sizeof(PhaseArgumentOperand));
     }
-    budget_.Step(operands_.size());
     operands.insert(operands.end(), operands_.begin(), operands_.end());
     return true;
   }
@@ -2689,9 +2578,9 @@ class OperandSelections {
     // relation once; selected records only partition storage of its union,
     // never infer ordering from selection counts or a greedy shared suffix.
     for (;;) {
-      budget_.Step(); if (ancestor_checked_[child_call.value]) break;
+      if (ancestor_checked_[child_call.value]) break;
       ancestor_checked_[child_call.value] = 1;
-      budget_.Step(); const auto placement = BeforeLogicalFusion(graph_, plan_, child_call.value);
+      const auto placement = BeforeLogicalFusion(graph_, plan_, child_call.value);
       if (placement.kind != EvaluationKind::kInline || !placement.consumer) break;
       auto input = *placement.consumer;
       std::optional<PrefixOperand> enclosing_operand;
@@ -2700,7 +2589,7 @@ class OperandSelections {
         // An eager expression already owned by this argument can run after
         // the staged invocation, subject to its original catch and order.
         while (parent && !std::holds_alternative<ValueInvoke>(graph_.ops[parent->value].operation)) {
-          budget_.Step(); if (ancestor_checked_[parent->value]) return;
+          if (ancestor_checked_[parent->value]) return;
           ancestor_checked_[parent->value] = 1;
           const auto& op = graph_.ops[parent->value];
           const auto shape = DescribeEvaluation(op.operation);
@@ -2745,8 +2634,7 @@ class OperandSelections {
       if (selected.ancestors.size() == selected.ancestors.capacity()) {
         Require(selected.ancestors.size() < graph_.ops.size());
         const auto capacity = selected.ancestors.empty() ? 1 : std::min(graph_.ops.size(), selected.ancestors.size() * 2);
-        budget_.Admit(capacity, sizeof(PhaseCallReference)); selected.ancestors.reserve(capacity);
-        budget_.Admit(selected.ancestors.capacity() - capacity, sizeof(PhaseCallReference));
+        selected.ancestors.reserve(capacity);
       }
       selected.ancestors.push_back({source->op, *parent});
       child_call = *parent; child_callee = source->op;
@@ -2772,7 +2660,6 @@ class OperandSelections {
     constexpr auto word_bits = std::numeric_limits<std::uint32_t>::digits;
     if (noted_refusals_.empty()) {
       const auto words = (graph_.ops.size() - 1) / word_bits + 1;
-      budget_.Step(words);
       noted_refusals_.resize(words);
     }
     auto& seen = noted_refusals_[consumer.value / word_bits];
@@ -2781,13 +2668,8 @@ class OperandSelections {
     auto& rows = *refusals_;
     if (rows.size() == rows.capacity()) {
       const auto previous = rows.capacity();
-      auto available = budget_.Remaining().bytes;
-      budget_.Step(previous);
-      RequireTree(GrowSyntax(rows, 1, available), TreeStructureError::kResourceLimit);
-      budget_.Admit(rows.capacity(), sizeof(CallRouteNote));
-      budget_.Release(previous * sizeof(CallRouteNote));
+      RequireTree(GrowSyntax(rows, 1), TreeStructureError::kResourceLimit);
     }
-    budget_.Step();
     rows.push_back({consumer, {gate, at,
         at ? std::optional{BeforeLogicalFusion(graph_, plan_, at->value).kind} : std::nullopt}});
     seen |= mask;
@@ -2842,10 +2724,9 @@ class OperandSelections {
       OpId dispatch, WorkBlockId end, bool eager_siblings) {
     const auto& consumer = graph_.ops[call.value];
     const auto entry = std::ranges::lower_bound(earlier_arguments_, std::pair{first, consumer.first_use},
-        [&](const auto& row, const auto& key) { budget_.Step(); return row < key; }, ArgumentStart);
+        [&](const auto& row, const auto& key) { return row < key; }, ArgumentStart);
     for (auto match = entry; match != earlier_arguments_.end() && (*match)->first == first &&
         (*match)->argument < limit; ++match) {
-      budget_.Step();
       const auto& argument = **match;
       if (EarlierOperand(argument.producer, call, limit, true, dispatch, eager_siblings) != argument.argument)
         continue;
@@ -2880,7 +2761,7 @@ class OperandSelections {
   };
   EagerSuffix* Suffix(OpId producer) {
     const auto suffix = std::lower_bound(eager_suffixes_.begin(), eager_suffixes_.end(), producer,
-        [&](const EagerSuffix& item, OpId wanted) { budget_.Step(); return item.producer < wanted; });
+        [&](const EagerSuffix& item, OpId wanted) { return item.producer < wanted; });
     return suffix != eager_suffixes_.end() && suffix->producer == producer ? &*suffix : nullptr;
   }
   void IndexEagerSuffixes(std::span<const OperandSelection> operands) {
@@ -2893,7 +2774,7 @@ class OperandSelections {
       auto end = first;
       bool eager = false;
       while (end < operands.size() && operands[end].consumer == consumer) {
-        budget_.Step(); eager |= operands[end++].eager;
+        eager |= operands[end++].eager;
       }
       bool reference_argument = false;
       if (plan_.phase_prefix_domain == PhasePrefixDomain::kSelection &&
@@ -2909,14 +2790,13 @@ class OperandSelections {
         }
       }
       if (eager || reference_argument) {
-        if (boundaries.size() == boundaries.capacity()) budget_.Step(boundaries.size());
         boundaries.push_back({consumer, operands[end - 1].input, reference_argument});
       }
       first = end;
     }
     if (boundaries.empty()) return;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-      budget_.Step(); const OpId id{static_cast<std::uint32_t>(i)};
+      const OpId id{static_cast<std::uint32_t>(i)};
       const auto observed = SavedUse(id, false);
       if (!observed) continue;
       const auto input = *observed;
@@ -2924,18 +2804,17 @@ class OperandSelections {
       const auto* consumer = std::get_if<OpId>(&occurrence.owner);
       if (!consumer) continue;
       const auto boundary = std::lower_bound(boundaries.begin(), boundaries.end(), *consumer,
-          [&](const Boundary& item, OpId wanted) { budget_.Step(); return item.consumer < wanted; });
+          [&](const Boundary& item, OpId wanted) { return item.consumer < wanted; });
       if (boundary == boundaries.end() || boundary->consumer != *consumer || input <= boundary->input) continue;
       const auto& owner = graph_.ops[consumer->value];
       const auto shape = DescribeEvaluation(owner.operation);
       if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(plan_, *consumer, occurrence.role) ||
           PredicateSnapshot(graph_, owner, occurrence.operand) || !corridors_.FuseSemantics(id, *consumer, input)) continue;
-      if (eager_suffixes_.size() == eager_suffixes_.capacity()) budget_.Step(eager_suffixes_.size());
       eager_suffixes_.push_back({id, input, *consumer, boundary->reference_argument});
     }
     if (eager_suffixes_.empty()) return;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-      budget_.Step(); const auto& op = graph_.ops[i];
+      const auto& op = graph_.ops[i];
       const auto site = LaterOperandSite(OpId{static_cast<std::uint32_t>(i)});
       if (op.life == ValueLife::kLive && !Pure(op))
         if (auto* suffix = Suffix(roots_[site.value])) ++suffix->events;
@@ -2988,7 +2867,6 @@ class OperandSelections {
     auto at = root;
     std::optional<OpId> argument;
     for (;;) {
-      budget_.Step();
       auto& link = earlier_links_[at.value];
       if (link.state != EarlierLink::State::kUnseen) {
         argument = link.argument;
@@ -3010,7 +2888,6 @@ class OperandSelections {
     }
     at = root;
     while (earlier_links_[at.value].state == EarlierLink::State::kActive) {
-      budget_.Step();
       auto& link = earlier_links_[at.value];
       link.argument = argument;
       link.state = EarlierLink::State::kResolved;
@@ -3055,11 +2932,10 @@ class OperandSelections {
     // of their enclosing selection. Branches in an arm are crossed by the
     // already checked outer decision, so they need no separate claim.
     for (const auto& selection : selected) {
-      budget_.Step();
       if (std::holds_alternative<PhaseSelectionArm>(selection.owner)) continue;
-      budget_.Step(); later.Record(selection.branch, binding, LaterSelections::Kind::kDecision);
+      later.Record(selection.branch, binding, LaterSelections::Kind::kDecision);
       for (const auto prefix : selection.prefix) {
-        budget_.Step(); later.Record(prefix, binding, LaterSelections::Kind::kPrefix);
+        later.Record(prefix, binding, LaterSelections::Kind::kPrefix);
       }
     }
   }
@@ -3078,18 +2954,15 @@ class OperandSelections {
     // These predicates and arms have their own selection proof. The caller
     // still has to reach the unique, complete argument and preserve its order.
     const auto record = [&](OpId step, std::optional<WorkBlockId> join = {}) {
-      budget_.Step();
       Require(!earlier_steps_[step.value] || earlier_steps_[step.value]->root == root);
       earlier_steps_[step.value] = EarlierSelectionStep{root, *argument, join};
     };
     for (const auto& selection : selected) {
-      budget_.Step();
       if (std::holds_alternative<PhaseSelectionArm>(selection.owner)) continue;
       record(selection.branch, regions_[region_index.At(selection.branch)].join);
       if (selection.transport) record(*selection.transport);
       for (const auto prefix : selection.prefix) record(prefix);
       for (const auto& operand : selection.operands) {
-        budget_.Step();
         const auto* suffix = Suffix(operand.producer);
         if (suffix && suffix->reference_argument && suffix->consumer == root && suffix->input == operand.argument)
           record(suffix->producer);
@@ -3109,18 +2982,13 @@ class OperandSelections {
   void IndexLiteralArguments() {
     if (!literal_arguments_ && plan_.literals &&
         (!plan_.literals->objects.empty() || ArrayInitializations(plan_))) {
-      const auto before = budget_.ActiveBytes();
-      literal_arguments_ = IndexLiteralReferences(graph_, plan_, budget_, &literal_members_,
+      literal_arguments_ = IndexLiteralReferences(graph_, plan_, &literal_members_,
           LiteralReferenceDomain::kNativeExpressions);
-      const auto retained = literal_arguments_->capacity() * sizeof(literal_arguments_->front()) +
-          literal_members_.capacity() * sizeof(literal_members_.front());
-      budget_.Release(budget_.ActiveBytes() - before - retained);
     }
   }
   std::optional<LiteralPrefix> StagedLiteralArgument(OpId allocation, OpId call, UseId limit) {
     if (!plan_.literals || RetainedLiteralAllocation(plan_, allocation)) return {};
     const auto& objects = plan_.literals->objects;
-    budget_.Step(std::bit_width(objects.size()));
     const auto object = std::ranges::lower_bound(objects, allocation, {}, &ObjectInit::allocation);
     if (object == objects.end() || object->allocation != allocation ||
         object->form != LiteralForm::kStatements || !object->count) return {};
@@ -3135,7 +3003,6 @@ class OperandSelections {
     std::size_t bases = 0;
     std::optional<UseId> argument;
     for (auto use = FirstUse(*value); use; use = NextUse(*use)) {
-      budget_.Step();
       const auto& occurrence = graph_.uses[use->value];
       const auto* owner = std::get_if<OpId>(&occurrence.owner);
       if (!owner) return {};
@@ -3162,12 +3029,7 @@ class OperandSelections {
     if (!literal) return;
     auto& rows = *staged_arguments_;
     if (rows.size() == rows.capacity()) {
-      auto available = budget_.Remaining().bytes;
-      const auto previous = rows.capacity();
-      budget_.Step(previous);
-      RequireTree(GrowSyntax(rows, 1, available), TreeStructureError::kResourceLimit);
-      budget_.Admit(rows.capacity(), sizeof(StagedArgumentDemand));
-      budget_.Release(previous * sizeof(StagedArgumentDemand));
+      RequireTree(GrowSyntax(rows, 1), TreeStructureError::kResourceLimit);
     }
     rows.push_back({*allocation, literal->last, literal->input});
   }
@@ -3214,7 +3076,6 @@ class OperandSelections {
       // Index just its normal exit; the caller's corridor still proves entry,
       // argument order and continuation to the invocation.
       for (const auto& field : plan_.literal_fields.objects) {
-        budget_.Step();
         Require(field.allocation.value < graph_.ops.size() && field.last.value < graph_.ops.size() &&
             field.argument.value < graph_.uses.size());
         if (plan_.logical_objects[field.allocation.value] != field.last) continue;
@@ -3223,7 +3084,6 @@ class OperandSelections {
         const auto& phase = graph_.phases[tail.block.value];
         if (phase.phase != ExceptionPhase::kBefore || phase.operation != field.last) continue;
         for (std::uint32_t n = 0; n < block.edge_count; ++n) {
-          budget_.Step();
           const EdgeId edge{block.first_edge.value + n};
           const auto& successor = graph_.edges[edge.value];
           if (successor.kind == FlowEdgeKind::kException || copied_[edge.value]) continue;
@@ -3326,13 +3186,10 @@ class OperandSelections {
     const bool has_composed_roots = !saved_roots.empty() || !plan_.phase_compositions.empty() ||
         !plan_.checked_compositions.empty();
     const auto composed_root = [&](OpId root) {
-      budget_.Step(std::bit_width(saved_roots.size()));
       if (std::binary_search(saved_roots.begin(), saved_roots.end(), root)) return true;
       if (plan_.phase_compositions.empty() && plan_.checked_compositions.empty()) return false;
       const auto property = MemberProperty(graph_, plan_, root);
       if (!property || !MemberReferenceInline(graph_, plan_, root, *property)) return false;
-      budget_.Step(std::bit_width(plan_.phase_compositions.size()) +
-                   std::bit_width(plan_.checked_compositions.size()));
       return std::ranges::binary_search(plan_.phase_compositions, root) ||
           std::ranges::binary_search(plan_.checked_compositions, root);
     };
@@ -3378,7 +3235,6 @@ class OperandSelections {
         auto current = staged_operand->consumer;
         bool complete = false;
         for (std::size_t depth = 1; current != call; ++depth) {
-          budget_.Step(1 + std::bit_width(boundaries.size()));
           const auto placement = BeforeLogicalFusion(graph_, plan_, current.value);
           if (placement.kind != EvaluationKind::kInline || !placement.consumer) break;
           const auto& use = graph_.uses[placement.consumer->value];
@@ -3397,7 +3253,6 @@ class OperandSelections {
         }
         if (!complete) boundaries.clear();
       }
-      budget_.Step(1 + std::bit_width(eager_boundaries->size()));
       const auto boundary = eager_boundaries->find(consumer);
       if (boundary == eager_boundaries->end() || *input >= boundary->second.input) return {};
       return EagerBoundary{*input, boundary->second.depth};
@@ -3433,7 +3288,6 @@ class OperandSelections {
       return std::binary_search(plan_.checked_compositions.begin(), plan_.checked_compositions.end(), id);
     };
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
-      budget_.Step();
       if (at == end) return (!literal && !prefix_guard && !earlier_result && !earlier_argument && !earlier_update && !saved_root && !inline_root &&
           (!checked_operand || ordered) && (!sibling_predicates || (*sibling_predicates == count && ordered))) ||
           Refuse(call, CallRouteGate::kPrefixEvent);
@@ -3442,7 +3296,7 @@ class OperandSelections {
       const auto& block = graph_.blocks[at.value];
       std::optional<WorkBlockId> chained, completed_argument;
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
-        budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
+        const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
         // The original guard remains anchored, but an initialized cell
         // supplies no event that could split a checked operand interval.
@@ -3782,7 +3636,7 @@ class OperandSelections {
       if (chained) { at = *chained; chain_entry = true; continue; }
       std::optional<EdgeId> normal;
       for (std::uint32_t i = 0; i < block.edge_count; ++i) {
-        budget_.Step(); const EdgeId edge{block.first_edge.value + i};
+        const EdgeId edge{block.first_edge.value + i};
         if (graph_.edges[edge.value].kind == FlowEdgeKind::kException) continue;
         if (normal || copied_[edge.value]) return Refuse(call, CallRouteGate::kPrefixEdge);
         normal = edge;
@@ -3833,9 +3687,7 @@ class OperandSelections {
     std::optional<UseId> input;
     if (occurrences) occurrences->pending.clear();
     while (cursor != roots_[cursor.value]) {
-      budget_.Step();
       if (occurrences) {
-        budget_.Step(1 + std::bit_width(occurrences->inputs.size()));
         const auto cached = occurrences->inputs.find(cursor);
         if (cached != occurrences->inputs.end()) { input = cached->second; break; }
         occurrences->pending.push_back(cursor);
@@ -3850,7 +3702,6 @@ class OperandSelections {
     // The route has one unchanged target. Share successes and refusals along
     // its existing functional inline-use chain; no edge or path is retained.
     if (occurrences) for (auto operation : occurrences->pending) {
-      budget_.Step(1 + std::bit_width(occurrences->inputs.size()));
       occurrences->inputs.try_emplace(operation, input);
     }
     return input;
@@ -3864,8 +3715,7 @@ class OperandSelections {
     if (saved.size() == saved.capacity()) {
       const auto capacity = std::min(graph_.ops.size(), std::max<std::size_t>(1, 2 * saved.size()));
       Require(capacity > saved.size());
-      budget_.Admit(capacity, sizeof(PhaseArgumentOperand)); saved.reserve(capacity);
-      budget_.Admit(saved.capacity() - capacity, sizeof(PhaseArgumentOperand));
+      saved.reserve(capacity);
     }
     saved.push_back({root, argument});
   }
@@ -3900,14 +3750,13 @@ class OperandSelections {
       return true;
     };
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
-      budget_.Step();
       if ((visited && !selected_join && incoming_[at.value] != 1) ||
           graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(consumer, CallRouteGate::kLaterEntry);
       selected_join = false;
       std::optional<WorkBlockId> join, completed_argument;
       const auto& block = graph_.blocks[at.value];
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
-        budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
+        const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
         if (id == consumer) return (at == end && !pending_argument && !pending_predicate) ||
             Refuse(consumer, CallRouteGate::kLaterUnfinished, id);
         if (op.life != ValueLife::kLive) continue;
@@ -4076,7 +3925,7 @@ class OperandSelections {
       if (at == end) return Refuse(consumer, CallRouteGate::kLaterUnfinished);
       std::optional<EdgeId> normal;
       for (std::uint32_t i = 0; i < block.edge_count; ++i) {
-        budget_.Step(); const EdgeId edge{block.first_edge.value + i};
+        const EdgeId edge{block.first_edge.value + i};
         if (graph_.edges[edge.value].kind == FlowEdgeKind::kException) continue;
         if (normal || copied_[edge.value]) return Refuse(consumer, CallRouteGate::kLaterEdge);
         normal = edge;
@@ -4099,10 +3948,9 @@ class OperandSelections {
     // at its branch, so sibling gaps do not revisit one another.
     std::size_t next = 0;
     for (auto order = begin.order; order < finish.order; ++order) {
-      budget_.Step();
       const auto& block = graph_.blocks[at.value];
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
-        budget_.Step(); const OpId id{block.first_op.value + i};
+        const OpId id{block.first_op.value + i};
         const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
         if (corridors_.NeedsLocalStage(id)) return false;
@@ -4110,7 +3958,7 @@ class OperandSelections {
         else if (!Pure(op) && (next == prefix.size() || roots_[id.value] != prefix[next])) return false;
       }
       for (std::uint32_t i = 0; i < block.edge_count; ++i) {
-        budget_.Step(); const auto& edge = graph_.edges[block.first_edge.value + i];
+        const auto& edge = graph_.edges[block.first_edge.value + i];
         if (edge.kind == FlowEdgeKind::kException) continue;
         at = edge.target;
         break;
@@ -4119,7 +3967,7 @@ class OperandSelections {
     return at == end && next == prefix.size();
   }
   bool Inert(WorkBlockId at, WorkBlockId end, bool join_entry = false) {
-    budget_.Step(); if (at == end) return true;
+    if (at == end) return true;
     if ((incoming_[at.value] != 1 && !join_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return false;
     IndexReferences();
     const auto& begin = reference_positions_[at.value];
@@ -4133,12 +3981,10 @@ class OperandSelections {
 
   const ValueProgram& graph_;
   const EvaluationPlan& plan_;
-  TreeCheckBudget& budget_;
   // Both proofs consult the same untouched plan and share its use index.
   std::vector<std::optional<UseId>> root_inputs_, argument_inputs_;
   std::vector<OpId> roots_;
   PhasePredicatePrefixes predicates_;
-  PhaseBudget phase_budget_;
   PhaseCorridors corridors_;
   const DominatorTree& Availability() {
     if (!predicates_.order->Dominators().nodes.empty()) return predicates_.order->Dominators();
@@ -4146,7 +3992,7 @@ class OperandSelections {
     // availability proof once, lazily; an absent index is not a negative fact.
     if (const auto* shared = PhasedAvailabilityScope::Dominators(graph_)) return *shared;
     if (!availability_) {
-      auto checked = VerifyPhasedValueFlow(graph_, budget_.Remaining());
+      auto checked = VerifyPhasedValueFlow(graph_);
       const auto* proof = std::get_if<PhasedValueFlowProof>(&checked);
       if (!proof) {
         const auto error = std::get<ValueAvailabilityError>(checked);
@@ -4154,13 +4000,11 @@ class OperandSelections {
         if (error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;
         throw EvaluationError::kInvalidGraph;
       }
-      budget_.Admit(proof->allocated_bytes, 1); budget_.Step(proof->work);
       availability_ = std::move(std::get<PhasedValueFlowProof>(checked).dominators);
     }
     return *availability_;
   }
   std::optional<DominatorTree> availability_;
-  std::uint64_t accounted_work_ = 0;
   std::vector<std::uint32_t> incoming_;
   std::vector<std::uint8_t> copied_, callees_, ancestor_checked_, reference_bad_catches_;
   std::vector<OpId> prefix_;
@@ -4195,32 +4039,28 @@ class OperandSelections {
 };
 }
 std::vector<PhaseSelectionOperand> FindPhaseSelectionBindings(const ValueProgram& graph,
-    const EvaluationPlan& plan, std::span<const SelectionRegion> regions, TreeCheckBudget& budget,
-    std::span<const OpId> literal_roots) {
+    const EvaluationPlan& plan, std::span<const SelectionRegion> regions, std::span<const OpId> literal_roots) {
   bool needed = false;
   for (const auto& region : regions) {
-    budget.Step();
     needed |= region.parent ? (region.branch.value >= plan.phase_children.size() ||
         plan.phase_children[region.branch.value] != region.parent) : region.complete_phi &&
         plan.operations[region.branch.value].kind != EvaluationKind::kLogicalValue;
   }
   if (!needed) return {};
-  OperandSelections proof(graph, plan, budget, regions, literal_roots);
-  auto bindings = proof.Bindings(regions); proof.Account(); return bindings;
+  OperandSelections proof(graph, plan, regions, literal_roots);
+  return proof.Bindings(regions);
 }
 namespace {
 // Result composition and selection own separate parts of the evaluation
 // plan. Until their joint replay succeeds, journal only the touched slots.
 class SelectionPublication {
  public:
-  SelectionPublication(EvaluationPlan& plan, TreeCheckBudget& budget)
-      : plan_(plan), budget_(budget) {}
-  SelectionPublication(EvaluationPlan& plan, TreeCheckBudget& budget, std::size_t saved_count)
-      : SelectionPublication(plan, budget) {
+  SelectionPublication(EvaluationPlan& plan)
+      : plan_(plan) {}
+  SelectionPublication(EvaluationPlan& plan, std::size_t saved_count)
+      : SelectionPublication(plan) {
     std::vector<ValueId> saved;
-    budget_.Admit(saved_count, sizeof(ValueId)); saved.reserve(saved_count);
-    budget_.Admit(saved.capacity() - saved_count, sizeof(ValueId));
-    budget_.Step(plan_.saved_selections.size());
+    saved.reserve(saved_count);
     saved.assign(plan_.saved_selections.begin(), plan_.saved_selections.end());
     saved.swap(plan_.saved_selections); previous_saved_.emplace(std::move(saved));
     first_ = plan.phase_selections.empty();
@@ -4247,9 +4087,7 @@ class SelectionPublication {
     if (undo_.size() == undo_.capacity()) {
       const auto capacity = undo_.empty() ? 1 : undo_.capacity() * 2;
       Require(capacity > undo_.size());
-      budget_.Admit(capacity, sizeof(Undo)); undo_.reserve(capacity);
-      budget_.Admit(undo_.capacity() - capacity, sizeof(Undo));
-      budget_.Release(undo_.size() * sizeof(Undo));
+      undo_.reserve(capacity);
     }
     undo_.emplace_back(Edit<Slot>{&slot, slot});
     slot = value;
@@ -4265,19 +4103,18 @@ class SelectionPublication {
   void DeriveLiteralFields(const ValueProgram& graph) {
     Require(!derived_fields_ && plan_.literal_fields == LiteralFields{});
     derived_fields_ = true;
-    BuildLiteralFieldForests(graph, plan_, budget_);
+    BuildLiteralFieldForests(graph, plan_);
   }
   void ProjectLiteralFields(const ValueProgram& graph) {
     if (!derived_fields_ || plan_.literal_fields.objects.empty()) return;
     Require(plan_.literals.has_value());
     if (plan_.logical_objects.empty()) {
       added_literal_ends_ = true;
-      budget_.Array(plan_.logical_objects, graph.ops.size());
+      plan_.logical_objects.resize(graph.ops.size());
     }
     auto outer = plan_.literal_fields.objects.begin();
     auto nested = plan_.literal_fields.nested.begin();
     for (const auto& object : plan_.literals->objects) {
-      budget_.Step();
       const auto allocation = object.allocation;
       const bool root = outer != plan_.literal_fields.objects.end() && outer->allocation == allocation;
       const bool child = nested != plan_.literal_fields.nested.end() && *nested == allocation;
@@ -4292,7 +4129,6 @@ class SelectionPublication {
       // Transfer the already-proved private definitions to object syntax.
       // The enclosing Reference still replays against the original events.
       for (const auto definition : definitions) {
-        budget_.Step();
         auto& placement = plan_.operations[definition.value];
         auto& original = plan_.result_saved->original[definition.value];
         Require(placement == original);
@@ -4304,13 +4140,12 @@ class SelectionPublication {
     Require(outer == plan_.literal_fields.objects.end() && nested == plan_.literal_fields.nested.end());
   }
   void Accept() {
-    budget_.Release(undo_.capacity() * sizeof(Undo)); accepted_ = true;
+    accepted_ = true;
   }
  private:
   template <class Slot> struct Edit { Slot* slot; Slot original; };
   using Undo = std::variant<Edit<OpEvaluation>, Edit<OpId>, Edit<std::optional<OpId>>, Edit<std::optional<UseId>>>;
   EvaluationPlan& plan_;
-  TreeCheckBudget& budget_;
   bool first_ = false, accepted_ = false, derived_fields_ = false, added_literal_ends_ = false;
   std::vector<Undo> undo_;
   std::optional<std::vector<ValueId>> previous_saved_;
@@ -4320,15 +4155,14 @@ class SelectionPublication {
 }
 
 static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan,
-    std::vector<PhaseSelectionOperand> operands, TreeCheckBudget& budget,
-    SelectionPublication* publication = nullptr) {
+    std::vector<PhaseSelectionOperand> operands, SelectionPublication* publication = nullptr) {
   if (operands.empty()) return;
   if (plan.phase_selections.empty()) {
-    budget.Array(plan.logical_values, graph.values.size());
-    budget.Array(plan.phase_transports, graph.ops.size());
-    budget.Array(plan.phase_prefixes, graph.ops.size());
-    budget.Array(plan.phase_references, graph.ops.size());
-    budget.Array(plan.phase_children, graph.ops.size());
+    plan.logical_values.resize(graph.values.size());
+    plan.phase_transports.resize(graph.ops.size());
+    plan.phase_prefixes.resize(graph.ops.size());
+    plan.phase_references.resize(graph.ops.size());
+    plan.phase_children.resize(graph.ops.size());
   }
   const auto assign = [&]<class T>(T& slot, std::type_identity_t<T> value) {
     if (publication) publication->Assign(slot, value);
@@ -4346,14 +4180,14 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
   const auto place_reference_operands = [&](std::span<const PhaseArgumentOperand> arguments,
                                             std::span<const PhaseCallReference> ancestors) {
     for (const auto& operand : arguments) {
-      budget.Step();
+
       const auto id = operand.producer.value;
       Require(!plan.phase_references[id] && !plan.phase_prefixes[id]);
       assign(plan.phase_references[id], operand.argument);
       place(operand.producer, {EvaluationKind::kInline, operand.argument, {}});
     }
     for (const auto& ancestor : ancestors) {
-      budget.Step(); Require(!plan.phase_references[ancestor.callee.value] ||
+      Require(!plan.phase_references[ancestor.callee.value] ||
           plan.phase_references[ancestor.callee.value] == graph.ops[ancestor.call.value].first_use);
       const auto input = graph.ops[ancestor.call.value].first_use;
       assign(plan.phase_references[ancestor.callee.value], input);
@@ -4362,7 +4196,7 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
   };
   auto existing = plan.phase_selections.begin();
   for (std::size_t i = 0; i < operands.size(); ++i) {
-    budget.Step(); const auto& selected = operands[i];
+    const auto& selected = operands[i];
     Require(!i || operands[i - 1].branch < selected.branch);
     if (existing != plan.phase_selections.end() && existing->branch == selected.branch) {
       // Replay may extend the Reference interval without placing this
@@ -4375,7 +4209,6 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
       continue;
     }
     if (selected.saved) {
-      if (!publication) budget.Admit(1, sizeof(ValueId));
       plan.saved_selections.push_back(selected.value);
     }
     if (const auto* reference = std::get_if<PhaseCallReference>(&selected.owner)) {
@@ -4388,15 +4221,15 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
     }
     place_reference_operands(selected.operands, selected.ancestors);
     for (const auto prefix : selected.prefix) {
-      budget.Step(); Require(!plan.phase_prefixes[prefix.value] && plan.operations[prefix.value].kind == EvaluationKind::kRoot);
+      Require(!plan.phase_prefixes[prefix.value] && plan.operations[prefix.value].kind == EvaluationKind::kRoot);
       assign(plan.phase_prefixes[prefix.value], selected.branch);
     }
     for (const auto tail : selected.trailing) {
-      budget.Step(); Require(!plan.phase_prefixes[tail.value] && plan.operations[tail.value].kind == EvaluationKind::kRoot);
+      Require(!plan.phase_prefixes[tail.value] && plan.operations[tail.value].kind == EvaluationKind::kRoot);
       assign(plan.phase_prefixes[tail.value], selected.branch);
     }
     for (const auto& prefix : selected.condition_prefixes) {
-      budget.Step(); const auto id = prefix.operation.value;
+      const auto id = prefix.operation.value;
       Require(!plan.phase_prefixes[id] && plan.operations[id].kind == EvaluationKind::kRoot);
       assign(plan.phase_prefixes[id], prefix.branch);
     }
@@ -4416,16 +4249,9 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
       place(*selected.transport, {EvaluationKind::kInline, selected.input, {}});
     }
   }
-  budget.Step(plan.saved_selections.size() * std::bit_width(plan.saved_selections.size()));
   std::sort(plan.saved_selections.begin(), plan.saved_selections.end());
   if (publication) publication->Rows(std::move(operands));
   else plan.phase_selections = std::move(operands);
-}
-static std::size_t SelectionOperandBytes(const PhaseSelectionOperand& row) {
-  return (row.prefix.capacity() + row.trailing.capacity()) * sizeof(OpId) +
-      row.condition_prefixes.capacity() * sizeof(ConditionPrefix) +
-      row.ancestors.capacity() * sizeof(PhaseCallReference) +
-      row.operands.capacity() * sizeof(PhaseArgumentOperand);
 }
 static bool RetainedImmediate(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
   const auto& placement = plan.operations[id.value];
@@ -4438,27 +4264,24 @@ static bool RetainedImmediate(const ValueProgram& graph, const EvaluationPlan& p
       ImmediateCopyOperand(graph, id).has_value();
 }
 std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, const EvaluationPlan& plan,
-    OpId call, TreeCheckBudget& budget) {
-  const auto before = budget.ActiveBytes();
+    OpId call) {
   std::vector<OpId> repeats;
   {
     enum class Observation : std::uint8_t { kOther, kCandidate, kObserved, kCheckedScope };
     std::vector<Observation> observations;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step();
       if (!RetainedImmediate(graph, plan, {static_cast<std::uint32_t>(i)})) continue;
-      if (observations.empty()) budget.Array(observations, graph.ops.size());
+      if (observations.empty()) observations.resize(graph.ops.size());
       observations[i] = Observation::kCandidate;
     }
     if (observations.empty()) return {};
     for (const auto& proposal : plan.repeated_argument_immediates) {
-      budget.Step();
       const auto& argument = graph.uses[proposal.argument.value];
       if (argument.owner == decltype(argument.owner){call} && argument.role == OperandRole::kArgument &&
           observations[proposal.producer.value] == Observation::kCandidate)
         observations[proposal.producer.value] = Observation::kCheckedScope;
     }
-    const ReferenceArguments references(graph, plan, budget, {},
+    const ReferenceArguments references(graph, plan, {},
         ReferenceArgumentCalls::kUnplaced, {}, plan.phase_selections);
     // Require an original observation in this member's argument before trying
     // to spell the immediate at its reads. A predicate that selects the argument
@@ -4467,7 +4290,6 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
     // that same value without owning its evaluation. Only an observation in
     // the pending call authorizes this retry; replay checks every original use.
     for (const auto& use : graph.uses) {
-      budget.Step();
       if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
       const auto* consumer = std::get_if<OpId>(&use.owner);
       if (consumer && plan.operations[consumer->value].kind == EvaluationKind::kAlias) continue;
@@ -4483,29 +4305,23 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
       return observation == Observation::kObserved || observation == Observation::kCheckedScope;
     };
     const auto count = std::count_if(observations.begin(), observations.end(), admitted);
-    budget.Step(observations.size());
-    budget.Array(repeats, static_cast<std::size_t>(count));
+    repeats.resize(static_cast<std::size_t>(count));
     auto at = repeats.begin();
     for (std::size_t i = 0; i < observations.size(); ++i) {
-      budget.Step();
       if (admitted(observations[i])) *at++ = {static_cast<std::uint32_t>(i)};
     }
   }
-  budget.Release(budget.ActiveBytes() - before - repeats.capacity() * sizeof(OpId));
   return repeats;
 }
 std::variant<InitialPhaseSelections, EvaluationError> BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan,
-    TreeCheckBudget& budget, bool& guarded_argument, std::span<const OpId> repeated_immediates) {
+    bool& guarded_argument, std::span<const OpId> repeated_immediates) {
   // Forward labels own the transfers and their edge copies. Retain them
   // until control can expose a nested expression region with the same owners.
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return {};
   for (const auto id : repeated_immediates) {
-    budget.Step();
     if (RetainedImmediate(graph, plan, id))
       plan.operations[id.value] = {EvaluationKind::kElidedPure, {}, {}, LogicalObservations::kOrdinary, true};
   }
-  const auto before = budget.ActiveBytes();
-  std::size_t retained = 0;
   std::vector<PhaseSelectionOperand> operands;
   InitialPhaseSelections initial;
   {
@@ -4514,81 +4330,57 @@ std::variant<InitialPhaseSelections, EvaluationError> BuildPhaseSelectionOperand
     std::vector<std::uint8_t> repeated;
     const bool staged_fields = plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
         plan.literals && !plan.literals->staged.empty();
-    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments,
+    const auto regions = FindPhasedPhiSelections(graph, plan, &arguments,
         staged_fields ? &repeated : nullptr, &literal_roots);
     if (!repeated.empty()) {
       // Discovery found an otherwise blocked predicate corridor. Publish
       // only those immediate operands through the existing literal plan.
       auto& literals = *plan.literals;
       if (literals.nested.empty()) {
-        budget.Array(literals.nested, graph.ops.size());
-        const auto bytes = literals.nested.capacity() * sizeof(literals.nested[0]);
-        retained += bytes;
-        literals.allocated_bytes += bytes;
+        literals.nested.resize(graph.ops.size());
       }
       for (std::size_t i = 0; i < repeated.size(); ++i) {
-        budget.Step();
         if (!repeated[i]) continue;
         literals.nested[i].reset();
         plan.operations[i] = {EvaluationKind::kElidedPure, {}, {}};
         if (!literals.repeated_immediates.empty()) literals.repeated_immediates[i] = 1;
       }
       if (literals.repeated_immediates.empty()) {
-        retained += repeated.capacity();
-        literals.allocated_bytes += repeated.capacity();
         literals.repeated_immediates = std::move(repeated);
       }
       if (!literal_roots.empty()) {
         // Removing a retained immediate also removes its former ownership.
         // Re-index only this edited plan before checking the region proposal.
-        const auto bytes = literal_roots.capacity() * sizeof(OpId);
         std::vector<OpId>{}.swap(literal_roots);
-        budget.Release(bytes);
-        literal_roots = IndexPhaseInlineRootsWithLiteralFields(graph, plan, budget);
+        literal_roots = IndexPhaseInlineRootsWithLiteralFields(graph, plan);
       }
     }
     if (!regions.empty()) {
-      OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
+      OperandSelections proof(graph, plan, regions, literal_roots, arguments ? &*arguments : nullptr);
       proof.Record(plan.call_route_refusals);
       proof.RetainImmediateCandidates(plan.repeated_argument_immediates);
       proof.RetainStagedArgumentDemands(initial.staged_arguments);
       operands = proof.CheckAll(regions, arguments);
       guarded_argument = (!operands.empty() || !initial.staged_arguments.empty()) &&
           arguments && proof.HasGuardedArgument(*arguments);
-      proof.Account();
     }
     if (staged_fields && arguments && !operands.empty())
       initial.member_arguments = std::move(arguments->value_roots);
   }
-  // The expression composer runs after candidate indexes and rejected
-  // selections die. Only the published rows and their diagnostics survive.
-  retained += plan.call_route_refusals.capacity() * sizeof(CallRouteNote);
-  retained += plan.repeated_argument_immediates.capacity() * sizeof(PhaseArgumentOperand);
-  retained += operands.capacity() * sizeof(PhaseSelectionOperand);
-  retained += initial.member_arguments.capacity() * sizeof(std::uint32_t) +
-      initial.staged_arguments.capacity() * sizeof(StagedArgumentDemand);
-  for (const auto& row : operands) {
-    budget.Step();
-    retained += SelectionOperandBytes(row);
-  }
-  budget.Release(budget.ActiveBytes() - before - retained);
   std::sort(plan.call_route_refusals.begin(), plan.call_route_refusals.end(),
       [&](const CallRouteNote& left, const CallRouteNote& right) {
-        budget.Step(); return left.call < right.call;
+        return left.call < right.call;
       });
-  // Candidate discovery and its nested scratch have already reported their
-  // work. Publication only uses this same budget, including on rejection.
   try {
-    ApplyPhaseSelections(graph, plan, std::move(operands), budget);
+    ApplyPhaseSelections(graph, plan, std::move(operands));
   } catch (EvaluationError error) {
     return error;
   }
   return initial;
 }
-static void IncludeSealedJoins(const EvaluationPlan& plan, std::span<std::optional<WorkBlockId>> joins,
-    TreeCheckBudget& budget) {
+static void IncludeSealedJoins(const EvaluationPlan& plan, std::span<std::optional<WorkBlockId>> joins) {
   for (const auto& selected : plan.phase_selections) {
-    budget.Step(); if (!selected.composed_join) continue;
+    if (!selected.composed_join) continue;
     Require(selected.input && selected.input->value < joins.size());
     joins[selected.input->value] = selected.composed_join->block;
   }
@@ -4597,18 +4389,16 @@ static void IncludeSealedJoins(const EvaluationPlan& plan, std::span<std::option
 // same position and forest membership. Remove the old statement occurrence
 // before publishing the selection. Earlier prefixes must keep their order.
 static bool AdoptLiteralFieldSelections(const ValueProgram& graph, LiteralFields& fields,
-    std::span<const PhaseSelectionOperand> selections, TreeCheckBudget& budget) {
+    std::span<const PhaseSelectionOperand> selections) {
   if (fields.prefixes.empty()) return true;
   bool transferred = false;
   for (const auto& selection : selections) {
-    budget.Step();
     const auto* use = selection.input ? &graph.uses[selection.input->value] : nullptr;
     const auto* field = use && use->role == OperandRole::kStoredValue
         ? std::get_if<OpId>(&use->owner) : nullptr;
     const auto range = field ? fields.fields[field->value] : LiteralFieldRange{};
     auto next = range.first + range.count;
     const auto adopt = [&](OpId id) {
-      budget.Step();
       const auto prior = fields.prefix_fields[id.value];
       if (!prior) return true;
       if (!field || *prior != *field || next == range.first ||
@@ -4626,18 +4416,14 @@ static bool AdoptLiteralFieldSelections(const ValueProgram& graph, LiteralFields
   }
   if (!transferred) return true;
   for (const auto& selection : selections) {
-    budget.Step();
     fields.prefix_fields[selection.branch.value].reset();
     for (const auto id : selection.prefix) {
-      budget.Step();
       fields.prefix_fields[id.value].reset();
     }
   }
-  budget.Step(fields.fields.size());
   std::ranges::fill(fields.fields, LiteralFieldRange{});
   std::size_t retained = 0;
   for (const auto prefix : fields.prefixes) {
-    budget.Step();
     const auto field = fields.prefix_fields[prefix.value];
     if (!field) continue;
     auto& range = fields.fields[field->value];
@@ -4648,56 +4434,52 @@ static bool AdoptLiteralFieldSelections(const ValueProgram& graph, LiteralFields
   fields.prefixes.resize(retained);
   return true;
 }
-bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<std::optional<WorkBlockId>> joins, std::span<const OpId> suffix_calls,
+bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, std::span<std::optional<WorkBlockId>> joins, std::span<const OpId> suffix_calls,
     std::span<const OpId> earlier_operands) {
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
   Require(!joins.empty());
-  IncludeSealedJoins(plan, joins, budget);
+  IncludeSealedJoins(plan, joins);
   std::optional<ReferenceArguments> arguments;
   std::vector<OpId> literal_roots;
-  const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments, nullptr, &literal_roots);
-  OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
+  const auto regions = FindPhasedPhiSelections(graph, plan, &arguments, nullptr, &literal_roots);
+  OperandSelections proof(graph, plan, regions, literal_roots, arguments ? &*arguments : nullptr);
   auto operands = proof.CheckAll(regions, arguments, joins);
-  proof.Account();
   if (operands.size() <= plan.phase_selections.size()) return false;
   auto existing = plan.phase_selections.begin();
   struct Adoption { bool suffix = false; bool earlier = false; };
   std::vector<Adoption> sealed;
-  if (!earlier_operands.empty()) budget.Array(sealed, graph.ops.size());
+  if (!earlier_operands.empty()) sealed.resize(graph.ops.size());
   bool adopted = false;
   for (const auto& operand : operands) {
-    budget.Step();
     if (operand.composed_join) {
       const auto* reference = operand.ComposedReference();
-      if (sealed.empty()) budget.Array(sealed, graph.ops.size());
+      if (sealed.empty()) sealed.resize(graph.ops.size());
       if (!reference || sealed[reference->call.value].suffix) return false;
       sealed[reference->call.value].suffix = true;
     }
     if (existing == plan.phase_selections.end() || operand.branch < existing->branch) {
       adopted |= operand.composed_join.has_value();
       if (!earlier_operands.empty()) for (const auto& earlier : operand.operands) {
-        budget.Step(); sealed[earlier.producer.value].earlier = true;
+        sealed[earlier.producer.value].earlier = true;
       }
       continue;
     }
-    budget.Step(operand.prefix.size() + operand.condition_prefixes.size() + operand.ancestors.size() + operand.operands.size());
     if (operand != *existing) return false;
     ++existing;
   }
   if ((!adopted && earlier_operands.empty()) || existing != plan.phase_selections.end()) return false;
   for (const auto call : suffix_calls) {
-    budget.Step(); if (sealed.empty() || !sealed[call.value].suffix) return false;
+    if (sealed.empty() || !sealed[call.value].suffix) return false;
   }
-  for (const auto root : earlier_operands) { budget.Step(); if (!sealed[root.value].earlier) return false; }
-  if (!AdoptLiteralFieldSelections(graph, plan.literal_fields, operands, budget)) return false;
-  ApplyPhaseSelections(graph, plan, std::move(operands), budget);
+  for (const auto root : earlier_operands) { if (!sealed[root.value].earlier) return false; }
+  if (!AdoptLiteralFieldSelections(graph, plan.literal_fields, operands)) return false;
+  ApplyPhaseSelections(graph, plan, std::move(operands));
   return true;
 }
-void BuildComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+void BuildComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan) {
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return;
-  auto joins = IndexComposedArgumentJoins(graph, plan, budget);
-  if (!joins.empty()) AdoptComposedSelectionOperands(graph, plan, budget, joins, {}, {});
+  auto joins = IndexComposedArgumentJoins(graph, plan);
+  if (!joins.empty()) AdoptComposedSelectionOperands(graph, plan, joins, {}, {});
 }
 // A composition can expose another valid, still-uncommitted selection (for
 // example after a checked member base becomes one expression). Discovery is
@@ -4705,18 +4487,14 @@ void BuildComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& p
 // choices; the independent placement census below still rejects every owned
 // logical branch, prefix or phi without its certificate.
 static bool RetainSealedSelections(const EvaluationPlan& plan,
-    std::vector<PhaseSelectionOperand>& candidates, TreeCheckBudget& budget,
-    std::size_t* retained = nullptr) {
-  if (retained) *retained = candidates.capacity() * sizeof(PhaseSelectionOperand);
+    std::vector<PhaseSelectionOperand>& candidates) {
   std::size_t next = 0;
   for (std::size_t i = 0; i < candidates.size(); ++i) {
-    budget.Step();
     if (next == plan.phase_selections.size()) break;
     const auto wanted = plan.phase_selections[next].branch;
     if (candidates[i].branch < wanted) continue;
     if (candidates[i].branch != wanted) return false;
     if (i != next) candidates[next] = std::move(candidates[i]);
-    if (retained) *retained += SelectionOperandBytes(candidates[next]);
     ++next;
   }
   if (next != plan.phase_selections.size()) return false;
@@ -4734,16 +4512,15 @@ static bool ExtendsSelectionPrefix(const EvaluationPlan& plan,
   });
 }
 static void AdoptSelectionPrefix(EvaluationPlan& plan, const PhaseSelectionOperand& old_row,
-    const PhaseSelectionOperand& row, TreeCheckBudget& budget) {
+    const PhaseSelectionOperand& row) {
   for (const auto prefix : std::span(row.prefix).first(row.prefix.size() - old_row.prefix.size())) {
-    budget.Step();
     Require(!plan.phase_prefixes[prefix.value]);
     plan.phase_prefixes[prefix.value] = row.branch;
   }
 }
 // Replay the original selection proofs on the composed operand plan.
 bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan,
-    TreeCheckBudget& budget, bool discover, std::span<const StagedPhiArm> required_arms,
+    bool discover, std::span<const StagedPhiArm> required_arms,
     std::span<const PhaseCallReference> required_references,
     std::span<const PhaseArgumentOperand> earlier_arguments) {
   const bool requires_discovery = !required_arms.empty() || !required_references.empty() || !earlier_arguments.empty();
@@ -4753,31 +4530,29 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
   if (plan.phase_selections.empty() && !discover) return true;
   std::optional<ReferenceArguments> arguments;
   std::vector<OpId> literal_roots;
-  const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments, nullptr, &literal_roots);
+  const auto regions = FindPhasedPhiSelections(graph, plan, &arguments, nullptr, &literal_roots);
   std::vector<std::optional<WorkBlockId>> joins;
   for (const auto& selected : plan.phase_selections) {
-    budget.Step(); if (!selected.composed_join) continue;
-    budget.Array(joins, graph.uses.size());
-    IncludeSealedJoins(plan, joins, budget);
+    if (!selected.composed_join) continue;
+    joins.resize(graph.uses.size());
+    IncludeSealedJoins(plan, joins);
     break;
   }
   const auto replay = [&](OperandSelections::Mode mode) {
-    OperandSelections proof(graph, plan, budget, regions, literal_roots,
+    OperandSelections proof(graph, plan, regions, literal_roots,
         arguments ? &*arguments : nullptr, earlier_arguments);
     auto candidates = proof.CheckAll(regions, arguments, joins, mode);
-    proof.Account();
     return candidates;
   };
   const auto keeps_sealed = [&](std::span<const PhaseSelectionOperand> candidates) {
     auto candidate = candidates.begin();
     for (const auto& b : plan.phase_selections) {
       while (candidate != candidates.end() && candidate->branch < b.branch) {
-        budget.Step(); ++candidate;
+        ++candidate;
       }
       if (candidate == candidates.end() || candidate->branch != b.branch) return false;
       // Field-wise, without copying the prefix/ancestor containers.
       const auto& a = *candidate++;
-      budget.Step(a.prefix.size() + a.trailing.size() + a.condition_prefixes.size() + a.ancestors.size() + a.operands.size() + 1);
       if (a.owner != b.owner || a.value != b.value || a.input != b.input || a.saved != b.saved ||
           a.transport != b.transport || a.transport_origin != b.transport_origin || a.composed_join != b.composed_join ||
           a.prefix_dispatch != b.prefix_dispatch || a.copy_arms != b.copy_arms || a.separate_stages != b.separate_stages ||
@@ -4792,14 +4567,13 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     return true;
   };
   const auto refresh_sealed = [&](std::vector<PhaseSelectionOperand>& operands) {
-    Require(RetainSealedSelections(plan, operands, budget));
+    Require(RetainSealedSelections(plan, operands));
     for (std::size_t i = 0; i < operands.size(); ++i) {
-      budget.Step();
       auto& existing = plan.phase_selections[i];
       auto& replayed = operands[i];
       existing.execution = replayed.execution;
       if (existing.prefix.size() != replayed.prefix.size()) {
-        AdoptSelectionPrefix(plan, existing, replayed, budget);
+        AdoptSelectionPrefix(plan, existing, replayed);
         existing.prefix = std::move(replayed.prefix);
       }
     }
@@ -4808,88 +4582,72 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     if (required_arms.empty()) return true;
     if (operands.size() <= plan.phase_selections.size()) return false;
     std::vector<ValueId> adopted;
-    budget.Array(adopted, operands.size() - plan.phase_selections.size());
+    adopted.resize(operands.size() - plan.phase_selections.size());
     std::size_t next = 0;
     for (const auto& row : operands) {
-      budget.Step();
       // CheckAll proved all exact incoming occurrences of this complete Phi.
       // A partial child or an already sealed Phi cannot justify a trial arm.
       if (row.input && !plan.logical_values[row.value.value]) adopted[next++] = row.value;
     }
     adopted.resize(next);
-    budget.Step(adopted.size() * std::bit_width(adopted.size()));
     std::sort(adopted.begin(), adopted.end());
     bool covered = true;
     for (const auto& arm : required_arms) {
-      budget.Step(1 + std::bit_width(adopted.size()));
       const auto phi = std::get<ValueId>(graph.uses[arm.input.value].owner);
       covered &= std::binary_search(adopted.begin(), adopted.end(), phi);
     }
-    budget.Release(adopted.capacity() * sizeof(ValueId));
     return covered;
   };
   const auto covers_references = [&](std::span<const PhaseSelectionOperand> operands) {
     if (required_references.empty()) return true;
     if (operands.size() <= plan.phase_selections.size()) return false;
     std::vector<std::uint8_t> found;
-    budget.Array(found, required_references.size());
+    found.resize(required_references.size());
     const auto record = [&](const PhaseCallReference& reference) {
-      budget.Step(1 + std::bit_width(required_references.size()));
       const auto at = std::ranges::lower_bound(required_references, reference.call, {}, &PhaseCallReference::call);
       if (at != required_references.end() && *at == reference)
         found[static_cast<std::size_t>(at - required_references.begin())] = 1;
     };
     for (const auto& operand : operands) {
-      budget.Step();
       if (const auto* reference = std::get_if<PhaseCallReference>(&operand.owner)) record(*reference);
       for (const auto& ancestor : operand.ancestors) record(ancestor);
     }
-    budget.Step(found.size());
     const bool complete = std::ranges::all_of(found, [](auto seen) { return seen != 0; });
-    budget.Release(found.capacity());
     return complete;
   };
   const auto covers_arguments = [&](std::span<const PhaseSelectionOperand> operands) {
     if (earlier_arguments.empty()) return true;
     std::vector<UseId> adopted;
     for (const auto& row : operands) {
-      budget.Step(1 + row.operands.size());
       for (const auto& argument : row.operands) {
         if (!argument.first) continue;
         if (adopted.size() == adopted.capacity()) {
           const auto previous = adopted.capacity();
-          auto available = budget.Remaining().bytes;
-          budget.Step(previous);
-          RequireTree(GrowSyntax(adopted, 1, available), TreeStructureError::kResourceLimit);
-          budget.Admit(adopted.capacity() - previous, sizeof(UseId));
+          RequireTree(GrowSyntax(adopted, 1), TreeStructureError::kResourceLimit);
         }
         adopted.push_back(argument.argument);
       }
     }
-    budget.Step((adopted.size() + earlier_arguments.size()) * (1 + std::bit_width(adopted.size())));
     std::ranges::sort(adopted);
     const bool covered = std::ranges::all_of(earlier_arguments, [&](const auto& argument) {
       return std::binary_search(adopted.begin(), adopted.end(), argument.argument);
     });
-    budget.Release(adopted.capacity() * sizeof(UseId));
     return covered;
   };
   if (discover) {
-    const auto retained = budget.ActiveBytes();
     {
       auto operands = replay(OperandSelections::Mode::kDiscover);
       if (keeps_sealed(operands) && covers_arms(operands) && covers_references(operands) &&
-          covers_arguments(operands) && AdoptLiteralFieldSelections(graph, plan.literal_fields, operands, budget)) {
+          covers_arguments(operands) && AdoptLiteralFieldSelections(graph, plan.literal_fields, operands)) {
         // Publish the newly complete phi arms together with the refreshed
         // sealed executions from the same replay.
         if (operands.size() > plan.phase_selections.size()) {
           auto existing = plan.phase_selections.begin();
           for (const auto& operand : operands) {
-            budget.Step();
             if (existing == plan.phase_selections.end() || existing->branch != operand.branch) continue;
-            AdoptSelectionPrefix(plan, *existing++, operand, budget);
+            AdoptSelectionPrefix(plan, *existing++, operand);
           }
-          ApplyPhaseSelections(graph, plan, std::move(operands), budget);
+          ApplyPhaseSelections(graph, plan, std::move(operands));
         } else refresh_sealed(operands);
         return true;
       }
@@ -4897,54 +4655,45 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     // Another group's ownership may rely on an uncommitted discovery. Drop
     // that proposal, reuse the CFG regions and keep the checked operand repair
     // whenever replay can still prove the previously sealed placements.
-    budget.Release(budget.ActiveBytes() - retained);
     if (requires_discovery) return false;
   }
   auto operands = replay(OperandSelections::Mode::kReplay);
-  if (!keeps_sealed(operands) || !AdoptLiteralFieldSelections(graph, plan.literal_fields, operands, budget)) return false;
+  if (!keeps_sealed(operands) || !AdoptLiteralFieldSelections(graph, plan.literal_fields, operands)) return false;
   refresh_sealed(operands);
   return true;
 }
 bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan,
-    TreeCheckBudget& budget, bool discover, std::span<const StagedPhiArm> required_arms) {
-  return RefreshPhaseSelectionExecutions(graph, plan, budget, discover, required_arms, {});
+    bool discover, std::span<const StagedPhiArm> required_arms) {
+  return RefreshPhaseSelectionExecutions(graph, plan, discover, required_arms, {});
 }
 bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan,
-    TreeCheckBudget& budget, bool discover) {
-  return RefreshPhaseSelectionExecutions(graph, plan, budget, discover, {});
+    bool discover) {
+  return RefreshPhaseSelectionExecutions(graph, plan, discover, {});
 }
 static RetainedArmTrial VerifySelectionPublication(const ValueProgram& graph, EvaluationPlan& plan,
-    SelectionPublication& publication, TreeCheckBudget& budget, const ForOfEvaluationInput* for_of,
-    const ExceptionRegions* exception_regions, std::size_t replaced_bytes = 0) {
+    SelectionPublication& publication, const ForOfEvaluationInput* for_of,
+    const ExceptionRegions* exception_regions) {
   ExceptionCopyEmission emission;
-  const auto verified = VerifyEvaluationForFlow(graph, plan, budget.Remaining(),
+  const auto verified = VerifyEvaluationForFlow(graph, plan,
       EvaluationFlow::kPhased, for_of, exception_regions, &emission);
-  if (const auto* work = std::get_if<std::uint64_t>(&verified)) {
-    budget.Step(*work);
-    budget.Admit(emission.AllocatedBytes(), 1);
-    plan.allocated_bytes -= plan.exception_emission.AllocatedBytes() + replaced_bytes;
+  if (std::holds_alternative<std::uint64_t>(verified)) {
     plan.exception_emission = std::move(emission);
     publication.Accept();
-    plan.allocated_bytes += budget.ActiveBytes();
     return RetainedArmTrial::kPublished;
   }
-  // A rejected complete replay does not report partial work.
-  budget.Step(budget.Remaining().work);
   return RetainedArmTrial::kRefused;
 }
 static RetainedArmTrial PublishVerifiedSelections(const ValueProgram& graph, EvaluationPlan& plan,
-    std::vector<PhaseSelectionOperand> operands, std::size_t saved_count, TreeCheckBudget& budget,
-    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
+    std::vector<PhaseSelectionOperand> operands, std::size_t saved_count, const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
     std::optional<OpId> retained_call = {}, bool require_complete_references = false) {
-  SelectionPublication publication(plan, budget, saved_count);
+  SelectionPublication publication(plan, saved_count);
   if (retained_call) publication.Assign(plan.operations[retained_call->value],
       OpEvaluation{EvaluationKind::kRoot, {}, TemporaryReason::kCrossRegionValue});
-  ApplyPhaseSelections(graph, plan, std::move(operands), budget, &publication);
+  ApplyPhaseSelections(graph, plan, std::move(operands), &publication);
   if (require_complete_references) {
     // With a shared arm snapshot, keep the existing fallback unless this
     // single transaction resolves every native Reference placement.
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step();
       const OpId call{static_cast<std::uint32_t>(i)};
       if (!NeedsMemberReference(graph, plan, call)) continue;
       if (const auto property = MemberProperty(graph, plan, call);
@@ -4952,16 +4701,14 @@ static RetainedArmTrial PublishVerifiedSelections(const ValueProgram& graph, Eva
         return RetainedArmTrial::kDeferred;
     }
   }
-  return VerifySelectionPublication(graph, plan, publication, budget, for_of, exception_regions);
+  return VerifySelectionPublication(graph, plan, publication, for_of, exception_regions);
 }
-bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
+bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
     SavedSelectionReplay mode, SavedSelectionExposure& exposure) {
-  Require(plan.result_saved && plan.result_saved->selection_prefixes && budget.ActiveBytes() == 0);
+  Require(plan.result_saved && plan.result_saved->selection_prefixes);
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
   const auto& roots = plan.result_saved->composition.roots;
   const auto borrowed = [&](OpId op) {
-    budget.Step(std::bit_width(roots.size()));
     return std::binary_search(roots.begin(), roots.end(), op);
   };
   const auto borrows = [&](const PhaseSelectionOperand& row) {
@@ -4974,20 +4721,18 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
   {
     std::optional<ReferenceArguments> arguments;
     std::vector<OpId> literal_roots;
-    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments, nullptr, &literal_roots);
+    const auto regions = FindPhasedPhiSelections(graph, plan, &arguments, nullptr, &literal_roots);
     if (regions.empty()) return false;
     std::vector<std::optional<WorkBlockId>> joins;
     for (const auto& row : plan.phase_selections) {
-      budget.Step();
       if (!row.composed_join) continue;
-      budget.Array(joins, graph.uses.size());
-      IncludeSealedJoins(plan, joins, budget);
+      joins.resize(graph.uses.size());
+      IncludeSealedJoins(plan, joins);
       break;
     }
-    OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
+    OperandSelections proof(graph, plan, regions, literal_roots, arguments ? &*arguments : nullptr);
     operands = proof.CheckAll(regions, arguments, joins,
         mode == SavedSelectionReplay::kDiscover ? OperandSelections::Mode::kDiscover : OperandSelections::Mode::kReplay);
-    proof.Account();
     if (arguments && mode == SavedSelectionReplay::kDiscover) {
       // Match newly covered calls to exact field-prefix occurrences. A test
       // can retain several observations even when its selected result has
@@ -5000,7 +4745,6 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
             arguments->PendingArgumentCall(graph, plan, graph.uses[row.input->value]) == row.execution;
       };
       const auto note = [&](const PhaseCallReference& reference) {
-        budget.Step();
         if (PhasedMemberReferencePlaced(graph, plan, reference.call, reference.callee)) return;
         const auto owner = discovered.reference ? std::nullopt : arguments->ArgumentCall(reference.call);
         if (owner && *owner != reference.call) {
@@ -5009,17 +4753,11 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
         }
         if (unplanned_fields || !discovered.reference) {
           const auto capacity = prefix_calls.capacity();
-          auto available = budget.Remaining().bytes;
-          RequireTree(GrowSyntax(prefix_calls, 1, available), TreeStructureError::kResourceLimit);
-          if (prefix_calls.capacity() != capacity) {
-            budget.Admit(prefix_calls.capacity(), sizeof(OpId));
-            budget.Release(capacity * sizeof(OpId));
-          }
+          RequireTree(GrowSyntax(prefix_calls, 1), TreeStructureError::kResourceLimit);
           prefix_calls.push_back(reference.call);
         }
       };
       for (const auto& row : operands) {
-        budget.Step();
         if (const auto* reference = std::get_if<PhaseCallReference>(&row.owner)) note(*reference);
         for (const auto& ancestor : row.ancestors) note(ancestor);
         // A saved predicate operand can complete an eager argument even
@@ -5028,10 +4766,8 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
       }
       if (!prefix_calls.empty() && (!discovered.reference || unplanned_fields)) {
         const auto search = std::bit_width(prefix_calls.size());
-        budget.Step(prefix_calls.size() * search);
         std::ranges::sort(prefix_calls);
         const auto repaired = [&](OpId operation) {
-          budget.Step(search + 1);
           return std::ranges::binary_search(prefix_calls, operation);
         };
         const auto has_repaired_prefix = [&](const PhaseSelectionOperand& row) {
@@ -5041,11 +4777,9 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
         // The value ancestry ends at a predicate. The checked prefix still
         // names the call whose newly placed Reference completes that test.
         if (!discovered.reference) discovered.reference = std::ranges::any_of(operands, [&](const auto& row) {
-          budget.Step();
           return pending_eager_argument(row) && has_repaired_prefix(row);
         });
         discovered.literal_fields = unplanned_fields && std::ranges::any_of(operands, [&](const auto& row) {
-          budget.Step();
           if (!row.input) return false;
           const bool direct_field = IsStagedLiteral(&*plan.literals, row.Consumer());
           if (!direct_field && !IsStagedLiteral(&*plan.literals, row.execution)) return false;
@@ -5058,7 +4792,6 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
           return repaired(row.Consumer()) || has_repaired_prefix(row);
         });
       }
-      budget.Release(prefix_calls.capacity() * sizeof(OpId));
     }
   }
   if (operands.size() < plan.phase_selections.size()) return false;
@@ -5066,7 +4799,6 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
   auto saved_count = plan.saved_selections.size();
   bool uses_saved_root = false;
   const auto absorbed = [&](OpId id) {
-    budget.Step();
     return plan.result_saved->original[id.value] != plan.operations[id.value];
   };
   const auto retains_selection = [&](const PhaseSelectionOperand& old, const PhaseSelectionOperand& row) {
@@ -5081,7 +4813,7 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
     // Reference. Keep the existing selection and append its newly proved
     // ancestors and their operands in the same order as discovery.
     const auto keeps = [&](const auto& before, const auto& after) {
-      budget.Step(before.size());
+
       return before.size() <= after.size() &&
           std::ranges::equal(before, std::span(after).first(before.size()));
     };
@@ -5096,51 +4828,41 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
         old.condition_prefixes.size() != row.condition_prefixes.size();
     return true;
   };
-  auto retained = operands.capacity() * sizeof(PhaseSelectionOperand);
-  auto replaced = plan.phase_selections.capacity() * sizeof(PhaseSelectionOperand) +
-      plan.saved_selections.capacity() * sizeof(ValueId);
   for (const auto& row : operands) {
-    budget.Step(row.prefix.size() + row.trailing.size() + row.condition_prefixes.size() +
-        row.ancestors.size() + row.operands.size() + 1);
-    retained += SelectionOperandBytes(row);
     if (sealed != plan.phase_selections.end() && sealed->branch <= row.branch) {
       if (!retains_selection(*sealed, row)) return false;
       // A published prefix or operand can extend its interval through a
       // verified first save while keeping the same operation and owner.
       uses_saved_root = uses_saved_root || borrows(row);
-      replaced += SelectionOperandBytes(*sealed++);
+      ++sealed;
       continue;
     }
     saved_count += row.saved;
     uses_saved_root |= borrows(row);
   }
   if (!uses_saved_root || sealed != plan.phase_selections.end()) return false;
-  budget.Release(budget.ActiveBytes() - retained);
-  SelectionPublication publication(plan, budget, saved_count);
+  SelectionPublication publication(plan, saved_count);
   if (!plan.phase_prefixes.empty()) for (const auto& operand : plan.result_saved->composition.operands) {
-    budget.Step();
     publication.Assign(plan.phase_prefixes[operand.producer.value], std::optional<OpId>{});
   }
-  ApplyPhaseSelections(graph, plan, std::move(operands), budget, &publication);
-  const bool published = VerifySelectionPublication(graph, plan, publication, budget,
-      for_of, exception_regions, replaced) == RetainedArmTrial::kPublished;
+  ApplyPhaseSelections(graph, plan, std::move(operands), &publication);
+  const bool published = VerifySelectionPublication(graph, plan, publication, for_of, exception_regions) == RetainedArmTrial::kPublished;
   if (published) exposure = discovered;
   return published;
 }
-bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions, SavedSelectionExposure exposure) {
-  Require(plan.result_saved && plan.result_saved->selection_prefixes && budget.ActiveBytes() == 0);
+bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions, SavedSelectionExposure exposure) {
+  Require(plan.result_saved && plan.result_saved->selection_prefixes);
   // Discovery can have just admitted a complete inner Reference, leaving
   // its invocation root available to a previously unplaced enclosing call.
   const auto has_enclosing_reference = [&] {
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); const OpId call{static_cast<std::uint32_t>(i)};
+      const OpId call{static_cast<std::uint32_t>(i)};
       if (!NeedsMemberReference(graph, plan, call)) continue;
       const auto property = MemberProperty(graph, plan, call);
       if (!property || PhasedMemberReferencePlaced(graph, plan, call, *property)) continue;
       const auto& op = graph.ops[i];
       for (std::uint32_t ordinal = 0; ordinal < op.use_count; ++ordinal) {
-        budget.Step(); const UseId input{op.first_use.value + ordinal};
+        const UseId input{op.first_use.value + ordinal};
         if (graph.uses[input.value].role != OperandRole::kArgument) continue;
         const auto inner = EvaluationProducer(graph, plan, input);
         if (!inner || plan.operations[inner->value].kind != EvaluationKind::kRoot) continue;
@@ -5151,13 +4873,8 @@ bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan
     return false;
   };
   if (!exposure.reference && !exposure.literal_fields && !has_enclosing_reference()) return false;
-  const auto bytes = [](const ResultSavedComposition& composition) {
-    return composition.roots.capacity() * sizeof(OpId) +
-        composition.operands.capacity() * sizeof(ResultSavedOperand);
-  };
   auto& saved = *plan.result_saved;
-  const auto replaced = bytes(saved.composition);
-  SelectionPublication publication(plan, budget);
+  SelectionPublication publication(plan);
   // A completed test can now supply a field's full interval. Reuse the field
   // forest exactly once on that changed premise, then verify the proposed
   // enclosing Reference with the new forest in the same transaction.
@@ -5165,54 +4882,43 @@ bool ExtendResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan
     publication.DeriveLiteralFields(graph);
     if (plan.literal_fields.objects.empty() && !exposure.reference && !has_enclosing_reference()) return false;
   }
-  std::size_t extension_bytes;
   {
-    const auto extension = PlanResultSavedExpressions(graph, plan, saved.stages, budget);
+    const auto extension = PlanResultSavedExpressions(graph, plan, saved.stages);
     if (extension.roots.empty()) return false;
     const auto count = saved.composition.roots.size() + extension.roots.size();
     ResultSavedComposition combined;
-    budget.Array(combined.roots, count);
-    budget.Step(count);
+    combined.roots.resize(count);
     // A root can already own earlier saved operands. Replay its extended
     // tree once, with the original and new placements in the same proof.
     const auto roots = std::ranges::set_union(saved.composition.roots, extension.roots, combined.roots.begin());
     combined.roots.erase(roots.out, combined.roots.end());
     const auto old = std::span(saved.composition.operands);
-    budget.Array(combined.operands, old.size() + extension.operands.size());
-    budget.Step(combined.operands.size());
+    combined.operands.resize(old.size() + extension.operands.size());
     std::ranges::copy(old, combined.operands.begin());
     std::ranges::copy(extension.operands, combined.operands.begin() + old.size());
     for (const auto& edge : extension.operands) {
-      budget.Step();
       auto& placement = plan.operations[edge.producer.value];
       if (placement != saved.original[edge.producer.value]) return false;
       publication.Assign(placement, edge.placement);
     }
     publication.Composition(std::move(combined));
-    extension_bytes = bytes(extension);
   }
-  budget.Release(extension_bytes);
   publication.ProjectLiteralFields(graph);
   SavedLiteralFieldPrefixes fields(plan.literal_fields);
-  fields.Absorb(plan, budget);
-  std::size_t root_bytes;
+  fields.Absorb(plan);
   {
     // Remap just the execution anchors using the new operand ownership.
     // The independent replay below rederives the complete selection rows.
-    const auto roots = IndexPhaseInlineRoots(graph, plan, budget);
+    const auto roots = IndexPhaseInlineRoots(graph, plan);
     for (auto& row : plan.phase_selections) {
-      budget.Step(); publication.Assign(row.execution, roots[row.execution.value]);
+      publication.Assign(row.execution, roots[row.execution.value]);
     }
-    root_bytes = roots.capacity() * sizeof(OpId);
   }
-  budget.Release(root_bytes);
-  if (VerifySelectionPublication(graph, plan, publication, budget, for_of, exception_regions,
-      replaced + fields.ReplacedBytes()) != RetainedArmTrial::kPublished) return false;
+  if (VerifySelectionPublication(graph, plan, publication, for_of, exception_regions) != RetainedArmTrial::kPublished) return false;
   fields.Accept();
   return true;
 }
-RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    OpId missing_call, const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
+RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, OpId missing_call, const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
     RetainedArmStage stage) {
   if (!plan.phis || plan.phase_prefix_domain != PhasePrefixDomain::kSelection ||
       plan.exception_stage_domain != ExceptionStageDomain::kUniform ||
@@ -5221,12 +4927,10 @@ RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& 
   // parallel copy bundle. Use the existing schedules before walking arms.
   const bool has_copy_source = std::any_of(plan.phis->bundles.begin(), plan.phis->bundles.end(),
       [&](const PhiBundle& bundle) {
-        budget.Step();
         const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
         if (!edge || graph.edges[edge->value].kind == FlowEdgeKind::kException)
           return false;
         return std::any_of(bundle.schedule.steps.begin(), bundle.schedule.steps.end(), [&](const CopyStep& step) {
-          budget.Step();
           const auto* source = std::get_if<ValueOperand>(&step.source);
           if (!source) return false;
           const auto resolved = ResolveEvaluationOperand(plan, *source);
@@ -5250,27 +4954,23 @@ RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& 
   {
     std::optional<ReferenceArguments> arguments;
     std::vector<OpId> literal_roots;
-    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments, nullptr, &literal_roots);
+    const auto regions = FindPhasedPhiSelections(graph, plan, &arguments, nullptr, &literal_roots);
     if (std::none_of(regions.begin(), regions.end(), [&](const SelectionRegion& region) {
-          budget.Step(); return region.copy_arms && !region.arm_effects.empty();
+          return region.copy_arms && !region.arm_effects.empty();
         })) return RetainedArmTrial::kRefused;
     std::vector<std::optional<WorkBlockId>> joins;
     for (const auto& row : plan.phase_selections) {
-      budget.Step(); if (!row.composed_join) continue;
-      budget.Array(joins, graph.uses.size());
-      IncludeSealedJoins(plan, joins, budget);
+      if (!row.composed_join) continue;
+      joins.resize(graph.uses.size());
+      IncludeSealedJoins(plan, joins);
       break;
     }
-    OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
+    OperandSelections proof(graph, plan, regions, literal_roots, arguments ? &*arguments : nullptr);
     operands = proof.CheckAll(regions, arguments, joins, OperandSelections::Mode::kDiscover, staged);
-    proof.Account();
   }
   if (operands.size() <= plan.phase_selections.size()) return RetainedArmTrial::kRefused;
   auto sealed = plan.phase_selections.begin();
   auto saved_count = plan.saved_selections.size();
-  auto retained = operands.capacity() * sizeof(PhaseSelectionOperand);
-  auto replaced = plan.phase_selections.capacity() * sizeof(PhaseSelectionOperand) +
-      plan.saved_selections.capacity() * sizeof(ValueId);
   bool covers = false;
   std::optional<OpId> retained_call;
   const auto& emission = plan.exception_emission;
@@ -5278,12 +4978,9 @@ RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& 
       plan.operations[missing_call.value].kind == EvaluationKind::kInline ?
       emission.entries[missing_call.value] : std::nullopt;
   for (auto& row : operands) {
-    budget.Step(row.prefix.size() + row.trailing.size() + row.condition_prefixes.size() +
-        row.ancestors.size() + row.operands.size() + 1);
-    retained += SelectionOperandBytes(row);
     if (sealed != plan.phase_selections.end() && sealed->branch <= row.branch) {
       if (*sealed != row) return RetainedArmTrial::kRefused;
-      replaced += SelectionOperandBytes(*sealed++);
+      ++sealed;
       continue;
     }
     saved_count += row.saved;
@@ -5291,7 +4988,7 @@ RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& 
     const auto* direct = std::get_if<PhaseCallReference>(&row.owner);
     covers |= (direct && direct->call == missing_call) ||
         std::ranges::any_of(row.ancestors, [&](const auto& ancestor) {
-          budget.Step(); return ancestor.call == missing_call;
+          return ancestor.call == missing_call;
         });
     const auto* reference = row.StagedCall();
     if (!reference || reference->call != missing_call || !stage_group || !direct) continue;
@@ -5305,39 +5002,32 @@ RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& 
     Require(row.staged_ancestors <= row.ancestors.size());
     const auto ancestors = std::span(row.ancestors).first(row.staged_ancestors);
     if (std::any_of(ancestors.begin(), ancestors.end(), [&](const auto& ancestor) {
-          budget.Step(); return ancestor.call == stage.root;
+          return ancestor.call == stage.root;
         })) continue;
     retained_call = missing_call;
     row.execution = missing_call;
   }
   if (!covers || sealed != plan.phase_selections.end()) return RetainedArmTrial::kRefused;
   const bool require_complete_references = staged && !staged->proved;
-  Require(replaced <= plan.allocated_bytes);
-  budget.Release(budget.ActiveBytes() - retained);
-  const auto result = PublishVerifiedSelections(graph, plan, std::move(operands), saved_count, budget,
-      for_of, exception_regions, retained_call, require_complete_references);
+  const auto result = PublishVerifiedSelections(graph, plan, std::move(operands), saved_count, for_of, exception_regions, retained_call, require_complete_references);
   if (result != RetainedArmTrial::kPublished) return result;
-  plan.allocated_bytes -= replaced;
   placement.adopted = true;
   return RetainedArmTrial::kPublished;
 }
 static void VerifySelectionPlacement(const ValueProgram& graph, const EvaluationPlan& plan,
-    std::span<const PhaseSelectionOperand> expected_operands, std::uint64_t uncharged_work,
-    TreeCheckBudget& budget) {
+    std::span<const PhaseSelectionOperand> expected_operands) {
   enum class BranchPlacement : std::uint8_t { kNone, kValue, kArm, kForwardedArm };
   std::vector<BranchPlacement> branches;
   std::vector<std::uint8_t> values, transports, prefixes;
-  budget.Array(values, graph.values.size());
-  budget.Array(transports, graph.ops.size()); budget.Array(branches, graph.ops.size());
-  budget.Array(prefixes, graph.ops.size());
-  std::vector<std::uint8_t> references; budget.Array(references, graph.ops.size());
+  values.resize(graph.values.size());
+  transports.resize(graph.ops.size()); branches.resize(graph.ops.size());
+  prefixes.resize(graph.ops.size());
+  std::vector<std::uint8_t> references; references.resize(graph.ops.size());
   for (std::size_t index = 0; index < expected_operands.size(); ++index) {
-    budget.Step(); const auto* expected = &expected_operands[index];
-    budget.Step(expected->prefix.size() + expected->trailing.size()); budget.Step(expected->condition_prefixes.size());
-    budget.Step(expected->ancestors.size()); budget.Step(expected->operands.size());
+    const auto* expected = &expected_operands[index];
     Require(plan.phase_selections[index] == *expected);
     const auto reference = [&](PhaseCallReference binding) {
-      budget.Step(); const auto callee = binding.callee.value;
+      const auto callee = binding.callee.value;
       Require(plan.phase_references[callee] == graph.ops[binding.call.value].first_use &&
           plan.operations[callee].kind == EvaluationKind::kInline &&
           plan.operations[callee].consumer == plan.phase_references[callee] && !plan.operations[callee].temporary);
@@ -5346,7 +5036,6 @@ static void VerifySelectionPlacement(const ValueProgram& graph, const Evaluation
     if (const auto* binding = std::get_if<PhaseCallReference>(&expected->owner)) reference(*binding);
     for (const auto& ancestor : expected->ancestors) reference(ancestor);
     for (const auto& operand : expected->operands) {
-      budget.Step();
       const auto id = operand.producer.value;
       Require(plan.phase_references[id] == operand.argument && !references[id] &&
           plan.operations[id] == OpEvaluation{EvaluationKind::kInline, operand.argument, {}});
@@ -5362,17 +5051,17 @@ static void VerifySelectionPlacement(const ValueProgram& graph, const Evaluation
     branches[expected->branch.value] = arm
         ? (input ? BranchPlacement::kForwardedArm : BranchPlacement::kArm) : BranchPlacement::kValue;
     for (const auto prefix : expected->prefix) {
-      budget.Step(); Require(!prefixes[prefix.value] && plan.phase_prefixes[prefix.value] == expected->branch &&
+      Require(!prefixes[prefix.value] && plan.phase_prefixes[prefix.value] == expected->branch &&
           plan.operations[prefix.value].kind == EvaluationKind::kRoot);
       prefixes[prefix.value] = 1;
     }
     for (const auto tail : expected->trailing) {
-      budget.Step(); Require(!prefixes[tail.value] && plan.phase_prefixes[tail.value] == expected->branch &&
+      Require(!prefixes[tail.value] && plan.phase_prefixes[tail.value] == expected->branch &&
           plan.operations[tail.value].kind == EvaluationKind::kRoot);
       prefixes[tail.value] = 1;
     }
     for (const auto& prefix : expected->condition_prefixes) {
-      budget.Step(); const auto id = prefix.operation.value;
+      const auto id = prefix.operation.value;
       Require(!prefixes[id] && plan.phase_prefixes[id] == prefix.branch && plan.operations[id].kind == EvaluationKind::kRoot);
       prefixes[id] = 1;
     }
@@ -5388,10 +5077,9 @@ static void VerifySelectionPlacement(const ValueProgram& graph, const Evaluation
     Require(branch.kind == (input ? EvaluationKind::kLogicalValue : EvaluationKind::kRoot) &&
         branch.consumer == input && !branch.temporary);
   }
-  budget.Step(uncharged_work);
-  for (std::size_t i = 0; i < values.size(); ++i) { budget.Step(); Require(plan.logical_values[i].has_value() == (values[i] != 0)); }
+  for (std::size_t i = 0; i < values.size(); ++i) { Require(plan.logical_values[i].has_value() == (values[i] != 0)); }
   for (std::size_t i = 0; i < transports.size(); ++i) {
-    budget.Step(); Require(plan.phase_transports[i].has_value() == (transports[i] != 0));
+    Require(plan.phase_transports[i].has_value() == (transports[i] != 0));
     Require(plan.phase_prefixes[i].has_value() == (prefixes[i] != 0));
     Require(plan.phase_references[i].has_value() == (references[i] != 0));
     const bool forwarded = branches[i] == BranchPlacement::kForwardedArm;
@@ -5400,12 +5088,11 @@ static void VerifySelectionPlacement(const ValueProgram& graph, const Evaluation
     Require(plan.phase_children[i].has_value() == (forwarded || branches[i] == BranchPlacement::kArm));
   }
 }
-void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPlan& plan) {
   Require(plan.phase_selection_placement != PhaseSelectionPlacement::kStatements ||
       (plan.phase_selections.empty() && plan.phase_selection_controls.empty()));
   std::optional<WorkBlockId> previous;
   for (const auto& control : plan.phase_selection_controls) {
-    budget.Step();
     Require(control.header.value < graph.blocks.size() && (!previous || *previous < control.header));
     Require(!control.join || (plan.phase_selection_placement == PhaseSelectionPlacement::kValueRegions &&
         control.join->value < graph.blocks.size()));
@@ -5415,47 +5102,39 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
   {
     std::vector<ValueId> saved;
     for (const auto& selected : plan.phase_selections) {
-      budget.Step();
       Require(selected.transport_origin.has_value() == selected.transport.has_value());
       if (selected.saved) saved.push_back(selected.value);
     }
-    budget.Step(saved.size() * std::bit_width(saved.size()));
     std::sort(saved.begin(), saved.end());
     Require(saved == plan.saved_selections);
   }
   if (plan.phase_selections.empty()) {
     Require(plan.logical_values.empty() && plan.phase_transports.empty() && plan.phase_prefixes.empty() && plan.phase_references.empty() && plan.phase_children.empty());
-    for (const auto& op : plan.operations) { budget.Step(); Require(op.kind != EvaluationKind::kLogicalValue); }
+    for (const auto& op : plan.operations) { Require(op.kind != EvaluationKind::kLogicalValue); }
     return;
   }
   Require(!plan.logical_values.empty() && plan.phase_transports.size() == graph.ops.size() &&
       plan.phase_prefixes.size() == graph.ops.size() && plan.phase_references.size() == graph.ops.size() && plan.phase_children.size() == graph.ops.size());
-  const auto prior = budget.ActiveBytes();
-  std::size_t retained = 0;
-  std::uint64_t uncharged_work = 0;
   std::vector<PhaseSelectionOperand> expected_operands;
   {
     std::optional<ReferenceArguments> arguments;
     std::vector<OpId> literal_roots;
-    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments, nullptr, &literal_roots);
+    const auto regions = FindPhasedPhiSelections(graph, plan, &arguments, nullptr, &literal_roots);
     std::vector<std::optional<WorkBlockId>> joins;
     for (const auto& selected : plan.phase_selections) {
-      budget.Step(); if (!selected.composed_join) continue;
+      if (!selected.composed_join) continue;
       Require(selected.ComposedReference() && selected.input && selected.input->value < graph.uses.size());
-      if (joins.empty()) budget.Array(joins, graph.uses.size());
+      if (joins.empty()) joins.resize(graph.uses.size());
       Require(!joins[selected.input->value]);
       joins[selected.input->value] = selected.composed_join->block;
     }
-    OperandSelections proof(graph, plan, budget, regions, literal_roots, arguments ? &*arguments : nullptr);
+    OperandSelections proof(graph, plan, regions, literal_roots, arguments ? &*arguments : nullptr);
     expected_operands = proof.CheckAll(regions, arguments, joins, OperandSelections::Mode::kReplay);
-    Require(RetainSealedSelections(plan, expected_operands, budget, &retained));
-    uncharged_work = proof.UnchargedWork();
+    Require(RetainSealedSelections(plan, expected_operands));
   }
   // The independent placement check needs only the replayed operand rows.
   // Region, argument, join and search storage expire before its census.
-  budget.Release(budget.ActiveBytes() - prior - retained);
-  VerifySelectionPlacement(graph, plan, expected_operands, uncharged_work, budget);
+  VerifySelectionPlacement(graph, plan, expected_operands);
   std::vector<PhaseSelectionOperand>{}.swap(expected_operands);
-  budget.Release(budget.ActiveBytes() - prior);
 }
 }  // namespace abcd::source

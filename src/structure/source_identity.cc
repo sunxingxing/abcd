@@ -45,13 +45,12 @@ SourceIdentity Gather(const RecordText& text, const abc::MetadataIndex& index,
         throw StructureFailure{method.offset, StructureFault::kOwner};
       if (!method.debug_info || !method.code) continue;
       const auto decoded = abc::ReadDebugInfo(
-          text.file, text.header, *method.debug_info, {});
+          text.file, text.header, *method.debug_info);
       if (const auto* error = std::get_if<abc::MetadataError>(&decoded))
         throw StructureFailure{*method.debug_info, *error};
       const auto scopes = abc::ReadDebugScopes(
           text.file, text.header, std::get<abc::DebugInfo>(decoded),
-          method.code->instruction_bytes,
-          {});
+          method.code->instruction_bytes);
       if (const auto* failure = std::get_if<abc::DebugScopeFailure>(&scopes)) {
         if (const auto* error = std::get_if<abc::MetadataError>(&failure->error))
           throw StructureFailure{failure->offset, *error};

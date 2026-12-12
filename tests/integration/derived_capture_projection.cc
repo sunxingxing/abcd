@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
   FunctionContext context{std::get<ClassTreeContext>(std::move(resolved))};
   Check(context.Target().value == 5851 && context.Callable() == CallableKind::kDerivedConstructor);
   auto loaded = ReadFunctionValues(file, header, index, context.Position(), identity,
-      InputCaptureMode::kConditional, {}, nullptr, &context);
+      InputCaptureMode::kConditional, nullptr, &context);
   Check(std::holds_alternative<FileFunction>(loaded));
   auto& function = std::get<FileFunction>(loaded);
   MethodConstants constants(file, header, index, context.Target(), {});
@@ -48,13 +48,13 @@ int main(int argc, char** argv) {
   Check(!sites.sites.empty());
   // Original protocol is provable only when the real closure is inspected.
   Check(std::get<DerivedConstructorError>(ProveRangeDerivedConstructor(function.body,
-      function.frame, {}, header.profile)) == DerivedConstructorError::kGuard);
-  const auto original = ProveRangeDerivedConstructor(function.body, function.frame, {}, header.profile, sites.sites);
+      function.frame, header.profile)) == DerivedConstructorError::kGuard);
+  const auto original = ProveRangeDerivedConstructor(function.body, function.frame, header.profile, sites.sites);
   if (const auto* error = std::get_if<DerivedConstructorError>(&original))
     std::cerr << "original preserved protocol error " << static_cast<unsigned>(*error) << '\n';
   Check(std::holds_alternative<RangeDerivedConstructor>(original));
   const DerivedCaptureInput captures{file, header, index, lookup};
-  const auto projected = ProjectDerivedConstructor(function, context, {}, &captures);
+  const auto projected = ProjectDerivedConstructor(function, context, &captures);
   if (const auto* error = std::get_if<DerivedProjectionError>(&projected))
     std::cerr << "derived captured receiver error " << static_cast<unsigned>(*error) << '\n';
   Check(std::holds_alternative<DerivedProjection>(projected));
@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
   // Real Home initializes its cell with the VM undefined entry before super.
   // Only the later actual receiver store can qualify a capture occurrence.
   Check(receiver.receiver_cells.empty() && receiver.receiver_initializations.size() == 1);
-  Check(!VerifyDerivedProjection(function, context, std::get<DerivedProjection>(projected), {}, &captures));
+  Check(!VerifyDerivedProjection(function, context, std::get<DerivedProjection>(projected), &captures));
   Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context)) == DerivedProjectionError::kProtocol);
   Check(!file.CheckUnchanged());
 }

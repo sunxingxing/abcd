@@ -49,12 +49,12 @@ struct SelectionScopeInterval {
 // keeps that sequence fixed while its ordinal index and forests consume it.
 class SelectionScopeIndex {
  public:
-  SelectionScopeIndex(std::size_t operations, std::span<const SelectionRegion> regions, TreeCheckBudget& budget)
+  SelectionScopeIndex(std::size_t operations, std::span<const SelectionRegion> regions)
       : regions_(regions) {
     RequireTree(regions.size() <= std::numeric_limits<SelectionScopeOrdinal>::max(), TreeStructureError::kOwnership);
-    budget.Array(ranks_, operations);
+    ranks_.resize(operations);
     for (std::size_t i = 0; i < regions.size(); ++i) {
-      budget.Step(); const auto branch = regions[i].branch.value;
+      const auto branch = regions[i].branch.value;
       RequireTree(branch < ranks_.size() && !ranks_[branch], TreeStructureError::kOwnership);
       ranks_[branch] = static_cast<SelectionScopeOrdinal>(i + 1);
     }
@@ -80,32 +80,31 @@ class SelectionScopeIndex {
 struct SelectionScopeTree {
   std::vector<SelectionScopeInterval> intervals;
   SelectionScopeTree(std::size_t operations, std::span<const SelectionRegion> regions,
-                     TreeCheckBudget& budget, std::span<const SelectionScopeParent> parents = {}) {
+                     std::span<const SelectionScopeParent> parents = {}) {
     RequireTree(parents.empty() || parents.size() == regions.size(), TreeStructureError::kOwnership);
-    owned_.emplace(operations, regions, budget);
-    Build(*owned_, budget, parents);
+    owned_.emplace(operations, regions);
+    Build(*owned_, parents);
   }
   SelectionScopeTree(std::reference_wrapper<const SelectionScopeIndex> index,
-                     TreeCheckBudget& budget, std::span<const SelectionScopeParent> parents = {})
+                     std::span<const SelectionScopeParent> parents = {})
       : borrowed_(&index.get()) {
     RequireTree(parents.empty() || parents.size() == borrowed_->Regions().size(), TreeStructureError::kOwnership);
-    Build(*borrowed_, budget, parents);
+    Build(*borrowed_, parents);
   }
   [[nodiscard]] const SelectionScopeIndex& Index() const { return borrowed_ ? *borrowed_ : *owned_; }
   [[nodiscard]] bool UsesProjectedParents() const { return projected_parents_; }
 
  private:
-  void Build(const SelectionScopeIndex& index, TreeCheckBudget& budget,
-             std::span<const SelectionScopeParent> parents) {
+  void Build(const SelectionScopeIndex& index, std::span<const SelectionScopeParent> parents) {
     const auto Need=[](bool value){RequireTree(value,TreeStructureError::kOwnership);};
     const auto regions = index.Regions();
     projected_parents_ = !parents.empty();
     const auto parent_of = [&](std::size_t i) { return parents.empty() ? regions[i].parent : parents[i].branch; };
-    budget.Array(intervals, regions.size());
+    intervals.resize(regions.size());
     std::vector<std::optional<std::size_t>> children, siblings;
-    budget.Array(children, regions.size()); budget.Array(siblings, regions.size());
+    children.resize(regions.size()); siblings.resize(regions.size());
     for (std::size_t i = 0; i < regions.size(); ++i) {
-      budget.Step(); const auto branch = parent_of(i);
+      const auto branch = parent_of(i);
       if (!branch) continue;
       Need(branch->value < index.Operations());
       const auto parent = index.Find(*branch);
@@ -115,15 +114,15 @@ struct SelectionScopeTree {
       siblings[i] = children[*parent]; children[*parent] = i;
     }
     struct Frame { std::size_t region; std::optional<std::size_t> next; };
-    std::vector<Frame> stack; budget.Array(stack, regions.size());
+    std::vector<Frame> stack; stack.resize(regions.size());
     SelectionScopeOrdinal ordinal = 0;
     for (std::size_t i = 0; i < regions.size(); ++i) {
-      budget.Step(); const auto parent = parent_of(i);
+      const auto parent = parent_of(i);
       if (parent && index.Find(*parent)) continue;
       std::size_t depth = 1; stack[0] = {i, children[i]};
       intervals[i].begin = ordinal++;
       while (depth) {
-        budget.Step(); auto& top = stack[depth - 1];
+        auto& top = stack[depth - 1];
         if (top.next) {
           const auto child = *top.next; top.next = siblings[child];
           Need(depth < stack.size());
@@ -155,9 +154,9 @@ struct SelectionScopeOwner {
   auto operator<=>(const SelectionScopeOwner&) const = default;
 };
 inline bool SelectionOwns(std::span<const SelectionScopeOwner> owners,
-    const SelectionScopeRead& read, const SelectionScopeInterval& interval, TreeCheckBudget& budget) {
+    const SelectionScopeRead& read, const SelectionScopeInterval& interval) {
   const auto found = std::lower_bound(owners.begin(), owners.end(), SelectionScopeOwner{read, interval.begin},
-      [&](const auto& a, const auto& b) { budget.Step(); return a < b; });
+      [&](const auto& a, const auto& b) { return a < b; });
   return found != owners.end() && found->read == read && found->owner && *found->owner < interval.end;
 }
 }  // namespace abcd::source

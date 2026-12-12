@@ -38,18 +38,17 @@ class ClassSelfOrder {
   ClassSelfOrder(ClassSelfOrder&&) noexcept = default;
   ClassSelfOrder& operator=(ClassSelfOrder&&) noexcept = default;
   static std::variant<ClassSelfOrder, ClassSelfOrderError> Build(
-      const FileFunction&, std::span<const ClassInitializerWitness>,
-      analysis::SemanticBudget = {});
+      const FileFunction&, std::span<const ClassInitializerWitness>);
   using CheckWitness = std::function<std::optional<ClassSelfOrderError>(const ClassInitializerWitness&)>;
   // The reader supplies a checked Closed body or retains a scoped proof of
   // this exact occurrence. The reader accounts for those retained inputs in
   // its owner. AllocatedBytes covers only the copyable order certificate.
-  using ReadWitness = std::function<void(const ClassInitializerCall&, const CheckWitness&, analysis::SemanticBudget&)>;
+  using ReadWitness = std::function<void(const ClassInitializerCall&, const CheckWitness&)>;
   static std::variant<ClassSelfOrder, ClassSelfOrderError> Build(
-      const ClassCreator&, analysis::SemanticBudget, const ReadWitness&);
+      const ClassCreator&, const ReadWitness&);
   static std::variant<ClassSelfOrder, ClassSelfOrderError> BindInitialization(
       const ClassSelfInitializationInput&, const ClassSelfInitialization&,
-      const ClassSelfScope&, analysis::SemanticBudget = {});
+      const ClassSelfScope&);
   std::span<const ClassSelfStore> Stores(const analysis::ValueProgram& graph) const;
   std::span<const analysis::OpId> Installations(
       const analysis::ValueProgram& graph) const {
@@ -58,13 +57,15 @@ class ClassSelfOrder {
   }
   std::span<const std::optional<analysis::LocalAccessPlan::UnexposedInitialization>> Prefixes(
       const FunctionInput&, const analysis::ValueProgram&) const;
-  std::size_t AllocatedBytes() const { return bytes_; }
-  std::uint64_t Work() const { return work_; }
+  std::size_t AllocatedBytes() const {
+    return sizeof(*this) + stores_.capacity() * sizeof(ClassSelfStore) +
+        installations_.capacity() * sizeof(analysis::OpId) +
+        prefixes_.capacity() * sizeof(decltype(prefixes_)::value_type);
+  }
  private:
   ClassSelfOrder() = default;
   static std::variant<ClassSelfOrder, ClassSelfOrderError> Build(
-      const ClassCreator&, std::span<const ClassInitializerWitness>,
-      analysis::SemanticBudget, const ReadWitness*);
+      const ClassCreator&, std::span<const ClassInitializerWitness>, const ReadWitness*);
   std::vector<ClassSelfStore> stores_;
   std::vector<analysis::OpId> installations_;
   std::vector<std::optional<analysis::LocalAccessPlan::UnexposedInitialization>> prefixes_;
@@ -74,8 +75,7 @@ class ClassSelfOrder {
   const analysis::ValueDefinition* values_ = nullptr;
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_;
-  std::size_t operation_count_ = 0, value_count_ = 0, bytes_ = 0;
-  std::uint64_t work_ = 0;
+  std::size_t operation_count_ = 0, value_count_ = 0;
 };
 }  // namespace abcd::source
 #endif

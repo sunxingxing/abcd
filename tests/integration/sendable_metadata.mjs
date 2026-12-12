@@ -35,5 +35,5 @@ try {
       const sharedCli=JSON.parse(run(semantic,[input,'25192','--record-source',...flags]));assert.equal(sharedCli.source_language,'arkts');assert.equal(sharedCli.source_failure,undefined);
 
   }
-  console.log('metadata scale 200/201/400/800 + exact reader budgets; default/alias Sendable and shared publication verified; CLI/manifest agree');
+  console.log('metadata scale 200/201/400/800; default/alias Sendable and shared publication verified; CLI/manifest agree');
 } finally { rmSync(dir,{recursive:true,force:true}); }

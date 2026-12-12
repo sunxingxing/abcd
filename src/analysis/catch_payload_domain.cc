@@ -42,7 +42,7 @@ std::pmr::vector<CatchPayloadFact> DeriveCatchPayloadDomains(const ExceptionFlow
   std::pmr::vector<std::uint32_t> needed(count,0,memory), offsets(count+std::size_t{1},0,memory),queue(memory);
   std::pmr::vector<std::uint8_t> blocked(count,0,memory),known(count,0,memory);
   const auto add=[&](std::uint32_t target,std::optional<std::uint32_t> source) {
-    arena.Step();if(!source){blocked[target]=1;return;}
+    if(!source){blocked[target]=1;return;}
     if(*source>=count)fail();
     if(needed[target]==UINT32_MAX)throw RawEventFailure{RawEventError::kResourceLimit};
     ++needed[target];dependencies.push_back({*source,target});
@@ -56,7 +56,7 @@ std::pmr::vector<CatchPayloadFact> DeriveCatchPayloadDomains(const ExceptionFlow
     if(!slot){blocked[target]=1;return;}
     std::optional<std::uint32_t> source;
     for(const auto& read:ssa.Reads(node)) {
-      arena.Step();if(read.value.value>=nv)fail();
+      if(read.value.value>=nv)fail();
       if(SameSlot(ssa.Values()[read.value.value].slot,*slot)) {
         if(source && *source!=read.value.value)fail();source=read.value.value;
       }
@@ -66,11 +66,11 @@ std::pmr::vector<CatchPayloadFact> DeriveCatchPayloadDomains(const ExceptionFlow
   // Site writes use Before's SSA inputs, never post-Commit state.
   std::pmr::vector<std::optional<ExceptionNodeId>> before(flow.instructions.size(),{},memory);
   for(std::uint32_t n=0;n<nn;++n) {
-    arena.Step();const auto& node=flow.nodes[n];if(node.instruction.value>=flow.instructions.size())fail();
+    const auto& node=flow.nodes[n];if(node.instruction.value>=flow.instructions.size())fail();
     if(node.phase==ExceptionPhase::kBefore)before[node.instruction.value]=ExceptionNodeId{n};
   }
   for(std::uint32_t v=0;v<nv;++v) {
-    arena.Step();const auto& origin=ssa.Values()[v].origin;
+    const auto& origin=ssa.Values()[v].origin;
     if(const auto* site=std::get_if<InstructionValue>(&origin)) {
       if(site->instruction.value>=nn)fail();const auto& node=flow.nodes[site->instruction.value];
       if(node.phase==ExceptionPhase::kCatch)add(v,static_cast<std::uint32_t>(nv)+site->instruction.value);
@@ -85,14 +85,14 @@ std::pmr::vector<CatchPayloadFact> DeriveCatchPayloadDomains(const ExceptionFlow
     // Phi inputs are indexed once below, including unknown entry inputs.
   }
   for(const auto& input:ssa.AllInputs()) {
-    arena.Step();if(input.phi.value>=nv || input.value.value>=nv)fail();
+    if(input.phi.value>=nv || input.value.value>=nv)fail();
     add(input.phi.value,input.value.value);
   }
   std::pmr::vector<std::uint32_t> sources(nn,0,memory);
   for(std::uint32_t n=0;n<nn;++n) {
-    arena.Step();const auto& node=flow.nodes[n];
+    const auto& node=flow.nodes[n];
     for(std::uint8_t e=0;e<node.successor_count;++e) {
-      arena.Step();const auto arc=node.successors[e];if(arc.target.value>=nn)fail();
+      const auto arc=node.successors[e];if(arc.target.value>=nn)fail();
       if(flow.nodes[arc.target.value].phase!=ExceptionPhase::kCatch)continue;
       const auto c=arc.target.value,target=static_cast<std::uint32_t>(nv)+c;++sources[c];
       if(arc.kind!=ExceptionArcKind::kException || node.phase!=ExceptionPhase::kBefore){blocked[target]=1;continue;}
@@ -102,22 +102,22 @@ std::pmr::vector<CatchPayloadFact> DeriveCatchPayloadDomains(const ExceptionFlow
     }
   }
   for(std::uint32_t n=0;n<nn;++n) {
-    arena.Step();if(flow.nodes[n].phase!=ExceptionPhase::kCatch || !sources[n])blocked[nv+n]=1;
+    if(flow.nodes[n].phase!=ExceptionPhase::kCatch || !sources[n])blocked[nv+n]=1;
   }
   // Vacuous empty phis are unknown. Only supported instruction constants and
   // fully sourced Catch equations may seed the fixed point.
   for(std::uint32_t v=0;v<nv;++v)if(std::holds_alternative<PhiValue>(ssa.Values()[v].origin) && !needed[v])blocked[v]=1;
-  std::sort(dependencies.begin(),dependencies.end(),[&](auto a,auto b){arena.Step();return a<b;});
-  for(const auto& d:dependencies){arena.Step();++offsets[d.source+1];}
-  for(std::size_t i=1;i<offsets.size();++i){arena.Step();offsets[i]+=offsets[i-1];}
+  std::sort(dependencies.begin(),dependencies.end(),[&](auto a,auto b){return a<b;});
+  for(const auto& d:dependencies){++offsets[d.source+1];}
+  for(std::size_t i=1;i<offsets.size();++i){offsets[i]+=offsets[i-1];}
   for(std::uint32_t n=0;n<count;++n)if(!blocked[n] && !needed[n]){known[n]=1;queue.push_back(n);}
   for(std::size_t i=0;i<queue.size();++i)for(auto d=offsets[queue[i]];d<offsets[queue[i]+1];++d) {
-    arena.Step();const auto target=dependencies[d].target;
+    const auto target=dependencies[d].target;
     if(--needed[target]==0 && !blocked[target]){known[target]=1;queue.push_back(target);}
   }
   std::pmr::vector<CatchPayloadFact> out(memory);
   for(std::uint32_t n=0;n<nn;++n)if(flow.nodes[n].phase==ExceptionPhase::kCatch) {
-    arena.Step();out.push_back({{n},known[nv+n]?CatchPayloadDomain::kNonHole:CatchPayloadDomain::kHolePossible,sources[n]});
+    out.push_back({{n},known[nv+n]?CatchPayloadDomain::kNonHole:CatchPayloadDomain::kHolePossible,sources[n]});
   }
   return out;
 }
@@ -126,7 +126,7 @@ void VerifyCatchPayloadDomains(const ExceptionFlow& flow,const ExceptionSsa& ssa
   const auto expected=DeriveCatchPayloadDomains(flow,ssa,policy,arena);
   if(expected.size()!=supplied.size())throw RawEventFailure{RawEventError::kCorrespondence};
   for(std::size_t i=0;i<expected.size();++i) {
-    arena.Step();if(expected[i]!=supplied[i])throw RawEventFailure{RawEventError::kCorrespondence};
+    if(expected[i]!=supplied[i])throw RawEventFailure{RawEventError::kCorrespondence};
   }
 }
 }  // namespace abcd::analysis

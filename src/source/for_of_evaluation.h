@@ -8,13 +8,13 @@ namespace abcd::source {
 // Populate retained phi sources after ownership and binding classification,
 // before scheduling parallel copies. The graph and plan must be paired.
 [[nodiscard]] std::variant<std::uint64_t, ForOfIterationFailure> IndexForOfCopySources(
-    const analysis::ValueProgram&, ForOfEvaluationPlan&, analysis::SemanticBudget = {});
+    const analysis::ValueProgram&, ForOfEvaluationPlan&);
 EvaluationFailure ForOfEvaluationFailure(const analysis::ValueProgram&,ForOfIterationFailure,const CompletionPorts* = nullptr);
 std::optional<EvaluationFailure> BuildForOfEvaluation(const analysis::ValueProgram&,
-    const ForOfEvaluationInput&, EvaluationPlan&, analysis::SemanticBudget&,
+    const ForOfEvaluationInput&, EvaluationPlan&,
     std::shared_ptr<const ForOfEvaluationPlan>* reuse);
 std::variant<std::uint64_t,EvaluationFailure> VerifyForOfEvaluation(const analysis::ValueProgram&,
-    const ForOfEvaluationInput*,const EvaluationPlan&,analysis::SemanticBudget);
+    const ForOfEvaluationInput*,const EvaluationPlan&);
 inline bool HasExplicitForOfPayload(analysis::PendingCompletionKind kind, bool exception_edge, bool inside_close) {
   using Kind = analysis::PendingCompletionKind;
   return !exception_edge && !inside_close && (kind == Kind::kReturn || kind == Kind::kThrow);

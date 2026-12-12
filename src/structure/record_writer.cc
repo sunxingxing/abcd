@@ -10,7 +10,7 @@
 namespace abcd::structure {
 std::u16string RecordText::Read(abc::EntityOffset offset) const {
   auto value =
-      abc::ReadStringEntity(file, header, offset, {});
+      abc::ReadStringEntity(file, header, offset);
   if (const auto* error = std::get_if<abc::MetadataError>(&value))
     throw StructureFailure{offset, *error};
   return std::get<std::u16string>(std::move(value));
@@ -99,8 +99,7 @@ void WriteMethod(const RecordText& text, const abc::MetadataIndex& index,
   std::optional<abc::FrameLayout> method_frame;
   if (method.code) {
     const auto call =
-        abc::ReadCallType(text.file, text.header, index, method.annotations,
-                          {});
+        abc::ReadCallType(text.file, text.header, index, method.annotations);
     if (const auto* error = std::get_if<abc::MetadataError>(&call))
       throw StructureFailure{method.offset, *error};
     const auto frame = abc::BuildFrameLayout(
@@ -173,13 +172,13 @@ std::variant<RecordCounts, StructureFailure> WriteRecordStructure(
       write_module(resolved_module->attributes, resolved_module->module);
     } else if (packaging == abc::FilePackaging::kMerged) {
       const auto parsed = abc::ReadMergedRecordAttributes(
-          file, header, index, record, {});
+          file, header, index, record);
       if (const auto* error = std::get_if<abc::AttributeFailure>(&parsed))
         throw StructureFailure{record.offset, *error};
       const auto& attributes = std::get<abc::RecordAttributes>(parsed);
       if (attributes.module) {
         const auto decoded = abc::ReadModuleInfo(
-            file, header, *attributes.module, {});
+            file, header, *attributes.module);
         if (const auto* error = std::get_if<abc::ModuleFailure>(&decoded))
           throw StructureFailure{record.offset, *error};
         write_module(attributes, &std::get<abc::ModuleInfo>(decoded));

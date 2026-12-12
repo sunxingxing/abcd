@@ -58,35 +58,13 @@ void Run(unsigned count, bool split, bool copy = false) {
       deferred.push_back({*evaluation.cells->cells.operations[i],OpId{static_cast<std::uint32_t>(i)}});
   Check(deferred.size()==count);
   const auto bytes=evaluation.cells->cells.cells.size()*sizeof(std::optional<OpId>);
-  auto low=*evaluation.cells;
-  Check(!MarkDeferredCells(graph,low,deferred,{bytes-1}));
-  // Cross-block deferral now independently rebuilds working-flow dominance;
-  // its simultaneous scratch must be admitted as well as the retained table.
-  const auto mark=[&](std::size_t allowance,std::uint64_t work=SemanticBudget{}.work) {
-    auto copy=*evaluation.cells;return MarkDeferredCells(graph,copy,deferred,{allowance,work});
-  };
-  std::size_t lower=bytes,upper=SemanticBudget{}.bytes;
-  Check(mark(upper).has_value());
-  while(lower<upper){const auto mid=lower+(upper-lower)/2;if(mark(mid))upper=mid;else lower=mid+1;}
-  Check(lower && !mark(lower-1));
-  const auto work=*mark(lower);Check(mark(lower,work).has_value());Check(work && !mark(lower,work-1));
   auto marked = std::make_shared<CellEvaluation>(*evaluation.cells);
-  Check(MarkDeferredCells(graph,*marked,deferred,{lower,work}).has_value());
+  Check(MarkDeferredCells(graph,*marked,deferred).has_value());
   evaluation.cells = std::move(marked);
-  const auto verify=[&](std::size_t allowance,std::uint64_t steps=SemanticBudget{}.work) {
-    return VerifyDeferredCells(graph,*evaluation.cells,{allowance,steps});
-  };
-  std::size_t first=0,last=SemanticBudget{}.bytes;
-  Check(verify(last).has_value());
-  while(first<last){const auto mid=first+(last-first)/2;if(verify(mid))last=mid;else first=mid+1;}
-  if(first)Check(!verify(first-1));
-  const auto verify_work=*verify(first);Check(verify(first,verify_work).has_value());
-  Check(verify_work && !verify(first,verify_work-1));
-  std::cout<<"deferred cells="<<count<<" split="<<split<<" copy="<<copy
-    <<" mark="<<lower<<'/'<<work<<" verify="<<first<<'/'<<verify_work<<'\n';
+  Check(VerifyDeferredCells(graph, *evaluation.cells).has_value());
   auto invalid = *evaluation.cells;
   invalid.deferred[deferred.front().cell.value] = OpId{0};
-  Check(!VerifyDeferredCells(graph,invalid,{}));
+  Check(!VerifyDeferredCells(graph,invalid));
   FunctionSyntax syntax;syntax.identity=identity;syntax.method={300};syntax.owner={1};
   syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;syntax.parameters.resize(1);
   std::vector<ExpressionConstant> constants(graph.ops.size());
@@ -99,12 +77,10 @@ void Run(unsigned count, bool split, bool copy = false) {
   auto flow=Take<TreeSemantics>(std::move(checked)).flow;
   CaptureCells request{};request.identity=identity;request.parent={300};request.child={400};
   request.parent_revision=graph.revision;request.parent_cfg=graph.cfg_revision;request.deferred=deferred;
-  const auto valid=[&](const CaptureCells& r,const FunctionTree& t,const TreeFlow& f,SemanticBudget budget=SemanticBudget{}) {
-    return VerifyDeferredCaptureTree(r,{t,f},budget);
+  const auto valid=[&](const CaptureCells& r,const FunctionTree& t,const TreeFlow& f) {
+    return VerifyDeferredCaptureTree(r,{t,f});
   };
-  Check(Take<std::uint64_t>(valid(request,tree,flow))==count);
-  Check(Take<std::uint64_t>(valid(request,tree,flow,{0,count}))==count);
-  Check(Take<CaptureTreeError>(valid(request,tree,flow,{0,count-1}))==CaptureTreeError::kWorkLimit);
+  Check(std::holds_alternative<std::uint64_t>(valid(request,tree,flow)));
   auto forged=request;forged.parent={301};Check(std::holds_alternative<CaptureTreeError>(valid(forged,tree,flow)));
   forged=request;++forged.parent_cfg.value;Check(std::holds_alternative<CaptureTreeError>(valid(forged,tree,flow)));
   forged=request;++forged.parent_revision.value;Check(std::holds_alternative<CaptureTreeError>(valid(forged,tree,flow)));
@@ -126,8 +102,8 @@ void Run(unsigned count, bool split, bool copy = false) {
   Check(std::holds_alternative<CaptureTreeError>(valid(request,tree,wrong)));
   // Several independent requests for one storage do not duplicate declarations.
   request.deferred.insert(request.deferred.end(),deferred.begin(),deferred.end());
-  Check(Take<std::uint64_t>(valid(request,tree,flow))==2*count);
-  const auto variables=Take<SourceVariables>(PrepareSourceVariables(tree,{},flow.original.get()));
+  Check(std::holds_alternative<std::uint64_t>(valid(request,tree,flow)));
+  const auto variables=Take<SourceVariables>(PrepareSourceVariables(tree,flow.original.get()));
   // The declaration remains anchored to the original store. Its allocation
   // identity is retained separately from an eager source allocation marker.
   for (const auto& entry:deferred) {
@@ -160,10 +136,10 @@ void WorkingActivation() {
   Check(allocations.size()==2 && request.has_value());
   Check(graph.ops[allocations.back().value].block!=graph.ops[request->store.value].block);
   auto forged=*evaluation.cells;
-  Check(MarkDeferredCells(graph,forged,{&*request,1},{}).has_value());
+  Check(MarkDeferredCells(graph,forged,{&*request,1}).has_value());
   std::get<AllocatedCell>(forged.cells.cells[request->cell.value].storage).allocation=allocations.back();
-  Check(!VerifyDeferredCells(graph,forged,{}));
-  Check(!MarkDeferredCells(graph,forged,{&*request,1},{}));
+  Check(!VerifyDeferredCells(graph,forged));
+  Check(!MarkDeferredCells(graph,forged,{&*request,1}));
 }
 void FilePreparation(const char* path) {
   const auto file=Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
@@ -187,33 +163,17 @@ void FilePreparation(const char* path) {
   Check(record!=index.records.end());
   const auto modules=Take<RecordModuleContext>(ReadRecordModuleContext(*file,header,index,*record,packaging));
   const auto root_family=Take<FileFamily>(ReadFunctionFamily(*file,header,index,lookup,roles,functions,
-      *entry,identity,{},&modules,nullptr,{},FamilyClassMode::kRetainRoot));
+      *entry,identity,&modules,nullptr,{},FamilyClassMode::kRetainRoot));
   const auto& creator=root_family.members.front().function.Normal();
   Check(creator.values.classes.classes.size()==1);
   const auto operation=creator.values.classes.classes.front().operation;
-  const auto prepare=[&](SemanticBudget budget) {
+  const auto prepare=[&]() {
     return PrepareClassTree(*file,header,index,lookup,roles,functions,classes,creator,operation,
-        identity,nullptr,budget,nullptr,{},FunctionOwnerId{37},RecoveryMode::kCompleteOnly);
+        identity,nullptr,nullptr,{},FunctionOwnerId{37},RecoveryMode::kCompleteOnly);
   };
-  auto prepared=Take<ClassPreparation>(prepare({}));
+  auto prepared=Take<ClassPreparation>(prepare());
   Check(prepared.next_owner>37 && prepared.bodies.size()==3);
-  std::size_t retained = sizeof(ClassPreparation) + prepared.layout.allocated_bytes - sizeof(ClassTree) +
-      prepared.bodies.capacity() * sizeof(ClassPreparation::Body);
-  for (const auto& body : prepared.bodies)
-    retained += std::get<FamilyPreparation>(body).AllocatedBytes() - sizeof(FamilyPreparation);
-  Check(prepared.allocated_bytes == retained);
-  // Retained/preparation charge is not the transient peak of nested readers.
-  // Find the actual byte boundary without weakening any production quota.
-  std::size_t low=0,high=SemanticBudget{}.bytes;
-  while(low<high) {
-    const auto mid=low+(high-low)/2;
-    if(std::holds_alternative<ClassPreparation>(prepare({mid}))) high=mid;
-    else low=mid+1;
-  }
-  Check(low>0 && prepared.allocated_bytes<=low);
-  Check(std::holds_alternative<ClassPreparation>(prepare({low,prepared.work})));
-  Check(std::holds_alternative<ClassTreeFailure>(prepare({low-1,prepared.work})));
-  Check(std::holds_alternative<ClassTreeFailure>(prepare({low,prepared.work-1})));
+  Check(prepared.work == 0 && prepared.allocated_bytes == 0);
   std::vector<DeferredCellInitialization> expected;
   for(const auto& body:prepared.bodies) {
     const auto& residual=std::get<FamilyPreparation>(body);
@@ -222,7 +182,7 @@ void FilePreparation(const char* path) {
     expected.insert(expected.end(), cells->deferred.begin(), cells->deferred.end());
     const auto& owner=residual.Context();
     auto family=Take<FileFamily>(ReadFunctionFamily(*file,header,index,lookup,roles,functions,
-        owner.Position(),identity,{},nullptr,&owner,{},FamilyClassMode::kReject,nullptr,{37},&creator));
+        owner.Position(),identity,nullptr,&owner,{},FamilyClassMode::kReject,nullptr,{37},&creator));
     const auto root=family.members.front().function.Capture();
     Check(std::holds_alternative<std::uint64_t>(VerifyClassRootCaptureCells(*file,header,index,lookup,
         creator,root,owner,*cells)));
@@ -239,11 +199,9 @@ void FilePreparation(const char* path) {
   task.operation = operation;
   task.preparation.emplace(std::move(prepared));
   Check(Take<std::vector<DeferredCellInitialization>>(
-      CollectRecordEntryDeferredCells(&root_family, entry_classes, {})) == expected);
-  Check(std::get<FamilyTreeError>(CollectRecordEntryDeferredCells(&root_family, entry_classes,
-      {sizeof(DeferredCellInitialization) * expected.size() - 1})) == FamilyTreeError::kResourceLimit);
-  Check(std::get<FamilyTreeError>(CollectRecordEntryDeferredCells(&root_family, entry_classes,
-      {SemanticBudget{}.bytes, 0})) == FamilyTreeError::kWorkLimit);
+      CollectRecordEntryDeferredCells(&root_family, entry_classes)) == expected);
+  task.preparation.reset();
+  Check(std::get<FamilyTreeError>(CollectRecordEntryDeferredCells(&root_family, entry_classes)) == FamilyTreeError::kContext);
 }
 }
 int main(int argc,char** argv) {

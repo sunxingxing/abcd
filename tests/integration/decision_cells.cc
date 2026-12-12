@@ -113,7 +113,7 @@ std::uint64_t Run(abc::ProfileId profile, unsigned count, Form form, bool print)
   test::Check(guards == count);
   std::ostringstream output; test::Check(!std::get<PrintedFunction>(PrintFunctionTree(tree, output)).incomplete);
   if (print) std::cout << output.str();
-  return std::get<ConstructedFunction>(built).work + std::get<TreeSemantics>(semantics).work;
+  return evaluation.operations.size();
 }
 }
 int main(int argc, char**) {

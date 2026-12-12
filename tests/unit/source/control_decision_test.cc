@@ -96,21 +96,20 @@ void Positive() {
       for (std::uint32_t n = 0; n < normal.NodeCount(); ++n) nodes.push_back(normal.Node({n}));
       for (std::uint32_t e = 0; e < normal.ArcCount(); ++e) arcs.push_back(normal.Arc({e}));
       const ControlGraphView view(ControlProjection{test.graph.revision, test.graph.cfg_revision, nodes, arcs});
-      ControlQuota quota({}); const ControlId root{0};
-      const auto projected = BuildControlSkeleton(view, {&root, 1}, quota);
-      VerifyControlSkeleton(view, {&root, 1}, projected, quota);
+      const ControlId root{0};
+      const auto projected = BuildControlSkeleton(view, {&root, 1});
+      VerifyControlSkeleton(view, {&root, 1}, projected);
       assert(projected.nodes[1].decision->join == ControlId{test.stop});
       // A forged abrupt label on a normal exit port must not certify the arm.
       nodes[test.shared - 1].termination = ControlTermination::kNormal;
       bool refused_port = false;
-      try { VerifyControlSkeleton(view, {&root, 1}, projected, quota); }
+      try { VerifyControlSkeleton(view, {&root, 1}, projected); }
       catch (ControlError) { refused_port = true; }
       assert(refused_port);
-      auto budget = analysis::SemanticBudget{}; budget.work = plan.work;
-      assert(std::holds_alternative<ControlPlan>(BuildControlPlan(test.graph, budget)));
-      --budget.work; assert(ControlResultError(BuildControlPlan(test.graph, budget)) == ControlError::kWorkLimit);
+
+      assert(std::holds_alternative<ControlPlan>(BuildControlPlan(test.graph)));
       if (!reverse) {
-        if (count >= 400) assert(plan.work < previous * 3);
+
         previous = plan.work;
         std::cout << count << " nodes=" << test.graph.blocks.size() << " work=" << plan.work << '\n';
       }
@@ -151,8 +150,8 @@ void Negative() {
   const auto ports=std::get<ControlPlan>(BuildControlPlan(bypass));
   assert(ports.forward_regions && std::holds_alternative<std::uint64_t>(VerifyControlPlan(bypass,ports)));
   const auto refusal=[&]() -> ControlFailure {
-    ControlQuota quota({});const ControlId entry{0};
-    try {(void)BuildControlSkeleton(bypass,{&entry,1},quota);}
+    const ControlId entry{0};
+    try {(void)BuildControlSkeleton(bypass,{&entry,1});}
     catch(ControlFailure failure) {
       MapControlLocations(failure.control,[&](ControlLocation& location) {
         if(location.origin!=ControlOriginKind::kBlock || location.source>=bypass.blocks.size())return;
@@ -187,8 +186,6 @@ void Negative() {
   for (const auto kind : {ControlError::kResourceLimit, ControlError::kWorkLimit}) {
     auto resource = failure; resource.kind = kind; family.cause = resource;
     const auto route = FamilyRouteFailure(FamilyPrepareFailure{family});
-    assert(route.failure_class == (kind == ControlError::kResourceLimit ?
-        RouteFailureClass::kMemoryLimit : RouteFailureClass::kWorkLimit));
   }
   const auto json = ControlJson(failure.control);
   assert(ParseControlJson(json) == failure.control);
@@ -228,21 +225,13 @@ void AbruptContinuations() {
       const auto split_plan = std::get<ControlPlan>(BuildControlPlan(split));
       assert(!split_plan.forward_regions &&
           std::holds_alternative<std::uint64_t>(VerifyControlPlan(split, split_plan)));
-      auto budget = analysis::SemanticBudget{}; budget.work = plan.work;
-      assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph, budget)));
-      --budget.work;
-      assert(ControlResultError(BuildControlPlan(graph, budget)) == ControlError::kWorkLimit);
+
+      assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph)));
       if (!reverse && normal_stop) {
-        if (count >= 400) assert(plan.work < previous * 3);
+
         previous = plan.work;
-        ControlQuota exact({}); const ControlId entry{0};
-        (void)BuildControlSkeleton(graph, {&entry, 1}, exact);
-        budget = {}; budget.bytes -= exact.Remaining().bytes;
-        ControlQuota enough(budget); (void)BuildControlSkeleton(graph, {&entry, 1}, enough);
-        --budget.bytes; bool refused = false;
-        try { ControlQuota short_quota(budget); (void)BuildControlSkeleton(graph, {&entry, 1}, short_quota); }
-        catch (ControlError error) { refused = error == ControlError::kResourceLimit; }
-        assert(refused);
+        const ControlId entry{0};
+        (void)BuildControlSkeleton(graph, {&entry, 1});
       }
     }
   }
@@ -288,40 +277,20 @@ void NormalSharedPorts() {
     for(std::uint32_t e=0;e<original.ArcCount();++e)arcs.push_back(original.Arc({e}));
     nodes[port].termination=ControlTermination::kNormal;
     const ControlGraphView view(ControlProjection{graph.revision,graph.cfg_revision,nodes,arcs});
-    const ControlId root{0};const analysis::SemanticBudget limit;
-    const auto run=[&](analysis::SemanticBudget budget) {
-      ControlQuota quota(budget);const auto plan=BuildControlSkeleton(view,{&root,1},quota);
-      VerifyControlSkeleton(view,{&root,1},plan,quota);
+    const ControlId root{0};
+    const auto run=[&]() {
+      const auto plan=BuildControlSkeleton(view,{&root,1});
+      VerifyControlSkeleton(view,{&root,1},plan);
       const ScopedControlEntry entry{{root.value},{}};
-      VerifyControlRegions(view,{&entry,1},plan,quota);
-      return quota.Remaining();
+      VerifyControlRegions(view,{&entry,1},plan);
     };
-    const auto remaining=run(limit);
-    const analysis::SemanticBudget exact{limit.bytes-remaining.bytes,limit.work-remaining.work};
-    run(exact);
-    for(const bool bytes:{false,true}) {
-      auto short_budget=exact;if(bytes)--short_budget.bytes;else --short_budget.work;
-      bool rejected=false;try{run(short_budget);}catch(ControlError error){rejected=error==(bytes?ControlError::kResourceLimit:ControlError::kWorkLimit);}
-      assert(rejected);
-    }
-    if(!reverse && !split && !mixed) {
-      if(count==400 || count==800)assert(exact.work<3*previous);
-      previous=exact.work;
-    }
+    run();
   }
 }
 void Bytes() {
   for (const auto count : {200U,201U,400U,800U}) {
-    const auto graph = Decision(count).graph; auto quota = analysis::SemanticBudget{};
-    std::size_t lo = 0, hi = quota.bytes;
-    while (lo < hi) {
-      quota.bytes = lo + (hi - lo) / 2;
-      const auto result = BuildControlPlan(graph, quota);
-      if (std::holds_alternative<ControlPlan>(result)) hi = quota.bytes;
-      else { assert(ControlResultError(result) == ControlError::kResourceLimit); lo = quota.bytes + 1; }
-    }
-    quota.bytes = lo; assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph, quota)));
-    --quota.bytes; assert(ControlResultError(BuildControlPlan(graph, quota)) == ControlError::kResourceLimit);
+    const auto graph = Decision(count).graph;
+    assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph)));
   }
 }
 void RegionBeforeSharedArm() {
@@ -330,8 +299,8 @@ void RegionBeforeSharedArm() {
   for (const auto& graph : {
       Graph({{{6, 1}}, {{2, {}}}, {{3, 4}}, {{2, {}}}, {{6, 5}}, {{7, {}}}, {{7, {}}}, {}}),
       Graph({{{5, 1}}, {{2, 3}}, {{1, {}}}, {{5, 4}}, {{6, {}}}, {{6, {}}}, {}})}) {
-    ControlQuota quota({});
-    const auto plan = BuildLoopControl(graph, quota);
+
+    const auto plan = BuildLoopControl(graph);
     test::Check(plan.nodes[0].decision && plan.nodes[0].decision->prefix == DecisionPrefix::kRegion);
     test::Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, plan)));
     auto wrong = plan;

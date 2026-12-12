@@ -26,8 +26,7 @@ void WritePropertySites(const RecordText& text, const abc::MetadataIndex& index,
   std::vector<analysis::PropertyReceiver> receivers;
   if (frame) {
     auto proof = analysis::ProvePropertyReceivers(body, frame->registers,
-                                                  frame->this_value,
-                                                  {});
+                                                  frame->this_value);
     if (const auto* error = std::get_if<analysis::ReceiverError>(&proof)) {
       out << ",\"receiver_scan_error\":" << static_cast<unsigned>(*error);
     } else

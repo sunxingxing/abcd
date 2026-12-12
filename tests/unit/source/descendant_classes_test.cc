@@ -39,7 +39,7 @@ int main(int argc,char**argv){
   Check(site.has_value());
   FunctionContext context{Take<CreationTreeContext>(CreationTreeContext::Resolve(*file,header,index,lookup,roles,functions,*site,identity))};
   const auto read=[&]{return Take<FileFamily>(ReadFunctionFamily(*file,header,index,lookup,roles,functions,context.Position(),identity,
-      {},nullptr,&context,{},FamilyClassMode::kReject,nullptr,{},nullptr,&classes));};
+      nullptr,&context,{},FamilyClassMode::kReject,nullptr,{},nullptr,&classes));};
   auto source=read();
   std::vector<FamilyCellDemand> demands;
   auto prepared=Take<DescendantClasses>(PrepareDescendantClasses(*file,header,index,lookup,source,false,nullptr,
@@ -52,15 +52,15 @@ int main(int argc,char**argv){
   const auto first=FunctionOwnerId{static_cast<std::uint32_t>(source.members.size())};
   Check(std::holds_alternative<CreatorClassFailure>(VerifyFinishedClassOwners(plan,first)));
   const GlobalScope scope{}; // Explicit empty outer lexical enclosure, not an assumed one.
-  auto tree_input=Take<FamilyTreeInput>(FamilyTreeInput::Prepare(*file,header,index,read(),context,{},nullptr,{},&lookup,
+  auto tree_input=Take<FamilyTreeInput>(FamilyTreeInput::Prepare(*file,header,index,read(),context,nullptr,{},&lookup,
       RecoveryMode::kCompleteOnly,nullptr,nullptr,&scope));
-  auto trees=Take<ConstructedFamily>(std::move(tree_input).Build(*file,header,index,context,{},nullptr,{},&lookup,
+  auto trees=Take<ConstructedFamily>(std::move(tree_input).Build(*file,header,index,context,nullptr,{},&lookup,
       RecoveryMode::kCompleteOnly,nullptr,&scope));
   Check(trees.writes.has_value());
-  Take<FamilyWrites>(VerifyFamilyWrites(index,source,trees,{},&lookup));
+  Take<FamilyWrites>(VerifyFamilyWrites(index,source,trees,&lookup));
   const auto original=source.members[0].classes[0];
   ++source.members[0].classes[0].creation.value;
-  Check(std::holds_alternative<FamilyWriteFailure>(VerifyFamilyWrites(index,source,trees,{},&lookup)));
+  Check(std::holds_alternative<FamilyWriteFailure>(VerifyFamilyWrites(index,source,trees,&lookup)));
   source.members[0].classes[0]=original;
   std::shared_ptr<ClassTree> definition;
   for(auto& node:trees.members[0].tree.expressions)if(auto* c=std::get_if<ClassExpr>(&node.expression))definition=std::const_pointer_cast<ClassTree>(c->definition);
@@ -68,7 +68,7 @@ int main(int argc,char**argv){
   plan.tasks[0].tree=definition;
   Take<CreatorClassCost>(VerifyFinishedClassOwners(plan,first));
   const auto creator=definition->creation.creator;++definition->creation.creator.value;
-  Check(std::holds_alternative<FamilyWriteFailure>(VerifyFamilyWrites(index,source,trees,{},&lookup)));
+  Check(std::holds_alternative<FamilyWriteFailure>(VerifyFamilyWrites(index,source,trees,&lookup)));
   definition->creation.creator=creator;
   const auto pool=definition->creation.creation.literal;++definition->creation.creation.literal.value;
   // Layout identity is checked against original pool references at discovery.
@@ -81,9 +81,9 @@ int main(int argc,char**argv){
   plan.tasks[0].owners=range;
   auto constructor=std::move(definition->constructor);definition->constructor.reset();
   Check(std::holds_alternative<CreatorClassFailure>(VerifyFinishedClassOwners(plan,first)));
-  Check(std::holds_alternative<FamilyWriteFailure>(VerifyFamilyWrites(index,source,trees,{},&lookup)));
+  Check(std::holds_alternative<FamilyWriteFailure>(VerifyFamilyWrites(index,source,trees,&lookup)));
   definition->constructor=std::move(constructor);
-  Take<FamilyWrites>(VerifyFamilyWrites(index,source,trees,{},&lookup));
+  Take<FamilyWrites>(VerifyFamilyWrites(index,source,trees,&lookup));
   const CaptureTree parent{trees.members[0].tree,trees.members[0].flow};
   ++plan.occurrence.member.value;
   Check(std::holds_alternative<CreatorClassFailure>(FinishCreatorClasses(input,plan,nullptr,first,&parent,RecoveryMode::kCompleteOnly)));

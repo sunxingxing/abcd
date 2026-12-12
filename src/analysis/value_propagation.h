@@ -4,9 +4,9 @@
 #ifndef ABCD_ANALYSIS_VALUE_PROPAGATION_H_
 #define ABCD_ANALYSIS_VALUE_PROPAGATION_H_
 
+#include <memory_resource>
 #include <span>
 #include "abcd/analysis/register_value_flow.h"
-#include "idf_scratch.h"
 #include "register_value_rule.h"
 
 namespace abcd::analysis::detail {
@@ -28,34 +28,29 @@ struct ValueNode {
 
 // Shared finite-height solver. Callers validate node/edge indices and build
 // typed transfer rules; this routine never reinterprets bytecode or source.
-template <class Charge>
-void PropagateValues(std::span<const ValueNode> nodes,
+inline void PropagateValues(std::span<const ValueNode> nodes,
                      std::span<const ValueDependency> edges,
                      std::span<ValueKinds> facts, std::span<std::uint8_t> marked,
-                     IdfScratch& memory, Charge&& charge, ValueFlowWork& work) {
+                     std::pmr::memory_resource& memory, ValueFlowWork& work) {
   using Kind = ValueRuleKind;
   const auto count = nodes.size();
   std::pmr::vector<std::size_t> begin(count + 1, 0, &memory);
   std::pmr::vector<std::size_t> cursor(count, 0, &memory);
   for (const auto edge : edges) {
-    charge();
     ++begin[std::size_t(edge.source.value) + 1];
   }
   for (std::size_t i = 1; i < begin.size(); ++i) {
-    charge();
     begin[i] += begin[i - 1];
     cursor[i - 1] = begin[i - 1];
   }
   struct Target { ValueNodeId value; bool exclude_hole; };
   std::pmr::vector<Target> targets(edges.size(), {}, &memory);
   for (const auto edge : edges) {
-    charge();
     targets[cursor[edge.source.value]++] = {edge.target, edge.exclude_hole};
   }
   work.dependencies = edges.size();
   std::pmr::vector<ValueNodeId> pending{&memory};
   for (std::size_t i = 0; i < count; ++i) {
-    charge();
     marked[i] = !facts[i].IsEmpty();
     if (marked[i]) {
       ++work.changes;
@@ -70,14 +65,12 @@ void PropagateValues(std::span<const ValueNode> nodes,
   // once independently; no per-variable CFG scan or interval iteration.
   // Operation nodes have at most two fixed inputs.
   for (std::size_t head = 0; head < pending.size(); ++head) {
-    charge();
     ++work.queue_visits;
     const auto source = pending[head].value;
     const auto incoming = facts[source];
     marked[source] = 0;
     for (std::size_t edge = begin[source];
          edge < begin[std::size_t(source) + 1]; ++edge) {
-      charge();
       ++work.edge_visits;
       const auto target = targets[edge].value.value;
       const auto edge_incoming = targets[edge].exclude_hole ? incoming.WithoutHole() : incoming;

@@ -42,7 +42,7 @@ class CompletionPortScale(unittest.TestCase):
     self.assertLessEqual(row['work'], bound, row)
     rows.append(row)
   for count in (200, 201):
-   run(FIXTURE, 'caught', count, 'control-budget')
+   run(FIXTURE, 'caught', count, 'control-structure')
   for variant in ('registers', 'copies', 'split'):
    row = run(FIXTURE, base['method'], 0, variant)
    self.assertEqual(row['entries'], base['entries'], (variant,row))

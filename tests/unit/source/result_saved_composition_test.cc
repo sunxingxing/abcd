@@ -32,7 +32,6 @@ void CheckPostfixStages(const ValueProgram& graph, const EvaluationPlan& plan, U
   test::Check(conversion && graph.ops[conversion->value].result && increment->result);
   test::Check(plan.operations[update.value].kind == EvaluationKind::kPostfixUpdate);
 
-  TreeCheckBudget budget({});
   const auto& stages = plan.result_saved->stages;
   const auto saved = std::find_if(stages.writes.begin(), stages.writes.end(),
       [&](const auto& write) { return write.producer == update; });
@@ -42,7 +41,7 @@ void CheckPostfixStages(const ValueProgram& graph, const EvaluationPlan& plan, U
   test::Check(std::ranges::any_of(proposal.operands, [&](const auto& operand) {
     return operand.producer == *conversion && operand.placement.kind == EvaluationKind::kInline;
   }));
-  (void)VerifyResultSavedEvaluation(graph, plan, budget);
+  (void)VerifyResultSavedEvaluation(graph, plan);
   const auto call = proposal.roots.front();
   const auto member = MemberProperty(graph, plan, call);
   test::Check(member && MemberReferenceInline(graph, plan, call, *member));
@@ -56,8 +55,7 @@ void CheckPostfixStages(const ValueProgram& graph, const EvaluationPlan& plan, U
   write.commit = *std::get<OpResult>(graph.values[write.value.value].origin).commit;
   bool rejected = false;
   try {
-    TreeCheckBudget check({});
-    VerifyExceptionResultStages(graph, plan, WorkBlockId{0}, stale, check);
+    VerifyExceptionResultStages(graph, plan, WorkBlockId{0}, stale);
   } catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
   test::Check(rejected);
 }
@@ -115,8 +113,8 @@ void Run(abc::ProfileId profile, Variant variant, std::ostream* output) {
   body.tries.push_back(region); body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5, variant == Variant::kCatchRead ? 8 : 7, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
     const auto& value = ssa.Values()[i]; const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
@@ -124,14 +122,13 @@ void Run(abc::ProfileId profile, Variant variant, std::ostream* output) {
       entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
   }
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage,
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage,
       FrameReceiver::kUnknown, ArithmeticSemantics::kSourceNumeric));
   const auto inputs = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, inputs, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
-  auto plan = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject));
+  auto plan = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, IncomingCells::kReject));
   if (postfix) {
     CheckPostfixStages(graph, plan, variant == Variant::kPostfix ? UnaryOperator::kIncrement : UnaryOperator::kDecrement);
     const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
@@ -176,36 +173,30 @@ void Run(abc::ProfileId profile, Variant variant, std::ostream* output) {
     plan.operations = std::move(plan.result_saved->original); plan.result_saved.reset();
   }
   test::Check(std::holds_alternative<CallPlanFailure>(BuildPhasedCallPlan(graph, plan)));
-  TreeCheckBudget stage_budget({});
-  const auto stages = BuildExceptionResultStages(graph, plan, WorkBlockId{0}, stage_budget);
-  TreeCheckBudget budget({}); const auto proposal = PlanResultSavedExpressions(graph, plan, stages, budget);
+  const auto stages = BuildExceptionResultStages(graph, plan, WorkBlockId{0});
+  const auto proposal = PlanResultSavedExpressions(graph, plan, stages);
   const bool accepted = variant != Variant::kForeign && variant != Variant::kOtherHandler;
   test::Check(proposal.roots.size() == (accepted ? 1 : 0));
-  TreeCheckBudget verification({}); VerifyResultSavedExpressions(graph, plan, stages, proposal, verification);
+  VerifyResultSavedExpressions(graph, plan, stages, proposal);
   {
     const PhasedAvailabilityScope availability(graph, {});
     test::Check(PhasedAvailabilityScope::Verified(graph));
-    TreeCheckBudget shared_budget({}), shared_verification({});
-    const auto shared = PlanResultSavedExpressions(graph, plan, stages, shared_budget);
-    VerifyResultSavedExpressions(graph, plan, stages, shared, shared_verification);
+    const auto shared = PlanResultSavedExpressions(graph, plan, stages);
+    VerifyResultSavedExpressions(graph, plan, stages, shared);
     test::Check(shared.roots == proposal.roots && shared.operands.size() == proposal.operands.size());
     for (std::size_t i = 0; i < shared.operands.size(); ++i) {
       test::Check(shared.operands[i].producer == proposal.operands[i].producer &&
           shared.operands[i].placement == proposal.operands[i].placement);
     }
-    test::Check(shared_budget.Work() < budget.Work() &&
-        shared_verification.Work() < verification.Work());
   }
   if (!accepted) return;
   auto projected = plan;
-  TreeCheckBudget application({}); ApplyResultSavedExpressions(graph, projected, stages, proposal, application);
-  TreeCheckBudget borrowed_budget({}), separate_budget({});
+  ApplyResultSavedExpressions(graph, projected, stages, proposal);
   const auto borrowed = IndexExceptionResultStages(
-      graph, projected, WorkBlockId{0}, projected.result_saved->stages, borrowed_budget);
+      graph, projected, WorkBlockId{0}, projected.result_saved->stages);
   const auto separate = IndexExceptionResultStages(
-      graph, projected, WorkBlockId{0}, stages, separate_budget);
+      graph, projected, WorkBlockId{0}, stages);
   test::Check(borrowed.copies == separate.copies && borrowed.saved_slots == separate.saved_slots);
-  test::Check(borrowed_budget.Work() < separate_budget.Work());
   const auto evaluation_check = VerifyPhasedEvaluationPlan(graph, projected);
   if (const auto* failure = std::get_if<EvaluationFailure>(&evaluation_check))
     std::cerr << "projected evaluation " << unsigned(failure->kind) << std::endl;
@@ -260,40 +251,25 @@ void Run(abc::ProfileId profile, Variant variant, std::ostream* output) {
     }
     test::Check(found && std::holds_alternative<TreeFlowError>(VerifyExceptionTreeFlow(graph, context, projected, changed)));
   }
-  const auto variables = PrepareSourceVariables(draft.tree, {}, fresh_flow.original.get());
+  const auto variables = PrepareSourceVariables(draft.tree, fresh_flow.original.get());
   if(const auto* error=std::get_if<TreeStructureError>(&variables))std::cerr << "variables " << unsigned(*error) << std::endl;
   test::Check(std::holds_alternative<SourceVariables>(variables));
   if (output && variant != Variant::kUndefined && variant != Variant::kCatchRead) Print(draft, fresh_flow, *output);
   std::size_t saved = 0;
   for (const auto& operand : proposal.operands) saved += operand.placement.kind == EvaluationKind::kPredicateSnapshot;
   test::Check(saved == 1 && proposal.operands.size() == 3);
-  TreeCheckBudget exact({budget.Bytes(), budget.Work()});
-  (void)PlanResultSavedExpressions(graph, plan, stages, exact);
-  TreeCheckBudget exact_verify({verification.Bytes(), verification.Work()});
-  VerifyResultSavedExpressions(graph, plan, stages, proposal, exact_verify);
-  for (bool verify : {false, true}) for (bool work : {false, true}) {
-    const auto& cost = verify ? verification : budget; bool refused = false;
-    try {
-      TreeCheckBudget short_budget({cost.Bytes() - !work, cost.Work() - work});
-      if (verify) VerifyResultSavedExpressions(graph, plan, stages, proposal, short_budget);
-      else (void)PlanResultSavedExpressions(graph, plan, stages, short_budget);
-    } catch (TreeStructureError error) {
-      refused = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit);
-    } catch (EvaluationError error) {
-      refused = error == (work ? EvaluationError::kWorkLimit : EvaluationError::kResourceLimit);
-    }
-    test::Check(refused);
-  }
+  (void)PlanResultSavedExpressions(graph, plan, stages);
+  VerifyResultSavedExpressions(graph, plan, stages, proposal);
+  for (bool verify : {false, true}) {}
   const auto reject = [&](ResultSavedComposition mutant) {
     bool refused = false;
-    try { TreeCheckBudget check({}); VerifyResultSavedExpressions(graph, plan, stages, mutant, check); }
+    try { VerifyResultSavedExpressions(graph, plan, stages, mutant); }
     catch (EvaluationError) { refused = true; }
     test::Check(refused);
   };
   auto reordered = proposal;
   std::reverse(reordered.operands.begin(), reordered.operands.end());
-  TreeCheckBudget reordered_budget({});
-  VerifyResultSavedExpressions(graph, plan, stages, reordered, reordered_budget);
+  VerifyResultSavedExpressions(graph, plan, stages, reordered);
   auto mutant = proposal; mutant.roots.clear(); reject(mutant);
   mutant = proposal; mutant.operands.push_back(mutant.operands.back()); reject(mutant);
   mutant = proposal;

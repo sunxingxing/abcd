@@ -396,13 +396,9 @@ int main(int argc,char** argv) {
       }
       if(form>=29&&count==0&&!reverse) {
         const auto& plan=std::get<BindingInitializers>(planned);
-        test::Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(fixture.tree,loops,nullish,{plan.allocated_bytes,plan.work})));
-        test::Check(std::get<TreeStructureError>(PlanBindingInitializers(fixture.tree,loops,nullish,{plan.allocated_bytes-1,plan.work}))==TreeStructureError::kResourceLimit);
-        test::Check(std::get<TreeStructureError>(PlanBindingInitializers(fixture.tree,loops,nullish,{plan.allocated_bytes,plan.work-1}))==TreeStructureError::kWorkLimit);
       }
-      if(!reverse&&count==400)small=std::get<BindingInitializers>(planned).work;
-      if(!reverse&&count==800)large=std::get<BindingInitializers>(planned).work;
-      test::Check(std::get<TreeStructureError>(PlanBindingInitializers(fixture.tree,loops,nullish,{0}))==TreeStructureError::kResourceLimit);
+      if(!reverse&&count==400)small=std::get<BindingInitializers>(planned).statements.size();
+      if(!reverse&&count==800)large=std::get<BindingInitializers>(planned).statements.size();
       const auto printed=PrintFunctionTree(fixture.tree,output);
       test::Check(std::holds_alternative<PrintedFunction>(printed));
       test::CheckProjectedRanges(fixture.tree,std::get<BindingInitializers>(planned),std::get<PrintedFunction>(printed),output.str().size());

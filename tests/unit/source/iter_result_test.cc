@@ -99,8 +99,8 @@ void Run(abc::ProfileId profile, bool phased, std::uint32_t count, bool computed
   std::optional<PhasedValueInput> input;
   if (phased) {
     phases = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-    IdfQuota work{kDefaultSemanticWork};
-    ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(*phases, frame.registers, work));
+
+    ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(*phases, frame.registers));
     std::vector<EntryValueFact> entries;
     for (std::size_t i = 0; i < ssa->Values().size(); ++i) {
       const auto& value = ssa->Values()[i];
@@ -109,8 +109,7 @@ void Run(abc::ProfileId profile, bool phased, std::uint32_t count, bool computed
         entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
     }
     env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(*phases));
-    domains = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(*phases, *ssa, entries,
-        work, {}, PendingExceptionValues::kLanguage));
+    domains = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(*phases, *ssa, entries, PendingExceptionValues::kLanguage));
     proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(*phases, *ssa, *env, *domains));
     input.emplace(PhasedValueInput{*phases, *ssa, *env, *domains, *proof, frame});
     graph = std::get<ValueProgram>(ImportPhasedValues(*input));
@@ -192,7 +191,7 @@ void Run(abc::ProfileId profile, bool phased, std::uint32_t count, bool computed
     regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, *input));
     exception_control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, *input, *regions));
     context.emplace(ExceptionTreeInput{body, *input, *regions, *exception_control});
-    const auto built = BuildExceptionFunctionDraft(graph, *context, evaluation, syntax, resolved, {});
+    const auto built = BuildExceptionFunctionDraft(graph, *context, evaluation, syntax, resolved);
     if (composition == Composition::kShared) { check_missing_key(built); return; }
     test::Check(std::holds_alternative<ExceptionFunctionDraft>(built));
     tree = std::get<ExceptionFunctionDraft>(built).tree;
@@ -204,7 +203,7 @@ void Run(abc::ProfileId profile, bool phased, std::uint32_t count, bool computed
     tree = std::get<ConstructedFunction>(built).tree;
   }
   const auto verify = [&](const FunctionTree& candidate) {
-    return phased ? VerifyExceptionTreeSemantics(graph, *context, evaluation, candidate, resolved, {})
+    return phased ? VerifyExceptionTreeSemantics(graph, *context, evaluation, candidate, resolved)
         : VerifyTreeSemantics(graph, *control, evaluation, candidate, resolved);
   };
   const auto semantics = verify(tree);
@@ -240,7 +239,7 @@ void Run(abc::ProfileId profile, bool phased, std::uint32_t count, bool computed
     }
   }
   std::ostringstream output;
-  test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, {}, {}, nullptr, original.get())));
+  test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, nullptr, original.get())));
   if (boolean) test::Check(output.str().find("=== true") == std::string::npos);
   if (print) std::cout << output.str();
 }

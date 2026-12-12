@@ -160,11 +160,11 @@ int main(int argc, char** argv) {
     }
     const auto flow_owner =
         std::make_shared<ExceptionFlow>(Take<ExceptionFlow>(BuildExceptionFlow(
-            body, header.profile, frame.registers, {}, {}, &frame)));
+            body, header.profile, frame.registers, {}, &frame)));
     const auto& flow = *flow_owner;
-    IdfQuota work{kDefaultSemanticWork};
+
     const auto ssa_owner = std::make_shared<ExceptionSsa>(
-        Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work)));
+        Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers)));
     const auto& ssa = *ssa_owner;
     std::vector<EntryValueFact> entries;
     for (std::uint32_t v = 0; v < ssa.Values().size(); ++v)
@@ -175,7 +175,7 @@ int main(int argc, char** argv) {
           entries.push_back({{v}, ValueKinds::Language()});
     const auto env = Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
     auto locals = Take<ExceptionLocals>(
-        ProveExceptionLocals(flow, env, {}, {}, ClosureWrites::kLanguage));
+        ProveExceptionLocals(flow, env, {}, ClosureWrites::kLanguage));
     const auto captures =
         Take<ExceptionCaptures>(PlanExceptionCaptures(flow, env));
     const auto modules =
@@ -184,12 +184,12 @@ int main(int argc, char** argv) {
     loads.insert(loads.end(), captures.loads.begin(), captures.loads.end());
     loads.insert(loads.end(), modules.loads.begin(), modules.loads.end());
     const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(
-        flow, ssa, entries, work, {}, PendingExceptionValues::kLanguage, loads,
+        flow, ssa, entries, PendingExceptionValues::kLanguage, loads,
         {}, CallResultValues::kLanguage, FrameReceiver::kUnknown,
         kSourceArithmetic, ExceptionThrowRefinement::kGuardedCatchPayload,
         GlobalReadValues::kUnknown, flow_owner, ssa_owner));
     const auto proof = Take<ExceptionInputProof>(
-        VerifyExceptionInputs(flow, ssa, env, values, kDefaultSemanticWork,
+        VerifyExceptionInputs(flow, ssa, env, values,
                               nullptr, ExceptionInputDomain::kHoleTransport));
     const PhasedValueInput input{flow, ssa, env, values, proof, frame};
     const auto graph = Take<ValueProgram>(ImportPhasedValues(input));
@@ -205,11 +205,11 @@ int main(int argc, char** argv) {
         VerifyProtocolRegionOwnership(body, header.profile, graph, input, plan,
                                       keys, scan, std::move(summary)));
     auto legacy = Take<ExceptionControl>(
-        BuildExceptionControl(body, graph, input, plan, {}, &owner));
+        BuildExceptionControl(body, graph, input, plan, &owner));
     const ForOfEvaluationInput old_input{body,   input, plan,
                                          legacy, owner, kSourceContract};
     auto old_evaluation = Take<EvaluationPlan>(BuildPhasedEvaluationPlan(
-        graph, {}, IncomingCells::kConditional, {}, {}, {}, {},
+        graph, IncomingCells::kConditional, {}, {}, {}, {},
         ClosureWrites::kLanguage, {}, {}, &old_input));
     auto constants = Take<TreeConstants>(
         ResolveTreeConstants(*file, header, index, method.offset, graph));
@@ -248,7 +248,7 @@ int main(int argc, char** argv) {
       orphan.expressions.push_back({TreeLiteral{UndefinedLiteral{}}, anchor});
       TreeSemanticFailure negative;
       Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(
-          graph, before, old_evaluation, orphan, constants.View(), {}, TreeControlCheck::kFresh, &negative)));
+          graph, before, old_evaluation, orphan, constants.View(), TreeControlCheck::kFresh, &negative)));
       Check(negative.census && negative.census->kind == TreeCensusError::kOrphanExpression &&
             negative.census->expression == extra && negative.census->operation == op);
       const auto refused = Take<ForOfPlacementFailure>(
@@ -284,10 +284,8 @@ int main(int argc, char** argv) {
     Check(!ParseTreeFailure(json));
     auto derived = Take<IteratorContinuationProof>(ProveIteratorContinuations(
         body, graph, input, plan, owner, legacy, census));
-    const auto verify = [&](const IteratorContinuationProof& p,
-                            SemanticBudget budget = SemanticBudget{}) {
-      return VerifyIteratorContinuations(body, graph, input, plan, owner, p,
-                                         budget);
+    const auto verify = [&](const IteratorContinuationProof& p) {
+      return VerifyIteratorContinuations(body, graph, input, plan, owner, p);
     };
     Take<std::uint64_t>(verify(derived));
     auto changed = derived;
@@ -338,12 +336,6 @@ int main(int argc, char** argv) {
               ProveIteratorContinuations(body, graph, input, plan, owner,
                                          legacy, unrelated))
               .kind == ForOfPlacementError::kActivation);
-    Check(std::get<ForOfPlacementFailure>(
-              verify(derived, {0, kDefaultSemanticWork}))
-              .kind == ForOfPlacementError::kResourceLimit);
-    Check(std::get<ForOfPlacementFailure>(
-              verify(derived, {SemanticBudget{}.bytes, 0}))
-              .kind == ForOfPlacementError::kWorkLimit);
     auto external = graph;
     const auto original_source =
         external.edges[derived.continuations.front().edge.value].source;
@@ -354,13 +346,13 @@ int main(int argc, char** argv) {
     const auto shared =
         std::make_shared<const IteratorContinuationProof>(derived);
     auto control = Take<ExceptionControl>(
-        BuildExceptionControl(body, graph, input, plan, {}, &owner, shared));
+        BuildExceptionControl(body, graph, input, plan, &owner, shared));
     Take<std::uint64_t>(
-        VerifyExceptionControl(body, graph, input, plan, control, {}, &owner));
+        VerifyExceptionControl(body, graph, input, plan, control, &owner));
     const ForOfEvaluationInput selected{body,    input, plan,
                                         control, owner, kSourceContract};
     auto evaluation = Take<EvaluationPlan>(BuildPhasedEvaluationPlan(
-        graph, {}, IncomingCells::kConditional, {}, {}, {}, {},
+        graph, IncomingCells::kConditional, {}, {}, {}, {},
         ClosureWrites::kLanguage, {}, {}, &selected));
     const ExceptionTreeInput after{body, input, plan, control, selected};
     auto draft = Take<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(
@@ -410,7 +402,7 @@ int main(int argc, char** argv) {
                                   orphan.statements[orphan.body.value].origin});
     Check(
         std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(
-            graph, after, evaluation, orphan, constants.View(), {},
+            graph, after, evaluation, orphan, constants.View(),
             TreeControlCheck::kFresh, &negative)));
     Check(negative.census &&
           negative.census->kind == TreeCensusError::kOrphanExpression &&

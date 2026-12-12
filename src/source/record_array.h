@@ -23,18 +23,15 @@ using BufferedArrayResult =
     std::variant<BufferedArray, BufferedArrayError, abc::MetadataError,
                  abc::LiteralFailure>;
 
-// Reads only primitive dense buffers. The caller owns the returned storage;
-// decoding scratch and retained elements share one byte budget.
+// Reads only primitive dense buffers.
 [[nodiscard]] BufferedArrayResult ReadBufferedArray(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
-    const analysis::BufferedArrayCreation& creation, std::size_t bytes,
-    abc::StringBudget strings);
+    const analysis::BufferedArrayCreation& creation);
 [[nodiscard]] BufferedArrayResult ReadBufferedArray(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
-    const abc::DecodedInstruction& instruction, std::size_t bytes,
-    abc::StringBudget strings);
+    const abc::DecodedInstruction& instruction);
 }  // namespace abcd::source
 
 #endif  // ABCD_SOURCE_RECORD_ARRAY_H_

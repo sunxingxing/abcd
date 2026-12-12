@@ -14,14 +14,10 @@ namespace abcd::analysis {
 // the pinned ModuleSlot wire type; inserts share all unchanged trie branches.
 class ModuleSlotSet {
  public:
-  // One bounded root-to-leaf path, including the leaf. Admission callers charge
-  // this for lookup/insertion work independently of the number of stored slots.
-  static constexpr unsigned kPathWork =
-      std::numeric_limits<decltype(analysis::ModuleSlot::value)>::digits + 1;
   bool Contains(analysis::ModuleSlot slot) const;
   bool Empty() const { return !root_; }
   bool Same(const ModuleSlotSet& other) const { return root_ == other.root_; }
-  ModuleSlotSet With(analysis::ModuleSlot slot, std::size_t& bytes) const;
+  ModuleSlotSet With(analysis::ModuleSlot slot) const;
 
  private:
   struct Node;

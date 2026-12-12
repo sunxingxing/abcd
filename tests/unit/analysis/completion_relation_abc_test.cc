@@ -100,8 +100,8 @@ int main(int argc,char** argv) {
     if(method.offset.value!=423 && method.offset.value!=451) continue;
     const auto body=std::get<abc::MethodBody>(abc::DecodeMethodBody(*file,header.profile,*method.code));
     const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(method.code->registers,method.code->arguments,{}));
-    const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,header.profile,frame.registers,{}, {}, &frame));
-    IdfQuota quota{kDefaultSemanticWork};const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,quota));
+    const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,header.profile,frame.registers, {}, &frame));
+    const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
     const Original original{body,flow,ssa};
     if(method.offset.value==451) {
       const auto thrown=ssa.Reads(original.Node(72,ExceptionPhase::kBefore))[0].value;

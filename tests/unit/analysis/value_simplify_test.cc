@@ -49,13 +49,13 @@ void ChainsAndRevision() {
   constexpr std::array<std::uint32_t, 4> kChainLengths{1, 200, 201, 4096};
   for (const auto length : kChainLengths) {
     auto graph = CopyChain(length);
-    Check(!VerifyValueUses(graph, graph.uses.size()));
+    Check(!VerifyValueUses(graph));
     auto result = SimplifyValues(graph, IrRevision{0});
     const auto* stats = std::get_if<ValueSimplifyStats>(&result);
     Check(stats && stats->removed_ops == length && stats->replaced_uses == length);
     Check(graph.revision == IrRevision{1} && graph.cfg_revision == CfgRevision{0});
     Check(std::get<ValueId>(graph.uses[length].operand) == ValueId{0});
-    Check(!VerifyValueUses(graph, graph.uses.size()));
+    Check(!VerifyValueUses(graph));
     result = SimplifyValues(graph, IrRevision{0});
     Check(std::get<ValueSimplifyError>(result) == ValueSimplifyError::kStaleRevision);
     result = SimplifyValues(graph, IrRevision{1});
@@ -148,7 +148,7 @@ void PhiLiteralOccurrences() {
   for (const auto count : {1U, 200U, 201U, 400U, 800U})
     for (const auto& literal : literals) {
       auto graph = SharedPhiLiterals(count, literal);
-      Check(!VerifyValueUses(graph, graph.uses.size()));
+      Check(!VerifyValueUses(graph));
       const auto result = MaterializePhiLiterals(graph, graph.revision);
       const auto* stats = std::get_if<ValueSimplifyStats>(&result);
       Check(stats && stats->specialized_edges == 2 && graph.blocks.size() == 6);
@@ -186,11 +186,6 @@ void PhiLiteralOccurrences() {
   }
   auto before = SharedPhiLiterals(201, IntegerLiteral{7});
   auto limited = before;
-  SemanticBudget budget;
-  budget.work = 1;
-  Check(std::get<ValueSimplifyError>(
-            MaterializePhiLiterals(limited, limited.revision, budget)) ==
-        ValueSimplifyError::kWorkLimit);
   Check(limited.blocks.size() == before.blocks.size() &&
         limited.revision == before.revision);
 }
@@ -214,33 +209,15 @@ void EquivalentPhiEquations() {
     Check(stats && stats->removed_phis == count - 2);
     Check(graph.values[first.value].life == ValueLife::kLive);
     Check(graph.values[last.value].life == ValueLife::kLive);
-    Check(!VerifyValueUses(graph, graph.uses.size()));
+    Check(!VerifyValueUses(graph));
   }
 }
 
-void PhiLiteralBudgets() {
-  std::uint64_t previous = 0;
+void PhiLiteralScaling() {
   for (const auto count : {200U, 201U, 400U, 800U}) {
     const auto before = SharedPhiLiterals(count, IntegerLiteral{7});
-    std::uint64_t low = 0, high = SemanticBudget{}.work;
-    while (low < high) {
-      auto graph = before; SemanticBudget budget; budget.work = low + (high-low)/2;
-      const auto result = MaterializePhiLiterals(graph, graph.revision, budget);
-      if (std::holds_alternative<ValueSimplifyStats>(result)) high = budget.work;
-      else {
-        Check(std::get<ValueSimplifyError>(result) == ValueSimplifyError::kWorkLimit);
-        Check(graph.blocks.size() == before.blocks.size() && graph.revision == before.revision);
-        low = budget.work + 1;
-      }
-    }
-    Check(low && (!previous || low < 3*previous)); previous = low;
-    auto graph = before; SemanticBudget exact; exact.work = low;
-    Check(std::holds_alternative<ValueSimplifyStats>(MaterializePhiLiterals(graph, graph.revision, exact)));
-    graph = before; --exact.work;
-    Check(std::get<ValueSimplifyError>(MaterializePhiLiterals(graph, graph.revision, exact)) == ValueSimplifyError::kWorkLimit);
-    graph = before; SemanticBudget empty; empty.bytes=0;
-    Check(std::get<ValueSimplifyError>(MaterializePhiLiterals(graph, graph.revision, empty)) == ValueSimplifyError::kResourceLimit);
-    Check(graph.blocks.size()==before.blocks.size() && graph.revision==before.revision);
+    auto graph = before;
+    Check(std::holds_alternative<ValueSimplifyStats>(MaterializePhiLiterals(graph, graph.revision)));
   }
 }
 
@@ -280,7 +257,7 @@ void LiteralRoots() {
       if constexpr (std::is_same_v<T, SpecialValue>) Check(actual == expected);
       else Check(actual.value == expected.value);
     }, literal);
-    Check(!VerifyValueUses(after, after.uses.size()));
+    Check(!VerifyValueUses(after));
     after.revision = before.revision;
     std::vector<ValueId> roots(length + 1, ValueId{1}); roots[0] = {0};
     Check(std::holds_alternative<ValueRewriteProof>(VerifyValueRewrite(before, after, roots)));
@@ -304,18 +281,10 @@ void FailureRollback() {
     Check(graph.revision == IrRevision{0});
     Check(std::get<ValueId>(graph.uses[kLength].operand) == original);
     for (const auto& op : graph.ops) Check(op.life == ValueLife::kLive);
-    Check(!VerifyValueUses(graph, graph.uses.size()));
+    Check(!VerifyValueUses(graph));
   };
-  auto result = SimplifyValues(graph, IrRevision{0}, {0, kDefaultSemanticWork});
-  Check(std::get<ValueSimplifyError>(result) == ValueSimplifyError::kResourceLimit);
-  check_original();
-  SemanticBudget budget;
-  budget.work = 0;
-  result = SimplifyValues(graph, IrRevision{0}, budget);
-  Check(std::get<ValueSimplifyError>(result) == ValueSimplifyError::kWorkLimit);
-  check_original();
   graph.revision.value = std::numeric_limits<std::uint64_t>::max();
-  result = SimplifyValues(graph, graph.revision);
+  auto result = SimplifyValues(graph, graph.revision);
   Check(std::get<ValueSimplifyError>(result) == ValueSimplifyError::kRevisionLimit);
   graph.revision.value = 0;
   check_original();
@@ -353,7 +322,7 @@ void KeepObservable() {
   Check(graph.ops[1].life == ValueLife::kLive);
   Check(graph.origins[1].disposition == OriginDisposition::kRetained);
   Check(graph.exceptional_exits.size() == 1);
-  Check(!VerifyValueUses(graph, graph.uses.size()));
+  Check(!VerifyValueUses(graph));
 }
 
 void DeadPhiCycle() {
@@ -371,14 +340,14 @@ void DeadPhiCycle() {
       ValueId{1}, MethodEntryKey{}, {}, {}, {}});
   graph.uses.push_back({ValueId{0}, OperandRole::kPhiInput, ReadPurpose::kOperand,
       ValueId{0}, EdgeId{0}, {}, {}, {}});
-  Check(!VerifyValueUses(graph, graph.uses.size()));
+  Check(!VerifyValueUses(graph));
   const auto result = SimplifyValues(graph, IrRevision{0});
   const auto* stats = std::get_if<ValueSimplifyStats>(&result);
   Check(stats && stats->removed_phis == 1 && stats->removed_ops == 0);
   Check(graph.values[0].life == ValueLife::kRemoved);
   Check(graph.values[1].life == ValueLife::kLive);
   Check(graph.ops[0].life == ValueLife::kLive);
-  Check(!VerifyValueUses(graph, graph.uses.size()));
+  Check(!VerifyValueUses(graph));
 }
 
 void RewriteCertificate() {
@@ -413,7 +382,7 @@ void RewriteCertificate() {
 int main() {
   EquivalentPhiEquations();
   PhiLiteralOccurrences();
-  PhiLiteralBudgets();
+  PhiLiteralScaling();
   JumpCycles();
   LiteralRoots();
   ChainsAndRevision();

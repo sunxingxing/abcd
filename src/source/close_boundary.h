@@ -14,16 +14,13 @@ struct CloseBodyIndex;
 class CloseBoundaryGraph {
  public:
   CloseBoundaryGraph(const abc::MethodBody&, abc::ProfileId, const analysis::ExceptionFlow&,
-      std::uint64_t frame, analysis::CompletionReplay, const DerivedClose&, analysis::SemanticBudget);
+      std::uint64_t frame, analysis::CompletionReplay, const DerivedClose&);
   bool Matches(const abc::MethodBody&, abc::ProfileId, const analysis::ExceptionFlow&,
       std::uint64_t frame, analysis::CompletionReplay) const;
   std::span<const analysis::RawEventNode> Nodes() const { return raw_.Nodes(); }
   std::span<const std::uint32_t> FlowToRaw() const { return flow_raw_; }
   std::span<const std::optional<analysis::ExceptionNodeId>> RawToFlow() const { return raw_flow_; }
   const std::pmr::vector<bool>& Reachable() const { return reachable_; }
-  std::size_t Bytes() const { return admitted_bytes_ - arena_.Available(); }
-  std::size_t Peak() const { return arena_.Peak(); }
-  std::uint64_t Work() const { return arena_.Work(); }
 
  private:
   const abc::MethodBody& body_;
@@ -31,7 +28,6 @@ class CloseBoundaryGraph {
   const analysis::ExceptionFlow& flow_;
   std::uint64_t frame_;
   analysis::CompletionReplay replay_;
-  std::size_t admitted_bytes_;
   analysis::RawEventArena arena_;
   analysis::RawEventGraph raw_;
   std::pmr::vector<std::uint32_t> flow_raw_;
@@ -43,7 +39,7 @@ class CloseBoundaryGraph {
 [[nodiscard]] std::variant<CloseBoundaryProof, CloseCompletionFailure> ProveCloseBoundary(
     const abc::MethodBody&, abc::ProfileId, const analysis::ExceptionFlow&, std::uint64_t frame,
     const ExceptionPlan&, const IteratorProtocolScan&, const DerivedClose&,
-    const CloseCompletionRegion&, analysis::SemanticBudget, bool reverse,
+    const CloseCompletionRegion&, bool reverse,
     const CloseBodyIndex* index = nullptr, const CloseBoundaryGraph* = nullptr);
 }
 #endif

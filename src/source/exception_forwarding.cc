@@ -1,10 +1,11 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "exception_forwarding.h"
 #include "close_completion.h"
 #include "completion_ports.h"
-#include "for_in_quota.h"
+#include "for_in_checks.h"
 #include "../analysis/value_phi.h"
 #include <algorithm>
 #include <new>
@@ -29,14 +30,13 @@ void IndexCloseCatchStorage(const ValueProgram& graph, const ExceptionPlan& plan
     const CloseCompletionSummary& summary, std::span<const ExceptionNode> original_nodes,
     std::span<const std::uint8_t> entered,
     std::span<const std::uint8_t> varying, std::span<std::uint8_t> terminal,
-    detail::ForInQuota& quota) {
+    detail::ForInChecks& quota) {
   std::pmr::vector<ExceptionNodeId> nodes(&quota.memory);
   for (std::uint32_t b = 0; b < terminal.size(); ++b) {
-    quota.Step();
     if (terminal[b] && varying[b]) nodes.push_back(graph.phases[b].input);
   }
   if (nodes.empty()) return;
-  const auto less = [&](auto a, auto b) { quota.Step(); return a < b; };
+  const auto less = [&](auto a, auto b) { return a < b; };
   std::sort(nodes.begin(), nodes.end(), less);
   const auto external_catch = [&](const PendingCompletion& pending) {
     if (pending.kind != PendingCompletionKind::kThrow) return false;
@@ -46,7 +46,6 @@ void IndexCloseCatchStorage(const ValueProgram& graph, const ExceptionPlan& plan
   const auto mark_entered = [&](auto& catchers, bool needs_varying_input) {
     std::sort(catchers.begin(), catchers.end(), less);
     for (std::uint32_t i = 0; i < entered.size(); ++i) {
-      quota.Step();
       if (!entered[i] || !plan.regions[i].binding) continue;
       const auto block = plan.regions[i].binding->block;
       if ((!needs_varying_input || varying[block.value]) &&
@@ -60,7 +59,6 @@ void IndexCloseCatchStorage(const ValueProgram& graph, const ExceptionPlan& plan
     // to construct the phased graph. A normal arc does not enter a Catch.
     std::pmr::vector<ExceptionNodeId> catchers(&quota.memory);
     for (const auto& entry : summary.entries) {
-      quota.Step();
       if (!external_catch(entry.pending)) continue;
       const auto edge = entry.source;
       quota.Require(edge.source.value < original_nodes.size(), ForInError::kCatchState);
@@ -74,15 +72,13 @@ void IndexCloseCatchStorage(const ValueProgram& graph, const ExceptionPlan& plan
   }
   const auto& ports = *summary.completion_ports;
   std::pmr::vector<std::uint8_t> demand(ports.qualified.size(), 0, &quota.memory);
-  quota.Step(demand.size());
   for (auto i = ports.order.rbegin(); i != ports.order.rend(); ++i) {
-    quota.Step(); const auto& state = ports.qualified[*i];
+    const auto& state = ports.qualified[*i];
     if (const auto* block = std::get_if<WorkBlockId>(&state.position); block && terminal[block->value]) {
       demand[*i] = varying[block->value];
       continue;
     }
     for (const auto& arc : std::span{ports.transitions}.subspan(state.first, state.count)) {
-      quota.Step();
       if (arc.next) demand[*i] |= demand[*arc.next];
       else if (const auto exit = arc.CloseExit()) demand[*i] |= external_catch(ports.exits[*exit].original.pending);
       else if (const auto* edge = std::get_if<CompletionEdge>(&arc.origin)) {
@@ -91,7 +87,6 @@ void IndexCloseCatchStorage(const ValueProgram& graph, const ExceptionPlan& plan
         quota.Require(block && graph.phases[block->value].input == edge->source, ForInError::kCatchState);
         const auto& source = graph.blocks[block->value];
         for (const auto& raw : std::span{graph.edges}.subspan(source.first_edge.value, source.edge_count)) {
-          quota.Step();
           if (raw.successor == edge->successor && raw.kind == FlowEdgeKind::kException)
             demand[*i] |= terminal[raw.target.value] && varying[raw.target.value];
         }
@@ -100,7 +95,6 @@ void IndexCloseCatchStorage(const ValueProgram& graph, const ExceptionPlan& plan
   }
   nodes.clear();
   for (std::size_t i = 0; i < ports.entries.size(); ++i) {
-    quota.Step();
     if (ports.roots[i] && demand[*ports.roots[i]] && ports.entries[i].catcher)
       nodes.push_back(*ports.entries[i].catcher);
   }
@@ -115,18 +109,17 @@ std::optional<ForwardedException> ExceptionForwarding::ForCatch(
   return {};
 }
 std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
-    const ValueProgram& graph, SemanticBudget budget, std::span<const ValueId> canonical,
+    const ValueProgram& graph, std::span<const ValueId> canonical,
     ForwardingFrames frames, ForwardingReturns returns) {
-  detail::ForInQuota quota{budget};
+  detail::ForInChecks quota;
   try {
     std::optional<ValueIdentities> owned;
     if (canonical.empty()) {
-      auto indexed = AnalyzeValueIdentities(graph, quota.Remaining());
+      auto indexed = AnalyzeValueIdentities(graph);
       if (const auto* error = std::get_if<ValueSimplifyError>(&indexed))
         quota.Fail(*error == ValueSimplifyError::kWorkLimit ? ForInError::kWorkLimit :
             *error == ValueSimplifyError::kResourceLimit ? ForInError::kResourceLimit : ForInError::kIdentity);
       owned.emplace(std::get<ValueIdentities>(std::move(indexed)));
-      quota.memory.Retain(owned->allocated_bytes); quota.Step(owned->work);
       canonical = owned->canonical;
     }
     quota.Require(canonical.size() == graph.values.size(), ForInError::kIdentity);
@@ -147,7 +140,7 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
     const bool count_frames = frames == ForwardingFrames::kCountPops;
     std::pmr::vector<Pops> pops(&quota.memory);
     if (count_frames) {
-      quota.Array(result.frame_pops, count);
+      result.frame_pops.resize(count);
       pops.resize(count);
     }
     const auto finish_pops = [&](std::uint32_t block) {
@@ -163,25 +156,25 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
     std::pmr::vector<std::uint8_t> possible(count, 1, &quota.memory), terminal(count, 0, &quota.memory);
     queue.reserve(count);
     for (const auto& exit : graph.exceptional_exits) {
-      quota.Step(); quota.Require(exit.op.value < exits.size() && !exits[exit.op.value]);
+      quota.Require(exit.op.value < exits.size() && !exits[exit.op.value]);
       exits[exit.op.value] = exit;
     }
     for (const auto& edge : graph.edges) {
-      quota.Step(); quota.Require(edge.source.value < count && edge.target.value < count);
+      quota.Require(edge.source.value < count && edge.target.value < count);
       if (edge.kind == FlowEdgeKind::kException) continue;
       ++pending[edge.source.value]; ++offsets[edge.target.value + 1];
     }
-    for (std::size_t b = 1; b < offsets.size(); ++b) { quota.Step(); offsets[b] += offsets[b - 1]; }
+    for (std::size_t b = 1; b < offsets.size(); ++b) { offsets[b] += offsets[b - 1]; }
     auto cursor = std::pmr::vector<std::uint32_t>{offsets, &quota.memory};
     for (const auto& edge : graph.edges) {
-      quota.Step(); if (edge.kind != FlowEdgeKind::kException) predecessors[cursor[edge.target.value]++] = edge.source;
+      if (edge.kind != FlowEdgeKind::kException) predecessors[cursor[edge.target.value]++] = edge.source;
     }
     std::size_t receiver_checks = 0;
     for (std::uint32_t b = 0; b < count; ++b) {
-      quota.Step(); const auto& block = graph.blocks[b];
+      const auto& block = graph.blocks[b];
       quota.Require(block.first_op.value <= graph.ops.size() && block.op_count <= graph.ops.size() - block.first_op.value);
       for (std::uint32_t n = 0; n < block.op_count; ++n) {
-        quota.Step(); const OpId id{block.first_op.value + n}; const auto& op = graph.ops[id.value];
+        const OpId id{block.first_op.value + n}; const auto& op = graph.ops[id.value];
         if (op.life == ValueLife::kRemoved) continue;
         receiver_checks += track_returns && std::holds_alternative<ValueSuperCheck>(op.operation);
         if (const auto* thrown=std::get_if<ValueThrow>(&op.operation);thrown&&thrown->kind==ThrowKind::kValue) {
@@ -213,9 +206,9 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
     // Reverse Kahn: a cycle never acquires a terminating summary. No repeated
     // handler walks; each ordinary arc participates once, including joins.
     for (std::size_t at = 0; at < queue.size(); ++at) {
-      quota.Step(); const auto b = queue[at].value;
+      const auto b = queue[at].value;
       for (auto p = offsets[b]; p < offsets[b + 1]; ++p) {
-        quota.Step(); const auto pred = predecessors[p].value;
+        const auto pred = predecessors[p].value;
         if (terminal[pred]) continue;
         quota.Require(pending[pred] != 0);
         if (track_returns && returned[b]) {
@@ -241,7 +234,6 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
       }
     }
     for (std::size_t b = 0; b < count; ++b) {
-      quota.Step();
       if (pending[b] && !terminal[b]) {
         result.blocks[b].reset();
         if (track_returns) returned[b].reset();
@@ -252,10 +244,8 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
       // exception edges. A return shared with a bypass does not belong to
       // the guard. Reuse the completed successor census for the counts.
       std::fill(pending.begin(), pending.end(), 0);
-      quota.Step(count);
       if (!returned.empty() && returned[0]) ++pending[graph.ops[returned[0]->value].block.value];
       for (const auto& edge : graph.edges) {
-        quota.Step();
         if (graph.phases[edge.source.value].reachability != PhaseReachability::kReachable) continue;
         const auto completion = returned[edge.target.value];
         if (completion && (completion != returned[edge.source.value] || edge.kind == FlowEdgeKind::kException))
@@ -270,7 +260,6 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
       };
       quota.Reserve(result.receiver_returns, receiver_checks);
       for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-        quota.Step();
         const auto& guard = graph.ops[i];
         const auto* check = std::get_if<ValueSuperCheck>(&guard.operation);
         if (guard.life != ValueLife::kLive || !check || check->kind != SuperCheckKind::kRequireInitialized ||
@@ -279,7 +268,6 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
         if (!value) continue;
         const auto& block = graph.blocks[guard.block.value];
         for (const auto& edge : std::span{graph.edges}.subspan(block.first_edge.value, block.edge_count)) {
-          quota.Step();
           if (edge.kind == FlowEdgeKind::kException) continue;
           if (const auto completion = returned[edge.target.value]) {
             const auto& ret = graph.ops[completion->value];
@@ -289,7 +277,6 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
         }
       }
     }
-    result.allocated_bytes = quota.memory.Peak(); result.work = quota.initial - quota.remaining;
     return result;
   } catch (ForInFailure failure) { return failure;
   } catch (const std::bad_alloc&) { quota.witness.kind = ForInError::kResourceLimit; return quota.witness;
@@ -298,10 +285,10 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
 std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     const ValueProgram& g,const ExceptionPlan& plan,std::span<const ExceptionNode> original_nodes,
     std::span<const std::uint8_t> owned,
-    std::span<const std::uint8_t> close,SemanticBudget budget,std::span<const std::uint8_t> retained,
+    std::span<const std::uint8_t> close,std::span<const std::uint8_t> retained,
     std::span<const std::uint8_t> entered, std::span<const TryId> loop_bodies,
     const CloseCompletionSummary* verified_closes) {
-  detail::ForInQuota q(budget);
+  detail::ForInChecks q;
   try {
     q.Require(owned.size()==plan.regions.size() && close.size()==g.blocks.size());
     q.Require(retained.empty() || retained.size()==plan.regions.size());
@@ -310,31 +297,29 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     if (verified_closes)
       q.Require(verified_closes->revision == g.revision && verified_closes->cfg_revision == g.cfg_revision);
     if (verified_closes && verified_closes->completion_ports) {
-      q.Step(plan.regions.size());allowed_overlap.resize(plan.regions.size());
+      allowed_overlap.resize(plan.regions.size());
       for (const auto& region:verified_closes->regions) {
-        q.Step();q.Require(region.boundary && !region.boundary->missing);
+        q.Require(region.boundary && !region.boundary->missing);
         for (const auto id:region.boundary->forwarding_enclosures) {
-          q.Step();q.Require(id.value<allowed_overlap.size() && !owned[id.value]);
+          q.Require(id.value<allowed_overlap.size() && !owned[id.value]);
           allowed_overlap[id.value]=true;
         }
       }
     }
-    auto identity=AnalyzeValueIdentities(g,q.Remaining());
+    auto identity=AnalyzeValueIdentities(g);
     if(const auto* e=std::get_if<ValueSimplifyError>(&identity))q.Fail(*e==ValueSimplifyError::kWorkLimit?ForInError::kWorkLimit:*e==ValueSimplifyError::kResourceLimit?ForInError::kResourceLimit:ForInError::kIdentity);
-    const auto& ids=std::get<ValueIdentities>(identity);q.memory.Retain(ids.allocated_bytes);q.Step(ids.work);
-    auto analyzed=AnalyzeExceptionForwarding(g,q.Remaining(),ids.canonical);
+    const auto& ids=std::get<ValueIdentities>(identity);
+    auto analyzed=AnalyzeExceptionForwarding(g,ids.canonical);
     if(const auto* f=std::get_if<ForInFailure>(&analyzed))return *f;
     const auto& summary=std::get<ExceptionForwarding>(analyzed);
-    q.memory.Observe(summary.allocated_bytes);
-    q.memory.Retain(summary.blocks.capacity()*sizeof(summary.blocks[0]));q.Step(summary.work);
     ProtocolForwarding out;
-    const auto size=[&](auto& v,std::size_t n){q.Reserve(v,n);q.Step(n);v.resize(n);};
+    const auto size=[&](auto& v,std::size_t n){q.Reserve(v,n);v.resize(n);};
     size(out.regions,plan.regions.size());size(out.blocks,g.blocks.size());size(out.operations,g.ops.size());size(out.exits,g.exceptional_exits.size());
     std::pmr::vector<std::optional<TryId>> handlers(g.blocks.size(),{},&q.memory);
     std::pmr::vector<std::uint8_t> terminal(g.blocks.size(),0,&q.memory);
     bool has_ordinary_catch = false;
     for (std::uint32_t r = 0; r < retained.size(); ++r) {
-      q.Step(); if (!retained[r]) continue;
+      if (!retained[r]) continue;
       const auto& binding = plan.regions[r].binding;
       q.Require(owned[r] && binding && binding->block.value < terminal.size());
       terminal[binding->block.value] = 1;
@@ -346,15 +331,15 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     // wrapper intervals (nested bodies collapse) and binary search keep this
     // O((W+R) log W).
     std::pmr::vector<std::pair<std::uint32_t,std::uint32_t>> bodies(&q.memory);bodies.reserve(loop_bodies.size());
-    for(const auto t:loop_bodies){q.Step();q.Require(t.value<plan.layout.regions.size());const auto& range=plan.layout.regions[t.value].body;bodies.push_back({range.begin.value,range.end.value});}
-    std::sort(bodies.begin(),bodies.end(),[&](const auto& a,const auto& b){q.Step();return a<b;});
+    for(const auto t:loop_bodies){q.Require(t.value<plan.layout.regions.size());const auto& range=plan.layout.regions[t.value].body;bodies.push_back({range.begin.value,range.end.value});}
+    std::sort(bodies.begin(),bodies.end(),[&](const auto& a,const auto& b){return a<b;});
     std::size_t merged=0;
-    for(const auto& b:bodies){q.Step();if(merged && b.first<bodies[merged-1].second)bodies[merged-1].second=std::max(bodies[merged-1].second,b.second);else bodies[merged++]=b;}
+    for(const auto& b:bodies){if(merged && b.first<bodies[merged-1].second)bodies[merged-1].second=std::max(bodies[merged-1].second,b.second);else bodies[merged++]=b;}
     bodies.resize(merged);
     const auto nested=[&](std::uint32_t r) {
       const auto& layout=plan.layout.regions[r];
       const auto begin=std::min(layout.body.begin.value,layout.handler.begin.value),end=std::max(layout.body.end.value,layout.handler.end.value);
-      auto it=std::upper_bound(bodies.begin(),bodies.end(),std::pair{begin,UINT32_MAX},[&](const auto& a,const auto& b){q.Step();return a<b;});
+      auto it=std::upper_bound(bodies.begin(),bodies.end(),std::pair{begin,UINT32_MAX},[&](const auto& a,const auto& b){return a<b;});
       if(it==bodies.begin())return false;--it;return it->first<=begin && end<=it->second;
     };
     // A preserved ordinary try can coexist with a checked loop protocol.
@@ -362,14 +347,14 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     // indexing close occurrences once. Partial overlaps still need their own
     // enclosing/loop-body ownership proof.
     std::pmr::vector<std::uint32_t> overlap(plan.layout.scopes.size()+1,0,&q.memory);
-    for(std::size_t b=0;b<close.size();++b){q.Step();if(close[b]){const auto i=g.phases[b].instruction.value;q.Require(i+1<overlap.size());++overlap[i+1];}}
-    for(std::size_t i=1;i<overlap.size();++i){q.Step();overlap[i]+=overlap[i-1];}
+    for(std::size_t b=0;b<close.size();++b){if(close[b]){const auto i=g.phases[b].instruction.value;q.Require(i+1<overlap.size());++overlap[i+1];}}
+    for(std::size_t i=1;i<overlap.size();++i){overlap[i]+=overlap[i-1];}
     const auto disjoint = [&](InstructionRange range) {
       q.Require(range.begin.value <= range.end.value && range.end.value < overlap.size());
       return overlap[range.begin.value] == overlap[range.end.value];
     };
     for(std::uint32_t r=0;r<plan.regions.size();++r) {
-      q.Step();if(owned[r] || plan.layout.regions[r].inactive)continue;
+      if(owned[r] || plan.layout.regions[r].inactive)continue;
       const auto& region=plan.regions[r];q.witness.block=region.handler;
       const auto& layout = plan.layout.regions[r];
       const auto route=region.binding?summary.ForCatch(*region.binding,ids.canonical):std::nullopt;
@@ -401,14 +386,11 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       // that state to a varying phi owned by the forwarding Catch. Retain
       // that Catch when an original use consumes its value outside the handler.
       for (std::uint32_t r = 0; r < out.regions.size(); ++r) {
-        q.Step();
         if (!out.regions[r] || !can_retain(r)) continue;
         handlers[plan.regions[r].binding->block.value] = TryId{r};
       }
       std::pmr::vector<std::uint8_t> varying(g.blocks.size(), 0, &q.memory);
-      q.Step(g.blocks.size());
       for (std::uint32_t v = 0; v < g.values.size(); ++v) {
-        q.Step();
         const auto& value = g.values[v];
         if (value.life != ValueLife::kLive) continue;
         const auto root = ids.canonical[v];
@@ -420,7 +402,6 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
         if (!handlers[block] || terminal[block]) continue;
         const auto range = plan.layout.regions[handlers[block]->value].handler;
         for (auto at = value.first_use; at; at = g.uses[at->value].next) {
-          q.Step();
           const auto& use = g.uses[at->value];
           if (use.life != ValueLife::kLive) continue;
           WorkBlockId consumer;
@@ -437,7 +418,6 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
         }
       }
       for (std::uint32_t r = 0; r < out.regions.size(); ++r) {
-        q.Step();
         if (!out.regions[r] || !can_retain(r)) continue;
         const auto block = plan.regions[r].binding->block.value;
         if (terminal[block]) out.regions[r].reset();
@@ -448,10 +428,8 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       // successive handlers without depending on try-table order.
       std::pmr::vector<std::optional<TryId>> incoming(g.blocks.size(), {}, &q.memory),
           next(plan.regions.size(), {}, &q.memory);
-      q.Step(incoming.size() + next.size());
       bool reaches_entered_close = false;
       for (std::uint32_t r = 0; r < out.regions.size(); ++r) {
-        q.Step();
         const auto& route = out.regions[r];
         if (!route || !route->destination) continue;
         const auto target = route->destination->entry.value;
@@ -464,13 +442,10 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       if (reaches_entered_close && verified_closes && !entered.empty())
         IndexCloseCatchStorage(g, plan, *verified_closes, original_nodes, entered, varying, terminal, q);
       for (std::uint32_t b = 0; b < terminal.size(); ++b) {
-        q.Step();
         if (terminal[b] && incoming[b]) queue.push_back({b});
       }
       for (std::size_t i = 0; i < queue.size(); ++i) {
-        q.Step();
         for (auto route = incoming[queue[i].value]; route; route = next[route->value]) {
-          q.Step();
           out.regions[route->value].reset();
           const auto handler = plan.regions[route->value].binding->block;
           q.Require(handler.value < terminal.size());
@@ -482,14 +457,12 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     }
     // An entered close handler's port proof owns the incoming state.
     for (std::uint32_t r = 0; r < entered.size(); ++r) {
-      q.Step();
       if (!entered[r] || !plan.regions[r].binding) continue;
       const auto block = plan.regions[r].binding->block;
       q.Require(owned[r] && block.value < terminal.size());
       terminal[block.value] = 1;
     }
     for (std::uint32_t r = 0; r < out.regions.size(); ++r) {
-      q.Step();
       if (!out.regions[r]) continue;
       const auto& region = plan.regions[r];
       q.witness.block = region.handler;
@@ -502,7 +475,7 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     // own effects inside its protected range; its physical exits remain in
     // the completion-port proof. The handler itself must always be disjoint.
     for(std::size_t r=0;r<out.regions.size();++r) {
-      q.Step();const bool shared=r<allowed_overlap.size() && allowed_overlap[r];
+      const bool shared=r<allowed_overlap.size() && allowed_overlap[r];
       if (!out.regions[r] && !shared) continue;
       q.witness.block=plan.regions[r].handler;
       const auto& layout=plan.layout.regions[r];
@@ -517,11 +490,11 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     // Walk a shared handler only once. The summary already proved universal
     // termination and inertness; this census proves disjointness and entries.
     for(std::size_t i=0;i<queue.size();++i) {
-      q.Step();const auto b=queue[i];q.witness.block=b;const auto r=*out.blocks[b.value];
+      const auto b=queue[i];q.witness.block=b;const auto r=*out.blocks[b.value];
       q.Require(!close[b.value] && summary.blocks[b.value]==out.regions[r.value],ForInError::kCatchState);
       const auto& block=g.blocks[b.value];
-      for(std::uint32_t o=0;o<block.op_count;++o){q.Step();out.operations[block.first_op.value+o]=r;}
-      for(std::uint32_t e=0;e<block.edge_count;++e){q.Step();const auto& edge=g.edges[block.first_edge.value+e];
+      for(std::uint32_t o=0;o<block.op_count;++o){out.operations[block.first_op.value+o]=r;}
+      for(std::uint32_t e=0;e<block.edge_count;++e){const auto& edge=g.edges[block.first_edge.value+e];
         // The terminal throw's dispatch edge belongs to its enclosing route,
         // not to the normal forwarding path summarized above.
         if(edge.kind==FlowEdgeKind::kException)continue;
@@ -533,17 +506,17 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     // route forest by reverse Kahn; a cycle never authorizes erasure.
     std::pmr::vector<std::uint32_t> pending(plan.regions.size(),0,&q.memory),offset(plan.regions.size()+1,0,&q.memory),pred(plan.regions.size(),0,&q.memory),ready(&q.memory);
     ready.reserve(plan.regions.size());
-    for(std::uint32_t r=0;r<out.regions.size();++r){q.Step();if(!out.regions[r])continue;
+    for(std::uint32_t r=0;r<out.regions.size();++r){if(!out.regions[r])continue;
       if(const auto dest=out.regions[r]->destination){q.Require(dest->entry.value<handlers.size() && (handlers[dest->entry.value] || terminal[dest->entry.value]),ForInError::kCatchState);
         if(terminal[dest->entry.value])ready.push_back(r);
         else {const auto parent=*handlers[dest->entry.value];pending[r]=1;++offset[parent.value+1];}}
       else ready.push_back(r);
     }
-    for(std::size_t r=1;r<offset.size();++r){q.Step();offset[r]+=offset[r-1];}
+    for(std::size_t r=1;r<offset.size();++r){offset[r]+=offset[r-1];}
     auto cursor=std::pmr::vector<std::uint32_t>(offset,&q.memory);
-    for(std::uint32_t r=0;r<out.regions.size();++r){q.Step();if(out.regions[r] && out.regions[r]->destination && !terminal[out.regions[r]->destination->entry.value])pred[cursor[handlers[out.regions[r]->destination->entry.value]->value]++]=r;}
-    for(std::size_t i=0;i<ready.size();++i)for(auto p=offset[ready[i]];p<offset[ready[i]+1];++p){q.Step();pending[pred[p]]=0;ready.push_back(pred[p]);}
-    for(std::uint32_t r=0;r<out.regions.size();++r){q.Step();q.Require(!pending[r],ForInError::kExceptionCorrespondence);}
+    for(std::uint32_t r=0;r<out.regions.size();++r){if(out.regions[r] && out.regions[r]->destination && !terminal[out.regions[r]->destination->entry.value])pred[cursor[handlers[out.regions[r]->destination->entry.value]->value]++]=r;}
+    for(std::size_t i=0;i<ready.size();++i)for(auto p=offset[ready[i]];p<offset[ready[i]+1];++p){pending[pred[p]]=0;ready.push_back(pred[p]);}
+    for(std::uint32_t r=0;r<out.regions.size();++r){q.Require(!pending[r],ForInError::kExceptionCorrespondence);}
     struct ClosedRoute {
       IteratorProtocolId protocol;
       std::optional<ClosedGateArrival::Premise> premise;
@@ -555,12 +528,12 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       const auto key = std::pair{premise.selector, edge};
       const auto& arrivals = ports->closed_gate_arrivals;
       const auto found = std::lower_bound(arrivals.begin(), arrivals.end(), key,
-          [&](const auto& arm, auto key) { q.Step(); return std::pair{arm.selector, arm.edge} < key; });
+          [&](const auto& arm, auto key) { return std::pair{arm.selector, arm.edge} < key; });
       return found != arrivals.end() && std::pair{found->selector, found->edge} == key ? &*found : nullptr;
     };
     if (ports && !ports->relay_gates.empty() &&
         std::any_of(ports->closed_gate_arrivals.begin(), ports->closed_gate_arrivals.end(),
-            [&](const auto& arm) { q.Step(); return arm.premise.has_value(); })) {
+            [&](const auto& arm) { return arm.premise.has_value(); })) {
       // The forwarding census already proved universal termination with the
       // original exception value. Process its handlers destination-first.
       // Each terminal edge must select the same closed route and premise.
@@ -570,10 +543,8 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       };
       std::pmr::vector<Dispatch> dispatches(&q.memory);
       std::pmr::vector<std::optional<std::size_t>> heads(out.regions.size(), {}, &q.memory);
-      q.Step(out.regions.size());
       closed_routes.resize(out.regions.size());
       for (const auto& edge : g.edges) {
-        q.Step();
         if (edge.kind != FlowEdgeKind::kException || !out.blocks[edge.source.value]) continue;
         const auto owner = out.blocks[edge.source.value]->value;
         dispatches.push_back({&edge, heads[owner]});
@@ -595,7 +566,7 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
         }
         const auto& gates = ports->relay_gates;
         const auto found = std::lower_bound(gates.begin(), gates.end(), key,
-            [&](const auto& gate, auto key) { q.Step(); return gate.guard.dispatch < key; });
+            [&](const auto& gate, auto key) { return gate.guard.dispatch < key; });
         if (found == gates.end() || found->guard.dispatch != key || found->guard.catcher != catcher)
           return {};
         q.Require(found->root < ports->qualified.size(), ForInError::kExceptionCorrespondence);
@@ -607,7 +578,6 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
             ClosedGateArrival::Premise{found->guard.selector, catcher}};
       };
       for (const auto r : ready) {
-        q.Step();
         const auto head = heads[r];
         if (!head) continue;
         const auto catcher = g.phases[plan.regions[r].binding->block.value].input;
@@ -615,7 +585,6 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
         if (!route) continue;
         bool agrees = true;
         for (auto at = dispatches[*head].next; at; at = dispatches[*at].next) {
-          q.Step();
           const auto next = on_dispatch(*dispatches[*at].edge, catcher);
           if (!next || (route->premise && next->premise && route->premise != next->premise) ||
               route->protocol != next->protocol) {
@@ -627,13 +596,13 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
         if (agrees) closed_routes[r] = route;
       }
     }
-    for(std::uint32_t x=0;x<g.exceptional_exits.size();++x){q.Step();const auto& exit=g.exceptional_exits[x];if(!exit.handler)continue;
+    for(std::uint32_t x=0;x<g.exceptional_exits.size();++x){const auto& exit=g.exceptional_exits[x];if(!exit.handler)continue;
       const auto h=exit.handler->entry;q.Require(h.value<handlers.size());if(handlers[h.value])out.exits[x]=handlers[h.value];
     }
     std::pmr::vector<std::optional<std::uint32_t>> exit_by_op(g.ops.size(),{},&q.memory);
     std::pmr::vector<std::uint8_t> incoming(g.exceptional_exits.size(),0,&q.memory);
-    for(std::uint32_t e=0;e<g.exceptional_exits.size();++e){q.Step();const auto op=g.exceptional_exits[e].op;q.Require(op.value<exit_by_op.size() && !exit_by_op[op.value]);exit_by_op[op.value]=e;}
-    for(const auto& edge:g.edges){q.Step();if(!out.blocks[edge.target.value])continue;
+    for(std::uint32_t e=0;e<g.exceptional_exits.size();++e){const auto op=g.exceptional_exits[e].op;q.Require(op.value<exit_by_op.size() && !exit_by_op[op.value]);exit_by_op[op.value]=e;}
+    for(const auto& edge:g.edges){if(!out.blocks[edge.target.value])continue;
       if(edge.kind==FlowEdgeKind::kException){q.Require(handlers[edge.target.value],ForInError::kExceptionCorrespondence);const auto& phase=g.phases[edge.source.value];q.Require(phase.operation && exit_by_op[phase.operation->value],ForInError::kExceptionCorrespondence);
         const auto e=*exit_by_op[phase.operation->value];q.Require(out.exits[e] && !incoming[e] && g.exceptional_exits[e].handler && g.exceptional_exits[e].handler->entry==edge.target,ForInError::kExceptionCorrespondence);incoming[e]=1;
         if (closed_routes.empty() || out.blocks[edge.source.value]) continue;
@@ -649,12 +618,11 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       }
       else q.Require(out.blocks[edge.source.value] && out.regions[out.blocks[edge.source.value]->value]==out.regions[out.blocks[edge.target.value]->value],ForInError::kExceptionCorrespondence);
     }
-    for(std::size_t e=0;e<out.exits.size();++e){q.Step();q.Require(!out.exits[e] || incoming[e],ForInError::kExceptionCorrespondence);}
+    for(std::size_t e=0;e<out.exits.size();++e){q.Require(!out.exits[e] || incoming[e],ForInError::kExceptionCorrespondence);}
     std::sort(out.closed_dispatches.begin(), out.closed_dispatches.end(), [&](auto left, auto right) {
-      q.Step();
       return left < right;
     });
-    out.allocated_bytes=q.memory.Peak();out.work=q.initial-q.remaining;return out;
+    return out;
   }catch(ForInFailure f){return f;}catch(const std::bad_alloc&){return ForInFailure{ForInError::kResourceLimit};}catch(const std::length_error&){return ForInFailure{ForInError::kResourceLimit};}
 }
 }  // namespace abcd::source

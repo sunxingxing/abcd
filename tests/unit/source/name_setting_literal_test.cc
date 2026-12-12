@@ -98,17 +98,6 @@ void Proof() {
     Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(wrong, plan)));
     wrong = graph; wrong.ops[1].operation = ValueGlobalRead{GlobalLookup::kName, {0}};
     Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(wrong, plan)));
-    for (const bool work : {false, true}) {
-      std::size_t lo = 0, hi = 64 * 1024 * 1024;
-      const auto run = [&](std::size_t limit) {
-        SemanticBudget budget; if (work) budget.work = limit; else budget.bytes = limit;
-        return BuildLiteralPlan(graph, budget);
-      };
-      while (lo < hi) { const auto mid = lo + (hi-lo)/2;
-        if (std::holds_alternative<LiteralPlan>(run(mid))) hi = mid; else lo = mid+1; }
-      Check(lo && std::holds_alternative<LiteralPlan>(run(lo)));
-      Check(std::holds_alternative<LiteralError>(run(lo-1)));
-    }
   }
   for (const auto hazard : {ClosureHazard::kShared, ClosureHazard::kEnvironment, ClosureHazard::kHomeObject, ClosureHazard::kEscape})
     Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(ClosureLiteral(2, hazard))));
@@ -125,17 +114,17 @@ void ComputedProof() {
       split.blocks.push_back({{i},1,{i},static_cast<std::uint8_t>(last?0:1)});
       if(!last)split.edges.push_back({{i},{i+1},FlowEdgeKind::kFallthrough,0});
     }
-    Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(split, {}, {}, {}, {}, nullptr, nullptr, contract)));
-    const auto build = [&](SemanticBudget budget = {}) {
-      return BuildLiteralPlan(graph, budget, {}, {}, {}, nullptr, nullptr, contract);
+    Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(split, {}, {}, {}, nullptr, nullptr, contract)));
+    const auto build = [&]() {
+      return BuildLiteralPlan(graph, {}, {}, {}, nullptr, nullptr, contract);
     };
     const auto built = build(); Check(std::holds_alternative<LiteralPlan>(built));
     const auto& plan = std::get<LiteralPlan>(built);
     const auto verify = [&](const ValueProgram& g, const LiteralPlan& p) {
-      return VerifyLiteralPlan(g, p, {}, {}, {}, {}, nullptr, nullptr, contract);
+      return VerifyLiteralPlan(g, p, {}, {}, {}, nullptr, nullptr, contract);
     };
     Check(std::holds_alternative<std::uint64_t>(verify(graph, plan)));
-    Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(graph, {}, {}, {}, {}, nullptr, nullptr, SourceContract::kLanguageSourceV9)));
+    Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(graph, {}, {}, {}, nullptr, nullptr, SourceContract::kLanguageSourceV9)));
     auto wrong = graph;
     std::get<ValueComputedOwnWrite>(wrong.ops[2].operation).name_setting = PropertyNameSetting::kNone;
     Check(std::holds_alternative<LiteralError>(verify(wrong, plan)));
@@ -145,22 +134,13 @@ void ComputedProof() {
     Check(std::holds_alternative<LiteralError>(verify(wrong, plan)));
     auto missing = plan; missing.nested[1].reset();
     Check(std::holds_alternative<LiteralError>(verify(graph, missing)));
-    for (const bool work : {false, true}) {
-      std::size_t lo=0, hi=64*1024*1024;
-      const auto run=[&](std::size_t n) { SemanticBudget b; if(work)b.work=n;else b.bytes=n;return build(b); };
-      while(lo<hi) {const auto mid=lo+(hi-lo)/2; if(std::holds_alternative<LiteralPlan>(run(mid)))hi=mid;else lo=mid+1;}
-      Check(lo && std::holds_alternative<LiteralPlan>(run(lo)));
-      Check(std::holds_alternative<LiteralError>(run(lo-1)));
-      Check(std::get<LiteralError>(run(lo-1)) == (work ? LiteralError::kWorkLimit : LiteralError::kResourceLimit));
-      if(count==800) std::cout << "computed 800 " << (work?"work":"bytes") << '=' << lo << '\n';
-    }
   }
 }
 void TreeProof() {
   const auto graph = ClosureLiteral(2);
   const std::vector<FunctionBinding> functions{{OpId{1}, {1}}, {OpId{3}, {2}}};
   const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, {}, IncomingCells::kReject, functions));
+  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject, functions));
   FunctionSyntax syntax{}; syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
   syntax.names = {u"first", u"second"};
   std::vector<ExpressionConstant> constants(graph.ops.size());
@@ -178,7 +158,7 @@ void TreeProof() {
   Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, evaluation, wrong, resolved)));
   const auto computed_graph = ClosureLiteral(2, ClosureHazard::kNone, true);
   ArraySourceInput source; source.contract=SourceContract::kLanguageSourceV10;
-  const auto computed_evaluation = BuildEvaluationPlan(computed_graph, {}, IncomingCells::kReject, functions,
+  const auto computed_evaluation = BuildEvaluationPlan(computed_graph, IncomingCells::kReject, functions,
       {}, {}, {}, ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, source);
   Check(std::holds_alternative<EvaluationPlan>(computed_evaluation));
   syntax.identity.contract=source.contract;

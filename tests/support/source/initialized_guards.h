@@ -81,23 +81,21 @@ inline GuardCost CheckInitializedGuards(const source::FunctionTree& tree, const 
   GuardCheck(!tree.parameters.empty());
   for(const auto& value:retained)if(value)
     read_sources[value->expression.value]=tree.parameters.front().symbol;
-  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{},std::move(candidate)));withdrawn();
+  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));withdrawn();
   for(auto& source:read_sources)source.reset();
   auto missing=original;for(auto& operation:missing.operations)operation.initialized_guard.reset();projection.original=&missing;
-  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{},std::move(candidate)));withdrawn();
+  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));withdrawn();
   auto wrong=original;
   for(auto& operation:wrong.operations)if(operation.initialized_guard)operation.initialized_guard->value=ValueId{static_cast<unsigned>(original.values.size())};
-  projection.original=&wrong;candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{},std::move(candidate)));withdrawn();
-  projection.original=&original;candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{},std::move(candidate)));
+  projection.original=&wrong;candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));withdrawn();
+  projection.original=&original;candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));
   for(unsigned i=0;i<original.operations.size();++i)if(original.operations[i].initialized_guard) {
     const auto value = FindFlowOriginalGuard(candidate,{i});
     GuardCheck(bool(value)==bool(retained[i]));
     if (value) GuardCheck(value->expression==retained[i]->expression);
   }
-  GuardCheck(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{current.allocated_bytes,current.work})));
-  GuardCheck(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{current.allocated_bytes-1,current.work}))==TreeStructureError::kResourceLimit);
-  GuardCheck(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{current.allocated_bytes,current.work-1}))==TreeStructureError::kWorkLimit);
-  return {current.work,current.allocated_bytes,current.events.size(),current.edges.size()};
+  GuardCheck(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection)));
+  return {(current.events.size() + current.edges.size()),(current.events.capacity() * sizeof(current.events[0]) + current.edges.capacity() * sizeof(current.edges[0])),current.events.size(),current.edges.size()};
 }
 }
 #endif

@@ -55,7 +55,7 @@ class FunctionCreationSites {
   [[nodiscard]] static std::variant<FunctionCreationSites, FunctionSiteFailure> Build(
       const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-      SemanticBudget budget = {}, const CreationSiteInstructions* instructions = nullptr);
+      const CreationSiteInstructions* instructions = nullptr);
   [[nodiscard]] FunctionSiteRange Find(abc::EntityOffset method) const;
   // Exact occurrence lookup in the same target/caller/PC index. Family readers
   // must not scan all uses of a shared target for every creation.
@@ -86,14 +86,12 @@ class FunctionCreationSites {
            open_literal_creators_.capacity() * sizeof(abc::EntityOffset) +
            instruction_counts_.capacity() * sizeof(std::uint32_t);
   }
-  [[nodiscard]] std::uint64_t Work() const { return work_; }
  private:
   FunctionCreationSites() = default;
   std::vector<FunctionCreationSite> sites_;
   std::vector<FunctionSiteId> creator_order_;  // Sorted by (creator, pc, property).
   std::vector<abc::EntityOffset> open_literal_creators_;
   std::vector<std::uint32_t> instruction_counts_;
-  std::uint64_t work_ = 0;
 };
 }  // namespace abcd::analysis
 #endif

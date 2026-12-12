@@ -51,19 +51,17 @@ struct Arm {
   EdgeId incoming;
   std::optional<ControlId> prefix;
 };
-std::vector<ControlId> ArmTails(const ControlPlan& control, TreeCheckBudget* budget) {
+std::vector<ControlId> ArmTails(const ControlPlan& control) {
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::vector<ControlId> tails, path;
   std::vector<Visit> state;
-  if (budget) {
-    budget->Array(tails, control.nodes.size()); budget->Array(path, control.nodes.size());
-    budget->Array(state, control.nodes.size());
-  } else { tails.resize(control.nodes.size()); path.resize(control.nodes.size()); state.resize(control.nodes.size()); }
+  tails.resize(control.nodes.size()); path.resize(control.nodes.size());
+  state.resize(control.nodes.size());
   for (std::size_t i = 0; i < control.nodes.size(); ++i) {
-    if (budget) budget->Step(); if (state[i] != Visit::kUnseen) continue;
+    if (state[i] != Visit::kUnseen) continue;
     auto current = ControlId{static_cast<std::uint32_t>(i)}; std::size_t size = 0;
     while (state[current.value] == Visit::kUnseen) {
-      if (budget) budget->Step(); state[current.value] = Visit::kActive; path[size++] = current;
+      state[current.value] = Visit::kActive; path[size++] = current;
       const auto next = control.nodes[current.value].next;
       if (!next) { tails[current.value] = current; state[current.value] = Visit::kDone; --size; break; }
       if (next->value >= control.nodes.size()) return {};
@@ -71,7 +69,7 @@ std::vector<ControlId> ArmTails(const ControlPlan& control, TreeCheckBudget* bud
     }
     if (state[current.value] != Visit::kDone) return {};
     while (size) {
-      if (budget) budget->Step(); const auto id = path[--size];
+      const auto id = path[--size];
       tails[id.value] = tails[current.value]; state[id.value] = Visit::kDone;
     }
   }
@@ -145,25 +143,17 @@ std::optional<Arm> ReadArm(const ValueProgram& graph, const ControlPlan& control
   return Arm{node.block, block.first_edge, tail != *id ? id : std::nullopt};
 }
 }  // namespace
-std::vector<SelectionRegion> FindLogicalRegions(const ValueProgram& graph, const ControlPlan& control, TreeCheckBudget* budget) {
+std::vector<SelectionRegion> FindLogicalRegions(const ValueProgram& graph, const ControlPlan& control) {
   std::vector<SelectionRegion> result;
   if (!graph.phases.empty() || control.view != ControlViewKind::kNormal ||
       graph.revision != control.revision || graph.cfg_revision != control.cfg_revision) return result;
-  const auto tails = ArmTails(control, budget); if (tails.empty()) return result;
+  const auto tails = ArmTails(control); if (tails.empty()) return result;
   std::vector<BlockSummary> blocks;
   std::vector<PhiInputs> phis;
   std::vector<unsigned> use_counts;
-  if (budget) {
-    budget->Array(blocks, graph.blocks.size()); budget->Array(phis, graph.values.size());
-    budget->Array(use_counts, graph.values.size()); budget->Admit(control.nodes.size(), sizeof(SelectionRegion));
-  } else {
-    blocks.resize(graph.blocks.size()); phis.resize(graph.values.size()); use_counts.resize(graph.values.size());
-  }
+  blocks.resize(graph.blocks.size()); phis.resize(graph.values.size());
+  use_counts.resize(graph.values.size());
   result.reserve(control.nodes.size());
-  if (budget) {
-    budget->Admit(result.capacity() - control.nodes.size(), sizeof(SelectionRegion));
-    budget->Step(graph.ops.size()); budget->Step(graph.values.size()); budget->Step(graph.uses.size());
-  }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const auto& op = graph.ops[i];
     if (op.life != ValueLife::kLive) continue;
@@ -195,7 +185,6 @@ std::vector<SelectionRegion> FindLogicalRegions(const ValueProgram& graph, const
     }
   }
   for (const auto& node : control.nodes) {
-    if (budget) budget->Step();
     if (node.decision || !node.arms || !node.next || !std::holds_alternative<std::monostate>(node.synthetic)) continue;
     const auto& header = graph.blocks[node.block.value];
     const auto& summary = blocks[node.block.value];
@@ -252,7 +241,7 @@ std::vector<SelectionRegion> FindLogicalRegions(const ValueProgram& graph, const
       const std::initializer_list<SelectionPureTest> tests{
           {boolean_id,{TruthDomains::All(),negated?TruthDomains::Truthy().Complement():TruthDomains::Truthy(),PureTruthOutcome::kBoolean}},
           {branch_id,{TruthDomains::All(),taken_truthy?TruthDomains::Truthy():TruthDomains::Truthy().Complement(),PureTruthOutcome::kDecision}}};
-      if(budget)budget->Array(result.back().tests,tests.size());else result.back().tests.resize(tests.size());
+      result.back().tests.resize(tests.size());
       std::copy(tests.begin(),tests.end(),result.back().tests.begin());
       break;
     }
@@ -267,17 +256,15 @@ namespace {
 // after the interval proof has moved the callee. No names/owners are allocated.
 
 std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& graph, const ControlPlan& control,
-    const EvaluationPlan& evaluation, const ModuleEvaluationIndex& modules, TreeCheckBudget& budget,
-    std::span<const JointSelectionUse> joints, ConstructionArmDiscovery construction_mode,
+    const EvaluationPlan& evaluation, const ModuleEvaluationIndex& modules, std::span<const JointSelectionUse> joints, ConstructionArmDiscovery construction_mode,
     std::optional<ValueFlowProof>& availability, std::vector<DiscardedSelection>* discarded_selections) {
   std::vector<SelectionRegion> result;
   std::vector<const ConstructionSelection*> published;
   if (construction_mode == ConstructionArmDiscovery::kPublished && !evaluation.construction_selections.empty()) {
     RequireTree(evaluation.logical_values.size() == graph.values.size() &&
         (evaluation.logical_objects.empty() || evaluation.logical_objects.size() == graph.ops.size()), TreeStructureError::kOwnership);
-    budget.Array(published, graph.ops.size());
+    published.resize(graph.ops.size());
     for (const auto& selection : evaluation.construction_selections) {
-      budget.Step();
       const auto* first = ConstructionInput(selection.arms.front());
       const auto* last = ConstructionInput(selection.arms.back());
       RequireTree(selection.branch.value < graph.ops.size() && !published[selection.branch.value] && first,
@@ -286,17 +273,17 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       published[selection.branch.value] = &selection;
     }
   }
-  const ReferenceArguments references(graph, evaluation, budget);
+  const ReferenceArguments references(graph, evaluation);
   std::optional<LiteralArmIndex> literal_arms;
   std::optional<SelectionArmCoverage> expression_arms;
   const auto expression_coverage = [&]() -> SelectionArmCoverage& {
     if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{},
-        budget, modules, availability);
+        modules, availability);
     return *expression_arms;
   };
   std::optional<ConstructorEventView> constructors;
 
-  const auto literal_ends = evaluation.literals ? IndexPhiLiteralEnds(graph, *evaluation.literals, budget) :
+  const auto literal_ends = evaluation.literals ? IndexPhiLiteralEnds(graph, *evaluation.literals) :
       std::vector<std::optional<OpId>>{};
   std::vector<std::optional<ValueId>> phis;
   std::vector<std::uint8_t> multiple;
@@ -310,13 +297,13 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     ArgumentScope argument = ArgumentScope::kUnknown;
   };
   std::vector<UniqueUse> value_uses;
-  budget.Array(phis, graph.blocks.size()); budget.Array(multiple, graph.blocks.size());
-  budget.Array(incoming, graph.blocks.size());
-  budget.Array(inputs, graph.values.size()); budget.Array(edge_inputs, graph.edges.size());
-  budget.Array(value_uses, graph.values.size());
-  for (const auto& edge : graph.edges) { budget.Step(); ++incoming[edge.target.value]; }
+  phis.resize(graph.blocks.size()); multiple.resize(graph.blocks.size());
+  incoming.resize(graph.blocks.size());
+  inputs.resize(graph.values.size()); edge_inputs.resize(graph.edges.size());
+  value_uses.resize(graph.values.size());
+  for (const auto& edge : graph.edges) { ++incoming[edge.target.value]; }
   for (std::size_t i = 0; i < graph.values.size(); ++i) {
-    budget.Step(); const auto& value = graph.values[i];
+    const auto& value = graph.values[i];
     if (value.life != ValueLife::kLive) continue;
     if (const auto* phi = std::get_if<PhiDefinition>(&value.origin)) {
       if (phis[phi->block.value]) multiple[phi->block.value] = 1;
@@ -324,7 +311,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
   }
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-    budget.Step(); const auto& use = graph.uses[i];
+    const auto& use = graph.uses[i];
     if (use.life != ValueLife::kLive) continue;
     // The store owns the RHS. Keep all original incoming phi edges below,
     // but its projected result is not another observation of that RHS.
@@ -342,10 +329,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (phi && edge && !multiple[phi->block.value]) edge_inputs[edge->value] = UseId{static_cast<std::uint32_t>(i)};
     }
   }
-  std::vector<std::optional<std::size_t>> joint_values; if(!joints.empty())budget.Array(joint_values, graph.values.size());
+  std::vector<std::optional<std::size_t>> joint_values; if(!joints.empty())joint_values.resize(graph.values.size());
   for (std::size_t i=0;i<joints.size();++i) {
     const auto& joint=joints[i];
-    budget.Step();
     auto& observation = value_uses[joint.value.value];
     observation.use = joint.keep;
     observation.multiple = false;
@@ -358,10 +344,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         value_uses[result->value].joint_result = true;
     }
   }
-  const auto predicate_roots = IndexSelectionRoots(graph, evaluation, budget);
+  const auto predicate_roots = IndexSelectionRoots(graph, evaluation);
   const bool staged_fields = evaluation.literals && !evaluation.literals->staged.empty();
-  const auto candidate_roots = IndexSelectionRoots(graph, evaluation, budget,
-      PredicateCopies::kRetained,
+  const auto candidate_roots = IndexSelectionRoots(graph, evaluation, PredicateCopies::kRetained,
       staged_fields ? SelectionRoots::kCandidateInitializer : SelectionRoots::kCandidateExpression, modules.peers);
   const auto argument_prefix_in = [&](OpId operation, OpId branch) {
     return evaluation.argument_prefixes.Owns(operation) && candidate_roots[operation.value] == branch;
@@ -374,11 +359,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   std::vector<CalleeOwners> callee_owners;
   std::vector<OpId> pending_references;
   if (construction_mode == ConstructionArmDiscovery::kPendingReferences) {
-    budget.Array(callee_owners, graph.ops.size());
-    budget.Array(pending_references, graph.ops.size());
+    callee_owners.resize(graph.ops.size());
+    pending_references.resize(graph.ops.size());
     pending_references.clear();
     for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); const OpId call{i};
+      const OpId call{i};
       const auto read = MemberProperty(graph, evaluation, call);
       if (!read) continue;
       auto& owner = callee_owners[read->value];
@@ -455,8 +440,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // declaration. An in-progress native field has no such statement owner.
     if (storage.block == at.block)
       return storage.exceptional != ExceptionalCompletion::kAlwaysThrow && storage.order < at.order;
-    budget.Step();
-    const auto& dominators = NormalSelectionDominators(graph, budget, availability);
+    const auto& dominators = NormalSelectionDominators(graph, availability);
     return ValueAvailableAt(graph, dominators, *allocation, at.block, at.order);
   };
   const auto native_field_result = [&](ValueId value, OpId branch) {
@@ -478,10 +462,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   std::pmr::vector<OpId> suffix_path(&suffix_scratch);
   const auto eager_suffix_root = [&](OpId at) -> std::optional<OpId> {
     if (const auto root = expression_root(at)) return root;
-    if (suffix_roots.empty()) budget.Array(suffix_roots, graph.ops.size());
+    if (suffix_roots.empty()) suffix_roots.resize(graph.ops.size());
     std::optional<OpId> root;
     while (true) {
-      budget.Step();
       if (const auto found = expression_root(at)) { root = found; break; }
       auto& suffix = suffix_roots[at.value];
       if (suffix.visit == SuffixVisit::kDone) { root = suffix.root; break; }
@@ -499,7 +482,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (!owner) break;
       at = *owner;
     }
-    for (const auto op : suffix_path) { budget.Step(); suffix_roots[op.value] = {SuffixVisit::kDone, root}; }
+    for (const auto op : suffix_path) { suffix_roots[op.value] = {SuffixVisit::kDone, root}; }
     suffix_path.clear();
     return root;
   };
@@ -533,7 +516,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (!block) return true;
       const auto& range = graph.blocks[block->value];
       for (std::uint32_t i = 0; i < range.op_count; ++i) {
-        budget.Step(); const auto& op = graph.ops[range.first_op.value + i];
+        const auto& op = graph.ops[range.first_op.value + i];
         if (op.life == ValueLife::kLive &&
             (!std::holds_alternative<ValueJump>(op.operation) || !Pure(op))) return false;
       }
@@ -555,7 +538,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto& range = graph.blocks[block->value];
     bool covered = true;
     for (std::uint32_t i = 0; i < range.op_count; ++i) {
-      budget.Step(); const auto id = range.first_op.value + i; const auto& op = graph.ops[id];
+      const auto id = range.first_op.value + i; const auto& op = graph.ops[id];
       if (op.life != ValueLife::kLive || std::holds_alternative<ValueJump>(op.operation)) continue;
       if (literal && id >= selected->value && id <= literal->value) continue;
       if (id != selected->value && evaluation.operations[id].kind != EvaluationKind::kInline &&
@@ -575,8 +558,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // removed and no successful placement is changed.
     if (!constructors) {
       try {
-        constructors = BuildConstructorEventView(graph, evaluation, budget);
-        VerifyConstructorEventView(graph, evaluation, *constructors, budget);
+        constructors = BuildConstructorEventView(graph, evaluation);
+        VerifyConstructorEventView(graph, evaluation, *constructors);
       } catch (ConstructorEventError) { throw EvaluationError::kOwnership; }
     }
     const auto output = constructors->outputs[selected->value];
@@ -588,7 +571,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // A foreign effect, early observation or a second arm's event cannot be
     // absorbed by the constructor merely because it occurs in this block.
     for (std::uint32_t i = 0; i < range.op_count; ++i) {
-      budget.Step(); const auto id = range.first_op.value + i; const auto& op = graph.ops[id];
+      const auto id = range.first_op.value + i; const auto& op = graph.ops[id];
       const auto kind = evaluation.operations[id].kind;
       if (op.life != ValueLife::kLive || kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
           std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) continue;
@@ -604,22 +587,22 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   std::vector<std::uint8_t> visited;
   std::vector<std::optional<std::size_t>> selected;
   std::vector<std::size_t> leaf_counts;
-  budget.Array(stack, control.nodes.size()); budget.Array(order, control.nodes.size());
-  budget.Array(visited, control.nodes.size()); budget.Array(selected, control.nodes.size());
-  budget.Array(leaf_counts, control.nodes.size());
-  const auto decision_joins = IndexSharedDecisionJoins(control, budget);
+  stack.resize(control.nodes.size()); order.resize(control.nodes.size());
+  visited.resize(control.nodes.size()); selected.resize(control.nodes.size());
+  leaf_counts.resize(control.nodes.size());
+  const auto decision_joins = IndexSharedDecisionJoins(control);
   std::vector<SelectionCondition> conditions;
   std::vector<ControlId> condition_blocks;
   std::vector<ControlId> prefix_regions;
-  budget.Array(conditions, control.nodes.size());
-  budget.Array(condition_blocks, control.nodes.size());
-  budget.Array(prefix_regions, control.nodes.size());
+  conditions.resize(control.nodes.size());
+  condition_blocks.resize(control.nodes.size());
+  prefix_regions.resize(control.nodes.size());
   std::size_t ordered = 0;
   for (std::size_t root = 0; root < control.nodes.size(); ++root) {
-    budget.Step(); if (visited[root]) continue;
+    if (visited[root]) continue;
     std::size_t depth = 1; stack[0] = {ControlId{static_cast<std::uint32_t>(root)}, 0}; visited[root] = 1;
     while (depth) {
-      budget.Step(); auto& frame = stack[depth - 1]; const auto& node = control.nodes[frame.id.value];
+      auto& frame = stack[depth - 1]; const auto& node = control.nodes[frame.id.value];
       if (frame.child == 4) { order[ordered++] = frame.id; --depth; continue; }
       const auto ordinal = frame.child++;
       const auto child = ordinal == 0 ? node.next : ordinal == 3 ?
@@ -633,16 +616,16 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   // Empty single-entry continuations retain execution count and all original
   // phi identities. Memoize their terminal in control postorder so splitting
   // an edge does not add a new selection layout or a per-parent path walk.
-  std::vector<ControlId> terminals; budget.Array(terminals,control.nodes.size());
+  std::vector<ControlId> terminals; terminals.resize(control.nodes.size());
   for(const auto id:order) {
-    budget.Step(); terminals[id.value]=id; const auto& node=control.nodes[id.value];
+    terminals[id.value]=id; const auto& node=control.nodes[id.value];
     const auto& block=graph.blocks[node.block.value];
     if(node.arms || !node.next || block.edge_count!=1 || !std::holds_alternative<std::monostate>(node.synthetic))continue;
     const auto target=control.nodes[node.next->value].block;
     if(graph.edges[block.first_edge.value].target!=target || incoming[target.value]!=1)continue;
     bool empty=true;
     for(std::uint32_t j=0;j<block.op_count;++j) {
-      budget.Step(); const auto at=block.first_op.value+j; const auto& op=graph.ops[at];
+      const auto at=block.first_op.value+j; const auto& op=graph.ops[at];
       const auto kind=evaluation.operations[at].kind;
       if(op.life!=ValueLife::kLive || kind==EvaluationKind::kAlias || kind==EvaluationKind::kElidedPure)continue;
       const auto shape=DescribeEvaluation(op.operation);
@@ -650,20 +633,20 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     if(empty)terminals[id.value]=terminals[node.next->value];
   }
-  std::vector<std::optional<OpId>> condition_owners; if(!joints.empty()) budget.Array(condition_owners, graph.ops.size());
+  std::vector<std::optional<OpId>> condition_owners; if(!joints.empty()) condition_owners.resize(graph.ops.size());
   const auto condition_owner=[&](OpId input)->std::optional<OpId> {
     if(condition_owners.empty() || !condition_owners[input.value])return {};
     auto root=input;
-    while(condition_owners[root.value] && condition_owners[root.value]!=root) {budget.Step();root=*condition_owners[root.value];}
+    while(condition_owners[root.value] && condition_owners[root.value]!=root) {root=*condition_owners[root.value];}
     if(!condition_owners[root.value])return {};
     auto at=input;
-    while(at!=root) {budget.Step();const auto next=*condition_owners[at.value];condition_owners[at.value]=root;at=next;}
+    while(at!=root) {const auto next=*condition_owners[at.value];condition_owners[at.value]=root;at=next;}
     return root;
   };
   std::vector<std::optional<std::size_t>> predicate_prefixes;
   std::vector<std::size_t> chained_prefixes;
-  budget.Array(chained_prefixes,control.nodes.size());
-  budget.Array(predicate_prefixes,control.nodes.size());
+  chained_prefixes.resize(control.nodes.size());
+  predicate_prefixes.resize(control.nodes.size());
   std::vector<ControlId> construction_tails;
   std::vector<std::uint8_t> construction_control, construction_literals;
   const auto construction = [&](std::optional<ControlId> at, EdgeId entry,
@@ -671,17 +654,17 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       -> std::optional<SelectionConstructionArm> {
     if (!at) return {};
     if (construction_tails.empty()) {
-      construction_tails = ArmTails(control, &budget);
-      budget.Array(construction_control, control.nodes.size());
-      budget.Array(construction_literals, graph.ops.size());
+      construction_tails = ArmTails(control);
+      construction_control.resize(control.nodes.size());
+      construction_literals.resize(graph.ops.size());
       if (evaluation.literals) for (const auto& object : evaluation.literals->objects) {
-        budget.Step(); construction_literals[object.allocation.value] = 1;
+        construction_literals[object.allocation.value] = 1;
       }
       // A native expression cannot absorb an unrepresented loop/transfer.
       // Event equality alone says nothing about divergence. The verified
       // control forest supplies containment; summarize every subtree once.
       for (const auto id : order) {
-        budget.Step(); const auto& part = control.nodes[id.value];
+        const auto& part = control.nodes[id.value];
         bool covered = std::holds_alternative<std::monostate>(part.synthetic) ||
             std::holds_alternative<ControlForward>(part.synthetic);
         const auto include = [&](std::optional<ControlId> child) { if (child && !construction_control[child->value]) covered = false; };
@@ -722,7 +705,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   };
   std::vector<PredicateKeep> predicate_keeps;
   const auto predicate_keep = [&](ValueId value) {
-    if (predicate_keeps.empty()) budget.Array(predicate_keeps, graph.values.size());
+    if (predicate_keeps.empty()) predicate_keeps.resize(graph.values.size());
     auto& cached = predicate_keeps[value.value];
     if (cached.indexed) return cached;
     cached.indexed = true;
@@ -731,7 +714,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // For discovery, record the original predicate uses and the exact keep
     // edge first. The subsequent truth and interval proofs decide placement.
     for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
-      budget.Step(); const auto& use = graph.uses[at->value];
+      const auto& use = graph.uses[at->value];
       if (use.life != ValueLife::kLive) continue;
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
         const auto root = predicate_roots[owner->value];
@@ -762,32 +745,29 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   if (evaluation.phis && (construction_mode == ConstructionArmDiscovery::kPendingReferences ||
       (replaying && !evaluation.logical_reference_routes.empty()))) {
     for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
-      budget.Step();
       const auto& value = graph.values[i];
       const auto* phi = std::get_if<PhiDefinition>(&value.origin);
       if (!phi || value.life != ValueLife::kLive || !multiple[phi->block.value] ||
           (replaying && (i >= evaluation.logical_values.size() || !evaluation.logical_values[i])) ||
           !predicate_keep(ValueId{i}).predicate) continue;
-      if (parallel.empty()) budget.Array(parallel, graph.blocks.size());
+      if (parallel.empty()) parallel.resize(graph.blocks.size());
       auto& choice = parallel[phi->block.value];
       if (choice.value) choice.ambiguous = true;
       else choice.value = ValueId{i};
     }
     for (std::size_t b = 0; b < parallel.size(); ++b) {
-      budget.Step(); const auto& choice = parallel[b];
+      const auto& choice = parallel[b];
       if (!choice.value || choice.ambiguous) continue;
       phis[b] = choice.value;
       multiple[b] = 0;
     }
     const auto& copies = *evaluation.phis;
     if (!parallel.empty()) for (const auto& bundle : copies.bundles) {
-      budget.Step();
       const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
       if (!edge || graph.edges[edge->value].kind == FlowEdgeKind::kException) continue;
       const auto& choice = parallel[graph.edges[edge->value].target.value];
       if (!choice.value || choice.ambiguous) continue;
       for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
-        budget.Step();
         if (copies.projection[i] == PhiCopyUse::kRetained && copies.copies[i].destination == *choice.value) {
           edge_inputs[edge->value] = copies.inputs[i];
           break;
@@ -821,7 +801,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   std::optional<bool> argument_paths;
   const auto has_member_arguments = [&] {
     if (!argument_paths) argument_paths = std::any_of(references.calls.begin(), references.calls.end(),
-        [&](bool call) { budget.Step(); return call; });
+        [&](bool call) { return call; });
     return *argument_paths;
   };
   const auto selection_output = [&](const OperandUse& use) -> std::optional<ValueId> {
@@ -867,7 +847,6 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     };
     auto value = input;
     while (value_uses[value.value].argument == ArgumentScope::kUnknown) {
-      budget.Step();
       auto& scope = value_uses[value.value].argument;
       const auto* use = observation(value);
       if (use && references.ArgumentCall(*use)) {
@@ -886,7 +865,6 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // observation contributes no candidate; each chain link is read twice.
     const bool reaches_argument = value_uses[value.value].argument == ArgumentScope::kArgument;
     for (value = input; value_uses[value.value].argument == ArgumentScope::kVisiting;) {
-      budget.Step();
       value_uses[value.value].argument = reaches_argument ? ArgumentScope::kArgument : ArgumentScope::kOutside;
       value = *argument_successor(value, *observation(value));
     }
@@ -912,15 +890,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       -> std::optional<PredicatePrefixRange> {
     const auto& selection = result[child];
     const auto start = graph.edges[entry.value].target;
-    if (!OwnsSelectionArmEntries(graph, entry, incoming[start.value], shared, budget)) return {};
+    if (!OwnsSelectionArmEntries(graph, entry, incoming[start.value], shared)) return {};
     const auto visit = [&](auto event) {
       auto at = start;
       for (std::size_t visited = 0; visited < graph.blocks.size(); ++visited) {
-        budget.Step();
         if ((visited && incoming[at.value] != 1) || phis[at.value]) return false;
         const auto& block = graph.blocks[at.value];
         for (std::uint32_t i = 0; i < block.op_count; ++i) {
-          budget.Step(); const OpId id{block.first_op.value + i};
+          const OpId id{block.first_op.value + i};
           if (id == selection.branch) return true;
           if (graph.ops[id.value].life == ValueLife::kLive && ordered_event(id) && !event(id)) return false;
         }
@@ -936,12 +913,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
               !NormalDiscardedExpression(op, evaluation.operations[id.value])) return true;
           if (!graph.values[op.result->value].domain.IsLanguage()) return false;
           const auto previous = predicate_prefix_roots.capacity();
-          auto bytes = budget.Remaining().bytes;
-          RequireTree(GrowSyntax(predicate_prefix_roots, 1, bytes), TreeStructureError::kResourceLimit);
-          if (predicate_prefix_roots.capacity() != previous) {
-            budget.Admit(predicate_prefix_roots.capacity(), sizeof(OpId));
-            budget.Release(previous * sizeof(OpId));
-          }
+          RequireTree(GrowSyntax(predicate_prefix_roots, 1), TreeStructureError::kResourceLimit);
           predicate_prefix_roots.push_back(id);
           return true;
         }) || predicate_prefix_roots.size() == first) return {};
@@ -970,7 +942,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       return Path{std::nullopt, target, entry, {}, false, entry};
     }
     while (at) {
-      budget.Step(); const auto& node = control.nodes[at->value];
+      const auto& node = control.nodes[at->value];
       if (!std::holds_alternative<std::monostate>(node.synthetic)) return {};
       const auto& block = graph.blocks[node.block.value];
       if (graph.edges[entry.value].target != node.block || phis[node.block.value]) return {};
@@ -1001,7 +973,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         // predicate. Domain and snapshot verification still check original
         // order, single evaluation and the assignment's surviving reads.
         while(following && control.nodes[following->value].arms) {
-          budget.Step();const auto& bridge=control.nodes[following->value];
+          const auto& bridge=control.nodes[following->value];
           if (!selected[following->value] || !current->complete_phi || current->parent || current->prefix_parent ||
               !SelectionPrefixAvailable(evaluation, current->branch, construction_mode)) return {};
           const auto next=*selected[following->value];const auto& later=result[next];
@@ -1029,7 +1001,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             return sibling_suffix;
           };
           for(std::uint32_t j=0;j<header.op_count;++j) {
-            budget.Step();const OpId id{header.first_op.value+j};const auto& op=graph.ops[id.value];
+            const OpId id{header.first_op.value+j};const auto& op=graph.ops[id.value];
             const auto kind=evaluation.operations[id.value].kind;
             if (op.life != ValueLife::kLive || id == later.branch || kind == EvaluationKind::kAlias ||
                 kind == EvaluationKind::kElidedPure || argument_literal_member(id, enclosing_value)) continue;
@@ -1077,7 +1049,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             const auto* kept=std::get_if<ValueId>(&graph.uses[proof.keep.value].owner);
             transferred=!proof.snapshot && kept && *kept==later.merged;
             for (const auto predicate:proof.predicates) {
-              budget.Step(); const auto* reader=std::get_if<OpId>(&graph.uses[predicate.value].owner);
+              const auto* reader=std::get_if<OpId>(&graph.uses[predicate.value].owner);
               const auto root=reader?predicate_roots[reader->value]:std::nullopt;
               if(!root || condition_owner(*root)!=later.branch) transferred=false;
             }
@@ -1109,7 +1081,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         bool needs_predicate_prefix = effect_path;
         effect_path = false;
         for (std::uint32_t i = 0; i < block.op_count; ++i) {
-          budget.Step(); const auto id = block.first_op.value + i; const auto& op = graph.ops[id];
+          const auto id = block.first_op.value + i; const auto& op = graph.ops[id];
           if (op.life != ValueLife::kLive || id == first.branch.value) continue;
           const auto& placement = evaluation.operations[id];
           // A nested selection can already name the complete result even
@@ -1172,7 +1144,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             value_uses[region.merged.value].multiple) return {};
         bool suffix = false;
         for (std::uint32_t i = 0; i < tail.op_count; ++i) {
-          budget.Step(); const auto& op = graph.ops[tail.first_op.value + i];
+          const auto& op = graph.ops[tail.first_op.value + i];
           if (op.life == ValueLife::kLive && (!std::holds_alternative<ValueJump>(op.operation) || !Pure(op))) suffix = true;
         }
         if (suffix && !SelectionPrefixAvailable(evaluation, region.branch, construction_mode)) return {};
@@ -1183,7 +1155,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (!node.next) return Path{node.block, graph.edges[block.first_edge.value].target,
           block.first_edge, {}, false, original_entry, {}, {}, effect_path};
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
-        budget.Step(); const auto& op = graph.ops[block.first_op.value + i];
+        const auto& op = graph.ops[block.first_op.value + i];
         if (op.life != ValueLife::kLive || (std::holds_alternative<ValueJump>(op.operation) && Pure(op))) continue;
         if (!has_member_arguments()) return {};
         effect_path = true;
@@ -1217,12 +1189,12 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
                               std::optional<WorkBlockId> suffix = {}) {
     if ((!suffix && arm.child) || !arm.block || !arm.incoming) return false;
     const auto start_block = suffix.value_or(graph.edges[arm.entry.value].target);
-    if (!suffix && !OwnsSelectionArmEntries(graph, arm.entry, incoming[start_block.value], shared, budget)) return false;
+    if (!suffix && !OwnsSelectionArmEntries(graph, arm.entry, incoming[start_block.value], shared)) return false;
     auto block = start_block;
     for (std::size_t steps = 0; steps < graph.blocks.size(); ++steps) {
-      budget.Step(); const auto& range = graph.blocks[block.value];
+      const auto& range = graph.blocks[block.value];
       for (std::uint32_t i = 0; i < range.op_count; ++i) {
-        budget.Step(); const OpId id{range.first_op.value + i};
+        const OpId id{range.first_op.value + i};
         if (graph.ops[id.value].life == ValueLife::kLive && !visit(id)) return false;
       }
       if (range.edge_count != 1 || graph.edges[range.first_edge.value].kind == FlowEdgeKind::kException) return false;
@@ -1281,7 +1253,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       // the outgoing parallel writes. Check the whole suffix from that join.
       const auto& child = result[*arm.child];
       const auto entry = graph.edges[arm.entry.value].target;
-      if (!OwnsSelectionArmEntries(graph, arm.entry, incoming[entry.value], shared, budget)) return false;
+      if (!OwnsSelectionArmEntries(graph, arm.entry, incoming[entry.value], shared)) return false;
       const auto& observation = value_uses[child.merged.value];
       if (!child.complete_phi || !observation.use || observation.multiple) return false;
       const auto* use = std::get_if<OpId>(&graph.uses[observation.use->value].owner);
@@ -1291,12 +1263,12 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     const auto& bundles = evaluation.phis->bundles;
     const auto bundle = std::lower_bound(bundles.begin(), bundles.end(), IncomingKey{*arm.incoming},
-        [&](const auto& item, const auto& key) { budget.Step(); return IncomingLess(item.incoming, key); });
+        [&](const auto& item, const auto& key) { return IncomingLess(item.incoming, key); });
     if (bundle == bundles.end() || !SameIncoming(bundle->incoming, IncomingKey{*arm.incoming})) return false;
     bool assigns_result = false;
     copy_sources.clear();
     for (const auto& step : bundle->schedule.steps) {
-      budget.Step(); assigns_result |= step.destination == CopyTarget{merged};
+      assigns_result |= step.destination == CopyTarget{merged};
       const auto* source = std::get_if<ValueOperand>(&step.source);
       if (!source) continue;
       const auto resolved = ResolveEvaluationOperand(evaluation, *source);
@@ -1308,7 +1280,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // A bare arm has no common block where several distinct edge bundles
     // could execute. Each such bundle would require its own syntax owner.
     if (!arm.block) return arm.entry == arm.incoming && shared.empty();
-    const auto less = [&](OpId a, OpId b) { budget.Step(); return a < b; };
+    const auto less = [&](OpId a, OpId b) { return a < b; };
     std::sort(copy_sources.begin(), copy_sources.end(), less);
     const auto copied = [&](OpId id) { return std::binary_search(copy_sources.begin(), copy_sources.end(), id, less); };
     const auto start = roots.size();
@@ -1337,7 +1309,6 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
                    coverage.CoversLinearSequence(arm.entry, *arm.incoming, phis, shared, all))) return false;
     auto keep = roots.begin() + static_cast<std::ptrdiff_t>(start);
     for (const auto root : all) {
-      budget.Step();
       if (evaluation.operations[root.value].kind != EvaluationKind::kPhiInput) *keep++ = root;
     }
     roots.erase(keep, roots.end());
@@ -1348,9 +1319,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (effect_roots.size() == effect_roots.capacity()) {
       const auto old = effect_roots.capacity();
       const auto size = old + old / 2 + 1;
-      budget.Admit(size, sizeof(OpId)); effect_roots.reserve(size);
-      budget.Admit(effect_roots.capacity() - size, sizeof(OpId));
-      budget.Release(old * sizeof(OpId));
+      effect_roots.reserve(size);
     }
     effect_roots.push_back(id);
   };
@@ -1359,12 +1328,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (block == join) return entry;
     const auto first = effect_roots.size();
     for (std::size_t steps = 0; steps < graph.blocks.size(); ++steps) {
-      budget.Step();
       const auto& row = graph.blocks[block.value];
       if (incoming[block.value] != 1 || phis[block.value] || row.edge_count != 1 ||
           graph.edges[row.first_edge.value].kind == FlowEdgeKind::kException) return {};
       for (std::uint32_t i = 0; i < row.op_count; ++i) {
-        budget.Step(); const OpId operation{row.first_op.value + i};
+        const OpId operation{row.first_op.value + i};
         if (graph.ops[operation.value].life == ValueLife::kLive && !collect_effect(operation, append_effect)) return {};
       }
       block = graph.edges[row.first_edge.value].target;
@@ -1376,11 +1344,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     return {};
   };
-  budget.Admit(control.nodes.size(), sizeof(SelectionRegion)); result.reserve(control.nodes.size());
-  budget.Admit(result.capacity() - control.nodes.size(), sizeof(SelectionRegion));
+  result.reserve(control.nodes.size());
   for (const auto control_id : order) {
     const auto& node = control.nodes[control_id.value];
-    budget.Step();
     if ((!decision_joins.empty() && decision_joins[control_id.value]) || !node.arms ||
         !std::holds_alternative<std::monostate>(node.synthetic)) continue;
     const auto& block = graph.blocks[node.block.value];
@@ -1416,16 +1382,13 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         const auto roots = std::span<const OpId>(effect_roots);
         for (const auto& [arm, slice] : {std::pair{&effect.arms[0], roots.first(boundary)},
                                        std::pair{&effect.arms[1], roots.subspan(boundary)}}) {
-          budget.Array(arm->roots, slice.size());
-          budget.Step(slice.size()); std::copy(slice.begin(), slice.end(), arm->roots.begin());
+          arm->roots.resize(slice.size());
+          std::copy(slice.begin(), slice.end(), arm->roots.begin());
         }
         if (discarded_selections->size() == discarded_selections->capacity()) {
           const auto old = discarded_selections->capacity();
           const auto size = old + old / 2 + 1;
-          budget.Admit(size, sizeof(DiscardedSelection));
           discarded_selections->reserve(size);
-          budget.Admit(discarded_selections->capacity() - size, sizeof(DiscardedSelection));
-          budget.Release(old * sizeof(DiscardedSelection));
         }
         discarded_selections->push_back(std::move(effect));
       }
@@ -1454,7 +1417,6 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       // forest at every conditional RHS, without retained roots or phi copies.
       conditions[condition_count++] = {branch_id, shared_taken};
       while (tail->decision && decision_closed) {
-        budget.Step();
         const auto& decision = *tail->decision;
         auto next = decision.evaluate;
         const auto terminal = decision.predicate.value_or(next);
@@ -1464,7 +1426,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         const auto first_prefix = condition_prefixes.size();
         std::optional<ValueId> prefix_value;
         while (true) {
-          budget.Step(); const auto& part = control.nodes[next.value];
+          const auto& part = control.nodes[next.value];
           if ((phis[part.block.value] && phis[part.block.value] != prefix_value) ||
               multiple[part.block.value] || !std::holds_alternative<std::monostate>(part.synthetic)) { decision_closed = false; break; }
           const auto& source = graph.blocks[part.block.value];
@@ -1476,7 +1438,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
                 !SelectionPrefixAvailable(evaluation, prefix.branch, construction_mode) ||
                 prefix.join != control.nodes[part.next->value].block) { decision_closed = false; break; }
             for (std::uint32_t j = 0; j < source.op_count; ++j) {
-              budget.Step(); const auto id = source.first_op.value + j; const auto& operation = graph.ops[id];
+              const auto id = source.first_op.value + j; const auto& operation = graph.ops[id];
               if (operation.life != ValueLife::kLive || id == prefix.branch.value) continue;
               const auto kind = evaluation.operations[id].kind;
               if (kind != EvaluationKind::kInline && kind != EvaluationKind::kPredicateSnapshot &&
@@ -1492,7 +1454,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           if ((predicate && (!part.arms || source.edge_count != 2 || !source.op_count)) ||
               (!predicate && (part.arms || part.decision || !part.next || source.edge_count != 1))) { decision_closed = false; break; }
           for (std::uint32_t j = 0; j < source.op_count; ++j) {
-            budget.Step(); const auto id = source.first_op.value + j; const auto& operation = graph.ops[id];
+            const auto id = source.first_op.value + j; const auto& operation = graph.ops[id];
             if (operation.life != ValueLife::kLive || (predicate && j + 1 == source.op_count) ||
                 std::holds_alternative<ValueJump>(operation.operation)) continue;
             const auto kind = evaluation.operations[id].kind;
@@ -1630,15 +1592,15 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         const auto test = conditions[i].branch;
         auto owner = prefix_at;
         while (prefix_at < condition_prefixes.size() && condition_prefixes[prefix_at].branch == test) {
-          budget.Step(); ++prefix_at;
+          ++prefix_at;
         }
         const bool has_prefix = owner != prefix_at;
         while (block_at < condition_block_count) {
-          budget.Step(); const auto block = control.nodes[condition_blocks[block_at++].value].block;
+          const auto block = control.nodes[condition_blocks[block_at++].value].block;
           if (has_prefix) {
             const auto& range = graph.blocks[block.value];
             for (std::uint32_t j = 0; j < range.op_count; ++j) {
-              budget.Step(); const OpId event{range.first_op.value + j};
+              const OpId event{range.first_op.value + j};
               if (event == test || graph.ops[event.value].life != ValueLife::kLive || !ordered_event(event)) continue;
               while (owner < prefix_at && !coverage.Owns(condition_prefixes[owner].operation, event)) ++owner;
               if (owner == prefix_at && !coverage.Owns(test, event)) { decision_closed = false; break; }
@@ -1755,7 +1717,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             if (!arm.incoming || !edge_inputs[arm.incoming->value]) return false;
             const auto input = *edge_inputs[arm.incoming->value];
             if (evaluation.literals && !literal_arms) {
-              try { literal_arms.emplace(graph, evaluation, budget); }
+              try { literal_arms.emplace(graph, evaluation); }
               catch (LiteralEventError) { throw EvaluationError::kOwnership; }
             }
             if (literal_arms && std::holds_alternative<LiteralArmView>(literal_arms->Prove(arm.entry, input))) return true;
@@ -1783,7 +1745,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto leaves = (yes.child && !yes.incoming ? leaf_counts[*yes.child] : 1) +
         (no.child && !no.incoming ? leaf_counts[*no.child] : 1);
     auto dependency = branch_id;
-    for (const auto effect : arm_effects) { budget.Step(); dependency = std::max(dependency, effect); }
+    for (const auto effect : arm_effects) { dependency = std::max(dependency, effect); }
     for (const auto& arm : {yes, no}) {
       if (arm.construction) {
         const auto& tail = graph.blocks[graph.edges[arm.construction->exit.value].source.value];
@@ -1807,8 +1769,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (const auto range = arm.predicate_prefix) {
         auto& prefix = result[range->region].original_prefix;
         RequireTree(!prefix, TreeStructureError::kOwnership);
-        budget.Array(prefix.emplace(), range->count);
-        budget.Step(range->count);
+        (prefix.emplace()).resize(range->count);
         std::copy_n(predicate_prefix_roots.begin() + range->first, range->count, prefix->begin());
       }
       auto& nested = result[*arm.child];
@@ -1830,14 +1791,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     result.back().copy_arms = copy_arms;
     if (!arm_effects.empty()) {
       auto& region = result.back();
-      budget.Array(region.arm_effects, arm_effects.size());
+      region.arm_effects.resize(arm_effects.size());
       std::copy(arm_effects.begin(), arm_effects.end(), region.arm_effects.begin());
       region.consequent_effects = consequent_effects;
     }
     const auto construction_count = static_cast<std::size_t>(yes.construction.has_value()) +
         static_cast<std::size_t>(no.construction.has_value());
     if (construction_count) {
-      budget.Array(result.back().constructions, construction_count);
+      result.back().constructions.resize(construction_count);
       std::size_t at = 0;
       for (const auto& arm : {yes, no}) if (arm.construction) result.back().constructions[at++] = *arm.construction;
     }
@@ -1845,10 +1806,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       return arm.child && !arm.suffix && result[*arm.child].merged == merged;
     };
     if (condition_owners.empty() && (condition_count || shared_phi_child(yes) || shared_phi_child(no)) &&
-        has_member_arguments()) budget.Array(condition_owners, graph.ops.size());
+        has_member_arguments()) condition_owners.resize(graph.ops.size());
     if(!condition_owners.empty()) {
       condition_owners[branch_id.value]=branch_id;
-      for(std::size_t c=0;c<condition_count;++c) {budget.Step(); condition_owners[conditions[c].branch.value]=branch_id;}
+      for(std::size_t c=0;c<condition_count;++c) {condition_owners[conditions[c].branch.value]=branch_id;}
       // A shared phi may be partitioned by nested tests as well as a flat
       // decision. Link its actual containment forest; truth projection still
       // proves the kept domain and every original edge independently.
@@ -1857,34 +1818,34 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     std::size_t chained_count=0;
     for(const auto& arm:{yes,no}) for(auto prefix=arm.prefixes;prefix;prefix=predicate_prefixes[*prefix]) {
-      budget.Step();RequireTree(chained_count<chained_prefixes.size(),TreeStructureError::kOwnership);
+      RequireTree(chained_count<chained_prefixes.size(),TreeStructureError::kOwnership);
       chained_prefixes[chained_count++]=*prefix;
     }
     const auto arm_prefix_count = static_cast<std::size_t>(yes.suffix) + static_cast<std::size_t>(no.suffix)+chained_count;
     if (arm_prefix_count) {
-      auto& prefixes = result.back().arm_prefixes; budget.Array(prefixes, arm_prefix_count);
+      auto& prefixes = result.back().arm_prefixes; prefixes.resize(arm_prefix_count);
       std::size_t at = 0;
       for (const auto& arm : {yes, no}) if (arm.suffix) prefixes[at++] = result[*arm.child].branch;
       for(std::size_t i=0;i<chained_count;++i) {
-        budget.Step();auto& prefix=result[chained_prefixes[i]];
+        auto& prefix=result[chained_prefixes[i]];
         RequireTree(!prefix.parent && !prefix.prefix_parent,TreeStructureError::kOwnership);
         prefix.prefix_parent=branch_id;prefixes[at++]=prefix.branch;
       }
     }
     if (node.decision) {
       auto& region = result.back();
-      budget.Array(region.conditions, condition_count);
-      budget.Array(region.condition_blocks, condition_block_count);
-      budget.Array(region.prefix_regions, prefix_count);
-      budget.Array(region.pending_references, pending_references.size());
-      budget.Array(region.original_condition_prefixes, condition_prefixes.size());
+      region.conditions.resize(condition_count);
+      region.condition_blocks.resize(condition_block_count);
+      region.prefix_regions.resize(prefix_count);
+      region.pending_references.resize(pending_references.size());
+      region.original_condition_prefixes.resize(condition_prefixes.size());
       std::copy_n(conditions.begin(), condition_count, region.conditions.begin());
       std::copy_n(condition_blocks.begin(), condition_block_count, region.condition_blocks.begin());
       std::copy_n(prefix_regions.begin(), prefix_count, region.prefix_regions.begin());
       std::ranges::copy(pending_references, region.pending_references.begin());
       std::ranges::copy(condition_prefixes, region.original_condition_prefixes.begin());
       for (const auto prefix : region.prefix_regions) {
-        budget.Step(); result[*selected[prefix.value]].prefix_parent = branch_id;
+        result[*selected[prefix.value]].prefix_parent = branch_id;
       }
       region.last_dependency = std::max(*region.last_dependency, conditions[condition_count - 1].branch);
     }
@@ -1892,12 +1853,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   return result;
 }
 std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& graph,
-    const ControlPlan& control, const EvaluationPlan& evaluation, TreeCheckBudget& budget,
-    std::span<const JointSelectionUse> joints, bool committed_joints,
+    const ControlPlan& control, const EvaluationPlan& evaluation, std::span<const JointSelectionUse> joints, bool committed_joints,
     ConstructionArmDiscovery constructions, std::vector<DiscardedSelection>* discarded) {
   // One peer index for all selected arms, reusing the common exact census,
   // adjacency, operand and effect checker. No per-branch module search.
-  const auto indexed = IndexModuleEvaluations(graph, evaluation.modules, budget.Remaining());
+  const auto indexed = IndexModuleEvaluations(graph, evaluation.modules);
   const auto* modules = std::get_if<ModuleEvaluationIndex>(&indexed);
   if (!modules) {
     const auto error = std::get<EvaluationFailure>(indexed);
@@ -1905,30 +1865,24 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
     if (error == EvaluationError::kWorkLimit) throw TreeStructureError::kWorkLimit;
     return {};
   }
-  budget.Admit(modules->allocated_bytes, 1); budget.Step(modules->work);
   if (joints.empty() && committed_joints) joints = evaluation.joint_selection_uses;
   std::optional<ValueFlowProof> availability;
   const bool verify_constructions =
       constructions == ConstructionArmDiscovery::kPublished && !evaluation.construction_selections.empty();
-  const auto before_conditional = budget.ActiveBytes();
-  auto conditional = FindConditionalExpressions(graph, control, evaluation, *modules, budget, joints,
+  auto conditional = FindConditionalExpressions(graph, control, evaluation, *modules, joints,
       constructions, availability, discarded);
   // Discovery publishes selections and may have computed the availability
   // proof. All of its path, argument and coverage indexes have expired.
   if (!verify_constructions) availability.reset();
-  const auto retained = SelectionRegionsBytes(conditional, budget) +
-      (availability ? availability->RetainedBytes() : 0) + (discarded ? DiscardedSelectionsBytes(*discarded, budget) : 0);
-  budget.Release(budget.ActiveBytes() - before_conditional - retained);
   std::vector<std::optional<std::size_t>> selected;
   std::vector<OpId> prefix_branches;
-  budget.Array(selected, graph.ops.size()); budget.Array(prefix_branches, control.nodes.size());
+  selected.resize(graph.ops.size()); prefix_branches.resize(control.nodes.size());
   for (std::size_t i = 0; i < conditional.size(); ++i) {
-    budget.Step(); selected[conditional[i].branch.value] = i;
+    selected[conditional[i].branch.value] = i;
   }
-  auto regions = FindLogicalRegions(graph, control, &budget);
+  auto regions = FindLogicalRegions(graph, control);
   std::size_t count = 0;
   for (auto& region : regions) {
-    budget.Step();
     // One owner per branch: a conditional expression already owning it
     // (e.g. an ISFALSE-tested selection) keeps it.
     if (selected[region.branch.value]) continue;
@@ -1944,7 +1898,7 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
     std::size_t prefix_count = 0;
     auto prefix = region.evaluate_path;
     while (prefix && control.nodes[prefix->value].block != *region.evaluate) {
-      budget.Step(); const auto& node = control.nodes[prefix->value];
+      const auto& node = control.nodes[prefix->value];
       const auto& range = graph.blocks[node.block.value];
       if (!node.next || !std::holds_alternative<std::monostate>(node.synthetic)) { closed = false; break; }
       std::optional<OpId> branch;
@@ -1961,7 +1915,7 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
         prefix_branches[prefix_count++] = *branch;
       }
       for (std::uint32_t i = 0; i < range.op_count; ++i) {
-        budget.Step(); const OpId id{range.first_op.value + i}; const auto& op = graph.ops[id.value];
+        const OpId id{range.first_op.value + i}; const auto& op = graph.ops[id.value];
         if (op.life != ValueLife::kLive || id == branch || std::holds_alternative<ValueJump>(op.operation)) continue;
         const auto kind = evaluation.operations[id.value].kind;
         if (kind != EvaluationKind::kInline && kind != EvaluationKind::kPredicateSnapshot &&
@@ -1972,7 +1926,7 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
       prefix = node.next;
     }
     for (std::uint32_t j = 0; j < block.op_count; ++j) {
-      budget.Step(); const auto id = block.first_op.value + j; const auto& op = graph.ops[id];
+      const auto id = block.first_op.value + j; const auto& op = graph.ops[id];
       if (op.life != ValueLife::kLive || std::holds_alternative<ValueJump>(op.operation)) continue;
       if (evaluation.operations[id].kind != EvaluationKind::kInline && id != producer->op.value &&
           !OwnedGuard(graph, evaluation, *modules, id)) closed = false;
@@ -1980,15 +1934,15 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
     if (region.keep) {
       const auto& keep = graph.blocks[region.keep->value];
       for (std::uint32_t j = 0; j < keep.op_count; ++j) {
-        budget.Step(); const auto& op = graph.ops[keep.first_op.value + j];
+        const auto& op = graph.ops[keep.first_op.value + j];
         if (op.life == ValueLife::kLive && !std::holds_alternative<ValueJump>(op.operation)) closed = false;
       }
     }
     if (closed) {
-      budget.Array(region.arm_prefixes, prefix_count);
+      region.arm_prefixes.resize(prefix_count);
       std::copy_n(prefix_branches.begin(), prefix_count, region.arm_prefixes.begin());
       for (const auto branch : region.arm_prefixes) {
-        budget.Step(); conditional[*selected[branch.value]].prefix_parent = region.branch;
+        conditional[*selected[branch.value]].prefix_parent = region.branch;
       }
       if (count != static_cast<std::size_t>(&region - regions.data())) regions[count] = std::move(region);
       ++count;
@@ -1998,30 +1952,26 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
   if (conditional.size() > regions.capacity() - count) {
     const auto old_capacity = regions.capacity();
     const auto size = count + conditional.size();
-    budget.Admit(size, sizeof(SelectionRegion));
     regions.reserve(size);
-    budget.Admit(regions.capacity() - size, sizeof(SelectionRegion));
-    budget.Release(old_capacity * sizeof(SelectionRegion));
   }
   regions.insert(regions.end(), std::make_move_iterator(conditional.begin()), std::make_move_iterator(conditional.end()));
-  ProjectSelectionLogicals(graph, control, evaluation, regions, budget, joints);
-  BindConstructionPrefixes(graph, control, regions, budget);
+  ProjectSelectionLogicals(graph, control, evaluation, regions, joints);
+  BindConstructionPrefixes(graph, control, regions);
   if (verify_constructions) {
-    const SelectionArmCoverage coverage(graph, evaluation, regions, budget, *modules, availability);
-    const auto owned = IndexOwnedSelectionBranches(evaluation, regions, budget);
+    const SelectionArmCoverage coverage(graph, evaluation, regions, *modules, availability);
+    const auto owned = IndexOwnedSelectionBranches(evaluation, regions);
     std::size_t found = 0, arms = 0;
     for (const auto& region : regions) {
-      budget.Step(); if (region.constructions.empty()) continue;
+      if (region.constructions.empty()) continue;
       ++found;
       arms += region.constructions.size();
       RequireTree(owned[region.branch.value] == region.merged, TreeStructureError::kOwnership);
       for (const auto& arm : region.constructions) {
-        budget.Step(); RequireTree(coverage.Covers(arm.entry, arm.producer, region.conditions), TreeStructureError::kOwnership);
+        RequireTree(coverage.Covers(arm.entry, arm.producer, region.conditions), TreeStructureError::kOwnership);
       }
     }
     std::size_t expected_arms = 0;
     for (const auto& selection : evaluation.construction_selections) {
-      budget.Step();
       expected_arms += 1 + (ConstructionInput(selection.arms.back()) != nullptr);
     }
     RequireTree(found == evaluation.construction_selections.size() && arms == expected_arms,
@@ -2030,21 +1980,12 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
   return regions;
 }
 }  // namespace
-std::size_t DiscardedSelectionsBytes(const std::vector<DiscardedSelection>& effects, TreeCheckBudget& budget) {
-  auto bytes = effects.capacity() * sizeof(DiscardedSelection);
-  for (const auto& effect : effects) {
-    budget.Step();
-    for (const auto& arm : effect.arms) bytes += arm.roots.capacity() * sizeof(analysis::OpId);
-  }
-  return bytes;
-}
 std::vector<std::optional<analysis::WorkBlockId>> IndexSharedDecisionJoins(
-    const ControlPlan& control, TreeCheckBudget& budget) {
+    const ControlPlan& control) {
   std::vector<std::optional<analysis::WorkBlockId>> joins;
   for (const auto& node : control.nodes) {
-    budget.Step();
     if (!node.decision || node.decision->join.value >= control.nodes.size()) continue;
-    if (joins.empty()) budget.Array(joins, control.nodes.size());
+    if (joins.empty()) joins.resize(control.nodes.size());
     const auto& decision = *node.decision;
     joins[decision.predicate.value_or(decision.evaluate).value] = control.nodes[decision.join.value].block;
   }
@@ -2072,47 +2013,39 @@ std::optional<analysis::WorkBlockId> SelectionDecisionJoin(const analysis::Value
 }
 
 std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph, const ControlPlan& control,
-    const EvaluationPlan& evaluation, TreeCheckBudget& budget, const ExceptionTreeInput* exceptions,
+    const EvaluationPlan& evaluation, const ExceptionTreeInput* exceptions,
     std::span<const JointSelectionUse> joints, bool committed_joints, ConstructionArmDiscovery constructions,
     std::vector<DiscardedSelection>* discarded) {
   if (!graph.phases.empty() && control.view == ControlViewKind::kProjection &&
       evaluation.flow == EvaluationFlow::kPhased && control.revision == graph.revision &&
       control.cfg_revision == graph.cfg_revision && evaluation.revision == graph.revision &&
       evaluation.cfg_revision == graph.cfg_revision && evaluation.operations.size() == graph.ops.size()) {
-    const auto before = budget.ActiveBytes();
-    auto regions = FindPhasedSelections(graph, control, evaluation, budget, exceptions);
-    ProjectSelectionLogicals(graph, control, evaluation, regions, budget);
-    // Bound regions keep their own paths and truth equations. Placement and
-    // binding indexes are local to this proof and no longer occupy the budget.
-    budget.Release(budget.ActiveBytes() - before - SelectionRegionsBytes(regions, budget));
+    auto regions = FindPhasedSelections(graph, control, evaluation, exceptions);
+    ProjectSelectionLogicals(graph, control, evaluation, regions);
+    // Bound regions keep their own paths and truth equations.
     return regions;
   }
   if (!graph.phases.empty() || control.view != ControlViewKind::kNormal ||
       control.revision != graph.revision || control.cfg_revision != graph.cfg_revision ||
       evaluation.flow != EvaluationFlow::kNormal || evaluation.operations.size() != graph.ops.size() ||
       evaluation.revision != graph.revision || evaluation.cfg_revision != graph.cfg_revision) return {};
-  const auto before = budget.ActiveBytes();
   RequireTree(!discarded || discarded->empty(), TreeStructureError::kOwnership);
-  auto regions = FindNormalSelectionExpressions(graph, control, evaluation, budget,
-      joints, committed_joints, constructions, discarded);
+  auto regions = FindNormalSelectionExpressions(graph, control, evaluation, joints, committed_joints, constructions, discarded);
   if (discarded) std::sort(discarded->begin(), discarded->end(), [&](const auto& a, const auto& b) {
-    budget.Step(); return a.branch < b.branch;
+    return a.branch < b.branch;
   });
   // Region discovery owns its worklists, CFG indexes and alternate proposals.
   // The caller keeps only the selected regions and their nested storage.
-  budget.Release(budget.ActiveBytes() - before - SelectionRegionsBytes(regions, budget) -
-      (discarded ? DiscardedSelectionsBytes(*discarded, budget) : 0));
   return regions;
 }
 std::vector<std::optional<UseId>> FindLogicalLeftInputs(const ValueProgram& graph,
-    const EvaluationPlan& evaluation, TreeCheckBudget& budget) {
+    const EvaluationPlan& evaluation) {
   std::vector<std::optional<UseId>> inputs;
   if (evaluation.flow != EvaluationFlow::kNormal || !evaluation.phis) return inputs;
   // Most phi-bearing methods have no duplicated logical producer. Avoid
   // constructing another control plan when no local ToBoolean can own one.
   bool candidate = false;
   for (const auto& op : graph.ops) {
-    budget.Step();
     const auto* unary = std::get_if<ValueUnary>(&op.operation);
     if (op.life != ValueLife::kLive || !unary || unary->op != UnaryOperator::kToBoolean || op.use_count != 1) continue;
     const auto* value = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
@@ -2122,7 +2055,7 @@ std::vector<std::optional<UseId>> FindLogicalLeftInputs(const ValueProgram& grap
     if (kind == EvaluationKind::kRoot || kind == EvaluationKind::kLogicalLeft) { candidate = true; break; }
   }
   if (!candidate) return inputs;
-  auto built = BuildControlPlan(graph, budget.Remaining());
+  auto built = BuildControlPlan(graph);
   const auto* control = std::get_if<ControlPlan>(&built);
   if (!control) {
     const auto error = ControlResultError(built);
@@ -2130,12 +2063,10 @@ std::vector<std::optional<UseId>> FindLogicalLeftInputs(const ValueProgram& grap
     if (error == ControlError::kWorkLimit) throw TreeStructureError::kWorkLimit;
     return inputs;
   }
-  budget.Admit(control->allocated_bytes, 1); budget.Step(control->work);
-  const auto regions = FindSelectionExpressions(graph, *control, evaluation, budget);
+  const auto regions = FindSelectionExpressions(graph, *control, evaluation);
   if (regions.empty()) return inputs;
-  budget.Array(inputs, graph.ops.size());
+  inputs.resize(graph.ops.size());
   for (const auto& region : regions) {
-    budget.Step();
     const auto* projected = region.consequent && region.logical ? &*region.logical : nullptr;
     if (region.consequent && (!projected || projected->shared_owner || projected->shared_right)) continue;
     const auto& value = graph.values[projected ? projected->value.value : region.left.value];
@@ -2154,7 +2085,7 @@ std::vector<std::optional<UseId>> FindLogicalLeftInputs(const ValueProgram& grap
     // Eligible producers belong to distinct headers. Their use chains and
     // trailing header intervals are disjoint; no per-region graph search.
     for (auto id = value.first_use; id; id = graph.uses[id->value].next) {
-      budget.Step(); const auto& use = graph.uses[id->value];
+      const auto& use = graph.uses[id->value];
       if (use.life != ValueLife::kLive) continue;
       if (*id == predicate) { saw_predicate = true; continue; }
       const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
@@ -2166,7 +2097,7 @@ std::vector<std::optional<UseId>> FindLogicalLeftInputs(const ValueProgram& grap
     if (!exclusive || !saw_predicate || !saw_keep) continue;
     bool clear = true;
     for (auto i = result->op.value + 1; i < region.boolean.value; ++i) {
-      budget.Step(); const auto& between = graph.ops[i];
+      const auto& between = graph.ops[i];
       if (between.life != ValueLife::kLive ||
           evaluation.operations[i].kind == EvaluationKind::kCellGuard) continue;
       if (OrderedEvaluation(between) || IsEnvironmentState(between.operation)) clear = false;

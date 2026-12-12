@@ -59,7 +59,7 @@ ConstructedFamily EmptyDeclaration(bool before, bool branches) {
   return f;
 }
 bool Pass(const ConstructedFamily& f) {
-  return std::holds_alternative<analysis::SemanticBudget>(VerifyFamilySuper(f));
+  return std::holds_alternative<std::monostate>(VerifyFamilySuper(f));
 }
 FunctionTree LocalReceiver(bool branches) {
   auto tree = std::move(EmptyDeclaration(false, branches).members[0].tree);
@@ -70,7 +70,7 @@ FunctionTree LocalReceiver(bool branches) {
   return tree;
 }
 bool Pass(const FunctionTree& tree) {
-  return std::holds_alternative<analysis::SemanticBudget>(VerifyStandaloneSuper(tree, nullptr));
+  return std::holds_alternative<std::monostate>(VerifyStandaloneSuper(tree, nullptr));
 }
 }
 int main() {
@@ -111,7 +111,7 @@ int main() {
       .intrinsic_expression = ExprId{3}});
   original.super_receivers.push_back({{3}, {2}, {0}});
   const auto accepts = [&] {
-    return std::holds_alternative<analysis::SemanticBudget>(VerifyStandaloneSuper(derived, &original));
+    return std::holds_alternative<std::monostate>(VerifyStandaloneSuper(derived, &original));
   };
   Check(!Pass(derived) && accepts());
   original.super_receivers.front().base = {0};
@@ -151,7 +151,7 @@ int main() {
   f.members[0].tree.callable = CallableKind::kDerivedConstructor;
   f.members[0].tree.expressions[0].expression = TreeLiteral{UndefinedLiteral{}};
   const auto admits = [&](std::span<const CapturedReceiverIdentity> proof) {
-    return std::holds_alternative<analysis::SemanticBudget>(VerifyFamilySuper(f, {}, proof));
+    return std::holds_alternative<std::monostate>(VerifyFamilySuper(f, proof));
   };
   std::array<CapturedReceiverIdentity, 2> proofs{{{{1}, {0}, {0}}, {{2}, {0}, {0}}}};
   Check(!Pass(f) && admits(proofs));
@@ -195,17 +195,9 @@ int main() {
   copied.expressions.push_back({SymbolExpr{{0}}, {0}});
   copied.statements.push_back({DeclarationStmt{{1}, ExprId{1}}, {0}});
   f.members[1].tree.captures[0].target.symbol = {1}; Check(Pass(f));
-  auto cost = std::get<analysis::SemanticBudget>(VerifyFamilySuper(f));
-  Check(std::holds_alternative<analysis::SemanticBudget>(VerifyFamilySuper(f, cost)));
-  Check(std::holds_alternative<FamilyError>(VerifyFamilySuper(f, {cost.bytes, cost.work - 1})));
-  Check(std::holds_alternative<FamilyError>(VerifyFamilySuper(f, {0, cost.work})));
-  std::uint64_t previous = 0, previous_wide = 0;
+  Check(std::holds_alternative<std::monostate>(VerifyFamilySuper(f)));
   for (const auto n : {200u, 201u, 400u, 800u}) {
-    const auto result = VerifyFamilySuper(Make(n)); Check(std::holds_alternative<analysis::SemanticBudget>(result));
-    const auto measured = std::get<analysis::SemanticBudget>(result);
-    if (previous) Check(measured.work < previous * 3);
-    previous = measured.work;
-    std::cout << "deep " << n << " " << measured.work << " " << measured.bytes << "\n";
+    const auto result = VerifyFamilySuper(Make(n)); Check(std::holds_alternative<std::monostate>(result));
     auto wide = Make(n);
     wide.members[0].tree = std::move(EmptyDeclaration(false, false).members[0].tree);
     auto& root = wide.members[0].tree;
@@ -221,10 +213,6 @@ int main() {
       wide.members[i].tree.captures[0].target = {{0}, {0}};
     }
     std::get<BlockStmt>(root.statements[0].statement).child_count = root.children.size();
-    const auto batch = VerifyFamilySuper(wide); Check(std::holds_alternative<analysis::SemanticBudget>(batch));
-    const auto width = std::get<analysis::SemanticBudget>(batch);
-    if (previous_wide) Check(width.work < previous_wide * 3);
-    previous_wide = width.work;
-    std::cout << "wide " << n << " " << width.work << " " << width.bytes << "\n";
+    const auto batch = VerifyFamilySuper(wide); Check(std::holds_alternative<std::monostate>(batch));
   }
 }

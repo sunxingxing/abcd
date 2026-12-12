@@ -13,11 +13,10 @@ namespace abcd::source {
 // This sparse proof borrows the original topology and its predecessor index.
 // The caller has verified the Boolean value tested by the close guard and
 // supplied its original true successor. No conclusion is global to a value.
-template<class Step>
 class CloseGuardEdges {
  public:
-  CloseGuardEdges(Step step, std::pmr::memory_resource* memory)
-      : less_{step}, edges_(less_, memory), copies_(less_, memory) {}
+  explicit CloseGuardEdges(std::pmr::memory_resource* memory)
+      : edges_(less_, memory), copies_(less_, memory) {}
 
   [[nodiscard]] bool Record(const analysis::ExceptionFlow& flow,
       std::span<const std::uint32_t> predecessors, analysis::CompletionEdge edge,
@@ -28,7 +27,6 @@ class CloseGuardEdges {
     auto at = edge;
     auto position = found->second.position;
     for (;;) {
-      less_.step();
       const auto next = flow.nodes[at.source.value].successors[at.successor].target;
       // Method entry, Catch, reentry, and alternate predecessors require
       // their own proof. Distinct guards cannot share a uniquely entered,
@@ -65,9 +63,7 @@ class CloseGuardEdges {
     Position position;
   };
   struct Less {
-    Step step;
     bool operator()(const auto& left, const auto& right) const {
-      step();
       return left < right;
     }
   };

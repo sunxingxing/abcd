@@ -1,8 +1,9 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "for_in_emission.h"
-#include "for_in_quota.h"
+#include "for_in_checks.h"
 #include "evaluation_plan.h"
 #include "evaluation_liveness.h"
 #include "loop_step_placement.h"
@@ -25,14 +26,14 @@ namespace {
 template<class Normalize>
 void IndexEnumerationSteps(const ValueProgram& graph, const EvaluationPlan& evaluation,
     const ForInPlan& plan, const DominatorTree& dominators, Normalize normalize,
-    ForInEmissionView& view, detail::ForInQuota& q) {
+    ForInEmissionView& view, detail::ForInChecks& q) {
   const auto& phis = *evaluation.phis;
   const auto& exceptions = *evaluation.exceptions;
   std::pmr::vector<const PhiBundle*> bundles(graph.edges.size(), nullptr, &q.memory);
   std::pmr::vector<LoopStepSite> sites(&q.memory);
   std::pmr::vector<std::uint8_t> refused(plan.loops.size(), 0, &q.memory);
   for (std::size_t b = 0; b < phis.bundles.size(); ++b) {
-    q.Step(); const auto& bundle = phis.bundles[b];
+    const auto& bundle = phis.bundles[b];
     if (const auto* edge = std::get_if<EdgeId>(&bundle.incoming)) bundles[edge->value] = &bundle;
     const auto* stage = std::get_if<ThrowCopies>(&exceptions.placements[b]);
     if (!stage || view.Suppresses(stage->edge)) continue;
@@ -41,7 +42,7 @@ void IndexEnumerationSteps(const ValueProgram& graph, const EvaluationPlan& eval
     const auto& loop = plan.loops[member->loop];
     if (stage->operation != loop.advance || !view.stages.before[loop.acquisition.value]) continue;
     for (std::uint32_t j = 0; j < bundle.count; ++j) {
-      q.Step(); const auto c = bundle.first + j;
+      const auto c = bundle.first + j;
       const auto slot = exceptions.staging[c]; if (!slot) continue;
       const auto operand = normalize(phis.copies[c].source);
       const auto* value = std::get_if<ValueId>(&operand);
@@ -71,44 +72,41 @@ void IndexEnumerationSteps(const ValueProgram& graph, const EvaluationPlan& eval
 // already verified transparent handler. The handler's control proof supplies
 // the same payload and destination. Its spelling supplies no storage proof.
 void IndexForwardedStages(const ValueProgram& graph, const EvaluationPlan& evaluation, const ForInPlan& plan,
-    ForInEmissionView& view, detail::ForInQuota& q) {
+    ForInEmissionView& view, detail::ForInChecks& q) {
   if (!evaluation.exceptions || !evaluation.phis || evaluation.result_saved) return;
   const auto& phis = *evaluation.phis;
   const auto& exceptions = *evaluation.exceptions;
   std::pmr::vector<std::size_t> outgoing(&q.memory);
   bool stages_needed = false;
   for (std::size_t b = 0; b < phis.bundles.size(); ++b) {
-    q.Step(); const auto* stage = std::get_if<ThrowCopies>(&exceptions.placements[b]);
+    const auto* stage = std::get_if<ThrowCopies>(&exceptions.placements[b]);
     if (!stage || !view.forwarded_blocks[graph.edges[stage->edge.value].source.value]) continue;
     outgoing.push_back(b);
-    q.Step(phis.bundles[b].count);
     stages_needed |= StagedCopyCount(exceptions, phis, b) != 0;
   }
   if (!stages_needed) return;
-  auto identified = AnalyzeValueIdentities(graph, q.Remaining());
+  auto identified = AnalyzeValueIdentities(graph);
   if (const auto* error = std::get_if<ValueSimplifyError>(&identified))
     q.Fail(*error == ValueSimplifyError::kResourceLimit ? ForInError::kResourceLimit :
         *error == ValueSimplifyError::kWorkLimit ? ForInError::kWorkLimit : ForInError::kCorrespondence);
   const auto& identities = std::get<ValueIdentities>(identified);
-  q.memory.Retain(identities.allocated_bytes); q.Step(identities.work);
   const auto normalize = [&](const ValueOperand& input) {
     auto source = ResolveEvaluationOperand(evaluation, input);
     if (const auto* value = std::get_if<ValueId>(&source))
       source = ResolveEvaluationOperand(evaluation, identities.canonical[value->value]);
     return source;
   };
-  auto available = VerifyPhasedValueFlow(graph, q.Remaining());
+  auto available = VerifyPhasedValueFlow(graph);
   if (const auto* error = std::get_if<ValueAvailabilityError>(&available))
     q.Fail(*error == ValueAvailabilityError::kResourceLimit ? ForInError::kResourceLimit :
         *error == ValueAvailabilityError::kWorkLimit ? ForInError::kWorkLimit : ForInError::kCorrespondence);
   const auto& flow = std::get<PhasedValueFlowProof>(available);
-  q.memory.Retain(flow.allocated_bytes); q.Step(flow.work);
 
   struct Region { std::optional<ForwardedStageSite> save; bool refused = false; bool entered = false; };
   std::pmr::vector<Region> regions(view.loops.size(), {}, &q.memory);
   std::pmr::vector<StageAssignment> pending(&q.memory), assignments(&q.memory);
   for (const auto b : outgoing) {
-    q.Step(); const auto& stage = std::get<ThrowCopies>(exceptions.placements[b]);
+    const auto& stage = std::get<ThrowCopies>(exceptions.placements[b]);
     const auto& edge = graph.edges[stage.edge.value];
     auto& region = regions[*view.forwarded_blocks[edge.source.value]];
     if (view.forwarded_blocks[edge.target.value] ||
@@ -119,34 +117,33 @@ void IndexForwardedStages(const ValueProgram& graph, const EvaluationPlan& evalu
     const auto& bundle = phis.bundles[b];
     pending.clear();
     for (std::uint32_t j = 0; j < bundle.count; ++j) {
-      q.Step(); const auto c = bundle.first + j;
+      const auto c = bundle.first + j;
       if (const auto slot = exceptions.staging[c]) pending.push_back({*slot, normalize(phis.copies[c].source)});
     }
     std::sort(pending.begin(), pending.end(), [&](const auto& a, const auto& b) {
-      q.Step(); return a.slot < b.slot;
+      return a.slot < b.slot;
     });
     if (region.save) {
       const auto& first = *region.save;
-      q.Step(first.count);
       region.refused |= first.handler != stage.handler || first.count != pending.size() ||
           !std::equal(pending.begin(), pending.end(), assignments.begin() + first.first);
     } else {
       q.Require(pending.size() <= UINT32_MAX - assignments.size(), ForInError::kResourceLimit);
       region.save = ForwardedStageSite{stage.edge, stage.handler, static_cast<std::uint32_t>(assignments.size()),
           static_cast<std::uint32_t>(pending.size())};
-      q.Step(pending.size()); assignments.insert(assignments.end(), pending.begin(), pending.end());
+      assignments.insert(assignments.end(), pending.begin(), pending.end());
     }
   }
   std::pmr::vector<EdgeId> incoming(&q.memory);
   for (std::uint32_t i = 0; i < graph.edges.size(); ++i) {
-    q.Step(); const auto& edge = graph.edges[i];
+    const auto& edge = graph.edges[i];
     const auto owner = view.forwarded_blocks[edge.target.value];
     if (!owner || view.forwarded_blocks[edge.source.value]) continue;
     auto& region = regions[*owner]; if (!region.save || region.refused) continue;
     const auto op = graph.phases[edge.source.value].operation;
     if (edge.kind != FlowEdgeKind::kException || !op) { region.refused = true; continue; }
     for (const auto& assignment : std::span{assignments}.subspan(region.save->first, region.save->count)) {
-      q.Step(); const auto* value = std::get_if<ValueId>(&assignment.source);
+      const auto* value = std::get_if<ValueId>(&assignment.source);
       if (value && (!HasRetainedCatchSnapshotValue(graph, evaluation, *value) ||
           !ValueAvailableAt(graph, flow.dominators, *value, edge.source, graph.ops[op->value].order))) {
         region.refused = true;
@@ -160,7 +157,7 @@ void IndexForwardedStages(const ValueProgram& graph, const EvaluationPlan& evalu
   auto& result = view.stages;
   std::size_t total = 0;
   for (const auto edge : incoming) {
-    q.Step(); const auto& arc = graph.edges[edge.value];
+    const auto& arc = graph.edges[edge.value];
     const auto& region = regions[*view.forwarded_blocks[arc.target.value]];
     if (region.refused) continue;
     if (result.before.empty()) { q.Reserve(result.before, graph.ops.size()); result.before.resize(graph.ops.size()); }
@@ -173,30 +170,28 @@ void IndexForwardedStages(const ValueProgram& graph, const EvaluationPlan& evalu
   if (result.before.empty()) return;
   q.Reserve(result.assignments, total);
   for (auto& site : result.before) {
-    q.Step(); if (!site) continue;
+    if (!site) continue;
     const auto& saved = *regions[*view.forwarded_blocks[graph.edges[site->entry.value].target.value]].save;
     site->first = static_cast<std::uint32_t>(result.assignments.size());
-    q.Step(saved.count);
     result.assignments.insert(result.assignments.end(), assignments.begin() + saved.first,
         assignments.begin() + saved.first + saved.count);
   }
-  if (view.copies.empty()) q.Array(view.copies, graph.edges.size());
+  if (view.copies.empty()) view.copies.resize(graph.edges.size());
   for (const auto b : outgoing) {
-    q.Step(); const auto& stage = std::get<ThrowCopies>(exceptions.placements[b]);
+    const auto& stage = std::get<ThrowCopies>(exceptions.placements[b]);
     const auto& region = regions[*view.forwarded_blocks[graph.edges[stage.edge.value].source.value]];
     if (region.entered && !region.refused) view.copies[stage.edge.value] = ForInCopyPlacement::kForwardedSnapshot;
   }
   IndexEnumerationSteps(graph, evaluation, plan, flow.dominators, normalize, view, q);
   for (const auto& demand : view.step_stages.demands) {
-    q.Step(); view.copies[demand.placement.edge.value] = ForInCopyPlacement::kStepSnapshot;
+    view.copies[demand.placement.edge.value] = ForInCopyPlacement::kStepSnapshot;
   }
 }
 
 void SuppressInertTestCopies(const ValueProgram& graph, const EvaluationPlan& evaluation, const ForInPlan& plan,
-    ForInEmissionView& view, detail::ForInQuota& q) {
+    ForInEmissionView& view, detail::ForInChecks& q) {
   if (!evaluation.exceptions || !evaluation.phis || evaluation.result_saved) return;
   for (std::size_t b = 0; b < evaluation.phis->bundles.size(); ++b) {
-    q.Step();
     const auto* stage = std::get_if<ThrowCopies>(&evaluation.exceptions->placements[b]);
     if (!stage || !evaluation.phis->bundles[b].count) continue;
     const auto member = plan.operations[stage->operation.value];
@@ -205,17 +200,16 @@ void SuppressInertTestCopies(const ValueProgram& graph, const EvaluationPlan& ev
     // ForInPlan proved each predicate compares only the native key/done
     // domain with nullish constants, or tests a derived Boolean. The raw
     // comparison opcode's general exception edge cannot be taken here.
-    if (view.copies.empty()) q.Array(view.copies, graph.edges.size());
+    if (view.copies.empty()) view.copies.resize(graph.edges.size());
     view.copies[stage->edge.value] = ForInCopyPlacement::kInertTest;
   }
 }
 
 ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
     const ExceptionControl& control, const ForInPlan& plan, const ForInEvents& events,
-    detail::ForInQuota& q, const ProtocolForwarding* projected, const EvaluationPlan* evaluation) {
-  const auto verified = VerifyForInEvents(g, plan, events, q.Remaining());
+    detail::ForInChecks& q, const ProtocolForwarding* projected, const EvaluationPlan* evaluation) {
+  const auto verified = VerifyForInEvents(g, plan, events);
   if (const auto* error = std::get_if<ForInFailure>(&verified)) throw *error;
-  q.Step(std::get<std::uint64_t>(verified));
   ForInEmissionView result;
   q.Reserve(result.loops, plan.loops.size());
   q.Reserve(result.continuations, control.skeleton.nodes.size()); result.continuations.resize(control.skeleton.nodes.size());
@@ -226,12 +220,12 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
   std::pmr::vector<std::optional<ControlId>> nodes(g.blocks.size(), {}, &q.memory);
   std::pmr::vector<std::optional<LoopId>> headers(g.blocks.size(), {}, &q.memory);
   for (std::uint32_t n = 0; n < control.units.size(); ++n) {
-    q.Step(); if (const auto* phase = std::get_if<PhaseControlUnit>(&control.units[n])) {
+    if (const auto* phase = std::get_if<PhaseControlUnit>(&control.units[n])) {
       q.Require(phase->block.value < nodes.size() && !nodes[phase->block.value]); nodes[phase->block.value] = ControlId{n};
     }
   }
   for (std::uint32_t l = 0; l < control.skeleton.loops.size(); ++l) {
-    q.Step(); const auto h = control.skeleton.loops[l].header.value;
+    const auto h = control.skeleton.loops[l].header.value;
     q.Require(h < control.units.size(), ForInError::kExit);
     const auto* phase = std::get_if<PhaseControlUnit>(&control.units[h]);
     q.Require(phase && !headers[phase->block.value], ForInError::kExit);
@@ -239,14 +233,13 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
   }
   ExceptionForwarding forwarding;
   if (!plan.forwarding.empty()) {
-    auto summarized = AnalyzeExceptionForwarding(g, q.Remaining());
+    auto summarized = AnalyzeExceptionForwarding(g);
     if (const auto* error = std::get_if<ForInFailure>(&summarized)) throw *error;
     forwarding = std::get<ExceptionForwarding>(std::move(summarized));
-    q.memory.Retain(forwarding.allocated_bytes); q.Step(forwarding.work);
   }
   std::pmr::vector<std::optional<std::uint32_t>> acquisitions(g.ops.size(), {}, &q.memory);
   for (std::uint32_t i = 0; i < plan.loops.size(); ++i) {
-    q.Step(); const auto& loop = plan.loops[i]; const auto& event = events.loops[i];
+    const auto& loop = plan.loops[i]; const auto& event = events.loops[i];
     q.witness = {ForInError::kCorrespondence, loop.acquisition};
     std::optional<LoopId> id;
     if (loop.execution == ForInExecution::kRepeat) {
@@ -284,7 +277,7 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
     result.loops.push_back({id, decision, body, exception, id.has_value(), exhausted});
   }
   for (const auto& node : control.skeleton.nodes) {
-    q.Step(); const auto* transfer = std::get_if<LoopTransfer>(&node.synthetic);
+    const auto* transfer = std::get_if<LoopTransfer>(&node.synthetic);
     if (!transfer || transfer->kind != LoopTransferKind::kBreak || !result.wrappers[transfer->loop.value]) continue;
     const auto i = *result.wrappers[transfer->loop.value];
     const auto* source = std::get_if<EdgeId>(&transfer->source);
@@ -295,7 +288,7 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
   // removed wrapper must use its same-payload route. Its handler is checked
   // separately, including the terminal rethrow's own destination.
   for (const auto& exit : g.exceptional_exits) {
-    q.Step(); if (!exit.handler) continue;
+    if (!exit.handler) continue;
     const auto op = exit.op; const auto site = g.phases[g.ops[op.value].block.value].instruction.value;
     q.Require(site < regions.layout.scopes.size()); const auto scope = regions.layout.scopes[site];
     if (acquisitions[op.value]) {
@@ -305,7 +298,7 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
     }
   }
   for (const auto& exit : g.exceptional_exits) {
-    q.Step(); if (!exit.handler) continue;
+    if (!exit.handler) continue;
     const auto site = g.phases[g.ops[exit.op.value].block.value].instruction.value;
     const auto scope = regions.layout.scopes[site];
     if (scope && scope->part == CatchPart::kProtected && result.forwarded_regions[scope->region.value]) {
@@ -326,7 +319,7 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
   std::pmr::vector<std::uint8_t> queued(g.blocks.size(), 0, &q.memory);
   std::pmr::vector<std::uint8_t> chains(control.skeleton.nodes.size(), 0, &q.memory);
   for (std::uint32_t r = 0; r < result.forwarded_regions.size(); ++r) {
-    q.Step(); if (!result.forwarded_regions[r]) continue;
+    if (!result.forwarded_regions[r]) continue;
     const auto i = *result.forwarded_regions[r]; auto& route = std::get<ForwardedExceptionRoute>(result.loops[i].acquisition);
     q.Require(r < control.regions.size(), ForInError::kExceptionCorrespondence);
     if (!control.regions[r]) {
@@ -345,22 +338,22 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
     result.continuations[region.wrapper.value] = EnumerationContinuation{region.body};
     std::optional<ControlId> at = region.body;
     while (at) {
-      q.Step(); q.Require(!chains[at->value], ForInError::kExit); chains[at->value] = 1;
+      q.Require(!chains[at->value], ForInError::kExit); chains[at->value] = 1;
       const auto& node = control.skeleton.nodes[at->value];
       if (!node.next) result.continuations[at->value] = EnumerationContinuation{control.skeleton.nodes[region.wrapper.value].next};
       at = node.next;
     }
     if (!queued[route.handler.value]) { queued[route.handler.value] = 1; pending.push_back(route.handler); }
     while (!pending.empty()) {
-      q.Step(); const auto b = pending.back(); pending.pop_back();
+      const auto b = pending.back(); pending.pop_back();
       if (result.forwarded_blocks[b.value]) continue;
       q.Require(forwarding.blocks[b.value] && forwarding.blocks[b.value]->payload == route.payload &&
           forwarding.blocks[b.value]->destination == route.destination, ForInError::kExceptionCorrespondence);
       result.forwarded_blocks[b.value] = i;
       const auto& block = g.blocks[b.value];
-      for (std::uint32_t o = 0; o < block.op_count; ++o) { q.Step(); result.forwarded_operations[block.first_op.value + o] = i; }
+      for (std::uint32_t o = 0; o < block.op_count; ++o) { result.forwarded_operations[block.first_op.value + o] = i; }
       for (std::uint32_t e = 0; e < block.edge_count; ++e) {
-        q.Step(); const auto& edge = g.edges[block.first_edge.value + e];
+        const auto& edge = g.edges[block.first_edge.value + e];
         if (edge.kind == FlowEdgeKind::kException) {
           // The universal forwarding summary already proves this terminal
           // rethrow. Its destination keeps its own physical catch scope.
@@ -373,7 +366,7 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
     }
   }
   for (const auto& edge : g.edges) {
-    q.Step(); if (!result.forwarded_blocks[edge.target.value] || result.forwarded_blocks[edge.source.value]) continue;
+    if (!result.forwarded_blocks[edge.target.value] || result.forwarded_blocks[edge.source.value]) continue;
     q.Require(edge.kind == FlowEdgeKind::kException, ForInError::kExceptionCorrespondence);
     const auto& phase = g.phases[edge.source.value];
     const auto i = *result.forwarded_blocks[edge.target.value];
@@ -385,27 +378,26 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
     SuppressInertTestCopies(g, *evaluation, plan, result, q);
     IndexForwardedStages(g, *evaluation, plan, result, q);
   }
-  result.allocated_bytes = q.memory.Peak(); result.work = q.initial - q.remaining;
   return result;
 }
 }
 std::variant<ForInEmissionView, ForInFailure> BuildForInEmissionView(const ValueProgram& g,
     const ExceptionPlan& regions, const ExceptionControl& control, const ForInPlan& plan,
-    const ForInEvents& events, SemanticBudget budget, const ProtocolForwarding* projected,
+    const ForInEvents& events, const ProtocolForwarding* projected,
     const EvaluationPlan* evaluation) {
-  detail::ForInQuota q(budget);
+  detail::ForInChecks q;
   try { return Build(g, regions, control, plan, events, q, projected, evaluation); }
   catch (ForInFailure error) { return error; }
   catch (const std::bad_alloc&) { q.witness.kind = ForInError::kResourceLimit; return q.witness; }
   catch (const std::length_error&) { q.witness.kind = ForInError::kResourceLimit; return q.witness; }
 }
 std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(const ValueProgram& g,
-    const EvaluationPlan& evaluation, const ForInEmissionView& view, SemanticBudget budget) {
-  detail::ForInQuota q(budget);
+    const EvaluationPlan& evaluation, const ForInEmissionView& view) {
+  detail::ForInChecks q;
   try {
     q.Require(evaluation.for_in && view.loops.size() == evaluation.for_in->loops.size());
     for (std::uint32_t i = 0; i < evaluation.for_in->step_prefixes.size(); ++i) {
-      q.Step(); if (!evaluation.for_in->step_prefixes[i]) continue;
+      if (!evaluation.for_in->step_prefixes[i]) continue;
       // There is no language statement between the native loop header and
       // its next event. An outstanding materialization belongs to a different
       // projection; emitting it in the body loses exhaustion and throw paths.
@@ -415,7 +407,7 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(const ValueProgra
     }
     q.witness.operation.reset();
     if (evaluation.phis) for (std::size_t b = 0; b < evaluation.phis->bundles.size(); ++b) {
-      q.Step(); const auto& bundle = evaluation.phis->bundles[b];
+      const auto& bundle = evaluation.phis->bundles[b];
       const auto* edge = std::get_if<EdgeId>(&bundle.incoming); if (!edge) continue;
       if (view.Suppresses(*edge)) continue;
       q.witness.edge = *edge;
@@ -428,7 +420,6 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(const ValueProgra
             q.witness.acquisition = loop.acquisition;
             q.witness.operation = caught->operation;
             // Neither implicit event has an independent staging slot.
-            q.Step(bundle.count);
             q.Require(StagedCopyCount(*evaluation.exceptions, *evaluation.phis, b) == 0,
                 ForInError::kCatchState);
           }
@@ -443,43 +434,31 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(const ValueProgra
           q.witness.operation = caught->operation;
           // Identity and protocol occurrences remain in the verified bundle
           // for correspondence. They need no save at the removed handler.
-          q.Step(bundle.count);
           q.Require(StagedCopyCount(*evaluation.exceptions, *evaluation.phis, b) == 0,
               ForInError::kCatchState);
         }
         q.Require(bundle.schedule.steps.empty(), ForInError::kCatchState);
       }
     }
-    return q.initial - q.remaining;
+    return std::uint64_t{};
   } catch (ForInFailure error) { return error;
   } catch (const std::bad_alloc&) { return ForInFailure{ForInError::kResourceLimit};
   } catch (const std::length_error&) { return ForInFailure{ForInError::kResourceLimit}; }
 }
 std::variant<std::uint64_t, ForInFailure> VerifyForInEmissionView(const ValueProgram& g,
     const ExceptionPlan& regions, const ExceptionControl& control, const ForInPlan& plan,
-    const ForInEvents& events, const ForInEmissionView& view, SemanticBudget budget,
+    const ForInEvents& events, const ForInEmissionView& view,
     const ProtocolForwarding* projected, const EvaluationPlan* evaluation) {
-  auto built = BuildForInEmissionView(g, regions, control, plan, events, budget, projected, evaluation);
+  auto built = BuildForInEmissionView(g, regions, control, plan, events, projected, evaluation);
   if (const auto* error = std::get_if<ForInFailure>(&built)) return *error;
   const auto& actual = std::get<ForInEmissionView>(built);
-  auto remaining = budget.work - actual.work;
-  for (const auto count : {view.continuations.size(), view.loops.size(), view.wrappers.size(),
-      view.forwarded_regions.size(), view.forwarded_blocks.size(), view.forwarded_operations.size()}) {
-    if (count > remaining) return ForInFailure{ForInError::kWorkLimit};
-    remaining -= count;
-  }
   if (actual.continuations != view.continuations || actual.loops != view.loops || actual.wrappers != view.wrappers ||
       actual.forwarded_regions != view.forwarded_regions || actual.forwarded_blocks != view.forwarded_blocks ||
       actual.forwarded_operations != view.forwarded_operations) return ForInFailure{ForInError::kCorrespondence};
   if (evaluation) {
-    for (const auto count : {view.stages.before.size(), view.stages.assignments.size(), view.copies.size(),
-        view.step_stages.edges.size(), view.step_stages.slots.size(), view.step_stages.demands.size()}) {
-      if (count > remaining) return ForInFailure{ForInError::kWorkLimit};
-      remaining -= count;
-    }
     if (actual.stages != view.stages || actual.step_stages != view.step_stages || actual.copies != view.copies)
       return ForInFailure{ForInError::kCorrespondence};
   }
-  return budget.work - remaining;
+  return std::uint64_t{};
 }
 }

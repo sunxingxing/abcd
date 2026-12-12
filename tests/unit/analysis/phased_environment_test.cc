@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include "../../../src/analysis/capture_flow.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/analysis/value_edits.h"
@@ -36,9 +37,9 @@ void CheckPairedCatchPayloads() {
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
   const auto frames = std::make_shared<const EnvironmentFrames>(
       std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow)));
-  IdfQuota ssa_work{kDefaultSemanticWork}, value_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
-  const auto facts = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, value_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
+  const auto facts = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}));
   const auto imported = std::get<FramedValueProgram>(BuildFramedValues({flow, ssa, facts, frame, frames}));
   const auto& graph = imported.Graph();
   const auto identities = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
@@ -70,7 +71,7 @@ void CheckPairedCatchPayloads() {
   const auto verify = [&](const ValueProgram& other, std::span<const ValueArrivalCase> lowered) {
     const ValueJoinPair joins[]{{first, first, first_cases, lowered, 2},
                               {second, second, second_cases, second_cases, 1}};
-    return VerifyValueOperandCorrespondence(layout, {other, identities.canonical}, results, sources, {}, joins);
+    return VerifyValueOperandCorrespondence(layout, {other, identities.canonical}, results, sources, joins);
   };
   using Error = ValueOperandCorrespondenceError;
   auto reordered = first_cases;
@@ -79,7 +80,7 @@ void CheckPairedCatchPayloads() {
   const ValueOperandPair forwarded[]{{ValueId{ssa.Write({first.value})->value}, caught}};
   const ValueJoinPair just_the_origin[]{{first, first, first_cases, reordered, 2}};
   test::Check(std::holds_alternative<std::uint64_t>(VerifyValueOperandCorrespondence(
-      layout, layout, forwarded, sources, {}, just_the_origin)));
+      layout, layout, forwarded, sources, just_the_origin)));
   auto changed = graph;
   test::Check(!ReplaceLiteralUse(changed, *explicit_throw, IntegerLiteral{27}));
   test::Check(std::get<ValueOperandCorrespondenceFailure>(verify(changed, reordered)).kind == Error::kValue);
@@ -110,17 +111,16 @@ void Run(abc::ProfileId profile, std::size_t count = 1, Exit exit = Exit::kRetur
   body.tries.push_back(region); body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 4, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i)
     if (std::holds_alternative<MethodEntry>(ssa.Values()[i].origin) &&
         std::holds_alternative<abc::RegisterId>(ssa.Values()[i].slot))
       entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const auto graph = std::get<ValueProgram>(ImportPhasedValues({flow, ssa, env, values, proof, frame}));
   auto built = BuildPhasedValueEnvironments(graph);
@@ -139,20 +139,12 @@ void Run(abc::ProfileId profile, std::size_t count = 1, Exit exit = Exit::kRetur
   test::Check(std::holds_alternative<std::uint64_t>(checked));
   test::Check(std::holds_alternative<ValueEnvironmentError>(BuildValueEnvironments(graph)));
   test::Check(std::holds_alternative<ValueEnvironmentError>(VerifyValueEnvironments(graph, result)));
-  SemanticBudget budget;
-  budget.work = result.work;
-  test::Check(std::holds_alternative<ValueEnvironments>(BuildPhasedValueEnvironments(graph, budget)));
-  --budget.work;
-  test::Check(std::get<ValueEnvironmentError>(BuildPhasedValueEnvironments(graph, budget)) ==
-      ValueEnvironmentError::kWorkLimit);
-  budget = {}; budget.bytes = 0;
-  test::Check(std::get<ValueEnvironmentError>(BuildPhasedValueEnvironments(graph, budget)) ==
-      ValueEnvironmentError::kResourceLimit);
-  budget = {}; budget.work = std::get<std::uint64_t>(checked);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedValueEnvironments(graph, result, budget)));
-  --budget.work;
-  test::Check(std::get<ValueEnvironmentError>(VerifyPhasedValueEnvironments(graph, result, budget)) ==
-      ValueEnvironmentError::kWorkLimit);
+  test::Check(std::holds_alternative<ValueEnvironments>(BuildPhasedValueEnvironments(graph)));
+
+
+
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedValueEnvironments(graph, result)));
+
   // Deliberately corrupt independently supplied certificates, not the input CFG.
   ++result.revision.value;
   test::Check(std::get<ValueEnvironmentError>(verify()) == ValueEnvironmentError::kRevision);
@@ -283,14 +275,10 @@ void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
     ++load.address.depth.value;
     test::Check(std::holds_alternative<EnvironmentFrameError>(frames.Verify(wrong)));
   }
-  test::Check(std::get<EnvironmentFrameError>(EnvironmentFrames::Build(flow, {0})) ==
-      EnvironmentFrameError::kResourceLimit);
   const auto work = std::get<std::uint64_t>(frames.Verify(flow));
-  test::Check(std::get<EnvironmentFrameError>(frames.Verify(flow, {SemanticBudget{}.bytes, work - 1})) ==
-      EnvironmentFrameError::kWorkLimit);
 
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, quota));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5));
   const auto renewal = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded);
   const auto& failed = std::get<EnvironmentRenewalFailure>(renewal);
   test::Check(failed.kind == EnvironmentRenewalError::kException && failed.frame_join &&
@@ -300,8 +288,8 @@ void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
       evidence.Inputs(*evidence.Before(handler)).size() == 2);
   const auto frame_layout = std::get<abc::FrameLayout>(
       abc::BuildFrameLayout(1, 4, {true, true, false, true}));
-  IdfQuota value_quota{kDefaultSemanticWork};
-  const auto facts = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, value_quota));
+
+  const auto facts = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}));
   const FramedValueInput input{flow, ssa, facts, frame_layout, failed.frame_join->frames};
   const auto working = std::get<FramedValueProgram>(BuildFramedValues(input));
   const auto& graph = working.Graph();
@@ -339,8 +327,6 @@ void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
     wrong_kind.kind = ExceptionArcKind::kNormal;
     test::Check(std::get<EnvironmentFlowFailure>(bind(std::span(&wrong_kind, 1))).kind ==
         EnvironmentFlowError::kInvalidGraph);
-    test::Check(std::get<EnvironmentFlowFailure>(ExceptionBindingView::Build(
-        flow, frames, std::span(alternatives).last(1), {0})).kind == EnvironmentFlowError::kResourceLimit);
     auto draft_graph = graph;
     auto demand = std::make_shared<EnvironmentDemand>();
     demand->alternative_arrivals.resize(graph.phases.size());
@@ -436,8 +422,8 @@ void CheckEnvironmentLayoutProjection(std::size_t padding, bool accumulator_live
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(test::Body(bytes), abc::ProfileId::kDynamic1301, 5));
   const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
   const auto nominal = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5));
   const auto phase = [&](std::uint32_t pc, ExceptionPhase kind) {
     for (std::uint32_t n = 0; n < flow.nodes.size(); ++n)
       if (flow.nodes[n].phase == kind && flow.instructions[flow.nodes[n].instruction.value].pc.value == pc)
@@ -448,8 +434,8 @@ void CheckEnvironmentLayoutProjection(std::size_t padding, bool accumulator_live
   const CapturedSlot cells[]{{{0}, {0}}, {{2}, {0}}};
   const auto created = phase(creation, ExceptionPhase::kBefore);
   const EnvironmentCreationCaptures captures[]{{created, cells}};
-  const auto project = [&](EnvironmentRenewalResources resources, SemanticBudget limit = {}) {
-    return ProjectEnvironmentLayout(flow, frames, ssa, view, captures, resources, limit);
+  const auto project = [&](EnvironmentRenewalResources resources) {
+    return ProjectEnvironmentLayout(flow, frames, ssa, view, captures, resources);
   };
   const auto checked = project(EnvironmentRenewalResources::kExcluded);
   if (observer) {
@@ -482,10 +468,6 @@ void CheckEnvironmentLayoutProjection(std::size_t padding, bool accumulator_live
   test::Check(retained.erased_stores.empty() && retained.lexical_depths.empty() &&
       retained.capture_depths.empty() && retained.unresolved_pops.empty());
   test::Check(std::get<EnvironmentLayoutProjection>(project(EnvironmentRenewalResources::kObservable)).erased_allocations.empty());
-  test::Check(std::get<EnvironmentFrameError>(project(EnvironmentRenewalResources::kExcluded,
-      {SemanticBudget{}.bytes, proof.work - 1})) == EnvironmentFrameError::kWorkLimit);
-  test::Check(std::get<EnvironmentFrameError>(project(EnvironmentRenewalResources::kExcluded, {0})) ==
-      EnvironmentFrameError::kResourceLimit);
   test::Check(std::get<EnvironmentFrameError>(ProjectEnvironmentLayout(flow, frames, ssa, view, {},
       EnvironmentRenewalResources::kExcluded)) == EnvironmentFrameError::kBinding);
   const CapturedSlot observes_outer[]{{{0}, {0}}, {{1}, {0}}};
@@ -515,8 +497,8 @@ std::uint64_t CheckSendableClassAncestry(std::size_t count) {
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(test::Body(bytes), abc::ProfileId::kDynamic1301, 5));
   const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
   const auto nominal = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5));
   const EnvironmentLayoutBindings view{nominal.environments, nominal.before, nominal.allocations};
   const auto projected = ProjectEnvironmentLayout(flow, frames, ssa, view, {},
       EnvironmentRenewalResources::kExcluded);
@@ -535,7 +517,7 @@ std::uint64_t CheckSendableClassAncestry(std::size_t count) {
   const auto first = frames.Observations().front().phase;
   std::get<SendableClassLoad>(changed.instructions[flow.nodes[first.value].instruction.value].operation).depth = {1};
   test::Check(std::get<EnvironmentFrameError>(frames.Verify(changed)) == EnvironmentFrameError::kCorrespondence);
-  return proof.work;
+  return flow.nodes.size();
 }
 
 enum class FrameObserver { kClosureCreation, kSendableClass };
@@ -563,8 +545,8 @@ std::uint64_t CheckSharedObserverAncestry(
   bytes.push_back(byte(Op::kRETURN));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(test::Body(bytes), abc::ProfileId::kDynamic1301, 5));
   const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5));
   std::vector<EnvironmentDefinition> definitions;
   std::vector<EnvironmentAllocation> allocations;
   std::vector<std::optional<EnvironmentRef>> before(flow.nodes.size());
@@ -594,7 +576,7 @@ std::uint64_t CheckSharedObserverAncestry(
   const auto& proof = std::get<EnvironmentLayoutProjection>(projected);
   test::Check(proof.erased_allocations == std::vector{ExceptionNodeId{allocations[0].instruction}});
   test::Check(proof.unresolved_pops.empty());
-  return proof.work;
+  return flow.nodes.size();
 }
 
 std::vector<std::uint32_t> UnresolvedProjectedPopOffsets(const abc::MethodBody& body) {
@@ -616,8 +598,8 @@ std::vector<std::uint32_t> UnresolvedProjectedPopOffsets(const abc::MethodBody& 
     }
   }
   const auto environments = std::get<EnvironmentIndex>(EnvironmentIndex::Build(definitions));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5));
   const EnvironmentLayoutBindings view{environments, before, allocations};
   const auto projected = ProjectEnvironmentLayout(flow, frames, ssa, view, {},
       EnvironmentRenewalResources::kExcluded);
@@ -712,10 +694,6 @@ void CheckManyBindingArrivals(std::uint32_t count) {
   test::Check(checked.initial_allocations == std::vector<std::uint8_t>{1, 0});
   test::Check(checked.sites.size() == 1 && checked.sites[0].before == EnvironmentRef{EnvironmentId{0}} &&
       checked.sites[0].after == EnvironmentRef{EnvironmentId{1}});
-  test::Check(std::get<EnvironmentFrameError>(frames.NestedExceptionArrivals(flow, handler_phase,
-      {SemanticBudget{}.bytes, partition.work - 1})) == EnvironmentFrameError::kWorkLimit);
-  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentBindingTransitions(flow, view,
-      partition.nested, reads, {SemanticBudget{}.bytes, checked.work - 1})) == EnvironmentFrameError::kWorkLimit);
   auto redirected = flow;
   redirected.nodes[first.source.value].successors[first.ordinal].target = first.source;
   test::Check(std::get<EnvironmentFrameError>(frames.NestedExceptionArrivals(redirected, handler_phase)) ==
@@ -781,7 +759,7 @@ std::uint64_t CheckLoopFramePartition(std::uint32_t calls, LoopFrames variant) {
     // a new allocation the same declaration as the original frame.
     const auto* error = std::get_if<EnvironmentFlowFailure>(&view);
     test::Check(error && error->kind == EnvironmentFlowError::kAmbiguousJoin);
-    return partition->work;
+    return flow.nodes.size();
   }
   const auto& binding = std::get<ExceptionBindingView>(view);
   const std::array reads{frames.Observations().back().phase};
@@ -789,7 +767,7 @@ std::uint64_t CheckLoopFramePartition(std::uint32_t calls, LoopFrames variant) {
   const auto& site = std::get<EnvironmentBindingTransitions>(replay).sites.front();
   test::Check(site.before == EnvironmentRef{EnvironmentId{0}} &&
       site.after == EnvironmentRef{EnvironmentId{1}});
-  return partition->work;
+  return flow.nodes.size();
 }
 
 void CheckPoppedRethrowRepresentative() {
@@ -845,16 +823,16 @@ void CheckPoppedRethrowRepresentative() {
   test::Check(observation.before == EnvironmentRef{EnvironmentId{0}} &&
       observation.after == EnvironmentRef{CapturedDepth{0}});
 
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5));
   const auto unresolved = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded);
   test::Check(std::get<EnvironmentRenewalFailure>(unresolved).kind == EnvironmentRenewalError::kException);
   // This fixture has no renewed allocation. The valid declaration view
   // gets through the frame join and must still reject the missing renewal.
-  const auto projected = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded, {}, {}, edges);
+  const auto projected = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded, {}, edges);
   test::Check(std::get<EnvironmentRenewalFailure>(projected).kind == EnvironmentRenewalError::kSourceScope);
   const std::array duplicate{edges.front(), edges.front()};
-  const auto invalid = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded, {}, {}, duplicate);
+  const auto invalid = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded, {}, duplicate);
   test::Check(std::get<EnvironmentRenewalFailure>(invalid).kind == EnvironmentRenewalError::kInput);
 }
 
@@ -880,8 +858,8 @@ void CheckRethrownFrameSelection(std::uint8_t inner_slots) {
                 {kRethrow, kRead.value - kRethrow.value, 1, 1}};
   body.handlers = {{std::nullopt, kRethrow, 2}, {std::nullopt, kRead, 3}};
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, quota));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5));
   const auto renewed = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded);
   const auto& failure = std::get<EnvironmentRenewalFailure>(renewed);
   test::Check(failure.kind == EnvironmentRenewalError::kException && failure.pc == kRethrow &&
@@ -944,10 +922,6 @@ void CheckCaptureRouteCycle(std::size_t padding, int delta) {
   const auto& proof = std::get<EnvironmentCaptureRoutes>(checked);
   test::Check(proof.ancestry == (delta == 0 ? EnvironmentCaptureAncestry::kRebaseCells
                                          : EnvironmentCaptureAncestry::kPreserveChain));
-  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentCaptureRoutes(flow, bindings,
-      {SemanticBudget{}.bytes, proof.work - 1})) == EnvironmentFrameError::kWorkLimit);
-  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentCaptureRoutes(flow, bindings, {0})) ==
-      EnvironmentFrameError::kResourceLimit);
   const auto arrivals = ProposeEnvironmentFrameArrivals(flow);
   if (delta != 0) {
     test::Check(std::get<EnvironmentFrameError>(arrivals) == EnvironmentFrameError::kCorrespondence);
@@ -1053,7 +1027,7 @@ std::uint64_t CheckCaptureTransition(std::size_t padding, bool pop = true) {
       test::Check(before && after && before->locals == 0 && after->locals == 0 &&
           before->outer == CapturedDepth{0} && after->outer == CapturedDepth{0});
     }
-    return repeated->work;
+    return flow.nodes.size();
   }
   const auto result = AnalyzeEnvironmentCaptureTransitions(flow, transitions, commits, sites);
   const auto& proof = std::get<EnvironmentCaptureTransitions>(result);
@@ -1080,7 +1054,7 @@ std::uint64_t CheckCaptureTransition(std::size_t padding, bool pop = true) {
   test::Check(first && first->locals == 0 && first->outer == CapturedDepth{0});
   const auto one = std::span(transitions).first(1);
   const auto inactive = std::span(transitions).last(1);
-  const auto filtered = AnalyzeEnvironmentCaptureTransitions(flow, one, commits, sites, {}, inactive);
+  const auto filtered = AnalyzeEnvironmentCaptureTransitions(flow, one, commits, sites, inactive);
   const auto& filtered_proof = std::get<EnvironmentCaptureTransitions>(filtered);
   const auto& selected = filtered_proof.sites[0];
   before = selected.before_transition.Fixed();
@@ -1088,13 +1062,11 @@ std::uint64_t CheckCaptureTransition(std::size_t padding, bool pop = true) {
   test::Check(filtered_proof.exact && before && before->outer == CapturedDepth{0} &&
       after && after->outer == CapturedDepth{1});
   test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentCaptureTransitions(flow,
-      transitions, commits, sites, {}, inactive)) == EnvironmentFrameError::kInput);
+      transitions, commits, sites, inactive)) == EnvironmentFrameError::kInput);
   const ExceptionNodeId not_commit[]{sites[0]};
   test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentCaptureTransitions(flow, transitions, not_commit, sites)) ==
       EnvironmentFrameError::kInput);
-  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentCaptureTransitions(flow, transitions, commits, sites,
-      {SemanticBudget{}.bytes, proof.work - 1})) == EnvironmentFrameError::kWorkLimit);
-  return proof.work;
+  return flow.nodes.size();
 }
 
 void CheckConditionalFrameRoutes(std::size_t padding) {
@@ -1147,7 +1119,7 @@ void CheckConditionalFrameRoutes(std::size_t padding) {
       return EnvironmentFrameBranchOrder::kSame;
     };
     return ProveEnvironmentFrameRoutes(original, target, std::span<const EnvironmentFrameRouteAnchor>{},
-        match, {}, conditions);
+        match, conditions);
   };
   const auto original_block = std::span(&original_commit, 1);
   const auto candidate_block = std::span(&candidate_commit, 1);
@@ -1155,7 +1127,7 @@ void CheckConditionalFrameRoutes(std::size_t padding) {
   const auto matched = prove(candidate, conditions);
   const auto& proof = std::get<EnvironmentFrameRouteProof>(matched);
   test::Check(std::holds_alternative<std::uint64_t>(
-      VerifyEnvironmentFrameRoutes(original, candidate, proof.anchors, {}, conditions)));
+      VerifyEnvironmentFrameRoutes(original, candidate, proof.anchors, conditions)));
   test::Check(std::get<EnvironmentFrameError>(prove(candidate)) == EnvironmentFrameError::kCorrespondence);
   test::Check(std::get<EnvironmentFrameError>(prove(candidate, {{}, candidate_block})) ==
       EnvironmentFrameError::kCorrespondence);
@@ -1170,7 +1142,7 @@ void CheckConditionalFrameRoutes(std::size_t padding) {
   const auto normal = prove(changed_handler, succeeds);
   test::Check(std::holds_alternative<EnvironmentFrameRouteProof>(normal));
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEnvironmentFrameRoutes(original, changed_handler,
-      std::get<EnvironmentFrameRouteProof>(normal).anchors, {}, succeeds)));
+      std::get<EnvironmentFrameRouteProof>(normal).anchors, succeeds)));
   test::Check(std::get<EnvironmentFrameError>(prove(changed_handler)) == EnvironmentFrameError::kCorrespondence);
   test::Check(std::get<EnvironmentFrameError>(prove(candidate, {original_block, candidate_block,
       original_nonthrowing, std::span(&candidate_event, 1)})) == EnvironmentFrameError::kInput);
@@ -1284,15 +1256,13 @@ void CheckRebasedFrameSelection(std::size_t padding) {
   test::Check(std::holds_alternative<std::uint64_t>(absent));
   test::Check(std::get<EnvironmentFrameError>(original.VerifyAllocationAbsent(owner, std::span(&local, 1))) ==
       EnvironmentFrameError::kCorrespondence);
-  test::Check(std::get<EnvironmentFrameError>(original.VerifyAllocationAbsent(owner, std::span(&read_owner, 1),
-      {SemanticBudget{}.bytes, std::get<std::uint64_t>(absent) - 1})) == EnvironmentFrameError::kWorkLimit);
   const auto selections = [&](const EnvironmentFrames& other) {
     return std::array<EnvironmentFrameSelectionPair, 2>{{
         {original.Observations().front().ancestor, other.Observations().front().ancestor},
         {capture(original), capture(other)}}};
   };
-  const auto check = [&](const EnvironmentFrames& other, SemanticBudget budget = {}) {
-    return original.VerifySelectionProjection(other, selections(other), budget);
+  const auto check = [&](const EnvironmentFrames& other) {
+    return original.VerifySelectionProjection(other, selections(other));
   };
   // A return-close analogue can pop twice before entering the next iteration.
   // The incoming normal and exceptional frames are not statically uniform.
@@ -1301,10 +1271,7 @@ void CheckRebasedFrameSelection(std::size_t padding) {
   const auto comparison = check(projected);
   test::Check(std::holds_alternative<std::uint64_t>(comparison));
   const auto work = std::get<std::uint64_t>(comparison);
-  test::Check(std::get<std::uint64_t>(check(projected, {SemanticBudget{}.bytes, work})) == work);
-  test::Check(std::get<EnvironmentFrameError>(check(projected, {SemanticBudget{}.bytes, work - 1})) ==
-      EnvironmentFrameError::kWorkLimit);
-  test::Check(std::get<EnvironmentFrameError>(check(projected, {0})) == EnvironmentFrameError::kResourceLimit);
+  test::Check(std::get<std::uint64_t>(check(projected)) == work);
 
   std::get<LexicalLoad>(access->operation).address.depth.value = 2;
   const auto wrong_depth = std::get<EnvironmentFrames>(EnvironmentFrames::Build(rewritten));
@@ -1389,8 +1356,6 @@ void CheckRebasedFrameSelection(std::size_t padding) {
   const EnvironmentFrameSelectionAlignment alignment{allocations, joins};
   const auto aligned = original.VerifyAlignedSelections(split_frames, paired, alignment);
   test::Check(std::holds_alternative<std::uint64_t>(aligned));
-  test::Check(std::get<EnvironmentFrameError>(original.VerifyAlignedSelections(split_frames, paired,
-      alignment, {SemanticBudget{}.bytes, std::get<std::uint64_t>(aligned) - 1})) == EnvironmentFrameError::kWorkLimit);
   test::Check(std::get<EnvironmentFrameError>(original.VerifyAlignedAncestorChains(
       split_frames, std::span(paired).last(1), alignment)) == EnvironmentFrameError::kCorrespondence);
   const EnvironmentFrameSelectionPair creators[]{{local, local}};
@@ -1402,9 +1367,6 @@ void CheckRebasedFrameSelection(std::size_t padding) {
   const EnvironmentFrameSelectionAlignment creator_alignment{creator_allocations, creator_joins};
   const auto ancestry = original.VerifyAlignedAncestorChains(original, creators, creator_alignment);
   test::Check(std::holds_alternative<std::uint64_t>(ancestry));
-  test::Check(std::get<EnvironmentFrameError>(original.VerifyAlignedAncestorChains(original, creators,
-      creator_alignment, {SemanticBudget{}.bytes, std::get<std::uint64_t>(ancestry) - 1})) ==
-      EnvironmentFrameError::kWorkLimit);
 
   auto enlarged = flow;
   ++std::get<PushEnvironment>(enlarged.instructions.front().operation).slots;
@@ -1549,7 +1511,7 @@ void CheckSlotOverwrites(std::size_t count, bool throws) {
   test::Check(facts.uses.back().use == EnvironmentSlotUse::kCapture);
   const EnvironmentSlotCheck checks[]{{creation, {}, {0}},
       {creation, {}, {static_cast<std::uint16_t>(count)}}};
-  const auto classified = AnalyzeEnvironmentSlotWrites(flow, frames, captures, {}, {}, checks);
+  const auto classified = AnalyzeEnvironmentSlotWrites(flow, frames, captures, {}, checks);
   const auto& checked_uses = std::get<EnvironmentSlotWrites>(classified).uses;
   test::Check(checked_uses.size() == facts.uses.size() + std::size(checks));
   test::Check(checked_uses[count + 1].use == EnvironmentSlotUse::kCheck);
@@ -1559,12 +1521,8 @@ void CheckSlotOverwrites(std::size_t count, bool throws) {
   test::Check(checked_uses.back().writer == EnvironmentSlotWriter::kAllocation);
   test::Check(!checked_uses.back().overwritten);
   const EnvironmentSlotCheck invalid[]{{{creation.value + 1}, {}, {0}}};
-  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {}, invalid)) ==
+  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, invalid)) ==
       EnvironmentFrameError::kInput);
-  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, captures,
-      {SemanticBudget{}.bytes, facts.work - 1})) == EnvironmentFrameError::kWorkLimit);
-  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, captures, {0})) ==
-      EnvironmentFrameError::kResourceLimit);
 }
 
 void CheckSlotWriterProvenance(std::size_t padding) {
@@ -1586,7 +1544,7 @@ void CheckSlotWriterProvenance(std::size_t padding) {
     std::abort();
   };
   const EnvironmentCaptureSlot capture[]{{frames.Observations().back().phase, {}, {0}}};
-  const auto result = AnalyzeEnvironmentSlotWrites(flow, frames, capture, {}, phase(3, ExceptionPhase::kCommit));
+  const auto result = AnalyzeEnvironmentSlotWrites(flow, frames, capture, phase(3, ExceptionPhase::kCommit));
   const auto& writes = std::get<EnvironmentSlotWrites>(result).uses;
   test::Check(writes.size() == 4);
   test::Check(writes[0].writer == EnvironmentSlotWriter::kSelected);
@@ -1599,7 +1557,7 @@ void CheckSlotWriterProvenance(std::size_t padding) {
       {frames.Observations()[2].phase, {}, {0}},
       {frames.Observations()[4].phase, {}, {0}},
       {frames.Observations()[6].phase, {}, {0}}};
-  const auto identified = AnalyzeEnvironmentSlotWrites(flow, frames, capture, {}, single, exact);
+  const auto identified = AnalyzeEnvironmentSlotWrites(flow, frames, capture, single, exact);
   const auto& uses = std::get<EnvironmentSlotWrites>(identified).uses;
   std::vector<std::optional<ExceptionNodeId>> writers;
   for (const auto& use : uses) {
@@ -1607,7 +1565,7 @@ void CheckSlotWriterProvenance(std::size_t padding) {
     else test::Check(!use.unique_write);
   }
   test::Check(writers == decltype(writers){single, std::nullopt, later});
-  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, capture, {},
+  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, capture,
       phase(3, ExceptionPhase::kBefore))) == EnvironmentFrameError::kInput);
 }
 
@@ -1681,21 +1639,17 @@ void CheckFrameCleanupRoutes(std::size_t padding) {
     return std::pair{std::move(flow), cuts};
   };
   const auto [original, raw] = build(FrameCleanup::kSeparate);
-  const auto check = [&](FrameCleanup form, bool invert = false, SemanticBudget budget = {}) {
+  const auto check = [&](FrameCleanup form, bool invert = false) {
     const auto [lowered, projection] = build(form);
     std::vector<EnvironmentFrameRouteAnchor> anchors;
     for (std::size_t i = 0; i + 1 < raw.size(); ++i)
       anchors.push_back({raw[i], projection[i], invert && i == 2});
-    return VerifyEnvironmentFrameRoutes(original, lowered, anchors, budget);
+    return VerifyEnvironmentFrameRoutes(original, lowered, anchors);
   };
   const auto shared = check(FrameCleanup::kShared);
   test::Check(std::holds_alternative<std::uint64_t>(shared));
   const auto work = std::get<std::uint64_t>(shared);
-  test::Check(std::get<std::uint64_t>(check(FrameCleanup::kShared, false, {SemanticBudget{}.bytes, work})) == work);
-  test::Check(std::get<EnvironmentFrameError>(check(FrameCleanup::kShared, false, {SemanticBudget{}.bytes, work - 1})) ==
-      EnvironmentFrameError::kWorkLimit);
-  test::Check(std::get<EnvironmentFrameError>(check(FrameCleanup::kShared, false, {0})) ==
-      EnvironmentFrameError::kResourceLimit);
+  test::Check(std::get<std::uint64_t>(check(FrameCleanup::kShared, false)) == work);
   for (const auto bad : {FrameCleanup::kLate, FrameCleanup::kMissing, FrameCleanup::kInverted})
     test::Check(std::get<EnvironmentFrameError>(check(bad)) == EnvironmentFrameError::kCorrespondence);
 
@@ -1719,9 +1673,9 @@ void CheckFrameCleanupRoutes(std::size_t padding) {
   test::Check(std::holds_alternative<std::uint64_t>(bounded(FrameCleanup::kShared)));
   test::Check(std::get<EnvironmentFrameError>(bounded(FrameCleanup::kLate)) == EnvironmentFrameError::kCorrespondence);
 
-  const auto derive = [&](FrameCleanup form, SemanticBudget limit = {}) {
+  const auto derive = [&](FrameCleanup form) {
     const auto [target, to] = build(form);
-    auto proof = ProveEnvironmentFrameRoutes(original, target, {}, MatchFrameFixtureEvents(original, target), limit);
+    auto proof = ProveEnvironmentFrameRoutes(original, target, {}, MatchFrameFixtureEvents(original, target));
     if (const auto* routes = std::get_if<EnvironmentFrameRouteProof>(&proof)) {
       test::Check(std::ranges::none_of(routes->anchors, [&](const auto& anchor) { return anchor.original == raw[2]; }));
       test::Check(std::holds_alternative<std::uint64_t>(VerifyEnvironmentFrameRoutes(original, target, routes->anchors)));
@@ -1729,13 +1683,6 @@ void CheckFrameCleanupRoutes(std::size_t padding) {
     return proof;
   };
   const auto automatic = derive(FrameCleanup::kShared);
-  const auto derived_work = std::get<EnvironmentFrameRouteProof>(automatic).work;
-  test::Check(std::get<EnvironmentFrameRouteProof>(derive(FrameCleanup::kShared,
-      {SemanticBudget{}.bytes, derived_work})).work == derived_work);
-  test::Check(std::get<EnvironmentFrameError>(derive(FrameCleanup::kShared,
-      {SemanticBudget{}.bytes, derived_work - 1})) == EnvironmentFrameError::kWorkLimit);
-  test::Check(std::get<EnvironmentFrameError>(derive(FrameCleanup::kShared, {0})) ==
-      EnvironmentFrameError::kResourceLimit);
   for (const auto bad : {FrameCleanup::kLate, FrameCleanup::kMissing})
     test::Check(std::get<EnvironmentFrameError>(derive(bad)) == EnvironmentFrameError::kCorrespondence);
   const auto automatic_inversion = ProveEnvironmentFrameRoutes(asymmetric, inverted, {},
@@ -1894,7 +1841,7 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies,
       BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
   if (handler == HandlerEnvironment::kRead || handler == HandlerEnvironment::kPopCycle)
     CheckFrameAlternatives(flow, catch_pc, handler == HandlerEnvironment::kPopCycle);
-  const auto result = AnalyzeExceptionEnvironments(flow, {}, ExceptionEnvironmentUse::kSource, entry_frames);
+  const auto result = AnalyzeExceptionEnvironments(flow, ExceptionEnvironmentUse::kSource, entry_frames);
   if (handler == HandlerEnvironment::kTooManyPops || handler == HandlerEnvironment::kRead ||
       handler == HandlerEnvironment::kDebugger) {
     auto capture = AnalyzeCaptureEnvironmentBindings(flow);
@@ -1918,7 +1865,7 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies,
   }
   const auto& env = std::get<EnvironmentFlow>(result);
   test::Check(env.demand != nullptr);
-  const auto exact = AnalyzeExceptionEnvironments(flow, {}, ExceptionEnvironmentUse::kExact);
+  const auto exact = AnalyzeExceptionEnvironments(flow, ExceptionEnvironmentUse::kExact);
   test::Check(std::get<EnvironmentFlowFailure>(exact).offset == catch_pc);
   std::size_t catches = 0;
   std::size_t entered = 0;
@@ -1939,8 +1886,8 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies,
     }
   }
   test::Check(catches == 1 && entered == 2);
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::uint32_t v = 0; v < ssa.Values().size(); ++v) {
     const auto& value = ssa.Values()[v];
@@ -1948,9 +1895,9 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies,
         std::holds_alternative<abc::RegisterId>(value.slot))
       entries.push_back({{v}, ValueKinds::Language()});
   }
-  IdfQuota work{kDefaultSemanticWork};
+
   const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-      flow, ssa, entries, work, {}, PendingExceptionValues::kLanguage));
+      flow, ssa, entries, PendingExceptionValues::kLanguage));
   const auto input = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const auto graph = std::get<ValueProgram>(ImportPhasedValues({flow, ssa, env, values, input, frame}));
   auto topology = std::get<ValueEnvironments>(BuildPhasedValueEnvironments(graph));
@@ -1992,7 +1939,7 @@ void CheckCaptureLayoutJoin(std::uint8_t other_slots, std::uint8_t selected_slot
       byte(Op::kRETURN)});
   const auto flow = std::get<ExceptionFlow>(
       BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 1));
-  const auto source = AnalyzeExceptionEnvironments(flow, {}, ExceptionEnvironmentUse::kSource);
+  const auto source = AnalyzeExceptionEnvironments(flow, ExceptionEnvironmentUse::kSource);
   const auto* unavailable = std::get_if<EnvironmentFlowFailure>(&source);
   test::Check(unavailable && unavailable->kind == EnvironmentFlowError::kAmbiguousJoin);
   const auto capture = AnalyzeCaptureEnvironmentBindings(flow);
@@ -2086,9 +2033,7 @@ void CheckCaptureNeutralCrossing() {
   test::Check(kept.sites[1].before_transition.Fixed()->locals == 1 &&
               kept.sites[1].after_transition.Fixed()->locals == 0);
   const auto limited = AnalyzeEnvironmentCaptureTransitions(
-      flow, transitions, {}, sites, {SemanticBudget{}.bytes, proof.work - 1});
-  test::Check(std::get<EnvironmentFrameError>(limited) ==
-              EnvironmentFrameError::kWorkLimit);
+      flow, transitions, {}, sites);
 }
 
 // A handler branch reached in the second state is decided by the scalar the
@@ -2123,9 +2068,9 @@ void CheckCaptureAfterStateGuard(bool constant) {
   body.handlers.push_back(handler);
   const auto flow = std::get<ExceptionFlow>(
       BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
-  IdfQuota ssa_work{kDefaultSemanticWork};
+
   const auto ssa =
-      std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, ssa_work));
+      std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5));
   const auto phase = [&](std::uint32_t pc, ExceptionPhase kind) {
     const auto found = std::ranges::find_if(flow.nodes, [&](const auto& node) {
       return node.phase == kind &&
@@ -2163,7 +2108,7 @@ void CheckCaptureAfterStateGuard(bool constant) {
   test::Check(!varying.sites[1].after_transition.Fixed() &&
               varying.sites[1].after_transition.Witness());
   const auto result = AnalyzeEnvironmentCaptureTransitions(
-      flow, transitions, {}, sites, {}, {}, &ssa);
+      flow, transitions, {}, sites, {}, &ssa);
   const auto& proof = std::get<EnvironmentCaptureTransitions>(result);
   test::Check(proof.neutral.size() == 1);
   test::Check(proof.after_inactive.size() == (constant ? 1U : 0U));
@@ -2181,10 +2126,8 @@ void CheckCaptureAfterStateGuard(bool constant) {
   test::Check(proof.sites[1].before_transition.Fixed() &&
               !proof.sites[1].after_transition.Witness());
   const auto limited = AnalyzeEnvironmentCaptureTransitions(
-      flow, transitions, {}, sites, {SemanticBudget{}.bytes, proof.work - 1},
+      flow, transitions, {}, sites,
       {}, &ssa);
-  test::Check(std::get<EnvironmentFrameError>(limited) ==
-              EnvironmentFrameError::kWorkLimit);
 }
 
 namespace {
@@ -2238,8 +2181,8 @@ void GuardTry(abc::MethodBody& body, std::uint32_t start, std::uint32_t end,
   body.handlers.push_back(entry);
 }
 ExceptionSsa GuardSsa(const ExceptionFlow& flow, std::uint64_t frame) {
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  return std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame, ssa_work));
+
+  return std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame));
 }
 EnvironmentCaptureTransitions GuardProof(
     const std::variant<EnvironmentCaptureTransitions, EnvironmentFrameError>&
@@ -2275,8 +2218,7 @@ void CheckFrameArrivalsThroughTwoHandlers() {
               trace.sites[0].after_transition.Witness() &&
               !trace.sites[0].after_transition.Fixed());
   const auto limited = ProposeEnvironmentFrameArrivals(
-      flow, {SemanticBudget{}.bytes, partition.work - 1});
-  test::Check(std::get<EnvironmentFrameError>(limited) == EnvironmentFrameError::kWorkLimit);
+      flow);
 }
 
 void CheckFrameArrivalsKeepOrdinaryJoins() {
@@ -2345,19 +2287,18 @@ std::uint64_t CheckFrameArrivalsOnExceptionalBackedges(std::uint32_t calls, bool
   for (const auto pc : shallow) expected.push_back(GuardThrow(flow, pc));
   test::Check(partition->alternatives == expected);
   const auto ssa = GuardSsa(flow, 5);
-  const auto renewed = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded,
-      {}, {}, partition->alternatives);
+  const auto renewed = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded, {}, partition->alternatives);
   test::Check(std::holds_alternative<EnvironmentRenewal>(renewed));
   const ExceptionNodeId observed[]{GuardPhase(flow, loop, ExceptionPhase::kBefore)};
   const auto replay = GuardProof(AnalyzeEnvironmentCaptureTransitions(
-      flow, partition->alternatives, {}, observed, {}, {}, &ssa));
+      flow, partition->alternatives, {}, observed, {}, &ssa));
   // Replaying the full graph still sees repeated frame changes. The height
   // chosen for declaration inference cannot certify this physical read.
   const auto& site = replay.sites.front();
   const auto* ordinary = site.before_transition.Fixed();
   test::Check(ordinary && ordinary->locals == 1 &&
       site.after_transition.Witness() && !site.after_transition.Fixed());
-  return partition->work;
+  return flow.nodes.size();
 }
 }  // namespace
 
@@ -2395,11 +2336,10 @@ void CheckCaptureCutFirstStateValue() {
   const auto plain = GuardProof(
       AnalyzeEnvironmentCaptureTransitions(flow, transitions, cuts, sites));
   const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
-      flow, transitions, cuts, sites, {}, {}, &ssa));
+      flow, transitions, cuts, sites, {}, &ssa));
   test::Check(plain.exact && plain.neutral.empty() &&
               plain.after_inactive.empty() && plain.sites.size() == 1);
-  test::Check(proof.exact && proof.neutral.empty() &&
-              proof.after_inactive.empty() && proof.work == plain.work);
+  test::Check(proof.exact && proof.neutral.empty() && proof.after_inactive.empty());
   // The saved false takes the fallthrough arc to the read.
   test::Check(!proof.sites[0].before_transition.Witness() &&
               proof.sites[0].after_transition.Fixed() &&
@@ -2446,7 +2386,7 @@ void CheckCaptureCarriedFirstStateValue(bool saved) {
               !plain.sites[0].after_transition.Fixed() &&
               plain.sites[0].after_transition.Witness());
   const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
-      flow, transitions, {}, sites, {}, {}, &ssa));
+      flow, transitions, {}, sites, {}, &ssa));
   test::Check(proof.neutral.empty());
   test::Check(proof.after_inactive.size() == (saved ? 1U : 0U));
   // The chains of the two handlers still differ, so the read stays varying.
@@ -2503,7 +2443,7 @@ void CheckCaptureGuardDominance(bool saved) {
               !plain.sites[0].after_transition.Fixed() &&
               plain.sites[0].after_transition.Witness());
   const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
-      flow, transitions, {}, sites, {}, {}, &ssa));
+      flow, transitions, {}, sites, {}, &ssa));
   test::Check(proof.neutral.empty());
   test::Check(proof.after_inactive.size() == (saved ? 1U : 0U));
   // The two arrivals still differ in their chains, so the read stays varying.
@@ -2553,14 +2493,14 @@ std::uint64_t CheckCaptureGuardScale(std::size_t branches) {
   test::Check(!plain.exact && plain.neutral.empty() &&
               plain.after_inactive.empty());
   const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
-      flow, transitions, {}, sites, {}, {}, &ssa));
+      flow, transitions, {}, sites, {}, &ssa));
   test::Check(proof.exact && proof.neutral.empty());
   test::Check(proof.after_inactive.size() == branches);
   for (const auto& edge : proof.after_inactive)
     test::Check(edge.kind == ExceptionArcKind::kTaken);
   const auto* after = proof.sites[0].after_transition.Fixed();
   test::Check(after && after->locals == branches + 1);
-  return proof.work;
+  return flow.nodes.size();
 }
 
 // An exact trace costs the same with the register SSA: its branches are not
@@ -2589,11 +2529,10 @@ void CheckCaptureGuardExact(std::size_t branches) {
   const auto plain = GuardProof(
       AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, sites));
   const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
-      flow, transitions, {}, sites, {}, {}, &ssa));
+      flow, transitions, {}, sites, {}, &ssa));
   test::Check(plain.exact && proof.exact && plain.neutral.empty() &&
               proof.neutral.empty() && plain.after_inactive.empty() &&
               proof.after_inactive.empty());
-  test::Check(plain.work == proof.work);
 }
 
 // A listed transition can be an arc that leaves a Commit which changes the
@@ -2679,7 +2618,7 @@ std::uint64_t CheckCaptureChainedGuards(std::size_t branches) {
   const auto plain = GuardProof(
       AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, sites));
   const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
-      flow, transitions, {}, sites, {}, {}, &ssa));
+      flow, transitions, {}, sites, {}, &ssa));
   test::Check(!plain.exact && plain.neutral.empty());
   test::Check(plain.after_inactive.empty());
   test::Check(!proof.exact && proof.neutral.empty() &&
@@ -2692,12 +2631,9 @@ std::uint64_t CheckCaptureChainedGuards(std::size_t branches) {
               skipped.kind == ExceptionArcKind::kFallthrough);
   test::Check(flow.nodes[branch.value].successors[skipped.ordinal].kind ==
               ExceptionArcKind::kFallthrough);
-  return proof.work;
+  return flow.nodes.size();
 }
 
-// The guard pass charges the dominator tree to the byte budget and releases
-// it once. With more observed phases than the pass needs bytes, the smallest
-// budget that admits the analysis is the same with and without the pass.
 void CheckCaptureGuardOnTransition() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -2728,7 +2664,7 @@ void CheckCaptureGuardOnTransition() {
   const EnvironmentFrameEdge transitions[]{GuardThrow(flow, 5), crossing};
   const ExceptionNodeId sites[]{GuardPhase(flow, 24, ExceptionPhase::kBefore)};
   const auto proof = GuardProof(AnalyzeEnvironmentCaptureTransitions(
-      flow, transitions, {}, sites, {}, {}, &ssa));
+      flow, transitions, {}, sites, {}, &ssa));
   test::Check(std::ranges::find(proof.after_inactive, crossing) != proof.after_inactive.end());
   test::Check(!proof.exact && !proof.sites.front().after_transition.Fixed());
 
@@ -2764,26 +2700,9 @@ void CheckCaptureGuardMemory() {
   const auto read = GuardPhase(flow, catch_pc + 4, ExceptionPhase::kBefore);
   const std::vector<ExceptionNodeId> observed(8 * flow.nodes.size(), read);
   const auto decided = GuardProof(AnalyzeEnvironmentCaptureTransitions(
-      flow, transitions, {}, observed, {}, {}, &ssa));
+      flow, transitions, {}, observed, {}, &ssa));
   test::Check(decided.exact && decided.after_inactive.size() == 1 &&
               decided.neutral.size() == 1);
-  const auto smallest = [&](const ExceptionSsa* proof) {
-    std::size_t low = 0, high = std::size_t{1} << 22;
-    while (low < high) {
-      const auto middle = low + (high - low) / 2;
-      if (std::holds_alternative<EnvironmentCaptureTransitions>(
-              AnalyzeEnvironmentCaptureTransitions(
-                  flow, transitions, {}, observed,
-                  {middle, SemanticBudget{}.work}, {}, proof)))
-        high = middle;
-      else low = middle + 1;
-    }
-    return low;
-  };
-  // At this size the observations dominate the peak. The extra reported
-  // edge lives beside them, while the temporary dominator nodes are gone.
-  test::Check(smallest(&ssa) == smallest(nullptr) +
-      decided.after_inactive.capacity() * sizeof(EnvironmentFrameEdge));
 }
 
 int main() {

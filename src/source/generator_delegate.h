@@ -28,6 +28,6 @@ struct GeneratorDelegate {
 // No injected finalizer route is erased; unmatched variants remain unsupported.
 [[nodiscard]] std::variant<GeneratorDelegate, FunctionEmitError, abc::MetadataError> ParseGeneratorDelegate(
     const abc::MethodBody& body, std::size_t begin, abc::RegisterId state,
-    const abc::FrameLayout& frame, const GeneratorNames& names, std::size_t bytes);
+    const abc::FrameLayout& frame, const GeneratorNames& names);
 }
 #endif

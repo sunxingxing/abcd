@@ -28,8 +28,7 @@ const BinaryExpr& SwitchComparison(const FunctionTree& tree,
   return *cmp;
 }
 SwitchSyntax VerifySwitchSyntax(const FunctionTree& tree,
-                                const SwitchStmt& node,
-                                TreeCheckBudget& budget) {
+                                const SwitchStmt& node) {
   RequireTree(node.body.value < tree.statements.size(),
               TreeStructureError::kRange);
   const auto* body =
@@ -40,7 +39,6 @@ SwitchSyntax VerifySwitchSyntax(const FunctionTree& tree,
   std::optional<SwitchSyntax> syntax;
   bool seen_default = false, predicate_cases = false;
   for (std::uint32_t i = 0; i < body->child_count; ++i) {
-    budget.Step();
     const auto s = tree.children[body->first_child + i];
     RequireTree(s.value < tree.statements.size(), TreeStructureError::kRange);
     const auto* c =
@@ -82,10 +80,9 @@ SwitchSyntax VerifySwitchSyntax(const FunctionTree& tree,
   // mutable outer binding or observable property; capture could expose writes.
   return *syntax;
 }
-void VerifyAllSwitchSyntax(const FunctionTree& tree, TreeCheckBudget& budget) {
+void VerifyAllSwitchSyntax(const FunctionTree& tree) {
   bool any = false, any_case = false;
   for (const auto& s : tree.statements) {
-    budget.Step();
     any |= std::holds_alternative<SwitchStmt>(s.statement);
     any_case |= std::holds_alternative<SwitchCaseStmt>(s.statement);
   }
@@ -94,11 +91,10 @@ void VerifyAllSwitchSyntax(const FunctionTree& tree, TreeCheckBudget& budget) {
     return;
   }
   std::vector<std::uint8_t> owned_clauses;
-  budget.Array(owned_clauses, tree.statements.size());
+  owned_clauses.resize(tree.statements.size());
   std::vector<std::uint8_t> captured;
-  budget.Array(captured, tree.symbols.size());
+  captured.resize(tree.symbols.size());
   for (const auto symbol : tree.closure_captures) {
-    budget.Step();
     RequireTree(symbol.value < captured.size(), TreeStructureError::kRange);
     captured[symbol.value] = 1;
   }
@@ -107,16 +103,15 @@ void VerifyAllSwitchSyntax(const FunctionTree& tree, TreeCheckBudget& budget) {
     SymbolId cache;
   };
   std::vector<Check> stack;
-  budget.Array(stack, tree.expressions.size());
+  stack.resize(tree.expressions.size());
   for (const auto& s : tree.statements)
     if (const auto* sw = std::get_if<SwitchStmt>(&s.statement)) {
-      const auto syntax = VerifySwitchSyntax(tree, *sw, budget);
+      const auto syntax = VerifySwitchSyntax(tree, *sw);
       RequireTree(!captured[syntax.cache.value], TreeStructureError::kBinding);
       const auto& body =
           std::get<BlockStmt>(tree.statements[sw->body.value].statement);
       std::size_t size = 0;
       for (std::uint32_t c = 0; c < body.child_count; ++c) {
-        budget.Step();
         const auto id = tree.children[body.first_child + c];
         RequireTree(!owned_clauses[id.value], TreeStructureError::kOwnership);
         owned_clauses[id.value] = 1;
@@ -129,7 +124,6 @@ void VerifyAllSwitchSyntax(const FunctionTree& tree, TreeCheckBudget& budget) {
           }
       }
       while (size) {
-        budget.Step();
         const auto item = stack[--size];
         RequireTree(item.expression.value < tree.expressions.size(),
                     TreeStructureError::kRange);
@@ -148,7 +142,6 @@ void VerifyAllSwitchSyntax(const FunctionTree& tree, TreeCheckBudget& budget) {
       }
     }
   for (std::size_t i = 0; i < tree.statements.size(); ++i) {
-    budget.Step();
     RequireTree(
         bool(owned_clauses[i]) == std::holds_alternative<SwitchCaseStmt>(
                                       tree.statements[i].statement),

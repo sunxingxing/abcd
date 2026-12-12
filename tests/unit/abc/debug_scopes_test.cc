@@ -27,7 +27,6 @@ void Register(std::vector<std::uint8_t>& program, std::uint32_t reg) {
 }
 abcd::abc::DebugScopeResult Read(std::vector<std::uint8_t> program,
                                  std::vector<std::uint8_t> pool = {},
-                                 abcd::abc::DebugScopeBudget budget = {},
                                  std::uint32_t code_bytes = 100,
                                  std::uint32_t line_start = 10) {
   using namespace abcd;
@@ -53,7 +52,7 @@ abcd::abc::DebugScopeResult Read(std::vector<std::uint8_t> program,
   header.profile = abc::ProfileId::kDynamic1206;
   header.layout = abc::DynamicLayout{};
   header.file_size = bytes.size();
-  auto result = abc::ReadDebugScopes(file, header, debug, code_bytes, budget);
+  auto result = abc::ReadDebugScopes(file, header, debug, code_bytes);
   // Unlink changes ctime; retain the input until immutable-file checks finish.
   unlink(path);
   return result;
@@ -85,7 +84,7 @@ int main() {
   Check(final_source.terminal_source_code->value == 60);
   Check(final_source.positions.size() == 1 && !final_source.positions[0].file);
   const auto missing_line =
-      std::get<DebugScopes>(Read({2, 16, 0}, {11}, {}, 100, 0xffffffffU));
+      std::get<DebugScopes>(Read({2, 16, 0}, {11}, 100, 0xffffffffU));
   Check(!missing_line.positions.front().line);
   Check(missing_line.positions.back().line == 10);
   const auto error = [](DebugScopeResult value, DebugScopeError expected) {
@@ -102,12 +101,6 @@ int main() {
   Check(std::holds_alternative<DebugScopeFailure>(Read({3, 0x80}, {60, 60})));
   Check(
       std::holds_alternative<DebugScopeFailure>(Read({})));  // No END_SEQUENCE.
-  error(Read({0}, {}, {0, 100}), DebugScopeError::kResourceLimit);
-  Check(std::holds_alternative<DebugScopes>(
-      Read({0}, {}, {sizeof(DebugPosition), 100})));
-  error(Read({0}, {}, {sizeof(DebugPosition) - 1, 100}),
-        DebugScopeError::kResourceLimit);
-  error(Read({7, 0}, {}, {1024, 1}), DebugScopeError::kResourceLimit);
   for (const std::size_t count : {200U, 201U, 8192U}) {
     std::vector<std::uint8_t> program, pool;
     for (std::size_t i = 0; i < count; ++i) {

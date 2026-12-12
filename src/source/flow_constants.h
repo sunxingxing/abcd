@@ -60,14 +60,13 @@ struct FlowConstants {
 // facts; binding invariants remain an independent stronger proof. Normal values
 // never authorize early PutValue, lifetime changes or executable-edge removal.
 [[nodiscard]] std::variant<FlowConstants,TreeStructureError> AnalyzeFlowConstants(
-    const RecoveryFlow&,const FlowLiveness&,std::span<const FlowDefinitionValue>,analysis::SemanticBudget = {});
+    const RecoveryFlow&,const FlowLiveness&,std::span<const FlowDefinitionValue>);
 [[nodiscard]] std::variant<FlowConstants,TreeStructureError> AnalyzeFlowConstants(
     const RecoveryFlow&,const FlowLiveness&,std::span<const FlowDefinitionValue>,
     std::span<const FlowValueEquation>,std::span<const TreeLiteral>,
-    std::span<const std::u16string>,analysis::SemanticBudget = {});
+    std::span<const std::u16string>);
 [[nodiscard]] std::variant<FlowConstants,TreeStructureError> AnalyzeFlowConstants(
     const RecoveryFlow&,const FlowLiveness&,std::span<const FlowDefinitionValue>,
-    FlowValueEquations,std::span<const TreeLiteral>,std::span<const std::u16string>,
-    analysis::SemanticBudget = {});
+    FlowValueEquations,std::span<const TreeLiteral>,std::span<const std::u16string>);
 }
 #endif

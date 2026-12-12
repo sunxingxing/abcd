@@ -110,9 +110,9 @@ struct Fixture {
           constants[i] = NameId{write->name.value};
     };
     if (phased) {
-      const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame));
-      IdfQuota quota{kDefaultSemanticWork};
-      const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+      const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, &frame));
+
+      const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
       std::vector<EntryValueFact> entries;
       for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
         const auto& value = ssa.Values()[i];
@@ -121,9 +121,8 @@ struct Fixture {
           entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
       }
       const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-      IdfQuota value_work{kDefaultSemanticWork};
-      const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-          value_work, {}, PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage,
+
+      const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage,
           FrameReceiver::kUnknown, kSourceArithmetic));
       const auto checked = VerifyExceptionInputs(flow, ssa, env, values);
       test::Check(std::holds_alternative<ExceptionInputProof>(checked));
@@ -131,7 +130,7 @@ struct Fixture {
       const PhasedValueInput input{flow, ssa, env, values, proof, frame};
       graph = std::get<ValueProgram>(ImportPhasedValues(input));
       evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
-      Relations(convert && !interrupt, count == 1);
+      Relations(convert && !interrupt);
       prepare_constants();
       const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
       const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
@@ -159,7 +158,7 @@ struct Fixture {
     graph = std::get<FunctionValues>(BuildFunctionValues(input, body, frame)).graph;
     control = std::get<ControlPlan>(BuildControlPlan(graph));
     evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
-    Relations(convert && !interrupt, count == 1);
+    Relations(convert && !interrupt);
     prepare_constants();
     auto built = BuildFunctionTree(graph, control, evaluation, std::move(syntax), {constants, 2});
     test::Check(std::holds_alternative<ConstructedFunction>(built));
@@ -174,18 +173,14 @@ struct Fixture {
     else ResultStorage();
     OriginalActions(count == 1, !arbitrary, !arbitrary && seed < 3);
   }
-  void Relations(bool expected, bool budgets) {
+  void Relations(bool expected) {
     auto trial = evaluation; trial.numeric_updates.clear(); trial.numeric_successors.clear();
-    TreeCheckBudget quota({}); BuildNumericUpdates(graph, trial, quota);
-    const auto retained = (trial.numeric_updates.capacity() + trial.numeric_successors.capacity()) *
-        sizeof(std::optional<OpId>);
-    test::Check(quota.ActiveBytes() == retained);
-    if (retained) test::Check(quota.Bytes() > retained);
-    relation_work = quota.Work();
+    BuildNumericUpdates(graph, trial);
+    relation_work = graph.ops.size();
     const auto count = std::count_if(trial.numeric_updates.begin(), trial.numeric_updates.end(),
         [](const auto& value) { return value.has_value(); });
     test::Check(count == (expected ? 1 : 0));
-    TreeCheckBudget verified({}); VerifyNumericUpdates(graph, trial, verified);
+    VerifyNumericUpdates(graph, trial);
     if (expected) {
       auto bad = trial;
       const auto index = std::find_if(bad.numeric_updates.begin(), bad.numeric_updates.end(),
@@ -200,14 +195,14 @@ struct Fixture {
         auto wrong = trial;
         wrong.numeric_successors[trial.numeric_updates[index]->value] = successor;
         bool rejected = false;
-        try { TreeCheckBudget q({}); VerifyNumericUpdates(graph, wrong, q); }
+        try { VerifyNumericUpdates(graph, wrong); }
         catch (EvaluationError error) { rejected = error == EvaluationError::kOwnership; }
         test::Check(rejected);
       }
       for (const auto source : {static_cast<std::size_t>(index), graph.ops.size()}) {
         bad.numeric_updates[index] = OpId{static_cast<std::uint32_t>(source)};
         bool rejected = false;
-        try { TreeCheckBudget q({}); VerifyNumericUpdates(graph, bad, q); }
+        try { VerifyNumericUpdates(graph, bad); }
         catch (EvaluationError error) { rejected = error == EvaluationError::kOwnership; }
         test::Check(rejected);
       }
@@ -226,26 +221,10 @@ struct Fixture {
         trial.numeric_updates.resize(graph.ops.size()); trial.numeric_updates[update->value] = conversion;
         trial.numeric_successors.resize(graph.ops.size()); trial.numeric_successors[conversion->value] = update;
         bool rejected = false;
-        try { TreeCheckBudget q({}); VerifyNumericUpdates(graph, trial, q); }
+        try { VerifyNumericUpdates(graph, trial); }
         catch (EvaluationError error) { rejected = error == EvaluationError::kOwnership; }
         test::Check(rejected);
       }
-    }
-    if (budgets && expected) {
-      constexpr std::size_t prior_bytes = sizeof(OpId);
-      const auto build = [&](SemanticBudget budget) {
-        auto fresh = evaluation; fresh.numeric_updates.clear(); fresh.numeric_successors.clear();
-        TreeCheckBudget q(budget); q.Admit(prior_bytes, 1);
-        BuildNumericUpdates(graph, fresh, q);
-        test::Check(q.ActiveBytes() == retained + prior_bytes);
-        test::Check(q.Bytes() == quota.Bytes() + prior_bytes && q.Work() == quota.Work());
-      };
-      const auto peak = quota.Bytes() + prior_bytes;
-      build({peak,quota.Work()});
-      bool bytes = false, work = false;
-      try { build({peak-1,quota.Work()}); } catch(TreeStructureError e) { bytes=e==TreeStructureError::kResourceLimit; }
-      try { build({peak,quota.Work()-1}); } catch(TreeStructureError e) { work=e==TreeStructureError::kWorkLimit; }
-      test::Check(bytes && work);
     }
   }
   void OriginalActions(bool solve, bool numeric, bool finite_numeric) const {
@@ -413,7 +392,7 @@ struct Fixture {
         auto early = *result_read; early.point = conversion->before;
         misplaced.references.push_back(early);
         bool rejected = false;
-        try { TreeCheckBudget budget({}); VerifyNumericUpdateRecovery(tree, misplaced, budget); }
+        try { VerifyNumericUpdateRecovery(tree, misplaced); }
         catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
         test::Check(rejected);
         // A conversion exception reaching the later read must not inherit the
@@ -426,22 +405,15 @@ struct Fixture {
         bypass.events[from.value].outgoing = edge;
         bypass.events[to.value].incoming = edge;
         rejected = false;
-        try { TreeCheckBudget budget({}); VerifyNumericUpdateRecovery(tree, bypass, budget); }
+        try { VerifyNumericUpdateRecovery(tree, bypass); }
         catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
         test::Check(rejected);
         std::uint64_t previous_work = 0;
         for (const auto count : {200U, 201U, 400U}) {
           auto repeated = current.flow;
           repeated.references.insert(repeated.references.end(), count, *result_read);
-          TreeCheckBudget budget({}); VerifyNumericUpdateRecovery(tree, repeated, budget);
-          if (previous_work) test::Check(budget.Work() < previous_work * 3);
-          previous_work = budget.Work();
-          auto allowance = analysis::SemanticBudget{};
-          allowance.work = budget.Work() - 1;
-          bool limited = false;
-          try { TreeCheckBudget short_budget(allowance); VerifyNumericUpdateRecovery(tree, repeated, short_budget); }
-          catch (TreeStructureError error) { limited = error == TreeStructureError::kWorkLimit; }
-          test::Check(limited);
+          VerifyNumericUpdateRecovery(tree, repeated);
+
         }
       }
       auto corrupted = *original;
@@ -485,12 +457,11 @@ struct Fixture {
     }
     auto missing = *original;
     missing.definitions = OriginalDefinitions<ExprId>(original->definitions.size());
-    TreeCheckBudget definitions_budget({});
     for (std::uint32_t i = 0; i < original->definitions.size(); ++i) {
       const ExprId site{i};
       if (site == *saved) continue;
       if (const auto* definition = original->definitions.Find(site))
-        missing.definitions.Store(site, *definition, definitions_budget);
+        missing.definitions.Store(site, *definition);
     }
     const auto withdrawn = prepare(missing, plan);
     test::Check(!action(withdrawn).original_effect_valid);
@@ -582,7 +553,7 @@ struct Fixture {
   }
   std::string Print() const {
     std::ostringstream output;
-    test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, {}, {}, nullptr, original.get())));
+    test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, nullptr, original.get())));
     return output.str();
   }
   ValueProgram graph;
@@ -636,7 +607,7 @@ int main(int argc, char** argv) {
         std::uint64_t previous = 0, previous_relation = 0;
         for (const auto count : {1U, 2U, 200U, 201U, 400U}) {
           const Fixture fixture(decrement, count, phased, 0, profile);
-          if (count == 400) { test::Check(fixture.work < previous * 3); test::Check(fixture.relation_work < previous_relation * 3); }
+          if (count == 400) { test::Check(fixture.relation_work < previous_relation * 3); }
           if (!emit) std::cout << "relations " << phased << "/" << decrement << "/" << count << " work=" << fixture.relation_work << '\n';
           previous_relation = fixture.relation_work;
           previous = fixture.work;

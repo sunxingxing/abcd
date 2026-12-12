@@ -15,11 +15,10 @@ namespace abcd::source {
 class ClassSelfOrder;
 class CleanupBody;
 class PrivateClassSignature;
-class TreeCheckBudget;
 // Borrow the checked phase graph, including catch edges. A Sendable module
 // head must not be allocated again along any continuation of its Commit.
 [[nodiscard]] bool CanReenterModuleHead(const analysis::ValueProgram&,
-    analysis::WorkBlockId allocation, analysis::WorkBlockId entry, TreeCheckBudget&);
+    analysis::WorkBlockId allocation, analysis::WorkBlockId entry);
 // es2abc instance fields: a zero-length DEFINEMETHOD whose home object is the
 // class's own prototype read, stored once into a lexical slot. The class
 // constructor loads that slot and CALLINITs it on its instance. This records
@@ -54,7 +53,7 @@ struct ClassInitializerCalls {
  private:
   explicit ClassInitializerCalls(const analysis::ValueProgram&);
   friend std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerCalls(
-      const analysis::ValueProgram&, analysis::SemanticBudget);
+      const analysis::ValueProgram&);
   std::span<const analysis::ValueOp> operations_;
   std::span<const analysis::ValueDefinition> values_;
   std::span<const analysis::OperandUse> uses_;
@@ -72,7 +71,7 @@ struct ClassInitializerCalls {
 // This establishes invocation identity only: moving the call into class syntax
 // still needs body/return/field semantics and a class escape/effect corridor.
 [[nodiscard]] std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerCalls(
-    const analysis::ValueProgram&, analysis::SemanticBudget = {});
+    const analysis::ValueProgram&);
 // Conditional projection: each property read in prototypes must separately be
 // resolved to the builtin "prototype" data property by the source adapter.
 // Body recovery must bind the same method occurrence into its class tree.
@@ -96,11 +95,10 @@ class NativeModuleClassStorage {
  public:
   [[nodiscard]] static std::variant<NativeModuleClassStorage, ClassInitializerError> Build(
       const analysis::ValueProgram&, const analysis::ValueEnvironments&,
-      std::span<const ClassInitializerCall>, analysis::SemanticBudget);
+      std::span<const ClassInitializerCall>);
   [[nodiscard]] bool Matches(const analysis::ValueProgram&, const analysis::ValueEnvironments&) const;
   std::optional<analysis::OpId> Allocation() const { return allocation_; }
   std::size_t RetainedBytes() const { return stores_.capacity() * sizeof(SendableClassStore); }
-  std::uint64_t Work() const { return work_; }
   std::vector<SendableClassStore> TakeStores() { return std::move(stores_); }
  private:
   NativeModuleClassStorage() = default;
@@ -110,7 +108,6 @@ class NativeModuleClassStorage {
   analysis::CfgRevision cfg_revision_;
   std::vector<SendableClassStore> stores_;
   std::optional<analysis::OpId> allocation_;
-  std::uint64_t work_ = 0;
 };
 struct ClassProjection {
   std::vector<std::optional<analysis::OpId>> owners;
@@ -141,7 +138,7 @@ struct ClassPrivateInstallationInput {
 class ClassPrivateInstallation {
  public:
   [[nodiscard]] static std::variant<ClassPrivateInstallation, ClassInitializerError> Bind(
-      const analysis::ValueProgram&, const ClassPrivateInstallationInput&, analysis::SemanticBudget = {});
+      const analysis::ValueProgram&, const ClassPrivateInstallationInput&);
   [[nodiscard]] bool Matches(const analysis::ValueProgram&) const;
   analysis::OpId Creation() const { return creation_; }
   analysis::OpId Store() const { return store_; }
@@ -150,7 +147,6 @@ class ClassPrivateInstallation {
     return method == constructor_ ? &constructor_initializer_ : nullptr;
   }
   const std::optional<analysis::PrivateNameWindow>& FieldWindow() const { return window_; }
-  std::uint64_t Work() const { return work_; }
  private:
   ClassPrivateInstallation() = default;
   friend struct ClassPrivateInstallationAccess;
@@ -162,7 +158,6 @@ class ClassPrivateInstallation {
   std::optional<analysis::PrivateNameWindow> window_;
   abc::EntityOffset constructor_;
   PrivateConstructorInitialization constructor_initializer_{};
-  std::uint64_t work_ = 0;
 };
 struct ClassPrivateInstallations {
   std::vector<ClassPrivateInstallation> sites;
@@ -170,7 +165,7 @@ struct ClassPrivateInstallations {
   std::uint64_t work = 0;
 };
 [[nodiscard]] std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
-    const analysis::ValueProgram&, std::span<const ClassInitializerCall>, analysis::SemanticBudget = {},
+    const analysis::ValueProgram&, std::span<const ClassInitializerCall>,
     std::span<const ClassDefinitionSite> = {}, const ClassSelfOrder* = nullptr,
     std::span<const ClassPrototypeRead> = {}, const analysis::ValueEnvironments* sendable = nullptr,
     ClassStorageSource storage = ClassStorageSource::kExplicit,

@@ -18,12 +18,10 @@ namespace abcd::source {
 // an actual nested call continues to share the enclosing operand forest.
 class ReferenceCompletionOrder {
  public:
-  ReferenceCompletionOrder(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-      TreeCheckBudget& budget) : graph_(graph), plan_(plan), budget_(budget) {}
+  ReferenceCompletionOrder(const analysis::ValueProgram& graph, const EvaluationPlan& plan) : graph_(graph), plan_(plan) {}
 
   bool BeforeReference(analysis::OpId call, analysis::OpId enclosing) {
     using namespace analysis;
-    budget_.Step();
     const auto property = MemberProperty(graph_, plan_, enclosing);
     const auto& invoke = graph_.ops[call.value];
     if (!property || !invoke.result) return false;
@@ -39,7 +37,6 @@ class ReferenceCompletionOrder {
   // operation has completed. Phased reads must use explicit Commit sites.
   bool NormalCompletionBefore(analysis::OpId operation, analysis::OpId property) {
     using namespace analysis;
-    budget_.Step();
     RequireTree(graph_.phases.empty(), TreeStructureError::kOwnership);
     const auto& before = graph_.ops[operation.value];
     const auto& read = graph_.ops[property.value];
@@ -55,22 +52,17 @@ class ReferenceCompletionOrder {
       borrowed_ = borrowed;
       return;
     }
-    const auto retained = budget_.ActiveBytes();
-    const auto left = budget_.Remaining();
-    auto built = BuildValueDominators(graph_, {}, {left.bytes, left.work});
+
+    auto built = BuildValueDominators(graph_, {});
     if (const auto* error = std::get_if<DominatorError>(&built))
       throw *error == DominatorError::kWorkLimit ? TreeStructureError::kWorkLimit :
           *error == DominatorError::kResourceLimit ? TreeStructureError::kResourceLimit : TreeStructureError::kOwnership;
     dominance_ = std::get<DominatorTree>(std::move(built));
-    budget_.Admit(dominance_.work.allocated_bytes, 1);
-    budget_.Step(dominance_.work.steps);
     const auto nodes = dominance_.nodes.capacity() * sizeof(DominatorNode);
-    budget_.Release(budget_.ActiveBytes() - retained - nodes);
   }
 
   const analysis::ValueProgram& graph_;
   const EvaluationPlan& plan_;
-  TreeCheckBudget& budget_;
   analysis::DominatorTree dominance_;
   const analysis::DominatorTree* borrowed_ = nullptr;
 };
@@ -90,17 +82,16 @@ struct ReferenceArguments {
   // roots rather than discarding value ownership at a register/phi boundary.
   std::vector<std::uint32_t> value_roots;
   ReferenceArguments(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-      TreeCheckBudget& budget, std::span<const std::uint8_t> member_calls = {},
+      std::span<const std::uint8_t> member_calls = {},
       ReferenceArgumentCalls domain = ReferenceArgumentCalls::kUnplaced,
       std::span<const SelectionRegion> selections = {},
       std::span<const PhaseSelectionOperand> published = {}) {
     using namespace analysis;
     RequireTree(member_calls.empty() || member_calls.size() == graph.ops.size(),
                 TreeStructureError::kOwnership);
-    budget.Array(calls, graph.ops.size()); budget.Array(arguments, graph.ops.size());
-    budget.Array(value_roots, graph.values.size());
+    calls.resize(graph.ops.size()); arguments.resize(graph.ops.size());
+    value_roots.resize(graph.values.size());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step();
       if (!member_calls.empty()) {
         calls[i] = member_calls[i];
         continue;
@@ -111,14 +102,13 @@ struct ReferenceArguments {
       calls[i] = domain == ReferenceArgumentCalls::kAllMembers ||
           (placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kCrossRegionValue);
     }
-    const auto retained = budget.ActiveBytes();
     {
       using Node = std::variant<OpId, ValueId>;
       std::vector<std::optional<Node>> op_parents, value_parents;
       std::vector<std::uint8_t> indexed;
-      budget.Array(op_parents, graph.ops.size());
-      budget.Array(value_parents, graph.values.size());
-      budget.Array(indexed, graph.ops.size());
+      op_parents.resize(graph.ops.size());
+      value_parents.resize(graph.values.size());
+      indexed.resize(graph.ops.size());
       const auto parent=[&](const Node& node)->std::optional<Node>& {
         if(const auto* op=std::get_if<OpId>(&node))return op_parents[op->value];
         return value_parents[std::get<ValueId>(node).value];
@@ -133,22 +123,21 @@ struct ReferenceArguments {
       };
       // The raw observations are only needed to establish the parents and
       // local candidates. Destroy their census before visiting that forest.
-      const auto forest_bytes = budget.ActiveBytes();
       {
         std::vector<std::optional<OpId>> definitions;
         std::vector<std::optional<UseId>> sole;
         std::vector<std::optional<ValueId>> keep;
         std::vector<std::uint8_t> multiple, multiple_keeps, literals;
-        budget.Array(definitions, graph.ops.size());
-        budget.Array(sole, graph.values.size());
-        budget.Array(keep, graph.values.size());
-        budget.Array(multiple, graph.values.size());
-        budget.Array(multiple_keeps, graph.values.size());
-        budget.Array(literals, graph.ops.size());
+        definitions.resize(graph.ops.size());
+        sole.resize(graph.values.size());
+        keep.resize(graph.values.size());
+        multiple.resize(graph.values.size());
+        multiple_keeps.resize(graph.values.size());
+        literals.resize(graph.ops.size());
         if(evaluation.literals) for(const auto& object:evaluation.literals->objects) {
-          budget.Step(); literals[object.allocation.value]=1; indexed[object.allocation.value]=object.indexed_first.has_value();
+          literals[object.allocation.value]=1; indexed[object.allocation.value]=object.indexed_first.has_value();
           for(std::uint32_t d=0;d<object.count;++d) {
-            budget.Step();const auto field=evaluation.literals->definitions[object.first+d];
+            const auto field=evaluation.literals->definitions[object.first+d];
             definitions[field.value]=object.allocation;op_parents[field.value]=object.allocation;
           }
         }
@@ -158,10 +147,8 @@ struct ReferenceArguments {
         // has a unique route to the call. No event moves under this index.
         if (const auto* arrays = ArrayInitializations(evaluation)) {
           for (const auto& array : arrays->arrays) {
-            budget.Step();
             literals[array.allocation.value] = 1;
             for (const auto& step : std::span(arrays->steps).subspan(array.first, array.count)) {
-              budget.Step();
               definitions[step.operation.value] = array.allocation;
               op_parents[step.operation.value] = array.allocation;
             }
@@ -175,7 +162,7 @@ struct ReferenceArguments {
         // Canonical observations exclude only certified identity transports and
         // a literal's own construction base. Original phi edges remain real uses.
         for(std::size_t i=0;i<graph.uses.size();++i) {
-          budget.Step();const auto& use=graph.uses[i];
+          const auto& use=graph.uses[i];
           if(use.life!=ValueLife::kLive || IsIdentityPhiInput(evaluation,use) ||
               (i < evaluation.assignment_values.size() && evaluation.assignment_values[i])) continue;
           const auto* owner=std::get_if<OpId>(&use.owner);
@@ -199,7 +186,7 @@ struct ReferenceArguments {
         };
         const bool follow_snapshot_assignments = evaluation.flow == EvaluationFlow::kNormal;
         for(std::size_t i=0;i<graph.ops.size();++i) {
-          budget.Step();if(definitions[i])continue;
+          if(definitions[i])continue;
           const OpId node{static_cast<std::uint32_t>(i)};const auto& op=graph.ops[i];
           const auto placement=BeforeLogicalFusion(graph,evaluation,i);
           const auto value=op.result?std::optional{ResolveEvaluationValue(evaluation,*op.result)}:std::nullopt;
@@ -236,7 +223,6 @@ struct ReferenceArguments {
             attach(node,*placement.consumer);
         }
         if (member_calls.empty()) for (const auto& object : evaluation.literal_fields.objects) {
-          budget.Step();
           const auto allocation = object.allocation;
           RequireTree(allocation.value < graph.ops.size() && object.call.value < graph.ops.size() &&
               object.argument.value < graph.uses.size(), TreeStructureError::kOwnership);
@@ -253,7 +239,7 @@ struct ReferenceArguments {
             root(allocation) = object.call.value + 1;
         }
         for(std::size_t i=0;i<graph.values.size();++i) {
-          budget.Step();if(std::holds_alternative<PhiDefinition>(graph.values[i].origin) && sole[i] && !multiple[i])
+          if(std::holds_alternative<PhiDefinition>(graph.values[i].origin) && sole[i] && !multiple[i])
             attach(ValueId{static_cast<std::uint32_t>(i)},*sole[i]);
         }
         // A discovered normal selection links its predicate to its result
@@ -262,7 +248,6 @@ struct ReferenceArguments {
         // the existing ancestry here; the reference's interval still proves
         // their exact order, ownership and restoration of the callee.
         for (const auto& selection : selections) {
-          budget.Step();
           if (!selection.parent && selection.complete_phi)
             op_parents[selection.branch.value] = selection.merged;
         }
@@ -271,17 +256,15 @@ struct ReferenceArguments {
         // inputs. Reconnect that dependency in this forest without running
         // selection discovery again. A control-only child owns no value.
         for (const auto& selection : published) {
-          budget.Step();
           if (evaluation.logical_values[selection.value.value] == selection.branch)
             op_parents[selection.branch.value] = selection.value;
         }
       }
-      budget.Release(budget.ActiveBytes() - forest_bytes);
-      ReferenceCompletionOrder order(graph, evaluation, budget);
+      ReferenceCompletionOrder order(graph, evaluation);
       enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
       std::vector<Visit> op_state, value_state;
-      budget.Array(op_state, graph.ops.size());
-      budget.Array(value_state, graph.values.size());
+      op_state.resize(graph.ops.size());
+      value_state.resize(graph.values.size());
       const auto state=[&](const Node& node)->Visit& {
         if(const auto* op=std::get_if<OpId>(&node))return op_state[op->value];
         return value_state[std::get<ValueId>(node).value];
@@ -298,7 +281,6 @@ struct ReferenceArguments {
         std::optional<Node> pending = first;
         std::optional<Node> path;
         while (pending && state(*pending) == Visit::kUnseen) {
-          budget.Step();
           const auto at = *pending;
           pending = parent(at);
           parent(at) = path;
@@ -309,7 +291,6 @@ struct ReferenceArguments {
         auto found = pending && !cycle ? root(*pending) : 0;
         auto unplaced = pending && !cycle && !unplaced_arguments_.empty() ? unplaced_arguments_[slot(*pending)] : 0;
         while (path) {
-          budget.Step();
           const auto at = *path;
           path = parent(at);
           const auto* op = std::get_if<OpId>(&at);
@@ -330,26 +311,24 @@ struct ReferenceArguments {
             if (unplaced && order.BeforeReference(*op, OpId{unplaced - 1})) unplaced = 0;
           }
           if (unplaced) {
-            if (unplaced_arguments_.empty()) budget.Array(unplaced_arguments_, arguments.size() + value_roots.size());
+            if (unplaced_arguments_.empty()) unplaced_arguments_.resize(arguments.size() + value_roots.size());
             unplaced_arguments_[slot(at)] = unplaced;
           }
           root(at)=found;state(at)=Visit::kDone;
         }
       };
-      for(std::size_t i=0;i<graph.ops.size();++i){budget.Step();resolve(OpId{static_cast<std::uint32_t>(i)});}
-      for(std::size_t i=0;i<graph.values.size();++i){budget.Step();resolve(ValueId{static_cast<std::uint32_t>(i)});}
+      for(std::size_t i=0;i<graph.ops.size();++i){resolve(OpId{static_cast<std::uint32_t>(i)});}
+      for(std::size_t i=0;i<graph.values.size();++i){resolve(ValueId{static_cast<std::uint32_t>(i)});}
     }
-    budget.Release(budget.ActiveBytes() - retained - unplaced_arguments_.capacity() * sizeof(std::uint32_t));
   }
   std::size_t RetainedBytes() const {
     return calls.capacity() * sizeof(std::uint8_t) +
         (arguments.capacity() + value_roots.capacity() + unplaced_arguments_.capacity()) * sizeof(std::uint32_t);
   }
   // The value's one live use; at most two uses are inspected.
-  static const analysis::OperandUse* SoleUse(const analysis::ValueProgram& graph, analysis::ValueId value, TreeCheckBudget& budget) {
+  static const analysis::OperandUse* SoleUse(const analysis::ValueProgram& graph, analysis::ValueId value) {
     const analysis::OperandUse* only = nullptr;
     for (auto use = graph.values[value.value].first_use; use; use = graph.uses[use->value].next) {
-      budget.Step();
       if (graph.uses[use->value].life != analysis::ValueLife::kLive) continue;
       if (only) return nullptr;
       only = &graph.uses[use->value];
@@ -390,8 +369,8 @@ struct ReferenceArguments {
   // actual base occurrence. Only there does the duplicate receiver wire
   // participate as transport in selection discovery.
   bool ReceiverTransport(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-      const analysis::OperandUse& use, std::uint64_t* copy_steps = nullptr) const {
-    return IsMemberReceiver(graph, plan, use, copy_steps) && ArgumentCall(use).has_value();
+      const analysis::OperandUse& use, bool follow_copies = false) const {
+    return IsMemberReceiver(graph, plan, use, follow_copies) && ArgumentCall(use).has_value();
   }
   // Query the original callee occurrence even after the plan places it.
   static std::optional<analysis::OpId> PendingProperty(const analysis::ValueProgram& graph,

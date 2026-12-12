@@ -46,7 +46,7 @@ void Run(const char* path, abc::EntityOffset requested) {
       ReadRecordModuleContext(*file, header, index, *record, packaging));
   const auto function = Take<FileFunction>(
       ReadFunctionValues(*file, header, index, *position, identity,
-                         InputCaptureMode::kConditional, {}, &module));
+                         InputCaptureMode::kConditional, &module));
   const auto& graph = function.values.graph;
   // This fixture deliberately has a real guarded import-property default,
   // followed by four constants and a global-property default. Refusal must
@@ -60,20 +60,9 @@ void Run(const char* path, abc::EntityOffset requested) {
   test::Check(std::get<DefaultProofError>(
                   DefaultValueProof::Build(graph, parameters, candidates, 1)) ==
               DefaultProofError::kParameter);
-  test::Check(std::get<DefaultCandidateError>(FindDefaultCandidates(
-                  graph, parameters, 1, {0, SemanticBudget{}.work})) ==
-              DefaultCandidateError::kResourceLimit);
-  test::Check(std::get<DefaultCandidateError>(FindDefaultCandidates(
-                  graph, parameters, 1, {SemanticBudget{}.bytes, 0})) ==
-              DefaultCandidateError::kWorkLimit);
   const auto exact = Take<DefaultCandidates>(FindDefaultCandidates(
-      graph, parameters, 1, {SemanticBudget{}.bytes, candidates.work}));
+      graph, parameters, 1));
   test::Check(exact.values.empty() && !exact.capture);
-  test::Check(candidates.work > 0);
-  test::Check(std::get<DefaultCandidateError>(FindDefaultCandidates(
-                  graph, parameters, 1,
-                  {SemanticBudget{}.bytes, candidates.work - 1})) ==
-              DefaultCandidateError::kWorkLimit);
   const auto expressions = Take<DefaultCandidates>(
       FindParameterExpressionCandidates(graph, parameters, 1));
   std::cerr << "expression candidates " << expressions.values.size() << '\n';
@@ -120,19 +109,6 @@ void Run(const char* path, abc::EntityOffset requested) {
   }
   const auto measured =
       Take<ParameterExpressionCost>(verify(graph, certificate));
-  test::Check(std::holds_alternative<ParameterExpressionCost>(
-      VerifyParameterExpressions(graph, parameters, certificate,
-                                 {measured.allocated_bytes, measured.work})));
-  test::Check(std::get<ParameterExpressionFailure>(
-                  VerifyParameterExpressions(
-                      graph, parameters, certificate,
-                      {measured.allocated_bytes - 1, measured.work}))
-                  .kind == ParameterExpressionError::kResourceLimit);
-  test::Check(std::get<ParameterExpressionFailure>(
-                  VerifyParameterExpressions(
-                      graph, parameters, certificate,
-                      {measured.allocated_bytes, measured.work - 1}))
-                  .kind == ParameterExpressionError::kWorkLimit);
   bool module_read = false, guard = false, property = false, global = false;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const auto& op = graph.ops[i];

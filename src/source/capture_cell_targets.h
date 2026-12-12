@@ -27,11 +27,9 @@ struct CaptureParent {
 };
 [[nodiscard]] std::variant<CaptureCells, CaptureCellFailure> BindCaptureTargets(
     CaptureParent parent, CaptureChild child, analysis::InstructionId site,
-    const CaptureSite& creation, CapturePlan input,
-    analysis::SemanticBudget budget = {});
+    const CaptureSite& creation, CapturePlan input);
 [[nodiscard]] std::variant<std::uint64_t, CaptureCellFailure> VerifyCaptureTargets(
     CaptureParent parent, CaptureChild child, analysis::InstructionId site,
-    const CaptureSite& creation, const CaptureCells& plan,
-    analysis::SemanticBudget budget = {});
+    const CaptureSite& creation, const CaptureCells& plan);
 }  // namespace abcd::source
 #endif

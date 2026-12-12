@@ -21,8 +21,6 @@ void Keys(const IteratorKeyInput& file, abc::EntityOffset method, const ValuePro
   const auto& keys = std::get<IteratorKeys>(result);
   for (const auto role : {IteratorKey::kNext, IteratorKey::kDone, IteratorKey::kValue, IteratorKey::kReturn})
     Check(std::any_of(keys.origins.begin(), keys.origins.end(), [&](const auto& v) { return v.key == role; }));
-  Check(std::get<IteratorKeyError>(ResolveIteratorKeys(file, method, original, {0})) == IteratorKeyError::kResourceLimit);
-  Check(std::get<IteratorKeyError>(ResolveIteratorKeys(file, method, original, {64 * 1024 * 1024, 0})) == IteratorKeyError::kWorkLimit);
   ValueProgram graph;
   for (const unsigned count : {200, 201, 400, 800}) {
     graph.ops.clear();
@@ -30,15 +28,7 @@ void Keys(const IteratorKeyInput& file, abc::EntityOffset method, const ValuePro
     for (unsigned n = 0; n < count; ++n) graph.ops.push_back(read);
     const auto scaled = std::get<IteratorKeys>(ResolveIteratorKeys(file, method, graph));
     Check(scaled.uses.size() == count && scaled.origins.size() == 1);
-    std::size_t low = 0, high = scaled.allocated_bytes;
-    while (low < high) {
-      const auto mid = low + (high - low) / 2;
-      const auto trial = ResolveIteratorKeys(file, method, graph, {mid});
-      if (std::holds_alternative<IteratorKeys>(trial)) high = mid; else low = mid + 1;
-    }
-    Check(std::holds_alternative<IteratorKeys>(ResolveIteratorKeys(file, method, graph, {low})));
-    Check(low && !std::holds_alternative<IteratorKeys>(ResolveIteratorKeys(file, method, graph, {low - 1})));
-    std::cout << "keys " << count << " budget " << low << " work " << scaled.work << '\n';
+    Check(std::holds_alternative<IteratorKeys>(ResolveIteratorKeys(file, method, graph)));
   }
   graph = original;
   std::get<ValueNamedRead>(graph.ops[keys.uses.front().operation.value].operation).name = {UINT32_MAX};
@@ -47,9 +37,9 @@ void Keys(const IteratorKeyInput& file, abc::EntityOffset method, const ValuePro
 void Method(const IteratorKeyInput& file, const abc::MethodInfo& method) {
   const auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(file.file, file.header.profile, *method.code));
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method.code->registers, method.code->arguments, {}));
-  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, file.header.profile, frame.registers, {}, {}, &frame));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, file.header.profile, frame.registers, {}, &frame));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::uint32_t v = 0; v < ssa.Values().size(); ++v) {
     const auto& value = ssa.Values()[v];
@@ -58,10 +48,9 @@ void Method(const IteratorKeyInput& file, const abc::MethodInfo& method) {
         entries.push_back({{v}, ValueKinds::Language()});
   }
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, quota, {},
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
       PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage, FrameReceiver::kInitialized));
-  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values,
-      kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport));
+  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values, nullptr, ExceptionInputDomain::kHoleTransport));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
   const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
@@ -108,16 +97,7 @@ void Method(const IteratorKeyInput& file, const abc::MethodInfo& method) {
   forged_frames.exceptional_exits.erase(forged_frames.exceptional_exits.begin());
   Check(std::holds_alternative<IteratorScanFailure>(
       VerifyIteratorCandidates(forged_frames, physical, framed_regions, framed_keys, framed_scan)));
-  Check(std::get<IteratorScanFailure>(ScanIteratorProtocols(graph,input,regions,keys,{0})).kind == IteratorScanError::kResourceLimit);
-  Check(std::get<IteratorScanFailure>(ScanIteratorProtocols(graph,input,regions,keys,{64*1024*1024,0})).kind == IteratorScanError::kWorkLimit);
-  std::size_t low = 0, high = scan.allocated_bytes;
-  while (low < high) {
-    const auto mid = low + (high - low) / 2;
-    if (std::holds_alternative<IteratorProtocolScan>(ScanIteratorProtocols(graph,input,regions,keys,{mid}))) high = mid;
-    else low = mid + 1;
-  }
-  Check(std::holds_alternative<IteratorProtocolScan>(ScanIteratorProtocols(graph,input,regions,keys,{low})));
-  Check(low && std::holds_alternative<IteratorScanFailure>(ScanIteratorProtocols(graph,input,regions,keys,{low-1})));
+  Check(std::holds_alternative<IteratorProtocolScan>(ScanIteratorProtocols(graph,input,regions,keys)));
   std::cout << "method " << method.offset.value << " acquisitions " << scan.candidates.size() << " region associations " << scan.regions.size() << '\n';
 }
 }

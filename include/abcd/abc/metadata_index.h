@@ -106,7 +106,7 @@ struct MetadataIndex {
   std::vector<FieldInfo> fields;
   // Sorted, nonoverlapping half-open regions validated by BuildMetadataIndex.
   // Retain these for lazy constant resolution; do not infer entity types from
-  // table names. Their storage is included in MetadataBudget.
+  // table names.
   std::vector<IndexRegion> regions;
 };
 
@@ -129,17 +129,11 @@ enum class MetadataError {
   kDuplicateTag,
 };
 
-struct MetadataBudget {
-  // This is a per-index allowance; callers must reserve it within the process
-  // memory admission budget before starting concurrent indexes.
-  std::size_t bytes = kProcessMemoryBytes;
-};
 
 using MetadataResult = std::variant<MetadataIndex, MetadataError>;
 
 [[nodiscard]] MetadataResult BuildMetadataIndex(const corpus::AbcFile& file,
-                                                const Header& header,
-                                                MetadataBudget budget = {});
+                                                const Header& header);
 
 }  // namespace abcd::abc
 

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "abcd/analysis/environment_layout_projection.h"
 
 #include <algorithm>
@@ -8,30 +9,11 @@
 #include <limits>
 #include <stdexcept>
 
-#include "abcd/analysis/detail/idf_scratch.h"
 #include "abcd/analysis/environment_renewal.h"
 
 namespace abcd::analysis {
 namespace {
 using Error = EnvironmentFrameError;
-constexpr auto kAncestryWork = std::numeric_limits<std::uint32_t>::digits;
-
-class ProjectionBudget {
- public:
-  explicit ProjectionBudget(SemanticBudget budget) : memory(budget.bytes), work(budget.work) {}
-  void Step(std::uint64_t steps = 1) {
-    if (steps > work) throw Error::kWorkLimit;
-    work -= steps;
-  }
-  template<class T> void Reserve(std::vector<T>& values, std::size_t count) {
-    if (count > memory.Available() / sizeof(T)) throw Error::kResourceLimit;
-    values.reserve(count);
-    memory.Retain(values.capacity() * sizeof(T));
-  }
-  SemanticBudget Remaining() const { return {memory.Available(), work}; }
-  detail::IdfScratch memory;
-  std::uint64_t work;
-};
 
 void Require(bool condition, Error error) { if (!condition) throw error; }
 
@@ -99,7 +81,7 @@ std::uint32_t GuaranteedDepthAfter(const SemanticOperation& operation, Exception
 
 void CheckPopDepths(const ExceptionFlow& flow, const ExceptionFlow& projected_flow,
                     const EnvironmentFrames& frames, const EnvironmentFrames& projected,
-                    std::vector<ExceptionNodeId>& unresolved, ProjectionBudget& quota) {
+                    std::vector<ExceptionNodeId>& unresolved, std::pmr::memory_resource& memory) {
   if (unresolved.empty()) return;
   struct Arrival {
     FrameDepths depths{UINT32_MAX, UINT32_MAX};
@@ -108,16 +90,14 @@ void CheckPopDepths(const ExceptionFlow& flow, const ExceptionFlow& projected_fl
     bool backedge_target = false;
   };
   struct Visit { ExceptionNodeId site; std::uint8_t edge = 0; };
-  quota.Step(flow.nodes.size());
-  std::pmr::vector<Arrival> arrivals(flow.nodes.size(), {}, &quota.memory);
-  std::pmr::vector<ExceptionNodeId> postorder(&quota.memory);
-  std::pmr::vector<Visit> stack(&quota.memory);
+  std::pmr::vector<Arrival> arrivals(flow.nodes.size(), {}, &memory);
+  std::pmr::vector<ExceptionNodeId> postorder(&memory);
+  std::pmr::vector<Visit> stack(&memory);
   postorder.reserve(flow.nodes.size());
   stack.reserve(flow.nodes.size());
   stack.push_back({{0}});
   arrivals.front().visited = true;
   while (!stack.empty()) {
-    quota.Step();
     auto& visit = stack.back();
     const auto& node = flow.nodes[visit.site.value];
     if (visit.edge == node.successor_count) {
@@ -146,15 +126,13 @@ void CheckPopDepths(const ExceptionFlow& flow, const ExceptionFlow& projected_fl
   };
   const auto forward = [&](bool assume_backedges) {
     for (const auto site : postorder) {
-      quota.Step(); arrivals[site.value].depths = {UINT32_MAX, UINT32_MAX};
+      arrivals[site.value].depths = {UINT32_MAX, UINT32_MAX};
     }
     for (auto site = postorder.rbegin(); site != postorder.rend(); ++site) {
-      quota.Step();
       auto& arrival = arrivals[site->value];
       if (site->value == 0 || (!assume_backedges && arrival.backedge_target)) arrival.depths = {};
       const auto& node = flow.nodes[site->value];
       for (std::uint8_t i = 0; i < node.successor_count; ++i) {
-        quota.Step();
         const auto& edge = node.successors[i];
         auto& target = arrivals[edge.target.value];
         if (target.order >= arrival.order) continue;
@@ -170,11 +148,9 @@ void CheckPopDepths(const ExceptionFlow& flow, const ExceptionFlow& projected_fl
   // in one more pass. Cycles with net pops never require fixpoint sweeps.
   const auto inductive = [&] {
     for (const auto site : postorder) {
-      quota.Step();
       const auto& node = flow.nodes[site.value];
       const auto& arrival = arrivals[site.value];
       for (std::uint8_t i = 0; i < node.successor_count; ++i) {
-        quota.Step();
         const auto& edge = node.successors[i];
         const auto& target = arrivals[edge.target.value];
         if (target.order < arrival.order) continue;
@@ -187,7 +163,6 @@ void CheckPopDepths(const ExceptionFlow& flow, const ExceptionFlow& projected_fl
   forward(true);
   if (!inductive()) forward(false);
   std::erase_if(unresolved, [&](ExceptionNodeId site) {
-    quota.Step(2 * kAncestryWork);
     const auto depths = arrivals[site.value].depths;
     return (depths.original != 0 || frames.AllocationBefore(site)) &&
         (depths.projected != 0 || projected.AllocationBefore(site));
@@ -198,11 +173,11 @@ void CheckPopDepths(const ExceptionFlow& flow, const ExceptionFlow& projected_fl
 std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironmentLayout(
     const ExceptionFlow& flow, const EnvironmentFrames& frames, const ExceptionSsa& ssa,
     const EnvironmentLayoutBindings& bindings, std::span<const EnvironmentCreationCaptures> captures,
-    EnvironmentRenewalResources resources, SemanticBudget budget) {
+    EnvironmentRenewalResources resources) {
   try {
     Require(!flow.nodes.empty() && flow.nodes.size() < UINT32_MAX &&
         bindings.before.size() == flow.nodes.size(), Error::kInput);
-    ProjectionBudget quota(budget);
+    auto& memory = *std::pmr::new_delete_resource();
     EnvironmentLayoutProjection result;
     const auto instruction = [&](ExceptionNodeId phase, ExceptionPhase kind) -> InstructionId {
       Require(phase.value < flow.nodes.size(), Error::kInput);
@@ -211,22 +186,19 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       return node.instruction;
     };
 
-    quota.Step(ssa.Values().size());
-    std::pmr::vector<std::uint8_t> consumed(ssa.Values().size(), 0, &quota.memory);
+    std::pmr::vector<std::uint8_t> consumed(ssa.Values().size(), 0, &memory);
     for (const auto& use : ssa.AllReads()) {
-      quota.Step(); Require(use.value.value < consumed.size(), Error::kInput);
+      Require(use.value.value < consumed.size(), Error::kInput);
       consumed[use.value.value] = true;
     }
     for (const auto& use : ssa.AllInputs()) {
-      quota.Step(); Require(use.value.value < consumed.size(), Error::kInput);
+      Require(use.value.value < consumed.size(), Error::kInput);
       consumed[use.value.value] = true;
     }
-    quota.Step(bindings.environments.Size());
-    std::pmr::vector<Placement> placements(bindings.environments.Size(), {}, &quota.memory);
-    std::pmr::vector<std::pair<ExceptionNodeId, EnvironmentId>> allocation_phases(&quota.memory);
+    std::pmr::vector<Placement> placements(bindings.environments.Size(), {}, &memory);
+    std::pmr::vector<std::pair<ExceptionNodeId, EnvironmentId>> allocation_phases(&memory);
     allocation_phases.reserve(bindings.allocations.size());
     for (const auto& allocation : bindings.allocations) {
-      quota.Step(1 + std::bit_width(ssa.Values().size()));
       Require(allocation.environment.value < placements.size(), Error::kInput);
       const ExceptionNodeId phase{allocation.instruction};
       const auto& op = flow.instructions[instruction(phase, ExceptionPhase::kCommit).value];
@@ -241,26 +213,23 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       allocation_phases.emplace_back(phase, allocation.environment);
     }
     std::sort(allocation_phases.begin(), allocation_phases.end(), [&](const auto& a, const auto& b) {
-      quota.Step(); return a.first < b.first;
+      return a.first < b.first;
     });
     for (std::size_t i = 1; i < allocation_phases.size(); ++i) {
-      quota.Step();
       Require(allocation_phases[i - 1].first != allocation_phases[i].first, Error::kInput);
     }
     const auto keep_allocation = [&](ExceptionNodeId phase) {
       const auto found = std::lower_bound(allocation_phases.begin(), allocation_phases.end(), phase,
-          [&](const auto& row, auto key) { quota.Step(); return row.first < key; });
+          [&](const auto& row, auto key) { return row.first < key; });
       Require(found != allocation_phases.end() && found->first == phase, Error::kInput);
       placements[found->second.value].keep = true;
     };
-    std::pmr::vector<ExceptionNodeId> pops(&quota.memory);
+    std::pmr::vector<ExceptionNodeId> pops(&memory);
     for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
-      quota.Step();
       const auto& node = flow.nodes[n];
       if (node.phase != ExceptionPhase::kCommit || !frames.Before({n}) ||
           !std::holds_alternative<PopEnvironment>(flow.instructions[node.instruction.value].operation)) continue;
       pops.push_back({n});
-      quota.Step(kAncestryWork);
       // A frame may exist solely as the scope of a paired pop. For example,
       // the iterator expression has a distinct activation before the first
       // iteration. Erasing it while retaining its pop changes the parent.
@@ -268,19 +237,17 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       if (head) keep_allocation(*head);
     }
 
-    std::pmr::vector<Selection> selections(&quota.memory);
-    std::pmr::vector<ExceptionNodeId> retained_chains(&quota.memory);
-    std::pmr::vector<EnvironmentFrameId> ancestor_frames(&quota.memory);
-    std::pmr::vector<bool> seen_frames(&quota.memory);
+    std::pmr::vector<Selection> selections(&memory);
+    std::pmr::vector<ExceptionNodeId> retained_chains(&memory);
+    std::pmr::vector<EnvironmentFrameId> ancestor_frames(&memory);
+    std::pmr::vector<bool> seen_frames(&memory);
     const auto retain = [&](EnvironmentFrameId frame) {
-      quota.Step();
       if (seen_frames[frame.value]) return;
       seen_frames[frame.value] = true;
       ancestor_frames.push_back(frame);
     };
     const auto retain_chain = [&](ExceptionNodeId phase, EnvironmentFrameId current) {
       if (retained_chains.empty()) {
-        quota.Step(frames.Size());
         seen_frames.resize(frames.Size());
       }
       retained_chains.push_back(phase);
@@ -289,7 +256,6 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
     bool opaque = false;
     std::size_t creation = 0;
     const auto observe = [&](ExceptionNodeId phase, CapturedSlot address, UseKind kind) {
-      quota.Step(kAncestryWork);
       const auto current = bindings.before[phase.value];
       Require(current.has_value(), Error::kBinding);
       const auto resolved = bindings.environments.ResolveCapture(*current, address.depth, address.slot);
@@ -302,7 +268,6 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       selections.push_back({phase, address, cell->environment, *current, kind});
     };
     for (const auto& observation : frames.Observations()) {
-      quota.Step();
       const auto phase = observation.phase;
       instruction(phase, ExceptionPhase::kBefore);
       if (const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observation.operation)) {
@@ -335,7 +300,6 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
     // unresolved pop, keeping the input chain is conservative. The physical
     // comparison below checks the selected parent on every original edge.
     for (std::size_t i = 0; i < ancestor_frames.size(); ++i) {
-      quota.Step();
       const auto id = ancestor_frames[i];
       const auto& definition = frames.Definition(id);
       if (const auto* push = std::get_if<EnvironmentFramePush>(&definition)) {
@@ -350,7 +314,6 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
 
     std::size_t erased = 0;
     for (std::uint32_t i = 0; i < placements.size(); ++i) {
-      quota.Step();
       auto& row = placements[i];
       const auto* definition = bindings.environments.Find({i});
       Require(row.present && definition, Error::kInput);
@@ -360,11 +323,10 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       }
       if (!row.keep) { ++row.erased_prefix; ++erased; }
     }
-    if (!erased) { result.work = budget.work - quota.work; return result; }
+    if (!erased) return result;
     Require(!opaque, Error::kCorrespondence);
     std::size_t observed = 0;
     for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
-      quota.Step();
       const auto& node = flow.nodes[n];
       if (node.phase != ExceptionPhase::kBefore || !frames.Before({n})) continue;
       const auto& op = flow.instructions[node.instruction.value];
@@ -381,9 +343,8 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
     // supplies the proposed frame operations to the existing SSA builder.
     // Keeping original resource ports makes selector checks conservative.
     ExceptionFlow projected_flow;
-    quota.Step(flow.nodes.size() + flow.instructions.size());
-    quota.Reserve(projected_flow.nodes, flow.nodes.size());
-    quota.Reserve(projected_flow.instructions, flow.instructions.size());
+    projected_flow.nodes.reserve(flow.nodes.size());
+    projected_flow.instructions.reserve(flow.instructions.size());
     projected_flow.nodes.assign(flow.nodes.begin(), flow.nodes.end());
     projected_flow.instructions.assign(flow.instructions.begin(), flow.instructions.end());
     const auto erase = [&](InstructionId site) {
@@ -391,14 +352,13 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       instruction.operation = NoOperation{};
       instruction.effects = {};
     };
-    quota.Reserve(result.erased_allocations, erased);
+    result.erased_allocations.reserve(erased);
     for (const auto& row : placements) {
-      quota.Step();
       if (row.keep) continue;
       erase(instruction(row.commit, ExceptionPhase::kCommit));
       result.erased_allocations.push_back(row.commit);
     }
-    std::pmr::vector<CapturedDepth> projected_depths(&quota.memory);
+    std::pmr::vector<CapturedDepth> projected_depths(&memory);
     projected_depths.reserve(selections.size());
     const auto count_erased = [&](EnvironmentRef ref) {
       if (const auto* local = std::get_if<EnvironmentId>(&ref)) {
@@ -408,7 +368,6 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       return 0U;
     };
     const auto selection = [&](const EnvironmentFrames& layout, ExceptionNodeId phase, CapturedSlot cell) {
-      quota.Step(kAncestryWork);
       const auto before = layout.Before(phase);
       Require(before.has_value(), Error::kBinding);
       const auto resolved = layout.ResolveCell({*before, {}}, cell.depth, cell.slot);
@@ -416,13 +375,12 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       Require(owner, Error::kBinding);
       return *owner;
     };
-    std::pmr::vector<EnvironmentFrameAncestor> original_selections(&quota.memory);
+    std::pmr::vector<EnvironmentFrameAncestor> original_selections(&memory);
     original_selections.reserve(selections.size());
-    quota.Reserve(result.erased_stores, selections.size());
-    quota.Reserve(result.lexical_depths, selections.size());
-    quota.Reserve(result.capture_depths, selections.size());
+    result.erased_stores.reserve(selections.size());
+    result.lexical_depths.reserve(selections.size());
+    result.capture_depths.reserve(selections.size());
     for (const auto& use : selections) {
-      quota.Step();
       const auto original = selection(frames, use.phase, use.address);
       original_selections.push_back(original);
       const auto* local = std::get_if<EnvironmentId>(&use.source_owner);
@@ -456,45 +414,38 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       }
     }
 
-    auto built = EnvironmentFrames::Build(projected_flow, quota.Remaining());
+    auto built = EnvironmentFrames::Build(projected_flow);
     if (const auto* failure = std::get_if<Error>(&built)) return *failure;
     const auto& projected = std::get<EnvironmentFrames>(built);
-    quota.memory.Retain(projected.AllocatedBytes()); quota.Step(projected.Work());
-    std::pmr::vector<EnvironmentFrameSelectionPair> compared(&quota.memory);
+    std::pmr::vector<EnvironmentFrameSelectionPair> compared(&memory);
     compared.reserve(selections.size() - result.erased_stores.size());
     for (std::size_t i = 0; i < selections.size(); ++i) {
-      quota.Step();
       const auto& use = selections[i];
       const auto* local = std::get_if<EnvironmentId>(&use.source_owner);
       if (local && !placements[local->value].keep) continue;
       const auto replacement = selection(projected, use.phase, {projected_depths[i], use.address.slot});
       compared.push_back({original_selections[i], replacement});
     }
-    const auto checked = frames.VerifySelectionProjection(projected, compared, quota.Remaining());
+    const auto checked = frames.VerifySelectionProjection(projected, compared);
     if (const auto* failure = std::get_if<Error>(&checked)) return *failure;
-    quota.Step(std::get<std::uint64_t>(checked));
     if (!retained_chains.empty()) {
-      std::pmr::vector<EnvironmentFrameSelectionPair> ancestor_pairs(&quota.memory);
+      std::pmr::vector<EnvironmentFrameSelectionPair> ancestor_pairs(&memory);
       ancestor_pairs.reserve(retained_chains.size());
       for (const auto phase : retained_chains) {
-        quota.Step();
         const auto original = frames.Before(phase);
         const auto replacement = projected.Before(phase);
         Require(original && replacement, Error::kBinding);
         ancestor_pairs.push_back({{*original, {}}, {*replacement, {}}});
       }
-      const auto ancestors = frames.VerifyAncestorChainProjection(projected, ancestor_pairs, quota.Remaining());
+      const auto ancestors = frames.VerifyAncestorChainProjection(projected, ancestor_pairs);
       if (const auto* failure = std::get_if<Error>(&ancestors)) return *failure;
-      quota.Step(std::get<std::uint64_t>(ancestors));
     }
-    quota.Reserve(result.unresolved_pops, pops.size());
+    result.unresolved_pops.reserve(pops.size());
     for (const auto phase : pops) {
-      quota.Step(2 * kAncestryWork);
       if (!frames.AllocationBefore(phase) || !projected.AllocationBefore(phase))
         result.unresolved_pops.push_back(phase);
     }
-    CheckPopDepths(flow, projected_flow, frames, projected, result.unresolved_pops, quota);
-    result.work = budget.work - quota.work;
+    CheckPopDepths(flow, projected_flow, frames, projected, result.unresolved_pops, memory);
     return result;
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }

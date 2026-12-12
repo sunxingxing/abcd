@@ -32,16 +32,12 @@ int main() {
   Check(property_output.str() == "(left)[right]");
   std::ostringstream property_short;
   Check(std::get<EmitError>(WriteScalarExpression(
-            property, names, property_short,
-            {property_output.str().size() - 1})) == EmitError::kOutputLimit);
-  Check(property_short.str().empty());
-  Check(std::get<EmitError>(WriteScalarExpression(
             property, {"bad.name", registers}, property_short)) ==
         EmitError::kInvalidBinding);
   Check(property_short.str().empty());
   std::ostringstream property_exact;
   Check(std::get<std::size_t>(WriteScalarExpression(
-            property, names, property_exact, {property_output.str().size()})) ==
+            property, names, property_exact)) ==
         property_output.str().size());
   Check(property_exact.str() == property_output.str());
   for (const auto predicate :
@@ -54,13 +50,9 @@ int main() {
         WriteScalarExpression(branch, names, full)));
     std::ostringstream exact;
     Check(std::get<std::size_t>(WriteScalarExpression(
-              branch, names, exact, {full.str().size()})) == full.str().size());
+              branch, names, exact)) == full.str().size());
     Check(exact.str() == full.str());
     std::ostringstream short_output;
-    Check(std::get<EmitError>(WriteScalarExpression(branch, names, short_output,
-                                                    {full.str().size() - 1})) ==
-          EmitError::kOutputLimit);
-    Check(short_output.str().empty());
     Check(std::get<EmitError>(
               WriteScalarExpression(branch, {"bad.name", {}}, short_output)) ==
           EmitError::kInvalidBinding);
@@ -73,9 +65,6 @@ int main() {
   Check(std::get<std::size_t>(result) == output.str().size());
   Check(output.str() == "(left - right)");
   std::ostringstream bounded;
-  Check(std::get<EmitError>(WriteScalarExpression(
-            expression, names, bounded, {1})) == EmitError::kOutputLimit);
-  Check(bounded.str().empty());
   for (const std::string_view name :
        {"", "class", "await", "eval", "arguments", "1name", "a.b", "a b"}) {
     Check(std::get<EmitError>(
@@ -87,13 +76,8 @@ int main() {
     const std::string name(size, 'x');
     std::ostringstream exact;
     const auto first = WriteScalarExpression(ScalarValue{Accumulator{}},
-                                             {name, {}}, exact, {size});
+                                             {name, {}}, exact);
     Check(std::get<std::size_t>(first) == size && exact.str() == name);
-    std::ostringstream short_output;
-    Check(std::get<EmitError>(WriteScalarExpression(
-              ScalarValue{Accumulator{}}, {name, {}}, short_output,
-              {size - 1})) == EmitError::kOutputLimit);
-    Check(short_output.str().empty());
   }
   FailingBuffer failed_buffer;
   std::ostream failed(&failed_buffer);

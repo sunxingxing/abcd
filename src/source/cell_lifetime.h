@@ -63,7 +63,7 @@ using CellScopeEscape = std::variant<DeferredCaptureScopeEscape, LoopCellScopeEs
 // source-tree checks before publication; no block/SSA rewrite occurs here.
 [[nodiscard]] std::variant<CellLifetimes, CellLifetimeError> BuildCellLifetimes(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    const CellPlan& cells, const ControlPlan& control, analysis::SemanticBudget budget = {},
+    const CellPlan& cells, const ControlPlan& control,
     std::span<const std::optional<analysis::OpId>> deferred = {});
 struct ExceptionTreeInput;
 struct ForOfEvaluationPlan;
@@ -78,7 +78,6 @@ struct ForOfEmissionView;
 [[nodiscard]] std::variant<CellLifetimes, CellLifetimeError> BuildPhasedCellLifetimes(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
     const CellPlan& cells, const ExceptionTreeInput& exceptions,
-    analysis::SemanticBudget budget = {},
     const ForOfEvaluationPlan* iteration = nullptr,
     const ForOfEmissionView* view = nullptr,
     std::span<const std::optional<analysis::OpId>> deferred = {},

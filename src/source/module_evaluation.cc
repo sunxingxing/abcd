@@ -39,12 +39,11 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
     const EvaluationPlan& plan, const ModuleEvaluationIndex& modules,
     std::span<const std::uint8_t> literal_allocations,
     std::span<const std::optional<analysis::OpId>> class_projection,
-    const CellEvaluation* initialized_cells, std::span<const analysis::OpId> receiver_guards,
-    TreeCheckBudget& budget) {
+    const CellEvaluation* initialized_cells, std::span<const analysis::OpId> receiver_guards) {
   using namespace analysis;
-  std::vector<EvaluationUses> result; budget.Array(result,graph.ops.size());
+  std::vector<EvaluationUses> result; result.resize(graph.ops.size());
   for (std::size_t i=0;i<graph.uses.size();++i) {
-    budget.Step(); const auto& use = graph.uses[i];
+    const auto& use = graph.uses[i];
     const auto use_id = UseId{static_cast<std::uint32_t>(i)};
     if (TemplateHidden(plan, use_id) || MemberUpdateWire(plan, use_id)) continue;
     if ((plan.concurrent && plan.concurrent->uses[i]) || use.life != ValueLife::kLive ||
@@ -65,7 +64,6 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
           !(use.role == OperandRole::kKey && IsProjectedComputedObjectMethod(graph, class_projection, owner->value))) continue;
       if (initialized_cells && IsInitializedCellGuard(graph,*initialized_cells,*owner)) continue;
       if (!receiver_guards.empty()) {
-        budget.Step(std::bit_width(receiver_guards.size()));
         if (std::binary_search(receiver_guards.begin(),receiver_guards.end(),*owner)) continue;
       }
       // The verified native literal owns its definition base. A staged write
@@ -80,7 +78,7 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
     else occurrence.first = use_id;
   }
   if(plan.for_of)for(const auto& output:plan.for_of->outputs) {
-    budget.Step();const auto operand=ResolveEvaluationOperand(plan,ValueOperand{output.value});
+    const auto operand=ResolveEvaluationOperand(plan,ValueOperand{output.value});
     const auto* value=std::get_if<ValueId>(&operand);const auto* root=value?std::get_if<OpResult>(&graph.values[value->value].origin):nullptr;
     if(!root)continue;
     // A native completion observes its certified payload even when the VM's
@@ -93,35 +91,24 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
   return result;
 }
 std::variant<ModuleEvaluationIndex, EvaluationFailure> IndexModuleEvaluations(
-    const analysis::ValueProgram& graph, std::span<const ModuleEvaluation> modules,
-    analysis::SemanticBudget budget) {
+    const analysis::ValueProgram& graph, std::span<const ModuleEvaluation> modules) {
   using Error = EvaluationError;
   try {
     if (modules.empty()) {
       const auto* topology = analysis::ScopedValueUseTopology::Checked(graph);
       if (topology && !topology->has_module_reads) {
-        if (graph.ops.size() > budget.work) return Error::kWorkLimit;
         ModuleEvaluationIndex result;
-        result.work = graph.ops.size();
         return result;
       }
     }
     const auto require = [](bool condition, Error error) { if (!condition) throw error; };
-    auto work = budget.work;
-    const auto step = [&] { require(work != 0, Error::kWorkLimit); --work; };
     ModuleEvaluationIndex result;
     // Avoid an I-sized empty table for the overwhelmingly common no-module case.
     if (!modules.empty()) {
-      require(graph.ops.size() <= budget.bytes / sizeof(result.peers[0]), Error::kResourceLimit);
-      require(graph.ops.size() <= work, Error::kWorkLimit);
-      work -= graph.ops.size();
       result.peers.resize(graph.ops.size());
-      require(result.peers.capacity() <= budget.bytes / sizeof(result.peers[0]), Error::kResourceLimit);
-      result.allocated_bytes = result.peers.capacity() * sizeof(result.peers[0]);
     }
     std::size_t next = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step();
       const auto& op = graph.ops[i];
       const auto* read = std::get_if<analysis::ValueModuleRead>(&op.operation);
       if (op.life != analysis::ValueLife::kLive || !read) continue;
@@ -150,8 +137,6 @@ std::variant<ModuleEvaluationIndex, EvaluationFailure> IndexModuleEvaluations(
       }
       require(!entry.pair.approximate && entry.pair.guard->value > i &&
           entry.pair.guard->value < graph.ops.size(), Error::kOwnership);
-      require(entry.pair.guard->value - i <= work, Error::kWorkLimit);
-      work -= entry.pair.guard->value - i;
       // Only pure register copies may separate the read and its guard. Phased
       // owners check their block chain in VerifyModulePhaseOrder.
       require(graph.phases.empty() ? CopyOnlyModuleGuardInterval(graph, entry.pair.read, *entry.pair.guard)
@@ -182,12 +167,9 @@ std::variant<ModuleEvaluationIndex, EvaluationFailure> IndexModuleEvaluations(
     }
     require(next == modules.size(), Error::kOwnership);
     if (!graph.phases.empty() && !modules.empty()) {
-      const auto checked = VerifyModulePhaseOrder(graph, modules,
-          {budget.bytes - result.allocated_bytes, work});
+      const auto checked = VerifyModulePhaseOrder(graph, modules);
       if (const auto* failure = std::get_if<EvaluationFailure>(&checked)) return *failure;
-      work -= std::get<std::uint64_t>(checked);
     }
-    result.work = budget.work - work;
     return result;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

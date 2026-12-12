@@ -21,7 +21,6 @@ class FunctionEmission {
   FunctionEmission& operator=(FunctionEmission&&) noexcept = default;
   [[nodiscard]] static std::variant<FunctionEmission, TreePrintFailure> Write(
       VerifiedFunction function, std::ostream& output, GeneratedOffset destination,
-      EmitBudget output_budget = {}, analysis::SemanticBudget scratch = {},
       const GlobalScope* scope = nullptr);
   [[nodiscard]] const VerifiedFunction& Function() const { return function_; }
   [[nodiscard]] const PrintedFunction& Positions() const { return positions_; }

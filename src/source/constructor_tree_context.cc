@@ -27,21 +27,10 @@ ClassTreeContext::ResolveConstructor(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, ClassCreator creator,
-    analysis::OpId operation, RouteInputIdentity identity,
-    analysis::SemanticBudget budget) {
+    analysis::OpId operation, RouteInputIdentity identity) {
   using Error = ClassContextError;
   const auto fail = [](Error error) { return ClassContextFailure{error}; };
   try {
-    const auto initial = budget;
-    const auto admit = [&](std::size_t count, std::size_t width) {
-      if (count > budget.bytes / width) throw fail(Error::kResourceLimit);
-      budget.bytes -= count * width;
-    };
-    const auto step = [&](std::size_t count) {
-      if (count > budget.work) throw fail(Error::kWorkLimit);
-      budget.work -= count;
-    };
-    admit(1, sizeof(ClassTreeContext));
     if (!IsSourceContract(identity.contract) || identity.profile != header.profile || identity.file_size != header.file_size ||
         identity.abc_version != header.version) return fail(Error::kProfile);
     if (file.Size() != header.file_size || file.CheckReadConsistency()) return ClassContextFailure{abc::MetadataError::kFileChanged};
@@ -87,12 +76,10 @@ ClassTreeContext::ResolveConstructor(
     if (derived && !domain.IsLanguage()) return fail(Error::kKind);
     const auto pc = original.pc;
     const auto method = creator.Method();
-    step(1);
     const auto resolved = abc::ResolvePoolReference(file, header, index, method,
         creation->constructor, abc::PoolEntityKind::kMethod);
     const auto* target = std::get_if<abc::PoolReference>(&resolved);
     if (!target) return ClassContextFailure{std::get<abc::MetadataError>(resolved)};
-    step(std::bit_width(index.methods.size()) + std::bit_width(index.regions.size()) + 1);
     const auto position = lookup.Find(target->offset);
     if (!position || position->value >= index.methods.size() || !index.methods[position->value].code)
       return fail(Error::kSite);
@@ -106,7 +93,7 @@ ClassTreeContext::ResolveConstructor(
     // DERIVED is a runtime kind, not a distinct serialized method attribute.
     if (flags->sendable || (flags->kind != abc::FunctionKind::kBaseConstructor &&
         flags->kind != abc::FunctionKind::kNone)) return fail(Error::kKind);
-    const auto call = abc::ReadCallType(file, header, index, constructor.annotations, {budget.bytes});
+    const auto call = abc::ReadCallType(file, header, index, constructor.annotations);
     if (const auto* error = std::get_if<abc::MetadataError>(&call)) return ClassContextFailure{*error};
     const auto frame = abc::BuildFrameLayout(constructor.code->registers, constructor.code->arguments,
         abc::DecodeCallFlags(std::get<abc::CallType>(call).value));
@@ -120,12 +107,9 @@ ClassTreeContext::ResolveConstructor(
     context.frame_ = std::get<abc::FrameLayout>(frame);
     context.callable_ = derived ? CallableKind::kDerivedConstructor : CallableKind::kBaseConstructor;
     context.name_ = u"constructor";
-    admit(context.name_.capacity() + 1, sizeof(char16_t));
     // A stored instance initializer of THIS creation, written in the very
     // environment the constructor closes over (its depth-0 slot at entry).
-    step(2 * (std::bit_width(creator.Instances().size()) + 1));
     for (const auto& instance : InstanceInitializersAt(creator.Instances(), operation)) {
-      step(1);
       const auto* environments = creator.Environments();
       if (context.instance_initializer_ || instance.slot.depth.value != 0 || !environments ||
           instance.store.value >= environments->flow.before.size() ||
@@ -134,7 +118,6 @@ ClassTreeContext::ResolveConstructor(
         return fail(Error::kSite);
       context.instance_initializer_ = instance.slot.slot;
     }
-    context.work_ = initial.work - budget.work;
     if (file.CheckReadConsistency()) return ClassContextFailure{abc::MetadataError::kFileChanged};
     return context;
   } catch (const ClassContextFailure& failure) { return failure; }

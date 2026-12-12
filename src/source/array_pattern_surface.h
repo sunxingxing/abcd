@@ -7,7 +7,6 @@
 #include "loop_syntax.h"
 #include "readable_statements.h"
 namespace abcd::source {
-class TreeCheckBudget;
 struct OriginalFlow;
 struct ArrayTargetPreparation { StmtId statement; ExprId value; };
 enum class ArrayTargetKind : std::uint8_t { kElement, kOpen, kClose };
@@ -54,7 +53,6 @@ struct ArrayPatternSurfaces {
 // not match exactly are left out; their ArrayPatternExpr nodes then refuse to
 // print. The O(S + E) traversal additionally looks up certified save IDs.
 [[nodiscard]] ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree&,
-    const BindingInitializers&, const LoopSyntax&, const ReadableStatements&, TreeCheckBudget&,
-    const OriginalFlow* = nullptr);
+    const BindingInitializers&, const LoopSyntax&, const ReadableStatements&, const OriginalFlow* = nullptr);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_ARRAY_PATTERN_SURFACE_H_

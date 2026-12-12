@@ -33,7 +33,7 @@ struct SnapshotProjection {
 };
 [[nodiscard]] std::variant<SnapshotProjection,TreeStructureError> PlanSnapshotProjection(
     BindingPlanView,std::span<const SnapshotMove>,std::span<const SnapshotSelection>,
-    PrimitiveId undefined,analysis::SemanticBudget = {});
+    PrimitiveId undefined);
 struct SnapshotRetention {
   std::vector<SnapshotSelection> selections;
   std::size_t allocated_bytes=0;
@@ -44,7 +44,7 @@ struct SnapshotRetention {
 // components; it does not infer value availability, motion or cell identity.
 [[nodiscard]] std::variant<SnapshotRetention,TreeStructureError> PlanSnapshotRetention(
     const RecoveryFlow& current,const RecoveryFlow& draft,std::span<const SnapshotMove>,
-    std::span<const SourceRetentionDemand>,analysis::SemanticBudget = {});
+    std::span<const SourceRetentionDemand>);
 
 }
 #endif

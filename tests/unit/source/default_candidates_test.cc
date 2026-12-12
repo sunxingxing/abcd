@@ -76,7 +76,7 @@ void Relink(ValueProgram& graph) {
     else graph.values[value->value].first_use = id;
     last[value->value] = id;
   }
-  Check(!VerifyValueUses(graph, 1024 * 1024));
+  Check(!VerifyValueUses(graph));
 }
 // The environment remains body-owned even when native literal defaults move.
 void EnvironmentPrefix() {
@@ -190,8 +190,6 @@ void ProofAndEscapes() {
   const auto& proof = std::get<DefaultValueProof>(proved);
   Check(proof.BodyEntry() == WorkBlockId{2} && proof.Defaults().size() == 1);
   Check(proof.Operations().size() == 3);
-  Check(std::get<DefaultProofError>(DefaultValueProof::Build(graph, parameters, candidates, 0,
-        {1024 * 1024, proof.Work() - 1})) == DefaultProofError::kWorkLimit);
   candidates.values[0].fallback = IntegerLiteral{0};
   Check(std::get<DefaultProofError>(DefaultValueProof::Build(graph, parameters, candidates, 0)) == DefaultProofError::kLiteral);
   candidates = Find(graph);
@@ -256,10 +254,6 @@ void BodyProjection() {
   Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(
       graph, control, evaluation, signed_tree, {constants, 0, 0, {}})));
   const auto verified = std::get<DefaultSignatureProof>(VerifyDefaultSignature(owner, signed_tree));
-  Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(owner, signed_tree,
-      {1024 * 1024, verified.work - 1})) == DefaultSignatureError::kWorkLimit);
-  Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(owner, signed_tree, {0, 0})) ==
-        DefaultSignatureError::kResourceLimit);
   auto invalid = signed_tree;
   invalid.expressions[initializer.value].expression = TreeLiteral{source::IntegerLiteral{0}};
   Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(owner, invalid)) == DefaultSignatureError::kLiteral);
@@ -278,9 +272,6 @@ void BodyProjection() {
   invalid = signed_tree;
   ++invalid.cfg_revision.value;
   Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(owner, invalid)) == DefaultSignatureError::kRevision);
-  Check(std::get<DefaultBodyError>(DefaultBody::Build(original, parameters, candidates, 0, {0, 0})) == DefaultBodyError::kResourceLimit);
-  Check(std::get<DefaultBodyError>(DefaultBody::Build(original, parameters, candidates, 0,
-        {1024 * 1024, owner.Work() - 1})) == DefaultBodyError::kWorkLimit);
   auto changed = original;
   ++changed.cfg_revision.value;
   Check(std::get<DefaultBodyError>(DefaultBody::Build(changed, parameters, candidates, 0)) == DefaultBodyError::kRevision);
@@ -377,7 +368,7 @@ void UndefinedProducer() {
 }
 void MatchAndBoundaries() {
   auto graph = DefaultDiamond();
-  Check(!VerifyValueUses(graph, 1024 * 1024));
+  Check(!VerifyValueUses(graph));
   const auto found = Find(graph);
   Check(found.values.size() == 1);
   const auto& candidate = found.values.front();
@@ -386,10 +377,6 @@ void MatchAndBoundaries() {
   Check(std::get<IntegerLiteral>(candidate.fallback).value == -1);
   const auto parameters = std::get<ParameterPlan>(BuildParameterPlan(graph, 1));
   Check(std::get<DefaultCandidates>(FindDefaultCandidates(graph, parameters, 1)).values.empty());
-  Check(std::get<DefaultCandidateError>(FindDefaultCandidates(graph, parameters, 0, {0, 0})) ==
-        DefaultCandidateError::kResourceLimit);
-  Check(std::get<DefaultCandidateError>(FindDefaultCandidates(graph, parameters, 0,
-        {1024 * 1024, found.work - 1})) == DefaultCandidateError::kWorkLimit);
   ++graph.revision.value;
   Check(std::get<DefaultCandidateError>(FindDefaultCandidates(graph, parameters, 0)) == DefaultCandidateError::kRevision);
 }
@@ -422,7 +409,7 @@ void NegatedLiteral() {
   graph.ops[2].exceptional = ExceptionalCompletion::kMayThrow;
   graph.exceptional_exits.push_back({{2}, {2}, LanguageEffect::kUserCode});
   graph.uses[6].operand = IntegerLiteral{1};
-  Check(!VerifyValueUses(graph, 1024 * 1024));
+  Check(!VerifyValueUses(graph));
   auto found = Find(graph);
   Check(found.values.size() == 1 && found.values[0].initializer == OpId{2});
   const auto parameters = std::get<ParameterPlan>(BuildParameterPlan(graph, 1));
@@ -518,10 +505,8 @@ void CapturedBoundary() {
   const auto cells = std::get<CellPlan>(BuildCellPlan(graph,env));
   auto stale = cells; ++stale.revision.value;
   Check(std::get<DefaultProofError>(DefaultValueProof::BuildCaptured(graph,env,stale,parameters,checked,0)) == DefaultProofError::kRevision);
-  SemanticBudget no_work{}; no_work.work = 0;
-  Check(std::get<DefaultProofError>(DefaultValueProof::BuildCaptured(graph,env,cells,parameters,checked,0,no_work)) == DefaultProofError::kWorkLimit);
-  SemanticBudget no_memory{}; no_memory.bytes = 0;
-  Check(std::get<DefaultProofError>(DefaultValueProof::BuildCaptured(graph,env,cells,parameters,checked,0,no_memory)) == DefaultProofError::kResourceLimit);
+
+
   forged = checked; forged.capture->guard.reset();
   Check(std::holds_alternative<DefaultProofError>(prove(graph,forged)));
   auto residual = DefaultBody::BuildCaptured(graph,env,cells,parameters,checked,0);
@@ -531,16 +516,16 @@ void CapturedBoundary() {
   Check(body.Graph().ops[2].life == ValueLife::kRemoved && body.Graph().ops[3].life == ValueLife::kRemoved);
   Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(body.Graph())));
   const auto residual_env = std::get<ValueEnvironments>(BuildValueEnvironments(body.Graph()));
-  const auto signature_cells = std::get<CellPlan>(BuildDemandedCellPlan(body.Graph(),residual_env,{}, {},
+  const auto signature_cells = std::get<CellPlan>(BuildDemandedCellPlan(body.Graph(),residual_env,{},
       {&body.Capture()->storage,1}));
   Check(signature_cells.cells.size() == 1 && signature_cells.cells[0].count == 0);
   Check(signature_cells.accesses.empty() && !signature_cells.operations[2]);
   Check(std::holds_alternative<std::uint64_t>(VerifyCellPlan(body.Graph(),residual_env,signature_cells)));
-  const auto signature_evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(body.Graph(), {},
+  const auto signature_evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(body.Graph(),
       IncomingCells::kConditional, {}, {}, {}, {}, ClosureWrites::kLanguage, {}, {}, signature_cells.entry_demands));
   Check(signature_evaluation.cells && signature_evaluation.cells->cells.entry_demands.size() == 1);
   Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(body.Graph(), signature_evaluation)));
-  Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(body.Graph(), {},
+  Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(body.Graph(),
       IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kLanguage, {}, {}, signature_cells.entry_demands)));
   const auto control = std::get<ControlPlan>(BuildControlPlan(body.Graph()));
   FunctionSyntax syntax{{}, {1}, {1}, CallableKind::kFunction, Strictness::kStrict,
@@ -550,16 +535,16 @@ void CapturedBoundary() {
   auto constructed = std::get<ConstructedFunction>(BuildFunctionTree(body.Graph(),control,signature_evaluation,
       std::move(syntax),{constants,2}));
   const DefaultSignatureContext context{control,signature_evaluation};
-  Check(std::holds_alternative<DefaultSignatureProof>(BuildDefaultSignature(body,constructed.tree,{},&context)));
-  Check(std::holds_alternative<DefaultSignatureProof>(VerifyDefaultSignature(body,constructed.tree,{},&context)));
+  Check(std::holds_alternative<DefaultSignatureProof>(BuildDefaultSignature(body,constructed.tree,&context)));
+  Check(std::holds_alternative<DefaultSignatureProof>(VerifyDefaultSignature(body,constructed.tree,&context)));
   Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,constructed.tree)));
   auto wrong = constructed.tree;
   const auto init = *wrong.parameters[0].initializer;
   wrong.expressions[init.value].expression = SymbolExpr{wrong.parameters[0].symbol};
-  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,{},&context)));
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,&context)));
   wrong = constructed.tree;
   wrong.names[wrong.symbols[wrong.parameters[0].symbol.value].name.value] = u"outer";
-  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,{},&context)));
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,&context)));
   auto lost = signature_cells; lost.entry_demands.clear();
   Check(std::holds_alternative<CellError>(VerifyCellPlan(body.Graph(),residual_env,lost)));
   lost = signature_cells; ++lost.entry_demands[0].slot.value;

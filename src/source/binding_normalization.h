@@ -15,13 +15,13 @@ struct BindingMaps {
 // Empty result means the input already has terminal targets, with no allocation.
 [[nodiscard]] std::optional<BindingMaps> NormalizeBindingProjection(std::size_t bindings,
     std::span<const std::optional<SymbolId>> aliases,
-    std::span<const std::optional<SymbolId>> storage,TreeCheckBudget&);
+    std::span<const std::optional<SymbolId>> storage);
 // Own rewritten tables, or borrow the unchanged tables, for one synchronous
 // projection. Construction always checks bounds and representative chains.
 class CanonicalBindingProjection {
  public:
   CanonicalBindingProjection(std::size_t, std::span<const std::optional<SymbolId>>,
-      std::span<const std::optional<SymbolId>>, TreeCheckBudget&);
+      std::span<const std::optional<SymbolId>>);
   CanonicalBindingProjection(const CanonicalBindingProjection&) = delete;
   CanonicalBindingProjection& operator=(const CanonicalBindingProjection&) = delete;
   [[nodiscard]] auto Aliases() const { return aliases_; }

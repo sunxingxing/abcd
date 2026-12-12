@@ -158,8 +158,7 @@ int main() {
   header.layout = abc::DynamicLayout{};
   abc::MetadataIndex index;
   index.regions.push_back({200, 300, {}, {17, kPool}, {}, {}});
-  const source::MethodConstants constants{file, header, index, {kMethod},
-                                          {1024}};
+  const source::MethodConstants constants{file, header, index, {kMethod}};
   const auto member_graph = [&](std::uint32_t slot, unsigned installations,
                                 bool wrong_key, bool escape,
                                 bool aliases = false) {
@@ -224,7 +223,6 @@ int main() {
         analysis::SimplifyValues(graph, graph.revision)));
     return graph;
   };
-  std::uint64_t previous_adapter_work = 0;
   for (const auto slot : {0U, kAccessorSlot})
     for (const auto installations : {1U, 2U, 3U, 200U, 201U, 400U, 800U}) {
       const auto graph = member_graph(slot, installations, false, false);
@@ -247,43 +245,8 @@ int main() {
                                         abc::ClassMethodKind::kSetter));
       } else
         test::Check(!value.setter);
-      // The projection reports the storage it keeps. The read also needs
-      // temporary discovery and corridor storage before that handoff.
-      std::size_t low = 0;
-      std::size_t high = analysis::SemanticBudget{}.bytes;
-      while (low + 1 < high) {
-        const auto mid = low + (high - low) / 2;
-        if (std::holds_alternative<source::ObjectDescriptorPlan>(
-                source::ReadObjectDescriptors(graph, constants, {mid, plan.work})))
-          high = mid;
-        else
-          low = mid;
-      }
-      analysis::SemanticBudget exact{high, plan.work};
       test::Check(std::holds_alternative<source::ObjectDescriptorPlan>(
-          source::ReadObjectDescriptors(graph, constants, exact)));
-      --exact.work;
-      test::Check(
-          std::get<source::ObjectDescriptorError>(
-              std::get<source::ObjectDescriptorReadFailure>(
-                  source::ReadObjectDescriptors(graph, constants, exact))
-                  .cause) == source::ObjectDescriptorError::kWorkLimit);
-      ++exact.work;
-      --exact.bytes;
-      const auto shortage = std::get<source::ObjectDescriptorReadFailure>(
-          source::ReadObjectDescriptors(graph, constants, exact));
-      test::Check(std::visit([](const auto& cause) {
-        using Cause = std::decay_t<decltype(cause)>;
-        if constexpr (std::is_same_v<Cause, source::BodyEmitFailure>)
-          return cause.kind == source::BodyEmitError::kResourceLimit;
-        else
-          return cause == Cause::kResourceLimit;
-      }, shortage.cause));
-      if (installations > 200)
-        test::Check(plan.work < 3 * previous_adapter_work);
-      previous_adapter_work = plan.work;
-      std::cout << "adapter installations=" << installations
-                << " work=" << plan.work << '\n';
+          source::ReadObjectDescriptors(graph, constants)));
     }
   test::Check(std::holds_alternative<source::ObjectDescriptorReadFailure>(
       source::ReadObjectDescriptors(member_graph(kAccessorSlot, 1, true, false),
@@ -309,27 +272,18 @@ int main() {
                       source::ReadObjectDescriptors(alias_graph, constants))
                       .cause) == source::ObjectDescriptorError::kInput);
   header.profile = pinned_profile;
-  std::uint64_t previous_work = 0;
   for (std::uint32_t slot = kAccessorSlot; slot < kAccessorSlot + 1 + kAccessorCounts.size(); ++slot) {
     const analysis::BufferedObjectCreation creation{{slot}};
     for (auto mode : {source::ObjectBufferMode::kData, source::ObjectBufferMode::kMethods})
-      test::Check(std::get<source::BodyEmitFailure>(source::ReadObjectBuffer(creation, {}, constants, {}, mode)).object_error == source::ObjectBufferError::kValue);
-    auto parsed = source::ReadObjectBuffer(creation, {}, constants, {}, source::ObjectBufferMode::kDescriptors);
+      test::Check(std::get<source::BodyEmitFailure>(source::ReadObjectBuffer(creation, {}, constants, mode)).object_error == source::ObjectBufferError::kValue);
+    auto parsed = source::ReadObjectBuffer(creation, {}, constants, source::ObjectBufferMode::kDescriptors);
     const auto& buffer = std::get<source::ObjectBuffer>(parsed);
     test::Check(buffer.keys.size() == (slot == kAccessorSlot ? 1 : kAccessorCounts[slot-kAccessorSlot-1]));
     for (std::size_t key = 0; key < buffer.keys.size(); ++key)
       test::Check(source::IsBufferAccessor(buffer, key) && !source::IsBufferMethod(buffer, key));
     test::Check(!source::IsBufferAccessor(buffer, buffer.keys.size()));
-    source::ObjectBufferBudget exact; exact.work = buffer.work;
-    test::Check(std::holds_alternative<source::ObjectBuffer>(source::ReadObjectBuffer(creation, {}, constants, exact, source::ObjectBufferMode::kDescriptors)));
-    --exact.work;
-    test::Check(std::get<source::BodyEmitFailure>(source::ReadObjectBuffer(creation, {}, constants, exact, source::ObjectBufferMode::kDescriptors)).object_error == source::ObjectBufferError::kWorkLimit);
-    ++exact.work; exact.bytes = buffer.allocated_bytes;
-    test::Check(std::holds_alternative<source::ObjectBuffer>(source::ReadObjectBuffer(creation, {}, constants, exact, source::ObjectBufferMode::kDescriptors)));
-    --exact.bytes;
-    test::Check(std::get<source::BodyEmitFailure>(source::ReadObjectBuffer(creation, {}, constants, exact, source::ObjectBufferMode::kDescriptors)).kind == source::BodyEmitError::kResourceLimit);
     std::ostringstream rejected;
-    test::Check(std::holds_alternative<source::BodyEmitFailure>(source::WriteObjectBuffer(creation, {}, constants, rejected, {}, {})));
+    test::Check(std::holds_alternative<source::BodyEmitFailure>(source::WriteObjectBuffer(creation, {}, constants, rejected)));
     test::Check(rejected.str().empty());
     const auto body = test::Body({static_cast<std::uint8_t>(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16),
         0, static_cast<std::uint8_t>(slot), 0, static_cast<std::uint8_t>(abc::Opcode::kRETURN)});
@@ -348,19 +302,13 @@ int main() {
         control, evaluation, syntax, resolved.View())));
     source::LiteralPlan staged;
     staged.objects.push_back({{0}, 0, 0, source::LiteralForm::kStatements});
-    test::Check(!source::CheckStagedLiteralNames(staged, {}, resolved.View(), resolved.names,
-        [](std::uint64_t) {}, [](std::size_t, std::size_t) {}));
+    test::Check(!source::CheckStagedLiteralNames(staged, {}, resolved.View(), resolved.names));
     auto data_control = resolved;
     for (auto& property : data_control.properties) property.value = source::TreeLiteral{source::NullLiteral{}};
-    test::Check(source::CheckStagedLiteralNames(staged, {}, data_control.View(), data_control.names,
-        [](std::uint64_t) {}, [](std::size_t, std::size_t) {}));
+    test::Check(source::CheckStagedLiteralNames(staged, {}, data_control.View(), data_control.names));
     for (auto& property : data_control.properties) property.value = source::BufferedMethodConstant{};
-    test::Check(source::CheckStagedLiteralNames(staged, {}, data_control.View(), data_control.names,
-        [](std::uint64_t) {}, [](std::size_t, std::size_t) {}));
+    test::Check(source::CheckStagedLiteralNames(staged, {}, data_control.View(), data_control.names));
 
-    if (slot > kAccessorSlot + 1) test::Check(buffer.work < previous_work * 3);
-    previous_work = buffer.work;
-    std::cout << "accessors=" << buffer.keys.size() << " work=" << buffer.work << '\n';
   }
   for (const std::uint32_t slot : {0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U}) {
     analysis::ValueProgram values;
@@ -388,9 +336,6 @@ int main() {
       test::Check(std::get<source::NumberLiteral>(std::get<source::TreeLiteral>(resolved.properties[2].value)).bits == real);
       test::Check(resolved.texts[std::get<source::TextId>(std::get<source::TreeLiteral>(resolved.properties[3].value)).value] == u"hello");
     }
-    analysis::SemanticBudget work_limit; work_limit.work = resolved.work - 1;
-    test::Check(std::get<source::TreeConstantError>(source::ResolveTreeConstants(
-        file, header, index, {kMethod}, values, work_limit)) == source::TreeConstantError::kWorkLimit);
     const auto encoded = test::Body({0x07, 0, static_cast<std::uint8_t>(slot), 0, 0x64});
     const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 0, {}));
     const auto input = std::get<analysis::SemanticMethod>(analysis::BuildSemanticMethod(encoded, header.profile, frame.registers));

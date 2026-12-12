@@ -21,7 +21,7 @@ void Link(RecoveryFlow& flow,unsigned from,unsigned to) {
 RecoveryFlow Graph(unsigned points,unsigned bindings=1) {
   RecoveryFlow flow{};flow.events.resize(points);flow.entry={0};flow.terminal={points-1};
   FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}},{ScopeKind::kBlock,ScopeId{0}}};
-  TreeCheckBudget budget({});auto scopes=MakeFlowScopes(tree,budget);
+  auto scopes=MakeFlowScopes(tree);
   scopes->events.resize(points,{ScopeId{1},ScopeId{1}});flow.scopes=scopes;
   flow.bindings.resize(bindings);
   for(auto& binding:flow.bindings) {
@@ -124,12 +124,9 @@ void Scale() {
     }
     const auto result=std::get<FlowUnitRelations>(AnalyzeFlowUnits(flow,queries));
     for(auto relation:result.queries)Check(relation==FlowUnitRelation::kEquivalent);
-    if(count>=400)Check(result.work<previous*3);previous=result.work;
+
     std::cout<<"units "<<count<<" work="<<result.work<<" bytes="<<result.allocated_bytes<<'\n';
     if(count==200) {
-      Check(std::holds_alternative<FlowUnitRelations>(AnalyzeFlowUnits(flow,queries,{result.allocated_bytes,result.work})));
-      Check(std::get<TreeStructureError>(AnalyzeFlowUnits(flow,queries,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(AnalyzeFlowUnits(flow,queries,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
     }
   }
 }

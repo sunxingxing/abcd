@@ -143,7 +143,7 @@ int Refused(std::ostream& output, MethodRouteReceipt receipt, InspectionError er
 std::variant<RecordSourceResult, InspectionError> BuildInspectedRecord(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, abc::EntityOffset record_id, const RouteInputIdentity& identity,
-    RecordSourceMode mode, RecordPrintDiagnostics* diagnostics,
+    RecordSourceMode mode,
     const analysis::MethodRoleIndex* roles = nullptr,
     const analysis::ClassMethodSites* classes = nullptr,
     const analysis::FunctionCreationSites* functions = nullptr) {
@@ -179,7 +179,7 @@ std::variant<RecordSourceResult, InspectionError> BuildInspectedRecord(
     classes = &record_classes.emplace(std::move(*result));
   }
   return BuildRecordSource(file, header, index, lookup, *owner, *ready, *roles,
-      identity, functions, classes, diagnostics, tools::ReportSlowMethod, nullptr, mode);
+      identity, functions, classes, tools::ReportSlowMethod, nullptr, mode);
 }
 
 int WriteInspectedRecord(std::ostream& output, const RecordSourceResult& built,
@@ -210,7 +210,7 @@ bool WriteContextualMethod(const corpus::AbcFile& file, const abc::Header& heade
     const analysis::FunctionCreationSites* functions = nullptr) {
   if (!receipt.record) return false;
   const auto inspected = BuildInspectedRecord(file, header, index, lookup, *receipt.record, receipt.identity,
-      RecordSourceMode::kVerified, nullptr, &roles, &classes, functions);
+      RecordSourceMode::kVerified, &roles, &classes, functions);
   const auto* built = std::get_if<RecordSourceResult>(&inspected);
   if (!built) return false;
   const auto* source = std::get_if<PrintedSource>(built);
@@ -259,7 +259,7 @@ int InspectCreated(const corpus::AbcFile& file, const abc::Header& header,
   std::ostringstream source;
   receipt = family->Receipt(family->Family().root);
   auto printing = FamilyEmission::Write(std::move(*family), destination, source,
-      GeneratedOffset{0}, {kInspectionSourceBytes});
+      GeneratedOffset{0});
   const auto* emission = std::get_if<FamilyEmission>(&printing);
   if (!emission) {
     const auto failure = FamilyRouteFailure(std::get<FamilyEmitFailure>(printing));
@@ -299,12 +299,10 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
   const auto* lookup = std::get_if<abc::MethodLookup>(&looked_up);
   if (!lookup) return Refused(output, receipt, InspectionError::kLookup,
       IndexClass(std::get<abc::MethodLookupError>(looked_up)));
-  if (scope == ValueSourceScope::kRecordTree || scope == ValueSourceScope::kRecordPrintBudget ||
+  if (scope == ValueSourceScope::kRecordTree ||
       scope == ValueSourceScope::kRecordDraft) {
-    RecordPrintDiagnostics diagnostics;
     const auto mode = scope == ValueSourceScope::kRecordDraft ? RecordSourceMode::kBindingDraft : RecordSourceMode::kVerified;
-    const auto inspected = BuildInspectedRecord(file, header, index, *lookup, method.owner_offset, identity, mode,
-        scope == ValueSourceScope::kRecordPrintBudget ? &diagnostics : nullptr);
+    const auto inspected = BuildInspectedRecord(file, header, index, *lookup, method.owner_offset, identity, mode);
     if (const auto* error = std::get_if<InspectionError>(&inspected))
       return Refused(output, receipt, *error);
     const auto& built = std::get<RecordSourceResult>(inspected);
@@ -323,15 +321,6 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
         output << report << '\n';
       }
       return EXIT_FAILURE;
-    }
-    if(scope==ValueSourceScope::kRecordPrintBudget) {
-      nlohmann::json report{{"record",method.owner_offset.value},{"reached_print",diagnostics.reached_print},
-        {"reservation",diagnostics.reservation},{"printer_scratch",diagnostics.printer_scratch},{"available",diagnostics.available},
-        {"count_complete",diagnostics.count_complete},{"counted_bytes",diagnostics.counted_bytes},{"counted_peak",diagnostics.counted_peak},
-        {"methods",diagnostics.methods},{"expressions",diagnostics.expressions},{"statements",diagnostics.statements},
-        {"operations",diagnostics.operations},{"anchors",diagnostics.anchors}};
-      if(diagnostics.count_failure)report["count_failure"]=TreePrintFailureJson(*diagnostics.count_failure);
-      abcd::tools::DescribeRecordFailure(built,report);output<<report<<'\n';return EXIT_SUCCESS;
     }
     if (const auto* source = std::get_if<PrintedSource>(&built))
       return WriteInspectedRecord(output, built, *source, method.owner_offset);
@@ -392,7 +381,7 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
       return EXIT_FAILURE; // File-driven family inputs are not source publication.
     }
     const auto prepared = ReadFunctionValues(file, header, index, *position, identity,
-        InputCaptureMode::kConditional, {}, modules ? &*modules : nullptr);
+        InputCaptureMode::kConditional, modules ? &*modules : nullptr);
     if (const auto* function = std::get_if<FileFunction>(&prepared)) {
       report["values_prepared"] = true;
       report["capture_occurrences"] = function->input.Captures().size();
@@ -423,36 +412,30 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
       report["guarded_module_pairs"] = function->values.modules.pairs.size();
       report["module_reads_resolved"] = function->module_reads.has_value();
       if (modules) {
-        analysis::SemanticBudget budget;
-        if (function->allocated_bytes > budget.bytes) {
-          report["module_alias_error"] = static_cast<unsigned>(ModuleAliasError::kResourceLimit);
-        } else {
-          budget.bytes -= function->allocated_bytes;
-          const ModuleOwnerId module_owner{static_cast<std::uint32_t>(owner - index.records.begin())};
-          const auto bound = BindModuleAliases(file, header, index, function->input,
-              function->values, *modules, module_owner, {}, budget);
-          const auto* aliases = std::get_if<ModuleAliases>(&bound);
-          report["module_aliases_bound"] = aliases != nullptr;
-          if (aliases) {
-            report["module_evaluations"] = aliases->evaluations.size();
-            report["module_aliases"] = nlohmann::json::array();
-            for (const auto& alias : aliases->aliases) {
-              const auto& name = aliases->names[alias.name.value - aliases->first_name.value];
-              report["module_aliases"].push_back({{"symbol", alias.target.symbol.value},
-                  {"owner", alias.target.owner.value}, {"access", static_cast<unsigned>(alias.access)},
-                  {"name_utf16", std::vector<std::uint16_t>(name.begin(), name.end())}});
-            }
-          } else {
-            const auto& failure = std::get<ModuleAliasFailure>(bound);
-            report["module_alias_failure"] = failure.cause.index();
-            std::visit([&](const auto& error) {
-              using T = std::decay_t<decltype(error)>;
-              if constexpr (std::is_same_v<T, ModuleReadFailure>)
-                std::visit([&](const auto& reason) { report["module_alias_error"] = static_cast<unsigned>(reason); }, error.reason);
-              else report["module_alias_error"] = static_cast<unsigned>(error);
-            }, failure.cause);
-            if (failure.pc) report["module_alias_pc"] = failure.pc->value;
+        const ModuleOwnerId module_owner{static_cast<std::uint32_t>(owner - index.records.begin())};
+        const auto bound = BindModuleAliases(file, header, index, function->input,
+            function->values, *modules, module_owner, {});
+        const auto* aliases = std::get_if<ModuleAliases>(&bound);
+        report["module_aliases_bound"] = aliases != nullptr;
+        if (aliases) {
+          report["module_evaluations"] = aliases->evaluations.size();
+          report["module_aliases"] = nlohmann::json::array();
+          for (const auto& alias : aliases->aliases) {
+            const auto& name = aliases->names[alias.name.value - aliases->first_name.value];
+            report["module_aliases"].push_back({{"symbol", alias.target.symbol.value},
+                {"owner", alias.target.owner.value}, {"access", static_cast<unsigned>(alias.access)},
+                {"name_utf16", std::vector<std::uint16_t>(name.begin(), name.end())}});
           }
+        } else {
+          const auto& failure = std::get<ModuleAliasFailure>(bound);
+          report["module_alias_failure"] = failure.cause.index();
+          std::visit([&](const auto& error) {
+            using T = std::decay_t<decltype(error)>;
+            if constexpr (std::is_same_v<T, ModuleReadFailure>)
+              std::visit([&](const auto& reason) { report["module_alias_error"] = static_cast<unsigned>(reason); }, error.reason);
+            else report["module_alias_error"] = static_cast<unsigned>(error);
+          }, failure.cause);
+          if (failure.pc) report["module_alias_pc"] = failure.pc->value;
         }
       }
       if (function->module_reads) {
@@ -548,7 +531,7 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
   const ClassMethod shape{{site.target, site.kind, site.length}, *flags, function->Frame(),
       site.placement, function->Name(), {}, EffectiveMethodKind::kOrdinary};
   auto printing = WriteClassMethod(shape, std::move(*function), source,
-      GeneratedOffset{0}, {kInspectionSourceBytes});
+      GeneratedOffset{0});
   const auto* emission = std::get_if<FunctionEmission>(&printing);
   if (!emission) {
     if (const auto* shape_error = std::get_if<FunctionEmitError>(&printing))

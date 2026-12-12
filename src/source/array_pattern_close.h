@@ -81,11 +81,11 @@ struct ArrayCloseProof {
 // The caller still owns the fold's incoming edges and register exit liveness.
 [[nodiscard]] std::optional<ArrayCloseProof> ProveArrayPatternClose(
     const abc::MethodBody&, const abc::FrameLayout&, const GeneratorNames&,
-    const analysis::ExceptionDispatch&, ArrayCloseInput, std::size_t bytes);
+    const analysis::ExceptionDispatch&, ArrayCloseInput);
 
 [[nodiscard]] std::optional<ArrayCloseProof> ProveArrayPatternRestClose(
     const abc::MethodBody&, const abc::FrameLayout&, const GeneratorNames&,
-    const analysis::ExceptionDispatch&, ArrayCloseInput, std::size_t bytes);
+    const analysis::ExceptionDispatch&, ArrayCloseInput);
 
 }  // namespace abcd::source
 #endif

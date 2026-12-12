@@ -34,7 +34,7 @@ enum class CandidateMode { kInspect, kFunction, kFamily };
 int Inspect(const abcd::corpus::AbcFile& file, const abcd::abc::Header& header,
     const abcd::abc::MetadataIndex& index, const abcd::abc::MethodLookup& lookup,
     const abcd::analysis::ClassMethodSites& sites, const abcd::corpus::FileFingerprint& hash,
-    abcd::abc::EntityOffset entity, CandidateMode mode, abcd::analysis::SemanticBudget budget) {
+    abcd::abc::EntityOffset entity, CandidateMode mode) {
   using namespace abcd;
   using namespace abcd::source;
   const auto position = lookup.Find(entity);
@@ -67,29 +67,28 @@ int Inspect(const abcd::corpus::AbcFile& file, const abcd::abc::Header& header,
     if (!enclosure) { std::cerr << "module enclosure error " << static_cast<unsigned>(std::get<ModuleEnclosureError>(planned)) << '\n'; return 1; }
     if (mode == CandidateMode::kFamily)
       return test::EmitExceptionFamily(file, header, index, lookup, *indexed_roles, sites,
-          sites.Find(entity).first, *enclosure, budget);
+          sites.Find(entity).first, *enclosure);
     GlobalScope scope{}; scope.module_enclosure = enclosure;
     auto prepared = VerifiedFunction::PrepareClass(file, header, index, lookup, *indexed_roles,
-        sites, sites.Find(entity).first, identity, budget, &scope);
+        sites, sites.Find(entity).first, identity, &scope);
     if (const auto* error = std::get_if<FunctionPrepareFailure>(&prepared)) {
       std::cerr << "preparation error " << static_cast<unsigned>(error->kind) << '\n'; return 1;
     }
     std::ostringstream output, imports, mapping;
     if (!std::holds_alternative<std::size_t>(enclosure->WriteImports(file, header, imports))) return 1;
-    auto printed = FunctionEmission::Write(std::get<VerifiedFunction>(std::move(prepared)), output, {}, {}, budget, &scope);
+    auto printed = FunctionEmission::Write(std::get<VerifiedFunction>(std::move(prepared)), output, {}, &scope);
     const auto* emission = std::get_if<FunctionEmission>(&printed);
     if (!emission) { std::cerr << "print error " << static_cast<unsigned>(std::get<TreePrintFailure>(printed)) << '\n'; return 1; }
     tools::WriteTreePositions(mapping, emission->Function().Tree(), emission->Positions());
     std::cout << nlohmann::json{{"method", entity.value}, {"record_complete", false},
         {"fragment_complete", emission->Receipt().coverage == Coverage::kComplete},
-        {"work_limit", budget.work},
         {"source", output.str()}, {"imports", imports.str()},
         {"positions", nlohmann::json::parse(mapping.str())}} << '\n';
     return file.CheckUnchanged() ? 1 : 0;
   }
   const PhasedModuleBinding binding{file, header, index, *record, kSelectedRecord};
   nlohmann::json report{{"method", entity.value}, {"source_complete", false}, {"executable", false}};
-  auto loaded = FilePhasedFunction::Read(file, header, index, context, budget, &binding);
+  auto loaded = FilePhasedFunction::Read(file, header, index, context, &binding);
   auto* owned = std::get_if<FilePhasedFunction>(&loaded);
   if (!owned) {
     const auto& error = std::get<PhasedFileFailure>(loaded);
@@ -106,7 +105,6 @@ int Inspect(const abcd::corpus::AbcFile& file, const abcd::abc::Header& header,
   const auto* cells = staged.Cells();
   report["phase_cells_ready"] = cells != nullptr;
   if (cells) report["cells"] = cells->cells.size();
-  // Retained production topology, not a separately budgeted diagnostic proof.
   if (const auto* ready = staged.CellEnvironments()) {
     report["phase_environments_ready"] = true;
     report["environment_allocations"] = ready->flow.allocations.size();
@@ -117,18 +115,17 @@ int Inspect(const abcd::corpus::AbcFile& file, const abcd::abc::Header& header,
   const auto* occurrences = std::get_if<analysis::FunctionCreationSites>(&creation_sites);
   if (!occurrences) return 1;
   auto file_family = ReadFunctionFamily(file, header, index, lookup, *indexed_roles, *occurrences,
-      context.Position(), context.Identity(), budget, record, &context, kSelectedRecord);
+      context.Position(), context.Identity(), record, &context, kSelectedRecord);
   if (auto* inputs = std::get_if<FileFamily>(&file_family)) {
-    auto trees = BuildFileFamilyTrees(file, header, index, std::move(*inputs), context,
-        budget, record, kSelectedRecord, &lookup);
+    auto trees = BuildFileFamilyTrees(file, header, index, std::move(*inputs), context, record, kSelectedRecord, &lookup);
     if (const auto* family = std::get_if<ConstructedFamily>(&trees)) {
       report["shared_file_family_ready"] = true;
       report["shared_file_family_members"] = family->members.size();
       if (family->members.size() > 1)
         report["shared_file_family_refusals"] = test::CheckPhasedFamilyRefusals(file, header,
-            index, lookup, *indexed_roles, *occurrences, context, record, kSelectedRecord, budget);
+            index, lookup, *indexed_roles, *occurrences, context, record, kSelectedRecord);
       std::ostringstream source;
-      auto printed = PrintClassFamilyDraft(*family, *context.ClassContext(), source, {}, budget);
+      auto printed = PrintClassFamilyDraft(*family, *context.ClassContext(), source);
       if (const auto* positions = std::get_if<PrintedFamilyDraft>(&printed)) {
         if (positions->members.size() != family->members.size() || positions->functions.size() != family->members.size()) return 1;
         std::size_t mapped = 0;
@@ -170,60 +167,42 @@ int Inspect(const abcd::corpus::AbcFile& file, const abcd::abc::Header& header,
     auto* child_body = std::get_if<abc::MethodBody>(&decoded_child);
     if (!child_body) continue;
     auto child_input = FunctionInput::Build(context.Identity(), child_owner.Target(),
-        child_method.owner_offset, *child_body, child_owner.Frame(), InputCaptureMode::kConditional,
-        budget, &child_owner);
+        child_method.owner_offset, *child_body, child_owner.Frame(), InputCaptureMode::kConditional, &child_owner);
     auto* ready_child = std::get_if<FunctionInput>(&child_input);
     if (!ready_child) continue;
     const auto captures = BindPhasedFunctionInputs(index, lookup, staged, *body,
-        *local_scopes, child, *ready_child, child_owner, budget);
+        *local_scopes, child, *ready_child, child_owner);
     if (const auto* plan = std::get_if<CapturePlan>(&captures)) {
-      auto exact = budget; exact.work = plan->work;
       if (!std::holds_alternative<CapturePlan>(BindPhasedFunctionInputs(index, lookup,
-          staged, *body, *local_scopes, child, *ready_child, child_owner, exact))) return 1;
-      --exact.work;
-      const auto limited = BindPhasedFunctionInputs(index, lookup, staged, *body,
-          *local_scopes, child, *ready_child, child_owner, exact);
-      if (!std::holds_alternative<CaptureFailure>(limited) ||
-          std::get<CaptureFailure>(limited) != CaptureError::kWorkLimit) return 1;
-      exact = budget; exact.bytes = 0;
-      const auto exhausted = BindPhasedFunctionInputs(index, lookup, staged, *body,
-          *local_scopes, child, *ready_child, child_owner, exact);
-      if (!std::holds_alternative<CaptureFailure>(exhausted) ||
-          std::get<CaptureFailure>(exhausted) != CaptureError::kResourceLimit) return 1;
+          staged, *body, *local_scopes, child, *ready_child, child_owner))) return 1;
       const auto saved = child.instruction;
       child.instruction = analysis::InstructionId{static_cast<std::uint32_t>(original.flow.instructions.size())};
       const auto invalid = BindPhasedFunctionInputs(index, lookup, staged, *body,
-          *local_scopes, child, *ready_child, child_owner, budget);
+          *local_scopes, child, *ready_child, child_owner);
       child.instruction = saved;
       if (!std::holds_alternative<CaptureFailure>(invalid) ||
           std::get<CaptureFailure>(invalid) != CaptureError::kCreation) return 1;
       const auto offset = child.binding.offset;
       ++child.binding.offset.value;
       const auto wrong_owner = BindPhasedFunctionInputs(index, lookup, staged, *body,
-          *local_scopes, child, *ready_child, child_owner, budget);
+          *local_scopes, child, *ready_child, child_owner);
       child.binding.offset = offset;
       if (!std::holds_alternative<InputBindingError>(wrong_owner) ||
           std::get<InputBindingError>(wrong_owner) != InputBindingError::kTarget) return 1;
       report["creations"].back()["capture_inputs_ready"] = true;
       report["creations"].back()["capture_occurrences"] = plan->bindings.size();
       report["creations"].back()["conditional_writes"] = plan->writes == analysis::ClosureWrites::kLanguage;
-      auto child_values = BuildFunctionValues(*ready_child, *child_body, child_owner.Frame(), budget);
+      auto child_values = BuildFunctionValues(*ready_child, *child_body, child_owner.Frame());
       auto* values = std::get_if<FunctionValues>(&child_values);
       if (!values) continue;
       auto cells = BindPhasedCaptureCells(index, lookup, staged, *body,
-          *local_scopes, child, {*ready_child, *values}, child_owner, budget);
+          *local_scopes, child, {*ready_child, *values}, child_owner);
       auto* mapped = std::get_if<CaptureCells>(&cells);
       if (!mapped) continue;
-      exact = budget; exact.work = mapped->work;
       if (!std::holds_alternative<CaptureCells>(BindPhasedCaptureCells(index, lookup, staged,
-          *body, *local_scopes, child, {*ready_child, *values}, child_owner, exact))) return 1;
-      --exact.work;
-      const auto cells_limited = BindPhasedCaptureCells(index, lookup, staged,
-          *body, *local_scopes, child, {*ready_child, *values}, child_owner, exact);
-      if (!std::holds_alternative<CaptureCellFailure>(cells_limited) ||
-          std::get<CaptureCellFailure>(cells_limited) != CaptureCellError::kWorkLimit) return 1;
+          *body, *local_scopes, child, {*ready_child, *values}, child_owner))) return 1;
       const auto verify = [&] { return VerifyPhasedCaptureCells(index, lookup, staged,
-          *body, *local_scopes, child, {*ready_child, *values}, child_owner, *mapped, budget); };
+          *body, *local_scopes, child, {*ready_child, *values}, child_owner, *mapped); };
       if (!std::holds_alternative<std::uint64_t>(verify())) return 1;
       const auto revision = mapped->parent_revision; ++mapped->parent_revision.value;
       if (std::get<CaptureCellFailure>(verify()) != CaptureCellError::kRevision) return 1;
@@ -241,24 +220,14 @@ int Inspect(const abcd::corpus::AbcFile& file, const abcd::abc::Header& header,
       constexpr FunctionOwnerId kParentOwner{0};
       const FunctionOwnerId child_id{static_cast<std::uint32_t>(report["creations"].size())};
       auto evaluated = BindPhasedCaptureEvaluation(index, lookup, staged, *body,
-          *local_scopes, child, {*ready_child, *values}, child_owner, *mapped, kParentOwner, child_id, budget);
+          *local_scopes, child, {*ready_child, *values}, child_owner, *mapped, kParentOwner, child_id);
       if (auto* ready_binding = std::get_if<CapturedFunctionBinding>(&evaluated)) {
         if (ready_binding->binding.creation != child.operation || ready_binding->binding.captures.size() != mapped->targets.size()) return 1;
-        exact = budget; exact.work = ready_binding->work;
         if (!std::holds_alternative<CapturedFunctionBinding>(BindPhasedCaptureEvaluation(index, lookup,
             staged, *body, *local_scopes, child, {*ready_child, *values}, child_owner,
-            *mapped, kParentOwner, child_id, exact))) return 1;
-        --exact.work;
-        const auto evaluation_limited = BindPhasedCaptureEvaluation(index, lookup, staged,
-            *body, *local_scopes, child, {*ready_child, *values}, child_owner, *mapped, kParentOwner, child_id, exact);
-        const auto* work_failure = std::get_if<CaptureEvaluationFailure>(&evaluation_limited);
-        if (!work_failure || !std::visit([](const auto& error) {
-              if constexpr (std::is_same_v<std::decay_t<decltype(error)>, CaptureCellFailure>)
-                return error == CaptureCellError::kWorkLimit;
-              else return error == std::decay_t<decltype(error)>::kWorkLimit;
-            }, *work_failure)) return 1;
+            *mapped, kParentOwner, child_id))) return 1;
         const auto same_owner = BindPhasedCaptureEvaluation(index, lookup, staged, *body,
-            *local_scopes, child, {*ready_child, *values}, child_owner, *mapped, kParentOwner, kParentOwner, budget);
+            *local_scopes, child, {*ready_child, *values}, child_owner, *mapped, kParentOwner, kParentOwner);
         const auto* failure = std::get_if<CaptureEvaluationFailure>(&same_owner);
         if (!failure || !std::holds_alternative<CaptureEvaluationError>(*failure) ||
             std::get<CaptureEvaluationError>(*failure) != CaptureEvaluationError::kOwner) return 1;
@@ -272,18 +241,16 @@ int Inspect(const abcd::corpus::AbcFile& file, const abcd::abc::Header& header,
   // Conditional common evaluation, never a family/source receipt. The probe
   // checks trees/enclosure/writes; sealed file-family publication is separate.
   const auto& parent_body = staged;
-  if (!function_bindings.empty() && function_bindings.size() == children->sites.size() &&
-      owned->AllocatedBytes() <= budget.bytes && owned->Work() <= budget.work) {
+  if (!function_bindings.empty() && function_bindings.size() == children->sites.size()) {
     const auto* aliases = parent_body.Modules();
     const auto evaluation = BuildPhasedEvaluationPlan(parent_body.Graph(),
-        {budget.bytes - owned->AllocatedBytes(), budget.work - owned->Work()},
         IncomingCells::kReject, function_bindings,
         aliases ? std::span<const ModuleEvaluation>(aliases->evaluations) : std::span<const ModuleEvaluation>{});
     if (const auto* ready = std::get_if<EvaluationPlan>(&evaluation)) {
       report["conditional_evaluation_ready"] = std::holds_alternative<std::uint64_t>(
-          VerifyPhasedEvaluationPlan(parent_body.Graph(), *ready, budget));
+          VerifyPhasedEvaluationPlan(parent_body.Graph(), *ready));
       const auto probe = test::ProbeExceptionFamily(file, header, index, *record, kSelectedRecord,
-          context, *owned, *ready, std::move(tree_children), lookup, budget);
+          context, *owned, *ready, std::move(tree_children), lookup);
       report["conditional_parent_tree_ready"] = probe.parent_tree;
       report["conditional_child_trees"] = probe.child_trees;
       report["conditional_family_layout_ready"] = probe.layout;
@@ -305,7 +272,7 @@ int Inspect(const abcd::corpus::AbcFile& file, const abcd::abc::Header& header,
   }
   // Independent standalone admission must still refuse missing child-family
   // ownership; the immutable file input is not consumed or converted to a receipt.
-  const auto built = PhasedMethod::Build(context, *body, budget, &binding);
+  const auto built = PhasedMethod::Build(context, *body, &binding);
   if (const auto* error = std::get_if<PhasedMethodError>(&built)) {
     report["phase_error"] = static_cast<unsigned>(*error);
   } else {
@@ -322,7 +289,7 @@ int Inspect(const abcd::corpus::AbcFile& file, const abcd::abc::Header& header,
       }
       const auto constants = syntax->View();
       const auto tree = BuildExceptionFunctionDraft(phased.Graph(), phased.TreeInput(*body),
-          phased.Evaluation(), std::move(syntax->syntax), constants, budget);
+          phased.Evaluation(), std::move(syntax->syntax), constants);
       if (const auto* error = std::get_if<FunctionTreeFailure>(&tree)) report["tree_error"] = static_cast<unsigned>(error->kind);
       else {
         const auto& draft = std::get<ExceptionFunctionDraft>(tree);
@@ -344,15 +311,8 @@ int Inspect(const abcd::corpus::AbcFile& file, const abcd::abc::Header& header,
 // decompilation/support census. No source/sidecar inputs are read.
 int main(int argc, char** argv) {
   using namespace abcd;
-  if (argc < 2 || argc > 6 || argc == 5 ||
+  if (argc < 2 || argc > 4 ||
       (argc >= 4 && std::string_view(argv[3]) != "--emit" && std::string_view(argv[3]) != "--emit-family")) return 1;
-  analysis::SemanticBudget budget;
-  if (argc == 6) {
-    if (std::string_view(argv[4]) != "--work") return 1;
-    const std::string_view text{argv[5]};
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), budget.work);
-    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || !budget.work) return 1;
-  }
   const auto opened = corpus::AbcFile::Open(argv[1]);
   const auto* owner = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
   if (!owner) return 1;
@@ -363,8 +323,7 @@ int main(int argc, char** argv) {
   const auto parsed = abc::ParseHeader(std::span(hash->prefix).first(hash->prefix_size), hash->size);
   const auto* header = std::get_if<abc::Header>(&parsed);
   if (!header || header->kind != abc::AbcKind::kDynamic || header->checksum != hash->adler32) return 1;
-  constexpr std::size_t kIndexBytes = 256 * 1024 * 1024;
-  const auto indexed = abc::BuildMetadataIndex(file, *header, {kIndexBytes});
+  const auto indexed = abc::BuildMetadataIndex(file, *header);
   const auto* index = std::get_if<abc::MetadataIndex>(&indexed);
   if (!index) return 1;
   const auto lookup = abc::MethodLookup::Build(index->methods);
@@ -380,7 +339,7 @@ int main(int argc, char** argv) {
     if (parsed_id.ec != std::errc{} || parsed_id.ptr != text.data() + text.size()) return 1;
     const auto mode = argc < 4 ? CandidateMode::kInspect :
         std::string_view(argv[3]) == "--emit-family" ? CandidateMode::kFamily : CandidateMode::kFunction;
-    return Inspect(file, *header, *index, *methods, *sites, *hash, entity, mode, budget);
+    return Inspect(file, *header, *index, *methods, *sites, *hash, entity, mode);
   }
   std::vector<const abc::MethodInfo*> candidates;
   for (const auto& method : index->methods)

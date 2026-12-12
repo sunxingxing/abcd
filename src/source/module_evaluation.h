@@ -7,7 +7,6 @@
 #include "evaluation_plan.h"
 
 namespace abcd::source {
-class TreeCheckBudget;
 struct ModuleEvaluationIndex {
   // Symmetric read<->guard lookup; empty for all other operations.
   std::vector<std::optional<analysis::OpId>> peers;
@@ -27,18 +26,17 @@ inline bool IsPairedModuleGuard(const analysis::ValueProgram& graph,
 // phased expression composition may move the proven pair as one effect subtree.
 [[nodiscard]] std::variant<ModuleEvaluationIndex, EvaluationFailure>
 IndexModuleEvaluations(const analysis::ValueProgram& graph,
-    std::span<const ModuleEvaluation> modules, analysis::SemanticBudget budget = {});
+    std::span<const ModuleEvaluation> modules);
 // Conditional phased fusion: identical dispatch, unique load-Commit->guard
 // corridor, and identical catch snapshots. Original pair/name/record proof
 // remains mandatory at publication. No IR edges or staging writes are erased.
 // Internal prerequisites: PhaseOrder follows the indexed pair shape checks;
 // CatchCopies follows independent phase, module, phi, alias and staging validation.
 std::variant<std::uint64_t, EvaluationFailure> VerifyModulePhaseOrder(
-    const analysis::ValueProgram& graph, std::span<const ModuleEvaluation> modules,
-    analysis::SemanticBudget budget);
+    const analysis::ValueProgram& graph, std::span<const ModuleEvaluation> modules);
 std::variant<std::uint64_t, EvaluationFailure> VerifyModuleCatchCopies(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-    std::span<const analysis::ValueId> identities, analysis::SemanticBudget budget);
+    std::span<const analysis::ValueId> identities);
 struct EvaluationUses {
   std::optional<analysis::UseId> first;
   bool multiple = false;
@@ -83,8 +81,7 @@ struct ClosedPureOperands {
     const EvaluationPlan& plan, const ModuleEvaluationIndex& modules,
     std::span<const std::uint8_t> literal_allocations,
     std::span<const std::optional<analysis::OpId>> class_projection,
-    const CellEvaluation* initialized_cells, std::span<const analysis::OpId> receiver_guards,
-    TreeCheckBudget& budget);
+    const CellEvaluation* initialized_cells, std::span<const analysis::OpId> receiver_guards);
 
 }  // namespace abcd::source
 #endif

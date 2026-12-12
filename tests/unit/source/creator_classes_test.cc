@@ -21,16 +21,6 @@ template<class T,class... U> T Take(std::variant<U...> v,std::source_location at
   if(auto* value=std::get_if<T>(&v)) return std::move(*value);
   std::cerr<<"creator classes variant "<<at.line()<<" index="<<v.index()<<'\n';std::abort();
 }
-template<class T,class F> void Boundary(F&& build,std::uint64_t work,std::source_location where=std::source_location::current()) {
-  const auto initial=analysis::SemanticBudget{};
-  std::size_t low=0,high=initial.bytes;
-  while(low<high){const auto mid=low+(high-low)/2;if(std::holds_alternative<T>(build({mid})))high=mid;else low=mid+1;}
-  Check(low>0);
-  if(!std::holds_alternative<T>(build({low,work})))std::cerr<<"boundary at "<<where.line()<<" bytes="<<low<<" charged_work="<<work<<'\n';
-  Check(std::holds_alternative<T>(build({low,work})));
-  Check(!std::holds_alternative<T>(build({low-1,work})));
-  Check(!std::holds_alternative<T>(build({low,work-1})));
-}
 void Run(const std::filesystem::path& path,unsigned count,bool depth) {
   auto file=Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
   const auto hash=Take<corpus::FileFingerprint>(file->Fingerprint());
@@ -53,8 +43,8 @@ void Run(const std::filesystem::path& path,unsigned count,bool depth) {
   auto plan=Take<CreatorClasses>(DiscoverCreatorClasses(input));
   Check(plan.tasks.size()==(depth?1:count));
   const auto cost=Take<CreatorClassCost>(VerifyCreatorClasses(input,plan));
-  Boundary<CreatorClasses>([&](analysis::SemanticBudget b){return DiscoverCreatorClasses(input,b);},plan.work);
-  Boundary<CreatorClassCost>([&](analysis::SemanticBudget b){return VerifyCreatorClasses(input,plan,b);},cost.work);
+  Check(std::holds_alternative<CreatorClasses>(DiscoverCreatorClasses(input)));
+  Check(std::holds_alternative<CreatorClassCost>(VerifyCreatorClasses(input,plan)));
   ++plan.occurrence.member.value;
   Check(std::holds_alternative<CreatorClassFailure>(VerifyCreatorClasses(input,plan)));
   --plan.occurrence.member.value;
@@ -88,8 +78,6 @@ void Run(const std::filesystem::path& path,unsigned count,bool depth) {
   operation.literal=literal;
   Take<CreatorClassCost>(PrepareCreatorClasses(input,plan,nullptr,{31},RecoveryMode::kCompleteOnly));
   const auto owners=Take<CreatorClassCost>(VerifyCreatorClassOwners(plan,{31}));
-  Check(std::holds_alternative<CreatorClassCost>(VerifyCreatorClassOwners(plan,{31},{0,owners.work})));
-  Check(std::holds_alternative<CreatorClassFailure>(VerifyCreatorClassOwners(plan,{31},{0,owners.work-1})));
   if(!depth) {
     const auto range=plan.tasks[1].owners;plan.tasks[1].owners=plan.tasks[0].owners;
     Check(std::holds_alternative<CreatorClassFailure>(VerifyCreatorClassOwners(plan,{31})));
@@ -97,25 +85,23 @@ void Run(const std::filesystem::path& path,unsigned count,bool depth) {
   }
   Check(!ValidClassOwnerRange({31,31},31));Check(!ValidClassOwnerRange({31,std::uint64_t{UINT32_MAX}+2},31));
   if (!depth && count == 200) {
-    const auto finish = [&](analysis::SemanticBudget allowance) {
+    const auto finish = [&]() {
       auto fresh = Take<CreatorClasses>(DiscoverCreatorClasses(input));
       Take<CreatorClassCost>(PrepareCreatorClasses(input, fresh, nullptr, {31}, RecoveryMode::kCompleteOnly));
-      return FinishCreatorClasses(input, fresh, nullptr, {31}, nullptr, RecoveryMode::kCompleteOnly, allowance);
+      return FinishCreatorClasses(input, fresh, nullptr, {31}, nullptr, RecoveryMode::kCompleteOnly);
     };
-    const auto report = Take<CreatorClassCost>(finish({}));
-    Check(report.allocated_bytes > 1);
-    Check(std::holds_alternative<CreatorClassFailure>(finish({0})));
+    const auto report = Take<CreatorClassCost>(finish());
   }
   // Exercise the production explicit family work stack, not a hand-built task list.
   const auto packaging=Take<abc::FilePackaging>(abc::DetectFilePackaging(*file,header,index));
   const auto record=std::find_if(index.records.begin(),index.records.end(),[&](const auto& r){return r.offset==index.methods[entry->value].owner_offset;});
   Check(record!=index.records.end());
   const auto modules=Take<RecordModuleContext>(ReadRecordModuleContext(*file,header,index,*record,packaging));
-  const auto discover=[&](analysis::SemanticBudget budget) {
-    return ReadFunctionFamily(*file,header,index,lookup,roles,functions,*entry,identity,budget,&modules,nullptr,{},
+  const auto discover=[&]() {
+    return ReadFunctionFamily(*file,header,index,lookup,roles,functions,*entry,identity,&modules,nullptr,{},
         FamilyClassMode::kRetainRoot,nullptr,{},nullptr,&classes);
   };
-  auto result=discover({});
+  auto result=discover();
   const auto& read_family=std::get<FileFamily>(result);
   const auto creator_id=depth?count:1;
   Check(creator_id<read_family.members.size());
@@ -128,11 +114,6 @@ void Run(const std::filesystem::path& path,unsigned count,bool depth) {
   Check(prepared.owner_end==read_family.members.size()+(depth?1:count));
   auto& prepared_plan=*prepared.creators[creator_id];
   Check(std::holds_alternative<CreatorClassFailure>(VerifyFinishedClassOwners(prepared_plan,{static_cast<std::uint32_t>(read_family.members.size())})));
-  // Real lower-level failures still propagate through the family route.
-  const auto byte_failure=Take<FamilyFileFailure>(discover({0}));
-  const auto work_failure=Take<FamilyFileFailure>(discover({analysis::SemanticBudget{}.bytes,0}));
-  Check(FamilyRouteFailure(FamilyPrepareFailure{byte_failure}).failure_class==RouteFailureClass::kMemoryLimit);
-  Check(FamilyRouteFailure(FamilyPrepareFailure{work_failure}).failure_class==RouteFailureClass::kWorkLimit);
   std::cout<<(depth?"depth":"width")<<count<<" tasks="<<plan.tasks.size()<<" discovery="<<plan.allocated_bytes<<'/'<<plan.work
       <<" verify="<<cost.allocated_bytes<<'/'<<cost.work<<'\n';
 }

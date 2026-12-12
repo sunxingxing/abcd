@@ -61,8 +61,7 @@ class RegisterValueFlow {
   RegisterValueFlow& operator=(RegisterValueFlow&&) noexcept = default;
   [[nodiscard]] static std::variant<RegisterValueFlow, ValueFlowFailure> Build(
       const abc::MethodBody& body, const RegisterSsa& ssa,
-      std::uint64_t frame_size, std::span<const EntryValueFact> entries,
-      IdfQuota& quota, IdfBudget budget = {});
+      std::uint64_t frame_size, std::span<const EntryValueFact> entries);
   // The caller proves that these lexical/module loads return language values
   // on the normal path. The solver validates site kind and SSA ownership;
   // it never infers TDZ or captured-cell initialization from an opcode alone.
@@ -76,7 +75,6 @@ class RegisterValueFlow {
                          std::uint64_t frame_size,
                          std::span<const EntryValueFact> entries,
                          std::span<const LanguageLoadFact> loads,
-                         IdfQuota& quota, IdfBudget budget = {},
                          std::span<const SemanticInstruction> semantics = {},
                          CallResultValues calls = CallResultValues::kUnknown,
                          FrameReceiver receiver = FrameReceiver::kUnknown,
@@ -98,8 +96,7 @@ class RegisterValueFlow {
   static std::variant<RegisterValueFlow, ValueFlowFailure> Analyze(
       const abc::MethodBody& body, const RegisterSsa& ssa,
       std::uint64_t frame_size, std::span<const EntryValueFact> entries,
-      std::span<const LanguageLoadFact> loads, IdfQuota& quota,
-      IdfBudget budget, std::span<const SemanticInstruction> semantics = {},
+      std::span<const LanguageLoadFact> loads, std::span<const SemanticInstruction> semantics = {},
       CallResultValues calls = CallResultValues::kUnknown,
       FrameReceiver receiver = FrameReceiver::kUnknown,
       ArithmeticSemantics arithmetic = ArithmeticSemantics::kPinnedRuntime,

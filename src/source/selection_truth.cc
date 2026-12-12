@@ -68,18 +68,18 @@ std::optional<bool> TruthPolarity(const ValueProgram& graph, UnaryOperator op, c
 // One-consumer evaluation edges form a forest. Resolve roots with iterative
 // path compression, not OpId order, block adjacency or a per-value walk.
 std::vector<OpId> EvaluationRoots(const ValueProgram& graph,
-    const EvaluationPlan& evaluation, TreeCheckBudget& budget) {
+    const EvaluationPlan& evaluation) {
   std::vector<OpId> roots, path;
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::vector<Visit> state;
-  budget.Array(roots, graph.ops.size()); budget.Array(path, graph.ops.size());
-  budget.Array(state, graph.ops.size());
+  roots.resize(graph.ops.size()); path.resize(graph.ops.size());
+  state.resize(graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); if (state[i] == Visit::kDone) continue;
+    if (state[i] == Visit::kDone) continue;
     OpId cursor{static_cast<std::uint32_t>(i)};
     std::size_t count = 0;
     while (state[cursor.value] == Visit::kUnseen) {
-      budget.Step(); state[cursor.value] = Visit::kActive; path[count++] = cursor;
+      state[cursor.value] = Visit::kActive; path[count++] = cursor;
       const auto& placement = evaluation.operations[cursor.value];
       if (placement.kind != EvaluationKind::kInline) break;
       RequireTree(placement.consumer && placement.consumer->value < graph.uses.size(), TreeStructureError::kOwnership);
@@ -91,7 +91,7 @@ std::vector<OpId> EvaluationRoots(const ValueProgram& graph,
     RequireTree(evaluation.operations[cursor.value].kind != EvaluationKind::kInline || state[cursor.value] == Visit::kDone,
         TreeStructureError::kOwnership);
     while (count) {
-      budget.Step(); const auto id = path[--count]; roots[id.value] = root; state[id.value] = Visit::kDone;
+      const auto id = path[--count]; roots[id.value] = root; state[id.value] = Visit::kDone;
     }
   }
   return roots;
@@ -110,10 +110,9 @@ std::optional<PureTruthTest> PureBranchTruth(const analysis::ValueProgram& graph
 }
 
 void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& control,
-    const EvaluationPlan& evaluation, std::span<SelectionRegion> regions, TreeCheckBudget& budget,
-    std::span<const JointSelectionUse> joints) {
+    const EvaluationPlan& evaluation, std::span<SelectionRegion> regions, std::span<const JointSelectionUse> joints) {
   if (regions.empty()) return;
-  const auto roots = EvaluationRoots(graph, evaluation, budget);
+  const auto roots = EvaluationRoots(graph, evaluation);
   std::vector<std::optional<Equation>> equations;
   std::vector<std::optional<Truth>> truths;
   std::vector<std::optional<ValueId>> dependents, next;
@@ -121,13 +120,13 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
   std::vector<OpId> path;
   std::vector<SelectionPureTest> tests;
   std::vector<std::optional<bool>> pure_blocks;
-  budget.Array(equations, graph.values.size()); budget.Array(truths, graph.values.size());
-  budget.Array(dependents, graph.values.size()); budget.Array(next, graph.values.size());
-  budget.Array(queue, graph.values.size()); budget.Array(path, graph.ops.size());
-  budget.Array(tests,graph.ops.size());
-  budget.Array(pure_blocks, graph.blocks.size());
+  equations.resize(graph.values.size()); truths.resize(graph.values.size());
+  dependents.resize(graph.values.size()); next.resize(graph.values.size());
+  queue.resize(graph.values.size()); path.resize(graph.ops.size());
+  tests.resize(graph.ops.size());
+  pure_blocks.resize(graph.blocks.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); const auto& op = graph.ops[i];
+    const auto& op = graph.ops[i];
     if (op.life != ValueLife::kLive || !op.result ||
         evaluation.operations[i].kind != EvaluationKind::kInline ||
         op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
@@ -160,7 +159,7 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
   }
   std::size_t pending = 0;
   for (std::size_t i = 0; i < equations.size(); ++i) {
-    budget.Step(); if (!equations[i]) continue;
+    if (!equations[i]) continue;
     const auto& equation = *equations[i]; const auto& input = equations[equation.input.value];
     if (input && input->owner == equation.owner) {
       next[i] = dependents[equation.input.value]; dependents[equation.input.value] = ValueId{static_cast<std::uint32_t>(i)};
@@ -170,9 +169,9 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
     }
   }
   for (std::size_t i = 0; i < pending; ++i) {
-    budget.Step(); const auto value = queue[i];
+    const auto value = queue[i];
     for (auto child = dependents[value.value]; child; child = next[child->value]) {
-      budget.Step(); const auto& equation = *equations[child->value];
+      const auto& equation = *equations[child->value];
       truths[child->value] = Apply(equation, *truths[value.value]);
       queue[pending++] = *child;
     }
@@ -181,7 +180,7 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
     auto& cached = pure_blocks[id.value]; if (cached) return *cached;
     bool result = true; const auto& block = graph.blocks[id.value];
     for (std::uint32_t i = 0; i < block.op_count; ++i) {
-      budget.Step(); const auto at = block.first_op.value + i; const auto& op = graph.ops[at];
+      const auto at = block.first_op.value + i; const auto& op = graph.ops[at];
       if (op.life != ValueLife::kLive || std::holds_alternative<ValueJump>(op.operation) ||
           std::holds_alternative<ValueBranch>(op.operation)) continue;
       const auto kind = evaluation.operations[at].kind;
@@ -194,7 +193,7 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
     cached = result; return result;
   };
   for (auto& region : regions) {
-    budget.Step(); if (!region.consequent || region.copy_arms || !region.arm_effects.empty() ||
+    if (!region.consequent || region.copy_arms || !region.arm_effects.empty() ||
         (region.original_prefix && !region.original_prefix->empty()) || !region.original_condition_prefixes.empty()) continue;
     const auto* yes = std::get_if<SelectionSnapshot>(&*region.consequent);
     const auto* no = std::get_if<SelectionSnapshot>(&region.right);
@@ -203,7 +202,6 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
     RequireTree(graph.phases.empty() || region.condition_phases.size() == region.condition_blocks.size(),
         TreeStructureError::kOwnership);
     for (std::size_t i = 0; i < region.condition_blocks.size(); ++i) {
-      budget.Step();
       // The phased adapter has already bound these original phase identities
       // to control owners. A projected control-unit index is not a block ID.
       const auto block = graph.phases.empty()
@@ -215,7 +213,7 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
     std::optional<Truth> condition;
     std::size_t count = 0,test_count=0;auto arrival=kAll;
     const auto scalar = [&](OpId branch, bool on_taken) {
-      budget.Step(); const auto& op = graph.ops[branch.value];
+      const auto& op = graph.ops[branch.value];
       if (op.use_count != 1) return false;
       const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand);
       const auto* value = std::get_if<ValueId>(&operand);
@@ -233,7 +231,7 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
       else condition->mask |= truth.mask;
       auto cursor = *value;
       while (equations[cursor.value] && equations[cursor.value]->owner == branch) {
-        budget.Step(); const auto* result = std::get_if<OpResult>(&graph.values[cursor.value].origin);
+        const auto* result = std::get_if<OpResult>(&graph.values[cursor.value].origin);
         RequireTree(result && count < path.size(), TreeStructureError::kOwnership);
         path[count++] = result->op;
         RequireTree(truths[cursor.value].has_value()&&test_count<tests.size(),TreeStructureError::kOwnership);
@@ -269,8 +267,8 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
     if (!operation) continue;
     SelectionLogical logical{*operation,
         condition->value, condition->occurrence, keep_yes, {}};
-    budget.Array(logical.truths, count); std::copy_n(path.begin(), count, logical.truths.begin());
-    budget.Array(region.tests,test_count);std::copy_n(tests.begin(),test_count,region.tests.begin());
+    logical.truths.resize(count); std::copy_n(path.begin(), count, logical.truths.begin());
+    region.tests.resize(test_count);std::copy_n(tests.begin(),test_count,region.tests.begin());
     region.logical = std::move(logical);
   }
   if (joints.empty() || !graph.phases.empty()) return;
@@ -282,13 +280,13 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
   std::vector<std::uint8_t> visited;
   struct Task { std::size_t region; TruthMask arrival; };
   std::vector<Task> tasks, members;
-  budget.Array(branches, graph.ops.size());
-  budget.Array(branch_truths, graph.ops.size());
-  budget.Array(joint_values, graph.values.size());
-  budget.Array(visited, regions.size());
-  budget.Array(tasks, regions.size()); budget.Array(members, regions.size());
+  branches.resize(graph.ops.size());
+  branch_truths.resize(graph.ops.size());
+  joint_values.resize(graph.values.size());
+  visited.resize(regions.size());
+  tasks.resize(regions.size()); members.resize(regions.size());
   for (std::size_t i = 0; i < regions.size(); ++i) {
-    budget.Step(); branches[regions[i].branch.value] = i;
+    branches[regions[i].branch.value] = i;
     const auto& op = graph.ops[regions[i].branch.value];
     if (op.use_count != 1) continue;
     const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand);
@@ -301,7 +299,7 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
     if (!*polarity) branch_truths[regions[i].branch.value]->mask ^= kAll;
   }
   for (std::size_t i = 0; i < joints.size(); ++i) {
-    budget.Step(); joint_values[joints[i].value.value] = i;
+    joint_values[joints[i].value.value] = i;
   }
   const auto same = [](const ValueOperand& a, const ValueOperand& b) {
     if (a.index() != b.index()) return false;
@@ -321,7 +319,7 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
     return graph.uses[op.first_use.value].operand;
   };
   for (std::size_t root = 0; root < regions.size(); ++root) {
-    budget.Step(); const auto& first = regions[root];
+    const auto& first = regions[root];
     const auto truth = branch_truths[first.branch.value];
     // Completeness belongs to this original phi, even when its whole result
     // is an arm of another selection. Containment restricts execution; it does
@@ -335,7 +333,7 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
     TruthMask retained_domains, fallback_domains;
     bool closed = true; bool kept = false;
     while (pending && closed) {
-      budget.Step(); const auto task = tasks[--pending]; auto& region = regions[task.region];
+      const auto task = tasks[--pending]; auto& region = regions[task.region];
       const auto scalar = branch_truths[region.branch.value];
       if (visited[task.region] || !scalar || scalar->value != truth->value ||
           !region.consequent || !region.conditions.empty() ||
@@ -385,7 +383,7 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
     // arrival domain so recovery can match the shared native nullish decision
     // without inventing an unconditional second read or dropping a phi edge.
     for (std::size_t i = 0; i < count; ++i) {
-      budget.Step(); const auto task = members[i]; auto& region = regions[task.region];
+      const auto task = members[i]; auto& region = regions[task.region];
       const auto& scalar = *branch_truths[region.branch.value];
       SelectionLogical logical{TreeLogical::kNullish, truth->value, truth->occurrence, false, {}};
       logical.shared_owner = task.region == root ? std::nullopt : std::optional{first.branch};
@@ -395,18 +393,18 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
       auto cursor = std::get<ValueId>(ResolveEvaluationOperand(evaluation,
           graph.uses[graph.ops[region.branch.value].first_use.value].operand));
       while (equations[cursor.value] && equations[cursor.value]->owner == region.branch) {
-        budget.Step(); const auto op = std::get<OpResult>(graph.values[cursor.value].origin).op;
+        const auto op = std::get<OpResult>(graph.values[cursor.value].origin).op;
         path[size++] = op; const auto& derived = *truths[cursor.value];
         tests[test_size++] = {op, {task.arrival, task.arrival & derived.mask,
             derived.boolean_result ? PureTruthOutcome::kBoolean : PureTruthOutcome::kInput}};
         cursor = equations[cursor.value]->input;
       }
-      budget.Array(logical.truths, size); std::copy_n(path.begin(), size, logical.truths.begin());
-      budget.Array(region.tests, test_size); std::copy_n(tests.begin(), test_size, region.tests.begin());
+      logical.truths.resize(size); std::copy_n(path.begin(), size, logical.truths.begin());
+      region.tests.resize(test_size); std::copy_n(tests.begin(), test_size, region.tests.begin());
       if (task.region == root) {
-        budget.Array(logical.shared_branches, count - 1);
+        logical.shared_branches.resize(count - 1);
         for (std::size_t j = 1; j < count; ++j) {
-          budget.Step(); logical.shared_branches[j - 1] = regions[members[j].region].branch;
+          logical.shared_branches[j - 1] = regions[members[j].region].branch;
         }
       }
       region.logical = std::move(logical);

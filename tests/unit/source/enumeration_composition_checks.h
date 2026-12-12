@@ -12,16 +12,16 @@ void CheckEnumerationComposition(const abcd::analysis::ValueProgram& graph,
   using namespace abcd::analysis;
   test::Check(evaluation.for_in && evaluation.for_in_events && evaluation.for_of);
   const auto& projection = source.ownership.Forwarding();
-  const auto build = [&](SemanticBudget budget = {}) {
+  const auto build = [&]() {
     return BuildForInEmissionView(graph, source.regions, source.control,
-        *evaluation.for_in, *evaluation.for_in_events, budget, &projection);
+        *evaluation.for_in, *evaluation.for_in_events, &projection);
   };
   const auto result = build();
   test::Check(std::holds_alternative<ForInEmissionView>(result));
   const auto& view = std::get<ForInEmissionView>(result);
   const auto verify = [&](const ForInEmissionView& candidate) {
     return VerifyForInEmissionView(graph, source.regions, source.control,
-        *evaluation.for_in, *evaluation.for_in_events, candidate, {}, &projection);
+        *evaluation.for_in, *evaluation.for_in_events, candidate, &projection);
   };
   test::Check(std::holds_alternative<std::uint64_t>(verify(view)));
   std::size_t shared = 0;
@@ -33,11 +33,11 @@ void CheckEnumerationComposition(const abcd::analysis::ValueProgram& graph,
     auto bad = projection;
     bad.exits[route->exit.value].reset();
     test::Check(std::holds_alternative<ForInFailure>(BuildForInEmissionView(graph,
-        source.regions, source.control, *evaluation.for_in, *evaluation.for_in_events, {}, &bad)));
+        source.regions, source.control, *evaluation.for_in, *evaluation.for_in_events, &bad)));
     bad = projection;
     bad.regions[projection.blocks[route->handler.value]->value]->payload = ValueId{UINT32_MAX};
     test::Check(std::holds_alternative<ForInFailure>(BuildForInEmissionView(graph,
-        source.regions, source.control, *evaluation.for_in, *evaluation.for_in_events, {}, &bad)));
+        source.regions, source.control, *evaluation.for_in, *evaluation.for_in_events, &bad)));
   }
   test::Check(shared > 0);
   test::Check(std::holds_alternative<ForInFailure>(BuildForInEmissionView(graph,
@@ -52,19 +52,7 @@ void CheckEnumerationComposition(const abcd::analysis::ValueProgram& graph,
   test::Check(std::holds_alternative<ForInFailure>(verify(forged)));
   const auto missing = VerifyPhasedEvaluationPlan(graph, evaluation);
   test::Check(std::get<EvaluationFailure>(missing).evaluation.protocol_context == ProtocolContextCheck::kMissingInput);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation, {}, &source)));
-  test::Check(std::holds_alternative<ForInEmissionView>(build({SemanticBudget{}.bytes, view.work})));
-  test::Check(std::get<ForInFailure>(build({SemanticBudget{}.bytes, view.work - 1})).kind == ForInError::kWorkLimit);
-  std::size_t low = 0, high = SemanticBudget{}.bytes;
-  while (low < high) {
-    const auto mid = low + (high - low) / 2;
-    const auto candidate = build({mid, SemanticBudget{}.work});
-    if (std::holds_alternative<ForInEmissionView>(candidate)) high = mid;
-    else { test::Check(std::get<ForInFailure>(candidate).kind == ForInError::kResourceLimit); low = mid + 1; }
-  }
-  test::Check(std::holds_alternative<ForInEmissionView>(build({low, SemanticBudget{}.work})));
-  test::Check(low && std::get<ForInFailure>(build({low - 1, SemanticBudget{}.work})).kind == ForInError::kResourceLimit);
-  std::cout << "shared-forwarding=" << shared << " work=" << view.work << " bytes=" << low << '\n';
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation, &source)));
 }
 }
 #endif

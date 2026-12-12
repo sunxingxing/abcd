@@ -42,32 +42,32 @@ struct SemanticSendableEnvironments {
 // Borrow the normal semantic CFG before value lowering. This is a separate
 // storage domain from the ordinary lexical frames on that same CFG.
 [[nodiscard]] std::variant<SemanticSendableEnvironments, ValueEnvironmentError>
-BuildSemanticSendableEnvironments(const SemanticMethod&, SemanticBudget = {});
+BuildSemanticSendableEnvironments(const SemanticMethod&);
 // Unchanged normal work graph with input/effect correspondence already proved.
 // Computes cell/environment topology, not initialization, mutability, source
 // scopes or capture permission. Removed operations must be proved pure elisions.
 [[nodiscard]] std::variant<ValueEnvironments, ValueEnvironmentError> BuildValueEnvironments(
-    const ValueProgram& graph, SemanticBudget budget = {});
+    const ValueProgram& graph);
 // Checks the supplied state transitions, edge joins, allocation sites and exact
 // lexical bindings against fresh flow. Does not rerun the environment planner.
 [[nodiscard]] std::variant<std::uint64_t, ValueEnvironmentError> VerifyValueEnvironments(
-    const ValueProgram& graph, const ValueEnvironments& environments, SemanticBudget budget = {});
+    const ValueProgram& graph, const ValueEnvironments& environments);
 // Phased counterpart: successful Commit changes the environment chain; Before
 // binds lexical accesses and propagates the old chain on exceptional exits.
 // Requires independently proved input/effect correspondence. Like the normal
 // planner, this proves topology only, never initialization or capture permission.
 [[nodiscard]] std::variant<ValueEnvironments, ValueEnvironmentError> BuildPhasedValueEnvironments(
-    const ValueProgram& graph, SemanticBudget budget = {});
+    const ValueProgram& graph);
 [[nodiscard]] std::variant<std::uint64_t, ValueEnvironmentError> VerifyPhasedValueEnvironments(
-    const ValueProgram& graph, const ValueEnvironments& environments, SemanticBudget budget = {});
+    const ValueProgram& graph, const ValueEnvironments& environments);
 // Same topology proof for explicit SendableEnv effects. The index is separate
 // from frame environments and no lexical catch projection applies to it.
 // At Sendable class creation, flow.before describes the captured module head
 // under this method's explicit effects. Hidden writes through invoked functions,
 // dynamic instances, initialization and source binding still need proof.
 [[nodiscard]] std::variant<ValueEnvironments, ValueEnvironmentError> BuildPhasedSendableEnvironments(
-    const ValueProgram& graph, SemanticBudget budget = {});
+    const ValueProgram& graph);
 [[nodiscard]] std::variant<std::uint64_t, ValueEnvironmentError> VerifyPhasedSendableEnvironments(
-    const ValueProgram& graph, const ValueEnvironments& environments, SemanticBudget budget = {});
+    const ValueProgram& graph, const ValueEnvironments& environments);
 }  // namespace abcd::analysis
 #endif

@@ -40,13 +40,6 @@ int main() {
             .properties.empty());
   Check(std::get<ClassBufferError>(DecodeClassBuffer({})) ==
         ClassBufferError::kShape);
-  Check(std::get<ClassBufferError>(DecodeClassBuffer(array, {0})) ==
-        ClassBufferError::kResourceLimit);
-  const auto required = (array.entries.size() - 1) / 2 * sizeof(ClassProperty);
-  Check(std::holds_alternative<ClassBuffer>(
-      DecodeClassBuffer(array, {required})));
-  Check(std::get<ClassBufferError>(DecodeClassBuffer(array, {required - 1})) ==
-        ClassBufferError::kResourceLimit);
   auto bad = array;
   bad.entries.back() = bits(LiteralTag::kInteger, 3);
   Check(std::get<ClassBufferError>(DecodeClassBuffer(bad)) ==
@@ -98,8 +91,6 @@ int main() {
         private_layout.methods[2].target.value == 102 && private_layout.methods[2].length == 2);
   Check(std::get<PrivateClassBuffer>(
             DecodePrivateClassBuffer({{bits(LiteralTag::kInteger, 0)}, {}})).methods.empty());
-  Check(std::get<ClassBufferError>(DecodePrivateClassBuffer(private_members, {2 * sizeof(ClassMethod)})) ==
-        ClassBufferError::kResourceLimit);
   bad = private_members;
   bad.entries[1] = bits(LiteralTag::kMethodAffiliate, UINT16_MAX + 1ULL);
   Check(std::get<ClassBufferError>(DecodePrivateClassBuffer(bad)) == ClassBufferError::kAffiliate);

@@ -119,25 +119,22 @@ std::optional<ObjectRestCellStore> CellStoreAt(const FunctionTree& tree,
 class DefaultFields {
  public:
   DefaultFields(const analysis::ValueProgram& graph, const FunctionTree& tree,
-      const OriginalFlow& original, TreeCheckBudget& budget)
-      : tree_(tree), original_(original), budget_(budget) {
-    budget.Array(previous_, tree.statements.size());
-    budget.Array(reads_, tree.symbols.size());
-    budget.Array(writes_, tree.symbols.size());
-    budget.Array(producers_, tree.expressions.size());
+      const OriginalFlow& original)
+      : tree_(tree), original_(original) {
+    previous_.resize(tree.statements.size());
+    reads_.resize(tree.symbols.size());
+    writes_.resize(tree.symbols.size());
+    producers_.resize(tree.expressions.size());
     for (const auto& site : tree.statements) {
-      budget.Step();
       if (const auto* block = std::get_if<BlockStmt>(&site.statement)) {
         const auto children = std::span(tree.children).subspan(block->first_child, block->child_count);
         for (std::size_t i = 1; i < children.size(); ++i) {
-          budget.Step();
           previous_[children[i].value] = children[i - 1];
         }
       } else if (const auto* declaration = std::get_if<DeclarationStmt>(&site.statement);
                  declaration && declaration->initializer) ++writes_[declaration->symbol.value];
     }
     for (std::size_t i = 0; i < tree.expressions.size(); ++i) {
-      budget.Step();
       const auto& node = tree.expressions[i].expression;
       if (const auto* symbol = std::get_if<SymbolExpr>(&node)) ++reads_[symbol->symbol.value];
       if (const auto* assignment = std::get_if<AssignmentExpr>(&node)) {
@@ -148,12 +145,10 @@ class DefaultFields {
       }
     }
     for (const auto captured : tree.closure_captures) {
-      budget.Step();
       ++reads_[captured.value];
       ++writes_[captured.value];
     }
     for (std::uint32_t i = 0; i < original.operations.size(); ++i) {
-      budget.Step();
       const auto& operation = original.operations[i];
       if (operation.expression && operation.result &&
           (std::holds_alternative<analysis::ValueNamedRead>(graph.ops[i].operation) ||
@@ -171,18 +166,15 @@ class DefaultFields {
     RequireTree(std::holds_alternative<SymbolExpr>(base) || std::holds_alternative<ThisExpr>(base), kProof);
     struct KeySnapshot { SymbolId binding; bool inside = false; };
     std::vector<KeySnapshot> keys;
-    const auto before = budget_.ActiveBytes();
-    budget_.Array(keys, surface.keys.count);
+    keys.resize(surface.keys.count);
     std::size_t key_count = 0;
     for (const auto key : std::span(tree_.arguments).subspan(surface.keys.first, surface.keys.count)) {
-      budget_.Step();
       if (const auto read = Read(tree_, key); read && PrivateTarget(tree_, *read) &&
           reads_[read->value] == 1 && writes_[read->value] == 1)
         keys[key_count++] = {*read};
     }
     keys.resize(key_count);
     const auto key_less = [&](SymbolId left, SymbolId right) {
-      budget_.Step();
       return left < right;
     };
     std::ranges::sort(keys, key_less, &KeySnapshot::binding);
@@ -193,7 +185,6 @@ class DefaultFields {
     const auto previous_value = [&](StmtId statement) {
       auto previous = previous_[statement.value];
       while (previous) {
-        budget_.Step();
         const auto* assignment = AssignmentAt(tree_, *previous);
         const auto target = assignment ? Target(*assignment) : std::nullopt;
         auto* key = target ? key_snapshot(*target) : nullptr;
@@ -262,7 +253,6 @@ class DefaultFields {
     }
     RequireTree(selected, kProof);
     if (surface.at_first_read) for (std::size_t j = 0; j < surface.fields.size(); ++j) {
-      budget_.Step();
       if (!std::holds_alternative<ComputedKey>(surface.fields[j].key)) continue;
       const auto key = Read(tree_, tree_.arguments[surface.keys.first + j]);
       const auto* saved = key ? key_snapshot(*key) : nullptr;
@@ -271,28 +261,23 @@ class DefaultFields {
       RequireTree(!saved || !saved->inside, kProof);
     }
     std::vector<KeySnapshot>{}.swap(keys);
-    budget_.Release(budget_.ActiveBytes() - before);
   }
 
  private:
   const FunctionTree& tree_;
   const OriginalFlow& original_;
-  TreeCheckBudget& budget_;
   std::vector<std::optional<StmtId>> previous_;
   std::vector<std::optional<analysis::OpId>> producers_;
   std::vector<std::size_t> reads_, writes_;
 };
 }
 void RetainObjectRests(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    const FunctionTree& tree, OriginalFlow& original, TreeCheckBudget& b) {
+    const FunctionTree& tree, OriginalFlow& original) {
   const auto& certificate = *evaluation.object_rest;
   std::optional<DefaultFields> defaults;
-  const auto before_defaults = b.ActiveBytes();
-  if (!certificate.nonnull.empty()) defaults.emplace(graph, tree, original, b);
-  const auto default_bytes = b.ActiveBytes() - before_defaults;
-  b.Array(original.object_rests,certificate.entries.size());
+  if (!certificate.nonnull.empty()) defaults.emplace(graph, tree, original);
+  original.object_rests.resize(certificate.entries.size());
   for (std::size_t i = 0; i < certificate.entries.size(); ++i) {
-    b.Step();
     const auto& proof = certificate.entries[i];
     const auto copy = Field(tree, original, proof.copy);
     const auto* rest = std::get_if<ObjectRestExpr>(&tree.expressions[copy.expression.value].expression);
@@ -304,14 +289,13 @@ void RetainObjectRests(const analysis::ValueProgram& graph, const EvaluationPlan
     surface.source = rest->source;
     surface.keys = rest->keys;
     surface.at_first_read = proof.at_first_read;
-    b.Array(surface.fields, proof.fields.size());
+    surface.fields.resize(proof.fields.size());
     if (proof.NeedsFieldSelection()) {
       RequireTree(defaults.has_value(), kProof);
       defaults->Resolve(graph, evaluation, proof, surface);
       continue;
     }
     for (std::size_t j = 0; j < proof.fields.size(); ++j) {
-      b.Step();
       auto& field = surface.fields[j];
       field = Field(tree, original, *proof.fields[j].read);
       const auto* member = std::get_if<MemberExpr>(&tree.expressions[field.expression.value].expression);
@@ -321,20 +305,18 @@ void RetainObjectRests(const analysis::ValueProgram& graph, const EvaluationPlan
     }
   }
   defaults.reset();
-  b.Release(default_bytes);
-  VerifyObjectRestSurface(tree,original,b);
+  VerifyObjectRestSurface(tree,original);
 }
-void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& original,TreeCheckBudget& b){
+void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& original){
   if(original.object_rests.empty())return;
-  auto structure=tree.class_scope?VerifyClassInitializerStructure(tree,b.Remaining()):VerifyTreeStructure(tree,b.Remaining());
+  auto structure=tree.class_scope?VerifyClassInitializerStructure(tree):VerifyTreeStructure(tree);
   if(const auto* error=std::get_if<TreeStructureError>(&structure))throw *error;
-  const auto& scopes=std::get<TreeStructure>(structure);b.Admit(scopes.allocated_bytes,1);b.Step(scopes.work);
-  std::size_t query_count=0;for(const auto& pattern:original.object_rests){b.Step();RequireTree(query_count<SIZE_MAX&&pattern.fields.size()<=SIZE_MAX-query_count-1,TreeStructureError::kResourceLimit);query_count+=pattern.fields.size()+1;}
-  RequireTree(query_count<=SIZE_MAX/2,TreeStructureError::kResourceLimit);std::vector<TreeScopedReference> queries;b.Array(queries,2*query_count);std::size_t query=0;
-  std::vector<std::uint8_t> consumed,captured;b.Array(consumed,tree.statements.size());b.Array(captured,tree.symbols.size());for(auto binding:tree.closure_captures){b.Step();captured[binding.value]=1;}
+  const auto& scopes=std::get<TreeStructure>(structure);
+  std::size_t query_count=0;for(const auto& pattern:original.object_rests){RequireTree(query_count<SIZE_MAX&&pattern.fields.size()<=SIZE_MAX-query_count-1,TreeStructureError::kResourceLimit);query_count+=pattern.fields.size()+1;}
+  RequireTree(query_count<=SIZE_MAX/2,TreeStructureError::kResourceLimit);std::vector<TreeScopedReference> queries;queries.resize(2*query_count);std::size_t query=0;
+  std::vector<std::uint8_t> consumed,captured;consumed.resize(tree.statements.size());captured.resize(tree.symbols.size());for(auto binding:tree.closure_captures){captured[binding.value]=1;}
   const auto target=[&](SymbolId binding,ScopeId scope){RequireTree(binding.value<tree.symbols.size()&&PrivateTarget(tree,binding)&&!captured[binding.value],kProof);queries[query++]={binding,scope};};
   for (const auto& pattern : original.object_rests) {
-    b.Step();
     RequireTree(pattern.statement.value < tree.statements.size() && !consumed[pattern.statement.value]++, kProof);
     const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[pattern.statement.value].statement);
     RequireTree(statement, kProof);
@@ -357,7 +339,6 @@ void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& origin
     target(pattern.target, destination);
     std::size_t key_index = 0;
     for (const auto& field : pattern.fields) {
-      b.Step();
       if (const auto& store = field.cell_store) {
         RequireTree(pattern.at_first_read && store->statement.value < tree.statements.size() &&
             CellStoreAt(tree, original, store->statement) == store, kProof);
@@ -407,6 +388,6 @@ void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& origin
       ++key_index;
     }
   }
-  queries.resize(query);auto resolved=ResolveTreeReferences(tree,queries,b);for(auto valid:resolved){b.Step();RequireTree(valid,kProof);}
+  queries.resize(query);auto resolved=ResolveTreeReferences(tree,queries);for(auto valid:resolved){RequireTree(valid,kProof);}
 }
 }

@@ -87,7 +87,6 @@ enum class ObjectDescriptorError : std::uint8_t {
 // updates only provided components; a data definition resets both components.
 // O(N log N * key-comparison cost), O(N + retained key bytes) memory, bounded.
 [[nodiscard]] std::variant<ObjectDescriptorState, ObjectDescriptorError>
-    FoldObjectDescriptors(std::span<const ObjectDescriptorUpdate>,
-                          analysis::SemanticBudget = {});
+    FoldObjectDescriptors(std::span<const ObjectDescriptorUpdate>);
 }  // namespace abcd::source
 #endif

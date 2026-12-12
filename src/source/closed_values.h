@@ -17,16 +17,14 @@ enum class ClosedValueError : std::uint8_t { kInput, kResourceLimit, kWorkLimit 
 class ClosedValues {
  public:
   static std::variant<ClosedValues, ClosedValueError> Build(
-      const analysis::ValueProgram&, analysis::SemanticBudget = {});
+      const analysis::ValueProgram&);
   bool Contains(const analysis::ValueProgram&, const analysis::ValueOperand&) const;
   bool Expression(analysis::OpId) const;
   std::size_t AllocatedBytes() const { return bytes_; }
-  std::uint64_t Work() const { return work_; }
  private:
   std::vector<analysis::ValueId> roots_;
   std::vector<std::uint8_t> closed_, expressions_;
   std::size_t bytes_ = 0;
-  std::uint64_t work_ = 0;
 };
 }  // namespace abcd::source
 #endif

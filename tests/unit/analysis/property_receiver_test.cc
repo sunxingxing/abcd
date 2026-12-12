@@ -51,9 +51,6 @@ int main() {
   Check(result[0].origin == ReceiverOrigin::kUnknown);
   Check(std::get<ReceiverError>(ProvePropertyReceivers(
             body, 3, abc::RegisterId{3})) == ReceiverError::kFrameRange);
-  Check(std::get<ReceiverError>(
-            ProvePropertyReceivers(body, 3, abc::RegisterId{2}, {0})) ==
-        ReceiverError::kResourceLimit);
   // A modeled invocation-frame read changes acc, not retained register aliases.
   auto invocation = Body({0x60, 2, 0x61, 0, 0xd5, 0xdb, 0, 0, 0, 0, 0x65});
   invocation.instructions[2].decoded.opcode = abc::Opcode::kLDNEWTARGET;
@@ -135,10 +132,6 @@ int main() {
       ProvePropertyReceivers(called, 3, abc::RegisterId{2}));
   Check(result.size() == 2 && result[0].origin == ReceiverOrigin::kEntryThis &&
         result[1].origin == ReceiverOrigin::kUnknown);
-  constexpr std::size_t kExactBudget = 3 + sizeof(PropertyReceiver);
   Check(std::holds_alternative<std::vector<PropertyReceiver>>(
-      ProvePropertyReceivers(direct, 3, abc::RegisterId{0}, {kExactBudget})));
-  Check(std::get<ReceiverError>(ProvePropertyReceivers(
-            direct, 3, abc::RegisterId{0}, {kExactBudget - 1})) ==
-        ReceiverError::kResourceLimit);
+      ProvePropertyReceivers(direct, 3, abc::RegisterId{0})));
 }

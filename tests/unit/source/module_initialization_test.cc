@@ -207,14 +207,6 @@ void CheckRead(Body& body, bool initialized) {
   const auto frame = std::get<abc::FrameLayout>(
       abc::BuildFrameLayout(0, 1, {false, false, false, false}));
   const auto candidate = analysis::BuildModuleInitialization(input.Input(), {});
-  const auto work = std::get<analysis::ModuleInitialization>(candidate).work;
-  analysis::SemanticBudget limited;
-  limited.work = work + input.Proof().locals.work_units - 1;
-  // Candidate analysis may not spend work already reserved for the lexical
-  // proof. Subtracting it afterward must never wrap into an unlimited quota.
-  test::Check(std::holds_alternative<analysis::SemanticProofFailure>(
-      analysis::VerifySemanticSource(test::Body(body.bytes), input.Input(),
-                                     frame.registers, frame.locals, limited)));
   const auto values =
       source::BuildFunctionValues(input, test::Body(body.bytes), frame);
   test::Check(std::holds_alternative<source::FunctionValues>(values));
@@ -318,22 +310,9 @@ std::uint64_t IndependentDiamonds(std::uint16_t count) {
   test::Check(std::holds_alternative<analysis::ModuleInitialization>(built));
   const auto& states = std::get<analysis::ModuleInitialization>(built);
   test::Check(states.states.size() == count * 3);
-  analysis::SemanticBudget limited;
-  limited.work = states.work;
   test::Check(std::holds_alternative<analysis::ModuleInitialization>(
-      analysis::BuildModuleInitialization(input.Input(), {}, limited)));
-  --limited.work;
-  test::Check(
-      std::get<analysis::ModuleInitializationError>(
-          analysis::BuildModuleInitialization(input.Input(), {}, limited)) ==
-      analysis::ModuleInitializationError::kWorkLimit);
-  limited = {};
-  limited.bytes = 0;
-  test::Check(
-      std::get<analysis::ModuleInitializationError>(
-          analysis::BuildModuleInitialization(input.Input(), {}, limited)) ==
-      analysis::ModuleInitializationError::kResourceLimit);
-  return states.work;
+      analysis::BuildModuleInitialization(input.Input(), {})));
+  return states.states.size();
 }
 }  // namespace
 int main() {

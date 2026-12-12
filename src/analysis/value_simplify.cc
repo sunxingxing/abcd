@@ -20,47 +20,27 @@ using Error = ValueSimplifyError;
 void Require(bool condition, Error error) {
   if (!condition) throw error;
 }
-class BatchBudget {
- public:
-  explicit BatchBudget(SemanticBudget budget)
-      : bytes_(budget.bytes), work_(budget.work) {}
-  void Work(std::size_t count = 1) {
-    Require(count <= work_, Error::kWorkLimit);
-    work_ -= count;
+template <typename T> void Reserve(std::vector<T>& items, std::size_t count) {
+  Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
+  items.reserve(count);
+}
+void CheckFlow(const ValueProgram& graph) {
+  // Includes the use-list proof at every checkpoint after a mutation.
+  const auto checked = VerifyValueFlow(graph);
+  if (const auto* proof = std::get_if<ValueFlowProof>(&checked)) {
+    return;  // All verifier storage is released before returning.
   }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= bytes_ / width, Error::kResourceLimit);
-    bytes_ -= count * width;
+  switch (std::get<ValueAvailabilityError>(checked)) {
+    case ValueAvailabilityError::kWorkLimit: throw Error::kWorkLimit;
+    case ValueAvailabilityError::kResourceLimit: throw Error::kResourceLimit;
+    case ValueAvailabilityError::kUnreachableBlock:
+    case ValueAvailabilityError::kResumeFlow: throw Error::kUnsupportedFlow;
+    case ValueAvailabilityError::kInvalidGraph:
+    case ValueAvailabilityError::kInvalidTerminator:
+    case ValueAvailabilityError::kInvalidPhi:
+    case ValueAvailabilityError::kUnavailableValue: throw Error::kInvalidGraph;
   }
-  SemanticBudget Remaining() const { return {bytes_, work_}; }
-  template <typename T> void Reserve(std::vector<T>& items, std::size_t count) {
-    Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-    Admit(count, sizeof(T));
-    items.reserve(count);
-    if (items.capacity() > count) Admit(items.capacity() - count, sizeof(T));
-  }
-  void CheckFlow(const ValueProgram& graph) {
-    // Includes the use-list proof at every checkpoint after a mutation.
-    const auto checked = VerifyValueFlow(graph, {bytes_, work_});
-    if (const auto* proof = std::get_if<ValueFlowProof>(&checked)) {
-      Work(proof->work);
-      return;  // All verifier storage is released before returning.
-    }
-    switch (std::get<ValueAvailabilityError>(checked)) {
-      case ValueAvailabilityError::kWorkLimit: throw Error::kWorkLimit;
-      case ValueAvailabilityError::kResourceLimit: throw Error::kResourceLimit;
-      case ValueAvailabilityError::kUnreachableBlock:
-      case ValueAvailabilityError::kResumeFlow: throw Error::kUnsupportedFlow;
-      case ValueAvailabilityError::kInvalidGraph:
-      case ValueAvailabilityError::kInvalidTerminator:
-      case ValueAvailabilityError::kInvalidPhi:
-      case ValueAvailabilityError::kUnavailableValue: throw Error::kInvalidGraph;
-    }
-  }
- private:
-  std::size_t bytes_;
-  std::uint64_t work_;
-};
+}
 
 template <typename Graph, typename F> void GraphArrays(Graph& graph, F visit) {
   visit(graph.blocks);
@@ -74,14 +54,13 @@ template <typename Graph, typename F> void GraphArrays(Graph& graph, F visit) {
   visit(graph.input.values);
 }
 
-ValueProgram Clone(const ValueProgram& input, BatchBudget& quota) {
+ValueProgram Clone(const ValueProgram& input) {
   ValueProgram candidate;
   candidate.revision = input.revision;
   candidate.cfg_revision = input.cfg_revision;
   candidate.arguments = input.arguments;
   const auto copy = [&](const auto& from, auto& to) {
-    quota.Reserve(to, from.size());
-    quota.Work(from.size());
+    Reserve(to, from.size());
     to.assign(from.begin(), from.end());
   };
   copy(input.blocks, candidate.blocks);
@@ -105,15 +84,14 @@ struct BatchScratch {
   std::vector<std::uint8_t> live_values;
   std::vector<std::optional<UseId>> phi_head;
   std::vector<std::optional<UseId>> phi_next;
-  BatchScratch(const ValueProgram& graph, BatchBudget& quota) {
+  BatchScratch(const ValueProgram& graph) {
     const auto sized = [&](auto& items, std::size_t size) {
-      quota.Reserve(items, size);
-      quota.Work(size);
+      Reserve(items, size);
       items.resize(size);
     };
     sized(canonical, graph.values.size());
     sized(visit, graph.values.size());
-    quota.Reserve(pending, graph.values.size());
+    Reserve(pending, graph.values.size());
     sized(live_ops, graph.ops.size());
     sized(live_values, graph.values.size());
     sized(phi_head, graph.values.size());
@@ -121,15 +99,12 @@ struct BatchScratch {
   }
 };
 
-void Canonicalize(ValueProgram& graph, BatchScratch& scratch,
-                  BatchBudget& quota, ValueSimplifyStats& stats) {
+void Canonicalize(ValueProgram& graph, BatchScratch& scratch, ValueSimplifyStats& stats) {
   auto& aliases = scratch.canonical;
   for (std::size_t i = 0; i < aliases.size(); ++i) {
-    quota.Work();
     aliases[i] = ValueId{static_cast<std::uint32_t>(i)};
   }
   for (const auto& op : graph.ops) {
-    quota.Work();
     if (op.life != ValueLife::kLive || !std::holds_alternative<ValueCopy>(op.operation) ||
         !CanErasePureOp(op) || !op.result || op.use_count != 1) continue;
     const auto& use = graph.uses[op.first_use.value];
@@ -148,13 +123,11 @@ void Canonicalize(ValueProgram& graph, BatchScratch& scratch,
   // Functional-graph walk with path compression: each unresolved vertex is
   // entered once, including chains whose definition IDs are not topological.
   for (std::size_t i = 0; i < aliases.size(); ++i) {
-    quota.Work();
     if (scratch.visit[i] == AliasVisit::kResolved) continue;
     scratch.pending.clear();
     ValueId cursor{static_cast<std::uint32_t>(i)};
     while (scratch.visit[cursor.value] == AliasVisit::kUnseen &&
            aliases[cursor.value] != cursor) {
-      quota.Work();
       scratch.visit[cursor.value] = AliasVisit::kActive;
       scratch.pending.push_back(cursor);
       cursor = aliases[cursor.value];
@@ -163,13 +136,11 @@ void Canonicalize(ValueProgram& graph, BatchScratch& scratch,
     const auto root = aliases[cursor.value];
     scratch.visit[cursor.value] = AliasVisit::kResolved;
     for (const auto value : scratch.pending) {
-      quota.Work();
       aliases[value.value] = root;
       scratch.visit[value.value] = AliasVisit::kResolved;
     }
   }
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-    quota.Work();
     const auto& use = graph.uses[i];
     const auto* value = std::get_if<ValueId>(&use.operand);
     if (use.life != ValueLife::kLive || !value || aliases[value->value] == *value)
@@ -182,9 +153,8 @@ void Canonicalize(ValueProgram& graph, BatchScratch& scratch,
 
 // Copy canonicalization already compressed all alias paths. A single use scan
 // can now substitute primitive roots, without per-use walks or moving effects.
-void PropagateLiterals(ValueProgram& graph, BatchBudget& quota, ValueSimplifyStats& stats) {
+void PropagateLiterals(ValueProgram& graph, ValueSimplifyStats& stats) {
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-    quota.Work();
     const auto& use = graph.uses[i];
     const auto* value = std::get_if<ValueId>(&use.operand);
     if (use.life != ValueLife::kLive || !value) continue;
@@ -205,10 +175,9 @@ void PropagateLiterals(ValueProgram& graph, BatchBudget& quota, ValueSimplifySta
   }
 }
 
-void MarkLive(const ValueProgram& graph, BatchScratch& scratch, BatchBudget& quota) {
+void MarkLive(const ValueProgram& graph, BatchScratch& scratch) {
   scratch.pending.clear();
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-    quota.Work();
     const auto& use = graph.uses[i];
     const auto* phi = std::get_if<ValueId>(&use.owner);
     if (!phi || use.life != ValueLife::kLive) continue;
@@ -226,18 +195,15 @@ void MarkLive(const ValueProgram& graph, BatchScratch& scratch, BatchBudget& quo
     scratch.live_ops[id.value] = 1;
     const auto& op = graph.ops[id.value];
     for (std::uint32_t ordinal = 0; ordinal < op.use_count; ++ordinal) {
-      quota.Work();
       mark_value(graph.uses[op.first_use.value + ordinal].operand);
     }
   };
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    quota.Work();
     const auto& op = graph.ops[i];
     if (op.life == ValueLife::kLive && !CanErasePureOp(op))
       mark_op(OpId{static_cast<std::uint32_t>(i)});
   }
   for (std::size_t i = 0; i < scratch.pending.size(); ++i) {
-    quota.Work();
     const auto id = scratch.pending[i];
     const auto& value = graph.values[id.value];
     if (const auto* result = std::get_if<OpResult>(&value.origin)) {
@@ -245,7 +211,6 @@ void MarkLive(const ValueProgram& graph, BatchScratch& scratch, BatchBudget& quo
     } else if (std::holds_alternative<PhiDefinition>(value.origin)) {
       for (auto use = scratch.phi_head[id.value]; use;
            use = scratch.phi_next[use->value]) {
-        quota.Work();
         mark_value(graph.uses[use->value].operand);
       }
     }
@@ -259,19 +224,18 @@ void MarkLive(const ValueProgram& graph, BatchScratch& scratch, BatchBudget& quo
 // phi operands on every copied edge without inventing a new value.
 // Every original incoming path still executes any retained literal once. This
 // removes cross-entry diamonds without moving or duplicating property reads.
-void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyStats& stats) {
+void SpecializePureTails(ValueProgram& graph, ValueSimplifyStats& stats) {
   struct Candidate { std::optional<OpId> literal; OpId jump; };
   std::vector<std::optional<Candidate>> candidates;
   std::vector<std::optional<EdgeId>> first, next;
   std::vector<std::optional<UseId>> phi_first, phi_next;
   std::vector<bool> phi_blocks;
   const auto size = [&](auto& values, std::size_t count) {
-    quota.Reserve(values, count); quota.Work(count); values.resize(count);
+    Reserve(values, count); values.resize(count);
   };
   const auto blocks = graph.blocks.size(), edges = graph.edges.size(), uses = graph.uses.size();
   if (blocks < 2) return;  // The invocation block cannot be specialized.
   for (const auto& value : graph.values) {
-    quota.Work();
     if (value.life == ValueLife::kLive)
       if (const auto* phi = std::get_if<PhiDefinition>(&value.origin)) {
         if (phi_blocks.empty()) size(phi_blocks, blocks);
@@ -284,12 +248,12 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
     count += amount;
   };
   for (std::size_t b = 1; b < blocks; ++b) {
-    quota.Work(); const auto& block = graph.blocks[b];
+    const auto& block = graph.blocks[b];
     if ((!phi_blocks.empty() && phi_blocks[b]) || block.edge_count != 1) continue;
     std::optional<OpId> literal, jump;
     bool valid = true;
     for (std::size_t i = block.first_op.value; i < block.first_op.value + block.op_count; ++i) {
-      quota.Work(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive) continue;
       if (!literal && !jump && std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op) && op.result && op.use_count == 1 &&
           !std::holds_alternative<ValueId>(graph.uses[op.first_use.value].operand) &&
@@ -303,7 +267,7 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
     if (!valid || !jump) continue;
     const auto value = literal ? graph.ops[literal->value].result : std::nullopt;
     for (auto use = value ? graph.values[value->value].first_use : std::nullopt; use; use = graph.uses[use->value].next) {
-      quota.Work(); const auto& input = graph.uses[use->value];
+      const auto& input = graph.uses[use->value];
       if (!std::holds_alternative<ValueId>(input.owner) || !input.incoming ||
           !std::holds_alternative<EdgeId>(*input.incoming) || std::get<EdgeId>(*input.incoming) != block.first_edge) {
         valid = false; break;
@@ -320,7 +284,7 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
   size(first, blocks); size(next, edges);
   bool shared = false;
   for (std::size_t i = 0; i < edges; ++i) {
-    quota.Work(); const auto target = graph.edges[i].target.value;
+    const auto target = graph.edges[i].target.value;
     shared |= first[target].has_value() && candidates[target].has_value();
     next[i] = first[target]; first[target] = EdgeId{static_cast<std::uint32_t>(i)};
   }
@@ -329,25 +293,24 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
   // manufacture more blocks each time simplification sees a pure jump cycle.
   enum class TailState : std::uint8_t { kUnknown, kVisiting, kExit, kCycle };
   std::vector<TailState> states; std::vector<std::size_t> path;
-  size(states, blocks); quota.Reserve(path, blocks);
+  size(states, blocks); Reserve(path, blocks);
   for (std::size_t b = 1; b < blocks; ++b) {
-    quota.Work(); if (!candidates[b] || states[b] != TailState::kUnknown) continue;
+    if (!candidates[b] || states[b] != TailState::kUnknown) continue;
     auto cursor = b; path.clear();
     while (candidates[cursor] && states[cursor] == TailState::kUnknown) {
-      quota.Work(); states[cursor] = TailState::kVisiting; path.push_back(cursor);
+      states[cursor] = TailState::kVisiting; path.push_back(cursor);
       cursor = graph.edges[graph.blocks[cursor].first_edge.value].target.value;
     }
     const auto terminal = !candidates[cursor] || states[cursor] == TailState::kExit ? TailState::kExit : TailState::kCycle;
-    for (const auto item : path) { quota.Work(); states[item] = terminal; }
+    for (const auto item : path) { states[item] = terminal; }
   }
   for (std::size_t b = 1; b < blocks; ++b) {
-    quota.Work();
     if (!candidates[b]) continue;
     if (states[b] != TailState::kExit || !first[b] || !next[first[b]->value]) { candidates[b].reset(); continue; }
     if (copies == 0 && !phi_blocks.empty()) {
       size(phi_first, edges); size(phi_next, uses);
       for (std::size_t i = 0; i < uses; ++i) {
-        quota.Work(); const auto& use = graph.uses[i];
+        const auto& use = graph.uses[i];
         if (use.life != ValueLife::kLive || !std::holds_alternative<ValueId>(use.owner) || !use.incoming) continue;
         const auto* edge = std::get_if<EdgeId>(&*use.incoming);
         if (!edge) continue;
@@ -356,9 +319,9 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
     }
     const auto& block = graph.blocks[b];
     std::size_t count = 0, phi_count = 0;
-    for (auto edge = first[b]; edge; edge = next[edge->value]) { quota.Work(); ++count; }
+    for (auto edge = first[b]; edge; edge = next[edge->value]) { ++count; }
     for (auto use = phi_first.empty() ? std::nullopt : phi_first[block.first_edge.value];
-         use; use = phi_next[use->value]) { quota.Work(); ++phi_count; }
+         use; use = phi_next[use->value]) { ++phi_count; }
     const auto duplicates = count - 1;
     Require(phi_count < std::numeric_limits<std::uint32_t>::max() &&
         duplicates <= std::numeric_limits<std::uint32_t>::max() / (phi_count + 1), Error::kResourceLimit);
@@ -371,19 +334,18 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
   if (!copies) return;
   const auto grow = [&](auto& values, std::size_t count) {
     Require(count <= std::numeric_limits<std::uint32_t>::max() - values.size(), Error::kResourceLimit);
-    quota.Reserve(values, values.size() + count);
+    Reserve(values, values.size() + count);
   };
   grow(graph.blocks, copies); grow(graph.edges, copies); grow(graph.ops, extra_ops);
   grow(graph.origins, extra_ops); grow(graph.values, extra_values); grow(graph.uses, extra_uses);
   for (std::size_t b = 1; b < blocks; ++b) {
-    quota.Work(); if (!candidates[b]) continue;
+    if (!candidates[b]) continue;
     const auto candidate = *candidates[b];
     const auto original_edge = graph.blocks[b].first_edge;
     const auto original_value = candidate.literal ? graph.ops[candidate.literal->value].result : std::nullopt;
     // Keep one incoming edge on the original block, so no original block or
     // source PC becomes unreachable. Each remaining path gets a private copy.
     for (auto incoming = next[first[b]->value]; incoming; incoming = next[incoming->value]) {
-      quota.Work();
       const WorkBlockId block{static_cast<std::uint32_t>(graph.blocks.size())};
       const EdgeId edge{static_cast<std::uint32_t>(graph.edges.size())};
       const OpId op{static_cast<std::uint32_t>(graph.ops.size())};
@@ -411,7 +373,7 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
       graph.edges[incoming->value].target = block;
       for (auto use = phi_first.empty() ? std::nullopt : phi_first[original_edge.value];
            use; use = phi_next[use->value]) {
-        quota.Work(); auto copied = graph.uses[use->value];
+        auto copied = graph.uses[use->value];
         copied.incoming = IncomingKey{edge}; copied.previous.reset(); copied.next.reset();
         if (const auto* operand = std::get_if<ValueId>(&copied.operand); original_value && operand && *operand == *original_value)
           copied.operand = value;
@@ -420,16 +382,16 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
     }
   }
   // Rebuild occurrence links once after the batch, never per new phi input.
-  for (auto& value : graph.values) { quota.Work(); value.first_use.reset(); }
+  for (auto& value : graph.values) { value.first_use.reset(); }
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-    quota.Work(); auto& use = graph.uses[i]; use.previous.reset(); use.next.reset();
+    auto& use = graph.uses[i]; use.previous.reset(); use.next.reset();
     const auto* id = std::get_if<ValueId>(&use.operand);
     if (use.life != ValueLife::kLive || !id) continue;
     auto& value = graph.values[id->value]; use.next = value.first_use;
     if (use.next) graph.uses[use.next->value].previous = UseId{static_cast<std::uint32_t>(i)};
     value.first_use = UseId{static_cast<std::uint32_t>(i)};
   }
-  quota.CheckFlow(graph);
+  CheckFlow(graph);
   stats.specialized_edges = copies;
 }
 
@@ -438,7 +400,7 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
 // immutable language literals may be evaluated only when their edge is taken.
 // Effectful producers, refinements and VM sentinels cannot enter this pass.
 // Indexed edge/use batches are linear, including multiple phis on one edge.
-void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
+void RematerializePhiLiterals(ValueProgram& graph,
                               ValueSimplifyStats& stats) {
   const auto edges = graph.edges.size(), uses = graph.uses.size(),
              ops = graph.ops.size();
@@ -446,8 +408,7 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
   std::vector<std::optional<UseId>> heads, next;
   std::vector<std::optional<OpId>> producers;
   const auto size = [&](auto& a, std::size_t n) {
-    quota.Reserve(a, n);
-    quota.Work(n);
+    Reserve(a, n);
     a.resize(n);
   };
   struct Occurrence {
@@ -461,7 +422,6 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
   const auto blocks = graph.blocks.size(), values = graph.values.size();
   std::size_t count = 0, splits = 0;
   for (std::size_t i = 0; i < uses; ++i) {
-    quota.Work();
     const auto& use = graph.uses[i];
     if (use.life != ValueLife::kLive ||
         !std::holds_alternative<ValueId>(use.owner) || !use.incoming)
@@ -500,7 +460,6 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
   size(next, uses);
   std::size_t edge_occurrences = 0;
   for (std::size_t i = 0; i < uses; ++i) {
-    quota.Work();
     const auto& use = graph.uses[i];
     if (use.life != ValueLife::kLive ||
         !std::holds_alternative<ValueId>(use.owner) || !use.incoming)
@@ -512,22 +471,17 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
     ++edge_occurrences;
   }
   for (std::size_t e = 0; e < edges; ++e) {
-    quota.Work();
     bool found = false;
     for (auto u = heads[e]; u; u = next[u->value]) {
-      quota.Work();
       found |= producers[u->value].has_value();
     }
     splits += found;
   }
-  quota.Reserve(occurrences, edge_occurrences);
-  quota.Reserve(original_edges, edges);
-  quota.Work(edges);
+  Reserve(occurrences, edge_occurrences);
+  Reserve(original_edges, edges);
   original_edges.assign(graph.edges.begin(), graph.edges.end());
   for (std::size_t e = 0; e < edges; ++e) {
-    quota.Work();
     for (auto u = heads[e]; u; u = next[u->value]) {
-      quota.Work();
       const auto& use = graph.uses[u->value];
       occurrences.push_back({*u, std::get<ValueId>(use.owner),
                              std::get<ValueId>(use.operand),
@@ -537,7 +491,7 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
   const auto grow = [&](auto& a, std::size_t n) {
     Require(n <= std::numeric_limits<std::uint32_t>::max() - a.size(),
             Error::kResourceLimit);
-    quota.Reserve(a, a.size() + n);
+    Reserve(a, a.size() + n);
   };
   grow(graph.blocks, splits);
   grow(graph.edges, splits);
@@ -546,10 +500,8 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
   grow(graph.values, count);
   grow(graph.uses, count);
   for (std::size_t e = 0; e < edges; ++e) {
-    quota.Work();
     std::uint32_t n = 0;
     for (auto u = heads[e]; u; u = next[u->value]) {
-      quota.Work();
       n += producers[u->value].has_value();
     }
     if (!n) continue;
@@ -559,7 +511,6 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
     const OpId first{static_cast<std::uint32_t>(graph.ops.size())};
     std::uint32_t order = 0;
     for (auto u = heads[e]; u; u = next[u->value]) {
-      quota.Work();
       graph.uses[u->value].incoming = IncomingKey{edge};
       if (!producers[u->value]) continue;
       const auto original = *producers[u->value];
@@ -614,7 +565,6 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
     graph.edges[e].target = block;
   }
   for (std::size_t i = 0; i < ops; ++i) {
-    quota.Work();
     const auto& op = graph.ops[i];
     if (op.life == ValueLife::kLive && op.result &&
         !graph.values[op.result->value].first_use && CanErasePureOp(op)) {
@@ -640,7 +590,6 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
   };
   std::size_t verified = 0, verified_edges = 0;
   for (std::size_t e = 0; e < edges; ++e) {
-    quota.Work();
     const auto& before = original_edges[e];
     const auto& after = graph.edges[e];
     Require(before.source == after.source && before.kind == after.kind &&
@@ -669,7 +618,6 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
     ++verified_edges;
   }
   for (const auto& occurrence : occurrences) {
-    quota.Work();
     const auto& use = graph.uses[occurrence.use.value];
     Require(use.owner == std::variant<OpId, ValueId>{occurrence.owner} &&
                 use.incoming.has_value(),
@@ -722,70 +670,56 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
               graph.edges.size() == edges + splits &&
               graph.uses.size() == uses + count,
           Error::kInvalidGraph);
-  quota.CheckFlow(graph);
+  CheckFlow(graph);
   stats.specialized_edges += splits;
 }
 
 }  // namespace
 
 std::variant<ValueSimplifyStats, ValueSimplifyError> SimplifyValues(
-    ValueProgram& graph, IrRevision expected, SemanticBudget budget) {
+    ValueProgram& graph, IrRevision expected) {
   if (graph.revision != expected) return Error::kStaleRevision;
   if (!graph.phases.empty()) return Error::kUnsupportedFlow;
   try {
-    BatchBudget quota{budget};
-    quota.Admit(1, sizeof(ValueProgram));
-    quota.Admit(1, sizeof(ValueProgram));
     GraphArrays(graph, [&](const auto& items) {
       using T = typename std::decay_t<decltype(items)>::value_type;
-      quota.Admit(items.capacity(), sizeof(T));
     });
     // Admit the complete original before allocating a candidate. The verifier
     // admits its own scratch with both owners still charged.
     // Original capacities, not sizes, remain charged while both owners coexist.
-    auto candidate = Clone(graph, quota);
-    quota.CheckFlow(candidate);
-    BatchScratch scratch{candidate, quota};
+    auto candidate = Clone(graph);
+    CheckFlow(candidate);
+    BatchScratch scratch{candidate};
     ValueSimplifyStats stats{expected};
-    Canonicalize(candidate, scratch, quota, stats);
-    const auto phis = SimplifyPhis(candidate, quota.Remaining(), scratch.canonical);
+    Canonicalize(candidate, scratch, stats);
+    const auto phis = SimplifyPhis(candidate, scratch.canonical);
     if (const auto* error = std::get_if<ValueSimplifyError>(&phis)) throw *error;
     const auto& collapsed = std::get<PhiSimplifyStats>(phis);
-    quota.Work(collapsed.work);
     stats.replaced_uses += collapsed.replaced_uses;
-    PropagateLiterals(candidate, quota, stats);
-    MarkLive(candidate, scratch, quota);
+    PropagateLiterals(candidate, stats);
+    MarkLive(candidate, scratch);
     for (std::size_t i = 0; i < candidate.ops.size(); ++i) {
-      quota.Work();
       if (candidate.ops[i].life == ValueLife::kLive && !scratch.live_ops[i])
         ++stats.removed_ops;
     }
     for (std::size_t i = 0; i < candidate.values.size(); ++i) {
-      quota.Work();
       const auto& value = candidate.values[i];
       if (value.life == ValueLife::kLive && !scratch.live_values[i] &&
           std::holds_alternative<PhiDefinition>(value.origin)) ++stats.removed_phis;
     }
     // Bound each pass inside EraseUnmarkedValues, including pure-op input
     // unlinking. This is a single batch, not repeated erase-to-fixpoint scans.
-    quota.Work(candidate.ops.size());
-    quota.Work(candidate.ops.size());
-    quota.Work(candidate.values.size());
-    quota.Work(candidate.uses.size());
-    quota.Work(candidate.uses.size());
-    quota.Work(candidate.uses.size());
     Require(!EraseUnmarkedValues(candidate, scratch.live_ops, scratch.live_values),
             Error::kInvalidGraph);
-    quota.CheckFlow(candidate);
-    const auto rewritten = VerifyValueRewrite(graph, candidate, scratch.canonical, quota.Remaining());
+    CheckFlow(candidate);
+    const auto rewritten = VerifyValueRewrite(graph, candidate, scratch.canonical);
     if (const auto* error = std::get_if<ValueRewriteError>(&rewritten)) {
       if (*error == ValueRewriteError::kWorkLimit) throw Error::kWorkLimit;
       if (*error == ValueRewriteError::kResourceLimit) throw Error::kResourceLimit;
       throw Error::kInvalidGraph;
     }
-    quota.Work(std::get<ValueRewriteProof>(rewritten).work);
-    SpecializePureTails(candidate, quota, stats);
-    RematerializePhiLiterals(candidate, quota, stats);
+    SpecializePureTails(candidate, stats);
+    RematerializePhiLiterals(candidate, stats);
     if (stats.specialized_edges) {
       Require(candidate.cfg_revision.value != std::numeric_limits<std::uint64_t>::max(), Error::kRevisionLimit);
       ++candidate.cfg_revision.value;
@@ -808,20 +742,17 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> SimplifyValues(
   }
 }
 std::variant<ValueSimplifyStats, ValueSimplifyError> MaterializePhiLiterals(
-    ValueProgram& graph, IrRevision expected, SemanticBudget budget) {
+    ValueProgram& graph, IrRevision expected) {
   if (graph.revision != expected) return Error::kStaleRevision;
   if (!graph.phases.empty()) return Error::kUnsupportedFlow;
   try {
-    BatchBudget quota{budget};
-    quota.Admit(2, sizeof(ValueProgram));
     GraphArrays(graph, [&](const auto& items) {
       using T = typename std::decay_t<decltype(items)>::value_type;
-      quota.Admit(items.capacity(), sizeof(T));
     });
-    auto candidate = Clone(graph, quota);
-    quota.CheckFlow(candidate);
+    auto candidate = Clone(graph);
+    CheckFlow(candidate);
     ValueSimplifyStats stats{expected};
-    RematerializePhiLiterals(candidate, quota, stats);
+    RematerializePhiLiterals(candidate, stats);
     if (!stats.specialized_edges) return stats;
     Require(expected.value != std::numeric_limits<std::uint64_t>::max() &&
         candidate.cfg_revision.value != std::numeric_limits<std::uint64_t>::max(), Error::kRevisionLimit);

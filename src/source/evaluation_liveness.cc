@@ -95,12 +95,11 @@ bool IsArrayCursorInput(const analysis::ValueProgram& graph,
 namespace {
 template <class Observe>
 void VisitGuardRecoveryReads(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-    TreeCheckBudget& budget, const Observe& observe) {
+    const Observe& observe) {
   using namespace analysis;
   if (!plan.cells) return;
   const auto retain = [&](OpId guard) {
     if (const auto value = InitializedCellGuardInput(graph, *plan.cells, guard)) {
-      budget.Step();
       observe(std::get<OpResult>(graph.values[value->value].origin).op);
     }
   };
@@ -113,7 +112,6 @@ void VisitGuardRecoveryReads(const analysis::ValueProgram& graph, const Evaluati
     if (plan.exceptions->placements.size() != plan.phis->bundles.size())
       throw EvaluationError::kOwnership;
     for (std::size_t b = 0; b < plan.exceptions->placements.size(); ++b) {
-      budget.Step();
       const auto* stage = std::get_if<ThrowCopies>(&plan.exceptions->placements[b]);
       if (!stage) continue;
       if (stage->operation.value >= plan.operations.size()) throw EvaluationError::kOwnership;
@@ -121,7 +119,6 @@ void VisitGuardRecoveryReads(const analysis::ValueProgram& graph, const Evaluati
       const auto& bundle = plan.phis->bundles[b];
       if (bundle.first > plan.phis->projection.size() ||
           bundle.count > plan.phis->projection.size() - bundle.first) throw EvaluationError::kOwnership;
-      budget.Step(bundle.count);
       if (StagedCopyCount(*plan.exceptions, *plan.phis, b)) retain(stage->operation);
     }
   }
@@ -131,18 +128,13 @@ void VisitGuardRecoveryReads(const analysis::ValueProgram& graph, const Evaluati
   // when no language consumer uses the value. Index the sealed close entries;
   // never infer a demand from loop shape or an opcode/PC sequence.
   std::vector<std::pair<ExceptionNodeId, OpId>> phases;
-  budget.Admit(graph.phases.size(), sizeof(decltype(phases)::value_type));
   phases.reserve(graph.phases.size());
-  budget.Admit(phases.capacity() - graph.phases.size(), sizeof(decltype(phases)::value_type));
   for (const auto& phase : graph.phases) {
-    budget.Step();
     if (phase.phase == ExceptionPhase::kBefore && phase.operation)
       phases.emplace_back(phase.input, *phase.operation);
   }
-  budget.Step(phases.size() * std::bit_width(phases.size()));
   std::sort(phases.begin(), phases.end());
   for (const auto& port : plan.for_of->events.ports) {
-    budget.Step(1 + std::bit_width(phases.size()));
     if (port.pending.kind != PendingCompletionKind::kThrow) continue;
     const auto found = std::lower_bound(phases.begin(), phases.end(), port.entry.source,
         [](const auto& item, ExceptionNodeId input) { return item.first < input; });
@@ -153,7 +145,6 @@ void VisitGuardRecoveryReads(const analysis::ValueProgram& graph, const Evaluati
   // Its sealed operation ownership identifies the handler independently of
   // block count, copies, jumps or the cleanup's instruction layout.
   for (const auto& exit : graph.exceptional_exits) {
-    budget.Step();
     if (!exit.handler) continue;
     const auto instruction = graph.phases[exit.handler->entry.value].instruction;
     if (instruction.value >= graph.input.sites.size() || !graph.input.sites[instruction.value]) continue;
@@ -232,31 +223,23 @@ bool CanElideEvaluation(const analysis::ValueProgram& graph,
        std::holds_alternative<IncomingInitialization>(proof));
 }
 std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
-    const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget) {
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan) {
   using namespace analysis;
   using Error = EvaluationError;
-  auto work = budget.work;
-  const auto step = [&] {
-    if (!work) throw Error::kWorkLimit;
-    --work;
-  };
   try {
     if (plan.operations.size() != graph.ops.size())
       return Error::kOwnership;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step(); const auto& placement = plan.operations[i];
+      const auto& placement = plan.operations[i];
       if (placement.kind != EvaluationKind::kElidedPure) continue;
       const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive || !CanElideEvaluation(graph, plan, OpId{static_cast<std::uint32_t>(i)}) || placement.consumer || placement.temporary)
         return Error::kOwnership;
     }
-    TreeCheckBudget recovery({budget.bytes, work});
-    VisitGuardRecoveryReads(graph, plan, recovery, [&](OpId read) {
+    VisitGuardRecoveryReads(graph, plan, [&](OpId read) {
       if (plan.operations[read.value].kind == EvaluationKind::kElidedPure) throw Error::kOwnership;
     });
-    work -= recovery.Work();
     if (plan.for_of) for (const auto& output : plan.for_of->outputs) {
-      step();
       const auto input = ResolveEvaluationOperand(plan, ValueOperand{output.value});
       const auto* value = std::get_if<ValueId>(&input);
       const auto* producer = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
@@ -267,7 +250,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
     // retained by the phi proof; material copies keep their original read.
     for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
       const auto& use = graph.uses[i];
-      step(); if (use.life != ValueLife::kLive) continue;
+      if (use.life != ValueLife::kLive) continue;
       const auto* owner = std::get_if<OpId>(&use.owner);
       if (ArrayInitializations(plan) && owner && plan.operations[owner->value].kind == EvaluationKind::kAlias) continue;
       const auto demand = PhiInputDemand(graph, plan, UseId{i});
@@ -284,7 +267,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
           !(!GuardedPeer(plan, *owner) && plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner))))
         return Error::kOwnership;
     }
-    return budget.work - work;
+    return std::uint64_t{};
   } catch (Error error) { return error;
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit :
@@ -294,27 +277,14 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
 }
 
 std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
-    const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget) {
+    const analysis::ValueProgram& graph, EvaluationPlan& plan) {
   using namespace analysis;
   using Error = EvaluationError;
   try {
-    auto left = budget;
-    const auto step = [&] {
-      if (!left.work) throw Error::kWorkLimit;
-      --left.work;
-    };
-    const auto admit = [&](std::size_t count, std::size_t width) {
-      if (count > left.bytes / width) throw Error::kResourceLimit;
-      left.bytes -= count * width;
-    };
     if (plan.operations.size() != graph.ops.size()) return Error::kInvalidGraph;
-    admit(graph.ops.size(), sizeof(std::uint8_t));
-    admit(graph.ops.size(), sizeof(OpId));
     std::vector<std::uint8_t> retained(graph.ops.size());
     std::vector<OpId> pending;
     pending.reserve(graph.ops.size());
-    admit(retained.capacity() - graph.ops.size(), sizeof(std::uint8_t));
-    admit(pending.capacity() - graph.ops.size(), sizeof(OpId));
     const auto mark = [&](OpId id) {
       if (retained[id.value]) return;
       retained[id.value] = 1;
@@ -326,17 +296,12 @@ std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
         if (const auto* result = std::get_if<OpResult>(&graph.values[id->value].origin))
           mark(result->op);
     };
-    TreeCheckBudget recovery(left);
-    VisitGuardRecoveryReads(graph, plan, recovery, mark);
-    admit(recovery.Bytes(), 1);
-    if (recovery.Work() > left.work) throw Error::kWorkLimit;
-    left.work -= recovery.Work();
+    VisitGuardRecoveryReads(graph, plan, mark);
     // Classical backwards mark from observable roots, O(ops + uses). An
     // identity input demands its retained value, not a VM snapshot copy.
     // Discharged guards do not observe their operand. Never drop a getter,
     // coercion, call, throw, environment mutation or control event.
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step();
       if (graph.ops[i].life == ValueLife::kLive &&
           !(!GuardedPeer(plan, OpId{static_cast<std::uint32_t>(i)}) && plan.cells &&
             IsInitializedCellGuard(graph, *plan.cells, OpId{static_cast<std::uint32_t>(i)})) &&
@@ -344,24 +309,21 @@ std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
         mark({static_cast<std::uint32_t>(i)});
     }
     for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
-      step(); const auto& use = graph.uses[i];
+      const auto& use = graph.uses[i];
       if (use.life != ValueLife::kLive || !std::holds_alternative<ValueId>(use.owner)) continue;
       if (const auto demand = PhiInputDemand(graph, plan, UseId{i})) operand(*demand);
     }
     if (plan.for_of) for (const auto& output : plan.for_of->outputs) {
-      step(); operand(ValueOperand{output.value});
+      operand(ValueOperand{output.value});
     }
     for (std::size_t next = 0; next < pending.size(); ++next) {
-      step();
       const auto& op = graph.ops[pending[next].value];
       for (std::uint32_t i = 0; i < op.use_count; ++i) {
-        step();
         const auto& use = graph.uses[op.first_use.value + i];
         if (!IsArrayCursorInput(graph, plan, use)) operand(use.operand);
       }
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step();
       const OpId id{static_cast<std::uint32_t>(i)};
       // A verified native event keeps its placement through the later
       // evaluation census. Classifying it as dead here would hide its
@@ -372,7 +334,7 @@ std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
           CanElideEvaluation(graph, plan, id))
         plan.operations[i].kind = EvaluationKind::kElidedPure;
     }
-    return EvaluationLivenessCost{budget.bytes - left.bytes, budget.work - left.work};
+    return EvaluationLivenessCost{};
   } catch (Error error) { return error;
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit :

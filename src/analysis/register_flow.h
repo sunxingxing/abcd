@@ -91,13 +91,13 @@ class RegisterFlow {
     if (normal_) return normal_->blocks[block].successors[ordinal].target;
     return {phases_ ? phases_->nodes[block].successors[ordinal].target.value : events_[block].next[ordinal]};
   }
-  DominatorResult Dominators(BlockId entry, IdfBudget budget) const {
-    if (normal_) return BuildNormalDominators(*normal_, entry, {budget.bytes});
-    return phases_ ? BuildExceptionDominators(*phases_, entry, {budget.bytes}) : RawDominators(entry, budget);
+  DominatorResult Dominators(BlockId entry) const {
+    if (normal_) return BuildNormalDominators(*normal_, entry);
+    return phases_ ? BuildExceptionDominators(*phases_, entry) : RawDominators(entry);
   }
 
  private:
-  DominatorResult RawDominators(BlockId, IdfBudget) const;
+  DominatorResult RawDominators(BlockId) const;
   const NormalFlow* normal_ = nullptr;
   const ExceptionFlow* phases_ = nullptr;
   std::span<const std::uint32_t> site_offsets_;

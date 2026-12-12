@@ -19,7 +19,7 @@ std::variant<CreationTreeContext, CreationContextFailure> CreationTreeContext::R
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites& sites,
-    analysis::FunctionSiteId site, RouteInputIdentity identity, analysis::SemanticBudget budget,
+    analysis::FunctionSiteId site, RouteInputIdentity identity,
     CreationContextMode mode) {
   try {
     Require(abc::HasPinnedRuntimeSemantics(header.profile), Error::kProfile);
@@ -57,14 +57,14 @@ std::variant<CreationTreeContext, CreationContextFailure> CreationTreeContext::R
     }
     std::optional<ConcurrentMetadata> concurrent;
     if (occurrence->resolved.attributes.kind == abc::FunctionKind::kConcurrent) {
-      auto read=ReadConcurrentCreation(file,header,index,method,*occurrence,site,budget);
+      auto read=ReadConcurrentCreation(file,header,index,method,*occurrence,site);
       if(const auto* failure=std::get_if<ConcurrentFailure>(&read)) {
         const auto kind=failure->kind==ConcurrentError::kResourceLimit?Error::kResourceLimit:
             failure->kind==ConcurrentError::kWorkLimit?Error::kWorkLimit:Error::kKind;
         return CreationContextFailure{kind,*failure};
       }
       concurrent.emplace(std::get<ConcurrentMetadata>(std::move(read)));
-      if (const auto failure = CompleteConcurrentMetadata(file, header, method, identity.contract, *concurrent, budget)) {
+      if (const auto failure = CompleteConcurrentMetadata(file, header, method, identity.contract, *concurrent)) {
         const auto kind = failure->kind == ConcurrentError::kResourceLimit ? Error::kResourceLimit :
             failure->kind == ConcurrentError::kWorkLimit ? Error::kWorkLimit : Error::kKind;
         return CreationContextFailure{kind, *failure};
@@ -123,16 +123,9 @@ std::variant<CreationTreeContext, CreationContextFailure> CreationTreeContext::R
     }
     const auto name = RuntimeName(method);
     Require(name.has_value(), Error::kName);
-    Require(method.name.size() < budget.work, Error::kWorkLimit);
-    Require(sizeof(CreationTreeContext) <= budget.bytes, Error::kResourceLimit);
-    auto bytes = budget.bytes - sizeof(CreationTreeContext);
-    if(concurrent){Require(concurrent->allocated_bytes<=bytes,Error::kResourceLimit);bytes-=concurrent->allocated_bytes;Require(concurrent->work<=budget.work,Error::kWorkLimit);budget.work-=concurrent->work;}
-    Require(name->size() < bytes / sizeof(char16_t), Error::kResourceLimit);
     CreationTreeContext result;
     result.name_.assign(name->begin(), name->end());
-    Require(result.name_.capacity() < bytes / sizeof(char16_t), Error::kResourceLimit);
-    bytes -= (result.name_.capacity() + 1) * sizeof(char16_t);
-    const auto call = abc::ReadCallType(file, header, index, method.annotations, {bytes});
+    const auto call = abc::ReadCallType(file, header, index, method.annotations);
     if (const auto* error = std::get_if<abc::MetadataError>(&call)) return CreationContextFailure{*error};
     const auto frame = abc::BuildFrameLayout(method.code->registers, method.code->arguments,
         abc::DecodeCallFlags(std::get<abc::CallType>(call).value));
@@ -141,7 +134,7 @@ std::variant<CreationTreeContext, CreationContextFailure> CreationTreeContext::R
     Require(result.frame_.parameters >= creation.length.value, Error::kSignature);
     if (file.CheckReadConsistency()) return CreationContextFailure{abc::MetadataError::kFileChanged};
     result.identity_ = identity; result.site_ = *occurrence;
-    result.callable_ = callable; result.work_ = method.name.size() + 1 + (concurrent?concurrent->work:0);
+    result.callable_ = callable;
     result.concurrent_=std::move(concurrent);
     return result;
   } catch (const CreationContextFailure& failure) { return failure;

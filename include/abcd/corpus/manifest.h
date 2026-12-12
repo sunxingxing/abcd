@@ -17,7 +17,6 @@
 namespace abcd::corpus {
 
 inline constexpr std::uint32_t kManifestSchema = 1;
-// Bounded DOM input and entry counts leave room within the 1G process budget.
 inline constexpr std::size_t kMaxManifestBytes = 8 * 1024 * 1024;
 inline constexpr std::size_t kMaxManifestEntries = 10000;
 

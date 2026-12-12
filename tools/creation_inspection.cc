@@ -27,16 +27,12 @@ const char* Category(analysis::MethodCaptureError) { return "method_capture"; }
 CreationCounts& CreationCounts::operator+=(const CreationCounts& other) {
   method_capture_results += other.method_capture_results;
   method_capture_failures += other.method_capture_failures;
-  method_capture_peak_bytes =
-      std::max(method_capture_peak_bytes, other.method_capture_peak_bytes);
   for (const auto& [error, count] : other.capture_obstacles)
     capture_obstacles[error] += count;
   capture_summary_methods += other.capture_summary_methods;
   capture_summary_failures += other.capture_summary_failures;
   capture_unique_slots += other.capture_unique_slots;
   capture_access_sites += other.capture_access_sites;
-  capture_summary_peak_bytes =
-      std::max(capture_summary_peak_bytes, other.capture_summary_peak_bytes);
   methods += other.methods;
   rejected_methods += other.rejected_methods;
   sites += other.sites;
@@ -85,8 +81,6 @@ void InspectCreations(const corpus::AbcFile& file, const abc::Header& header,
       ++counts->capture_summary_methods;
       counts->capture_unique_slots += summary.Uses().size();
       counts->capture_access_sites += summary.Sites();
-      counts->capture_summary_peak_bytes =
-          std::max(counts->capture_summary_peak_bytes, summary.PeakBytes());
     }
   }
   for (std::size_t i = 0; i < body.instructions.size(); ++i) {
@@ -151,9 +145,6 @@ void InspectCreations(const corpus::AbcFile& file, const abc::Header& header,
     ++counts->capture_obstacles[*error];
   } else {
     ++counts->method_capture_results;
-    counts->method_capture_peak_bytes = std::max(
-        counts->method_capture_peak_bytes,
-        std::get<analysis::MethodCaptures>(retained).PeakBytes());
   }
 }
 
@@ -182,13 +173,11 @@ nlohmann::json SerializeCounts(const CreationCounts& counts) {
         {{"opcode", static_cast<std::uint16_t>(opcode)}, {"count", count}});
   return {{"method_capture_results", counts.method_capture_results},
           {"method_capture_failures", counts.method_capture_failures},
-          {"method_capture_peak_bytes", counts.method_capture_peak_bytes},
           {"method_capture_obstacles", std::move(capture_obstacles)},
           {"capture_summary_methods", counts.capture_summary_methods},
           {"capture_summary_failures", counts.capture_summary_failures},
           {"capture_unique_slots", counts.capture_unique_slots},
           {"capture_access_sites", counts.capture_access_sites},
-          {"capture_summary_peak_bytes", counts.capture_summary_peak_bytes},
           {"creation_methods", counts.methods},
           {"creation_rejected_methods", counts.rejected_methods},
           {"creation_sites", counts.sites},

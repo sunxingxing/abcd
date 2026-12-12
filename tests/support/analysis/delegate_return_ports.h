@@ -39,9 +39,8 @@ inline void PrintDelegateReturnPorts(const char* path) {
     const auto& sites = body.instructions;
     ExceptionDispatch dispatch;
     const auto flow = std::get<ExceptionFlow>(
-        BuildCaptureFlow(body, header.profile, frame.registers, {}, &frame, &dispatch));
-    IdfQuota quota{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+        BuildCaptureFlow(body, header.profile, frame.registers, &frame, &dispatch));
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
     const auto created = std::ranges::find_if(sites, [](const auto& site) {
       return site.decoded.opcode == Opcode::kCREATEASYNCGENERATOROBJ_V8;
     });
@@ -54,7 +53,7 @@ inline void PrintDelegateReturnPorts(const char* path) {
       const auto begin = next;
       next = std::find_if(begin + 1, sites.end(), acquire);
       const auto proof = source::ProveGeneratorDelegateFlow(body, begin - sites.begin(), next - sites.begin(),
-          state, frame, names, flow, dispatch, ssa, constants, SemanticBudget{}.bytes,
+          state, frame, names, flow, dispatch, ssa, constants,
           YieldExecution::kAsynchronous);
       const auto* open = std::get_if<source::DelegateOpenReturns>(&proof);
       if (!open) continue;
@@ -94,7 +93,7 @@ inline void PrintDelegateReturnPorts(const char* path) {
               if (predecessor.successors[successor].target != target) continue;
               const auto checked = source::ProveDelegateReturnTail(body, begin - sites.begin(),
                   finish - sites.begin(), state, frame, names, flow, dispatch, ssa, constants,
-                  *found, {{n}, successor}, SemanticBudget{}.bytes);
+                  *found, {{n}, successor});
               if (const auto* proof = std::get_if<source::DelegateReturnTail>(&checked)) {
                 const auto start = method.code->instruction_offset.value;
                 tail = {{"settlement", start + proof->settlement.value},
@@ -108,7 +107,7 @@ inline void PrintDelegateReturnPorts(const char* path) {
             {"pending_await", found->pending_await}, {"uses", uses}, {"tail", tail}};
       };
       const auto cleanup = source::ProveDelegateCleanup(body, frame, names, flow, dispatch, ssa, constants,
-          *open, body.handlers.back().offset, ExternalExceptionPolicy::kNoHoleV1, SemanticBudget{}.bytes);
+          *open, body.handlers.back().offset, ExternalExceptionPolicy::kNoHoleV1);
       auto comparisons = nlohmann::json::array();
       bool normalized_close = false;
       if (const auto* proved = std::get_if<source::DelegateCleanup>(&cleanup)) {
@@ -118,7 +117,7 @@ inline void PrintDelegateReturnPorts(const char* path) {
             comparisons.push_back(method.code->instruction_offset.value + raw.offset.value);
         }
         const auto normalized = source::NormalizeGenerator(body, frame, header.profile,
-            source::ResourceFailureScope::kExcluded, SemanticBudget{}.bytes, &names,
+            source::ResourceFailureScope::kExcluded, &names,
             source::GeneratorExecution::kAsynchronous, source::GeneratorEntry::kNativeFormals,
             ExternalExceptionPolicy::kNoHoleV1);
         if (const auto* result = std::get_if<source::GeneratorBody>(&normalized))

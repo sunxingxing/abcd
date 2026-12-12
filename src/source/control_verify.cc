@@ -31,8 +31,8 @@ using Targets = std::array<std::optional<ControlId>, analysis::kMaxNormalSuccess
 class ControlCheck {
  public:
   ControlCheck(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
-      const ControlPlan& plan, ControlQuota& quota)
-      : graph_(graph), entries_(entries), plan_(plan), quota_(quota) {}
+      const ControlPlan& plan)
+      : graph_(graph), entries_(entries), plan_(plan) {}
   void Run() {
     Index();
     Require(!entries_.empty(), Error::kInvalidGraph);
@@ -48,11 +48,9 @@ class ControlCheck {
     }
     std::size_t covered = 0;
     while (pending_ != 0) {
-      quota_.Work();
       const auto task = tasks_[--pending_];
       std::optional<ControlId> cursor = task.first;
       while (cursor) {
-        quota_.Work();
         const auto id = *cursor;
         if (task.retain_stop && task.stop == id) break;
         Require(id.value < plan_.nodes.size() && !visited_[id.value] && task.stop != id, Error::kCrossEntry);
@@ -84,7 +82,7 @@ class ControlCheck {
             auto part = id;
             bool selected_taken = node.arms->taken.has_value();
             while (true) {
-              quota_.Work(); const auto& condition = plan_.nodes[part.value];
+              const auto& condition = plan_.nodes[part.value];
               Require(part.value < graph_.NodeCount() && Degree(part) == analysis::kMaxNormalSuccessors &&
                   std::holds_alternative<std::monostate>(condition.synthetic) && condition.arms &&
                   (selected_taken ? condition.arms->taken : condition.arms->fallthrough) == shared &&
@@ -126,7 +124,6 @@ class ControlCheck {
               } else {
                 Require(condition.decision->prefix == DecisionPrefix::kLinear, Error::kInvalidGraph);
                 while (next != predicate) {
-                  quota_.Work();
                   Require(next.value < graph_.NodeCount() && !visited_[next.value] &&
                       indegree_[next.value] == 1, Error::kCrossEntry);
                   const auto& linear = plan_.nodes[next.value];
@@ -145,7 +142,6 @@ class ControlCheck {
             Push({shared, join, task.scope}); cursor = node.next; continue;
           }
           for (std::uint8_t e = 0; e < degree; ++e) {
-            quota_.Work();
             const auto child = e == 0 ? node.arms->taken : node.arms->fallthrough;
             if (child) {
               Require(child->value < plan_.nodes.size() && child != join, Error::kCrossEntry);
@@ -173,14 +169,11 @@ class ControlCheck {
     }
     Require(covered == plan_.nodes.size(), Error::kUncoveredBlock);
     for (std::size_t i = 0; i < targets_.size(); ++i) {
-      quota_.Work();
       for (const auto target : targets_[i]) {
-        quota_.Work();
         if (target) Require(scopes_[i] == scopes_[target->value], Error::kCrossEntry);
       }
     }
     for (std::size_t i = 0; i < plan_.loops.size(); ++i) {
-      quota_.Work();
       Require(!loop_entries_[i].conditional || loop_entries_[i].incoming == 1, Error::kCrossEntry);
       Require(entered_[i] && continued_[i] && (exited_[i] != 0) == plan_.loops[i].exit.has_value(), Error::kInvalidGraph);
     }
@@ -198,27 +191,26 @@ class ControlCheck {
         plan_.loops.size() <= plan_.nodes.size() - blocks &&
         plan_.nodes.size() - blocks - plan_.loops.size() <= graph_.ArcCount() + plan_.loops.size() &&
         plan_.edges.size() == graph_.ArcCount() && plan_.entry.value < plan_.nodes.size(), Error::kInvalidGraph);
-    quota_.Size(visited_, plan_.nodes.size());
-    quota_.Size(scopes_, plan_.nodes.size());
-    quota_.Size(targets_, plan_.nodes.size());
-    quota_.Size(tasks_, plan_.nodes.size());
-    quota_.Size(entered_, plan_.loops.size());
-    quota_.Size(loop_entries_, plan_.loops.size());
-    quota_.Size(continued_, plan_.loops.size());
-    quota_.Size(exited_, plan_.loops.size());
-    quota_.Size(headers_, blocks);
-    quota_.Size(indegree_, blocks);
-    quota_.Size(terminations_, blocks);
+    visited_.resize(plan_.nodes.size());
+    scopes_.resize(plan_.nodes.size());
+    targets_.resize(plan_.nodes.size());
+    tasks_.resize(plan_.nodes.size());
+    entered_.resize(plan_.loops.size());
+    loop_entries_.resize(plan_.loops.size());
+    continued_.resize(plan_.loops.size());
+    exited_.resize(plan_.loops.size());
+    headers_.resize(blocks);
+    indegree_.resize(blocks);
+    terminations_.resize(blocks);
     std::size_t next_edge = 0;
     for (std::size_t b = 0; b < blocks; ++b) {
-      quota_.Work();
       const auto& block = graph_.Node({static_cast<std::uint32_t>(b)});
       terminations_[b] = block.termination;
       if (graph_.Kind() == ControlViewKind::kNormal) {
         terminations_[b] = ControlTermination::kNormal;
         const auto ops = graph_.Operations({static_cast<std::uint32_t>(b)});
         for (auto i = ops.size(); i-- > 0;) {
-          quota_.Work(); const auto& op = ops[i];
+          const auto& op = ops[i];
           if (op.life != analysis::ValueLife::kLive) continue;
           if (std::holds_alternative<analysis::ValueReturn>(op.operation) ||
               std::holds_alternative<analysis::ValueThrow>(op.operation))
@@ -231,7 +223,6 @@ class ControlCheck {
           block.first_arc.value == next_edge && block.arc_count <= analysis::kMaxNormalSuccessors &&
           block.arc_count <= graph_.ArcCount() - next_edge, Error::kInvalidGraph);
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
-        quota_.Work();
         const auto& edge = graph_.Arc({static_cast<std::uint32_t>(next_edge++)});
         Require(edge.source.value == b && edge.successor == e && edge.target.value < blocks &&
             (edge.kind == analysis::FlowEdgeKind::kTaken || edge.kind == analysis::FlowEdgeKind::kFallthrough), Error::kInvalidGraph);
@@ -242,7 +233,6 @@ class ControlCheck {
     }
     Require(next_edge == graph_.ArcCount(), Error::kInvalidGraph);
     for (std::size_t i = 0; i < plan_.loops.size(); ++i) {
-      quota_.Work();
       const auto& loop = plan_.loops[i];
       Require(loop.header.value < blocks && !headers_[loop.header.value] &&
           loop.body.value == loop.header.value && loop.wrapper.value == blocks + i &&
@@ -252,7 +242,6 @@ class ControlCheck {
     }
     IndexLoopParents();
     for (std::size_t i = blocks; i < plan_.nodes.size(); ++i) {
-      quota_.Work();
       const auto& node = plan_.nodes[i];
       Require(!node.decision, Error::kInvalidGraph);
       Require((i < blocks + plan_.loops.size()) ==
@@ -282,22 +271,22 @@ class ControlCheck {
     Require(count <= std::numeric_limits<std::size_t>::max() / kVisitEvents, Error::kResourceLimit);
     std::vector<std::optional<LoopId>> heads, siblings;
     std::vector<LoopVisit> pending;
-    quota_.Size(heads, count + 1); quota_.Size(siblings, count);
-    quota_.Size(loop_ranges_, count); quota_.Size(pending, count * kVisitEvents);
+    heads.resize(count + 1); siblings.resize(count);
+    loop_ranges_.resize(count); pending.resize(count * kVisitEvents);
     for (std::size_t i = 0; i < count; ++i) {
-      quota_.Work(); const auto parent = plan_.loops[i].parent;
+      const auto parent = plan_.loops[i].parent;
       const auto at = parent ? parent->value : count;
       siblings[i] = heads[at]; heads[at] = LoopId{static_cast<std::uint32_t>(i)};
     }
     std::size_t size = 0, clock = 0;
     for (auto root = heads[count]; root; root = siblings[root->value]) pending[size++] = {*root, false};
     while (size) {
-      quota_.Work(); const auto visit = pending[--size];
+      const auto visit = pending[--size];
       auto& range = loop_ranges_[visit.loop.value];
       if (visit.leave) { range.end = clock; continue; }
       range.begin = clock++; pending[size++] = {visit.loop, true};
       for (auto child = heads[visit.loop.value]; child; child = siblings[child->value]) {
-        quota_.Work(); Require(size < pending.size(), Error::kResourceLimit);
+        Require(size < pending.size(), Error::kResourceLimit);
         pending[size++] = {*child, false};
       }
     }
@@ -360,7 +349,6 @@ class ControlCheck {
   std::vector<std::uint32_t> indegree_;
   std::vector<LoopEntries> loop_entries_;
   std::vector<ControlTermination> terminations_;
-  ControlQuota& quota_;
   std::vector<std::uint8_t> visited_, entered_, continued_, exited_;
   std::vector<std::optional<LoopId>> scopes_, headers_;
   std::vector<Targets> targets_;
@@ -371,38 +359,35 @@ class ControlCheck {
 }  // namespace
 
 void VerifyControlRegions(ControlGraphView graph, std::span<const ControlNodeId> entries,
-    const ControlPlan& plan, ControlQuota& quota) {
+    const ControlPlan& plan) {
   std::vector<ScopedControlEntry> scoped;
-  quota.Size(scoped, entries.size());
+  scoped.resize(entries.size());
   for (std::size_t i = 0; i < entries.size(); ++i) scoped[i] = {entries[i], {}};
-  VerifyControlRegions(graph, scoped, plan, quota);
+  VerifyControlRegions(graph, scoped, plan);
 }
 void VerifyControlRegions(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
-    const ControlPlan& plan, ControlQuota& quota) {
-  quota.Admit(1, sizeof(ControlCheck));
-  ControlCheck(graph, entries, plan, quota).Run();
+    const ControlPlan& plan) {
+  ControlCheck(graph, entries, plan).Run();
 }
 
 std::variant<std::uint64_t, ControlError> VerifyControlPlan(
-    const analysis::ValueProgram& graph, const ControlPlan& plan, analysis::SemanticBudget budget) {
+    const analysis::ValueProgram& graph, const ControlPlan& plan) {
   if (ScopedNormalPlans::Matches(graph, plan)) {
-    if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
   }
   const MethodPerformanceScope performance(MethodPhase::kControlValidation);
   try {
     Require(graph.phases.empty() && plan.view == ControlViewKind::kNormal, Error::kInvalidGraph);
-    ControlQuota quota(budget);
     constexpr ControlNodeId root{0};
     if (plan.forward_regions) {
-      if(plan.loops.empty())VerifyForwardControl(graph, plan, quota);
-      else VerifyLoopForwardControl(graph,plan,quota);
+      if(plan.loops.empty())VerifyForwardControl(graph, plan);
+      else VerifyLoopForwardControl(graph,plan);
     }
-    else if (plan.switches) VerifySwitchControl(graph, plan, quota);
+    else if (plan.switches) VerifySwitchControl(graph, plan);
     else if (plan.forwarding.empty())
-      VerifyControlRegions(ControlGraphView{graph}, {&root, 1}, plan, quota);
-    else VerifyForwardingControl(graph, plan, quota);
-    return budget.work - quota.RemainingWork();
+      VerifyControlRegions(ControlGraphView{graph}, {&root, 1}, plan);
+    else VerifyForwardingControl(graph, plan);
+    return std::uint64_t{};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

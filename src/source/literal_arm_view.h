@@ -27,7 +27,7 @@ using LiteralArmResult = std::variant<LiteralArmView, LiteralArmError>;
 // no foreign operation. No per-construction whole-CFG traversal.
 class LiteralArmIndex {
  public:
-  LiteralArmIndex(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
+  LiteralArmIndex(const analysis::ValueProgram&, const EvaluationPlan&);
   LiteralArmIndex(const LiteralArmIndex&) = delete;
   LiteralArmIndex& operator=(const LiteralArmIndex&) = delete;
   LiteralArmIndex(LiteralArmIndex&&) = delete;
@@ -37,7 +37,6 @@ class LiteralArmIndex {
  private:
   const analysis::ValueProgram& graph_;
   const EvaluationPlan& plan_;
-  TreeCheckBudget& budget_;
   LiteralEventView view_;
   EvaluationFlowOrder availability_;
   std::vector<std::size_t> counts_, prefix_, first_, cursor_;
@@ -47,16 +46,13 @@ class LiteralArmIndex {
   std::vector<std::optional<analysis::UseId>> external_;
   std::vector<std::uint8_t> escaped_;
   std::vector<std::optional<LiteralArmResult>> cached_;
-  std::optional<PhaseBudget> phase_budget_;
   std::optional<PhaseCorridors> phases_;
-  std::uint64_t accounted_work_ = 0;
   LiteralArmResult Derive(analysis::OpId, analysis::EdgeId, analysis::UseId);
 };
 // Certify private construction occurrences on their original phi edges,
 // independently of the eventual consumer of the merged value.
 // Returns certified original phi occurrences; no names or placements allocated.
 [[nodiscard]] std::vector<std::optional<analysis::UseId>>
-IndexLiteralArmInputs(const analysis::ValueProgram&, const EvaluationPlan&,
-                         TreeCheckBudget&);
+IndexLiteralArmInputs(const analysis::ValueProgram&, const EvaluationPlan&);
 }  // namespace abcd::source
 #endif

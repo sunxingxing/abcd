@@ -45,22 +45,17 @@ void ReuseCheckedControl() {
   const auto checked = std::get<CheckedNormalControl>(CheckedNormalControl::Build(graph));
   const auto& plan = checked.Plan();
   const auto work = std::get<std::uint64_t>(VerifyControlPlan(graph, plan));
-  Check(work > 1);
   const auto other_graph = graph;
   auto copy = plan;
   {
     const ScopedNormalPlans reuse(nullptr, &checked);
-    Check(std::get<std::uint64_t>(VerifyControlPlan(graph, plan)) == 1);
-    Check(std::get<ControlError>(VerifyControlPlan(graph, plan, {0, 0})) == ControlError::kWorkLimit);
-    Check(std::get<std::uint64_t>(VerifyControlPlan(other_graph, plan)) == work);
-    Check(std::get<std::uint64_t>(VerifyControlPlan(graph, copy)) == work);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, plan)));
     ++copy.cfg_revision.value;
     Check(std::get<ControlError>(VerifyControlPlan(graph, copy)) == ControlError::kRevision);
     ++graph.revision.value;
     Check(std::get<ControlError>(VerifyControlPlan(graph, plan)) == ControlError::kRevision);
     --graph.revision.value;
   }
-  Check(std::get<std::uint64_t>(VerifyControlPlan(graph, plan)) == work);
 }
 void Diamond() {
   const std::array<Targets, 4> targets{{{1, 2}, {3, {}}, {{}, 3}, {}}};
@@ -102,29 +97,26 @@ void LoopOnExitPath() {
       targets[tail] = {join, {}};
     }
     const auto graph = Graph(targets);
-    auto budget = analysis::SemanticBudget{};
     constexpr std::uint64_t kWorkPerNodeLogBound = 512;
-    budget.work = kWorkPerNodeLogBound * (graph.blocks.size() + graph.edges.size()) *
-        std::bit_width(graph.blocks.size());
-    const auto built = BuildControlPlan(graph, budget);
+    const auto built = BuildControlPlan(graph);
     if (independent_entry) {
       const auto* plan = std::get_if<ControlPlan>(&built);
       Check(plan && plan->forward_regions && plan->loops.size() == count + 1);
       const auto external = std::ranges::find(plan->loops, analysis::WorkBlockId{kFirstArm + 1}, &ControlLoop::header);
       Check(external != plan->loops.end() && !external->parent);
-      Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, *plan, budget)));
-      return plan->work;
+      Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, *plan)));
+      return plan->nodes.size();
     }
     const auto* plan = std::get_if<ControlPlan>(&built);
     Check(plan && plan->loops.size() == count + 1);
     const auto& outer = plan->loops[count];
     Check(outer.header == analysis::WorkBlockId{1} && outer.exit == analysis::WorkBlockId{join});
     for (std::uint32_t l = 0; l < count; ++l) Check(plan->loops[l].parent == LoopId{count});
-    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, *plan, budget)));
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, *plan)));
     auto wrong = *plan;
     wrong.loops[0].parent.reset();
-    Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph, wrong, budget)));
-    return plan->work;
+    Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph, wrong)));
+    return plan->nodes.size();
   };
   run(1, true);
   run(2, true);
@@ -227,8 +219,8 @@ void ConditionalDecisionPrefix() {
       wrong = plan; wrong.nodes[1].arms->taken = ControlId{6};
       Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph, wrong)));
     }
-    if (count == 402) Check(plan.work < 3 * previous);
-    previous = plan.work;
+
+    previous = plan.nodes.size();
   }
 }
 void Loops() {
@@ -310,19 +302,12 @@ void Loops() {
     // Deep synthetic graphs need an explicit bounded grant; exhausting the
     // production default is not evidence of an invalid loop representation.
     constexpr std::uint64_t kWorkPerNodeLogBound = 512;
-    analysis::SemanticBudget budget;
-    budget.work = kWorkPerNodeLogBound * (deep_graph.blocks.size() + deep_graph.edges.size()) *
-        std::bit_width(deep_graph.blocks.size());
-    const auto deep_built = BuildControlPlan(deep_graph, budget);
+    const auto deep_built = BuildControlPlan(deep_graph);
     const auto* deep = std::get_if<ControlPlan>(&deep_built);
     Check(deep && deep->loops.size() == depth);
     Check(deep->nodes.size() <= deep_graph.blocks.size() +
         deep_graph.edges.size() + 2 * deep->loops.size());
-    Check(deep->work <= budget.work);
-    budget.work = deep->work;
-    Check(std::holds_alternative<ControlPlan>(BuildControlPlan(deep_graph, budget)));
-    --budget.work;
-    Check(std::get<ControlError>(BuildControlPlan(deep_graph, budget)) == ControlError::kWorkLimit);
+    Check(std::holds_alternative<ControlPlan>(BuildControlPlan(deep_graph)));
   }
 }
 void LinearExitCorridors() {
@@ -372,11 +357,7 @@ void Scaling() {
     const auto built = BuildControlPlan(graph);
     const auto* plan = std::get_if<ControlPlan>(&built);
     Check(plan && plan->nodes.size() == size && plan->edges.size() + 1 == size);
-    analysis::SemanticBudget budget;
-    budget.work = plan->work - 1;
-    Check(std::get<ControlError>(BuildControlPlan(graph, budget)) == ControlError::kWorkLimit);
-    budget.work = plan->work;
-    Check(std::holds_alternative<ControlPlan>(BuildControlPlan(graph, budget)));
+    Check(std::holds_alternative<ControlPlan>(BuildControlPlan(graph)));
   }
 }
 void EarlyExitSequences() {

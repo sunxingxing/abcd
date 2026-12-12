@@ -54,8 +54,8 @@ struct LeaveName { std::size_t candidate; };
 using Task = std::variant<EnterTree, Expression, EnterClass, LeaveName>;
 class NamePlan {
  public:
-  NamePlan(const GlobalScope* scope, analysis::SemanticBudget budget, Ownership ownership, std::span<const SourceVariables> prepared)
-      : scope_(scope), budget_(budget), ownership_(ownership), supplied_(prepared) {}
+  NamePlan(const GlobalScope* scope, Ownership ownership, std::span<const SourceVariables> prepared)
+      : scope_(scope), ownership_(ownership), supplied_(prepared) {}
   ClassNames Run(const ConstructedFamily* family, const ClassTree* root_class, const FunctionTree* raw = nullptr) {
     if (family) AddFamily(*family);
     else if (raw) Grow(trees_, TreeView{raw});
@@ -67,7 +67,6 @@ class NamePlan {
       needs_private_generator_ |= tree->generator_invocation_end && !IsGeneratorCallable(tree->callable);
       needs_concurrent_imports_ |= tree->concurrent && !tree->concurrent->Requests().empty();
       for (const auto& node : tree->expressions) {
-        budget_.Step();
         if (const auto* created = std::get_if<ClassExpr>(&node.expression)) {
           RequireTree(created->definition != nullptr, Error::kBinding);
           AddClass(*created->definition);
@@ -79,14 +78,12 @@ class NamePlan {
     class_count_ = candidates_.size();
     if (ownership_ == Ownership::kPrinted) {
       for (auto& view : trees_) {
-        budget_.Step();
         const auto& tree = *view.tree;
         const bool sendable = tree.sendable && !tree.sendable->literal;
         if ((!view.nested_function && !sendable) || !tree.inferred_name || tree.self ||
             tree.invocation != InvocationForm::kDeclared || !AllowsNamedSelf(tree.callable)) continue;
         RequireTree(tree.inferred_name->value < tree.names.size(), Error::kName);
         const auto& name = tree.names[tree.inferred_name->value];
-        budget_.Step(name.size());
         if (!IsSourceIdentifier(name)) continue;
         view.function_candidate = candidates_.size();
         Grow(candidates_, Candidate{nullptr, &tree});
@@ -96,27 +93,26 @@ class NamePlan {
       ClassNames result;
       result.scope = scope_;
       for (const auto& plan : supplied_) {
-        budget_.Step();
         needs_array_discards_ |= plan.array_patterns.needs_discard_bindings;
       }
       if (needs_array_discards_ || needs_private_generator_) AssignPrivateNames(result);
       AssignConcurrentImports(result);
-      result.allocated_bytes = budget_.Bytes(); result.work = budget_.Work();
+
       return result;
     }
     if (ownership_ == Ownership::kPrinted) {
       // Borrow the printing owner's immutable projection. Nested class bodies
       // not in that preparation use the same coordinator and remain owned here;
       // never recompute a supplied plan or replay a subtree per candidate.
-      budget_.Array(projections_, trees_.size());
+      projections_.resize(trees_.size());
       std::size_t missing = 0;
       std::vector<const SourceVariables*> supplied;
-      budget_.Array(supplied, supplied_.size());
-      for (std::size_t i=0;i<supplied_.size();++i) { budget_.Step(); supplied[i]=&supplied_[i]; }
-      const auto less=[&](const FunctionTree* a,const FunctionTree* b){budget_.Step();return std::less<const FunctionTree*>{}(a,b);};
+      supplied.resize(supplied_.size());
+      for (std::size_t i=0;i<supplied_.size();++i) { supplied[i]=&supplied_[i]; }
+      const auto less=[&](const FunctionTree* a,const FunctionTree* b){return std::less<const FunctionTree*>{}(a,b);};
       std::sort(supplied.begin(),supplied.end(),[&](auto a,auto b){return less(a->tree,b->tree);});
       for (std::size_t i = 0; i < trees_.size(); ++i) {
-        budget_.Step(); const auto& tree = *trees_[i].tree;
+        const auto& tree = *trees_[i].tree;
         const auto found=std::lower_bound(supplied.begin(),supplied.end(),&tree,
             [&](auto entry,auto key){return less(entry->tree,key);});
         if(found!=supplied.end()&&(*found)->tree==&tree) {
@@ -126,31 +122,30 @@ class NamePlan {
         }
         else ++missing;
       }
-      budget_.Array(prepared_, missing);
+      prepared_.resize(missing);
       std::size_t next = 0;
       for (std::size_t i = 0; i < trees_.size(); ++i) {
-        budget_.Step();
         if (projections_[i]) continue;
         auto& plan = prepared_[next++];
-        plan = Consume(PrepareSourceVariables(*trees_[i].tree, budget_.Remaining(), trees_[i].original));
+        plan = Consume(PrepareSourceVariables(*trees_[i].tree, trees_[i].original));
         projections_[i] = &plan.bindings;
         needs_array_discards_ |= plan.array_patterns.needs_discard_bindings;
       }
     }
     std::size_t symbols = 0, expressions = 0;
     for (std::size_t i = 0; i < trees_.size(); ++i) {
-      budget_.Step(); auto& view = trees_[i];
+      auto& view = trees_[i];
       view.symbols = symbols; view.expressions = expressions;
       Add(symbols, view.tree->symbols.size()); Add(expressions, view.tree->expressions.size());
       Grow(owners_, Owner{view.tree->owner, i});
     }
-    std::sort(owners_.begin(), owners_.end(), [&](auto a, auto b) { budget_.Step(); return a.owner < b.owner; });
+    std::sort(owners_.begin(), owners_.end(), [&](auto a, auto b) { return a.owner < b.owner; });
     for (std::size_t i = 1; i < owners_.size(); ++i) {
-      budget_.Step(); RequireTree(owners_[i-1].owner != owners_[i].owner, Error::kBinding);
+      RequireTree(owners_[i-1].owner != owners_[i].owner, Error::kBinding);
     }
-    budget_.Array(symbols_, symbols); budget_.Array(capture_path_, symbols);
-    budget_.Array(incoming_, expressions);
-    budget_.Array(entered_, trees_.size()); budget_.Array(candidate_order_, candidates_.size());
+    symbols_.resize(symbols); capture_path_.resize(symbols);
+    incoming_.resize(expressions);
+    entered_.resize(trees_.size()); candidate_order_.resize(candidates_.size());
     for (std::size_t i = 0; i < candidates_.size(); ++i) candidate_order_[i] = i;
     std::sort(candidate_order_.begin(), candidate_order_.end(), [&](auto a, auto b) {
       return Less(candidates_[a].Name(), candidates_[b].Name());
@@ -159,23 +154,22 @@ class NamePlan {
       const auto name = candidates_[i].Name();
       if (names_.empty() || Less(names_.back(), name)) Grow(names_, name);
       candidates_[i].group = names_.size() - 1;
-      budget_.Step(name.size()); candidates_[i].named = IsSourceIdentifier(name);
+      candidates_[i].named = IsSourceIdentifier(name);
     }
-    budget_.Array(heads_, names_.size());
+    heads_.resize(names_.size());
     for (const auto& view : trees_) {
       const auto& tree = *view.tree;
       for (const auto& capture : tree.captures) {
-        budget_.Step(); RequireTree(capture.symbol.value < tree.symbols.size(), Error::kRange);
+        RequireTree(capture.symbol.value < tree.symbols.size(), Error::kRange);
         if (tree.symbols[capture.symbol.value].kind != BindingKind::kClassInner || !view.declares_class_name)
           symbols_[view.symbols + capture.symbol.value].capture = capture.target;
       }
       for (const auto& alias : tree.modules) {
-        budget_.Step(); RequireTree(alias.symbol.value < tree.symbols.size(), Error::kRange);
+        RequireTree(alias.symbol.value < tree.symbols.size(), Error::kRange);
         symbols_[view.symbols + alias.symbol.value].external = true;
       }
       for (const auto& node : tree.expressions) {
-        budget_.Step(); VisitExpressionChildren(tree, node.expression, [&](ExprId child) {
-          budget_.Step();
+        VisitExpressionChildren(tree, node.expression, [&](ExprId child) {
           if (child.value >= tree.expressions.size() || incoming_[view.expressions + child.value]) {
             PrintObligation(TreeObligation::kExpressionOwnership,
                 {.method = tree.method, .expression = child}, tree.owner);
@@ -192,9 +186,9 @@ class NamePlan {
       for (std::size_t i = 0; i < trees_.size(); ++i) {
         const auto& view = trees_[i]; const auto& tree = *view.tree;
         for (std::size_t j = 0; j < tree.statements.size(); ++j) {
-          budget_.Step(); if (!projections_[i]->omitted[j]) continue;
+          if (!projections_[i]->omitted[j]) continue;
           VisitStatementExpressions(tree.statements[j].statement, [&](ExprId root) {
-            budget_.Step(); incoming_[view.expressions + root.value] = 1;
+            incoming_[view.expressions + root.value] = 1;
           });
         }
       }
@@ -206,7 +200,6 @@ class NamePlan {
       Push(EnterTree{root});
     } else Push(EnterClass{Find(*root_class), {}});
     while (!tasks_.empty()) {
-      budget_.Step();
       const auto task = tasks_.back();
       tasks_.pop_back();
       std::visit([&](auto at) { Walk(at); }, task);
@@ -216,36 +209,32 @@ class NamePlan {
       AssignPrivateNames(result);
     AssignConcurrentImports(result);
     for (std::size_t i = class_count_; i < candidates_.size(); ++i) {
-      budget_.Step();
       if (candidates_[i].named && candidates_[i].depth != 0)
         Grow(result.named_functions, candidates_[i].function);
     }
     std::ranges::sort(result.named_functions, [&](auto a, auto b) {
-      budget_.Step(); return std::less<>{}(a, b);
+      return std::less<>{}(a, b);
     });
-    budget_.Array(result.entries, class_count_);
+    result.entries.resize(class_count_);
     for (std::size_t i = 0; i < class_count_; ++i)
       result.entries[i] = {candidates_[i].definition, candidates_[i].named};
     std::sort(result.entries.begin(), result.entries.end(), [&](auto a, auto b) {
-      budget_.Step(); return std::less<const ClassTree*>{}(a.definition, b.definition);
+      return std::less<const ClassTree*>{}(a.definition, b.definition);
     });
     // Preserve the already proved descendant projection for emission. This
     // transfers ownership, not a cache across tree mutation or destination
     // changes. No copied plan and no second pass execution for the same owner.
     result.prepared=std::move(prepared_);
     std::sort(result.prepared.begin(),result.prepared.end(),[&](const auto& a,const auto& b){
-      budget_.Step();return std::less<const FunctionTree*>{}(a.tree,b.tree);
+      return std::less<const FunctionTree*>{}(a.tree,b.tree);
     });
-    result.allocated_bytes = budget_.Bytes(); result.work = budget_.Work(); return result;
+    return result;
   }
  private:
   template<class T> T Consume(std::variant<T, Error> planned) {
     if (const auto* error = std::get_if<Error>(&planned)) throw *error;
     auto result = std::get<T>(std::move(planned));
-    budget_.Admit(result.allocated_bytes, 1); budget_.Step(result.work);
     if constexpr(std::is_same_v<T,SourceVariables>) {
-      RequireTree(result.retained_bytes<=result.allocated_bytes,Error::kOwnership);
-      budget_.Release(result.allocated_bytes-result.retained_bytes);
     }
     return result;
   }
@@ -255,9 +244,7 @@ class NamePlan {
   template<class T> void Grow(std::vector<T>& values, T value) {
     if (values.size() == values.capacity()) {
       auto next = values.capacity(); Add(next, next ? next : 1);
-      budget_.Admit(next - values.capacity(), sizeof(T)); budget_.Step(next - values.capacity());
       const auto previous = values.capacity(); values.reserve(next);
-      budget_.Admit(values.capacity() - next, sizeof(T));
       RequireTree(values.capacity() > previous, Error::kResourceLimit);
     }
     values.push_back(value);
@@ -265,7 +252,6 @@ class NamePlan {
   void AddFamily(const ConstructedFamily& family, const ClassTree* enclosing = nullptr) {
     RequireTree(family.root.value < family.members.size(), Error::kBinding);
     for (const auto& member : family.members) {
-      budget_.Step();
       const auto& tree = member.tree;
       const bool declared = enclosing && tree.class_scope &&
           ((enclosing->class_self && enclosing->class_self->certificate &&
@@ -273,7 +259,6 @@ class NamePlan {
            (enclosing->sendable_needs_name && tree.class_scope->Sendable()));
       if (declared) {
         RequireTree(tree.class_inner && tree.class_inner->name.value < tree.names.size(), Error::kBinding);
-        budget_.Step(enclosing->name.size());
         RequireTree(tree.names[tree.class_inner->name.value] == enclosing->name, Error::kName);
       }
       // An inherited class symbol follows the real alias to its declaring
@@ -288,15 +273,15 @@ class NamePlan {
         (!needs_sendable_storage_ || !needs_sendable_reference_)) {
       std::size_t generic = 0;
       for (const auto& field : tree.sendable->fields.fields) {
-        budget_.Step(); generic += GenericSendableType(field.type);
+        generic += GenericSendableType(field.type);
         needs_sendable_reference_ |= ReferenceSendableType(field.type);
       }
       needs_sendable_storage_ |= generic > tree.sendable_types.size();
     }
     if (tree.constructor) AddFamily(tree.constructor->Family(), &tree);
-    for (const auto& member : tree.members) { budget_.Step(); if (member) AddFamily(member->Family(), &tree); }
+    for (const auto& member : tree.members) { if (member) AddFamily(member->Family(), &tree); }
     for (const auto& definition : tree.definitions)
-      for (const auto& member : definition.bodies) { budget_.Step(); if (member) AddFamily(member->Family(), &tree); }
+      for (const auto& member : definition.bodies) { if (member) AddFamily(member->Family(), &tree); }
     if (tree.initializer) {
       if (const auto* family = tree.initializer->Family()) AddFamily(*family, &tree);
       else Grow(trees_, TreeView{&tree.initializer->Tree(),tree.initializer->Flow().original.get()});
@@ -311,12 +296,11 @@ class NamePlan {
       std::vector<std::size_t>& used) {
     if (name.size() <= prefix.size()) return;
     for (std::size_t i = 0; i < prefix.size(); ++i) {
-      budget_.Step(); if (name[i] != prefix[i]) return;
+      if (name[i] != prefix[i]) return;
     }
     auto at = prefix.size();
     std::size_t number = 0;
     for (; at < name.size() && name[at] != separator; ++at) {
-      budget_.Step();
       if (name[at] < '0' || name[at] > '9') return;
       if (at > prefix.size() && name[prefix.size()] == '0') return;
       const auto digit = static_cast<std::size_t>(name[at] - '0');
@@ -335,18 +319,14 @@ class NamePlan {
     // The same inventory already visits nested functions and separately
     // printed class bodies. Reserve an alias only if it is unshadowed at any
     // possible witness site, including names added by the class printer.
-    budget_.Admit(imports.size(), sizeof(ConcurrentImportAlias));
     aliases.reserve(imports.size());
-    budget_.Admit(aliases.capacity() - imports.size(), sizeof(ConcurrentImportAlias));
     for (std::size_t i = 0; i < imports.size(); ++i) {
-      budget_.Step();
       // The concurrent binder records the request of a named/default
       // binding before removing unreachable code, including lazy imports.
       // The witness never evaluates the binding or changes its loading phase.
       aliases.push_back({imports[i].request, {module.Owner(), {static_cast<std::uint32_t>(i)}}, module.Names()[i]});
     }
     const auto less = [&]<class A, class B>(A a, B b) {
-      budget_.Step(std::min(a.size(), b.size()) + 1);
       return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
     };
     std::sort(aliases.begin(), aliases.end(), [&](const auto& a, const auto& b) { return less(a.name, b.name); });
@@ -356,13 +336,11 @@ class NamePlan {
       if (found != aliases.end() && !less(name, found->name)) found->shadowed = true;
     };
     for (const auto& view : trees_) for (const auto& symbol : view.tree->symbols) {
-      budget_.Step();
       if (symbol.kind == BindingKind::kModule) continue;
       RequireTree(symbol.name.value < view.tree->names.size(), Error::kBinding);
       shadow(std::u16string_view(view.tree->names[symbol.name.value]));
     }
     for (const auto& candidate : candidates_) {
-      budget_.Step();
       if (candidate.named) shadow(candidate.Name());
     }
     for (const auto name : scope_->enclosing_bindings) shadow(name);
@@ -380,11 +358,9 @@ class NamePlan {
       shadow(scope_->iterator_bindings->check_object);
     }
     std::erase_if(aliases, [&](const auto& alias) {
-      budget_.Step();
       return alias.shadowed;
     });
     std::sort(aliases.begin(), aliases.end(), [&](const auto& a, const auto& b) {
-      budget_.Step();
       if (a.request != b.request) return a.request < b.request;
       return a.target.symbol < b.target.symbol;
     });
@@ -396,7 +372,6 @@ class NamePlan {
     if (ownership_ != Ownership::kPrinted || candidates_.size() == class_count_) return false;
     bool any = false;
     for (std::size_t i = 0; i < trees_.size(); ++i) {
-      budget_.Step();
       const auto& view = trees_[i];
       const auto& tree = *view.tree;
       if (!entered_[i] || tree.script_scope || tree.strictness != Strictness::kStrict ||
@@ -405,7 +380,6 @@ class NamePlan {
       const auto* body = std::get_if<BlockStmt>(&tree.statements[tree.body.value].statement);
       if (!body || body->scope != tree.body_scope) continue;
       for (auto id : std::span(tree.children).subspan(body->first_child, body->child_count)) {
-        budget_.Step();
         const auto at = id.value;
         if (plan.omitted[at] || plan.declaration_values[at] || plan.declaration_completions[at] ||
             plan.statement_values[at] || plan.undefined_stores[at]) continue;
@@ -442,11 +416,9 @@ class NamePlan {
     // Resolve even aliases only used by statement targets. The same memoized
     // owner chain covers nested closures and separately emitted class bodies.
     for (std::size_t i = 0; i < trees_.size(); ++i) {
-      budget_.Step();
       if (!entered_[i]) continue;
       const auto& view = trees_[i];
       for (const auto& capture : view.tree->captures) {
-        budget_.Step();
         BindingDepth(i, capture.symbol);
         auto* origin = symbols_[view.symbols + capture.symbol.value].origin;
         if (origin && projections_[i]->scope_uses[capture.symbol.value].writes != BindingScopeUse::Writes::kNone)
@@ -468,13 +440,11 @@ class NamePlan {
     // the original binding. Check all destinations in the existing inventory.
     enum class Occurrences : std::uint8_t { kNone, kOne, kMany };
     std::vector<Occurrences> occurrences;
-    if (declarations) budget_.Array(occurrences, names_.size());
+    if (declarations) occurrences.resize(names_.size());
     bool reference_shadowed = false;
     const auto remember = [&]<class Text>(const Text& name, bool synthetic = false) {
-      budget_.Step();
       if (declarations && !name.empty()) {
         const auto less = [&](const auto& a, const auto& b) {
-          budget_.Step(std::min(a.size(), b.size()) + 1);
           return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
         };
         const auto found = std::lower_bound(names_.begin(), names_.end(), name, less);
@@ -490,7 +460,6 @@ class NamePlan {
         }
       }
       if (needs_sendable_reference_ && !reference_shadowed && name.size() == kSendableReferenceName.size()) {
-        budget_.Step(kSendableReferenceName.size());
         reference_shadowed = std::ranges::equal(name, kSendableReferenceName);
       }
       if (needs_sendable_storage_ || needs_sendable_reference_)
@@ -508,27 +477,23 @@ class NamePlan {
     if (check_members || declarations) {
       std::size_t largest = 0;
       for (const auto& view : trees_) {
-        budget_.Step();
         largest = std::max(largest, view.tree->names.size());
       }
-      if (check_members) budget_.Array(synthetic, largest);
-      if (declarations) budget_.Array(binding_counts, largest);
+      if (check_members) synthetic.resize(largest);
+      if (declarations) binding_counts.resize(largest);
     }
     for (const auto& view : trees_) {
       const auto& tree = *view.tree;
       if (declarations) {
         // BindingName addresses a name entry. A shared entry cannot express
         // different renames, even for two disjoint lexical slots.
-        budget_.Step(tree.names.size());
         std::fill_n(binding_counts.begin(), tree.names.size(), 0);
         for (const auto& symbol : tree.symbols) {
-          budget_.Step();
           RequireTree(symbol.name.value < tree.names.size(), Error::kName);
           auto& count = binding_counts[symbol.name.value];
           if (count < 2) ++count;
         }
         for (std::size_t i = 0; i < tree.symbols.size(); ++i) {
-          budget_.Step();
           const auto name = tree.symbols[i].name;
           if (tree.inferred_name == name) remember(tree.names[name.value]);
           auto* origin = symbols_[view.symbols + i].origin;
@@ -536,16 +501,13 @@ class NamePlan {
         }
       }
       if (check_members) {
-        budget_.Step(tree.names.size());
         std::fill_n(synthetic.begin(), tree.names.size(), 0);
         for (const auto& symbol : tree.symbols) {
-          budget_.Step();
           if (symbol.evidence != NameEvidence::kSynthesized || symbol.kind == BindingKind::kModule) continue;
           RequireTree(symbol.name.value < tree.names.size(), Error::kName);
           synthetic[symbol.name.value] = 1;
         }
         const auto preserve = [&](SymbolId symbol) {
-          budget_.Step();
           RequireTree(symbol.value < tree.symbols.size(), Error::kBinding);
           const auto name = tree.symbols[symbol.value].name;
           RequireTree(name.value < tree.names.size(), Error::kName);
@@ -595,11 +557,10 @@ class NamePlan {
     }
     result.sendable_reference_types = needs_sendable_reference_;
     const auto sort = [&](auto& used) {
-      std::sort(used.begin(), used.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
+      std::sort(used.begin(), used.end(), [&](auto a, auto b) { return a < b; });
     };
     const auto next_name = [&](auto& reserved, auto end, std::size_t& name) {
       while (reserved != end && *reserved <= name) {
-        budget_.Step();
         if (*reserved++ == name) ++name;
       }
       return name++;
@@ -608,22 +569,19 @@ class NamePlan {
       for (const auto& view : trees_) {
         const auto& tree = *view.tree;
         for (std::size_t i = 0; i < tree.symbols.size(); ++i) {
-          budget_.Step();
           const auto& binding = symbols_[view.symbols + i];
           auto* candidate = binding.origin ? binding.origin->declaration : nullptr;
           if (!candidate || occurrences[candidate->group] != Occurrences::kOne) continue;
           if (!candidate->replacement) {
             candidate->replacement = result.replacements.size();
-            budget_.Step(candidate->Name().size());
             Grow(result.replacements, std::u16string(candidate->Name()));
-            budget_.Admit(result.replacements.back().capacity() + 1, sizeof(char16_t));
           }
           const auto* original = &tree.names[tree.symbols[i].name.value];
           Grow(result.renames, ClassNames::Rename{original, *candidate->replacement, binding.origin == &binding});
         }
       }
       std::ranges::sort(result.renames, [&](auto a, auto b) {
-        budget_.Step(); return std::less<>{}(a, b);
+        return std::less<>{}(a, b);
       }, &ClassNames::Rename::original);
     }
     if (!source_names.empty() && !generated.empty()) {
@@ -631,7 +589,7 @@ class NamePlan {
       std::ranges::sort(source_names, less);
       std::erase_if(generated, [&](const auto* name) {
         if (std::ranges::binary_search(result.renames, name, [&](auto a, auto b) {
-              budget_.Step(); return std::less<>{}(a, b);
+              return std::less<>{}(a, b);
             }, &ClassNames::Rename::original))
           return true;
         return !std::binary_search(source_names.begin(), source_names.end(), std::u16string_view(*name), less);
@@ -645,19 +603,16 @@ class NamePlan {
       std::size_t next = 0;
       const std::u16string* previous = nullptr;
       for (const auto* name : generated) {
-        budget_.Step();
         if (!previous || *previous != *name) {
           const auto number = std::to_string(next_name(taken, bindings.end(), next));
           std::u16string replacement = u"binding";
           replacement.append(number.begin(), number.end());
           Grow(result.replacements, replacement);
-          budget_.Admit(result.replacements.back().capacity() + 1, sizeof(char16_t));
           previous = name;
         }
         Grow(result.renames, ClassNames::Rename{name, result.replacements.size() - 1});
       }
       std::ranges::sort(result.renames, [&](auto a, auto b) {
-        budget_.Step();
         return std::less<>{}(a, b);
       }, &ClassNames::Rename::original);
     }
@@ -681,11 +636,11 @@ class NamePlan {
     if (reference_shadowed) result.sendable_reference_alias = next_name(reserved, sendable.end(), name);
   }
   bool Less(std::u16string_view a, std::u16string_view b) {
-    budget_.Step(std::min(a.size(), b.size()) + 1); return a < b;
+    return a < b;
   }
   std::optional<std::size_t> OwnerTree(FunctionOwnerId owner) {
     const auto at = std::lower_bound(owners_.begin(), owners_.end(), owner, [&](auto a, auto b) {
-      budget_.Step(); return a.owner < b;
+      return a.owner < b;
     });
     if (at == owners_.end() || at->owner != owner) return {};
     return at->tree;
@@ -697,14 +652,14 @@ class NamePlan {
     // AST class definitions have unique creation ownership. The pointer index
     // is built once below by sorting; it makes no semantic selection by order.
     if (class_order_.empty()) {
-      budget_.Array(class_order_, class_count_);
+      class_order_.resize(class_count_);
       for (std::size_t i = 0; i < class_count_; ++i) class_order_[i] = i;
       std::sort(class_order_.begin(), class_order_.end(), [&](auto a, auto b) {
-        budget_.Step(); return std::less<const ClassTree*>{}(candidates_[a].definition, candidates_[b].definition);
+        return std::less<const ClassTree*>{}(candidates_[a].definition, candidates_[b].definition);
       });
     }
     const auto at = std::lower_bound(class_order_.begin(), class_order_.end(), &tree, [&](auto i, auto p) {
-      budget_.Step(); return std::less<const ClassTree*>{}(candidates_[i].definition, p);
+      return std::less<const ClassTree*>{}(candidates_[i].definition, p);
     });
     RequireTree(at != class_order_.end() && candidates_[*at].definition == &tree, Error::kBinding); return *at;
   }
@@ -719,7 +674,7 @@ class NamePlan {
     candidate.active = false;
   }
   void Unknown() {
-    while (tail_) { budget_.Step(); const auto i = *tail_; candidates_[i].named = false; PopName(i); }
+    while (tail_) { const auto i = *tail_; candidates_[i].named = false; PopName(i); }
   }
   void Reference(std::u16string_view name, std::size_t binding_depth) {
     const auto at = std::lower_bound(names_.begin(), names_.end(), name, [&](auto a, auto b) { return Less(a,b); });
@@ -728,7 +683,7 @@ class NamePlan {
     // Only scopes below the real binding can shadow it. Each unsafe candidate
     // is retired once, including dense nested classes and unknown bodies.
     while (head && candidates_[*head].depth > binding_depth) {
-      budget_.Step(); const auto i = *head; candidates_[i].named = false; PopName(i);
+      const auto i = *head; candidates_[i].named = false; PopName(i);
     }
   }
   std::size_t BindingDepth(std::size_t owner, SymbolId symbol) {
@@ -738,7 +693,7 @@ class NamePlan {
     // memoize aliases so every capture edge is resolved at most once.
     std::size_t count = 0;
     while (!binding->depth && !binding->external) {
-      budget_.Step(); RequireTree(binding->capture.has_value(), Error::kBinding);
+      RequireTree(binding->capture.has_value(), Error::kBinding);
       const auto target = *binding->capture;
       const auto parent = OwnerTree(target.owner);
       if (!parent) { binding->external = true; break; }
@@ -764,7 +719,7 @@ class NamePlan {
     RequireTree(!entered_[at.tree], Error::kOwnership); entered_[at.tree] = 1;
     const auto& view = trees_[at.tree]; const auto& tree = *view.tree;
     for (std::size_t i = 0; i < tree.symbols.size(); ++i) {
-      budget_.Step(); auto& binding = symbols_[view.symbols + i];
+      auto& binding = symbols_[view.symbols + i];
       if (tree.symbols[i].kind == BindingKind::kModule) binding.external = true;
       if (!binding.capture && !binding.external) {
         binding.depth = depth_;
@@ -773,7 +728,7 @@ class NamePlan {
     }
     if (!tree.recovery_issues.empty()) Unknown();
     for (std::size_t i = tree.expressions.size(); i; --i) {
-      budget_.Step(); if (!incoming_[view.expressions + i - 1]) Push(Expression{at.tree, {static_cast<std::uint32_t>(i - 1)}});
+      if (!incoming_[view.expressions + i - 1]) Push(Expression{at.tree, {static_cast<std::uint32_t>(i - 1)}});
     }
   }
   void Walk(Expression at) {
@@ -820,7 +775,7 @@ class NamePlan {
     if (const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&expression); snapshot && snapshot->form==ArgumentSnapshotForm::kExactFactory) {
       const auto binding = ResolveArgumentSnapshotBinding(scope_); if (binding) Reference(*binding, 0); else Unknown();
     }
-    VisitExpressionChildren(tree, expression, [&](ExprId child) { budget_.Step(); Push(Expression{at.tree,child}); });
+    VisitExpressionChildren(tree, expression, [&](ExprId child) { Push(Expression{at.tree,child}); });
   }
   void EnterName(std::size_t index) {
     auto& candidate = candidates_[index]; candidate.depth = ++depth_;
@@ -846,12 +801,11 @@ class NamePlan {
       // reference to a different binding has to survive that scope change.
       const auto& owner = *trees_[at.creation->tree].tree;
       VisitExpressionChildren(owner, owner.expressions[at.creation->expression.value].expression,
-          [&](ExprId child) { budget_.Step(); Push(Expression{at.creation->tree, child}); });
+          [&](ExprId child) { Push(Expression{at.creation->tree, child}); });
     }
   }
   void Walk(LeaveName at) { if (candidates_[at.candidate].active) PopName(at.candidate); RequireTree(depth_ != 0, Error::kScope); --depth_; }
   const GlobalScope* scope_;
-  TreeCheckBudget budget_;
   Ownership ownership_;
   std::span<const SourceVariables> supplied_;
   std::vector<SourceVariables> prepared_;
@@ -876,16 +830,16 @@ class NamePlan {
   bool needs_private_generator_ = false;
   bool needs_concurrent_imports_ = false;
 };
-template<class Input> std::variant<ClassNames, Error> Plan(const Input& input, const GlobalScope* scope, analysis::SemanticBudget budget, Ownership ownership = Ownership::kCanonical, std::span<const SourceVariables> prepared = {}) {
+template<class Input> std::variant<ClassNames, Error> Plan(const Input& input, const GlobalScope* scope, Ownership ownership = Ownership::kCanonical, std::span<const SourceVariables> prepared = {}) {
   TreePrintTrace trace(true);
   TreePrintSiteScope site(TreePrintSite::kClassNamePlanning);
   try {
-    if constexpr (std::is_same_v<Input, ConstructedFamily>) return NamePlan(scope,budget,ownership,prepared).Run(&input,nullptr);
-    else if constexpr (std::is_same_v<Input, FunctionTree>) return NamePlan(scope,budget,ownership,prepared).Run(nullptr,nullptr,&input);
-    else return NamePlan(scope,budget,ownership,prepared).Run(nullptr,&input);
+    if constexpr (std::is_same_v<Input, ConstructedFamily>) return NamePlan(scope,ownership,prepared).Run(&input,nullptr);
+    else if constexpr (std::is_same_v<Input, FunctionTree>) return NamePlan(scope,ownership,prepared).Run(nullptr,nullptr,&input);
+    else return NamePlan(scope,ownership,prepared).Run(nullptr,&input);
   } catch (Error error) {trace.failure.cause=error;trace.Propagate();return error; }
-  catch (const std::bad_alloc&) { PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0);trace.Propagate();return Error::kResourceLimit; }
-  catch (const std::length_error&) { PrintCharge(TreePrintBudgetKind::kCapacityOverflow,{},0,0);trace.Propagate();return Error::kResourceLimit; }
+  catch (const std::bad_alloc&) { trace.Propagate();return Error::kResourceLimit; }
+  catch (const std::length_error&) { trace.Propagate();return Error::kResourceLimit; }
 }
 }
 std::u16string_view ClassNames::BindingName(const std::u16string& name) const {
@@ -903,25 +857,22 @@ bool ClassNames::CanNameFunction(const FunctionTree& tree) const {
   return std::ranges::binary_search(named_functions, &tree, std::less<>{});
 }
 ClassNames::Use ClassNames::Lookup(const ClassTree& tree) const {
-  std::uint64_t work = 1;
   const auto at = std::lower_bound(entries.begin(), entries.end(), &tree, [&](auto a, auto p) {
-    ++work;
     return std::less<const ClassTree*>{}(a.definition,p);
   });
-  return {at != entries.end() && at->definition == &tree && at->named, work};
+  return {at != entries.end() && at->definition == &tree && at->named};
 }
 ClassNames::Variables ClassNames::Lookup(const FunctionTree& tree) const {
-  std::uint64_t work=1;
   const auto at=std::lower_bound(prepared.begin(),prepared.end(),&tree,[&](const auto& plan,auto key){
-    ++work;return std::less<const FunctionTree*>{}(plan.tree,key);
+    return std::less<const FunctionTree*>{}(plan.tree,key);
   });
-  return {at!=prepared.end()&&at->tree==&tree?&*at:nullptr,work};
+  return {at!=prepared.end()&&at->tree==&tree?&*at:nullptr};
 }
-std::variant<ClassNames, TreeStructureError> PlanClassNames(const ConstructedFamily& input, const GlobalScope* scope, analysis::SemanticBudget budget) { return Plan(input,scope,budget); }
-std::variant<ClassNames, TreeStructureError> PlanClassNames(const FunctionTree& input, const GlobalScope* scope, analysis::SemanticBudget budget) { return Plan(input,scope,budget); }
-std::variant<ClassNames, TreeStructureError> PlanClassNames(const ClassTree& input, const GlobalScope* scope, analysis::SemanticBudget budget) { return Plan(input,scope,budget); }
-std::variant<ClassNames, TreeStructureError> PlanPrintedClassNames(const ConstructedFamily& input, const GlobalScope* scope, analysis::SemanticBudget budget, std::span<const SourceVariables> prepared) { return Plan(input,scope,budget,Ownership::kPrinted,prepared); }
-std::variant<ClassNames, TreeStructureError> PlanPrintedClassNames(const FunctionTree& input, const GlobalScope* scope, analysis::SemanticBudget budget, std::span<const SourceVariables> prepared) { return Plan(input,scope,budget,Ownership::kPrinted,prepared); }
-std::variant<ClassNames, TreeStructureError> PlanPrintedClassNames(const ClassTree& input, const GlobalScope* scope, analysis::SemanticBudget budget, std::span<const SourceVariables> prepared) { return Plan(input,scope,budget,Ownership::kPrinted,prepared); }
+std::variant<ClassNames, TreeStructureError> PlanClassNames(const ConstructedFamily& input, const GlobalScope* scope) { return Plan(input,scope); }
+std::variant<ClassNames, TreeStructureError> PlanClassNames(const FunctionTree& input, const GlobalScope* scope) { return Plan(input,scope); }
+std::variant<ClassNames, TreeStructureError> PlanClassNames(const ClassTree& input, const GlobalScope* scope) { return Plan(input,scope); }
+std::variant<ClassNames, TreeStructureError> PlanPrintedClassNames(const ConstructedFamily& input, const GlobalScope* scope, std::span<const SourceVariables> prepared) { return Plan(input,scope,Ownership::kPrinted,prepared); }
+std::variant<ClassNames, TreeStructureError> PlanPrintedClassNames(const FunctionTree& input, const GlobalScope* scope, std::span<const SourceVariables> prepared) { return Plan(input,scope,Ownership::kPrinted,prepared); }
+std::variant<ClassNames, TreeStructureError> PlanPrintedClassNames(const ClassTree& input, const GlobalScope* scope, std::span<const SourceVariables> prepared) { return Plan(input,scope,Ownership::kPrinted,prepared); }
 
 }

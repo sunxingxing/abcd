@@ -76,17 +76,16 @@ class FamilyTreeInput {
   ~FamilyTreeInput();
   std::size_t OwnerCount() const;
   std::variant<FamilyCellCost, FamilyTreeFailure> PlaceClassOwners(
-      FunctionOwnerId, DescendantClasses&&, analysis::SemanticBudget);
+      FunctionOwnerId, DescendantClasses&&);
   FamilyTreeInput& operator=(FamilyTreeInput&&) noexcept = delete;
   const FileFamily& Input() const { return family_; }
   std::variant<FamilyCellCost, FamilyTreeFailure> RebindRequirements(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-      const abc::MethodLookup&, std::span<const FamilyCellDemand>, analysis::SemanticBudget);
+      const abc::MethodLookup&, std::span<const FamilyCellDemand>);
   std::size_t AllocatedBytes() const { return bytes_; }
-  std::uint64_t Work() const { return work_; }
   static std::variant<FamilyTreeInput, FamilyTreeFailure> Prepare(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-      FileFamily, const FunctionContext&, analysis::SemanticBudget,
+      FileFamily, const FunctionContext&,
       const RecordModuleContext*, ModuleOwnerId, const abc::MethodLookup*,
       RecoveryMode, ClassCreator creator,
       const CaptureStorage* creator_storage = nullptr,
@@ -96,10 +95,10 @@ class FamilyTreeInput {
   std::variant<FamilyCellCost, FamilyTreeFailure> BindCreator(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, const FunctionContext&, ClassCreator,
-      const CaptureStorage*, analysis::SemanticBudget);
+      const CaptureStorage*);
   std::variant<ConstructedFamily, FamilyTreeFailure> Build(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-      const FunctionContext&, analysis::SemanticBudget, const RecordModuleContext*,
+      const FunctionContext&, const RecordModuleContext*,
       ModuleOwnerId, const abc::MethodLookup*, RecoveryMode, const ExternalFamilyCapture*,
       const GlobalScope* globals = nullptr, std::u16string_view sendable_class_name = {},
       bool retire_inputs = false) &&;
@@ -108,14 +107,13 @@ class FamilyTreeInput {
   std::unique_ptr<DescendantClasses> classes_;
   FileFamily family_;
   std::size_t bytes_;
-  std::uint64_t work_;
   bool deferred_classes_;
 };
 // Rebind ordinary closure edges after merging class-member requirements. The
 // family stays unpublished and must be discarded if rebinding fails.
 [[nodiscard]] std::variant<FamilyCellCost, FamilyTreeFailure> RebindFamilyCellDemands(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-    const abc::MethodLookup&, FileFamily&, std::span<const FamilyCellDemand>, analysis::SemanticBudget);
+    const abc::MethodLookup&, FileFamily&, std::span<const FamilyCellDemand>);
 // Consumes a fresh, unchanged ReadFunctionFamily result and actual root context.
 // Parent-first shared construction checks each incoming capture against the
 // actual parent tree. Complete-family write domains are checked against original
@@ -132,8 +130,7 @@ class FamilyTreeInput {
 // verifier before the working exit becomes a gap and full-body products retire.
 [[nodiscard]] std::variant<ConstructedFamily, FamilyTreeFailure> BuildFileFamilyTrees(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, FileFamily family, const FunctionContext& root,
-    analysis::SemanticBudget budget = {}, const RecordModuleContext* modules = nullptr,
+    const abc::MetadataIndex& index, FileFamily family, const FunctionContext& root, const RecordModuleContext* modules = nullptr,
     ModuleOwnerId module_owner = {}, const abc::MethodLookup* lookup = nullptr,
     RecoveryMode recovery = RecoveryMode::kCompleteOnly,
     const ExternalFamilyCapture* external = nullptr, const GlobalScope* globals = nullptr);
@@ -142,11 +139,10 @@ class FamilyTreeInput {
 // Prepare child signatures before the class scope proof seals graph revisions.
 [[nodiscard]] std::variant<FamilyCellCost, FamilyTreeFailure> PrepareClassInitializerSignatures(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-    const abc::MethodLookup&, FileFamily&, analysis::SemanticBudget);
+    const abc::MethodLookup&, FileFamily&);
 [[nodiscard]] std::variant<ConstructedFamily, FamilyTreeFailure> BuildClassInitializerFamilyTrees(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-    FileFamily&, FamilyMember, const ClassInitializerFamilyRoot&,
-    analysis::SemanticBudget, const RecordModuleContext*, ModuleOwnerId,
+    FileFamily&, FamilyMember, const ClassInitializerFamilyRoot&, const RecordModuleContext*, ModuleOwnerId,
     const abc::MethodLookup&, const GlobalScope*, DescendantClasses* = nullptr);
 }  // namespace abcd::source
 #endif

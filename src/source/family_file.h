@@ -155,7 +155,7 @@ struct FamilyFileFailure {
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, abc::MethodPosition root,
-    RouteInputIdentity identity, analysis::SemanticBudget budget = {},
+    RouteInputIdentity identity,
     const RecordModuleContext* modules = nullptr,
     const FunctionContext* owner = nullptr, ModuleOwnerId module_owner = {},
     FamilyClassMode classes = FamilyClassMode::kReject,

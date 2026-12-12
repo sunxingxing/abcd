@@ -1,13 +1,13 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "abcd/analysis/environment_frames.h"
 
 #include <algorithm>
 #include <limits>
 #include <type_traits>
 
-#include "abcd/analysis/detail/idf_scratch.h"
 
 namespace abcd::analysis {
 namespace {
@@ -67,7 +67,7 @@ std::optional<CapturedDepth> EnvironmentFrames::DistanceToAllocation(
 }
 
 std::variant<EnvironmentFramePartition, EnvironmentFrameError> EnvironmentFrames::NestedExceptionArrivals(
-    const ExceptionFlow& flow, ExceptionNodeId join, SemanticBudget budget) const {
+    const ExceptionFlow& flow, ExceptionNodeId join) const {
   if (join.value >= flow.nodes.size() || flow.nodes[join.value].phase != ExceptionPhase::kCatch ||
       !ancestry_) return Error::kInput;
   const auto value = Before(join);
@@ -86,13 +86,8 @@ std::variant<EnvironmentFramePartition, EnvironmentFrameError> EnvironmentFrames
   bool common_tail = true;
   auto shallowest = std::numeric_limits<std::int64_t>::max();
   EnvironmentFramePartition result;
-  const auto step = [&]() {
-    if (result.work == budget.work) throw Error::kWorkLimit;
-    ++result.work;
-  };
   try {
     for (const auto& input : incoming) {
-      step();
       const auto* edge = std::get_if<EnvironmentFrameEdge>(&input.edge);
       if (!edge || edge->kind != ExceptionArcKind::kException || edge->source.value >= flow.nodes.size())
         return Error::kCorrespondence;
@@ -105,15 +100,13 @@ std::variant<EnvironmentFramePartition, EnvironmentFrameError> EnvironmentFrames
       common_tail &= base == tail;
       shallowest = std::min(shallowest, offset);
     }
-    detail::IdfScratch memory(budget.bytes);
+    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
     struct Depth {
       std::optional<std::int64_t> offset;
       bool grounded = false;
     };
     std::pmr::vector<Depth> depths(&memory);
     if (!common_tail) {
-      if (definitions_.size() > budget.work - result.work) return Error::kWorkLimit;
-      result.work += definitions_.size();
       depths.resize(definitions_.size());
       std::pmr::vector<EnvironmentFrameId> pending(&memory);
       const auto solve = [&](EnvironmentFrameId root) {
@@ -132,7 +125,6 @@ std::variant<EnvironmentFramePartition, EnvironmentFrameError> EnvironmentFrames
         // at the actual invocation entry. This proves depth only. Frame
         // identity and address validity still require the binding replay.
         for (std::size_t i = 0; i < pending.size(); ++i) {
-          step();
           const auto frame = pending[i];
           const auto current = *depths[frame.value].offset;
           if (std::holds_alternative<EnvironmentFrameEntry>(Definition(frame))) {
@@ -142,7 +134,6 @@ std::variant<EnvironmentFramePartition, EnvironmentFrameError> EnvironmentFrames
           const auto arms = Inputs(frame);
           if (arms.empty()) throw Error::kCorrespondence;
           for (const auto& arm : arms) {
-            step();
             const auto [tail, offset] = prefix(arm.value);
             const auto required = AddFrameOffsets(current, InvertFrameOffset(offset));
             auto& depth = depths[tail.value];
@@ -158,7 +149,6 @@ std::variant<EnvironmentFramePartition, EnvironmentFrameError> EnvironmentFrames
         }
         if (!origin) throw Error::kCorrespondence;
         for (const auto frame : pending) {
-          step();
           auto& depth = depths[frame.value];
           depth.offset = AddFrameOffsets(*origin, *depth.offset);
           depth.grounded = true;
@@ -166,23 +156,19 @@ std::variant<EnvironmentFramePartition, EnvironmentFrameError> EnvironmentFrames
       };
       shallowest = std::numeric_limits<std::int64_t>::max();
       for (const auto& input : incoming) {
-        step();
         const auto [tail, offset] = prefix(input.value);
         solve(tail);
         shallowest = std::min(shallowest, AddFrameOffsets(*depths[tail.value].offset, offset));
       }
     }
-    if (incoming.size() > memory.Available() / sizeof(EnvironmentFrameEdge)) return Error::kResourceLimit;
     result.nested.reserve(incoming.size());
-    memory.Retain(result.nested.capacity() * sizeof(EnvironmentFrameEdge));
     for (const auto& input : incoming) {
-      step();
       const auto [tail, offset] = prefix(input.value);
       const auto depth = common_tail ? offset : AddFrameOffsets(*depths[tail.value].offset, offset);
       if (depth > shallowest)
         result.nested.push_back(std::get<EnvironmentFrameEdge>(input.edge));
     }
-    std::sort(result.nested.begin(), result.nested.end(), [&](auto a, auto b) { step(); return a < b; });
+    std::sort(result.nested.begin(), result.nested.end(), [&](auto a, auto b) { return a < b; });
     return result;
   } catch (Error error) {
     return error;
@@ -256,31 +242,21 @@ std::optional<EnvironmentFrameOperation> EnvironmentFrames::Observe(const Semant
 }
 
 std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::BuildObservations(
-    const ExceptionFlow& flow, SemanticBudget budget) {
-  auto work = budget.work;
-  const auto charge = [&](std::uint64_t steps = 1) {
-    if (steps > work) throw Error::kWorkLimit;
-    work -= steps;
-  };
+    const ExceptionFlow& flow) {
   try {
-    detail::IdfScratch memory{budget.bytes};
-    memory.Retain(AllocatedBytes());
+    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
     std::size_t observation_count = 0;
     for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
-      charge();
       const auto& node = flow.nodes[n];
       if (node.phase == ExceptionPhase::kBefore && Before({n}) &&
           Observe(flow.instructions[node.instruction.value].operation))
         ++observation_count;
     }
     const auto count = definitions_.size();
-    charge(count);
     const auto allocations = static_cast<std::size_t>(std::count_if(definitions_.begin(), definitions_.end(),
         [](const auto& definition) { return std::holds_alternative<EnvironmentFramePush>(definition); }));
     const auto reserve = [&]<class T>(std::vector<T>& values, std::size_t size) {
-      if (size > memory.Available() / sizeof(T)) throw Error::kResourceLimit;
       values.reserve(size);
-      memory.Retain(values.capacity() * sizeof(T));
     };
     std::pmr::vector<Visit> visit(count, Visit::kUnseen, &memory);
     std::pmr::vector<EnvironmentFrameId> path(&memory);
@@ -293,17 +269,14 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::BuildObser
     // dependencies leaves a DAG. Every pop of a known push cancels in one
     // step, including when a previous pop exposed that same definition.
     for (std::uint32_t v = 0; v < count; ++v) {
-      charge();
       auto next = std::optional{EnvironmentFrameId{v}};
       while (next && visit[next->value] != Visit::kDone) {
-        charge();
         if (visit[next->value] == Visit::kActive) return Error::kCorrespondence;
         visit[next->value] = Visit::kActive;
         path.push_back(*next);
         next = Dependency(Definition(*next));
       }
       while (!path.empty()) {
-        charge();
         const auto id = path.back();
         path.pop_back();
         const auto& definition = Definition(id);
@@ -327,17 +300,13 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::BuildObser
     // The common ancestry index jumps over the known prefix only. Its
     // CapturedDepth marks a boundary; local_frames keeps the actual SSA
     // operand at that boundary, including any preceding pop depth.
-    constexpr auto kAncestryWork = std::numeric_limits<std::uint32_t>::digits;
-    charge(layouts.size() * std::uint64_t{kAncestryWork});
-    auto indexed = EnvironmentIndex::Build(layouts, {memory.Available()});
+    auto indexed = EnvironmentIndex::Build(layouts);
     auto* index = std::get_if<EnvironmentIndex>(&indexed);
     if (!index) return std::get<EnvironmentError>(indexed) == EnvironmentError::kResourceLimit
         ? Error::kResourceLimit : Error::kCorrespondence;
-    memory.Retain(index->AllocatedBytes());
     ancestry_.emplace(std::move(*index));
     reserve(observations_, observation_count);
     for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
-      charge();
       const auto& node = flow.nodes[n];
       const auto current = Before({n});
       if (node.phase != ExceptionPhase::kBefore || !current) continue;
@@ -346,13 +315,11 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::BuildObser
       const auto& frame = anchors_[current->value];
       auto ancestor = frame.ancestor;
       if (const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&*operation)) {
-        if (frame.local) charge(kAncestryWork);
         const auto resolved = ResolveCell({*current, {}}, {cell->address.depth.value}, cell->address.slot);
         const auto* owner = std::get_if<EnvironmentFrameAncestor>(&resolved);
         if (!owner) return std::get<Error>(resolved);
         ancestor = *owner;
       } else if (const auto* load = std::get_if<SendableClassLoad>(&*operation)) {
-        if (frame.local) charge(kAncestryWork);
         const auto resolved = SelectAncestor({*current, {}}, {load->depth.value});
         const auto* owner = std::get_if<EnvironmentFrameAncestor>(&resolved);
         if (!owner) return std::get<Error>(resolved);
@@ -360,7 +327,7 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::BuildObser
       }
       observations_.push_back({{n}, *operation, ancestor});
     }
-    return budget.work - work;
+    return std::uint64_t{};
   } catch (Error error) {
     return error;
   }

@@ -125,8 +125,8 @@ void Constructors() {
   for (unsigned n : {1U,200U,201U,400U,800U}) for (bool split : {false,true}) {
     auto sample=Make(n,true,split,false,false,true);
     const FunctionBinding function{{0},{1},{}};
-    const auto build=[&](SemanticBudget budget=SemanticBudget{}) {
-      return BuildEvaluationPlan(sample.graph,budget,IncomingCells::kReject,{&function,1},{},{},{},ClosureWrites::kUnknown,
+    const auto build=[&]() {
+      return BuildEvaluationPlan(sample.graph,IncomingCells::kReject,{&function,1},{},{},{},ClosureWrites::kUnknown,
           {},{},{},nullptr,{}, {SourceContract::kLanguageSourceV1,sample.Constants(),sample.names});
     };
     const auto evaluated=build();if(const auto* e=std::get_if<EvaluationFailure>(&evaluated))std::cerr<<"construct evaluation "<<unsigned(e->kind)<<" check="<<(e->evaluation.input_check?unsigned(*e->evaluation.input_check):999u)<<"\n";Check(std::holds_alternative<EvaluationPlan>(evaluated));
@@ -146,14 +146,7 @@ void Constructors() {
       forged=evaluation;forged.literals->arrays->owners.front()=OpId{0};
       Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(sample.graph,forged)));
     }
-    std::size_t low=0,high=1u<<25;
-    while(low<high){auto mid=low+(high-low)/2;
-      if(std::holds_alternative<EvaluationPlan>(build({mid})))high=mid;else low=mid+1;}
-    Check(low>0&&std::holds_alternative<EvaluationPlan>(build({low})));
-    Check(std::get<EvaluationFailure>(build({low-1})).kind==EvaluationError::kResourceLimit);
-    Check(std::holds_alternative<CallPlan>(BuildCallPlan(sample.graph,evaluation,{1u<<25,plan.work})));
-    Check(std::get<CallPlanFailure>(BuildCallPlan(sample.graph,evaluation,{1u<<25,plan.work-1}))==CallPlanError::kWorkLimit);
-    std::cout<<"construct "<<n<<" split="<<split<<" bytes="<<low<<" call_work="<<plan.work<<'\n';
+    Check(std::holds_alternative<EvaluationPlan>(build()));
   }
 }
 void ReceiverConstants() {
@@ -193,8 +186,8 @@ int main() {
       Check(std::holds_alternative<ValueSimplifyStats>(simplified));
     }
     constexpr auto contract=SourceContract::kLanguageSourceV5;
-    const auto build=[&](SourceContract c, SemanticBudget budget=SemanticBudget{}) {
-      return BuildEvaluationPlan(sample.graph,budget,IncomingCells::kReject,{},{},{},{},ClosureWrites::kUnknown,
+    const auto build=[&](SourceContract c) {
+      return BuildEvaluationPlan(sample.graph,IncomingCells::kReject,{},{},{},{},ClosureWrites::kUnknown,
           {},{},{},nullptr,{}, {c,sample.Constants(),sample.names});
     };
     const auto old=build(SourceContract::kLanguageSourceV4);
@@ -275,10 +268,7 @@ int main() {
       }
       rejects(std::move(graph));
     }
-    SemanticBudget exact;exact.work=std::get<CallPlan>(calls).work;
-    Check(std::holds_alternative<CallPlan>(BuildCallPlan(sample.graph,evaluation,exact)));
-    --exact.work;
-    Check(std::get<CallPlanFailure>(BuildCallPlan(sample.graph,evaluation,exact))==CallPlanError::kWorkLimit);
-    Check(std::holds_alternative<EvaluationFailure>(build(contract,{0,0})));
+
+    Check(std::holds_alternative<CallPlan>(BuildCallPlan(sample.graph,evaluation)));
   }
 }

@@ -261,7 +261,7 @@ for(const action of [false,true])for(const reverse of [false,true])for(const spl
     assert.ok(series[i].allocated_bytes<series[i-1].allocated_bytes*3);
   }
 }
-console.log('inline-result 200/201/400/800 admitted cost scaling passed');
+console.log('inline-result 200/201/400/800 source length scaling passed');
 const catches=execFileSync(process.argv[2],['--catch'],{encoding:'utf8',maxBuffer:16_000_000}).trim().split('\n').map(JSON.parse);
 const catchFactories=[...factories,trace=>({[Symbol.toPrimitive](hint){trace.push(['throw number',hint]);throw 2;}})];
 const catchReferences=[
@@ -409,11 +409,10 @@ for(let form=0;form<4;++form)for(const split of [false,true]) {
   const rows=narrowed.filter(row=>row.form===form&&row.split===split&&row.copies>=200);
   assert.deepEqual(rows.map(row=>row.copies),[200,201,400,800]);
   for(let i=1;i<rows.length;++i) {
-    assert.ok(rows[i].work<rows[i-1].work*3);
-    assert.ok(rows[i].allocated_bytes<rows[i-1].allocated_bytes*3);
+    assert.ok(rows[i].source.length < rows[i-1].source.length * 3);
   }
 }
-console.log('narrowed-source 200/201/400/800 admitted cost scaling passed');
+console.log('narrowed-source 200/201/400/800 source length scaling passed');
 
 // This oracle starts from ordinary JS, independent of the source adapter and
 // its unit/type facts. It observes failed conversion, callback mutation and
@@ -468,7 +467,7 @@ assert.equal(unitSources.length,48);
 for(const update of [false,true])for(const captured of [false,true])for(const reverse of [false,true]) {
   const rows=unitSources.filter(row=>row.update===update&&row.captured===captured&&row.reverse===reverse&&row.count>=200);
   assert.deepEqual(rows.map(row=>row.count),[200,201,400,800]);
-  for(let i=1;i<rows.length;++i){assert.ok(rows[i].work<rows[i-1].work*3);assert.ok(rows[i].bytes<rows[i-1].bytes*3);}
+  for(let i=1;i<rows.length;++i){assert.ok(rows[i].source.length < rows[i-1].source.length * 3);}
 }
 console.log(`${unitSources.length} current-unit loop/capture sources / ${unitComparisons} independent comparisons / ${unitMutants} adverse mutants; 200/201/400/800 cost scaling passed`);
 
@@ -556,7 +555,7 @@ for(const row of publication) {
 assert.equal(publication.length,24);
 for(const before of [false,true])for(const reverse of [false,true]) {
   const growth=publication.filter(row=>row.before===before&&row.reverse===reverse&&row.count>=200);
-  for(let i=1;i<growth.length;++i){assert.ok(growth[i].work<growth[i-1].work*3);assert.ok(growth[i].bytes<growth[i-1].bytes*3);}
+  for(let i=1;i<growth.length;++i){assert.ok(growth[i].source.length < growth[i-1].source.length * 3);}
 }
 console.log(`${publication.length} joint-projection sources / ${publicationComparisons} comparisons / ${publicationMutants} adverse mutants`);
 

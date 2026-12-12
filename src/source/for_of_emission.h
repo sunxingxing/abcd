@@ -13,7 +13,6 @@
 namespace abcd::source {
 struct EvaluationPlan;
 struct SelectionRegion;
-class TreeCheckBudget;
 struct ForOfEmissionLoop {
   IteratorProtocolId protocol;
   std::optional<LoopId> loop;
@@ -246,7 +245,7 @@ struct ForOfEmissionView {
   std::vector<analysis::OpId> omitted_guard_saves;
   [[nodiscard]] const ForOfCloseStageSite* SourceStage(analysis::OpId operation) const;
   void BindSelectionGuards(const analysis::ValueProgram&, const EvaluationPlan&,
-      std::span<const SelectionRegion>, TreeCheckBudget&);
+      std::span<const SelectionRegion>);
   LoopStepStages step_stages;
   ForOfExitCopies exit_copies;
   ForOfStageEntry StageEntry(ControlId unit) const;
@@ -254,10 +253,9 @@ struct ForOfEmissionView {
   std::uint64_t work=0;
 };
 std::variant<ForOfEmissionView,ForOfIterationFailure> BuildForOfEmissionView(
-    const analysis::ValueProgram&,const ForOfEvaluationInput&,const ForOfEvaluationPlan&,
-    analysis::SemanticBudget = {}, const EvaluationPlan* = nullptr);
+    const analysis::ValueProgram&,const ForOfEvaluationInput&,const ForOfEvaluationPlan&, const EvaluationPlan* = nullptr);
 std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEmissionView(
     const analysis::ValueProgram&,const ForOfEvaluationInput&,const ForOfEvaluationPlan&,
-    const ForOfEmissionView&,analysis::SemanticBudget = {}, const EvaluationPlan* = nullptr);
+    const ForOfEmissionView&, const EvaluationPlan* = nullptr);
 }
 #endif

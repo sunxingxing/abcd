@@ -76,7 +76,6 @@ class NormalScopeFacts {
   [[nodiscard]] bool Matches(analysis::InstructionId site, const ClassCaptureSite& creation) const;
   // Conservative logarithmic comparison/query bound; batch users debit this
   // before each query. Environment ancestry has a fixed uint32 depth domain.
-  [[nodiscard]] std::uint64_t QueryWork() const;
   analysis::ClosureWrites Writes() const { return writes_; }
 
  private:
@@ -106,7 +105,6 @@ struct ExceptionScopeFacts {
       CaptureStorageForm* storage = nullptr) const;
   [[nodiscard]] bool Matches(analysis::InstructionId site, const analysis::CreationBinding& creation) const;
   [[nodiscard]] bool Matches(analysis::InstructionId site, const ClassCaptureSite& creation) const;
-  [[nodiscard]] std::uint64_t QueryWork() const;
   analysis::ClosureWrites Writes() const { return locals.writes; }
 };
 class ScopeFacts {
@@ -124,7 +122,6 @@ class ScopeFacts {
       std::optional<analysis::InstructionId>* deferred = nullptr,
       CaptureStorageForm* storage = nullptr) const;
   [[nodiscard]] bool Matches(analysis::InstructionId site, const CaptureSite& creation) const;
-  [[nodiscard]] std::uint64_t QueryWork() const;
   [[nodiscard]] analysis::ClosureWrites Writes() const;
  private:
   std::variant<NormalScopeFacts, ExceptionScopeFacts> input_;

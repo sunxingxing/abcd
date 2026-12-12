@@ -72,8 +72,8 @@ struct SharedCompletion {
 class CompletionBuilder {
  public:
   CompletionBuilder(const ValueProgram& graph, const ExceptionPlan& exceptions,
-      const ExceptionControl& control, const EvaluationPlan& evaluation, ControlQuota& quota)
-      : graph_(graph), exceptions_(exceptions), control_(control), evaluation_(evaluation), quota_(quota) {}
+      const ExceptionControl& control, const EvaluationPlan& evaluation)
+      : graph_(graph), exceptions_(exceptions), control_(control), evaluation_(evaluation) {}
   CompletionPlan Build() {
     Require(!graph_.phases.empty() && graph_.revision == exceptions_.revision &&
         graph_.cfg_revision == exceptions_.cfg_revision && graph_.revision == control_.skeleton.revision &&
@@ -81,15 +81,14 @@ class CompletionBuilder {
         graph_.cfg_revision == evaluation_.cfg_revision && evaluation_.flow == EvaluationFlow::kPhased &&
         evaluation_.operations.size() == graph_.ops.size() &&
         (evaluation_.aliases.empty() || evaluation_.aliases.size() == graph_.values.size()));
-    quota_.Size(incoming_, control_.skeleton.nodes.size());
-    quota_.Size(visited_, control_.skeleton.nodes.size());
-    quota_.Size(body_loops_, control_.skeleton.loops.size());
-    quota_.Size(path_positions_, graph_.blocks.size());
-    quota_.Size(peers_, graph_.values.size());
-    quota_.Size(exits_, graph_.ops.size());
+    incoming_.resize(control_.skeleton.nodes.size());
+    visited_.resize(control_.skeleton.nodes.size());
+    body_loops_.resize(control_.skeleton.loops.size());
+    path_positions_.resize(graph_.blocks.size());
+    peers_.resize(graph_.values.size());
+    exits_.resize(graph_.ops.size());
     CanonicalCopies();
     for (const auto& node : control_.skeleton.nodes) {
-      quota_.Work();
       const auto count = [&](std::optional<ControlId> target) {
         if (target) { Require(target->value < incoming_.size()); ++incoming_[target->value]; }
       };
@@ -97,12 +96,12 @@ class CompletionBuilder {
       if (node.arms) { count(node.arms->taken); count(node.arms->fallthrough); }
     }
     for (std::size_t e = 0; e < graph_.exceptional_exits.size(); ++e) {
-      quota_.Work(); const auto op = graph_.exceptional_exits[e].op;
+      const auto op = graph_.exceptional_exits[e].op;
       Require(op.value < exits_.size() && !exits_[op.value]); exits_[op.value] = e;
     }
     Require(control_.regions.size() == exceptions_.regions.size());
-    quota_.Size(regions_, control_.regions.size());
-    quota_.Size(shared_completions_, control_.regions.size());
+    regions_.resize(control_.regions.size());
+    shared_completions_.resize(control_.regions.size());
     Require(exceptions_.layout.source_order.size() <= regions_.size());
     SharedGuards();
     // Source order is outer-before-inner, independent of encoded TryId order.
@@ -110,7 +109,7 @@ class CompletionBuilder {
     // for every ancestor. Shared summaries retain unresolved ancestor-loop
     // transfers until the owning protected/handler scope consumes them.
     for (auto i = exceptions_.layout.source_order.rbegin(); i != exceptions_.layout.source_order.rend(); ++i) {
-      quota_.Work(); const auto r = i->value;
+      const auto r = i->value;
       Require(r < regions_.size() && !regions_[r].ready);
       if (!control_.regions[r]) continue;
       stamp_ = static_cast<std::size_t>(r) + 1;
@@ -126,7 +125,7 @@ class CompletionBuilder {
     }
     CompletionPlan plan{graph_.revision, graph_.cfg_revision, {}};
     for (std::uint32_t r = 0; r < control_.regions.size(); ++r) {
-      quota_.Work(); if (!control_.regions[r]) continue;
+      if (!control_.regions[r]) continue;
       stamp_ = static_cast<std::size_t>(r) + 1;
       const auto& region = *control_.regions[r];
       const auto next = control_.skeleton.nodes[region.wrapper.value].next;
@@ -159,7 +158,7 @@ class CompletionBuilder {
             !handler.transfer || !handler.operations.empty()) continue;
         bool suspended = false;
         for (const auto op : normal.operations) {
-          quota_.Work(); suspended |= std::holds_alternative<ValueYield>(graph_.ops[op.value].operation);
+          suspended |= std::holds_alternative<ValueYield>(graph_.ops[op.value].operation);
         }
         if (suspended) continue;
         const auto& left = std::get<LoopTransfer>(control_.skeleton.nodes[normal.transfer->value].synthetic);
@@ -185,7 +184,7 @@ class CompletionBuilder {
         std::vector<CleanupPair> pairs;
         bool equal = true;
         for (std::size_t i = 0; i < normal.operations.size(); ++i) {
-          quota_.Work(); const auto a = normal.operations[i], b = handler.operations[i];
+          const auto a = normal.operations[i], b = handler.operations[i];
           if (!Pair(a, b, {r})) { equal = false; break; }
           Append(pairs, CleanupPair{a, b});
         }
@@ -215,7 +214,6 @@ class CompletionBuilder {
         std::vector<CleanupPair> pairs;
         bool equal = true;
         for (std::size_t i = 0; i + 1 < handler.operations.size(); ++i) {
-          quota_.Work();
           const auto a = normal.operations[i], b = handler.operations[i];
           if (!Pair(a, b, {r})) { equal = false; break; }
           Append(pairs, CleanupPair{a, b});
@@ -250,7 +248,7 @@ class CompletionBuilder {
       std::vector<CleanupPair> pairs;
       bool equal = true;
       for (std::size_t i = 0; i + 1 < normal.operations.size(); ++i) {
-        quota_.Work(); const auto a = normal.operations[i], b = handler.operations[i];
+        const auto a = normal.operations[i], b = handler.operations[i];
         if (!Pair(a, b, {r})) { equal = false; break; }
         Append(pairs, CleanupPair{a, b});
       }
@@ -279,7 +277,6 @@ class CompletionBuilder {
     if (!evaluation_.for_of) return;
     stamp_ = regions_.size();
     for (std::uint32_t n = 0; n < control_.units.size(); ++n) {
-      quota_.Work();
       const auto* unit = std::get_if<ProtocolCloseUnit>(&control_.units[n]);
       if (!unit || unit->continuation != CloseContinuationPlacement::kRequiresFinalizer) continue;
       const auto next = control_.skeleton.nodes[n].next;
@@ -292,7 +289,6 @@ class CompletionBuilder {
       CompletionPlan::RetainedReturn route{{n}};
       bool preserves = true, success = false;
       for (const auto& port : std::span(control_.protocol_ports).subspan(unit->first_port, unit->port_count)) {
-        quota_.Work();
         if (port.pending.kind == PendingCompletionKind::kThrow) continue;
         const auto* edge = std::get_if<CompletionEdge>(&port.exit);
         if (!edge || port.pending != unit->pending) { preserves = false; break; }
@@ -324,7 +320,6 @@ class CompletionBuilder {
     const auto handlers_stamp = ++stamp_;
     for (const auto& handler : plan.retained_handlers) MarkCleanupDefinitions(handler.path, handlers_stamp);
     for (auto& route : plan.retained_returns) {
-      quota_.Work();
       const auto& owner = rethrows[ScopeIndex(route.protection)];
       ++stamp_;
       if (!owner.ambiguous && owner.finalizer &&
@@ -348,12 +343,11 @@ class CompletionBuilder {
     return 2 * std::size_t(scope.region.value) + (scope.part == CatchPart::kHandler);
   }
   void IndexHandlerRethrows(CompletionPlan& plan, std::vector<RethrowOwner>& rethrows) {
-    quota_.Size(rethrows, 2 * exceptions_.regions.size());
+    rethrows.resize(2 * exceptions_.regions.size());
     for (const auto& route : plan.retained_returns) {
-      quota_.Work(); rethrows[ScopeIndex(route.protection)].required = true;
+      rethrows[ScopeIndex(route.protection)].required = true;
     }
     for (auto i = exceptions_.layout.source_order.rbegin(); i != exceptions_.layout.source_order.rend(); ++i) {
-      quota_.Work();
       if (!rethrows[ScopeIndex({*i, CatchPart::kProtected})].required &&
           !rethrows[ScopeIndex({*i, CatchPart::kHandler})].required) continue;
       if (const auto parent = exceptions_.layout.regions[i->value].parent)
@@ -362,23 +356,21 @@ class CompletionBuilder {
     struct HandlerBinding { ValueId value; TryId region; };
     std::vector<HandlerBinding> bindings;
     for (const auto region : exceptions_.layout.source_order) {
-      quota_.Work();
       const auto& binding = exceptions_.regions[region.value].binding;
       if (binding && control_.regions[region.value] && rethrows[ScopeIndex({region, CatchPart::kProtected})].required)
         Append(bindings, HandlerBinding{binding->value, region});
     }
     std::sort(bindings.begin(), bindings.end(), [&](const auto& a, const auto& b) {
-      quota_.Work(); return a.value < b.value;
+      return a.value < b.value;
     });
     for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
-      quota_.Work();
       const auto& operation = graph_.ops[i];
       if (operation.life != ValueLife::kLive || !ValueThrowPayload(operation.operation)) continue;
       const auto operand = Operand({i}, 0);
       const auto* value = std::get_if<ValueId>(&operand);
       if (!value || !std::holds_alternative<CatchDefinition>(graph_.values[value->value].origin)) continue;
       const auto binding = std::lower_bound(bindings.begin(), bindings.end(), *value,
-          [&](const auto& entry, ValueId target) { quota_.Work(); return entry.value < target; });
+          [&](const auto& entry, ValueId target) { return entry.value < target; });
       if (binding == bindings.end() || binding->value != *value) continue;
       const auto next = std::next(binding);
       if (next != bindings.end() && next->value == *value) continue;
@@ -389,7 +381,6 @@ class CompletionBuilder {
     // The handler is outside its own protection. Resolve both incoming
     // contexts in lexical order, without walking ancestors for every arm.
     for (const auto region : exceptions_.layout.source_order) {
-      quota_.Work();
       auto& protected_arm = rethrows[ScopeIndex({region, CatchPart::kProtected})];
       // A direct identity-only handler can relay an exception after a
       // different handler has cleaned up. Its own dispatch is unchanged.
@@ -442,7 +433,6 @@ class CompletionBuilder {
     if (!branch.arms || !branch.next) return {};
     std::optional<Corridor> cleanup;
     for (const auto arm : {branch.arms->taken, branch.arms->fallthrough}) {
-      quota_.Work();
       if (!arm) continue;
       Corridor path;
       if (!Path(*arm, path, false, branch.next) || path.transfer) return {};
@@ -459,7 +449,6 @@ class CompletionBuilder {
   void MarkCleanupDefinitions(std::span<const ControlId> path, std::size_t stamp,
       std::optional<std::size_t> preserve = {}) {
     for (const auto control : path) {
-      quota_.Work();
       if (const auto* phase = std::get_if<PhaseControlUnit>(&control_.units[control.value])) {
         auto& position = path_positions_[phase->block.value];
         if (position.stamp != preserve) position = {stamp, 0};
@@ -474,37 +463,33 @@ class CompletionBuilder {
     // Compare cleanup operations and producer uses without substituting a
     // canonical handler's current receiver, arguments or exception targets.
     for (std::size_t i = 0; i < normal.cleanup.size(); ++i) {
-      quota_.Work();
       if (!PairOperation(normal.cleanup[i], handler[i], CleanupComparison::kRetainedClose, handler_stamp)) return false;
     }
     return true;
   }
   void YieldReturns(CompletionPlan& plan) {
     bool needed = false;
-    const auto check_work = 1 + std::bit_width(evaluation_.for_of ? evaluation_.for_of->yield_returns.size() : 0);
-    for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
-      quota_.Work(check_work);
+for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
       needed = NeedsYieldCleanup(graph_, evaluation_, {i});
     }
     if (!needed) return;
     struct Site { abc::CodeOffset pc; OpId operation; };
     std::vector<Site> sites;
-    quota_.Size(sites, graph_.ops.size());
+    sites.resize(graph_.ops.size());
     for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
-      quota_.Work(); const auto& origin = graph_.origins[graph_.ops[i].origin.value];
+      const auto& origin = graph_.origins[graph_.ops[i].origin.value];
       sites[i] = {origin.original.value_or(origin.pc), {i}};
     }
     std::sort(sites.begin(), sites.end(), [&](const auto& a, const auto& b) {
-      quota_.Work(); return a.pc < b.pc;
+      return a.pc < b.pc;
     });
     const auto find = [&](abc::CodeOffset pc) {
       const auto at = std::lower_bound(sites.begin(), sites.end(), pc, [&](const auto& site, auto target) {
-        quota_.Work(); return site.pc < target;
+        return site.pc < target;
       });
       Require(at != sites.end() && at->pc == pc); return at->operation;
     };
     for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
-      quota_.Work(check_work);
       if (!NeedsYieldCleanup(graph_, evaluation_, {i})) continue;
       const auto& route = *std::get<ValueYield>(graph_.ops[i].operation).origin.return_route;
       const auto branch = find(route.branch);
@@ -515,15 +500,14 @@ class CompletionBuilder {
     }
   }
   void SharedGuards() {
-    quota_.Size(shared_guards_, exceptions_.regions.size());
-    quota_.Size(shared_visits_, control_.skeleton.nodes.size());
-    quota_.Size(shared_loops_, control_.skeleton.loops.size());
-    quota_.Size(loop_depths_, control_.skeleton.loops.size());
+    shared_guards_.resize(exceptions_.regions.size());
+    shared_visits_.resize(control_.skeleton.nodes.size());
+    shared_loops_.resize(control_.skeleton.loops.size());
+    loop_depths_.resize(control_.skeleton.loops.size());
     std::vector<LoopId> path;
     for (std::uint32_t l = 0; l < loop_depths_.size(); ++l) {
       std::optional<LoopId> cursor{LoopId{l}};
       while (cursor) {
-        quota_.Work();
         Require(cursor->value < loop_depths_.size());
         if (loop_depths_[cursor->value]) break;
         Require(path.size() < loop_depths_.size());
@@ -532,7 +516,6 @@ class CompletionBuilder {
       }
       auto depth = cursor ? loop_depths_[cursor->value] : 0;
       while (!path.empty()) {
-        quota_.Work();
         loop_depths_[path.back().value] = ++depth;
         path.pop_back();
       }
@@ -547,19 +530,17 @@ class CompletionBuilder {
     std::vector<std::optional<OpId>> guards;
     std::vector<std::uint8_t> multiple, rethrows;
     std::vector<std::uint8_t> candidates;
-    quota_.Size(inputs, graph_.values.size());
-    quota_.Size(catches, graph_.values.size());
-    quota_.Size(guards, graph_.ops.size());
-    quota_.Size(multiple, graph_.ops.size());
-    quota_.Size(rethrows, graph_.ops.size());
-    quota_.Size(candidates, exceptions_.regions.size());
+    inputs.resize(graph_.values.size());
+    catches.resize(graph_.values.size());
+    guards.resize(graph_.ops.size());
+    multiple.resize(graph_.ops.size());
+    rethrows.resize(graph_.ops.size());
+    candidates.resize(exceptions_.regions.size());
     for (std::uint32_t r = 0; r < exceptions_.regions.size(); ++r) {
-      quota_.Work();
       if (const auto binding = exceptions_.regions[r].binding)
         catches[binding->value.value] = TryId{r};
     }
     for (const auto& use : graph_.uses) {
-      quota_.Work();
       const auto* target = std::get_if<ValueId>(&use.owner);
       if (!target || use.life != ValueLife::kLive) continue;
       auto& input = inputs[target->value];
@@ -579,7 +560,6 @@ class CompletionBuilder {
         input.invalid = true;
     }
     for (std::uint32_t o = 0; o < graph_.ops.size(); ++o) {
-      quota_.Work();
       const auto& op = graph_.ops[o];
       if (!std::holds_alternative<ValueBranch>(op.operation)) continue;
       const auto condition = Operand({o}, 0);
@@ -594,7 +574,6 @@ class CompletionBuilder {
     for (const auto& rethrow : evaluation_.holes->rethrows)
       rethrows[rethrow.comparison.value] = 1;
     for (const auto& comparison : evaluation_.holes->comparisons) {
-      quota_.Work();
       const auto o = comparison.operation.value;
       const auto& input = inputs[comparison.payload.value];
       const auto* phi = std::get_if<PhiDefinition>(
@@ -645,7 +624,6 @@ class CompletionBuilder {
       Merge(result, completion);
     };
     while (!pending.empty()) {
-      quota_.Work();
       const auto task = pending.back();
       pending.pop_back();
       if (task.stop == task.entry) continue;
@@ -693,7 +671,6 @@ class CompletionBuilder {
       const auto& block = graph_.blocks[phase->block.value];
       bool caught_throw = false;
       for (std::uint32_t o = 0; o < block.op_count; ++o) {
-        quota_.Work();
         const auto index = block.first_op.value + o;
         const auto& op = graph_.ops[index];
         // A yield's native RETURN is not a normal/throw edge in this graph.
@@ -723,7 +700,7 @@ class CompletionBuilder {
       if (values.size() > (std::numeric_limits<std::size_t>::max() - 1) / 2)
         throw CompletionError::kResourceLimit;
       const auto capacity = values.empty() ? 1 : values.size() * 2;
-      quota_.Admit(capacity, sizeof(T)); values.reserve(capacity);
+      values.reserve(capacity);
     }
     values.push_back(std::move(value));
   }
@@ -741,15 +718,15 @@ class CompletionBuilder {
     // Unlike expression inlining, identity comparison may follow a catch
     // snapshot copy. This does not remove its source binding or move its read.
     // Memoization avoids a copy-chain walk for every operand/region.
-    quota_.Size(canonical_, graph_.values.size());
+    canonical_.resize(graph_.values.size());
     std::vector<std::uint8_t> active;
     std::vector<ValueId> pending;
-    quota_.Size(active, graph_.values.size()); quota_.Size(pending, graph_.values.size());
+    active.resize(graph_.values.size()); pending.resize(graph_.values.size());
     for (std::uint32_t v = 0; v < graph_.values.size(); ++v) {
-      quota_.Work(); if (canonical_[v]) continue;
+      if (canonical_[v]) continue;
       ValueOperand current = ValueId{v}; std::size_t count = 0;
       while (const auto* value = std::get_if<ValueId>(&current)) {
-        quota_.Work(); const auto id = *value; Require(id.value < canonical_.size());
+        const auto id = *value; Require(id.value < canonical_.size());
         if (canonical_[id.value]) { current = *canonical_[id.value]; break; }
         Require(!active[id.value]);
         const auto* definition = std::get_if<OpResult>(&graph_.values[id.value].origin);
@@ -762,7 +739,7 @@ class CompletionBuilder {
         active[id.value] = 1; pending[count++] = id;
         current = graph_.uses[op.first_use.value].operand;
       }
-      while (count != 0) { quota_.Work(); canonical_[pending[--count].value] = current; }
+      while (count != 0) { canonical_[pending[--count].value] = current; }
     }
   }
   bool Body(TryId region, ControlId entry) {
@@ -774,7 +751,7 @@ class CompletionBuilder {
     std::vector<Task> pending;
     Append(pending, Task{entry, {}});
     while (!pending.empty()) {
-      quota_.Work(); const auto task = pending.back(); pending.pop_back();
+      const auto task = pending.back(); pending.pop_back();
       const auto id = task.entry;
       Require(id.value < control_.skeleton.nodes.size());
       if (visited_[id.value] == stamp_) continue;
@@ -812,7 +789,7 @@ class CompletionBuilder {
       const auto& block = graph_.blocks[phase->block.value];
       bool throwing = false;
       for (std::uint32_t o = 0; o < block.op_count; ++o) {
-        quota_.Work(); const auto& op = graph_.ops[block.first_op.value + o];
+        const auto& op = graph_.ops[block.first_op.value + o];
         if (std::holds_alternative<ValueReturn>(op.operation) || std::holds_alternative<ValueYield>(op.operation)) return false;
         throwing |= ValueThrowPayload(op.operation);
       }
@@ -830,7 +807,7 @@ class CompletionBuilder {
       bool shared_entry = false) {
     auto cursor = std::optional{entry};
     while (cursor) {
-      quota_.Work(); const auto id = *cursor;
+      const auto id = *cursor;
       if (id == stop) return true;
       if (id.value < control_.skeleton.nodes.size() &&
           std::holds_alternative<LoopTransfer>(control_.skeleton.nodes[id.value].synthetic)) {
@@ -855,7 +832,7 @@ class CompletionBuilder {
       if (!handler) path_positions_[phase->block.value] = {stamp_, path.nodes.size()};
       const auto& block = graph_.blocks[phase->block.value];
       for (std::uint32_t o = 0; o < block.op_count; ++o) {
-        quota_.Work(); const OpId op{block.first_op.value + o};
+        const OpId op{block.first_op.value + o};
         const auto kind = evaluation_.operations[op.value].kind;
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
             kind == EvaluationKind::kRemoved || std::holds_alternative<ValueJump>(graph_.ops[op.value].operation)) continue;
@@ -878,7 +855,7 @@ class CompletionBuilder {
     // Its original normal edge still names that exact landing.
     bool joined = false;
     for (std::uint32_t i = 0; i < source.edge_count; ++i) {
-      quota_.Work(); const auto& edge = graph_.edges[source.first_edge.value + i];
+      const auto& edge = graph_.edges[source.first_edge.value + i];
       if (edge.kind == FlowEdgeKind::kException) continue;
       if (edge.target != to->block) return false;
       joined = true;
@@ -944,7 +921,6 @@ class CompletionBuilder {
         left.use_count != right.use_count || left.result.has_value() != right.result.has_value() ||
         exits_[a.value].has_value() != exits_[b.value].has_value()) return false;
     for (std::uint32_t u = 0; u < left.use_count; ++u) {
-      quota_.Work();
       const auto& x = graph_.uses[left.first_use.value + u];
       const auto& y = graph_.uses[right.first_use.value + u];
       if (x.role != y.role || x.purpose != y.purpose) return false;
@@ -973,7 +949,6 @@ class CompletionBuilder {
   const ExceptionPlan& exceptions_;
   const ExceptionControl& control_;
   const EvaluationPlan& evaluation_;
-  ControlQuota& quota_;
   std::size_t stamp_ = 0;
   std::vector<std::size_t> incoming_, visited_, body_loops_;
   std::vector<RegionCompletion> regions_;
@@ -999,10 +974,9 @@ std::size_t CompletionPlan::RetainedReturnBytes() const {
 }
 std::variant<CompletionPlan, CompletionError> BuildCompletionPlan(const ValueProgram& graph,
     const ExceptionPlan& exceptions, const ExceptionControl& control,
-    const EvaluationPlan& evaluation, SemanticBudget budget) {
+    const EvaluationPlan& evaluation) {
   try {
-    ControlQuota quota(budget);
-    return CompletionBuilder(graph, exceptions, control, evaluation, quota).Build();
+    return CompletionBuilder(graph, exceptions, control, evaluation).Build();
   } catch (CompletionError error) { return error;
   } catch (ControlError error) {
     return error == ControlError::kWorkLimit ? CompletionError::kWorkLimit : CompletionError::kResourceLimit;

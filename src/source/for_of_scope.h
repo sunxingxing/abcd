@@ -95,24 +95,23 @@ std::variant<SinglePassScopes, SinglePassFailure> ProveSinglePassScopes(
     const abc::MethodBody&, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&,
     const ExceptionControl&, const VerifiedProtocolRegionOwnership&,
-    const ForOfScopeWitness&, analysis::SemanticBudget = {});
+    const ForOfScopeWitness&);
 std::variant<SinglePassScopes, SinglePassFailure> RebuildSinglePassScopes(
     const abc::MethodBody&, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&,
     const ExceptionControl&, const VerifiedProtocolRegionOwnership&,
-    const ForOfScopeWitness&, analysis::SemanticBudget = {});
+    const ForOfScopeWitness&);
 std::variant<std::uint64_t, SinglePassFailure> VerifySinglePassScopes(
     const abc::MethodBody&, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&,
     const ExceptionControl&, const VerifiedProtocolRegionOwnership&,
-    const SinglePassScopes&, analysis::SemanticBudget = {});
+    const SinglePassScopes&);
 struct OriginalFlow;
 struct OriginalIterations;
 struct RecoveryFlow;
-class TreeCheckBudget;
 void VerifySinglePassRecovery(const OriginalFlow&, const OriginalIterations&,
-                              const RecoveryFlow&, TreeCheckBudget&);
+                              const RecoveryFlow&);
 void PlaceSinglePassScopes(const analysis::ValueProgram&, ExceptionControl&,
-                           const SinglePassScopes&, ControlQuota&);
+                           const SinglePassScopes&);
 }  // namespace abcd::source
 #endif

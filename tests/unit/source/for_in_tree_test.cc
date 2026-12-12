@@ -58,14 +58,14 @@ FunctionTree Tree(unsigned count = 1, bool stop = false) {
   Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
   return tree;
 }
-std::variant<RecoveryFlow, TreeStructureError> BuildFlow(const FunctionTree& tree, analysis::SemanticBudget budget = {}) {
+std::variant<RecoveryFlow, TreeStructureError> BuildFlow(const FunctionTree& tree) {
   std::vector<std::optional<SymbolId>> aliases(tree.symbols.size());
   for (std::uint32_t i=0; i<aliases.size(); ++i) aliases[i]=SymbolId{i};
   std::vector<std::optional<PrimitiveId>> literals(tree.symbols.size());
   std::vector<std::optional<ExprId>> replacements(tree.expressions.size());
   std::vector<std::uint8_t> omitted(tree.statements.size()), normal(tree.expressions.size());
   std::vector<ExpressionEvaluation> evaluations(tree.expressions.size(),ExpressionEvaluation::kRequired);
-  return BuildRecoveryFlow(tree,{aliases,literals,replacements,omitted,evaluations,normal},budget);
+  return BuildRecoveryFlow(tree,{aliases,literals,replacements,omitted,evaluations,normal});
 }
 void CheckEvents(const FunctionTree& tree,unsigned count) {
   const auto result=BuildFlow(tree);
@@ -146,28 +146,10 @@ void Labelled() {
   Check(targets_outer);
 }
 
-void Budget(unsigned count) {
+void CheckRecovery(unsigned count) {
   const auto tree = Tree(count);
   const auto built = BuildFlow(tree);
   Check(std::holds_alternative<RecoveryFlow>(built));
-  const auto& flow = std::get<RecoveryFlow>(built);
-  const analysis::SemanticBudget enough{};
-  // Test oracle only: locate the exact admitted boundary, including owned
-  // syntax, verification scratch and dynamically charged flow buffers.
-  std::size_t low = 0, high = enough.bytes;
-  while (low < high) {
-    const auto mid = low + (high - low) / 2;
-    const auto trial = BuildFlow(tree, {mid, enough.work});
-    if (std::holds_alternative<RecoveryFlow>(trial)) high = mid;
-    else { Check(std::get<TreeStructureError>(trial) == TreeStructureError::kResourceLimit); low = mid + 1; }
-  }
-  Check(low > 0);
-  Check(std::holds_alternative<RecoveryFlow>(BuildFlow(tree, {low, enough.work})));
-  Check(std::get<TreeStructureError>(BuildFlow(tree, {low - 1, enough.work})) == TreeStructureError::kResourceLimit);
-  std::cout << "tree scale " << count << " work " << flow.work << " byte_boundary " << low << '\n';
-  Check(flow.work > 0);
-  Check(std::holds_alternative<RecoveryFlow>(BuildFlow(tree, {enough.bytes, flow.work})));
-  Check(std::get<TreeStructureError>(BuildFlow(tree, {enough.bytes, flow.work - 1})) == TreeStructureError::kWorkLimit);
 }
 
 }
@@ -179,7 +161,7 @@ int main(int argc,char** argv) {
   invalid=tree;
   for(auto& statement:invalid.statements)if(auto* jump=std::get_if<ContinueStmt>(&statement.statement))jump->target=tree.body;
   Check(std::get<TreeStructureError>(VerifyTreeStructure(invalid))==TreeStructureError::kTarget);
-  for(unsigned count:{200U,201U,400U,800U}) { CheckEvents(Tree(count),count); Budget(count); }
+  for(unsigned count:{200U,201U,400U,800U}) { CheckEvents(Tree(count),count); CheckRecovery(count); }
   for(bool stop:{false,true}) {
     const auto current=Tree(1,stop);std::ostringstream text;
     const auto result=PrintFunctionTree(current,text);

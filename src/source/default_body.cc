@@ -46,20 +46,20 @@ bool ArgumentSnapshotSetup(const ValueProgram& graph, const CellPlan* cells, OpI
 }
 template<class Proof> class Projection {
  public:
-  Projection(const ValueProgram& original, const Proof& proof, SemanticBudget budget)
-      : original_(original), proof_(proof), initial_(budget), budget_(budget) {}
+  Projection(const ValueProgram& original, const Proof& proof)
+      : original_(original), proof_(proof) {}
   ValueProgram Build() {
     Require(original_.revision == proof_.Revision() && original_.cfg_revision == proof_.ControlRevision(), Error::kRevision);
     Require(original_.revision.value < std::numeric_limits<std::uint64_t>::max() &&
         original_.cfg_revision.value < std::numeric_limits<std::uint64_t>::max(), Error::kRevision);
-    Admit(1, sizeof(DefaultBody)); Admit(proof_.AllocatedBytes(), 1);
+
     Flow(original_);
     Array(removed_, original_.ops.size());
     Array(aliases_, original_.values.size());
     Array(paths_, original_.blocks.size());
     Array(edges_, original_.edges.size());
     for (const auto placement : proof_.Operations()) {
-      Step(); Require(placement.operation.value < removed_.size() && !removed_[placement.operation.value]);
+      Require(placement.operation.value < removed_.size() && !removed_[placement.operation.value]);
       removed_[placement.operation.value] = true;
       if constexpr (std::is_same_v<Proof, ParameterExpressionProof>) {
         const auto& op = original_.ops[placement.operation.value];
@@ -70,7 +70,6 @@ template<class Proof> class Projection {
       }
     }
     for (const auto& parameter : proof_.Defaults()) {
-      Step();
       Require(parameter.header.value < paths_.size() && parameter.arm.value < paths_.size());
       Require(!paths_[parameter.header.value] && !paths_[parameter.arm.value]);
       if constexpr ((std::is_same_v<Proof, DefaultValueProof> ||
@@ -95,12 +94,12 @@ template<class Proof> class Projection {
     // phi incoming keys below. Empty prologue blocks remain a harmless linear
     // path, so no unreachable block is hidden from dominance verification.
     for (std::size_t i = 0; i < body.blocks.size(); ++i) {
-      Step(); const auto& block = original_.blocks[i];
+      const auto& block = original_.blocks[i];
       auto& output = body.blocks[i];
       output.first_edge = EdgeId{static_cast<std::uint32_t>(body.edges.size())};
       output.edge_count = 0;
       for (std::uint32_t j = 0; j < block.edge_count; ++j) {
-        Step(); const EdgeId old{block.first_edge.value + j};
+        const EdgeId old{block.first_edge.value + j};
         if (paths_[i] && *paths_[i] != old) continue;
         auto edge = original_.edges[old.value];
         edges_[old.value] = EdgeId{static_cast<std::uint32_t>(body.edges.size())};
@@ -110,7 +109,7 @@ template<class Proof> class Projection {
       }
     }
     for (std::size_t i = 0; i < body.ops.size(); ++i) {
-      Step(); if (!removed_[i]) continue;
+      if (!removed_[i]) continue;
       auto& op = body.ops[i];
       Require(op.origin.value < body.origins.size(), Error::kOrigin);
       // The sealed proof can reclaim an elided, unused literal for the native
@@ -137,12 +136,12 @@ template<class Proof> class Projection {
       // PCs, including branch and refined numeric-conversion operations.
     }
     for (std::size_t i = 0; i < body.values.size(); ++i) {
-      Step(); body.values[i].first_use.reset();
+      body.values[i].first_use.reset();
       if (aliases_[i]) body.values[i].life = ValueLife::kRemoved;
     }
     Array(last_, body.values.size());
     for (std::size_t i = 0; i < body.uses.size(); ++i) {
-      Step(); auto& use = body.uses[i];
+      auto& use = body.uses[i];
       use.previous.reset(); use.next.reset();
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
         if (removed_[owner->value]) use.life = ValueLife::kRemoved;
@@ -165,7 +164,7 @@ template<class Proof> class Projection {
       last_[value->value] = id;
     }
     for (const auto& exit : original_.exceptional_exits) {
-      Step(); Require(exit.op.value < removed_.size());
+      Require(exit.op.value < removed_.size());
       if (!removed_[exit.op.value]) body.exceptional_exits.push_back(exit);
     }
     body.revision = {original_.revision.value + 1};
@@ -177,7 +176,6 @@ template<class Proof> class Projection {
       // deliberately not copied into this new parameter interpretation.
       Clone(body.input.sites, original_.input.sites);
       for (auto& site : body.input.sites) {
-        Step();
         if (!site) continue;
         Require(site->value < body.ops.size(), Error::kOrigin);
         if (removed_[site->value]) site.reset();
@@ -188,26 +186,20 @@ template<class Proof> class Projection {
     Flow(body);
     return body;
   }
-  std::uint64_t Work() const { return initial_.work - budget_.work; }
  private:
-  void Step(std::uint64_t count = 1) { Require(count <= budget_.work, Error::kWorkLimit); budget_.work -= count; }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= budget_.bytes / width, Error::kResourceLimit); budget_.bytes -= count * width;
-  }
   template <class T> void Reserve(std::vector<T>& items, std::size_t count) {
     Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-    Admit(count, sizeof(T)); items.reserve(count);
-    Admit(items.capacity() - count, sizeof(T));
+    items.reserve(count);
   }
   template <class T> void Array(std::vector<T>& items, std::size_t count) {
-    Reserve(items, count); Step(count); items.resize(count);
+    Reserve(items, count); items.resize(count);
   }
   template <class T> void Clone(std::vector<T>& to, const std::vector<T>& from) {
-    Reserve(to, from.size()); Step(from.size()); to.assign(from.begin(), from.end());
+    Reserve(to, from.size()); to.assign(from.begin(), from.end());
   }
   void Flow(const ValueProgram& graph) {
-    const auto checked = VerifyValueFlow(graph, budget_);
-    if (const auto* proof = std::get_if<ValueFlowProof>(&checked)) { Step(proof->work); return; }
+    const auto checked = VerifyValueFlow(graph);
+    if (const auto* proof = std::get_if<ValueFlowProof>(&checked)) { return; }
     switch (std::get<ValueAvailabilityError>(checked)) {
       case ValueAvailabilityError::kResourceLimit: throw Error::kResourceLimit;
       case ValueAvailabilityError::kWorkLimit: throw Error::kWorkLimit;
@@ -222,8 +214,6 @@ template<class Proof> class Projection {
   }
   const ValueProgram& original_;
   const Proof& proof_;
-  SemanticBudget initial_;
-  SemanticBudget budget_;
   std::vector<std::uint8_t> removed_;
   std::vector<std::optional<ValueId>> aliases_;
   std::vector<std::optional<EdgeId>> paths_;
@@ -249,22 +239,12 @@ struct ProjectedDefault {
   ValueProgram graph;
   std::vector<DefaultInitializer> initializers;
   std::vector<SignatureConstant> constant_uses;
-  std::size_t bytes;
-  std::uint64_t work;
 };
 template<class Proof> ProjectedDefault Project(const ValueProgram& original,
-    const Proof& proof, SemanticBudget budget) {
-  const auto initial_work = budget.work;
-  Require(proof.Work() <= budget.work, Error::kWorkLimit);
+    const Proof& proof) {
   const auto count = proof.Defaults().size();
-  budget.work -= proof.Work();
-  Require(count <= budget.work, Error::kWorkLimit); budget.work -= count;
-  Require(count <= budget.bytes / sizeof(DefaultInitializer), Error::kResourceLimit);
   std::vector<DefaultInitializer> initializers;
   initializers.reserve(count);
-  Require(initializers.capacity() <= budget.bytes / sizeof(DefaultInitializer), Error::kResourceLimit);
-  const auto initializer_bytes = initializers.capacity() * sizeof(DefaultInitializer);
-  budget.bytes -= initializer_bytes;
   for (const auto& candidate : proof.Defaults()) {
     if constexpr ((std::is_same_v<Proof, DefaultValueProof> ||
                    std::is_same_v<Proof, ParameterExpressionProof>))
@@ -273,54 +253,23 @@ template<class Proof> ProjectedDefault Project(const ValueProgram& original,
   }
   std::vector<SignatureConstant> constant_uses;
   std::size_t string_count = 0;
-  Require(count <= budget.work, Error::kWorkLimit); budget.work -= count;
   for (const auto& candidate : initializers) string_count += candidate.text.has_value();
-  Require(string_count <= budget.bytes / sizeof(SignatureConstant), Error::kResourceLimit);
   constant_uses.reserve(string_count);
-  Require(constant_uses.capacity() <= budget.bytes / sizeof(SignatureConstant), Error::kResourceLimit);
-  const auto string_bytes = constant_uses.capacity() * sizeof(SignatureConstant); budget.bytes -= string_bytes;
-  Require(count <= budget.work, Error::kWorkLimit); budget.work -= count;
   for (const auto& candidate : initializers)
     if (candidate.text) constant_uses.push_back({candidate.initializer,*candidate.text});
   if constexpr (std::is_same_v<Proof, ParameterExpressionProof>) {
     std::size_t count = 0;
-    Require(proof.Operations().size() <= budget.work, Error::kWorkLimit);
-    budget.work -= proof.Operations().size();
     for (const auto& e : proof.Operations())
       count += SignaturePoolUse(e.operation, original.ops[e.operation.value]).has_value();
-    Require(count <= budget.bytes / sizeof(SignatureConstant),
-            Error::kResourceLimit);
-    budget.bytes -= count * sizeof(SignatureConstant);
     constant_uses.reserve(count);
-    Require(
-        constant_uses.capacity() - count <= budget.bytes / sizeof(SignatureConstant),
-        Error::kResourceLimit);
-    budget.bytes -= (constant_uses.capacity() - count) * sizeof(SignatureConstant);
     for (const auto& e : proof.Operations()) {
-      Require(budget.work != 0, Error::kWorkLimit);
-      --budget.work;
       const auto use = SignaturePoolUse(e.operation, original.ops[e.operation.value]);
       if (use) constant_uses.push_back(*use);
     }
   }
-  const auto preparation_work = initial_work - budget.work;
-  Projection<Proof> projection(original, proof, budget);
+  Projection<Proof> projection(original, proof);
   auto graph = projection.Build();
-  std::size_t bytes = sizeof(DefaultBody) + proof.AllocatedBytes();
-  const auto arena = [&](const auto& values) {
-    using T = typename std::decay_t<decltype(values)>::value_type;
-    Require(values.capacity() <= (std::numeric_limits<std::size_t>::max() - bytes) / sizeof(T), Error::kResourceLimit);
-    bytes += values.capacity() * sizeof(T);
-  };
-  arena(graph.blocks); arena(graph.edges); arena(graph.ops); arena(graph.values);
-  arena(graph.uses); arena(graph.origins); arena(graph.exceptional_exits);
-  arena(graph.input.sites); arena(graph.input.values);
-  Require(bytes <= budget.bytes, Error::kResourceLimit);
-  const auto retained_string_bytes =
-      constant_uses.capacity() * sizeof(SignatureConstant);
-  return {std::move(graph), std::move(initializers), std::move(constant_uses),
-          bytes + initializer_bytes + retained_string_bytes,
-          preparation_work + projection.Work()};
+  return {std::move(graph), std::move(initializers), std::move(constant_uses)};
 }
 }  // namespace
 
@@ -352,12 +301,11 @@ bool DefaultBody::MatchesRetainedValue(const analysis::ValueProgram& working,
 
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::Build(
     const analysis::ValueProgram& original, const ParameterPlan& parameters,
-    const DefaultCandidates& candidates, std::uint32_t length,
-    analysis::SemanticBudget budget) {
+    const DefaultCandidates& candidates, std::uint32_t length) {
   try {
     // Bind the proof to this exact graph inside the owner factory. A caller
     // cannot supply a sealed proof from another graph with coincident revisions.
-    auto checked = DefaultValueProof::Build(original, parameters, candidates, length, budget);
+    auto checked = DefaultValueProof::Build(original, parameters, candidates, length);
     auto* verified = std::get_if<DefaultValueProof>(&checked);
     if (!verified) {
       const auto error = std::get<DefaultProofError>(checked);
@@ -366,22 +314,21 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::Build(
       return error == DefaultProofError::kRevision ? Error::kRevision : Error::kProof;
     }
     auto proof = std::move(*verified);
-    auto projected = Project(original, proof, budget);
+    auto projected = Project(original, proof);
     return DefaultBody{std::move(projected.graph), std::move(proof), std::move(projected.initializers), std::move(projected.constant_uses),
-        projected.bytes, projected.work};
+        {}, {}};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildDeadUndefined(
-    const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length,
-    analysis::SemanticBudget budget, const CellPlan* cells) {
+    const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length, const CellPlan* cells) {
   using namespace analysis;
   try {
     Require(parameters.revision == original.revision && parameters.cfg_revision == original.cfg_revision &&
         length < parameters.formals.size() && !original.blocks.empty() && original.phases.empty(), Error::kShape);
-    Require(original.ops.size() <= budget.work && original.revision.value < UINT64_MAX &&
+    Require(original.revision.value < UINT64_MAX &&
         original.cfg_revision.value < UINT64_MAX, Error::kWorkLimit);
     Require(!cells || (cells->revision == original.revision && cells->cfg_revision == original.cfg_revision),
         Error::kRevision);
@@ -421,13 +368,8 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildDeadUndefined(
     origin.disposition = OriginDisposition::kRetained;  // The signature now owns this pc.
     graph.revision = {original.revision.value + 1};
     graph.cfg_revision = {original.cfg_revision.value + 1};
-    const std::size_t bytes = sizeof(ValueProgram) + graph.ops.size() * sizeof(ValueOp) +
-        graph.values.size() * sizeof(ValueDefinition) + graph.uses.size() * sizeof(OperandUse) +
-        graph.origins.size() * sizeof(graph.origins[0]) + graph.blocks.size() * sizeof(graph.blocks[0]) +
-        graph.edges.size() * sizeof(graph.edges[0]);
-    Require(bytes <= budget.bytes, Error::kResourceLimit);
     DefaultBody body{std::move(graph), DeadDefaultProof{{DefaultOpPlacement{*found, length}}},
-        {DefaultInitializer{length, SpecialValue::kUndefined, *found, std::nullopt}}, {}, bytes, original.ops.size()};
+        {DefaultInitializer{length, SpecialValue::kUndefined, *found, std::nullopt}}, {}, {}, {}};
     body.formal_count_ = static_cast<std::uint32_t>(parameters.formals.size());
     body.length_ = length;
     return body;
@@ -436,24 +378,17 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildDeadUndefined(
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildLengthMarker(
-    const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length,
-    analysis::SemanticBudget budget, const RetainedCellParameterDefault* retained) {
+    const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length, const RetainedCellParameterDefault* retained) {
+
   using namespace analysis;
   try {
     Require(parameters.revision == original.revision && parameters.cfg_revision == original.cfg_revision &&
         length < parameters.formals.size() && !original.ops.empty() && original.phases.empty(), Error::kShape);
-    Require(original.ops.size() <= budget.work && original.revision.value < UINT64_MAX &&
+    Require(original.revision.value < UINT64_MAX &&
         original.cfg_revision.value < UINT64_MAX, Error::kWorkLimit);
     if (retained) {
       Require(retained->Matches(original, length), Error::kRevision);
-      const auto cost = retained->Cost();
-      Require(cost.allocated_bytes <= budget.bytes, Error::kResourceLimit);
-      Require(cost.work <= budget.work, Error::kWorkLimit);
-      auto marker = MakeLengthMarker(original, static_cast<std::uint32_t>(parameters.formals.size()),
-          length, {budget.bytes - cost.allocated_bytes, budget.work - cost.work});
-      marker.allocated_bytes_ += cost.allocated_bytes;
-      marker.work_ += cost.work;
-      return marker;
+      return MakeLengthMarker(original, static_cast<std::uint32_t>(parameters.formals.size()), length);
     }
     // Only a formal the body really tests against undefined has a default; an
     // arity gap alone (an implicit forwarding constructor) is something else.
@@ -471,48 +406,32 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildLengthMarker(
       tested |= (undefined(left) && formal(right)) || (formal(left) && undefined(right));
     }
     Require(tested, Error::kShape);
-    return MakeLengthMarker(original, static_cast<std::uint32_t>(parameters.formals.size()), length, budget);
+    return MakeLengthMarker(original, static_cast<std::uint32_t>(parameters.formals.size()), length);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 DefaultBody DefaultBody::MakeLengthMarker(const analysis::ValueProgram& original,
-    std::uint32_t formal_count, std::uint32_t length, analysis::SemanticBudget budget) {
+    std::uint32_t formal_count, std::uint32_t length) {
   using namespace analysis;
-  Require(original.ops.size() <= budget.work && original.revision.value < UINT64_MAX &&
+  Require(original.revision.value < UINT64_MAX &&
       original.cfg_revision.value < UINT64_MAX, Error::kWorkLimit);
-  const auto remaining = budget.bytes;
-  const auto admit = [&](std::size_t count, std::size_t width) {
-    Require(count <= budget.bytes / width, Error::kResourceLimit);
-    budget.bytes -= count * width;
-  };
-  admit(1, sizeof(DefaultBody) + sizeof(DefaultInitializer));
-  admit(original.ops.size(), sizeof(ValueOp));
-  admit(original.values.size(), sizeof(ValueDefinition));
-  admit(original.uses.size(), sizeof(OperandUse));
-  admit(original.origins.size(), sizeof(ValueOrigin));
-  admit(original.blocks.size(), sizeof(WorkBlock));
-  admit(original.edges.size(), sizeof(WorkEdge));
-  admit(original.exceptional_exits.size(), sizeof(ValueExceptionalExit));
-  admit(original.input.sites.size(), sizeof(std::optional<OpId>));
-  admit(original.input.values.size(), sizeof(ValueId));
   auto graph = original;
   graph.revision = {original.revision.value + 1};
   graph.cfg_revision = {original.cfg_revision.value + 1};
   DefaultBody body{std::move(graph), DeadDefaultProof{},
       {DefaultInitializer{length, SpecialValue::kUndefined, OpId{0}, std::nullopt}},
-      {}, remaining - budget.bytes, original.ops.size()};
+      {}, {}, {}};
   body.formal_count_ = formal_count;
   body.length_ = length;
   return body;
 }
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
     const analysis::ValueProgram& original, const ParameterPlan& parameters,
-    const DefaultCandidates& candidates, std::uint32_t length,
-    analysis::SemanticBudget budget, ParameterObjectPlacement objects) {
+    const DefaultCandidates& candidates, std::uint32_t length, ParameterObjectPlacement objects) {
   try {
     auto checked = ParameterExpressionProof::Build(original, parameters,
-                                                   candidates, length, budget, objects);
+                                                   candidates, length, objects);
     if (const auto* e = std::get_if<ParameterExpressionFailure>(&checked))
       return e->kind == ParameterExpressionError::kResourceLimit
                  ? Error::kResourceLimit
@@ -520,60 +439,28 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
                  ? Error::kWorkLimit
                  : Error::kProof;
     auto proof = std::get<ParameterExpressionProof>(std::move(checked));
-    auto projected = Project(original, proof, budget);
-    std::size_t bytes = sizeof(ValueProgram);
-    std::uint64_t copy_work = 0;
-    const auto charge = [&](const auto& v) {
-      using T = typename std::decay_t<decltype(v)>::value_type;
-      Require(v.size() <=
-                  (budget.bytes - std::min(budget.bytes, bytes)) / sizeof(T),
-              Error::kResourceLimit);
-      bytes += v.size() * sizeof(T);
-      Require(v.size() <= budget.work - std::min(copy_work, budget.work),
-              Error::kWorkLimit);
-      copy_work += v.size();
-    };
-    charge(original.blocks);
-    charge(original.edges);
-    charge(original.ops);
-    charge(original.values);
-    charge(original.uses);
-    charge(original.origins);
-    charge(original.exceptional_exits);
-    charge(original.input.sites);
-    charge(original.input.values);
-    Require(projected.bytes <= budget.bytes &&
-                bytes <= budget.bytes - projected.bytes,
-            Error::kResourceLimit);
+    auto projected = Project(original, proof);
     DefaultBody body{
         std::move(projected.graph),        std::move(proof),
         std::move(projected.initializers), std::move(projected.constant_uses),
-        projected.bytes + bytes,           projected.work};
-    Require(body.work_ <= budget.work && copy_work <= budget.work - body.work_,
-            Error::kWorkLimit);
-    body.work_ += copy_work;
-    TreeCheckBudget q(
-        {budget.bytes - std::min(body.allocated_bytes_, budget.bytes),
-         budget.work - std::min(body.work_, budget.work)});
-    body.original_ = std::allocate_shared<const analysis::ValueProgram>(
-        RecoveryAllocator<analysis::ValueProgram>{q}, original);
+        {}, {}};
+    body.original_ = std::make_shared<const analysis::ValueProgram>(original);
     body.formal_count_ = parameters.formals.size();
     body.length_ = length;
     const auto& cert = body.Expressions()->Evidence();
     std::vector<std::optional<OpId>> guards;
     std::vector<std::uint8_t> cell_tests;
     if (!cert.cell_reads.empty()) {
-      q.Array(cell_tests, original.ops.size());
-      for (const auto& d : cert.defaults) { q.Step(); if (d.cell) cell_tests[d.cell->test.value] = 1; }
+      cell_tests.resize(original.ops.size());
+      for (const auto& d : cert.defaults) { if (d.cell) cell_tests[d.cell->test.value] = 1; }
     }
     const auto capture_load = [&](OpId id) {
       return std::holds_alternative<ValueLexicalLoad>(original.ops[id.value].operation) &&
           (cell_tests.empty() || (!cell_tests[id.value] && !cert.cell_reads[id.value]));
     };
-    q.Array(guards, original.values.size());
+    guards.resize(original.values.size());
     std::size_t count = 0;
     for (const auto& e : cert.events) {
-      q.Step();
       const auto& op = original.ops[e.operation.value];
       if (capture_load(e.operation)) ++count;
       if (std::holds_alternative<ValueGuard>(op.operation)) {
@@ -584,31 +471,22 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
       }
     }
     if (count) {
-      auto env = BuildValueEnvironments(original, q.Remaining());
+      auto env = BuildValueEnvironments(original);
       if (const auto* e = std::get_if<ValueEnvironmentError>(&env))
         throw *e == ValueEnvironmentError::kResourceLimit
             ? Error::kResourceLimit
         : *e == ValueEnvironmentError::kWorkLimit ? Error::kWorkLimit
                                                   : Error::kProof;
       const auto& environments = std::get<ValueEnvironments>(env);
-      q.Admit(environments.allocated_bytes, 1);
-      q.Step(environments.work);
-      auto planned = BuildCellPlan(original, environments, q.Remaining());
+      auto planned = BuildCellPlan(original, environments);
       if (const auto* e = std::get_if<CellError>(&planned))
         throw *e == CellError::kResourceLimit ? Error::kResourceLimit
         : *e == CellError::kWorkLimit         ? Error::kWorkLimit
                                               : Error::kProof;
       const auto& cells = std::get<CellPlan>(planned);
-      q.Admit(cells.allocated_bytes, 1);
-      q.Step(cells.work);
-      q.Admit(count, sizeof(SignatureCapture));
       body.captures_.reserve(count);
-      q.Admit(body.captures_.capacity() - count, sizeof(SignatureCapture));
-      q.Admit(count, sizeof(std::uint32_t));
       body.capture_sites_.reserve(count);
-      q.Admit(body.capture_sites_.capacity() - count, sizeof(std::uint32_t));
       for (const auto& e : cert.events) {
-        q.Step();
         const auto& op = original.ops[e.operation.value];
         const auto* load = std::get_if<ValueLexicalLoad>(&op.operation);
         if (!capture_load(e.operation)) continue;
@@ -627,14 +505,10 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
       }
       std::sort(body.capture_sites_.begin(), body.capture_sites_.end(),
                 [&](auto a, auto b) {
-                  q.Step();
                   return body.captures_[a].site < body.captures_[b].site;
                 });
     }
-    q.Admit(1, sizeof(ParameterExpressionInput) +
-                   sizeof(std::shared_ptr<ParameterExpressionInput>));
-    auto input = std::allocate_shared<ParameterExpressionInput>(
-        RecoveryAllocator<ParameterExpressionInput>{q});
+    auto input = std::make_shared<ParameterExpressionInput>();
     input->graph = body.original_;
     input->certificate.revision = cert.revision;
     input->certificate.cfg_revision = cert.cfg_revision;
@@ -642,7 +516,7 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
     input->certificate.length = cert.length;
     input->certificate.callable_entry = cert.callable_entry;
     const auto clone = [&](auto& to, const auto& from) {
-      q.Array(to, from.size());
+      to.resize(from.size());
       std::copy(from.begin(), from.end(), to.begin());
     };
     clone(input->certificate.defaults, cert.defaults);
@@ -651,8 +525,6 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
     clone(input->certificate.cell_reads, cert.cell_reads);
     clone(input->certificate.literal_definitions, cert.literal_definitions);
     body.expression_input_ = std::move(input);
-    body.allocated_bytes_ += q.Bytes();
-    body.work_ += q.Work();
     return body;
   } catch (TreeStructureError e) {
     return e == TreeStructureError::kWorkLimit       ? Error::kWorkLimit
@@ -668,9 +540,9 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildCaptured(
     const analysis::ValueProgram& original, const analysis::ValueEnvironments& environments,
     const CellPlan& cells, const ParameterPlan& parameters,
-    const DefaultCandidates& candidates, std::uint32_t length, analysis::SemanticBudget budget) {
+    const DefaultCandidates& candidates, std::uint32_t length) {
   try {
-    auto checked = DefaultValueProof::BuildCaptured(original, environments, cells, parameters, candidates, length, budget);
+    auto checked = DefaultValueProof::BuildCaptured(original, environments, cells, parameters, candidates, length);
     auto* proof = std::get_if<DefaultValueProof>(&checked);
     if (!proof) {
       const auto error = std::get<DefaultProofError>(checked);
@@ -678,9 +550,9 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildCaptured(
       if (error == DefaultProofError::kWorkLimit) return Error::kWorkLimit;
       return error == DefaultProofError::kRevision ? Error::kRevision : Error::kProof;
     }
-    auto projected = Project(original, *proof, budget);
+    auto projected = Project(original, *proof);
     return DefaultBody{std::move(projected.graph), std::move(*proof), std::move(projected.initializers), std::move(projected.constant_uses),
-        projected.bytes, projected.work};
+        {}, {}};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
@@ -689,9 +561,9 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildCaptured(
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildCell(
     const analysis::ValueProgram& original, const analysis::ValueEnvironments& environments,
     const CellPlan& cells, const ParameterPlan& parameters, const CellDefaults& candidates,
-    std::uint32_t length, analysis::SemanticBudget budget) {
+    std::uint32_t length) {
   try {
-    auto checked = CellDefaultProof::Build(original, environments, cells, parameters, candidates, length, budget);
+    auto checked = CellDefaultProof::Build(original, environments, cells, parameters, candidates, length);
     auto* proof = std::get_if<CellDefaultProof>(&checked);
     if (!proof) {
       const auto error = std::get<CellDefaultProofError>(checked);
@@ -699,9 +571,9 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildCell(
       if (error == CellDefaultProofError::kWorkLimit) return Error::kWorkLimit;
       return error == CellDefaultProofError::kRevision ? Error::kRevision : Error::kProof;
     }
-    auto projected = Project(original, *proof, budget);
+    auto projected = Project(original, *proof);
     return DefaultBody{std::move(projected.graph), std::move(*proof), std::move(projected.initializers), std::move(projected.constant_uses),
-        projected.bytes, projected.work};
+        {}, {}};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

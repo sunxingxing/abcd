@@ -26,14 +26,13 @@ struct ExceptionResultStages;
 // excluded slots retain the separately verified normal-result write schedule.
 struct ExceptionPrefixSnapshots { ExceptionSnapshotIndex remaining; };
 ExceptionPrefixSnapshots BuildExceptionPrefixSnapshots(const analysis::ValueProgram&,
-    const EvaluationPlan&, analysis::WorkBlockId entry, const ExceptionResultStages&,
-    TreeCheckBudget&);
+    const EvaluationPlan&, analysis::WorkBlockId entry, const ExceptionResultStages&);
 // Requires the same validated copies/aliases as IndexExceptionSnapshots.
 // O((P+B) log(B+1) + sum(P_b log(P_b+1)) + I) work, O(P+B+I) space,
 // for P phi copies, B bundles, I operations and P_b staged cells per bundle.
 // Scratch and results are
 // both charged; canonical storage contains each distinct snapshot once.
 ExceptionSnapshotIndex BuildExceptionSnapshotIndex(
-    const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
+    const analysis::ValueProgram&, const EvaluationPlan&);
 }  // namespace abcd::source
 #endif

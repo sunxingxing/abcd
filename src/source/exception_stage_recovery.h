@@ -7,11 +7,10 @@
 namespace abcd::source {
 class FlowDominanceCache;
 [[nodiscard]] bool IsPatternExceptionSave(const FunctionTree&, const OriginalFlow&, const OriginalSourceDefinition&);
-[[nodiscard]] std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow&, TreeCheckBudget&,
-    const FunctionTree* = nullptr, const LegacyFlowProjection* = nullptr, FlowDominanceCache* = nullptr,
+[[nodiscard]] std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow&, const FunctionTree* = nullptr, const LegacyFlowProjection* = nullptr, FlowDominanceCache* = nullptr,
     std::span<const FlowCloseFailureArrival> = {}, std::span<const FlowOptionalId<ExprId>> projected_reads = {});
 // A false result is a changed execution history. Invalid boundary identities
 // and resource failures still throw their original typed errors.
-[[nodiscard]] bool ExceptionStageCountsMatch(const RecoveryFlow&, TreeCheckBudget&);
+[[nodiscard]] bool ExceptionStageCountsMatch(const RecoveryFlow&);
 }
 #endif

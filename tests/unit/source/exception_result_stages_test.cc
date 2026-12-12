@@ -16,7 +16,7 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 enum class Repeat { kNone, kReinitialize, kStale };
-void EmitStages(const ExceptionResultStageIndex& index, std::uint32_t slots, TreeCheckBudget& budget,
+void EmitStages(const ExceptionResultStageIndex& index, std::uint32_t slots,
     bool mutations = false) {
   ExpressionForest forest;
   forest.origins.push_back(EntryOrigin{});
@@ -31,39 +31,39 @@ void EmitStages(const ExceptionResultStageIndex& index, std::uint32_t slots, Tre
   forest.expressions.push_back({SymbolExpr{SymbolId{slots}}, TreeOriginId{0}});
   for (std::size_t i = 0; i < index.producers.size(); ++i)
     forest.expressions.push_back({CallExpr{ExprId{0}, {0, 0}, CallReference::kValue}, TreeOriginId{0}});
-  ResultStageExpressions emitter(index, forest, budget);
+  ResultStageExpressions emitter(index, forest);
   if (mutations && !index.writes.empty()) {
     const auto producer = *index.writes.front().producer;
     const auto before = forest.expressions.size();
     bool rejected = false;
-    try { (void)emitter.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kReference, budget); }
+    try { (void)emitter.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kReference); }
     catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
     test::Check(rejected && forest.expressions.size() == before);
     rejected = false;
-    try { (void)emitter.Finish(budget); }
+    try { (void)emitter.Finish(); }
     catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
     test::Check(rejected);
     const auto symbol = forest.bindings.catch_slots[index.writes.front().slot.value];
     const auto saved = forest.bindings.symbols[symbol.value];
     forest.bindings.symbols[symbol.value] = ParameterBinding{0};
     rejected = false;
-    try { (void)emitter.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kValue, budget); }
+    try { (void)emitter.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kValue); }
     catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
     test::Check(rejected && forest.expressions.size() == before);
     forest.bindings.symbols[symbol.value] = saved;
     ExpressionForest cramped = forest;
     // Fill every already admitted slot; Emit must not grow this vector.
     cramped.expressions.resize(cramped.expressions.capacity(), cramped.expressions.front());
-    ResultStageExpressions no_capacity(index, cramped, budget);
+    ResultStageExpressions no_capacity(index, cramped);
     rejected = false;
-    try { (void)no_capacity.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kValue, budget); }
+    try { (void)no_capacity.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kValue); }
     catch (TreeStructureError error) { rejected = error == TreeStructureError::kResourceLimit; }
     test::Check(rejected);
   }
   for (std::size_t i = 0; i < index.producers.size(); ++i) {
     const OpId producer{static_cast<std::uint32_t>(i)};
     const ExprId raw{producer.value + 1}; const auto range = index.producers[i];
-    auto result = emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kValue, budget);
+    auto result = emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kValue);
     for (std::size_t j = range.count; j; --j) {
       const auto& assignment = std::get<AssignmentExpr>(forest.expressions[result.value].expression);
       test::Check(std::get<SymbolTarget>(assignment.target).symbol ==
@@ -73,12 +73,12 @@ void EmitStages(const ExceptionResultStageIndex& index, std::uint32_t slots, Tre
     test::Check(result == raw && std::holds_alternative<CallExpr>(forest.expressions[raw.value].expression));
     if (range.count && mutations) {
       bool rejected = false;
-      try { (void)emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kValue, budget); }
+      try { (void)emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kValue); }
       catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
       test::Check(rejected);
-    } else if (!range.count) test::Check(emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kReference, budget) == raw);
+    } else if (!range.count) test::Check(emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kReference) == raw);
   }
-  const auto assignments = emitter.Finish(budget);
+  const auto assignments = emitter.Finish();
   test::Check(assignments.size() == index.writes.size());
   for (std::size_t i = 0; i < assignments.size(); ++i) {
     const auto& assignment = std::get<AssignmentExpr>(forest.expressions[assignments[i].value].expression);
@@ -114,11 +114,9 @@ void GroupedCopies(const ValueProgram& graph, EvaluationPlan plan, const Excepti
     forest.bindings.values.push_back(SymbolId{static_cast<std::uint32_t>(slots) + i});
     forest.bindings.symbols.push_back(ParameterBinding{i});
   }
-  auto available = SemanticBudget{}.bytes;
   const auto copied = AppendCopyExpressions(graph, plan, forest, FunctionOwnerId{0}, CallableKind::kFunction,
-      available, kDefaultSemanticWork, {}, &index);
-  test::Check(SemanticBudget{}.bytes - available == forest.expressions.capacity() * sizeof(ExprNode));
-  test::Check(std::holds_alternative<std::uint64_t>(copied));
+      {}, &index);
+  test::Check(!copied);
   const auto retained = std::count(index.saved_slots.begin(), index.saved_slots.end(), 0);
   test::Check(forest.throw_assignments.size() == retained * plan.phis->bundles.size());
   test::Check(forest.throws.size() == (retained ? plan.phis->bundles.size() : 0));
@@ -129,8 +127,7 @@ void GroupedCopies(const ValueProgram& graph, EvaluationPlan plan, const Excepti
     test::Check(!index.saved_slots[slot.value]);
   }
 }
-struct StageWork { std::uint64_t build, index, emit, prefix; };
-StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat repeat = Repeat::kNone) {
+void ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat repeat = Repeat::kNone) {
   // Two result commits followed by two calls. A later demand for the new
   // result does not justify overwriting an earlier demand for the old result.
   constexpr std::uint32_t kBlocks = 9, kOperations = 4;
@@ -169,8 +166,7 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
     }
   }
   plan.phis->projection.resize(plan.phis->copies.size(), PhiCopyUse::kRetained);
-  TreeCheckBudget budget({});
-  const auto stages = BuildExceptionResultStages(graph, plan, block(0), budget);
+  const auto stages = BuildExceptionResultStages(graph, plan, block(0));
   test::Check(stages.slots.size() == slots);
   test::Check(stages.writes.size() == (repeat == Repeat::kStale ? 0 : 2 * (slots - competing)));
   for (std::uint32_t slot = 0; slot < slots; ++slot)
@@ -180,8 +176,7 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
     test::Check(write.producer == op(write.value.value));
     test::Check(write.commit == block(write.value.value * 2 + 1));
   }
-  TreeCheckBudget prefix_budget({});
-  const auto prefix = BuildExceptionPrefixSnapshots(graph, plan, block(0), stages, prefix_budget);
+  const auto prefix = BuildExceptionPrefixSnapshots(graph, plan, block(0), stages);
   const auto remaining = std::count(stages.slots.begin(), stages.slots.end(), ExceptionResultStageStatus::kUnproven);
   for (const auto& cell : prefix.remaining.cells)
     test::Check(stages.slots[cell.slot.value] != ExceptionResultStageStatus::kProven);
@@ -189,76 +184,31 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
     const auto id = prefix.remaining.operations[op(i).value];
     test::Check(id && prefix.remaining.snapshots[id->value].count == remaining);
   }
-  TreeCheckBudget exact_prefix({prefix_budget.Bytes(), prefix_budget.Work()});
-  (void)BuildExceptionPrefixSnapshots(graph, plan, block(0), stages, exact_prefix);
-  for (bool work : {false, true}) {
-    bool rejected = false;
-    try {
-      TreeCheckBudget short_budget({prefix_budget.Bytes() - !work, prefix_budget.Work() - work});
-      (void)BuildExceptionPrefixSnapshots(graph, plan, block(0), stages, short_budget);
-    } catch (TreeStructureError error) {
-      rejected = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit);
-    }
-    test::Check(rejected);
-  }
-  PhaseBudget original_budget({}); PhaseCorridors original(graph, plan, original_budget);
+  (void)BuildExceptionPrefixSnapshots(graph, plan, block(0), stages);
+  PhaseCorridors original(graph, plan);
   test::Check(!original.SameCatch(op(1), op(3)) && original.HasCatchCopies(op(1)));
   {
     auto consumed = plan;
     std::fill(consumed.phis->projection.begin(), consumed.phis->projection.end(), PhiCopyUse::kIdentity);
-    PhaseBudget consumed_budget({});
-    PhaseCorridors unstaged(graph, consumed, consumed_budget);
+    PhaseCorridors unstaged(graph, consumed);
     test::Check(!unstaged.HasCatchCopies(op(1)) && unstaged.SameCatch(op(1), op(3)));
-    const auto live = consumed_budget.ActiveBytes();
-    test::Check(live < original_budget.ActiveBytes() && live < consumed_budget.Cost().bytes);
-    // The result still owns its coordinates and exits while another proof
-    // uses storage freed by the finished traversal.
-    const auto peak = consumed_budget.Cost().bytes;
-    consumed_budget.Charge(peak - live, 0);
-    test::Check(unstaged.SameDispatch(op(1), op(3)) && consumed_budget.ActiveBytes() == peak &&
-        consumed_budget.Cost().bytes == peak);
   }
-  PhaseBudget corridor_budget({}); PhaseCorridors corridors(graph, plan, corridor_budget, stages, block(0));
+  PhaseCorridors corridors(graph, plan, stages, block(0));
   test::Check(corridors.SameCatch(op(1), op(3)) == !remaining);
   test::Check(corridors.HasCatchCopies(op(1)) == (remaining != 0));
-  const auto cost = corridor_budget.Cost();
-  PhaseBudget exact_corridor({cost.bytes, cost.work});
-  PhaseCorridors exact_corridors(graph, plan, exact_corridor, stages, block(0));
-  for (bool work : {false, true}) {
-    bool rejected = false;
-    try {
-      PhaseBudget short_budget({cost.bytes - !work, cost.work - work});
-      PhaseCorridors short_corridor(graph, plan, short_budget, stages, block(0));
-    } catch (EvaluationError error) {
-      rejected = error == (work ? EvaluationError::kWorkLimit : EvaluationError::kResourceLimit);
-    }
-    test::Check(rejected);
-  }
   // Even an empty prefix never equates distinct handler dispatches.
   graph.exceptional_exits[0].handler = ValueHandler{};
   test::Check(!corridors.SameCatch(op(1), op(3)));
   graph.exceptional_exits[0].handler.reset();
   if (!reverse && !competing && repeat == Repeat::kNone)
-    std::cout << "prefix " << slots << " work " << prefix_budget.Work() << " bytes " << prefix_budget.Bytes() << '\n';
-  TreeCheckBudget index_budget({});
-  const auto index = IndexExceptionResultStages(graph, plan, block(0), stages, index_budget);
+    {}
+  const auto index = IndexExceptionResultStages(graph, plan, block(0), stages);
   GroupedCopies(graph, plan, index);
-  TreeCheckBudget emission_budget({}); EmitStages(index, slots, emission_budget);
-  TreeCheckBudget exact_emission({emission_budget.Bytes(), emission_budget.Work()}); EmitStages(index, slots, exact_emission);
-  TreeCheckBudget mutations({}); EmitStages(index, slots, mutations, true);
-  for (bool work : {false, true}) {
-    if (!emission_budget.Bytes() && !work) continue;
-    bool rejected = false;
-    try {
-      TreeCheckBudget short_budget({emission_budget.Bytes() - !work, emission_budget.Work() - work});
-      EmitStages(index, slots, short_budget);
-    } catch (TreeStructureError error) {
-      rejected = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit);
-    }
-    test::Check(rejected);
-  }
+  EmitStages(index, slots);
+  EmitStages(index, slots);
+  EmitStages(index, slots, true);
   if (!reverse && !competing && repeat == Repeat::kNone)
-    std::cout << "emit " << slots << " work " << emission_budget.Work() << " bytes " << emission_budget.Bytes() << '\n';
+    {}
   test::Check(index.producers.size() == graph.ops.size() && index.copies.size() == plan.phis->copies.size());
   test::Check(index.writes.size() == stages.writes.size());
   std::size_t owned = 0;
@@ -280,53 +230,27 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
   }
   auto reordered_stages = stages;
   std::reverse(reordered_stages.writes.begin(), reordered_stages.writes.end());
-  TreeCheckBudget reordered_index_budget({});
-  const auto reordered_index = IndexExceptionResultStages(graph, plan, block(0), reordered_stages, reordered_index_budget);
+  const auto reordered_index = IndexExceptionResultStages(graph, plan, block(0), reordered_stages);
   test::Check(index.copies == reordered_index.copies);
   for (std::size_t i = 0; i < index.writes.size(); ++i) {
     const auto& a = index.writes[i]; const auto& b = reordered_index.writes[i];
     test::Check(a.slot == b.slot && a.value == b.value && a.producer == b.producer && a.commit == b.commit);
   }
-  TreeCheckBudget exact_index({index_budget.Bytes(), index_budget.Work()});
-  (void)IndexExceptionResultStages(graph, plan, block(0), stages, exact_index);
-  for (bool work : {false, true}) {
-    bool rejected = false;
-    try {
-      TreeCheckBudget short_budget({index_budget.Bytes() - !work, index_budget.Work() - work});
-      (void)IndexExceptionResultStages(graph, plan, block(0), stages, short_budget);
-    } catch (TreeStructureError error) {
-      rejected = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit);
-    }
-    test::Check(rejected);
-  }
+  (void)IndexExceptionResultStages(graph, plan, block(0), stages);
   if (!reverse && !competing && repeat == Repeat::kNone)
-    std::cout << "index " << slots << " work " << index_budget.Work() << " bytes " << index_budget.Bytes() << '\n';
-  TreeCheckBudget verification({});
-  VerifyExceptionResultStages(graph, plan, block(0), stages, verification);
-  TreeCheckBudget exact_verification({verification.Bytes(), verification.Work()});
-  VerifyExceptionResultStages(graph, plan, block(0), stages, exact_verification);
-  for (const bool work : {false, true}) {
-    bool rejected = false;
-    try {
-      TreeCheckBudget short_budget({verification.Bytes() - !work, verification.Work() - work});
-      VerifyExceptionResultStages(graph, plan, block(0), stages, short_budget);
-    } catch (TreeStructureError error) {
-      rejected = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit);
-    }
-    test::Check(rejected);
-  }
+  VerifyExceptionResultStages(graph, plan, block(0), stages);
   const auto reject = [&](const ExceptionResultStages& changed) {
     bool rejected = false;
     try {
-      TreeCheckBudget checks({}); VerifyExceptionResultStages(graph, plan, block(0), changed, checks);
+      VerifyExceptionResultStages(graph, plan, block(0), changed);
     } catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
     test::Check(rejected);
     rejected = false;
-    try { TreeCheckBudget checks({}); (void)IndexExceptionResultStages(graph, plan, block(0), changed, checks); }
+    try { (void)IndexExceptionResultStages(graph, plan, block(0), changed); }
     catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
     test::Check(rejected);
     rejected = false;
-    try { TreeCheckBudget checks({}); (void)BuildExceptionPrefixSnapshots(graph, plan, block(0), changed, checks); }
+    try { (void)BuildExceptionPrefixSnapshots(graph, plan, block(0), changed); }
     catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
     test::Check(rejected);
   };
@@ -337,10 +261,10 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
   if (!stages.writes.empty()) {
     changed = stages; changed.writes.clear(); reject(changed);
     changed = stages; changed.writes.erase(changed.writes.begin()); reject(changed);
-    PhaseBudget failed_budget({}); bool catch_state = false;
-    try { PhaseCorridors rejected(graph, plan, failed_budget, changed, block(0)); }
+    bool catch_state = false;
+    try { PhaseCorridors rejected(graph, plan, changed, block(0)); }
     catch (EvaluationError error) { catch_state = error == EvaluationError::kCatchState; }
-    test::Check(catch_state && failed_budget.Cost().work > original_budget.Cost().work);
+    test::Check(catch_state);
 
     changed = stages; changed.writes.push_back(changed.writes.front()); reject(changed);
     changed = stages; changed.writes.front().commit = graph.ops[changed.writes.front().producer->value].block; reject(changed);
@@ -350,59 +274,40 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
     // Omitting all writes for a slot is safe only when its proof is withdrawn.
     const auto withdrawn = changed.writes.front().slot;
     std::erase_if(changed.writes, [&](const auto& write) { return write.slot == withdrawn; });
-    TreeCheckBudget conservative({}); VerifyExceptionResultStages(graph, plan, block(0), changed, conservative);
+    VerifyExceptionResultStages(graph, plan, block(0), changed);
     changed = stages; std::reverse(changed.writes.begin(), changed.writes.end());
-    TreeCheckBudget reordered({}); VerifyExceptionResultStages(graph, plan, block(0), changed, reordered);
+    VerifyExceptionResultStages(graph, plan, block(0), changed);
   } else {
     changed = stages; changed.slots[0] = ExceptionResultStageStatus::kProven; reject(changed);
-  }
-  if (!reverse && !competing && repeat == Repeat::kNone)
-    std::cout << "verify " << slots << " work " << verification.Work() << " bytes " << verification.Bytes() << "\n";
-  TreeCheckBudget exact({budget.Bytes(), budget.Work()});
-  (void)BuildExceptionResultStages(graph, plan, block(0), exact);
-  for (const bool work : {false, true}) {
-    bool rejected = false;
-    try {
-      TreeCheckBudget short_budget({budget.Bytes() - !work, budget.Work() - work});
-      (void)BuildExceptionResultStages(graph, plan, block(0), short_budget);
-    } catch (TreeStructureError error) {
-      rejected = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit);
-    }
-    test::Check(rejected);
   }
   // A transport alias must resolve to the same original commit and write.
   graph.values.push_back(graph.values[1]);
   plan.aliases = {ValueId{0}, ValueId{1}, ValueId{1}};
   const auto old_source = plan.phis->copies.back().source;
   plan.phis->copies.back().source = ValueId{2};
-  TreeCheckBudget alias_budget({});
-  const auto aliased = IndexExceptionResultStages(graph, plan, block(0), stages, alias_budget);
+  const auto aliased = IndexExceptionResultStages(graph, plan, block(0), stages);
   test::Check(aliased.copies == index.copies);
   plan.phis->copies.back().source = old_source;
   plan.aliases.clear(); graph.values.pop_back();
   // A value demanded before its first successful commit is never initialized
   // by the exceptional path of that producer.
   plan.phis->copies[0].source = ValueId{1};
-  TreeCheckBudget missing_budget({});
-  const auto missing = BuildExceptionResultStages(graph, plan, block(0), missing_budget);
+  const auto missing = BuildExceptionResultStages(graph, plan, block(0));
   test::Check(missing.slots[0] == ExceptionResultStageStatus::kUnproven);
   plan.phis->copies[0].source = SpecialValue::kUndefined;
-  TreeCheckBudget literal_budget({});
-  const auto literal = BuildExceptionResultStages(graph, plan, block(0), literal_budget);
+  const auto literal = BuildExceptionResultStages(graph, plan, block(0));
   test::Check(literal.slots[0] == ExceptionResultStageStatus::kUnproven);
-  TreeCheckBudget literal_index_budget({});
-  const auto literal_index = IndexExceptionResultStages(graph, plan, block(0), literal, literal_index_budget);
+  const auto literal_index = IndexExceptionResultStages(graph, plan, block(0), literal);
   for (std::size_t i = 0; i < literal_index.copies.size(); i += slots)
     test::Check(!literal_index.copies[i]);
   // Consumed/ordinary copies have no staging slot, hence no normal write.
   for (std::size_t i = 0; i < plan.exceptions->staging.size(); i += slots)
     plan.exceptions->staging[i].reset();
-  TreeCheckBudget absent_budget({});
-  const auto absent = BuildExceptionResultStages(graph, plan, block(0), absent_budget);
+  const auto absent = BuildExceptionResultStages(graph, plan, block(0));
   test::Check(absent.slots[0] == ExceptionResultStageStatus::kNoDemand);
-  const auto absent_index = IndexExceptionResultStages(graph, plan, block(0), absent, absent_budget);
+  const auto absent_index = IndexExceptionResultStages(graph, plan, block(0), absent);
   for (std::size_t i = 0; i < absent_index.copies.size(); i += slots) test::Check(!absent_index.copies[i]);
-  return {budget.Work(), index_budget.Work(), emission_budget.Work(), prefix_budget.Work()};
+
 }
 void IteratorResultStageBoundary() {
   // Both values reach the throwing call. Slot 0 reaches it through a phi
@@ -447,27 +352,25 @@ void IteratorResultStageBoundary() {
   plan.exceptions->staging = {CatchSlotId{0}, CatchSlotId{1}};
   plan.exceptions->placements.push_back(ThrowCopies{exceptional, call, handler});
 
-  TreeCheckBudget ordinary_budget({});
-  const auto original = BuildExceptionResultStages(graph, plan, entry, ordinary_budget);
+  const auto original = BuildExceptionResultStages(graph, plan, entry);
   test::Check(original.writes.size() == 2);
   const auto check = [&] {
-    TreeCheckBudget budget({});
-    const auto saved = BuildExceptionResultStages(graph, plan, entry, budget);
+    const auto saved = BuildExceptionResultStages(graph, plan, entry);
     test::Check(saved.slots[0] == ExceptionResultStageStatus::kUnproven);
     test::Check(saved.slots[1] == ExceptionResultStageStatus::kProven);
     test::Check(saved.writes.size() == 1 && saved.writes.front().producer == ordinary);
-    const auto prefix = BuildExceptionPrefixSnapshots(graph, plan, entry, saved, budget);
+    const auto prefix = BuildExceptionPrefixSnapshots(graph, plan, entry, saved);
     const auto before = prefix.remaining.operations[call.value];
     test::Check(before.has_value());
     const auto range = prefix.remaining.snapshots[before->value];
     test::Check(range.count == 1);
     const auto& remaining = prefix.remaining.cells[range.first];
     test::Check(remaining.slot == CatchSlotId{0} && remaining.source == ValueOperand{ValueId{0}});
-    const auto index = IndexExceptionResultStages(graph, plan, entry, saved, budget);
+    const auto index = IndexExceptionResultStages(graph, plan, entry, saved);
     test::Check(!index.copies[0] && index.copies[1].has_value());
 
     bool refused = false;
-    try { VerifyExceptionResultStages(graph, plan, entry, original, budget); }
+    try { VerifyExceptionResultStages(graph, plan, entry, original); }
     catch (TreeStructureError error) { refused = error == TreeStructureError::kOwnership; }
     test::Check(refused);
   };
@@ -526,18 +429,7 @@ void CorridorLinks() {
           plan.exceptions->placements.push_back(NormalCopies{EdgeId{1}});
         }
       }
-      PhaseBudget budget({});
-      const PhaseCorridors corridors(graph, plan, budget);
-      const auto cost = budget.Cost();
-      // A corridor without exceptional exits or executable staging needs
-      // only its four coordinate fields and the transient edge traversal.
-      constexpr auto coordinate_bytes = 4 * sizeof(std::uint32_t);
-      constexpr auto traversal_bytes = 3 * sizeof(std::uint8_t);
-      PhaseBudget compact({count * (coordinate_bytes + traversal_bytes), cost.work});
-      const PhaseCorridors compact_corridors(graph, plan, compact);
-      test::Check(compact.ActiveBytes() == count * coordinate_bytes);
-      test::Check(compact_corridors.EffectBase(OpId{1}) == corridors.EffectBase(OpId{1}));
-      test::Check(cost.bytes - budget.ActiveBytes() == 3 * count);
+      const PhaseCorridors corridors(graph, plan);
       const bool joined = boundary == Boundary::kNone || boundary == Boundary::kCopy ||
           boundary == Boundary::kLaterEmptyCopy;
       test::Check(corridors.EffectBase(OpId{0}).has_value() == (boundary != Boundary::kCycle));
@@ -545,14 +437,6 @@ void CorridorLinks() {
       if (boundary != Boundary::kCycle)
         test::Check((corridors.EffectBase(OpId{0}) == corridors.EffectBase(OpId{1})) == joined);
       test::Check(corridors.BeforeInSequence(OpId{0}, OpId{1}) == (joined && boundary != Boundary::kCopy));
-      PhaseBudget exact({cost.bytes, cost.work});
-      (void)PhaseCorridors(graph, plan, exact);
-      bool refused = false;
-      try {
-        PhaseBudget short_budget({cost.bytes - 1, cost.work});
-        (void)PhaseCorridors(graph, plan, short_budget);
-      } catch (EvaluationError error) { refused = error == EvaluationError::kResourceLimit; }
-      test::Check(refused);
     }
 }
 void BatchDefinitions() {
@@ -575,10 +459,10 @@ void BatchDefinitions() {
   std::vector<LiveBinding> queries;
   for (const auto point : {FlowPoint{2}, FlowPoint{3}, FlowPoint{4}})
     for (const auto binding : {SymbolId{0}, SymbolId{1}}) queries.push_back({point, binding});
-  TreeCheckBudget budget({}); const FlowDefinitionIndex batches(flow, budget);
-  const auto live = AnalyzeFlowLiveness(flow, batches, {}, queries);
+  const FlowDefinitionIndex batches(flow);
+  const auto live = AnalyzeFlowLiveness(flow, batches, queries);
   test::Check(std::holds_alternative<FlowLiveness>(live));
-  const auto built = AnalyzeFlowDefinitions(flow, std::get<FlowLiveness>(live), batches, {}, queries);
+  const auto built = AnalyzeFlowDefinitions(flow, std::get<FlowLiveness>(live), batches, queries);
   test::Check(std::holds_alternative<FlowDefinitions>(built));
   const auto& facts = std::get<FlowDefinitions>(built).reads;
   test::Check(facts.size() == queries.size());
@@ -591,7 +475,7 @@ void BatchDefinitions() {
   // Two definitions of one binding at the same point have no defined order.
   flow.definitions.push_back(flow.definitions.front());
   bool rejected = false;
-  try { const FlowDefinitionIndex duplicate(flow, budget); }
+  try { const FlowDefinitionIndex duplicate(flow); }
   catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
   test::Check(rejected);
 }
@@ -630,9 +514,8 @@ void InvocationSave() {
     plan.exceptions->staging.push_back(CatchSlotId{0});
     plan.exceptions->placements.push_back(ThrowCopies{edge, operation, handler});
   }
-  TreeCheckBudget budget({});
-  const auto stages = BuildExceptionResultStages(graph, plan, entry, budget);
-  const auto index = IndexExceptionResultStages(graph, plan, entry, stages, budget);
+  const auto stages = BuildExceptionResultStages(graph, plan, entry);
+  const auto index = IndexExceptionResultStages(graph, plan, entry, stages);
   test::Check(stages.slots[0] == ExceptionResultStageStatus::kProven && index.writes.size() == 2);
   test::Check(index.invocation.count == 1 && !index.writes[index.invocation.first].producer);
   test::Check(index.copies[0] == ExceptionResultWriteId{index.invocation.first});
@@ -640,10 +523,10 @@ void InvocationSave() {
   // The original first block can be revisited. No new invocation save runs
   // on that backedge, so this demand for the original parameter is stale.
   graph.edges.push_back({call, entry, FlowEdgeKind::kTaken, 0});
-  const auto stale = BuildExceptionResultStages(graph, plan, entry, budget);
+  const auto stale = BuildExceptionResultStages(graph, plan, entry);
   test::Check(stale.slots[0] == ExceptionResultStageStatus::kUnproven && stale.writes.empty());
   bool rejected = false;
-  try { VerifyExceptionResultStages(graph, plan, entry, stages, budget); }
+  try { VerifyExceptionResultStages(graph, plan, entry, stages); }
   catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
   test::Check(rejected);
 }
@@ -654,13 +537,8 @@ int main() {
   BatchDefinitions();
   InvocationSave();
   for (bool reverse : {false, true}) for (bool competing : {false, true}) {
-    StageWork previous{};
     for (const std::uint32_t count : {1U, 200U, 201U, 400U, 800U}) {
-      const auto work = ResultStages(count, reverse, competing);
-      std::cout << "stages " << count << " reverse " << reverse << " competing " << competing << " work " << work.build << "\n";
-      if (count >= 400) test::Check(work.build < previous.build * 3 && work.index < previous.index * 3 &&
-          work.emit < previous.emit * 3 && work.prefix < previous.prefix * 3);
-      previous = work;
+      ResultStages(count, reverse, competing);
     }
   }
   for (bool reverse : {false, true}) for (auto repeat : {Repeat::kReinitialize, Repeat::kStale})

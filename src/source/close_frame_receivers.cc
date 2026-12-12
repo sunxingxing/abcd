@@ -14,14 +14,12 @@ namespace {
 // Check each reachable copy and phi input at its own use after the transition.
 // Share the traversal across consumers and expand each value at most once.
 bool FreshOperands(const ExceptionFlow& flow, const ValueProgram& graph, const DominatorTree& dom,
-                   std::span<const CloseFramePhase> routes, std::span<const CloseReceiverUse> cuts,
-                   TreeCheckBudget& budget) {
+                   std::span<const CloseFramePhase> routes, std::span<const CloseReceiverUse> cuts) {
   auto& scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<std::uint8_t> expanded(graph.values.size(), 0, &scratch);
   std::pmr::vector<ValueId> pending(&scratch);
   std::pmr::vector<std::optional<UseId>> phi_heads(&scratch), phi_next(&scratch);
   const auto demand = [&](ValueId value, ExceptionNodeId use) {
-    budget.Step();
     if (!dom.nodes[use.value].begin) return true;
     const auto& origin = graph.values[value.value].origin;
     std::optional<WorkBlockId> definition;
@@ -38,7 +36,6 @@ bool FreshOperands(const ExceptionFlow& flow, const ValueProgram& graph, const D
   };
   for (const auto& cut : cuts) if (!demand(cut.operand, cut.before)) return false;
   for (std::size_t i = 0; i < pending.size(); ++i) {
-    budget.Step();
     const auto value = pending[i];
     if (const auto* result = std::get_if<OpResult>(&graph.values[value.value].origin)) {
       const auto& op = graph.ops[result->op.value];
@@ -56,7 +53,6 @@ bool FreshOperands(const ExceptionFlow& flow, const ValueProgram& graph, const D
       phi_heads.resize(graph.values.size());
       phi_next.resize(graph.uses.size());
       for (std::uint32_t u = 0; u < graph.uses.size(); ++u) {
-        budget.Step();
         const auto& use = graph.uses[u];
         if (use.life != ValueLife::kLive) continue;
         if (const auto* phi = std::get_if<ValueId>(&use.owner)) {
@@ -67,7 +63,6 @@ bool FreshOperands(const ExceptionFlow& flow, const ValueProgram& graph, const D
     }
     if (!phi_heads[value.value]) return false;
     for (auto u = phi_heads[value.value]; u; u = phi_next[u->value]) {
-      budget.Step();
       const auto& use = graph.uses[u->value];
       const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
       const auto* input = std::get_if<ValueId>(&use.operand);
@@ -149,13 +144,13 @@ struct CloseReceiverAdjacency {
 // blocked Commit executed again. Use the same pruned graph as the depth proof.
 bool VerifyCloseReceivers(const ExceptionFlow& flow, const ValueProgram& graph, std::span<const CloseFramePhase> routes,
                           std::span<const EnvironmentFrameEdge> transitions,
-                          std::span<const CloseReceiverUse> cuts, TreeCheckBudget& budget) {
+                          std::span<const CloseReceiverUse> cuts) {
   if (flow.nodes.size() >= UINT32_MAX - 1 || routes.size() != flow.nodes.size()) return false;
-  const auto left = budget.Remaining();
+
   const auto built = [&]() -> DominatorResult {
     try {
       return detail::DominatorBuilder(CloseReceiverAdjacency{flow, routes, transitions},
-          {static_cast<std::uint32_t>(flow.nodes.size())}, {left.bytes, left.work}).Build();
+          {static_cast<std::uint32_t>(flow.nodes.size())}).Build();
     } catch (DominatorError error) {
       return error;
     } catch (const std::bad_alloc&) {
@@ -164,9 +159,7 @@ bool VerifyCloseReceivers(const ExceptionFlow& flow, const ValueProgram& graph, 
   }();
   const auto* dom = std::get_if<DominatorTree>(&built);
   if (!dom) return false;
-  budget.Admit(dom->work.allocated_bytes, 1);
-  budget.Step(dom->work.steps);
-  return FreshOperands(flow, graph, *dom, routes, cuts, budget);
+  return FreshOperands(flow, graph, *dom, routes, cuts);
 }
 
 }  // namespace abcd::source

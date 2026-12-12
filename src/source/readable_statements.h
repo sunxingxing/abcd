@@ -25,9 +25,9 @@ struct ReadableStatements {
 // No recovery/ownership permission is granted to a tree by this certificate.
 [[nodiscard]] ReadableStatements BuildReadableStatements(const FunctionTree&,
     const BindingInitializers&, const NullishSyntax&, const LoopSyntax&,
-    const OriginalFlow*, TreeCheckBudget&);
+    const OriginalFlow*);
 [[nodiscard]] bool VerifyReadableStatements(const FunctionTree&,
     const BindingInitializers&, const NullishSyntax&, const LoopSyntax&,
-    const OriginalFlow*, const ReadableStatements&, TreeCheckBudget&);
+    const OriginalFlow*, const ReadableStatements&);
 }
 #endif

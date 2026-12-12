@@ -55,7 +55,7 @@ class Fixture {
   }
   EvaluationPlan Evaluation(std::span<const DeferredCellInitialization> declarations = {}) {
     graph.blocks = {{{0}, static_cast<std::uint32_t>(graph.ops.size()), {0}, 0}};
-    auto result = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+    auto result = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {},
         ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {}, nullptr, declarations);
     if (const auto* error = std::get_if<EvaluationFailure>(&result)) {
       std::fprintf(stderr, "evaluation kind=%u obligation=%u cause=%zu op=%u\n", unsigned(error->kind),
@@ -105,23 +105,18 @@ std::uint64_t Assignments(std::uint32_t count, bool earlier_read = false) {
     auto changed = fixture.graph;
     changed.uses[use.value].operand = ValueId{0};
     bool refused = false;
-    try { TreeCheckBudget check({}); VerifyAssignmentValues(changed, plan, {}, check); }
+    try { VerifyAssignmentValues(changed, plan, {}); }
     catch (EvaluationError error) { refused = error == EvaluationError::kOwnership; }
     Check(refused); // Stored RHS and argument no longer have the same SSA identity.
     if (count > 1) break; // A small mutation oracle; scale test itself is linear.
   }
-  SemanticBudget budget; budget.work = plan.work;
-  Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(fixture.graph,budget)));
-  --budget.work;
-  Check(std::get<EvaluationFailure>(BuildEvaluationPlan(fixture.graph,budget)) == EvaluationError::kWorkLimit);
+
+  Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(fixture.graph)));
+
   if (count == 1) {
-    std::size_t lo=0, hi=1<<20;
-    while (lo<hi) { const auto mid=lo+(hi-lo)/2; SemanticBudget b; b.bytes=mid;
-      if (std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(fixture.graph,b))) hi=mid; else lo=mid+1; }
-    budget={}; budget.bytes=lo;
-    Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(fixture.graph,budget)));
-    --budget.bytes;
-    Check(std::get<EvaluationFailure>(BuildEvaluationPlan(fixture.graph,budget)) == EvaluationError::kResourceLimit);
+
+    Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(fixture.graph)));
+
   }
   return plan.work;
 }
@@ -297,15 +292,15 @@ void Phased(bool snapshot, bool split, std::uint32_t copies, bool lexical = fals
   body.tries.push_back(region);body.handlers.push_back(handler);
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,4,{true,true,false,true}));
   const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1301,frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,ssa_work));
+
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
   std::vector<EntryValueFact> entries;
   for(std::size_t i=0;i<ssa.Values().size();++i){const auto& v=ssa.Values()[i];
     const auto* reg=std::get_if<abc::RegisterId>(&v.slot);
     if(reg && reg->value>=frame.locals && std::holds_alternative<MethodEntry>(v.origin)) entries.push_back({{static_cast<std::uint32_t>(i)},ValueKinds::Language()});}
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,value_work,{},PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage));
+
+  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage));
   const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values));
   const auto graph=std::get<ValueProgram>(ImportPhasedValues({flow,ssa,env,values,proof,frame}));
   const auto plan=std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
@@ -373,13 +368,9 @@ void PhiAssignments(bool emit = false) {
     }
     if(boundary!=PhiBoundary::kNone){
       Check(assignments==0);
-      // Rejected placement work must not scale with the caller's allowance;
-      // otherwise many small methods exhaust a shared family budget by halving it.
-      analysis::SemanticBudget bounded;
-      Check(plan.work < bounded.work / 2);bounded.work=plan.work*2;
-      const auto retry=BuildEvaluationPlan(graph,bounded);
+
+      const auto retry=BuildEvaluationPlan(graph);
       Check(std::holds_alternative<EvaluationPlan>(retry));
-      Check(std::get<EvaluationPlan>(retry).work==plan.work);
       continue;
     }
     if(assignments!=1)std::fprintf(stderr,"phi assignment missing copies%u split%d\n",copies,split);
@@ -496,23 +487,16 @@ std::uint64_t CellAssignments(std::uint32_t count, bool declaration, bool observ
     Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, changed)));
   }
   if (count == 1 && declaration) {
-    const auto build = [&](SemanticBudget budget) {
-      return BuildEvaluationPlan(fixture.graph, budget, IncomingCells::kReject, {}, {}, {}, {},
+    const auto build = [&]() {
+      return BuildEvaluationPlan(fixture.graph, IncomingCells::kReject, {}, {}, {}, {},
           ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {}, nullptr, declarations);
     };
-    SemanticBudget budget; budget.work = plan.work;
-    Check(std::holds_alternative<EvaluationPlan>(build(budget)));
-    --budget.work;
-    Check(std::get<EvaluationFailure>(build(budget)) == EvaluationError::kWorkLimit);
-    std::size_t lo = 0, hi = SemanticBudget{}.bytes;
-    while (lo < hi) {
-      const auto mid = lo + (hi - lo) / 2; SemanticBudget trial; trial.bytes = mid;
-      if (std::holds_alternative<EvaluationPlan>(build(trial))) hi = mid; else lo = mid + 1;
-    }
-    budget = {}; budget.bytes = lo;
-    Check(std::holds_alternative<EvaluationPlan>(build(budget)));
-    --budget.bytes;
-    Check(std::get<EvaluationFailure>(build(budget)) == EvaluationError::kResourceLimit);
+
+    Check(std::holds_alternative<EvaluationPlan>(build()));
+
+
+    Check(std::holds_alternative<EvaluationPlan>(build()));
+
   }
   return plan.work;
 }

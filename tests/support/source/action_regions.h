@@ -17,7 +17,7 @@ struct ActionRegionCost {std::uint64_t work=0;std::size_t bytes=0;};
 inline ActionRegionCost CheckActionRegions(const source::FunctionTree& tree,const source::OriginalFlow& original) {
   using namespace source;using namespace analysis;
   if(original.action_regions.empty())return {};
-  const auto prepared=PrepareSourceVariables(tree,{},&original);
+  const auto prepared=PrepareSourceVariables(tree,&original);
   RegionCheck(std::holds_alternative<SourceVariables>(prepared));
   const auto& plan=std::get<SourceVariables>(prepared).bindings;
   std::vector<FlowValueEquation> equations(tree.expressions.size());std::vector<ExprId> order;
@@ -25,10 +25,10 @@ inline ActionRegionCost CheckActionRegions(const source::FunctionTree& tree,cons
     order.push_back({i});
     if(const auto* read=std::get_if<SymbolExpr>(&tree.expressions[i].expression))equations[i]=FlowBindingValue{read->symbol};
   }
-  const auto project=[&](const BindingInitializers& candidate,const OriginalFlow& raw,SemanticBudget budget=SemanticBudget{}) {
+  const auto project=[&](const BindingInitializers& candidate,const OriginalFlow& raw) {
     LegacyFlowProjection p{candidate.aliases,candidate.literals,candidate.replacements,candidate.omitted,{}, {},candidate.statements,{},
         candidate.storage,candidate.undefined_stores,candidate.declaration_values,candidate.declaration_completions};
-    return PrepareRecoveryProjection(tree,p,{candidate,equations,order,&raw},budget);
+    return PrepareRecoveryProjection(tree,p,{candidate,equations,order,&raw});
   };
   const auto built=project(plan,original);RegionCheck(std::holds_alternative<RecoveryProjection>(built));
   const auto& model=std::get<RecoveryProjection>(built);const auto& flow=model.flow;
@@ -59,7 +59,7 @@ inline ActionRegionCost CheckActionRegions(const source::FunctionTree& tree,cons
     const auto& exit=original.exceptional_exits[i];
     if(FindOriginalActionRegion(original,exit.op))RegionCheck(flow.original_exceptions[i].has_value());
   }
-  if(original.action_regions.size()>2)return {model.work,model.allocated_bytes}; // Small mutation oracle.
+  if(original.action_regions.size()>2)return {(model.flow.events.size() + model.flow.edges.size()),(model.flow.events.capacity() * sizeof(model.flow.events[0]) + model.flow.edges.capacity() * sizeof(model.flow.edges[0]))}; // Small mutation oracle.
   auto reversed=original;
   std::reverse(reversed.action_regions.begin(),reversed.action_regions.end());
   for(auto& member:reversed.action_region_members)if(member)member->value=static_cast<unsigned>(reversed.action_regions.size()-1-member->value);
@@ -69,10 +69,7 @@ inline ActionRegionCost CheckActionRegions(const source::FunctionTree& tree,cons
     const auto result=FindFlowOriginalResult(reordered_flow,region.result);
     RegionCheck(result&&result->expression==region.expression&&result->commit==region.commit);
   }
-  const SemanticBudget exact{model.allocated_bytes,model.work};
-  RegionCheck(std::holds_alternative<RecoveryProjection>(project(plan,original,exact)));
-  RegionCheck(std::get<TreeStructureError>(project(plan,original,{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-  RegionCheck(std::get<TreeStructureError>(project(plan,original,{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+  RegionCheck(std::holds_alternative<RecoveryProjection>(project(plan,original)));
   const auto& region=original.action_regions.front();
   auto raw=original;raw.action_region_members[region.exit.value].reset();
   auto changed=project(plan,raw);RegionCheck(std::holds_alternative<RecoveryProjection>(changed));
@@ -98,7 +95,7 @@ inline ActionRegionCost CheckActionRegions(const source::FunctionTree& tree,cons
     RegionCheck(!FindFlowOriginalResult(std::get<RecoveryProjection>(changed).flow,region.result));
     break;
   }
-  return {model.work,model.allocated_bytes};
+  return {(model.flow.events.size() + model.flow.edges.size()),(model.flow.events.capacity() * sizeof(model.flow.events[0]) + model.flow.edges.capacity() * sizeof(model.flow.edges[0]))};
 }
 }  // namespace abcd::test
 #endif

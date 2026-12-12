@@ -14,9 +14,6 @@ namespace {
 using namespace analysis;
 using Error = ExceptionControlError;
 void Require(bool valid, Error error) { if (!valid) throw error; }
-template <class T> std::size_t Bytes(const std::vector<T>& rows) {
-  return rows.capacity() * sizeof(T);
-}
 struct ControlScope {
   TryId region;
   CatchPart part;
@@ -32,40 +29,39 @@ Scope ScopeOf(const std::optional<CatchScope>& scope) {
 }
 class Projection {
  public:
-  Projection(const ValueProgram& graph, const ExceptionPlan& regions, ControlQuota& quota,
-      std::span<const std::uint8_t> retained = {})
-      : graph_(graph), regions_(regions), quota_(quota), retained_(retained) {}
+  Projection(const ValueProgram& graph, const ExceptionPlan& regions, std::span<const std::uint8_t> retained = {})
+      : graph_(graph), regions_(regions), retained_(retained) {}
   std::vector<std::optional<CatchScope>> Scopes() {
-    quota_.Size(owners_,graph_.blocks.size());
-    quota_.Size(result_.mapping.inactive_phases,graph_.blocks.size());
+    owners_.resize(graph_.blocks.size());
+    result_.mapping.inactive_phases.resize(graph_.blocks.size());
     std::size_t count=0;
-    for(const auto r:regions_.layout.source_order){quota_.Work();count+=Active(r.value);}
-    quota_.Size(entries_,count);
+    for(const auto r:regions_.layout.source_order){count+=Active(r.value);}
+    entries_.resize(count);
     Index(); Forwarders();
-    std::vector<std::optional<CatchScope>> result;quota_.Size(result,owners_.size());
-    for(std::size_t b=0;b<owners_.size();++b){quota_.Work();if(owners_[b])result[b]=CatchScope{owners_[b]->region,owners_[b]->part};}
+    std::vector<std::optional<CatchScope>> result;result.resize(owners_.size());
+    for(std::size_t b=0;b<owners_.size();++b){if(owners_[b])result[b]=CatchScope{owners_[b]->region,owners_[b]->part};}
     return result;
   }
   ExceptionTopology Build(TryExitMode mode, std::optional<ControlLoopScopeDemand> loop_scope) {
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
     const auto blocks = graph_.blocks.size(), regions = regions_.regions.size();
     Require(blocks != 0 && blocks < kMaxId && regions < kMaxId - blocks, Error::kResourceLimit);
-    quota_.Size(result_.mapping.regions, regions);
-    quota_.Size(result_.mapping.inactive_phases, blocks);
-    quota_.Size(owners_, blocks);
-    quota_.Size(exits_, regions);
-    quota_.Size(result_.ports, regions);
-    quota_.Size(entries_, regions_.layout.source_order.size());
-    quota_.Size(wrappers_, regions);
+    result_.mapping.regions.resize(regions);
+    result_.mapping.inactive_phases.resize(blocks);
+    owners_.resize(blocks);
+    exits_.resize(regions);
+    result_.ports.resize(regions);
+    entries_.resize(regions_.layout.source_order.size());
+    wrappers_.resize(regions);
     unit_count_ = static_cast<std::uint32_t>(blocks);
     for (std::uint32_t r = 0; r < regions; ++r) {
-      quota_.Work(); if (regions_.layout.regions[r].inactive) continue;
+      if (regions_.layout.regions[r].inactive) continue;
       wrappers_[r] = ControlId{unit_count_++};
     }
     wrapper_end_ = unit_count_;
     PreservingCompletions(); Index(); Forwarders();
     const auto edge_counts = Exits();
-    quota_.Size(result_.entries, 1 + 2 * (wrapper_end_ - blocks) + result_.mapping.inactive_phases.size());
+    result_.entries.resize(1 + 2 * (wrapper_end_ - blocks) + result_.mapping.inactive_phases.size());
     std::size_t capacity = wrapper_end_;
     const auto add = [&](std::size_t count) {
       Require(count <= kMaxId - capacity, Error::kResourceLimit); capacity += count;
@@ -73,15 +69,14 @@ class Projection {
     // Original edges can create exit units only when they leave their owner.
     // A source region's summary can create at most one unit per listed exit.
     add(edge_counts.exit_edges);
-    for (const auto& exits : exits_) { quota_.Work(); add(exits.size()); }
-    quota_.Size(result_.blocks, capacity); quota_.Size(result_.mapping.units, capacity);
-    quota_.Size(result_.owners, capacity);
-    quota_.Size(result_.edges, edge_counts.projected);
-    quota_.Size(result_.mapping.arcs, edge_counts.projected);
+    for (const auto& exits : exits_) { add(exits.size()); }
+    result_.blocks.resize(capacity); result_.mapping.units.resize(capacity);
+    result_.owners.resize(capacity);
+    result_.edges.resize(edge_counts.projected);
+    result_.mapping.arcs.resize(edge_counts.projected);
     std::size_t root_count = 0;
     result_.entries[root_count++] = Target({0}, {});
     for (std::uint32_t b = 0; b < blocks; ++b) {
-      quota_.Work();
       result_.mapping.units[b] = PhaseControlUnit{{b}};
       if (owners_[b]) result_.owners[b] = owners_[b]->region;
       auto& projected = result_.blocks[b];
@@ -100,7 +95,7 @@ class Projection {
       if (operation && !preserving_.empty() && preserving_[operation->value])
         projected.completion = ControlCompletion::kPreserving;
       for (std::uint8_t e = 0; e < original.edge_count; ++e) {
-        quota_.Work(); const EdgeId id{original.first_edge.value + e};
+        const EdgeId id{original.first_edge.value + e};
         if (std::holds_alternative<RaiseTransfer>(regions_.transfers[id.value])) continue;
         const auto& edge = graph_.edges[id.value];
         const auto target = Target(edge.target, owners_[b], id);
@@ -108,7 +103,7 @@ class Projection {
       }
     }
     for (std::uint32_t r = 0; r < regions; ++r) {
-      quota_.Work(); if (regions_.layout.regions[r].inactive) continue;
+      if (regions_.layout.regions[r].inactive) continue;
       const TryId region{r}; const auto wrapper = Wrapper(region);
       const auto& original = regions_.regions[r];
       Require(original.binding.has_value(), Error::kRegion);
@@ -122,9 +117,9 @@ class Projection {
       // diverges, so the wrapper never falls through to an enclosing arm's
       // continuation. Layout keeps treating it as ordinary (kExitless).
       if (exits_[r].empty()) result_.blocks[wrapper.value].termination = ControlTermination::kExitless;
-      quota_.Size(result_.ports[r], exits_[r].size());
+      result_.ports[r].resize(exits_[r].size());
       for (std::size_t e = 0; e < exits_[r].size(); ++e) {
-        quota_.Work(); const auto exit = exits_[r][e];
+        const auto exit = exits_[r][e];
         const auto target = Target(exit, ScopeOf(regions_.layout.regions[r].parent), region);
         result_.ports[r][e] = {exit, {target.value}};
       }
@@ -132,17 +127,17 @@ class Projection {
       result_.entries[root_count++] = planned.handler;
     }
     for (std::size_t u = wrapper_end_; u < unit_count_; ++u) {
-      quota_.Work(); result_.blocks[u].first_arc = {edge_count_};
+      result_.blocks[u].first_arc = {edge_count_};
     }
     for (const auto block : result_.mapping.inactive_phases) {
-      quota_.Work(); result_.entries[root_count++] = {block.value};
+      result_.entries[root_count++] = {block.value};
     }
     result_.blocks.resize(unit_count_); result_.mapping.units.resize(unit_count_);
     result_.owners.resize(unit_count_);
     result_.edges.resize(edge_count_); result_.mapping.arcs.resize(edge_count_);
     result_.entries.resize(root_count);
     result_.mapping.loop_scope = loop_scope;
-    ComposeExceptionLoops(result_, {regions_.layout.source_order,regions_.layout.regions}, graph_, quota_, mode);
+    ComposeExceptionLoops(result_, {regions_.layout.source_order,regions_.layout.regions}, graph_, mode);
     return std::move(result_);
   }
  private:
@@ -154,29 +149,29 @@ class Projection {
     // O(O log(Y+1)+Y log(Y+1)); no per-loop or per-suspension graph walks.
     std::size_t count = 0;
     for (const auto& op : graph_.ops) {
-      quota_.Work(); const auto* yield = std::get_if<ValueYield>(&op.operation);
+      const auto* yield = std::get_if<ValueYield>(&op.operation);
       if (yield && yield->origin.return_route && yield->origin.return_route->completion) ++count;
     }
     if (!count) return;
     std::vector<abc::CodeOffset> completions;
-    quota_.Size(completions, count); count = 0;
+    completions.resize(count); count = 0;
     for (const auto& op : graph_.ops) {
-      quota_.Work(); const auto* yield = std::get_if<ValueYield>(&op.operation);
+      const auto* yield = std::get_if<ValueYield>(&op.operation);
       if (yield && yield->origin.return_route && yield->origin.return_route->completion)
         completions[count++] = *yield->origin.return_route->completion;
     }
-    std::sort(completions.begin(), completions.end(), [&](auto a, auto b) { quota_.Work(); return a < b; });
+    std::sort(completions.begin(), completions.end(), [&](auto a, auto b) { return a < b; });
     completions.erase(std::unique(completions.begin(), completions.end()), completions.end());
-    quota_.Size(preserving_, graph_.ops.size());
+    preserving_.resize(graph_.ops.size());
     std::size_t found = 0;
     for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
-      quota_.Work(); const auto& op = graph_.ops[i];
+      const auto& op = graph_.ops[i];
       if (!std::holds_alternative<ValueReturn>(op.operation)) continue;
       Require(op.origin.value < graph_.origins.size(), Error::kInput);
       const auto& origin = graph_.origins[op.origin.value];
       const auto pc = origin.original.value_or(origin.pc);
       const auto at = std::lower_bound(completions.begin(), completions.end(), pc,
-          [&](auto a, auto b) { quota_.Work(); return a < b; });
+          [&](auto a, auto b) { return a < b; });
       if (at != completions.end() && *at == pc) { preserving_[i] = true; ++found; }
     }
     Require(found == completions.size(), Error::kInput);
@@ -193,17 +188,17 @@ class Projection {
   void Index() {
     if(!retained_.empty()) {
       Require(retained_.size()==regions_.regions.size(),Error::kInput);
-      quota_.Size(parents_,regions_.regions.size());
-      for(const auto r:regions_.layout.source_order){quota_.Work();parents_[r.value]=Resolve(ScopeOf(regions_.layout.regions[r.value].parent));}
+      parents_.resize(regions_.regions.size());
+      for(const auto r:regions_.layout.source_order){parents_[r.value]=Resolve(ScopeOf(regions_.layout.regions[r.value].parent));}
     }
     const auto count = regions_.regions.size();
-    quota_.Size(intervals_, count);
+    intervals_.resize(count);
     std::vector<std::optional<TryId>> heads, siblings;
     std::vector<RegionVisit> visits;
-    quota_.Size(heads, count + 1); quota_.Size(siblings, count); quota_.Size(visits, 2 * count);
+    heads.resize(count + 1); siblings.resize(count); visits.resize(2 * count);
     std::size_t entry = 0;
     for (std::uint32_t r = 0; r < count; ++r) {
-      quota_.Work(); if (!Active(r)) continue;
+      if (!Active(r)) continue;
       const TryId region{r};
       const auto parent = Parent(r);
       const auto slot = parent ? parent->region.value : count;
@@ -212,45 +207,45 @@ class Projection {
     }
     std::size_t pending = 0;
     for (auto root = heads[count]; root; root = siblings[root->value]) {
-      quota_.Work(); visits[pending++] = {*root, false};
+      visits[pending++] = {*root, false};
     }
     std::uint32_t stamp = 0;
     while (pending != 0) {
-      quota_.Work(); const auto visit = visits[--pending];
+      const auto visit = visits[--pending];
       auto& interval = intervals_[visit.region.value];
       if (visit.leave) { interval.end = stamp; continue; }
       interval.begin = stamp++;
       Require(pending < visits.size(), Error::kResourceLimit);
       visits[pending++] = {visit.region, true};
       for (auto child = heads[visit.region.value]; child; child = siblings[child->value]) {
-        quota_.Work(); Require(pending < visits.size(), Error::kResourceLimit);
+        Require(pending < visits.size(), Error::kResourceLimit);
         visits[pending++] = {*child, false};
       }
     }
     Require(stamp == entries_.size(), Error::kRegion);
     std::sort(entries_.begin(), entries_.end(), [&](const auto& a, const auto& b) {
-      quota_.Work(); return std::tie(a.parent, a.block) < std::tie(b.parent, b.block);
+      return std::tie(a.parent, a.block) < std::tie(b.parent, b.block);
     });
     for (std::size_t i = 1; i < entries_.size(); ++i) {
-      quota_.Work(); Require(entries_[i - 1].parent != entries_[i].parent ||
+      Require(entries_[i - 1].parent != entries_[i].parent ||
           entries_[i - 1].block != entries_[i].block, Error::kCrossEntry);
     }
     for (std::size_t b = 0; b < graph_.phases.size(); ++b) {
-      quota_.Work(); owners_[b] = Resolve(ScopeOf(regions_.layout.scopes[graph_.phases[b].instruction.value]));
+      owners_[b] = Resolve(ScopeOf(regions_.layout.scopes[graph_.phases[b].instruction.value]));
     }
     // Catch executes outside any nested try beginning at the handler's first
     // instruction. PC/range membership alone gives the wrong lexical owner.
     for (const auto id : regions_.layout.source_order) {
-      quota_.Work(); const auto r = id.value; if(!Active(r))continue; const auto& binding = regions_.regions[r].binding;
+      const auto r = id.value; if(!Active(r))continue; const auto& binding = regions_.regions[r].binding;
       Require(binding.has_value(), Error::kRegion);
       owners_[binding->block.value] = ControlScope{{r}, CatchPart::kHandler};
     }
     std::vector<std::uint32_t> incoming;
-    quota_.Size(incoming, graph_.blocks.size());
-    for (const auto& edge : graph_.edges) { quota_.Work(); ++incoming[edge.target.value]; }
+    incoming.resize(graph_.blocks.size());
+    for (const auto& edge : graph_.edges) { ++incoming[edge.target.value]; }
     std::size_t inactive = 0;
     for (std::uint32_t b = 1; b < graph_.blocks.size(); ++b) {
-      quota_.Work(); if (incoming[b] != 0) continue;
+      if (incoming[b] != 0) continue;
       const auto& phase = graph_.phases[b]; const auto& block = graph_.blocks[b];
       Require(phase.reachability == PhaseReachability::kUnreachable && block.edge_count == 0 &&
           (block.op_count == 0 || (block.op_count == 1 &&
@@ -273,8 +268,8 @@ class Projection {
     };
     std::vector<Forwarder> nodes;
     std::vector<WorkBlockId> queue;
-    quota_.Size(nodes, graph_.blocks.size());
-    quota_.Size(queue, graph_.blocks.size());
+    nodes.resize(graph_.blocks.size());
+    queue.resize(graph_.blocks.size());
     // A pure corridor may leave several nested protected scopes at once.
     // Select the child scope just inside its original owner, not necessarily
     // the source's immediate parent. Binary lifting avoids an ancestor walk
@@ -283,15 +278,14 @@ class Projection {
     const auto levels = std::bit_width(count);
     std::vector<std::size_t> depth;
     std::vector<Scope> ancestors;
-    quota_.Size(depth, count);
-    quota_.Size(ancestors, count * levels);
+    depth.resize(count);
+    ancestors.resize(count * levels);
     for (const auto id : regions_.layout.source_order) {
-      quota_.Work();if(!Active(id.value))continue;
+      if(!Active(id.value))continue;
       const auto parent = Parent(id.value);
       depth[id.value] = parent ? depth[parent->region.value] + 1 : 1;
       ancestors[id.value * levels] = parent;
       for (std::size_t level = 1; level < levels; ++level) {
-        quota_.Work();
         const auto previous = ancestors[id.value * levels + level - 1];
         if (previous) ancestors[id.value * levels + level] = ancestors[previous->region.value * levels + level - 1];
       }
@@ -302,14 +296,12 @@ class Projection {
       if (depth[source->region.value] <= target_depth) return {};
       auto distance = depth[source->region.value] - target_depth - 1;
       for (std::size_t level = 0; distance; ++level, distance >>= 1) {
-        quota_.Work();
         if (distance & 1U) source = ancestors[source->region.value * levels + level];
       }
       return ancestors[source->region.value * levels] == target ? source : Scope{};
     };
     const auto common_scope = [&](Scope a, Scope b) -> Scope {
       while (a != b) {
-        quota_.Work();
         if (!a || !b) return {};
         const auto da = depth[a->region.value], db = depth[b->region.value];
         if (da >= db) a = ancestors[a->region.value * levels];
@@ -318,7 +310,6 @@ class Projection {
       return a;
     };
     for (std::size_t b = 0; b < nodes.size(); ++b) {
-      quota_.Work();
       const auto& phase = graph_.phases[b];
       if (phase.phase == ExceptionPhase::kCatch || !phase.operation) continue;
       const auto& op = graph_.ops[phase.operation->value];
@@ -352,13 +343,12 @@ class Projection {
         if (!std::holds_alternative<ValueId>(graph_.uses[op.first_use.value].operand)) return false;
         bool any = false;
         for (auto use = graph_.values[op.result->value].first_use; use; use = graph_.uses[use->value].next) {
-          quota_.Work(); const auto& u = graph_.uses[use->value];
+          const auto& u = graph_.uses[use->value];
           if (u.life != ValueLife::kLive) continue;
           const auto* edge = u.incoming ? std::get_if<EdgeId>(&*u.incoming) : nullptr;
           if (!std::holds_alternative<ValueId>(u.owner) || u.role != OperandRole::kPhiInput || !edge) return false;
           auto at = static_cast<std::uint32_t>(b);
           for (std::size_t hops = 0; at != graph_.edges[edge->value].source.value; ++hops) {
-            quota_.Work();
             if (hops == graph_.blocks.size() || graph_.blocks[at].edge_count != 1) return false;
             at = graph_.edges[graph_.blocks[at].first_edge.value].target.value;
             // The copy's own Commit phase carries the same operation; a
@@ -381,25 +371,22 @@ class Projection {
     }
     nodes.front().candidate = false;
     for (const auto& entry : entries_) {
-      quota_.Work(); nodes[entry.block.value].candidate = false;
+      nodes[entry.block.value].candidate = false;
     }
     for (const auto& edge : graph_.edges) {
-      quota_.Work();
       if (nodes[edge.target.value].candidate) ++nodes[edge.target.value].pending;
     }
     std::size_t first = 0, last = 0;
     for (std::uint32_t b = 0; b < nodes.size(); ++b) {
-      quota_.Work();
       if (!nodes[b].candidate || nodes[b].pending == 0) queue[last++] = {b};
     }
     // Kahn propagation visits every edge once. Shared targets require unanimous
     // owners; unentered cycles remain unchanged for ordinary cycle rejection.
     // Retain original blocks/edges so phi copies and jump PC anchors still emit.
     while (first != last) {
-      quota_.Work(); const auto source = queue[first++];
+      const auto source = queue[first++];
       const auto& block = graph_.blocks[source.value];
       for (std::uint32_t e = 0; e < block.edge_count; ++e) {
-        quota_.Work();
         const auto target = graph_.edges[block.first_edge.value + e].target;
         auto& next = nodes[target.value];
         if (!next.candidate) continue;
@@ -424,7 +411,7 @@ class Projection {
     if (exits.size() == exits.capacity()) {
       Require(exits.size() <= (std::numeric_limits<std::size_t>::max() - 1) / 2, Error::kResourceLimit);
       const auto capacity = exits.empty() ? 1 : exits.size() * 2;
-      quota_.Admit(capacity, sizeof(WorkBlockId)); exits.reserve(capacity);
+      exits.reserve(capacity);
     }
     exits.push_back(target);
   }
@@ -439,7 +426,6 @@ class Projection {
   EdgeCounts Exits() {
     EdgeCounts counts;
     for (std::size_t e = 0; e < graph_.edges.size(); ++e) {
-      quota_.Work();
       if (std::holds_alternative<RaiseTransfer>(regions_.transfers[e])) continue;
       ++counts.projected;
       const auto& edge = graph_.edges[e]; const auto owner = owners_[edge.source.value];
@@ -450,13 +436,13 @@ class Projection {
     }
     // One child summary propagates once, not a walk over ancestors per edge.
     for (std::size_t i = regions_.layout.source_order.size(); i != 0; --i) {
-      quota_.Work(); const auto r = regions_.layout.source_order[i - 1];
+      const auto r = regions_.layout.source_order[i - 1];
       auto& exits = exits_[r.value];
-      std::sort(exits.begin(), exits.end(), [&](auto a, auto b) { quota_.Work(); return a < b; });
+      std::sort(exits.begin(), exits.end(), [&](auto a, auto b) { return a < b; });
       exits.erase(std::unique(exits.begin(), exits.end()), exits.end());
       const auto parent = regions_.layout.regions[r.value].parent;
       if (parent) for (const auto exit : exits) {
-        quota_.Work(); if (Leaves(*ScopeOf(parent), exit)) Exit(parent->region, exit);
+        if (Leaves(*ScopeOf(parent), exit)) Exit(parent->region, exit);
       }
     }
     return counts;
@@ -469,7 +455,7 @@ class Projection {
     if (owners_[block.value] == scope) return {block.value};
     const auto entry = std::lower_bound(entries_.begin(), entries_.end(), std::pair{scope, block},
         [&](const RegionEntry& item, const auto& key) {
-          quota_.Work(); return std::pair{item.parent, item.block} < key;
+          return std::pair{item.parent, item.block} < key;
         });
     if (entry != entries_.end() && entry->parent == scope && entry->block == block)
       return Wrapper(entry->region);
@@ -490,7 +476,6 @@ class Projection {
   }
   const ValueProgram& graph_;
   const ExceptionPlan& regions_;
-  ControlQuota& quota_;
   ExceptionTopology result_;
   std::vector<bool> preserving_;
   std::vector<Scope> owners_,parents_;
@@ -524,33 +509,13 @@ void ProjectPhasePrefix(const ValueProgram& graph, WorkBlockId block, ControlVer
     vertex.prefix = ControlPrefixPlacement::kLinearDeclaration;
 }
 std::vector<std::optional<CatchScope>> ProjectExceptionScopes(const ValueProgram& graph,
-    const ExceptionPlan& regions,std::span<const std::uint8_t> retained,ControlQuota& quota) {
-  quota.Admit(1,sizeof(Projection));return Projection(graph,regions,quota,retained).Scopes();
-}
-std::size_t ControlMappingBytes(const ExceptionControl& mapping) {
-  return Bytes(mapping.units) + Bytes(mapping.arcs) + Bytes(mapping.regions) +
-      Bytes(mapping.inactive_phases) + Bytes(mapping.inactive_controls) +
-      Bytes(mapping.region_roles) + Bytes(mapping.forwarded_enclosures) +
-      Bytes(mapping.protocol_ports) + Bytes(mapping.iterator_scopes);
-}
-std::size_t ControlTopologyBytes(const ExceptionTopology& topology, ControlQuota& quota) {
-  quota.Work(topology.ports.size());
-  auto bytes = Bytes(topology.blocks) + Bytes(topology.edges) + Bytes(topology.entries) +
-      Bytes(topology.owners) + Bytes(topology.ports) + Bytes(topology.scoped_entries) +
-      Bytes(topology.nested_transfers) + Bytes(topology.loop_exit_constraints) + Bytes(topology.close_headers) +
-      Bytes(topology.loops.loops) + Bytes(topology.loops.owners) + Bytes(topology.loops.iterator_entries) +
-      ControlMappingBytes(topology.mapping);
-  for (const auto& ports : topology.ports) bytes += Bytes(ports);
-  return bytes;
+    const ExceptionPlan& regions,std::span<const std::uint8_t> retained) {
+  return Projection(graph,regions,retained).Scopes();
 }
 ExceptionTopology ProjectExceptionControl(const ValueProgram& graph,
-    const ExceptionPlan& regions, ControlQuota& quota, TryExitMode mode,
+    const ExceptionPlan& regions, TryExitMode mode,
     std::optional<ControlLoopScopeDemand> loop_scope) {
-  ControlQuota projection(quota.Remaining());
-  projection.Admit(1, sizeof(Projection));
-  auto topology = Projection(graph, regions, projection).Build(mode, loop_scope);
-  quota.Work(quota.RemainingWork() - projection.RemainingWork());
-  quota.Admit(ControlTopologyBytes(topology, quota), 1);
+  auto topology = Projection(graph, regions).Build(mode, loop_scope);
   return topology;
 }
 }  // namespace abcd::source

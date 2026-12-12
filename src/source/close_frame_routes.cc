@@ -36,7 +36,6 @@ class CloseCuts {
  public:
   CloseCuts(const ExceptionFlow& flow, RawEventArena& arena)
       : flow_(flow), arena_(arena), ports_(arena.Resource()), ranges_(arena.Resource()), exits_(arena.Resource()) {
-    arena_.Step(flow.nodes.size());
     ranges_.resize(flow.nodes.size());
   }
 
@@ -46,7 +45,6 @@ class CloseCuts {
         region.boundary->port_coverage != CloseProofState::kVerified) throw Error::kInput;
     std::optional<ExceptionNodeId> read;
     for (const auto& member : region.members) {
-      arena_.Step();
       const auto& node = Node(member.node);
       if (member.role != CloseMemberRole::kReturnRead || node.phase != ExceptionPhase::kBefore) continue;
       if (read) throw Error::kInput;
@@ -54,7 +52,6 @@ class CloseCuts {
     }
     if (!read) throw Error::kInput;
     for (const auto& port : region.boundary->ports) {
-      arena_.Step();
       if (const auto* edge = std::get_if<CompletionEdge>(&port.exit)) {
         const auto& node = Node(edge->source);
         if (edge->successor >= node.successor_count) throw Error::kInput;
@@ -82,13 +79,12 @@ class CloseCuts {
 
   void IndexPorts() {
     std::sort(ports_.begin(), ports_.end(), [&](const auto& a, const auto& b) {
-      arena_.Step(); return a < b;
+      return a < b;
     });
     ports_.erase(std::unique(ports_.begin(), ports_.end(), [&](const auto& a, const auto& b) {
-      arena_.Step(); return a == b;
+      return a == b;
     }), ports_.end());
     for (std::size_t p = 0; p < ports_.size(); ++p) {
-      arena_.Step();
       auto& range = ranges_[ports_[p].target.value];
       if (range.count++ != 0) continue;
       range.begin = p;
@@ -111,7 +107,6 @@ class CloseCuts {
   }
   void CollectExits() {
     std::erase_if(exits_, [&](ExceptionNodeId id) {
-      arena_.Step();
       // When two selected intervals touch, compare through their common
       // boundary. Its role still participates in the event match.
       return ranges_[id.value].entry.has_value();
@@ -145,13 +140,13 @@ class CloseCuts {
 std::variant<analysis::EnvironmentFrameRouteProof, analysis::EnvironmentFrameError>
 ProveCloseFrameRoutes(const analysis::ExceptionFlow& original, const analysis::ExceptionFlow& lowered,
     const CloseFrameCorrespondence& pairs, const analysis::EnvironmentFrameEventMatch& match,
-    const analysis::EnvironmentFrameExitMatch& match_exit, analysis::SemanticBudget budget) {
+    const analysis::EnvironmentFrameExitMatch& match_exit) {
   try {
     if (pairs.regions.empty() || !match || !match_exit) return Error::kInput;
     if (original.nodes.size() >= UINT32_MAX || lowered.nodes.size() >= UINT32_MAX ||
         pairs.continuations.size() >= UINT32_MAX || pairs.regions.size() > original.nodes.size() ||
         pairs.regions.size() > lowered.nodes.size()) return Error::kResourceLimit;
-    RawEventArena arena(budget);
+    RawEventArena arena;
     CloseCuts left(original, arena), right(lowered, arena);
     std::pmr::vector<EnvironmentFrameRouteAnchor> entries(arena.Resource());
     entries.reserve(pairs.regions.size());
@@ -165,13 +160,11 @@ ProveCloseFrameRoutes(const analysis::ExceptionFlow& original, const analysis::E
       return *l_start;
     };
     for (std::uint32_t i = 0; i < pairs.regions.size(); ++i) {
-      arena.Step();
       const auto& pair = pairs.regions[i];
       const auto l = left.Include(pair.original, i);
       const auto r = right.Include(pair.lowered, i);
       if (pair.activations.empty()) add_entry(l, r);
       for (const auto& activation : pair.activations) {
-        arena.Step();
         if (activation.original.pending.kind != activation.lowered.pending.kind)
           return Error::kCorrespondence;
         add_entry(left.Activation(pair.original, activation.original),
@@ -182,7 +175,6 @@ ProveCloseFrameRoutes(const analysis::ExceptionFlow& original, const analysis::E
     left.IndexPorts();
     right.IndexPorts();
     for (std::uint32_t i = 0; i < pairs.continuations.size(); ++i) {
-      arena.Step();
       const auto& pair = pairs.continuations[i];
       left.RequireExit(pair.original_start);
       right.RequireExit(pair.lowered_start);
@@ -198,7 +190,6 @@ ProveCloseFrameRoutes(const analysis::ExceptionFlow& original, const analysis::E
       return range.entry || (!range.count && !range.end);
     };
     for (const auto& pair : pairs.ingress) {
-      arena.Step();
       // A new ingress cannot open an unrelated exit. Continuations can
       // already extend an explicitly selected port in this same query.
       if (!admits_origin(left.At(pair.original_start)) || !admits_origin(right.At(pair.lowered_start)))
@@ -209,7 +200,7 @@ ProveCloseFrameRoutes(const analysis::ExceptionFlow& original, const analysis::E
     right.CollectExits();
     // The physical solver visits each paired site once. Each port row is
     // compared at most once even when many paths reach the same continuation.
-    arena.Step(left.PortCount()); arena.Step(right.PortCount());
+
     const auto corresponds = [&](ExceptionNodeId a, ExceptionNodeId b) {
       const auto& l = left.Range(a);
       const auto& r = right.Range(b);
@@ -224,9 +215,7 @@ ProveCloseFrameRoutes(const analysis::ExceptionFlow& original, const analysis::E
       return corresponds(a, b) && match_exit(a, b);
     };
     const EnvironmentFrameRouteCuts cuts{entries, left.Exits(), right.Exits(), {ingress, close_entry_count}};
-    auto result = ProveEnvironmentFrameRoutes(original, lowered, cuts, match_event, match_continuation,
-        {arena.Available(), arena.RemainingWork()});
-    if (auto* proof = std::get_if<EnvironmentFrameRouteProof>(&result)) proof->work += arena.Work();
+    auto result = ProveEnvironmentFrameRoutes(original, lowered, cuts, match_event, match_continuation);
     return result;
   } catch (Error error) { return error;
   } catch (const RawEventFailure& error) {

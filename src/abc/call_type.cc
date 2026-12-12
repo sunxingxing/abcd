@@ -43,9 +43,8 @@ bool Supported(ProfileId profile) {
 std::variant<bool, MetadataError> MatchName(const corpus::AbcFile& file,
                                             const Header& header,
                                             std::uint32_t offset,
-                                            std::string_view expected,
-                                            MetadataBudget budget) {
-  const auto result = ReadEncodedStringEntity(file, header, {offset}, {budget.bytes});
+                                            std::string_view expected) {
+  const auto result = ReadEncodedStringEntity(file, header, {offset});
   if (const auto* error = std::get_if<MetadataError>(&result)) return *error;
   const auto& name = std::get<EncodedStringView>(result);
   // Reproduce runtime's raw-byte view with UTF-16 length, not Unicode-name
@@ -56,7 +55,7 @@ std::variant<bool, MetadataError> MatchName(const corpus::AbcFile& file,
 
 std::variant<CallType, MetadataError> ReadAnnotation(
     const corpus::AbcFile& file, const Header& header,
-    const MetadataIndex& index, std::uint32_t offset, MetadataBudget budget) {
+    const MetadataIndex& index, std::uint32_t offset) {
   if (offset < kDynamicHeaderSize || offset >= header.file_size)
     return MetadataError::kReference;
   MetadataCursor cursor(file, offset, header.file_size);
@@ -83,7 +82,7 @@ std::variant<CallType, MetadataError> ReadAnnotation(
   if (const auto* error = std::get_if<MetadataError>(&descriptor))
     return *error;
   const auto match = MatchName(
-      file, header, std::get<std::uint32_t>(descriptor), kDescriptor, budget);
+      file, header, std::get<std::uint32_t>(descriptor), kDescriptor);
   if (const auto* error = std::get_if<MetadataError>(&match)) return *error;
   if (!std::get<bool>(match)) return CallType{};
   for (std::uint32_t i = 0; i < elements; ++i) {
@@ -92,7 +91,7 @@ std::variant<CallType, MetadataError> ReadAnnotation(
     const auto value = cursor.U32();
     if (const auto* error = std::get_if<MetadataError>(&value)) return *error;
     const auto element_match = MatchName(
-        file, header, std::get<std::uint32_t>(name), kElementName, budget);
+        file, header, std::get<std::uint32_t>(name), kElementName);
     if (const auto* error = std::get_if<MetadataError>(&element_match))
       return *error;
     // The runtime ignores element type tags and stops at the first matching
@@ -106,8 +105,7 @@ std::variant<CallType, MetadataError> ReadAnnotation(
 
 std::variant<CallType, MetadataError> ReadCallType(
     const corpus::AbcFile& file, const Header& header,
-    const MetadataIndex& index, MethodAnnotations annotations,
-    MetadataBudget budget) {
+    const MetadataIndex& index, MethodAnnotations annotations) {
   if (header.kind != AbcKind::kDynamic ||
       !std::holds_alternative<DynamicLayout>(header.layout) ||
       !Supported(header.profile))
@@ -132,7 +130,7 @@ std::variant<CallType, MetadataError> ReadCallType(
       if (const auto* error = std::get_if<MetadataError>(&reference))
         return *error;
       const auto annotation = ReadAnnotation(
-          file, header, index, std::get<std::uint32_t>(reference), budget);
+          file, header, index, std::get<std::uint32_t>(reference));
       if (const auto* error = std::get_if<MetadataError>(&annotation))
         return *error;
       if (std::get<CallType>(annotation).value)

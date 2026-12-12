@@ -19,7 +19,7 @@ class CompletionRelationInputs {
   struct Index;
   CompletionRelationInputs(const abc::MethodBody&, abc::ProfileId, std::uint64_t frame,
       const ExceptionFlow&, const ExceptionSsa&, CompletionReplay,
-      std::optional<ExternalExceptionPolicy>, SemanticBudget);
+      std::optional<ExternalExceptionPolicy>);
   ~CompletionRelationInputs();
 
   bool Matches(const abc::MethodBody&, abc::ProfileId, std::uint64_t frame,
@@ -29,9 +29,6 @@ class CompletionRelationInputs {
   std::span<const CatchPayloadFact> CatchPayloads() const { return catches_; }
   const DominatorTree& EntryDominance() const { return entry_dominance_; }
   const Index& Indexed() const { return *index_; }
-  std::size_t Bytes() const { return grant_ - arena_.Available(); }
-  std::size_t Peak() const { return arena_.Peak(); }
-  std::uint64_t Work() const { return arena_.Work(); }
 
  private:
   const abc::MethodBody& body_;
@@ -41,7 +38,6 @@ class CompletionRelationInputs {
   const ExceptionSsa& ssa_;
   CompletionReplay replay_;
   std::optional<ExternalExceptionPolicy> policy_;
-  std::size_t grant_;
   RawEventArena arena_;
   RawEventGraph raw_;
   std::pmr::vector<CatchPayloadFact> catches_;
@@ -52,7 +48,7 @@ class CompletionRelationInputs {
 [[nodiscard]] std::variant<CompletionRelation, CompletionRelationFailure> AnalyzeCompletionRelation(
     const abc::MethodBody&, abc::ProfileId, std::uint64_t frame,
     const ExceptionFlow&, const ExceptionSsa&, std::span<const CompletionEntry>,
-    std::span<const CompletionExit>, CompletionRelationBudget,
+    std::span<const CompletionExit>, CompletionReplay,
     const CompletionRelationInputs*);
 
 // From each supplied original exception edge, every execution must perform a
@@ -62,6 +58,6 @@ class CompletionRelationInputs {
 [[nodiscard]] std::variant<CompletionRelationCost, CompletionRelationFailure> ProveTerminalScopeExit(
     const abc::MethodBody&, abc::ProfileId, std::uint64_t frame,
     const ExceptionFlow&, const ExceptionSsa&, std::span<const CompletionEntry>,
-    CompletionRelationBudget, const CompletionRelationInputs&);
+    CompletionReplay, const CompletionRelationInputs&);
 }  // namespace abcd::analysis
 #endif

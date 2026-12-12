@@ -23,19 +23,12 @@ std::variant<PhasedCreations, PhasedCreationFailure> BindPhasedCreations(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites& sites,
-    const PhasedBody& parent, const abc::MethodBody& body, analysis::SemanticBudget budget) {
+    const PhasedBody& parent, const abc::MethodBody& body) {
   using Error = PhasedCreationError;
   std::optional<analysis::OpId> current;
   try {
-    auto left = budget;
     const auto require = [&](bool ok, Error error) {
       if (!ok) throw PhasedCreationFailure{current, error};
-    };
-    const auto step = [&](std::uint64_t work = 1) {
-      require(work <= left.work, Error::kWorkLimit); left.work -= work;
-    };
-    const auto admit = [&](std::size_t count, std::size_t width) {
-      require(count <= left.bytes / width, Error::kResourceLimit); left.bytes -= count * width;
     };
     require(header.profile == parent.Identity().profile && header.version == parent.Identity().abc_version &&
         header.file_size == parent.Identity().file_size, Error::kIdentity);
@@ -51,21 +44,19 @@ std::variant<PhasedCreations, PhasedCreationFailure> BindPhasedCreations(
       if (op.life != analysis::ValueLife::kLive || !object || !object->literal) return {};
       require(op.origin.value < graph.origins.size(), Error::kOrigin);
       const auto& origin = graph.origins[op.origin.value];
-      step(std::bit_width(sites.Size()) + 1);
       return sites.FindLiteral(parent.Target(), origin.original.value_or(origin.pc));
     };
     std::size_t count = 0;
     for (const auto& op : graph.ops) {
-      step(); count += op.life == analysis::ValueLife::kLive &&
+      count += op.life == analysis::ValueLife::kLive &&
           std::holds_alternative<analysis::ValueFunctionCreation>(op.operation);
       count += literal_methods(op).size();
     }
     PhasedCreations result;
-    admit(1, sizeof(result)); admit(count, sizeof(PhasedCreation));
-    result.sites.reserve(count); admit(result.sites.capacity() - count, sizeof(PhasedCreation));
+    result.sites.reserve(count);
     const auto input = parent.TreeInput(body);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       if (const auto methods = literal_methods(op); !methods.empty()) {
         current = analysis::OpId{static_cast<std::uint32_t>(i)};
         const auto& origin = graph.origins[op.origin.value];
@@ -76,7 +67,7 @@ std::variant<PhasedCreations, PhasedCreationFailure> BindPhasedCreations(
         require(phase.phase == analysis::ExceptionPhase::kBefore && phase.operation == current &&
             phase.instruction == origin.site, Error::kOrigin);
         for (const auto id : methods) {
-          step(); const auto* indexed = sites.At(id);
+          const auto* indexed = sites.At(id);
           require(indexed != nullptr, Error::kOccurrence);
           // The index names the original PC; bind at this working instruction.
           auto located = *indexed; located.pc = origin.pc;
@@ -88,11 +79,10 @@ std::variant<PhasedCreations, PhasedCreationFailure> BindPhasedCreations(
                 throw PhasedCreationFailure{current, error};
             }, bound);
           auto resolved = CreationTreeContext::Resolve(file, header, index, lookup, roles,
-              sites, id, parent.Identity(), left, CreationContextMode::kObjectMethod);
+              sites, id, parent.Identity(), CreationContextMode::kObjectMethod);
           if (const auto* error = std::get_if<CreationContextFailure>(&resolved))
             throw PhasedCreationFailure{current, *error};
           auto context = std::get<CreationTreeContext>(std::move(resolved));
-          admit(context.AllocatedBytes(), 1); step(context.Work());
           result.sites.push_back({{*current, {site}, std::get<analysis::CreationBinding>(std::move(bound))},
                                   std::move(context)});
         }
@@ -107,8 +97,6 @@ std::variant<PhasedCreations, PhasedCreationFailure> BindPhasedCreations(
           body.instructions[site].offset == origin.pc, Error::kOrigin);
       // Same bounded regional/metadata lookup cost used by the normal family
       // reader. Do not scan all occurrences of a shared method per creation.
-      constexpr std::size_t kMethodLookups = 2;
-      step(std::bit_width(index.regions.size()) + kMethodLookups * std::bit_width(index.methods.size()) + 1);
       const auto& phase = graph.phases[op.block.value];
       require(phase.phase == analysis::ExceptionPhase::kBefore && phase.operation == current &&
           phase.instruction == origin.site, Error::kOrigin);
@@ -127,7 +115,6 @@ std::variant<PhasedCreations, PhasedCreationFailure> BindPhasedCreations(
           Error::kOrigin);
       require(binding.target.position.value < index.methods.size(), Error::kIdentity);
       const auto target = index.methods[binding.target.position.value].offset;
-      step(std::bit_width(sites.Size()) + 1);
       // Control/capture plans use compact working PCs; the file's occurrence
       // index still names the original DEFINEFUNC, including after await.
       const auto occurrence = sites.FindOccurrence(target, parent.Target(), origin.original.value_or(origin.pc));
@@ -138,15 +125,13 @@ std::variant<PhasedCreations, PhasedCreationFailure> BindPhasedCreations(
               lifted.home_object == analysis::HomeObjectInput::kAccumulator
           ? CreationContextMode::kMethodBody : CreationContextMode::kFunction;
       auto resolved = CreationTreeContext::Resolve(file, header, index, lookup, roles,
-          sites, *occurrence, parent.Identity(), left, mode);
+          sites, *occurrence, parent.Identity(), mode);
       if (const auto* error = std::get_if<CreationContextFailure>(&resolved))
         throw PhasedCreationFailure{current, *error};
       auto context = std::get<CreationTreeContext>(std::move(resolved));
-      admit(context.AllocatedBytes(), 1); step(context.Work());
       result.sites.push_back({{*current, {site}, std::move(binding)}, std::move(context)});
     }
     if (file.CheckReadConsistency()) throw PhasedCreationFailure{current, abc::MetadataError::kFileChanged};
-    result.allocated_bytes = budget.bytes - left.bytes; result.work = budget.work - left.work;
     return result;
   } catch (const PhasedCreationFailure& error) { return error;
   } catch (const std::bad_alloc&) { return PhasedCreationFailure{current, Error::kResourceLimit};

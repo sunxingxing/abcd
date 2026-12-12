@@ -94,33 +94,15 @@ bool CaptureChild::MatchesInput() const {
 namespace {
 using Error = CaptureCellError;
 void Require(bool condition, Error error) { if (!condition) throw error; }
-class Quota {
- public:
-  explicit Quota(analysis::SemanticBudget budget) : initial_(budget), left_(budget) {}
-  void Step(std::uint64_t count = 1) {
-    Require(count <= left_.work, Error::kWorkLimit); left_.work -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= left_.bytes / width, Error::kResourceLimit); left_.bytes -= count * width;
-  }
-  template <class T> void Size(std::vector<T>& values, std::size_t count) {
-    Admit(count, sizeof(T)); Step(count); values.resize(count); Admit(values.capacity() - count, sizeof(T));
-  }
-  analysis::SemanticBudget Remaining() const { return left_; }
-  std::uint64_t Work() const { return initial_.work - left_.work; }
- private:
-  analysis::SemanticBudget initial_, left_;
-};
 CaptureCellFailure InputError(const CaptureFailure& error) {
   if (error == CaptureError::kResourceLimit) return Error::kResourceLimit;
   if (error == CaptureError::kWorkLimit) return Error::kWorkLimit;
   return {Error::kInput, error};
 }
 struct IncomingRange { std::uint32_t first; std::span<const Cell> cells; };
-IncomingRange Incoming(CaptureChild function, Quota& quota) {
+IncomingRange Incoming(CaptureChild function) {
   if (!function.Cells()) return {0, {}};
   const auto& cells = function.Cells()->cells;
-  quota.Step(std::bit_width(cells.size()) + 1);
   // Verified CellPlan sorts allocated storage before incoming storage. Avoid
   // walking a child's unrelated locals for each parent creation context.
   const auto first = std::partition_point(cells.begin(), cells.end(), [](const Cell& cell) {
@@ -129,14 +111,12 @@ IncomingRange Incoming(CaptureChild function, Quota& quota) {
   const auto offset = static_cast<std::uint32_t>(first - cells.begin());
   return {offset, std::span<const Cell>(cells).subspan(offset)};
 }
-void Owner(CaptureChild function, Quota& quota, bool check_uses = true) {
-  quota.Step();
+void Owner(CaptureChild function, bool check_uses = true) {
   Require(function.MatchesInput() && function.Input().Mode() == InputCaptureMode::kConditional, Error::kOwner);
   const auto original = function.OriginalInput().Captures();
   const auto uses = function.Input().Captures();
   Require(uses.size() >= original.size(), Error::kCoverage);
   for (std::size_t i = 0; check_uses && i < original.size(); ++i) {
-    quota.Step();
     // Cell-level family obligations may strengthen the three TDZ/Language
     // requirements. Original per-instruction proofs remain untouched.
     Require(uses[i].cell.depth == original[i].cell.depth &&
@@ -157,17 +137,16 @@ void Owner(CaptureChild function, Quota& quota, bool check_uses = true) {
   } else Require(function.Input().Captures().empty(), Error::kCoverage);
 }
 void Owners(const abc::MetadataIndex& index, CaptureFunction parent, CaptureChild child,
-    const CaptureSite& creation, Quota& quota) {
-  Owner(parent, quota, false); Owner(child, quota); quota.Step();
+    const CaptureSite& creation) {
+  Owner(parent, false); Owner(child);
   Require(parent.input.Identity() == child.Input().Identity() && parent.input.Record() == child.Input().Record() &&
       CapturePosition(creation).value < index.methods.size(), Error::kOwner);
   const auto& target = index.methods[CapturePosition(creation).value];
   Require(target.offset == child.Input().Method() && target.owner_offset == child.Input().Record(), Error::kOwner);
 }
-void ClassOwner(const CaptureParent& parent, CaptureChild child, const CaptureSite& occurrence, Quota& quota) {
+void ClassOwner(const CaptureParent& parent, CaptureChild child, const CaptureSite& occurrence) {
   const auto* creation = std::get_if<ClassCaptureSite>(&occurrence);
   if (!creation) return;
-  quota.Step();
   const auto& context = creation->owner;
   const auto* constructor = context.ConstructorSite();
   const auto* member = context.ClassSite();
@@ -192,8 +171,7 @@ CaptureParent Parent(CaptureFunction function) {
           Prefixes(function), true),
       function.values.initializers.instances, function.defaults};
 }
-void Owner(const CaptureParent& parent, Quota& quota) {
-  quota.Step();
+void Owner(const CaptureParent& parent) {
   Require((parent.environments != nullptr) == (parent.cells != nullptr), Error::kCell);
   if (!parent.cells) return;
   Require(parent.cells->revision == parent.graph.revision && parent.cells->cfg_revision == parent.graph.cfg_revision &&
@@ -207,8 +185,7 @@ void Owner(const CaptureParent& parent, Quota& quota) {
   }
 }
 analysis::OpId Operation(const analysis::ValueProgram& graph,
-    std::span<const analysis::SemanticInstruction> instructions, analysis::InstructionId site, Quota& quota) {
-  quota.Step();
+    std::span<const analysis::SemanticInstruction> instructions, analysis::InstructionId site) {
   Require(site.value < graph.input.sites.size() && graph.input.sites[site.value] &&
       site.value < instructions.size(), Error::kCreation);
   const auto id = *graph.input.sites[site.value];
@@ -224,30 +201,27 @@ analysis::OpId Operation(const analysis::ValueProgram& graph,
 // A moved original read is still owned by the sealed signature projection.
 // Check its exact original site and retained tombstone before resolving storage;
 // ordinary reads must continue through the live-operation map below.
-std::optional<CellId> SignatureCell(CaptureChild child, analysis::InstructionId site, Quota& quota) {
+std::optional<CellId> SignatureCell(CaptureChild child, analysis::InstructionId site) {
   const auto* body = child.Defaults();
   if (!body) return {};
   const auto& graph = child.Graph();
   if (body->Capture() || !body->SignatureCaptures().empty())
     Require(graph.revision == body->Graph().revision && graph.cfg_revision == body->Graph().cfg_revision,
             Error::kRevision);
-  quota.Step(std::bit_width(body->SignatureCaptures().size()) + 1);
   const auto checked = CheckSignatureCapture(*body, graph, child.Input().Instructions(), site);
   const auto* storage = std::get_if<std::optional<IncomingCell>>(&checked);
   Require(storage, Error::kCell);
   if (!*storage) return {};
   Require(child.Cells(), Error::kCell);
-  quota.Step(std::bit_width(child.Cells()->cells.size()) + 1);
   const auto cell = FindCell(*child.Cells(), **storage);
   Require(cell.has_value(), Error::kCell);
   return cell;
 }
-analysis::OpId Operation(const CaptureParent& function, analysis::InstructionId site, Quota& quota) {
-  return Operation(function.graph, function.instructions, site, quota);
+analysis::OpId Operation(const CaptureParent& function, analysis::InstructionId site) {
+  return Operation(function.graph, function.instructions, site);
 }
-const SignatureCreation* SignatureCreationAt(const CaptureParent& parent, analysis::InstructionId site, Quota& quota) {
+const SignatureCreation* SignatureCreationAt(const CaptureParent& parent, analysis::InstructionId site) {
   if(!parent.defaults)return nullptr;
-  quota.Step(std::bit_width(parent.defaults->SignatureCreations().size())+1);
   const auto* creation=parent.defaults->CreationAt(site);if(!creation)return nullptr;
   Require(creation->creation.value<parent.graph.ops.size()&&site.value<parent.graph.input.sites.size()&&!parent.graph.input.sites[site.value],Error::kCreation);
   const auto& removed=parent.graph.ops[creation->creation.value];
@@ -261,10 +235,10 @@ const SignatureCreation* SignatureCreationAt(const CaptureParent& parent, analys
   return creation;
 }
 analysis::OpId Creation(const CaptureParent& parent, analysis::InstructionId site,
-    const CaptureSite& creation, Quota& quota) {
-  const auto* signature=SignatureCreationAt(parent,site,quota);
+    const CaptureSite& creation) {
+  const auto* signature=SignatureCreationAt(parent,site);
   const auto& graph=signature?*parent.defaults->CellParameterOriginal():parent.graph;
-  const auto id = Operation(graph,parent.instructions,site,quota);
+  const auto id = Operation(graph,parent.instructions,site);
   Require(!signature||signature->creation==id,Error::kCreation);
   if (const auto* function = std::get_if<analysis::CreationBinding>(&creation)) {
     if (function->property != analysis::kNoLiteralProperty) {
@@ -288,9 +262,8 @@ analysis::OpId Creation(const CaptureParent& parent, analysis::InstructionId sit
   Require(environments&&id.value<environments->flow.before.size()&&environments->flow.before[id.value],Error::kCreation);
   return id;
 }
-CaptureTarget Target(const CaptureParent& parent, const CellStorage& storage, Quota& quota) {
+CaptureTarget Target(const CaptureParent& parent, const CellStorage& storage) {
   Require(parent.cells != nullptr, Error::kCell);
-  quota.Step(std::bit_width(parent.cells->cells.size()) + 1);
   if (const auto cell = FindCell(*parent.cells, storage)) return ParentCell{*cell};
   // A local capture passed original initialization proof, so its actual
   // parent store must have survived as a local cell. Never invent that cell.
@@ -298,64 +271,58 @@ CaptureTarget Target(const CaptureParent& parent, const CellStorage& storage, Qu
   Require(incoming != nullptr, Error::kCell);
   return OuterCell{{incoming->depth, incoming->slot}};
 }
-CaptureTarget Project(const CaptureParent& parent, const CaptureCell& cell, Quota& quota) {
-  quota.Step();
+CaptureTarget Project(const CaptureParent& parent, const CaptureCell& cell) {
   if (const auto* outer = std::get_if<analysis::CapturedSlot>(&cell))
-    return Target(parent, IncomingCell{outer->depth, outer->slot}, quota);
+    return Target(parent, IncomingCell{outer->depth, outer->slot});
   const auto& local = std::get<analysis::LocalCell>(cell);
   const auto allocations = parent.allocations;
   Require(local.environment.value < allocations.size() && allocations[local.environment.value], Error::kCell);
-  const auto op = Operation(parent, *allocations[local.environment.value], quota);
+  const auto op = Operation(parent, *allocations[local.environment.value]);
   Require(std::holds_alternative<analysis::ValueEnvironmentPush>(parent.graph.ops[op.value].operation), Error::kCell);
-  return Target(parent, AllocatedCell{op, local.slot}, quota);
+  return Target(parent, AllocatedCell{op, local.slot});
 }
-CaptureTarget Rebase(const CaptureParent& parent, analysis::OpId creation, IncomingCell incoming, Quota& quota) {
+CaptureTarget Rebase(const CaptureParent& parent, analysis::OpId creation, IncomingCell incoming) {
   // EnvironmentIndex's fixed uint32-depth ancestry bound, not lexical ISA width.
-  constexpr auto kAncestryWork = std::numeric_limits<decltype(analysis::CapturedDepth{}.value)>::digits;
-  quota.Step(kAncestryWork);
   const auto& origin=parent.graph.origins[parent.graph.ops[creation.value].origin.value];
-  const auto* signature=SignatureCreationAt(parent,{origin.site.value},quota);
+  const auto* signature=SignatureCreationAt(parent,{origin.site.value});
   const auto& flow = (signature?parent.defaults->CreationEnvironments():parent.environments)->flow;
   const auto resolved = flow.environments.ResolveCapture(*flow.before[creation.value], incoming.depth, incoming.slot);
   const auto* binding = std::get_if<analysis::LexicalBinding>(&resolved);
   Require(binding != nullptr, Error::kBinding);
   // A certified instance-initializer slot of this class has no source binding:
   // its only reader is the constructor entry event consumed by class syntax.
-  quota.Step(2 * (std::bit_width(parent.instances.size()) + 1));
   for (const auto& instance : InstanceInitializersAt(parent.instances, creation)) {
-    quota.Step();
     const auto slot = flow.environments.ResolveCapture(*flow.before[creation.value], analysis::CapturedDepth{0}, instance.slot.slot);
     const auto* private_slot = std::get_if<analysis::LexicalBinding>(&slot);
     Require(private_slot && !(private_slot->environment == binding->environment &&
         private_slot->slot.value == binding->slot.value), Error::kBinding);
   }
   if (const auto* outer = std::get_if<analysis::CapturedDepth>(&binding->environment))
-    return Target(parent, IncomingCell{*outer, binding->slot}, quota);
+    return Target(parent, IncomingCell{*outer, binding->slot});
   const auto environment = std::get<analysis::EnvironmentId>(binding->environment);
   const auto allocations = signature?parent.defaults->CreationAllocations():std::span<const analysis::OpId>(parent.cells->allocations);
   Require(environment.value < allocations.size(), Error::kCell);
-  return Target(parent, AllocatedCell{allocations[environment.value], binding->slot}, quota);
+  return Target(parent, AllocatedCell{allocations[environment.value], binding->slot});
 }
 // Each Guarded use admitted before initialization names the parent's first
 // store of that local cell. Resolve it to the parent's working cell and live
 // store operation; the parent tree must declare the cell exactly there.
-std::vector<DeferredCellInitialization> Deferred(const CaptureParent& parent, const CapturePlan& input, Quota& quota) {
+std::vector<DeferredCellInitialization> Deferred(const CaptureParent& parent, const CapturePlan& input) {
   std::vector<DeferredCellInitialization> result;
   std::size_t count = 0;
-  for (const auto& binding : input.bindings) { quota.Step(); count += binding.deferred.has_value(); }
+  for (const auto& binding : input.bindings) { count += binding.deferred.has_value(); }
   if (!count) return result;
-  quota.Size(result, count);
+  result.resize(count);
   std::size_t next = 0;
   for (const auto& binding : input.bindings) {
-    quota.Step();
     if (!binding.deferred) continue;
     // Guarded reads, or source accesses under the approved source TDZ premise.
     Require(std::holds_alternative<analysis::LocalCell>(binding.cell) &&
         (binding.domain == analysis::CaptureDomain::kGuarded ||
          binding.domain == analysis::CaptureDomain::kSourceAccess), Error::kCell);
-    const auto target = Project(parent, binding.cell, quota);
+    const auto target = Project(parent, binding.cell);
     const auto* cell = std::get_if<ParentCell>(&target);
-    const auto store = Operation(parent, *binding.deferred, quota);
+    const auto store = Operation(parent, *binding.deferred);
     Require(cell && parent.cells && store.value < parent.cells->operations.size() &&
         std::holds_alternative<analysis::ValueLexicalStore>(parent.graph.ops[store.value].operation) &&
         parent.cells->operations[store.value] == cell->cell, Error::kCell);
@@ -363,32 +330,30 @@ std::vector<DeferredCellInitialization> Deferred(const CaptureParent& parent, co
   }
   return result;
 }
-std::vector<CellId> GuardedSlots(const CaptureParent& parent, const CapturePlan& input, Quota& quota) {
+std::vector<CellId> GuardedSlots(const CaptureParent& parent, const CapturePlan& input) {
   std::vector<CellId> result;
   std::size_t count = 0;
   for (const auto& binding : input.bindings) {
-    quota.Step();
     count += binding.storage == CaptureStorageForm::kGuardedSlot;
   }
   if (!count) return result;
-  quota.Size(result, count);
+  result.resize(count);
   std::size_t next = 0;
   for (const auto& binding : input.bindings) {
-    quota.Step();
     if (binding.storage != CaptureStorageForm::kGuardedSlot) continue;
     Require(!binding.deferred &&
         (binding.domain == analysis::CaptureDomain::kGuarded ||
             binding.domain == analysis::CaptureDomain::kSourceAccess) &&
         std::holds_alternative<analysis::LocalCell>(binding.cell), Error::kCell);
-    const auto target = Project(parent, binding.cell, quota);
+    const auto target = Project(parent, binding.cell);
     const auto* cell = std::get_if<ParentCell>(&target);
     Require(cell && parent.cells && cell->cell.value < parent.cells->cells.size() &&
         std::holds_alternative<AllocatedCell>(parent.cells->cells[cell->cell.value].storage), Error::kCell);
     result[next++] = cell->cell;
   }
-  std::sort(result.begin(), result.end(), [&](auto a, auto b) { quota.Step(); return a < b; });
+  std::sort(result.begin(), result.end(), [&](auto a, auto b) { return a < b; });
   result.erase(std::unique(result.begin(), result.end(), [&](auto a, auto b) {
-    quota.Step(); return a == b;
+    return a == b;
   }), result.end());
   return result;
 }
@@ -396,13 +361,10 @@ struct ClassRootPoint { analysis::InstructionId site; CaptureSite creation; };
 ClassRootPoint RootPoint(const corpus::AbcFile& file, const abc::Header& header,
                          const abc::MetadataIndex& index,
                          const abc::MethodLookup& lookup, ClassCreator creator,
-                         CaptureChild child, const FunctionContext& owner,
-                         Quota& quota) {
-  quota.Step();
+                         CaptureChild child, const FunctionContext& owner) {
   Require((owner.ClassContext() || owner.InitializerSite()) && owner.Identity() == creator.Identity() &&
               child.Input().MatchesOwner(owner),
           Error::kOwner);
-  quota.Step(std::bit_width(creator.Instructions().size()) + 1);
   const auto located = creator.Site(owner);
   Require(located.has_value(), Error::kCreation);
   const auto site = *located;
@@ -429,7 +391,6 @@ ClassRootPoint RootPoint(const corpus::AbcFile& file, const abc::Header& header,
           graph.phases[block.value].phase == analysis::ExceptionPhase::kBefore, Error::kCreation);
       const auto input = creator.Phase()->Phases().TreeInput(creator.Body()).input;
       constexpr std::size_t kMethodLookups = 2;
-      quota.Step(std::bit_width(index.regions.size()) + kMethodLookups * std::bit_width(index.methods.size()) + 1);
       auto resolved = analysis::BindExceptionCreation(file, header, index, lookup, creator.Method(),
           creator.Body(), input.flow, input.environments, graph.phases[block.value].input);
       Require(std::holds_alternative<analysis::CreationBinding>(resolved), Error::kCreation);
@@ -445,7 +406,6 @@ ClassRootPoint RootPoint(const corpus::AbcFile& file, const abc::Header& header,
   if (const auto* function = owner.CreationSite()) {
     Require(function->creator == creator.Method(), Error::kOwner);
     constexpr std::size_t kMethodLookups = 2;
-    quota.Step(std::bit_width(index.regions.size()) + kMethodLookups * std::bit_width(index.methods.size()) + 1);
     auto resolved = analysis::BindCreation(
         file, header, index, lookup, creator.Method(), normal.body,
         normal.input.Proof().environments, site.value);
@@ -484,28 +444,24 @@ CaptureParent PhaseClassParent(ClassCreator creator,
 std::variant<CaptureCells, CaptureCellFailure> BindClassRootCaptureCells(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    ClassCreator creator, CaptureChild child, const FunctionContext& owner,
-    analysis::SemanticBudget budget, const CaptureStorage* creator_storage) {
+    ClassCreator creator, CaptureChild child, const FunctionContext& owner, const CaptureStorage* creator_storage) {
   try {
-    Quota quota(budget);
-    const auto point = RootPoint(file, header, index, lookup, creator, child, owner, quota);
+    const auto point = RootPoint(file, header, index, lookup, creator, child, owner);
     if (creator.Phase()) {
       const auto parent =
           PhaseClassParent(creator, point.site, creator_storage);
       auto input =
           BuildCapturePlan(parent.scopes, point.site, point.creation,
-                           child.Input().Captures(), quota.Remaining());
+                           child.Input().Captures());
       if (const auto* error = std::get_if<CaptureFailure>(&input))
         return InputError(*error);
       auto plan = std::get<CapturePlan>(std::move(input));
-      quota.Step(
-          plan.work);  // BindCaptureTargets retains and charges the plan.
+      // BindCaptureTargets retains and charges the plan.
       auto built = BindCaptureTargets(parent, child, point.site, point.creation,
-                                      std::move(plan), quota.Remaining());
+                                      std::move(plan));
       if (const auto* error = std::get_if<CaptureCellFailure>(&built))
         return *error;
       auto result = std::get<CaptureCells>(std::move(built));
-      result.work += quota.Work();
       return result;
     }
     const auto& normal = *creator.Normal();
@@ -515,10 +471,9 @@ std::variant<CaptureCells, CaptureCellFailure> BindClassRootCaptureCells(
          normal.module_capture_prefix ? &*normal.module_capture_prefix
                                       : nullptr,
          nullptr, creator.SelfOrder()},
-        child, point.site, point.creation, quota.Remaining());
+        child, point.site, point.creation);
     if (const auto* error = std::get_if<CaptureCellFailure>(&bound)) return *error;
     auto cells = std::get<CaptureCells>(std::move(bound));
-    cells.work += quota.Work();
     return cells;
   } catch (CaptureCellError error) { return error;
   } catch (const std::bad_alloc&) { return CaptureCellError::kResourceLimit;
@@ -528,26 +483,23 @@ std::variant<std::uint64_t, CaptureCellFailure> VerifyClassRootCaptureCells(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     ClassCreator creator, CaptureChild child, const FunctionContext& owner,
-    const CaptureCells& cells, analysis::SemanticBudget budget,
+    const CaptureCells& cells,
     const CaptureStorage* creator_storage) {
   try {
-    Quota quota(budget);
-    const auto point = RootPoint(file, header, index, lookup, creator, child, owner, quota);
+    const auto point = RootPoint(file, header, index, lookup, creator, child, owner);
     if (creator.Phase()) {
       const auto parent =
           PhaseClassParent(creator, point.site, creator_storage);
       const auto input = VerifyCapturePlan(
           parent.scopes, point.site, point.creation, child.Input().Captures(),
-          cells.input, quota.Remaining());
+          cells.input);
       if (const auto* error = std::get_if<CaptureFailure>(&input))
         return InputError(*error);
-      quota.Step(std::get<std::uint64_t>(input));
       const auto checked = VerifyCaptureTargets(
-          parent, child, point.site, point.creation, cells, quota.Remaining());
+          parent, child, point.site, point.creation, cells);
       if (const auto* error = std::get_if<CaptureCellFailure>(&checked))
         return *error;
-      quota.Step(std::get<std::uint64_t>(checked));
-      return quota.Work();
+      return std::uint64_t{};
     }
     const auto& normal = *creator.Normal();
     const auto checked = VerifyCaptureCells(
@@ -556,10 +508,9 @@ std::variant<std::uint64_t, CaptureCellFailure> VerifyClassRootCaptureCells(
          normal.module_capture_prefix ? &*normal.module_capture_prefix
                                       : nullptr,
          nullptr, creator.SelfOrder()},
-        child, point.site, point.creation, cells, quota.Remaining());
+        child, point.site, point.creation, cells);
     if (const auto* error = std::get_if<CaptureCellFailure>(&checked)) return *error;
-    quota.Step(std::get<std::uint64_t>(checked));
-    return quota.Work();
+    return std::uint64_t{};
   } catch (CaptureCellError error) { return error;
   } catch (const std::bad_alloc&) { return CaptureCellError::kResourceLimit;
   } catch (const std::length_error&) { return CaptureCellError::kResourceLimit; }
@@ -568,50 +519,46 @@ std::variant<std::uint64_t, CaptureCellFailure> VerifyClassRootCaptureCells(
 std::variant<std::uint64_t, CaptureCellFailure> VerifyCaptureTargets(
     CaptureParent parent, CaptureChild child,
     analysis::InstructionId site, const CaptureSite& creation,
-    const CaptureCells& plan, analysis::SemanticBudget budget) {
+    const CaptureCells& plan) {
   try {
-    Quota quota(budget); Owner(parent, quota); Owner(child, quota);
-    ClassOwner(parent, child, creation, quota);
+    Owner(parent); Owner(child);
+    ClassOwner(parent, child, creation);
     Require(parent.identity == child.Input().Identity(), Error::kOwner);
     Require(plan.identity == parent.identity && plan.parent == parent.method &&
         plan.child == child.Input().Method(), Error::kOwner);
     Require(plan.parent_revision == parent.graph.revision && plan.parent_cfg == parent.graph.cfg_revision &&
         plan.child_revision == child.Graph().revision && plan.child_cfg == child.Graph().cfg_revision, Error::kRevision);
-    const auto operation = Creation(parent, site, creation, quota);
+    const auto operation = Creation(parent, site, creation);
     Require(plan.creation == operation, Error::kCreation);
     const auto checked = VerifyCapturePlan(parent.scopes,
-        site, creation, child.Input().Captures(), plan.input, quota.Remaining());
+        site, creation, child.Input().Captures(), plan.input);
     if (const auto* error = std::get_if<CaptureFailure>(&checked)) return InputError(*error);
-    quota.Step(std::get<std::uint64_t>(checked));
-    const auto incoming = Incoming(child, quota);
+    const auto incoming = Incoming(child);
     Require(plan.targets.size() == incoming.cells.size(), Error::kCoverage);
     for (std::size_t i = 0; i < incoming.cells.size(); ++i) {
-      quota.Step();
       Require(plan.targets[i].child.value == incoming.first + i, Error::kCoverage);
       const auto* cell = std::get_if<IncomingCell>(&incoming.cells[i].storage);
-      Require(cell && plan.targets[i].target == Rebase(parent, operation, *cell, quota), Error::kBinding);
+      Require(cell && plan.targets[i].target == Rebase(parent, operation, *cell), Error::kBinding);
     }
     // Independently connect each original initialized occurrence to its child
     // work cell. The planner below groups by cell, not by this occurrence walk.
     const auto accesses = child.Input().CaptureAccesses();
     Require(accesses.size() <= plan.input.bindings.size(), Error::kCoverage);
     for (std::size_t i = 0; i < accesses.size(); ++i) {
-      quota.Step();
-      auto cell = SignatureCell(child, accesses[i].instruction, quota);
+      auto cell = SignatureCell(child, accesses[i].instruction);
       if (!cell) {
-        const auto op = Operation(child.Graph(), child.Input().Instructions(), accesses[i].instruction, quota);
+        const auto op = Operation(child.Graph(), child.Input().Instructions(), accesses[i].instruction);
         Require(child.Cells() && op.value < child.Cells()->operations.size(), Error::kCell);
         cell = child.Cells()->operations[op.value];
       }
       Require(cell && cell->value >= incoming.first && cell->value - incoming.first < plan.targets.size(), Error::kCell);
       const auto& target = plan.targets[cell->value - incoming.first];
-      Require(target.child == *cell && target.target == Project(parent, plan.input.bindings[i].cell, quota), Error::kBinding);
+      Require(target.child == *cell && target.target == Project(parent, plan.input.bindings[i].cell), Error::kBinding);
     }
     // Additional input obligations are exactly the zero-access incoming cells,
     // in storage order. Never pretend a forwarding requirement is an opcode.
     auto next = accesses.size();
     for (std::size_t i = 0; i < incoming.cells.size(); ++i) {
-      quota.Step();
       if (incoming.cells[i].count != 0) continue;
       Require(next < plan.input.bindings.size(), Error::kCoverage);
       const auto& use = child.Input().Captures()[next];
@@ -621,12 +568,12 @@ std::variant<std::uint64_t, CaptureCellFailure> VerifyCaptureTargets(
           (use.domain == analysis::CaptureDomain::kLanguage || use.domain == analysis::CaptureDomain::kGuarded ||
            use.domain == analysis::CaptureDomain::kSourceAccess),
           Error::kBinding);
-      Require(plan.targets[i].target == Project(parent, plan.input.bindings[next++].cell, quota), Error::kBinding);
+      Require(plan.targets[i].target == Project(parent, plan.input.bindings[next++].cell), Error::kBinding);
     }
     Require(next == plan.input.bindings.size(), Error::kCoverage);
-    Require(plan.deferred == Deferred(parent, plan.input, quota), Error::kBinding);
-    Require(plan.guarded_slots == GuardedSlots(parent, plan.input, quota), Error::kBinding);
-    return quota.Work();
+    Require(plan.deferred == Deferred(parent, plan.input), Error::kBinding);
+    Require(plan.guarded_slots == GuardedSlots(parent, plan.input), Error::kBinding);
+    return std::uint64_t{};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
@@ -635,35 +582,26 @@ std::variant<std::uint64_t, CaptureCellFailure> VerifyCaptureTargets(
 std::variant<CaptureCells, CaptureCellFailure> BindCaptureTargets(
     CaptureParent parent, CaptureChild child,
     analysis::InstructionId site, const CaptureSite& creation,
-    CapturePlan input, analysis::SemanticBudget budget) {
+    CapturePlan input) {
   try {
-    Quota quota(budget); Owner(parent, quota); Owner(child, quota);
-    ClassOwner(parent, child, creation, quota);
+    Owner(parent); Owner(child);
+    ClassOwner(parent, child, creation);
     Require(parent.identity == child.Input().Identity(), Error::kOwner);
-    quota.Admit(1, sizeof(CaptureCells));
-    const auto operation = Creation(parent, site, creation, quota);
-    quota.Admit(input.allocated_bytes, 1);
+    const auto operation = Creation(parent, site, creation);
     CaptureCells plan{parent.identity, parent.method, child.Input().Method(),
         parent.graph.revision, parent.graph.cfg_revision,
         child.Graph().revision, child.Graph().cfg_revision, operation, std::move(input)};
-    const auto incoming = Incoming(child, quota);
-    quota.Size(plan.targets, incoming.cells.size());
+    const auto incoming = Incoming(child);
+    plan.targets.resize(incoming.cells.size());
     for (std::size_t i = 0; i < incoming.cells.size(); ++i) {
-      quota.Step();
       const auto* cell = std::get_if<IncomingCell>(&incoming.cells[i].storage);
       Require(cell != nullptr, Error::kCell);
-      plan.targets[i] = {CellId{incoming.first + static_cast<std::uint32_t>(i)}, Rebase(parent, operation, *cell, quota)};
+      plan.targets[i] = {CellId{incoming.first + static_cast<std::uint32_t>(i)}, Rebase(parent, operation, *cell)};
     }
-    plan.deferred = Deferred(parent, plan.input, quota);
-    plan.guarded_slots = GuardedSlots(parent, plan.input, quota);
-    const auto checked = VerifyCaptureTargets(parent, child, site, creation, plan, quota.Remaining());
+    plan.deferred = Deferred(parent, plan.input);
+    plan.guarded_slots = GuardedSlots(parent, plan.input);
+    const auto checked = VerifyCaptureTargets(parent, child, site, creation, plan);
     if (const auto* error = std::get_if<CaptureCellFailure>(&checked)) return *error;
-    quota.Step(std::get<std::uint64_t>(checked));
-    plan.allocated_bytes = sizeof(plan) + plan.input.allocated_bytes +
-        plan.targets.capacity() * sizeof(CaptureCellBinding) +
-        plan.deferred.capacity() * sizeof(DeferredCellInitialization) +
-        plan.guarded_slots.capacity() * sizeof(CellId);
-    plan.work = quota.Work();
     return plan;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -672,27 +610,27 @@ std::variant<CaptureCells, CaptureCellFailure> BindCaptureTargets(
 std::variant<std::uint64_t, CaptureCellFailure> VerifyCaptureCells(
     const abc::MetadataIndex& index, CaptureFunction parent, CaptureChild child,
     analysis::InstructionId site, const CaptureSite& creation,
-    const CaptureCells& plan, analysis::SemanticBudget budget) {
+    const CaptureCells& plan) {
   try {
-    Quota quota(budget); Owners(index, parent, child, creation, quota);
-    const auto checked = VerifyCaptureTargets(Parent(parent), child, site, creation, plan, quota.Remaining());
+    Owners(index, parent, child, creation);
+    const auto checked = VerifyCaptureTargets(Parent(parent), child, site, creation, plan);
     if (const auto* error = std::get_if<CaptureCellFailure>(&checked)) return *error;
-    quota.Step(std::get<std::uint64_t>(checked)); return quota.Work();
+    return std::uint64_t{};
   } catch (Error error) { return error; }
 }
 std::variant<CaptureCells, CaptureCellFailure> BindCaptureCells(
     const abc::MetadataIndex& index, CaptureFunction parent, CaptureChild child,
-    analysis::InstructionId site, const CaptureSite& creation, analysis::SemanticBudget budget) {
+    analysis::InstructionId site, const CaptureSite& creation) {
   try {
-    Quota quota(budget); Owners(index, parent, child, creation, quota);
+    Owners(index, parent, child, creation);
     auto bound = BuildCapturePlan(ScopeFacts(parent.input.Input(), parent.input.Proof(),
         Prefixes(parent), true),
-        site, creation, child.Input().Captures(), quota.Remaining());
+        site, creation, child.Input().Captures());
     if (const auto* error = std::get_if<CaptureFailure>(&bound)) return InputError(*error);
-    auto input = std::get<CapturePlan>(std::move(bound)); quota.Step(input.work);
-    auto built = BindCaptureTargets(Parent(parent), child, site, creation, std::move(input), quota.Remaining());
+    auto input = std::get<CapturePlan>(std::move(bound));
+    auto built = BindCaptureTargets(Parent(parent), child, site, creation, std::move(input));
     if (const auto* error = std::get_if<CaptureCellFailure>(&built)) return *error;
-    auto result = std::get<CaptureCells>(std::move(built)); result.work += quota.Work(); return result;
+    auto result = std::get<CaptureCells>(std::move(built)); return result;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

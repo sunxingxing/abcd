@@ -52,7 +52,6 @@ enum class ExceptionModuleError : std::uint8_t { kInvalidFlow, kResourceLimit, k
 // nodes, edges and SSA values. No per-load graph searches.
 [[nodiscard]] std::variant<ExceptionModules, ExceptionModuleError>
 ProveExceptionModules(const ExceptionFlow& flow, const ExceptionSsa& ssa,
-                      SemanticBudget budget = {},
                       std::span<const LanguageLoadFact> initialized_modules = {},
                       ModuleReadPolicy module_reads = ModuleReadPolicy::kExact,
                       SendableSlotInputs sendable_slots = {});

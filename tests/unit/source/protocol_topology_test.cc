@@ -61,9 +61,9 @@ void SharedExitAtCapacity() {
       base.mapping.arcs.push_back({EdgeId{static_cast<std::uint32_t>(e)}});
     }
   }
-  ControlQuota budget(SemanticBudget{});
-  const auto enclosed = ComposeOrdinaryEnclosures(std::move(base), plan, graph, {}, budget, nullptr,
-      nullptr, ProtocolForwarding{});
+
+  const auto enclosed = ComposeOrdinaryEnclosures(std::move(base), plan, graph, {}, nullptr,
+      ProtocolForwarding{});
   const auto target = [&](EdgeId original) {
     const auto arc = std::ranges::find_if(enclosed.mapping.arcs,
         [&](const auto& mapped) { return mapped.edge == original; });
@@ -107,10 +107,10 @@ void Case(const char* path,unsigned padding,unsigned entity) {
       body.instructions.insert(body.instructions.begin(),padding,nop);
       for(unsigned i=0;i<padding;++i)body.instructions[i].offset={i};
     }
-    auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,header.profile,frame.registers,{},awaits,&frame),"flow");
+    auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,header.profile,frame.registers,awaits,&frame),"flow");
     for(std::size_t i=0;i<origins.size();++i)flow.instructions[i].origin=origins[i];
-    IdfQuota quota{kDefaultSemanticWork};
-    auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,quota),"ssa");
+
+    auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers),"ssa");
     std::vector<EntryValueFact> entry;
     for(std::uint32_t v=0;v<ssa.Values().size();++v)if(std::holds_alternative<MethodEntry>(ssa.Values()[v].origin))
       if(const auto* reg=std::get_if<abc::RegisterId>(&ssa.Values()[v].slot);reg && reg->value>=method->code->registers)
@@ -119,17 +119,17 @@ void Case(const char* path,unsigned padding,unsigned entity) {
     // These are the SAME conditional premises as PhasedBody, not filled-in
     // Language facts: the ordinary source owner must still close captures and
     // transitive closure writes. This probe never publishes source/ownership.
-    auto locals=Take<ExceptionLocals>(ProveExceptionLocals(flow,env,{}, {},ClosureWrites::kLanguage),"locals");
+    auto locals=Take<ExceptionLocals>(ProveExceptionLocals(flow,env, {},ClosureWrites::kLanguage),"locals");
     auto captures=Take<ExceptionCaptures>(PlanExceptionCaptures(flow,env),"captures");
     auto modules=Take<ExceptionModules>(ProveExceptionModules(flow,ssa),"modules");
     std::vector<ExceptionLoadFact> loads=locals.loads;
     loads.insert(loads.end(),captures.loads.begin(),captures.loads.end());
     loads.insert(loads.end(),modules.loads.begin(),modules.loads.end());
-    auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,quota,{},PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic),"values");
-    auto checked=VerifyExceptionInputs(flow,ssa,env,values,kDefaultSemanticWork,nullptr,ExceptionInputDomain::kHoleTransport);
+    auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic),"values");
+    auto checked=VerifyExceptionInputs(flow,ssa,env,values,nullptr,ExceptionInputDomain::kHoleTransport);
     if(const auto* f=std::get_if<ExceptionInputFailure>(&checked);f && f->kind==ExceptionInputError::kInternalValue) {
-      values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,quota,{},PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic,ExceptionThrowRefinement::kGuardedNonHole),"refined-values");
-      checked=VerifyExceptionInputs(flow,ssa,env,values,kDefaultSemanticWork,nullptr,ExceptionInputDomain::kHoleTransport);
+      values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic,ExceptionThrowRefinement::kGuardedNonHole),"refined-values");
+      checked=VerifyExceptionInputs(flow,ssa,env,values,nullptr,ExceptionInputDomain::kHoleTransport);
     }
     if(const auto* f=std::get_if<ExceptionInputFailure>(&checked)) {
       std::cout<<"input-failure kind="<<unsigned(f->kind)<<" working-pc="<<f->pc.value;
@@ -150,9 +150,9 @@ void Case(const char* path,unsigned padding,unsigned entity) {
     auto plan=Take<ExceptionPlan>(BuildExceptionPlan(body,graph,input),"plan");
     auto keys=Take<IteratorKeys>(ResolveIteratorKeys({*file,header,index},method->offset,graph),"keys");
     auto scan=Take<IteratorProtocolScan>(ScanIteratorProtocols(graph,input,plan,keys),"scan");
-    auto summary=Take<CloseCompletionSummary>(AnalyzeCloseCompletion(body,header.profile,graph,input,plan,keys,scan,{},SourceContract::kLanguageSourceV4),"summary");
+    auto summary=Take<CloseCompletionSummary>(AnalyzeCloseCompletion(body,header.profile,graph,input,plan,keys,scan,SourceContract::kLanguageSourceV4),"summary");
     const auto seal=[&](CloseCompletionSummary value,SourceContract contract=SourceContract::kLanguageSourceV4) {
-      return VerifyProtocolRegionOwnership(body,header.profile,graph,input,plan,keys,scan,std::move(value),{},contract);
+      return VerifyProtocolRegionOwnership(body,header.profile,graph,input,plan,keys,scan,std::move(value),contract);
     };
     test::Check(std::holds_alternative<CloseCompletionFailure>(seal(summary,SourceContract::kLanguageSourceV3)));
     auto bad=summary;bad.entries[0].pending.payload=CompletionEntryPayload{999};
@@ -180,10 +180,10 @@ void Case(const char* path,unsigned padding,unsigned entity) {
       test::Check(std::holds_alternative<CloseCompletionFailure>(seal(std::move(bad))));
     }
     auto owner=Take<VerifiedProtocolRegionOwnership>(seal(std::move(summary)),"seal");
-    auto built_control=BuildExceptionControl(body,graph,input,plan,{},&owner);
+    auto built_control=BuildExceptionControl(body,graph,input,plan,&owner);
     auto control=Take<ExceptionControl>(std::move(built_control),"control");
     const auto verify=[&](const ExceptionControl& c) {
-      return VerifyExceptionControl(body,graph,input,plan,c,{},&owner);
+      return VerifyExceptionControl(body,graph,input,plan,c,&owner);
     };
     Take<std::uint64_t>(verify(control),"verify");
     test::Check(std::holds_alternative<ExceptionControlError>(VerifyExceptionControl(body,graph,input,plan,control)));
@@ -221,12 +221,8 @@ void Case(const char* path,unsigned padding,unsigned entity) {
       wrong=control;wrong.regions[ordinary_region-control.regions.begin()]->entry_phase.value^=1;refuse(std::move(wrong));
       wrong=control;wrong.regions[ordinary_region-control.regions.begin()].reset();refuse(std::move(wrong));
     }
-    const SemanticBudget budget{};
-    ControlQuota q(budget);
-    std::size_t peak = 0;
-    auto topology = ProjectProtocolControl(graph, plan, input, owner, q, {}, &peak);
-    const auto retained = budget.bytes - q.Remaining().bytes;
-    test::Check(retained < peak);
+
+    auto topology = ProjectProtocolControl(graph, plan, input, owner);
     test::Check(topology.edges.size() == topology.mapping.arcs.size());
     std::size_t consumed = 0;
     for (std::uint32_t node = 0; node < topology.blocks.size(); ++node) {
@@ -273,19 +269,6 @@ void Case(const char* path,unsigned padding,unsigned entity) {
       ++cuts;
     }
     test::Check(cuts == topology.loop_exit_constraints.size());
-    // Both kinds of projection release scratch before returning. The peak
-    // includes delegated loop discovery and is still the admission boundary.
-    SemanticBudget used{peak, budget.work - q.RemainingWork()};
-    ControlQuota exact(used);ProjectProtocolControl(graph,plan,input,owner,exact);
-    for(bool bytes:{false,true}) {
-      bool refused=false;auto small=used;
-      if(bytes)--small.bytes;else --small.work;
-      try {ControlQuota low(small);ProjectProtocolControl(graph,plan,input,owner,low);}
-      catch(ControlError e){refused=e==(bytes?ControlError::kResourceLimit:ControlError::kWorkLimit);}
-      catch(ExceptionControlError e){refused=e==(bytes?ExceptionControlError::kResourceLimit:ExceptionControlError::kWorkLimit);}
-      test::Check(refused);
-    }
-    std::cout<<"padding="<<padding<<" units="<<control.units.size()<<" bytes="<<used.bytes<<" retained="<<retained<<" work="<<used.work<<'\n';
   }catch(const Refused&){test::Check(false);}
 }
 int main(int argc,char**argv) {

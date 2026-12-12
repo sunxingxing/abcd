@@ -18,7 +18,7 @@ std::uint8_t Op(abc::Opcode value) { return static_cast<std::uint8_t>(value); }
 // `continuation`. v0 is the generator, v1/v2 the result/mode, v5 a constant.
 std::vector<std::uint8_t> Protocol(std::vector<std::uint8_t> prelude,
                                    std::vector<std::uint8_t> load,
-                                   std::vector<std::uint8_t> continuation) {
+                                   std::vector<std::uint8_t> continuation, bool resolve = true) {
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
   auto bytes = prelude;
   bytes.insert(bytes.end(), {
@@ -32,7 +32,8 @@ std::vector<std::uint8_t> Protocol(std::vector<std::uint8_t> prelude,
       Op(abc::Opcode::kLDA_V8), 1,
       static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8)});
   bytes.insert(bytes.end(), continuation.begin(), continuation.end());
-  bytes.insert(bytes.end(), {Op(abc::Opcode::kASYNCFUNCTIONRESOLVE_V8), 0, Op(abc::Opcode::kRETURN)});
+  if (resolve)
+    bytes.insert(bytes.end(), {Op(abc::Opcode::kASYNCFUNCTIONRESOLVE_V8), 0, Op(abc::Opcode::kRETURN)});
   return bytes;
 }
 std::vector<std::uint8_t> Literal(std::uint8_t value) {
@@ -44,10 +45,10 @@ std::vector<std::uint8_t> Store(std::vector<std::uint8_t> bytes, std::uint8_t sl
 }
 bool Accepted(const std::vector<std::uint8_t>& bytes) {
   return std::holds_alternative<std::vector<AwaitRegion>>(
-      FindAwaitRegions(test::Body(bytes), abc::ProfileId::kDynamic1206, kFrame, kBytes));
+      FindAwaitRegions(test::Body(bytes), abc::ProfileId::kDynamic1206, kFrame));
 }
 bool Shape(const std::vector<std::uint8_t>& bytes) {
-  const auto found = FindAwaitRegions(test::Body(bytes), abc::ProfileId::kDynamic1206, kFrame, kBytes);
+  const auto found = FindAwaitRegions(test::Body(bytes), abc::ProfileId::kDynamic1206, kFrame);
   const auto* failure = std::get_if<AwaitRegionFailure>(&found);
   return failure && failure->kind == AwaitRegionError::kUnsupportedShape;
 }
@@ -69,11 +70,11 @@ void ResumeContinuations(std::uint8_t throw_mode) {
       Op(Opcode::kNOP), Op(Opcode::kLDA_V8), 1};
   const auto backward = retarget(Protocol(prelude, Literal(throw_mode), next), 0);
   test::Check(FindAwaitBranchLayout(backward, abc::ProfileId::kDynamic1206,
-                                  kFrame, kBytes).edits.size() == 1);
+                                  kFrame).edits.size() == 1);
   const auto interior = retarget(Protocol(prelude, Literal(throw_mode), next),
                                  prelude.size() + 4);
   test::Check(FindAwaitBranchLayout(interior, abc::ProfileId::kDynamic1206,
-                                  kFrame, kBytes).edits.empty());
+                                  kFrame).edits.empty());
   const std::vector<std::uint8_t> read_acc{
       Op(Opcode::kNOP), Op(Opcode::kSTA_V8), 6};
   // An adjacent jump is the normalized carrier for either external branch
@@ -118,6 +119,18 @@ int main() {
   auto split = Store(Literal(one), 5);
   split.insert(split.end(), {Op(abc::Opcode::kLDTRUE), Op(abc::Opcode::kJEQZ_IMM8), 9});
   const auto overwrite = Store(Literal(0), 5);
+  const auto step = Protocol({}, from_v5, reload, false);
+  for (const auto count : {200U, 201U, 400U, 800U}) {
+    auto chain = Store(Literal(one), 5);
+    for (unsigned index = 1; index < count; ++index)
+      chain.insert(chain.end(), step.begin(), step.end());
+    const auto good = Protocol(chain, from_v5, reload);
+    const auto regions = FindAwaitRegions(test::Body(good), abc::ProfileId::kDynamic1206, kFrame);
+    const auto* accepted = std::get_if<std::vector<AwaitRegion>>(&regions);
+    test::Check(accepted && accepted->size() == count);
+    chain.insert(chain.end(), overwrite.begin(), overwrite.end());
+    test::Check(Shape(Protocol(chain, from_v5, reload)));
+  }
   split.insert(split.end(), overwrite.begin(), overwrite.end());
   test::Check(Shape(Protocol(split, from_v5, reload)));
   // The continuation may overwrite the accumulator, never read the comparison.

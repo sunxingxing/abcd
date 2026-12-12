@@ -38,12 +38,12 @@ test::GuardCost Run(abc::ProfileId profile,unsigned count,bool split,bool reloca
   body.tries.push_back(region);abc::CatchHandler handler;handler.offset={end};handler.length=1;body.handlers.push_back(handler);
   const auto frame=Take<abc::FrameLayout>(abc::BuildFrameLayout(locals,2,{}));
   const auto raw=Take<ExceptionFlow>(BuildExceptionFlow(body,profile,frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(raw,frame.registers,quota));
+  const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(raw,frame.registers));
   const auto env=Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(raw));
   const auto local=Take<ExceptionLocals>(ProveExceptionLocals(raw,env));std::vector<EntryValueFact> entries;
   for(unsigned i=0;i<ssa.Values().size();++i)if(std::holds_alternative<MethodEntry>(ssa.Values()[i].origin))entries.push_back({{i},ValueKinds::Language()});
-  IdfQuota work{kDefaultSemanticWork};const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(
-      raw,ssa,entries,work,{},PendingExceptionValues::kLanguage,local.loads,{},CallResultValues::kLanguage));
+  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(
+      raw,ssa,entries,PendingExceptionValues::kLanguage,local.loads,{},CallResultValues::kLanguage));
   const auto proof=Take<ExceptionInputProof>(VerifyExceptionInputs(raw,ssa,env,values));
   const PhasedValueInput input{raw,ssa,env,values,proof,frame};const auto graph=Take<ValueProgram>(ImportPhasedValues(input));
   const auto evaluation=Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
@@ -56,7 +56,7 @@ test::GuardCost Run(abc::ProfileId profile,unsigned count,bool split,bool reloca
   test::GuardCheck(guards==count&&draft.flow&&draft.flow->original);
   const auto cost=test::CheckInitializedGuards(draft.tree,*draft.flow->original,evaluation,guards);
   if(emit) {
-    std::ostringstream output;Take<PrintedFunction>(PrintFunctionTree(draft.tree,output,{}, {},nullptr,draft.flow->original.get()));
+    std::ostringstream output;Take<PrintedFunction>(PrintFunctionTree(draft.tree,output,nullptr,draft.flow->original.get()));
     std::cout<<nlohmann::json{{"count",count},{"split",split},{"relocated",relocated},{"source",output.str()}}<<'\n';
   } else std::cout<<static_cast<unsigned>(profile)<<' '<<count<<' '<<split<<' '<<relocated<<' '<<cost.work<<' '<<cost.bytes<<' '<<cost.nodes<<' '<<cost.edges<<'\n';
   return cost;

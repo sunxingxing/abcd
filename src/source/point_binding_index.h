@@ -15,16 +15,14 @@ template <class Facts, class Key>
 class PointBindingIndex {
  public:
   PointBindingIndex(Facts facts, std::size_t points,
-                    std::size_t bindings, Key key, TreeCheckBudget& budget)
-      : facts_(facts), key_(key), budget_(budget) {
+                    std::size_t bindings, Key key)
+      : facts_(facts), key_(key) {
     if (facts.empty()) return;
     RequireTree(facts.size() <= UINT32_MAX && points < SIZE_MAX,
                 TreeStructureError::kResourceLimit);
-    budget_.Step(points + 1);
     offsets_.resize(points + 1);
     std::optional<LiveBinding> previous;
     for (std::size_t i = 0; i < facts.size(); ++i) {
-      budget_.Step();
       const LiveBinding fact = key_(facts[i]);
       RequireTree(fact.point.value < points && fact.binding.value < bindings &&
                       (!previous || *previous < fact),
@@ -33,19 +31,16 @@ class PointBindingIndex {
       previous = fact;
     }
     for (std::size_t i = 1; i < offsets_.size(); ++i) {
-      budget_.Step();
       offsets_[i] += offsets_[i - 1];
     }
   }
 
   std::optional<std::size_t> Find(LiveBinding fact) const {
-    budget_.Step();
     if (offsets_.empty() || fact.point.value >= offsets_.size() - 1) return {};
     std::size_t first = offsets_[fact.point.value];
     std::size_t last = offsets_[static_cast<std::size_t>(fact.point.value) + 1];
     const auto end = last;
     while (first < last) {
-      budget_.Step();
       const auto middle = first + (last - first) / 2;
       if (key_(facts_[middle]).binding < fact.binding) first = middle + 1;
       else last = middle;
@@ -57,7 +52,6 @@ class PointBindingIndex {
  private:
   Facts facts_;
   Key key_;
-  TreeCheckBudget& budget_;
 
   std::pmr::vector<std::uint32_t> offsets_;
 };

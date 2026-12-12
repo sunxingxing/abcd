@@ -67,13 +67,6 @@ ValueProgram Chain(std::uint32_t count) {
   CHECK(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(g)));
   return g;
 }
-template<class Success,class Error,class Run>
-void ExactBytes(Run run,Error expected) {
-  std::size_t lo=0,hi=64*1024*1024;
-  while(lo<hi) {const auto mid=lo+(hi-lo)/2; if(std::holds_alternative<Success>(run(mid)))hi=mid;else lo=mid+1;}
-  CHECK(lo>0);CHECK(std::holds_alternative<Success>(run(lo)));
-  CHECK(std::get<Error>(run(lo-1))==expected);
-}
 void Signature() {
   const auto original=Chain(2);
   const auto parameters=std::get<ParameterPlan>(BuildParameterPlan(original,2));
@@ -92,19 +85,19 @@ void Signature() {
   CHECK(std::holds_alternative<ConstructedFunction>(built));
   auto tree=std::move(std::get<ConstructedFunction>(built).tree);
   const DefaultSignatureContext context{control,evaluation,&values};
-  CHECK(std::holds_alternative<DefaultSignatureProof>(BuildDefaultSignature(body,tree,{},&context)));
-  CHECK(std::holds_alternative<DefaultSignatureProof>(VerifyDefaultSignature(body,tree,{},&context)));
+  CHECK(std::holds_alternative<DefaultSignatureProof>(BuildDefaultSignature(body,tree,&context)));
+  CHECK(std::holds_alternative<DefaultSignatureProof>(VerifyDefaultSignature(body,tree,&context)));
   abc::FrameLayout frame{};frame.parameters=2;frame.registers=2;
   CHECK(std::holds_alternative<ConstructedAbi>(BuildFunctionAbi(graph,tree,frame,0)));
   CHECK(std::get<FunctionAbiError>(BuildFunctionAbi(graph,tree,frame,2))==FunctionAbiError::kLength);
   auto wrong=tree;
   std::swap(wrong.parameters[0].initializer,wrong.parameters[1].initializer);
-  CHECK(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,{},&context)));
+  CHECK(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,&context)));
   wrong=tree;
   wrong.expressions[wrong.parameters[0].initializer->value].expression=TreeLiteral{TextId{1}};
-  CHECK(std::get<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,{},&context))==DefaultSignatureError::kLiteral);
+  CHECK(std::get<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,&context))==DefaultSignatureError::kLiteral);
   wrong=tree;wrong.parameters[0].initializer.reset();
-  CHECK(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,{},&context)));
+  CHECK(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,&context)));
   CHECK(std::get<FunctionAbiError>(BuildFunctionAbi(graph,wrong,frame,0))==FunctionAbiError::kLength);
 }
 void Run(std::uint32_t count) {
@@ -138,18 +131,7 @@ void Run(std::uint32_t count) {
   std::get<ValueString>(g.ops[2].operation).string={9999};
   CHECK(std::get<DefaultProofError>(DefaultValueProof::Build(g,parameters,candidates,0))==DefaultProofError::kLiteral);
   std::get<ValueString>(g.ops[2].operation).string={0};
-  CHECK(candidates.work <= 30ULL*count+8);
-  const auto work=std::get<DefaultValueProof>(proof).Work();
-  CHECK(work <= 40ULL*count+8);
-  CHECK(std::holds_alternative<DefaultCandidates>(FindDefaultCandidates(g,parameters,0,{64*1024*1024,candidates.work})));
-  CHECK(std::get<DefaultCandidateError>(FindDefaultCandidates(g,parameters,0,{64*1024*1024,candidates.work-1}))==DefaultCandidateError::kWorkLimit);
-  CHECK(std::holds_alternative<DefaultValueProof>(DefaultValueProof::Build(g,parameters,candidates,0,{64*1024*1024,work})));
-  CHECK(std::get<DefaultProofError>(DefaultValueProof::Build(g,parameters,candidates,0,{64*1024*1024,work-1}))==DefaultProofError::kWorkLimit);
-  ExactBytes<DefaultCandidates>([&](std::size_t bytes){return FindDefaultCandidates(g,parameters,0,{bytes,100000000});},DefaultCandidateError::kResourceLimit);
-  ExactBytes<DefaultValueProof>([&](std::size_t bytes){return DefaultValueProof::Build(g,parameters,candidates,0,{bytes,100000000});},DefaultProofError::kResourceLimit);
-  ExactBytes<DefaultBody>([&](std::size_t bytes){return DefaultBody::Build(g,parameters,candidates,0,{bytes,100000000});},DefaultBodyError::kResourceLimit);
-  std::printf("defaults=%u discovery_work=%llu proof_work=%llu\n",count,
-      static_cast<unsigned long long>(candidates.work),static_cast<unsigned long long>(work));
+  CHECK(std::holds_alternative<DefaultValueProof>(DefaultValueProof::Build(g,parameters,candidates,0)));
 }
 }
 int main(){Signature();for(auto n:{2U,200U,201U,400U,800U})Run(n);}

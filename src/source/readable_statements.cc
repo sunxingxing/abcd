@@ -21,43 +21,42 @@ bool Projected(StmtId id, const BindingInitializers& b, const NullishSyntax& n,
 }
 ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     const BindingInitializers& bindings, const NullishSyntax& nullish,
-    const LoopSyntax& loops, const OriginalFlow* original, TreeCheckBudget& budget) {
+    const LoopSyntax& loops, const OriginalFlow* original) {
   switch(kReadablePrinterPolicy){case PrinterPolicy::kReadableV1:break;}
   ReadableStatements out;
   const auto count = tree.statements.size();
-  budget.Array(out.guards,count);budget.Array(out.branches,count);
-  budget.Array(out.plain_breaks,count);budget.Array(out.omit_labels,count);
-  budget.Array(out.omit_snapshots,count);budget.Array(out.switch_values,count);
-  budget.Array(out.omit_continues,count);
+  out.guards.resize(count);out.branches.resize(count);
+  out.plain_breaks.resize(count);out.omit_labels.resize(count);
+  out.omit_snapshots.resize(count);out.switch_values.resize(count);
+  out.omit_continues.resize(count);
   std::vector<std::uint32_t> reads,writes;
   std::vector<std::uint8_t> captured;
-  budget.Array(reads,tree.symbols.size());budget.Array(writes,tree.symbols.size());
-  budget.Array(captured,tree.symbols.size());
-  for(const auto symbol:tree.closure_captures){budget.Step();captured.at(symbol.value)=1;}
-  for(const auto& e:tree.expressions){budget.Step();
+  reads.resize(tree.symbols.size());writes.resize(tree.symbols.size());
+  captured.resize(tree.symbols.size());
+  for(const auto symbol:tree.closure_captures){captured.at(symbol.value)=1;}
+  for(const auto& e:tree.expressions){
     if(const auto* ref=std::get_if<SymbolExpr>(&e.expression))++reads.at(ref->symbol.value);
     if(const auto* assignment=std::get_if<AssignmentExpr>(&e.expression))
       if(const auto* target=std::get_if<SymbolTarget>(&assignment->target))++writes.at(target->symbol.value);
     if(const auto* update=std::get_if<UpdateExpr>(&e.expression))++writes.at(update->symbol.value);
   }
   bool switches=false;
-  for(const auto& s:tree.statements){budget.Step();
+  for(const auto& s:tree.statements){
     switches|=std::holds_alternative<SwitchStmt>(s.statement);
     if(const auto* d=std::get_if<DeclarationStmt>(&s.statement);d&&d->initializer)++writes.at(d->symbol.value);
   }
   std::optional<SourceCells> cells;
-  if(switches)cells=AnalyzeSourceCells(tree,budget);
+  if(switches)cells=AnalyzeSourceCells(tree);
   std::vector<std::uint8_t> bound, guarded, empty;
   std::vector<std::uint32_t> label_uses, removed_uses;
-  budget.Array(bound,tree.scopes.size());budget.Array(guarded,tree.expressions.size());
-  budget.Array(empty,count);budget.Array(label_uses,tree.labels.size());
-  budget.Array(removed_uses,tree.labels.size());
-  for(const auto& s:tree.symbols){budget.Step();bound.at(s.scope.value)=1;}
+  bound.resize(tree.scopes.size());guarded.resize(tree.expressions.size());
+  empty.resize(count);label_uses.resize(tree.labels.size());
+  removed_uses.resize(tree.labels.size());
+  for(const auto& s:tree.symbols){bound.at(s.scope.value)=1;}
   if(tree.capture_scope)bound.at(tree.capture_scope->value)=1;
   // OriginalActionRegion is the independently checked raw read+HoleGuard
   // composition. A coincident identifier spelling is never guard evidence.
   if(original)for(const auto& r:original->action_regions){
-    budget.Step();
     if(r.expression.value<guarded.size() && r.entry!=r.exit &&
         r.reference && r.reference->value<tree.symbols.size() &&
         FindOriginalActionRegion(*original,r.entry)==&r) {
@@ -66,7 +65,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     }
   }
   if(original)for(const auto& operation:original->operations) {
-    budget.Step();if(!operation.initialized_guard)continue;
+    if(!operation.initialized_guard)continue;
     const auto& proof=*operation.initialized_guard;
     const auto result=FindOriginalResult(*original,proof.load);
     if(!result || result->value!=proof.value || result->expression.value>=guarded.size())continue;
@@ -84,8 +83,8 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
   // Tail continues: walk each loop body's tail through blocks and unprojected
   // if-branches only (never into try/switch/labels of other statements).
   // Iterative; each statement is visited from at most one loop tail.
-  std::vector<StmtId> tails;budget.Array(tails,count);
-  for(std::size_t i=0;i<count;++i){budget.Step();
+  std::vector<StmtId> tails;tails.resize(count);
+  for(std::size_t i=0;i<count;++i){
     const auto& node=tree.statements[i].statement;
     std::optional<StmtId> body;
     if(const auto* l=std::get_if<LoopStmt>(&node))body=l->body;
@@ -94,13 +93,12 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     if(!body)continue;
     const StmtId loop{static_cast<std::uint32_t>(i)};
     std::size_t size=0;tails[size++]=*body;
-    while(size){budget.Step();const auto at=tails[--size];
+    while(size){const auto at=tails[--size];
       if(Projected(at,bindings,nullish,loops))continue;
       const auto& tail=tree.statements[at.value].statement;
       if(const auto* c=std::get_if<ContinueStmt>(&tail)){
         if(c->target!=loop)continue;
         if(!bindings.frame_resets_before.empty()) {
-          budget.Step(std::bit_width(bindings.frame_resets_before.size()) + 1);
           if(std::ranges::binary_search(bindings.frame_resets_before,at))continue;
         }
         out.omit_continues[at.value]=1;
@@ -114,12 +112,12 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     }
   }
   for(std::size_t i=0;i<count;++i){
-    budget.Step();const auto id=StmtId{static_cast<std::uint32_t>(i)};
+    const auto id=StmtId{static_cast<std::uint32_t>(i)};
     const auto* b=std::get_if<BlockStmt>(&tree.statements[i].statement);
     if(b&&!b->label&&!bound[b->scope.value] &&
         tree.scopes[b->scope.value].kind==ScopeKind::kBlock && !Projected(id,bindings,nullish,loops)) {
       bool clear=true;
-      for(std::uint32_t j=0;j<b->child_count;++j){budget.Step();
+      for(std::uint32_t j=0;j<b->child_count;++j){
         const auto child=tree.children[b->first_child+j];
         clear &= bindings.omitted[child.value] || out.omit_continues[child.value] ||
             DiscardedInvocationRead(tree,child).has_value();
@@ -129,14 +127,14 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     const auto* block=std::get_if<BlockStmt>(&tree.statements[i].statement);
     if(!block)continue;
     for(std::uint32_t j=0;j<block->child_count;++j){
-      budget.Step();const auto child=tree.children[block->first_child+j];
+      const auto child=tree.children[block->first_child+j];
       // A switch's repeated cache reads print once. Forward only its sole
       // adjacent private definition; captured/observable/name-inferred values
       // and every additional read/write keep the original snapshot.
       if(j && std::holds_alternative<SwitchStmt>(tree.statements[child.value].statement)) {
         const auto& sw=std::get<SwitchStmt>(tree.statements[child.value].statement);
         if (sw.predicate_cases) continue;
-        const auto syntax=VerifySwitchSyntax(tree,sw,budget);
+        const auto syntax=VerifySwitchSyntax(tree,sw);
         const auto previous=tree.children[block->first_child+j-1];
         std::optional<ExprId> value;std::optional<SymbolId> target;
         if(const auto* d=std::get_if<DeclarationStmt>(&tree.statements[previous.value].statement)){
@@ -146,7 +144,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
             if(const auto* t=std::get_if<SymbolTarget>(&a->target)){value=a->value;target=t->symbol;}
         const auto& cases=std::get<BlockStmt>(tree.statements[sw.body.value].statement);
         std::uint32_t uses=0;
-        for(std::uint32_t c=0;c<cases.child_count;++c){budget.Step();
+        for(std::uint32_t c=0;c<cases.child_count;++c){
           const auto& clause=std::get<SwitchCaseStmt>(tree.statements[tree.children[cases.first_child+c].value].statement);
           if(clause.condition)++uses;
         }
@@ -208,13 +206,13 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
   // Reuse the emptied tail walk's stack as the optional context column.
   // Its end index cannot denote a statement, and ordinary methods leave it idle.
   const StmtId no_iteration{static_cast<std::uint32_t>(count)};
-  std::vector<Visit> stack;budget.Array(stack,count);std::size_t size=0;
+  std::vector<Visit> stack;stack.resize(count);std::size_t size=0;
   if(count) {
     if (ark_retained_cleanup) tails[0] = no_iteration;
     stack[size++]={tree.body,{}};
   }
   while(size){
-    budget.Step();const auto at=stack[--size];const auto& node=tree.statements[at.id.value].statement;
+    const auto at=stack[--size];const auto& node=tree.statements[at.id.value].statement;
     const auto tail_iteration = ark_retained_cleanup && tails[size] != no_iteration
         ? std::optional{tails[size]} : std::nullopt;
     if(const auto* b=std::get_if<IfStmt>(&node);b&&b->alternate&&!Projected(at.id,bindings,nullish,loops)){
@@ -262,14 +260,13 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
       }
     }
     StatementChildren(tree, at.id, [&](StmtId child) {
-      budget.Step();
       RequireTree(size < stack.size(), TreeStructureError::kOwnership);
       if (ark_retained_cleanup)
         tails[size] = !last || last == child ? tail.value_or(no_iteration) : no_iteration;
       stack[size++] = {child, owner};
     });
   }
-  for(std::size_t i=0;i<count;++i){budget.Step();
+  for(std::size_t i=0;i<count;++i){
     if(const auto* sw=std::get_if<SwitchStmt>(&tree.statements[i].statement);sw&&sw->label)
       out.omit_labels[i]=label_uses[sw->label->value]==removed_uses[sw->label->value];
     if (ark_retained_cleanup) {
@@ -278,7 +275,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
             label_uses[loop->label->value] == removed_uses[loop->label->value];
     }
   }
-  for(std::size_t i=0;i<count;++i){budget.Step();
+  for(std::size_t i=0;i<count;++i){
     if(const auto* b=std::get_if<BreakStmt>(&tree.statements[i].statement);b&&b->label&&out.plain_breaks[i])
       out.plain_breaks[i]=label_uses[b->label->value]==removed_uses[b->label->value];
   }
@@ -286,7 +283,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
 }
 bool VerifyReadableStatements(const FunctionTree& t,const BindingInitializers& b,
     const NullishSyntax& n,const LoopSyntax& l,const OriginalFlow* original,
-    const ReadableStatements& plan,TreeCheckBudget& budget){
-  return plan==BuildReadableStatements(t,b,n,l,original,budget);
+    const ReadableStatements& plan){
+  return plan==BuildReadableStatements(t,b,n,l,original);
 }
 }

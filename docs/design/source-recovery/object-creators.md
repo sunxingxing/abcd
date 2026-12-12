@@ -117,7 +117,7 @@ MemberExpr/数字 key/快照 leaf 在生成前逐项计费。既有 range 构造
 AST/printer，原 API 不被 reinterpret 为 apply。完整组验证与任意数组恢复仍开放。
 
 已准备、没有父 cell/module 依赖且没有 initializer/defined-member 投影的类，
-通过计费的 CheckClassParentScope 进入同一 phased forest 与独立操作数验证。
+可用 IsClassParentIndependent 检查父作用域独立性。
 没有擦除 exception 图来冒充 normal 输入；其他类仍需完整 phase capture/projection
 桥。测试的 class constructor 正文由文件中实际字节码解码、准备，不是 placeholder。
 低层 phase fixture 另建立明确的 handler 图，类创建保留在 protected region 之前；

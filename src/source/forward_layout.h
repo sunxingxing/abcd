@@ -35,23 +35,20 @@ struct ForwardForestLayout {
 // It never adds an executable arc. Cell lifetime verification must still
 // establish that the resulting declaration scope encloses the creation.
 [[nodiscard]] ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
-    std::span<const ControlNodeId> entries, ControlQuota& quota,
-    std::span<const NestedForwardExit> exits = {},
+    std::span<const ControlNodeId> entries, std::span<const NestedForwardExit> exits = {},
     std::optional<ForwardCaptureScopeDemand> scope = {});
 void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeId> entries,
-    const ForwardLayout& layout,std::span<const ForwardComponent> components,ControlQuota& quota,
-    std::span<const NestedForwardExit> exits = {});
+    const ForwardLayout& layout,std::span<const ForwardComponent> components,std::span<const NestedForwardExit> exits = {});
 void VerifyForwardForestLayout(ControlGraphView graph, std::span<const ControlNodeId> entries,
-    const ForwardForestLayout& forest, ControlQuota& quota,
-    std::span<const NestedForwardExit> exits = {});
+    const ForwardForestLayout& forest, std::span<const NestedForwardExit> exits = {});
 // Acyclic, single-entry control only. No operation or edge is cloned, elided,
 // or assigned a new value meaning. Consumers must emit original edge transfers
 // before breaks and retain terminal completion. This is layout, not source proof.
 [[nodiscard]] ForwardLayout BuildForwardLayout(ControlGraphView graph,
-    ControlNodeId entry, ControlQuota& quota);
+    ControlNodeId entry);
 // Independent coverage, forward-edge and lexical-target check; does not rerun
 // topological sorting or interval discovery.
 void VerifyForwardLayout(ControlGraphView graph, ControlNodeId entry,
-    const ForwardLayout& layout, ControlQuota& quota);
+    const ForwardLayout& layout);
 }
 #endif

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "array_pattern_step.h"
 
 #include <algorithm>
@@ -9,7 +10,6 @@
 #include <set>
 
 #include "abcd/abc/string_entity.h"
-#include "abcd/analysis/detail/idf_scratch.h"
 #include "method_timing.h"
 
 namespace abcd::source {
@@ -58,9 +58,9 @@ class StepReplay {
  public:
   StepReplay(const abc::MethodBody& body, const abc::FrameLayout& frame,
       const GeneratorNames& names, const ExceptionDispatch& dispatch,
-      ArrayStepInput input, std::size_t bytes, std::optional<ArrayRestStepInput> rest = {})
+      ArrayStepInput input, std::optional<ArrayRestStepInput> rest = {})
       : body_(body), frame_(frame), names_(names), dispatch_(dispatch),
-        input_(input), rest_(rest), memory_(bytes), slots_(&memory_), seen_(&memory_),
+        input_(input), rest_(rest), slots_(&memory_), seen_(&memory_),
         names_cache_(&memory_), writes_(&memory_), exhausted_(&memory_) {}
 
   ArrayStepProof Prove() {
@@ -121,7 +121,6 @@ class StepReplay {
       if (state.store && reg.value < frame_.locals)
         copies.push_back({*state.store, reg, state.copy_source});
     }
-    memory_.Retain(proof.saved_literals.capacity() * sizeof(ArrayStepProof::SavedLiteral));
     for (const Scenario done : {Scenario{false, true, {}}, Scenario{true, true, {}}, Scenario{false, false, {}, true}}) {
       if (done.undefined_element && !undefined_partition_) continue;
       Replay(done);
@@ -180,9 +179,7 @@ class StepReplay {
         return DefaultValue(*binding.second.absent) != proof.fallback;
       });
     }
-    memory_.Observe(writes_.size() * sizeof(abc::RegisterId));
     proof.normal_writes.assign(writes_.begin(), writes_.end());
-    memory_.Retain(proof.normal_writes.capacity() * sizeof(abc::RegisterId));
     std::pmr::vector<ArrayPatternAlias> abrupt_aliases(&memory_);
     const auto record_abrupt = [&](Event event) {
       Replay({false, false, event});
@@ -238,19 +235,14 @@ class StepReplay {
     if (!copies.empty()) {
       std::ranges::sort(copies, {}, &ArrayStepResultCopy::instruction);
       std::pmr::set<abc::RegisterId> bound(&memory_);
-      memory_.Observe(copies.size() * sizeof(ArrayStepResultCopy));
       proof.result_copies.reserve(copies.size());
       for (const auto& copy : copies) {
-        MethodTiming::Poll();
         if (root && *proof.binding < copy.instruction) bound.insert(*root);
         if (copy.source && !bound.contains(*copy.source)) continue;
         bound.insert(copy.target);
         proof.result_copies.push_back(copy);
       }
-      memory_.Retain(proof.result_copies.capacity() * sizeof(ArrayStepResultCopy));
     }
-    memory_.Observe((writes_.size() + exhausted_.size()) * sizeof(abc::RegisterId) +
-        abrupt_aliases.size() * sizeof(ArrayPatternAlias));
     proof.removed_writes.assign(writes_.begin(), writes_.end());
     proof.exhausted_on_throw.assign(exhausted_.begin(), exhausted_.end());
     proof.abrupt_aliases.assign(abrupt_aliases.begin(), abrupt_aliases.end());
@@ -271,7 +263,6 @@ class StepReplay {
       });
       return;
     }
-    memory_.Observe(slots_.size() * (2 * sizeof(abc::RegisterId) + sizeof(ArrayPatternAlias)));
     facts.emplace();
     for (const auto& [reg, state] : slots_) {
       if (done(state.value)) facts->done_slots.push_back(reg);
@@ -279,7 +270,6 @@ class StepReplay {
       if (state.value == Kind::kExternal && state.value.origin != reg)
         facts->aliases.push_back({reg, state.value.origin});
     }
-    memory_.Retain(facts->Bytes());
   }
 
   struct Slot {
@@ -299,7 +289,6 @@ class StepReplay {
     // Matching protocol kinds alone do not prove identity.
 
     for (const auto& [reg, slot] : slots_) {
-      MethodTiming::Poll();
       if (!slot.written) continue;
       if (slot.value.kind == Kind::kExternal) {
         if (slot.value == Incoming(reg)) continue;
@@ -378,7 +367,7 @@ class StepReplay {
         pool, abc::PoolEntityKind::kString);
     const auto* reference = std::get_if<abc::PoolReference>(&resolved);
     if (!reference) throw std::get<abc::MetadataError>(resolved);
-    const auto text = abc::ReadStringEntity(names_.file, names_.header, reference->offset, {memory_.Available()});
+    const auto text = abc::ReadStringEntity(names_.file, names_.header, reference->offset);
     const auto* name = std::get_if<std::u16string>(&text);
     if (!name) throw std::get<abc::MetadataError>(text);
     const auto event = *name == u"done" ? Event::kDone : *name == u"value" ? Event::kValue : Event::kEnd;
@@ -413,7 +402,6 @@ class StepReplay {
     bool raised = false;
     auto event = kEvents.begin();
     for (std::size_t i = input_.begin;;) {
-      MethodTiming::Poll();
       if (rest_ && i == input_.begin && !seen_.empty()) {
         Require(!scenario.fails && !scenario.finishes && *event == Event::kEnd &&
             Read(input_.iterator) == Kind::kIterator && Read(input_.next) == Kind::kNext &&
@@ -554,7 +542,7 @@ class StepReplay {
   std::optional<std::size_t> store_in_step_;
   std::optional<ArrayRestBinding> result_binding_, lexical_result_;
   bool undefined_partition_ = false;
-  detail::IdfScratch memory_;
+  std::pmr::memory_resource& memory_ = *std::pmr::new_delete_resource();
   std::pmr::map<abc::RegisterId, Slot> slots_;
   std::pmr::set<std::size_t> seen_;
   std::pmr::map<std::uint32_t, Event> names_cache_;
@@ -567,18 +555,18 @@ class StepReplay {
 
 std::optional<ArrayStepProof> ProveArrayPatternStep(const abc::MethodBody& body,
     const abc::FrameLayout& frame, const GeneratorNames& names, const analysis::ExceptionDispatch& dispatch,
-    ArrayStepInput input, std::size_t bytes) {
+    ArrayStepInput input) {
   try {
-    return StepReplay(body, frame, names, dispatch, input, bytes).Prove();
+    return StepReplay(body, frame, names, dispatch, input).Prove();
   } catch (const Unproved&) {
     return {};
   }
 }
 std::optional<ArrayRestStepProof> ProveArrayPatternRestStep(const abc::MethodBody& body,
     const abc::FrameLayout& frame, const GeneratorNames& names,
-    const analysis::ExceptionDispatch& dispatch, ArrayRestStepInput input, std::size_t bytes) {
+    const analysis::ExceptionDispatch& dispatch, ArrayRestStepInput input) {
   try {
-    return StepReplay(body, frame, names, dispatch, input.step, bytes, input).ProveRest();
+    return StepReplay(body, frame, names, dispatch, input.step, input).ProveRest();
   } catch (const Unproved&) {
     return {};
   }

@@ -38,24 +38,22 @@ inline bool IncomingLess(const analysis::IncomingKey& a, const analysis::Incomin
 inline bool SameIncoming(const analysis::IncomingKey& a, const analysis::IncomingKey& b) {
   return !IncomingLess(a, b) && !IncomingLess(b, a);
 }
-inline EvaluationFlowOrder CheckPhiFlow(const analysis::ValueProgram& graph, CopyBudget& budget,
+inline EvaluationFlowOrder CheckPhiFlow(const analysis::ValueProgram& graph,
     PhiFlow kind, bool retain_order) {
   std::optional<analysis::ValueAvailabilityError> failure;
   switch (kind) {
     case PhiFlow::kNormal: {
-      const auto flow = analysis::VerifyValueFlow(graph, budget.Remaining());
+      const auto flow = analysis::VerifyValueFlow(graph);
       if (const auto* proof = std::get_if<analysis::ValueFlowProof>(&flow)) {
-        budget.Step(proof->work); return {};
+        return {};
       }
       failure = std::get<analysis::ValueAvailabilityError>(flow); break;
     }
     case PhiFlow::kPhased: {
       EvaluationFlowOrder order;
-      const auto flow = CheckEvaluationFlow(graph, EvaluationFlow::kPhased, budget.Remaining(),
+      const auto flow = CheckEvaluationFlow(graph, EvaluationFlow::kPhased,
           retain_order ? &order : nullptr);
       if (const auto* work = std::get_if<std::uint64_t>(&flow)) {
-        budget.Step(*work);
-        budget.Admit(order.Bytes(), 1);
         return order;
       }
       const auto error = std::get<EvaluationFailure>(flow);
@@ -74,8 +72,7 @@ struct PhiBindingIdentities {
   std::vector<analysis::ValueId> canonical;
   std::vector<std::uint8_t> joined;
 };
-inline PhiBindingIdentities PhiIdentities(const analysis::ValueProgram& graph,
-    CopyBudget& budget, std::span<const ForOfUseDisposition> for_of,
+inline PhiBindingIdentities PhiIdentities(const analysis::ValueProgram& graph, std::span<const ForOfUseDisposition> for_of,
     CatchPhiBindings catch_bindings, std::span<const analysis::ValueId> checked = {}) {
   // Both flows preserve exact incoming uses. Identity transport adds no
   // mutable phi write; the same SCC equations own its source projection.
@@ -87,36 +84,32 @@ inline PhiBindingIdentities PhiIdentities(const analysis::ValueProgram& graph,
   };
   PhiBindingIdentities identities;
   if (checked.empty()) {
-    auto indexed = analysis::AnalyzeValueIdentities(graph, budget.Remaining(), mode);
+    auto indexed = analysis::AnalyzeValueIdentities(graph, mode);
     if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&indexed)) check_error(*error);
     auto& result = std::get<analysis::ValueIdentities>(indexed);
-    budget.Admit(result.allocated_bytes, 1); budget.Step(result.work);
     identities.canonical = std::move(result.canonical);
   } else {
-    budget.Reserve(identities.canonical, checked.size()); budget.Step(checked.size());
+    identities.canonical.reserve(checked.size());
     identities.canonical.assign(checked.begin(), checked.end());
   }
   if (catch_bindings == CatchPhiBindings::kEquivalent) {
-    budget.Array(identities.joined, graph.values.size());
+    identities.joined.resize(graph.values.size());
     const auto coalesced = analysis::CoalesceValuePhis(graph, identities.canonical,
-        identities.joined, budget.Remaining());
+        identities.joined);
     if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&coalesced)) check_error(*error);
-    budget.Step(std::get<std::uint64_t>(coalesced));
   }
   return identities;
 }
 inline std::vector<std::optional<analysis::ValueId>> PhiIdentityRoots(
     const analysis::ValueProgram& graph, std::span<const analysis::ValueId> identities,
-    const analysis::DominatorTree* dominators, CopyBudget& budget,
+    const analysis::DominatorTree* dominators,
     std::span<const ForOfUseDisposition> for_of, bool& has_phi_binding_roots, CatchPhiBindings catch_bindings,
     std::span<const std::uint8_t> joined) {
   if (!graph.phases.empty() && (!for_of.empty() || catch_bindings != CatchPhiBindings::kPreserve)) {
     RequirePhiCopy(dominators, PhiCopyError::kFlow);
-    TreeCheckBudget checked(budget.Remaining());
     try {
-      auto roots = IndexPhasedPhiAliases(graph, identities, *dominators, checked, has_phi_binding_roots, for_of,
+      auto roots = IndexPhasedPhiAliases(graph, identities, *dominators, has_phi_binding_roots, for_of,
           catch_bindings, joined);
-      budget.Step(checked.Work()); budget.Admit(checked.Bytes(), 1);
       return roots;
     } catch (TreeStructureError error) {
       throw error == TreeStructureError::kResourceLimit ? PhiCopyError::kResourceLimit :
@@ -126,16 +119,15 @@ inline std::vector<std::optional<analysis::ValueId>> PhiIdentityRoots(
   std::vector<std::optional<analysis::ValueId>> roots;
   has_phi_binding_roots = false;
   for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
-    budget.Step();
     if (const auto source = SourcePhiAlias(graph, identities, analysis::ValueId{i})) {
-      if (roots.empty()) budget.Array(roots, graph.values.size());
+      if (roots.empty()) roots.resize(graph.values.size());
       roots[i] = source;
     }
   }
   return roots;
 }
 inline void CheckPhiAliasRoots(const analysis::ValueProgram& graph, const PhiCopies& plan,
-    const analysis::DominatorTree* dominators, CopyBudget& budget,
+    const analysis::DominatorTree* dominators,
     std::span<const ForOfUseDisposition> for_of,
     std::span<const analysis::ValueId> checked_identities = {}) {
   if (plan.equivalent_bindings) {
@@ -144,13 +136,12 @@ inline void CheckPhiAliasRoots(const analysis::ValueProgram& graph, const PhiCop
     if (plan.CheckedEquivalentBindings(graph, for_of)) return;
   }
   const auto computed = checked_identities.empty() || plan.catch_bindings == CatchPhiBindings::kEquivalent
-      ? PhiIdentities(graph, budget, for_of, plan.catch_bindings, checked_identities)
+      ? PhiIdentities(graph, for_of, plan.catch_bindings, checked_identities)
       : PhiBindingIdentities{};
   const auto identities = computed.canonical.empty() ? checked_identities : std::span(computed.canonical);
   bool has_phi_binding_roots = false;
-  const auto roots = PhiIdentityRoots(graph, identities, dominators, budget, for_of, has_phi_binding_roots,
+  const auto roots = PhiIdentityRoots(graph, identities, dominators, for_of, has_phi_binding_roots,
       plan.catch_bindings, computed.joined);
-  budget.Step(roots.size());
   RequirePhiCopy(std::ranges::equal(roots, plan.IdentityRoots()) &&
       has_phi_binding_roots == plan.has_phi_binding_roots,
       PhiCopyError::kInput);
@@ -158,12 +149,10 @@ inline void CheckPhiAliasRoots(const analysis::ValueProgram& graph, const PhiCop
 // Shared implementation behind explicit normal/phased entry points. The mode
 // is checked against both the graph proof and retained plan, not caller text.
 std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
-    const analysis::ValueProgram& graph, const PhiCopies& plan,
-    analysis::SemanticBudget allowance, PhiFlow flow, std::span<const ForOfUseDisposition> for_of = {});
+    const analysis::ValueProgram& graph, const PhiCopies& plan, PhiFlow flow, std::span<const ForOfUseDisposition> for_of = {});
 // Both callers check SSA flow and identity roots before checking the layout.
 // The builder uses the proof it just derived. External checks rederive it.
-void CheckPhiCopyLayout(const analysis::ValueProgram& graph, const PhiCopies& plan,
-    CopyBudget& budget, std::span<const ForOfUseDisposition> for_of);
+void CheckPhiCopyLayout(const analysis::ValueProgram& graph, const PhiCopies& plan, std::span<const ForOfUseDisposition> for_of);
 inline bool PhiInput(const analysis::OperandUse& use) {
   return use.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueId>(use.owner);
 }

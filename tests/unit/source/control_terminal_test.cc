@@ -80,25 +80,15 @@ void Positive() {
     const auto split_plan = BuildControlPlan(split);
     assert(std::holds_alternative<ControlPlan>(split_plan));
     assert(std::holds_alternative<std::uint64_t>(VerifyControlPlan(split, std::get<ControlPlan>(split_plan))));
-    auto quota = analysis::SemanticBudget{}; quota.work = plan.work - 1;
-    assert(ControlResultError(BuildControlPlan(graph, quota)) == ControlError::kWorkLimit);
-    quota.work = plan.work;
-    assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph, quota)));
+
+    assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph)));
     std::cout << count << " nodes=" << graph.blocks.size() << " work=" << plan.work << '\n';
   }
 }
 void Boundary(std::size_t count) {
   const auto graph = Terminal(count);
-  auto budget = analysis::SemanticBudget{};
-  std::size_t lo = 0, hi = budget.bytes;
-  while (lo < hi) {
-    const auto mid = lo + (hi - lo) / 2; budget.bytes = mid;
-    const auto result = BuildControlPlan(graph, budget);
-    if (std::holds_alternative<ControlPlan>(result)) hi = mid;
-    else { assert(ControlResultError(result) == ControlError::kResourceLimit); lo = mid + 1; }
-  }
-  budget.bytes = lo; assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph, budget)));
-  budget.bytes = lo - 1; assert(ControlResultError(BuildControlPlan(graph, budget)) == ControlError::kResourceLimit);
+  assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph)));
+
 }
 void Negatives() {
   const auto private_graph = Terminal(1);

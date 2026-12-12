@@ -70,7 +70,7 @@ inline std::optional<unsigned> ClassAccessorArity(abc::ClassMethodKind kind) {
 [[nodiscard]] bool IsDefinedClassMemberName(std::u16string_view, const CreationTreeContext&, abc::ClassPlacement);
 [[nodiscard]] std::variant<std::u16string, ClassContextFailure> ReadClassMemberKey(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, abc::EntityOffset,
-    abc::PoolIndex, analysis::SemanticBudget&);
+    abc::PoolIndex);
 // A selected, actual creation occurrence. It does not claim that every use of
 // the same method has this owner, or that the containing class/record is ready.
 // Same-file identity/index/roles/sites are caller-owned immutable input facts.
@@ -83,7 +83,6 @@ class ClassTreeContext {
       const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
       const analysis::MethodRoleIndex& roles, const analysis::ClassMethodSites& sites,
       analysis::ClassSiteId site, RouteInputIdentity identity,
-      analysis::SemanticBudget budget = {},
       FamilySourceDestination destination = FamilySourceDestination::kUnspecified);
   // Fresh unchanged ReadFunctionValues caller and same file indexes. The class
   // operation must retain its original occurrence and typed heritage input.
@@ -93,8 +92,7 @@ class ClassTreeContext {
   ResolveConstructor(const corpus::AbcFile&, const abc::Header&,
                      const abc::MetadataIndex&, const abc::MethodLookup&,
                      const analysis::MethodRoleIndex&, ClassCreator creator,
-                     analysis::OpId creation, RouteInputIdentity,
-                     analysis::SemanticBudget budget = {});
+                     analysis::OpId creation, RouteInputIdentity);
   // Fresh unchanged creator and its occurrence inventory. Recheck the actual
   // DEFINEMETHOD owner, key occurrence, fixed prototype and native signature.
   // This prepares a body only; moving the definition into a class expression
@@ -105,8 +103,7 @@ class ClassTreeContext {
                        const analysis::MethodRoleIndex&,
                        const analysis::FunctionCreationSites&,
                        ClassCreator creator, analysis::OpId definition,
-                       abc::ClassMethodKind kind, RouteInputIdentity,
-                       analysis::SemanticBudget budget = {});
+                       abc::ClassMethodKind kind, RouteInputIdentity);
   // The record has checked the installation's actual prototype key. Join
   // the cleanup proof with the resolved file occurrence, without a new CFG.
   [[nodiscard]] static std::optional<ClassTreeContext> ResolvePrivateMember(
@@ -156,7 +153,6 @@ class ClassTreeContext {
     return sizeof(*this) + (name_.capacity() + 1) * sizeof(char16_t) +
         (concurrent_ ? sizeof(ConcurrentMetadata) + concurrent_->allocated_bytes : 0);
   }
-  [[nodiscard]] std::uint64_t Work() const { return work_; }
   // Constructor only: the creator's stored instance initializer occupies this
   // slot of the class-creation environment (depth 0 at constructor entry).
   // The slot's privacy is a separate class-tree obligation.
@@ -177,7 +173,6 @@ class ClassTreeContext {
   bool ark_literal_name_ = false;
   std::unique_ptr<ConcurrentMetadata> concurrent_;
   std::u16string name_;
-  std::uint64_t work_ = 0;
 };
 }  // namespace abcd::source
 #endif

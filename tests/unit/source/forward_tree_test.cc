@@ -41,7 +41,7 @@ int main() {
     RouteInputIdentity identity;identity.profile=abc::ProfileId::kDynamic1206;
     const auto input=std::get<FunctionInput>(FunctionInput::Build(identity,{200},{100},body,frame,InputCaptureMode::kConditional));
     const auto graph=std::get<FunctionValues>(BuildFunctionValues(input,body,frame)).graph;
-    ControlQuota quota({});const auto control=loop?BuildLoopForwardControl(graph,quota):BuildForwardControl(graph,quota);
+    const auto control=loop?BuildLoopForwardControl(graph):BuildForwardControl(graph);
     test::Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
     const auto evaluation=std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
     FunctionSyntax syntax{};syntax.identity=identity;syntax.method={200};syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;

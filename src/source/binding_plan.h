@@ -85,14 +85,14 @@ enum class BindingError : std::uint8_t {
 // use this same mapping; receiver initialization legality belongs to tree proof.
 [[nodiscard]] std::variant<BindingPlan, BindingError> BuildBindingPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    std::uint32_t parameter_count, analysis::SemanticBudget budget = {},
+    std::uint32_t parameter_count,
     ParameterForm parameters = ParameterForm::kFrameFormals, const ForInEmissionView* enumeration = nullptr, const ForOfEvaluationInput* iteration = nullptr);
 // Catch parameters retain their Catch block identity for lexical handler-scope
 // assignment. Staging slots are distinct invocation-private compiler symbols.
 // This allocation does not authorize hoisting a catch parameter into the body.
 [[nodiscard]] std::variant<BindingPlan, BindingError> BuildPhasedBindingPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    std::uint32_t parameter_count, analysis::SemanticBudget budget = {},
+    std::uint32_t parameter_count,
     ParameterForm parameters = ParameterForm::kFrameFormals, const ForInEmissionView* enumeration = nullptr,
     const ForOfEvaluationInput* iteration = nullptr, const ForOfExitCopies* iterator_exits = nullptr);
 }  // namespace abcd::source

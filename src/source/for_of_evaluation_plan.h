@@ -97,8 +97,8 @@ struct ForOfEvaluationPlan {
   const VerifiedProtocolRegionOwnership* ownership_ = nullptr;
 };
 [[nodiscard]] std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan(
-    const analysis::ValueProgram&,const ForOfEvaluationInput&,analysis::SemanticBudget = {});
+    const analysis::ValueProgram&,const ForOfEvaluationInput&);
 [[nodiscard]] std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEvaluationPlan(
-    const analysis::ValueProgram&,const ForOfEvaluationInput&,const ForOfEvaluationPlan&,analysis::SemanticBudget = {});
+    const analysis::ValueProgram&,const ForOfEvaluationInput&,const ForOfEvaluationPlan&);
 }
 #endif

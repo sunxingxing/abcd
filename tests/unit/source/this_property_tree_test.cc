@@ -36,14 +36,12 @@ int main(){
 const auto evaluation=std::get<EvaluationPlan>(BuildEvaluationPlan(g));const auto control=std::get<ControlPlan>(BuildControlPlan(g));
     FunctionSyntax syntax{};syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;syntax.names={u"p",u"q"};
     std::vector<ExpressionConstant> constants(n+1);for(std::size_t i=0;i<n;++i)constants[i]=NameId{0};const ExpressionConstants resolved{constants,2,0};
-    auto run=[&](SemanticBudget b){return BuildFunctionTree(g,control,evaluation,syntax,resolved,b);};
-    auto good=std::get<ConstructedFunction>(run({}));Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(g,control,evaluation,good.tree,resolved)));
+    auto run=[&](){return BuildFunctionTree(g,control,evaluation,syntax,resolved);};
+    auto good=std::get<ConstructedFunction>(run());Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(g,control,evaluation,good.tree,resolved)));
     auto wrong=good.tree;for(auto& e:wrong.expressions)if(auto* p=std::get_if<ThisExpr>(&e.expression)){p->owner.value++;break;}
     Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(g,control,evaluation,wrong,resolved)));
     wrong=good.tree;wrong.callable=CallableKind::kArrow;Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(g,control,evaluation,wrong,resolved)));
     wrong=good.tree;for(auto& e:wrong.expressions)if(auto* p=std::get_if<MemberExpr>(&e.expression)){p->key=NameId{1};break;}Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(g,control,evaluation,wrong,resolved)));
-    SemanticBudget b;b.work=good.work;Check(std::holds_alternative<ConstructedFunction>(run(b)));--b.work;Check(std::get<FunctionTreeFailure>(run(b)).kind==FunctionTreeError::kWorkLimit);
-    std::size_t lo=0,hi=SemanticBudget{}.bytes;while(lo<hi){const auto m=lo+(hi-lo)/2;b={};b.bytes=m;if(std::holds_alternative<ConstructedFunction>(run(b)))hi=m;else lo=m+1;}b={};b.bytes=lo;Check(std::holds_alternative<ConstructedFunction>(run(b)));--b.bytes;Check(std::get<FunctionTreeFailure>(run(b)).kind==FunctionTreeError::kResourceLimit);
-    std::cout<<n<<" "<<lo<<" bytes "<<good.work<<" work\n";
+    Check(std::holds_alternative<ConstructedFunction>(run()));
   }
 }

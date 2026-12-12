@@ -42,12 +42,12 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ev
   LoopStepStages result;
   if (sites.empty()) return result;
   std::sort(sites.begin(), sites.end(), [&](const auto& a, const auto& b) {
-    quota.Step(); return std::pair{a.loop, a.slot} < std::pair{b.loop, b.slot};
+    return std::pair{a.loop, a.slot} < std::pair{b.loop, b.slot};
   });
   std::pmr::vector<std::optional<EdgeId>> first(graph.blocks.size(), {}, &quota.memory),
       next(graph.edges.size(), {}, &quota.memory);
   for (std::uint32_t i = 0; i < graph.edges.size(); ++i) {
-    quota.Step(); const auto target = graph.edges[i].target.value;
+    const auto target = graph.edges[i].target.value;
     next[i] = first[target]; first[target] = EdgeId{i};
   }
   struct PendingSlot { LoopStepSlot proof; std::uint32_t index = 0; };
@@ -58,19 +58,19 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ev
   std::pmr::vector<std::pair<CatchSlotId, std::uint32_t>> setup_slots(&quota.memory);
   std::pmr::vector<std::uint32_t> contributions(&quota.memory);
   for (std::size_t begin = 0; begin < sites.size();) {
-    quota.Step(); const auto loop = sites[begin].loop;
+    const auto loop = sites[begin].loop;
     auto end = begin + 1;
-    while (end < sites.size() && sites[end].loop == loop) { quota.Step(); ++end; }
+    while (end < sites.size() && sites[end].loop == loop) { ++end; }
     const auto group = sites.subspan(begin, end - begin);
     begin = end;
     const auto saved = setup(loop);
     if (!saved) continue;
     setup_slots.clear();
     for (std::uint32_t a = 0; a < saved->assignments.size(); ++a) {
-      quota.Step(); setup_slots.push_back({saved->assignments[a].slot, a});
+      setup_slots.push_back({saved->assignments[a].slot, a});
     }
     std::sort(setup_slots.begin(), setup_slots.end(), [&](const auto& a, const auto& b) {
-      quota.Step(); return a.first < b.first;
+      return a.first < b.first;
     });
     pending.clear(); repeats.clear();
     bool valid = true;
@@ -78,7 +78,6 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ev
     const auto& acquisition = graph.ops[saved->acquisition.value];
     std::size_t repeated = 0;
     for (auto& site : group) {
-      quota.Step();
       if (site.placement.handler != saved->handler) { valid = false; break; }
       // This exceptional use can preserve the header phi through a retained
       // copy. Compare only the exact input available to this activation.
@@ -96,7 +95,7 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ev
       }
       previous = &site;
       const auto at = std::lower_bound(setup_slots.begin(), setup_slots.end(), site.slot,
-          [&](const auto& row, auto slot) { quota.Step(); return row.first < slot; });
+          [&](const auto& row, auto slot) { return row.first < slot; });
       if (at == setup_slots.end() || at->first != site.slot) { valid = false; break; }
       const auto* value = std::get_if<ValueId>(&site.source);
       const auto* phi = value ? std::get_if<PhiDefinition>(&graph.values[value->value].origin) : nullptr;
@@ -113,7 +112,7 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ev
     bool entry = false;
     const auto header = saved->header;
     for (auto edge = first[header.value]; valid && edge; edge = next[edge->value]) {
-      quota.Step(); const auto& original = graph.edges[edge->value];
+      const auto& original = graph.edges[edge->value];
       const auto* bundle = bundles[edge->value];
       if ((repeated && !bundle) || original.kind == FlowEdgeKind::kException || !eligible(*edge)) {
         valid = false;
@@ -124,17 +123,16 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ev
       if (!repeated) continue;
       contributions.clear();
       for (std::uint32_t j = 0; j < bundle->count; ++j) {
-        quota.Step(); contributions.push_back(bundle->first + j);
+        contributions.push_back(bundle->first + j);
       }
       std::sort(contributions.begin(), contributions.end(), [&](auto a, auto b) {
-        quota.Step(); return phis.copies[a].destination < phis.copies[b].destination;
+        return phis.copies[a].destination < phis.copies[b].destination;
       });
       for (const auto& row : pending) {
-        quota.Step();
         const auto& slot = row.proof;
         if (!slot.repeat_value) continue;
         const auto at = std::lower_bound(contributions.begin(), contributions.end(), *slot.repeat_value,
-            [&](auto row, auto value) { quota.Step(); return phis.copies[row].destination < value; });
+            [&](auto row, auto value) { return phis.copies[row].destination < value; });
         if (at == contributions.end() || phis.copies[*at].destination != *slot.repeat_value) {
           valid = false;
           break;
@@ -159,14 +157,14 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ev
     const auto first_slot = static_cast<std::uint32_t>(slots.size());
     // Each edge stores only the contiguous prefix of slots it refreshes.
     for (const bool refresh : {true, false}) for (auto& row : pending) {
-      quota.Step(); if (row.proof.repeat_value.has_value() != refresh) continue;
+      if (row.proof.repeat_value.has_value() != refresh) continue;
       row.index = static_cast<std::uint32_t>(slots.size());
       slots.push_back(row.proof);
     }
     if (const auto count = static_cast<std::uint32_t>(repeated)) {
-      if (result.edges.empty()) quota.Array(result.edges, graph.edges.size());
+      if (result.edges.empty()) result.edges.resize(graph.edges.size());
       for (const auto edge : repeats) {
-        quota.Step(); quota.Require(!result.edges[edge.value].count);
+        quota.Require(!result.edges[edge.value].count);
         if (count > UINT32_MAX - result.assignment_count) throw std::length_error("loop step assignments");
         result.edges[edge.value] = {first_slot, count, result.assignment_count};
         result.assignment_count += count;
@@ -174,12 +172,12 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ev
     }
     std::size_t slot = 0;
     for (const auto& site : group) {
-      quota.Step(); if (pending[slot].proof.slot != site.slot) ++slot;
+      if (pending[slot].proof.slot != site.slot) ++slot;
       demands.push_back({site.placement, pending[slot].index, site.close});
     }
   }
-  quota.Array(result.slots, slots.size()); std::copy(slots.begin(), slots.end(), result.slots.begin());
-  quota.Array(result.demands, demands.size()); std::copy(demands.begin(), demands.end(), result.demands.begin());
+  result.slots.resize(slots.size()); std::copy(slots.begin(), slots.end(), result.slots.begin());
+  result.demands.resize(demands.size()); std::copy(demands.begin(), demands.end(), result.demands.begin());
   return result;
 }
 }  // namespace abcd::source

@@ -20,9 +20,8 @@ std::optional<analysis::OpId> EvaluationProducer(const analysis::ValueProgram&, 
       ? EvaluationKind::kPhiInput : EvaluationKind::kInline;
 }
 void BuildAssignmentValues(const analysis::ValueProgram&, EvaluationPlan&,
-    std::span<const std::optional<analysis::OpId>> module_peers, const EvaluationSequence&, TreeCheckBudget&,
-    std::span<const std::optional<analysis::UseId>> rejected = {});
+    std::span<const std::optional<analysis::OpId>> module_peers, const EvaluationSequence&, std::span<const std::optional<analysis::UseId>> rejected = {});
 void VerifyAssignmentValues(const analysis::ValueProgram&, const EvaluationPlan&,
-    std::span<const std::optional<analysis::OpId>> module_peers, TreeCheckBudget&);
+    std::span<const std::optional<analysis::OpId>> module_peers);
 }  // namespace abcd::source
 #endif

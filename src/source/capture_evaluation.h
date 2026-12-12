@@ -26,7 +26,6 @@ using CaptureEvaluationFailure = std::variant<CaptureCellFailure, CaptureEvaluat
 BindCaptureEvaluation(const abc::MetadataIndex& index, CaptureFunction parent,
     CaptureChild child, analysis::InstructionId site,
     const analysis::CreationBinding& creation, const CaptureCells& cells,
-    FunctionOwnerId parent_owner, FunctionOwnerId child_owner,
-    analysis::SemanticBudget budget = {});
+    FunctionOwnerId parent_owner, FunctionOwnerId child_owner);
 }  // namespace abcd::source
 #endif

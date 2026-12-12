@@ -165,15 +165,12 @@ enum class EnvironmentCarryMode : std::uint8_t { kReject, kTopologyOnly };
 struct EnvironmentTopologyView {
   explicit EnvironmentTopologyView(const EnvironmentFlow& flow)
       : environments(&flow.environments), before(flow.before),
-        bindings(flow.bindings), allocations(flow.allocations), unobserved(flow.unobserved),
-        allocated_bytes(flow.allocated_bytes), work(flow.instruction_visits) {}
+        bindings(flow.bindings), allocations(flow.allocations), unobserved(flow.unobserved) {}
   const EnvironmentIndex* environments;
   std::span<const std::optional<EnvironmentRef>> before;
   std::span<const BoundLexicalSite> bindings;
   std::span<const EnvironmentAllocation> allocations;
   std::span<const std::uint8_t> unobserved;
-  std::size_t allocated_bytes;
-  std::uint64_t work;
 };
 struct EnvironmentRenewalEvidence {
   EnvironmentRenewalEvidence() = default;
@@ -200,22 +197,21 @@ struct EnvironmentRenewalEvidence {
   friend class abcd::source::PhasedBody;
   static std::variant<EnvironmentRenewalEvidence, EnvironmentRenewalFailure>
   PrepareCarry(std::shared_ptr<const ExceptionFlow>, std::shared_ptr<const ExceptionSsa>,
-               EnvironmentRenewal, SemanticBudget);
+               EnvironmentRenewal);
   static std::variant<EnvironmentRenewalEvidence, EnvironmentRenewalFailure>
   PrepareConditional(std::shared_ptr<const ExceptionFlow>, std::shared_ptr<const ExceptionSsa>,
-                     EnvironmentRenewal, SemanticBudget);
-  std::variant<EnvironmentFlow, EnvironmentRenewalFailure> CopyTopology(SemanticBudget) const;
+                     EnvironmentRenewal);
+  std::variant<EnvironmentFlow, EnvironmentRenewalFailure> CopyTopology() const;
 
   std::optional<EnvironmentFlow> topology_;
 };
 std::variant<std::uint64_t, EnvironmentRenewalFailure>
 VerifyRenewedEnvironmentFlow(const EnvironmentRenewalEvidence&,
-                             const EnvironmentFlow&, SemanticBudget = {});
+                             const EnvironmentFlow&);
 // Replays evidence attached to a projected source graph. Carry-only bytecode
 // evidence does not prove a source graph's binding activation.
 std::variant<std::uint64_t, EnvironmentRenewalFailure>
-VerifyEnvironmentRenewalEvidence(const EnvironmentRenewalEvidence&,
-                                 SemanticBudget = {});
+VerifyEnvironmentRenewalEvidence(const EnvironmentRenewalEvidence&);
 // Separate, legacy-refusal-only analysis. Environment SSA is built using the
 // common sparse IDF/rename owner; phi inputs retain their actual phase edges.
 // Classify each transferred slot after activation/closed-use proof. Verified
@@ -224,16 +220,14 @@ VerifyEnvironmentRenewalEvidence(const EnvironmentRenewalEvidence&,
 std::variant<EnvironmentRenewal, EnvironmentRenewalFailure>
 ProveEnvironmentRenewal(
     const ExceptionFlow&, const ExceptionSsa&,
-    EnvironmentRenewalResources = EnvironmentRenewalResources::kObservable,
-    SemanticBudget = {}, std::shared_ptr<const EnvironmentDemand> pop_demand = {},
+    EnvironmentRenewalResources = EnvironmentRenewalResources::kObservable, std::shared_ptr<const EnvironmentDemand> pop_demand = {},
     std::span<const EnvironmentFrameEdge> alternative_arrivals = {});
 std::variant<std::uint64_t, EnvironmentRenewalFailure> VerifyEnvironmentRenewal(
-    const ExceptionFlow&, const ExceptionSsa&, const EnvironmentRenewal&,
-    SemanticBudget = {});
+    const ExceptionFlow&, const ExceptionSsa&, const EnvironmentRenewal&);
 // Environment-family correspondence. Individual physical generations remain
 // in the token proof. The default source-facing admission accepts resets.
 std::variant<EnvironmentFlow, EnvironmentRenewalFailure>
 ProjectRenewedEnvironments(const ExceptionFlow&, const ExceptionSsa&,
-                           const EnvironmentRenewal&, SemanticBudget = {});
+                           const EnvironmentRenewal&);
 }  // namespace abcd::analysis
 #endif

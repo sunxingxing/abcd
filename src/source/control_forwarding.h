@@ -10,8 +10,8 @@ namespace abcd::source {
 // Epsilon control ports split ownership of an unobservable shared corridor.
 // Original operations, phi inputs and original edge IDs remain single-owned.
 [[nodiscard]] ControlPlan BuildForwardingControl(const analysis::ValueProgram& graph,
-    const ControlFailure& failure, ControlQuota& quota);
+    const ControlFailure& failure);
 void VerifyForwardingControl(const analysis::ValueProgram& graph,
-    const ControlPlan& plan, ControlQuota& quota);
+    const ControlPlan& plan);
 }  // namespace abcd::source
 #endif

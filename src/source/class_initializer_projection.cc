@@ -16,21 +16,19 @@
 #include <stdexcept>
 namespace abcd::source {
 bool CanReenterModuleHead(const analysis::ValueProgram& graph, analysis::WorkBlockId allocation,
-    analysis::WorkBlockId entry, TreeCheckBudget& budget) {
+    analysis::WorkBlockId entry) {
   using namespace analysis;
   std::vector<WorkBlockId> pending;
   std::vector<std::uint8_t> seen;
-  budget.Array(pending, graph.blocks.size());
-  budget.Array(seen, graph.blocks.size());
+  pending.resize(graph.blocks.size());
+  seen.resize(graph.blocks.size());
   std::size_t tail = 1;
   pending.front() = allocation;
   seen[allocation.value] = 1;
   bool reentered = false;
   for (std::size_t head = 0; head < tail && !reentered; ++head) {
-    budget.Step();
     const auto& block = graph.blocks[pending[head].value];
     for (std::uint32_t i = 0; i < block.edge_count; ++i) {
-      budget.Step();
       const auto target = graph.edges[block.first_edge.value + i].target;
       if (target == entry || target == allocation) { reentered = true; break; }
       if (seen[target.value]) continue;
@@ -38,21 +36,18 @@ bool CanReenterModuleHead(const analysis::ValueProgram& graph, analysis::WorkBlo
       pending[tail++] = target;
     }
   }
-  const auto bytes = pending.capacity() * sizeof(WorkBlockId) + seen.capacity();
   std::vector<WorkBlockId>{}.swap(pending);
   std::vector<std::uint8_t>{}.swap(seen);
-  budget.Release(bytes);
   return reentered;
 }
 namespace {
 bool MatchesPrivateInstallation(const analysis::ValueProgram& graph,
-    const ClassPrivateInstallationInput& request, TreeCheckBudget& budget) {
+    const ClassPrivateInstallationInput& request) {
   using namespace analysis;
   const auto& [klass, store, installation, original, signature, witness, profile, frame] = request;
   const auto& cleanup = original.Proof();
   if (!cleanup.Matches(profile, frame)) return false;
   const auto& body = original.Original();
-  budget.Step(std::bit_width(body.instructions.size()) + 1);
   const auto* site = cleanup.PrivateNamesAt(witness.pc);
   if (!site || !site->retained_member || signature.ClassSite() != site->class_site) return false;
   const auto at = [&](OpId id, abc::CodeOffset pc) {
@@ -83,7 +78,6 @@ bool MatchesPrivateInstallation(const analysis::ValueProgram& graph,
   const auto* method = std::get_if<ValueFunctionCreation>(&graph.ops[producer->op.value].operation);
   if (!method || method->method != member.method) return false;
   const auto lift_original = [&](abc::CodeOffset pc) -> InstructionLift {
-    budget.Step(std::bit_width(body.instructions.size()) + 1);
     const auto insn = std::ranges::lower_bound(body.instructions, pc, {}, &abc::BodyInstruction::offset);
     if (insn == body.instructions.end() || insn->offset != pc)
       return SemanticFailure{SemanticError::kMalformedInstruction, pc};
@@ -108,15 +102,13 @@ bool MatchesPrivateInstallation(const analysis::ValueProgram& graph,
 // Use one SSA identity index for the local Sendable writes. The environment
 // verifier owns slot addressing, including ancestor slots and Commit state.
 // Static initializer ordering is checked separately on the same write facts.
-template <class Step, class Admit>
 void FindSendableClassStores(const analysis::ValueProgram& graph,
-    const analysis::ValueEnvironments& topology, analysis::SemanticBudget& budget,
-    std::vector<SendableClassStore>& stores, const Step& step, const Admit& admit) {
+    const analysis::ValueEnvironments& topology,
+    std::vector<SendableClassStore>& stores) {
   using namespace analysis;
   using Error = ClassInitializerError;
   std::optional<ValueIdentities> identities;
   for (const auto& site : topology.flow.bindings) {
-    step();
     if (site.instruction >= graph.ops.size()) throw Error::kInput;
     const auto& op = graph.ops[site.instruction];
     const auto* environment = std::get_if<EnvironmentId>(&site.binding.environment);
@@ -129,15 +121,13 @@ void FindSendableClassStores(const analysis::ValueProgram& graph,
         use.owner != decltype(use.owner){OpId{site.instruction}} ||
         value->value >= graph.values.size()) throw Error::kInput;
     if (!identities) {
-      auto analyzed = AnalyzeValueIdentities(graph, budget);
+      auto analyzed = AnalyzeValueIdentities(graph);
       if (const auto* error = std::get_if<ValueSimplifyError>(&analyzed)) {
         if (*error == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kInput;
       }
       identities.emplace(std::get<ValueIdentities>(std::move(analyzed)));
-      admit(identities->canonical.capacity(), sizeof(ValueId));
-      step(identities->work);
     }
     const auto root = identities->canonical[value->value];
     const auto* result = std::get_if<OpResult>(&graph.values[root.value].origin);
@@ -149,17 +139,13 @@ void FindSendableClassStores(const analysis::ValueProgram& graph,
       const auto previous = stores.capacity();
       const auto capacity = previous ? previous * 2 : 1;
       if (capacity <= previous) throw Error::kResourceLimit;
-      admit(capacity, sizeof(SendableClassStore));
       stores.reserve(capacity);
-      admit(stores.capacity() - capacity, sizeof(SendableClassStore));
-      budget.bytes += previous * sizeof(SendableClassStore);
     }
     stores.push_back({result->op, OpId{site.instruction}, *environment,
                       site.binding.slot, std::nullopt});
   }
-  if (identities) budget.bytes += identities->canonical.capacity() * sizeof(ValueId);
   std::sort(stores.begin(), stores.end(), [&](const auto& a, const auto& b) {
-    step(); return a.store < b.store;
+    return a.store < b.store;
   });
 }
 
@@ -178,7 +164,7 @@ bool IsSendableTopology(const analysis::ValueProgram& graph,
 std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProgram& graph,
     const analysis::ValueEnvironments& topology, const EffectOrder& order,
     std::span<const SendableClassStore> stores,
-    std::span<const ClassInitializerCall> initializers, TreeCheckBudget& budget) {
+    std::span<const ClassInitializerCall> initializers) {
   using namespace analysis;
   const auto& flow = topology.flow;
   if (flow.allocations.size() != 1 || stores.empty() || flow.bindings.size() != stores.size()) return {};
@@ -199,17 +185,15 @@ std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProg
         order->before[push.value] != EffectPredecessor{*order->first}) return {};
   }
   for (const auto& exit : graph.exceptional_exits) {
-    budget.Step();
     if (exit.handler && (exit.op == push || exit.op == *order->first)) return {};
   }
   // Effect order ignores catch arrivals. A handler or pure backedge must not
   // re-enter the allocation or its prologue.
-  if (CanReenterModuleHead(graph, operation.block, graph.ops[order->first->value].block, budget)) return {};
+  if (CanReenterModuleHead(graph, operation.block, graph.ops[order->first->value].block)) return {};
   std::vector<std::uint8_t> slots;
-  budget.Array(slots, stores.size());
+  slots.resize(stores.size());
   const SendableClassStore* previous = nullptr;
   for (const auto& store : stores) {
-    budget.Step();
     const auto& creation = graph.ops[store.creation.value];
     // Different slots can carry the same class as part of one native
     // initialization. The family still checks their observable names.
@@ -227,14 +211,11 @@ std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProg
       const auto& use = graph.uses[call.first_use.value];
       const auto* callee = std::get_if<ValueId>(&use.operand);
       if (use.role != OperandRole::kCallee || !callee) return {};
-      std::uint64_t hops = 0;
-      const auto root = CopyRoot(graph, *callee, hops);
-      budget.Step(hops);
+      const auto root = CopyRoot(graph, *callee);
       const auto* method = root.value < graph.values.size()
           ? std::get_if<OpResult>(&graph.values[root.value].origin) : nullptr;
       if (!method) return {};
       const auto initializer = std::ranges::lower_bound(initializers, method->op, [&](auto a, auto b) {
-        budget.Step();
         return a < b;
       }, &ClassInitializerCall::method);
       // The initializer is backed by the checked receiver and closure facts.
@@ -252,16 +233,15 @@ std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProg
 }
 
 void BindNativeModuleStorage(const analysis::ValueProgram& graph, analysis::OpId allocation,
-    ClassProjection& result, TreeCheckBudget& budget) {
+    ClassProjection& result) {
   // Source placement cannot steal a site already owned by a separate
   // projection, even when its underlying Sendable slot was proved earlier.
   if (!result.owners.empty()) for (const auto& store : result.sendable_stores) {
-    budget.Step();
     if (result.owners[store.store.value]) return;
   }
-  if (result.owners.empty()) budget.Array(result.owners, graph.ops.size());
+  if (result.owners.empty()) result.owners.resize(graph.ops.size());
   for (const auto& store : result.sendable_stores) {
-    budget.Step(); result.owners[store.store.value] = store.creation;
+    result.owners[store.store.value] = store.creation;
   }
   result.sendable_allocation = allocation;
 }
@@ -269,43 +249,28 @@ void BindNativeModuleStorage(const analysis::ValueProgram& graph, analysis::OpId
 
 std::variant<NativeModuleClassStorage, ClassInitializerError> NativeModuleClassStorage::Build(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& topology,
-    std::span<const ClassInitializerCall> initializers, analysis::SemanticBudget budget) {
+    std::span<const ClassInitializerCall> initializers) {
   using Error = ClassInitializerError;
   using Availability = analysis::ValueAvailabilityError;
   if (!IsSendableTopology(graph, topology)) return Error::kInput;
-  const auto initial_work = budget.work;
   try {
     NativeModuleClassStorage result;
     result.graph_ = &graph;
     result.topology_ = &topology;
     result.revision_ = graph.revision;
     result.cfg_revision_ = graph.cfg_revision;
-    const auto step = [&](std::uint64_t work = 1) {
-      MethodTiming::Poll();
-      if (work > budget.work) throw Error::kWorkLimit;
-      budget.work -= work;
-    };
-    const auto admit = [&](std::size_t count, std::size_t width) {
-      if (count > budget.bytes / width) throw Error::kResourceLimit;
-      budget.bytes -= count * width;
-    };
-    FindSendableClassStores(graph, topology, budget, result.stores_, step, admit);
+    FindSendableClassStores(graph, topology, result.stores_);
     if (!result.stores_.empty()) {
-      auto built = BuildEffectOrder(graph, budget);
+      auto built = BuildEffectOrder(graph);
       if (const auto* error = std::get_if<Availability>(&built)) {
         if (*error == Availability::kResourceLimit) return Error::kResourceLimit;
         if (*error == Availability::kWorkLimit) return Error::kWorkLimit;
         return Error::kFlow;
       }
       const auto& order = std::get<EffectOrder>(built);
-      step(order.work);
-      admit(order.allocated_bytes, 1);
-      TreeCheckBudget checked(budget);
       result.allocation_ = ProveNativeModuleStorage(
-          graph, topology, order, result.stores_, initializers, checked);
-      step(checked.Work());
+          graph, topology, order, result.stores_, initializers);
     }
-    result.work_ = initial_work - budget.work;
     return result;
   } catch (Error error) { return error;
   } catch (TreeStructureError error) {
@@ -321,11 +286,9 @@ bool NativeModuleClassStorage::Matches(const analysis::ValueProgram& graph,
 }
 
 std::variant<ClassPrivateInstallation, ClassInitializerError> ClassPrivateInstallation::Bind(
-    const analysis::ValueProgram& graph, const ClassPrivateInstallationInput& request,
-    analysis::SemanticBudget budget) {
+    const analysis::ValueProgram& graph, const ClassPrivateInstallationInput& request) {
   try {
-    TreeCheckBudget checked(budget);
-    if (!MatchesPrivateInstallation(graph, request, checked)) return ClassInitializerError::kInput;
+    if (!MatchesPrivateInstallation(graph, request)) return ClassInitializerError::kInput;
     ClassPrivateInstallation result;
     result.operations_ = graph.ops;
     result.uses_ = graph.uses;
@@ -336,7 +299,6 @@ std::variant<ClassPrivateInstallation, ClassInitializerError> ClassPrivateInstal
     result.installation_ = request.installation;
     result.constructor_ = request.signature.ConstructorMethod();
     result.constructor_initializer_ = request.signature.Initializer();
-    result.work_ = checked.Work();
     return result;
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? ClassInitializerError::kWorkLimit :
@@ -351,41 +313,32 @@ bool ClassPrivateInstallation::Matches(const analysis::ValueProgram& graph) cons
 }
 
 std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
-    const analysis::ValueProgram& graph, std::span<const ClassInitializerCall> requested,
-    analysis::SemanticBudget budget, std::span<const ClassDefinitionSite> definitions, const ClassSelfOrder* self_order,
+    const analysis::ValueProgram& graph, std::span<const ClassInitializerCall> requested, std::span<const ClassDefinitionSite> definitions, const ClassSelfOrder* self_order,
     std::span<const ClassPrototypeRead> prototype_reads, const analysis::ValueEnvironments* sendable,
     ClassStorageSource storage, const ClassInitializerCalls* checked_initializers,
     std::span<const ClassPrivateInstallation> private_installations,
     NativeModuleClassStorage* module_storage) {
   using namespace analysis;
   using Error = ClassInitializerError;
-  const auto initial = budget;
   try {
     const auto require = [](bool ok, Error error = Error::kInput) { if (!ok) throw error; };
-    const auto step = [&](std::size_t n = 1) {
-      require(n <= budget.work, Error::kWorkLimit); budget.work -= n;
-    };
-    const auto admit = [&](std::size_t n, std::size_t width) {
-      require(n <= budget.bytes / width, Error::kResourceLimit); budget.bytes -= n * width;
-    };
     require(!sendable || IsSendableTopology(graph, *sendable));
     ClassProjection result;
     if (module_storage) {
       require(sendable && storage == ClassStorageSource::kModulePrologue && module_storage->Matches(graph, *sendable));
-      admit(module_storage->RetainedBytes(), 1);
       result.sendable_stores = module_storage->TakeStores();
     } else if (sendable) {
-      FindSendableClassStores(graph, *sendable, budget, result.sendable_stores, step, admit);
+      FindSendableClassStores(graph, *sendable, result.sendable_stores);
     }
     // Stored instance initializers are discovered from this same graph, so
     // every projection consumer sees them; class syntax must then print them.
     require(!checked_initializers || checked_initializers->Matches(graph));
     std::optional<ClassInitializerCalls> discovered;
     const auto discover = [&] {
-      auto scanned = FindClassInitializerCalls(graph, budget);
+      auto scanned = FindClassInitializerCalls(graph);
       if (const auto* error = std::get_if<Error>(&scanned)) throw *error;
       discovered.emplace(std::get<ClassInitializerCalls>(std::move(scanned)));
-      admit(discovered->allocated_bytes, 1); step(discovered->work);
+
       checked_initializers = &*discovered;
     };
     if (graph.phases.empty() && !checked_initializers) discover();
@@ -393,15 +346,15 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
         ? std::span<const ClassInstanceInitializer>(checked_initializers->instances)
         : std::span<const ClassInstanceInitializer>{};
     std::vector<OpId> home_consumers;
-    admit(instances.size(), sizeof(OpId)); home_consumers.reserve(instances.size());
-    for (const auto& instance : instances) { step(); home_consumers.push_back(instance.method); }
-    std::sort(home_consumers.begin(), home_consumers.end(), [&](OpId a, OpId b) { step(); return a < b; });
+    home_consumers.reserve(instances.size());
+    for (const auto& instance : instances) { home_consumers.push_back(instance.method); }
+    std::sort(home_consumers.begin(), home_consumers.end(), [&](OpId a, OpId b) { return a < b; });
     const bool native_storage = storage == ClassStorageSource::kModulePrologue &&
         !result.sendable_stores.empty();
     const bool combined_order = (native_storage && !module_storage) || !requested.empty() || !instances.empty() ||
         !private_installations.empty();
     EffectOrder order;
-    auto member_result = ProjectClassDefinitions(graph, definitions, budget, self_order,
+    auto member_result = ProjectClassDefinitions(graph, definitions, self_order,
         home_consumers, combined_order ? &order : nullptr);
     if (const auto* error = std::get_if<ClassDefinitionError>(&member_result)) {
       switch (*error) {
@@ -412,23 +365,22 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       }
     }
     auto member_projection = std::get<ClassDefinitionProjection>(std::move(member_result));
-    admit(member_projection.allocated_bytes, 1); step(member_projection.work);
+
     result.owners = std::move(member_projection.owners);
     result.prototypes = std::move(member_projection.prototypes);
     result.key_evaluations = std::move(member_projection.key_evaluations);
     const auto finish = [&](const EffectOrder* effects = nullptr) {
       if (!prototype_reads.empty()) {
-        auto discovered = FindClassPrototypeReads(graph, budget);
+        auto discovered = FindClassPrototypeReads(graph);
         if (const auto* error = std::get_if<ClassPrototypeError>(&discovered)) {
           if (*error == ClassPrototypeError::kResourceLimit) throw Error::kResourceLimit;
           if (*error == ClassPrototypeError::kWorkLimit) throw Error::kWorkLimit;
           throw Error::kFlow;
         }
         const auto& candidates = std::get<ClassPrototypeReads>(discovered);
-        admit(candidates.allocated_bytes, 1); step(candidates.work);
+
         if (result.owners.empty()) {
-          admit(graph.ops.size(), sizeof(std::optional<OpId>)); result.owners.resize(graph.ops.size());
-          admit(result.owners.capacity() - result.owners.size(), sizeof(std::optional<OpId>));
+          result.owners.resize(graph.ops.size());
         }
         // Fixed own class prototype: class_info_extractor.cpp installs the
         // nonconfigurable readonly internal accessor and ProtoOrHClass before
@@ -438,14 +390,13 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
         // Regression: class_prototype_test and paired ViewModel modules.
         const auto capacity = result.prototypes.size() + prototype_reads.size();
         if (capacity > result.prototypes.capacity()) {
-          admit(capacity, sizeof(OpId)); result.prototypes.reserve(capacity);
-          admit(result.prototypes.capacity() - capacity, sizeof(OpId));
+          result.prototypes.reserve(capacity);
         }
         std::size_t next = 0;
         std::optional<OpId> previous;
         for (const auto& site : prototype_reads) {
-          step(); require(!previous || *previous < site.read); previous = site.read;
-          while (next < candidates.reads.size() && candidates.reads[next].read < site.read) { step(); ++next; }
+          require(!previous || *previous < site.read); previous = site.read;
+          while (next < candidates.reads.size() && candidates.reads[next].read < site.read) { ++next; }
           require(next < candidates.reads.size() && candidates.reads[next] == site); ++next;
           const auto& read = graph.ops[site.read.value];
           if (graph.values[read.result->value].first_use) continue;
@@ -455,37 +406,26 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
         }
       }
       if (native_storage && (effects || module_storage)) {
-        TreeCheckBudget checked(budget);
         const auto capacity = result.owners.capacity();
         const auto allocation = module_storage ? module_storage->Allocation()
-            : ProveNativeModuleStorage(graph, *sendable, *effects, result.sendable_stores, requested, checked);
-        if (allocation) BindNativeModuleStorage(graph, *allocation, result, checked);
-        step(checked.Work());
-        admit(result.owners.capacity() - capacity, sizeof(std::optional<OpId>));
+            : ProveNativeModuleStorage(graph, *sendable, *effects, result.sendable_stores, requested);
+        if (allocation) BindNativeModuleStorage(graph, *allocation, result);
       }
       // The caller keeps only the projected ownership and source evidence.
-      // Every temporary arena was admitted against the delegated budget.
-      result.allocated_bytes = result.owners.capacity() * sizeof(std::optional<OpId>) +
-          result.prototypes.capacity() * sizeof(OpId) +
-          result.key_evaluations.capacity() * sizeof(ClassKeyEvaluation) +
-          result.sendable_stores.capacity() * sizeof(SendableClassStore);
-      result.work = initial.work - budget.work;
       return std::move(result);
     };
     if (!combined_order) return finish();
     // Discovery and the independent installation check left their immutable
     // order on this same graph. The combined corridor must not solve it again.
     if (definitions.empty()) {
-      auto available = BuildEffectOrder(graph,budget);
+      auto available = BuildEffectOrder(graph);
       if (const auto* error = std::get_if<ValueAvailabilityError>(&available)) {
         if (*error == ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
         if (*error == ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
         return Error::kFlow;
       }
       order = std::get<EffectOrder>(std::move(available));
-      step(order.work);
     }
-    admit(order.allocated_bytes, 1);
     if (requested.empty() && instances.empty() && private_installations.empty()) return finish(&order);
     if (!checked_initializers) discover();
     const auto& candidates = *checked_initializers;
@@ -493,44 +433,30 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     // one private creation-to-call chain. Pure CFG splits are transparent;
     // different histories, repeated calls and early escapes cannot be fused.
     // Regression: class_initializers_test cross-initializer decoded cases.
-    admit(graph.ops.size(), sizeof(std::optional<OpId>));
     std::vector<std::optional<OpId>> effects(graph.ops.size());
-    admit(effects.capacity() - effects.size(), sizeof(std::optional<OpId>));
-    admit(graph.ops.size(), sizeof(std::uint8_t));
     std::vector<std::uint8_t> successors(graph.ops.size());
-    admit(successors.capacity() - successors.size(), sizeof(std::uint8_t));
-    admit(graph.ops.size(), sizeof(std::uint8_t));
     // Distinguish a construction corridor ending in its static invocation.
     // The ordinary private instance-only corridor still ends at installation.
     enum class ConstructionEnd : std::uint8_t { kNone, kInstance, kStatic, kPrivateStatic };
     std::vector<ConstructionEnd> claimed(graph.ops.size());
-    admit(claimed.capacity() - claimed.size(), sizeof(std::uint8_t));
-    admit(graph.ops.size(), sizeof(std::optional<OpId>));
     result.owners.resize(graph.ops.size());
-    admit(result.owners.capacity() - result.owners.size(), sizeof(std::optional<OpId>));
-    admit(graph.ops.size(), sizeof(OpId)); result.prototypes.reserve(graph.ops.size());
-    admit(result.prototypes.capacity() - graph.ops.size(), sizeof(OpId));
+    result.prototypes.reserve(graph.ops.size());
     std::vector<std::optional<ClassSelfStore>> self_stores;
     if (self_order) {
       const auto stores = self_order->Stores(graph);
       require(!stores.empty(),Error::kInput);
-      admit(graph.ops.size(),sizeof(std::optional<ClassSelfStore>)); step(graph.ops.size()); self_stores.resize(graph.ops.size());
-      admit(self_stores.capacity()-self_stores.size(),sizeof(std::optional<ClassSelfStore>));
-      for (const auto& store : stores) { step(); require(store.store.value < self_stores.size() && !self_stores[store.store.value]); self_stores[store.store.value] = store; }
+      self_stores.resize(graph.ops.size());
+      for (const auto& store : stores) { require(store.store.value < self_stores.size() && !self_stores[store.store.value]); self_stores[store.store.value] = store; }
       // The certified installation corridor is effectful. Reuse the existing
       // definition projection, retaining its original operation identities.
       // No ordinary mixed class gains this path without the scoped seal.
       const auto installations = self_order->Installations(graph);
       if (!installations.empty()) {
-        admit(graph.ops.size(), sizeof(std::uint8_t));
         std::vector<std::uint8_t> certified(graph.ops.size());
-        admit(certified.capacity() - certified.size(), sizeof(std::uint8_t));
         for (const auto& store : stores) {
-          step();
           certified[store.creation.value] = 1;
         }
         for (const auto id : installations) {
-          step();
           require(id.value < result.owners.size() && result.owners[id.value] &&
                       certified[result.owners[id.value]->value],
                   Error::kFlow);
@@ -542,7 +468,6 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     // combined predecessor checks below still require every installation to
     // precede the static invocation without an intervening observation.
     for (std::size_t i = 0; i < result.owners.size(); ++i) {
-      step();
       if (result.owners[i] && HasOrderedEffect(graph.ops[i]))
         effects[i] = result.owners[i];
     }
@@ -552,7 +477,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     // retained cell write inside that corridor, never projected away.
     std::optional<OpId> last_instance;
     for (const auto& instance : instances) {
-      step(); require(!last_instance || *last_instance < instance.method); last_instance = instance.method;
+      require(!last_instance || *last_instance < instance.method); last_instance = instance.method;
       require(instance.creation.value < graph.ops.size() && instance.prototype.value < graph.ops.size() &&
           instance.method.value < graph.ops.size() && instance.store.value < graph.ops.size());
       const auto& creation = graph.ops[instance.creation.value];
@@ -572,7 +497,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       }
       project(instance.method); project(instance.store);
       for (auto use = graph.values[creation.result->value].first_use; use; use = graph.uses[use->value].next) {
-        step(); const auto* owner = std::get_if<OpId>(&graph.uses[use->value].owner);
+        const auto* owner = std::get_if<OpId>(&graph.uses[use->value].owner);
         if (!owner || graph.uses[use->value].role != OperandRole::kStoredValue) continue;
         const auto& op = graph.ops[owner->value];
         if (std::holds_alternative<ValueLexicalStore>(op.operation) && !result.owners[owner->value] &&
@@ -584,9 +509,9 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     }
     std::optional<OpId> previous;
     for (const auto& call : requested) {
-      step(); require(!previous || *previous < call.method); previous = call.method;
+      require(!previous || *previous < call.method); previous = call.method;
       const auto actual = std::lower_bound(candidates.calls.begin(), candidates.calls.end(), call.method,
-          [&](const auto& candidate, auto method) { step(); return candidate.method < method; });
+          [&](const auto& candidate, auto method) { return candidate.method < method; });
       require(actual != candidates.calls.end() && *actual == call);
       require(claimed[call.creation.value] == ConstructionEnd::kNone);
       claimed[call.creation.value] = ConstructionEnd::kStatic;
@@ -594,7 +519,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       const auto& invoke = graph.ops[call.call.value];
       if (!private_installations.empty()) {
         const auto attached = std::ranges::lower_bound(private_installations, call.creation, [&](auto a, auto b) {
-          step(); return a < b;
+          return a < b;
         }, &ClassPrivateInstallation::Creation);
         if (attached != private_installations.end() && attached->Creation() == call.creation) {
           require(attached->Matches(graph) &&
@@ -613,7 +538,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       // No use, or (phased graphs) only dead pure register copies of it.
       const auto unobserved = [&](ValueId value) {
         for (std::size_t hops = 0; hops <= graph.ops.size(); ++hops) {
-          step(); const auto first = graph.values[value.value].first_use;
+          const auto first = graph.values[value.value].first_use;
           if (!first) return true;
           const auto& use = graph.uses[first->value];
           const auto* copy_id = std::get_if<OpId>(&use.owner);
@@ -630,10 +555,9 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       // its own uses are. Each copy has one operand, so each use is seen once.
       require(creation.result.has_value());
       std::vector<ValueId> aliases{*creation.result};
-      admit(1, sizeof(ValueId));
       for (std::size_t next_alias = 0; next_alias < aliases.size(); ++next_alias)
       for (auto use = graph.values[aliases[next_alias].value].first_use; use; use = graph.uses[use->value].next) {
-        step(); const auto& occurrence = graph.uses[use->value];
+        const auto& occurrence = graph.uses[use->value];
         const auto* owner = std::get_if<OpId>(&occurrence.owner);
         if (owner && !graph.phases.empty()) {
           const auto& copy = graph.ops[owner->value];
@@ -641,7 +565,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
           // class. Follow each pure copy without rewalking its ancestors.
           if (copy.result && copy.use_count == 1 && copy.first_use == *use &&
               std::holds_alternative<ValueCopy>(copy.operation) && CanErasePureOp(copy)) {
-            admit(1, sizeof(ValueId)); aliases.push_back(*copy.result); continue;
+            aliases.push_back(*copy.result); continue;
           }
         }
         if (!owner) {
@@ -679,7 +603,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
           require(head && head == sendable->flow.before[owner->value], Error::kFlow);
           const auto store = std::lower_bound(result.sendable_stores.begin(),
               result.sendable_stores.end(), *owner, [&](const auto& candidate, OpId id) {
-                step(); return candidate.store < id;
+                return candidate.store < id;
               });
           require(store != result.sendable_stores.end() && store->store == *owner &&
               store->creation == call.creation && !store->initializer_call && !effects[owner->value] &&
@@ -700,12 +624,10 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       require(HasOrderedEffect(creation), Error::kFlow);
     }
     for (const auto& instance : instances) {
-      step();
       if (claimed[instance.creation.value] == ConstructionEnd::kNone)
         claimed[instance.creation.value] = ConstructionEnd::kInstance;
     }
     for (const auto& request : private_installations) {
-      step();
       require(request.Matches(graph));
       const auto klass = request.Creation();
       const auto store = request.Store();
@@ -724,7 +646,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     // Extend that proof only for classes whose initializer is being moved.
     // Their installations, stores and calls still form one effect chain.
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step(); if (!effects[i] || claimed[effects[i]->value] == ConstructionEnd::kNone) continue;
+      if (!effects[i] || claimed[effects[i]->value] == ConstructionEnd::kNone) continue;
       const auto* predecessor = std::get_if<OpId>(&order->before[i]);
       require(predecessor && (*predecessor == *effects[i] || effects[predecessor->value] == effects[i]), Error::kFlow);
       require(order.Before(graph, *predecessor, graph.ops[i].block, graph.ops[i].order) &&
@@ -733,13 +655,11 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       successors[predecessor->value] = 1;
     }
     for (const auto& request : private_installations) {
-      step();
       if (claimed[request.Creation().value] != ConstructionEnd::kPrivateStatic)
         require(!successors[request.Installation().value], Error::kFlow);
     }
     if (!private_installations.empty()) {
       for (const auto& call : requested) {
-        step();
         if (claimed[call.creation.value] == ConstructionEnd::kPrivateStatic)
           require(!successors[call.call.value], Error::kFlow);
       }

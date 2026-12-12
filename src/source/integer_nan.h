@@ -14,8 +14,8 @@ constexpr std::uint64_t CanonicalNaNBits() {
   return std::bit_cast<std::uint64_t>(std::numeric_limits<double>::quiet_NaN());
 }
 [[nodiscard]] std::variant<IntegerNaNCost, EvaluationFailure> BuildIntegerNaNs(
-    const analysis::ValueProgram&, EvaluationPlan&, analysis::SemanticBudget);
+    const analysis::ValueProgram&, EvaluationPlan&);
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyIntegerNaNs(
-    const analysis::ValueProgram&, const EvaluationPlan&, analysis::SemanticBudget);
+    const analysis::ValueProgram&, const EvaluationPlan&);
 }
 #endif

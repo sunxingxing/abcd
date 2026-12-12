@@ -15,12 +15,10 @@ auto Key(CapturedSlot captured) {
 }  // namespace
 
 std::variant<CaptureSummary, CaptureSummaryError> CaptureSummary::Build(
-    std::span<const BoundLexicalSite> bindings, CaptureSummaryBudget budget) {
+    std::span<const BoundLexicalSite> bindings) {
   std::size_t count = 0;
   for (const auto& site : bindings)
     if (std::holds_alternative<CapturedDepth>(site.binding.environment)) {
-      if (count == budget.bytes / sizeof(CapturedSlot))
-        return CaptureSummaryError::kResourceLimit;
       ++count;
     }
   CaptureSummary result;
@@ -39,15 +37,9 @@ std::variant<CaptureSummary, CaptureSummaryError> CaptureSummary::Build(
     std::size_t unique = 1;
     for (std::size_t i = 1; i < count; ++i)
       if (Key(scratch[i - 1]) != Key(scratch[i])) ++unique;
-    const auto scratch_bytes = count * sizeof(CapturedSlot);
-    if (unique > (budget.bytes - scratch_bytes) / sizeof(CaptureUse))
-      return CaptureSummaryError::kResourceLimit;
-    // Admit the overlap, then retain only unique requirements. A highly
-    // repeated slot must not pin a use-count-sized cache allocation.
     result.uses_ = std::make_unique<CaptureUse[]>(unique);
     result.size_ = unique;
     result.sites_ = count;
-    result.peak_ = scratch_bytes + unique * sizeof(CaptureUse);
     at = 0;
     for (std::size_t i = 0; i < count; ++i) {
       if (i == 0 || Key(scratch[i - 1]) != Key(scratch[i]))

@@ -137,7 +137,7 @@ void Emit(bool wide, bool captured = false, CapturedBase base = CapturedBase::kA
     FunctionContext owner{std::get<CreationTreeContext>(CreationTreeContext::Resolve(
         file, header, index, lookup, roles, sites, sites.Find({kTarget}).first, identity))};
     auto family = ReadFunctionFamily(file, header, index, lookup, roles, sites,
-        owner.Position(), identity, {}, nullptr, &owner);
+        owner.Position(), identity, nullptr, &owner);
     const auto& read = std::get<FileFamily>(family);
     test::Check(read.members.size() == 2);
     test::Check(read.members[0].function.Normal().input.MatchesOwner(owner));

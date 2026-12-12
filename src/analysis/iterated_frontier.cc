@@ -11,43 +11,36 @@
 
 #include "abcd/analysis/phi_placement.h"
 #include "idf_marks.h"
-#include "idf_scratch.h"
 
 namespace abcd::analysis {
 std::variant<PhiPlacement, IdfError> IdfIndex::Place(
-    std::span<const BlockId> definitions, IdfQuota& quota,
-    std::optional<std::span<const BlockId>> live_in, IdfBudget budget) const {
-  return PlaceImpl(definitions, quota, budget, live_in, {}, nullptr);
+    std::span<const BlockId> definitions, std::optional<std::span<const BlockId>> live_in) const {
+  return PlaceImpl(definitions, live_in, {}, nullptr);
 }
 
 std::variant<PhiPlacement, IdfError> IdfIndex::PlacePruned(
-    std::span<const BlockId> definitions, std::span<const BlockId> upward_uses,
-    IdfQuota& quota, IdfBudget budget, detail::IdfMarks* workspace) const {
-  return PlaceImpl(definitions, quota, budget, {}, upward_uses, workspace);
+    std::span<const BlockId> definitions, std::span<const BlockId> upward_uses, detail::IdfMarks* workspace) const {
+  return PlaceImpl(definitions, {}, upward_uses, workspace);
 }
 
 std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
-    std::span<const BlockId> definitions, IdfQuota& quota, IdfBudget budget,
+    std::span<const BlockId> definitions,
     std::optional<std::span<const BlockId>> live_in,
     std::optional<std::span<const BlockId>> upward_uses,
     detail::IdfMarks* workspace) const {
   using Marks = detail::IdfMarks;
   try {
-    const auto consumed = quota.Consumed();
-    const auto charge = [&](std::uint64_t units = 1) {
-      if (!quota.Take(units)) throw detail::IdfWorkLimit{};
-    };
-    detail::IdfScratch memory{budget.bytes};
-    Marks sparse_marks{&memory};
+    auto* memory = std::pmr::new_delete_resource();
+    Marks sparse_marks{memory};
     auto& marks = workspace ? *workspace : sparse_marks;
     if (workspace) workspace->NextBinding();
     if (upward_uses) {
-      std::pmr::vector<BlockId> live{&memory};
-      TraceLiveIn(definitions, *upward_uses, quota, marks, live);
+      std::pmr::vector<BlockId> live{memory};
+      TraceLiveIn(definitions, *upward_uses, marks, live);
     }
     const bool pruned = live_in || upward_uses;
-    std::pmr::map<std::uint32_t, std::uint32_t> covered{&memory};
-    std::pmr::vector<BlockId> roots{&memory}, placed{&memory};
+    std::pmr::map<std::uint32_t, std::uint32_t> covered{memory};
+    std::pmr::vector<BlockId> roots{memory}, placed{memory};
     const auto count = nodes_ ? count_ : 0;
     const auto shallower = [&](BlockId a, BlockId b) {
       return std::tie(nodes_[a.value].depth, nodes_[a.value].preorder) <
@@ -58,7 +51,6 @@ std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
       std::push_heap(roots.begin(), roots.end(), shallower);
     };
     for (const auto id : definitions) {
-      charge();
       if (id.value >= count) return IdfError::kInvalidBlock;
       if (nodes_[id.value].preorder == 0) continue;
       // RegisterUses supplies each defining block once. TraceLiveIn already
@@ -67,7 +59,6 @@ std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
     }
     if (live_in)
       for (const auto id : *live_in) {
-        charge();
         if (id.value >= count) return IdfError::kInvalidBlock;
         if (nodes_[id.value].preorder != 0) marks.Mark(id, Marks::kLive);
       }
@@ -88,9 +79,7 @@ std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
       std::size_t size = 1;
       stack[0] = {1, 0, leaves_};
       while (size != 0) {
-        charge();
         const auto range = stack[--size];
-        ++result.work.range_visits;
         if (range.end <= begin || range.begin >= end ||
             min_depth_[range.node] > depth)
           continue;
@@ -101,10 +90,7 @@ std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
           continue;
         }
         const auto& node = nodes_[preorder_[range.begin].value];
-        ++result.work.block_visits;
         for (std::size_t i = 0; i < node.successor_count; ++i) {
-          charge();
-          ++result.work.edge_visits;
           const auto target = node.successors[i];
           if (nodes_[target.value].depth > depth) continue;
           const auto previous = marks.Mark(target, Marks::kFrontier);
@@ -116,11 +102,9 @@ std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
       }
     };
     while (!roots.empty()) {
-      charge();
       const auto root = roots.front();
       std::pop_heap(roots.begin(), roots.end(), shallower);
       roots.pop_back();
-      ++result.work.heap_pops;
       const auto& node = nodes_[root.value];
       const auto begin = node.preorder - 1;
       const auto end = node.end - 1;
@@ -133,7 +117,6 @@ std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
       // root's interval. Each interval is inserted/erased at most once; source
       // vertices are never rescanned under a later shallower threshold.
       while (next != covered.end() && next->first < end) {
-        charge();
         report(cursor, next->first, node.depth);
         cursor = next->second;
         next = covered.erase(next);
@@ -141,24 +124,16 @@ std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
       report(cursor, end, node.depth);
       covered.emplace(begin, end);
     }
-    result.work.marked_blocks = marks.Size();
-    charge(placed.size());
+    result.marked_blocks = marks.Size();
     std::sort(placed.begin(), placed.end());
-    if (placed.size() > (budget.bytes - memory.Live()) / sizeof(BlockId))
-      return IdfError::kResourceLimit;
     result.count_ = placed.size();
     if (!placed.empty()) {
       result.blocks_ = std::make_unique<BlockId[]>(placed.size());
       std::copy(placed.begin(), placed.end(), result.blocks_.get());
     }
-    result.work.peak_bytes =
-        std::max(memory.Peak(), memory.Live() + result.AllocatedBytes());
-    result.work.units = quota.Consumed() - consumed;
     return result;
   } catch (IdfError error) {
     return error;
-  } catch (const detail::IdfWorkLimit&) {
-    return IdfError::kWorkLimit;
   } catch (const std::bad_alloc&) {
     return IdfError::kResourceLimit;
   }

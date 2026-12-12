@@ -128,7 +128,7 @@ void PropertyState(bool emit,bool computed,bool read,bool reverse) {
   auto escaping_projection=projection;escaping_projection.original=&escaping;
   const auto mismatch=std::get<RecoveryFlow>(BuildRecoveryFlow(f.tree,escaping_projection));
   Check(!mismatch.original_exceptions[0]); // Raw escape cannot certify a native catch route.
-  const auto source_only=std::get<RecoveryFlow>(BuildRecoveryFlow(f.tree,projection,{},phased));
+  const auto source_only=std::get<RecoveryFlow>(BuildRecoveryFlow(f.tree,projection,phased));
   Check(source_only.actions.empty()&&source_only.actions.capacity()==0);
   Check(source_only.original_phases.empty()&&source_only.original_phases.capacity()==0);
   Check(source_only.original_exceptions.empty()&&source_only.original_exceptions.capacity()==0);
@@ -140,9 +140,6 @@ void PropertyState(bool emit,bool computed,bool read,bool reverse) {
   Check(property.exceptions.thrown!=flow.terminal&&property.owner==inside[0]);
   const auto isThrow=[&](const auto& graph){return std::any_of(graph.edges.begin(),graph.edges.end(),[&](const auto& edge){return edge.active&&edge.from==property.key_conversion&&edge.to==property.exceptions.thrown&&edge.completion==FlowCompletion::kThrow;});};
   Check(isThrow(flow)==computed);
-  Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(f.tree,projection,{flow.allocated_bytes,flow.work})));
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(f.tree,projection,{flow.allocated_bytes-1,flow.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(f.tree,projection,{flow.allocated_bytes,flow.work-1}))==TreeStructureError::kWorkLimit);
   if(computed&&!read) {
     const auto motion=std::get<FlowMotion>(AnalyzeFlowMotion(flow));
     const auto reference=std::find_if(flow.references.begin(),flow.references.end(),[&](const auto& ref){return ref.site==FlowReferenceSite{key};});
@@ -200,9 +197,9 @@ void PropertyScaling() {
     const auto flow=std::get<RecoveryFlow>(BuildRecoveryFlow(f.tree,projection));Check(flow.properties.size()==count);
     if(previous_work) {
       const double ratio=count==201?1.1:2.5;
-      Check(flow.work<=previous_work*ratio&&flow.allocated_bytes<=previous_bytes*ratio);
+      Check((flow.events.size() + flow.edges.size())<=previous_work*ratio&&(flow.events.capacity() * sizeof(flow.events[0]) + flow.edges.capacity() * sizeof(flow.edges[0]))<=previous_bytes*ratio);
     }
-    previous_work=flow.work;previous_bytes=flow.allocated_bytes;
+    previous_work=(flow.events.size() + flow.edges.size());previous_bytes=(flow.events.capacity() * sizeof(flow.events[0]) + flow.edges.capacity() * sizeof(flow.edges[0]));
   }
 }
 }

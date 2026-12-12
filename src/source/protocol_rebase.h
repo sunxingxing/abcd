@@ -40,9 +40,8 @@ struct RebasedProtocols {
 // Selected catch identity is checked for every surviving non-fold instruction.
 // O((I+H+T+A+Y) log(I+H+T)), prepaid result and scratch; no raw opcode admission.
 [[nodiscard]] std::variant<RebasedProtocols, ProtocolRebaseError> RebaseProtocols(
-    const ProtocolRebaseInput&, analysis::SemanticBudget = {});
+    const ProtocolRebaseInput&);
 [[nodiscard]] std::variant<std::uint64_t, ProtocolRebaseError> VerifyRebasedProtocols(
-    const ProtocolRebaseInput&, const RebasedProtocols&,
-    analysis::SemanticBudget = {});
+    const ProtocolRebaseInput&, const RebasedProtocols&);
 }  // namespace abcd::source
 #endif

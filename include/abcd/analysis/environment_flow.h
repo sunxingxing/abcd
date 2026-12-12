@@ -58,8 +58,6 @@ struct EnvironmentFlow {
   std::vector<BoundLexicalSite> bindings;
   // Discovery order: parents precede children, not necessarily bytecode order.
   std::vector<EnvironmentAllocation> allocations;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t instruction_visits = 0;
   // A certified source-binding view only: physical definitions remain distinct
   // in environments, while renewal->proof.current retains dynamic selection.
   // Consumers must VerifyRenewedEnvironmentFlow before using this projection.
@@ -104,7 +102,7 @@ struct EnvironmentFlowFailure {
 // result's context; no cross-method mixing.
 [[nodiscard]] std::variant<EnvironmentFlow, EnvironmentFlowFailure>
 AnalyzeEnvironments(const abc::MethodBody& body, const NormalFlow& graph,
-                    std::uint64_t frame_size, EnvironmentBudget budget = {});
+                    std::uint64_t frame_size);
 
 // Same agreement lattice and ancestry index, over owner-proven effect sites.
 // Graph instruction ranges index sites; edges describe topology only. The
@@ -114,7 +112,7 @@ AnalyzeEnvironments(const abc::MethodBody& body, const NormalFlow& graph,
 // No synthetic bytecode is required. Results are indexed by sites.
 [[nodiscard]] std::variant<EnvironmentFlow, EnvironmentFlowFailure>
 AnalyzeEnvironmentSites(std::span<const EnvironmentSite> sites,
-                        const NormalFlow& graph, EnvironmentBudget budget = {},
+                        const NormalFlow& graph,
                         const EnvironmentDemand* demand = nullptr);
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_ENVIRONMENT_FLOW_H_

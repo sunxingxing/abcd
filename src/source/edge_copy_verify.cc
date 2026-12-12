@@ -8,22 +8,20 @@
 
 namespace abcd::source {
 std::variant<std::uint64_t, CopyError> VerifyEdgeCopies(
-    std::span<const ParallelCopy> copies, const EdgeCopies& plan, analysis::SemanticBudget allowance) {
+    std::span<const ParallelCopy> copies, const EdgeCopies& plan) {
   try {
-    CopyBudget budget(allowance);
-    CopyIndex index(copies, budget);
+    CopyIndex index(copies);
     RequireCopy(plan.temporaries <= copies.size() &&
         (plan.steps.size() <= copies.size() || plan.steps.size() - copies.size() <= plan.temporaries), CopyError::kTemporary);
     std::vector<analysis::ValueOperand> locations;
     std::vector<std::optional<analysis::ValueOperand>> temporaries;
     std::vector<std::uint8_t> written, read;
-    budget.Reserve(locations, copies.size());
-    budget.Array(temporaries, plan.temporaries);
-    budget.Array(written, copies.size());
-    budget.Array(read, plan.temporaries);
-    for (const auto& copy : copies) { budget.Step(); locations.emplace_back(copy.destination); }
+    locations.reserve(copies.size());
+    temporaries.resize(plan.temporaries);
+    written.resize(copies.size());
+    read.resize(plan.temporaries);
+    for (const auto& copy : copies) { locations.emplace_back(copy.destination); }
     for (const auto& step : plan.steps) {
-      budget.Step();
       analysis::ValueOperand token;
       if (const auto* temporary = std::get_if<CopyTempId>(&step.source)) {
         RequireCopy(temporary->value < temporaries.size() && temporaries[temporary->value].has_value(), CopyError::kTemporary);
@@ -43,12 +41,12 @@ std::variant<std::uint64_t, CopyError> VerifyEdgeCopies(
       }
     }
     for (std::size_t i = 0; i < copies.size(); ++i) {
-      budget.Step(); RequireCopy(SameCopyValue(locations[i], copies[i].source), CopyError::kValue);
+      RequireCopy(SameCopyValue(locations[i], copies[i].source), CopyError::kValue);
     }
     for (std::size_t i = 0; i < temporaries.size(); ++i) {
-      budget.Step(); RequireCopy(temporaries[i].has_value() && read[i], CopyError::kTemporary);
+      RequireCopy(temporaries[i].has_value() && read[i], CopyError::kTemporary);
     }
-    return budget.Work();
+    return std::uint64_t{};
   } catch (CopyError error) { return error;
   } catch (const std::bad_alloc&) { return CopyError::kResourceLimit;
   } catch (const std::length_error&) { return CopyError::kResourceLimit; }

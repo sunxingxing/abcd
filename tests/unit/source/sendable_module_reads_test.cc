@@ -62,8 +62,8 @@ abc::MethodBody Body(std::uint32_t count, bool wide, bool caught) {
 void Phased(const abc::MethodBody& body,std::uint32_t count) {
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(0,0,{}));
   const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic2400,0));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,0,quota));
+
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,0));
   const auto modules=std::get<ExceptionModules>(ProveExceptionModules(flow,ssa));
   test::Check(modules.reads.size()==count);
   // Exceptions leave Before, never the success-only accumulator Commit.
@@ -73,8 +73,8 @@ void Phased(const abc::MethodBody& body,std::uint32_t count) {
     if(node.exception)test::Check(node.phase==ExceptionPhase::kBefore);
   }
   const auto environments=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,{},work,{},PendingExceptionValues::kLanguage,modules.loads));
+
+  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,{},PendingExceptionValues::kLanguage,modules.loads));
   const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,environments,values));
   const PhasedValueInput input{flow,ssa,environments,values,proof,frame};
   const auto graph=std::get<ValueProgram>(ImportPhasedValues(input));
@@ -86,20 +86,13 @@ void Phased(const abc::MethodBody& body,std::uint32_t count) {
     bindings.push_back({pair,read,{{1},{0}}});
   }
   auto missing=guards;missing.pairs.clear();
-  test::Check(std::get<ModuleGuardError>(VerifyLazyModuleReads(graph,missing,{}))==ModuleGuardError::kReadProof);
-  const auto plan=std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph,{},IncomingCells::kReject,{},bindings));
+  test::Check(std::get<ModuleGuardError>(VerifyLazyModuleReads(graph,missing))==ModuleGuardError::kReadProof);
+  const auto plan=std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph,IncomingCells::kReject,{},bindings));
   const auto verified=VerifyPhasedEvaluationPlan(graph,plan);
   test::Check(std::holds_alternative<std::uint64_t>(verified));
-  const auto verified_work=std::get<std::uint64_t>(verified);test::Check(verified_work>0);
-  SemanticBudget boundary;boundary.work=verified_work;
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph,plan,boundary)));
-  --boundary.work;test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,plan,boundary)));
-  std::size_t lo=0,hi=SemanticBudget{}.bytes;
-  while(lo<hi){const auto mid=lo+(hi-lo)/2;if(std::holds_alternative<ExceptionModules>(ProveExceptionModules(flow,ssa,{mid})))hi=mid;else lo=mid+1;}
-  test::Check(lo>0&&std::holds_alternative<ExceptionModules>(ProveExceptionModules(flow,ssa,{lo})));
-  test::Check(std::holds_alternative<ExceptionModuleError>(ProveExceptionModules(flow,ssa,{lo-1})));
+  test::Check(std::holds_alternative<ExceptionModules>(ProveExceptionModules(flow,ssa)));
   const std::array<LanguageLoadFact,1> fabricated{{{InstructionId{0}}}};
-  test::Check(std::get<ExceptionModuleError>(ProveExceptionModules(flow,ssa,{},fabricated))==ExceptionModuleError::kInvalidPremise);
+  test::Check(std::get<ExceptionModuleError>(ProveExceptionModules(flow,ssa,fabricated))==ExceptionModuleError::kInvalidPremise);
   if(count==1) {
     const auto regions=std::get<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
     const auto control=std::get<ExceptionControl>(BuildExceptionControl(body,graph,input,regions));

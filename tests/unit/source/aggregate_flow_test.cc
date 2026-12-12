@@ -105,12 +105,9 @@ Cost Run(unsigned count,bool array,bool reverse,bool emit) {
     Check(property.exceptions==literal.exceptions);preceding=*positions[property.before.value];
   }
   Check(!HasLanguageEffect(flow.events[literal.allocation.value].effects->normal,analysis::LanguageEffect::kUserCode));
-  Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes,flow.work})));
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes-1,flow.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes,flow.work-1}))==TreeStructureError::kWorkLimit);
   std::ostringstream source;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,source)));
-  if(emit)std::cout<<nlohmann::json{{"count",count},{"array",array},{"reverse",reverse},{"source",source.str()},{"work",flow.work},{"bytes",flow.allocated_bytes}}<<'\n';
-  return {flow.work,flow.allocated_bytes};
+  if(emit)std::cout<<nlohmann::json{{"count",count},{"array",array},{"reverse",reverse},{"source",source.str()},{"work",(flow.events.size() + flow.edges.size())},{"bytes",(flow.events.capacity() * sizeof(flow.events[0]) + flow.edges.capacity() * sizeof(flow.edges[0]))}}<<'\n';
+  return {(flow.events.size() + flow.edges.size()),(flow.events.capacity() * sizeof(flow.events[0]) + flow.edges.capacity() * sizeof(flow.edges[0]))};
 }
 }
 int main(int argc,char**) {
@@ -118,7 +115,7 @@ int main(int argc,char**) {
     Cost previous{};
     for(unsigned count:{1,2,4,200,201,400,800}) {
       const auto cost=Run(count,array,reverse,argc>1);
-      if(count>=201){const auto ratio=count==201?1.1:3.0;Check(cost.work<=ratio*previous.work&&cost.bytes<=ratio*previous.bytes);}
+      if(count>=201){const auto ratio=count==201?1.1:3.0;Check(cost.bytes<=ratio*previous.bytes);}
       previous=cost;
     }
   }

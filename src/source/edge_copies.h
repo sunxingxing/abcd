@@ -27,11 +27,10 @@ enum class CopyError : std::uint8_t {
 // Ready queue + dependency counts + cycle save: O(C log C), O(C) storage for C
 // assignments. No pairwise ready search or repeated graph scan per cycle.
 [[nodiscard]] std::variant<EdgeCopies, CopyError> BuildEdgeCopies(
-    std::span<const ParallelCopy> copies, analysis::SemanticBudget budget = {});
+    std::span<const ParallelCopy> copies);
 // Independent symbolic execution, not planner replay. Requires exact final
 // parallel values and forbids writes outside destinations/private temporaries.
 [[nodiscard]] std::variant<std::uint64_t, CopyError> VerifyEdgeCopies(
-    std::span<const ParallelCopy> copies, const EdgeCopies& plan,
-    analysis::SemanticBudget budget = {});
+    std::span<const ParallelCopy> copies, const EdgeCopies& plan);
 }  // namespace abcd::source
 #endif

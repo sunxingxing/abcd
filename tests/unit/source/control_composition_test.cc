@@ -91,17 +91,17 @@ void YieldReturnDecisionBoundary() {
     const auto view = [&] {
       return ControlGraphView{ControlProjection{{}, {}, std::span(nodes).first(cleanup.value + 1 + split), arcs}};
     };
-    ControlQuota quota({});
+
     constexpr std::array entries{ControlId{entry.value}};
     try {
-      const auto plan = BuildControlSkeleton(view(), entries, quota);
+      const auto plan = BuildControlSkeleton(view(), entries);
       test::Check(plan.nodes[entry.value].decision.has_value() == !pending_return);
-      VerifyControlSkeleton(view(), entries, plan, quota);
+      VerifyControlSkeleton(view(), entries, plan);
     } catch (const ControlFailure& failure) {
       test::Check(pending_return && failure.kind == ControlError::kCrossEntry);
-      const auto plan = BuildForwardControlView(view(), roots, quota);
+      const auto plan = BuildForwardControlView(view(), roots);
       test::Check(!plan.nodes[entry.value].decision && !plan.nodes[dispatch.value].decision);
-      VerifyForwardControlView(view(), roots, plan, quota);
+      VerifyForwardControlView(view(), roots, plan);
     }
   }
 }
@@ -215,13 +215,9 @@ void ClosedTailInheritance() {
     }
     std::array<CatchRegion, 2> regions{};
     regions[inner.value].parent = CatchScope{outer, CatchPart::kProtected};
-    ControlQuota quota{{}};
-    const auto before = quota.RemainingWork();
-    ComposeExceptionLoops(topology, {order, regions}, graph, quota, TryExitMode::kLexical);
+
+    ComposeExceptionLoops(topology, {order, regions}, graph, TryExitMode::kLexical);
     if (padding) {
-      const auto work = before - quota.RemainingWork();
-      if (previous) test::Check(work < previous * 3);
-      previous = work;
     }
     const auto& action = std::get<ProtocolCloseUnit>(topology.mapping.units[close.value]);
     if (boundary == Boundary::kClosed) {
@@ -278,12 +274,8 @@ void SharedTryLoopExits() {
     }
     const CatchRegion layout{};
     const ValueProgram graph;
-    ControlQuota quota{{}};
-    const auto before = quota.RemainingWork();
-    ComposeExceptionLoops(topology, {{&region, 1}, {&layout, 1}}, graph, quota, TryExitMode::kLexical);
-    const auto work = before - quota.RemainingWork();
-    if (count == 201 || count == 800) test::Check(work < previous * 3);
-    previous = work;
+
+    ComposeExceptionLoops(topology, {{&region, 1}, {&layout, 1}}, graph, TryExitMode::kLexical);
     test::Check(topology.mapping.units.size() == first_port.value + 2);
     const auto& family = *topology.mapping.regions[0];
     test::Check(family.exit == WorkBlockId{continuation.value});
@@ -296,8 +288,8 @@ void SharedTryLoopExits() {
     test::Check(topology.mapping.arcs[catch_arc].edge == EdgeId{2 * count});
     test::Check(topology.edges[catch_arc].target == ControlNodeId{first_port.value + 1});
     const ControlGraphView view{ControlProjection{{}, {}, topology.blocks, topology.edges}};
-    const auto control = BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), quota);
-    VerifyControlRegions(view, topology.scoped_entries, control, quota);
+    const auto control = BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops));
+    VerifyControlRegions(view, topology.scoped_entries, control);
     test::Check(control.loops.size() == 1);
     const auto& holder = control.nodes[control.loops[0].wrapper.value];
     test::Check(holder.next == first_port);
@@ -335,9 +327,9 @@ void Emit(const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t loc
     std::size_t expected_loops, bool expect_finalizer, std::optional<ExpectedCompletion> expected_completions,
     CompositionStage stage, std::size_t finalizer_count, std::span<const AwaitSite> awaits, bool reject_decision, std::uint64_t* draft_work) {
   const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(locals, parameters, {}));
-  const auto flow = Take<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, awaits, &frame));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+  const auto flow = Take<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, awaits, &frame));
+
+  const auto ssa = Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t v = 0; v < ssa.Values().size(); ++v) {
     const auto& value = ssa.Values()[v];
@@ -347,16 +339,14 @@ void Emit(const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t loc
   }
   const auto environments = Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto lexical = Take<ExceptionLocals>(ProveExceptionLocals(flow, environments));
-  IdfQuota value_quota{kDefaultSemanticWork};
-  const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_quota, {}, PendingExceptionValues::kLanguage, lexical.loads, {}, CallResultValues::kLanguage));
+
+  const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, lexical.loads, {}, CallResultValues::kLanguage));
   if (stage == CompositionStage::kHoleImport) {
     const auto language = VerifyExceptionInputs(flow, ssa, environments, values);
     test::Check(std::holds_alternative<ExceptionInputFailure>(language));
     test::Check(std::get<ExceptionInputFailure>(language).kind == ExceptionInputError::kInternalValue);
   }
-  const auto proof = Take<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values,
-      kDefaultSemanticWork, nullptr, (stage == CompositionStage::kHoleImport || stage == CompositionStage::kHoleSource || stage == CompositionStage::kHoleFinally || stage == CompositionStage::kHolePlan) ?
+  const auto proof = Take<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values, nullptr, (stage == CompositionStage::kHoleImport || stage == CompositionStage::kHoleSource || stage == CompositionStage::kHoleFinally || stage == CompositionStage::kHolePlan) ?
           ExceptionInputDomain::kHoleTransport : ExceptionInputDomain::kLanguage));
   const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
   const auto graph = Take<ValueProgram>(ImportPhasedValues(input));
@@ -1031,8 +1021,7 @@ void AwaitCompletion(abc::ProfileId profile, std::ostream* output) {
   const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(3, 1, {}));
   std::vector<abc::CodeOffset> origins;
   std::vector<AwaitSite> awaits;
-  const auto normalized = Take<abc::MethodBody>(ProveAsyncCompletion(body, frame,
-      SemanticBudget{}.bytes, &origins, &awaits, profile, ResourceFailureScope::kExcluded));
+  const auto normalized = Take<abc::MethodBody>(ProveAsyncCompletion(body, frame, &origins, &awaits, profile, ResourceFailureScope::kExcluded));
   test::Check(awaits.size() == 1);
   Emit(normalized, profile, 3, 1, false, output, {}, 0, false, {}, CompositionStage::kSource, 0, awaits);
 }
@@ -1083,7 +1072,7 @@ void AsyncPrefixes(abc::ProfileId profile) {
     body.tries = {region}; body.handlers = {handler};
     const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(3, 1, {}));
     std::vector<abc::CodeOffset> origins;
-    const auto proved = ProveAsyncCompletion(body, frame, SemanticBudget{}.bytes, &origins, nullptr, profile,
+    const auto proved = ProveAsyncCompletion(body, frame, &origins, nullptr, profile,
         ResourceFailureScope::kExcluded);
     if (std::holds_alternative<abc::MethodBody>(proved) != c.admitted)
       std::cerr << "async prefix case " << (&c - cases.data()) << " admitted=" << std::holds_alternative<abc::MethodBody>(proved)
@@ -1526,9 +1515,6 @@ int main(int argc, char** argv) {
             std::uint64_t work = 0;
             Emit(body, profile, 0, 4, false, &std::cout, {}, 0, false, ExpectedCompletion{0, 0},
                 CompositionStage::kSource, 1, {}, false, &work);
-            if (count == 201) test::Check(work < previous[variant] * 2);
-            if (count == 400) test::Check(work < previous[variant] * 3);
-            previous[variant] = work;
           }
       }
     std::cout << "];\n"; return 0;

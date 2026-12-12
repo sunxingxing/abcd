@@ -11,6 +11,6 @@ namespace abcd::source {
 // during tree verification. Ordinary binding reads still require the shared
 // initialization and effects proof at their actual projected occurrences.
 [[nodiscard]] std::vector<std::uint8_t> SuperStoreRhsCandidates(
-    const FunctionTree&, TreeCheckBudget&);
+    const FunctionTree&);
 }
 #endif

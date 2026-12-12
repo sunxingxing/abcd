@@ -29,7 +29,7 @@ bool RawSuffix(const abc::MethodBody& body,abc::ProfileId profile,const abc::Fra
  if(!body.handlers.empty())return false;
  const auto flow=Take<analysis::NormalFlow>(analysis::BuildNormalFlow(body));
  const auto dom=Take<analysis::DominatorTree>(analysis::BuildNormalDominators(flow));
- analysis::IdfQuota quota{analysis::kDefaultSemanticWork};
+
  std::vector<analysis::RegisterSite> sites;
  for(const auto& instruction:body.instructions) {
   auto lifted=analysis::LiftRegisterEffect(instruction.decoded,frame.registers);
@@ -54,7 +54,7 @@ bool RawSuffix(const abc::MethodBody& body,abc::ProfileId profile,const abc::Fra
   }
   sites.push_back({instruction.offset,effect});
  }
- auto renamed=analysis::RegisterSsa::BuildSites(sites,flow,frame.registers,quota);
+ auto renamed=analysis::RegisterSsa::BuildSites(sites,flow,frame.registers);
  if(!std::holds_alternative<analysis::RegisterSsa>(renamed))return false;
  const auto& ssa=std::get<analysis::RegisterSsa>(renamed);
  std::vector<std::vector<std::uint32_t>> successors(body.instructions.size());
@@ -107,8 +107,8 @@ int main(int argc,char**argv) {
   const auto call=Take<abc::CallType>(abc::ReadCallType(*file,header,index,m->annotations));
   const auto frame=Take<abc::FrameLayout>(abc::BuildFrameLayout(m->code->registers,m->code->arguments,abc::DecodeCallFlags(call.value)));
   std::vector<abc::CodeOffset> origins;std::vector<analysis::AwaitSite> awaits;
-  auto normalized=Take<abc::MethodBody>(source::ProveAsyncCompletion(body,frame,analysis::SemanticBudget{}.bytes,&origins,&awaits,header.profile,source::ResourceFailureScope::kExcluded));
-  const auto flow=Take<analysis::ExceptionFlow>(analysis::BuildExceptionFlow(normalized,header.profile,frame.registers,{},awaits,&frame));
+  auto normalized=Take<abc::MethodBody>(source::ProveAsyncCompletion(body,frame,&origins,&awaits,header.profile,source::ResourceFailureScope::kExcluded));
+  const auto flow=Take<analysis::ExceptionFlow>(analysis::BuildExceptionFlow(normalized,header.profile,frame.registers,awaits,&frame));
   auto environments=analysis::AnalyzeExceptionEnvironments(flow);
   const auto* error=std::get_if<analysis::EnvironmentFlowFailure>(&environments);test::Check(error!=nullptr);
   const auto site=std::lower_bound(normalized.instructions.begin(),normalized.instructions.end(),error->offset,[](const auto& instruction,auto pc){return instruction.offset<pc;});
@@ -134,7 +134,7 @@ int main(int argc,char**argv) {
  for(const auto& r:index.records) {
   auto attrs=Take<abc::RecordAttributes>(abc::ReadMergedRecordAttributes(*file,header,index,r));
   if(!attrs.module)continue;
-  auto module=Take<abc::ModuleInfo>(abc::ReadModuleInfo(*file,header,*attrs.module,{},attrs.request_phases));
+  auto module=Take<abc::ModuleInfo>(abc::ReadModuleInfo(*file,header,*attrs.module,attrs.request_phases));
   nlohmann::json j{{"record",r.descriptor},{"requests",nlohmann::json::array()},{"imports",nlohmann::json::array()},{"exports",nlohmann::json::array()},{"namespace_imports",nlohmann::json::array()},{"indirect_exports",nlohmann::json::array()},{"star_exports",nlohmann::json::array()},{"functions",nlohmann::json::array()}};
   j["request_phases"]=nlohmann::json::array();
   for(std::size_t q=0;q<module.requests.size();++q){j["requests"].push_back(text(module.requests[q]));j["request_phases"].push_back(static_cast<unsigned>(module.request_phases.empty()?abc::ModuleRequestPhase::kEager:module.request_phases[q]));}
@@ -186,13 +186,13 @@ int main(int argc,char**argv) {
    // operations (e.g. set-name own stores) do not hide method completion proof.
    const auto call=Take<abc::CallType>(abc::ReadCallType(*file,header,index,m.annotations));
    const auto frame=Take<abc::FrameLayout>(abc::BuildFrameLayout(m.code->registers,m.code->arguments,abc::DecodeCallFlags(call.value)));
-   auto built=analysis::BuildExceptionFlow(body,header.profile,frame.registers,{}, {},&frame);
+   auto built=analysis::BuildExceptionFlow(body,header.profile,frame.registers, {},&frame);
    if(!std::holds_alternative<analysis::ExceptionFlow>(built)) {
     f["completion_verified"]=RawSuffix(body,header.profile,frame);f["completion_probe"]="raw_ssa_suffix";j["functions"].push_back(f);continue;
    }
    const auto flow=Take<analysis::ExceptionFlow>(std::move(built));
-   analysis::IdfQuota quota{analysis::kDefaultSemanticWork};
-   const auto ssa=Take<analysis::ExceptionSsa>(analysis::ExceptionSsa::Build(flow,frame.registers,quota));
+
+   const auto ssa=Take<analysis::ExceptionSsa>(analysis::ExceptionSsa::Build(flow,frame.registers));
    std::vector<analysis::EntryValueFact> entries;
    // This low-level probe checks identity/completion only. Domain assumptions
    // here are not a source-admission certificate; engine publication rechecks
@@ -201,10 +201,10 @@ int main(int argc,char**argv) {
     if(std::holds_alternative<analysis::MethodEntry>(ssa.Values()[v].origin)&&std::holds_alternative<abc::RegisterId>(ssa.Values()[v].slot))entries.push_back({{static_cast<std::uint32_t>(v)},analysis::ValueKinds::Language()});
    const auto environments=Take<analysis::EnvironmentFlow>(analysis::AnalyzeExceptionEnvironments(flow));
    const auto modules=Take<analysis::ExceptionModules>(analysis::ProveExceptionModules(flow,ssa));
-   analysis::IdfQuota value_quota{analysis::kDefaultSemanticWork};
-   const auto values=Take<analysis::ExceptionValueFlow>(analysis::ExceptionValueFlow::Build(flow,ssa,entries,value_quota,{},analysis::PendingExceptionValues::kLanguage,modules.loads, {},analysis::CallResultValues::kLanguage,analysis::FrameReceiver::kInitialized,analysis::ArithmeticSemantics::kSourceNumeric));
+
+   const auto values=Take<analysis::ExceptionValueFlow>(analysis::ExceptionValueFlow::Build(flow,ssa,entries,analysis::PendingExceptionValues::kLanguage,modules.loads, {},analysis::CallResultValues::kLanguage,analysis::FrameReceiver::kInitialized,analysis::ArithmeticSemantics::kSourceNumeric));
    const analysis::ArgumentFrameFact owner{frame};
-   auto checked=analysis::VerifyExceptionInputs(flow,ssa,environments,values,analysis::kDefaultSemanticWork,&owner,analysis::ExceptionInputDomain::kHoleTransport);
+   auto checked=analysis::VerifyExceptionInputs(flow,ssa,environments,values,&owner,analysis::ExceptionInputDomain::kHoleTransport);
    if(const auto* error=std::get_if<analysis::ExceptionInputFailure>(&checked)){std::cerr<<m.name<<" input "<<unsigned(error->kind)<<" pc"<<error->pc.value<<'\n';std::abort();}
    const auto proof=Take<analysis::ExceptionInputProof>(std::move(checked));
    const analysis::PhasedValueInput input{flow,ssa,environments,values,proof,frame};

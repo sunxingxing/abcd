@@ -263,7 +263,7 @@ void DefaultNames() {
       root.expressions[1].expression = TreeLiteral{UndefinedLiteral{}};
       const ModuleDefaultExport default_export{{2},{{9},{7}}};
       std::ostringstream output;
-      const auto printed = PrintModuleFamilyDraft(family,output,{}, {},nullptr,default_export);
+      const auto printed = PrintModuleFamilyDraft(family,output,nullptr,default_export);
       Check(std::holds_alternative<PrintedFamilyDraft>(printed));
       Check(output.str().starts_with("export default ("));
       Check(output.str().find("let defaultValue") == std::string::npos);
@@ -273,7 +273,7 @@ void DefaultNames() {
           (std::string_view(wanted) == "default"));
       for (auto& member : family.members) member.tree.identity.contract = SourceContract::kLanguageSourceV5;
       std::ostringstream strict_output;
-      const auto strict = PrintModuleFamilyDraft(family,strict_output,{}, {},nullptr,default_export);
+      const auto strict = PrintModuleFamilyDraft(family,strict_output,nullptr,default_export);
       Check(std::holds_alternative<PrintedFamilyDraft>(strict));
       Check(strict_output.str() == output.str());
       std::cout << nlohmann::json{{"callable",CallableLabel(kind)},{"wanted",wanted},{"source",output.str()}} << '\n';
@@ -384,12 +384,10 @@ void NameScale() {
     Check(std::holds_alternative<PrintedFamilyDraft>(printed));
     const auto& ranges = std::get<PrintedFamilyDraft>(printed);
     Check(ranges.functions.size() == count + 1 && output.str().find("({[") == std::string::npos);
-    analysis::SemanticBudget exact; exact.work = ranges.work;
+
     std::ostringstream repeated;
-    Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, repeated, {}, exact)));
+    Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, repeated)));
     Check(repeated.str() == output.str());
-    --exact.work; std::ostringstream insufficient;
-    Check(std::get<TreePrintFailure>(PrintFamilyDraft(family, insufficient, {}, exact)) == TreePrintError::kWorkLimit);
     std::cout << nlohmann::json{{"count", count}, {"work", ranges.work},
         {"allocated", ranges.allocated_bytes}, {"source", output.str()}} << '\n';
   }
@@ -529,7 +527,7 @@ int main(int argc, char** argv) {
   const ModuleDefaultExport default_export{{5}, {{9}, {7}}};
   entry.modules.push_back({{3}, default_export.binding, ModuleAccess::kMutable, true});
   std::ostringstream defaults;
-  const auto default_print = PrintModuleFamilyDraft(default_family, defaults, {}, {}, nullptr, default_export);
+  const auto default_print = PrintModuleFamilyDraft(default_family, defaults, nullptr, default_export);
   Check(std::holds_alternative<PrintedFamilyDraft>(default_print));
   Check(defaults.str().starts_with("export default 17;\n"));
   Check(defaults.str().find("let defaultValue") == std::string::npos);
@@ -591,5 +589,4 @@ int main(int argc, char** argv) {
   }
   invalid = family; invalid.members.erase(invalid.members.begin()); invalid.root = {1};
   Check(std::get<TreePrintFailure>(PrintModuleFamilyDraft(invalid, denied)) == TreePrintError::kUnsupportedContext);
-  Check(std::get<TreePrintFailure>(PrintModuleFamilyDraft(family, denied, {0})) == TreePrintError::kOutputLimit);
 }

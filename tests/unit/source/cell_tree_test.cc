@@ -102,35 +102,22 @@ void AdmittedEnvironmentStorage(std::uint32_t count) {
   code.push_back(kReturnUndefined);
   Fixture fixture(std::move(code));
   const auto& owner = fixture.evaluation.cells->environments;
-  const auto check = [&](const FunctionTree& tree, SemanticBudget budget,
+  const auto check = [&](const FunctionTree& tree,
                          const ValueEnvironments* admitted) {
     return VerifyTreeSemantics(fixture.graph, fixture.control, fixture.evaluation,
-        tree, {fixture.constants, 0, 1, TextId{0}}, budget, nullptr,
+        tree, {fixture.constants, 0, 1, TextId{0}}, nullptr,
         TreeControlCheck::kFresh, nullptr, admitted);
   };
-  const auto standalone = std::get<TreeSemantics>(check(fixture.tree, {}, nullptr));
-  const auto borrowed = std::get<TreeSemantics>(check(fixture.tree, {}, owner.get()));
+  const auto standalone = std::get<TreeSemantics>(check(fixture.tree, nullptr));
+  const auto borrowed = std::get<TreeSemantics>(check(fixture.tree, owner.get()));
   test::Check(borrowed.flow.original->environments == owner);
-  test::Check(borrowed.work == standalone.work);
-  test::Check(borrowed.flow.RetainedBytes() + owner->allocated_bytes ==
-              standalone.flow.RetainedBytes());
-  test::Check(borrowed.allocated_bytes <= standalone.allocated_bytes);
-  const SemanticBudget tight{borrowed.allocated_bytes, borrowed.work};
-  test::Check(std::holds_alternative<TreeSemantics>(check(fixture.tree, tight, owner.get())));
-  if (count >= 200)
-    test::Check(std::get<TreeSemanticError>(check(fixture.tree, tight, nullptr)) ==
-                TreeSemanticError::kResourceLimit);
-  auto no_scratch = tight;
-  --no_scratch.bytes;
-  test::Check(std::get<TreeSemanticError>(check(fixture.tree, no_scratch, owner.get())) ==
-              TreeSemanticError::kResourceLimit);
+  test::Check(std::holds_alternative<TreeSemantics>(check(fixture.tree, owner.get())));
   const auto other = std::get<CellEvaluation>(BuildCellEvaluation(fixture.graph));
-  test::Check(other.environments->allocated_bytes == owner->allocated_bytes);
-  test::Check(std::get<TreeSemanticError>(check(fixture.tree, {}, other.environments.get())) ==
+  test::Check(std::get<TreeSemanticError>(check(fixture.tree, other.environments.get())) ==
               TreeSemanticError::kOperand);
   auto changed = fixture.tree;
   changed.symbols[borrowed.flow.cells.front()->value].kind = BindingKind::kCompilerTemporary;
-  test::Check(std::holds_alternative<TreeSemanticError>(check(changed, {}, owner.get())));
+  test::Check(std::holds_alternative<TreeSemanticError>(check(changed, owner.get())));
 }
 
 void InitializedGuards() {

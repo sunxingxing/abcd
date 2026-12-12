@@ -81,7 +81,6 @@ class PhasedParameterPrelude {
   ~PhasedParameterPrelude();
   PhasedParameterSource Source() const;
   std::size_t AllocatedBytes() const;
-  std::uint64_t Work() const;
 
  private:
   friend class PhasedBody;
@@ -99,11 +98,10 @@ class PhasedParameterPrelude {
 
 std::variant<PhasedParameterCertificate, PhasedParameterError>
 ProvePhasedParameterDefaults(const PhasedParameterSource&, const abc::MethodBody&,
-                             const abc::FrameLayout&, std::uint32_t length,
-                             analysis::SemanticBudget = {});
+                             const abc::FrameLayout&, std::uint32_t length);
 std::variant<std::uint64_t, PhasedParameterError> VerifyPhasedParameterDefaults(
     const PhasedParameterSource&, const abc::MethodBody&, const abc::FrameLayout&,
-    const PhasedParameterCertificate&, analysis::SemanticBudget = {});
+    const PhasedParameterCertificate&);
 // Native initialized formals are the residual's entry contract. The original
 // phase input remains owned by the verified, immutable signature certificate.
 // Only decisions change; instruction IDs, byte offsets and catch ports do not.
@@ -120,9 +118,8 @@ class PhasedParameterDefaults {
   const abc::FrameLayout& Frame() const { return frame_; }
   std::span<const SignatureConstant> SignatureConstants() const { return strings_; }
   std::variant<PhasedParameterResidual, PhasedParameterError> Residual(
-      analysis::SemanticBudget = {}) const;
+      ) const;
   std::size_t AllocatedBytes() const { return evidence_.allocated_bytes; }
-  std::uint64_t Work() const { return evidence_.work; }
 
  private:
   // The file reader passes the same decoded input used to build the phases.
@@ -130,17 +127,16 @@ class PhasedParameterDefaults {
   friend class FilePhasedFunction;
   static std::variant<std::shared_ptr<const PhasedParameterDefaults>,
                       PhasedParameterError>
-  Build(PhasedBody, abc::MethodBody, const abc::FrameLayout&, std::uint32_t,
-        analysis::SemanticBudget = {});
+  Build(PhasedBody, abc::MethodBody, const abc::FrameLayout&, std::uint32_t);
   static std::variant<std::shared_ptr<const PhasedParameterDefaults>,
                       PhasedParameterError>
   Build(std::shared_ptr<PhasedParameterPrelude>, abc::MethodBody,
-        const abc::FrameLayout&, analysis::SemanticBudget);
+        const abc::FrameLayout&);
   using OriginalInput = std::variant<PhasedBody, std::shared_ptr<const PhasedParameterPrelude>>;
   static std::variant<std::shared_ptr<const PhasedParameterDefaults>,
                       PhasedParameterError>
   Seal(OriginalInput, std::optional<abc::MethodBody>, const abc::FrameLayout&,
-       PhasedParameterCertificate, analysis::SemanticBudget);
+       PhasedParameterCertificate);
 
   PhasedParameterDefaults(OriginalInput p, std::optional<abc::MethodBody> b,
                           abc::FrameLayout f,
@@ -157,12 +153,11 @@ class PhasedParameterDefaults {
 };
 void BuildPhasedDefaultSignature(std::shared_ptr<const PhasedParameterDefaults>,
                                  const analysis::ValueProgram&, FunctionTree&,
-                                 const ExpressionConstants&, TreeCheckBudget&);
-void VerifyPhasedDefaultSignature(const FunctionTree&, TreeCheckBudget&);
+                                 const ExpressionConstants&);
+void VerifyPhasedDefaultSignature(const FunctionTree&);
 void VerifyPhasedDefaultInput(const analysis::ValueProgram&,
-                              const FunctionTree&, TreeCheckBudget&);
+                              const FunctionTree&);
 struct RecoveryFlow;
-void VerifyPhasedDefaultRecovery(const FunctionTree&, const RecoveryFlow&,
-                                 TreeCheckBudget&);
+void VerifyPhasedDefaultRecovery(const FunctionTree&, const RecoveryFlow&);
 }  // namespace abcd::source
 #endif

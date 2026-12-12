@@ -1,11 +1,11 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <limits>
 #include <algorithm>
 #include <memory_resource>
 #include <tuple>
 
-#include "../analysis/idf_scratch.h"
 #include "for_of_scope.h"
 namespace abcd::source {
 namespace {
@@ -18,19 +18,17 @@ struct SinglePassSuccess {
 void PlaceSinglePassSuccess(const analysis::ValueProgram& graph,
     ExceptionControl& control, const SinglePassScopes& proof,
     std::span<const std::optional<ControlId>> raw,
-    std::pmr::vector<ControlId>& retired, ControlQuota& quota) {
+    std::pmr::vector<ControlId>& retired) {
   auto& skeleton = control.skeleton;
   if (skeleton.loops.empty()) return;
   std::pmr::vector<std::optional<SinglePassSuccess>> moved(retired.get_allocator().resource());
   for (const auto& scope : proof.scopes) {
-    quota.Work();
     if (!scope || !raw[scope->decision_commit.value] || !raw[scope->body.value]) continue;
     const auto decision = *raw[scope->decision_commit.value];
     const auto body = *raw[scope->body.value];
     const auto& node = skeleton.nodes[decision.value];
     if (!node.arms || node.decision) continue;
     for (auto arm : {node.arms->taken, node.arms->fallthrough}) {
-      quota.Work();
       if (!arm) continue;
       const auto* transfer = std::get_if<LoopTransfer>(&skeleton.nodes[arm->value].synthetic);
       if (!transfer || transfer->kind != LoopTransferKind::kBreak) continue;
@@ -54,14 +52,12 @@ void PlaceSinglePassSuccess(const analysis::ValueProgram& graph,
   }
   if (moved.empty()) return;
   for (std::uint32_t n = 0; n < skeleton.nodes.size(); ++n) {
-    quota.Work();
     const auto* transfer = std::get_if<LoopTransfer>(&skeleton.nodes[n].synthetic);
     if (!transfer || transfer->kind != LoopTransferKind::kBreak) continue;
     auto& candidate = moved[transfer->loop.value];
     if (candidate && candidate->transfer != ControlId{n}) candidate->shared_exit = true;
   }
   for (std::size_t l = 0; l < moved.size(); ++l) {
-    quota.Work();
     const auto& candidate = moved[l];
     if (!candidate || candidate->shared_exit) continue;
     const auto& success = *candidate;
@@ -78,10 +74,8 @@ void PlaceSinglePassSuccess(const analysis::ValueProgram& graph,
 }  // namespace
 
 void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
-                           const SinglePassScopes& proof, ControlQuota& q) {
+                           const SinglePassScopes& proof) {
   using namespace analysis;
-  // Bound sparse lexical incidences before growing their ordered index.
-  constexpr std::size_t kScopeIncidencesPerNode = 8;
   const auto need = [](bool b) {
     if (!b) throw ControlError::kInvalidGraph;
   };
@@ -90,15 +84,13 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
   const auto original = c.skeleton.nodes.size();
   std::size_t count = 0;
   for (const auto& s : proof.scopes) {
-    q.Work();
     count += s.has_value();
   }
   need(count <= UINT32_MAX - original);
-  q.Size(c.iterator_scopes, count);
-  detail::IdfScratch memory(q.Remaining().bytes);
+  c.iterator_scopes.resize(count);
+  std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<std::optional<ControlId>> raw(g.phases.size(), {}, &memory);
   for (std::uint32_t n = 0; n < c.units.size(); ++n) {
-    q.Work();
     if (const auto* p = std::get_if<PhaseControlUnit>(&c.units[n])) {
       const auto r = g.phases[p->block.value].input;
       need(r.value < raw.size() && !raw[r.value]);
@@ -112,7 +104,6 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
   std::size_t at = 0;
   for (const auto& scope : proof.scopes)
     if (scope) {
-      q.Work();
       const auto& s = *scope;
       need(s.entry.value < raw.size() && raw[s.entry.value] &&
            s.continuation.value < raw.size() && raw[s.continuation.value]);
@@ -129,7 +120,6 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
   std::pmr::vector<std::size_t> nesting(count, 0, &memory);
   members.reserve(proof.coverage.size() + c.units.size());
   for (const auto& m : proof.coverage) {
-    q.Work();
     need(m.node.value < raw.size());
     if (const auto unit = raw[m.node.value]) {
       const auto slot = *slots[m.protocol.value];
@@ -143,12 +133,10 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
   // layout the label can own the exhausted continuation through its next
   // link, even though the decision itself only points to a label transfer.
   std::sort(members.begin(), members.end(), [&](auto a, auto b) {
-    q.Work();
     return a < b;
   });
   const auto prefix = members.size();
   for (std::uint32_t n = 0; n < original; ++n) {
-    q.Work();
     std::optional<ControlId> source;
     if (n < c.units.size()) {
       if (const auto* t = std::get_if<TryControlUnit>(&c.units[n])) {
@@ -172,10 +160,6 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
                          Member{source->value, 0}) -
         members.begin());
     for (; m < prefix && members[m].first == source->value; ++m) {
-      q.Work();
-      if (members.size() >
-          kScopeIncidencesPerNode * (g.phases.size() + c.units.size() + 1))
-        throw ControlError::kResourceLimit;
       const auto slot = members[m].second;
       members.push_back({n, slot});
     }
@@ -183,7 +167,6 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
   // For overlapping activations, original coverage at the inner entry includes
   // its enclosing scopes. Transfer a common tail to the outermost owner first.
   std::sort(members.begin(), members.end(), [&](Member a, Member b) {
-    q.Work();
     return std::tie(a.first, nesting[a.second], a.second) <
            std::tie(b.first, nesting[b.second], b.second);
   });
@@ -193,7 +176,6 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
   std::pmr::vector<std::optional<ControlId>> successors(count, {}, &memory);
   std::pmr::vector<ControlId> retired_breaks(&memory);
   for (const auto [n, s] : members) {
-    q.Work();
     auto& node = c.skeleton.nodes[n];
     const auto follow = c.iterator_scopes[s].continuation;
     const auto cut = [&](std::optional<ControlId>& p) {
@@ -235,13 +217,12 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
         }
       }
   }
-  PlaceSinglePassSuccess(g, c, proof, raw, retired_breaks, q);
+  PlaceSinglePassSuccess(g, c, proof, raw, retired_breaks);
   const auto replace = [&](std::optional<ControlId>& id) {
     if (id && id->value < replacements.size() && replacements[id->value])
       id = replacements[id->value];
   };
   for (auto& node : c.skeleton.nodes) {
-    q.Work();
     replace(node.next);
     if (node.arms) {
       replace(node.arms->taken);
@@ -261,7 +242,6 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
   replace(entry);
   c.skeleton.entry = *entry;
   for (auto& loop : c.skeleton.loops) {
-    q.Work();
     need(!replacements[loop.header.value]);
     entry = loop.body;
     replace(entry);
@@ -269,7 +249,6 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
   }
   for (auto& region : c.regions)
     if (region) {
-      q.Work();
       entry = region->body;
       replace(entry);
       region->body = *entry;
@@ -277,31 +256,21 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
       replace(entry);
       region->handler = *entry;
     }
-  q.Admit(memory.Peak(), 1);
   if (!retired_breaks.empty()) {
     auto& inactive = c.inactive_controls;
     const auto previous_capacity = inactive.capacity();
-    q.Work(inactive.size() + retired_breaks.size());
     const auto size = inactive.size() + retired_breaks.size();
     if (size > previous_capacity) {
-      q.Admit(size, sizeof(ControlId));
       inactive.reserve(size);
-      q.Admit(inactive.capacity() - size, sizeof(ControlId));
-      c.allocated_bytes += (inactive.capacity() - previous_capacity) * sizeof(ControlId);
     }
     inactive.insert(inactive.end(), retired_breaks.begin(), retired_breaks.end());
   }
-  q.Admit(original + count, sizeof(ControlNode));
   c.skeleton.nodes.reserve(original + count);
-  q.Admit(c.skeleton.nodes.capacity() - original - count, sizeof(ControlNode));
   for (std::size_t i = 0; i < c.iterator_scopes.size(); ++i) {
-    q.Work();
     const auto& s = c.iterator_scopes[i];
     replace(successors[i]);
     c.skeleton.nodes.push_back(
         {{}, {}, successors[i], IteratorScopeControl{s.protocol}, {}});
   }
-  c.allocated_bytes += c.skeleton.nodes.capacity() * sizeof(ControlNode) +
-                       c.iterator_scopes.capacity() * sizeof(SinglePassControl);
 }
 }  // namespace abcd::source

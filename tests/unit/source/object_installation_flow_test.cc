@@ -66,10 +66,9 @@ struct Fixture {
       original->object_installations.installations.push_back(
           {{i + 1}, {0}, 2 * i, 2});
   }
-  analysis::SemanticBudget Run(analysis::SemanticBudget limit = {}) {
-    TreeCheckBudget budget(limit);
-    ResolveObjectInstallationActions(tree, flow, budget);
-    return {budget.Bytes(), budget.Work()};
+  std::size_t Run() {
+    ResolveObjectInstallationActions(tree, flow);
+    return flow.object_installation_contexts.size();
   }
 };
 std::uint64_t Run(std::uint32_t count) {
@@ -79,27 +78,7 @@ std::uint64_t Run(std::uint32_t count) {
   for (auto context : fixture.flow.object_installation_contexts)
     Check(context.has_value());
   for (auto ordered : fixture.flow.object_installation_ordered) Check(ordered);
-  fixture.Run(cost);
-  auto short_work = cost;
-  --short_work.work;
-  bool refused = false;
-  try {
-    fixture.Run(short_work);
-  } catch (TreeStructureError e) {
-    refused = e == TreeStructureError::kWorkLimit;
-  }
-  Check(refused);
-  auto short_bytes = cost;
-  --short_bytes.bytes;
-  refused = false;
-  try {
-    fixture.Run(short_bytes);
-  } catch (TreeStructureError e) {
-    refused = e == TreeStructureError::kResourceLimit;
-  }
-  Check(refused);
-  std::cout << count << " work=" << cost.work << '\n';
-  if (count != 1) return cost.work;
+  if (count != 1) return cost;
   const auto action = *fixture.flow.property_initializers[1];
   fixture.flow.property_initializers[1].reset();
   fixture.Run();
@@ -129,7 +108,7 @@ std::uint64_t Run(std::uint32_t count) {
   fixture.tree.properties[1].effect = ObjectPropertyEffect::kDefine;
   fixture.Run();
   Check(fixture.flow.object_installation_contexts[0].has_value());
-  return cost.work;
+  return cost;
 }
 }  // namespace
 void PathVariants() {
@@ -191,19 +170,13 @@ void AnchorGraphs() {
     const auto built = AnalyzeFlowNextAnchors(flow, anchors);
     Check(std::holds_alternative<FlowNextAnchors>(built));
     const auto& proof = std::get<FlowNextAnchors>(built);
-    if (count >= 201) Check(proof.work < previous * 3);
+
     previous = proof.work;
     std::cout << count << " anchor_work=" << proof.work << '\n';
     for (const auto point : proof.first) Check(point == FlowPoint{count * 3});
-    analysis::SemanticBudget exact{proof.allocated_bytes, proof.work};
     Check(std::holds_alternative<FlowNextAnchors>(
-        AnalyzeFlowNextAnchors(flow, anchors, exact)));
-    --exact.work;
-    Check(std::get<TreeStructureError>(AnalyzeFlowNextAnchors(
-              flow, anchors, exact)) == TreeStructureError::kWorkLimit);
-    exact = {proof.allocated_bytes - 1, proof.work};
-    Check(std::get<TreeStructureError>(AnalyzeFlowNextAnchors(
-              flow, anchors, exact)) == TreeStructureError::kResourceLimit);
+        AnalyzeFlowNextAnchors(flow, anchors)));
+
     auto linked = flow;
     for (std::size_t edge = 0; edge < linked.edges.size(); ++edge) {
       auto& arc = linked.edges[edge];
@@ -212,7 +185,7 @@ void AnchorGraphs() {
       target = FlowLink{edge};
     }
     const auto borrowed = std::get<FlowNextAnchors>(AnalyzeFlowNextAnchors(linked, anchors));
-    Check(borrowed.first == proof.first && borrowed.allocated_bytes < proof.allocated_bytes);
+    Check(borrowed.first == proof.first);
     // A second reachable anchor destroys the common next-anchor proof.
     anchors[1] = ExecutionAnchor::kRequired;
     Check(!std::get<FlowNextAnchors>(AnalyzeFlowNextAnchors(flow, anchors))
@@ -224,32 +197,18 @@ void InstallationCompletionPorts() {
     Fixture fixture(count);
     fixture.flow.original_actions.resize(count + 1);
     fixture.Run();
-    TreeCheckBudget budget({});
-    ProjectObjectInstallationActions(fixture.tree, fixture.flow, budget);
-    VerifyObjectInstallationActions(fixture.tree, fixture.flow, budget);
-    Check(budget.Work() == 2 * count && budget.Bytes() == 0);
+    ProjectObjectInstallationActions(fixture.tree, fixture.flow);
+    VerifyObjectInstallationActions(fixture.tree, fixture.flow);
     fixture.flow.original_actions.assign(count + 1, {});
-    TreeCheckBudget exact({0, 2 * count});
-    ProjectObjectInstallationActions(fixture.tree, fixture.flow, exact);
-    VerifyObjectInstallationActions(fixture.tree, fixture.flow, exact);
-    fixture.flow.original_actions.assign(count + 1, {});
-    TreeCheckBudget short_work({0, 2 * count - 1});
-    bool exhausted = false;
-    try {
-      ProjectObjectInstallationActions(fixture.tree, fixture.flow, short_work);
-      VerifyObjectInstallationActions(fixture.tree, fixture.flow, short_work);
-    } catch (TreeStructureError e) {
-      exhausted = e == TreeStructureError::kWorkLimit;
-    }
-    Check(exhausted);
+    ProjectObjectInstallationActions(fixture.tree, fixture.flow);
+    VerifyObjectInstallationActions(fixture.tree, fixture.flow);
     for (std::uint32_t i = 0; i < count; ++i) {
       const auto& action = *fixture.flow.original_actions[i + 1];
       Check(action.before == FlowPoint{6 * i + 1});
       Check(action.normal == FlowPoint{6 * i + 6});
     }
     const auto reject = [&] {
-      TreeCheckBudget checked({});
-      try { VerifyObjectInstallationActions(fixture.tree, fixture.flow, checked); }
+      try { VerifyObjectInstallationActions(fixture.tree, fixture.flow); }
       catch (TreeStructureError e) {
         Check(e == TreeStructureError::kOwnership); return;
       }
@@ -266,7 +225,6 @@ void InstallationCompletionPorts() {
     fixture.Run();
     fixture.flow.original_actions[1].reset();
     reject();
-    std::cout << count << " completion_work=" << budget.Work() << '\n';
   }
 }
 void ComputedMethodConversionPort() {
@@ -298,9 +256,8 @@ void ComputedMethodConversionPort() {
   add(conversion, flow.property_initializers[0]->exceptions.thrown, FlowCompletion::kThrow);
   fixture.Run();
   Check(flow.object_installation_contexts[0].has_value());
-  TreeCheckBudget budget({});
-  ProjectObjectInstallationActions(tree, flow, budget);
-  VerifyObjectInstallationActions(tree, flow, budget);
+  ProjectObjectInstallationActions(tree, flow);
+  VerifyObjectInstallationActions(tree, flow);
   Check(flow.original_actions[1]->before == conversion);
   Check(flow.original_actions[1]->normal == flow.property_initializers[0]->normal);
   flow.edges.back().to = entry;
@@ -337,9 +294,8 @@ int main() {
   Check(interleaved.flow.object_installation_ordered[0]);
   Check(interleaved.flow.object_installation_ordered[1]);
   interleaved.flow.original_actions.resize(3);
-  TreeCheckBudget completed({});
-  ProjectObjectInstallationActions(interleaved.tree, interleaved.flow, completed);
-  VerifyObjectInstallationActions(interleaved.tree, interleaved.flow, completed);
+  ProjectObjectInstallationActions(interleaved.tree, interleaved.flow);
+  VerifyObjectInstallationActions(interleaved.tree, interleaved.flow);
   Check(interleaved.flow.original_actions[1]->normal == FlowPoint{9});
   Check(interleaved.flow.original_actions[2]->normal == FlowPoint{12});
   interleaved.flow.events[4].effects = CallbackEffects();

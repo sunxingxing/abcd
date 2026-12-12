@@ -36,7 +36,6 @@ struct IndexedSendableLiteral {
   abc::SendableFields fields;
   std::vector<SendableFieldName> field_names; // Sorted unique string entities.
   // A malformed field description refuses its class, not unrelated records.
-  // Resource failures still belong to the file-index budget/process owner.
   std::optional<abc::SendableFieldFailure> field_failure;
   std::optional<std::uint32_t> field_failure_mask;
   [[nodiscard]] const std::u16string* FieldName(std::size_t ordinal) const {
@@ -62,7 +61,7 @@ class ClassMethodSites {
   [[nodiscard]] static std::variant<ClassMethodSites, ClassSiteFailure> Build(
       const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-      SemanticBudget budget = {}, const CreationSiteInstructions* instructions = nullptr);
+      const CreationSiteInstructions* instructions = nullptr);
   [[nodiscard]] ClassSiteRange Find(abc::EntityOffset method) const;
   [[nodiscard]] std::optional<ClassSiteId> FindOccurrence(abc::EntityOffset target,
       abc::EntityOffset creator, abc::CodeOffset pc, std::uint32_t property) const;
@@ -80,7 +79,6 @@ class ClassMethodSites {
   }
   [[nodiscard]] std::size_t OpenCreatorCount() const { return open_creators_.size(); }
   [[nodiscard]] std::size_t AllocatedBytes() const { return allocated_bytes_; }
-  [[nodiscard]] std::uint64_t Work() const { return work_; }
  private:
   ClassMethodSites() = default;
   std::vector<ClassMethodSite> sites_;
@@ -88,7 +86,6 @@ class ClassMethodSites {
   std::vector<abc::EntityOffset> sendable_creators_;
   std::vector<abc::EntityOffset> open_creators_;
   std::size_t allocated_bytes_ = 0;
-  std::uint64_t work_ = 0;
 };
 }  // namespace abcd::analysis
 #endif

@@ -17,10 +17,9 @@ struct FlowValueStates {
   // original state, so no optional tag or repeated binding is needed.
   std::vector<FlowPoint> canonical;
   std::vector<std::uint8_t> reachable;
-  std::size_t allocated_bytes=0,retained_bytes=0;
   std::uint64_t work=0;
 };
 [[nodiscard]] std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
-    const RecoveryFlow&,analysis::SemanticBudget = {}, FlowReachability* = nullptr);
+    const RecoveryFlow&, FlowReachability* = nullptr);
 }
 #endif

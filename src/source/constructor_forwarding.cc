@@ -14,29 +14,6 @@ namespace {
 using namespace analysis;
 using Error = DerivedProjectionError;
 void Require(bool ok, Error error) { if (!ok) throw error; }
-class Quota {
- public:
-  explicit Quota(SemanticBudget budget) : initial_(budget), remaining_(budget) {}
-  void Step(std::size_t count = 1) {
-    Require(count <= remaining_.work, Error::kWorkLimit); remaining_.work -= count;
-  }
-  void Admit(std::size_t count, std::size_t width = 1) {
-    Require(count <= remaining_.bytes / width, Error::kResourceLimit);
-    remaining_.bytes -= count * width;
-  }
-  template<class T> void Array(std::vector<T>& out, std::size_t count) {
-    Admit(count, sizeof(T)); out.resize(count);
-    Admit(out.capacity() - count, sizeof(T)); Step(count);
-  }
-  template<class T> void Reserve(std::vector<T>& out, std::size_t count) {
-    Admit(count, sizeof(T)); out.reserve(count); Admit(out.capacity() - count, sizeof(T));
-  }
-  SemanticBudget Remaining() const { return remaining_; }
-  std::size_t Bytes() const { return initial_.bytes - remaining_.bytes; }
-  std::uint64_t Work() const { return initial_.work - remaining_.work; }
- private:
-  SemanticBudget initial_, remaining_;
-};
 enum class EntryKind : std::uint8_t { kBottom, kRegister, kOther };
 struct FrameOrigin {
   EntryKind kind = EntryKind::kBottom;
@@ -65,14 +42,14 @@ bool Copy(const SemanticInstruction& instruction) {
 // no per-slot CFG walks.
 template <class Ssa, class Original, class Operands>
 std::vector<FrameOrigin> FrameOrigins(const Ssa& ssa, const Original& original, const Operands& operands,
-    const abc::FrameLayout& frame, Quota& quota) {
+    const abc::FrameLayout& frame) {
   const auto values = ssa.Values();
   struct Edge { SsaValueId source, target; };
-  std::vector<FrameOrigin> origins; quota.Array(origins, values.size());
+  std::vector<FrameOrigin> origins; origins.resize(values.size());
   Require(ssa.AllInputs().size() <= SIZE_MAX - values.size(), Error::kResourceLimit);
-  std::vector<Edge> edges; quota.Reserve(edges, values.size() + ssa.AllInputs().size());
+  std::vector<Edge> edges; edges.reserve(values.size() + ssa.AllInputs().size());
   for (std::size_t i = 0; i < values.size(); ++i) {
-    quota.Step(); const auto& value = values[i]; const SsaValueId target{static_cast<std::uint32_t>(i)};
+    const auto& value = values[i]; const SsaValueId target{static_cast<std::uint32_t>(i)};
     if (std::holds_alternative<MethodEntry>(value.origin)) {
       const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
       origins[i] = reg ? FrameOrigin{EntryKind::kRegister, *reg,
@@ -81,7 +58,6 @@ std::vector<FrameOrigin> FrameOrigins(const Ssa& ssa, const Original& original, 
     } else if (const auto* definition = std::get_if<InstructionValue>(&value.origin)) {
       const auto* instruction = original(definition->instruction);
       if (instruction && Copy(*instruction)) {
-        quota.Step(std::bit_width(ssa.AllReads().size()) + 1);
         const auto reads = operands(definition->instruction);
         Require(reads.size() == 1, Error::kOrigin);
         edges.push_back({reads.front().value, target});
@@ -89,27 +65,27 @@ std::vector<FrameOrigin> FrameOrigins(const Ssa& ssa, const Original& original, 
     }
   }
   for (const auto& incoming : ssa.AllInputs()) {
-    quota.Step(); edges.push_back({incoming.value, incoming.phi});
+    edges.push_back({incoming.value, incoming.phi});
   }
-  std::vector<std::size_t> offsets; quota.Array(offsets, values.size() + 1);
+  std::vector<std::size_t> offsets; offsets.resize(values.size() + 1);
   for (const auto& edge : edges) {
-    quota.Step(); Require(edge.source.value < values.size() && edge.target.value < values.size(), Error::kOrigin);
+    Require(edge.source.value < values.size() && edge.target.value < values.size(), Error::kOrigin);
     ++offsets[edge.source.value + 1];
   }
-  for (std::size_t i = 1; i < offsets.size(); ++i) { quota.Step(); offsets[i] += offsets[i - 1]; }
-  std::vector<std::size_t> cursor; quota.Array(cursor, values.size());
-  for (std::size_t i = 0; i < cursor.size(); ++i) { quota.Step(); cursor[i] = offsets[i]; }
-  std::vector<SsaValueId> targets; quota.Array(targets, edges.size());
-  for (const auto& edge : edges) { quota.Step(); targets[cursor[edge.source.value]++] = edge.target; }
+  for (std::size_t i = 1; i < offsets.size(); ++i) { offsets[i] += offsets[i - 1]; }
+  std::vector<std::size_t> cursor; cursor.resize(values.size());
+  for (std::size_t i = 0; i < cursor.size(); ++i) { cursor[i] = offsets[i]; }
+  std::vector<SsaValueId> targets; targets.resize(edges.size());
+  for (const auto& edge : edges) { targets[cursor[edge.source.value]++] = edge.target; }
   constexpr std::size_t kTransitions = 4; // Two identity and two observation-bit transitions.
   Require(values.size() <= SIZE_MAX / kTransitions, Error::kResourceLimit);
-  std::vector<SsaValueId> pending; quota.Reserve(pending, values.size() * kTransitions);
+  std::vector<SsaValueId> pending; pending.reserve(values.size() * kTransitions);
   for (std::size_t i = 0; i < values.size(); ++i)
     if (origins[i].kind != EntryKind::kBottom) pending.push_back({static_cast<std::uint32_t>(i)});
   for (std::size_t head = 0; head < pending.size(); ++head) {
-    const auto source = pending[head]; quota.Step();
+    const auto source = pending[head];
     for (auto edge = offsets[source.value]; edge < offsets[source.value + 1]; ++edge) {
-      quota.Step(); const auto target = targets[edge];
+      const auto target = targets[edge];
       const auto joined = Join(origins[target.value], origins[source.value]);
       if (joined == origins[target.value]) continue;
       origins[target.value] = joined;
@@ -132,25 +108,25 @@ void CheckFrameOperation(const SemanticOperation& operation) {
 }
 template <class Ssa, class Original, class Operands>
 std::vector<bool> FrameWrites(const Ssa& ssa, const Original& original, const Operands& operands,
-    std::size_t sites, const abc::FrameLayout& frame, Quota& quota) {
-  const auto entries = FrameOrigins(ssa, original, operands, frame, quota);
+    std::size_t sites, const abc::FrameLayout& frame) {
+  const auto entries = FrameOrigins(ssa, original, operands, frame);
   const auto parameter = [&](abc::RegisterId slot) {
     return slot.value >= frame.first_parameter.value && slot.value - frame.first_parameter.value < frame.parameters;
   };
   // Only copies may transport frame entries without observing them. A later
   // non-copy use, including a cell store/capture, is checked at its own read.
   for (const auto& read : ssa.AllReads()) {
-    quota.Step(); Require(read.value.value < entries.size(), Error::kOrigin);
+    Require(read.value.value < entries.size(), Error::kOrigin);
     const auto origin = entries[read.value.value];
     const auto* instruction = original(read.instruction);
     if (instruction && Copy(*instruction)) continue;
     Require(!origin.new_target, Error::kForwardingNewTarget);
     Require(!origin.parameter, Error::kForwardingParameters);
   }
-  std::vector<bool> changed; quota.Array(changed, sites);
+  std::vector<bool> changed; changed.resize(sites);
   const auto registers = ssa.Values();
   for (std::size_t i = 0; i < registers.size(); ++i) {
-    quota.Step(); const auto* definition = std::get_if<InstructionValue>(&registers[i].origin);
+    const auto* definition = std::get_if<InstructionValue>(&registers[i].origin);
     const auto* slot = std::get_if<abc::RegisterId>(&registers[i].slot);
     if (!definition || !slot || (!parameter(*slot) && *slot != *frame.new_target)) continue;
     Require(definition->instruction.value < changed.size(), Error::kOrigin);
@@ -170,13 +146,12 @@ ForwardState Join(ForwardState a, ForwardState b) {
 std::variant<InvocationFrameWrites, DerivedProjectionError> InspectInvocationFrame(
     const ExceptionFlow& flow, const ExceptionSsa& ssa,
     std::span<const std::optional<ExceptionNodeId>> before, const ValueProgram& graph,
-    const FunctionContext& owner, SemanticBudget budget) {
+    const FunctionContext& owner) {
   try {
-    Quota quota(budget);
     CheckFrame(graph, owner);
     Require(flow.frame == owner.Frame() && before.size() == flow.instructions.size(), Error::kForwardingFrame);
     for (const auto& instruction : flow.instructions) {
-      quota.Step(); CheckFrameOperation(instruction.operation);
+      CheckFrameOperation(instruction.operation);
     }
     const auto original = [&](InstructionId phase) -> const SemanticInstruction* {
       Require(phase.value < flow.nodes.size(), Error::kOrigin);
@@ -192,18 +167,17 @@ std::variant<InvocationFrameWrites, DerivedProjectionError> InspectInvocationFra
           flow.nodes[entry->value].instruction == node.instruction, Error::kOrigin);
       return ssa.Reads(*entry);
     };
-    auto changes = FrameWrites(ssa, original, operands, flow.nodes.size(), owner.Frame(), quota);
-    return InvocationFrameWrites{std::move(changes), quota.Bytes(), quota.Work()};
+    auto changes = FrameWrites(ssa, original, operands, flow.nodes.size(), owner.Frame());
+    return InvocationFrameWrites{std::move(changes), {}, {}};
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 
 std::variant<ConstructorForwardingProof, DerivedProjectionError> ProveConstructorForwarding(
-    const FileFunction& function, const FunctionContext& owner, SemanticBudget budget,
+    const FileFunction& function, const FunctionContext& owner,
     std::span<const CapturePreservation> preserved) {
   try {
-    Quota quota(budget); quota.Admit(sizeof(ConstructorForwardingProof));
     const auto& graph = function.values.graph;
     const auto& input = function.input.Input();
     const auto& frame = function.frame;
@@ -218,12 +192,12 @@ std::variant<ConstructorForwardingProof, DerivedProjectionError> ProveConstructo
     ConstructorForwardingProof proof{owner.Identity(), owner.Target(), frame, graph.revision, graph.cfg_revision};
     std::size_t count = 0;
     for (const auto& instruction : input.instructions) {
-      quota.Step(); count += std::holds_alternative<SuperForward>(instruction.operation);
+      count += std::holds_alternative<SuperForward>(instruction.operation);
       CheckFrameOperation(instruction.operation);
     }
-    Require(count != 0, Error::kForwardingMissing); quota.Reserve(proof.calls, count);
+    Require(count != 0, Error::kForwardingMissing); proof.calls.reserve(count);
     for (std::size_t i = 0; i < input.instructions.size(); ++i) {
-      quota.Step(); if (!std::holds_alternative<SuperForward>(input.instructions[i].operation)) continue;
+      if (!std::holds_alternative<SuperForward>(input.instructions[i].operation)) continue;
       const auto id = graph.input.sites[i]; Require(id && id->value < graph.ops.size(), Error::kOrigin);
       const auto& op = graph.ops[id->value];
       const auto* call = std::get_if<ValueSuperCall>(&op.operation);
@@ -239,7 +213,7 @@ std::variant<ConstructorForwardingProof, DerivedProjectionError> ProveConstructo
     }
     std::size_t live_calls = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      quota.Step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive || !std::holds_alternative<ValueSuperCall>(op.operation)) continue;
       Require(op.origin.value < graph.origins.size(), Error::kOrigin);
       const auto site = graph.origins[op.origin.value].site.value;
@@ -248,9 +222,9 @@ std::variant<ConstructorForwardingProof, DerivedProjectionError> ProveConstructo
       ++live_calls;
     }
     Require(live_calls == proof.calls.size(), Error::kCoverage);
-    auto built = BuildDerivedValueStates(function, proof.calls.front(), preserved, quota.Remaining());
+    auto built = BuildDerivedValueStates(function, proof.calls.front(), preserved);
     if (const auto* error = std::get_if<Error>(&built)) throw *error;
-    const auto& states = std::get<DerivedValueStates>(built); quota.Admit(states.allocated_bytes); quota.Step(states.work);
+    const auto& states = std::get<DerivedValueStates>(built);
     const auto state = [&](const ValueOperand& operand) {
       if (const auto* id = std::get_if<ValueId>(&operand)) {
         Require(id->value < states.values.size(), Error::kOperand); return states.values[id->value];
@@ -259,7 +233,7 @@ std::variant<ConstructorForwardingProof, DerivedProjectionError> ProveConstructo
       return value && *value == SpecialValue::kUndefined ? DerivedValueState::kUndefined : DerivedValueState::kOther;
     };
     for (const auto id : proof.calls) {
-      quota.Step(); const auto& use = graph.uses[graph.ops[id.value].first_use.value];
+      const auto& use = graph.uses[graph.ops[id.value].first_use.value];
       Require(use.life == ValueLife::kLive && use.owner == decltype(use.owner){id} &&
           use.role == OperandRole::kConstructor && use.purpose == ReadPurpose::kProtocol &&
           state(use.operand) == DerivedValueState::kConstructor, Error::kOperand);
@@ -269,23 +243,23 @@ std::variant<ConstructorForwardingProof, DerivedProjectionError> ProveConstructo
       return &input.instructions[site.value];
     };
     const auto operands = [&](InstructionId site) { return input.ssa.Reads(site); };
-    const auto changed = FrameWrites(input.ssa, original, operands, input.instructions.size(), frame, quota);
+    const auto changed = FrameWrites(input.ssa, original, operands, input.instructions.size(), frame);
     const auto blocks = input.flow.blocks.size(); Require(blocks != 0, Error::kOrigin);
-    std::vector<ForwardState> incoming; quota.Array(incoming, blocks);
-    std::vector<std::uint8_t> dirty, queued; quota.Array(dirty, blocks); quota.Array(queued, blocks);
+    std::vector<ForwardState> incoming; incoming.resize(blocks);
+    std::vector<std::uint8_t> dirty, queued; dirty.resize(blocks); queued.resize(blocks);
     // Each input can grow from bottom to a concrete state to mixed, and the
     // frame-change bit grows once. Reserve a bounded append-only work queue.
     constexpr std::size_t kBlockTransitions = 3;
     Require(blocks <= SIZE_MAX / kBlockTransitions, Error::kResourceLimit);
-    std::vector<std::size_t> pending; quota.Reserve(pending, blocks * kBlockTransitions);
+    std::vector<std::size_t> pending; pending.reserve(blocks * kBlockTransitions);
     incoming[0] = ForwardState::kBefore; pending.push_back(0); queued[0] = 1;
     for (std::size_t head = 0; head < pending.size(); ++head) {
-      const auto b = pending[head]; queued[b] = 0; quota.Step(); const auto& block = input.flow.blocks[b];
+      const auto b = pending[head]; queued[b] = 0; const auto& block = input.flow.blocks[b];
       auto paths = incoming[b]; bool modified = dirty[b];
       const auto end = std::size_t(block.first_instruction) + block.instruction_count;
       Require(end <= input.instructions.size(), Error::kOrigin);
       for (std::size_t i = block.first_instruction; i < end; ++i) {
-        quota.Step(); const auto& original = input.instructions[i]; const auto mapped = graph.input.sites[i];
+        const auto& original = input.instructions[i]; const auto mapped = graph.input.sites[i];
         Require(!mapped || mapped->value < graph.ops.size(), Error::kOrigin);
         const auto* op = mapped ? &graph.ops[mapped->value] : nullptr;
         if (std::holds_alternative<SuperForward>(original.operation)) {
@@ -311,7 +285,7 @@ std::variant<ConstructorForwardingProof, DerivedProjectionError> ProveConstructo
       Require(block.successor_count || block.transfer == abc::ControlTransfer::kReturn ||
           block.transfer == abc::ControlTransfer::kThrow, Error::kForwardingReturn);
       for (std::size_t e = 0; e < block.successor_count; ++e) {
-        quota.Step(); const auto edge = block.successors[e];
+        const auto edge = block.successors[e];
         Require(edge.target.value < blocks && (edge.kind == FlowEdgeKind::kTaken || edge.kind == FlowEdgeKind::kFallthrough), Error::kProtocol);
         const auto next = edge.target.value; const auto joined = Join(incoming[next], paths);
         if (joined == incoming[next] && (!modified || dirty[next])) continue;
@@ -322,17 +296,16 @@ std::variant<ConstructorForwardingProof, DerivedProjectionError> ProveConstructo
         }
       }
     }
-    proof.allocated_bytes = quota.Bytes(); proof.work = quota.Work(); return proof;
+    return proof;
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 std::optional<DerivedProjectionError> VerifyConstructorForwarding(
-    const FileFunction& function, const FunctionContext& owner, const ConstructorForwardingProof& proof,
-    SemanticBudget budget, std::span<const CapturePreservation> preserved) {
+    const FileFunction& function, const FunctionContext& owner, const ConstructorForwardingProof& proof, std::span<const CapturePreservation> preserved) {
   if (proof.revision != function.values.graph.revision || proof.cfg_revision != function.values.graph.cfg_revision)
     return Error::kRevision;
-  const auto checked = ProveConstructorForwarding(function, owner, budget, preserved);
+  const auto checked = ProveConstructorForwarding(function, owner, preserved);
   if (const auto* error = std::get_if<Error>(&checked)) return *error;
   const auto& expected = std::get<ConstructorForwardingProof>(checked);
   if (proof.identity != expected.identity || proof.method != expected.method || proof.frame != expected.frame ||

@@ -46,23 +46,22 @@ void Run(abc::ProfileId profile, bool early_store, bool hole_store = false, bool
   body.tries.push_back(region); body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 4, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  const auto locals = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env, {}, {}, ClosureWrites::kLanguage));
+  const auto locals = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env, {}, ClosureWrites::kLanguage));
   const auto unknown = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env));
   std::vector<CapturePreservation> preserved;
   for (const auto& instruction : flow.instructions)
     if (std::holds_alternative<FunctionCreation>(instruction.operation)) preserved.push_back({instruction.pc});
-  const auto read_only = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env, {}, preserved));
+  const auto read_only = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env, preserved));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i)
     if (std::holds_alternative<MethodEntry>(ssa.Values()[i].origin) &&
         std::holds_alternative<abc::RegisterId>(ssa.Values()[i].slot))
       entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage, locals.loads));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, locals.loads));
   const auto proof = VerifyExceptionInputs(flow, ssa, env, values);
   if (hole_store) {
     // A Language closure-write premise cannot legalize the parent's own hole
@@ -138,15 +137,9 @@ void Run(abc::ProfileId profile, bool early_store, bool hole_store = false, bool
     auto wrong_parent = parent; wrong_parent.allocations = allocations;
     test::Check(std::get<CaptureCellFailure>(VerifyCaptureTargets(wrong_parent, {child_input, child_values},
         node.instruction, binding, cells)) == CaptureCellError::kCell);
-    SemanticBudget cell_budget; cell_budget.work = cells.work;
+
     test::Check(std::holds_alternative<CaptureCells>(BindCaptureTargets(parent, {child_input, child_values},
-        node.instruction, binding, source_plan, cell_budget)));
-    --cell_budget.work;
-    test::Check(std::get<CaptureCellFailure>(BindCaptureTargets(parent, {child_input, child_values},
-        node.instruction, binding, source_plan, cell_budget)) == CaptureCellError::kWorkLimit);
-    cell_budget = {}; cell_budget.bytes = 0;
-    test::Check(std::get<CaptureCellFailure>(BindCaptureTargets(parent, {child_input, child_values},
-        node.instruction, binding, source_plan, cell_budget)) == CaptureCellError::kResourceLimit);
+        node.instruction, binding, source_plan)));
     if (profile == abc::ProfileId::kDynamic1301 && early_store && !prior_environment && creations == 1) {
       // Many original reads AND writes alias one mutable cell. The verifier
       // must cover every occurrence, not accept only the first matching use.
@@ -192,15 +185,13 @@ void Run(abc::ProfileId profile, bool early_store, bool hole_store = false, bool
     auto forged = std::get<CapturePlan>(built);
     std::get<LocalCell>(forged.bindings[0].cell).slot.value = 1;
     test::Check(std::get<CaptureFailure>(VerifyCapturePlan(scopes, node.instruction, binding, {&use, 1}, forged)) == CaptureError::kBinding);
-    SemanticBudget empty; empty.bytes = 0;
-    test::Check(std::get<CaptureFailure>(BuildCapturePlan(scopes, node.instruction, binding, {&use, 1}, empty)) == CaptureError::kResourceLimit);
+
     for (const std::size_t count : {200, 201, 4096}) {
       const std::vector<CaptureUse> uses(count, use);
       const auto many = std::get<CapturePlan>(BuildCapturePlan(scopes, node.instruction, binding, uses));
-      SemanticBudget budget; budget.work = many.work;
-      test::Check(std::holds_alternative<CapturePlan>(BuildCapturePlan(scopes, node.instruction, binding, uses, budget)));
-      --budget.work;
-      test::Check(std::get<CaptureFailure>(BuildCapturePlan(scopes, node.instruction, binding, uses, budget)) == CaptureError::kWorkLimit);
+
+      test::Check(std::holds_alternative<CapturePlan>(BuildCapturePlan(scopes, node.instruction, binding, uses)));
+
     }
   }
   test::Check(creations == 2);

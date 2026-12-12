@@ -23,6 +23,6 @@ enum class ValueHeritageError : std::uint8_t { kInput, kDomain, kResourceLimit, 
 // Unknown language values retain their actual input and possible runtime throw.
 // This does not authorize deleting protocol uses or emitting unchecked bodies.
 [[nodiscard]] std::variant<ValueHeritages, ValueHeritageError> AnalyzeValueHeritage(
-    const ValueProgram&, SemanticBudget = {});
+    const ValueProgram&);
 }
 #endif

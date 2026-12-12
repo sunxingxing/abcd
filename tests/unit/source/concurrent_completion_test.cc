@@ -45,9 +45,5 @@ int main(){
    auto g=Graph(std::span(bytes));
    auto p=std::get<ConcurrentCompletion>(BuildConcurrentCompletion(g));
    Check(p.returns.size()==1&&g.ops.size()>=n);
-   Check(p.work<200ull*(g.ops.size()+g.values.size()+g.uses.size()+g.blocks.size()));
-   Check(std::holds_alternative<ConcurrentCompletion>(BuildConcurrentCompletion(g,{p.allocated_bytes,p.work})));
-   Check(std::get<ConcurrentFailure>(BuildConcurrentCompletion(g,{p.allocated_bytes-1,p.work})).kind==ConcurrentError::kResourceLimit);
-   Check(std::get<ConcurrentFailure>(BuildConcurrentCompletion(g,{p.allocated_bytes,p.work-1})).kind==ConcurrentError::kWorkLimit);
  }
 }

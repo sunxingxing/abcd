@@ -9,16 +9,16 @@
 #include <bit>
 namespace abcd::source {
 using namespace analysis;
-SelectionCorridors::SelectionCorridors(const ValueProgram& graph,TreeCheckBudget& budget) {
-    budget.Array(previous, graph.blocks.size());
-    budget.Array(corridor, graph.blocks.size()); budget.Array(position, graph.blocks.size());
-    budget.Array(tails, graph.blocks.size());
+SelectionCorridors::SelectionCorridors(const ValueProgram& graph) {
+    previous.resize(graph.blocks.size());
+    corridor.resize(graph.blocks.size()); position.resize(graph.blocks.size());
+    tails.resize(graph.blocks.size());
     std::vector<std::size_t> incoming;
     std::vector<std::optional<WorkBlockId>> next;
     std::vector<std::uint8_t> predecessors, visited;
-    budget.Array(incoming, graph.blocks.size()); budget.Array(next, graph.blocks.size());
-    budget.Array(predecessors, graph.blocks.size()); budget.Array(visited, graph.blocks.size());
-    for (const auto& edge : graph.edges) { budget.Step(); ++incoming[edge.target.value]; }
+    incoming.resize(graph.blocks.size()); next.resize(graph.blocks.size());
+    predecessors.resize(graph.blocks.size()); visited.resize(graph.blocks.size());
+    for (const auto& edge : graph.edges) { ++incoming[edge.target.value]; }
     // The normal importer places MethodEntry at block zero, with no stored
     // edge for that path. A sole backedge cannot connect across iterations.
     if (graph.phases.empty() && !incoming.empty()) ++incoming.front();
@@ -26,7 +26,7 @@ SelectionCorridors::SelectionCorridors(const ValueProgram& graph,TreeCheckBudget
     // counts along a linear corridor. Edge polarity and physical block order
     // do not define it. Resume/exception transfers and unentered cycles stay out.
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-      budget.Step(); const auto& block = graph.blocks[b];
+      const auto& block = graph.blocks[b];
       if (block.edge_count != 1) continue;
       const auto& edge = graph.edges[block.first_edge.value];
       if ((edge.kind != FlowEdgeKind::kTaken && edge.kind != FlowEdgeKind::kFallthrough) ||
@@ -34,11 +34,11 @@ SelectionCorridors::SelectionCorridors(const ValueProgram& graph,TreeCheckBudget
       next[b] = edge.target; predecessors[edge.target.value] = 1;
     }
     for (std::size_t root = 0; root < graph.blocks.size(); ++root) {
-      budget.Step(); if (predecessors[root]) continue;
+      if (predecessors[root]) continue;
       auto block = WorkBlockId{static_cast<std::uint32_t>(root)};
       std::size_t rank = 0;
       for (;;) {
-        budget.Step(); RequireTree(!visited[block.value],TreeStructureError::kOwnership); visited[block.value] = 1;
+        RequireTree(!visited[block.value],TreeStructureError::kOwnership); visited[block.value] = 1;
         corridor[block.value] = WorkBlockId{static_cast<std::uint32_t>(root)}; position[block.value] = rank++;
         if (!next[block.value]) break;
         const auto following = *next[block.value];
@@ -53,15 +53,14 @@ bool SelectionCorridors::Follows(WorkBlockId start,WorkBlockId end) const {
 }
 
 SelectionConsumer FindSelectionConsumer(const ValueProgram& graph, const SelectionRegion& region,
-    TreeCheckBudget& budget, const SelectionRegion* logical_left, const SelectionCorridors* corridors,
+    const SelectionRegion* logical_left, const SelectionCorridors* corridors,
     const EvaluationPlan* evaluation, const ReferenceArguments* references) {
   SelectionConsumer result;
   const auto* projection = logical_left && logical_left->logical ? &*logical_left->logical : nullptr;
   std::vector<analysis::OpId> predicates;
   if (projection) {
-    budget.Array(predicates, projection->truths.size());
+    predicates.resize(projection->truths.size());
     std::copy(projection->truths.begin(), projection->truths.end(), predicates.begin());
-    budget.Step(predicates.size() * std::bit_width(predicates.size()));
     std::sort(predicates.begin(), predicates.end());
   }
   const auto refuse = [&](SelectionExitReason reason, UseId witness) {
@@ -72,7 +71,7 @@ SelectionConsumer FindSelectionConsumer(const ValueProgram& graph, const Selecti
     return result;
   };
   for (auto use = graph.values[region.merged.value].first_use; use; use = graph.uses[use->value].next) {
-    budget.Step(); const auto& occurrence = graph.uses[use->value];
+    const auto& occurrence = graph.uses[use->value];
     // A projected assignment result is produced by the write. Only the
     // write's stored operand observes the RHS selection in source.
     if (occurrence.life != ValueLife::kLive ||
@@ -89,7 +88,6 @@ SelectionConsumer FindSelectionConsumer(const ValueProgram& graph, const Selecti
     if (projection) {
       // The truth projection proves these original observations are pure tests
       // of the same retained value; every other observation still refuses.
-      budget.Step(std::bit_width(predicates.size()));
       if (!std::binary_search(predicates.begin(), predicates.end(), *owner)) return refuse(SelectionExitReason::kProtocolRole, *use);
       if (*use == projection->input) result.use = use;
       continue;

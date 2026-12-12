@@ -15,7 +15,6 @@ void Need(bool ok, E kind = E::kControl) {
 struct Discovery {
   const ValueProgram& g;
   const ParameterPlan& p;
-  TreeCheckBudget q;
   const CellPlan* cells;
   std::vector<std::uint32_t> pred, arm_generation;
   std::vector<std::uint8_t> seen;
@@ -38,12 +37,10 @@ struct Discovery {
     auto header = entry;
     const ValueOp* branch = nullptr;
     while (true) {
-      q.Step();
       if (header.value >= g.blocks.size() || seen[header.value]) return {};
       seen[header.value] = 1;
       const auto& block = g.blocks[header.value];
       for (std::uint32_t n = 0; n < block.op_count; ++n) {
-        q.Step();
         const OpId id{block.first_op.value + n};
         if ((header.value == 0 && id.value < prefix_end) ||
             (cells && entry.value == 0 && ParameterEnvironmentOperation(g, id, p.formals.size()))) continue;
@@ -134,7 +131,6 @@ struct Discovery {
     std::optional<EdgeId> merge;
     std::optional<OpId> last_result, commit;
     while (at != join) {
-      q.Step();
       if (at.value >= g.blocks.size() || seen[at.value] || pred[at.value] != 1)
         return {};
       seen[at.value] = 1;
@@ -142,7 +138,6 @@ struct Discovery {
       const auto& current = g.blocks[at.value];
       if (current.edge_count != 1) return {};
       for (std::uint32_t n = 0; n < current.op_count; ++n) {
-        q.Step();
         const auto id = OpId{current.first_op.value + n};
         const auto& op = g.ops[id.value];
         if (op.life == ValueLife::kLive && op.result) last_result = id;
@@ -164,7 +159,6 @@ struct Discovery {
     std::optional<ValueId> merged;
     std::optional<UseId> fallback;
     for (auto at = phi_heads[present.value]; at; at = phi_next[at->value]) {
-      q.Step();
       const auto& use = g.uses[at->value];
       const auto* owner = std::get_if<ValueId>(&use.owner);
       const auto* input = std::get_if<ValueId>(&use.operand);
@@ -174,7 +168,6 @@ struct Discovery {
     }
     if (merged)
       for (auto at = phi_heads[merge->value]; at; at = phi_next[at->value]) {
-        q.Step();
         const auto& use = g.uses[at->value];
         const auto* owner = std::get_if<ValueId>(&use.owner);
         if (owner && *owner == *merged) {
@@ -222,13 +215,12 @@ struct Discovery {
          E::kRevision);
     Need(!cells || (cells->revision == g.revision && cells->cfg_revision == g.cfg_revision &&
                     cells->operations.size() == g.ops.size()), E::kRevision);
-    q.Array(pred, g.blocks.size());
-    q.Array(seen, g.blocks.size());
-    q.Array(arm_generation, g.blocks.size());
-    q.Array(phi_heads, g.edges.size());
-    q.Array(phi_next, g.uses.size());
+    pred.resize(g.blocks.size());
+    seen.resize(g.blocks.size());
+    arm_generation.resize(g.blocks.size());
+    phi_heads.resize(g.edges.size());
+    phi_next.resize(g.uses.size());
     for (std::uint32_t i = 0; i < g.uses.size(); ++i) {
-      q.Step();
       const auto& u = g.uses[i];
       const auto* edge =
           u.incoming ? std::get_if<EdgeId>(&*u.incoming) : nullptr;
@@ -240,7 +232,6 @@ struct Discovery {
       }
     }
     for (const auto& e : g.edges) {
-      q.Step();
       Need(e.target.value < pred.size());
       ++pred[e.target.value];
     }
@@ -248,12 +239,8 @@ struct Discovery {
     out.revision = g.revision;
     out.cfg_revision = g.cfg_revision;
     if (length >= p.formals.size() || g.blocks.empty()) return out;
-    q.Admit(p.formals.size() - length, sizeof(DefaultCandidate));
     out.values.reserve(p.formals.size() - length);
-    q.Admit(out.values.capacity() - (p.formals.size() - length),
-            sizeof(DefaultCandidate));
     prefix_end = ParameterEnvironmentPrefixEnd(g, length);
-    q.Step(prefix_end - g.blocks[0].first_op.value);
     WorkBlockId at{0};
     std::uint32_t next = length;
     while (true) {
@@ -265,18 +252,15 @@ struct Discovery {
       next = candidate->parameter + 1;
       at = candidate->join;
     }
-    out.allocated_bytes = q.Bytes();
-    out.work = q.Work();
     return out;
   }
 };
 }  // namespace
 std::variant<DefaultCandidates, DefaultCandidateError>
 FindParameterExpressionCandidates(const analysis::ValueProgram& g,
-                                  const ParameterPlan& p, std::uint32_t length,
-                                  analysis::SemanticBudget b, const CellPlan* cells) {
+                                  const ParameterPlan& p, std::uint32_t length, const CellPlan* cells) {
   try {
-    return Discovery{g, p, TreeCheckBudget{b}, cells}.Run(length);
+    return Discovery{g, p, cells}.Run(length);
   } catch (ParameterExpressionFailure e) {
     return e.kind == E::kRevision ? DefaultCandidateError::kRevision
                                   : DefaultCandidateError::kInvalidGraph;
@@ -318,33 +302,25 @@ std::uint32_t ParameterEnvironmentPrefixEnd(const ValueProgram& g, std::uint32_t
 }
 std::variant<ParameterRegions, ParameterExpressionFailure>
 DeriveParameterRegions(const ValueProgram& g,
-                       std::span<const DefaultCandidate> defaults,
-                       SemanticBudget b) {
+                       std::span<const DefaultCandidate> defaults) {
   try {
-    TreeCheckBudget q(b);
     std::vector<std::uint32_t> pred;
     std::vector<std::uint8_t> seen;
-    q.Array(pred, g.blocks.size());
-    q.Array(seen, g.blocks.size());
+    pred.resize(g.blocks.size());
+    seen.resize(g.blocks.size());
     for (const auto& e : g.edges) {
-      q.Step();
       Need(e.target.value < pred.size());
       ++pred[e.target.value];
     }
     ParameterRegions result;
-    q.Admit(g.blocks.size(), sizeof(ParameterRegionBlock));
     result.blocks.reserve(g.blocks.size());
-    q.Admit(result.blocks.capacity() - g.blocks.size(),
-            sizeof(ParameterRegionBlock));
     WorkBlockId expected{0};
     for (std::uint32_t i = 0; i < defaults.size(); ++i) {
-      q.Step();
       const auto& d = defaults[i];
       auto at = d.prologue.value_or(d.header);
       Need(at == expected);
       bool first = true;
       while (true) {
-        q.Step();
         Need(at.value < g.blocks.size() && !seen[at.value] &&
              pred[at.value] == (first ? (i ? 2U : 0U) : 1U));
         seen[at.value] = 1;
@@ -367,7 +343,6 @@ DeriveParameterRegions(const ValueProgram& g,
       at = d.arm;
       std::optional<EdgeId> last;
       while (at != d.join) {
-        q.Step();
         Need(at.value < g.blocks.size() && !seen[at.value] &&
              pred[at.value] == 1);
         seen[at.value] = 1;
@@ -381,8 +356,6 @@ DeriveParameterRegions(const ValueProgram& g,
            pred[d.join.value] == 2);
       expected = d.join;
     }
-    result.allocated_bytes = q.Bytes();
-    result.work = q.Work();
     return result;
   } catch (ParameterExpressionFailure e) {
     return e;

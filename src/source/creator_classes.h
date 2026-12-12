@@ -64,32 +64,31 @@ struct CreatorClassCost {
   std::uint64_t work;
 };
 [[nodiscard]] std::variant<CreatorClasses, CreatorClassFailure> DiscoverCreatorClasses(
-    const CreatorClassInput&, analysis::SemanticBudget = {});
+    const CreatorClassInput&);
 // Re-resolves original pool identities and checks complete occurrence coverage.
 // Discovery is not capture/declaration/barrier fulfilment or printing permission.
 [[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClasses(
-    const CreatorClassInput&, const CreatorClasses&, analysis::SemanticBudget = {});
+    const CreatorClassInput&, const CreatorClasses&);
 [[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
     const CreatorClassInput&, CreatorClasses&, const GlobalScope*, FunctionOwnerId,
-    RecoveryMode, analysis::SemanticBudget = {},
+    RecoveryMode,
     ClassRootBinding root_binding = ClassRootBinding::kBind,
     FamilyModuleInput modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject,
     StaticFieldInput static_fields = StaticFieldInput::kAutomatic);
 [[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
     const CreatorClassInput&, CreatorClasses&, const GlobalScope*, FunctionOwnerId,
-    const CaptureTree*, RecoveryMode, analysis::SemanticBudget = {});
+    const CaptureTree*, RecoveryMode);
 [[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClassOwners(
-    const CreatorClasses&, FunctionOwnerId, analysis::SemanticBudget = {});
+    const CreatorClasses&, FunctionOwnerId);
 [[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> CollectCreatorClassDemands(
     const CreatorClassInput&, const CreatorClasses&, FamilyId,
-    std::vector<FamilyCellDemand>&, analysis::SemanticBudget = {});
+    std::vector<FamilyCellDemand>&);
 [[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure>
 BindCreatorClasses(const corpus::AbcFile&, const abc::Header&,
                    const abc::MetadataIndex&, const abc::MethodLookup&,
-                   ClassCreator, const CaptureStorage*, CreatorClasses&,
-                   analysis::SemanticBudget = {});
+                   ClassCreator, const CaptureStorage*, CreatorClasses&);
 [[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> VerifyFinishedClassOwners(
-    const CreatorClasses&, FunctionOwnerId, analysis::SemanticBudget = {});
+    const CreatorClasses&, FunctionOwnerId);
 // Allocation-free validation used at preparation and final construction.
 [[nodiscard]] bool ValidClassOwnerRange(ClassOwnerRange range, std::uint64_t expected);
 }

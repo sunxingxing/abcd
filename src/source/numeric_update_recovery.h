@@ -6,9 +6,8 @@
 namespace abcd::source {
 struct FunctionTree;
 struct RecoveryFlow;
-class TreeCheckBudget;
 // Every current read of a paired update's new-value scratch must follow its
 // successful writeback, on all completion paths, including catches/cleanup.
-void VerifyNumericUpdateRecovery(const FunctionTree&, const RecoveryFlow&, TreeCheckBudget&);
+void VerifyNumericUpdateRecovery(const FunctionTree&, const RecoveryFlow&);
 }
 #endif

@@ -36,7 +36,6 @@ struct StatementProgram {
   std::vector<std::optional<StmtId>> label_exits;
   std::vector<ScopeId> bound_scopes;
 };
-[[nodiscard]] StatementProgram BuildStatementProgram(const FunctionTree&, TreeCheckBudget&,
-    StatementProgramMode = StatementProgramMode::kStructuredTransfers);
+[[nodiscard]] StatementProgram BuildStatementProgram(const FunctionTree&, StatementProgramMode = StatementProgramMode::kStructuredTransfers);
 }
 #endif

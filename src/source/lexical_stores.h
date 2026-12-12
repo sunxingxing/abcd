@@ -38,7 +38,6 @@ struct LexicalStores {
 // a stored instance initializer becomes native field definitions.
 [[nodiscard]] std::variant<LexicalStores, LexicalStoreFailure> VerifyLexicalStores(
     LexicalStoreInput input, const analysis::ValueProgram& graph, const CellPlan* cells,
-    CaptureTree target, std::span<const std::uint8_t> signature = {},
-    analysis::SemanticBudget budget = {}, std::span<const analysis::OpId> consumed = {});
+    CaptureTree target, std::span<const std::uint8_t> signature = {}, std::span<const analysis::OpId> consumed = {});
 }  // namespace abcd::source
 #endif

@@ -13,9 +13,6 @@ struct CaptureUse {
   std::uint64_t sites = 0;
 };
 enum class CaptureSummaryError { kResourceLimit };
-struct CaptureSummaryBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
 
 // One validated method's captured lexical accesses, sorted by depth then slot.
 // Local bindings are excluded. Deduplication shares analysis requirements, NOT
@@ -26,8 +23,7 @@ class CaptureSummary {
   CaptureSummary(CaptureSummary&&) noexcept = default;
   CaptureSummary& operator=(CaptureSummary&&) noexcept = default;
   [[nodiscard]] static std::variant<CaptureSummary, CaptureSummaryError> Build(
-      std::span<const BoundLexicalSite> bindings,
-      CaptureSummaryBudget budget = {});
+      std::span<const BoundLexicalSite> bindings);
   [[nodiscard]] std::span<const CaptureUse> Uses() const {
     return {uses_.get(), uses_ ? size_ : 0};
   }
@@ -37,14 +33,12 @@ class CaptureSummary {
     return Uses().size() * sizeof(CaptureUse);
   }
   // Simultaneous sorting scratch + exact-size result payload, not process RSS.
-  [[nodiscard]] std::size_t PeakBytes() const { return uses_ ? peak_ : 0; }
 
  private:
   CaptureSummary() = default;
   std::unique_ptr<CaptureUse[]> uses_;
   std::size_t size_ = 0;
   std::uint64_t sites_ = 0;
-  std::size_t peak_ = 0;
 };
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_CAPTURE_SUMMARY_H_

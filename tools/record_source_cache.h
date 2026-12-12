@@ -25,6 +25,7 @@ struct CachedRecordSource {
 // still plan output names from the current input and own publication.
 class RecordSourceCache {
  public:
+  static constexpr std::size_t kMaxSourceBytes = 512 * 1024;
   [[nodiscard]] static std::optional<RecordSourceCache> Open(const corpus::Sha256& input);
   [[nodiscard]] std::optional<CachedRecordSource> Load(abc::EntityOffset record) const;
   void Store(abc::EntityOffset record, SourceLanguage language, std::string_view text) const;

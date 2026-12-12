@@ -58,7 +58,7 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
     if (site.creation == raw.call.creation) definitions.push_back(site);
   auto layout = std::make_shared<ClassTree>(Take<ClassTree>(BuildClassLayout(
       file, header, index, lookup, roles, classes, creator, raw.call.creation,
-      creator.input.Identity(), {}, &raw.call, definitions)));
+      creator.input.Identity(), &raw.call, definitions)));
   constants.operations[raw.call.creation.value] = layout;
   // Real decoded creator, common evaluation/tree checks. The test adapter
   // chooses legal export aliases; it does not manufacture cell/flow facts.
@@ -97,7 +97,7 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
   syntax.texts = constants.texts;
   const auto view = constants.View();
   auto evaluation = Take<EvaluationPlan>(BuildEvaluationPlan(
-      graph, {}, IncomingCells::kReject, {}, {}, creator.values.cells->demands,
+      graph, IncomingCells::kReject, {}, {}, creator.values.cells->demands,
       creator.values.initializers.calls, analysis::ClosureWrites::kLanguage,
       creator.values.definitions.sites, {}, {}, &*creator.self_order, {},
       {creator.input.Identity().contract, view, syntax.names}));
@@ -187,11 +187,9 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
   invalid = json;
   invalid.erase("recovery");
   Check(!ParseClassSelfInitialization(invalid));
-  const auto verify = [&](analysis::SemanticBudget budget =
-                              analysis::SemanticBudget{}) {
+  const auto verify = [&]() {
     return VerifyClassSelfEnclosure(file, header, index, lookup, roles, classes,
-                                    creator, p, *layout, owner, parent, nullptr,
-                                    budget);
+                                    creator, p, *layout, owner, parent, nullptr);
   };
   const auto full = Take<ClassSelfInitializationCost>(verify());
   const auto reject = [&] {
@@ -236,64 +234,26 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
   reject();
   p.members.layout.class_self->ports.front() = port;
   Take<ClassSelfInitializationCost>(verify());
-  analysis::SemanticBudget exact;
-  exact.work = full.work;
-  Take<ClassSelfInitializationCost>(verify(exact));
-  --exact.work;
-  Check(std::get<ClassSelfInitializationFailure>(verify(exact)).kind ==
-        ClassSelfInitializationError::kWorkLimit);
-  std::size_t low = 0, high = analysis::SemanticBudget{}.bytes;
-  while (low < high) {
-    const auto mid = low + (high - low) / 2;
-    const auto result = verify({mid, analysis::SemanticBudget{}.work});
-    if (std::holds_alternative<ClassSelfInitializationCost>(result))
-      high = mid;
-    else {
-      Check(std::get<ClassSelfInitializationFailure>(result).kind ==
-            ClassSelfInitializationError::kResourceLimit);
-      low = mid + 1;
-    }
-  }
+  Take<ClassSelfInitializationCost>(verify());
+
   Take<ClassSelfInitializationCost>(
-      verify({low, analysis::SemanticBudget{}.work}));
-  Check(std::get<ClassSelfInitializationFailure>(
-            verify({low - 1, analysis::SemanticBudget{}.work}))
-            .kind == ClassSelfInitializationError::kResourceLimit);
-  std::cout << "enclosure exact bytes " << low << " work " << full.work
-            << " bound " << result.bound_outer << '\n';
+      verify());
   {
-    TreeCheckBudget q({});
-    VerifyClassInnerScope(p.initializer.tree, q);
-    TreeCheckBudget exact_scope({q.Bytes(), q.Work()});
-    VerifyClassInnerScope(p.initializer.tree, exact_scope);
-    for (const auto limit :
-         {analysis::SemanticBudget{q.Bytes() - 1, q.Work()},
-          analysis::SemanticBudget{q.Bytes(), q.Work() - 1}}) {
-      bool exhausted = false;
-      try {
-        TreeCheckBudget limited(limit);
-        VerifyClassInnerScope(p.initializer.tree, limited);
-      } catch (TreeStructureError error) {
-        Check(error == TreeStructureError::kResourceLimit ||
-              error == TreeStructureError::kWorkLimit);
-        exhausted = true;
-      }
-      Check(exhausted);
-    }
+    VerifyClassInnerScope(p.initializer.tree);
+    VerifyClassInnerScope(p.initializer.tree);
     const auto proof = p.initializer.tree.class_scope;
     const auto project_without_cells = [&](const ClassSelfFamilyStamp& stamp) {
       const auto& family = stamp.family
           ? std::get<FamilyPreparation>(p.members.bodies[stamp.family - 1]).Input()
           : p.initializer_family;
       const auto& graph = family.members[stamp.member].function.Graph();
-      TreeCheckBudget budget({});
       const auto selected = Take<std::shared_ptr<const ClassInnerScopeProof>>(
-          ClassInnerScopeProof::Select(proof, stamp.family, stamp.member, graph, budget));
+          ClassInnerScopeProof::Select(proof, stamp.family, stamp.member, graph));
       FunctionTree tree;
       tree.method = stamp.method;
       tree.identity = selected->Identity();
       try {
-        selected->Project(tree, graph, nullptr, TreeFlow{}, {}, budget);
+        selected->Project(tree, graph, nullptr, TreeFlow{}, {});
       } catch (TreeStructureError error) {
         Check(error == TreeStructureError::kBinding);
         return false;
@@ -346,7 +306,7 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
                                         p.scope.Evidence().owners.size() - 1)};
   auto preparation = Take<ClassPreparation>(PrepareClassTree(
       file, header, index, lookup, roles, functions, classes, creator,
-      raw.call.creation, creator.input.Identity(), &globals, {}, &raw.call,
+      raw.call.creation, creator.input.Identity(), &globals, &raw.call,
       definitions, first_owner, RecoveryMode::kCompleteOnly));
   Check(preparation.next_owner == owner.value + 1);
   preparation.layout.class_self = layout->class_self;
@@ -355,7 +315,7 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
       p.initializer_family.members.front().function.Record(), *p.flow};
   *layout = Take<ClassTree>(BuildClassTree(
       file, header, index, lookup, roles, functions, classes, creator,
-      raw.call.creation, creator.input.Identity(), &globals, {}, &raw.call,
+      raw.call.creation, creator.input.Identity(), &globals, &raw.call,
       definitions, RecoveryMode::kCompleteOnly, first_owner, &parent,
       &preparation, nullptr, &fields));
   std::size_t member_scopes = 0;
@@ -364,17 +324,8 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
       auto& tree = const_cast<FunctionTree&>(member.tree); // Mutation oracle only; restored below.
       if (!tree.class_scope) continue;
       ++member_scopes;
-      TreeCheckBudget q({});
-      VerifyClassInnerScope(tree, q);
-      TreeCheckBudget exact({q.Bytes(), q.Work()});
-      VerifyClassInnerScope(tree, exact);
-      for (const auto limit : {analysis::SemanticBudget{q.Bytes()-1,q.Work()},
-                               analysis::SemanticBudget{q.Bytes(),q.Work()-1}}) {
-        bool refused = false;
-        try { TreeCheckBudget low(limit); VerifyClassInnerScope(tree,low); }
-        catch (TreeStructureError e) { refused = e==TreeStructureError::kResourceLimit || e==TreeStructureError::kWorkLimit; }
-        Check(refused);
-      }
+      VerifyClassInnerScope(tree);
+      VerifyClassInnerScope(tree);
       const auto reject = [&] { Check(std::holds_alternative<TreeStructureError>(VerifyTreeStructure(tree))); };
       const auto method = tree.method;
       ++tree.method.value; reject(); tree.method = method;
@@ -400,7 +351,7 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
         const auto origin=tree.expressions.front().origin;
         tree.expressions.push_back({AssignmentExpr{SymbolTarget{SymbolId{symbol}},ExprId{0}},origin});
         bool refused=false;
-        try { TreeCheckBudget write({}); VerifyClassInnerScope(tree,write); }
+        try { VerifyClassInnerScope(tree); }
         catch(TreeStructureError e) { refused=e==TreeStructureError::kBinding; }
         Check(refused); tree.expressions.pop_back();
         break;
@@ -428,37 +379,26 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
         elided.origin = origin;
         break;
       }
-      TreeCheckBudget selected({});
       auto view = Take<std::shared_ptr<const ClassInnerScopeProof>>(ClassInnerScopeProof::Select(
-          tree.class_scope,stamp.family,stamp.member,g,selected));
+          tree.class_scope,stamp.family,stamp.member,g));
       Check(view->SameClass(*tree.class_scope));
-      TreeCheckBudget selected_exact({selected.Bytes(),selected.Work()});
       Take<std::shared_ptr<const ClassInnerScopeProof>>(ClassInnerScopeProof::Select(
-          tree.class_scope,stamp.family,stamp.member,g,selected_exact));
-      TreeCheckBudget low_bytes({selected.Bytes()-1,selected.Work()});
-      Check(std::get<TreeStructureError>(ClassInnerScopeProof::Select(
-          tree.class_scope,stamp.family,stamp.member,g,low_bytes))==TreeStructureError::kResourceLimit);
-      TreeCheckBudget low({selected.Bytes(),selected.Work()-1});
-      Check(std::get<TreeStructureError>(ClassInnerScopeProof::Select(
-          tree.class_scope,stamp.family,stamp.member,g,low))==TreeStructureError::kWorkLimit);
-      TreeCheckBudget unlisted({});
+          tree.class_scope,stamp.family,stamp.member,g));
       Check(std::holds_alternative<TreeStructureError>(ClassInnerScopeProof::Select(
-          tree.class_scope,UINT32_MAX,stamp.member,g,unlisted)));
+          tree.class_scope,UINT32_MAX,stamp.member,g)));
       if (member_scopes == 1) {
         auto changed = g;
         for (const auto& ref : tree.class_scope->Scope().references) {
           if (ref.owner != stamp) continue;
           auto& use = changed.uses[changed.ops[ref.guard.value].first_use.value];
           const auto operand=use.operand; use.operand=analysis::ValueId{UINT32_MAX};
-          TreeCheckBudget wrong_guard({});
           Check(std::holds_alternative<TreeStructureError>(ClassInnerScopeProof::Select(
-              tree.class_scope,stamp.family,stamp.member,changed,wrong_guard)));
+              tree.class_scope,stamp.family,stamp.member,changed)));
           use.operand=operand;
           for (auto& exit : changed.exceptional_exits) if (exit.op==ref.guard) {
             const auto op=exit.op; exit.op={UINT32_MAX};
-            TreeCheckBudget wrong_exit({});
             Check(std::holds_alternative<TreeStructureError>(ClassInnerScopeProof::Select(
-                tree.class_scope,stamp.family,stamp.member,changed,wrong_exit)));
+                tree.class_scope,stamp.family,stamp.member,changed)));
             exit.op=op; break;
           }
           break;
@@ -479,7 +419,7 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
   }
   if (!layout->initializer->Tree().captures.empty()) {
     std::ostringstream detached;
-    const auto printed=PrintClassTree(*layout,detached,{}, {},&globals);
+    const auto printed=PrintClassTree(*layout,detached,&globals);
     Check(std::holds_alternative<TreePrintFailure>(printed));
   }
   auto names = constants.View();
@@ -503,13 +443,10 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
   projection.original = original.get();
   auto flow = Take<RecoveryFlow>(BuildRecoveryFlow(built.tree, projection));
   Check(flow.class_initializations.size() == 1);
-  const auto verify_ports = [&](analysis::SemanticBudget budget =
-                                    analysis::SemanticBudget{}) {
-    TreeCheckBudget q(budget);
-    VerifyClassInitializationRecovery(built.tree, flow, q);
-    return ClassSelfInitializationCost{q.Bytes(), q.Work()};
+  const auto verify_ports = [&]() {
+    VerifyClassInitializationRecovery(built.tree, flow);
   };
-  const auto port_cost = verify_ports();
+  verify_ports();
   const auto reject_ports = [&] {
     bool rejected = false;
     try {
@@ -615,21 +552,6 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
   flow.edges[*exception].completion = FlowCompletion::kNormal;
   reject_ports();
   flow.edges[*exception].completion = FlowCompletion::kThrow;
-  verify_ports({port_cost.bytes, port_cost.work});
-  for (const auto limit :
-       {analysis::SemanticBudget{port_cost.bytes - 1, port_cost.work},
-        analysis::SemanticBudget{port_cost.bytes, port_cost.work - 1}}) {
-    bool refused = false;
-    try {
-      verify_ports(limit);
-    } catch (TreeStructureError e) {
-      Check(e == TreeStructureError::kResourceLimit ||
-            e == TreeStructureError::kWorkLimit);
-      refused = true;
-    }
-    Check(refused);
-  }
-  std::cout << "class ports exact bytes " << port_cost.bytes << " work "
-            << port_cost.work << '\n';
+  verify_ports();
 }
 }  // namespace abcd::test

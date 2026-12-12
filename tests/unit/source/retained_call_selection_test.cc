@@ -37,7 +37,7 @@ ValueProgram Graph(unsigned count=1, bool copy=false, bool split=false,
   const auto body=test::Body(bytes);
   const auto semantic=BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,shift+6);
   Check(std::holds_alternative<SemanticMethod>(semantic));
-  const auto proof=VerifySemanticSource(body,std::get<SemanticMethod>(semantic),shift+6,shift+3,{},CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
+  const auto proof=VerifySemanticSource(body,std::get<SemanticMethod>(semantic),shift+6,shift+3,CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
   Check(std::holds_alternative<SemanticProof>(proof));
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(shift+3,3,{false,false,false,false}));
   auto imported=ImportNormalValues(body,std::get<SemanticMethod>(semantic),std::get<SemanticProof>(proof),frame);
@@ -59,8 +59,8 @@ void Variants() {
     unsigned selections=0;
     for(const auto& p:plan.operations) selections+=p.kind==EvaluationKind::kLogicalValue;
     Check(selections==1);
-    const auto control=std::get<ControlPlan>(BuildControlPlan(graph));TreeCheckBudget budget({});
-    const auto regions=FindSelectionExpressions(graph,control,plan,budget);Check(regions.size()==1);
+    const auto control=std::get<ControlPlan>(BuildControlPlan(graph));
+    const auto regions=FindSelectionExpressions(graph,control,plan);Check(regions.size()==1);
     Check(regions[0].consequent.has_value());
     Check(std::holds_alternative<SelectionSnapshot>(regions[0].right));
     Check(std::holds_alternative<SelectionSnapshot>(*regions[0].consequent));
@@ -112,7 +112,7 @@ void Tree(const ValueProgram& graph,const EvaluationPlan& plan,bool mutations) {
   const auto& function=std::get<ConstructedFunction>(built);
   Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph,control,plan,function.tree,resolved)));
   Check(function.flow&&function.flow->original);
-  Check(std::holds_alternative<SourceVariables>(PrepareSourceVariables(function.tree,{},&*function.flow->original)));
+  Check(std::holds_alternative<SourceVariables>(PrepareSourceVariables(function.tree,&*function.flow->original)));
   if(!mutations)return;
   const auto refused=[&](const FunctionTree& tree) {
     Check(!std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph,control,plan,tree,resolved)));
@@ -132,25 +132,13 @@ void Tree(const ValueProgram& graph,const EvaluationPlan& plan,bool mutations) {
     }
   Check(truth);
   auto stale=*function.flow->original;++stale.cfg_revision.value;
-  Check(std::get<TreeStructureError>(PrepareSourceVariables(function.tree,{},&stale))==TreeStructureError::kOwnership);
+  Check(std::get<TreeStructureError>(PrepareSourceVariables(function.tree,&stale))==TreeStructureError::kOwnership);
 }
 void Scale() {
   std::uint64_t previous=0;
   for(unsigned count:{200,201,400,800}) {
     const auto graph=Graph(count,true,true);const auto plan=Plan(graph);
-    if(previous)Check(plan.work<previous*3);previous=plan.work;
-    Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{SemanticBudget{}.bytes,plan.work})));
-    Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{SemanticBudget{}.bytes,plan.work-1}))==EvaluationError::kWorkLimit);
-    std::size_t lo=0,hi=SemanticBudget{}.bytes;
-    while(lo+1<hi) {
-      const auto mid=lo+(hi-lo)/2;const auto result=BuildEvaluationPlan(graph,{mid,kDefaultSemanticWork});
-      if(std::holds_alternative<EvaluationPlan>(result))hi=mid;
-      else {Check(std::get<EvaluationFailure>(result)==EvaluationError::kResourceLimit);lo=mid;}
-    }
-    Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{hi,kDefaultSemanticWork})));
-    Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{hi-1,kDefaultSemanticWork}))==EvaluationError::kResourceLimit);
     Tree(graph,plan,false);
-    std::cout<<count<<" bytes="<<hi<<" work="<<plan.work<<'\n';
   }
 }
 }

@@ -18,8 +18,7 @@ class ClassInnerScopeProof {
   ClassInnerScopeProof(ClassInnerScopeProof&&) noexcept = default;
   static std::variant<std::shared_ptr<const ClassInnerScopeProof>,
                       ClassSelfInitializationFailure>
-  Build(const ClassSelfInitializationInput&, const ClassSelfInitialization&,
-        analysis::SemanticBudget = {});
+  Build(const ClassSelfInitializationInput&, const ClassSelfInitialization&);
   const ClassSelfScope& Scope() const {
     if (const auto* own = std::get_if<ClassSelfScopeProof>(&scope_))
       return own->Evidence();
@@ -28,22 +27,20 @@ class ClassInnerScopeProof {
   }
   static std::variant<std::shared_ptr<const ClassInnerScopeProof>, TreeStructureError>
   Select(std::shared_ptr<const ClassInnerScopeProof>, std::uint32_t family,
-         std::uint32_t member, const analysis::ValueProgram&, TreeCheckBudget&,
-         const EvaluationPlan* evaluation = nullptr,
+         std::uint32_t member, const analysis::ValueProgram&, const EvaluationPlan* evaluation = nullptr,
          const DefaultBody* defaults = nullptr);
   static std::variant<std::shared_ptr<const ClassInnerScopeProof>, TreeStructureError>
-  SelectSendable(SendableClassBinding, const FamilyFunction&, analysis::CapturedDepth,
-                 TreeCheckBudget&);
+  SelectSendable(SendableClassBinding, const FamilyFunction&, analysis::CapturedDepth);
   const SendableClassBinding* Sendable() const {
     return std::get_if<SendableClassBinding>(&scope_);
   }
   ClassNameBinding Binding() const { if (const auto* shared = Sendable()) return *shared; return Scope().binding; }
-  void DeclareSendable(FunctionTree&, std::u16string_view, TreeCheckBudget&) const;
+  void DeclareSendable(FunctionTree&, std::u16string_view) const;
   bool SelfStorage(IncomingCell) const;
   bool SameClass(const ClassInnerScopeProof&) const;
   bool Inherits(const FunctionTree&, const TreeSymbol&) const;
   void Project(FunctionTree&, const analysis::ValueProgram&, const CellPlan*,
-               const TreeFlow&, std::u16string_view, TreeCheckBudget&) const;
+               const TreeFlow&, std::u16string_view) const;
   const ClassSelfFamilyStamp& Owner() const { return owner_; }
   ClassSelfInitializationCost Cost() const { return cost_; }
   RouteInputIdentity Identity() const { return identity_; }
@@ -53,10 +50,10 @@ class ClassInnerScopeProof {
   analysis::CfgRevision CreatorControlRevision() const {
     return creator_control_;
   }
-  void Verify(const FunctionTree&, TreeCheckBudget&) const;
+  void Verify(const FunctionTree&) const;
 
  private:
-  bool NeedsSelfBinding(TreeCheckBudget&) const;
+  bool NeedsSelfBinding() const;
   struct Read {
     analysis::InputSiteId read;
     std::optional<analysis::InputSiteId> guard;
@@ -82,6 +79,6 @@ class ClassInnerScopeProof {
   std::vector<SignatureRead> signature_reads_;
   ClassSelfInitializationCost cost_;
 };
-void VerifyClassInnerScope(const FunctionTree&, TreeCheckBudget&);
+void VerifyClassInnerScope(const FunctionTree&);
 }  // namespace abcd::source
 #endif

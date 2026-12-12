@@ -24,8 +24,7 @@ struct Cursor {
   std::uint64_t write_begin = 0;
 };
 }
-void PlanLoopInitializers(const FunctionTree& tree, LoopSyntax& plan, TreeCheckBudget& budget,
-    std::span<const std::uint8_t> bound) {
+void PlanLoopInitializers(const FunctionTree& tree, LoopSyntax& plan, std::span<const std::uint8_t> bound) {
   if (tree.statements.empty()) return;
   std::vector<Definition> definitions;
   std::vector<std::uint32_t> observed;
@@ -33,16 +32,16 @@ void PlanLoopInitializers(const FunctionTree& tree, LoopSyntax& plan, TreeCheckB
   std::vector<StmtId> statements;
   std::vector<ExprId> expressions;
   std::vector<Cursor> visits;
-  budget.Array(plan.initializer_roots, tree.statements.size());
-  budget.Array(definitions, tree.symbols.size()); budget.Array(observed, tree.symbols.size());
-  budget.Array(last_write, tree.symbols.size());
-  budget.Array(statements, tree.statements.size()); budget.Array(expressions, tree.expressions.size());
-  budget.Array(visits, tree.statements.size());
+  plan.initializer_roots.resize(tree.statements.size());
+  definitions.resize(tree.symbols.size()); observed.resize(tree.symbols.size());
+  last_write.resize(tree.symbols.size());
+  statements.resize(tree.statements.size()); expressions.resize(tree.expressions.size());
+  visits.resize(tree.statements.size());
   const auto direct = [&](StmtId id, auto visit) {
     std::size_t pending = 0;
     VisitStatementExpressions(tree.statements[id.value].statement, [&](ExprId expression) { expressions[pending++] = expression; });
     while (pending) {
-      budget.Step(); const auto& expression = tree.expressions[expressions[--pending].value].expression;
+      const auto& expression = tree.expressions[expressions[--pending].value].expression;
       visit(expression);
       VisitExpressionChildren(tree, expression, [&](ExprId child) { expressions[pending++] = child; });
     }
@@ -50,7 +49,7 @@ void PlanLoopInitializers(const FunctionTree& tree, LoopSyntax& plan, TreeCheckB
   const auto walk = [&](StmtId root, std::optional<StmtId> excluded, auto visit) {
     std::size_t count = 0; statements[count++] = root;
     while (count) {
-      budget.Step(); const auto id = statements[--count]; if (id == excluded) continue;
+      const auto id = statements[--count]; if (id == excluded) continue;
       direct(id, visit);
       StatementChildren(tree, id, [&](StmtId child) { statements[count++] = child; });
     }
@@ -100,7 +99,7 @@ void PlanLoopInitializers(const FunctionTree& tree, LoopSyntax& plan, TreeCheckB
     if (selected == end) return;
     plan.initializers[loop.value] = LoopInitializerSyntax{selected, end};
     for (auto i = selected; i < end; ++i) {
-      budget.Step(); plan.initializer_owners[plan.initializer_roots[i].statement.value] = loop;
+      plan.initializer_owners[plan.initializer_roots[i].statement.value] = loop;
     }
   };
   const auto blocks = [&](const BlockStmt& block) {
@@ -112,7 +111,7 @@ void PlanLoopInitializers(const FunctionTree& tree, LoopSyntax& plan, TreeCheckB
   };
   std::size_t pending = 1; visits[0] = {tree.body, {}};
   while (pending) {
-    budget.Step(); auto& cursor = visits[pending - 1];
+    auto& cursor = visits[pending - 1];
     const auto& node = tree.statements[cursor.statement.value].statement;
     const auto* block = std::get_if<BlockStmt>(&node);
     if (!cursor.entered) {

@@ -14,7 +14,6 @@ struct FlowInitializationCertificates {
 // graph. Absence requests full must solving, never rejects source recovery.
 // No graph per variable, scope-ancestor walk per edge, or plan mutation.
 [[nodiscard]] std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitializationCertificates(
-    const RecoveryFlow&,const FlowDominance&,std::span<const std::optional<FlowPoint>>,
-    analysis::SemanticBudget = {});
+    const RecoveryFlow&,const FlowDominance&,std::span<const std::optional<FlowPoint>>);
 }
 #endif

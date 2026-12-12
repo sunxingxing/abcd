@@ -52,23 +52,17 @@ std::optional<ClassTreeContext> ClassTreeContext::ResolvePrivateMember(
   result.site_ = ClassDefinedMember{context.Site(),
       PrivateMemberInstallation{member.class_site, computed ? std::optional{member.installation} : std::nullopt},
       placement, member.kind, {}};
-  result.work_ = context.Work();
   return result;
 }
 
 std::variant<std::u16string, ClassContextFailure> ReadClassMemberKey(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index, abc::EntityOffset creator,
-    abc::PoolIndex key, analysis::SemanticBudget& budget) {
+    abc::PoolIndex key) {
   const auto reference = abc::ResolvePoolReference(file,header,index,creator,key,abc::PoolEntityKind::kString);
   if (const auto* error = std::get_if<abc::MetadataError>(&reference)) return ClassContextFailure{*error};
-  auto decoded = abc::ReadStringEntity(file,header,std::get<abc::PoolReference>(reference).offset,{budget.bytes});
+  auto decoded = abc::ReadStringEntity(file,header,std::get<abc::PoolReference>(reference).offset);
   if (const auto* error = std::get_if<abc::MetadataError>(&decoded)) return ClassContextFailure{*error};
   auto& name = std::get<std::u16string>(decoded);
-  if (name.capacity() >= budget.bytes / sizeof(char16_t))
-    return ClassContextFailure{ClassContextError::kResourceLimit};
-  if (name.size() > budget.work) return ClassContextFailure{ClassContextError::kWorkLimit};
-  budget.bytes -= (name.capacity()+1) * sizeof(char16_t);
-  budget.work -= name.size();
   return std::move(name);
 }
 
@@ -79,17 +73,10 @@ ClassTreeContext::ResolveDefinedMember(
     const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& functions, ClassCreator creator,
     analysis::OpId definition, abc::ClassMethodKind kind,
-    RouteInputIdentity identity, analysis::SemanticBudget budget) {
+    RouteInputIdentity identity) {
   using Error = ClassContextError;
-  const auto initial = budget;
   const auto fail = [](Error error) { return ClassContextFailure{error}; };
   try {
-    const auto step = [&](std::size_t count = 1) {
-      if (count > budget.work) throw fail(Error::kWorkLimit); budget.work -= count;
-    };
-    const auto admit = [&](std::size_t count, std::size_t width) {
-      if (count > budget.bytes / width) throw fail(Error::kResourceLimit); budget.bytes -= count * width;
-    };
     if (kind != abc::ClassMethodKind::kGetter && kind != abc::ClassMethodKind::kSetter && kind != abc::ClassMethodKind::kOrdinary) return fail(Error::kKind);
     if (identity != creator.Identity()) return fail(Error::kProfile);
     const auto& graph = creator.Graph();
@@ -97,7 +84,7 @@ ClassTreeContext::ResolveDefinedMember(
     if (creator.Normal() && creator.Normal()->values.definitions.revision != graph.revision) return fail(Error::kSite);
     const auto inventory = creator.Definitions();
     const auto found = std::lower_bound(inventory.begin(), inventory.end(), definition,
-        [&](const auto& site, auto id) { step(); return site.definition < id; });
+        [&](const auto& site, auto id) { return site.definition < id; });
     if (found == inventory.end() || found->definition != definition) return fail(Error::kSite);
     const auto* named_key = std::get_if<abc::PoolIndex>(&found->key);
     const auto* computed_key = std::get_if<ComputedMemberKey>(&found->key);
@@ -134,7 +121,7 @@ ClassTreeContext::ResolveDefinedMember(
                                  creator.Method(), origin.original.value_or(origin.pc));
     if (!occurrence) return fail(Error::kSite);
     auto resolved = CreationTreeContext::Resolve(file, header, index, lookup, roles, functions,
-        *occurrence, identity, budget, CreationContextMode::kMethodBody);
+        *occurrence, identity, CreationContextMode::kMethodBody);
     if (const auto* error = std::get_if<CreationContextFailure>(&resolved)) {
       return std::visit([&](const auto& nested) -> ClassContextFailure {
         if constexpr (std::is_same_v<std::decay_t<decltype(nested)>, CreationContextError>) {
@@ -145,10 +132,10 @@ ClassTreeContext::ResolveDefinedMember(
       }, error->error);
     }
     const auto& context = std::get<CreationTreeContext>(resolved);
-    admit(context.AllocatedBytes(), 1); step(context.Work());
+
     if (const auto error = ValidateClassAccessorSignature(context,kind)) return fail(*error);
     const auto read = [&](abc::PoolIndex key) -> std::u16string {
-      auto decoded = ReadClassMemberKey(file,header,index,creator.Method(),key,budget);
+      auto decoded = ReadClassMemberKey(file,header,index,creator.Method(),key);
       if (const auto* error = std::get_if<ClassContextFailure>(&decoded)) throw *error;
       return std::get<std::u16string>(std::move(decoded));
     };
@@ -164,7 +151,6 @@ ClassTreeContext::ResolveDefinedMember(
         const auto& event = graph.ops[definition.value];
         if (event.origin.value >= graph.origins.size()) return fail(Error::kSite);
         const auto& installed = graph.origins[event.origin.value];
-        step(2 * (std::bit_width(creator.Instructions().size()) + 1));
         const auto matches = normal->cleanup->Proof().PrivateMemberInstallationAt(live.class_site,
             prototype->name, context.Site().pc, installed.original.value_or(installed.pc), kind);
         // Identical placements with competing capture depths are not one
@@ -179,13 +165,11 @@ ClassTreeContext::ResolveDefinedMember(
       if (!IsDefinedClassMemberName(name,context,placement)) return fail(Error::kName);
     }
     if (file.CheckReadConsistency()) return ClassContextFailure{abc::MetadataError::kFileChanged};
-    admit(1, sizeof(ClassTreeContext));
     ClassTreeContext result;
     result.identity_ = identity; result.position_ = context.Position(); result.frame_ = context.Frame();
     result.name_ = std::move(name); result.callable_ = context.Callable();
     result.site_ = ClassDefinedMember{context.Site(), live, placement, kind,
         computed_key ? std::optional{computed_key->use} : std::nullopt};
-    result.work_ = initial.work - budget.work;
     return result;
   } catch (const ClassContextFailure& failure) { return failure; }
     catch (const std::bad_alloc&) { return fail(Error::kResourceLimit); }

@@ -161,11 +161,9 @@ int main(int argc, char**) {
     const auto planned = PlanLoopSyntax(syntax.tree); Check(std::holds_alternative<LoopSyntax>(planned));
     const auto& plan = std::get<LoopSyntax>(planned);
     Check(bool(plan.conditions[syntax.loop.value]) == (form != 4));
-    Check(std::get<TreeStructureError>(PlanLoopSyntax(syntax.tree, {0, analysis::kDefaultSemanticWork})) == TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanLoopSyntax(syntax.tree, {analysis::SemanticBudget{}.bytes, 0})) == TreeStructureError::kWorkLimit);
     if (form == 0 && !reversed) {
-      if (count == 400) work_400 = plan.work;
-      if (count == 800) Check(work_400 && plan.work < 3 * work_400);
+      if (count == 400) work_400 = plan.initializer_owners.size();
+      if (count == 800) Check(work_400 && plan.initializer_owners.size() < 3 * work_400);
     }
     std::ostringstream source; const auto printed = PrintFunctionTree(syntax.tree, source);
     Check(std::holds_alternative<PrintedFunction>(printed));

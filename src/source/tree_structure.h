@@ -30,17 +30,14 @@ struct TreeStructure {
 // census and provenance shape. The caller owns the immutable input.
 // TDZ/initialization, effects, CFG edges and ABI facts need semantic validation.
 [[nodiscard]] std::variant<TreeStructure, TreeStructureError>
-VerifyTreeStructure(const FunctionTree& tree,
-                    analysis::SemanticBudget budget = {}, const GlobalScope* destination = nullptr, TreeCensusFailure* census = nullptr);
+VerifyTreeStructure(const FunctionTree& tree, const GlobalScope* destination = nullptr, TreeCensusFailure* census = nullptr);
 // Module completion can use native fallthrough only where it does not resume
 // work a return would have skipped or retain a pending abrupt completion.
 [[nodiscard]] std::variant<TreeStructure, TreeStructureError>
-VerifyModuleTreeStructure(const FunctionTree& tree,
-                          analysis::SemanticBudget budget, const GlobalScope* destination);
+VerifyModuleTreeStructure(const FunctionTree& tree, const GlobalScope* destination);
 // Conditional syntax only. Ordinary verification/printing rejects this class
 // draft until actual creator enclosure and recovery ports have been checked.
 [[nodiscard]] std::variant<TreeStructure, TreeStructureError>
-VerifyClassInitializerStructure(const FunctionTree&,
-                                analysis::SemanticBudget = {});
+VerifyClassInitializerStructure(const FunctionTree&);
 }  // namespace abcd::source
 #endif

@@ -77,8 +77,8 @@ std::uint64_t Run(unsigned arguments, unsigned copies, abc::ProfileId profile, F
   const auto body = Body(arguments, copies, form);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(arguments + (Wrapped(form) ? 3 : 2), 1, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
     const auto& value = ssa.Values()[i];
@@ -88,9 +88,8 @@ std::uint64_t Run(unsigned arguments, unsigned copies, abc::ProfileId profile, F
   }
   const auto modules = std::get<ExceptionModules>(ProveExceptionModules(flow, ssa));
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage, modules.loads, {}, kSourceCallResults));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, modules.loads, {}, kSourceCallResults));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
@@ -100,7 +99,7 @@ std::uint64_t Run(unsigned arguments, unsigned copies, abc::ProfileId profile, F
   if (form == Form::kBarrier || form == Form::kChangedBase || (form == Form::kReversed && arguments > 1)) {
     test::Check(evaluation.phase_selections.empty());
     test::Check(std::get<CallPlanFailure>(BuildPhasedCallPlan(graph, evaluation)) == CallPlanError::kReference);
-    return evaluation.work;
+    return evaluation.operations.size();
   }
   test::Check(evaluation.phase_selections.size() == arguments);
   test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)));
@@ -127,12 +126,10 @@ std::uint64_t Run(unsigned arguments, unsigned copies, abc::ProfileId profile, F
       test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph,forged_projection)) == PhiCopyError::kInput);
     }
     const auto work = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation));
-    SemanticBudget exact; exact.work = work;
-    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation, exact)));
-    --exact.work;
-    test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, evaluation, exact)) == EvaluationError::kWorkLimit);
-    SemanticBudget no_bytes; no_bytes.bytes = 0;
-    test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, evaluation, no_bytes)) == EvaluationError::kResourceLimit);
+
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
+
+
     auto forged = evaluation; forged.phase_selections.pop_back();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
     if (arguments > 1) {
@@ -159,17 +156,15 @@ std::uint64_t Run(unsigned arguments, unsigned copies, abc::ProfileId profile, F
   test::Check(std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(graph, context, evaluation, tree, resolved)));
   const auto checked_flow = std::get<TreeFlow>(VerifyExceptionTreeFlow(graph, context, evaluation, tree));
   const auto structure = std::get<TreeStructure>(VerifyTreeStructure(tree));
-  test::Check(checked_flow.released_bytes > structure.allocated_bytes);
   // Spare syntax capacity changes neither correspondence nor verifier storage.
   tree.expressions.reserve(tree.expressions.capacity() + graph.ops.size());
   const auto repeated = std::get<TreeFlow>(VerifyExceptionTreeFlow(graph, context, evaluation, tree));
   test::Check(repeated.expressions == checked_flow.expressions);
   test::Check(repeated.statements == checked_flow.statements);
-  test::Check(repeated.allocated_bytes == checked_flow.allocated_bytes);
   std::ostringstream output;
   test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
   if (print) std::cout << output.str();
-  return evaluation.work;
+  return evaluation.operations.size();
 }
 }  // namespace
 int main(int argc, char** argv) {

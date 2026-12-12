@@ -66,18 +66,15 @@ class RetainedCellParameterDefault {
   bool Matches(const analysis::ValueProgram& graph, std::uint32_t length) const {
     return owner_ == &graph && revision_ == graph.revision && cfg_revision_ == graph.cfg_revision && length_ == length;
   }
-  CellParameterDefaultCost Cost() const { return cost_; }
 
  private:
   friend class CellParameterDefaultProof;
-  RetainedCellParameterDefault(const analysis::ValueProgram& graph, std::uint32_t length,
-      CellParameterDefaultCost cost)
-      : owner_(&graph), revision_(graph.revision), cfg_revision_(graph.cfg_revision), length_(length), cost_(cost) {}
+  RetainedCellParameterDefault(const analysis::ValueProgram& graph, std::uint32_t length)
+      : owner_(&graph), revision_(graph.revision), cfg_revision_(graph.cfg_revision), length_(length) {}
   const analysis::ValueProgram* owner_;
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_revision_;
   std::uint32_t length_;
-  CellParameterDefaultCost cost_;
 };
 // Pure original-IR analysis. A certificate proves only the private initialization
 // relation; signature scope, family binding and publication remain gated.
@@ -87,8 +84,9 @@ class CellParameterDefaultProof {
   CellParameterDefaultProof& operator=(CellParameterDefaultProof&&) noexcept = default;
   static std::variant<CellParameterDefaultProof, CellParameterDefaultFailure> Build(
       const analysis::ValueProgram&, const analysis::ValueEnvironments&, const CellPlan&,
-      const ParameterPlan&, std::uint32_t length, analysis::SemanticBudget = {},
+      const ParameterPlan&, std::uint32_t length,
       std::optional<RetainedCellParameterDefault>* retained = nullptr);
+
   std::span<const CellParameterDefault> Defaults() const { return defaults_; }
   const CellParameterDefaultCost& Cost() const { return cost_; }
   analysis::IrRevision Revision() const { return revision_; }
@@ -104,10 +102,9 @@ class CellParameterDefaultProof {
 // trusting discovery flags. O((V+E+U) log(V+E+U)); charged scratch before allocation.
 std::variant<CellParameterDefaultCost, CellParameterDefaultFailure> VerifyCellParameterDefaults(
     const analysis::ValueProgram&, const analysis::ValueEnvironments&, const CellPlan&,
-    const ParameterPlan&, std::uint32_t length, std::span<const CellParameterDefault>,
-    analysis::SemanticBudget = {});
+    const ParameterPlan&, std::uint32_t length, std::span<const CellParameterDefault>);
 CellParameterDefaultDiagnostic DiagnoseCellParameterDefaults(
     const analysis::ValueProgram&, const analysis::ValueEnvironments&, const CellPlan&,
-    const ParameterPlan&, std::uint32_t length, abc::EntityOffset, analysis::SemanticBudget);
+    const ParameterPlan&, std::uint32_t length, abc::EntityOffset);
 }
 #endif

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "value_phi.h"
 
 #include <algorithm>
@@ -10,35 +11,16 @@
 #include <stdexcept>
 #include <tuple>
 
-#include "idf_scratch.h"
 #include "value_edits.h"
 #include "value_phi_equations.h"
 
 namespace abcd::analysis {
 namespace {
 using Error = ValueSimplifyError;
-class PhiQuota {
- public:
-  explicit PhiQuota(SemanticBudget budget) : initial_(budget), remaining_(budget) {}
-  void Work(std::size_t count = 1) {
-    if (count > remaining_.work) throw Error::kWorkLimit;
-    remaining_.work -= count;
-  }
-  template <typename T> void Reserve(std::vector<T>& items, std::size_t count) {
-    if (count > std::numeric_limits<std::uint32_t>::max() ||
-        count > remaining_.bytes / sizeof(T)) throw Error::kResourceLimit;
-    remaining_.bytes -= count * sizeof(T);
-    items.reserve(count);
-    const auto extra = items.capacity() - count;
-    if (extra > remaining_.bytes / sizeof(T)) throw Error::kResourceLimit;
-    remaining_.bytes -= extra * sizeof(T);
-  }
-  std::uint64_t RemainingWork() const { return remaining_.work; }
-  std::size_t RemainingBytes() const { return remaining_.bytes; }
-  std::size_t UsedBytes() const { return initial_.bytes - remaining_.bytes; }
- private:
-  SemanticBudget initial_, remaining_;
-};
+template <typename T> void Reserve(std::vector<T>& items, std::size_t count) {
+  if (count > std::numeric_limits<std::uint32_t>::max()) throw Error::kResourceLimit;
+  items.reserve(count);
+}
 struct IdentityNode {
   std::optional<std::uint32_t> index;
   std::uint32_t low = 0;
@@ -53,12 +35,11 @@ struct IdentityFrame {
 enum class IdentityDomain : std::uint8_t { kPhis, kCopiesAndPhis };
 class ValueIdentityIndex {
  public:
-  ValueIdentityIndex(const ValueProgram& graph, PhiQuota& quota, IdentityDomain domain)
-      : graph_(graph), domain_(domain), quota_(quota) {}
+  ValueIdentityIndex(const ValueProgram& graph, IdentityDomain domain)
+      : graph_(graph), domain_(domain) {}
   ValueIdentities Run(ValueIdentityMode mode = ValueIdentityMode::kComponents) {
     const auto sized = [&](auto& items, std::size_t size) {
-      quota_.Reserve(items, size);
-      quota_.Work(size);
+      Reserve(items, size);
       items.resize(size);
     };
     const auto count = graph_.values.size();
@@ -67,15 +48,14 @@ class ValueIdentityIndex {
     IndexEquations(/*seed_roots=*/true);
     // Without any copy or phi equation, each value is already canonical.
     // Allocate edge links and Tarjan scratch only for an actual identity solve.
-    if (equations_.empty()) return {std::move(canonical_), 0, quota_.UsedBytes(), 0};
+    if (equations_.empty()) return {std::move(canonical_), 0, {}, 0};
     sized(nodes_, count);
     sized(head_, count);
     sized(next_, graph_.uses.size());
-    quota_.Reserve(frames_, count);
-    quota_.Reserve(active_, count);
-    quota_.Reserve(members_, count);
+    Reserve(frames_, count);
+    Reserve(active_, count);
+    Reserve(members_, count);
     for (std::size_t i = 0; i < graph_.uses.size(); ++i) {
-      quota_.Work();
       const auto owner = EquationOwner(graph_.uses[i]);
       if (!owner) continue;
       next_[i] = head_[owner->value];
@@ -85,12 +65,10 @@ class ValueIdentityIndex {
     // SCCs finish in dependency order: no repeated global phi-input rescans.
     // See docs/design/algorithms.md; each vertex/edge is visited O(1) times.
     for (std::size_t i = 0; i < count; ++i) {
-      quota_.Work();
       const ValueId value{static_cast<std::uint32_t>(i)};
       if (!IsEquation(value) || nodes_[i].index) continue;
       Discover(value);
       while (!frames_.empty()) {
-        quota_.Work();
         auto& frame = frames_.back();
         const auto current = frame.value;
         auto& node = nodes_[current.value];
@@ -114,28 +92,26 @@ class ValueIdentityIndex {
         }
       }
     }
-    const auto refinement_bytes = mode == ValueIdentityMode::kTrivialEquations && mixed_
-        ? RefineTrivialEquations(canonical_) : 0;
-    return {std::move(canonical_), stats_.collapsed_values, quota_.UsedBytes() + refinement_bytes, 0};
+    if (mode == ValueIdentityMode::kTrivialEquations && mixed_) RefineTrivialEquations(canonical_);
+    return {std::move(canonical_), stats_.collapsed_values, {} , 0};
   }
 
   ValueIdentities Refine(std::span<const ValueId> components) {
     const auto count = graph_.values.size();
     if (components.size() != count) throw Error::kInvalidGraph;
     if (graph_.uses.size() > std::numeric_limits<std::uint32_t>::max()) throw Error::kResourceLimit;
-    quota_.Reserve(canonical_, count);
-    quota_.Work(count);
+    Reserve(canonical_, count);
     for (const auto id : components) {
       if (id.value >= count || components[id.value] != id) throw Error::kInvalidGraph;
       canonical_.push_back(id);
     }
-    const auto bytes = RefineEquations(canonical_);
-    return {std::move(canonical_), stats_.collapsed_values, quota_.UsedBytes() + bytes, 0};
+    RefineEquations(canonical_);
+    return {std::move(canonical_), stats_.collapsed_values, {}, 0};
   }
 
-  std::size_t RefineEquations(std::span<ValueId> canonical) {
+  void RefineEquations(std::span<ValueId> canonical) {
     IndexEquations(/*seed_roots=*/false);
-    return equations_.empty() ? 0 : RefineTrivialEquations(canonical);
+    if (!equations_.empty()) RefineTrivialEquations(canonical);
   }
 
  private:
@@ -143,14 +119,12 @@ class ValueIdentityIndex {
     const auto count = graph_.values.size();
     const auto equation = [&](std::size_t value) {
       if (equations_.empty()) {
-        quota_.Reserve(equations_, count);
-        quota_.Work(count);
+        Reserve(equations_, count);
         equations_.resize(count);
       }
       equations_[value] = 1;
     };
     for (std::size_t i = 0; i < count; ++i) {
-      quota_.Work();
       if (seed_roots) canonical_[i] = ValueId{static_cast<std::uint32_t>(i)};
       const auto& value = graph_.values[i];
       if (value.life != ValueLife::kLive) continue;
@@ -201,7 +175,6 @@ class ValueIdentityIndex {
   void Collapse(ValueId root) {
     members_.clear();
     do {
-      quota_.Work();
       const auto value = active_.back();
       active_.pop_back();
       nodes_[value.value].active = false;
@@ -211,9 +184,7 @@ class ValueIdentityIndex {
     std::optional<ValueId> external;
     bool unique = true;
     for (const auto member : members_) {
-      quota_.Work();
       for (auto use = head_[member.value]; use; use = next_[use->value]) {
-        quota_.Work();
         const auto* operand = std::get_if<ValueId>(&graph_.uses[use->value].operand);
         if (!operand) { unique = false; continue; }
         const auto input = *operand;
@@ -230,22 +201,20 @@ class ValueIdentityIndex {
     const auto domain = graph_.values[external->value].domain;
     if (domain.IsEmpty()) return;
     for (const auto member : members_) {
-      quota_.Work();
       const auto admitted = graph_.values[member.value].domain;
       if (domain.Join(admitted) != admitted) return;
     }
     for (const auto member : members_) {
-      quota_.Work();
       canonical_[member.value] = *external;
       ++stats_.collapsed_values;
     }
   }
-  std::size_t RefineTrivialEquations(std::span<ValueId> canonical) {
+  void RefineTrivialEquations(std::span<ValueId> canonical) {
     // Unanimous phi inputs (Braun et al., CC 2013, section 2.2) can survive
     // the SCC pass when other members have multiple independent anchors.
     // Index distinct operand classes by consumer. Merge small-to-large so an
     // incidence moves at most O(log V) times, even inside one large cycle.
-    detail::IdfScratch scratch(quota_.RemainingBytes());
+    std::pmr::memory_resource& scratch = *std::pmr::new_delete_resource();
     struct Class {
       ValueId parent, identity;
       std::uint32_t size = 0;
@@ -259,23 +228,19 @@ class ValueIdentityIndex {
       ValueId dependency, owner;
       auto operator<=>(const Input&) const = default;
     };
-    const auto compare = [&](const Input& a, const Input& b) { quota_.Work(); return a < b; };
+    const auto compare = [&](const Input& a, const Input& b) { return a < b; };
     std::pmr::set<Input, decltype(compare)> inputs(compare, &scratch);
     const auto count = canonical.size();
-    quota_.Work(count);
     std::pmr::vector<Class> classes(count, {}, &scratch);
     std::pmr::vector<Equation> equations(count, {}, &scratch);
     std::pmr::vector<ValueId> ready(&scratch);
     for (std::uint32_t i = 0; i < count; ++i) {
-      quota_.Work();
       classes[i].parent = canonical[i];
       classes[i].identity = ValueId{i};
       ++classes[canonical[i].value].size;
     }
     const auto root = [&](ValueId id) {
-      quota_.Work();
       while (classes[id.value].parent != id) {
-        quota_.Work();
         auto& parent = classes[id.value].parent;
         parent = classes[parent.value].parent;
         id = parent;
@@ -309,27 +274,24 @@ class ValueIdentityIndex {
       // Borrowed components carry no per-use lists. Index their remaining
       // equations directly from existing use owners instead of rebuilding SCCs.
       for (const auto& use : graph_.uses) {
-        quota_.Work();
         const auto owner = EquationOwner(use);
         if (owner && canonical[owner->value] == *owner) index_input(*owner, use);
       }
       for (std::uint32_t i = 0; i < count; ++i) {
-        quota_.Work(); enqueue(ValueId{i});
+        enqueue(ValueId{i});
       }
     } else {
       // During the original solve the owner lists are already available.
       for (std::uint32_t i = 0; i < count; ++i) {
-        quota_.Work();
         const ValueId owner{i};
         if (canonical[i] != owner || !IsEquation(owner)) continue;
         for (auto use = head_[i]; use; use = next_[use->value]) {
-          quota_.Work(); index_input(owner, graph_.uses[use->value]);
+          index_input(owner, graph_.uses[use->value]);
         }
         enqueue(owner);
       }
     }
     for (std::size_t i = 0; i < ready.size(); ++i) {
-      quota_.Work();
       const auto owner = ready[i];
       auto from = root(owner);
       const auto& eq = equations[owner.value];
@@ -349,7 +311,6 @@ class ValueIdentityIndex {
       if (inputs.erase({to, identity})) { drop(identity, to); enqueue(identity); }
       for (auto at = inputs.lower_bound({from, ValueId{0}});
            at != inputs.end() && at->dependency == from;) {
-        quota_.Work();
         auto node = inputs.extract(at++);
         const auto user = node.value().owner;
         if (classes[root(user).value].identity != user) continue;
@@ -365,12 +326,10 @@ class ValueIdentityIndex {
       if (canonical[i] == ValueId{i} && identity != ValueId{i}) ++stats_.collapsed_values;
       canonical[i] = identity;
     }
-    return scratch.Peak();
   }
   const ValueProgram& graph_;
   IdentityDomain domain_;
   std::vector<std::uint8_t> equations_;
-  PhiQuota& quota_;
   PhiSimplifyStats stats_;
   bool mixed_ = false;
   std::uint32_t next_index_ = 0;
@@ -383,49 +342,39 @@ class ValueIdentityIndex {
 // Phis in one block observe the same incoming edge and activation. Sort by
 // the complete equation after trivial aliases, including the edge identities.
 // Equal-count rows cost O(inputs log(phis + 1)); no per-block pairwise search.
-std::size_t CoalescePhiEquations(const ValueProgram& graph, std::span<ValueId> representatives,
-    PhiQuota& quota, std::span<std::uint8_t> joined = {}) {
+std::size_t CoalescePhiEquations(const ValueProgram& graph, std::span<ValueId> representatives, std::span<std::uint8_t> joined = {}) {
   bool shared_block = false;
   {
-    PhiQuota screening({quota.RemainingBytes(), quota.RemainingWork()});
     std::vector<std::uint8_t> seen;
     for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
-      screening.Work();
       const auto& value = graph.values[i];
       const auto* phi = std::get_if<PhiDefinition>(&value.origin);
       if (!phi || value.life != ValueLife::kLive || representatives[i] != ValueId{i}) continue;
       if (seen.empty()) {
-        screening.Reserve(seen, graph.blocks.size());
-        screening.Work(graph.blocks.size()); seen.resize(graph.blocks.size());
+        Reserve(seen, graph.blocks.size());
+        seen.resize(graph.blocks.size());
       }
       if (seen[phi->block.value]) { shared_block = true; break; }
       seen[phi->block.value] = 1;
     }
-    quota.Work(quota.RemainingWork() - screening.RemainingWork());
   }
   if (!shared_block) return 0;
-  auto indexed = IndexPhiEquationInputs(graph, {quota.RemainingBytes(), quota.RemainingWork()});
+  auto indexed = IndexPhiEquationInputs(graph);
   if (const auto* error = std::get_if<Error>(&indexed)) throw *error;
   const auto& equations = std::get<PhiEquationInputs>(indexed);
-  quota.Work(equations.work);
   if (equations.inputs.empty()) return 0;
   std::vector<ValueId> phis;
   // Admission includes the live index while the sorted row table is owned.
-  if (equations.allocated_bytes > quota.RemainingBytes()) throw Error::kResourceLimit;
-  PhiQuota sorting({quota.RemainingBytes() - equations.allocated_bytes, quota.RemainingWork()});
-  sorting.Reserve(phis, equations.ranges.size());
+  Reserve(phis, equations.ranges.size());
   for (std::uint32_t i = 0; i < equations.ranges.size(); ++i) {
-    sorting.Work();
     if (equations.ranges[i].count && representatives[i] == ValueId{i}) phis.push_back({i});
   }
   const auto compare = [&](ValueId a, ValueId b) {
-    sorting.Work();
     const auto left = equations.ranges[a.value], right = equations.ranges[b.value];
     const auto a_group = std::pair{std::get<PhiDefinition>(graph.values[a.value].origin).block, left.count};
     const auto b_group = std::pair{std::get<PhiDefinition>(graph.values[b.value].origin).block, right.count};
     if (a_group != b_group) return a_group <=> b_group;
     for (std::size_t i = 0; i < left.count; ++i) {
-      sorting.Work();
       const auto& x = equations.inputs[left.first + i];
       const auto& y = equations.inputs[right.first + i];
       if (x.edge != y.edge) return x.edge <=> y.edge;
@@ -440,7 +389,7 @@ std::size_t CoalescePhiEquations(const ValueProgram& graph, std::span<ValueId> r
     return order == 0 ? a < b : order < 0;
   });
   std::vector<std::pair<ValueId, ValueId>> substitutions;
-  sorting.Reserve(substitutions, phis.size());
+  Reserve(substitutions, phis.size());
   for (std::size_t i = 0; i < phis.size();) {
     const auto leader = phis[i++];
     const auto domain = graph.values[leader.value].domain;
@@ -452,12 +401,10 @@ std::size_t CoalescePhiEquations(const ValueProgram& graph, std::span<ValueId> r
   }
   // Do not change the representative operands while comparing signatures.
   for (const auto& [phi, leader] : substitutions) {
-    sorting.Work();
     representatives[phi.value] = leader;
     if (!joined.empty()) joined[leader.value] = 1;
   }
-  for (auto& value : representatives) { sorting.Work(); value = representatives[value.value]; }
-  quota.Work(quota.RemainingWork() - sorting.RemainingWork());
+  for (auto& value : representatives) { value = representatives[value.value]; }
   return substitutions.size();
 }
 }  // namespace
@@ -474,37 +421,34 @@ std::pair<std::size_t, std::uint64_t> PhiOperandKey(const ValueOperand& operand,
 }
 
 std::variant<PhiEquationInputs, ValueSimplifyError> IndexPhiEquationInputs(
-    const ValueProgram& graph, SemanticBudget budget) {
+    const ValueProgram& graph) {
   try {
-    PhiQuota quota(budget);
     PhiEquationInputs result;
     std::size_t count = 0;
     const auto is_input = [](const auto& use) {
       return use.life == ValueLife::kLive && std::holds_alternative<ValueId>(use.owner);
     };
-    for (const auto& use : graph.uses) { quota.Work(); count += is_input(use); }
+    for (const auto& use : graph.uses) { count += is_input(use); }
     if (count) {
-      quota.Reserve(result.inputs, count);
-      quota.Reserve(result.ranges, graph.values.size());
-      quota.Work(graph.values.size()); result.ranges.resize(graph.values.size());
+      Reserve(result.inputs, count);
+      Reserve(result.ranges, graph.values.size());
+      result.ranges.resize(graph.values.size());
       for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
-        quota.Work(); const auto& use = graph.uses[i];
+        const auto& use = graph.uses[i];
         if (!is_input(use)) continue;
         if (!use.incoming) throw Error::kInvalidGraph;
         const auto* edge = std::get_if<EdgeId>(&*use.incoming);
         result.inputs.push_back({std::get<ValueId>(use.owner), edge ? std::optional{*edge} : std::nullopt, {i}});
       }
       std::sort(result.inputs.begin(), result.inputs.end(), [&](const auto& a, const auto& b) {
-        quota.Work(); return std::pair{a.phi, a.edge} < std::pair{b.phi, b.edge};
+        return std::pair{a.phi, a.edge} < std::pair{b.phi, b.edge};
       });
       for (std::size_t i = 0; i < result.inputs.size(); ++i) {
-        quota.Work(); auto& range = result.ranges[result.inputs[i].phi.value];
+        auto& range = result.ranges[result.inputs[i].phi.value];
         if (!range.count) range.first = i;
         ++range.count;
       }
     }
-    result.work = budget.work - quota.RemainingWork();
-    result.allocated_bytes = quota.UsedBytes();
     return result;
   } catch (Error error) { return error; }
   catch (const std::bad_alloc&) { return Error::kResourceLimit; }
@@ -512,11 +456,9 @@ std::variant<PhiEquationInputs, ValueSimplifyError> IndexPhiEquationInputs(
 }
 
 std::variant<ValueIdentities, ValueSimplifyError> AnalyzeValueIdentities(
-    const ValueProgram& graph, SemanticBudget budget, ValueIdentityMode mode) {
+    const ValueProgram& graph, ValueIdentityMode mode) {
   try {
-    PhiQuota quota{budget};
-    auto result = ValueIdentityIndex(graph, quota, IdentityDomain::kCopiesAndPhis).Run(mode);
-    result.work = budget.work - quota.RemainingWork();
+    auto result = ValueIdentityIndex(graph, IdentityDomain::kCopiesAndPhis).Run(mode);
     return result;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -524,11 +466,9 @@ std::variant<ValueIdentities, ValueSimplifyError> AnalyzeValueIdentities(
 }
 
 std::variant<ValueIdentities, ValueSimplifyError> RefineValueIdentities(
-    const ValueProgram& graph, std::span<const ValueId> components, SemanticBudget budget) {
+    const ValueProgram& graph, std::span<const ValueId> components) {
   try {
-    PhiQuota quota{budget};
-    auto result = ValueIdentityIndex(graph, quota, IdentityDomain::kCopiesAndPhis).Refine(components);
-    result.work = budget.work - quota.RemainingWork();
+    auto result = ValueIdentityIndex(graph, IdentityDomain::kCopiesAndPhis).Refine(components);
     return result;
   } catch (Error error) { return error; }
   catch (const std::bad_alloc&) { return Error::kResourceLimit; }
@@ -536,34 +476,31 @@ std::variant<ValueIdentities, ValueSimplifyError> RefineValueIdentities(
 }
 
 std::variant<std::uint64_t, ValueSimplifyError> CoalesceValuePhis(
-    const ValueProgram& graph, std::span<ValueId> identities, std::span<std::uint8_t> joined,
-    SemanticBudget budget) {
+    const ValueProgram& graph, std::span<ValueId> identities, std::span<std::uint8_t> joined) {
   try {
     if (identities.size() != graph.values.size() || joined.size() != identities.size()) return Error::kInvalidGraph;
-    PhiQuota quota(budget);
-    if (CoalescePhiEquations(graph, identities, quota, joined)) {
+    if (CoalescePhiEquations(graph, identities, joined)) {
       // Equal parallel phis can make downstream equations unanimous. Close
       // those equations against the same flat map, without solving SCCs again.
-      ValueIdentityIndex(graph, quota, IdentityDomain::kCopiesAndPhis).RefineEquations(identities);
+      ValueIdentityIndex(graph, IdentityDomain::kCopiesAndPhis).RefineEquations(identities);
     }
-    return budget.work - quota.RemainingWork();
+    return std::uint64_t{};
   } catch (Error error) { return error; }
   catch (const std::bad_alloc&) { return Error::kResourceLimit; }
   catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 
 std::variant<PhiSimplifyStats, ValueSimplifyError> SimplifyPhis(
-    ValueProgram& candidate, SemanticBudget budget,
+    ValueProgram& candidate,
     std::span<ValueId> representatives) {
   try {
-    PhiQuota quota{budget};
     if (!representatives.empty() && representatives.size() != candidate.values.size())
       throw Error::kInvalidGraph;
-    auto identities = ValueIdentityIndex(candidate, quota, IdentityDomain::kPhis).Run();
+    auto identities = ValueIdentityIndex(candidate, IdentityDomain::kPhis).Run();
     PhiSimplifyStats result; result.collapsed_values = identities.collapsed_values;
-    result.collapsed_values += CoalescePhiEquations(candidate, identities.canonical, quota);
+    result.collapsed_values += CoalescePhiEquations(candidate, identities.canonical);
     for (std::size_t i = 0; i < candidate.uses.size(); ++i) {
-      quota.Work(); const auto& use = candidate.uses[i];
+      const auto& use = candidate.uses[i];
       const auto* value = std::get_if<ValueId>(&use.operand);
       if (use.life != ValueLife::kLive || !value || identities.canonical[value->value] == *value) continue;
       if (ReplaceUse(candidate, UseId{static_cast<std::uint32_t>(i)}, identities.canonical[value->value]))
@@ -571,10 +508,9 @@ std::variant<PhiSimplifyStats, ValueSimplifyError> SimplifyPhis(
       ++result.replaced_uses;
     }
     for (auto& value : representatives) {
-      quota.Work(); if (value.value >= identities.canonical.size()) throw Error::kInvalidGraph;
+      if (value.value >= identities.canonical.size()) throw Error::kInvalidGraph;
       value = identities.canonical[value.value];
     }
-    result.work = budget.work - quota.RemainingWork();
     return result;
   } catch (Error error) {
     return error;

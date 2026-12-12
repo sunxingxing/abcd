@@ -23,9 +23,8 @@ struct OriginalTemplates {
 };
 void RetainTemplateInputs(const analysis::ValueProgram&, const EvaluationPlan&,
                           const FunctionTree&, ExpressionConstants,
-                          OriginalFlow&, TreeCheckBudget&);
-void VerifyOriginalTemplates(const FunctionTree&, const OriginalFlow&,
-                             TreeCheckBudget&);
-void VerifyTemplateCalls(const FunctionTree&, TreeCheckBudget&);
+                          OriginalFlow&);
+void VerifyOriginalTemplates(const FunctionTree&, const OriginalFlow&);
+void VerifyTemplateCalls(const FunctionTree&);
 }  // namespace abcd::source
 #endif

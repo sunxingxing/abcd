@@ -42,7 +42,7 @@ void CheckExplicitRestStore(const corpus::AbcFile& file, const abc::Header& head
       file, header, index, *record, abc::FilePackaging::kMerged));
   const PhasedModuleBinding binding{file, header, index, module, {}};
   const auto prepare = [&](auto route, const auto* rest) {
-    return PhasedBody::Build(owner, body, {}, &binding, analysis::CapturedValues::kReject,
+    return PhasedBody::Build(owner, body, &binding, analysis::CapturedValues::kReject,
         analysis::ClosureWrites::kUnknown, {}, {}, {}, {}, nullptr, {},
         analysis::EnvironmentCarryMode::kReject, route, LexicalBindingMode::kStrict,
         {}, {}, {}, {}, false, false, nullptr, rest);
@@ -63,7 +63,7 @@ void CheckExplicitRestStore(const corpus::AbcFile& file, const abc::Header& head
       phased.Graph(), phased.TreeInput(body), phased.Evaluation(), std::move(syntax.syntax), constants));
   std::ostringstream output;
   const auto printed = std::get<PrintedFunction>(
-      PrintFunctionTree(draft.tree, output, {}, {}, &scope));
+      PrintFunctionTree(draft.tree, output, &scope));
   for (const auto op : {HostOperation::kAcquireIterator, HostOperation::kCheckObject, HostOperation::kCallReceiver})
     Check(printed.host_operations.Contains(op));
   std::ostringstream unbound;
@@ -234,7 +234,7 @@ void WideAcquisition(const abc::MethodBody& original, abc::FrameLayout frame,
       aliases.insert(aliases.end(), {mov, static_cast<std::uint8_t>(reg), iterator});
     InsertStepJoin(body, (acquire + 2)->offset, test::Body(aliases));
     const auto fold = [&] {
-      return source::NormalizeArrayPatterns(body, {}, expanded, names, analysis::SemanticBudget{}.bytes);
+      return source::NormalizeArrayPatterns(body, {}, expanded, names);
     };
     const auto result = fold();
     const auto* replayed = std::get_if<source::ArrayPatternBody>(&result);
@@ -266,11 +266,27 @@ void Acquisition(const char* path) {
   auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
   const source::GeneratorNames names{*file, header, index, method->offset};
   const auto fold = [&] {
-    return source::NormalizeArrayPatterns(body, {}, frame, names, analysis::SemanticBudget{}.bytes);
+    return source::NormalizeArrayPatterns(body, {}, frame, names);
   };
   const auto original = std::get<source::ArrayPatternBody>(fold());
   Check(original.folds.size() == 1 && original.sites.size() == 4);
   const auto unmodified = body;
+  const auto begin = original.folds.front().begin;
+  const auto acquisition = std::ranges::find(body.instructions, begin, &abc::BodyInstruction::offset);
+  Check(acquisition != body.instructions.end() && std::next(acquisition) != body.instructions.end());
+  const auto interior = std::next(acquisition)->offset;
+  for (const auto target : {begin, interior, original.folds.front().end}) {
+    auto jump = test::Body({static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM32), 0, 0, 0, 0}).instructions.front();
+    const auto& last = body.instructions.back();
+    jump.offset = {last.offset.value + last.decoded.size};
+    jump.branch_target = target;
+    jump.decoded.branch_delta = std::int64_t{target.value} - jump.offset.value;
+    body.instructions.push_back(jump);
+    const auto result = fold();
+    if (target == interior) Check(std::holds_alternative<source::NoArrayPatternFold>(result));
+    else Check(std::holds_alternative<source::ArrayPatternBody>(result));
+    body = unmodified;
+  }
   WideAcquisition(unmodified, frame, names, original.folds.front().begin, original.sites.size());
   const auto end = original.folds.front().end;
   constexpr std::uint8_t kFirst = 4, kSecond = 5, kUnused = 6, kOther = 7;
@@ -493,13 +509,13 @@ void AsyncSnapshot(const char* path) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,
       method->code->arguments, abc::DecodeCallFlags(type.value)));
   const auto decoded = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
-  const auto bytes = analysis::SemanticBudget{}.bytes;
+
   std::vector<abc::CodeOffset> origins;
   std::vector<analysis::AwaitSite> awaits;
-  auto body = std::get<abc::MethodBody>(source::ProveAsyncCompletion(decoded, frame, bytes,
+  auto body = std::get<abc::MethodBody>(source::ProveAsyncCompletion(decoded, frame,
       &origins, &awaits, header.profile, source::ResourceFailureScope::kExcluded));
   const source::GeneratorNames names{*file, header, index, method->offset};
-  const auto fold = [&] { return source::NormalizeArrayPatterns(body, origins, frame, names, bytes); };
+  const auto fold = [&] { return source::NormalizeArrayPatterns(body, origins, frame, names); };
   const auto original = std::get<source::ArrayPatternBody>(fold());
   Check(original.folds.size() == 1 && original.sites.size() == 4);
   const auto original_body = body;
@@ -554,7 +570,7 @@ void CallSnapshot(const char* path) {
   auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
   const source::GeneratorNames names{*file, header, index, method->offset};
   const auto fold = [&] {
-    return source::NormalizeArrayPatterns(body, {}, frame, names, analysis::SemanticBudget{}.bytes);
+    return source::NormalizeArrayPatterns(body, {}, frame, names);
   };
   const auto original = std::get<source::ArrayPatternBody>(fold());
   Check(original.folds.size() == 1 && original.sites.size() == 4);
@@ -625,7 +641,7 @@ void ParameterBinding(const char* path) {
   auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
   const source::GeneratorNames names{*file, header, index, method->offset};
   const auto fold = [&] {
-    return source::NormalizeArrayPatterns(body, {}, frame, names, analysis::SemanticBudget{}.bytes);
+    return source::NormalizeArrayPatterns(body, {}, frame, names);
   };
   const auto original = std::get<source::ArrayPatternBody>(fold());
   Check(original.folds.size() == 1 && original.sites.size() == 4);
@@ -713,8 +729,7 @@ void MixedBindingSurface() {
   use.private_temporary = true;
   use.first = initialize;
   const auto project = [&] {
-    TreeCheckBudget budget({});
-    return PlanArrayPatternSurfaces(tree, bindings, {}, {}, budget);
+    return PlanArrayPatternSurfaces(tree, bindings, {}, {});
   };
   const auto mixed = project();
   Check(mixed.patterns.size() == 1 && mixed.patterns.front().initialize_private_targets);
@@ -771,8 +786,7 @@ void CopiedStepBindingSurface() {
   use.private_temporary = true;
   use.references = BindingScopeUse::kDefinitionReadReferences;
   const auto project = [&] {
-    TreeCheckBudget budget({});
-    return PlanArrayPatternSurfaces(tree, bindings, {}, {}, budget);
+    return PlanArrayPatternSurfaces(tree, bindings, {}, {});
   };
   const auto recovered = project();
   Check(recovered.patterns.size() == 1 && recovered.patterns.front().close == close);
@@ -815,7 +829,7 @@ void WriteFailureIterator(const char* path) {
   const auto original = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
   const source::GeneratorNames names{*file, header, index, method->offset};
   const auto fold = [&](const abc::MethodBody& body) {
-    return source::NormalizeArrayPatterns(body, {}, frame, names, analysis::SemanticBudget{}.bytes);
+    return source::NormalizeArrayPatterns(body, {}, frame, names);
   };
   const auto baseline = std::get<source::ArrayPatternBody>(fold(original));
   Check(baseline.folds.size() == 1 && baseline.sites.size() == 4);
@@ -880,7 +894,7 @@ void RestStoreInStep(const char* path) {
   auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
   const source::GeneratorNames names{*file, header, index, method->offset};
   std::optional<source::ArrayRestStoreGap> gap;
-  const auto fold = [&] { return source::NormalizeArrayPatterns(body, {}, frame, names, analysis::SemanticBudget{}.bytes, &gap); };
+  const auto fold = [&] { return source::NormalizeArrayPatterns(body, {}, frame, names, &gap); };
   Check(std::holds_alternative<source::ArrayPatternBody>(fold()) && !gap);
 
   // Move the existing Set and its backedge before the rest step's try end.

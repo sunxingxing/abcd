@@ -103,20 +103,12 @@ void Cases() {
   Check(std::get<LiteralError>(BuildLiteralPlan(wrong)) == LiteralError::kReceiver);
   wrong = graph; std::get<ValueIndexedWrite>(wrong.ops[1].operation).kind = IndexedDefinition::kOwnStore;
   Check(std::get<LiteralError>(BuildLiteralPlan(wrong)) == LiteralError::kReceiver);
-  SemanticBudget budget; budget.work = plan.work;
-  Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, budget)));
-  --budget.work;
-  Check(std::get<LiteralError>(BuildLiteralPlan(graph, budget)) == LiteralError::kWorkLimit);
-  std::size_t low = 0, high = SemanticBudget{}.bytes;
-  while (low < high) {
-   const auto middle = low + (high-low)/2; budget = {}; budget.bytes = middle;
-   if (std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, budget))) high = middle;
-   else low = middle + 1;
-  }
-  budget = {}; budget.bytes = low;
-  Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, budget)));
-  --budget.bytes;
-  Check(std::get<LiteralError>(BuildLiteralPlan(graph, budget)) == LiteralError::kResourceLimit);
+
+  Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph)));
+
+
+  Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph)));
+
   // Equivalent effect path split across one-operation blocks, with no local
   // adjacency or array-density admission. Keys remain 0, 7, 14, ... .
   graph.blocks.clear(); graph.edges.clear();

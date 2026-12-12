@@ -14,21 +14,21 @@ bool Projected(StmtId id,const BindingInitializers& bindings,const NullishSyntax
 }
 }
 BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bindings,
-    const NullishSyntax& nullish,const LoopSyntax& loops,TreeCheckBudget& budget) {
-  const auto start=budget.ActiveBytes();const auto work=budget.Work();BracePlan result;
-  budget.Array(result.statements,tree.statements.size());
+    const NullishSyntax& nullish,const LoopSyntax& loops) {
+  BracePlan result;
+  result.statements.resize(tree.statements.size());
   {
     std::vector<std::uint8_t> bound,target;
     std::vector<Position> positions;
-    budget.Array(bound,tree.scopes.size());budget.Array(target,tree.statements.size());
-    budget.Array(positions,tree.statements.size());
-    for(const auto& symbol:tree.symbols){budget.Step();bound.at(symbol.scope.value)=1;}
+    bound.resize(tree.scopes.size());target.resize(tree.statements.size());
+    positions.resize(tree.statements.size());
+    for(const auto& symbol:tree.symbols){bound.at(symbol.scope.value)=1;}
     if(tree.capture_scope)bound.at(tree.capture_scope->value)=1;
     for(std::size_t i=0;i<tree.statements.size();++i) {
-      budget.Step();const auto& node=tree.statements[i].statement;
+      const auto& node=tree.statements[i].statement;
       if(const auto* block=std::get_if<BlockStmt>(&node)) {
         for(std::uint32_t j=0;j<block->child_count;++j) {
-          budget.Step();positions.at(tree.children.at(block->first_child+j).value)=Position::kList;
+          positions.at(tree.children.at(block->first_child+j).value)=Position::kList;
         }
       } else if(const auto* branch=std::get_if<IfStmt>(&node)) {
         if(branch->alternate)positions.at(branch->alternate->value)=Position::kAlternate;
@@ -39,11 +39,10 @@ BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bin
     // The continuing arm becomes the first statement of the recovered loop,
     // even when it originally occupied an if/else grammar position.
     for (const auto& condition : loops.conditions) {
-      budget.Step();
       if (condition && condition->body) positions.at(condition->body->value) = Position::kList;
     }
     for(std::size_t i=0;i<tree.statements.size();++i) {
-      budget.Step();auto& reason=result.statements[i];reason=BraceReason::kRequired;
+      auto& reason=result.statements[i];reason=BraceReason::kRequired;
       const auto* block=std::get_if<BlockStmt>(&tree.statements[i].statement);
       if(!block || i==tree.body.value || positions[i]==Position::kRequired)continue;
       if(block->label || target[i]){reason=BraceReason::kLabel;continue;}
@@ -62,7 +61,7 @@ BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bin
       if (!end) continue;
       bool clear=true;
       for(std::uint32_t j=0;j<end;++j){
-        budget.Step();const auto child=tree.children.at(block->first_child+j);
+        const auto child=tree.children.at(block->first_child+j);
         const auto& statement=tree.statements.at(child.value).statement;
         if(std::holds_alternative<DeclarationStmt>(statement)||std::holds_alternative<UnrecoveredStmt>(statement)||
             Projected(child,bindings,nullish)||loops.initializer_owners[child.value])clear=false;
@@ -78,14 +77,11 @@ BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bin
       else if(block->child_count==1&&std::holds_alternative<IfStmt>(tree.statements[first.value].statement))
         reason=BraceReason::kElseIf; // inner arms stay braced: no dangling-else reassociation
     }
-    result.allocated_bytes=budget.ActiveBytes()-start;
   } // Scratch is actually destroyed before the ledger gives credit.
-  result.retained_bytes=result.statements.capacity()*sizeof(BraceReason);
-  budget.Release(result.allocated_bytes-result.retained_bytes);
-  result.work=budget.Work()-work;return result;
+  return result;
 }
 bool VerifyBracePlan(const FunctionTree& tree,const BindingInitializers& bindings,
-    const NullishSyntax& nullish,const LoopSyntax& loops,const BracePlan& plan,TreeCheckBudget& budget) {
-  return BuildBracePlan(tree,bindings,nullish,loops,budget).statements==plan.statements;
+    const NullishSyntax& nullish,const LoopSyntax& loops,const BracePlan& plan) {
+  return BuildBracePlan(tree,bindings,nullish,loops).statements==plan.statements;
 }
 }

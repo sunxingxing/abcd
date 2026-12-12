@@ -23,15 +23,15 @@ void FrameReceiverPremise() {
   const auto body = test::Body({static_cast<std::uint8_t>(abc::Opcode::kLDTHIS),
                                 static_cast<std::uint8_t>(abc::Opcode::kRETURN)});
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, kProfile, kFrameSize));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, kFrameSize, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, kFrameSize));
   const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota default_work{kDefaultSemanticWork};
-  const auto unknown = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, default_work));
+
+  const auto unknown = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}));
   test::Check(std::holds_alternative<ExceptionInputFailure>(VerifyExceptionInputs(flow, ssa, environments, unknown)));
   for (const auto receiver : {FrameReceiver::kUnknown, FrameReceiver::kInitialized}) {
-    IdfQuota work{kDefaultSemanticWork};
-    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, work, {},
+
+    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {},
         PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage, receiver));
     const auto proof = VerifyExceptionInputs(flow, ssa, environments, values);
     if (receiver == FrameReceiver::kInitialized)
@@ -124,8 +124,8 @@ void ExceptionState(bool normal_handler_entry) {
   test::Check(saw_commit && saw_catch);
   test::Check(flow.nodes[caught.value].successor_count == 1);
   test::Check(flow.nodes[caught.value].successors[0].target == rejected);
-  IdfQuota quota{kDefaultSemanticWork};
-  auto renamed = ExceptionSsa::Build(flow, kFrameSize, quota);
+
+  auto renamed = ExceptionSsa::Build(flow, kFrameSize);
   test::Check(std::holds_alternative<ExceptionSsa>(renamed));
   const auto& ssa = std::get<ExceptionSsa>(renamed);
   test::Check(!ssa.Write(before));
@@ -152,18 +152,10 @@ void ExceptionState(bool normal_handler_entry) {
   }
   // The phase topology can be analyzed, but a language-domain proof cannot
   // bless the raw async state under even the broadest legal-host premises.
-  IdfQuota value_quota{kDefaultSemanticWork};
+
   test::Check(std::holds_alternative<ValueFlowFailure>(ExceptionValueFlow::Build(
-      flow, ssa, {}, value_quota, {}, PendingExceptionValues::kLanguage, {}, {},
+      flow, ssa, {}, PendingExceptionValues::kLanguage, {}, {},
       CallResultValues::kLanguage)));
-  test::Check(std::get<FlowFailure>(BuildExceptionFlow(
-      body, kProfile, kFrameSize, {0})).kind == FlowError::kResourceLimit);
-  test::Check(std::holds_alternative<SemanticFailure>(
-      BuildExceptionFlow(body, kProfile, kFrameSize,
-          {64 * 1024 * 1024, flow.work_units - 1})));
-  test::Check(std::holds_alternative<ExceptionFlow>(
-      BuildExceptionFlow(body, kProfile, kFrameSize,
-          {64 * 1024 * 1024, flow.work_units})));
 }
 
 void SettlementAndFailures() {
@@ -245,8 +237,8 @@ void RepeatedEntry() {
       }
     }
     test::Check(before == count && commits == count);
-    IdfQuota quota{kDefaultSemanticWork};
-    auto renamed = ExceptionSsa::Build(flow, kFrameSize, quota);
+
+    auto renamed = ExceptionSsa::Build(flow, kFrameSize);
     test::Check(std::holds_alternative<ExceptionSsa>(renamed));
   }
 }
@@ -337,7 +329,7 @@ void AwaitHandlerBranches(std::uint32_t branches, HandlerRead read, std::uint32_
   completion.first_handler = static_cast<std::uint32_t>(body.handlers.size()); completion.handler_count = 1;
   abc::CatchHandler rejected; rejected.offset = {completion_pc}; rejected.length = 5;
   body.tries.push_back(completion); body.handlers.push_back(rejected);
-  const auto found = FindAwaitRegions(body, kProfile, kRegisters, SemanticBudget{}.bytes);
+  const auto found = FindAwaitRegions(body, kProfile, kRegisters);
   test::Check(std::holds_alternative<std::vector<AwaitRegion>>(found));
   const auto& regions = std::get<std::vector<AwaitRegion>>(found);
   test::Check(regions.size() == awaits + (handler_await ? 1U : 0U));

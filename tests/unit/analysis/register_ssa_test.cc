@@ -59,17 +59,17 @@ void VerifyPrunedBatch() {
     define(split + 5, 1);
     read(split + 6, 1);
 
-    IdfQuota oracle_work{UINT64_MAX};
+
     const auto uses = std::get<RegisterUses>(
-        RegisterUses::BuildSites(sites, diamonds, 3, oracle_work));
+        RegisterUses::BuildSites(sites, diamonds, 3));
     const auto index = std::get<IdfIndex>(IdfIndex::Build(diamonds));
     std::array<std::vector<BlockId>, 3> expected;
     for (std::size_t slot = 0; slot < expected.size(); ++slot) {
       const RegisterBindingId binding{slot};
       const auto defs = uses.Definitions(binding);
       const auto live = std::get<BindingLiveness>(
-          index.LiveIn(defs, uses.UpwardUses(binding), oracle_work));
-      const auto placed = std::get<PhiPlacement>(index.Place(defs, oracle_work, live.Blocks()));
+          index.LiveIn(defs, uses.UpwardUses(binding)));
+      const auto placed = std::get<PhiPlacement>(index.Place(defs, live.Blocks()));
       expected[slot].assign(placed.Blocks().begin(), placed.Blocks().end());
     }
     Check(expected[0] == std::vector<BlockId>{{split + 3}});
@@ -88,11 +88,9 @@ void VerifyPrunedBatch() {
         Check(built.Reads(at)[0].value != built.Write(at));
       }
     };
-    IdfQuota work{UINT64_MAX}, tight_work{UINT64_MAX};
-    const auto built = std::get<RegisterSsa>(RegisterSsa::BuildSites(sites, diamonds, 3, work));
+
+    const auto built = std::get<RegisterSsa>(RegisterSsa::BuildSites(sites, diamonds, 3));
     verify(built);
-    verify(std::get<RegisterSsa>(RegisterSsa::BuildSites(
-        sites, diamonds, 3, tight_work, {built.work.peak_bytes})));
   }
 }
 }  // namespace
@@ -102,25 +100,24 @@ int main() {
       Body({0x60, 0,    0x4f, 11, 0x62, 11, 0,    0, 0,    0x61, 1,   0x4d,
             9,    0x62, 22,   0,  0,    0,  0x61, 1, 0x60, 1,    0x64});
   const auto graph = std::get<NormalFlow>(BuildNormalFlow(body));
-  IdfQuota quota{100000};
+
   const auto ssa =
-      std::get<RegisterSsa>(RegisterSsa::Build(body, graph, 2, quota));
+      std::get<RegisterSsa>(RegisterSsa::Build(body, graph, 2));
   const auto read = ssa.Reads({7});
   Check(read.size() == 1);
   const auto& value = ssa.Values()[read[0].value.value];
   Check(std::get<PhiValue>(value.origin).block.value == 3);
   Check(std::get<abc::RegisterId>(value.slot).value == 1);
   const auto inputs = ssa.Inputs(read[0].value);
-  Check(ssa.work.phis == 1);
   Check(inputs.size() == 2);
   Check(inputs[0].value == *ssa.Write({3}));
   Check(inputs[1].value == *ssa.Write({6}));
   Check(std::get<SsaEdge>(inputs[0].edge).source.value == 1);
   Check(std::get<SsaEdge>(inputs[1].edge).source.value == 2);
   const auto build = [](const abc::MethodBody& input, std::uint64_t frame = 4) {
-    IdfQuota work{UINT64_MAX};
+
     return std::get<RegisterSsa>(RegisterSsa::Build(
-        input, std::get<NormalFlow>(BuildNormalFlow(input)), frame, work));
+        input, std::get<NormalFlow>(BuildNormalFlow(input)), frame));
   };
   auto copy = build(Body({0x45, 1, 1, 0x45, 1, 1, 0x65}));
   Check(std::holds_alternative<MethodEntry>(
@@ -194,11 +191,11 @@ int main() {
       for (std::size_t e = 0; e < phase.successor_count; ++e)
         block.successors[e].target = {phase.successors[e].target.value};
     }
-    IdfQuota legacy_work{UINT64_MAX}, borrowed_work{UINT64_MAX};
+
     const auto legacy = std::get<RegisterSsa>(
-        RegisterSsa::BuildSites(effects, copied, 1, legacy_work));
+        RegisterSsa::BuildSites(effects, copied, 1));
     const auto borrowed = std::get<RegisterSsa>(
-        RegisterSsa::BuildPhases(effects, phases, offsets, 1, borrowed_work));
+        RegisterSsa::BuildPhases(effects, phases, offsets, 1));
     Check(borrowed.work.phis == 1 && borrowed.work.phis == legacy.work.phis);
     Check(borrowed.Values().size() == legacy.Values().size());
     const auto incoming = borrowed.Reads({3})[0].value;
@@ -219,13 +216,13 @@ int main() {
     Check(std::holds_alternative<MethodEntry>(borrowed.Values()[inputs[2].value.value].origin));
     auto invalid = offsets;
     invalid[3] = invalid[2];
-    IdfQuota invalid_work{UINT64_MAX};
+
     Check(std::get<RegisterUseFailure>(
-        RegisterSsa::BuildPhases(effects, phases, invalid, 1, invalid_work)).kind ==
+        RegisterSsa::BuildPhases(effects, phases, invalid, 1)).kind ==
         RegisterUseError::kInvalidGraph);
     phases.nodes[0].successors[1].target = {4};
     Check(std::get<RegisterUseFailure>(
-        RegisterSsa::BuildPhases(effects, phases, offsets, 1, invalid_work)).kind ==
+        RegisterSsa::BuildPhases(effects, phases, offsets, 1)).kind ==
         RegisterUseError::kInvalidGraph);
   }
   // Two-entry SCC: neither cyclic block dominates the other.
@@ -263,9 +260,9 @@ int main() {
     site.effect.reads[0] = Accumulator{};
     site.effect.reads[1] = abc::RegisterId{0};
     site.effect.range = RegisterRange{{0}, kLargestEncodedRange};
-    IdfQuota work{UINT64_MAX};
+
     const auto large = std::get<RegisterSsa>(RegisterSsa::BuildSites(
-        std::span(&site, 1), flow, kLargestEncodedRange, work));
+        std::span(&site, 1), flow, kLargestEncodedRange));
     const auto reads = large.Reads({0});
     Check(reads.size() == std::size_t(kLargestEncodedRange) + 2);
     for (std::size_t i = 0; i < reads.size(); ++i)
@@ -288,15 +285,14 @@ int main() {
   constexpr auto kUnsupported =
       static_cast<std::uint8_t>(abc::Opcode::kJSTRICTEQZ_IMM8);
   const auto dead = build(Body({0x65, kUnsupported, 2, 0x65}));
-  Check(dead.Values().empty() && dead.Reads({1}).empty() &&
-        dead.work.rename_instructions == 1);
+  Check(dead.Values().empty() && dead.Reads({1}).empty());
   const auto sparse = build(body, UINT64_MAX);
   Check(sparse.AllocatedBytes() == ssa.AllocatedBytes() &&
         sparse.work.peak_bytes == ssa.work.peak_bytes);
   const auto rejected = [](const abc::MethodBody& input, NormalFlow flow) {
-    IdfQuota work{UINT64_MAX};
+
     return std::get<RegisterUseFailure>(
-        RegisterSsa::Build(input, flow, 2, work));
+        RegisterSsa::Build(input, flow, 2));
   };
   auto malformed = body;
   malformed.tries.push_back({});
@@ -310,49 +306,13 @@ int main() {
   Check(rejected(unknown, std::get<NormalFlow>(BuildNormalFlow(unknown)))
             .instruction == ScalarError::kUnsupportedOpcode);
   Check(rejected(body, {}).kind == RegisterUseError::kInvalidGraph);
-  IdfQuota exact{ssa.work.units};
+
   Check(std::get<RegisterSsa>(
-            RegisterSsa::Build(body, graph, 2, exact, {ssa.work.peak_bytes}))
+            RegisterSsa::Build(body, graph, 2))
             .AllocatedBytes() == ssa.AllocatedBytes());
-  Check(exact.Remaining() == 0);
-  IdfQuota short_work{ssa.work.units - 1};
-  Check(std::get<SsaError>(RegisterSsa::Build(body, graph, 2, short_work)) ==
-        SsaError::kWorkLimit);
-  Check(short_work.Remaining() == 0);
-  IdfQuota short_bytes{UINT64_MAX};
-  Check(std::get<SsaError>(RegisterSsa::Build(body, graph, 2, short_bytes,
-                                              {ssa.work.peak_bytes - 1})) ==
-        SsaError::kResourceLimit);
-  IdfQuota exhausted{0};
-  Check(std::get<RegisterUseFailure>(
-            RegisterSsa::Build(body, graph, 2, exhausted))
-            .kind == RegisterUseError::kWorkLimit);
-  // Exercise failures in extraction, live-in/IDF, renaming and publication.
-  for (std::uint64_t limit = 0; limit < ssa.work.units; ++limit) {
-    IdfQuota limited{limit};
-    const auto result = RegisterSsa::Build(body, graph, 2, limited);
-    if (const auto* error = std::get_if<RegisterUseFailure>(&result))
-      Check(error->kind == RegisterUseError::kWorkLimit);
-    else if (const auto* error = std::get_if<IdfError>(&result))
-      Check(*error == IdfError::kWorkLimit);
-    else
-      Check(std::get<SsaError>(result) == SsaError::kWorkLimit);
-    Check(limited.Remaining() == 0);
-  }
-  constexpr std::size_t kMemorySweepStep = 37;
-  for (std::size_t limit = 0; limit < ssa.work.peak_bytes;
-       limit += kMemorySweepStep) {
-    IdfQuota unlimited{UINT64_MAX};
-    const auto result = RegisterSsa::Build(body, graph, 2, unlimited, {limit});
-    if (const auto* error = std::get_if<RegisterUseFailure>(&result))
-      Check(error->kind == RegisterUseError::kResourceLimit);
-    else if (const auto* error = std::get_if<IdfError>(&result))
-      Check(*error == IdfError::kResourceLimit);
-    else if (const auto* error = std::get_if<DominatorError>(&result))
-      Check(*error == DominatorError::kResourceLimit);
-    else
-      Check(std::get<SsaError>(result) == SsaError::kResourceLimit);
-  }
+
+
+
   for (const std::size_t count : {200, 201, 4096, 65536}) {
     std::vector<std::uint8_t> code;
     for (std::size_t i = 0; i < count; ++i) {
@@ -365,7 +325,6 @@ int main() {
     Check(many_slots.work.phis == 0 &&
           many_slots.work.rename_instructions == count + 1);
     Check(many_slots.Values().size() == 2 * count);
-    Check(many_slots.work.units < 500 * count);
     for (std::uint32_t i = 0; i < count; ++i) {
       const auto id = many_slots.Reads({i})[0].value;
       Check(std::holds_alternative<MethodEntry>(
@@ -382,7 +341,6 @@ int main() {
     Check(deep.work.phis == 0 &&
           deep.work.rename_instructions == 2 * count + 1);
     Check(deep.Values().size() == count + 1);
-    Check(deep.work.units < 500 * count);
     for (std::uint32_t i = 1; i < count; ++i)
       Check(deep.Reads({2 * i})[0].value == *deep.Write({2 * (i - 1)}));
   }
@@ -399,11 +357,7 @@ int main() {
   const auto adversarial = Body(repeated);
   const auto adversarial_graph =
       std::get<NormalFlow>(BuildNormalFlow(adversarial));
-  IdfQuota method_quota{1000000};
-  Check(std::get<IdfError>(RegisterSsa::Build(
-            adversarial, adversarial_graph, kRepeatedBindings, method_quota)) ==
-        IdfError::kWorkLimit);
-  Check(method_quota.Remaining() == 0);
+
   VerifyPrunedBatch();
   VerifySsaPaths();
 }

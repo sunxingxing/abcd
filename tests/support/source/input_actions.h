@@ -58,15 +58,13 @@ inline InputActionCost CheckInputActions(const source::FunctionTree& tree,const 
     if(checked[original.exceptional_exits[i].op.value]&&candidate.original_exceptions[i])
       InputActionCheck(std::holds_alternative<FlowExcludedResourceFailure>(*candidate.original_exceptions[i]));
   for(auto& transport:transports)transport.reset();
-  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{},std::move(candidate)));
+  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));
   for(unsigned i=0;i<checked.size();++i)if(checked[i]) {
     InputActionCheck(candidate.original_actions[i].has_value());
     InputActionCheck(FindFlowOriginalResult(candidate,OpId{i}).has_value());
   }
-  InputActionCheck(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{current.allocated_bytes,current.work})));
-  InputActionCheck(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{current.allocated_bytes-1,current.work}))==TreeStructureError::kResourceLimit);
-  InputActionCheck(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{current.allocated_bytes,current.work-1}))==TreeStructureError::kWorkLimit);
-  return {current.work,current.allocated_bytes};
+  InputActionCheck(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection)));
+  return {(current.events.size() + current.edges.size()),(current.events.capacity() * sizeof(current.events[0]) + current.edges.capacity() * sizeof(current.edges[0]))};
 }
 }
 #endif

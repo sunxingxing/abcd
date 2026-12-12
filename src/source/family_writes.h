@@ -76,7 +76,7 @@ struct ClassRootWriteInput {
 class FamilyWriteCheck {
  public:
   FamilyWriteCheck(const abc::MetadataIndex&, const FileFamily&,
-      const std::vector<FamilyMember>&, analysis::SemanticBudget&,
+      const std::vector<FamilyMember>&,
       const abc::MethodLookup*, const ClassRootWriteInput*);
   ~FamilyWriteCheck();
   FamilyWriteCheck(const FamilyWriteCheck&) = delete;
@@ -87,7 +87,7 @@ class FamilyWriteCheck {
  private:
   struct State;
   std::unique_ptr<State> state_;
-  analysis::SemanticBudget& budget_;
+
   std::size_t bytes_ = 0;
 };
 // Requires unchanged, complete file-family inputs and freshly verified semantic
@@ -102,11 +102,11 @@ class FamilyWriteCheck {
 // Does not authorize snapshots, eliminate writes, or close external source scope.
 [[nodiscard]] std::variant<FamilyWrites, FamilyWriteFailure> VerifyFamilyWrites(
     const abc::MetadataIndex& index, const FileFamily& inputs,
-    const ConstructedFamily& trees, analysis::SemanticBudget budget = {}, const abc::MethodLookup* lookup = nullptr,
+    const ConstructedFamily& trees, const abc::MethodLookup* lookup = nullptr,
     const ClassRootWriteInput* external = nullptr,
     const ClassInitializerFamilyRoot* initializer = nullptr);
 [[nodiscard]] std::variant<FamilyWrites, FamilyWriteFailure> VerifyFamilyWrites(
     const abc::MetadataIndex& index, std::span<const FamilyWriteInput> inputs,
-    const ConstructedFamily& trees, analysis::SemanticBudget budget = {});
+    const ConstructedFamily& trees);
 }  // namespace abcd::source
 #endif

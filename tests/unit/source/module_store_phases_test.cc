@@ -21,15 +21,15 @@ void Run(unsigned count,abc::ProfileId profile,bool emit) {
   body.tries.push_back(region);abc::CatchHandler caught;caught.offset={handler};caught.length=1;body.handlers.push_back(caught);
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(0,1,{false,false,false,false}));
   const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,profile,frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,quota));
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
   std::vector<EntryValueFact> entries;
   for(unsigned i=0;i<ssa.Values().size();++i)if(std::holds_alternative<MethodEntry>(ssa.Values()[i].origin))
     if(std::holds_alternative<abc::RegisterId>(ssa.Values()[i].slot))entries.push_back({{i},ValueKinds::Language()});
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   // The independent JS fixture supplies language-valued callbacks and throws;
   // their owner premises must be explicit before phased input verification.
-  IdfQuota work{kDefaultSemanticWork};const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-      flow,ssa,entries,work,{},PendingExceptionValues::kLanguage,{},{},CallResultValues::kLanguage));
+  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
+      flow,ssa,entries,PendingExceptionValues::kLanguage,{},{},CallResultValues::kLanguage));
   const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values));
   const PhasedValueInput input{flow,ssa,env,values,proof,frame};const auto graph=std::get<ValueProgram>(ImportPhasedValues(input));
   const auto evaluation=std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
@@ -49,7 +49,7 @@ void Run(unsigned count,abc::ProfileId profile,bool emit) {
   const auto cost=test::CheckModuleWrites(draft.tree,original,stores,draft.tree.modules[0].symbol,draft.tree.modules[1].symbol);
   if(!emit)std::cout<<count<<' '<<static_cast<unsigned>(profile)<<' '<<cost.work<<' '<<cost.bytes<<'\n';
   if(emit) {
-    std::ostringstream output;const auto printed=PrintFunctionTree(draft.tree,output,{}, {},nullptr,&original);
+    std::ostringstream output;const auto printed=PrintFunctionTree(draft.tree,output,nullptr,&original);
     test::Check(std::holds_alternative<PrintedFunction>(printed));std::cout<<output.str();
   }
 }

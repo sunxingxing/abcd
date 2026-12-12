@@ -10,7 +10,6 @@
 #include <iterator>
 namespace abcd::source {
 class FlowDefinitionIndex;
-class TreeCheckBudget;
 struct LiveBinding {
   FlowPoint point;
   SymbolId binding;
@@ -130,8 +129,7 @@ class LiveBindingFacts {
   }
   // A fresh result chooses its layout once before its already sorted facts
   // are written. The unpacked layout also supports open binding domains.
-  void Prepare(std::size_t count, std::size_t points, std::optional<std::size_t> bindings,
-               TreeCheckBudget&);
+  void Prepare(std::size_t count, std::size_t points, std::optional<std::size_t> bindings);
   void push_back(LiveBinding fact) {
     if (auto* rows = std::get_if<Rows>(&facts_)) {
       const auto first = static_cast<std::uint32_t>(rows->bindings.size());
@@ -201,16 +199,16 @@ struct FlowDemand {
   }
 };
 [[nodiscard]] std::variant<FlowDemand,TreeStructureError> AnalyzeFlowDemand(
-    const RecoveryFlow&,analysis::SemanticBudget = {});
+    const RecoveryFlow&);
 // One shared sparse worklist; no per-binding graph reconstruction. A live
 // definition is not permission to move storage, and a dead definition is not
 // permission to remove its RHS effects or its lexical initialization.
 // Extra incoming-value queries are proof roots, never observable demand.
 [[nodiscard]] std::variant<FlowLiveness,TreeStructureError> AnalyzeFlowLiveness(
-    const RecoveryFlow&,analysis::SemanticBudget = {}, std::span<const LiveBinding> queries = {});
+    const RecoveryFlow&, std::span<const LiveBinding> queries = {});
 // Explicit batch mode; the index belongs to this exact unchanged flow.
 [[nodiscard]] std::variant<FlowLiveness,TreeStructureError> AnalyzeFlowLiveness(
-    const RecoveryFlow&, const FlowDefinitionIndex&, analysis::SemanticBudget = {},
+    const RecoveryFlow&, const FlowDefinitionIndex&,
     std::span<const LiveBinding> queries = {});
 }
 #endif

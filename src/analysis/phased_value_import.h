@@ -63,11 +63,10 @@ class FramedValueProgram {
   [[nodiscard]] const std::shared_ptr<const EnvironmentFrames>& Frames() const { return frames_; }
   [[nodiscard]] const EnvironmentSlotWrites& SlotWrites() const { return slot_writes_; }
   [[nodiscard]] std::size_t AllocatedBytes() const { return imported_.allocated_bytes + slot_writes_.AllocatedBytes(); }
-  [[nodiscard]] std::uint64_t Work() const { return imported_.work + slot_writes_.work; }
 
  private:
   friend std::variant<FramedValueProgram, ValueImportFailure>
-      BuildFramedValues(const FramedValueInput&, SemanticBudget);
+      BuildFramedValues(const FramedValueInput&);
   FramedValueProgram(ImportedPhases graph, std::shared_ptr<const EnvironmentFrames> frames,
                      EnvironmentSlotWrites slot_writes)
       : imported_(std::move(graph)), frames_(std::move(frames)), slot_writes_(std::move(slot_writes)) {}
@@ -76,21 +75,18 @@ class FramedValueProgram {
   EnvironmentSlotWrites slot_writes_;
 };
 [[nodiscard]] std::variant<FramedValueProgram, ValueImportFailure>
-BuildFramedValues(const FramedValueInput&, SemanticBudget = {});
+BuildFramedValues(const FramedValueInput&);
 // Import and independent verification share the supplied peak allowance.
 // The result reports total work and retained graph bytes for the caller.
 [[nodiscard]] std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
-    const PhasedValueInput& input, SemanticBudget budget = {});
-// Low-level import, not a source receipt. Retains typed Hole operations and
-// their original SSA domains; callers may use kHoleTransport input checking.
-// Such graphs require protocol recovery before source evaluation. No internal
-// domain is upgraded to Language by importing it.
-// Additional owned graph and scratch
-// share the budget; caller separately admits retained input analyses.
+    const PhasedValueInput& input);
+// Low-level import, not a source receipt. Retains typed Hole operations and their original SSA domains;
+// callers may use kHoleTransport input checking. Such graphs require protocol recovery before source
+// evaluation. No internal domain is upgraded to Language by importing it.
 [[nodiscard]] std::variant<ValueProgram, ValueImportFailure> ImportPhasedValues(
-    const PhasedValueInput& input, SemanticBudget budget = {});
+    const PhasedValueInput& input);
 // Independent comparison of the unedited graph, not another importer run.
 [[nodiscard]] std::variant<PhasedImportProof, ValueImportFailure> VerifyImportedPhases(
-    const ValueProgram& graph, const PhasedControlInput& input, SemanticBudget budget = {});
+    const ValueProgram& graph, const PhasedControlInput& input);
 }  // namespace abcd::analysis
 #endif

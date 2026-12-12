@@ -7,7 +7,6 @@
 #include "abcd/source/source_tree.h"
 namespace abcd::source {
 struct EvaluationPlan;
-class TreeCheckBudget;
 enum class MemberUpdatePhase : std::uint8_t {
   kGet,
   kToNumeric,
@@ -65,11 +64,9 @@ enum class MemberUpdateError : std::uint8_t {
 [[nodiscard]] const MemberUpdatePlan& MemberUpdates(const EvaluationPlan&);
 [[nodiscard]] bool MemberCompoundOperator(analysis::BinaryOperator);
 [[nodiscard]] MemberUpdatePlan DiscoverMemberUpdates(
-    const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
-void BuildMemberUpdates(const analysis::ValueProgram&, EvaluationPlan&,
-                        TreeCheckBudget&);
-void VerifyMemberUpdates(const analysis::ValueProgram&, const EvaluationPlan&,
-                         TreeCheckBudget&);
+    const analysis::ValueProgram&, const EvaluationPlan&);
+void BuildMemberUpdates(const analysis::ValueProgram&, EvaluationPlan&);
+void VerifyMemberUpdates(const analysis::ValueProgram&, const EvaluationPlan&);
 [[nodiscard]] const MemberUpdate* MemberUpdateAt(const EvaluationPlan&,
                                                  analysis::OpId);
 [[nodiscard]] bool MemberUpdateIntrinsic(const EvaluationPlan&, analysis::OpId);

@@ -10,23 +10,23 @@
 #include <tuple>
 namespace abcd::source {
 std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
-    const RecoveryFlow& flow,std::span<const FlowUnitQuery> queries,analysis::SemanticBudget allowance) {
+    const RecoveryFlow& flow,std::span<const FlowUnitQuery> queries) {
   using Error=TreeStructureError;
   try {
-    TreeCheckBudget budget(allowance);auto& memory = *std::pmr::new_delete_resource();FlowUnitRelations result;
-    budget.Array(result.queries,queries.size());
+    auto& memory = *std::pmr::new_delete_resource();FlowUnitRelations result;
+    result.queries.resize(queries.size());
     if(queries.empty())return result;
     using Key=std::tuple<ScopeId,std::optional<FlowPoint>,FlowBindingLifetime,std::optional<FlowPoint>>;
-    const auto less=[&](const auto& a,const auto& b){budget.Step();return a<b;};
+    const auto less=[&](const auto& a,const auto& b){return a<b;};
     std::pmr::map<Key,std::size_t,decltype(less)> index(less,&memory);
     struct Group {FlowUnitQuery query;FlowUnitRelation relation=FlowUnitRelation::kEquivalent;std::optional<FlowComponentId> first;};
     std::pmr::vector<Group> groups(&memory);
     std::pmr::vector<std::optional<std::size_t>> selected(&memory);
     std::pmr::set<std::pair<SymbolId,std::size_t>,decltype(less)> requests(less,&memory);
     std::pmr::vector<std::optional<std::size_t>> heads(&memory),next(&memory);
-    budget.Step(queries.size()+flow.bindings.size());selected.resize(queries.size());next.resize(queries.size());heads.resize(flow.bindings.size());
+    selected.resize(queries.size());next.resize(queries.size());heads.resize(flow.bindings.size());
     for(std::size_t i=0;i<queries.size();++i) {
-      budget.Step();const auto query=queries[i];
+      const auto query=queries[i];
       RequireTree(query.current.value<flow.bindings.size(),Error::kBinding);
       const auto& binding=flow.bindings[query.current.value];result.queries[i]=FlowUnitRelation::kUnmodeled;
       if(!flow.scopes||query.original.value>=flow.scopes->Regions().size()||
@@ -49,23 +49,21 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
     if(!groups.empty()) {
       std::optional<FlowDominance> dominance;
       if(std::any_of(groups.begin(),groups.end(),[](const auto& group){return group.query.reset.has_value();})) {
-        auto analyzed=AnalyzeFlowDominance(flow,budget.Remaining());
+        auto analyzed=AnalyzeFlowDominance(flow);
         if(const auto* error=std::get_if<Error>(&analyzed))throw *error;
         dominance=std::get<FlowDominance>(std::move(analyzed));
-        budget.Admit(dominance->allocated_bytes,1);budget.Step(dominance->work);
       }
-      auto analyzed=AnalyzeFlowCycles(flow,budget.Remaining());
+      auto analyzed=AnalyzeFlowCycles(flow);
       if(const auto* error=std::get_if<Error>(&analyzed))throw *error;
       const auto& cycles=std::get<FlowCycles>(analyzed);
-      budget.Admit(cycles.allocated_bytes,1);budget.Step(cycles.work);
       std::pmr::vector<std::uint8_t> reached(&memory);std::pmr::vector<FlowPoint> visits(&memory);
-      budget.Step(flow.events.size());reached.resize(flow.events.size());
+      reached.resize(flow.events.size());
       RequireTree(flow.entry.value<flow.events.size(),Error::kTarget);
       reached[flow.entry.value]=1;visits.push_back(flow.entry);
       while(!visits.empty()) {
-        budget.Step();const auto point=visits.back();visits.pop_back();
+        const auto point=visits.back();visits.pop_back();
         for(auto e=flow.events[point.value].outgoing;e;e=flow.edges[*e].outgoing) {
-          budget.Step();const auto to=flow.edges[*e].to;RequireTree(to.value<reached.size(),Error::kTarget);
+          const auto to=flow.edges[*e].to;RequireTree(to.value<reached.size(),Error::kTarget);
           if(!reached[to.value]){reached[to.value]=1;visits.push_back(to);}
         }
       }
@@ -73,7 +71,7 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
       // Condensation order stabilizes acyclic indexing under arena changes;
       // it is an index only, never an execution-order admission condition.
       const auto observation_less=[&](const Observation& a,const Observation& b) {
-        budget.Step();return std::tuple{cycles.components[a.first.value],a.first,a.second}<
+        return std::tuple{cycles.components[a.first.value],a.first,a.second}<
             std::tuple{cycles.components[b.first.value],b.first,b.second};
       };
       std::pmr::set<Observation,decltype(observation_less)> observations(observation_less,&memory);
@@ -81,7 +79,7 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
         RequireTree(point.value<reached.size()&&binding.value<heads.size(),Error::kOwnership);
         if(!reached[point.value])return;
         for(auto q=heads[binding.value];q;q=next[*q]) {
-          budget.Step();const auto group=*selected[*q];const auto original=groups[group].query.original;
+          const auto group=*selected[*q];const auto original=groups[group].query.original;
           const auto old=flow.scopes->Presence(original,point,FlowScopePhase::kBefore);
           if(const auto reset=groups[group].query.reset;reset&&
               (reset->value>=flow.events.size()||*reset==point||!dominance->Dominates(*reset,point)))
@@ -94,22 +92,22 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
           if(!groups[group].first||component<*groups[group].first)groups[group].first=component;
         }
       };
-      for(const auto& reference:flow.references){budget.Step();observe(reference.point,reference.binding);}
-      for(const auto& definition:flow.definitions){budget.Step();observe(definition.point,definition.binding);}
-      for(const auto& capture:flow.unit_captures){budget.Step();observe(capture.point,capture.binding);}
+      for(const auto& reference:flow.references){observe(reference.point,reference.binding);}
+      for(const auto& definition:flow.definitions){observe(definition.point,definition.binding);}
+      for(const auto& capture:flow.unit_captures){observe(capture.point,capture.binding);}
       struct Fact {FlowPoint point;std::size_t group;bool original=false,current=false;auto operator<=>(const Fact&)const=default;};
       const auto fact_less=[&](const Fact& a,const Fact& b) {
-        budget.Step();return std::tuple{cycles.components[a.point.value],a.point,a.group,a.original,a.current}<
+        return std::tuple{cycles.components[a.point.value],a.point,a.group,a.original,a.current}<
             std::tuple{cycles.components[b.point.value],b.point,b.group,b.original,b.current};
       };
       std::pmr::set<Fact,decltype(fact_less)> facts(fact_less,&memory);std::pmr::vector<Fact> pending(&memory);
       const auto add=[&](Fact fact){if(facts.insert(fact).second)pending.push_back(fact);};
-      for(const auto& [point,group]:observations){budget.Step();add({point,group});}
+      for(const auto& [point,group]:observations){add({point,group});}
       while(!pending.empty()) {
-        budget.Step();const auto fact=pending.back();pending.pop_back();auto& group=groups[fact.group];
+        const auto fact=pending.back();pending.pop_back();auto& group=groups[fact.group];
         if(group.relation!=FlowUnitRelation::kEquivalent)continue;
         for(auto e=flow.events[fact.point.value].incoming;e;e=flow.edges[*e].incoming) {
-          budget.Step();const auto& edge=flow.edges[*e];if(!reached[edge.from.value])continue;
+          const auto& edge=flow.edges[*e];if(!reached[edge.from.value])continue;
           // No prior observation can reach a strictly earlier SCC. This
           // shared index cuts first-use prefixes without one whole-graph
           // search per binding; cycles keep their full sparse reset facts.
@@ -136,9 +134,9 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
           }
         }
       }
-      for(std::size_t i=0;i<queries.size();++i){budget.Step();if(selected[i])result.queries[i]=groups[*selected[i]].relation;}
+      for(std::size_t i=0;i<queries.size();++i){if(selected[i])result.queries[i]=groups[*selected[i]].relation;}
     }
-    result.allocated_bytes=budget.Bytes();result.work=budget.Work();return result;
+    return result;
   } catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}
 }

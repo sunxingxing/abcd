@@ -20,7 +20,7 @@ enum class AsyncCompletionCheck : std::uint8_t {
   kCompletionCatch, kAwaitRegion, kCatchInput, kAwaitState, kAwaitBounds,
   kResolveIdentity, kResolveSuccessor, kBodyControl, kReturnProtocol,
   kBranchBounds, kPromiseUse, kAwaitCoverage, kBranchRebase, kHandlerInput,
-  kHandlerRange, kTryBoundary, kHandlerBoundary, kBudget
+  kHandlerRange, kTryBoundary, kHandlerBoundary
 };
 struct AsyncCompletionEvidence {
   AsyncCompletionCheck check = AsyncCompletionCheck::kInput;
@@ -40,7 +40,6 @@ struct AsyncCompletionFailure {
   AsyncCompletionEvidence async;
   std::variant<std::monostate, analysis::AwaitRegionError, analysis::AwaitCatchError> cause;
   AsyncCompletionFailure(FunctionEmitError error) : kind(error) {
-    if (error == FunctionEmitError::kResourceLimit) async.check = AsyncCompletionCheck::kBudget;
   }
   AsyncCompletionFailure(AsyncCompletionCheck check, std::optional<abc::CodeOffset> pc = {})
       : kind(FunctionEmitError::kKind) { async.check = check; async.location.pc = pc; }

@@ -33,6 +33,11 @@ inline constexpr std::size_t kQueuedSourceBytes = 8 * 1024 * 1024;
 
 enum class RecordWriteOrder { kInput, kCompletion };
 
+struct RecordCharge {
+  std::size_t admission_bytes;
+  std::size_t source_capacity;
+};
+
 struct RecordPipelineMetrics {
   std::uint64_t worker_dispatch_wait_ns = 0;
   std::uint64_t worker_window_wait_ns = 0;
@@ -41,7 +46,9 @@ struct RecordPipelineMetrics {
   std::uint64_t writer_work_ns = 0;
   std::uint64_t staggered_prepare_wall_ns = 0;
   unsigned peak_staggered_workers = 0;
+  unsigned peak_staggered_handoffs = 0;
   std::size_t peak_output_bytes = 0;
+  std::uint64_t peak_prepared_source_capacity = 0;
 };
 
 inline bool ValidRecordOrdinals(std::span<const std::size_t> ordinals, std::size_t count) {
@@ -67,10 +74,9 @@ class RecordThreads {
 #endif
 };
 
-// Each worker holds at most one completed record while waiting for admission.
-// Additional read-ahead is bounded by both slots and payload bytes. The next
-// record can transfer directly to the writer even if it exceeds the queue
-// budget. Only this one record may bypass it, so reorder cannot deadlock.
+// Each worker holds at most one completed record while waiting for admission. Additional read-ahead is
+// bounded by both slots and payload bytes. The next record can always transfer directly to the writer.
+// Only this one record may bypass it, so reorder cannot deadlock.
 template<class Prepare, class Charge, class Write>
 int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge charge, Write write,
                   RecordPipelineMetrics* metrics = nullptr,
@@ -86,7 +92,8 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
   struct Slot {
     std::optional<Result> result;
     std::size_t ordinal = 0;
-    std::size_t bytes = 0;
+    RecordCharge charge{};
+    bool holds_staggered_turn = false;
   };
   // Four positions per worker absorb bursts of prepared records.
   // Capacity is fixed before launching threads. Payload admission is separate.
@@ -95,6 +102,7 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
   std::mutex mutex;
   std::condition_variable changed;
   std::size_t claimed = 0, completed = 0, written = 0, queued_bytes = 0;
+  std::uint64_t prepared_source_capacity = 0;
   std::size_t next_ordinary = 0;
   auto skipped = staggered.begin(), next_staggered = staggered.begin();
   const auto skip_staggered = [&] {
@@ -105,11 +113,13 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
   };
   skip_staggered();
   unsigned preparing_staggered = 0;
+  unsigned staggered_handoffs = 0;
   const auto can_prepare_staggered = [&] {
-    if (preparing_staggered == 0) return true;
+    const auto occupied = preparing_staggered + staggered_handoffs;
+    if (occupied == 0) return true;
     // Use the extra slot once no ordinary work remains to be dispatched.
     // An ordinary job can overlap either large preparation.
-    if (preparing_staggered != 1 || next_ordinary != count || !can_overlap_staggered) return false;
+    if (occupied != 1 || next_ordinary != count || !can_overlap_staggered) return false;
     if (can_overlap_staggered()) return true;
     // The high-water RSS gate only closes during an export.
     can_overlap_staggered = nullptr;
@@ -162,12 +172,25 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
         const auto start = metrics && large ? Clock::now() : Clock::time_point{};
         auto result = prepare(ordinal);
         const auto prepare_ns = metrics && large ? elapsed(start) : 0;
-        const auto bytes = charge(result);
+        const RecordCharge cost = charge(result);
+        const auto bytes = cost.admission_bytes;
         lock.lock();
+        if (metrics) {
+          prepared_source_capacity += cost.source_capacity;
+          metrics->peak_prepared_source_capacity =
+              std::max(metrics->peak_prepared_source_capacity, prepared_source_capacity);
+        }
+        const bool hold_turn = large && bytes > kQueuedSourceBytes;
         if (large) {
           if (metrics) metrics->staggered_prepare_wall_ns += prepare_ns;
           --preparing_staggered;
-          changed.notify_all();
+          if (hold_turn) {
+            ++staggered_handoffs;
+            if (metrics) metrics->peak_staggered_handoffs =
+                std::max(metrics->peak_staggered_handoffs, staggered_handoffs);
+          } else {
+            changed.notify_all();
+          }
         }
         // Input-ordered export does not reorder claims. Unique source files
         // and manifests with a reorder index may publish in completion order.
@@ -182,7 +205,8 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
         auto& slot = slots[ticket % slots.size()];
         slot.result.emplace(std::move(result));
         slot.ordinal = ordinal;
-        slot.bytes = bytes;
+        slot.charge = cost;
+        slot.holds_staggered_turn = hold_turn;
         queued_bytes += bytes;
         if (metrics) metrics->peak_output_bytes = std::max(metrics->peak_output_bytes, queued_bytes);
         changed.notify_all();
@@ -205,7 +229,8 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
            &RecordPipelineMetrics::writer_input_wait_ns);
       if (failure) std::rethrow_exception(failure);
       const auto ordinal = slot.ordinal;
-      const auto bytes = slot.bytes;
+      const auto cost = slot.charge;
+      const bool release_turn = slot.holds_staggered_turn;
       {
         auto result = std::move(*slot.result);
         slot.result.reset();
@@ -219,7 +244,9 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
         }
       }
       lock.lock();
-      queued_bytes -= bytes;
+      queued_bytes -= cost.admission_bytes;
+      if (release_turn) --staggered_handoffs;
+      if (metrics) prepared_source_capacity -= cost.source_capacity;
       ++written;
       lock.unlock();
       changed.notify_all();

@@ -42,8 +42,7 @@ void WriteScopeStructure(const RecordText& text, const abc::MethodInfo& method,
     return;
   }
   const auto decoded = abc::ReadDebugScopes(
-      text.file, text.header, debug, method.code->instruction_bytes,
-      {});
+      text.file, text.header, debug, method.code->instruction_bytes);
   if (const auto* failure = std::get_if<abc::DebugScopeFailure>(&decoded)) {
     // Unusable debug data must not erase validated record/module evidence.
     // Failure remains explicit; callers may not treat it as an empty scope set.

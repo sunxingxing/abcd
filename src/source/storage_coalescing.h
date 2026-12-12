@@ -47,6 +47,6 @@ struct StorageCoalescing {
 // a different group may retire a shadow. Common prospective name closure and
 // independent initialization/lifetime proofs retain a subset with fixed roots.
 [[nodiscard]] std::variant<StorageCoalescing,TreeStructureError> PlanStorageCoalescing(
-    const BindingInterference&,std::span<const StorageBinding>,analysis::SemanticBudget = {},StorageNames = {});
+    const BindingInterference&,std::span<const StorageBinding>,StorageNames = {});
 }
 #endif

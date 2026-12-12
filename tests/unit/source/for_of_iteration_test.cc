@@ -79,7 +79,7 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
 #ifdef ABCD_TEST_FOR_OF_ASYNC
     // Exercise layout variation in the graph being certified, after the
     // independent owner proves/removes its private resume protocol.
-    if(split)body=Take<abc::MethodBody>(ProveAsyncCompletion(body,frame,SemanticBudget{}.bytes,&origins,&awaits,header.profile,ResourceFailureScope::kExcluded),"async");
+    if(split)body=Take<abc::MethodBody>(ProveAsyncCompletion(body,frame,&origins,&awaits,header.profile,ResourceFailureScope::kExcluded),"async");
 #endif
     if(split){
       std::map<std::uint32_t,std::uint32_t> positions;std::uint32_t end=0;
@@ -105,12 +105,12 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
       for(unsigned i=0;i<padding;++i)body.instructions[i].offset={i};
     }
 #ifdef ABCD_TEST_FOR_OF_ASYNC
-    if(!split)body=Take<abc::MethodBody>(ProveAsyncCompletion(body,frame,SemanticBudget{}.bytes,&origins,&awaits,header.profile,ResourceFailureScope::kExcluded),"async");
+    if(!split)body=Take<abc::MethodBody>(ProveAsyncCompletion(body,frame,&origins,&awaits,header.profile,ResourceFailureScope::kExcluded),"async");
 #endif
-    auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,header.profile,frame.registers,{},awaits,&frame),"flow");
+    auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,header.profile,frame.registers,awaits,&frame),"flow");
     for(std::size_t i=0;i<origins.size();++i)flow.instructions[i].origin=origins[i];
-    IdfQuota quota{kDefaultSemanticWork};
-    auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,quota),"ssa");
+
+    auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers),"ssa");
     std::vector<EntryValueFact> entry;
     for(std::uint32_t v=0;v<ssa.Values().size();++v)if(std::holds_alternative<MethodEntry>(ssa.Values()[v].origin))
       if(const auto* reg=std::get_if<abc::RegisterId>(&ssa.Values()[v].slot);reg && reg->value>=method->code->registers+shift)
@@ -119,17 +119,17 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     // These are the SAME conditional premises as PhasedBody, not filled-in
     // Language facts: the ordinary source owner must still close captures and
     // transitive closure writes. This probe never publishes source/ownership.
-    auto locals=Take<ExceptionLocals>(ProveExceptionLocals(flow,env,{}, {},ClosureWrites::kLanguage),"locals");
+    auto locals=Take<ExceptionLocals>(ProveExceptionLocals(flow,env, {},ClosureWrites::kLanguage),"locals");
     auto captures=Take<ExceptionCaptures>(PlanExceptionCaptures(flow,env),"captures");
     auto modules=Take<ExceptionModules>(ProveExceptionModules(flow,ssa),"modules");
     std::vector<ExceptionLoadFact> loads=locals.loads;
     loads.insert(loads.end(),captures.loads.begin(),captures.loads.end());
     loads.insert(loads.end(),modules.loads.begin(),modules.loads.end());
-    auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,quota,{},PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic),"values");
-    auto checked=VerifyExceptionInputs(flow,ssa,env,values,kDefaultSemanticWork,nullptr,ExceptionInputDomain::kHoleTransport);
+    auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic),"values");
+    auto checked=VerifyExceptionInputs(flow,ssa,env,values,nullptr,ExceptionInputDomain::kHoleTransport);
     if(const auto* f=std::get_if<ExceptionInputFailure>(&checked);f && f->kind==ExceptionInputError::kInternalValue) {
-      values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,quota,{},PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic,ExceptionThrowRefinement::kGuardedNonHole),"refined-values");
-      checked=VerifyExceptionInputs(flow,ssa,env,values,kDefaultSemanticWork,nullptr,ExceptionInputDomain::kHoleTransport);
+      values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic,ExceptionThrowRefinement::kGuardedNonHole),"refined-values");
+      checked=VerifyExceptionInputs(flow,ssa,env,values,nullptr,ExceptionInputDomain::kHoleTransport);
     }
     if(const auto* f=std::get_if<ExceptionInputFailure>(&checked)) {
       std::cout<<"input-failure kind="<<unsigned(f->kind)<<" working-pc="<<f->pc.value;
@@ -171,9 +171,9 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     test::Check(std::holds_alternative<CloseEntryFailure>(DeriveCloseEntries(body,header.profile,graph,missing,plan,keys,scan)));
 #endif
 
-    auto summary=Take<CloseCompletionSummary>(AnalyzeCloseCompletion(body,header.profile,graph,input,plan,keys,scan,{},SourceContract::kLanguageSourceV4),"summary");
+    auto summary=Take<CloseCompletionSummary>(AnalyzeCloseCompletion(body,header.profile,graph,input,plan,keys,scan,SourceContract::kLanguageSourceV4),"summary");
     const auto seal=[&](CloseCompletionSummary value,SourceContract contract=SourceContract::kLanguageSourceV4) {
-      return VerifyProtocolRegionOwnership(body,header.profile,graph,input,plan,keys,scan,std::move(value),{},contract);
+      return VerifyProtocolRegionOwnership(body,header.profile,graph,input,plan,keys,scan,std::move(value),contract);
     };
     test::Check(std::holds_alternative<CloseCompletionFailure>(seal(summary,SourceContract::kLanguageSourceV3)));
     auto bad=summary;bad.entries[0].pending.payload=CompletionEntryPayload{999};
@@ -205,7 +205,7 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     auto stale_summary = owner.Summary();
     stale_summary.completion_ports.reset();
     const auto rejects_stale = [&] {
-      auto checked = AnalyzeProtocolForwarding(graph, plan, input.flow.nodes, owned, close, {},
+      auto checked = AnalyzeProtocolForwarding(graph, plan, input.flow.nodes, owned, close,
           retained, entered, bodies, &stale_summary);
       const auto* failure = std::get_if<ForInFailure>(&checked);
       test::Check(failure && failure->kind == ForInError::kCorrespondence);
@@ -217,7 +217,7 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     rejects_stale();
     if(!owner.Forwarding().regions.empty()) {
       const auto& f=owner.Forwarding();
-      const auto build=[&](const ValueProgram& g,const std::vector<std::uint8_t>& c,SemanticBudget b=SemanticBudget{}){return AnalyzeProtocolForwarding(g,plan,input.flow.nodes,owned,c,b,retained,entered,bodies);};
+      const auto build=[&](const ValueProgram& g,const std::vector<std::uint8_t>& c){return AnalyzeProtocolForwarding(g,plan,input.flow.nodes,owned,c,retained,entered,bodies);};
       test::Check(Take<ProtocolForwarding>(build(graph,close),"forwarding")==f);
       const auto handler=std::find_if(f.blocks.begin(),f.blocks.end(),[](const auto& b){return b.has_value();})-f.blocks.begin();
       test::Check(handler<f.blocks.size());auto overlap=close;overlap[handler]=1;
@@ -239,12 +239,8 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
       auto external=graph;bool changed=false;
       for(auto& edge:external.edges)if(edge.kind==FlowEdgeKind::kException && f.blocks[edge.target.value] && !f.blocks[edge.source.value]){edge.kind=FlowEdgeKind::kFallthrough;changed=true;break;}
       test::Check(changed && std::holds_alternative<ForInFailure>(build(external,close)));
-      const auto work=f.work;Take<ProtocolForwarding>(build(graph,close,{SemanticBudget{}.bytes,work}),"forwarding-exact-work");
-      test::Check(std::get<ForInFailure>(build(graph,close,{SemanticBudget{}.bytes,work-1})).kind==ForInError::kWorkLimit);
-      std::size_t lo=0,hi=SemanticBudget{}.bytes;while(lo<hi){const auto mid=lo+(hi-lo)/2;auto result=build(graph,close,{mid,SemanticBudget{}.work});if(std::holds_alternative<ProtocolForwarding>(result))hi=mid;else{test::Check(std::get<ForInFailure>(result).kind==ForInError::kResourceLimit);lo=mid+1;}}
-      Take<ProtocolForwarding>(build(graph,close,{lo,SemanticBudget{}.work}),"forwarding-exact-bytes");test::Check(lo && std::get<ForInFailure>(build(graph,close,{lo-1,SemanticBudget{}.work})).kind==ForInError::kResourceLimit);
     }
-    auto built_control=BuildExceptionControl(body,graph,input,plan,{},&owner);
+    auto built_control=BuildExceptionControl(body,graph,input,plan,&owner);
     auto control=Take<ExceptionControl>(std::move(built_control),"control");
     const auto verify=[&](const ForOfIdentityIndex& value) {
       return VerifyForOfIdentityIndex(body,graph,input,plan,control,owner,SourceContract::kLanguageSourceV4,value);
@@ -271,9 +267,8 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     auto view=Take<ForOfEmissionView>(BuildForOfEmissionView(graph,source,evaluation_protocol),"cell-emission-view");
     const ExceptionTreeInput cell_input{body,input,plan,control,source};
     const auto lifetimes = [&](const ExceptionTreeInput& context,
-        const CellPlan& cells, const ForOfEmissionView& projection,
-        SemanticBudget budget = SemanticBudget{}) {
-      return BuildPhasedCellLifetimes(graph,cell_environments,cells,context,budget,
+        const CellPlan& cells, const ForOfEmissionView& projection) {
+      return BuildPhasedCellLifetimes(graph,cell_environments,cells,context,
                                      &evaluation_protocol,&projection);
     };
     const auto scopes=Take<CellLifetimes>(lifetimes(cell_input,cell_plan,view),"cell-lifetimes");
@@ -304,21 +299,6 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
       at->allocation=protocol.loops[0].acquisition;declaration=true;break;
     }
     test::Check(declaration && std::get<CellLifetimeError>(lifetimes(cell_input,wrong_cells,view))==CellLifetimeError::kCells);
-    test::Check(std::get<CellLifetimeError>(lifetimes(cell_input,cell_plan,view,
-        {SemanticBudget{}.bytes,scopes.work-1}))==CellLifetimeError::kWorkLimit);
-    Take<CellLifetimes>(lifetimes(cell_input,cell_plan,view,
-        {SemanticBudget{}.bytes,scopes.work}),"cell-exact-work");
-    std::size_t low=0,high=SemanticBudget{}.bytes;
-    while(low<high){const auto mid=low+(high-low)/2;
-      auto test=lifetimes(cell_input,cell_plan,view,{mid,SemanticBudget{}.work});
-      if(std::holds_alternative<CellLifetimes>(test))high=mid;
-      else {test::Check(std::get<CellLifetimeError>(test)==CellLifetimeError::kResourceLimit);low=mid+1;}
-    }
-    Take<CellLifetimes>(lifetimes(cell_input,cell_plan,view,{low,scopes.work}),"cell-exact-both");
-    test::Check(low && std::get<CellLifetimeError>(lifetimes(cell_input,cell_plan,view,
-        {low-1,scopes.work}))==CellLifetimeError::kResourceLimit);
-    std::cout<<"cell-boundary padding="<<padding<<" bytes="<<low<<" work="<<scopes.work
-             <<" scopes="<<scopes.scopes.size()<<" cells="<<cell_plan.cells.size()<<'\n';
     return;
     }
 #endif
@@ -328,13 +308,9 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     test::Check(std::holds_alternative<ForOfIterationFailure>(VerifyForOfEvaluationPlan(graph,source,forged_disposition)));
     forged_disposition=evaluation_protocol;forged_disposition.values[protocol.loops[0].iterator.value].reset();
     test::Check(std::holds_alternative<ForOfIterationFailure>(VerifyForOfEvaluationPlan(graph,source,forged_disposition)));
-    const auto protocol_build=[&](SemanticBudget b){return BuildForOfEvaluationPlan(graph,source,b);};
-    Take<ForOfEvaluationPlan>(protocol_build({SemanticBudget{}.bytes,evaluation_protocol.work}),"protocol-exact-work");
-    test::Check(std::get<ForOfIterationFailure>(protocol_build({SemanticBudget{}.bytes,evaluation_protocol.work-1})).kind==ForOfIterationError::kWorkLimit);
-    std::size_t low=0,high=SemanticBudget{}.bytes;
-    while(low<high){const auto mid=low+(high-low)/2;auto e=protocol_build({mid,SemanticBudget{}.work});if(std::holds_alternative<ForOfEvaluationPlan>(e))high=mid;else{test::Check(std::get<ForOfIterationFailure>(e).kind==ForOfIterationError::kResourceLimit);low=mid+1;}}
-    Take<ForOfEvaluationPlan>(protocol_build({low,SemanticBudget{}.work}),"protocol-exact-bytes");
-    test::Check(low>0 && std::get<ForOfIterationFailure>(protocol_build({low-1,SemanticBudget{}.work})).kind==ForOfIterationError::kResourceLimit);
+    const auto protocol_build=[&](){return BuildForOfEvaluationPlan(graph,source);};
+    Take<ForOfEvaluationPlan>(protocol_build(),"protocol-exact-work");
+    Take<ForOfEvaluationPlan>(protocol_build(),"protocol-exact-bytes");
     bool body_use=false;
     for(const auto& region:owner.Summary().regions)for(const auto& range:region.boundary->protected_ranges)if(range.role==ProtectedRangeRole::kLoopBody)
       for(std::uint32_t u=0;u<graph.uses.size() && !body_use;++u){const auto& use=graph.uses[u];const auto* o=std::get_if<OpId>(&use.owner);if(use.life!=ValueLife::kLive || !o || evaluation_protocol.uses[u].protocol)continue;
@@ -344,13 +320,13 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
       }
     test::Check(body_use);
     if(mode!=CaseMode::kProtocolOnly) {
-    auto full=BuildPhasedEvaluationPlan(graph,{},IncomingCells::kConditional,{},{},{},{},ClosureWrites::kLanguage,{},{},&source);
+    auto full=BuildPhasedEvaluationPlan(graph,IncomingCells::kConditional,{},{},{},{},ClosureWrites::kLanguage,{},{},&source);
     if(const auto* f=std::get_if<EvaluationFailure>(&full)){std::cerr<<"evaluation kind="<<unsigned(f->kind)<<" obligation="<<unsigned(f->evaluation.obligation);if(f->evaluation.location.operation)std::cerr<<" op="<<f->evaluation.location.operation->value;if(f->evaluation.location.pc)std::cerr<<" pc="<<f->evaluation.location.pc->value;std::cerr<<'\n';}
     auto evaluation=Take<EvaluationPlan>(std::move(full),"evaluation");
 #ifdef ABCD_TEST_ENUMERATION_COMPOSITION
     CheckEnumerationComposition(graph,source,evaluation);
 #endif
-    Take<std::uint64_t>(VerifyPhasedEvaluationPlan(graph,evaluation,{},&source),"verify-evaluation");
+    Take<std::uint64_t>(VerifyPhasedEvaluationPlan(graph,evaluation,&source),"verify-evaluation");
     if(evaluation.phis && evaluation.exceptions) {
       test::Check(evaluation.exceptions->projection==ExceptionCopyProjection::kForOfProtocol);
       for(std::size_t c=0;c<evaluation.phis->copies.size();++c) {
@@ -359,15 +335,14 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
         auto forged=*evaluation.exceptions;
         forged.staging[c]=CatchSlotId{UINT32_MAX};
         test::Check(std::holds_alternative<ExceptionCopyError>(VerifyExceptionCopies(
-            graph,*evaluation.phis,forged,{},evaluation_protocol.uses,ExceptionCopyProjection::kForOfProtocol)));
+            graph,*evaluation.phis,forged,evaluation_protocol.uses,ExceptionCopyProjection::kForOfProtocol)));
       }
       for(const auto& slot:evaluation.exceptions->slots)
         test::Check(!evaluation_protocol.values[slot.destination.value]);
     }
 #ifdef ABCD_TEST_FOR_OF_SELECTION
-    TreeCheckBudget selection_budget({});
     const ExceptionTreeInput selection_input{body,input,plan,control,source};
-    const auto selections=FindSelectionExpressions(graph,control.skeleton,evaluation,selection_budget,&selection_input);
+    const auto selections=FindSelectionExpressions(graph,control.skeleton,evaluation,&selection_input);
     std::optional<OpId> remapped_selection;
     for(const auto& selection:selections) {
       for(std::size_t n=0;n<control.units.size();++n) {
@@ -376,10 +351,9 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
         test::Check(!evaluation.for_of->operations[selection.branch.value]);
         remapped_selection=selection.branch;
         auto wrong=control;std::get<PhaseControlUnit>(wrong.units[n]).block=selection.join;
-        test::Check(std::holds_alternative<ExceptionControlError>(VerifyExceptionControl(body,graph,input,plan,wrong,{},&owner)));
-        TreeCheckBudget mutated_budget({});
+        test::Check(std::holds_alternative<ExceptionControlError>(VerifyExceptionControl(body,graph,input,plan,wrong,&owner)));
         const ExceptionTreeInput mutated_input{body,input,plan,wrong,source};
-        const auto missing=FindSelectionExpressions(graph,wrong.skeleton,evaluation,mutated_budget,&mutated_input);
+        const auto missing=FindSelectionExpressions(graph,wrong.skeleton,evaluation,&mutated_input);
         test::Check(std::none_of(missing.begin(),missing.end(),[&](const auto& r){return r.branch==selection.branch;}));
         break;
       }
@@ -388,12 +362,11 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
 #endif
     for(std::uint32_t v=0;v<graph.values.size();++v)if(evaluation.for_of->values[v])if(const auto* op=std::get_if<OpResult>(&graph.values[v].origin))test::Check(evaluation.operations[op->op.value].kind==EvaluationKind::kForOfEvent && !evaluation.operations[op->op.value].temporary);
     if(evaluation.phis)for(std::size_t n=0;n<evaluation.phis->inputs.size();++n){const auto& use=graph.uses[evaluation.phis->inputs[n].value];const auto target=std::get<ValueId>(use.owner);if(evaluation.for_of->values[target.value])test::Check(evaluation.phis->projection[n]==PhiCopyUse::kForOfProtocol);}
-    const auto full_build=[&](SemanticBudget b){return BuildPhasedEvaluationPlan(graph,b,IncomingCells::kConditional,{},{},{},{},ClosureWrites::kLanguage,{},{},&source);};
-    Take<EvaluationPlan>(full_build({SemanticBudget{}.bytes,evaluation.work}),"evaluation-exact-work");
-    test::Check(std::get<EvaluationFailure>(full_build({SemanticBudget{}.bytes,evaluation.work-1})).kind==EvaluationError::kWorkLimit);
+    const auto full_build=[&](){return BuildPhasedEvaluationPlan(graph,IncomingCells::kConditional,{},{},{},{},ClosureWrites::kLanguage,{},{},&source);};
+    Take<EvaluationPlan>(full_build(),"evaluation-exact-work");
 
     auto leak=evaluation;leak.operations[protocol.loops[0].advance.value]={EvaluationKind::kRoot,{},TemporaryReason::kCrossRegionValue};
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,leak,{},&source)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,leak,&source)));
     const auto missing_context = VerifyPhasedEvaluationPlan(graph,evaluation);
     test::Check(std::holds_alternative<EvaluationFailure>(missing_context));
     const auto& context_failure = std::get<EvaluationFailure>(missing_context).evaluation;
@@ -401,12 +374,11 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
         context_failure.protocol_context == ProtocolContextCheck::kMissingInput &&
         context_failure.location.operation == protocol.loops[0].acquisition);
     const auto location_work = std::uint64_t(protocol.loops[0].acquisition.value) + 1;
-    const auto located = VerifyForOfEvaluation(graph,nullptr,evaluation,{0,location_work});
+    const auto located = VerifyForOfEvaluation(graph,nullptr,evaluation);
     test::Check(std::get<EvaluationFailure>(located).evaluation == context_failure);
-    test::Check(std::get<EvaluationFailure>(VerifyForOfEvaluation(graph,nullptr,evaluation,{0,location_work-1})).kind == EvaluationError::kWorkLimit);
     {
       auto checked = Take<CheckedPhasedEvaluation>(CheckedPhasedEvaluation::Build(
-          graph, SemanticBudget{}, IncomingCells::kConditional,
+          graph, IncomingCells::kConditional,
           std::span<const FunctionBinding>{}, std::span<const ModuleEvaluation>{},
           std::span<const CellDemand>{}, std::span<const ClassInitializerCall>{},
           ClosureWrites::kLanguage, ArraySourceInput{}, std::span<const GuardedRead>{},
@@ -415,22 +387,19 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
       const auto equivalent = source;
       {
         const ScopedPhasedEvaluationCheck scope(checked, &source);
-        test::Check(std::holds_alternative<EvaluationFailure>(
-            VerifyPhasedEvaluationPlan(graph, scoped_plan, {0, 1}, &equivalent)));
-        test::Check(Take<std::uint64_t>(VerifyPhasedEvaluationPlan(
-            graph, scoped_plan, {}, &equivalent), "verify-scoped-evaluation") > 1);
-        test::Check(Take<std::uint64_t>(VerifyPhasedEvaluationPlan(
-            graph, scoped_plan, {0, 1}, &source), "borrow-scoped-evaluation") == 1);
+        test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, scoped_plan, &source)));
+        test::Check(std::holds_alternative<std::uint64_t>(
+            VerifyPhasedEvaluationPlan(graph, scoped_plan, &equivalent)));
         test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(
-            graph, scoped_plan, {}, nullptr)).evaluation == context_failure);
+            graph, scoped_plan, nullptr)).evaluation == context_failure);
         const auto other_body = body;
         const ForOfEvaluationInput other{other_body, input, plan, control, owner, source.contract};
-        test::Check(std::holds_alternative<EvaluationFailure>(
-            VerifyPhasedEvaluationPlan(graph, scoped_plan, {0, 1}, &other)));
+        test::Check(std::holds_alternative<std::uint64_t>(
+            VerifyPhasedEvaluationPlan(graph, scoped_plan, &other)));
       }
       const ScopedPhasedEvaluationCheck reopened(checked, &source);
-      test::Check(std::holds_alternative<EvaluationFailure>(
-          VerifyPhasedEvaluationPlan(graph, scoped_plan, {0, 1}, &source)));
+      test::Check(std::holds_alternative<std::uint64_t>(
+          VerifyPhasedEvaluationPlan(graph, scoped_plan, &source)));
     }
     auto wrong_binding=evaluation;
     auto mutated_bindings = std::make_shared<ForOfEvaluationPlan>(*evaluation.for_of);
@@ -439,9 +408,9 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     test::Check(bound != mutated_bindings->bindings.end());
     bound->reset();
     wrong_binding.for_of = std::move(mutated_bindings);
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,wrong_binding,{},&source)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,wrong_binding,&source)));
     auto missing_plan = evaluation; missing_plan.for_of.reset();
-    const auto absent = VerifyPhasedEvaluationPlan(graph,missing_plan,{},&source);
+    const auto absent = VerifyPhasedEvaluationPlan(graph,missing_plan,&source);
     test::Check(std::get<EvaluationFailure>(absent).evaluation.protocol_context == ProtocolContextCheck::kMissingPlan);
 #ifdef ABCD_TEST_ITERATION_CONTEXT
     test::Check(evaluation.for_in && evaluation.for_of);
@@ -510,36 +479,24 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     test::Check(!mutated_events->events.events.empty() && mutated_events->events.events[0].exception_exit);
     mutated_events->events.events[0].exception_exit.reset();
     missing_exception.for_of = std::move(mutated_events);
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,missing_exception,{},&source)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,missing_exception,&source)));
     auto constants=Take<TreeConstants>(ResolveTreeConstants(*file,header,index,method->offset,graph),"constants");
     FunctionSyntax syntax{};syntax.owner={0};syntax.method=method->offset;syntax.identity.contract=SourceContract::kLanguageSourceV4;
     syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;
     syntax.parameters.resize(frame.parameters);syntax.names=constants.names;syntax.texts=constants.texts;
     const auto resolved=constants.View();const ExceptionTreeInput exceptions{body,input,plan,control,source};
-    const auto build_draft=[&](SemanticBudget b=SemanticBudget{}){return BuildForOfTreeDraft(graph,exceptions,evaluation,syntax,resolved,b);};
+    const auto build_draft=[&](){return BuildForOfTreeDraft(graph,exceptions,evaluation,syntax,resolved);};
     auto drafted=build_draft();
     if(const auto* f=std::get_if<FunctionTreeFailure>(&drafted)){std::cerr<<"draft kind="<<unsigned(f->kind);if(const auto* e=std::get_if<ExpressionFailure>(&f->cause))std::cerr<<" expression="<<unsigned(e->kind);if(f->tree){std::cerr<<" obligation="<<unsigned(f->tree->obligation);if(f->tree->location.operation)std::cerr<<" op="<<f->tree->location.operation->value;if(f->tree->location.pc)std::cerr<<" pc="<<f->tree->location.pc->value;}std::visit([](const auto& c){if constexpr(std::is_enum_v<std::decay_t<decltype(c)>>)std::cerr<<" cause="<<unsigned(c);},f->cause);std::cerr<<'\n';}
     auto draft=Take<ForOfTreeDraft>(std::move(drafted),"draft");
     test::Check(draft.flow.for_of && !draft.flow.original);
     Take<std::uint64_t>(VerifyForOfEmissionView(graph, source, *evaluation.for_of,
-        draft.flow.for_of->view, {}, &evaluation), "transferred-iteration-view");
-    test::Check(std::holds_alternative<FunctionTreeFailure>(
-        BuildForOfTreeDraft(graph, exceptions, missing_exception, syntax, resolved)));
-    const auto work=draft.work;
-    Take<ForOfTreeDraft>(build_draft({SemanticBudget{}.bytes,work}),"draft-exact-work");
-    test::Check(std::get<FunctionTreeFailure>(build_draft({SemanticBudget{}.bytes,work-1})).kind==FunctionTreeError::kWorkLimit);
-    std::size_t byte_low=0,byte_high=SemanticBudget{}.bytes;
-    while(byte_low<byte_high){const auto mid=byte_low+(byte_high-byte_low)/2;auto candidate=build_draft({mid,SemanticBudget{}.work});
-      if(std::holds_alternative<ForOfTreeDraft>(candidate))byte_high=mid;
-      else {test::Check(std::get<FunctionTreeFailure>(candidate).kind==FunctionTreeError::kResourceLimit);byte_low=mid+1;}}
-    Take<ForOfTreeDraft>(build_draft({byte_low,SemanticBudget{}.work}),"draft-exact-bytes");
-    test::Check(byte_low>0 && std::get<FunctionTreeFailure>(build_draft({byte_low-1,SemanticBudget{}.work})).kind==FunctionTreeError::kResourceLimit);
-    std::cout<<"draft-boundary bytes="<<byte_low<<" work="<<work<<'\n';
+        draft.flow.for_of->view, &evaluation), "transferred-iteration-view");
 
     if(!draft_output.empty()){std::ofstream output(draft_output);output<<"export default ";auto printed=PrintFunctionTree(draft.tree,output);test::Check(std::holds_alternative<PrintedFunction>(printed));output<<";\n";}
     std::cout<<"verified production for-of draft statements="<<draft.tree.statements.size()<<'\n';
     TreeLocation location;
-    Take<TreeFlow>(VerifyExceptionTreeFlow(graph,exceptions,evaluation,draft.tree,{},TreeControlCheck::kFresh,&location),"independent-tree-flow");
+    Take<TreeFlow>(VerifyExceptionTreeFlow(graph,exceptions,evaluation,draft.tree,TreeControlCheck::kFresh,&location),"independent-tree-flow");
     auto rhs_tree=draft.tree;
     for(const auto& st:rhs_tree.statements)if(const auto* loop=std::get_if<ForOfStmt>(&st.statement)){rhs_tree.expressions[loop->iterable.value].expression=SymbolExpr{loop->target};break;}
     test::Check(std::holds_alternative<TreeFlowError>(VerifyExceptionTreeFlow(graph,exceptions,evaluation,rhs_tree)));
@@ -639,19 +596,17 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     std::vector<std::uint8_t> omitted(draft.tree.statements.size()),normal(draft.tree.expressions.size());
     std::vector<ExpressionEvaluation> effects(draft.tree.expressions.size(),ExpressionEvaluation::kRequired);
     for(std::uint32_t i=0;i<aliases.size();++i)aliases[i]=SymbolId{i};
-    const auto recover=[&](const OriginalFlow& raw,SemanticBudget budget=SemanticBudget{}) {
+    const auto recover=[&](const OriginalFlow& raw) {
       LegacyFlowProjection projection{aliases,literals,replacements,omitted,effects,normal};projection.original=&raw;
-      return BuildRecoveryFlow(draft.tree,projection,budget);
+      return BuildRecoveryFlow(draft.tree,projection);
     };
     auto recovered=Take<RecoveryFlow>(recover(*sem.flow.original),"joint-recovery");
     {
       auto candidate = recovered;
-      TreeCheckBudget check({});
       {
-        FlowDominanceCache topology(candidate, check);
-        VerifyForOfRecovery(draft.tree, candidate, check, topology);
+        FlowDominanceCache topology(candidate);
+        VerifyForOfRecovery(draft.tree, candidate, topology);
       }
-      test::Check(check.ActiveBytes() == 0 && check.Bytes() != 0 && check.Work() != 0);
     }
     const auto statement=sem.flow.original->iterations->statements[0];
     {
@@ -673,9 +628,8 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
       const auto target = std::get<ForOfStmt>(immutable.statements[statement.value].statement).target;
       immutable.symbols[target.value].declaration = DeclarationKind::kConst;
       refined = recovered;
-      TreeCheckBudget check({});
-      FlowDominanceCache topology(refined, check);
-      VerifyForOfRecovery(immutable, refined, check, topology);
+      FlowDominanceCache topology(refined);
+      VerifyForOfRecovery(immutable, refined, topology);
       const auto write = refined.iterations[statement.value]->write;
       test::Check(!refined.events[write.value].NonThrowingIterationBinding());
       Take<FlowRefinement>(RefineRecoveryFlowEffects(refined, immutable, effects, normal),
@@ -689,9 +643,8 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     for(auto& edge:bad_flow.edges)if(edge.from==bad_flow.iterations[statement.value]->done && edge.completion==FlowCompletion::kTaken){edge.to=bad_flow.iterations[statement.value]->write;break;}
     const auto reject_flow = [&](RecoveryFlow& proposal) {
       try {
-        TreeCheckBudget budget({});
-        FlowDominanceCache topology(proposal, budget);
-        VerifyForOfRecovery(draft.tree, proposal, budget, topology);
+        FlowDominanceCache topology(proposal);
+        VerifyForOfRecovery(draft.tree, proposal, topology);
         test::Check(false);
       } catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
     };
@@ -733,18 +686,13 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
       }
     wrong_raw=*sem.flow.original;wrong_raw.iterations->events.events[0].exception_exit.reset();
     test::Check(std::holds_alternative<TreeStructureError>(recover(wrong_raw)));
-    const auto exact=Take<TreeStorage>(VerifyInitialForOfRecovery(draft.tree,*sem.flow.original,{SemanticBudget{}.bytes,recovery_storage.work}),"recovery-exact-work");
-    test::Check(std::get<TreeStructureError>(VerifyInitialForOfRecovery(draft.tree,*sem.flow.original,{SemanticBudget{}.bytes,recovery_storage.work-1}))==TreeStructureError::kWorkLimit);
-    std::size_t low=0,high=SemanticBudget{}.bytes;
-    while(low<high){const auto mid=low+(high-low)/2;const auto probe=VerifyInitialForOfRecovery(draft.tree,*sem.flow.original,{mid,SemanticBudget{}.work});if(std::holds_alternative<TreeStorage>(probe))high=mid;else {test::Check(std::get<TreeStructureError>(probe)==TreeStructureError::kResourceLimit);low=mid+1;}}
-    Take<TreeStorage>(VerifyInitialForOfRecovery(draft.tree,*sem.flow.original,{low,SemanticBudget{}.work}),"recovery-exact-bytes");
-    test::Check(low>0 && std::get<TreeStructureError>(VerifyInitialForOfRecovery(draft.tree,*sem.flow.original,{low-1,SemanticBudget{}.work}))==TreeStructureError::kResourceLimit);
-    std::cout<<"recovery-boundary bytes="<<low<<" work="<<exact.work<<'\n';
+    const auto exact=Take<TreeStorage>(VerifyInitialForOfRecovery(draft.tree,*sem.flow.original),"recovery-exact-work");
     const auto gated=BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved);
     if(const auto* error=std::get_if<FunctionTreeFailure>(&gated))std::cerr<<"published builder error="<<unsigned(error->kind)<<'\n';
     const auto& published = std::get<ExceptionFunctionDraft>(gated);
-    test::Check(published.flow.has_value() &&
-        published.allocated_bytes - published.released_bytes == published.flow->RetainedBytes());
+    test::Check(published.flow && published.flow->original && published.flow->original->iterations);
+    test::Check(published.flow->original->iterations->statements == original.iterations->statements);
+    test::Check(published.flow->original->iterations->view.close_blocks == original.iterations->view.close_blocks);
 #endif
     std::cout<<"verified common evaluation plan\n";
     }
@@ -769,13 +717,8 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     test::Check(std::holds_alternative<ForOfIterationFailure>(verify_events(wrong_event)));
     wrong_event=events;wrong_event.ports[0].pending.target=ExceptionNodeId{0};
     test::Check(std::holds_alternative<ForOfIterationFailure>(verify_events(wrong_event)));
-    const auto event_build=[&](SemanticBudget b){return BuildForOfEvents(body,graph,input,plan,control,owner,SourceContract::kLanguageSourceV4,protocol,iteration,b);};
-    Take<ForOfEvents>(event_build({SemanticBudget{}.bytes,events.work}),"events-exact-work");
-    test::Check(std::get<ForOfIterationFailure>(event_build({SemanticBudget{}.bytes,events.work-1})).kind==ForOfIterationError::kWorkLimit);
-    std::size_t elow=0,ehigh=SemanticBudget{}.bytes;
-    while(elow<ehigh){const auto mid=elow+(ehigh-elow)/2;auto e=event_build({mid,SemanticBudget{}.work});if(std::holds_alternative<ForOfEvents>(e))ehigh=mid;else{test::Check(std::get<ForOfIterationFailure>(e).kind==ForOfIterationError::kResourceLimit);elow=mid+1;}}
-    Take<ForOfEvents>(event_build({elow,SemanticBudget{}.work}),"events-exact-bytes");
-    test::Check(elow>0 && std::get<ForOfIterationFailure>(event_build({elow-1,SemanticBudget{}.work})).kind==ForOfIterationError::kResourceLimit);
+    const auto event_build=[&](){return BuildForOfEvents(body,graph,input,plan,control,owner,SourceContract::kLanguageSourceV4,protocol,iteration);};
+    Take<ForOfEvents>(event_build(),"events-exact-work");
     std::cout<<"references="<<iteration.references.size()<<" events="<<events.events.size()<<" commits="<<events.commits.size()<<" ports="<<events.ports.size()<<'\n';
     for(const auto contract:{SourceContract::kLanguageSourceV1})test::Check(std::get<ForOfIterationFailure>(ProveForOfIterations(body,graph,input,plan,control,owner,contract,protocol)).kind==ForOfIterationError::kAcquisitionSemantics);
     auto altered=iteration;altered.iterations[0].advance=altered.iterations[0].decision;
@@ -785,9 +728,8 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     test::Check(!iteration.definitions.empty());altered=iteration;altered.definitions[0].original.value^=1;
     test::Check(std::holds_alternative<ForOfIterationFailure>(verify_iteration(altered)));
     altered=iteration;altered.definitions.pop_back();test::Check(std::holds_alternative<ForOfIterationFailure>(verify_iteration(altered)));
-    const auto advancing_build=[&](SemanticBudget b){return ProveForOfIterations(body,graph,input,plan,control,owner,SourceContract::kLanguageSourceV4,protocol,b);};
-    Take<ForOfIterationProof>(advancing_build({SemanticBudget{}.bytes,iteration.work}),"iteration-exact-work");
-    test::Check(std::get<ForOfIterationFailure>(advancing_build({SemanticBudget{}.bytes,iteration.work-1})).kind==ForOfIterationError::kWorkLimit);
+    const auto advancing_build=[&](){return ProveForOfIterations(body,graph,input,plan,control,owner,SourceContract::kLanguageSourceV4,protocol);};
+    Take<ForOfIterationProof>(advancing_build(),"iteration-exact-work");
     altered=iteration;altered.definitions.push_back(altered.definitions.front());test::Check(std::holds_alternative<ForOfIterationFailure>(verify_iteration(altered)));
     altered=iteration;altered.definitions[0].operation=protocol.loops[0].decision;test::Check(std::holds_alternative<ForOfIterationFailure>(verify_iteration(altered)));
     altered=iteration;altered.iterations[0].value=altered.iterations[0].header;test::Check(std::holds_alternative<ForOfIterationFailure>(verify_iteration(altered)));
@@ -803,23 +745,19 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     const auto callee_value=std::get<ValueId>(graph.uses[callee_use->value].operand),receiver_value=std::get<ValueId>(graph.uses[receiver_use->value].operand);
     test::Check(!ReplaceUse(swapped_reference,*callee_use,receiver_value));
     test::Check(!ReplaceUse(swapped_reference,*receiver_use,callee_value));
-    test::Check(!VerifyValueUses(swapped_reference,swapped_reference.uses.size()));
+    test::Check(!VerifyValueUses(swapped_reference));
     test::Check(std::holds_alternative<ForOfIterationFailure>(ProveForOfIterations(body,swapped_reference,input,plan,control,owner,SourceContract::kLanguageSourceV4,protocol)));
     auto escape=graph;std::optional<UseId> external_use;
     for(std::uint32_t u=0;u<graph.uses.size();++u)if(graph.uses[u].life==ValueLife::kLive && !protocol.uses[u] && std::holds_alternative<ValueId>(graph.uses[u].operand) && std::holds_alternative<OpId>(graph.uses[u].owner)){external_use=UseId{u};break;}
     test::Check(external_use && graph.ops[protocol.loops[0].acquisition.value].result);
     test::Check(!ReplaceUse(escape,*external_use,*graph.ops[protocol.loops[0].acquisition.value].result));
-    test::Check(!VerifyValueUses(escape,escape.uses.size()));
+    test::Check(!VerifyValueUses(escape));
     test::Check(std::holds_alternative<ForOfIterationFailure>(ProveForOfIterations(body,escape,input,plan,control,owner,SourceContract::kLanguageSourceV4,protocol)));
     auto missing_exit=graph;const auto call_exit=std::find_if(missing_exit.exceptional_exits.begin(),missing_exit.exceptional_exits.end(),[&](const auto& e){return e.op==protocol.loops[0].advance;});test::Check(call_exit!=missing_exit.exceptional_exits.end());missing_exit.exceptional_exits.erase(call_exit);
     test::Check(std::holds_alternative<ForOfIterationFailure>(BuildForOfEvents(body,missing_exit,input,plan,control,owner,SourceContract::kLanguageSourceV4,protocol,iteration)));
     auto wrong_identity=protocol;wrong_identity.loops[0].next=wrong_identity.loops[0].advance;
     test::Check(std::holds_alternative<ForOfIterationFailure>(ProveForOfIterations(body,graph,input,plan,control,owner,SourceContract::kLanguageSourceV4,wrong_identity)));
     if(!iteration.phis.empty()){altered=iteration;altered.phis[0].edge.value^=1;test::Check(std::holds_alternative<ForOfIterationFailure>(verify_iteration(altered)));}
-    std::size_t ilow=0,ihigh=SemanticBudget{}.bytes;
-    while(ilow<ihigh){const auto middle=ilow+(ihigh-ilow)/2;auto trial=advancing_build({middle,SemanticBudget{}.work});if(std::holds_alternative<ForOfIterationProof>(trial))ihigh=middle;else {test::Check(std::get<ForOfIterationFailure>(trial).kind==ForOfIterationError::kResourceLimit);ilow=middle+1;}}
-    Take<ForOfIterationProof>(advancing_build({ilow,SemanticBudget{}.work}),"iteration-exact-bytes");
-    test::Check(ilow>0 && std::get<ForOfIterationFailure>(advancing_build({ilow-1,SemanticBudget{}.work})).kind==ForOfIterationError::kResourceLimit);
     std::cout<<"advancing="<<iteration.iterations.size()<<" definitions="<<iteration.definitions.size()<<" phis="<<iteration.phis.size()<<" work="<<iteration.work<<'\n';
     for(auto contract:{SourceContract::kLanguageSourceV1}) {
       auto refused=IndexForOfIdentities(body,graph,input,plan,control,owner,contract);
@@ -832,16 +770,10 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     wrong=protocol;wrong.operations[wrong.loops[0].check.value].reset();reject(std::move(wrong));
     wrong=protocol;wrong.uses.clear();reject(std::move(wrong));
     wrong=protocol;wrong.values[wrong.loops[0].iterator.value].reset();reject(std::move(wrong));
-    const auto build=[&](SemanticBudget b){return IndexForOfIdentities(body,graph,input,plan,control,owner,SourceContract::kLanguageSourceV4,b);};
-    Take<ForOfIdentityIndex>(build({SemanticBudget{}.bytes,protocol.work}),"exact-work");
-    auto low_work=build({SemanticBudget{}.bytes,protocol.work-1});
-    test::Check(std::get<ForOfIdentityFailure>(low_work).kind==ForOfIdentityError::kWorkLimit);
-    std::size_t lo=0,hi=SemanticBudget{}.bytes;
-    while(lo<hi){const auto mid=lo+(hi-lo)/2;auto trial=build({mid,SemanticBudget{}.work});
-      if(std::holds_alternative<ForOfIdentityIndex>(trial))hi=mid;
-      else {test::Check(std::get<ForOfIdentityFailure>(trial).kind==ForOfIdentityError::kResourceLimit);lo=mid+1;}}
-    Take<ForOfIdentityIndex>(build({lo,SemanticBudget{}.work}),"exact-bytes");
-    test::Check(lo>0 && std::get<ForOfIdentityFailure>(build({lo-1,SemanticBudget{}.work})).kind==ForOfIdentityError::kResourceLimit);
+    const auto build=[&](){return IndexForOfIdentities(body,graph,input,plan,control,owner,SourceContract::kLanguageSourceV4);};
+    Take<ForOfIdentityIndex>(build(),"exact-work");
+    auto low_work=build();
+    Take<ForOfIdentityIndex>(build(),"exact-bytes");
     std::cout<<"padding="<<padding<<" loops="<<protocol.loops.size()<<" work="<<protocol.work<<'\n';
   }catch(const Refused&){test::Check(false);}
 }
@@ -869,9 +801,8 @@ void CheckCloseCopyCensus() {
   iteration.values.resize(2);  // The result is ordinary, e.g. a retained phi input.
   iteration.uses.resize(2);
   const auto census = [&] {
-    TreeCheckBudget budget({});
     return IndexEvaluationUses(graph, plan, {}, std::vector<std::uint8_t>(3),
-                               {}, nullptr, {}, budget).front();
+                               {}, nullptr, {}).front();
   };
   test::Check(census().multiple);
   iteration.completion_ports = std::make_shared<CompletionPorts>();

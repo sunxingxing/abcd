@@ -15,25 +15,13 @@ enum class TreeStructureError : std::uint8_t {
   kUnsupportedSyntax, kResourceLimit, kWorkLimit, kGlobalShadowed,
   kRegExpSyntax, kRegExpUnproven, kRegExpSource, kContract
 };
-enum class TreePrintBudgetKind : std::uint8_t {
-  kScratchBytes, kOutputBytes, kWork, kCapacityOverflow, kHostAllocation
-};
 enum class TreePrintSite : std::uint8_t {
   kStructureVerification, kVariableProjection, kClassNamePlanning,
   kPositionTable, kActionStack, kClassMemberRetention, kTokenOutput,
   kDestinationVerification, kTreeStorage, kPublication
 };
-// A failed charge reports its own ledger, not the caller's remaining budget.
-// Missing requested is intentional for host allocation / arithmetic overflow.
-struct TreeBudgetEvidence {
-  TreePrintBudgetKind budget_kind = TreePrintBudgetKind::kScratchBytes;
-  std::optional<std::uint64_t> requested;
-  std::uint64_t remaining=0, limit=0, used=0, peak=0, retained=0;
-  bool operator==(const TreeBudgetEvidence&) const = default;
-};
 struct TreePrintFailure {
   TreePrintError kind;
-  std::optional<TreeBudgetEvidence> budget;
   std::variant<std::monostate,TreeStructureError> cause;
   TreePrintSite site = TreePrintSite::kPublication;
   std::optional<TreeObligation> obligation;

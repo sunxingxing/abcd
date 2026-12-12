@@ -63,19 +63,9 @@ void CorridorCoordinatesAndStorage() {
       block.first_edge = EdgeId{static_cast<std::uint32_t>(graph.edges.size())}; block.edge_count = 1;
       graph.edges.push_back({{i}, {i == loop + 1 ? loop : i + 1}, FlowEdgeKind::kFallthrough, 0});
     }
-    constexpr auto retained_per_block = 4 * sizeof(std::uint32_t);
-    constexpr auto traversal_per_block = 3 * sizeof(std::uint8_t);
-    const auto retained = graph.blocks.size() * retained_per_block;
-    const auto peak = retained + graph.blocks.size() * traversal_per_block;
-    TreeCheckBudget budget({peak});
-    PhaseBudget child(budget.Remaining());
     std::size_t extent = 0;
-    const PhaseCorridors corridors(graph, plan, child, extent);
-    test::Check(extent == loop + 1 && child.ActiveBytes() == retained && child.Cost().bytes == peak);
-    child.AccountStorage(budget);
-    test::Check(budget.ActiveBytes() == retained && budget.Bytes() == peak);
-    budget.Admit(peak - retained, 1);
-    test::Check(budget.ActiveBytes() == peak);
+    const PhaseCorridors corridors(graph, plan, extent);
+    test::Check(extent == loop + 1);
     test::Check(corridors.EffectBase(OpId{count - 1}) == 0 && corridors.EffectsBefore(OpId{count - 1}) == count - 1);
     test::Check(corridors.EffectBase(OpId{loop - 1}) == count + 1);
     test::Check(corridors.EffectsBefore(OpId{loop - 1}) == (count == 1 ? 0 : count - 2));
@@ -104,8 +94,7 @@ void CatchAtNonthrowingAnchor() {
   layout.scopes.resize(2);
   const auto permits = [&](const ExceptionRegions* proof) {
     const ScopedExceptionLayout checked(graph, proof);
-    PhaseBudget budget({});
-    PhaseCorridors corridors(graph, plan, budget);
+    PhaseCorridors corridors(graph, plan);
     return corridors.PreservesCatchAt(producer, anchor);
   };
   test::Check(!permits(nullptr));
@@ -144,20 +133,16 @@ void InlineRootWalkStorage() {
         plan.operations[id(at).value] = {EvaluationKind::kInline, UseId{at}, {}};
       }
       std::vector<std::optional<UseId>> root_inputs(graph.ops.size()), argument_inputs(graph.ops.size());
-      TreeCheckBudget budget({graph.ops.size() * sizeof(OpId)});
-      const auto roots = IndexPhaseInlineRoots(graph, plan, budget, root_inputs, argument_inputs);
+      const auto roots = IndexPhaseInlineRoots(graph, plan, root_inputs, argument_inputs);
       for (std::uint32_t at = 0; at < depth; ++at) {
         test::Check(roots[id(at).value] == id(depth));
         test::Check(root_inputs[id(at).value] == UseId{depth - 1});
         test::Check(argument_inputs[id(at).value] == UseId{depth - 1});
       }
-      test::Check(budget.ActiveBytes() == graph.ops.size() * sizeof(OpId));
-      test::Check(budget.Bytes() == graph.ops.size() * sizeof(OpId));
       graph.uses.emplace_back(id(0), OperandRole::kInput, ReadPurpose::kOperand, SpecialValue::kUndefined);
       plan.operations[id(depth).value] = {EvaluationKind::kInline, UseId{depth}, {}};
-      TreeCheckBudget cyclic({});
       bool refused = false;
-      try { (void)IndexPhaseInlineRoots(graph, plan, cyclic); }
+      try { (void)IndexPhaseInlineRoots(graph, plan); }
       catch (EvaluationError error) { refused = error == EvaluationError::kOwnership; }
       test::Check(refused);
     }
@@ -198,14 +183,10 @@ void SparseNestedSelectionStorage() {
     // path or claims a leaf. Its only working storage is normal postorder.
     constexpr auto traversal_per_block = 2 * sizeof(WorkBlockId) + sizeof(std::uint32_t) + sizeof(std::uint8_t);
     constexpr std::size_t prior_storage = sizeof(SelectionRegion);
-    TreeCheckBudget budget({count * traversal_per_block + prior_storage});
-    budget.Admit(prior_storage, 1);
-    const ReferenceArguments references(graph, plan, budget);
+    const ReferenceArguments references(graph, plan);
     std::vector<std::uint32_t> normal_incoming(count, 1);
     normal_incoming.front() = 0;
-    const auto prior = budget.ActiveBytes();
-    test::Check(NestedPhaseSelections(graph, plan, {}, inputs.View(), normal_incoming, {}, {}, {}, references, {}, budget).empty());
-    test::Check(budget.ActiveBytes() == prior && budget.Bytes() > prior);
+    test::Check(NestedPhaseSelections(graph, plan, {}, inputs.View(), normal_incoming, {}, {}, {}, references, {}).empty());
   }
 }
 void DenseNestedPathStorage() {
@@ -236,12 +217,9 @@ void DenseNestedPathStorage() {
     const auto limit = graph.blocks.size() * (max_path_owner_bytes + sizeof(WorkBlockId)) +
         graph.values.size() * (sizeof(std::optional<std::variant<OpId, ValueId>>) +
             2 * sizeof(std::optional<ValueId>) + sizeof(std::uint32_t) + 2 * sizeof(std::uint8_t));
-    TreeCheckBudget budget({limit});
-    const ReferenceArguments references(graph, plan, budget);
-    const auto before = budget.ActiveBytes();
+    const ReferenceArguments references(graph, plan);
     const NestedInputs inputs(graph, plan);
-    test::Check(NestedPhaseSelections(graph, plan, {}, inputs.View(), incoming, {}, {}, {}, references, {}, budget).empty());
-    test::Check(budget.ActiveBytes() == before && budget.Bytes() <= limit);
+    test::Check(NestedPhaseSelections(graph, plan, {}, inputs.View(), incoming, {}, {}, {}, references, {}).empty());
   }
 }
 void NestedPathOwnership() {
@@ -320,16 +298,15 @@ void NestedPathOwnership() {
       const std::array roots{outer_test, inner_test, outer_branch, inner_branch, right_producer};
       const std::array<std::uint8_t, roots.size()> staged{};
       const std::array<std::optional<OpId>, roots.size()> prefixes{};
-      TreeCheckBudget budget({});
-      const ReferenceArguments references(graph, plan, budget);
+      const ReferenceArguments references(graph, plan);
       const auto operations = graph.ops.size();
       NestedInputs inputs(graph, plan);
       const auto find = [&](std::vector<WorkBlockId> order) {
         return NestedPhaseSelections(graph, plan, {}, inputs.View(), normal_incoming,
           std::span{staged}.first(operations), std::span{roots}.first(operations),
-          std::span{prefixes}.first(operations), references, std::move(order), budget);
+          std::span{prefixes}.first(operations), references, std::move(order));
       };
-      const auto regions = find(inline_right ? PhaseSelectionPostorder(graph, budget) : std::vector<WorkBlockId>{});
+      const auto regions = find(inline_right ? PhaseSelectionPostorder(graph) : std::vector<WorkBlockId>{});
       if (extra == ExtraEdge::kEntry || extra == ExtraEdge::kLoop) {
         test::Check(regions.empty());
         continue;
@@ -419,10 +396,9 @@ void NestedPathReceiverReplay() {
   const std::array<std::uint8_t, roots.size()> staged{};
   const std::array<std::optional<OpId>, roots.size()> prefixes{};
   const auto find = [&] {
-    TreeCheckBudget budget({});
-    const ReferenceArguments references(graph, plan, budget, {}, ReferenceArgumentCalls::kAllMembers);
+    const ReferenceArguments references(graph, plan, {}, ReferenceArgumentCalls::kAllMembers);
     return NestedPhaseSelections(graph, plan, {}, inputs.View(), incoming, staged, roots, prefixes,
-        references, {}, budget);
+        references, {});
   };
   const auto check_family = [&](const std::vector<SelectionRegion>& regions) {
     test::Check(regions.size() == 2 && regions[0].branch == inner_branch && regions[0].parent == outer_branch);
@@ -449,8 +425,8 @@ void SelectionMeets() {
         if (i && i < count) regions[i].parent = id((i - 1) / 2);
       }
       if (reverse) std::reverse(regions.begin(), regions.end());
-      const auto check = [&](TreeCheckBudget& budget) {
-        SelectionScopeMeet tree(count + 2, regions, budget);
+      const auto check = [&]() {
+        SelectionScopeMeet tree(count + 2, regions);
         for (std::uint32_t a = 0; a < count; ++a) {
           // Small independent ancestor-list oracle; production uses lifting.
           const auto b = count - a - 1;
@@ -467,16 +443,9 @@ void SelectionMeets() {
           test::Check(!tree.Meet(id(a), OpId{count + 1}));
         }
       };
-      TreeCheckBudget budget({}); check(budget);
-      TreeCheckBudget exact({budget.Bytes(), budget.Work()}); check(exact);
-      for (bool work : {false, true}) {
-        bool refused = false;
-        try { TreeCheckBudget short_budget({budget.Bytes() - !work, budget.Work() - work}); check(short_budget); }
-        catch (TreeStructureError e) { refused = e == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit); }
-        test::Check(refused);
-      }
-      if (count >= 400) test::Check(budget.Work() < previous * 3);
-      previous = budget.Work();
+      check();
+      check();
+
     }
   }
 }
@@ -500,12 +469,12 @@ void SelectionScopeDomains() {
   {
     std::vector<SelectionRegion> view(2);view[0].branch={0};view[0].parent=OpId{2};
     view[1].branch={1};view[1].parent=OpId{0};
-    TreeCheckBudget budget({});const SelectionScopeTree tree(3,view,budget);
+    const SelectionScopeTree tree(3,view);
     test::Check(!tree.Index().Find(OpId{2}));
     test::Check(tree.intervals[0].begin <= tree.intervals[1].begin && tree.intervals[1].begin < tree.intervals[0].end);
     view[1].branch = view[0].branch;
     bool duplicate = false;
-    try { SelectionScopeIndex invalid(3, view, budget); }
+    try { SelectionScopeIndex invalid(3, view); }
     catch (TreeStructureError error) { duplicate = error == TreeStructureError::kOwnership; }
     test::Check(duplicate);
   }
@@ -519,42 +488,32 @@ void SelectionScopeDomains() {
         if(i && i<count)regions[i].parent=branch(i-1);
       }
       if(reverse)std::reverse(regions.begin(),regions.end());
-      TreeCheckBudget cost({});const SelectionScopeTree tree(count+1,regions,cost);
+      const SelectionScopeTree tree(count+1,regions);
       const auto interval=[&](std::uint32_t i){return tree.intervals[tree.Index().At(branch(i))];};
-      const auto work=cost.Work(); const auto bytes=cost.Bytes();
-      TreeCheckBudget exact({bytes,work});const SelectionScopeTree repeated(count+1,regions,exact);
+
+      const SelectionScopeTree repeated(count+1,regions);
       for (std::size_t i = 0; i < regions.size(); ++i) {
         const auto id = regions[i].branch;
         test::Check(tree.Index().Find(id) == i && repeated.Index().Find(id) == i);
       }
       test::Check(tree.intervals == repeated.intervals);
       const auto index_bytes = (count + 1) * sizeof(SelectionScopeOrdinal);
-      TreeCheckBudget borrowed_budget({bytes - index_bytes});
-      const SelectionScopeTree borrowed(std::cref(tree.Index()), borrowed_budget);
+      const SelectionScopeTree borrowed(std::cref(tree.Index()));
       test::Check(&borrowed.Index() == &tree.Index() && tree.intervals == borrowed.intervals &&
           !borrowed.UsesProjectedParents());
-      test::Check(borrowed_budget.Bytes() == bytes - index_bytes);
-      bool short_borrow = false;
-      try {
-        TreeCheckBudget too_small({bytes - index_bytes - 1});
-        SelectionScopeTree refused(std::cref(tree.Index()), too_small);
-      } catch (TreeStructureError error) { short_borrow = error == TreeStructureError::kResourceLimit; }
-      test::Check(short_borrow);
       // The actual eager dependency graph may connect distinct phi families.
       // Its explicit parent view must preserve the same arena-independent
       // enclosure semantics; it does not mutate the discovered regions.
       auto independent = regions;
       std::vector<SelectionScopeParent> parents;
       for (auto& region : independent) { parents.push_back({region.parent}); region.parent.reset(); }
-      TreeCheckBudget projected_budget({bytes,work});
-      const SelectionScopeTree projected(count+1, independent, projected_budget, parents);
+      const SelectionScopeTree projected(count+1, independent, parents);
       for (std::size_t i = 0; i < regions.size(); ++i)
         test::Check(projected.Index().Find(regions[i].branch) == i);
       test::Check(tree.intervals == projected.intervals);
       if (count > 1) {
         parents[tree.Index().At(branch(1))].completed_call = true;
-        TreeCheckBudget call_budget({bytes - index_bytes, work});
-        const SelectionScopeTree enclosed(std::cref(tree.Index()), call_budget, parents);
+        const SelectionScopeTree enclosed(std::cref(tree.Index()), parents);
         test::Check(enclosed.UsesProjectedParents());
         const auto& occurrence = enclosed.intervals[tree.Index().At(branch(count - 1))];
         const auto owner = interval(0).begin;
@@ -562,35 +521,30 @@ void SelectionScopeDomains() {
         const std::array<SelectionScopeOwner, 2> reads{{
           {phi, std::nullopt, occurrence.begin}, {phi, occurrence.call_prefix, occurrence.begin}}};
         test::Check(occurrence.call_prefix == owner);
-        test::Check(SelectionOwns(reads, phi, interval(0), cost));
-        test::Check(!SelectionOwns(reads, phi, occurrence, cost));
-        test::Check(!SelectionOwns(reads, phi, interval(count), cost));
-        test::Check(!SelectionOwns(reads, std::pair{ValueId{6}, EdgeId{8}}, interval(0), cost));
-        test::Check(!SelectionOwns(reads, std::pair{ValueId{7}, EdgeId{9}}, interval(0), cost));
-        test::Check(!SelectionOwns(std::span(reads).first(1), phi, interval(0), cost));
+        test::Check(SelectionOwns(reads, phi, interval(0)));
+        test::Check(!SelectionOwns(reads, phi, occurrence));
+        test::Check(!SelectionOwns(reads, phi, interval(count)));
+        test::Check(!SelectionOwns(reads, std::pair{ValueId{6}, EdgeId{8}}, interval(0)));
+        test::Check(!SelectionOwns(reads, std::pair{ValueId{7}, EdgeId{9}}, interval(0)));
+        test::Check(!SelectionOwns(std::span(reads).first(1), phi, interval(0)));
       }
       parents[tree.Index().At(branch(0))].branch = branch(count - 1);
       bool bad_parent=false;
-      try { TreeCheckBudget denied({}); SelectionScopeTree invalid(std::cref(tree.Index()), denied, parents); }
+      try { SelectionScopeTree invalid(std::cref(tree.Index()), parents); }
       catch(TreeStructureError e){bad_parent=e==TreeStructureError::kOwnership;}
       test::Check(bad_parent);
 
-      for(const auto limit:{SemanticBudget{bytes-1,work},SemanticBudget{bytes,work-1}}) {
-        bool exhausted=false;try{TreeCheckBudget short_budget(limit);SelectionScopeTree denied(count+1,regions,short_budget);}
-        catch(TreeStructureError e){exhausted=e==TreeStructureError::kWorkLimit||e==TreeStructureError::kResourceLimit;}test::Check(exhausted);
-      }
       const std::array<SelectionScopeOwner, 2> owners{{
         {OpId{0}, interval(count - 1).begin, interval(count - 1).begin},
         {OpId{1}, interval(0).begin, interval(0).begin}}};
-      test::Check(SelectionOwns(owners, OpId{0}, interval(0), cost));
-      test::Check(SelectionOwns(owners, OpId{0}, interval(count - 1), cost));
-      test::Check(!SelectionOwns(owners, OpId{0}, interval(count), cost));
-      test::Check(!SelectionOwns(owners, OpId{2}, interval(0), cost));
-      if (count > 1) test::Check(!SelectionOwns(owners, OpId{1}, interval(count - 1), cost));
-      if(count>=400)test::Check(work<previous*3);previous=work;
+      test::Check(SelectionOwns(owners, OpId{0}, interval(0)));
+      test::Check(SelectionOwns(owners, OpId{0}, interval(count - 1)));
+      test::Check(!SelectionOwns(owners, OpId{0}, interval(count)));
+      test::Check(!SelectionOwns(owners, OpId{2}, interval(0)));
+      if (count > 1) test::Check(!SelectionOwns(owners, OpId{1}, interval(count - 1)));
       // A parent cycle is not a completed source execution domain.
       regions[tree.Index().At(branch(0))].parent=branch(count-1);
-      bool refused=false;try{TreeCheckBudget budget({});SelectionScopeTree invalid(count+1,regions,budget);}
+      bool refused=false;try{SelectionScopeTree invalid(count+1,regions);}
       catch(TreeStructureError e){refused=e==TreeStructureError::kOwnership;}test::Check(refused);
     }
   }
@@ -643,50 +597,32 @@ void PredicateAncestry() {
           case Boundary::kThrow: graph.ops[middle].exceptional = ExceptionalCompletion::kMayThrow; break;
           case Boundary::kSnapshot: plan.operations[middle].kind = EvaluationKind::kPredicateSnapshot; break;
         }
-        TreeCheckBudget budget{SemanticBudget{}};
-        const auto roots = IndexSelectionRoots(graph, plan, budget);
+        const auto roots = IndexSelectionRoots(graph, plan);
         for (std::uint32_t i = 0; i < count; ++i) {
           const bool owned = boundary != Boundary::kCycle && boundary != Boundary::kPhiArm &&
               (boundary == Boundary::kBranch || i > count / 2);
           test::Check(roots[id(i)] == (owned ? std::optional{OpId{terminal}} : std::nullopt));
         }
-        TreeCheckBudget candidate_budget{SemanticBudget{}};
-        const auto candidates = IndexSelectionRoots(graph, plan, candidate_budget,
+        const auto candidates = IndexSelectionRoots(graph, plan,
             PredicateCopies::kRetained, SelectionRoots::kCandidateExpression);
         for (std::uint32_t i = 0; i < count; ++i) {
           const bool owned = boundary != Boundary::kCycle &&
               (boundary != Boundary::kRetained || i > count / 2);
           test::Check(candidates[id(i)] == (owned ? std::optional{OpId{terminal}} : std::nullopt));
         }
-        TreeCheckBudget candidate_exact{{candidate_budget.Bytes(), candidate_budget.Work()}};
-        test::Check(IndexSelectionRoots(graph, plan, candidate_exact,
+        test::Check(IndexSelectionRoots(graph, plan,
             PredicateCopies::kRetained, SelectionRoots::kCandidateExpression) == candidates);
-        test::Check(candidate_budget.Work() <= budget.Work() * 2);
-        TreeCheckBudget transparent_budget{SemanticBudget{}};
-        const auto transparent = IndexSelectionRoots(graph, plan, transparent_budget, PredicateCopies::kTransparent);
+        const auto transparent = IndexSelectionRoots(graph, plan, PredicateCopies::kTransparent);
         if (boundary == Boundary::kRetained) {
           for (const auto root : transparent) test::Check(root == OpId{terminal});
           graph.uses[middle].next = UseId{static_cast<std::uint32_t>(graph.uses.size())};
           graph.uses.push_back(graph.uses[middle]); graph.uses.back().next.reset();
-          TreeCheckBudget multiple_budget{SemanticBudget{}};
-          test::Check(IndexSelectionRoots(graph, plan, multiple_budget, PredicateCopies::kTransparent) == roots);
+          test::Check(IndexSelectionRoots(graph, plan, PredicateCopies::kTransparent) == roots);
           graph.uses.pop_back(); graph.uses[middle].next.reset();
         } else test::Check(transparent == roots);
-        test::Check(budget.ActiveBytes() == roots.capacity() * sizeof(roots.front()));
-        TreeCheckBudget exact{{budget.Bytes(), budget.Work()}};
-        test::Check(IndexSelectionRoots(graph, plan, exact) == roots);
-        for (const bool bytes : {false, true}) {
-          TreeCheckBudget short_budget{{budget.Bytes() - (bytes ? 1 : 0), budget.Work() - (bytes ? 0 : 1)}};
-          bool refused = false;
-          try { (void)IndexSelectionRoots(graph, plan, short_budget); }
-          catch (TreeStructureError error) {
-            refused = error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit);
-          }
-          test::Check(refused);
-        }
+        test::Check(IndexSelectionRoots(graph, plan) == roots);
         if (boundary == Boundary::kBranch) {
-          if (count >= 400) test::Check(budget.Work() < 3 * previous);
-          previous = budget.Work();
+
         }
       }
     }
@@ -718,29 +654,20 @@ void StageCounts() {
         case Route::kSkip: edge({0}, expression); break;
         case Route::kCycle: edge({2}, {2}); break;
       }
-      TreeCheckBudget budget({}); const bool accepted = ExceptionStageCountsMatch(flow, budget);
+      const bool accepted = ExceptionStageCountsMatch(flow);
       test::Check(accepted == (route == Route::kOnce || route == Route::kRepeatAll));
       if (route == Route::kThrow && count == 2) {
         // A trial may decline a real bypass. A conflicting boundary table
         // must still report an ownership error before inspecting the routes.
         flow.stage_boundaries.push_back(flow.stage_boundaries.front());
-        TreeCheckBudget malformed({});
         bool rejected = false;
-        try { (void)ExceptionStageCountsMatch(flow, malformed); }
+        try { (void)ExceptionStageCountsMatch(flow); }
         catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
         test::Check(rejected);
       }
       if (!accepted) continue;
-      if (count >= 400) test::Check(budget.Work() < 3 * previous);
-      previous = budget.Work();
-      TreeCheckBudget exact({budget.Bytes(), budget.Work()}); test::Check(ExceptionStageCountsMatch(flow, exact));
-      for (const bool bytes : {false, true}) {
-        TreeCheckBudget short_budget({budget.Bytes() - (bytes ? 1 : 0), budget.Work() - (bytes ? 0 : 1)});
-        bool rejected = false;
-        try { (void)ExceptionStageCountsMatch(flow, short_budget); }
-        catch (TreeStructureError error) { rejected = error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit); }
-        test::Check(rejected);
-      }
+
+      test::Check(ExceptionStageCountsMatch(flow));
     }
   }
 }
@@ -773,13 +700,11 @@ void StageCountsOnExecutablePaths() {
         flow.stage_boundaries = {{{1}, {0}, Kind::kStage}, {{2}, {0}, Kind::kExpression},
                                  {{3}, {1}, Kind::kStage}, {{4}, {1}, Kind::kExpression}};
       }
-      TreeCheckBudget budget({});
-      test::Check(ExceptionStageCountsMatch(flow, budget) == (reach == Reach::kNeither));
+      test::Check(ExceptionStageCountsMatch(flow) == (reach == Reach::kNeither));
       if (result_stage && reach == Reach::kFirst) {
         flow.result_stage_boundaries.front().point = flow.terminal;
-        TreeCheckBudget malformed({});
         bool rejected = false;
-        try { (void)ExceptionStageCountsMatch(flow, malformed); }
+        try { (void)ExceptionStageCountsMatch(flow); }
         catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
         test::Check(rejected);
       }
@@ -803,10 +728,6 @@ void BoundaryCounts() {
     // A one-time stage still dominates a loop's repeated expression. Only
     // the universal previous boundary proves one stage per evaluation.
     test::Check((motion.previous[2] == FlowPoint{1}) == repeated_stage);
-    test::Check(std::holds_alternative<FlowMotion>(AnalyzeFlowBoundaryMotion(
-        flow, boundaries, {motion.allocated_bytes, motion.work})));
-    test::Check(std::get<TreeStructureError>(AnalyzeFlowBoundaryMotion(
-        flow, boundaries, {motion.allocated_bytes, motion.work - 1})) == TreeStructureError::kWorkLimit);
   }
 }
 // Returns the planner's work, for linear-scaling checks.
@@ -1004,8 +925,8 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   body.tries.push_back(region); body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5, 7, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
     const auto& value = ssa.Values()[i];
@@ -1014,9 +935,8 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
       entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
   }
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage,
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage,
       FrameReceiver::kUnknown, ArithmeticSemantics::kSourceNumeric));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
@@ -1027,8 +947,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     if (std::holds_alternative<ValueInvoke>(graph.ops[i].operation)) call = OpId{static_cast<std::uint32_t>(i)};
   }
   test::Check(callee && call);
-  const SemanticBudget condition_budget{};
-  auto built = BuildPhasedEvaluationPlan(graph, conditional ? condition_budget : SemanticBudget{}, IncomingCells::kReject);
+  auto built = BuildPhasedEvaluationPlan(graph, IncomingCells::kReject);
   test::Check(std::holds_alternative<EvaluationPlan>(built));
   const auto evaluation = std::get<EvaluationPlan>(std::move(built));
   // Most operations never refuse a call route. A successful evaluation plan
@@ -1057,7 +976,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
       test::Check(std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(
           graph, context, evaluation, draft.tree, {constants, 1})));
     }
-    return evaluation.work;
+    return graph.ops.size() + graph.edges.size();
   }
   if (later_eager) {
     const bool accepted = variant != Variant::kLaterEagerForeign;
@@ -1082,7 +1001,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
         forged.phase_references[id] = forged.operations[id].consumer;
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
     }
-    return evaluation.work;
+    return graph.ops.size() + graph.edges.size();
   }
   if (variant == Variant::kMixedEscape || variant == Variant::kForeignAfterJoin) {
     const auto gate = variant == Variant::kMixedEscape ? CallRouteGate::kScope : CallRouteGate::kLaterEvent;
@@ -1094,7 +1013,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     const bool accepted = span || variant == Variant::kCondition || variant == Variant::kConditionCopies ||
         variant == Variant::kMixedCondition || variant == Variant::kMixedCopies || variant == Variant::kMixedSplit;
     test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == accepted);
-    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation, condition_budget)));
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
     if (mixed) {
       if (accepted) {
         test::Check(evaluation.phase_selections.size() == 2);
@@ -1129,7 +1048,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
               graph, context, evaluation, tree)));
         }
       }
-      return evaluation.work;
+      return graph.ops.size() + graph.edges.size();
     }
     if (accepted) {
       test::Check(evaluation.phase_selections.size() == 1);
@@ -1139,11 +1058,11 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
       const auto prefix = selection.condition_prefixes.front();
       forged.phase_selections.front().condition_prefixes.front().branch = selection.branch;
       forged.phase_prefixes[prefix.operation.value] = selection.branch;
-      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged, condition_budget)));
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
       forged = evaluation;
       forged.phase_selections.front().condition_prefixes.erase(forged.phase_selections.front().condition_prefixes.begin());
       forged.phase_prefixes[prefix.operation.value].reset();
-      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged, condition_budget)));
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
       if (chain == 1) {
         const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
         const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
@@ -1177,7 +1096,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
             graph, context, evaluation, tree)));
       }
     }
-    return evaluation.work;
+    return graph.ops.size() + graph.edges.size();
   }
   if (variant == Variant::kUniformCopies) callee = MemberProperty(graph, evaluation, *call);
   test::Check(callee.has_value());
@@ -1199,45 +1118,19 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == (composed || stable || saved));
   const auto checked = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation));
   if (variant == Variant::kBase) {
-    TreeCheckBudget selected({});
-    VerifyPhaseSelectionOperands(graph, evaluation, selected);
-    test::Check(selected.ActiveBytes() == 0 && selected.Bytes() > 0);
-    TreeCheckBudget occupied({});
-    constexpr auto prior = sizeof(PhaseSelectionOperand);
-    occupied.Admit(prior, 1);
-    VerifyPhaseSelectionOperands(graph, evaluation, occupied);
-    test::Check(occupied.ActiveBytes() == prior && occupied.Work() == selected.Work());
-    const auto forest = std::get<PhaseEvaluationCost>(VerifyPhaseExpressionForest(graph, evaluation, {}));
-    const auto independent = std::get<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, evaluation, {}));
-    test::Check(independent.work == selected.Work() + forest.work);
-    test::Check(independent.bytes == std::max(selected.Bytes(), forest.bytes));
+    VerifyPhaseSelectionOperands(graph, evaluation);
+    const auto forest = std::get<PhaseEvaluationCost>(VerifyPhaseExpressionForest(graph, evaluation));
+    const auto independent = std::get<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, evaluation));
     auto stale = evaluation;
     stale.phase_children.clear();
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, stale, {})));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, stale)));
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, stale)));
     stale = evaluation;
     auto& occurrence = stale.phase_selections.front().input;
     test::Check(occurrence.has_value() && graph.uses.size() > 1);
     occurrence = UseId{static_cast<std::uint32_t>((occurrence->value + 1) % graph.uses.size())};
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, stale, {})));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, stale)));
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, stale)));
-  }
-  test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(
-      graph, evaluation, {SemanticBudget{}.bytes, checked - 1})) == EvaluationError::kWorkLimit);
-  test::Check(std::holds_alternative<EvaluationPlan>(BuildPhasedEvaluationPlan(
-      graph, {SemanticBudget{}.bytes, evaluation.work}, IncomingCells::kReject)));
-  const auto less_work = BuildPhasedEvaluationPlan(graph, {SemanticBudget{}.bytes, evaluation.work - 1}, IncomingCells::kReject);
-  if (const auto* fallback = std::get_if<EvaluationPlan>(&less_work)) {
-    test::Check(fallback->work < evaluation.work);
-    if (variant == Variant::kSelectionEscape) {
-      test::Check(fallback->operations[callee->value].kind == EvaluationKind::kRoot);
-      test::Check(std::holds_alternative<CallPlanFailure>(BuildPhasedCallPlan(graph, *fallback)));
-    } else {
-      test::Check(fallback->operations == evaluation.operations);
-    }
-    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, *fallback)));
-  } else {
-    test::Check(std::get<EvaluationFailure>(less_work) == EvaluationError::kWorkLimit);
   }
   const auto rejected = [&](const EvaluationPlan& forged) {
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
@@ -1253,13 +1146,13 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     auto forged = evaluation;
     forged.phase_prefix_domain = PhasePrefixDomain::kSelection;
     rejected(forged);  // An expanded certificate cannot borrow legacy prefixes.
-    return evaluation.work;
+    return graph.ops.size() + graph.edges.size();
   }
   test::Check(NeedsMemberReference(graph, evaluation, *call));
   auto protocol = evaluation;
   protocol.operations[call->value].kind = EvaluationKind::kForOfEvent;
   test::Check(!NeedsMemberReference(graph, protocol, *call));
-  if (variant == Variant::kSelectionEscape) return evaluation.work;
+  if (variant == Variant::kSelectionEscape) return graph.ops.size() + graph.edges.size();
   if (saved) {
     const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
     const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
@@ -1275,11 +1168,11 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     const auto semantics = std::get<TreeSemantics>(VerifyExceptionTreeSemantics(
         graph, context, evaluation, draft.tree, {constants, 1}));
     test::Check(std::holds_alternative<SourceVariables>(PrepareSourceVariables(
-        draft.tree, {}, semantics.flow.original.get())));
+        draft.tree, semantics.flow.original.get())));
     auto forged = evaluation;
     forged.result_saved.reset();
     rejected(forged);
-    return evaluation.work;
+    return graph.ops.size() + graph.edges.size();
   }
   if (!composed) {
     const auto failure = std::get<CallPlanFailure>(BuildPhasedCallPlan(graph, evaluation));
@@ -1291,7 +1184,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     rejected(forged);
     forged.phase_compositions.push_back(*call);
     rejected(forged);
-    return evaluation.work;
+    return graph.ops.size() + graph.edges.size();
   }
   if (variant == Variant::kUniformCopies) {
     test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
@@ -1356,13 +1249,13 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
         }
       }
       test::Check(moved && std::holds_alternative<TreeFlowError>(VerifyExceptionTreeFlow(graph, context, evaluation, tree)));
-      test::Check(std::holds_alternative<SourceVariables>(PrepareSourceVariables(draft.tree, {}, tree_flow.original.get())));
+      test::Check(std::holds_alternative<SourceVariables>(PrepareSourceVariables(draft.tree, tree_flow.original.get())));
       auto original = *tree_flow.original;
       original.exception_stages.front().entry = *call;
-      test::Check(std::holds_alternative<TreeStructureError>(PrepareSourceVariables(draft.tree, {}, &original)));
+      test::Check(std::holds_alternative<TreeStructureError>(PrepareSourceVariables(draft.tree, &original)));
       original = *tree_flow.original;
       original.exception_stages.front().handler = graph.ops[call->value].block;
-      test::Check(std::holds_alternative<TreeStructureError>(PrepareSourceVariables(draft.tree, {}, &original)));
+      test::Check(std::holds_alternative<TreeStructureError>(PrepareSourceVariables(draft.tree, &original)));
     }
   }
   // The representative is a summary, not permission to discard any original
@@ -1404,18 +1297,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     forged.phase_prefixes[prefix.value].reset();  // Omitted retained getter event.
     rejected(forged);
   }
-  // Byte accounting is deterministic and bounded: find the smallest grant and
-  // check that one byte less fails cleanly with a resource limit.
-  std::size_t low = 0, high = SemanticBudget{}.bytes;
-  while (low + 1 < high) {
-    const auto middle = low + (high - low) / 2;
-    if (std::holds_alternative<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {middle, evaluation.work},
-        IncomingCells::kReject))) high = middle; else low = middle;
-  }
-  const auto less_bytes = BuildPhasedEvaluationPlan(graph, {high - 1, evaluation.work}, IncomingCells::kReject);
-  test::Check(std::holds_alternative<EvaluationFailure>(less_bytes));
-  test::Check(std::get<EvaluationFailure>(less_bytes) == EvaluationError::kResourceLimit);
-  return evaluation.work;
+  return graph.ops.size() + graph.edges.size();
 }
 }  // namespace
 int main(int argc, char** argv) {

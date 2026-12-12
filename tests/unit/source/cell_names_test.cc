@@ -39,21 +39,17 @@ void Parameters() {
       syntax.parameters[0] = {NameId{static_cast<std::uint32_t>(syntax.names.size() - 1)}, NameEvidence::kDebugRange};
     }
     const auto original = syntax;
-    const auto cost = std::get<ParameterCellNameCost>(NameCellParameters(graph, cells, syntax));
+    Check(std::holds_alternative<std::monostate>(NameCellParameters(graph, cells, syntax)));
     for (std::size_t i = 0; i < syntax.parameters.size(); ++i) {
       const auto& p = syntax.parameters[i];
       Check(p.name ? syntax.names[p.name->value] == expected[i] : expected[i].empty());
       if (p.name) Check(p.evidence == (existing && i == 0 ? NameEvidence::kDebugRange : NameEvidence::kMetadata));
     }
-    auto limited = original;
-    Check(std::get<ParameterCellNameError>(NameCellParameters(graph, cells, limited,
-        {1024 * 1024, cost.work - 1})) == ParameterCellNameError::kWorkLimit);
-    for (std::size_t i = 0; i < limited.parameters.size(); ++i)
-      Check(limited.parameters[i].name == original.parameters[i].name);
-    Check(std::get<ParameterCellNameError>(NameCellParameters(graph, cells, limited, {0})) ==
-        ParameterCellNameError::kResourceLimit);
+    auto unchanged = original;
     auto changed = cells; ++changed.revision.value;
-    Check(std::get<ParameterCellNameError>(NameCellParameters(graph, changed, limited)) == ParameterCellNameError::kInput);
+    Check(std::get<ParameterCellNameError>(NameCellParameters(graph, changed, unchanged)) == ParameterCellNameError::kInput);
+    for (std::size_t i = 0; i < unchanged.parameters.size(); ++i)
+      Check(unchanged.parameters[i].name == original.parameters[i].name);
   };
   // Real instructions and cell topology, never slot zero as a parameter ABI.
   // The parameters are physical registers 2/3; naming follows their entry SSA.
@@ -80,7 +76,6 @@ void Parameters() {
   run({0xb6, 1, 0, 0, 0x44, 0x20, 0x60, 3, 0x4f, 8, 0x44, 0x00, 0x4d,
       static_cast<std::uint8_t>(-4), 0xd5, 0xd5, 0x60, 0, 0x3d, 0, 0x65},
       {u"loop"}, {u"loop", u""});
-  std::uint64_t previous = 0;
   for (const auto count : {200U, 201U, 402U, 804U}) {
     std::vector<std::uint8_t> code;
     for (std::uint32_t i = 0; i < count; ++i)
@@ -98,10 +93,8 @@ void Parameters() {
       const auto& local = std::get<AllocatedCell>(cell.storage);
       syntax.locals.push_back({local.allocation, local.slot, {0}});
     }
-    const auto cost = std::get<ParameterCellNameCost>(NameCellParameters(graph, cells, syntax));
+    Check(std::holds_alternative<std::monostate>(NameCellParameters(graph, cells, syntax)));
     Check(syntax.parameters[0].name == NameId{0});
-    if (count >= 402) Check(cost.work < previous * 3);
-    previous = cost.work;
   }
 }
 void Run(Shape shape) {
@@ -134,7 +127,6 @@ void Run(Shape shape) {
   abc::Header header; header.kind = abc::AbcKind::kDynamic; header.profile = abc::ProfileId::kDynamic1206;
   header.layout = abc::DynamicLayout{}; header.file_size = bytes.size();
   abc::MetadataIndex index; index.regions.push_back({kMethod,kLiteral,{}, {kSlots,kPool},{},{}});
-  std::uint64_t previous = 0;
   for (const unsigned count : {1U,2U,200U,201U,402U,804U}) {
     // Isolate metadata resolution; decoded record fixtures separately prove
     // cell ownership, child captures and final name visibility.
@@ -146,17 +138,12 @@ void Run(Shape shape) {
     std::vector<std::u16string> names; std::vector<LocalNameSyntax> hints;
     const auto result = ResolveCellNames(file,header,index,{kMethod},graph,names,hints);
     if (shape == Shape::kBadSlot) { Check(std::get<TreeConstantError>(result) == TreeConstantError::kLexicalName); continue; }
-    const auto cost = std::get<CellNameStorage>(result);
+    Check(std::holds_alternative<std::monostate>(result));
     Check(hints.size() == (shape == Shape::kValid ? count * kSlots : 0));
     for (std::size_t i = 0; i < hints.size(); ++i) {
       Check(hints[i].allocation.value == i / kSlots && hints[i].slot.value == i % kSlots);
       Check(names[hints[i].name.value] == (i % kSlots ? u"cell1" : u"cell0"));
     }
-    if (count == 402 || count == 804) Check(cost.work < previous * 3);
-    previous = cost.work;
-    names.clear(); names.shrink_to_fit(); hints.clear(); hints.shrink_to_fit();
-    analysis::SemanticBudget small; small.work = cost.work - 1;
-    Check(std::get<TreeConstantError>(ResolveCellNames(file,header,index,{kMethod},graph,names,hints,small)) == TreeConstantError::kWorkLimit);
   }
   Check(unlink(path) == 0);
 }

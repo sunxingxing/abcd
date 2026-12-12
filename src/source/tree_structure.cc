@@ -66,7 +66,7 @@ bool ValidBinary(analysis::BinaryOperator operation) {
   }
   return false;
 }
-void CheckCallable(const FunctionTree& tree, TreeCheckBudget& budget) {
+void CheckCallable(const FunctionTree& tree) {
   if (tree.sendable) {
     const bool form = tree.sendable->literal
         ? (tree.callable == CallableKind::kBaseConstructor || tree.callable == CallableKind::kDerivedConstructor)
@@ -78,20 +78,17 @@ void CheckCallable(const FunctionTree& tree, TreeCheckBudget& budget) {
         tree.strictness == Strictness::kStrict && !tree.ImplicitConstructor() &&
         SendableOutput(tree.identity.contract) == SendableOutputPolicy::kArkDirectiveV1, Error::kUnsupportedSyntax);
     if (!tree.sendable->literal) for (const auto& alias : tree.modules) {
-      budget.Step();
       RequireTree(!alias.local && alias.access == ModuleAccess::kReadOnly, Error::kUnsupportedSyntax);
     }
     if (!tree.sendable->literal && !tree.self) {
       RequireTree(tree.inferred_name && tree.inferred_name->value < tree.names.size(), Error::kUnsupportedSyntax);
       const auto& name = tree.names[tree.inferred_name->value];
-      budget.Step(name.size());
       if (!name.empty()) {
         // A native name avoids a SetFunctionName operation on the shared
         // object. Publication checks its added scope over the whole family.
         RequireTree(IsSourceIdentifier(std::u16string_view{name}) && name != u"eval" && name != u"arguments",
             Error::kUnsupportedSyntax);
         for (const auto& node : tree.expressions) {
-          budget.Step();
           const auto& expression = node.expression;
           RequireTree(!std::holds_alternative<RealmObjectExpr>(expression) &&
               !std::holds_alternative<SymbolConstructorExpr>(expression) &&
@@ -141,49 +138,46 @@ void CheckCallable(const FunctionTree& tree, TreeCheckBudget& budget) {
 
 class StructureCheck {
  public:
-  StructureCheck(const FunctionTree& tree, TreeCheckBudget& budget,
-                 TreeStructure& structure,
+  StructureCheck(const FunctionTree& tree, TreeStructure& structure,
                  const GlobalScope* destination, bool class_draft, TreeCensusFailure* census, bool module_entry)
       : tree_(tree),
-        budget_(budget),
-        scopes_(tree, budget),
+        scopes_(tree),
         expression_scopes_(structure.expression_scopes),
         requires_ark_generator_(structure.requires_ark_generator),
         destination_(destination),
         class_draft_(class_draft), census_(census), module_entry_(module_entry) {
-    budget.Array(expression_scopes_, tree.expressions.size());
-    budget.Array(expressions_, tree.expressions.size());
-    budget.Array(array_elements_, tree.expressions.size());
-    budget.Array(statements_, tree.statements.size());
-    budget.Array(children_, tree.children.size());
-    budget.Array(arguments_, tree.arguments.size());
-    budget.Array(properties_, tree.properties.size());
-    budget.Array(capture_edges_, tree.closure_captures.size());
-    budget.Array(labels_used_, tree.labels.size());
+    expression_scopes_.resize(tree.expressions.size());
+    expressions_.resize(tree.expressions.size());
+    array_elements_.resize(tree.expressions.size());
+    statements_.resize(tree.statements.size());
+    children_.resize(tree.children.size());
+    arguments_.resize(tree.arguments.size());
+    properties_.resize(tree.properties.size());
+    capture_edges_.resize(tree.closure_captures.size());
+    labels_used_.resize(tree.labels.size());
     std::size_t functions = 0;
     for (const auto& node : tree.expressions) {
-      budget.Step(); functions += std::holds_alternative<FunctionExpr>(node.expression);
+      functions += std::holds_alternative<FunctionExpr>(node.expression);
     }
-    budget.Array(functions_, functions);
+    functions_.resize(functions);
     RequireTree(tree.expressions.size() <= std::numeric_limits<std::size_t>::max() - tree.statements.size(),
                 Error::kResourceLimit);
-    budget.Array(stack_, tree.expressions.size() + tree.statements.size());
+    stack_.resize(tree.expressions.size() + tree.statements.size());
   }
   std::size_t Run() {
-    if (tree_.class_scope) VerifyClassInnerScope(tree_, budget_);
+    if (tree_.class_scope) VerifyClassInnerScope(tree_);
     RequireTree(
         class_draft_ || tree_.class_scope
             ? tree_.class_inner.has_value()
             : (!tree_.class_inner && tree_.capture_requirements.empty()),
         Error::kUnsupportedSyntax);
-    CheckCallable(tree_, budget_);
+    CheckCallable(tree_);
     bool native_snapshot=false;
-    for(const auto& node:tree_.expressions){budget_.Step();if(const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&node.expression))native_snapshot|=snapshot->form==ArgumentSnapshotForm::kNativeEntry;}
-    if(native_snapshot)VerifyNativeArgumentsNames(tree_,budget_);
-    VerifyAllSwitchSyntax(tree_, budget_);
-    VerifyTemplateCalls(tree_,budget_);
+    for(const auto& node:tree_.expressions){if(const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&node.expression))native_snapshot|=snapshot->form==ArgumentSnapshotForm::kNativeEntry;}
+    if(native_snapshot)VerifyNativeArgumentsNames(tree_);
+    VerifyAllSwitchSyntax(tree_);
+    VerifyTemplateCalls(tree_);
     for (const auto& issue : tree_.recovery_issues) {
-      budget_.Step();
       RequireTree(!issue.end || (issue.begin && *issue.begin <= *issue.end), Error::kRange);
       switch (issue.reason) {
         case RecoveryReason::kUnsupportedOperation: case RecoveryReason::kUnsupportedControl:
@@ -200,7 +194,7 @@ class StructureCheck {
             Error::kUnsupportedSyntax);
         bool snapshot = false;
         for (const auto& node : tree_.expressions) {
-          budget_.Step(); snapshot |= std::holds_alternative<ArgumentSnapshotExpr>(node.expression);
+          snapshot |= std::holds_alternative<ArgumentSnapshotExpr>(node.expression);
         }
         RequireTree(snapshot, Error::kUnsupportedSyntax);
         break;
@@ -253,7 +247,6 @@ class StructureCheck {
           break;
         default: throw Error::kBinding;
       }
-      budget_.Step(tree_.names[self.name.value].size());
       RequireTree(IsSourceIdentifier(std::u16string_view{tree_.names[self.name.value]}), Error::kName);
     } else RequireTree(tree_.self_form == SelfForm::kNamedFunction, Error::kBinding);
     const auto enclosing = self_scope ? self_scope : outer;
@@ -288,7 +281,6 @@ class StructureCheck {
     // rejects body-local captures. Initializers own separate occurrences here;
     // input correspondence and ordered initialization remain semantic checks.
     for (const auto& parameter : tree_.parameters) {
-      budget_.Step();
       if (!parameter.initializer) continue;
       const auto id = *parameter.initializer;
       RequireTree(id.value < tree_.expressions.size(), Error::kRange);
@@ -311,7 +303,6 @@ class StructureCheck {
       std::size_t depth = 1;
       stack_[0] = {id, tree_.parameter_scope, 0, false};
       while (depth) {
-        budget_.Step();
         auto& frame = stack_[depth - 1];
         if (!frame.entered) {
           Enter(frame);
@@ -325,13 +316,12 @@ class StructureCheck {
       }
     }
     if (tree_.parameter_expressions)
-      VerifyParameterExpressionTree(tree_, budget_);
+      VerifyParameterExpressionTree(tree_);
     std::size_t depth = 1;
     std::size_t maximum_depth = depth;
     stack_[0] = {tree_.body, tree_.parameter_scope, 0, false};
     stack_[0].module_tail = module_entry_;
     while (depth != 0) {
-      budget_.Step();
       auto& frame = stack_[depth - 1];
       if (!frame.entered) { Enter(frame); frame.entered = true; }
       const auto child = Next(frame);
@@ -382,25 +372,24 @@ class StructureCheck {
     if (tree_.module_scope) scopes_.Leave(*tree_.module_scope);
     scopes_.Finish();
     for (std::uint32_t i = 0; i < expressions_.size(); ++i) {
-      budget_.Step();
       if (!expressions_[i] && census_) {
         *census_ = {TreeCensusError::kOrphanExpression, ExprId{i},
-            tree_.expressions[i].origin, {}, budget_.Bytes(), budget_.Work()};
+            tree_.expressions[i].origin, {}, std::size_t{}, std::uint64_t{}};
       }
       RequireTree(expressions_[i], Error::kOwnership);
     }
-    for (const auto seen : statements_) { budget_.Step(); RequireTree(seen, Error::kOwnership); }
-    for (const auto seen : children_) { budget_.Step(); RequireTree(seen, Error::kOwnership); }
-    for (const auto seen : arguments_) { budget_.Step(); RequireTree(seen, Error::kOwnership); }
-    for (const auto seen : properties_) { budget_.Step(); RequireTree(seen, Error::kOwnership); }
-    for (const auto seen : capture_edges_) { budget_.Step(); RequireTree(seen, Error::kOwnership); }
-    for (const auto used : labels_used_) { budget_.Step(); RequireTree(used, Error::kTarget); }
+    for (const auto seen : statements_) { RequireTree(seen, Error::kOwnership); }
+    for (const auto seen : children_) { RequireTree(seen, Error::kOwnership); }
+    for (const auto seen : arguments_) { RequireTree(seen, Error::kOwnership); }
+    for (const auto seen : properties_) { RequireTree(seen, Error::kOwnership); }
+    for (const auto seen : capture_edges_) { RequireTree(seen, Error::kOwnership); }
+    for (const auto used : labels_used_) { RequireTree(used, Error::kTarget); }
     RequireTree(next_function_ == functions_.size(), Error::kOwnership);
     std::sort(functions_.begin(), functions_.end(), [&](auto left, auto right) {
-      budget_.Step(); return left < right;
+      return left < right;
     });
     for (std::size_t i = 1; i < functions_.size(); ++i) {
-      budget_.Step(); RequireTree(functions_[i - 1] != functions_[i], Error::kOwnership);
+      RequireTree(functions_[i - 1] != functions_[i], Error::kOwnership);
     }
     return maximum_depth;
   }
@@ -443,15 +432,14 @@ class StructureCheck {
           CheckLiteral(*expression.fallback);
         }
       } else if constexpr(std::is_same_v<T,TemplateObjectExpr>) {
-        VerifyTemplateLiteral(expression,tree_.texts,tree_.identity.contract,budget_);
+        VerifyTemplateLiteral(expression,tree_.texts,tree_.identity.contract);
       } else if constexpr(std::is_same_v<T,RegExpExpr>) {
         RequireTree(expression.text.value<tree_.texts.size(),Error::kRange);
-        auto checked=BuildRegExpLiteral(tree_.texts[expression.text.value],expression.flags,budget_.Remaining());
+        auto checked=BuildRegExpLiteral(tree_.texts[expression.text.value],expression.flags);
         if(const auto* e=std::get_if<RegExpLiteralError>(&checked))throw *e==RegExpLiteralError::kResourceLimit?Error::kResourceLimit:*e==RegExpLiteralError::kWorkLimit?Error::kWorkLimit:*e==RegExpLiteralError::kSyntax?Error::kRegExpSyntax:*e==RegExpLiteralError::kSourceRepresentation?Error::kRegExpSource:Error::kRegExpUnproven;
-        const auto& literal=std::get<RegExpLiteralPlan>(checked);budget_.Admit(literal.allocated_bytes,1);budget_.Step(literal.work);
+        const auto& literal=std::get<RegExpLiteralPlan>(checked);
       } else if constexpr (std::is_same_v<T, BigIntExpr>) {
         RequireTree(expression.text.value < tree_.texts.size(), Error::kRange);
-        budget_.Step(tree_.texts[expression.text.value].size());
         RequireTree(ValidBigIntLiteral(tree_.texts[expression.text.value]), Error::kUnsupportedSyntax);
       } else if constexpr (std::is_same_v<T, TreeLiteral>) {
         CheckLiteral(expression);
@@ -481,7 +469,6 @@ class StructureCheck {
         // Publication resolves the actual active lexical scopes, including
         // TDZ. Sibling/body-only names cannot shadow this occurrence. Outer
         // destination bindings remain the responsibility of TreeGlobals.
-        budget_.Step(tree_.names[expression.name.value].size());
         RequireTree(IsGlobalNameIdentifier(tree_.names[expression.name.value], expression.operation), Error::kBinding);
         if (destination_) scopes_.FreeReference(tree_.names[expression.name.value]);
       } else if constexpr (std::is_same_v<T, RealmObjectExpr> || std::is_same_v<T, SymbolConstructorExpr>) {
@@ -515,7 +502,7 @@ class StructureCheck {
         RequireTree(range.first <= tree_.closure_captures.size() &&
             range.count <= tree_.closure_captures.size() - range.first, Error::kRange);
         for (std::uint32_t i = 0; i < range.count; ++i) {
-          budget_.Step(); const auto at = range.first + i;
+          const auto at = range.first + i;
           RequireTree(!capture_edges_[at], Error::kOwnership); capture_edges_[at] = 1;
           const auto symbol = tree_.closure_captures[at];
           scopes_.Reference(symbol);
@@ -645,7 +632,6 @@ class StructureCheck {
         RequireTree(tree_.identity.contract == SourceContract::kLanguageSourceV10, Error::kUnsupportedSyntax);
         RequireTree(expression.name.value < tree_.texts.size(), Error::kRange);
         const auto& name = tree_.texts[expression.name.value];
-        budget_.Step(name.size());
         RequireTree(IsSourceIdentifier(std::u16string_view{name}), Error::kName);
       } else if constexpr (std::is_same_v<T, ObjectRestExpr>) {
         RequireTree(ObjectRests(tree_.identity.contract) && expression.keys.first<=tree_.arguments.size() && expression.keys.count<=tree_.arguments.size()-expression.keys.first,Error::kUnsupportedSyntax);
@@ -1115,19 +1101,16 @@ class StructureCheck {
   void ClassCaptures(const ClassTree& definition) {
     if (definition.class_self)
       for (const auto& target : definition.class_self->outer) {
-        budget_.Step();
         RequireTree(target.owner == tree_.owner, Error::kBinding);
         scopes_.Reference(target.symbol);
       }
-    std::uint64_t sendable_work=0;
-    if(const auto failure=VerifySendableClass(definition,definition.DraftPrepared(),budget_.Remaining(),&sendable_work)) {
+    if(const auto failure=VerifySendableClass(definition,definition.DraftPrepared())) {
       if(failure->kind==SendableError::kWorkLimit)throw Error::kWorkLimit;
       throw Error::kBinding;
     }
-    budget_.Step(sendable_work);
     const auto captures = [&](const FunctionTree& root) {
       for (const auto& alias : root.captures) {
-        budget_.Step(); RequireTree(alias.target.owner == tree_.owner, Error::kBinding);
+        RequireTree(alias.target.owner == tree_.owner, Error::kBinding);
         if (root.symbols[alias.symbol.value].kind == BindingKind::kClassInner) {
           RequireTree(root.class_scope && alias.target.symbol.value < tree_.symbols.size(), Error::kBinding);
           if (definition.class_self && definition.class_self->certificate &&
@@ -1143,14 +1126,13 @@ class StructureCheck {
     const auto outer_references = [&](const FunctionTree& child) {
       std::vector<std::optional<ModuleSymbol>> modules;
       if (!child.modules.empty()) {
-        budget_.Array(modules, child.symbols.size());
+        modules.resize(child.symbols.size());
         for (const auto& alias : child.modules) {
-          budget_.Step(); RequireTree(alias.symbol.value < modules.size() && !modules[alias.symbol.value], Error::kBinding);
+          RequireTree(alias.symbol.value < modules.size() && !modules[alias.symbol.value], Error::kBinding);
           modules[alias.symbol.value] = alias.target;
         }
       }
       for (const auto& node : child.expressions) {
-        budget_.Step();
         if (const auto* global = std::get_if<GlobalNameExpr>(&node.expression)) {
           RequireTree(global->name.value < child.names.size(), Error::kRange);
           scopes_.EnclosingReference(child.names[global->name.value]);
@@ -1200,7 +1182,6 @@ class StructureCheck {
     if (definition.instance_fields) fields(*definition.instance_fields);
   }
   const FunctionTree& tree_;
-  TreeCheckBudget& budget_;
   TreeScopeCheck scopes_;
   std::vector<ScopeId>& expression_scopes_;
   bool& requires_ark_generator_;
@@ -1223,7 +1204,7 @@ class StructureCheck {
 }  // namespace
 
 static std::variant<TreeStructure, TreeStructureError> VerifyStructure(
-    const FunctionTree& tree, analysis::SemanticBudget budget,
+    const FunctionTree& tree,
     const GlobalScope* destination, bool class_draft, TreeCensusFailure* census = nullptr,
     bool module_entry = false) {
   if (census) *census = {};
@@ -1232,8 +1213,6 @@ static std::variant<TreeStructure, TreeStructureError> VerifyStructure(
   TreePrintLocationScope location(tree);
   try {
     RequireTree(IsSourceContract(tree.identity.contract), Error::kContract);
-    TreeCheckBudget checked(budget);
-    checked.Admit(1, sizeof(StructureCheck));
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
     RequireTree(tree.expressions.size() <= kMaxId && tree.statements.size() <= kMaxId &&
                 tree.scopes.size() <= kMaxId && tree.symbols.size() <= kMaxId &&
@@ -1247,34 +1226,31 @@ static std::variant<TreeStructure, TreeStructureError> VerifyStructure(
       RequireTree(tree.callable == CallableKind::kDerivedConstructor,
                   Error::kOwnership);
     for (std::size_t i = 0; i < tree.receiver_guards.size(); ++i) {
-      checked.Step();
       RequireTree(i == 0 || tree.receiver_guards[i - 1] < tree.receiver_guards[i], Error::kOwnership);
     }
-    checked.Admit(1, sizeof(TreeStructure));
     TreeStructure result{tree.value_revision, tree.cfg_revision};
     result.maximum_depth =
-        StructureCheck(tree, checked, result, destination,
+        StructureCheck(tree, result, destination,
                        class_draft, census, module_entry)
             .Run();
-    CheckTreeOrigins(tree, checked);
-    result.allocated_bytes = checked.Bytes(); result.work = checked.Work();
-    result.retained_bytes=result.expression_scopes.capacity()*sizeof(ScopeId);
+    CheckTreeOrigins(tree);
+
     return result;
   } catch (Error error) { trace.failure.cause=error;trace.Propagate();return error;
-  } catch (const std::bad_alloc&) { PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0); trace.Propagate();return Error::kResourceLimit;
-  } catch (const std::length_error&) { PrintCharge(TreePrintBudgetKind::kCapacityOverflow,{},0,0); trace.Propagate();return Error::kResourceLimit; }
+  } catch (const std::bad_alloc&) { trace.Propagate();return Error::kResourceLimit;
+  } catch (const std::length_error&) { trace.Propagate();return Error::kResourceLimit; }
 }
 std::variant<TreeStructure, TreeStructureError> VerifyTreeStructure(
-    const FunctionTree& tree, analysis::SemanticBudget budget,
+    const FunctionTree& tree,
     const GlobalScope* destination, TreeCensusFailure* census) {
-  return VerifyStructure(tree, budget, destination, false, census);
+  return VerifyStructure(tree, destination, false, census);
 }
 std::variant<TreeStructure, TreeStructureError> VerifyModuleTreeStructure(
-    const FunctionTree& tree, analysis::SemanticBudget budget, const GlobalScope* destination) {
-  return VerifyStructure(tree, budget, destination, false, nullptr, true);
+    const FunctionTree& tree, const GlobalScope* destination) {
+  return VerifyStructure(tree, destination, false, nullptr, true);
 }
 std::variant<TreeStructure, TreeStructureError> VerifyClassInitializerStructure(
-    const FunctionTree& tree, analysis::SemanticBudget budget) {
-  return VerifyStructure(tree, budget, nullptr, true);
+    const FunctionTree& tree) {
+  return VerifyStructure(tree, nullptr, true);
 }
 }  // namespace abcd::source

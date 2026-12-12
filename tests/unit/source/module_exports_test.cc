@@ -73,11 +73,6 @@ int main() {
   module.local_exports = {{a, x}, {b, y}, {a, z}};
   const auto nonadjacent = source::BuildModuleExports(file, header, module);
   Check(std::get<source::ModuleExports>(nonadjacent).slot_count() == 3);
-  source::ModuleExportBudget empty_budget;
-  empty_budget.bytes = 0;
-  Check(std::get<source::ModuleExportError>(
-            source::BuildModuleExports(file, header, module, empty_budget)) ==
-        source::ModuleExportError::kResourceLimit);
   auto static_header = header;
   static_header.kind = abc::AbcKind::kStatic;
   Check(std::get<source::ModuleExportError>(

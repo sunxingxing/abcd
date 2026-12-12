@@ -6,6 +6,10 @@ cmake_minimum_required(VERSION 3.20)
 project(abcd LANGUAGES CXX)
 include(CTest)
 option(ABCD_BUILD_TOOLS "Build standalone ABC command-line tools" ON)
+option(ABCD_RESOURCE_DIAGNOSTICS "Enable method time and process memory warnings" ON)
+if(NOT ABCD_RESOURCE_DIAGNOSTICS)
+  add_compile_definitions(ABCD_NO_RESOURCE_DIAGNOSTICS)
+endif()
 if(BUILD_TESTING)
   find_program(ABCD_NODE_EXECUTABLE node)
 endif()
@@ -1735,7 +1739,7 @@ if(BUILD_TESTING)
   add_executable(logical_regions_test tests/unit/source/logical_regions_test.cc)
   target_link_libraries(logical_regions_test PRIVATE abcd_source abcd_json)
   add_test(NAME logical_regions_test COMMAND logical_regions_test)
-  add_test(NAME selection_memory_lifetime_test COMMAND logical_regions_test --selection-budget)
+  add_test(NAME selection_memory_lifetime_test COMMAND logical_regions_test --selection-lifetime)
   add_test(NAME literal_arm_view_test COMMAND logical_regions_test --literal-arm)
   add_executable(snapshot_candidate_test tests/unit/source/snapshot_candidate_test.cc)
   target_link_libraries(snapshot_candidate_test PRIVATE abcd_source abcd_json)
@@ -2845,9 +2849,9 @@ if(BUILD_TESTING)
   add_executable(concurrent_async_test tests/unit/source/concurrent_async_test.cc)
   target_link_libraries(concurrent_async_test PRIVATE abcd_source)
   add_test(NAME concurrent_async_test COMMAND concurrent_async_test)
-  add_test(NAME concurrent_async_file_budget_test COMMAND concurrent_async_test
+  add_test(NAME concurrent_async_file_test COMMAND concurrent_async_test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/concurrent_async/functions.abc 124000)
-  add_test(NAME concurrent_async_finally_budget_test COMMAND concurrent_async_test
+  add_test(NAME concurrent_async_finally_test COMMAND concurrent_async_test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/concurrent_async/finally.abc 182000)
   add_executable(phased_defaults_test tests/unit/source/phased_defaults_test.cc)
   target_include_directories(phased_defaults_test PRIVATE tests/support)
@@ -5153,6 +5157,7 @@ if(BUILD_TESTING)
       -DABCD_FIXTURE=$<TARGET_FILE:index_fixture>
       -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/references_cli.cmake)
     add_test(NAME scan_cli_test COMMAND ${CMAKE_COMMAND}
+      -DABCD_RESOURCE_DIAGNOSTICS=${ABCD_RESOURCE_DIAGNOSTICS}
       -DABCD_SCAN=$<TARGET_FILE:abc_scan>
       -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/scan_cli.cmake)
     add_executable(record_failure_json_test tests/unit/tools/record_failure_json_test.cc
@@ -5343,8 +5348,8 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/evaluation_failure.mjs
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure>
         ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects)
-      add_test(NAME tree_print_budget_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/tree_print_budget.mjs
+      add_test(NAME tree_print_output_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/tree_print_output.mjs
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure>
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/decision_guards/guards.abc
         ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects/SystemFeature/Security/CertificateFramework/artifacts/entry/default/default/modules/modules.abc
@@ -5370,7 +5375,8 @@ if(BUILD_TESTING)
     add_test(NAME abcd_cli_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/abcd_cli.py
       $<TARGET_FILE:abc_structure>
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/ports-O0.abc)
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/ports-O0.abc
+      ${ABCD_RESOURCE_DIAGNOSTICS})
     add_executable(process_limit_test tests/unit/tools/process_limit_test.cc)
     target_include_directories(process_limit_test PRIVATE tools)
     target_link_libraries(process_limit_test PRIVATE abcd_process)
@@ -5378,6 +5384,7 @@ if(BUILD_TESTING)
     add_executable(index_fixture tests/integration/index_fixture.cc)
     target_link_libraries(index_fixture PRIVATE abcd_abc ZLIB::ZLIB)
     add_test(NAME index_cli_test COMMAND ${CMAKE_COMMAND}
+      -DABCD_RESOURCE_DIAGNOSTICS=${ABCD_RESOURCE_DIAGNOSTICS}
       -DABCD_SCAN=$<TARGET_FILE:abc_scan>
       -DABCD_INDEX=$<TARGET_FILE:abc_index>
       -DABCD_FIXTURE=$<TARGET_FILE:index_fixture>

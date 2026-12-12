@@ -23,8 +23,6 @@ struct ResolvedSyntax {
   const ObjectDescriptorPlan* object_descriptors = nullptr;
   std::vector<NameId> object_keys;
   std::shared_ptr<const SendableFunctionStorage> sendable_function_storage;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   // Take this view before moving syntax to the tree builder; retain operation
   // and property arenas until that synchronous construction/checking finishes.
   [[nodiscard]] ExpressionConstants View() const {
@@ -52,14 +50,12 @@ using SyntaxResolutionFailure =
 // callable/strictness/frame facts. Owner identifies this syntax occurrence,
 // not a method-table index. Defaults, incoming captures/modules and enclosing
 // globals are separate proof steps, never inferred from successful naming.
-// Existing inputs are caller-admitted. Constants and recovered-name storage,
-// including replaced arena capacity, share this additional byte allowance.
 [[nodiscard]] std::variant<ResolvedSyntax, SyntaxResolutionFailure>
 ResolveFunctionSyntax(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const FunctionContext& context,
     const abc::MethodBody& body, const analysis::ValueProgram& graph,
-    FunctionOwnerId owner, analysis::SemanticBudget budget = {},
+    FunctionOwnerId owner,
     std::span<const SignatureConstant> signature = {},
     const CellPlan* cells = nullptr,
     const analysis::ValueEnvironments* environments = nullptr,
@@ -67,8 +63,7 @@ ResolveFunctionSyntax(
 [[nodiscard]] std::variant<ResolvedSyntax, SyntaxResolutionFailure>
 ResolveFunctionSyntax(const corpus::AbcFile&, const abc::Header&,
     const abc::MetadataIndex&, const FunctionContext&,
-    const abc::MethodBody&, const analysis::ValueProgram&, FunctionOwnerId,
-    analysis::SemanticBudget, std::span<const SignatureConstant>, const CellPlan*,
+    const abc::MethodBody&, const analysis::ValueProgram&, FunctionOwnerId, std::span<const SignatureConstant>, const CellPlan*,
     const analysis::ValueEnvironments*, const ObjectDescriptorPlan*, const FilePhasedFunction*);
 }  // namespace abcd::source
 #endif

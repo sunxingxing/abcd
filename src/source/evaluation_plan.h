@@ -877,7 +877,7 @@ inline bool NumericScratch(const analysis::ValueProgram& graph, const Evaluation
 // they must come from these actual child occurrences, not arbitrary slots.
 [[nodiscard]] std::variant<EvaluationPlan, EvaluationFailure>
 BuildEvaluationPlan(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
+    const analysis::ValueProgram& graph,
     IncomingCells incoming = IncomingCells::kReject,
     std::span<const FunctionBinding> functions = {},
     std::span<const ModuleEvaluation> modules = {},
@@ -902,8 +902,7 @@ BuildEvaluationPlan(
 // exact ordered occurrences and availability. Cross-phase expressions require
 // contiguous effect intervals and equal catch snapshots at their final roots.
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationPlan(
-    const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-    analysis::SemanticBudget budget = {});
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan);
 // Same expression planner with phase availability and staged exceptional phi
 // writes. Cross-phase fusion requires its independent corridor certificate.
 // Normal entry points still refuse these plans; phased consumers verify catch
@@ -913,7 +912,7 @@ BuildEvaluationPlan(
 // The caller can supply verified original regions to keep ordered phi
 // producers before a lexical boundary when the copy is emitted on its edge.
 [[nodiscard]] std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
+    const analysis::ValueProgram& graph,
     IncomingCells incoming = IncomingCells::kReject,
     std::span<const FunctionBinding> functions = {},
     std::span<const ModuleEvaluation> modules = {}, std::span<const CellDemand> demands = {},
@@ -934,8 +933,7 @@ BuildEvaluationPlan(
     std::span<const analysis::OpId> lexical_receiver_checks = {},
     std::span<const IncomingCell> entry_demands = {});
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
-    const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* for_of = nullptr,
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan, const ForOfEvaluationInput* for_of = nullptr,
     const analysis::ExceptionRegions* exception_regions = nullptr);
 }  // namespace abcd::source
 #endif

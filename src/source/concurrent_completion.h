@@ -23,10 +23,10 @@ struct ConcurrentCompletion {
   std::uint64_t work = 0;
 };
 [[nodiscard]] std::variant<ConcurrentCompletion, ConcurrentFailure> BuildConcurrentCompletion(
-    const analysis::ValueProgram&, analysis::SemanticBudget = {});
+    const analysis::ValueProgram&);
 // Re-derives value identity, path counts and effect/completion order from the
 // immutable graph; supplied ports are compared only after this analysis.
 [[nodiscard]] std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentCompletion(
-    const analysis::ValueProgram&, const ConcurrentCompletion&, analysis::SemanticBudget = {});
+    const analysis::ValueProgram&, const ConcurrentCompletion&);
 }
 #endif

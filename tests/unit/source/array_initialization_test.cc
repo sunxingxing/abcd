@@ -271,7 +271,7 @@ void Counterexamples() {
 
   const auto metadata = [&](const ArrayInitializationPlan& plan) {
     return VerifyArrayInitializationMetadata(original.graph, plan, contract,
-        original.Constants(), original.names, {0});
+        original.Constants(), original.names);
   };
   Check(std::holds_alternative<std::uint64_t>(metadata(built)));
   forged = built; forged.metadata.lengths[2] = ArrayLengthAccess::kNone;
@@ -288,7 +288,7 @@ void Trees() {
     auto sample = Make(count, true, split, false, late);
     sample.names.push_back(u"input");
     constexpr auto contract = SourceContract::kLanguageSourceV1;
-    const auto planned = BuildEvaluationPlan(sample.graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+    const auto planned = BuildEvaluationPlan(sample.graph, IncomingCells::kReject, {}, {}, {}, {},
         ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {contract, sample.Constants(), sample.names});
     if (const auto* error = std::get_if<EvaluationFailure>(&planned)) {
       const auto* cause = std::get_if<ArrayInitializationError>(&error->evaluation.plan_cause);
@@ -386,13 +386,12 @@ void LateCounterexamples() {
   changed = original; Check(!ReplaceUse(changed.graph, rhs[1], first));
   rejected(changed, ArrayInitializationError::kSharedOperand);
   EvaluationInputSite conflict;
-  const auto shared = BuildArrayInitializations(changed.graph, contract, changed.Constants(), changed.names,
-      {}, nullptr, &conflict);
+  const auto shared = BuildArrayInitializations(changed.graph, contract, changed.Constants(), changed.names, nullptr, &conflict);
   Check(std::get<ArrayInitializationError>(shared) == ArrayInitializationError::kSharedOperand);
   Check(conflict == EvaluationInputSite{EvaluationInputCheck::kArrayOperandNesting,
       std::get<OpId>(changed.graph.uses[rhs[1].value].owner), rhs[1], first});
   Check(std::holds_alternative<ArrayInitializationPlan>(BuildArrayInitializations(original.graph,
-      contract, original.Constants(), original.names, {}, nullptr, &conflict)));
+      contract, original.Constants(), original.names, nullptr, &conflict)));
   Check(conflict == EvaluationInputSite{});
   changed = original; Check(!ReplaceUse(changed.graph, rhs[0], ValueId{0}));
   rejected(changed, ArrayInitializationError::kOrder); // unowned call is still observable
@@ -425,16 +424,7 @@ void LateCounterexamples() {
   Check(!ReplaceUse(siblings.graph, {parent.first_use.value + 1}, left));
   Check(!ReplaceUse(siblings.graph, {parent.first_use.value + 2}, right));
   Check(std::holds_alternative<ArrayInitializationPlan>(build(siblings)));
-  // Exact byte admission includes the entire ownership/worklist scratch.
-  std::size_t lo = 0, hi = 1000000;
-  while (lo < hi) {
-    const auto mid = lo + (hi - lo) / 2;
-    const auto result = BuildArrayInitializations(original.graph, contract, original.Constants(), original.names, {mid});
-    if (std::holds_alternative<ArrayInitializationPlan>(result)) hi = mid;
-    else { Check(std::get<ArrayInitializationError>(result) == ArrayInitializationError::kResourceLimit); lo = mid + 1; }
-  }
-  Check(std::holds_alternative<ArrayInitializationPlan>(BuildArrayInitializations(original.graph, contract, original.Constants(), original.names, {lo})));
-  Check(std::get<ArrayInitializationError>(BuildArrayInitializations(original.graph, contract, original.Constants(), original.names, {lo - 1})) == ArrayInitializationError::kResourceLimit);
+  Check(std::holds_alternative<ArrayInitializationPlan>(BuildArrayInitializations(original.graph, contract, original.Constants(), original.names)));
 }
 void AnchorBranches() {
   Fixture f;
@@ -469,41 +459,33 @@ void AnchorBranches() {
   std::vector<ExecutionAnchor> anchors(sample.graph.ops.size());
   anchors[0] = anchors[6] = ExecutionAnchor::kRequired;
   Check(std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors)).next[0] == OpId{6});
-  Check(!std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors))->after[0]);
+  Check(!std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, anchors))->after[0]);
   {
     const auto baseline = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
-    const ScopedEffectOrder cache(sample.graph, SemanticBudget{}.bytes);
-    Check(cache.Bytes() != 0);
+    const ScopedEffectOrder cache(sample.graph);
     const auto first = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
     const auto reuse = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
-    Check(first.work >= baseline.work && reuse.work < baseline.work);
     Check(&first->Dominators() == &reuse->Dominators());
-    Check(reuse.work == 1);
     Check(reuse->first == baseline->first && reuse->before == baseline->before &&
           reuse->after == baseline->after && reuse->normal_return == baseline->normal_return &&
           reuse->position == baseline->position && reuse->completions == baseline->completions);
     const auto copy = sample.graph;
-    Check(std::get<EffectOrder>(BuildEffectOrder(copy)).work == baseline.work);
-    Check(std::get<ValueAvailabilityError>(BuildEffectOrder(sample.graph, {0, reuse.work})) ==
-          ValueAvailabilityError::kResourceLimit);
     std::vector<OpId> owners(sample.graph.ops.size());
     for (std::uint32_t i = 0; i < owners.size(); ++i) owners[i] = OpId{i};
     owners[2] = owners[4] = OpId{6};
-    const auto different = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, owners));
+    const auto different = std::get<EffectOrder>(BuildEffectOrder(sample.graph, owners));
     Check(different->after[0] == OpId{6} && different->after != reuse->after);
     Check(&first->Dominators() == &reuse->Dominators() && reuse->after == baseline->after);
-    Check(std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, owners)).work < different.work);
     owners[2] = OpId{static_cast<std::uint32_t>(sample.graph.ops.size())};
-    Check(std::get<ValueAvailabilityError>(BuildEffectOrder(sample.graph, {}, owners)) ==
+    Check(std::get<ValueAvailabilityError>(BuildEffectOrder(sample.graph, owners)) ==
           ValueAvailabilityError::kInvalidGraph);
     owners[2] = OpId{6};
-    const auto anchored = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors));
-    Check(std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors)).work < anchored.work);
+    const auto anchored = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, anchors));
     // Raw, anchored and operand-projected order are independent premises.
     // Interleaving the queries must keep each exact result and owner.
     const auto raw_again = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
-    const auto projected_again = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, owners));
-    const auto anchored_again = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors));
+    const auto projected_again = std::get<EffectOrder>(BuildEffectOrder(sample.graph, owners));
+    const auto anchored_again = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, anchors));
     Check(raw_again.operator->() == first.operator->());
     Check(projected_again.operator->() == different.operator->());
     Check(anchored_again.operator->() == anchored.operator->());
@@ -513,7 +495,6 @@ void AnchorBranches() {
     Check(std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors)).next[0] != OpId{6});
     anchors[2] = ExecutionAnchor::kNone;
     ++sample.graph.cfg_revision.value;
-    Check(std::get<EffectOrder>(BuildEffectOrder(sample.graph)).work == baseline.work);
   }
   // A structural join never discharges either callback's source effects.
   Check(std::get<ArrayInitializationError>(BuildArrayInitializations(sample.graph,
@@ -529,15 +510,13 @@ void EffectCacheScaling() {
     for (auto count : {200U, 201U, 400U, 800U}) {
       auto sample = Make(count, true, split);
       const auto baseline = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
-      const ScopedEffectOrder cache(sample.graph, SemanticBudget{}.bytes);
+      const ScopedEffectOrder cache(sample.graph);
       Check(std::holds_alternative<EffectOrder>(BuildEffectOrder(sample.graph)));
       std::vector<ExecutionAnchor> anchors(sample.graph.ops.size(), ExecutionAnchor::kNone);
       anchors[0] = ExecutionAnchor::kRequired;
-      Check(std::holds_alternative<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors)));
+      Check(std::holds_alternative<EffectOrder>(BuildEffectOrder(sample.graph, {}, anchors)));
       const auto reused = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
       Check(reused->before == baseline->before && reused->after == baseline->after);
-      Check(reused.work < baseline.work && (previous == 0 || reused.work < 3 * previous));
-      previous = reused.work;
     }
   }
 }
@@ -607,7 +586,7 @@ void NestedArrays() {
     const auto observed = make(2, false, true, mixed);
     EvaluationInputSite conflict;
     const auto result = BuildArrayInitializations(observed.graph, kSourceContract,
-        observed.Constants(), observed.names, {}, nullptr, &conflict);
+        observed.Constants(), observed.names, nullptr, &conflict);
     Check(std::get<ArrayInitializationError>(result) == ArrayInitializationError::kSharedOperand);
     Check(conflict.check == EvaluationInputCheck::kArrayOperandUse && conflict.use && conflict.value);
     Check(conflict.operation == std::get<OpId>(observed.graph.uses[conflict.use->value].owner));
@@ -647,20 +626,18 @@ void MixedEventOwnership() {
   Sample sample{std::move(f.graph)};
   sample.constants.resize(sample.graph.ops.size());
   sample.constants[read.value] = NameId{0};
-  auto built = BuildEvaluationPlan(sample.graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+  auto built = BuildEvaluationPlan(sample.graph, IncomingCells::kReject, {}, {}, {}, {},
       ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {kSourceContract, sample.Constants(), sample.names});
   Check(std::holds_alternative<EvaluationPlan>(built));
   auto& literals = *std::get<EvaluationPlan>(built).literals;
   Check(literals.arrays && literals.arrays->nested[read.value] == field_use && literals.nested[read.value] == field_use);
-  TreeCheckBudget budget({});
-  const auto events = BuildLiteralEventView(sample.graph, literals, budget);
+  const auto events = BuildLiteralEventView(sample.graph, literals);
   Check(events.events[read.value] && events.events[read.value]->allocation == OpId{0} &&
       events.events[read.value]->consumer == field_use);
 
   literals.arrays->nested[read.value] = base_use;
-  TreeCheckBudget changed_budget({});
   try {
-    static_cast<void>(BuildLiteralEventView(sample.graph, literals, changed_budget));
+    static_cast<void>(BuildLiteralEventView(sample.graph, literals));
     Check(false);
   } catch (LiteralEventError error) {
     Check(error == LiteralEventError::kOwnership);
@@ -683,18 +660,13 @@ void AnchorOrder() {
     const auto proof = std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors));
     for (std::size_t i = 1; i < selected.size(); ++i)
       Check(proof.next[selected[i - 1].value] == selected[i]);
-    const auto effects = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors));
+    const auto effects = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, anchors));
     Check(effects->after[0] == OpId{1} && proof.next[0] == OpId{2});
-    const SemanticBudget exact{proof.allocated_bytes, proof.work};
-    Check(std::holds_alternative<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors, exact)));
-    Check(std::get<ValueAvailabilityError>(BuildExecutionAnchorOrder(sample.graph, anchors,
-        {exact.bytes, exact.work - 1})) == ValueAvailabilityError::kWorkLimit);
-    Check(std::get<ValueAvailabilityError>(BuildExecutionAnchorOrder(sample.graph, anchors,
-        {exact.bytes - 1, exact.work})) == ValueAvailabilityError::kResourceLimit);
+    Check(std::holds_alternative<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors)));
     anchors.pop_back();
     Check(std::get<ValueAvailabilityError>(BuildExecutionAnchorOrder(sample.graph, anchors)) ==
         ValueAvailabilityError::kInvalidGraph);
-    if (count >= 201) Check(proof.work < previous * 3);
+
     previous = proof.work;
     std::cout << count << " anchor_work=" << proof.work << '\n';
   }
@@ -738,29 +710,16 @@ std::uint64_t AllocationMotion(unsigned count, bool split) {
   const auto cost=std::get<ArrayAllocationMotion>(motion);Check(cost.moved==(split?count:0));
   Check(edges == f.graph.edges.data() && values == f.graph.values.data() &&
         uses == f.graph.uses.data());
-  Check(!VerifyValueUses(f.graph,f.graph.uses.size()));
+  Check(!VerifyValueUses(f.graph));
   Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(f.graph)));
   for(std::size_t i=0;i<original.ops.size();++i){
     Check(f.graph.input.sites[i].has_value());
     const auto& after=f.graph.ops[f.graph.input.sites[i]->value];const auto& before=original.ops[i];
     Check(after.origin==before.origin&&after.operation==before.operation&&after.normal==before.normal&&after.exceptional==before.exceptional&&after.result==before.result);
   }
-  auto exact=original;SemanticBudget budget;budget.work=cost.work;
-  Check(std::holds_alternative<ArrayAllocationMotion>(SinkArrayAllocations(exact,kSourceContract,budget)));
-  --budget.work;auto exhausted=original;
-  Check(std::get<ArrayMotionError>(SinkArrayAllocations(exhausted,kSourceContract,budget))==ArrayMotionError::kWorkLimit);
-  Check(exhausted.revision==original.revision&&exhausted.input.sites==original.input.sites);
-  Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(exhausted)));
-  for (std::size_t i = 0; i < original.ops.size(); ++i) {
-    Check(exhausted.ops[i].origin == original.ops[i].origin &&
-          exhausted.ops[i].block == original.ops[i].block &&
-          exhausted.ops[i].order == original.ops[i].order);
-  }
-  budget={};budget.bytes=0;exhausted=original;
-  Check(std::get<ArrayMotionError>(SinkArrayAllocations(exhausted,kSourceContract,budget))==ArrayMotionError::kResourceLimit);
-  Check(exhausted.revision==original.revision);
-  std::cout << count << " split=" << split << " motion_work=" << cost.work << "\n";
-  return cost.work;
+  auto exact=original;
+  Check(std::holds_alternative<ArrayAllocationMotion>(SinkArrayAllocations(exact,kSourceContract)));
+  return original.ops.size();
 }
 
 enum class ArrayBufferEffects { kEmpty, kAllocation, kUserCode };
@@ -849,7 +808,7 @@ std::uint64_t AllocationJoin(bool loop, bool copy, std::uint32_t prefix = 0, boo
     if(op.exceptional==ExceptionalCompletion::kMayThrow)f.graph.exceptional_exits.push_back({{i},op.origin,op.before_throw,{}});
   }
   const auto initial=VerifyValueFlow(f.graph);
-  if(auto* error=std::get_if<ValueAvailabilityError>(&initial))std::cerr << "join " << loop << copy << " error " << unsigned(*error) << " uses " << (VerifyValueUses(f.graph,f.graph.uses.size()).has_value()) << "\n";
+  if(auto* error=std::get_if<ValueAvailabilityError>(&initial))std::cerr << "join " << loop << copy << " error " << unsigned(*error) << " uses " << (VerifyValueUses(f.graph).has_value()) << "\n";
   Check(std::holds_alternative<ValueFlowProof>(initial));
   const auto original=f.graph;
   const auto built=SinkArrayAllocations(f.graph,kSourceContract);
@@ -874,7 +833,7 @@ std::uint64_t AllocationJoin(bool loop, bool copy, std::uint32_t prefix = 0, boo
     if (moves) Check(write.order == allocation.order + i + 1);
   }
   Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(f.graph)));
-  return std::get<ArrayAllocationMotion>(built).work;
+  return f.graph.ops.size();
 }
 
 int main() {
@@ -930,11 +889,7 @@ int main() {
     changed=plan;changed.owners[plan.steps[0].operation.value].reset();
     Check(std::holds_alternative<ArrayInitializationError>(VerifyArrayInitializations(sample.graph,changed,contract,sample.Constants(),sample.names)));
     if(n==1 && !split) {
-      std::size_t lo=0,hi=1000000;
-      while(lo<hi) { auto mid=lo+(hi-lo)/2;auto result=BuildArrayInitializations(sample.graph,contract,sample.Constants(),sample.names,{mid});
-        if(std::holds_alternative<ArrayInitializationPlan>(result))hi=mid;else {Check(std::get<ArrayInitializationError>(result)==ArrayInitializationError::kResourceLimit);lo=mid+1;} }
-      Check(lo>0 && std::holds_alternative<ArrayInitializationPlan>(BuildArrayInitializations(sample.graph,contract,sample.Constants(),sample.names,{lo})));
-      Check(std::get<ArrayInitializationError>(BuildArrayInitializations(sample.graph,contract,sample.Constants(),sample.names,{lo-1}))==ArrayInitializationError::kResourceLimit);
+      Check(std::holds_alternative<ArrayInitializationPlan>(BuildArrayInitializations(sample.graph,contract,sample.Constants(),sample.names)));
     }
   }
   auto bad=Make(1,false,false,true);

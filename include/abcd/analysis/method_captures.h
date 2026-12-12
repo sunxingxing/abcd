@@ -28,17 +28,12 @@ using MethodCaptureFailure =
 using MethodCaptureResolution =
     std::variant<LexicalBinding, MethodCaptureError, EnvironmentError,
                  CaptureRebaseError>;
-struct MethodCaptureBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
 
-// Owned, immutable modern-creation capture facts for one method. Build consumes
-// only flow.environments on success; the remaining flow must not be reused for
-// analysis after transfer. It never loads a target body. Caller must
-// supply the genuine once-per-file fingerprint and unchanged matching inputs.
-// Payload budget includes transferred ancestry + build scratch + retained
-// summaries/sites. Body/graph/other flow vectors and object overhead are caller
-// admission. This synchronous stage is not an asynchronous cache service.
+// Owned, immutable modern-creation capture facts for one method. Build consumes only flow.environments
+// on success; the remaining flow must not be reused for analysis after transfer. It never loads a
+// target body. Caller must supply the genuine once-per-file fingerprint and unchanged matching inputs.
+// Body/graph/other flow vectors and object overhead are caller admission. This synchronous stage is not
+// an asynchronous cache service.
 class MethodCaptures {
  public:
   MethodCaptures(MethodCaptures&&) noexcept = default;
@@ -46,8 +41,7 @@ class MethodCaptures {
   [[nodiscard]] static std::variant<MethodCaptures, MethodCaptureFailure> Build(
       const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-      CaptureOrigin origin, const abc::MethodBody& body, EnvironmentFlow&& flow,
-      MethodCaptureBudget budget = {});
+      CaptureOrigin origin, const abc::MethodBody& body, EnvironmentFlow&& flow);
   // Resolve a direct captured use recorded by target.Captures(). A requirement
   // used only by a nested closure needs later demand propagation; absence here
   // is not proof of invalid bytecode. No graph traversal or target decoding.
@@ -69,9 +63,6 @@ class MethodCaptures {
     return {creations_.get(), creations_ ? size_ : 0};
   }
   [[nodiscard]] std::size_t AllocatedBytes() const;
-  [[nodiscard]] std::size_t PeakBytes() const {
-    return AllocatedBytes() ? peak_ : 0;
-  }
 
  private:
   [[nodiscard]] std::variant<const CreationBinding*, MethodCaptureError>
@@ -79,13 +70,12 @@ class MethodCaptures {
   MethodCaptures(CaptureOrigin origin, EnvironmentIndex&& environments,
                  CaptureSummary&& captures,
                  std::unique_ptr<CreationBinding[]>&& creations,
-                 std::size_t size, std::size_t peak);
+                 std::size_t size);
   CaptureOrigin origin_;
   EnvironmentIndex environments_;
   CaptureSummary captures_;
   std::unique_ptr<CreationBinding[]> creations_;
   std::size_t size_ = 0;
-  std::size_t peak_ = 0;
 };
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_METHOD_CAPTURES_H_

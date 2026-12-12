@@ -93,8 +93,8 @@ void GuardedCloseInputs(GuardTransport variant, unsigned copies = 1) {
   }
   constexpr auto kFrame = 5;
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1206, kFrame));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, kFrame, work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, kFrame));
   const auto read = [&](unsigned pc) {
     const auto uses = ssa.Reads(Node(flow, pc, ExceptionPhase::kBefore));
     Check(uses.size() == 1);
@@ -119,8 +119,7 @@ void GuardedCloseInputs(GuardTransport variant, unsigned copies = 1) {
   for (const auto pc : copy_sites) inputs[ssa.Write(Node(flow, pc, ExceptionPhase::kCommit))->value] = read(pc);
   const auto yes = edge(bypass, ExceptionPhase::kCommit, ExceptionArcKind::kTaken);
   const auto no = edge(bypass, ExceptionPhase::kCommit, ExceptionArcKind::kFallthrough);
-  std::size_t steps = 0;
-  CloseGuardEdges proof([&] { ++steps; }, std::pmr::get_default_resource());
+  CloseGuardEdges proof(std::pmr::get_default_resource());
   Check(proof.Record(flow, predecessors, yes, tested, ExceptionNodeId{phi.block.value},
       [&](auto node) { return ssa.Write(node); }, [&](auto value) { return inputs[value.value]; }));
   Check(proof.ProvesTrue(tested, yes) && !proof.ProvesTrue(tested, no));
@@ -147,7 +146,6 @@ void GuardedCloseInputs(GuardTransport variant, unsigned copies = 1) {
       const auto& original = std::get<SsaEdge>(input.edge);
       Check(!proof.ProvesTrue(input.value, {{original.source.value}, original.successor}));
     }
-    if (copies_value) Check(steps < 200 * copies + 100);
   }
 }
 enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,kCopyDone,kInitializeDone,kCopyState,kObserveCopiedState,kBackedgeGuard,kSpillReturn,kExposeState };
@@ -312,19 +310,18 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     for(unsigned i=0;i<padding;++i) body.instructions[i].offset={i};
   }
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(method.code->registers+register_shift,method.code->arguments,{}));
-  const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,file.header.profile,frame.registers,{}, {},&frame));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,work));
+  const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,file.header.profile,frame.registers, {},&frame));
+
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
   std::vector<EntryValueFact> entries;
   for(std::uint32_t v=0;v<ssa.Values().size();++v)
     if(std::holds_alternative<MethodEntry>(ssa.Values()[v].origin))
       if(const auto* reg=std::get_if<abc::RegisterId>(&ssa.Values()[v].slot);reg && reg->value>=method.code->registers+register_shift)
         entries.push_back({{v},ValueKinds::Language()});
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,work,{},
+  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,
       PendingExceptionValues::kLanguage,{}, {},CallResultValues::kLanguage,FrameReceiver::kInitialized));
-  const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values,
-      kDefaultSemanticWork,nullptr,ExceptionInputDomain::kHoleTransport));
+  const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values,nullptr,ExceptionInputDomain::kHoleTransport));
   const PhasedValueInput input{flow,ssa,env,values,proof,frame};
   const auto graph=std::get<ValueProgram>(ImportPhasedValues(input));
   const auto regions=std::get<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
@@ -348,7 +345,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     Check(close.entries.size() == 1 && close.entries.front().entry.pending.kind == PendingCompletionKind::kBreak);
     Check(std::holds_alternative<std::uint64_t>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,entries)));
     const auto result = AnalyzeCloseCompletion(body, file.header.profile, graph, input, regions,
-        keys, scan, {}, SourceContract::kLanguageSourceV4);
+        keys, scan, SourceContract::kLanguageSourceV4);
     const auto& completion = std::get<CloseCompletionSummary>(result);
     const auto& outcomes = completion.regions.front().outcomes;
     Check(outcomes && !outcomes->leaving.empty());
@@ -412,7 +409,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     Check(pending.kind == PendingCompletionKind::kReturn);
     Check(pending.payload == CompletionPayload{*ssa.Write(Node(flow, 178 + padding, ExceptionPhase::kCommit))});
     const auto summary = AnalyzeCloseCompletion(body, file.header.profile, graph, input, regions,
-        keys, scan, {}, SourceContract::kLanguageSourceV4);
+        keys, scan, SourceContract::kLanguageSourceV4);
     const auto& completion = std::get<CloseCompletionSummary>(summary);
     Check(completion.entries.at(1).obligations[static_cast<unsigned>(CloseObligation::kPriority)].state ==
           CloseProofState::kVerified);
@@ -477,7 +474,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
       Check(matched);
     }
     Check(chained>0);
-    const auto proved=AnalyzeCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,{},SourceContract::kLanguageSourceV4);
+    const auto proved=AnalyzeCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,SourceContract::kLanguageSourceV4);
     Check(std::holds_alternative<CloseCompletionSummary>(proved));
     const auto& summary=std::get<CloseCompletionSummary>(proved);
     for(const auto& entry:summary.entries) {
@@ -485,9 +482,9 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
       // Entry/priority evidence grants no nested storage or topology ownership.
       Check(entry.obligations[static_cast<unsigned>(CloseObligation::kNested)].state==CloseProofState::kMissing);
     }
-    Check(std::holds_alternative<std::uint64_t>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,summary,{},SourceContract::kLanguageSourceV4)));
+    Check(std::holds_alternative<std::uint64_t>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,summary,SourceContract::kLanguageSourceV4)));
     auto forged=summary;forged.regions.erase(forged.regions.begin());
-    Check(std::holds_alternative<CloseCompletionFailure>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,forged,{},SourceContract::kLanguageSourceV4)));
+    Check(std::holds_alternative<CloseCompletionFailure>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,forged,SourceContract::kLanguageSourceV4)));
 
     auto wrong=derived;
     const auto at=std::find_if(wrong.closes.begin(),wrong.closes.end(),[](const auto& c){return c.continuation.has_value();});
@@ -539,30 +536,17 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   bad=derived;bad.closes[0].iteration.advance={0};reject(bad);
   bad=derived;bad.closes[0].iteration.value=ExceptionNodeId{0};reject(bad);
   bad=derived;bad.closes[0].relation.leaving.clear();reject(bad);
-  Check(std::get<CloseEntryFailure>(DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,{0})).kind==CloseEntryError::kResourceLimit);
-  Check(std::get<CloseEntryFailure>(DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,{64*1024*1024,0})).kind==CloseEntryError::kWorkLimit);
-  std::size_t low=0,high=derived.peak_bytes;
-  while(low<high) {
-    const auto mid=low+(high-low)/2;
-    if(std::holds_alternative<CloseEntries>(DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,{mid})))high=mid;
-    else low=mid+1;
-  }
-  Check(std::holds_alternative<CloseEntries>(DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,{low})));
-  Check(low && std::get<CloseEntryFailure>(DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,{low-1})).kind==CloseEntryError::kResourceLimit);
-  Check(std::holds_alternative<CloseEntries>(DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,{64*1024*1024,derived.work})));
-  Check(std::get<CloseEntryFailure>(DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,{64*1024*1024,derived.work-1})).kind==CloseEntryError::kWorkLimit);
+  Check(std::holds_alternative<CloseEntries>(DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan)));
   const auto verified_work=std::get<std::uint64_t>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,derived));
   const auto paired = DeriveCheckedCloseEntries(body, file.header.profile, graph, input, regions,
-      keys, scan, {}, CompletionReplay::kAwaits);
+      keys, scan, CompletionReplay::kAwaits);
   const auto& checked = std::get<CloseEntries>(paired);
   Check(std::holds_alternative<std::uint64_t>(
       VerifyCloseEntries(body, file.header.profile, graph, input, regions, keys, scan, checked)));
-  Check(checked.work < derived.work + verified_work);
 
-  Check(std::holds_alternative<std::uint64_t>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,derived,{64*1024*1024,verified_work})));
-  Check(std::get<CloseEntryFailure>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,derived,{64*1024*1024,verified_work-1})).kind==CloseEntryError::kWorkLimit);
+  Check(std::holds_alternative<std::uint64_t>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,derived)));
   std::cout<<"method="<<method.offset.value<<" padding="<<padding<<" closes="<<derived.closes.size()
-    <<" exact-bytes="<<low<<" work="<<derived.work<<" conservative-sentinel-values\n";
+    <<" conservative-sentinel-values\n";
 }
 }
 int main(int argc,char** argv) {

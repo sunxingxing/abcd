@@ -16,15 +16,11 @@ struct DebugInfo {
   EntityOffset line_program;
   EntityOffset end;
 };
-struct DebugBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
 using DebugResult = std::variant<DebugInfo, MetadataError>;
 // Parse one entity in O(parameters), without loading its constant pool or line
 // program. Parameter order is debug evidence, not a source signature mapping.
 [[nodiscard]] DebugResult ReadDebugInfo(const corpus::AbcFile& file,
                                         const Header& header,
-                                        EntityOffset offset,
-                                        DebugBudget budget = {});
+                                        EntityOffset offset);
 }  // namespace abcd::abc
 #endif

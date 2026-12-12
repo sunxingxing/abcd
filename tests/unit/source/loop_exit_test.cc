@@ -45,8 +45,8 @@ void PreservingContinuation() {
       }
       else add(b + 1 == nodes.size() ? 0 : b + 1);
     }
-    constexpr ControlNodeId root{0}; ControlQuota quota{{}};
-    ExtendLoopExitCorridors(ControlGraphView{ControlProjection{{}, {}, nodes, arcs}}, {&root, 1}, loops, quota);
+    constexpr ControlNodeId root{0};
+    ExtendLoopExitCorridors(ControlGraphView{ControlProjection{{}, {}, nodes, arcs}}, {&root, 1}, loops);
     test::Check(loops.owners[2].has_value() == (placement == Placement::kLatch));
     test::Check(loops.owners[3].has_value() == (placement == Placement::kHeader));
   }
@@ -70,8 +70,8 @@ void TerminalBoundaries() {
     ControlLoopLayout loops;
     loops.loops.push_back({{0}, {}});
     loops.owners = {LoopId{0}, LoopId{0}, {}, {}, {}, {}};
-    ControlQuota quota{{}};
-    ExtendLoopExitCorridors(ControlGraphView{ControlProjection{{}, {}, nodes, arcs}}, roots, loops, quota);
+
+    ExtendLoopExitCorridors(ControlGraphView{ControlProjection{{}, {}, nodes, arcs}}, roots, loops);
     test::Check(!loops.owners[2]);
     test::Check(loops.owners[3] == LoopId{0});
     test::Check(loops.owners[4] == (boundary == 0 ? std::optional<LoopId>{LoopId{0}} : std::nullopt));
@@ -112,8 +112,8 @@ void RequiredLoopActivation() {
       loops.loops.push_back({header, {}});
       loops.owners.resize(nodes.size());
       loops.owners[header.value] = loops.owners[body.value] = loop;
-      ControlQuota quota{{}};
-      ExtendLoopExitCorridors(graph, roots, loops, quota, cuts, {}, nullptr,
+
+      ExtendLoopExitCorridors(graph, roots, loops, cuts, {}, nullptr,
           demanded ? std::optional{header} : std::nullopt);
       test::Check((loops.owners[access.value] == loop) == (demanded && boundary == Boundary::kPrivate));
       test::Check(!loops.owners[foreign.value]);
@@ -154,9 +154,9 @@ void SiblingLoopContinuation() {
         loops.owners[following.value] = loops.owners[latch.value] = sibling;
         const std::array roots{head, bypass};
         std::vector<std::optional<EnclosingLoopExit>> crossings(derive_follow ? arcs.size() : 0);
-        ControlQuota quota{{}};
+
         ExtendLoopExitCorridors(ControlGraphView{ControlProjection{{}, {}, nodes, arcs}},
-            roots, loops, quota, {}, crossings);
+            roots, loops, {}, crossings);
         test::Check(loops.owners[following.value] == sibling && loops.owners[latch.value] == sibling);
         test::Check(!loops.owners[bypass.value] && !loops.owners[done.value]);
         // A separate entry to the sibling's header is legal. One entering the
@@ -171,7 +171,6 @@ void NestedPrivateTerminal() {
   enum class Boundary { kPrivate, kPreserving, kOtherEntry, kProjected };
   constexpr ControlNodeId outer{0}, inner{1}, continuation{2}, foreign{3}, first{4};
   constexpr LoopId inner_loop{0}, outer_loop{1};
-  std::optional<std::uint64_t> work_400;
   for (const auto length : {1U, 200U, 201U, 400U, 800U}) {
     for (const auto boundary : {Boundary::kPrivate, Boundary::kPreserving, Boundary::kOtherEntry, Boundary::kProjected}) {
       const ControlNodeId terminal{first.value + length - 1};
@@ -214,22 +213,17 @@ void NestedPrivateTerminal() {
         normal.edges.push_back({{arc.source.value}, {arc.target.value}, arc.kind, arc.successor});
       const auto graph = boundary == Boundary::kPrivate || boundary == Boundary::kOtherEntry
           ? ControlGraphView{normal} : ControlGraphView{ControlProjection{{}, {}, nodes, arcs}};
-      ControlQuota quota{{}};
-      const auto before = quota.RemainingWork();
-      ExtendLoopExitCorridors(graph, roots, loops, quota, {}, exits);
+
+      ExtendLoopExitCorridors(graph, roots, loops, {}, exits);
       test::Check(!loops.owners[continuation.value]);
       for (auto b = first.value; b <= terminal.value; ++b)
         test::Check((loops.owners[b] == inner_loop) == (boundary == Boundary::kPrivate));
       if (boundary == Boundary::kPrivate) {
-        const auto work = before - quota.RemainingWork();
-        if (length == 400) work_400 = work;
-        if (length == 800) test::Check(work_400 && work < 3 * *work_400);
       } else if (boundary != Boundary::kProjected) test::Check(!loops.owners[terminal.value]);
     }
   }
 }
 void SharedExitCorridor(bool retained) {
-  std::optional<std::uint64_t> work_400;
   for (const unsigned boundary : {0U, 1U, 2U})
     for (const std::uint32_t length : {1U, 200U, 201U, 400U, 800U}) {
     // The direct and split exits reconverge at 5. Exercise both choices of
@@ -261,12 +255,8 @@ void SharedExitCorridor(bool retained) {
     if (boundary == 2) roots.push_back({static_cast<std::uint32_t>(nodes.size() - 1)});
     const auto original = arcs;
     const ControlGraphView view{ControlProjection{{}, {}, nodes, arcs}};
-    ControlQuota quota{{}};
-    const auto before = quota.RemainingWork();
-    ExtendLoopExitCorridors(view, roots, loops, quota);
-    const auto work = before - quota.RemainingWork();
-    if (length == 400) work_400 = work;
-    if (length == 800) test::Check(work_400 && work <= 3 * *work_400);
+
+    ExtendLoopExitCorridors(view, roots, loops);
     test::Check(loops.owners[4].has_value() == (retained || boundary == 0));
     test::Check(!loops.owners[5]);
     test::Check(arcs.size() == original.size());
@@ -277,14 +267,14 @@ void SharedExitCorridor(bool retained) {
       test::Check(loops.owners[b].has_value() == (boundary == 0));
     if (boundary == 0) {
       std::vector<ScopedControlEntry> entries{{{0}, {}}};
-      const auto plan = BuildLoopControl(view, entries, std::move(loops), quota);
-      VerifyControlRegions(view, entries, plan, quota);
+      const auto plan = BuildLoopControl(view, entries, std::move(loops));
+      VerifyControlRegions(view, entries, plan);
       test::Check(plan.loops.size() == 1 && plan.loops.front().exit == analysis::WorkBlockId{5});
       if (!retained || length > 1) {
         auto changed = plan;
         changed.nodes[retained ? 6 : 4].next = ControlId{5};
         bool rejected = false;
-        try { VerifyControlRegions(view, entries, changed, quota); }
+        try { VerifyControlRegions(view, entries, changed); }
         catch (ControlError error) { rejected = error == ControlError::kInvalidGraph; }
         test::Check(rejected);
       }
@@ -297,7 +287,6 @@ void NestedSharedExitContinuation() {
       outer_tail{9};
   constexpr std::uint32_t first_split = outer_tail.value + 1;
   for (const bool foreign_entry : {false, true}) {
-    std::optional<std::uint64_t> work_400;
     for (const auto splits : {0U, 1U, 200U, 201U, 400U, 800U}) {
       std::vector<ControlVertex> nodes(first_split + splits);
       std::vector<ControlLink> arcs;
@@ -324,19 +313,15 @@ void NestedSharedExitContinuation() {
         else add(b + 1 == nodes.size() ? outer_latch : ControlNodeId{b + 1});
       }
       const ControlGraphView view{ControlProjection{{}, {}, nodes, arcs}};
-      ControlQuota quota{{}};
-      const auto before = quota.RemainingWork();
+
       if (foreign_entry) {
         bool refused = false;
-        try { (void)BuildLoopControl(view, {&entry, 1}, quota); }
+        try { (void)BuildLoopControl(view, {&entry, 1}); }
         catch (ControlError error) { refused = error == ControlError::kLoopExits; }
         test::Check(refused);
       } else {
-        const auto plan = BuildLoopControl(view, {&entry, 1}, quota);
-        const auto work = before - quota.RemainingWork();
-        if (splits == 400) work_400 = work;
-        if (splits == 800) test::Check(work_400 && work < 3 * *work_400);
-        VerifyControlRegions(view, {&entry, 1}, plan, quota);
+        const auto plan = BuildLoopControl(view, {&entry, 1});
+        VerifyControlRegions(view, {&entry, 1}, plan);
         auto changed = plan;
         for (auto& loop : changed.loops) {
           if (loop.header == analysis::WorkBlockId{inner_header.value}) {
@@ -345,7 +330,7 @@ void NestedSharedExitContinuation() {
           }
         }
         bool refused = false;
-        try { VerifyControlRegions(view, {&entry, 1}, changed, quota); }
+        try { VerifyControlRegions(view, {&entry, 1}, changed); }
         catch (ControlError error) { refused = error == ControlError::kInvalidGraph; }
         test::Check(refused);
       }
@@ -357,7 +342,6 @@ void NestedExitPrefixScope() {
   constexpr std::uint32_t entry = 0, outer = 1, bypass = 2, inner = 3, body = 4,
       next_iteration = 5, after = 6, prefix = 7;
   for (const auto entries : {Entries::kOne, Entries::kTwo, Entries::kForeign}) {
-    std::optional<std::uint64_t> work_400;
     for (const auto length : {1U, 200U, 201U, 400U, 800U}) {
       analysis::ValueProgram graph;
       const auto split = prefix + length;
@@ -390,25 +374,21 @@ void NestedExitPrefixScope() {
       }
       const ControlGraphView view{graph};
       constexpr ControlNodeId root{entry};
-      ControlQuota quota{{}};
-      const auto before = quota.RemainingWork();
+
       if (entries == Entries::kForeign) {
-        const auto plan = BuildLoopControl(view, {&root, 1}, quota);
+        const auto plan = BuildLoopControl(view, {&root, 1});
         test::Check(plan.forward_regions && !plan.loops[1].exit);
-        VerifyLoopForwardControl(graph, plan, quota);
+        VerifyLoopForwardControl(graph, plan);
         test::Check(std::ranges::any_of(plan.forward_regions->regions, [](const auto& region) {
           return region.target == analysis::WorkBlockId{prefix};
         }));
         continue;
       }
-      const auto plan = BuildLoopControl(view, {&root, 1}, quota);
-      VerifyControlRegions(view, {&root, 1}, plan, quota);
+      const auto plan = BuildLoopControl(view, {&root, 1});
+      VerifyControlRegions(view, {&root, 1}, plan);
       test::Check(plan.loops.size() == 2);
       test::Check(plan.loops[0].header.value == inner && plan.loops[0].exit == analysis::WorkBlockId{next_iteration});
       test::Check(plan.loops[1].header.value == outer && plan.loops[1].exit == analysis::WorkBlockId{after});
-      const auto work = before - quota.RemainingWork();
-      if (length == 400) work_400 = work;
-      if (length == 800) test::Check(work_400 && work < 3 * *work_400);
     }
   }
 }
@@ -417,7 +397,6 @@ void RetainedExitAcrossLoops() {
       inner_latch = 4, middle_latch = 5, outer_latch = 6, after = 7, outer = 8,
       first_split = 9;
   for (const bool foreign_entry : {false, true}) {
-    std::optional<std::uint64_t> work_400;
     for (const auto splits : {0U, 1U, 200U, 201U, 400U, 800U}) {
       analysis::ValueProgram graph;
       const auto count = first_split + splits;
@@ -447,12 +426,11 @@ void RetainedExitAcrossLoops() {
       }
       const ControlGraphView view{graph};
       constexpr ControlNodeId root{entry};
-      ControlQuota quota{{}};
-      const auto before = quota.RemainingWork();
+
       if (foreign_entry) {
-        const auto plan = BuildLoopControl(view, {&root, 1}, quota);
+        const auto plan = BuildLoopControl(view, {&root, 1});
         test::Check(plan.forward_regions && !plan.loops[2].exit);
-        VerifyLoopForwardControl(graph, plan, quota);
+        VerifyLoopForwardControl(graph, plan);
         test::Check(std::ranges::any_of(plan.forward_regions->regions, [](const auto& region) {
           return region.target == analysis::WorkBlockId{prefix};
         }));
@@ -460,8 +438,8 @@ void RetainedExitAcrossLoops() {
       }
       // The middle loop keeps its normal latch; the private prefix is on
       // the inner loop's labelled break to the common outer continuation.
-      const auto plan = BuildLoopControl(view, {&root, 1}, quota);
-      VerifyControlRegions(view, {&root, 1}, plan, quota);
+      const auto plan = BuildLoopControl(view, {&root, 1});
+      VerifyControlRegions(view, {&root, 1}, plan);
       test::Check(plan.loops.size() == 3);
       test::Check(plan.loops[0].header.value == inner && plan.loops[0].exit == analysis::WorkBlockId{middle_latch});
       test::Check(plan.loops[1].header.value == middle && plan.loops[1].exit == analysis::WorkBlockId{outer_latch});
@@ -472,16 +450,12 @@ void RetainedExitAcrossLoops() {
         const auto* action = std::get_if<LoopTransfer>(&node.synthetic);
         return action && *action == transfer;
       }));
-      const auto work = before - quota.RemainingWork();
-      if (splits == 400) work_400 = work;
-      if (splits == 800) test::Check(work_400 && work < 3 * *work_400);
     }
   }
 }
 void SharedLoopLandings() {
   constexpr std::uint32_t entry = 0, header = 1, body = 2, latch = 3,
       first = 4, middle = 5, tail = 6, split = 7;
-  std::optional<std::uint64_t> work_400;
   for (const auto length : {0U, 1U, 200U, 201U, 400U, 800U}) {
     for (const bool secondary_entry : {false, true}) {
       analysis::ValueProgram graph;
@@ -517,8 +491,6 @@ void SharedLoopLandings() {
       }
       const auto& plan = std::get<ControlPlan>(candidate);
       test::Check(plan.loops.size() == 1 && !plan.loops.front().exit && plan.forward_regions);
-      if (length == 400) work_400 = plan.work;
-      if (length == 800) test::Check(work_400 && plan.work < 3 * *work_400);
       const auto owns = [&](const ControlNode& node, analysis::EdgeId edge, std::uint32_t landing) {
         const auto* transfer = std::get_if<RegionTransfer>(&node.synthetic);
         return transfer && transfer->source == RegionTransferSource{edge} &&
@@ -540,7 +512,6 @@ void ProjectedSharedExitContinuation() {
   constexpr std::uint32_t split = continuation.value + 1;
   const ScopedControlEntry root{entry, {}};
   const auto fallthrough = analysis::FlowEdgeKind::kFallthrough;
-  std::optional<std::uint64_t> work_400;
   for (const auto splits : {1U, 200U, 201U, 400U, 800U}) {
     for (const auto boundary : {Boundary::kLoopOnly, Boundary::kForeignEntry,
           Boundary::kPinnedContinuation, Boundary::kPinnedPrefix}) {
@@ -569,25 +540,21 @@ void ProjectedSharedExitContinuation() {
       std::vector<LoopExitConstraint> constraints;
       if (boundary == Boundary::kPinnedContinuation) constraints.push_back({header, latch, fallthrough});
       if (boundary == Boundary::kPinnedPrefix) constraints.push_back({header, header, fallthrough});
-      ControlQuota quota{{}};
-      const auto before = quota.RemainingWork();
+
       if (boundary == Boundary::kForeignEntry || boundary == Boundary::kPinnedPrefix) {
         bool refused = false;
-        try { (void)BuildLoopControl(view, {&root, 1}, std::move(layout), quota,
+        try { (void)BuildLoopControl(view, {&root, 1}, std::move(layout),
             ControlFallback::kNone, {}, constraints); }
         catch (ControlError error) { refused = error == ControlError::kLoopExits; }
         test::Check(refused);
         continue;
       }
-      const auto plan = BuildLoopControl(view, {&root, 1}, std::move(layout), quota,
+      const auto plan = BuildLoopControl(view, {&root, 1}, std::move(layout),
           ControlFallback::kNone, {}, constraints);
-      const auto work = before - quota.RemainingWork();
       if (boundary == Boundary::kLoopOnly) {
-        if (splits == 400) work_400 = work;
-        if (splits == 800) test::Check(work_400 && work < 3 * *work_400);
       }
       test::Check(plan.loops.size() == 1 && plan.loops.front().exit == analysis::WorkBlockId{continuation.value});
-      VerifyControlRegions(view, {&root, 1}, plan, quota);
+      VerifyControlRegions(view, {&root, 1}, plan);
     }
   }
 }
@@ -630,9 +597,9 @@ void PinnedExhaustionCrossingTwoLoops() {
       for (const auto node : {inner_head, inner_latch}) layout.owners[node.value] = inner;
       const LoopExitConstraint pinned{premise == Premise::kCrossingOwner ? outer_head : inner_head,
           inner_head, premise == Premise::kInternalEdge ? Kind::kTaken : Kind::kFallthrough};
-      ControlQuota quota{{}};
+
       bool refused = false;
-      try { ExtendLoopExitCorridors(graph, {&outer_head, 1}, layout, quota, {&pinned, 1}, crossings); }
+      try { ExtendLoopExitCorridors(graph, {&outer_head, 1}, layout, {&pinned, 1}, crossings); }
       catch (ControlError error) { test::Check(error == ControlError::kLoopExits); refused = true; }
       test::Check(refused == (premise != Premise::kPhysicalOwner));
       if (!refused) {
@@ -647,7 +614,6 @@ void DominatedExitLoopChain() {
       inner_latch{4}, first_child{5}, child_latch{6}, outer_latch{7}, terminal{8};
   constexpr std::uint32_t chain_start = terminal.value + 1;
   constexpr std::uint32_t stage_width = 5;
-  std::optional<std::uint64_t> work_400;
   for (const auto count : {3U, 200U, 201U, 400U, 800U}) {
     for (const bool external_entry : {false, true}) {
       if (external_entry && count != 3) continue;
@@ -689,20 +655,16 @@ void DominatedExitLoopChain() {
         }
       }
       const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
-      ControlQuota quota{{}};
-      const auto before = quota.RemainingWork();
+
       if (external_entry) {
         bool refused = false;
-        try { (void)BuildLoopControl(graph, {&entry, 1}, quota); }
+        try { (void)BuildLoopControl(graph, {&entry, 1}); }
         catch (ControlError error) { refused = error == ControlError::kLoopExits; }
         test::Check(refused);
         continue;
       }
-      const auto plan = BuildLoopControl(graph, {&entry, 1}, quota);
-      const auto work = before - quota.RemainingWork();
-      if (count == 400) work_400 = work;
-      if (count == 800) test::Check(work_400 && work < 3 * *work_400);
-      VerifyControlRegions(graph, {&entry, 1}, plan, quota);
+      const auto plan = BuildLoopControl(graph, {&entry, 1});
+      VerifyControlRegions(graph, {&entry, 1}, plan);
       test::Check(plan.loops.size() == 2 * count + 3);
       for (const auto& loop : plan.loops) {
         if (loop.header.value < chain_start) continue;
@@ -738,16 +700,16 @@ void ProjectedExitLoopNesting() {
     const auto scope = input.owners[outer.value];
     input.owners[handler.value] = scope;
     const std::array scoped{ScopedControlEntry{outer, {}}, ScopedControlEntry{handler, scope}};
-    ControlQuota quota{{}};
-    const auto plan = BuildLoopControl(graph, scoped, input, quota);
+
+    const auto plan = BuildLoopControl(graph, scoped, input);
     test::Check(plan.loops.size() == 2 && plan.loops[0].header.value == inner.value &&
         plan.loops[0].parent == LoopId{1} && plan.loops[1].header.value == outer.value &&
         plan.loops[1].exit == analysis::WorkBlockId{continuation.value});
-    VerifyScopedLoopControl(graph, scoped, input, plan, quota);
+    VerifyScopedLoopControl(graph, scoped, input, plan);
     auto changed = plan;
     changed.loops[1].exit = analysis::WorkBlockId{handler.value};
     bool rejected = false;
-    try { VerifyScopedLoopControl(graph, scoped, input, changed, quota); }
+    try { VerifyScopedLoopControl(graph, scoped, input, changed); }
     catch (ControlError error) { rejected = error == ControlError::kInvalidGraph; }
     test::Check(rejected);
   }
@@ -760,11 +722,11 @@ void ProjectedExitLoopNesting() {
   const ControlGraphView entered{ControlProjection{{}, {}, entered_nodes, entered_arcs}};
   auto entered_forest = std::get<LoopForest>(BuildLoopForest(entered, roots));
   const std::array independent{ScopedControlEntry{outer, {}}, ScopedControlEntry{handler, {}}};
-  ControlQuota quota{{}};
+
   bool rejected = false;
   try {
     (void)BuildLoopControl(entered, independent,
-        {std::move(entered_forest.loops), std::move(entered_forest.owners)}, quota);
+        {std::move(entered_forest.loops), std::move(entered_forest.owners)});
   } catch (ControlError error) {
     rejected = error == ControlError::kLoopExits;
   }
@@ -809,16 +771,16 @@ void NestedIteratorExhaustion() {
         // loop. Its original nearest owner remains the inner natural loop.
         test::Check(layout.loops[layout.owners[inner.value]->value].parent.has_value());
       }
-      ControlQuota quota{{}};
+
       if (entry != Entry::kMatched) {
         bool refused = false;
-        try { (void)BuildLoopControl(view, scoped, layout, quota, ControlFallback::kNone, {}, {&exhausted, 1}); }
+        try { (void)BuildLoopControl(view, scoped, layout, ControlFallback::kNone, {}, {&exhausted, 1}); }
         catch (ControlError error) { refused = error == ControlError::kLoopExits; }
         test::Check(refused);
         continue;
       }
-      const auto plan = BuildLoopControl(view, scoped, layout, quota, ControlFallback::kNone, {}, {&exhausted, 1});
-      VerifyScopedLoopControl(view, scoped, layout, plan, quota, {&exhausted, 1});
+      const auto plan = BuildLoopControl(view, scoped, layout, ControlFallback::kNone, {}, {&exhausted, 1});
+      VerifyScopedLoopControl(view, scoped, layout, plan, {&exhausted, 1});
       const auto child = std::ranges::find(plan.loops, analysis::WorkBlockId{inner.value}, &ControlLoop::header);
       test::Check(child != plan.loops.end() && child->parent && child->exit == analysis::WorkBlockId{landing.value});
       const auto after = plan.nodes[child->wrapper.value].next;

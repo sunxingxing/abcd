@@ -4,8 +4,8 @@
 #ifndef ABCD_ANALYSIS_REGISTER_SSA_BUILDER_H_
 #define ABCD_ANALYSIS_REGISTER_SSA_BUILDER_H_
 
+#include <memory_resource>
 #include "abcd/analysis/register_ssa.h"
-#include "idf_scratch.h"
 #include "register_flow.h"
 
 namespace abcd::analysis {
@@ -15,19 +15,8 @@ struct RegisterSsa::Builder {
     RegisterBindingId binding;
     SsaValueId value;
   };
-  struct Retained {
-    detail::IdfScratch& memory;
-    std::size_t bytes;
-    Retained(detail::IdfScratch& resource, std::size_t count)
-        : memory(resource), bytes(count) {
-      memory.Retain(bytes);
-    }
-    ~Retained() { memory.Release(bytes); }
-    Retained(const Retained&) = delete;
-    Retained& operator=(const Retained&) = delete;
-  };
   Builder(const abc::MethodBody* input, const detail::RegisterFlow& flow,
-          std::uint64_t frame, IdfQuota& work, IdfBudget budget,
+          std::uint64_t frame,
           std::span<const SemanticInstruction> lifted,
           std::span<const RegisterSite> effects, SsaPlacement mode)
       : body(input),
@@ -35,20 +24,13 @@ struct RegisterSsa::Builder {
         semantics(lifted),
         sites(effects),
         frame_size(frame),
-        placement(mode),
-        quota(work),
-        initial_units(work.Consumed()),
-        memory(budget.bytes) {}
-  void Charge(std::uint64_t units = 1) {
-    if (!quota.Take(units)) throw detail::IdfWorkLimit{};
-  }
+        placement(mode) {}
   std::optional<IdfError> Place(const RegisterUses& uses,
                                 const IdfIndex& index);
   void Rename(const RegisterUses& uses, const DominatorTree& tree);
   SsaValueId Define(
       ScalarSlot slot,
       std::variant<MethodEntry, InstructionValue, PhiValue> origin) {
-    Charge();
     if (values.size() >= UINT32_MAX) throw std::bad_alloc{};
     const SsaValueId id{static_cast<std::uint32_t>(values.size())};
     values.push_back({slot, origin});
@@ -61,10 +43,8 @@ struct RegisterSsa::Builder {
   std::span<const RegisterSite> sites;
   std::uint64_t frame_size;
   SsaPlacement placement;
-  IdfQuota& quota;
-  std::uint64_t initial_units;
   std::uint64_t instructions = 0;
-  detail::IdfScratch memory;
+  std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<PhiSite> phis{&memory};
   std::pmr::vector<RegisterValue> values{&memory};
   std::pmr::vector<SsaRead> reads{&memory};

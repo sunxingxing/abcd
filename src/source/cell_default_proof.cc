@@ -26,8 +26,8 @@ bool Equal(const ValueOperand& a, const ValueOperand& b) {
 class Checker {
  public:
   Checker(const ValueProgram& graph, const CellPlan& cells, const ParameterPlan& parameters,
-      const CellDefaults& candidates, SemanticBudget budget)
-      : graph_(graph), cells_(cells), parameters_(parameters), candidates_(candidates), initial_(budget), left_(budget) {}
+      const CellDefaults& candidates)
+      : graph_(graph), cells_(cells), parameters_(parameters), candidates_(candidates) {}
   std::vector<DefaultOpPlacement> Check(std::uint32_t length) {
     Require(candidates_.revision == graph_.revision && candidates_.cfg_revision == graph_.cfg_revision &&
         parameters_.revision == graph_.revision && parameters_.cfg_revision == graph_.cfg_revision, Error::kRevision);
@@ -38,15 +38,15 @@ class Checker {
     Size(moved_, graph_.ops.size()); Size(kept_, graph_.ops.size());
     Size(restricted_, graph_.values.size()); Size(candidate_cells_, cells_.cells.size());
     for (const auto& edge : graph_.edges) {
-      Step(); Require(edge.target.value < predecessors_.size(), Error::kControl); ++predecessors_[edge.target.value];
+      Require(edge.target.value < predecessors_.size(), Error::kControl); ++predecessors_[edge.target.value];
     }
-    for (std::size_t i = 0; i < candidates_.candidates.size(); ++i) { Step(); Candidate(i); }
+    for (std::size_t i = 0; i < candidates_.candidates.size(); ++i) { Candidate(i); }
     Require(predecessors_[0] == 0, Error::kControl);
     Require(!prefix_[candidates_.candidates.back().join.value], Error::kControl);
     std::vector<DefaultOpPlacement> operations;
     Reserve(operations, graph_.ops.size());
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-      Step(); const auto& op = graph_.ops[i];
+      const auto& op = graph_.ops[i];
       Require(op.block.value < prefix_.size(), Error::kControl);
       if (op.life != ValueLife::kLive) continue;
       const OpId id{static_cast<std::uint32_t>(i)};
@@ -72,13 +72,12 @@ class Checker {
       throw Error::kEffect;
     }
     for (const auto& value : graph_.values) {
-      Step();
       if (value.life != ValueLife::kLive) continue;
       if (const auto* phi = std::get_if<PhiDefinition>(&value.origin))
         Require(phi->block.value < prefix_.size() && !prefix_[phi->block.value], Error::kControl);
     }
     for (const auto& use : graph_.uses) {
-      Step(); if (use.life != ValueLife::kLive) continue;
+      if (use.life != ValueLife::kLive) continue;
       const auto* value = std::get_if<ValueId>(&use.operand);
       if (!value) continue;
       Require(value->value < restricted_.size(), Error::kShape);
@@ -89,15 +88,11 @@ class Checker {
     }
     return operations;
   }
-  SemanticBudget Remaining() const { return left_; }
-  std::uint64_t Work() const { return initial_.work - left_.work; }
  private:
-  void Step(std::uint64_t n = 1) { Require(n <= left_.work, Error::kWorkLimit); left_.work -= n; }
-  void Admit(std::size_t n, std::size_t width) { Require(n <= left_.bytes / width, Error::kResourceLimit); left_.bytes -= n * width; }
   template<class T> void Reserve(std::vector<T>& values, std::size_t n) {
-    Admit(n, sizeof(T)); values.reserve(n); Admit(values.capacity() - n, sizeof(T));
+    values.reserve(n);
   }
-  template<class T> void Size(std::vector<T>& values, std::size_t n) { Reserve(values, n); Step(n); values.resize(n); }
+  template<class T> void Size(std::vector<T>& values, std::size_t n) { Reserve(values, n); values.resize(n); }
   const ValueOp& Op(OpId id) const {
     Require(id.value < graph_.ops.size() && graph_.ops[id.value].life == ValueLife::kLive, Error::kShape);
     return graph_.ops[id.value];
@@ -230,7 +225,6 @@ class Checker {
   const CellPlan& cells_;
   const ParameterPlan& parameters_;
   const CellDefaults& candidates_;
-  SemanticBudget initial_, left_;
   std::vector<std::optional<PrefixBlock>> prefix_;
   std::vector<std::size_t> predecessors_;
   std::vector<std::optional<std::uint32_t>> moved_;
@@ -241,29 +235,18 @@ class Checker {
 std::variant<CellDefaultProof, CellDefaultProofError> CellDefaultProof::Build(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
     const CellPlan& cells, const ParameterPlan& parameters, const CellDefaults& candidates,
-    std::uint32_t length, analysis::SemanticBudget budget) {
+    std::uint32_t length) {
   try {
-    constexpr std::size_t kStateBytes = sizeof(CellDefaultProof) + sizeof(Checker);
-    Require(kStateBytes <= budget.bytes, Error::kResourceLimit);
-    budget.bytes -= kStateBytes;
-    const auto checked = VerifyCellPlan(graph, environments, cells, budget);
+    const auto checked = VerifyCellPlan(graph, environments, cells);
     if (const auto* error = std::get_if<CellError>(&checked))
       return *error == CellError::kResourceLimit ? Error::kResourceLimit :
           *error == CellError::kWorkLimit ? Error::kWorkLimit : Error::kCell;
-    const auto work = std::get<std::uint64_t>(checked);
-    Require(work <= budget.work, Error::kWorkLimit); budget.work -= work;
-    Checker checker(graph, cells, parameters, candidates, budget);
+    Checker checker(graph, cells, parameters, candidates);
     CellDefaultProof result;
     result.operations_ = checker.Check(length);
-    const auto remaining = checker.Remaining();
-    Require(candidates.candidates.size() <= remaining.bytes / sizeof(CellDefault), Error::kResourceLimit);
     result.defaults_ = candidates.candidates;
-    Require(result.defaults_.capacity() <= remaining.bytes / sizeof(CellDefault), Error::kResourceLimit);
     result.revision_ = graph.revision; result.cfg_revision_ = graph.cfg_revision;
     result.body_ = candidates.candidates.back().join;
-    result.allocated_bytes_ = kStateBytes + budget.bytes - remaining.bytes + result.defaults_.capacity() * sizeof(CellDefault);
-    Require(candidates.candidates.size() <= remaining.work, Error::kWorkLimit);
-    result.work_ = work + checker.Work() + candidates.candidates.size();
     return result;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

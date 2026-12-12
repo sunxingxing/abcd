@@ -109,7 +109,7 @@ struct EnvironmentSlotWrites {
 // same installation state and the same SSA solve.
 [[nodiscard]] std::variant<EnvironmentSlotWrites, EnvironmentFrameError>
 AnalyzeEnvironmentSlotWrites(const ExceptionFlow&, const EnvironmentFrames&,
-    std::span<const EnvironmentCaptureSlot> = {}, SemanticBudget = {},
+    std::span<const EnvironmentCaptureSlot> = {},
     std::optional<ExceptionNodeId> selected_write = {},
     std::span<const EnvironmentSlotCheck> checks = {},
     std::span<const PrivateNameInstallCheck> install_checks = {},

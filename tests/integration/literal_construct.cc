@@ -154,7 +154,7 @@ void Run(std::uint32_t count, bool print, bool aggregates = false) {
   forged.literals->nested[constructors.front().value].reset();
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
   std::ostringstream output;
-  test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, {}, {}, nullptr, verified->original.get())));
+  test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, nullptr, verified->original.get())));
   if (print) std::cout << output.str();
 }
 }  // namespace

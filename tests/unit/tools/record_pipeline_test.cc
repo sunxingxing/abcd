@@ -99,12 +99,37 @@ void CheckStaggeredRecordsDoNotParkOrdinaryWorkers(bool overlap) {
       return 0;
     };
     // With two workers an early second large claim would park both workers.
-    Check(ExportRecords(count, 2, prepare, [](std::size_t) { return 1; }, write,
+    Check(ExportRecords(count, 2, prepare, [](std::size_t) { return RecordCharge{1, 1}; }, write,
                         &metrics, RecordWriteOrder::kCompletion, staggered, can_overlap) == 0);
     Check(std::ranges::all_of(written, [](bool value) { return value; }));
     Check(metrics.staggered_prepare_wall_ns > 0);
     Check(metrics.peak_staggered_workers == staggered_workers);
+    Check(metrics.peak_staggered_handoffs == 0);
   }
+}
+
+void CheckOversizedHandoff(bool overlap) {
+  using namespace abcd::tools;
+  constexpr std::array<std::size_t, kMaxRecordWorkers> staggered{0, 1, 2, 3, 4, 5, 6, 7};
+  constexpr std::size_t capacity = kQueuedSourceBytes + 1;
+  const auto can_overlap = overlap ? +[] { return true; } : +[] { return false; };
+  std::atomic<unsigned> held = 0;
+  const unsigned limit = overlap ? 2 : 1;
+  RecordPipelineMetrics metrics;
+  const auto prepare = [&](std::size_t ordinal) {
+    Check(++held <= limit);
+    return ordinal;
+  };
+  const auto charge = [](std::size_t) { return RecordCharge{capacity, capacity}; };
+  const auto write = [&](std::size_t ordinal, std::size_t result) {
+    Check(result == ordinal);
+    --held;
+    return 0;
+  };
+  Check(ExportRecords(staggered.size(), kMaxRecordWorkers, prepare, charge, write,
+                      &metrics, RecordWriteOrder::kCompletion, staggered, can_overlap) == 0);
+  Check(held == 0 && metrics.peak_prepared_source_capacity <= capacity * limit);
+  Check(metrics.peak_staggered_handoffs >= 1 && metrics.peak_staggered_handoffs <= limit);
 }
 
 void CheckStaggeredPrepareFailure() {
@@ -113,7 +138,7 @@ void CheckStaggeredPrepareFailure() {
   try {
     ExportRecords(staggered.size(), kMaxRecordWorkers, [](std::size_t) -> std::size_t {
       throw std::runtime_error("staggered record");
-    }, [](std::size_t) { return 1; }, [](std::size_t, std::size_t) { return 0; },
+    }, [](std::size_t) { return RecordCharge{1, 1}; }, [](std::size_t, std::size_t) { return 0; },
         nullptr, RecordWriteOrder::kCompletion, staggered);
     Check(false);
   } catch (const std::runtime_error& error) {
@@ -127,6 +152,8 @@ int main() {
   CheckStaggeredRecordsDoNotParkOrdinaryWorkers(false);
   CheckStaggeredRecordsDoNotParkOrdinaryWorkers(true);
   CheckStaggeredPrepareFailure();
+  CheckOversizedHandoff(false);
+  CheckOversizedHandoff(true);
   using namespace abcd::tools;
   constexpr unsigned workers = kMaxRecordWorkers;
   constexpr std::size_t records = 201;
@@ -139,7 +166,7 @@ int main() {
     return i;
   };
   const auto bytes = [](std::size_t i) {
-    return i % 3 ? kQueuedSourceBytes / 2 : kQueuedSourceBytes + 1;
+    return RecordCharge{i % 3 ? kQueuedSourceBytes / 2 : kQueuedSourceBytes + 1, 1};
   };
   RecordPipelineMetrics metrics;
   Check(ExportRecords(records, workers, prepare, bytes, [&](std::size_t i, std::size_t result) {
@@ -147,6 +174,7 @@ int main() {
     return 0;
   }, &metrics) == 0);
   Check(metrics.peak_output_bytes <= 2 * kQueuedSourceBytes + 1);
+  Check(metrics.peak_prepared_source_capacity >= 1 && metrics.peak_prepared_source_capacity < records);
   Check(metrics.writer_work_ns);
   Check(written == records);
   for (auto& visit : visits) Check(visit == 1);
@@ -173,7 +201,7 @@ int main() {
   Check(ExportRecords(2, 1, [&](std::size_t i) {
     if (i == 1) next.set_value();
     return i;
-  }, [](std::size_t) { return 1; }, [&](std::size_t i, std::size_t) {
+  }, [](std::size_t) { return RecordCharge{1, 1}; }, [&](std::size_t i, std::size_t) {
     if (!i) Check(second.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
     return 0;
   }) == 0);
@@ -194,18 +222,20 @@ int main() {
                   [](std::size_t, std::size_t) -> int { throw std::runtime_error("output"); });
     std::abort();
   } catch (const std::runtime_error&) {}
-  // A worker observing a process-wide breach must stop publication and
-  // preserve the measured peak across the worker join.
-  constexpr auto peak = abcd::kProcessMemoryBytes + 1;
-  try {
-    ExportRecords(records, workers, [](std::size_t i) {
-      if (i == 4) abcd::CheckProcessMemory(abcd::kProcessMemoryBytes + 1);
-      return i;
-    }, bytes, [](std::size_t, std::size_t) { return 0; });
-    std::abort();
-  } catch (const abcd::ProcessMemoryFailure& failure) {
-    Check(failure.peak == peak);
-  }
+  std::size_t published_after_warning = 0;
+  Check(ExportRecords(records, workers, [](std::size_t ordinal) {
+#if defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
+    Check(!abcd::CheckProcessMemory(abcd::kProcessMemoryBytes + 1));
+#else
+    Check(abcd::CheckProcessMemory(abcd::kProcessMemoryBytes + 1));
+#endif
+    return ordinal;
+  }, bytes, [&](std::size_t ordinal, std::size_t result) {
+    Check(ordinal == result);
+    ++published_after_warning;
+    return 0;
+  }) == 0);
+  Check(published_after_warning == records);
   Check(ExportRecords(0, 0, [](std::size_t) { std::abort(); return 0; },
                       bytes, [](std::size_t, int) { std::abort(); return 0; }) == 0);
 }

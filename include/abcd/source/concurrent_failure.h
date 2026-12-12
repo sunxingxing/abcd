@@ -12,9 +12,8 @@ namespace abcd::source {
 enum class ConcurrentError : std::uint8_t {
   kOutputPolicy, kPreparationGate, kOwner, kModule, kRequests, kResourceLimit, kWorkLimit, kAsync, kCaptures, kRequestUses, kAnnotationPresence, kNotificationValue, kMissingNotification, kDuplicateNotification, kEarlyNotification, kNotificationOwner, kCompletion, kCorrespondence, kModuleSyntax
 };
-// Fixed-size witness. Arbitrary request lists remain in the separately budgeted
-// metadata reader; their annotation identity/count is sufficient to locate them.
-// The child has no body failure PC here. The parent's creation PC is separate.
+// Fixed-size witness. The annotation identity and count locate the original request list. The child has
+// no body failure PC here. The parent's creation PC is separate.
 struct ConcurrentFailure {
   ConcurrentError kind = ConcurrentError::kPreparationGate;
   abc::EntityOffset method{}, record{}, creator{};

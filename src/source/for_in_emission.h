@@ -79,15 +79,13 @@ struct ForInEmissionView {
 };
 std::variant<ForInEmissionView, ForInFailure> BuildForInEmissionView(
     const analysis::ValueProgram&, const ExceptionPlan&, const ExceptionControl&,
-    const ForInPlan&, const ForInEvents&, analysis::SemanticBudget = {},
+    const ForInPlan&, const ForInEvents&,
     const ProtocolForwarding* projected = nullptr, const EvaluationPlan* evaluation = nullptr);
 std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(
-    const analysis::ValueProgram&, const EvaluationPlan&, const ForInEmissionView&,
-    analysis::SemanticBudget = {});
+    const analysis::ValueProgram&, const EvaluationPlan&, const ForInEmissionView&);
 std::variant<std::uint64_t, ForInFailure> VerifyForInEmissionView(
     const analysis::ValueProgram&, const ExceptionPlan&, const ExceptionControl&,
-    const ForInPlan&, const ForInEvents&, const ForInEmissionView&,
-    analysis::SemanticBudget = {}, const ProtocolForwarding* projected = nullptr,
+    const ForInPlan&, const ForInEvents&, const ForInEmissionView&, const ProtocolForwarding* projected = nullptr,
     const EvaluationPlan* evaluation = nullptr);
 }
 #endif

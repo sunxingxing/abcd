@@ -65,11 +65,17 @@ void WriteExportDiagnostic(const nlohmann::json& value) {
   std::cerr << line << '\n';
 }
 
+#if defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
+void ReportSlowMethod(abc::EntityOffset, std::chrono::milliseconds) {}
+#else
 void ReportSlowMethod(abc::EntityOffset method, std::chrono::milliseconds elapsed) {
   WriteExportDiagnostic({{"warning", "slow_method"},
+                            {"baseline_exceeded", elapsed > source::kMethodTimeout},
+                            {"baseline_ms", std::chrono::milliseconds(source::kMethodTimeout).count()},
                             {"method", method.value},
                             {"elapsed_ms", elapsed.count()}});
 }
+#endif
 
 void DescribeRecordFailure(const source::RecordSourceResult& result,
                            nlohmann::json& record) {

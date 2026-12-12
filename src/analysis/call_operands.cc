@@ -66,9 +66,8 @@ std::optional<InputOperand> CallOperands::At(std::uint32_t index) const {
 }
 
 std::variant<CallOperands, CallOperandError> CallOperands::Build(
-    const SemanticInstruction& instruction, SemanticBudget budget) {
+    const SemanticInstruction& instruction) {
   using Error = CallOperandError;
-  if (budget.bytes < sizeof(CallOperands)) return Error::kResourceLimit;
   std::optional<CallOperands> plan;
   if (const auto* call = std::get_if<OrdinaryCall>(&instruction.operation)) {
     if (!ValidArguments(call->arguments)) return Error::kCount;
@@ -94,7 +93,6 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
       effect.range->count - 1U > UINT32_MAX - effect.range->first.value)
     return Error::kCount;
   if (!effect.write || !std::holds_alternative<Accumulator>(*effect.write)) return Error::kWrite;
-  if (count > budget.work) return Error::kWorkLimit;
   for (std::uint32_t i = 0; i < count; ++i) {
     const auto expected = plan->At(i);
     if (!expected) return Error::kSlot;
@@ -107,7 +105,6 @@ std::variant<CallOperands, CallOperandError> CallOperands::Build(
     }
     if (!SameSlot(actual, expected->value)) return Error::kSlot;
   }
-  plan->work_ = count;
   return *plan;
 }
 }  // namespace abcd::analysis

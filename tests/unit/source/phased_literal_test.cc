@@ -39,39 +39,18 @@ bool check_predicate_storage = false;
 bool found_ordered_prefix = false;
 
 void CheckPredicateStorage(const ValueProgram& graph, const EvaluationPlan& evaluation) {
-  TreeCheckBudget roots_budget({});
-  const auto roots = IndexPhaseInlineRoots(graph, evaluation, roots_budget);
+  const auto roots = IndexPhaseInlineRoots(graph, evaluation);
   constexpr std::size_t previous = sizeof(OpId);
-  const auto run = [&](SemanticBudget allowance) {
-    TreeCheckBudget budget(allowance);
-    budget.Admit(previous, 1);
-    auto proof = IndexPhasePredicatePrefixes(graph, evaluation, roots, budget, {}, nullptr,
+  const auto run = [&]() {
+    auto proof = IndexPhasePredicatePrefixes(graph, evaluation, roots, {}, nullptr,
         PhasePredicateOwnerIndex::kRetain);
-    test::Check(budget.ActiveBytes() == previous + proof.order.RetainedBytes() +
-        proof.ranges.capacity() * sizeof(proof.ranges.front()) +
-        proof.operations.capacity() * sizeof(proof.operations.front()) +
-        proof.argument_arms.capacity() * sizeof(proof.argument_arms.front()) +
-        proof.owners.capacity() * sizeof(proof.owners.front()));
-    test::Check(budget.Bytes() > budget.ActiveBytes());
-    return std::pair{std::move(proof), SemanticBudget{budget.Bytes(), budget.Work()}};
+    return proof;
   };
-  const auto [proof, cost] = run({});
+  const auto proof = run();
   found_ordered_prefix |= !proof.operations.empty();
-  TreeCheckBudget owners_budget({});
   std::vector<std::optional<OpId>> owners;
-  owners_budget.Array(owners, graph.ops.size());
-  const auto owners_bytes = owners_budget.ActiveBytes();
-  const auto initial_work = owners_budget.Work();
-  IndexPhasePredicateOwners(graph, evaluation, roots, owners, owners_budget);
-  test::Check(owners_budget.ActiveBytes() == owners_bytes && owners_budget.Bytes() > owners_bytes);
-  // The scalar query needs heads, destinations, pending counts, flags and a
-  // queue, plus one reverse-use link per use. It owns no region or phi index.
-  constexpr auto operation_scratch = 2 * sizeof(std::uint32_t) + 2 * sizeof(OpId) +
-      3 * sizeof(std::uint8_t);
-  const auto scalar_bytes = owners_bytes + graph.ops.size() * operation_scratch +
-      graph.uses.size() * sizeof(std::uint32_t);
-  test::Check(owners_budget.Bytes() == scalar_bytes);
-  if (!proof.operations.empty()) test::Check(owners_budget.Work() - initial_work < cost.work);
+  owners.resize(graph.ops.size());
+  IndexPhasePredicateOwners(graph, evaluation, roots, owners);
   std::vector<std::optional<OpId>> expected(graph.ops.size());
   for (std::size_t branch = 0; branch < proof.ranges.size(); ++branch) {
     const auto range = proof.ranges[branch];
@@ -87,43 +66,20 @@ void CheckPredicateStorage(const ValueProgram& graph, const EvaluationPlan& eval
     test::Check(admitted);
     const DominatorTree other;
     for (bool matches : {true, false}) {
-      TreeCheckBudget scoped({});
-      scoped.Admit(availability.Bytes(), 1);
-      const auto indexed = IndexPhasePredicatePrefixes(graph, evaluation, roots, scoped, {}, nullptr,
+      const auto indexed = IndexPhasePredicatePrefixes(graph, evaluation, roots, {}, nullptr,
           PhasePredicateOwnerIndex::kRetain, matches ? admitted : &other);
-      test::Check(indexed.order->shared_dominators.get() == admitted &&
-          indexed.order->shared_dominator_bytes > 0);
-      const auto indexes = indexed.ranges.capacity() * sizeof(indexed.ranges.front()) +
-          indexed.operations.capacity() * sizeof(indexed.operations.front()) +
-          indexed.argument_arms.capacity() * sizeof(indexed.argument_arms.front()) +
-          indexed.owners.capacity() * sizeof(indexed.owners.front());
-      test::Check(scoped.ActiveBytes() == availability.Bytes() + indexes + indexed.order.RetainedBytes() -
-          (matches ? indexed.order->shared_dominator_bytes : 0));
+      test::Check(indexed.order->shared_dominators.get() == admitted);
       test::Check(indexed.owners == proof.owners && indexed.operations == proof.operations);
     }
   }
-  const auto exact = run(cost);
-  test::Check(exact.first.operations == proof.operations && exact.first.argument_arms == proof.argument_arms &&
-      exact.first.owners == proof.owners && exact.first.order->before == proof.order->before &&
-      exact.first.order->after == proof.order->after);
-  test::Check(exact.first.ranges.size() == proof.ranges.size());
+  const auto exact = run();
+  test::Check(exact.operations == proof.operations && exact.argument_arms == proof.argument_arms &&
+      exact.owners == proof.owners && exact.order->before == proof.order->before &&
+      exact.order->after == proof.order->after);
+  test::Check(exact.ranges.size() == proof.ranges.size());
   for (std::size_t i = 0; i < proof.ranges.size(); ++i)
-    test::Check(exact.first.ranges[i].first == proof.ranges[i].first &&
-        exact.first.ranges[i].count == proof.ranges[i].count);
-  for (const bool bytes : {false, true}) {
-    auto allowance = cost;
-    if (bytes) --allowance.bytes; else --allowance.work;
-    bool refused = false;
-    try { static_cast<void>(run(allowance)); }
-    catch (TreeStructureError error) {
-      refused = error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit);
-    } catch (EvaluationError error) {
-      refused = error == (bytes ? EvaluationError::kResourceLimit : EvaluationError::kWorkLimit);
-    }
-    test::Check(refused);
-  }
-  std::cout << "predicate storage " << graph.ops.size() << '/' << proof.operations.size()
-            << " peak=" << cost.bytes << " work=" << cost.work << '\n';
+    test::Check(exact.ranges[i].first == proof.ranges[i].first &&
+        exact.ranges[i].count == proof.ranges[i].count);
 }
 bool check_arm_availability = false;
 bool check_effect_availability = false;
@@ -131,7 +87,7 @@ bool check_effect_availability = false;
 void CheckEffectAvailability(const ValueProgram& graph) {
   const auto baseline = std::get<EffectOrder>(BuildEffectOrder(graph));
   const std::vector anchors(graph.ops.size(), ExecutionAnchor::kRequired);
-  const auto anchored = std::get<EffectOrder>(BuildEffectOrder(graph, {}, {}, anchors));
+  const auto anchored = std::get<EffectOrder>(BuildEffectOrder(graph, {}, anchors));
   const auto execution = std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(graph, anchors));
   test::Check(anchored->after != baseline->after);
   const auto same_order = [](const EffectOrder& a, const EffectOrder& b) {
@@ -151,46 +107,37 @@ void CheckEffectAvailability(const ValueProgram& graph) {
         sizeof(std::optional<WorkBlockId>) + sizeof(std::uint32_t) + 2 * sizeof(std::uint8_t);
     const auto compact_limit = graph.blocks.size() * block_scratch + graph.edges.size() * sizeof(EdgeId) +
         graph.ops.size() * operation_storage + sizeof(std::uint32_t);
-    const auto compact = BuildEffectOrder(graph, {compact_limit, fresh.work});
+    const auto compact = BuildEffectOrder(graph);
     test::Check(std::holds_alternative<EffectOrder>(compact));
     test::Check(same_order(fresh, std::get<EffectOrder>(compact)));
-    test::Check(fresh.allocated_bytes < baseline.allocated_bytes);
-    test::Check(fresh.RetainedBytes() < fresh.allocated_bytes);
-    const SemanticBudget exact{fresh.allocated_bytes, fresh.work};
-    test::Check(same_order(fresh, std::get<EffectOrder>(BuildEffectOrder(graph, exact))));
-    test::Check(std::get<ValueAvailabilityError>(
-        BuildEffectOrder(graph, {exact.bytes - 1, exact.work})) == ValueAvailabilityError::kResourceLimit);
-    const auto cold_anchored = std::get<EffectOrder>(BuildEffectOrder(graph, {}, {}, anchors));
+    test::Check(same_order(fresh, std::get<EffectOrder>(BuildEffectOrder(graph))));
+    const auto cold_anchored = std::get<EffectOrder>(BuildEffectOrder(graph, {}, anchors));
     test::Check(same_order(cold_anchored, anchored));
-    const SemanticBudget anchored_exact{cold_anchored.allocated_bytes, cold_anchored.work};
     test::Check(same_order(cold_anchored,
-        std::get<EffectOrder>(BuildEffectOrder(graph, anchored_exact, {}, anchors))));
-    test::Check(std::get<ValueAvailabilityError>(BuildEffectOrder(graph,
-        {anchored_exact.bytes - 1, anchored_exact.work}, {}, anchors)) == ValueAvailabilityError::kResourceLimit);
+        std::get<EffectOrder>(BuildEffectOrder(graph, {}, anchors))));
     const auto selected = std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(graph, anchors));
-    test::Check(selected.next == execution.next && selected.allocated_bytes < execution.allocated_bytes);
+    test::Check(selected.next == execution.next);
   }
   {
-    const ScopedEffectOrder cache(graph, SemanticBudget{}.bytes);
+    const ScopedEffectOrder cache(graph);
     const PhasedAvailabilityScope availability(graph, {});
     const auto* tree = PhasedAvailabilityScope::Dominators(graph);
-    test::Check(tree && availability.Bytes());
+    test::Check(tree != nullptr);
     original = std::get<EffectOrder>(BuildEffectOrder(graph));
     test::Check(&(*original)->Dominators() == tree);
     test::Check(same_order(*original, baseline));
     {
       const PhasedAvailabilityScope nested(graph, {});
-      test::Check(nested.Bytes() == 0 && nested.Work() == 0);
       const auto hit = std::get<EffectOrder>(BuildEffectOrder(graph));
-      test::Check(&hit->Dominators() == tree && hit.work == 1);
+      test::Check(&hit->Dominators() == tree);
     }
     std::vector<OpId> owners(graph.ops.size());
     for (std::uint32_t i = 0; i < owners.size(); ++i) owners[i] = OpId{i};
-    replacement = std::get<EffectOrder>(BuildEffectOrder(graph, {}, owners, anchors));
+    replacement = std::get<EffectOrder>(BuildEffectOrder(graph, owners, anchors));
     test::Check(&(*replacement)->Dominators() == tree);
     test::Check(same_order(*replacement, anchored));
-    const auto hit = std::get<EffectOrder>(BuildEffectOrder(graph, {}, owners, anchors));
-    test::Check(hit.work == owners.size() + anchors.size() + 1 && same_order(hit, anchored));
+    const auto hit = std::get<EffectOrder>(BuildEffectOrder(graph, owners, anchors));
+    test::Check(same_order(hit, anchored));
     const auto copy = graph;
     const auto independent = std::get<EffectOrder>(BuildEffectOrder(copy));
     test::Check(&independent->Dominators() != tree && same_order(independent, baseline));
@@ -202,58 +149,31 @@ void CheckEffectAvailability(const ValueProgram& graph) {
 
 void CheckArmAvailability(const ValueProgram& graph, const EvaluationPlan& evaluation) {
   const auto proof = std::get<PhasedValueFlowProof>(VerifyPhasedValueFlow(graph));
-  TreeCheckBudget standalone({});
-  const auto expected = IndexLiteralArmInputs(graph, evaluation, standalone);
-  test::Check(standalone.ActiveBytes() > proof.allocated_bytes);
+  const auto expected = IndexLiteralArmInputs(graph, evaluation);
   const PhasedAvailabilityScope availability(graph, {});
-  test::Check(availability.Bytes() > 0);
-  auto replay = [&](SemanticBudget budget) {
-    TreeCheckBudget shared(budget);
-    test::Check(IndexLiteralArmInputs(graph, evaluation, shared) == expected);
-    test::Check(shared.ActiveBytes() + proof.allocated_bytes == standalone.ActiveBytes());
-    test::Check(shared.Work() + proof.work == standalone.Work() + 1);
-    return SemanticBudget{shared.Bytes(), shared.Work()};
-  };
-  const auto exact = replay({});
-  static_cast<void>(replay(exact));
-  bool exhausted = false;
-  try { static_cast<void>(replay({exact.bytes, exact.work - 1})); }
-  catch (TreeStructureError error) { exhausted = error == TreeStructureError::kWorkLimit; }
-  test::Check(exhausted);
+  {
+    test::Check(IndexLiteralArmInputs(graph, evaluation) == expected);
+  }
 }
 
 void CheckObjectSearchStorage(const ValueProgram& graph, const EvaluationPlan& evaluation) {
   const auto& object = evaluation.literals->objects.front();
   const auto last = evaluation.logical_objects[object.allocation.value];
   test::Check(last && *last != object.allocation);
-  const auto run = [&](OpId required_last, SemanticBudget allowance, bool valid) {
+  const auto run = [&](OpId required_last, bool valid) {
     auto plan = evaluation;
-    TreeCheckBudget budget(allowance);
     auto& scratch = *std::pmr::new_delete_resource();
     std::pmr::vector<OpId> immediate_leaves{&scratch};
     immediate_leaves.push_back(object.allocation);
     const std::pair<OpId, OpId> required{object.allocation, required_last};
-    const auto accepted = PublishStagedObjectOperands(graph, plan, budget,
+    const auto accepted = PublishStagedObjectOperands(graph, plan,
         std::span{&required, 1}, &immediate_leaves);
     test::Check(accepted == valid);
     test::Check(immediate_leaves.front() == object.allocation);
-    const auto owned = accepted ? plan.logical_objects.capacity() * sizeof(plan.logical_objects.front()) : 0;
-    test::Check(budget.ActiveBytes() == owned);
-    test::Check(budget.Bytes() > budget.ActiveBytes() && budget.Work() != 0);
     test::Check(plan.operations == evaluation.operations && plan.logical_objects == evaluation.logical_objects);
-    return SemanticBudget{budget.Bytes(), budget.Work()};
   };
-  const auto exact = run(*last, {}, true);
-  run(*last, exact, true);
-  run(object.allocation, {}, false);
-  try {
-    run(*last, {exact.bytes - 1, exact.work}, true);
-    test::Check(false);
-  } catch (TreeStructureError error) {
-    test::Check(error == TreeStructureError::kResourceLimit);
-  } catch (EvaluationError error) {
-    test::Check(error == EvaluationError::kResourceLimit);
-  }
+  run(*last, true);
+  run(object.allocation, false);
 }
 
 enum class Shape {
@@ -577,8 +497,8 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(
       shape == Shape::kNestedSnapshot || early_key || dead_copy ? 3 : nested || phi || selection_barrier || selected_alias || late_snapshot || predicate_register || selection_predicate || arm_alias || binding ? 2 : 1, 4, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
     const auto& value = ssa.Values()[i];
@@ -589,9 +509,8 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   std::vector<ExceptionLoadFact> loads;
   if (lexical) loads = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env)).loads;
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage, loads));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, loads));
   const auto inputs = VerifyExceptionInputs(flow, ssa, env, values);
   if (shape == Shape::kUnaryUnknown && unary != abc::Opcode::kTONUMERIC_IMM8 && unary != abc::Opcode::kTONUMBER_IMM8) {
     // NEG over arbitrary language values can produce an uncertified VM NaN.
@@ -691,7 +610,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
     test::Check(failure == FunctionTreeError::kExpression);
     const auto* expression = std::get_if<ExpressionFailure>(&failure.cause);
     test::Check(expression && *expression == ExpressionError::kConstant);
-    return staged.work;
+    return staged.operations.size();
   }
   if (predicate_loop) {
     // The existing literal path refuses this looping body. Independently check
@@ -711,7 +630,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
     test::Check(read && decision);
     std::vector<ExecutionAnchor> anchors(graph.ops.size());
     anchors[read->value] = anchors[decision->value] = ExecutionAnchor::kRequired;
-    const auto order = std::get<EffectOrder>(BuildEffectOrder(graph, {}, {}, anchors));
+    const auto order = std::get<EffectOrder>(BuildEffectOrder(graph, {}, anchors));
     test::Check(order->after[read->value] != decision);
     test::Check(std::get<EvaluationFailure>(result) == EvaluationError::kUnsupportedOperation);
     return 0;
@@ -816,13 +735,10 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
   const auto& literal = *evaluation.literals;
   if (check_event_view) {
-    TreeCheckBudget budget({});
-    const auto view = BuildLiteralEventView(graph, literal, budget);
-    TreeCheckBudget verification({});
-    VerifyLiteralEventView(graph, literal, view, verification);
+    const auto view = BuildLiteralEventView(graph, literal);
+    VerifyLiteralEventView(graph, literal, view);
     const auto rejects = [&](const LiteralEventView& changed) {
-      TreeCheckBudget quota({});
-      try { VerifyLiteralEventView(graph, literal, changed, quota); }
+      try { VerifyLiteralEventView(graph, literal, changed); }
       catch (LiteralEventError) { return true; }
       return false;
     };
@@ -843,19 +759,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
       }
       break;
     }
-    TreeCheckBudget exact({budget.Bytes(), budget.Work()});
-    static_cast<void>(BuildLiteralEventView(graph, literal, exact));
-    for (const bool bytes : {false, true}) {
-      auto allowance = SemanticBudget{budget.Bytes(), budget.Work()};
-      if (bytes) --allowance.bytes; else --allowance.work;
-      TreeCheckBudget small(allowance);
-      bool refused = false;
-      try { static_cast<void>(BuildLiteralEventView(graph, literal, small)); }
-      catch (TreeStructureError error) {
-        refused = error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit);
-      }
-      test::Check(refused);
-    }
+    static_cast<void>(BuildLiteralEventView(graph, literal));
   }
 
   if (!evaluation.logical_objects.empty()) {
@@ -879,8 +783,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   }
   if (all_path) test::Check(literal.objects.front().form == LiteralForm::kExpression);
   if (selected_unary || shape == Shape::kStagedSelection || shape == Shape::kStagedComputed || shape == Shape::kStagedCall) {
-    TreeCheckBudget candidate_budget({});
-    const auto candidates = FindPhasedPhiSelections(graph, evaluation, candidate_budget);
+    const auto candidates = FindPhasedPhiSelections(graph, evaluation);
     test::Check(candidates.size() == fields);
     for (const auto& candidate : candidates) {
       test::Check(!candidate.keep_path && !candidate.evaluate_path);
@@ -934,12 +837,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   // An independent rebuild pays for its own proof before replaying the plan.
   const auto standalone = BuildPhasedLiteralPlan(graph, evaluation);
   test::Check(std::holds_alternative<LiteralPlan>(standalone));
-  const auto work = std::get<LiteralPlan>(standalone).work;
-  test::Check(std::holds_alternative<LiteralPlan>(BuildPhasedLiteralPlan(graph, evaluation,
-      {SemanticBudget{}.bytes, work})));
-  test::Check(std::get<LiteralError>(BuildPhasedLiteralPlan(graph, evaluation,
-      {SemanticBudget{}.bytes, work - 1})) == LiteralError::kWorkLimit);
-  test::Check(std::get<LiteralError>(BuildPhasedLiteralPlan(graph, evaluation, {0})) == LiteralError::kResourceLimit);
+  test::Check(std::holds_alternative<LiteralPlan>(BuildPhasedLiteralPlan(graph, evaluation)));
   if (dead_copy) {
     // A forged dead label cannot hide an own-store effect or a copy whose
     // result still reaches the outer property, even with an identity alias map.
@@ -963,22 +861,17 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
     const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
     const ExceptionTreeInput context{body, input, regions, control};
     if (fields == 1 && (shape == Shape::kStagedSelection || shape == Shape::kStagedComputed || shape == Shape::kStagedCall)) {
-      TreeCheckBudget region_budget({});
-      const auto selected = FindPhasedSelections(graph, control.skeleton, evaluation, region_budget);
+      const auto selected = FindPhasedSelections(graph, control.skeleton, evaluation);
       test::Check(selected.size() == 1 && selected.front().keep_path && selected.front().evaluate_path);
-      TreeCheckBudget tree_budget({});
-      const auto tree_regions = FindSelectionExpressions(graph, control.skeleton, evaluation, tree_budget, &context);
+      const auto tree_regions = FindSelectionExpressions(graph, control.skeleton, evaluation, &context);
       test::Check(tree_regions.size() == selected.size());
-      test::Check(tree_budget.ActiveBytes() == SelectionRegionsBytes(tree_regions, tree_budget));
-      test::Check(tree_budget.Bytes() > tree_budget.ActiveBytes());
       auto wrong = control.skeleton;
       bool changed = false;
       for (auto& node : wrong.nodes) if (node.block == selected.front().header && node.arms) {
         node.arms->taken = node.arms->fallthrough; changed = true; break;
       }
       test::Check(changed);
-      TreeCheckBudget wrong_budget({});
-      test::Check(FindPhasedSelections(graph, wrong, evaluation, wrong_budget).empty());
+      test::Check(FindPhasedSelections(graph, wrong, evaluation).empty());
     }
     FunctionSyntax syntax{}; syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
     syntax.parameters.resize(1); syntax.names = {u"__proto__", u"Lookup", u"value", u"after"};
@@ -1006,8 +899,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
     // This exercises repeated independent tree/phase checks as well as the
     // initializer proof. Keep its explicit allowance separate from the exact
     // initializer-work tests above; production defaults are unchanged.
-    constexpr SemanticBudget kTreeBudget{};
-    const auto built = BuildExceptionFunctionDraft(graph, context, evaluation, syntax, resolved, kTreeBudget);
+    const auto built = BuildExceptionFunctionDraft(graph, context, evaluation, syntax, resolved);
     test::Check(std::holds_alternative<ExceptionFunctionDraft>(built));
     const auto& tree = std::get<ExceptionFunctionDraft>(built).tree;
     if ((binding && !arm_barrier) || shape == Shape::kArmSelection || arm_alias || selected_unary || shape == Shape::kStagedSelection || shape == Shape::kStagedComputed || shape == Shape::kStagedCall) {
@@ -1018,7 +910,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
         if (auto* selection = std::get_if<ConditionalExpr>(&node.expression))
           std::swap(selection->consequent, selection->alternate);
       test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(
-          graph, context, evaluation, wrong, resolved, kTreeBudget)));
+          graph, context, evaluation, wrong, resolved)));
       if (shape == Shape::kArmSelection) {
         wrong = tree; bool changed = false;
         for (auto& expression : wrong.expressions) {
@@ -1029,14 +921,14 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
         }
         test::Check(changed);
         test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(
-            graph, context, evaluation, wrong, resolved, kTreeBudget)));
+            graph, context, evaluation, wrong, resolved)));
       }
     }
     const bool composed = !evaluation.logical_objects.empty() &&
         evaluation.logical_objects[literal.objects.front().allocation.value].has_value();
     test::Check(tree.properties.size() == (staged && !composed ? 1 : nested ? fields * 2 : fields + (read ? 1 : 0)));
     test::Check(std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(
-        graph, context, evaluation, tree, resolved, kTreeBudget)));
+        graph, context, evaluation, tree, resolved)));
     if (print) {
       const GlobalScope globals{};
       std::ostringstream output;
@@ -1080,11 +972,11 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
         }
         replacements[e].reset();break;
       }
-      test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, {}, {}, &globals,&original)));
+      test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, &globals,&original)));
       std::cout << output.str();
     }
   }
-  return arm_selection || selection_predicate || all_path || selected_unary || shape == Shape::kStagedSelection || shape == Shape::kStagedComputed || shape == Shape::kStagedCall ? evaluation.work : literal.work;
+  return evaluation.operations.size();
 }
 }  // namespace
 int main(int argc, char** argv) {

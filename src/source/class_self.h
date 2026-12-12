@@ -37,6 +37,6 @@ enum class ClassSelfError : std::uint8_t {
 // proved by the eventual source owner. Never infer self from names or slot zero.
 [[nodiscard]] std::variant<ClassSelfStores, ClassSelfError> FindClassSelfStores(
     const analysis::ValueProgram&, const analysis::ValueEnvironments&, const CellPlan&,
-    std::span<const ClassInitializerCall>, analysis::SemanticBudget = {});
+    std::span<const ClassInitializerCall>);
 }  // namespace abcd::source
 #endif

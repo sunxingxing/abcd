@@ -70,7 +70,7 @@ struct ExceptionSuccessors {
 // extraction is sink-first, while clients consume the condensation DAG
 // source-first. No reverse edges or recursion are required.
 template<class Adjacency>
-FlowCycles SolveCycles(const Adjacency& graph, TreeCheckBudget& budget) {
+FlowCycles SolveCycles(const Adjacency& graph) {
   struct Node {
     std::uint32_t index = kAbsent, low = kAbsent;
     bool active = false, self = false;
@@ -81,11 +81,11 @@ FlowCycles SolveCycles(const Adjacency& graph, TreeCheckBudget& budget) {
   std::vector<Frame> search;
   std::vector<std::uint32_t> active;
   const auto count = graph.Size();
-  budget.Array(nodes, count);
-  budget.Array(search, count);
-  budget.Array(active, count);
-  budget.Array(result.cyclic, count);
-  budget.Array(result.components, count);
+  nodes.resize(count);
+  search.resize(count);
+  active.resize(count);
+  result.cyclic.resize(count);
+  result.components.resize(count);
   std::size_t depth = 0, pending = 0;
   std::uint32_t next_index = 0, component = 0;
   const auto push = [&](std::uint32_t node) {
@@ -95,11 +95,9 @@ FlowCycles SolveCycles(const Adjacency& graph, TreeCheckBudget& budget) {
     active[pending++] = node;
   };
   for (std::uint32_t root = 0; root < count; ++root) {
-    budget.Step();
     if (nodes[root].index != kAbsent) continue;
     push(root);
     while (depth) {
-      budget.Step();
       auto& frame = search[depth - 1];
       auto& node = nodes[frame.node];
       if (frame.edge != kAbsent) {
@@ -115,7 +113,6 @@ FlowCycles SolveCycles(const Adjacency& graph, TreeCheckBudget& budget) {
         const auto cyclic = node.self || active[pending - 1] != frame.node;
         std::uint32_t member;
         do {
-          budget.Step();
           member = active[--pending];
           nodes[member].active = false;
           result.cyclic[member] = cyclic;
@@ -131,21 +128,16 @@ FlowCycles SolveCycles(const Adjacency& graph, TreeCheckBudget& budget) {
     }
   }
   for (auto& id : result.components) {
-    budget.Step();
     id.value = component - 1 - id.value;
   }
-  result.allocated_bytes = budget.Bytes();
-  result.work = budget.Work();
   return result;
 }
 
-bool HasOutgoingLinks(const RecoveryFlow& flow, TreeCheckBudget& budget) {
+bool HasOutgoingLinks(const RecoveryFlow& flow) {
   const RecoverySuccessors links{flow};
   std::size_t seen = 0;
   for (std::uint32_t node = 0; node < flow.events.size(); ++node) {
-    budget.Step();
     for (auto edge = links.First(node); edge != kAbsent;) {
-      budget.Step();
       if (edge >= flow.edges.size() || !flow.edges[edge].active || flow.edges[edge].from.value != node)
         return false;
       RequireTree(flow.edges[edge].to.value < flow.events.size(), TreeStructureError::kTarget);
@@ -160,78 +152,67 @@ bool HasOutgoingLinks(const RecoveryFlow& flow, TreeCheckBudget& budget) {
 }  // namespace
 
 std::variant<FlowCycles, TreeStructureError> AnalyzeFlowCycles(
-    const RecoveryFlow& flow, analysis::SemanticBudget allowance) try {
-  TreeCheckBudget budget(allowance);
+    const RecoveryFlow& flow) try {
   const auto count = flow.events.size();
   RequireTree(count < kAbsent && flow.edges.size() < kAbsent, TreeStructureError::kResourceLimit);
-  if (HasOutgoingLinks(flow, budget)) return SolveCycles(RecoverySuccessors{flow}, budget);
+  if (HasOutgoingLinks(flow)) return SolveCycles(RecoverySuccessors{flow});
 
   // Edge-only callers may omit the links. Index edge IDs once; endpoints
   // remain in the input arena, including parallel and exceptional arcs.
   std::vector<std::uint32_t> offsets, edges;
-  budget.Array(offsets, count + 1);
-  budget.Array(edges, flow.ActiveEdgeCount());
+  offsets.resize(count + 1);
+  edges.resize(flow.ActiveEdgeCount());
   for (const auto& edge : flow.edges) {
-    budget.Step();
     if (!edge.active) continue;
     RequireTree(edge.from.value < count && edge.to.value < count, TreeStructureError::kTarget);
     ++offsets[edge.from.value + 1];
   }
   for (std::size_t i = 1; i <= count; ++i) {
-    budget.Step();
     offsets[i] += offsets[i - 1];
   }
   for (std::uint32_t edge = 0; edge < flow.edges.size(); ++edge) {
-    budget.Step();
     if (!flow.edges[edge].active) continue;
     edges[offsets[flow.edges[edge].from.value]++] = edge;
   }
   for (std::size_t i = count; i; --i) {
-    budget.Step();
     offsets[i] = offsets[i - 1];
   }
   offsets[0] = 0;
-  return SolveCycles(IndexedSuccessors{offsets, edges, flow.edges}, budget);
+  return SolveCycles(IndexedSuccessors{offsets, edges, flow.edges});
 } catch (TreeStructureError error) { return error; }
   catch (const std::bad_alloc&) { return TreeStructureError::kResourceLimit; }
   catch (const std::length_error&) { return TreeStructureError::kResourceLimit; }
 
 std::variant<FlowCycles, TreeStructureError> AnalyzeFlowCycles(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget allowance) try {
-  TreeCheckBudget budget(allowance);
+    const analysis::ValueProgram& graph) try {
   const auto count = graph.blocks.size();
   RequireTree(count < kAbsent && graph.edges.size() < kAbsent, TreeStructureError::kResourceLimit);
   std::size_t next = 0;
   for (std::uint32_t node = 0; node < count; ++node) {
-    budget.Step();
     const auto& block = graph.blocks[node];
     RequireTree(block.first_edge.value == next && block.edge_count <= graph.edges.size() - next,
                 TreeStructureError::kTarget);
     for (unsigned i = 0; i < block.edge_count; ++i) {
-      budget.Step();
       const auto& edge = graph.edges[next++];
       RequireTree(edge.source.value == node && edge.target.value < count, TreeStructureError::kTarget);
     }
   }
   RequireTree(next == graph.edges.size(), TreeStructureError::kTarget);
-  return SolveCycles(ValueSuccessors{graph}, budget);
+  return SolveCycles(ValueSuccessors{graph});
 } catch (TreeStructureError error) { return error; }
   catch (const std::bad_alloc&) { return TreeStructureError::kResourceLimit; }
   catch (const std::length_error&) { return TreeStructureError::kResourceLimit; }
 
 std::variant<FlowCycles, TreeStructureError> AnalyzeFlowCycles(
-    const analysis::ExceptionFlow& flow, analysis::SemanticBudget allowance) try {
-  TreeCheckBudget budget(allowance);
+    const analysis::ExceptionFlow& flow) try {
   RequireTree(flow.nodes.size() < kAbsent, TreeStructureError::kResourceLimit);
   for (const auto& node : flow.nodes) {
-    budget.Step();
     RequireTree(node.successor_count <= node.successors.size(), TreeStructureError::kTarget);
     for (const auto& edge : std::span(node.successors).first(node.successor_count)) {
-      budget.Step();
       RequireTree(edge.target.value < flow.nodes.size(), TreeStructureError::kTarget);
     }
   }
-  return SolveCycles(ExceptionSuccessors{flow}, budget);
+  return SolveCycles(ExceptionSuccessors{flow});
 } catch (TreeStructureError error) { return error; }
   catch (const std::bad_alloc&) { return TreeStructureError::kResourceLimit; }
   catch (const std::length_error&) { return TreeStructureError::kResourceLimit; }

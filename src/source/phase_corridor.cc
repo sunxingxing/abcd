@@ -59,15 +59,6 @@ const analysis::ExceptionRegions* ScopedExceptionLayout::Find(const analysis::Va
   return active_->layout_;
 }
 
-void PhaseBudget::Step(std::size_t count) {
-  MethodTiming::Poll();
-  if (count > remaining_.work) throw EvaluationError::kWorkLimit;
-  remaining_.work -= count;
-}
-void PhaseBudget::AccountStorage(TreeCheckBudget& budget) const {
-  budget.Admit(peak_bytes_, 1);
-  budget.Release(peak_bytes_ - ActiveBytes());
-}
 bool PhaseCorridors::Expression(const ValueOperation& operation) {
   // Guarded modules are paired by the caller's independently checked module
   // index; their two original effects form one subtree, never a pure name read.
@@ -148,15 +139,15 @@ bool PhaseCorridors::Event(const ValueOp& op, const OpEvaluation& placement) {
       placement.kind != EvaluationKind::kElidedPure && placement.kind != EvaluationKind::kCellGuard &&
       placement.kind != EvaluationKind::kReceiverGuard && OrderedEvaluation(op);
 }
-PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget,
+PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan,
     PhaseLiteralIntervals literals, CheckedReadFusion checked)
-    : PhaseCorridors(graph, plan, budget, literals, checked, nullptr) {}
-PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget,
+    : PhaseCorridors(graph, plan, literals, checked, nullptr) {}
+PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan,
     std::size_t& effect_extent)
-    : PhaseCorridors(graph, plan, budget, PhaseLiteralIntervals::kInclude, CheckedReadFusion::kStandalone, &effect_extent) {}
-PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget,
+    : PhaseCorridors(graph, plan, PhaseLiteralIntervals::kInclude, CheckedReadFusion::kStandalone, &effect_extent) {}
+PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan,
     PhaseLiteralIntervals literals, CheckedReadFusion checked, std::size_t* effect_extent)
-    : graph_(graph), plan_(plan), budget_(budget), checked_(checked) {
+    : graph_(graph), plan_(plan), checked_(checked) {
   // At most one effect per operation and one separator per corridor contribute
   // to the coordinates. Use IDs reserve one extra value for multiple readers.
   constexpr auto max_index = std::numeric_limits<std::uint32_t>::max();
@@ -164,14 +155,13 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
       graph.uses.size() >= CanonicalUse::kMultiple || graph.exceptional_exits.size() > max_index ||
       (plan.exceptions && (plan.phis->bundles.size() > max_index || plan.phis->copies.size() > max_index)))
     throw EvaluationError::kResourceLimit;
-  budget.Array(positions_, graph.blocks.size());
-  budget.Array(uses_, graph.values.size());
+  positions_.resize(graph.blocks.size());
+  uses_.resize(graph.values.size());
   if (literals == PhaseLiteralIntervals::kInclude && plan.literals) {
-    budget.Array(literal_ends_, graph.ops.size());
+    literal_ends_.resize(graph.ops.size());
     // LiteralPlan already checked each complete laminar initializer interval.
     // Index once; native call arguments consume the entire creation subtree.
     if (const auto* arrays = ArrayInitializations(plan)) for (const auto& array : arrays->arrays) {
-      budget.Step();
       if (array.composed) continue;
       if (array.allocation.value >= graph.ops.size() || !array.count || array.first > arrays->steps.size() ||
           array.count > arrays->steps.size() - array.first) throw EvaluationError::kOwnership;
@@ -180,7 +170,7 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
       literal_ends_[array.allocation.value] = last;
     }
     for (const auto& literal : plan.literals->objects) {
-      budget.Step(); if (literal.form != LiteralForm::kExpression) continue;
+      if (literal.form != LiteralForm::kExpression) continue;
       // This index is also constructed while independently checking a proposed
       // LiteralPlan. Validate bounds before using any of its supplied IDs.
       if (literal.allocation.value >= graph.ops.size() || literal.count == 0 ||
@@ -193,32 +183,27 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     }
   }
   if (!plan.modules.empty()) {
-    budget.Array(module_peers_, graph.ops.size());
+    module_peers_.resize(graph.ops.size());
     for (const auto& module : plan.modules) {
-      budget.Step();
       // An initialized read has one unchanged event; only guarded pairs fuse.
       if (!module.pair.guard) continue;
       module_peers_[module.pair.read.value] = module.pair.guard;
       module_peers_[module.pair.guard->value] = module.pair.read;
     }
   }
-  std::size_t link_bytes = 0;
   {
     std::vector<CorridorLink> links;
-    budget.Array(links, graph.blocks.size());
-    link_bytes = links.capacity() * sizeof(CorridorLink);
+    links.resize(graph.blocks.size());
     for (const auto& edge : graph.edges) {
-      budget.Step();
       auto& entry = links[edge.target.value].entry;
       entry = entry == CorridorEntry::kNone ? CorridorEntry::kSingle : CorridorEntry::kMultiple;
     }
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-      budget.Step(); const auto& block = graph.blocks[b];
+      const auto& block = graph.blocks[b];
       const auto* returned = YieldReturnCommit(graph, plan, {static_cast<std::uint32_t>(b)});
       auto successor = CorridorLink::kNoSuccessor;
       std::size_t count = 0;
       for (CorridorLink::Ordinal e = 0; e < block.edge_count; ++e) {
-        budget.Step();
         const EdgeId id{block.first_edge.value + e};
         if (graph.edges[id.value].kind == FlowEdgeKind::kException || (returned && returned->returned == id)) continue;
         ++count;
@@ -235,7 +220,7 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     }
     if (plan.exceptions) {
       for (std::size_t b = 0; b < plan.phis->bundles.size(); ++b) {
-        budget.Step(); const auto& placement = plan.exceptions->placements[b];
+        const auto& placement = plan.exceptions->placements[b];
         if (const auto* normal = std::get_if<NormalCopies>(&placement)) {
           const auto source = graph.edges[normal->edge.value].source.value;
           auto& link = links[source];
@@ -246,9 +231,8 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
           // Empty staging and protocol-owned copies have the same snapshot
           // obligation as absence. Materialize this column only for a site
           // with executable staging, retaining the original bundle ID.
-          budget.Step(plan.phis->bundles[b].count);
           const bool staged = StagedCopyCount(*plan.exceptions, *plan.phis, b) != 0;
-          if (staged && throws_.empty()) budget.Array(throws_, graph.ops.size());
+          if (staged && throws_.empty()) throws_.resize(graph.ops.size());
           if (!throws_.empty()) throws_[raised->operation.value] = staged ? static_cast<std::uint32_t>(b + 1) : 0;
         }
       }
@@ -256,16 +240,15 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     // Roots have no eligible predecessor. A closed cycle stays unindexed.
     std::uint32_t effect_base = 0;
     for (std::size_t root = 0; root < graph.blocks.size(); ++root) {
-      budget.Step(); if (links[root].entry == CorridorEntry::kLinked) continue;
+      if (links[root].entry == CorridorEntry::kLinked) continue;
       Position pos{WorkBlockId{static_cast<std::uint32_t>(root)}, effect_base};
       auto b = root;
       for (;;) {
-        budget.Step();
         if (positions_[b].Indexed()) throw EvaluationError::kInvalidGraph;
         positions_[b] = pos;
         const auto& block = graph.blocks[b];
         for (std::size_t o = block.first_op.value; o < std::size_t(block.first_op.value) + block.op_count; ++o) {
-          budget.Step(); pos.effect_ordinal += IsEvent({static_cast<std::uint32_t>(o)});
+          pos.effect_ordinal += IsEvent({static_cast<std::uint32_t>(o)});
         }
         const auto next = links[b].Next(block);
         if (!next) break;
@@ -278,21 +261,17 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
   }
   // The corridor coordinates own the result; none of the traversal columns
   // survive into the snapshot or expression proofs that consume them.
-  budget.Release(link_bytes);
   if (plan.exception_stage_domain == ExceptionStageDomain::kUniform) {
-    TreeCheckBudget snapshots(budget.Remaining());
-    snapshots_ = IndexExceptionSnapshots(graph, plan, snapshots);
-    budget.Charge(snapshots.Bytes(), snapshots.Work());
-    budget.Release(snapshots.Bytes() - snapshots_.capacity() * sizeof(snapshots_[0]));
+    snapshots_ = IndexExceptionSnapshots(graph, plan);
   } else if (!throws_.empty()) {
-    budget.Array(staged_, plan.exceptions->slots.size());
+    staged_.resize(plan.exceptions->slots.size());
   }
-  if (!graph.exceptional_exits.empty()) budget.Array(exits_, graph.ops.size());
+  if (!graph.exceptional_exits.empty()) exits_.resize(graph.ops.size());
   for (std::size_t i = 0; i < graph.exceptional_exits.size(); ++i) {
-    budget.Step(); exits_[graph.exceptional_exits[i].op.value] = static_cast<std::uint32_t>(i + 1);
+    exits_[graph.exceptional_exits[i].op.value] = static_cast<std::uint32_t>(i + 1);
   }
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-    budget.Step(); const auto& use = graph.uses[i];
+    const auto& use = graph.uses[i];
     if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan,use)) continue;
     if (const auto* owner = std::get_if<OpId>(&use.owner)) {
       if (IsArrayInitialization(plan, *owner) && use.role != OperandRole::kSource && use.role != OperandRole::kStoredValue) continue;
@@ -330,7 +309,7 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
   }
 }
 bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan, const OperandUse& use,
-                      std::uint64_t* copy_steps) {
+                      bool follow_copies) {
   // A native member call consumes its base once; the explicit VM receiver
   // supplies that same reference, not a second source evaluation. Mismatches
   // and other uses remain visible; CallPlan and TreeOperands check the syntax.
@@ -352,9 +331,9 @@ bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan, con
   if (SameOperand(base, receiver)) return true;
   const auto* base_value = std::get_if<ValueId>(&base);
   const auto* receiver_value = std::get_if<ValueId>(&receiver);
-  if (!copy_steps || !base_value || !receiver_value) return false;
-  const auto root = CopyRoot(graph, *base_value, *copy_steps);
-  return root == CopyRoot(graph, *receiver_value, *copy_steps);
+  if (!follow_copies || !base_value || !receiver_value) return false;
+  const auto root = CopyRoot(graph, *base_value);
+  return root == CopyRoot(graph, *receiver_value);
 }
 std::size_t PhaseCorridors::EffectsBefore(OpId op) const {
   const auto& position = positions_[graph_.ops[op.value].block.value];
@@ -399,22 +378,19 @@ bool PhaseCorridors::IsEvent(OpId op, const OpEvaluation& placement) const {
   return !YieldReturnDispatch(plan_, op) && Event(graph_.ops[op.value], placement);
 }
 PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan,
-    PhaseBudget& budget, const ExceptionResultStages& normal, WorkBlockId entry,
+    const ExceptionResultStages& normal, WorkBlockId entry,
     PhaseLiteralIntervals literals, CheckedReadFusion checked)
-    : PhaseCorridors(graph, plan, budget, literals, checked) {
-  TreeCheckBudget proof(budget.Remaining());
+    : PhaseCorridors(graph, plan, literals, checked) {
   try {
-    const auto prefixes = BuildExceptionPrefixSnapshots(graph, plan, entry, normal, proof);
-    budget.Charge(proof.Bytes(), proof.Work());
-    budget.Array(result_prefix_counts_, graph.ops.size());
-    if (snapshots_.empty()) budget.Array(snapshots_, graph.ops.size());
+    const auto prefixes = BuildExceptionPrefixSnapshots(graph, plan, entry, normal);
+    result_prefix_counts_.resize(graph.ops.size());
+    if (snapshots_.empty()) snapshots_.resize(graph.ops.size());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); const auto id = prefixes.remaining.operations[i];
+      const auto id = prefixes.remaining.operations[i];
       snapshots_[i] = id ? std::optional{id->value} : std::nullopt;
       if (id) result_prefix_counts_[i] = prefixes.remaining.snapshots[id->value].count;
     }
   } catch (TreeStructureError error) {
-    budget.Charge(proof.Bytes(), proof.Work());
     if (error == TreeStructureError::kWorkLimit) throw EvaluationError::kWorkLimit;
     if (error == TreeStructureError::kResourceLimit) throw EvaluationError::kResourceLimit;
     throw EvaluationError::kCatchState;
@@ -459,16 +435,13 @@ bool PhaseCorridors::SameCatch(OpId producer, OpId consumer, ExceptionStageDomai
   if (!left || !right) return left == right;
   const auto& a = plan_.phis->bundles[left - 1];
   const auto& b = plan_.phis->bundles[right - 1];
-  budget_.Step(std::size_t(a.count) + b.count);
   if (StagedCopyCount(*plan_.exceptions, *plan_.phis, left - 1) !=
       StagedCopyCount(*plan_.exceptions, *plan_.phis, right - 1)) return false;
   for (std::size_t c = a.first; c < std::size_t(a.first) + a.count; ++c) {
-    budget_.Step();
     if(ProtocolConsumedCopy(*plan_.exceptions,*plan_.phis,c))continue;
     staged_[plan_.exceptions->staging[c]->value] = static_cast<std::uint32_t>(c + 1);
   }
   for (std::size_t c = b.first; c < std::size_t(b.first) + b.count; ++c) {
-    budget_.Step();
     if(ProtocolConsumedCopy(*plan_.exceptions,*plan_.phis,c))continue;
     const auto previous = staged_[plan_.exceptions->staging[c]->value];
     if (!previous || previous - 1 < a.first || previous - 1 >= std::size_t(a.first) + a.count ||
@@ -584,7 +557,7 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
   if (pure) {
     bool invariant = true;
     for (std::uint32_t i = 0; i < child.use_count; ++i) {
-      budget_.Step(); invariant &= !std::holds_alternative<ValueId>(graph_.uses[child.first_use.value + i].operand);
+      invariant &= !std::holds_alternative<ValueId>(graph_.uses[child.first_use.value + i].operand);
     }
     if (invariant) return true;
   }
@@ -621,17 +594,14 @@ bool PhaseCorridors::MatchesArgumentPrefix(OpId prior, OpId call, UseId input,
       BeforeInSequence(prior, prefix) && BeforeInSequence(prefix, call) && !NeedsLocalStage(prefix))) return false;
   if (NormalDiscardedExpression(graph_.ops[prefix.value], plan_.operations[prefix.value]) ||
       ArgumentWriteEffect(graph_, plan_, prefix) || CheckedPrefixInterval(prefix)) return true;
-  TreeCheckBudget uses(budget_.Remaining());
   if (position + 1 < prefixes.size() &&
       (ArgumentPrefixSnapshot(graph_, plan_, prefixes[position + 1],
-          [&](OpId save) { return save == prefix; }, uses) ||
+          [&](OpId save) { return save == prefix; }) ||
        ArgumentAssignmentSave(graph_, plan_, input) == prefix) &&
-      ArgumentSnapshotReadsFollow(graph_, plan_, prefix, input, uses)) {
-    budget_.Step(uses.Work());
+      ArgumentSnapshotReadsFollow(graph_, plan_, prefix, input)) {
     return true;
   }
-  const bool receiver = ReceiverArgumentPrefix(graph_, plan_, prefixes, position, input, uses);
-  budget_.Step(uses.Work());
+  const bool receiver = ReceiverArgumentPrefix(graph_, plan_, prefixes, position, input);
   return receiver;
 }
 bool PhaseCorridors::BeforeInSequence(OpId producer, OpId consumer) const {

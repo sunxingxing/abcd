@@ -37,8 +37,7 @@ bool VerifiedProtocolRegionOwnership::MatchesCheckedControl(const abc::MethodBod
 std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
     const abc::MethodBody& body, abc::ProfileId profile, const analysis::ValueProgram& graph,
     const analysis::PhasedValueInput& input, const ExceptionPlan& plan, IteratorKeys keys,
-    IteratorProtocolScan scan, CloseCompletionSummary summary,
-    analysis::SemanticBudget budget, SourceContract contract, const VerifiedCompletionPorts* verified_ports) {
+    IteratorProtocolScan scan, CloseCompletionSummary summary, SourceContract contract, const VerifiedCompletionPorts* verified_ports) {
   using namespace analysis;
   try {
     // This stage intentionally requires the external-Hole premise. Earlier
@@ -46,9 +45,7 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
     if (ExternalExceptionNoHole(contract) != ExternalExceptionPolicy::kNoHoleV1 ||
         scan.candidates.empty() || summary.iterations.size()!=scan.candidates.size())
       return CloseCompletionFailure{CloseCompletionError::kInput};
-    ControlQuota quota(budget);
     for(const auto& advance:summary.mixed_advances) {
-      quota.Work();
       if(!SupportsArkAdvance(advance,contract))
         return NativeCloseAdvanceFailure(advance);
     }
@@ -56,11 +53,11 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
     // or acquisition cannot authorize partial projection of the method.
     std::vector<std::uint8_t> owned, excluded, retained, close_blocks, close_nodes;
     std::vector<std::pair<IteratorProtocolId, OpId>> regions;
-    quota.Size(owned,plan.regions.size());quota.Size(excluded,plan.regions.size());quota.Size(retained,plan.regions.size());
-    quota.Size(close_blocks,graph.blocks.size());quota.Size(close_nodes,input.flow.nodes.size());
-    quota.Size(regions, summary.regions.size());
+    owned.resize(plan.regions.size());excluded.resize(plan.regions.size());retained.resize(plan.regions.size());
+    close_blocks.resize(graph.blocks.size());close_nodes.resize(input.flow.nodes.size());
+    regions.resize(summary.regions.size());
     for (std::size_t i=0; i<summary.regions.size(); ++i) {
-      quota.Work(); const auto& r=summary.regions[i];
+      const auto& r=summary.regions[i];
       if (r.protocol.value>=summary.iterations.size() || !r.boundary || !r.outcomes ||
           r.boundary->missing || r.boundary->entry_coverage!=CloseProofState::kVerified ||
           r.boundary->port_coverage!=CloseProofState::kVerified ||
@@ -78,59 +75,54 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
         }
         return failure;
       }
-      for(const auto& member:r.members){quota.Work();if(member.node.value>=close_nodes.size())return CloseCompletionFailure{CloseCompletionError::kCorrespondence};close_nodes[member.node.value]=1;}
+      for(const auto& member:r.members){if(member.node.value>=close_nodes.size())return CloseCompletionFailure{CloseCompletionError::kCorrespondence};close_nodes[member.node.value]=1;}
       regions[i]={r.protocol,r.read};
       for (const auto id:r.boundary->enclosures) {
-        quota.Work();if(id.value>=excluded.size())return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
+        if(id.value>=excluded.size())return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
         excluded[id.value]=true;retained[id.value]=true;
       }
       for(const auto id:r.boundary->regions) {
-        quota.Work();if(id.value>=owned.size())return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
+        if(id.value>=owned.size())return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
         owned[id.value]=true;
       }
     }
-    std::sort(regions.begin(),regions.end(),[&](const auto& a,const auto& b){quota.Work();return a<b;});
+    std::sort(regions.begin(),regions.end(),[&](const auto& a,const auto& b){return a<b;});
     for(std::size_t i=1;i<regions.size();++i) {
-      quota.Work(); if(regions[i-1]==regions[i])return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
+      if(regions[i-1]==regions[i])return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
     }
-    for(std::size_t b=0;b<graph.phases.size();++b){quota.Work();close_blocks[b]=close_nodes[graph.phases[b].input.value];}
-    std::vector<std::uint8_t> entered;quota.Size(entered,owned.size());std::copy(owned.begin(),owned.end(),entered.begin());
+    for(std::size_t b=0;b<graph.phases.size();++b){close_blocks[b]=close_nodes[graph.phases[b].input.value];}
+    std::vector<std::uint8_t> entered;entered.resize(owned.size());std::copy(owned.begin(),owned.end(),entered.begin());
     for(std::uint32_t r=0;r<owned.size();++r){
-      quota.Work();
       if(owned[r] && retained[r]) {
         CloseCompletionFailure failure{CloseCompletionError::kNested};failure.region=TryId{r};return failure;
       }
       excluded[r]|=owned[r];
     }
     for(const auto& e:summary.entries) {
-      quota.Work();
       for(const auto& obligation:e.obligations) {
-        quota.Work(); if(obligation.state!=CloseProofState::kVerified || obligation.missing)
+        if(obligation.state!=CloseProofState::kVerified || obligation.missing)
           return obligation.missing.value_or(CloseCompletionFailure{CloseCompletionError::kOwnership,e.protocol,e.read});
       }
     }
     // The forwarding projection may share a protected range with separately
     // owned close code. Admit that claim only after replaying all boundaries.
-    auto checked = VerifyCloseCompletion(body, profile, graph, input, plan, keys, scan, summary, quota.Remaining(), contract, verified_ports);
+    auto checked = VerifyCloseCompletion(body, profile, graph, input, plan, keys, scan, summary, contract, verified_ports);
     if (const auto* failure = std::get_if<CloseCompletionFailure>(&checked)) return *failure;
-    quota.Work(std::get<std::uint64_t>(checked));
     ProtocolForwarding forwarding;
-    bool ordinary=false;for(std::size_t r=0;r<owned.size();++r){quota.Work();ordinary|=!excluded[r] && !plan.layout.regions[r].inactive;}
+    bool ordinary=false;for(std::size_t r=0;r<owned.size();++r){ordinary|=!excluded[r] && !plan.layout.regions[r].inactive;}
     if(ordinary){
     std::vector<TryId> bodies;
-    {std::size_t count=0;for(const auto& r:summary.regions){quota.Work();for(const auto& range:r.boundary->protected_ranges)count+=range.role==ProtectedRangeRole::kLoopBody;}
-     quota.Size(bodies,count);count=0;for(const auto& r:summary.regions)for(const auto& range:r.boundary->protected_ranges)if(range.role==ProtectedRangeRole::kLoopBody)bodies[count++]=range.region;}
-    auto forwarded=AnalyzeProtocolForwarding(graph,plan,input.flow.nodes,excluded,close_blocks,quota.Remaining(),retained,entered,bodies,&summary);
+    {std::size_t count=0;for(const auto& r:summary.regions){for(const auto& range:r.boundary->protected_ranges)count+=range.role==ProtectedRangeRole::kLoopBody;}
+     bodies.resize(count);count=0;for(const auto& r:summary.regions)for(const auto& range:r.boundary->protected_ranges)if(range.role==ProtectedRangeRole::kLoopBody)bodies[count++]=range.region;}
+    auto forwarded=AnalyzeProtocolForwarding(graph,plan,input.flow.nodes,excluded,close_blocks,retained,entered,bodies,&summary);
     if(const auto* f=std::get_if<ForInFailure>(&forwarded)){
       CloseCompletionFailure failure{f->kind==ForInError::kWorkLimit?CloseCompletionError::kWorkLimit:f->kind==ForInError::kResourceLimit?CloseCompletionError::kResourceLimit:CloseCompletionError::kOwnership};
-      if(f->block)for(std::uint32_t r=0;r<plan.regions.size();++r){quota.Work();if(plan.regions[r].handler==*f->block || (plan.regions[r].binding && plan.regions[r].binding->block==*f->block)){failure.region=TryId{r};break;}}
+      if(f->block)for(std::uint32_t r=0;r<plan.regions.size();++r){if(plan.regions[r].handler==*f->block || (plan.regions[r].binding && plan.regions[r].binding->block==*f->block)){failure.region=TryId{r};break;}}
       return failure;
     }
     forwarding=std::get<ProtocolForwarding>(std::move(forwarded));
-    quota.Admit(forwarding.allocated_bytes,1);quota.Work(forwarding.work);
     }
     for (const auto& region:summary.regions) for (const auto id:region.boundary->forwarding_enclosures) {
-      quota.Work();
       if (id.value>=forwarding.regions.size() || !forwarding.regions[id.value]) {
         CloseCompletionFailure failure{CloseCompletionError::kOwnership,region.protocol,region.read};
         failure.region=id;
@@ -138,7 +130,7 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
       }
     }
     return VerifiedProtocolRegionOwnership(std::move(summary), std::move(keys), std::move(scan),
-        std::move(forwarding), profile, contract, budget.work - quota.RemainingWork(),
+        std::move(forwarding), profile, contract, std::uint64_t{},
         VerifiedProtocolRegionOwnership::BodyIdentity(body),
         VerifiedProtocolRegionOwnership::InputIdentity(graph, input, plan));
   } catch(ControlError error) {

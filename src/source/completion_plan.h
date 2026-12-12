@@ -93,7 +93,6 @@ enum class CompletionError : std::uint8_t { kInput, kWorkLimit, kResourceLimit, 
 // Inline yield RETURN routes add O(O log(O+1)+Y log(O+1)) exact-origin lookup.
 [[nodiscard]] std::variant<CompletionPlan, CompletionError> BuildCompletionPlan(
     const analysis::ValueProgram& graph, const ExceptionPlan& exceptions,
-    const ExceptionControl& control, const EvaluationPlan& evaluation,
-    analysis::SemanticBudget budget = {});
+    const ExceptionControl& control, const EvaluationPlan& evaluation);
 }  // namespace abcd::source
 #endif

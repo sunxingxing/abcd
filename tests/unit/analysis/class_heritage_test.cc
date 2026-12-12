@@ -69,8 +69,6 @@ int main() {
       test::Body({0x70, 0x61, 0, 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0x65});
   test::Check(std::get<analysis::HeritageError>(analysis::ProveClassHeritage(
                   body, 0)) == analysis::HeritageError::kFrameRange);
-  test::Check(std::get<analysis::HeritageError>(analysis::ProveClassHeritage(
-                  body, 2, {0})) == analysis::HeritageError::kResourceLimit);
   auto handled = body;
   handled.handlers.push_back({{}, {3}, 1});
   test::Check(std::get<std::vector<analysis::ClassHeritage>>(
@@ -98,18 +96,4 @@ int main() {
     for (const auto& site : sites)
       test::Check(site.kind == HeritageKind::kAbsent);
   }
-  std::size_t low = 0, high = analysis::HeritageBudget{}.bytes;
-  const auto fits = [&](std::size_t bytes) {
-    return std::holds_alternative<std::vector<analysis::ClassHeritage>>(
-        analysis::ProveClassHeritage(handled, 2, {bytes}));
-  };
-  test::Check(!fits(low) && fits(high));
-  while (high - low > 1) {
-    const auto middle = low + (high - low) / 2;
-    if (fits(middle))
-      high = middle;
-    else
-      low = middle;
-  }
-  test::Check(fits(high) && !fits(high - 1));
 }

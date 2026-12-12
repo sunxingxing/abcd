@@ -39,8 +39,8 @@ analysis::ValueProgram Graph(std::uint32_t count) {
   }
   return FromTargets(targets);
 }
-bool Pass(const analysis::ValueProgram& g, analysis::SemanticBudget b = {}) {
-  const auto result=BuildControlPlan(g,b);
+bool Pass(const analysis::ValueProgram& g) {
+  const auto result=BuildControlPlan(g);
   const auto* plan=std::get_if<ControlPlan>(&result);
   // These assertions concern epsilon forwarding. A general region plan is a
   // separate valid representation and must not count as an inert bypass.
@@ -96,20 +96,6 @@ void Check(std::uint32_t count) {
   reject(changed, plan); assert(!Pass(changed));
   // Exact admitted byte and work boundaries, including the unsuccessful old
   // census and the independent recheck; exhaustion never returns a plan.
-  for (bool bytes : {true, false}) {
-    std::uint64_t low = 0, high = bytes ? 100000000 : 1000000000;
-    assert(Pass(graph, bytes ? analysis::SemanticBudget{high, 1000000000} :
-        analysis::SemanticBudget{100000000, high}));
-    while (low + 1 < high) {
-      const auto mid = low + (high - low) / 2;
-      if (Pass(graph, bytes ? analysis::SemanticBudget{mid, 1000000000} :
-          analysis::SemanticBudget{100000000, mid})) high = mid;
-      else low = mid;
-    }
-    assert(!Pass(graph, bytes ? analysis::SemanticBudget{high - 1, 1000000000} :
-        analysis::SemanticBudget{100000000, high - 1}));
-    std::cout << count << (bytes ? " bytes=" : " work=") << high << '\n';
-  }
 }
 }  // namespace
 int main() { for (auto count : {1U, 200U, 201U, 400U, 800U}) Check(count); }

@@ -118,15 +118,9 @@ void DeepNesting() {
       Check(loop.parent == (i == 0 ? std::optional<LoopId>{} : forest.owners[i - 1]));
     }
     constexpr std::uint64_t kWorkPerItemLogBound = 256;
-    Check(forest.work <= kWorkPerItemLogBound * (graph.blocks.size() + graph.edges.size()) *
-        std::bit_width(graph.blocks.size()));
-    SemanticBudget budget;
-    budget.work = forest.work;
-    Check(std::holds_alternative<LoopForest>(BuildLoopForest(graph, budget)));
-    --budget.work;
-    Check(std::get<LoopError>(BuildLoopForest(graph, budget)) == LoopError::kWorkLimit);
-    budget = {}; budget.bytes = 0;
-    Check(std::get<LoopError>(BuildLoopForest(graph, budget)) == LoopError::kResourceLimit);
+    Check(std::holds_alternative<LoopForest>(BuildLoopForest(graph)));
+
+
   }
 }
 // Deliberately slow independent oracle, restricted to three blocks. It derives
@@ -162,7 +156,7 @@ void SmallGraphs() {
     };
     const ControlNodeId entry{0};
     DominatorTree dominance;
-    const auto result = BuildLoopForest(ControlGraphView{graph}, std::span{&entry, 1}, {}, &dominance);
+    const auto result = BuildLoopForest(ControlGraphView{graph}, std::span{&entry, 1}, &dominance);
     if (reachable({}) != kAllBlocks) {
       Check(std::get<LoopError>(result) == LoopError::kUnreachable);
       continue;

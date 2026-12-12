@@ -28,7 +28,7 @@ int main(int argc,char**argv) {
   const auto& caught=body.instructions[body.instructions.size()-3];
   test::Check(caught.decoded.opcode==abc::Opcode::kSTA_V8);
   test::Check(body.instructions[body.instructions.size()-2].decoded.opcode==abc::Opcode::kASYNCFUNCTIONREJECT_V8);
-  const auto regions=Take<std::vector<analysis::AwaitRegion>>(analysis::FindAwaitRegions(body,header.profile,frame,analysis::SemanticBudget{}.bytes));
+  const auto regions=Take<std::vector<analysis::AwaitRegion>>(analysis::FindAwaitRegions(body,header.profile,frame));
   const auto proof=Take<analysis::AwaitCatchFlowProof>(analysis::ProveAwaitCatchFlow(body,regions,header.profile,frame,caught.offset));
   Take<analysis::CatchFlowCost>(analysis::VerifyAwaitCatchFlow(body,regions,header.profile,frame,caught.offset,proof));
   auto diagnostic=std::make_shared<analysis::AwaitCatchFlowDiagnostic>();diagnostic->verified=true;diagnostic->queries=proof.queries;

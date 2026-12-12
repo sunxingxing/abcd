@@ -20,6 +20,6 @@ enum class ArrayMotionError : std::uint8_t { kInput, kResourceLimit, kWorkLimit 
 // Normal SSA only; repeatable allocation/use sites retain their original place.
 // O((B+U) log B + E + O), bounded scratch and no per-allocation CFG walk.
 std::variant<ArrayAllocationMotion, ArrayMotionError> SinkArrayAllocations(
-    analysis::ValueProgram&, SourceContract, analysis::SemanticBudget = {});
+    analysis::ValueProgram&, SourceContract);
 }
 #endif

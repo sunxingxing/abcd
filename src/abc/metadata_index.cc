@@ -105,16 +105,12 @@ std::variant<std::uint32_t, MetadataError> TableEntry(
 }
 
 std::variant<std::vector<Region>, MetadataError> ReadRegions(
-    const corpus::AbcFile& file, const Header& header, IndexSection section,
-    std::size_t* spent, std::size_t budget) {
+    const corpus::AbcFile& file, const Header& header, IndexSection section) {
   if (section.offset > header.file_size ||
       section.count > (header.file_size - section.offset) / kRegionBytes)
     return MetadataError::kIndexRange;
-  if (section.count > (budget - *spent) / sizeof(Region))
-    return MetadataError::kResourceLimit;
   std::vector<Region> regions;
   regions.reserve(section.count);
-  *spent += section.count * sizeof(Region);
   MetadataCursor cursor(file, section.offset, header.file_size);
   for (std::uint32_t i = 0; i < section.count; ++i) {
     Region region;
@@ -335,8 +331,7 @@ std::variant<CodeInfo, MetadataError> ReadCode(const corpus::AbcFile& file,
 
 std::variant<MethodInfo, MetadataError> ReadMethod(
     MetadataCursor* cursor, const Header& header, const corpus::AbcFile& file,
-    const std::vector<Region>& regions, std::uint32_t owner, std::size_t* spent,
-    std::size_t budget) {
+    const std::vector<Region>& regions, std::uint32_t owner) {
   MethodInfo method;
   method.offset.value = cursor->Position();
   std::uint16_t class_index = 0, proto_index = 0;
@@ -362,16 +357,11 @@ std::variant<MethodInfo, MetadataError> ReadMethod(
   }
   if (!ValidEntity(header, name_offset)) return MetadataError::kReference;
   method.name_offset = {name_offset};
-  const auto name = ReadEncodedStringEntity(file, header, {name_offset}, {budget - *spent});
+  const auto name = ReadEncodedStringEntity(file, header, {name_offset});
   if (const auto* failure = std::get_if<MetadataError>(&name)) return *failure;
   const auto& spelling = std::get<EncodedStringView>(name);
   method.name = spelling.text;
   method.name_utf16_length = spelling.utf16_length;
-  if (method.name.capacity() > std::string{}.capacity()) {
-    const auto retained = method.name.capacity() + 1;
-    if (retained > budget - *spent) return MetadataError::kResourceLimit;
-    *spent += retained;
-  }
   bool seen_code = false;
   bool seen_language = false;
   bool seen_debug = false;
@@ -441,7 +431,7 @@ std::variant<MethodInfo, MetadataError> ReadMethod(
 }  // namespace
 
 MetadataResult BuildMetadataIndex(const corpus::AbcFile& file,
-                                  const Header& header, MetadataBudget budget) {
+                                  const Header& header) {
   if (header.kind != AbcKind::kDynamic ||
       !std::holds_alternative<DynamicLayout>(header.layout) ||
       header.profile == ProfileId::kUnknown)
@@ -451,23 +441,13 @@ MetadataResult BuildMetadataIndex(const corpus::AbcFile& file,
   const DynamicLayout layout = std::get<DynamicLayout>(header.layout);
   if (!ValidTable(layout.classes, header.file_size))
     return MetadataError::kIndexRange;
-  std::size_t spent = 0;
   auto region_result =
-      ReadRegions(file, header, layout.index_regions, &spent, budget.bytes);
+      ReadRegions(file, header, layout.index_regions);
   if (std::holds_alternative<MetadataError>(region_result))
     return std::get<MetadataError>(region_result);
   const auto& regions = std::get<std::vector<Region>>(region_result);
-  if (layout.classes.count > (budget.bytes - spent) / sizeof(RecordInfo))
-    return MetadataError::kResourceLimit;
-  const std::size_t record_bytes =
-      static_cast<std::size_t>(layout.classes.count) * sizeof(RecordInfo);
-  spent += record_bytes;
-  if (layout.classes.count > (budget.bytes - spent) / sizeof(std::uint32_t))
-    return MetadataError::kResourceLimit;
   std::vector<std::uint32_t> class_offsets;
   class_offsets.reserve(layout.classes.count);
-  spent +=
-      static_cast<std::size_t>(layout.classes.count) * sizeof(std::uint32_t);
   for (std::uint32_t i = 0; i < layout.classes.count; ++i) {
     const auto class_entry = TableEntry(file, header, layout.classes, i);
     if (std::holds_alternative<MetadataError>(class_entry))
@@ -491,7 +471,7 @@ MetadataResult BuildMetadataIndex(const corpus::AbcFile& file,
     record.first_method = index.methods.size();
     record.first_field = index.fields.size();
     auto descriptor =
-        ReadMetadataString(&cursor, &record.utf16_length, &spent, budget.bytes);
+        ReadMetadataString(&cursor, &record.utf16_length);
     if (std::holds_alternative<MetadataError>(descriptor))
       return std::get<MetadataError>(descriptor);
     record.descriptor = std::move(std::get<std::string>(descriptor));
@@ -517,14 +497,7 @@ MetadataResult BuildMetadataIndex(const corpus::AbcFile& file,
         if (old_capacity > std::numeric_limits<std::size_t>::max() / 2)
           return MetadataError::kResourceLimit;
         const auto requested = old_capacity == 0 ? 1 : old_capacity * 2;
-        // Admit both old and new allocations while growing the retained index.
-        if (requested > (budget.bytes - spent) / sizeof(FieldInfo))
-          return MetadataError::kResourceLimit;
         index.fields.reserve(requested);
-        if (index.fields.capacity() >
-            (budget.bytes - spent) / sizeof(FieldInfo))
-          return MetadataError::kResourceLimit;
-        spent += (index.fields.capacity() - old_capacity) * sizeof(FieldInfo);
       }
       FieldInfo info;
       if (const auto failure =
@@ -540,15 +513,9 @@ MetadataResult BuildMetadataIndex(const corpus::AbcFile& file,
             : old_capacity > std::numeric_limits<std::size_t>::max() / 2
                 ? std::numeric_limits<std::size_t>::max()
                 : old_capacity * 2;
-        const std::size_t added = new_capacity - old_capacity;
-        // Reallocation temporarily holds both buffers.
-        if (new_capacity > (budget.bytes - spent) / sizeof(MethodInfo))
-          return MetadataError::kResourceLimit;
         index.methods.reserve(new_capacity);
-        spent += added * sizeof(MethodInfo);
       }
-      auto parsed = ReadMethod(&cursor, header, file, regions, offset, &spent,
-                               budget.bytes);
+      auto parsed = ReadMethod(&cursor, header, file, regions, offset);
       if (std::holds_alternative<MetadataError>(parsed))
         return std::get<MetadataError>(parsed);
       index.methods.push_back(std::move(std::get<MethodInfo>(parsed)));

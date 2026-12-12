@@ -85,8 +85,7 @@ void CheckDeferredCarrier(const PhasedBody& phase) {
   original->operations[store->value].life = ValueLife::kLive;
   original->operations[store->value].write = assignment;
   original->definitions = OriginalDefinitions<ExprId>(tree.expressions.size());
-  TreeCheckBudget definitions_budget({});
-  original->definitions.Store(assignment, {OriginalSavedDefinition{ValueId{}, *store}, state, value}, definitions_budget);
+  original->definitions.Store(assignment, {OriginalSavedDefinition{ValueId{}, *store}, state, value});
   flow.original = std::move(original);
   CaptureCells request{tree.identity, tree.method, {}, graph.revision, graph.cfg_revision, {}, {}, {}, {}};
   request.deferred.push_back({carry->cell, *store});
@@ -103,9 +102,8 @@ void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> sel
       std::span(hash.prefix).first(hash.prefix_size), hash.size));
   // The optional single-method corpus diagnostic uses abc_structure's
   // separate index allowance. Every method still uses the standard grant.
-  constexpr abc::MetadataBudget kCorpusIndex{256 * 1024 * 1024};
   const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(
-      *file, header, selected ? kCorpusIndex : abc::MetadataBudget{}));
+      *file, header));
   bool covered = false;
   for (std::uint32_t i = 0; i < index.methods.size(); ++i) {
     const auto& method = index.methods[i];
@@ -120,11 +118,11 @@ void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> sel
     // These bodies need no inherited module facts; the entry-shaped owner
     // isolates working preparation from actual file/creation publication.
     const FunctionContext context(EntryTreeContext(MakeRouteInputIdentity(hash, header), {i}, method.offset, frame));
-    const auto default_route = PhasedBody::Build(context, body, {}, nullptr,
+    const auto default_route = PhasedBody::Build(context, body, nullptr,
         CapturedValues::kLanguage, ClosureWrites::kLanguage);
     const auto* refusal = std::get_if<PhasedFlowFailure>(&default_route);
     test::Check(refusal && refusal->renewal && refusal->renewal->kind == EnvironmentRenewalError::kSourceScope);
-    auto prepared = PhasedBody::Build(context, body, {}, nullptr,
+    auto prepared = PhasedBody::Build(context, body, nullptr,
         CapturedValues::kLanguage, ClosureWrites::kLanguage, {}, {}, {}, {}, nullptr, {},
         EnvironmentCarryMode::kTopologyOnly);
     if (!std::holds_alternative<PhasedBody>(prepared))
@@ -199,17 +197,12 @@ void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> sel
     EnvironmentRenewalEvidence unsealed(owner->flow, owner->ssa, owner->proof);
     test::Check(std::get<EnvironmentRenewalFailure>(VerifyRenewedEnvironmentFlow(unsealed, projection)).kind ==
         EnvironmentRenewalError::kSourceScope);
-    test::Check(compared < replay_work);
-    test::Check(std::get<EnvironmentRenewalFailure>(
-        VerifyRenewedEnvironmentFlow(*owner, projection, {64 * 1024 * 1024, compared - 1})).kind ==
-        EnvironmentRenewalError::kWorkLimit);
     ++projection.bindings.front().binding.slot.value;
     test::Check(std::get<EnvironmentRenewalFailure>(VerifyRenewedEnvironmentFlow(*owner, projection)).kind ==
         EnvironmentRenewalError::kSlotMap);
     --projection.bindings.front().binding.slot.value;
 
-    TreeCheckBudget early({});
-    VerifyRenewalTopologyInput(graph, early);
+    VerifyRenewalTopologyInput(graph);
 
     // A new owner assembled from the public raw facts has to replay them,
     // even when it shares the real flow and SSA objects with the sealed owner.
@@ -221,9 +214,8 @@ void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> sel
     test::Check(!changed.environment_renewal->CarriedTopology());
     test::Check(std::get<ValueEnvironmentError>(BuildPhasedValueEnvironments(changed)) ==
         ValueEnvironmentError::kState);
-    TreeCheckBudget copied({});
     try {
-      VerifyRenewalTopologyInput(changed, copied);
+      VerifyRenewalTopologyInput(changed);
       test::Check(false);
     } catch (TreeStructureError error) {
       test::Check(error == TreeStructureError::kOwnership);
@@ -231,9 +223,8 @@ void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> sel
 
     OriginalFlow original;
     original.environment_renewal = owner;
-    TreeCheckBudget publication({});
     try {
-      VerifyRenewalBindings(FunctionTree{}, original, publication);
+      VerifyRenewalBindings(FunctionTree{}, original);
       test::Check(false);
     } catch (TreeStructureError error) {
       test::Check(error == TreeStructureError::kOwnership);

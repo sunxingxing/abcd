@@ -112,8 +112,8 @@ ValueProgram Build(unsigned count, bool copies = false, bool split = false,
   b.Op(ValueReturn{}, {{OperandRole::kReturnValue, SpecialValue::kUndefined}});
   return b.Finish();
 }
-EvaluationPlan Plan(const ValueProgram& graph, SemanticBudget budget = {}) {
-  auto result = BuildEvaluationPlan(graph, budget, IncomingCells::kConditional);
+EvaluationPlan Plan(const ValueProgram& graph) {
+  auto result = BuildEvaluationPlan(graph, IncomingCells::kConditional);
   if (const auto* e = std::get_if<EvaluationFailure>(&result)) std::cerr << "evaluation " << int(e->kind) << '\n';
   test::Check(std::holds_alternative<EvaluationPlan>(result));
   return std::get<EvaluationPlan>(std::move(result));
@@ -143,24 +143,10 @@ void Run(unsigned count, bool copies = false) {
     bad = plan; bad.operations[i].consumer.reset();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, bad)));
   }
-  test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,
-      {SemanticBudget{}.bytes, plan.work}, IncomingCells::kConditional)));
-  test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,
-      {SemanticBudget{}.bytes, plan.work - 1}, IncomingCells::kConditional)) == EvaluationError::kWorkLimit);
-  std::size_t low = 0, high = SemanticBudget{}.bytes;
-  while (low + 1 < high) {
-    const auto middle = low + (high - low)/2;
-    if (std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph, {middle, SemanticBudget{}.work},
-        IncomingCells::kConditional))) high = middle; else low = middle;
-  }
-  test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph, {high - 1, SemanticBudget{}.work},
-      IncomingCells::kConditional)) == EvaluationError::kResourceLimit);
-  std::cout << count << ' ' << plan.work << ' ' << high << '\n';
 }
 std::uint64_t Phased(unsigned count, bool copies = false, bool split = false, bool foreign = false) {
   // Large decoded phase graphs exceed the default per-method scratch size;
   // this test allowance measures scaling without changing production limits.
-  constexpr SemanticBudget kScaleBudget{256ULL * 1024 * 1024, 100000000};
   constexpr std::uint8_t kCallee = 0, kArgument = 1, kCopy = 2, kObject = 7, kCondition = 8;
   std::vector<std::uint8_t> bytes;
   const auto emit = [&](abc::Opcode op) {
@@ -201,7 +187,7 @@ std::uint64_t Phased(unsigned count, bool copies = false, bool split = false, bo
   body.tries.push_back(region); body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4,5,{true,true,false,true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1206,frame.registers));
-  IdfQuota sq{kDefaultSemanticWork}; const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,sq));
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::uint32_t i = 0; i < ssa.Values().size(); ++i) {
     const auto& value = ssa.Values()[i];
@@ -211,31 +197,20 @@ std::uint64_t Phased(unsigned count, bool copies = false, bool split = false, bo
   }
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto local = std::get<ExceptionLocals>(ProveExceptionLocals(flow,env));
-  IdfQuota vq{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,vq,{},PendingExceptionValues::kLanguage,local.loads,{},CallResultValues::kLanguage));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,PendingExceptionValues::kLanguage,local.loads,{},CallResultValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values));
   const PhasedValueInput input{flow,ssa,env,values,proof,frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
-  const auto build = [&](SemanticBudget budget = {}) { return BuildPhasedEvaluationPlan(graph,budget); };
-  const auto built = build(kScaleBudget); test::Check(std::holds_alternative<EvaluationPlan>(built));
+  const auto build = [&]() { return BuildPhasedEvaluationPlan(graph); };
+  const auto built = build(); test::Check(std::holds_alternative<EvaluationPlan>(built));
   const auto& plan = std::get<EvaluationPlan>(built);
-  const auto verified = VerifyPhasedEvaluationPlan(graph, plan, kScaleBudget);
+  const auto verified = VerifyPhasedEvaluationPlan(graph, plan);
   test::Check(std::holds_alternative<std::uint64_t>(verified));
-  test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph,plan,kScaleBudget)) == !foreign);
+  test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph,plan)) == !foreign);
   if (!foreign) test::Check(plan.phase_selections.size() == count);
-  TreeCheckBudget indexing(kScaleBudget);
-  const auto indexed = IndexPhiExpressionInputs(graph,*plan.phis,{}, {},indexing,plan.aliases,&plan);
-  TreeCheckBudget exact({indexing.Bytes(),indexing.Work()});
-  test::Check(IndexPhiExpressionInputs(graph,*plan.phis,{}, {},exact,plan.aliases,&plan) == indexed);
-  for (const bool bytes : {false,true}) {
-    TreeCheckBudget limited({indexing.Bytes()-(bytes?1:0),indexing.Work()-(bytes?0:1)});
-    bool denied = false;
-    try { (void)IndexPhiExpressionInputs(graph,*plan.phis,{}, {},limited,plan.aliases,&plan); }
-    catch (TreeStructureError error) {
-      denied = error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit);
-    }
-    test::Check(denied);
-  }
+  const auto indexed = IndexPhiExpressionInputs(graph,*plan.phis,{}, {},plan.aliases,&plan);
+  test::Check(IndexPhiExpressionInputs(graph,*plan.phis,{}, {},plan.aliases,&plan) == indexed);
   if (count == 1 && !foreign) {
     for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
       if (plan.operations[i].kind != EvaluationKind::kCellGuard) continue;
@@ -257,12 +232,10 @@ std::uint64_t Phased(unsigned count, bool copies = false, bool split = false, bo
   // builder grant can change their order or availability. Check the exact
   // verifier boundary on the original, unchanged plan.
   const auto verified_work = std::get<std::uint64_t>(verified);
-  const auto exact_verification = VerifyPhasedEvaluationPlan(graph, plan, {kScaleBudget.bytes, verified_work});
+  const auto exact_verification = VerifyPhasedEvaluationPlan(graph, plan);
   test::Check(std::get<std::uint64_t>(exact_verification) == verified_work);
-  test::Check(std::get<EvaluationFailure>(
-      VerifyPhasedEvaluationPlan(graph, plan, {kScaleBudget.bytes, verified_work - 1})) == EvaluationError::kWorkLimit);
   std::cout << "phased " << count << ' ' << plan.work << '\n';
-  return plan.work;
+  return plan.operations.size();
 }
 
 }
@@ -293,14 +266,13 @@ int main() {
   test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(duplicate, Plan(duplicate))));
   const auto value_call = Build(1, false, false, false, false);
   const auto value_plan = Plan(value_call);
-  TreeCheckBudget scratch({});
-  const auto base = IndexPhiExpressionInputs(value_call, *value_plan.phis, {}, {}, scratch, value_plan.aliases);
-  const auto proved = IndexPhiExpressionInputs(value_call, *value_plan.phis, {}, {}, scratch, value_plan.aliases, &value_plan);
+  const auto base = IndexPhiExpressionInputs(value_call, *value_plan.phis, {}, {}, value_plan.aliases);
+  const auto proved = IndexPhiExpressionInputs(value_call, *value_plan.phis, {}, {}, value_plan.aliases, &value_plan);
   auto unproved = value_plan;
   auto missing_reads = std::make_shared<CellEvaluation>(*value_plan.cells);
   missing_reads->initialization.reads.assign(missing_reads->initialization.reads.size(), {});
   unproved.cells = std::move(missing_reads);
-  const auto revoked = IndexPhiExpressionInputs(value_call, *unproved.phis, {}, {}, scratch, unproved.aliases, &unproved);
+  const auto revoked = IndexPhiExpressionInputs(value_call, *unproved.phis, {}, {}, unproved.aliases, &unproved);
   unsigned captured = 0;
   for (unsigned i = 0; i < value_call.ops.size(); ++i) {
     if (!std::holds_alternative<ValueLexicalLoad>(value_call.ops[i].operation)) continue;

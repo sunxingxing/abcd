@@ -26,11 +26,11 @@ std::uint32_t CycleCount(const EvaluationPlan& evaluation, std::size_t bundle,
 }
 std::variant<BindingPlan, BindingError> BuildBindings(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    std::uint32_t parameter_count, analysis::SemanticBudget budget, EvaluationFlow flow, ParameterForm parameter_form,
+    std::uint32_t parameter_count, EvaluationFlow flow, ParameterForm parameter_form,
     const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration, const ForOfExitCopies* iterator_exits) {
   using namespace analysis;
   using Error = BindingError;
-  const auto verified = VerifyEvaluationForFlow(graph, evaluation, budget, flow, iteration);
+  const auto verified = VerifyEvaluationForFlow(graph, evaluation, flow, iteration);
   if (const auto* error = std::get_if<EvaluationFailure>(&verified)) {
     if (*error == EvaluationError::kResourceLimit) return Error::kResourceLimit;
     if (*error == EvaluationError::kWorkLimit) return Error::kWorkLimit;
@@ -43,21 +43,12 @@ std::variant<BindingPlan, BindingError> BuildBindings(
   }
   const bool invocation_rest = parameter_form == ParameterForm::kInvocationRest;
   const std::uint32_t source_parameters = invocation_rest ? 1U : parameter_count;
-  auto work = budget.work - std::get<std::uint64_t>(verified);
-  auto bytes = budget.bytes;
-  const auto admit = [&](std::size_t count, std::size_t width) {
-    if (count > bytes / width) return false;
-    bytes -= count * width;
-    return true;
-  };
   // Upper bound one snapshot per operation plus independent phi and cycle
   // locations. Never coalesce these into mutable source parameters/cells.
   constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
   std::size_t phi_count = 0, cycle_count = 0, catch_count = 0, update_count = 0;
   bool needs_self = false;
   for (const auto& op : graph.ops) {
-    if (work == 0) return Error::kWorkLimit;
-    --work;
     if (invocation_rest && op.life == ValueLife::kLive &&
         (std::holds_alternative<ValueRestArguments>(op.operation) ||
          std::holds_alternative<ValueArgumentSnapshot>(op.operation))) return Error::kParameter;
@@ -69,8 +60,6 @@ std::variant<BindingPlan, BindingError> BuildBindings(
   const auto slot_count = evaluation.exceptions ? evaluation.exceptions->slots.size() : 0;
   std::optional<ValueId> callable_entry;
   for (std::size_t i = 0; i < graph.values.size(); ++i) {
-    if (work == 0) return Error::kWorkLimit;
-    --work;
     const auto& value = graph.values[i];
     phi_count += value.life == ValueLife::kLive && std::holds_alternative<PhiDefinition>(value.origin);
     catch_count += value.life == ValueLife::kLive && std::holds_alternative<CatchDefinition>(value.origin);
@@ -83,8 +72,6 @@ std::variant<BindingPlan, BindingError> BuildBindings(
     // Constructor protocol uses supply the VM invocation identity without a
     // source read. They must not create a self binding for native super().
     for (auto index = value.first_use; index; index = graph.uses[index->value].next) {
-      if (!work) return Error::kWorkLimit;
-      --work;
       const auto& use = graph.uses[index->value];
       if (use.life != ValueLife::kLive || IsIdentityPhiInput(evaluation, use)) continue;
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
@@ -102,8 +89,6 @@ std::variant<BindingPlan, BindingError> BuildBindings(
   }
   const std::size_t self_count = needs_self ? 1 : 0;
   if (evaluation.phis) for (std::size_t i = 0; i < evaluation.phis->bundles.size(); ++i) {
-    if (work == 0) return Error::kWorkLimit;
-    --work;
     const auto count = CycleCount(evaluation, i, iterator_exits);
     if (count > kMaxId - cycle_count) return Error::kResourceLimit;
     cycle_count += count;
@@ -116,17 +101,9 @@ std::variant<BindingPlan, BindingError> BuildBindings(
   const auto bundles = evaluation.phis ? evaluation.phis->bundles.size() : 0;
   if (bundles > kMaxId || cell_count > kMaxId - fixed_symbols ||
       graph.ops.size() > kMaxId - fixed_symbols - cell_count ||
-      graph.values.size() > kMaxId ||
-      !admit(1, sizeof(BindingPlan)) ||
-      !admit(graph.values.size(), sizeof(ValueBinding)) ||
-      !admit(bundles, sizeof(std::optional<SymbolId>)) ||
-      !admit(cell_count, sizeof(SymbolId)) ||
-      !admit(slot_count, sizeof(SymbolId)) ||
-      !admit(update_count ? graph.ops.size() : 0, sizeof(std::optional<SymbolId>)) ||
-      !admit(graph.ops.size() + fixed_symbols + cell_count, sizeof(BindingSource)))
-    return Error::kResourceLimit;
+      graph.values.size() > kMaxId) return Error::kResourceLimit;
   try {
-    auto parameter_result = BuildParameterPlan(graph, parameter_count, {bytes, work});
+    auto parameter_result = BuildParameterPlan(graph, parameter_count);
     auto* parameters = std::get_if<ParameterPlan>(&parameter_result);
     if (!parameters) {
       switch (std::get<ParameterPlanError>(parameter_result)) {
@@ -137,8 +114,6 @@ std::variant<BindingPlan, BindingError> BuildBindings(
       }
       return Error::kParameter;
     }
-    bytes -= parameters->allocated_bytes;
-    work -= parameters->work;
     BindingPlan plan;
     plan.flow = flow;
     plan.revision = graph.revision;
@@ -153,17 +128,8 @@ std::variant<BindingPlan, BindingError> BuildBindings(
     plan.cells.resize(cell_count);
     plan.catch_slots.resize(slot_count);
     if (update_count) plan.updates.resize(graph.ops.size());
-    if (!admit(plan.values.capacity() - graph.values.size(), sizeof(ValueBinding)) ||
-        !admit(plan.cycle_bases.capacity() - bundles, sizeof(std::optional<SymbolId>)) ||
-        !admit(plan.cells.capacity() - cell_count, sizeof(SymbolId)) ||
-        !admit(plan.catch_slots.capacity() - slot_count, sizeof(SymbolId)) ||
-        !admit(plan.updates.capacity() - plan.updates.size(), sizeof(std::optional<SymbolId>)) ||
-        !admit(plan.symbols.capacity() - symbol_limit, sizeof(BindingSource)))
-      return Error::kResourceLimit;
     if (invocation_rest) plan.symbols.emplace_back(InvocationRestBinding{});
     else for (std::uint32_t i = 0; i < parameter_count; ++i) {
-      if (work == 0) return Error::kWorkLimit;
-      --work;
       plan.symbols.emplace_back(ParameterBinding{i});
       if (const auto entry = plan.parameters.formals[i].entry)
         plan.values[entry->value] = SymbolId{i};
@@ -177,8 +143,6 @@ std::variant<BindingPlan, BindingError> BuildBindings(
       plan.symbols.emplace_back(HoleTokenBinding{});
     }
     for (std::size_t i = 0; i < graph.values.size(); ++i) {
-      if (work == 0) return Error::kWorkLimit;
-      --work;
       const auto& value = graph.values[i];
       if (value.life == ValueLife::kRemoved) continue;
       if (iteration && evaluation.for_of) {
@@ -213,8 +177,6 @@ std::variant<BindingPlan, BindingError> BuildBindings(
               plan.parameters.formals[parameter->index].entry !=
                   ValueId{static_cast<std::uint32_t>(i)}) return Error::kParameter;
           if (invocation_rest) for (auto use = value.first_use; use; use = graph.uses[use->value].next) {
-            if (!work) return Error::kWorkLimit;
-            --work;
             if (graph.uses[use->value].life != ValueLife::kLive) continue;
             const auto* owner = std::get_if<OpId>(&graph.uses[use->value].owner);
             if (!owner || (evaluation.operations[owner->value].kind != EvaluationKind::kElidedPure &&
@@ -235,8 +197,6 @@ std::variant<BindingPlan, BindingError> BuildBindings(
           // Alias verification never roots an alias at an unsupported entry.
           // A retained read cannot be relabeled as an undefined local.
           for (auto use = value.first_use; use; use = graph.uses[use->value].next) {
-            if (!work) return Error::kWorkLimit;
-            --work;
             const auto* owner = std::get_if<OpId>(&graph.uses[use->value].owner);
             if (!owner || (evaluation.operations[owner->value].kind != EvaluationKind::kElidedPure &&
                            evaluation.operations[owner->value].kind != EvaluationKind::kAlias))
@@ -300,13 +260,9 @@ std::variant<BindingPlan, BindingError> BuildBindings(
     }
     // Roots already own the binding; aliases add neither storage nor writes.
     for (std::size_t i = 0; i < evaluation.aliases.size(); ++i) {
-      if (!work) return Error::kWorkLimit;
-      --work;
       plan.values[i] = plan.values[evaluation.aliases[i].value];
     }
     if (update_count) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      if (!work) return Error::kWorkLimit;
-      --work;
       const auto& op = graph.ops[i];
       if (!NumericScratch(graph, evaluation, OpId{static_cast<std::uint32_t>(i)})) continue;
       // The producer's private result is unavailable until its Commit. Its
@@ -328,39 +284,27 @@ std::variant<BindingPlan, BindingError> BuildBindings(
     }
     // `i++`'s new value is the scratch its ToNumeric's `$u++` leaves behind.
     if (update_count) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      if (!work) return Error::kWorkLimit;
-      --work;
       if (evaluation.operations[i].kind != EvaluationKind::kPostfixUpdate) continue;
       const auto source = PostfixSource(graph, evaluation, OpId{static_cast<std::uint32_t>(i)});
       if (!source || !plan.updates[source->value]) return Error::kEvaluation;
       plan.values[graph.ops[i].result->value] = *plan.updates[source->value];
     }
     for (std::size_t i = 0; i < bundles; ++i) {
-      if (work == 0) return Error::kWorkLimit;
-      --work;
       const auto count = CycleCount(evaluation, i, iterator_exits);
       if (count != 0) plan.cycle_bases[i] = SymbolId{static_cast<std::uint32_t>(plan.symbols.size())};
       for (std::uint32_t temporary = 0; temporary < count; ++temporary) {
-        if (work == 0) return Error::kWorkLimit;
-        --work;
         plan.symbols.emplace_back(CycleBinding{static_cast<std::uint32_t>(i), CopyTempId{temporary}});
       }
     }
     for (std::size_t i = 0; i < cell_count; ++i) {
-      if (work == 0) return Error::kWorkLimit;
-      --work;
       plan.cells[i] = SymbolId{static_cast<std::uint32_t>(plan.symbols.size())};
       plan.symbols.emplace_back(CellBinding{CellId{static_cast<std::uint32_t>(i)}});
     }
     for (std::size_t i = 0; i < slot_count; ++i) {
-      if (work == 0) return Error::kWorkLimit;
-      --work;
       if (iterator_exits && iterator_exits->Private(CatchSlotId{static_cast<std::uint32_t>(i)})) continue;
       plan.catch_slots[i] = SymbolId{static_cast<std::uint32_t>(plan.symbols.size())};
       plan.symbols.emplace_back(CatchSlotBinding{CatchSlotId{static_cast<std::uint32_t>(i)}});
     }
-    plan.allocated_bytes = budget.bytes - bytes;
-    plan.work = budget.work - work;
     return plan;
   } catch (const std::bad_alloc&) {
     return Error::kResourceLimit;
@@ -371,13 +315,13 @@ std::variant<BindingPlan, BindingError> BuildBindings(
 }  // namespace
 std::variant<BindingPlan, BindingError> BuildBindingPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    std::uint32_t parameter_count, analysis::SemanticBudget budget, ParameterForm parameters, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration) {
-  return BuildBindings(graph, evaluation, parameter_count, budget, EvaluationFlow::kNormal, parameters, enumeration, iteration, nullptr);
+    std::uint32_t parameter_count, ParameterForm parameters, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration) {
+  return BuildBindings(graph, evaluation, parameter_count, EvaluationFlow::kNormal, parameters, enumeration, iteration, nullptr);
 }
 std::variant<BindingPlan, BindingError> BuildPhasedBindingPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    std::uint32_t parameter_count, analysis::SemanticBudget budget, ParameterForm parameters, const ForInEmissionView* enumeration,
+    std::uint32_t parameter_count, ParameterForm parameters, const ForInEmissionView* enumeration,
     const ForOfEvaluationInput* iteration, const ForOfExitCopies* iterator_exits) {
-  return BuildBindings(graph, evaluation, parameter_count, budget, EvaluationFlow::kPhased, parameters, enumeration, iteration, iterator_exits);
+  return BuildBindings(graph, evaluation, parameter_count, EvaluationFlow::kPhased, parameters, enumeration, iteration, iterator_exits);
 }
 }  // namespace abcd::source

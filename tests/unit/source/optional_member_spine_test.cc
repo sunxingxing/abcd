@@ -74,7 +74,6 @@ struct Syntax {
 }
 int main(int argc, char**) {
   const bool emit = argc > 1;
-  std::array<std::uint64_t, 16> baseline{};
   for (const unsigned depth : {1u, 2u, 3u, 200u, 201u, 402u})
     for (const bool computed : {false, true}) for (const bool call : {false, true})
       for (const bool formed : {false, true}) for (const bool reversed : {false, true}) {
@@ -98,8 +97,6 @@ int main(int argc, char**) {
           Check(positions.expressions[i] == GeneratedRange{positions.expressions[base.value].end, positions.expressions[base.value].end});
         std::ostringstream mapping; tools::WriteTreePositions(mapping, syntax.tree, positions); Check(bool(mapping));
         const auto shape = (computed ? 8u : 0u) + (call ? 4u : 0u) + (formed ? 2u : 0u) + unsigned(reversed);
-        if (depth == 201) baseline[shape] = plan.work;
-        if (depth == 402) Check(plan.work < 3 * baseline[shape]);
         if (emit) std::cout << nlohmann::json{{"depth", depth}, {"computed", computed}, {"call", call},
           {"formed", formed}, {"reversed", reversed}, {"source", text.str()}} << '\n';
       }

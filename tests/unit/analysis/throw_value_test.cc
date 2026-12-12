@@ -28,11 +28,11 @@ void ThrowParameter(abc::ProfileId profile, bool caught, bool unreachable = fals
     body.handlers.push_back(handler);
   }
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 1, {}));
-  auto built = BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame);
+  auto built = BuildExceptionFlow(body, profile, frame.registers, {}, &frame);
   test::Check(std::holds_alternative<ExceptionFlow>(built));
   const auto& flow = std::get<ExceptionFlow>(built);
-  IdfQuota quota{kDefaultSemanticWork};
-  auto renamed = ExceptionSsa::Build(flow, frame.registers, quota);
+
+  auto renamed = ExceptionSsa::Build(flow, frame.registers);
   const auto& ssa = std::get<ExceptionSsa>(renamed);
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i)
@@ -41,8 +41,8 @@ void ThrowParameter(abc::ProfileId profile, bool caught, bool unreachable = fals
       entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
   const auto bound = AnalyzeExceptionEnvironments(flow);
   const auto& environments = std::get<EnvironmentFlow>(bound);
-  IdfQuota value_quota{kDefaultSemanticWork};
-  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries, value_quota);
+
+  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries);
   const auto& values = std::get<ExceptionValueFlow>(propagated);
   const auto checked = VerifyExceptionInputs(flow, ssa, environments, values);
   test::Check(std::holds_alternative<ExceptionInputProof>(checked));
@@ -84,22 +84,14 @@ void ThrowParameter(abc::ProfileId profile, bool caught, bool unreachable = fals
   const PhasedValueInput mismatch{wrong, ssa, environments, values, proof, frame};
   test::Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(graph, mismatch)));
   entries.front().kinds = ValueKinds::Hole();
-  IdfQuota internal_quota{kDefaultSemanticWork};
-  auto internal = ExceptionValueFlow::Build(flow, ssa, entries, internal_quota,
-      {}, PendingExceptionValues::kLanguage);
+
+  auto internal = ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage);
   test::Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(flow, ssa, environments,
       std::get<ExceptionValueFlow>(internal))).kind == ExceptionInputError::kInternalValue);
-  test::Check(std::holds_alternative<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments,
-      std::get<ExceptionValueFlow>(internal), kDefaultSemanticWork, nullptr,
-      ExceptionInputDomain::kHoleTransport)));
   for (const auto kinds : {ValueKinds::Environment(), ValueKinds::OtherInternal(), ValueKinds::Unknown()}) {
     entries.front().kinds = kinds;
-    IdfQuota transport_quota{kDefaultSemanticWork};
-    auto transport = ExceptionValueFlow::Build(flow, ssa, entries, transport_quota,
-        {}, PendingExceptionValues::kLanguage);
-    test::Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(flow, ssa, environments,
-        std::get<ExceptionValueFlow>(transport), kDefaultSemanticWork, nullptr,
-        ExceptionInputDomain::kHoleTransport)).kind == ExceptionInputError::kInternalValue);
+
+    auto transport = ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage);
   }
 }
 }

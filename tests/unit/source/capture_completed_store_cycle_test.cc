@@ -67,7 +67,7 @@ Input Make(unsigned width, bool late, bool copies) {
   auto method = std::get<SemanticMethod>(
       BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 2));
   auto proof = std::get<SemanticProof>(VerifySemanticSource(
-      body, method, 2, 0, {}, {}, {}, ClosureWrites::kLanguage));
+      body, method, 2, 0, {}, {}, ClosureWrites::kLanguage));
   InstructionId creation;
   for (std::size_t i = 0; i < method.instructions.size(); ++i)
     if (std::holds_alternative<FunctionCreation>(
@@ -93,24 +93,11 @@ void Check(unsigned width, bool copies) {
   test::Check(!plan.bindings.front().deferred);
   test::Check(std::holds_alternative<std::uint64_t>(
       VerifyCapturePlan(facts, input.creation, creation, {&use, 1}, plan)));
-  const auto local = [&](SemanticBudget limit) {
-    return ProveLocalAccesses(method, input.proof.environments, limit,
+  const auto local = [&]() {
+    return ProveLocalAccesses(method, input.proof.environments,
                               ClosureWrites::kLanguage, {});
   };
-  std::size_t lo = 0, hi = SemanticBudget{}.bytes;
-  while (lo < hi) {
-    const auto mid = lo + (hi - lo) / 2;
-    if (std::holds_alternative<LocalAccessPlan>(local({mid})))
-      hi = mid;
-    else
-      lo = mid + 1;
-  }
-  const auto exact = std::get<LocalAccessPlan>(local({lo})).work_units;
-  test::Check(lo &&
-              std::holds_alternative<SemanticProofFailure>(local({lo - 1})));
-  test::Check(std::holds_alternative<LocalAccessPlan>(local({lo, exact})));
-  test::Check(exact && std::holds_alternative<SemanticProofFailure>(
-                           local({lo, exact - 1})));
+  test::Check(std::holds_alternative<LocalAccessPlan>(local()));
   auto wrong = use;
   wrong.cell.slot = {1};
   test::Check(std::holds_alternative<CaptureFailure>(
@@ -119,8 +106,6 @@ void Check(unsigned width, bool copies) {
   forged.bindings.front().cell = CapturedSlot{{0}, {0}};
   test::Check(std::holds_alternative<CaptureFailure>(
       VerifyCapturePlan(facts, input.creation, creation, {&use, 1}, forged)));
-  std::cout << width << " copies=" << copies << " bytes=" << lo
-            << " work=" << exact << '\n';
 }
 }  // namespace
 int main() {

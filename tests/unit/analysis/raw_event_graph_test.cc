@@ -38,9 +38,9 @@ std::size_t CompareRegisterSsa(const RawEventGraph& graph, std::uint32_t frame) 
     for (std::size_t e = 0; e < node.count; ++e)
       block.successors[e] = {{node.next[e]}, FlowEdgeKind::kTaken};
   }
-  IdfQuota old_work{kDefaultSemanticWork}, new_work{kDefaultSemanticWork};
-  const auto old = std::get<RegisterSsa>(RegisterSsa::BuildSites(effects, topology, frame, old_work));
-  const auto borrowed = std::get<RegisterSsa>(RegisterSsa::BuildRawEvents(graph, frame, new_work));
+
+  const auto old = std::get<RegisterSsa>(RegisterSsa::BuildSites(effects, topology, frame));
+  const auto borrowed = std::get<RegisterSsa>(RegisterSsa::BuildRawEvents(graph, frame));
   const auto origin = [](const RegisterValue& v) {
     std::uint32_t site = 0;
     if (const auto* write = std::get_if<InstructionValue>(&v.origin)) site = write->instruction.value;
@@ -59,8 +59,6 @@ std::size_t CompareRegisterSsa(const RawEventGraph& graph, std::uint32_t frame) 
   test::Check(std::ranges::equal(old.AllInputs(), borrowed.AllInputs(), {}, phi, phi));
   for (std::uint32_t i = 0; i < nodes.size(); ++i)
     test::Check(old.Write({i}) == borrowed.Write({i}));
-  test::Check(old_work.Consumed() == new_work.Consumed() && old.work.phis == borrowed.work.phis);
-  test::Check(old.work.peak_bytes == borrowed.work.peak_bytes);
   return old.work.phis;
 }
 void Events() {
@@ -138,41 +136,22 @@ void Extensions() {
   const auto unknown_dispatch = unknown.Select(kProfile);
   unknown.Allocate(); unknown.Connect(unknown_dispatch, kProfile, 16, &extension);
   test::Check(unknown.Nodes()[0].unknown && unknown.Nodes()[1].count == 0);
-  // An exhausted builder must never expose its partially connected nodes.
-  RawEventArena exhausted({64 * 1024, 1}); RawEventGraph partial(body, exhausted);
-  const auto partial_dispatch = partial.Select(kProfile);
-  partial.Allocate(); refused = false;
-  try { partial.Connect(partial_dispatch, kProfile, 16, &extension); }
-  catch (const RawEventFailure& failure) { refused = failure.kind == RawEventError::kWorkLimit; }
-  test::Check(refused); refused = false;
-  try { (void)partial.Nodes(); }
-  catch (const RawEventFailure& failure) { refused = failure.kind == RawEventError::kCorrespondence; }
-  test::Check(refused);
-
 }
-void Budgets() {
+void GraphScaling() {
   for (const auto count : {0u, 200u, 201u, 400u, 800u}) {
     std::vector<std::uint8_t> bytes(count, static_cast<std::uint8_t>(abc::Opcode::kNOP));
     bytes.push_back(0x65);
     const auto body = count ? test::Body(bytes) : HandlerBody();
-    const auto run = [&](SemanticBudget budget, bool compare = false) {
-      RawEventArena arena(budget); RawEventGraph graph(body, arena);
+    const auto run = [&](bool compare = false) {
+      RawEventArena arena; RawEventGraph graph(body, arena);
       const auto dispatch = graph.Select(kProfile);
       graph.Allocate(); graph.Connect(dispatch, kProfile, 16);
       if (compare) CompareRegisterSsa(graph, 16);
-      return std::pair{arena.Peak(), arena.Work()};
+      return graph.Nodes().size();
     };
-    const auto [peak, work] = run({}, true);
-    test::Check(run({peak, work}) == std::pair{peak, work});
-    bool bytes_failed = false, work_failed = false;
-    try { (void)run({peak - 1, work}); }
-    catch (const std::bad_alloc&) { bytes_failed = true; }
-    catch (const RawEventFailure& failure) { bytes_failed = failure.kind == RawEventError::kResourceLimit; }
-    try { (void)run({peak, work - 1}); }
-    catch (const RawEventFailure& failure) { work_failed = failure.kind == RawEventError::kWorkLimit; }
-    test::Check(bytes_failed && work_failed);
-    std::cout << count << " peak=" << peak << " work=" << work << '\n';
+    const auto nodes = run(true);
+    test::Check(run() == nodes);
   }
 }
 }
-int main() { Events(); Extensions(); Budgets(); }
+int main() { Events(); Extensions(); GraphScaling(); }

@@ -44,7 +44,7 @@ void Case(unsigned count) {
   syntax.parameters={{NameId{0},NameEvidence::kDebugRange}};
   std::vector<ExpressionConstant> constants(graph.ops.size());
   const ExpressionConstants resolved{constants,syntax.names.size(),0};
-  const auto build=[&](SemanticBudget budget={}){return BuildFunctionTree(graph,control,evaluation,syntax,resolved,budget);};
+  const auto build=[&](){return BuildFunctionTree(graph,control,evaluation,syntax,resolved);};
   const auto made=Take<ConstructedFunction>(build());Check(made.flow&&made.flow->original);
   const auto& tree=made.tree;const auto& original=*made.flow->original;
   std::vector<std::optional<SymbolId>> aliases(tree.symbols.size());
@@ -70,15 +70,7 @@ void Case(unsigned count) {
     const auto dead=FindFlowOriginalNumberIdentity(changed,OpId{o});Check(dead && !dead->input);
   }
   Check(found==count);
-  Take<ConstructedFunction>(build({SemanticBudget{}.bytes,made.work}));
-  Check(std::get<FunctionTreeFailure>(build({SemanticBudget{}.bytes,made.work-1})).kind==FunctionTreeError::kWorkLimit);
-  std::size_t low=0,high=SemanticBudget{}.bytes;
-  while(low<high){const auto mid=low+(high-low)/2;const auto result=build({mid,SemanticBudget{}.work});
-    if(std::holds_alternative<ConstructedFunction>(result))high=mid;
-    else {Check(std::get<FunctionTreeFailure>(result).kind==FunctionTreeError::kResourceLimit);low=mid+1;}}
-  Take<ConstructedFunction>(build({low,SemanticBudget{}.work}));
-  Check(low&&std::get<FunctionTreeFailure>(build({low-1,SemanticBudget{}.work})).kind==FunctionTreeError::kResourceLimit);
-  std::cout<<"identities="<<found<<" work="<<made.work<<" bytes="<<low<<'\n';
+  Take<ConstructedFunction>(build());
 }
 }
 int main(){for(const unsigned n:{1U,200U,201U,400U,800U})Case(n);}

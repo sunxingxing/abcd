@@ -24,7 +24,6 @@ void RegisterSsa::Builder::Rename(const RegisterUses& uses,
   std::pmr::vector<std::size_t> phi_begin(tree.nodes.size() + 1, 0, &memory);
   std::size_t reachable = 0;
   for (std::size_t i = 0; i < tree.nodes.size(); ++i) {
-    Charge();
     if (tree.nodes[i].begin != 0) {
       preorder[tree.nodes[i].begin - 1] = {static_cast<std::uint32_t>(i)};
       ++reachable;
@@ -39,29 +38,23 @@ void RegisterSsa::Builder::Rename(const RegisterUses& uses,
     // Entry can be a loop header. Its initial invocation is a real Phi input,
     // independent of incoming backedges and their current versions.
     if (phi.block.value == 0) {
-      Charge();
       inputs.push_back({phi.value, MethodEntry{}, current[phi.binding.value]});
     }
   }
   for (std::size_t i = 1; i < phi_begin.size(); ++i) {
-    Charge();
     phi_begin[i] += phi_begin[i - 1];
   }
   const auto assign = [&](RegisterBindingId binding, SsaValueId value) {
-    Charge();
     undo.push_back({binding, current[binding.value]});
     current[binding.value] = value;
   };
   // Dominator subtree intervals replace recursive DFS. Undo only actual writes;
   // copying the full register map at every child would be quadratic.
   for (std::size_t order = 0; order < reachable; ++order) {
-    Charge();
     const auto id = preorder[order];
     const auto& node = tree.nodes[id.value];
     while (!frames.empty() && node.begin >= frames.back().end) {
-      Charge();
       while (undo.size() > frames.back().undo_begin) {
-        Charge();
         const auto restored = undo.back();
         current[restored.binding.value] = restored.previous;
         undo.pop_back();
@@ -76,7 +69,6 @@ void RegisterSsa::Builder::Rename(const RegisterUses& uses,
     for (std::size_t i = block.first;
          i < std::size_t(block.first) + block.count;
          ++i) {
-      Charge();
       ++instructions;
       const InstructionId instruction{static_cast<std::uint32_t>(i)};
       // Def/use indexing and renaming consume the identical immutable effects.
@@ -87,7 +79,6 @@ void RegisterSsa::Builder::Rename(const RegisterUses& uses,
           : semantics[i].effects.normal_registers;
       std::uint32_t ordinal = 0;
       const auto read = [&](ScalarSlot slot) {
-        Charge();
         const auto binding = *uses.Find(slot);
         reads.push_back({instruction, ordinal++, current[binding.value]});
       };
@@ -102,11 +93,9 @@ void RegisterSsa::Builder::Rename(const RegisterUses& uses,
       }
     }
     for (std::size_t edge = 0; edge < graph.Count(id.value); ++edge) {
-      Charge();
       const auto target = graph.Target(id.value, edge).value;
       for (auto i = phi_begin[target]; i < phi_begin[std::size_t(target) + 1];
            ++i) {
-        Charge();
         inputs.push_back({phis[i].value,
                           SsaEdge{id, static_cast<std::uint8_t>(edge)},
                           current[phis[i].binding.value]});
@@ -115,18 +104,15 @@ void RegisterSsa::Builder::Rename(const RegisterUses& uses,
   }
   std::sort(
       reads.begin(), reads.end(), [&](const SsaRead& a, const SsaRead& b) {
-        Charge();
         return a.instruction != b.instruction ? a.instruction < b.instruction
                                               : a.ordinal < b.ordinal;
       });
   std::sort(writes.begin(), writes.end(),
             [&](const SsaWrite& a, const SsaWrite& b) {
-              Charge();
               return a.instruction < b.instruction;
             });
   std::sort(inputs.begin(), inputs.end(),
             [&](const PhiInput& a, const PhiInput& b) {
-              Charge();
               if (a.phi != b.phi) return a.phi < b.phi;
               const auto* left = std::get_if<SsaEdge>(&a.edge);
               const auto* right = std::get_if<SsaEdge>(&b.edge);

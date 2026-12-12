@@ -40,10 +40,10 @@ struct ObjectRestPlan {
   return plan.object_rest && operation.value < plan.object_rest->placements.size() &&
       plan.object_rest->placements[operation.value] == ObjectRestPlacement::kTarget;
 }
-[[nodiscard]] ObjectRestPlan BuildObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,TreeCheckBudget&);
+[[nodiscard]] ObjectRestPlan BuildObjectRests(const analysis::ValueProgram&,const EvaluationPlan&);
 [[nodiscard]] bool MatchesObjectRestRead(const analysis::ValueProgram&, const EvaluationPlan&,
     analysis::OpId, analysis::ValueOperand source, analysis::ValueOperand key);
-[[nodiscard]] bool VerifyObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,const ObjectRestPlan&,TreeCheckBudget&);
-void PinObjectRests(const EvaluationPlan&,std::span<std::uint8_t>,TreeCheckBudget&);
+[[nodiscard]] bool VerifyObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,const ObjectRestPlan&);
+void PinObjectRests(const EvaluationPlan&,std::span<std::uint8_t>);
 }
 #endif

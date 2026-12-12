@@ -37,7 +37,7 @@ struct Fixture {
     auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
     graph = std::move(values.graph);
     control = std::get<ControlPlan>(BuildControlPlan(graph));
-    evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, {}, IncomingCells::kConditional));
+    evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kConditional));
     constants.resize(graph.ops.size());
     syntax.identity = identity; syntax.method = {300}; syntax.owner = kChild;
     syntax.callable = kind; syntax.strictness = Strictness::kStrict;
@@ -94,7 +94,7 @@ void Cells(std::uint8_t count, CallableKind kind) {
   const auto semantics=std::get<TreeSemantics>(VerifyTreeSemantics(fixture.graph,fixture.control,
       fixture.evaluation,tree,fixture.Constants()));
   const auto& original=*semantics.flow.original;test::Check(original.cells.has_value());
-  const auto recovered=std::get<SourceVariables>(PrepareSourceVariables(tree,{},&original));
+  const auto recovered=std::get<SourceVariables>(PrepareSourceVariables(tree,&original));
   const auto& p=recovered.bindings;
   LegacyFlowProjection projection{p.aliases,p.literals,p.replacements,p.omitted,p.evaluations,p.normal_stores,
       p.statements,{},p.storage,p.undefined_stores,p.declaration_values,p.declaration_completions};

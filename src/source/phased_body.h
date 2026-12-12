@@ -109,13 +109,11 @@ struct PhasedControlFailure {
   // the surrounding partial class. Never grants a body or new omission kind.
   std::optional<PhasedInputFailure> input_gap;
   std::optional<CompletionPortFailure> completion_ports_failure;
-  // Member admission consumes the method's recorded preparation grant when
-  // the control proof itself supplies the omission evidence.
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   // Present only for the file owner that can replay the same instructions
   // with the proved caller-only dispatch projected out of the working body.
-  std::optional<std::uint64_t> caller_cleanup_work;
+  bool retry_caller_cleanup = false;
   // A selective replay keeps the original TryIds. An empty selection keeps
   // the existing all-local-handlers caller replay.
   std::vector<analysis::TryId> caller_cleanup_regions;
@@ -148,8 +146,7 @@ class PhasedBody {
   ~PhasedBody();
   [[nodiscard]] static std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailure,
       PhasedModuleFailure, PhasedImportFailure, PhasedControlFailure, std::shared_ptr<PhasedParameterPrelude>> Build(
-      const FunctionContext& context, const abc::MethodBody& body,
-      analysis::SemanticBudget budget = {}, const PhasedModuleBinding* modules = nullptr,
+      const FunctionContext& context, const abc::MethodBody& body, const PhasedModuleBinding* modules = nullptr,
       analysis::CapturedValues captures = analysis::CapturedValues::kReject,
       analysis::ClosureWrites writes = analysis::ClosureWrites::kUnknown,
       std::span<const analysis::AwaitSite> awaits = {},
@@ -172,9 +169,9 @@ class PhasedBody {
   // One certified placement transition before family publication. Raw owned
   // analyses stay immutable; every subsequent view selects the same retry.
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
-      const abc::MethodBody&, const TreeCensusFailure&, analysis::SemanticBudget);
+      const abc::MethodBody&, const TreeCensusFailure&);
   std::variant<std::uint64_t, ExceptionControlError> RetryLexicalScope(
-      const abc::MethodBody&, LexicalScopeDemand, analysis::SemanticBudget);
+      const abc::MethodBody&, LexicalScopeDemand);
   const analysis::ValueProgram& Graph() const;
   std::span<const ConstructorReturnPort> ConstructorReturns() const;
   std::shared_ptr<const ConditionalFrameBinding> ConditionalBindingJoin() const;
@@ -199,7 +196,6 @@ class PhasedBody {
   ExceptionTreeInput TreeInput(const abc::MethodBody& body) const;
   PhasedParameterSource ParameterSource() const;
   std::size_t AllocatedBytes() const;
-  std::uint64_t Work() const;
  private:
   friend class PhasedParameterPrelude;
   friend class FilePhasedFunction;

@@ -113,8 +113,6 @@ int main() {
     for (auto kind : {EvaluationError::kResourceLimit, EvaluationError::kWorkLimit}) {
       f.kind = kind;
       const auto r = FamilyRouteFailure(f);
-      Check(r.failure_class == (kind == EvaluationError::kResourceLimit ?
-          RouteFailureClass::kMemoryLimit : RouteFailureClass::kWorkLimit));
       RoundTrip(r);
     }
   }
@@ -163,8 +161,6 @@ int main() {
     forged["decision_prefix"] = "prefix"; Check(!ParseTreeFailure(forged));
     for (auto kind : {FunctionTreeError::kResourceLimit, FunctionTreeError::kWorkLimit}) {
       f.kind = kind;
-      Check(FamilyRouteFailure(f).failure_class == (kind == FunctionTreeError::kResourceLimit ?
-          RouteFailureClass::kMemoryLimit : RouteFailureClass::kWorkLimit));
     }
   }
   for(auto reason:{DeferredCellError::kExternalRoot,DeferredCellError::kPhasedParent,DeferredCellError::kPlacement,DeferredCellError::kBinding}) {
@@ -188,7 +184,6 @@ int main() {
     RoundTrip(FamilyRouteFailure(f));
     for(auto kind:{EvaluationError::kResourceLimit,EvaluationError::kWorkLimit}) {
       f.kind=kind;const auto route=FamilyRouteFailure(f);
-      Check(route.failure_class==(kind==EvaluationError::kResourceLimit?RouteFailureClass::kMemoryLimit:RouteFailureClass::kWorkLimit));
       Check(route.causes.count==2);RoundTrip(route);
     }
   }
@@ -240,15 +235,11 @@ int main() {
         cause==ControlError::kWorkLimit?FunctionTreeError::kWorkLimit:FunctionTreeError::kControl}; f.cause=cause;
     auto route=FamilyRouteFailure(f);
     Check(route.causes.count==2);
-    Check(route.failure_class==(cause==ControlError::kResourceLimit?RouteFailureClass::kMemoryLimit:
-        cause==ControlError::kWorkLimit?RouteFailureClass::kWorkLimit:RouteFailureClass::kUnproved));
   }
   for(auto cause:{ExceptionControlError::kResourceLimit,ExceptionControlError::kWorkLimit}) {
     FunctionTreeFailure f{cause==ExceptionControlError::kResourceLimit?FunctionTreeError::kResourceLimit:FunctionTreeError::kWorkLimit};f.cause=cause;
-    Check(FamilyRouteFailure(f).failure_class==(cause==ExceptionControlError::kResourceLimit?RouteFailureClass::kMemoryLimit:RouteFailureClass::kWorkLimit));
   }
   FunctionTreeFailure completion{FunctionTreeError::kWorkLimit};completion.cause=CompletionError::kWorkLimit;
-  Check(FamilyRouteFailure(completion).failure_class==RouteFailureClass::kWorkLimit);
   FunctionTreeFailure flow{FunctionTreeError::kSemantics};
   flow.cause=TreeSemanticFailure{TreeSemanticError::kFlow,TreeFlowError::kPlacement};
   Check(FamilyRouteFailure(flow).causes.count==3);
@@ -278,8 +269,6 @@ int main() {
     f.evaluation.location.pc = abc::CodeOffset{0}; f.evaluation.location.working_pc = abc::CodeOffset{9};
     const auto projected = FamilyRouteFailure(f);
     Check(projected.causes.count == 3);
-    Check(projected.failure_class == (kind == ForInError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
-        kind == ForInError::kWorkLimit ? RouteFailureClass::kWorkLimit : RouteFailureClass::kUnproved));
     RoundTrip(projected);
   }
   // The initializer's leaf owner must override the stale enclosing method.

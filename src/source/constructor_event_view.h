@@ -47,9 +47,9 @@ enum class ConstructorEventError : std::uint8_t {
 // O(I+U), using one functional-parent index; never a subtree scan per nested
 // literal.
 [[nodiscard]] ConstructorEventView BuildConstructorEventView(
-    const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
+    const analysis::ValueProgram&, const EvaluationPlan&);
 void VerifyConstructorEventView(const analysis::ValueProgram&,
                                 const EvaluationPlan&,
-                                const ConstructorEventView&, TreeCheckBudget&);
+                                const ConstructorEventView&);
 }  // namespace abcd::source
 #endif

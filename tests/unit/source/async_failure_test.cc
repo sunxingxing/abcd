@@ -34,8 +34,8 @@ abc::MethodBody Body(unsigned n=0) {
   return WithPrelude(std::vector<std::uint8_t>(n, static_cast<std::uint8_t>(abc::Opcode::kNOP)));
 }
 const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,1,{}));
-AsyncCompletion Run(const abc::MethodBody& body,std::size_t bytes=SemanticBudget{}.bytes) {
-  return ProveAsyncCompletion(body,frame,bytes,nullptr,nullptr,abc::ProfileId::kDynamic1206,ResourceFailureScope::kExcluded);
+AsyncCompletion Run(const abc::MethodBody& body) {
+  return ProveAsyncCompletion(body,frame,nullptr,nullptr,abc::ProfileId::kDynamic1206,ResourceFailureScope::kExcluded);
 }
 
 void ShortThrowCompletions() {
@@ -59,7 +59,7 @@ void ShortThrowCompletions() {
       body.handlers = {{{}, {handler}, static_cast<std::uint32_t>(code.size()) - handler}};
 
       std::vector<abc::CodeOffset> origins;
-      const auto result = ProveAsyncCompletion(body, frame, SemanticBudget{}.bytes, &origins, nullptr,
+      const auto result = ProveAsyncCompletion(body, frame, &origins, nullptr,
           abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded);
       const auto* normalized = std::get_if<abc::MethodBody>(&result);
       test::Check(normalized && normalized->tries.empty() && normalized->handlers.empty());
@@ -99,7 +99,7 @@ void EmptyTryBoundaries() {
   for (const auto offset : {abc::CodeOffset{3}, abc::CodeOffset{4}}) {
     auto normalized = std::get<abc::MethodBody>(Run(Body()));
     auto body = original(offset);
-    test::Check(!RebaseAsyncHandlers(body, origins, normalized, SemanticBudget{}.bytes));
+    test::Check(!RebaseAsyncHandlers(body, origins, normalized));
     test::Check(normalized.tries.size() == 2 && normalized.handlers.size() == 2);
     const auto& empty = normalized.tries.front();
     test::Check(empty.offset == normalized.instructions[offset.value - 3].offset && empty.length == 0);
@@ -113,7 +113,7 @@ void EmptyTryBoundaries() {
   auto body = original({4});
   body.tries.front().length = 2;  // Real protection aliases the following RETURN after rebasing.
   AsyncCompletionEvidence evidence;
-  test::Check(RebaseAsyncHandlers(body, origins, normalized, SemanticBudget{}.bytes, &evidence) ==
+  test::Check(RebaseAsyncHandlers(body, origins, normalized, &evidence) ==
       FunctionEmitError::kKind);
   test::Check(evidence.check == AsyncCompletionCheck::kTryBoundary && evidence.location.pc == abc::CodeOffset{4});
 }
@@ -150,7 +150,7 @@ void ResolveSpillCopies() {
     body.handlers = {{{}, {handler}, static_cast<std::uint32_t>(code.size()) - handler}};
 
     std::vector<abc::CodeOffset> origins;
-    const auto result = ProveAsyncCompletion(body, frame, SemanticBudget{}.bytes, &origins, nullptr,
+    const auto result = ProveAsyncCompletion(body, frame, &origins, nullptr,
         abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded);
     if (entry != ResolveTailEntry::kIndependentSettlement || overwrites_result) {
       const auto* failure = std::get_if<AsyncCompletionFailure>(&result);
@@ -201,7 +201,7 @@ void AwaitSpillCopies() {
     body.handlers[0].offset = {handler};
     std::vector<abc::CodeOffset> origins;
     std::vector<AwaitSite> awaits;
-    const auto result = ProveAsyncCompletion(body, layout, SemanticBudget{}.bytes, &origins,
+    const auto result = ProveAsyncCompletion(body, layout, &origins,
         &awaits, abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded);
     if (accepted) {
       test::Check(std::holds_alternative<abc::MethodBody>(result));
@@ -270,7 +270,7 @@ void BackwardAwaitContinuation() {
     body.handlers.emplace_back(abc::CatchHandler{{}, {handler}, pc() - handler});
     std::vector<AwaitSite> awaits;
     std::vector<abc::CodeOffset> origins;
-    const auto normalized = ProveAsyncCompletion(body, layout, SemanticBudget{}.bytes,
+    const auto normalized = ProveAsyncCompletion(body, layout,
         &origins, &awaits, profile, ResourceFailureScope::kExcluded);
     test::Check(std::holds_alternative<abc::MethodBody>(normalized) && awaits.size() == 1);
     const auto& sites = std::get<abc::MethodBody>(normalized).instructions;
@@ -386,14 +386,13 @@ void DetachedAwaitRejections(std::size_t count, std::size_t forwarders, Rejectio
     body.handlers.insert(body.handlers.begin(),
                          abc::CatchHandler{{}, {local_handler}, handler - local_handler});
   }
-  const auto edits = FindAwaitBranchLayout(body, kProfile, layout.registers,
-                                           SemanticBudget{}.bytes);
+  const auto edits = FindAwaitBranchLayout(body, kProfile, layout.registers);
   const bool wrong_path = route == RejectionRoute::kWrongValue ||
       route == RejectionRoute::kLoop || route == RejectionRoute::kDifferentCatch;
   test::Check(edits.edits.size() == (wrong_path ? 0 : count));
   std::vector<AwaitSite> awaits;
   std::vector<abc::CodeOffset> origins;
-  const auto normalized = ProveAsyncCompletion(body, layout, SemanticBudget{}.bytes,
+  const auto normalized = ProveAsyncCompletion(body, layout,
       &origins, &awaits, kProfile, ResourceFailureScope::kExcluded);
   if (wrong_path) {
     const auto* failure = std::get_if<AsyncCompletionFailure>(&normalized);
@@ -485,11 +484,10 @@ void AsyncCopyPaths(AsyncCopyPath path) {
       static_cast<std::uint32_t>(code.size() - handler)});
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(6, 1, {}));
   constexpr auto profile = abc::ProfileId::kDynamic1206;
-  const auto proof = ProveAsyncStateCopies(body, profile, frame, 0, {0},
-                                           SemanticBudget{}.bytes);
+  const auto proof = ProveAsyncStateCopies(body, profile, frame, 0, {0});
   const bool accepted = path == AsyncCopyPath::kJoin || path == AsyncCopyPath::kLoop;
   test::Check(proof.has_value() == accepted);
-  const auto normalized = ProveAsyncCompletion(body, frame, SemanticBudget{}.bytes,
+  const auto normalized = ProveAsyncCompletion(body, frame,
       nullptr, nullptr, profile, ResourceFailureScope::kExcluded);
   test::Check(std::holds_alternative<abc::MethodBody>(normalized) == accepted);
   if (proof) {
@@ -538,20 +536,18 @@ void PendingValueTransport(PendingCopy variant, unsigned count) {
   constexpr auto profile = abc::ProfileId::kDynamic1206;
   const auto layout = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 1, {}));
   const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, layout.registers, {}));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, layout.registers, quota));
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, layout.registers));
   const auto index = [&](abc::CodeOffset offset) {
     return static_cast<std::size_t>(std::ranges::lower_bound(body.instructions, offset, {},
         &abc::BodyInstruction::offset) - body.instructions.begin());
   };
   const RegisterValueTransport route{1, index(first), index(consumer), index(consumer), {kResult}};
-  const auto proof = ProveRegisterValueTransport(body, layout, flow, ssa, std::span{&route, 1},
-      SemanticBudget{}.bytes);
+  const auto proof = ProveRegisterValueTransport(body, layout, flow, ssa, std::span{&route, 1});
   const CompletionEdge edge{{static_cast<std::uint32_t>(2 * (index(first) - 1) + 1)}, 0};
   const std::array carriers{ScalarSlot{abc::RegisterId{kPending}}};
   const RegisterTransportRead read{{static_cast<std::uint32_t>(2 * index(consumer))}, abc::RegisterId{kResult}};
   const auto isolated = ProveRegisterValueTransport(body, layout, flow, ssa, edge, carriers,
-      index(first), body.instructions.size(), std::span{&read, 1}, SemanticBudget{}.bytes);
+      index(first), body.instructions.size(), std::span{&read, 1});
   test::Check(isolated.front().has_value() == (variant != PendingCopy::kOtherOnException));
   if (variant == PendingCopy::kOtherOnException) {
     test::Check(std::get<RegisterTransportFailure>(proof).pc == consumer);
@@ -582,8 +578,7 @@ void PendingValueAtConditionalEntry() {
   const auto body = test::Body(code);
   const auto layout = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3, 1, {}));
   const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, abc::ProfileId::kDynamic1206, layout.registers, {}));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, layout.registers, quota));
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, layout.registers));
   const auto index = [&](std::size_t pc) {
     return std::ranges::lower_bound(body.instructions, abc::CodeOffset{static_cast<std::uint32_t>(pc)},
         {}, &abc::BodyInstruction::offset) - body.instructions.begin();
@@ -593,13 +588,12 @@ void PendingValueAtConditionalEntry() {
   const CompletionEdge incoming{{static_cast<std::uint32_t>(2 * index(jump) + 1)}, 0};
   const std::array carriers{ScalarSlot{abc::RegisterId{kPending}}};
   const auto selected = ProveRegisterValueTransport(body, layout, flow, ssa, incoming, carriers,
-      at, body.instructions.size(), std::span{&read, 1}, SemanticBudget{}.bytes);
+      at, body.instructions.size(), std::span{&read, 1});
   test::Check(selected.front().has_value());
   const RegisterValueTransport unconditioned{static_cast<std::size_t>(index(jump) - 1),
       static_cast<std::size_t>(at), static_cast<std::size_t>(index(consumer)),
       static_cast<std::size_t>(index(consumer)), {kResult}};
-  const auto merged = ProveRegisterValueTransport(body, layout, flow, ssa, std::span{&unconditioned, 1},
-      SemanticBudget{}.bytes);
+  const auto merged = ProveRegisterValueTransport(body, layout, flow, ssa, std::span{&unconditioned, 1});
   test::Check(std::holds_alternative<RegisterTransportFailure>(merged));
 }
 
@@ -622,8 +616,7 @@ void PendingValueAfterRepeatedEntry() {
   const auto body = test::Body(code);
   const auto layout = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 1, {}));
   const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, abc::ProfileId::kDynamic1206, layout.registers, {}));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, layout.registers, quota));
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, layout.registers));
   const auto index = [&](std::size_t pc) {
     return std::ranges::lower_bound(body.instructions, abc::CodeOffset{static_cast<std::uint32_t>(pc)},
         {}, &abc::BodyInstruction::offset) - body.instructions.begin();
@@ -632,7 +625,7 @@ void PendingValueAfterRepeatedEntry() {
   const RegisterTransportRead read{{static_cast<std::uint32_t>(2 * index(use))}, abc::RegisterId{kPending}};
   const std::array carriers{ScalarSlot{abc::RegisterId{kPending}}};
   const auto result = ProveRegisterValueTransport(body, layout, flow, ssa, incoming, carriers,
-      index(entry), body.instructions.size(), std::span{&read, 1}, SemanticBudget{}.bytes);
+      index(entry), body.instructions.size(), std::span{&read, 1});
   test::Check(!result.front());
 }
 void UnreachableAsyncCopies(std::size_t count, bool throwing) {
@@ -666,7 +659,7 @@ void UnreachableAsyncCopies(std::size_t count, bool throwing) {
   body.handlers = {{{}, {local_catch}, exit - local_catch}, {{}, {outer_catch}, pc() - outer_catch}};
   constexpr auto profile = abc::ProfileId::kDynamic1206;
   std::vector<abc::CodeOffset> origins;
-  const auto result = ProveAsyncCompletion(body, frame, SemanticBudget{}.bytes,
+  const auto result = ProveAsyncCompletion(body, frame,
       &origins, nullptr, profile, ResourceFailureScope::kExcluded);
   if (throwing) {
     // The catch would throw the VM's promise as a user value. Its reachable
@@ -740,7 +733,7 @@ void AwaitInDormantCatch(bool backward, bool throwing, bool transport) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(7, 1, {}));
   std::vector<abc::CodeOffset> origins;
   std::vector<AwaitSite> awaits;
-  const auto result = ProveAsyncCompletion(body, frame, SemanticBudget{}.bytes,
+  const auto result = ProveAsyncCompletion(body, frame,
       &origins, &awaits, abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded);
   if (throwing) {
     const auto* error = std::get_if<AsyncCompletionFailure>(&result);
@@ -774,14 +767,14 @@ void RegisterCopiesAtCatch() {
     body.tries = {region}; body.handlers = {catch_block};
     const std::array<std::uint8_t, 8> selected{0, 0, 0, 0, 0, 1, 1, 0};
     const auto facts = ProveRedundantRegisterCopies(body, abc::ProfileId::kDynamic1206,
-        8, selected, SemanticBudget{}.bytes);
+        8, selected);
     test::Check(facts.size() == selected.size());
     test::Check(facts[5] == (destination == 6) && !facts[6]);
     NormalFlow normal;
-    const auto capture = BuildCaptureFlow(body, abc::ProfileId::kDynamic1206, 8, {},
+    const auto capture = BuildCaptureFlow(body, abc::ProfileId::kDynamic1206, 8,
         nullptr, nullptr, PrivateNameUse::kRejectUnproved, &normal);
     const auto& phases = std::get<ExceptionFlow>(capture);
-    test::Check(ProveRedundantRegisterCopies(normal, phases, 8, selected, SemanticBudget{}.bytes) == facts);
+    test::Check(ProveRedundantRegisterCopies(normal, phases, 8, selected) == facts);
   }
 }
 
@@ -803,7 +796,7 @@ void AwaitModeAcrossRawGeneratorEffects() {
         byte(kLDA_V8), 5, byte(kEQ_IMM8_V8), 0, 2, byte(kJEQZ_IMM8), 6,
         byte(kLDA_V8), 1, static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8),
         byte(kLDA_V8), 1, byte(kRETURN)});
-    const auto result = FindAwaitRegions(body, abc::ProfileId::kDynamic1206, 7, SemanticBudget{}.bytes);
+    const auto result = FindAwaitRegions(body, abc::ProfileId::kDynamic1206, 7);
     if (valid) {
       const auto& awaits = std::get<std::vector<AwaitRegion>>(result);
       test::Check(awaits.size() == 1 && awaits.front().await == body.instructions[7].offset);
@@ -870,7 +863,7 @@ void BareAsyncGeneratorReturnTransport() {
     body.tries = {{{protected_begin}, handler - protected_begin, 0, 1}};
     body.handlers = {{{}, {handler}, static_cast<std::uint32_t>(bytes.size()) - handler}};
     const auto result = NormalizeGenerator(body, layout, abc::ProfileId::kDynamic1206,
-        ResourceFailureScope::kExcluded, SemanticBudget{}.bytes, nullptr, GeneratorExecution::kAsynchronous);
+        ResourceFailureScope::kExcluded, nullptr, GeneratorExecution::kAsynchronous);
     if (variant == Variant::kCopies || variant == Variant::kSplit || variant == Variant::kRelocated) {
       const auto* normalized = std::get_if<GeneratorBody>(&result);
       if (const auto* failure = std::get_if<GeneratorCompletionFailure>(&result))
@@ -933,7 +926,7 @@ void AsyncYieldCopiesAfterThrow() {
     bytes[external_branch + 2] = static_cast<std::uint8_t>(external_delta >> 8);
     bytes[not_throw + 1] = static_cast<std::uint8_t>(continuation - not_throw);
     const auto body = test::Body(bytes);
-    const auto regions = FindAwaitRegions(body, profile, frame.registers, SemanticBudget{}.bytes);
+    const auto regions = FindAwaitRegions(body, profile, frame.registers);
     const auto* awaits = std::get_if<std::vector<AwaitRegion>>(&regions);
     test::Check(awaits && awaits->size() == 2);
     const auto begin = std::ranges::lower_bound(body.instructions, abc::CodeOffset{static_cast<std::uint32_t>(first_await)},
@@ -976,16 +969,16 @@ void AsyncYieldCatchPaths() {
     body.handlers = {{{}, caught, implicit_exit.value - caught.value}};
     test::Check(body.instructions[5].branch_target == sibling);
     const auto fast = std::get<AwaitCatchFailure>(ProveYieldCatchInputs(body, certificates, profile,
-        registers, completion, {}, implicit_exit));
+        registers, completion, implicit_exit));
     test::Check(fast.observation && fast.observation->handler == caught &&
         fast.observation->slot == recycled && fast.observation->prefix == CatchInputPrefix::kUnprovedPaths);
     ExceptionDispatch dispatch;
-    const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, registers, {}, nullptr, &dispatch));
+    const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, registers, nullptr, &dispatch));
     std::vector<std::uint8_t> retained(body.instructions.size(), 1), interior(body.instructions.size());
     const OriginalYieldCatchGraph graph{flow, dispatch, retained, interior};
     const auto prove = [&] {
       return ProveYieldCatchInputsWithOriginalGraph(body, certificates, profile, registers, completion,
-          graph, {}, implicit_exit);
+          graph, implicit_exit);
     };
     const auto result = prove();
     if (observes_old) {
@@ -1049,10 +1042,10 @@ void YieldCatchAwaitCommits() {
       body.handlers = {{{}, caught, later_catch - caught.value},
           {{}, {later_catch}, settlement.value - later_catch}};
       const auto awaits = std::get<std::vector<AwaitRegion>>(
-          FindAwaitRegions(body, profile, registers, SemanticBudget{}.bytes));
+          FindAwaitRegions(body, profile, registers));
       test::Check(awaits.size() == 1);
       ExceptionDispatch dispatch;
-      const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, registers, {}, nullptr, &dispatch));
+      const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, registers, nullptr, &dispatch));
       std::vector<std::uint8_t> retained(body.instructions.size(), 1), interior(body.instructions.size());
       const auto& await = awaits.front();
       for (std::size_t i = 0; i < body.instructions.size(); ++i) {
@@ -1062,7 +1055,7 @@ void YieldCatchAwaitCommits() {
       }
       const auto prove = [&](std::span<const AwaitRegion> proofs) {
         return ProveYieldCatchInputsWithOriginalGraph(body, certificates, profile, registers, completion,
-            {flow, dispatch, retained, interior}, {}, settlement, proofs);
+            {flow, dispatch, retained, interior}, settlement, proofs);
       };
       test::Check(std::holds_alternative<AwaitCatchFailure>(prove({})));
       const auto proved = prove(awaits);
@@ -1172,7 +1165,7 @@ int main() {
         op(abc::Opcode::kLDA_V8), 2, op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0});
     std::vector<abc::CodeOffset> origins;
     const auto prove = [&](const abc::MethodBody& candidate, ResourceFailureScope resources) {
-      return ProveAsyncCompletion(candidate, frame, SemanticBudget{}.bytes, &origins, nullptr,
+      return ProveAsyncCompletion(candidate, frame, &origins, nullptr,
           abc::ProfileId::kDynamic1206, resources);
     };
     const auto accepted = prove(body, ResourceFailureScope::kExcluded);
@@ -1207,17 +1200,8 @@ int main() {
   test::Check(std::holds_alternative<abc::MethodBody>(Run(input)));
   // Actual lower-stage failures distinguish missing locations from real PC0.
   const auto raw_await = test::Body({static_cast<std::uint8_t>(abc::Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8), 0});
-  const auto budget = std::get<AwaitRegionFailure>(FindAwaitRegions(raw_await, abc::ProfileId::kDynamic1206, 4, 0));
-  test::Check(budget.kind == AwaitRegionError::kResourceLimit && !budget.pc);
-  const auto shape = std::get<AwaitRegionFailure>(FindAwaitRegions(raw_await, abc::ProfileId::kDynamic1206, 4, SemanticBudget{}.bytes));
+  const auto shape = std::get<AwaitRegionFailure>(FindAwaitRegions(raw_await, abc::ProfileId::kDynamic1206, 4));
   test::Check(shape.kind == AwaitRegionError::kUnsupportedShape && shape.pc == abc::CodeOffset{0});
-  const std::array<AwaitRegion, 1> certificates{};
-  const auto catch_budget = std::get<AwaitCatchFailure>(ProveAwaitCatchInputs(Body(), certificates,
-      abc::ProfileId::kDynamic1206, 4, {7}, {0}));
-  test::Check(catch_budget.kind == AwaitCatchError::kResourceLimit && !catch_budget.pc);
-  const auto normalized_budget = std::get<AsyncCompletionFailure>(Run(Body(), 0));
-  test::Check(normalized_budget.kind == FunctionEmitError::kResourceLimit && !normalized_budget.async.location.pc);
-  RoundTrip(normalized_budget);
   // A real normalized boundary has distinct original/working coordinates.
   auto original = Body();
   auto normalized = std::get<abc::MethodBody>(Run(original));
@@ -1225,13 +1209,13 @@ int main() {
   auto user_try = original.tries.back(); user_try.offset = {3}; user_try.length = 2;
   original.tries.insert(original.tries.begin(), user_try);
   AsyncCompletionEvidence boundary;
-  test::Check(RebaseAsyncHandlers(original, origins, normalized, SemanticBudget{}.bytes, &boundary) == FunctionEmitError::kKind);
+  test::Check(RebaseAsyncHandlers(original, origins, normalized, &boundary) == FunctionEmitError::kKind);
   test::Check(boundary.check == AsyncCompletionCheck::kTryBoundary && boundary.location.pc == abc::CodeOffset{3}
       && boundary.location.working_pc == abc::CodeOffset{0});
   original = Body(); normalized = std::get<abc::MethodBody>(Run(original));
   auto user_handler = original.handlers.back(); user_handler.offset = {3}; user_handler.length = 2;
   original.handlers.insert(original.handlers.begin(), user_handler);
-  test::Check(RebaseAsyncHandlers(original, origins, normalized, SemanticBudget{}.bytes, &boundary) == FunctionEmitError::kKind);
+  test::Check(RebaseAsyncHandlers(original, origins, normalized, &boundary) == FunctionEmitError::kKind);
   test::Check(boundary.check == AsyncCompletionCheck::kHandlerBoundary && boundary.location.pc == abc::CodeOffset{3}
       && boundary.location.working_pc == abc::CodeOffset{0});
   const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
@@ -1247,7 +1231,7 @@ int main() {
       && rebased.async.location.working_pc == abc::CodeOffset{1}
       && rebased.async.related_pc == abc::CodeOffset{8});
   RoundTrip(rebased);
-  for(unsigned tag=0;tag<=static_cast<unsigned>(AsyncCompletionCheck::kBudget);++tag){
+  for(unsigned tag=0;tag<=static_cast<unsigned>(AsyncCompletionCheck::kHandlerBoundary);++tag){
     AsyncCompletionFailure e{static_cast<AsyncCompletionCheck>(tag)};
     RoundTrip(e);e.async.location.method=abc::EntityOffset{77};e.async.location.pc=abc::CodeOffset{0};
     e.async.location.working_pc=abc::CodeOffset{13};e.async.related_pc=abc::CodeOffset{21};
@@ -1268,12 +1252,8 @@ int main() {
     j=AsyncCompletionJson(e.async);j["catch_input"]["register"]=-1;test::Check(!ParseAsyncCompletion(j));
   }
   for(unsigned n:{200U,201U,400U,800U}) {
-    const auto body=Body(n);std::size_t lo=0,hi=SemanticBudget{}.bytes;
-    while(lo<hi){const auto mid=lo+(hi-lo)/2;if(std::holds_alternative<abc::MethodBody>(Run(body,mid)))hi=mid;else lo=mid+1;}
-    test::Check(lo && std::holds_alternative<abc::MethodBody>(Run(body,lo)));
-    const auto limited=std::get<AsyncCompletionFailure>(Run(body,lo-1));
-    test::Check(limited.kind==FunctionEmitError::kResourceLimit);RoundTrip(limited);
+    const auto body=Body(n);
+    test::Check(std::holds_alternative<abc::MethodBody>(Run(body)));
     for(unsigned i=0;i<n;++i){AsyncCompletionFailure e{AsyncCompletionCheck::kCatchInput,abc::CodeOffset{i}};RoundTrip(e);}
-    std::cout<<"async evidence n="<<n<<" exact bytes="<<lo<<'\n';
   }
 }

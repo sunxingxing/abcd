@@ -31,7 +31,7 @@ class ModuleEnclosure {
   [[nodiscard]] static std::variant<ModuleEnclosure, ModuleEnclosureError> Build(
       const corpus::AbcFile& file, const abc::Header& header,
       const RecordModuleContext& context, RouteInputIdentity identity,
-      ModuleOwnerId owner, analysis::SemanticBudget budget = {}, ModuleBindingNames* names = nullptr);
+      ModuleOwnerId owner, ModuleBindingNames* names = nullptr);
   const RecordModuleContext& Context() const { return context_; }
   const RouteInputIdentity& Identity() const { return identity_; }
   ModuleOwnerId Owner() const { return owner_; }
@@ -45,7 +45,6 @@ class ModuleEnclosure {
   std::span<const analysis::ModuleLoading> Loadings() const { return loadings_; }
   std::span<const std::string_view> SortedNames() const { return sorted_; }
   std::size_t AllocatedBytes() const { return allocated_bytes_; }
-  std::uint64_t Work() const { return work_; }
   [[nodiscard]] ModuleImportResult WriteImports(const corpus::AbcFile& file,
       const abc::Header& header, std::ostream& output) const;
 
@@ -65,7 +64,6 @@ class ModuleEnclosure {
   // Views point into the moved vector buffer. Copying this owner is forbidden.
   std::vector<std::string_view> sorted_;
   std::size_t allocated_bytes_ = 0;
-  std::uint64_t work_ = 0;
 };
 // Recheck actual aliases and complete intervening lexical bindings at every
 // publication. Local read aliases additionally require GlobalScope's record
@@ -76,7 +74,6 @@ class ModuleEnclosure {
 // It never grants that role to nested functions.
 // Input tree must already have passed shared scope validation.
 [[nodiscard]] std::variant<ModuleDestination, ModuleEnclosureError> VerifyModuleDestination(
-    const FunctionTree& tree, abc::EntityOffset record, const GlobalScope* scope,
-    analysis::SemanticBudget budget = {}, ModuleRole role = ModuleRole::kReader);
+    const FunctionTree& tree, abc::EntityOffset record, const GlobalScope* scope, ModuleRole role = ModuleRole::kReader);
 }  // namespace abcd::source
 #endif

@@ -83,13 +83,6 @@ int main() {
       Check(target.request == abc::ModuleRequestId{1} && target.specifier == kEqual);
       Check(target.local == kFirst && target.imported == kEqual);
     }
-    analysis::SemanticBudget budget;
-    budget.work = reads.work - 1;
-    Expect(ResolveModuleReads(file, header, &module, graph, budget), ModuleReadError::kWorkLimit);
-    ++budget.work;
-    Check(std::holds_alternative<ModuleReads>(ResolveModuleReads(file, header, &module, graph, budget)));
-    budget.bytes = 0;
-    Expect(ResolveModuleReads(file, header, &module, graph, budget), ModuleReadError::kResourceLimit);
   }
   const auto ns = ResolveModuleReads(file, header, &module, Reads(analysis::ModuleSpace::kExternal, 1));
   const auto& target = std::get<NamespaceModuleBinding>(std::get<ModuleReads>(ns).bindings[0].target);
@@ -103,12 +96,6 @@ int main() {
     const auto& reads = std::get<ModuleReads>(resolved);
     Check(reads.bindings[0].binding_slot.value == module.imports.size());
     Check(std::get<NamespaceModuleBinding>(reads.bindings[0].target).local == kOther);
-    Check(std::holds_alternative<ModuleReads>(ResolveModuleReads(file, header, &module, request,
-        {reads.allocated_bytes, reads.work})));
-    Expect(ResolveModuleReads(file, header, &module, request,
-        {reads.allocated_bytes, reads.work - 1}), ModuleReadError::kWorkLimit);
-    Expect(ResolveModuleReads(file, header, &module, request,
-        {reads.allocated_bytes - 1, reads.work}), ModuleReadError::kResourceLimit);
   }
   module.namespace_imports.resize(1);
   auto absent_namespace = request;
@@ -118,13 +105,13 @@ int main() {
   module.request_phases={abc::ModuleRequestPhase::kEager,abc::ModuleRequestPhase::kLazy};
   auto lazy=Reads(analysis::ModuleSpace::kExternal,0);
   std::get<analysis::ValueModuleRead>(lazy.ops[0].operation).loading=analysis::ModuleLoading::kLazy;
-  Check(std::holds_alternative<ModuleReads>(ResolveModuleReads(file,header,&module,lazy,{},SourceContract::kLanguageSourceV1)));
+  Check(std::holds_alternative<ModuleReads>(ResolveModuleReads(file,header,&module,lazy,SourceContract::kLanguageSourceV1)));
   Check(std::holds_alternative<ModuleReads>(ResolveModuleReads(file,header,&module,lazy)));
-  Expect(ResolveModuleReads(file,header,&module,Reads(analysis::ModuleSpace::kExternal,0),{},SourceContract::kLanguageSourceV1),ModuleReadError::kBinding);
+  Expect(ResolveModuleReads(file,header,&module,Reads(analysis::ModuleSpace::kExternal,0),SourceContract::kLanguageSourceV1),ModuleReadError::kBinding);
   module.request_phases[1]=abc::ModuleRequestPhase::kEager;
-  Expect(ResolveModuleReads(file,header,&module,lazy,{},SourceContract::kLanguageSourceV1),ModuleReadError::kBinding);
+  Expect(ResolveModuleReads(file,header,&module,lazy,SourceContract::kLanguageSourceV1),ModuleReadError::kBinding);
   module.request_phases.pop_back();
-  Expect(ResolveModuleReads(file,header,&module,lazy,{},SourceContract::kLanguageSourceV1),ModuleReadError::kRequestPhases);
+  Expect(ResolveModuleReads(file,header,&module,lazy,SourceContract::kLanguageSourceV1),ModuleReadError::kRequestPhases);
   module.request_phases.clear();
   module.imports[0].request = {2};
   Expect(ResolveModuleReads(file, header, &module, Reads(analysis::ModuleSpace::kExternal, 0)), ModuleReadError::kRequest);
@@ -137,11 +124,6 @@ int main() {
     const auto& reads = std::get<ModuleReads>(result);
     Check(std::get<LocalModuleBinding>(reads.bindings[0].target).local == kFirst);
     Expect(ResolveModuleReads(file, header, &module, Reads(analysis::ModuleSpace::kLocal, 1)), ModuleReadError::kSlot);
-    analysis::SemanticBudget budget;
-    budget.work = reads.work - 1;
-    Expect(ResolveModuleReads(file, header, &module, graph, budget), ModuleReadError::kWorkLimit);
-    ++budget.work;
-    Check(std::holds_alternative<ModuleReads>(ResolveModuleReads(file, header, &module, graph, budget)));
   }
   auto removed = Reads(analysis::ModuleSpace::kLocal, UINT16_MAX);
   removed.ops[0].life = analysis::ValueLife::kRemoved;

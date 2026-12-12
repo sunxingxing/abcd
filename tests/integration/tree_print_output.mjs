@@ -11,7 +11,7 @@ const run=(tool,args)=>{
   const p=spawnSync(tool,args,{encoding:'utf8',timeout:120000,maxBuffer:32*1024*1024});
   assert.ifError(p.error);assert.equal(p.signal,null);return p;
 };
-const dir=mkdtempSync(join(tmpdir(),'abcd-print-budget-'));
+const dir=mkdtempSync(join(tmpdir(),'abcd-print-output-'));
 try {
   const exportFile=(abc,out)=>{
     const p=run(structure,[abc,out,'--value-source','--language-source','--debug-artifacts','--workers','8']);
@@ -23,13 +23,11 @@ try {
   for(const record of manifest.records.filter(r=>r.source_status===0)) {
     const metadata=JSON.parse(readFileSync(join(output,record.metadata),'utf8'));
     const entry=metadata.methods.find(m=>m.encoded_name==='func_main_0');assert.ok(entry);
-    const p=run(semantic,[fixture,String(entry.entity),'--record-print-budget','--language-source']);
+    const p=run(semantic,[fixture,String(entry.entity),'--record-source','--language-source']);
     assert.equal(p.status,0,p.stderr);const report=JSON.parse(p.stdout);
-    assert.equal(report.count_complete,true);assert.equal(report.counted_bytes,readFileSync(join(output,record.source)).length);
-    assert.ok(report.counted_peak<=report.available);++checked;
+    assert.equal(report.source, readFileSync(join(output, record.source), 'utf8')); ++checked;
   }
   assert.ok(checked>0);
-  // The stream transfers its backing capacity, including any spare space.
   {
     const out=join(dir,'resource');const records=exportFile(projects,out);
     const record=records.records.find(r=>r.entity===7635);assert.equal(record.source_status,0);
@@ -38,9 +36,6 @@ try {
     const p=run(semantic,[projects,String(entry.entity),'--record-source','--language-source']);
     assert.equal(p.status,0,p.stderr);
     const text=readFileSync(join(out,record.source),'utf8');assert.equal(JSON.parse(p.stdout).source,text);
-    const count=JSON.parse(run(semantic,[projects,String(entry.entity),'--record-print-budget','--language-source']).stdout);
-    assert.equal(count.count_complete,true);assert.equal(count.counted_bytes,Buffer.byteLength(text));
-    assert.ok(count.reservation>=count.counted_bytes);
   }
   if (compiler && existsSync(compiler)) {
     const load = text => import(`data:text/javascript,${encodeURIComponent(text)}`);
@@ -58,13 +53,11 @@ try {
       const metadata = JSON.parse(readFileSync(join(out, record.metadata), 'utf8'));
       const entry = metadata.methods.find(method => method.encoded_name === 'func_main_0');
       assert.ok(entry);
-      const measured = run(semantic, [abc, String(entry.entity), '--record-print-budget', '--language-source']);
+      const measured = run(semantic, [abc, String(entry.entity), '--record-source', '--language-source']);
       assert.equal(measured.status, 0, measured.stderr);
       const report = JSON.parse(measured.stdout);
       const recovered = readFileSync(join(out, record.source), 'utf8');
-      assert.equal(report.count_complete, true);
-      assert.equal(report.counted_bytes, Buffer.byteLength(recovered));
-      assert.ok(report.counted_peak <= report.available);
+      assert.equal(report.source, recovered);
       return recovered;
     };
 
@@ -95,5 +88,5 @@ try {
     assert.equal(new output.Key().value, new original.Key().value);
     assert.deepEqual(output.trace, original.trace);
   }
-  console.log(`tree_print_budget_cli_test: ${checked} exact byte counts; exact production reservation and CLI/manifest text agree`);
+  console.log(`tree_print_output_cli_test verified ${checked} matching record sources`);
 } finally {rmSync(dir,{recursive:true,force:true});}

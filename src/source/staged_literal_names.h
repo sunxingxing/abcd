@@ -14,12 +14,10 @@ namespace abcd::source {
 // A verified native aggregate already owns its own-definition events. For
 // remaining statements, constants and the no-escape interval certify that Set
 // updates existing writable data properties. Sort the buffer keys once.
-template<class Step, class Admit>
-bool CheckStagedLiteralNames(const LiteralPlan& plan,
+inline bool CheckStagedLiteralNames(const LiteralPlan& plan,
     std::span<const std::optional<analysis::OpId>> native_objects, ExpressionConstants constants,
-    std::span<const std::u16string> names, Step step, Admit admit) {
+    std::span<const std::u16string> names) {
   for (const auto& object : plan.objects) {
-    step(1);
     if (object.form != LiteralForm::kStatements || ArrayOwnsStagedObject(plan, object)) continue;
     if (!native_objects.empty()) {
       if (object.allocation.value >= native_objects.size()) return false;
@@ -33,8 +31,7 @@ bool CheckStagedLiteralNames(const LiteralPlan& plan,
     if (!buffer || buffer->kind != AggregateKind::kObject || buffer->first > constants.properties.size() ||
         buffer->count > constants.properties.size() - buffer->first) return false;
     std::vector<std::u16string_view> keys;
-    admit(buffer->count, sizeof(std::u16string_view)); keys.reserve(buffer->count);
-    admit(keys.capacity() - buffer->count, sizeof(std::u16string_view));
+    keys.reserve(buffer->count);
     const auto add_key = [&](std::uint32_t i) {
       const auto& property = constants.properties[buffer->first + i];
       if (property.key.value >= constants.name_count || property.key.value >= names.size() ||
@@ -51,26 +48,24 @@ bool CheckStagedLiteralNames(const LiteralPlan& plan,
     if (const auto* plan = constants.object_descriptors)
       descriptors = plan->state.properties;
     const auto first = std::lower_bound(descriptors.begin(), descriptors.end(), object.allocation,
-        [&](const auto& property, auto allocation) { step(1); return property.allocation < allocation; });
+        [&](const auto& property, auto allocation) { return property.allocation < allocation; });
     if (first != descriptors.end() && first->allocation == object.allocation) {
       for (auto at = first; at != descriptors.end() && at->allocation == object.allocation; ++at) {
-        step(1);
         const auto* ordinal = std::get_if<BufferPropertyIndex>(&at->value);
         if (!ordinal) continue;
         if (ordinal->value >= buffer->count || !add_key(ordinal->value)) return false;
       }
     } else {
       for (std::uint32_t i = 0; i < buffer->count; ++i) {
-        step(1);
         if (!add_key(i)) return false;
       }
     }
     const auto less = [&](std::u16string_view a, std::u16string_view b) {
-      step(std::min(a.size(), b.size()) + 1); return a < b;
+      return a < b;
     };
     std::sort(keys.begin(), keys.end(), less);
     for (std::uint32_t i = 0; i < object.count; ++i) {
-      step(1); const auto id = plan.definitions[object.first + i];
+      const auto id = plan.definitions[object.first + i];
       if (id.value >= constants.operations.size()) return false;
       const auto* name = std::get_if<NameId>(&constants.operations[id.value]);
       if (!name || name->value >= constants.name_count || name->value >= names.size() || !std::binary_search(keys.begin(), keys.end(), names[name->value], less)) return false;

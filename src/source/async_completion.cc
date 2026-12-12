@@ -37,23 +37,6 @@ bool IsCoroutineFunctionAllocation(const analysis::SemanticInstruction& instruct
       (static_cast<std::uint16_t>(instruction.effects.before_throw) & ~static_cast<std::uint16_t>(reads)) == 0;
 }
 namespace {
-// allocate_shared's implementation-owned control block is charged before its
-// actual allocation, rather than guessing its size from the standard library.
-template<class T> struct CatchDiagnosticAllocator {
-  using value_type = T;
-  std::size_t allowance;
-  explicit CatchDiagnosticAllocator(std::size_t bytes) : allowance(bytes) {}
-  template<class U> CatchDiagnosticAllocator(const CatchDiagnosticAllocator<U>& a) : allowance(a.allowance) {}
-  T* allocate(std::size_t n) {
-    if (n > allowance / sizeof(T)) throw std::bad_alloc{};
-    return std::allocator<T>{}.allocate(n);
-  }
-  void deallocate(T* p, std::size_t n) { std::allocator<T>{}.deallocate(p,n); }
-  template<class U> bool operator==(const CatchDiagnosticAllocator<U>& a) const { return allowance == a.allowance; }
-};
-// Allocation admission for a small diagnostic object and shared ownership;
-// the rebound allocator checks the implementation's real request against it.
-constexpr std::size_t kCatchDiagnosticBytes = 256;
 bool IsRegister(const abc::BodyInstruction& instruction,
                 abc::Opcode opcode, abc::RegisterId* register_id) {
   const auto& decoded = instruction.decoded;
@@ -180,7 +163,6 @@ bool RebaseBranches(const abc::MethodBody& original,
 }
 AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
                                      const abc::FrameLayout& frame,
-                                     std::size_t bytes,
                                      std::vector<abc::CodeOffset>* source_pcs,
                                      std::vector<analysis::AwaitSite>* awaits,
                                      abc::ProfileId profile,
@@ -277,13 +259,9 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
   // the caught value. A suspension or an unresolved target refuses. Each
   // instruction is visited once; targets are found by binary search.
   try {  // Scratch released before the normalization allocations below.
-    if (sites.size() > bytes / (sizeof(std::uint8_t) + sizeof(std::size_t))) return FunctionEmitError::kResourceLimit;
     std::vector<std::uint8_t> visited(sites.size());
     std::vector<std::size_t> pending;
     pending.reserve(sites.size());
-    if (visited.capacity() > bytes / sizeof(std::uint8_t) ||
-        pending.capacity() > (bytes - visited.capacity()) / sizeof(std::size_t))
-      return FunctionEmitError::kResourceLimit;
     const auto index_of = [&](abc::CodeOffset target) -> std::optional<std::size_t> {
       const auto found = std::lower_bound(sites.begin(), sites.end(), target,
           [](const auto& site, auto pc) { return site.offset < pc; });
@@ -356,9 +334,6 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
     return alias && IsPromiseCopy(site, *alias, promise, frame.registers);
   };
   auto retained = settled_tail ? handler - 3 : handler - 2;
-  const auto site_bytes = sizeof(abc::BodyInstruction) + sizeof(abc::CodeOffset);
-  if (retained > bytes / site_bytes)
-    return FunctionEmitError::kResourceLimit;
   const std::uint64_t code_end =
       std::uint64_t(sites.back().offset.value) + sites.back().decoded.size;
   if (!HasAsyncCompletionCatch(body, sites[enter + 2].offset,
@@ -374,7 +349,7 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
         return transfer && transfer->kind == analysis::CoroutineTransferKind::kAwait;
       });
   if (has_await) {
-    auto found = analysis::FindAwaitRegions(body, profile, frame.registers, bytes);
+    auto found = analysis::FindAwaitRegions(body, profile, frame.registers);
     if (const auto* failure = std::get_if<analysis::AwaitRegionFailure>(&found)) {
       AsyncCompletionFailure result{Check::kAwaitRegion, failure->pc}; result.cause = failure->kind;
       if (failure->kind == analysis::AwaitRegionError::kResourceLimit) result.kind = FunctionEmitError::kResourceLimit;
@@ -382,11 +357,8 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
     }
     regions = std::get<std::vector<analysis::AwaitRegion>>(std::move(found));
   }
-  const auto region_bytes = regions.capacity() * sizeof(analysis::AwaitRegion);
-  if (region_bytes > bytes) return FunctionEmitError::kResourceLimit;
-  bytes -= region_bytes;
   auto catch_inputs = analysis::ProveAwaitCatchInputs(
-      body, regions, profile, frame.registers, sites[handler].offset, {bytes});
+      body, regions, profile, frame.registers, sites[handler].offset);
   bool catch_flow_proved = false;
   if (const auto* failure = std::get_if<analysis::AwaitCatchFailure>(&catch_inputs)) {
     AsyncCompletionFailure result{Check::kCatchInput, failure->pc}; result.cause = failure->kind;
@@ -394,39 +366,29 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
     // Supplement only fast-proof unknowns. Already accepted normalizations keep
     // their original path; raw-flow proof never authorizes close projection.
     if (failure->kind == analysis::AwaitCatchError::kObservedRegister) {
-      constexpr auto overhead = kCatchDiagnosticBytes;
-      if (bytes >= overhead) {
-        const auto available = bytes - overhead;
-        auto proven = analysis::ProveAwaitCatchFlow(body, regions, profile, frame.registers,
-            sites[handler].offset, {available});
-        auto report = std::allocate_shared<analysis::AwaitCatchFlowDiagnostic>(
-            CatchDiagnosticAllocator<analysis::AwaitCatchFlowDiagnostic>{overhead});
-        if (const auto* error = std::get_if<analysis::CatchFlowFailure>(&proven)) report->failure = *error;
+      auto proven = analysis::ProveAwaitCatchFlow(body, regions, profile, frame.registers,
+          sites[handler].offset);
+      auto report = std::make_shared<analysis::AwaitCatchFlowDiagnostic>();
+      if (const auto* error = std::get_if<analysis::CatchFlowFailure>(&proven)) report->failure = *error;
+      else {
+        auto& proof = std::get<analysis::AwaitCatchFlowProof>(proven);
+        const auto checked = analysis::VerifyAwaitCatchFlow(body, regions, profile,
+            frame.registers, sites[handler].offset, proof);
+        if (const auto* error = std::get_if<analysis::CatchFlowFailure>(&checked)) report->failure = *error;
         else {
-          auto& proof = std::get<analysis::AwaitCatchFlowProof>(proven);
-          const auto held = proof.states.capacity() * sizeof(analysis::CatchFlowState) +
-              proof.queries.capacity() * sizeof(analysis::CatchFlowEvidence);
-          if (held > available) report->failure = analysis::CatchFlowFailure{analysis::CatchFlowError::kResourceLimit, {}};
-          else {
-            const auto checked = analysis::VerifyAwaitCatchFlow(body, regions, profile,
-                frame.registers, sites[handler].offset, proof, {available - held});
-            if (const auto* error = std::get_if<analysis::CatchFlowFailure>(&checked)) report->failure = *error;
-            else {
-              report->verified = true;
-              if (failure->observation && failure->observation->prefix == analysis::CatchInputPrefix::kUnprovedPaths) {
-                auto supplemented = analysis::ProveAwaitCatchInputsWithFlow(body, regions, profile,
-                    frame.registers, sites[handler].offset, proof, {available - held});
-                // Failed supplementary proofs cannot erase the original witness.
-                // Only successful proof composition authorizes normalization.
-                if (std::holds_alternative<analysis::AwaitCatchProof>(supplemented))
-                  catch_flow_proved = true;
-              }
-              report->queries = std::move(proof.queries);
-            }
+          report->verified = true;
+          if (failure->observation && failure->observation->prefix == analysis::CatchInputPrefix::kUnprovedPaths) {
+            auto supplemented = analysis::ProveAwaitCatchInputsWithFlow(body, regions, profile,
+                frame.registers, sites[handler].offset, proof);
+            // Failed supplementary proofs cannot erase the original witness.
+            // Only successful proof composition authorizes normalization.
+            if (std::holds_alternative<analysis::AwaitCatchProof>(supplemented))
+              catch_flow_proved = true;
           }
+          report->queries = std::move(proof.queries);
         }
-        result.async.catch_flow = std::move(report);
       }
+      result.async.catch_flow = std::move(report);
     }
     if (failure->kind == analysis::AwaitCatchError::kResourceLimit) result.kind = FunctionEmitError::kResourceLimit;
     if (!catch_flow_proved) return result;
@@ -471,19 +433,10 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
       return fail(Check::kPromiseUse, i);
   }
     if (next_region != regions.size()) return fail(Check::kAwaitCoverage);
-    if (regions.size() > bytes / sizeof(analysis::AwaitSite))
-      return FunctionEmitError::kResourceLimit;
     std::vector<analysis::AwaitSite> await_sites;
     await_sites.reserve(regions.size());
-    if (await_sites.capacity() > bytes / sizeof(analysis::AwaitSite))
-      return FunctionEmitError::kResourceLimit;
-    bytes -= await_sites.capacity() * sizeof(analysis::AwaitSite);
-    if (retained > bytes / site_bytes) return FunctionEmitError::kResourceLimit;
     abc::MethodBody source;
     source.instructions.reserve(retained);
-    if (source.instructions.capacity() >
-        bytes / sizeof(abc::BodyInstruction))
-      return FunctionEmitError::kResourceLimit;
     // Removed protocol copies, sorted because sites are in PC order.
     std::vector<abc::CodeOffset> removed_copies;
     source.instructions.insert(source.instructions.end(), sites.begin(),
@@ -507,13 +460,7 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
     if (settled_tail) source.instructions.push_back(sites[handler - 1]);
     std::vector<abc::CodeOffset> origins;
     {
-      const auto remaining = bytes - source.instructions.capacity() *
-                                     sizeof(abc::BodyInstruction);
-      if (retained > remaining / sizeof(abc::CodeOffset))
-        return FunctionEmitError::kResourceLimit;
       origins.reserve(retained);
-      if (origins.capacity() > remaining / sizeof(abc::CodeOffset))
-        return FunctionEmitError::kResourceLimit;
       for (const auto& site : source.instructions) origins.push_back(site.offset);
     }
     std::uint32_t next_pc = 0;
@@ -533,11 +480,7 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
     if (!RebaseBranches(body, origins, source, rebasing, alias_copy)) {
       auto failure = fail(Check::kBranchRebase); failure.async = rebasing; return failure;
     }
-    const auto retained_bytes = source.instructions.capacity() *
-        sizeof(abc::BodyInstruction) + origins.capacity() * sizeof(abc::CodeOffset);
-    if (retained_bytes > bytes) return FunctionEmitError::kResourceLimit;
-    if (const auto error = RebaseAsyncHandlers(body, origins, source,
-                                                 bytes - retained_bytes, &rebasing, removed_copies)) {
+    if (const auto error = RebaseAsyncHandlers(body, origins, source, &rebasing, removed_copies)) {
       AsyncCompletionFailure failure{*error};
       if (*error == FunctionEmitError::kKind) failure.async = rebasing;
       return failure;
@@ -580,7 +523,6 @@ template <class Edit>
 std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<const std::uint8_t> removed,
                                   std::span<const analysis::AwaitBranchEdit> joins,
                                   abc::ProfileId profile, const Edit& edit,
-                                  std::size_t relocation_bytes = 0,
                                   HandlerLayout* handlers = nullptr) {
   const auto& sites = body.instructions;
   if (sites.empty()) return std::nullopt;
@@ -696,17 +638,13 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
     // largest possible size at each site once, then use that layout's
     // displacement to bound every narrower encoding. This accounts for
     // cascading growth without repeated whole-body relaxation.
-    if (sites.size() > relocation_bytes / 2) throw std::bad_alloc{};
     branch_sizes.resize(sites.size());
     bridge_sizes.resize(sites.size());
-    if (bridge_sizes.capacity() > relocation_bytes ||
-        branch_sizes.capacity() > relocation_bytes - bridge_sizes.capacity()) throw std::bad_alloc{};
     const auto widest = [&](abc::DecodedInstruction decoded) {
       while (const auto wider = abc::WidenRelativeBranch(decoded, profile)) decoded = *wider;
       return decoded.size;
     };
     for (std::size_t i = 0; i < sites.size(); ++i) {
-      MethodTiming::Poll();
       branch_sizes[i] = sites[i].branch_target && !gone(i) ? widest(sites[i].decoded) : sites[i].decoded.size;
     }
     for (const auto& join : joins) {
@@ -727,7 +665,6 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
     };
     auto join = joins.begin();
     for (std::size_t i = 0; i < sites.size(); ++i) {
-      MethodTiming::Poll();
       if (gone(i) || !sites[i].branch_target) continue;
       const auto* relocated = join != joins.end() && join->branch == i ? &*join : nullptr;
       if (relocated) ++join;
@@ -811,7 +748,6 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
     std::size_t at = 0;
     join = joins.begin();
     for (std::size_t i = 0; i < sites.size(); ++i) {
-      MethodTiming::Poll();
       if (gone(i)) continue;
       auto& site = out.body.instructions[at++];
       site.offset = next[i];
@@ -920,17 +856,16 @@ std::optional<CoroutineLayout> DropEmptyTries(const abc::MethodBody& body, abc::
     if (region.handler_count) region.first_handler = remap[region.first_handler];
     layout.tries.push_back(region);
   }
-  return Rebuild(body, removed, {}, profile, [](abc::BodyInstruction&) { return true; }, 0, &layout);
+  return Rebuild(body, removed, {}, profile, [](abc::BodyInstruction&) { return true; }, &layout);
 }
 // Only sites that can disrupt the existing protocol reader are candidates.
 // Their erasure depends solely on the all-path register equality proof, not
 // on adjacency to the await, spill slots, or the enclosing source construct.
 std::optional<CoroutineLayout> RemoveAwaitSpills(const abc::MethodBody& body, abc::ProfileId profile,
-                                           std::uint32_t registers, std::size_t bytes) {
-  const auto selected = SelectAwaitCopies(body, registers, bytes);
+                                           std::uint32_t registers) {
+  const auto selected = SelectAwaitCopies(body, registers);
   if (selected.empty()) return std::nullopt;
-  const auto removed = ProveRedundantRegisterCopies(body, profile, registers, selected,
-                                                     bytes - selected.capacity());
+  const auto removed = ProveRedundantRegisterCopies(body, profile, registers, selected);
   if (std::ranges::none_of(removed, [](auto copy) { return copy != 0; })) return std::nullopt;
   return Rebuild(body, removed, {}, profile, [](abc::BodyInstruction&) { return true; });
 }
@@ -975,7 +910,7 @@ std::optional<CoroutineLayout> ApplyStateCopies(const abc::MethodBody& body,
       operand.raw_bits = proof.state.value;
     }
     return true;
-  }, 0, handlers);
+  }, handlers);
 }
 // A dead await can still be present in the decoded body because exception
 // metadata alone does not establish entry to its handler. Use the complete
@@ -1004,7 +939,6 @@ std::optional<HandlerLayout> OmitUnreachableAwaits(const abc::MethodBody& body,
   }
   bool dead_await = false;
   for (auto i = first; i < end; ++i) {
-    MethodTiming::Poll();
     dead_await |= proof.unreachable[i] && sites[i].decoded.opcode == abc::Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8;
   }
   if (!dead_await) return {};
@@ -1013,7 +947,6 @@ std::optional<HandlerLayout> OmitUnreachableAwaits(const abc::MethodBody& body,
   layout.handlers.reserve(body.handlers.size());
   std::vector<std::uint32_t> retained(body.handlers.size() + 1);
   for (std::size_t i = 0; i < body.handlers.size(); ++i) {
-    MethodTiming::Poll();
     const auto& original = body.handlers[i];
     const auto entry = site_at(original.offset);
     if (entry == sites.end() || entry->offset != original.offset) return {};
@@ -1022,7 +955,6 @@ std::optional<HandlerLayout> OmitUnreachableAwaits(const abc::MethodBody& body,
     retained[i + 1] = static_cast<std::uint32_t>(layout.handlers.size());
   }
   for (auto region : body.tries) {
-    MethodTiming::Poll();
     const auto index = retained[region.first_handler];
     region.handler_count = retained[region.first_handler + region.handler_count] - index;
     if (!region.handler_count) continue;
@@ -1030,14 +962,13 @@ std::optional<HandlerLayout> OmitUnreachableAwaits(const abc::MethodBody& body,
     layout.tries.push_back(region);
   }
   for (auto i = first; i < end; ++i) {
-    MethodTiming::Poll();
     proof.removed[i] |= proof.unreachable[i];
   }
   return layout;
 }
 std::optional<CoroutineLayout> NormalizePromiseRegisters(
     const abc::MethodBody& body, abc::ProfileId profile,
-    const abc::FrameLayout& frame, std::size_t bytes, bool require_pruning = false) {
+    const abc::FrameLayout& frame, bool require_pruning = false) {
   const auto& sites = body.instructions;
   const auto enter = std::ranges::find_if(sites, [](const auto& site) {
     return site.decoded.opcode == abc::Opcode::kASYNCFUNCTIONENTER;
@@ -1046,7 +977,7 @@ std::optional<CoroutineLayout> NormalizePromiseRegisters(
   if (enter == sites.end() || enter + 1 == sites.end() ||
       !IsRegister(*(enter + 1), abc::Opcode::kSTA_V8, &promise)) return {};
   const auto entry = static_cast<std::size_t>(enter - sites.begin());
-  auto proof = ProveAsyncStateCopies(body, profile, frame, entry, promise, bytes);
+  auto proof = ProveAsyncStateCopies(body, profile, frame, entry, promise);
   if (!proof) return {};
   auto handlers = OmitUnreachableAwaits(body, entry + 2, *proof);
   if (require_pruning && !handlers) return {};
@@ -1055,16 +986,13 @@ std::optional<CoroutineLayout> NormalizePromiseRegisters(
 }
 }  // namespace
 
-std::vector<std::uint8_t> SelectAwaitCopies(const abc::MethodBody& body, std::uint32_t registers,
-    std::size_t bytes, std::span<const std::uint8_t> removed) {
+std::vector<std::uint8_t> SelectAwaitCopies(const abc::MethodBody& body, std::uint32_t registers, std::span<const std::uint8_t> removed) {
   const auto& sites = body.instructions;
-  if (sites.size() > bytes || (!removed.empty() && removed.size() != sites.size())) return {};
+  if ((!removed.empty() && removed.size() != sites.size())) return {};
   std::vector<std::uint8_t> selected(sites.size());
-  if (selected.capacity() > bytes) return {};
   bool any = false;
   std::size_t remaining = 0;
   for (std::size_t i = 0; i < sites.size(); ++i) {
-    MethodTiming::Poll();
     if (!removed.empty() && removed[i]) continue;
     const auto lifted = analysis::LiftCoroutineInstruction(sites[i].decoded, registers);
     const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&lifted);
@@ -1090,22 +1018,9 @@ void CoroutineLayout::RebaseOrigins(const CoroutineLayout& input) {
 }
 
 std::optional<CoroutineLayout> NormalizeAwaitBranches(const abc::MethodBody& body,
-    abc::ProfileId profile, std::uint32_t registers, std::size_t bytes) {
-  const auto layout = analysis::FindAwaitBranchLayout(body, profile, registers, bytes);
+    abc::ProfileId profile, std::uint32_t registers) {
+  const auto layout = analysis::FindAwaitBranchLayout(body, profile, registers);
   if (layout.edits.empty()) return {};
-  const auto storage = [&](std::size_t count, std::size_t width) {
-    if (count > bytes / width) throw std::bad_alloc{};
-    bytes -= count * width;
-  };
-  storage(layout.edits.capacity(), sizeof(analysis::AwaitBranchEdit));
-  storage(layout.removed.capacity(), sizeof(std::uint8_t));
-  constexpr auto kSiteMaps = sizeof(const analysis::AwaitBranchEdit*) + 2 * sizeof(abc::CodeOffset);
-  constexpr auto kProjectedSite = sizeof(abc::BodyInstruction) + sizeof(abc::CodeOffset);
-  storage(body.instructions.size(), kSiteMaps + kProjectedSite);
-  storage(1, sizeof(abc::CodeOffset));
-  storage(layout.edits.size(), 4 * kProjectedSite);
-  storage(body.tries.size(), sizeof(abc::TryRegion));
-  storage(body.handlers.size(), sizeof(abc::CatchHandler));
   auto step = layout.edits.begin();
   std::size_t i = 0;
   return Rebuild(body, layout.removed, layout.edits, profile, [&](abc::BodyInstruction& site) {
@@ -1133,7 +1048,7 @@ std::optional<CoroutineLayout> NormalizeAwaitBranches(const abc::MethodBody& bod
       ++step;
     }
     return true;
-  }, bytes);
+  });
 }
 
 std::optional<CoroutineLayout> RewriteStateCopies(const abc::MethodBody& body,
@@ -1142,7 +1057,6 @@ std::optional<CoroutineLayout> RewriteStateCopies(const abc::MethodBody& body,
 }
 AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
                                      const abc::FrameLayout& frame,
-                                     std::size_t bytes,
                                      std::vector<abc::CodeOffset>* source_pcs,
                                      std::vector<analysis::AwaitSite>* awaits,
                                      abc::ProfileId profile,
@@ -1173,15 +1087,7 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
     return transfer && transfer->kind == analysis::CoroutineTransferKind::kAwait; });
   const bool empty_try = std::any_of(body.tries.begin(), body.tries.end(), [](const auto& region) { return region.length == 0; });
   if (!moves && !resolve_spills && !waits && !empty_try)
-    return ProveCompletionLayout(body, frame, bytes, source_pcs, awaits, profile, resources);
-  // Normalization scratch: per-instruction state, work list, maps and the
-  // normalized copy; per-range handler lists.
-  const auto scratch = body.instructions.size() *
-      (sizeof(abc::BodyInstruction) + 2 * sizeof(abc::CodeOffset) + 2 * sizeof(std::uint8_t) +
-       sizeof(std::uint64_t) + sizeof(std::size_t)) +
-      body.tries.size() * (sizeof(abc::TryRegion) + 4 * sizeof(std::size_t)) +
-      body.handlers.size() * (sizeof(abc::CatchHandler) + sizeof(std::size_t));
-  if (scratch > bytes) return FunctionEmitError::kResourceLimit;
+    return ProveCompletionLayout(body, frame, source_pcs, awaits, profile, resources);
   // Compact only the applicable protocol changes. Each rebase composes with
   // the already retained original offsets.
   std::optional<CoroutineLayout> compacted;
@@ -1193,19 +1099,19 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
     return true;
   };
   const auto normalize_awaits = [&] {
-    adopt(RemoveAwaitSpills(working(), profile, frame.registers, bytes - scratch));
-    adopt(NormalizeAwaitBranches(working(), profile, frame.registers, bytes - scratch));
+    adopt(RemoveAwaitSpills(working(), profile, frame.registers));
+    adopt(NormalizeAwaitBranches(working(), profile, frame.registers));
   };
   std::vector<abc::CodeOffset> pcs;
   const auto prove = [&] {
-    return ProveCompletionLayout(working(), frame, compacted ? bytes - scratch : bytes,
+    return ProveCompletionLayout(working(), frame,
         compacted ? &pcs : source_pcs, awaits, profile, resources);
   };
   AsyncCompletion result;
   try {
     if (empty_try) adopt(DropEmptyTries(body, profile));
     if (moves || resolve_spills) adopt(RemoveResolveSpills(working(), profile, frame.registers));
-    if (moves) adopt(NormalizePromiseRegisters(working(), profile, frame, bytes - scratch));
+    if (moves) adopt(NormalizePromiseRegisters(working(), profile, frame));
     if (waits) normalize_awaits();
     result = prove();
     const auto* failure = std::get_if<AsyncCompletionFailure>(&result);
@@ -1213,7 +1119,7 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
     // proof. An unrecognized await can still be unreachable in such a body.
     if (!moves && failure && failure->kind == FunctionEmitError::kKind &&
         failure->async.check == AsyncCompletionCheck::kAwaitRegion &&
-        adopt(NormalizePromiseRegisters(working(), profile, frame, bytes - scratch, true))) {
+        adopt(NormalizePromiseRegisters(working(), profile, frame, true))) {
       normalize_awaits();
       result = prove();
     }

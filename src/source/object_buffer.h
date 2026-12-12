@@ -21,8 +21,6 @@ struct ObjectBuffer {
   // single following entry. Only a methods-enabled read yields methods.
   std::vector<std::uint32_t> values;
   std::vector<std::size_t> order;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 using ObjectBufferResult = std::variant<ObjectBuffer, BodyEmitFailure>;
 enum class ObjectBufferMode : std::uint8_t { kData, kMethods, kDescriptors };
@@ -33,7 +31,7 @@ enum class ObjectBufferMode : std::uint8_t { kData, kMethods, kDescriptors };
 // prove actual descriptor installations before any source can be emitted.
 ObjectBufferResult ReadObjectBuffer(
     const analysis::BufferedObjectCreation& creation, abc::CodeOffset offset,
-    const MethodConstants& constants, ObjectBufferBudget scratch_budget,
+    const MethodConstants& constants,
     ObjectBufferMode mode = ObjectBufferMode::kData);
 [[nodiscard]] inline bool IsBufferMethod(const ObjectBuffer& buffer, std::size_t key) {
   return key < buffer.values.size() && buffer.values[key] < buffer.literal.entries.size() &&
@@ -46,8 +44,7 @@ ObjectBufferResult ReadObjectBuffer(
 BodyEmitResult WriteObjectBuffer(const analysis::BufferedObjectCreation& creation,
                                  abc::CodeOffset offset,
                                  const MethodConstants& constants,
-                                 std::ostream& output, EmitBudget output_budget,
-                                 ObjectBufferBudget scratch_budget,
+                                 std::ostream& output,
                                  std::optional<ObjectField> field = {});
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_OBJECT_BUFFER_H_

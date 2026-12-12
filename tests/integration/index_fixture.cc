@@ -43,7 +43,7 @@ enum class FixtureKind {
   kSourceString,
   kSourceNamedCall,
   kSourceMismatchedReceiver,
-  kSourceNameBudget,
+  kLargeFrame,
   kEnvironmentMethod,
   kCaptureSummary,
   kEnvironmentConflict,
@@ -118,8 +118,8 @@ int main(int argc, char** argv) {
       kind = FixtureKind::kSourceNamedCall;
     else if (option == "--source-mismatched-receiver")
       kind = FixtureKind::kSourceMismatchedReceiver;
-    else if (option == "--source-name-budget")
-      kind = FixtureKind::kSourceNameBudget;
+    else if (option == "--large-frame")
+      kind = FixtureKind::kLargeFrame;
     else if (option == "--environment-method")
       kind = FixtureKind::kEnvironmentMethod;
     else if (option == "--capture-summary")
@@ -319,8 +319,8 @@ int main(int argc, char** argv) {
       } else if (kind == FixtureKind::kSourceMultiBlockLoop) {
         dynamic.insert(dynamic.end(), {0, 3, 6, 0, 0xd5, 0x4d, 2,
                                        0xd5, 0x4d, 0xfc});
-      } else if (kind == FixtureKind::kSourceNameBudget) {
-        // ULEB 2^22 local registers: valid frame, exceeds the name budget.
+      } else if (kind == FixtureKind::kLargeFrame) {
+        // ULEB 2^22 local registers: valid frame with many local registers.
         // No large fixture allocation or register operand is necessary.
         constexpr std::array<std::uint8_t, 8> kLargeFrame{
             0x80, 0x80, 0x80, 0x02, 3, 1, 0, 0x65};

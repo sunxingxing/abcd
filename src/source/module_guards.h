@@ -44,29 +44,26 @@ enum class ModuleGuardError : std::uint8_t {
 // Every effectful lazy read, including discarded results, needs a complete
 // load/guard proof. O(operations + pairs), no allocation; shared by verifiers.
 [[nodiscard]] std::variant<std::uint64_t, ModuleGuardError> VerifyLazyModuleReads(
-    const analysis::ValueProgram&, const ModuleGuards&, analysis::SemanticBudget);
+    const analysis::ValueProgram&, const ModuleGuards&);
 // Rebase immutable original guarded/initialized proofs onto working IR.
 // Language result facts from a guarded load are conditional on the WHOLE pair;
 // they never authorize removing the guard or exposing the raw pre-guard value.
 // No module binding/TDZ/name equivalence or publication certificate is produced.
 [[nodiscard]] std::variant<ModuleGuards, ModuleGuardError> BuildModuleGuards(
-    const FunctionInput& input, const analysis::ValueProgram& graph,
-    analysis::SemanticBudget budget = {});
+    const FunctionInput& input, const analysis::ValueProgram& graph);
 [[nodiscard]] std::variant<ModuleGuards, ModuleGuardError>
 BuildParameterModuleGuards(const FunctionInput&, const analysis::ValueProgram&,
-                           std::shared_ptr<const ParameterExpressionInput>,
-                           analysis::SemanticBudget = {});
+                           std::shared_ptr<const ParameterExpressionInput>);
 [[nodiscard]] std::variant<std::uint64_t, ModuleGuardError> VerifyModuleGuards(
     const FunctionInput& input, const analysis::ValueProgram& graph,
-    const ModuleGuards& plan, analysis::SemanticBudget budget = {});
+    const ModuleGuards& plan);
 // Original exception routes must agree and the guard must have no bypass
 // entry. This proves pair correspondence, not module-name/TDZ equivalence,
 // exception snapshot relocation, evaluation scheduling or source admission.
 [[nodiscard]] std::variant<ModuleGuards, ModuleGuardError> BuildPhasedModuleGuards(
-    const analysis::PhasedValueInput& input, const analysis::ValueProgram& graph,
-    analysis::SemanticBudget budget = {});
+    const analysis::PhasedValueInput& input, const analysis::ValueProgram& graph);
 [[nodiscard]] std::variant<std::uint64_t, ModuleGuardError> VerifyPhasedModuleGuards(
     const analysis::PhasedValueInput& input, const analysis::ValueProgram& graph,
-    const ModuleGuards& plan, analysis::SemanticBudget budget = {});
+    const ModuleGuards& plan);
 }  // namespace abcd::source
 #endif

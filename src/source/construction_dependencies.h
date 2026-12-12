@@ -24,7 +24,7 @@ class ConstructionDependencies {
     analysis::UseId keep;
   };
   ConstructionDependencies(const analysis::ValueProgram&, const EvaluationPlan&,
-      std::span<const SelectionRegion>, const ClosedPureOperands&, TreeCheckBudget&, std::span<const JointSelectionUse> = {},
+      std::span<const SelectionRegion>, const ClosedPureOperands&, std::span<const JointSelectionUse> = {},
       std::span<const std::optional<analysis::OpId>> module_peers = {});
   ~ConstructionDependencies();
   ConstructionDependencies(const ConstructionDependencies&) = delete;
@@ -48,7 +48,6 @@ class ConstructionDependencies {
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
-  TreeCheckBudget& budget_;
   std::size_t bytes_ = 0;
 };
 }

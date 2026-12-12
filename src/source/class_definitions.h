@@ -24,7 +24,7 @@ using ClassDefinitionSites = MemberDefinitionSites;
 // prototype names, descriptor semantics, class escape corridors, and actual
 // member bodies still need checking before projection into native class syntax.
 [[nodiscard]] std::variant<ClassDefinitionSites, ClassDefinitionError> FindClassDefinitions(
-    const analysis::ValueProgram&, analysis::SemanticBudget = {},
+    const analysis::ValueProgram&,
     const ClassInitializerCalls* checked_initializers = nullptr, EffectOrder* retained_order = nullptr);
 using ClassDefinitionProjection = MemberDefinitionProjection;
 // Conditional movement into the class creation. Rechecks occurrences and proves
@@ -40,7 +40,6 @@ using ClassDefinitionProjection = MemberDefinitionProjection;
 [[nodiscard]] std::variant<ClassDefinitionProjection, ClassDefinitionError>
 ProjectClassDefinitions(const analysis::ValueProgram&,
                         std::span<const ClassDefinitionSite>,
-                        analysis::SemanticBudget = {},
                         const ClassSelfOrder* = nullptr,
     std::span<const analysis::OpId> home_consumers = {}, EffectOrder* retained_order = nullptr);
 // Discover every definition of one class and project those exact sites in
@@ -49,8 +48,7 @@ ProjectClassDefinitions(const analysis::ValueProgram&,
 [[nodiscard]] std::variant<ClassDefinitionProjection, ClassDefinitionError>
 ProjectClassInstallations(const analysis::ValueProgram&, analysis::OpId creation,
                           const ClassInitializerCalls*, const ClassSelfOrder*,
-                          std::span<const analysis::OpId> home_consumers,
-                          analysis::SemanticBudget, std::vector<ClassDefinitionSite>&,
+                          std::span<const analysis::OpId> home_consumers, std::vector<ClassDefinitionSite>&,
                           EffectOrder&);
 }
 #endif

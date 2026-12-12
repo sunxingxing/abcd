@@ -68,22 +68,18 @@ inline std::uint32_t StagedCopyCount(const ExceptionCopies& exceptions, const Ph
 enum class ExceptionCopyError : std::uint8_t {
   kRevision, kPhi, kPlacement, kSlot, kCommit, kResourceLimit, kWorkLimit
 };
-// Before a throwing operation, copy only to separate, invocation-private slots.
-// On normal completion no phi location changes. At Catch entry, commit the slots
-// to phi locations. Never emit the exceptional bundle's abstract EdgeCopies
-// directly before the operation: its destinations may still hold live values.
-// Slot storage must not alias parameters, cells, phi bindings or cycle temps.
-// No CFG mutation, source binding or region/dispatch certification is implied.
-// Beyond shared phi validation: O(V + P log P + U) work, O(V + P + U)
-// additional storage for V values, P catch phis and U phi input occurrences.
-// Input graph/copy storage is caller-admitted; results and scratch share budget.
+// Before a throwing operation, copy only to separate, invocation-private slots. On normal completion no
+// phi location changes. At Catch entry, commit the slots to phi locations. Never emit the exceptional
+// bundle's abstract EdgeCopies directly before the operation: its destinations may still hold live
+// values. Slot storage must not alias parameters, cells, phi bindings or cycle temps. No CFG mutation,
+// source binding or region/dispatch certification is implied. Beyond shared phi validation: O(V + P log
+// P + U) work, O(V + P + U) additional storage for V values, P catch phis and U phi input occurrences.
 [[nodiscard]] std::variant<ExceptionCopies, ExceptionCopyError> BuildExceptionCopies(
-    const analysis::ValueProgram& graph, const PhiCopies& copies,
-    analysis::SemanticBudget budget = {}, std::span<const ForOfUseDisposition> for_of = {},
+    const analysis::ValueProgram& graph, const PhiCopies& copies, std::span<const ForOfUseDisposition> for_of = {},
     ExceptionCopyProjection projection = ExceptionCopyProjection::kOriginal);
 [[nodiscard]] std::variant<std::uint64_t, ExceptionCopyError> VerifyExceptionCopies(
     const analysis::ValueProgram& graph, const PhiCopies& copies,
-    const ExceptionCopies& plan, analysis::SemanticBudget budget = {}, std::span<const ForOfUseDisposition> for_of = {},
+    const ExceptionCopies& plan, std::span<const ForOfUseDisposition> for_of = {},
     ExceptionCopyProjection projection = ExceptionCopyProjection::kOriginal,
     const VerifiedPhiCopies* verified = nullptr);
 }  // namespace abcd::source

@@ -41,6 +41,7 @@ with TemporaryDirectory() as scratch:
             report = json.loads(result.stdout)
             assert report["workers"] == count, report
             performance = report["performance"]
+            assert performance["source_index_builds"] == 1
             assert performance["workers"] == count and performance["writer_work_ns"] > 0
             assert performance["source_bytes"] > 0 and performance["peak_output_bytes"] > 0
             calls.append({phase: values["calls"] for phase, values in performance["phases"].items()})
@@ -49,7 +50,32 @@ with TemporaryDirectory() as scratch:
     release = files(root / "source-1")
     assert len(release) == len(inputs) and all(p.suffix == ".mjs" for p in release)
     manifest = json.loads((root / "debug-8/manifest.json").read_bytes())
-    assert len([r for r in manifest["records"] if r.get("source_complete")]) == len(inputs)
+    records = [row for row in manifest["records"] if row.get("source_complete")]
+    assert len(records) == len(inputs)
+    for row in records:
+        debug_source = Path(row["source"])
+        assert (root / "debug-8" / debug_source).read_bytes() == release[debug_source.relative_to("sources")]
+    entities = root / "selected.txt"
+    env["ABCD_CACHE_DIR"] = str(root / "selected-cache")
+
+    def selected(name, rows):
+        entities.write_text("".join(f"{row['entity']}\n" for row in rows), encoding="ascii")
+        out = root / name
+        result = subprocess.run([tool, "d", abc, "-o", out, "-j8", "--performance-summary",
+                                 "--entities", entities], check=True, env=env, capture_output=True, text=True)
+        report = json.loads(result.stdout)
+        assert report["recovery"]["complete"] == len(rows)
+        paths = [Path(row["source"]).relative_to("sources") for row in rows]
+        assert files(out) == {path: release[path] for path in paths}
+        return report
+
+    cold = selected("prime", records[:1])
+    assert cold["record_cache_hits"] == 0 and cold["performance"]["source_index_builds"] == 1
+    partial = selected("partial", records[:2])
+    assert partial["record_cache_hits"] == 1 and partial["performance"]["source_index_builds"] == 1
+    assert partial["performance"]["cache_prefetched_bytes"] == cold["performance"]["source_bytes"]
+    warm = selected("selected-warm", records[1:2])
+    assert warm["record_cache_hits"] == 1 and warm["performance"]["source_index_builds"] == 0
     for bad in ("0", "9", "8x", "9999999999999999999999"):
         out = root / f"bad-{bad}"
         result = subprocess.run([tool, abc, out, "--workers", bad], env=env, capture_output=True)

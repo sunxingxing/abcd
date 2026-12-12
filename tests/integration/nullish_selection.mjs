@@ -59,14 +59,13 @@ if (!phasedOnly) for (const profile of new Set(reports.map(report => report.prof
   const smaller = reports.find(r => r.profile === profile && r.form === form && r.count === 201);
   assert.ok(smaller);
   const larger = reports.find(r => r.profile === profile && r.form === form && r.count === 402);
-  assert.ok(larger.work / smaller.work < 2.1);
+  assert.ok(larger.source.length / smaller.source.length < 2.1);
 }
 for (const profile of new Set(reports.map(report => report.profile))) {
   const growth = [200, 201, 402].map(count => reports.find(r => r.phased && r.profile === profile && r.count === count));
   assert.ok(growth.every(Boolean));
-  assert.ok(growth[1].work / growth[0].work < 1.02);
-  assert.ok(growth[2].work / growth[1].work < 2.1);
-  assert.ok(growth[2].bytes / growth[1].bytes < 2.1);
+  assert.ok(growth[1].source.length / growth[0].source.length < 1.02);
+  assert.ok(growth[2].source.length / growth[1].source.length < 2.1);
 }
 assert.equal(scenarios, phasedOnly ? 37632 : 263424);
 console.log(JSON.stringify({generatedFixtures: reports.length, phasedFixtures: 24, statementPrefixGaps: 0, scenarios}));

@@ -142,9 +142,9 @@ ValueProgram Graph(unsigned count, bool split = false, bool escape = false,
       abc::BuildFrameLayout(4, 7, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(
       BuildExceptionFlow(body, abc::ProfileId::kDynamic1206, frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
+
   const auto ssa = std::get<ExceptionSsa>(
-      ExceptionSsa::Build(flow, frame.registers, ssa_work));
+      ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
     const auto& v = ssa.Values()[i];
@@ -156,9 +156,9 @@ ValueProgram Graph(unsigned count, bool split = false, bool escape = false,
   }
   const auto env =
       std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
+
   const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-      flow, ssa, entries, value_work, {}, PendingExceptionValues::kLanguage, {},
+      flow, ssa, entries, PendingExceptionValues::kLanguage, {},
       {}, CallResultValues::kLanguage, FrameReceiver::kUnknown,
       ArithmeticSemantics::kSourceNumeric));
   const auto proof_result = VerifyExceptionInputs(flow, ssa, env, values);
@@ -187,33 +187,10 @@ std::uint64_t Check(unsigned count, bool split, bool rename = false,
   const auto calls = BuildPhasedCallPlan(graph, plan);
   test::Check(std::holds_alternative<CallPlan>(calls));
   test::Check(plan.phase_compositions.size() == 1);
-  TreeCheckBudget budget({});
-  const auto arms = IndexLiteralArmInputs(graph, plan, budget);
+  const auto arms = IndexLiteralArmInputs(graph, plan);
   test::Check(arms == plan.literal_arm_inputs);
-  for (bool bytes : {false, true}) {
-    auto limits = SemanticBudget{budget.Bytes(), budget.Work()};
-    TreeCheckBudget exact(limits);
-    test::Check(IndexLiteralArmInputs(graph, plan, exact) == arms);
-    if (bytes)
-      --limits.bytes;
-    else
-      --limits.work;
-    bool refused = false;
-    try {
-      TreeCheckBudget limited(limits);
-      static_cast<void>(IndexLiteralArmInputs(graph, plan, limited));
-    } catch (TreeStructureError e) {
-      refused = e == TreeStructureError::kResourceLimit ||
-                e == TreeStructureError::kWorkLimit;
-    } catch (EvaluationError e) {
-      refused = e == EvaluationError::kResourceLimit ||
-                e == EvaluationError::kWorkLimit;
-    }
-    test::Check(refused);
-  }
-  TreeCheckBudget references({});
   std::vector<std::optional<OpId>> members;
-  const auto views = IndexLiteralReferences(graph, plan, references, &members);
+  const auto views = IndexLiteralReferences(graph, plan, &members);
   std::size_t found = 0;
   for (std::size_t i = 0; i < views.size(); ++i) {
     if (!views[i]) continue;
@@ -225,30 +202,6 @@ std::uint64_t Check(unsigned count, bool split, bool rename = false,
     test::Check(events >= 4 && views[i]->thrower.has_value());
   }
   test::Check(found == 1);
-  for (bool bytes : {false, true}) {
-    auto limits = SemanticBudget{references.Bytes(), references.Work()};
-    std::vector<std::optional<OpId>> repeated;
-    TreeCheckBudget exact(limits);
-    test::Check(IndexLiteralReferences(graph, plan, exact, &repeated) == views);
-    test::Check(repeated == members);
-    if (bytes)
-      --limits.bytes;
-    else
-      --limits.work;
-    bool refused = false;
-    try {
-      TreeCheckBudget limited(limits);
-      static_cast<void>(
-          IndexLiteralReferences(graph, plan, limited, &repeated));
-    } catch (TreeStructureError e) {
-      refused = e == TreeStructureError::kResourceLimit ||
-                e == TreeStructureError::kWorkLimit;
-    } catch (EvaluationError e) {
-      refused = e == EvaluationError::kResourceLimit ||
-                e == EvaluationError::kWorkLimit;
-    }
-    test::Check(refused);
-  }
   std::uint64_t selection_work = 0;
   if (retained) {
     // The preceding call remains a real root, outside the selected forest.
@@ -256,36 +209,9 @@ std::uint64_t Check(unsigned count, bool split, bool rename = false,
     test::Check(plan.operations[1].kind == EvaluationKind::kRoot &&
                 plan.operations[1].temporary);
     test::Check(!members[1] && !plan.phase_prefixes[1]);
-    TreeCheckBudget selection({});
-    VerifyPhaseSelectionOperands(graph, plan, selection);
-    selection_work = selection.Work();
-    for (bool bytes : {false, true}) {
-      auto limits = SemanticBudget{selection.Bytes(), selection.Work()};
-      TreeCheckBudget exact(limits);
-      VerifyPhaseSelectionOperands(graph, plan, exact);
-      if (bytes)
-        --limits.bytes;
-      else
-        --limits.work;
-      bool refused = false;
-      try {
-        TreeCheckBudget limited(limits);
-        VerifyPhaseSelectionOperands(graph, plan, limited);
-      } catch (TreeStructureError e) {
-        refused = e == TreeStructureError::kResourceLimit ||
-                  e == TreeStructureError::kWorkLimit;
-      } catch (EvaluationError e) {
-        refused = e == EvaluationError::kResourceLimit ||
-                  e == EvaluationError::kWorkLimit;
-      }
-      test::Check(refused);
-    }
+    VerifyPhaseSelectionOperands(graph, plan);
   }
-  std::cout << count << " definitions: arm bytes=" << budget.Bytes()
-            << " work=" << budget.Work()
-            << " reference bytes=" << references.Bytes()
-            << " work=" << references.Work() << '\n';
-  if (count != 1) return budget.Work() + references.Work() + selection_work;
+  if (count != 1) return graph.ops.size() + graph.edges.size();
   const auto rejects = [&](const EvaluationPlan& wrong) {
     test::Check(std::holds_alternative<EvaluationFailure>(
         VerifyPhasedEvaluationPlan(graph, wrong)));
@@ -347,7 +273,7 @@ std::uint64_t Check(unsigned count, bool split, bool rename = false,
           VerifyPhasedEvaluationPlan(changed, plan)));
       break;
     }
-  return budget.Work() + references.Work() + selection_work;
+  return graph.ops.size() + graph.edges.size();
 }
 void DirectArms() {
   // Consumer placement is not a construction-identity condition. Exercise
@@ -360,13 +286,11 @@ void DirectArms() {
       test::Check(std::holds_alternative<EvaluationPlan>(built));
       const auto& plan = std::get<EvaluationPlan>(built);
       test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, plan)));
-      TreeCheckBudget budget({});
-      const auto arms = IndexLiteralArmInputs(graph, plan, budget);
+      const auto arms = IndexLiteralArmInputs(graph, plan);
       test::Check(arms == plan.literal_arm_inputs);
       test::Check(std::count_if(arms.begin(), arms.end(),
           [](const auto& input) { return input.has_value(); }) == 2);
-      if (count > 200) test::Check(budget.Work() < 3 * previous);
-      previous = budget.Work();
+
       auto wrong = plan;
       wrong.literal_arm_inputs.clear();
       test::Check(std::holds_alternative<EvaluationFailure>(

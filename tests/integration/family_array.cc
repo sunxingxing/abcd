@@ -90,13 +90,13 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool print, bool 
   }
   const FunctionContext owner{std::get<CreationTreeContext>(CreationTreeContext::Resolve(
       *file, header, index, lookup, roles, sites, occurrence, identity))};
-  auto read = ReadFunctionFamily(*file, header, index, lookup, roles, sites, owner.Position(), identity, {}, nullptr, &owner);
+  auto read = ReadFunctionFamily(*file, header, index, lookup, roles, sites, owner.Position(), identity, nullptr, &owner);
   if (const auto* error = std::get_if<FamilyFileFailure>(&read)) std::cerr << "array read failure " << error->cause.index() << '\n';
   test::Check(std::holds_alternative<FileFamily>(read));
   auto inputs = std::get<FileFamily>(std::move(read));
   test::Check(inputs.members.size() == 1 && inputs.members[0].arrays.size() == count && inputs.members[0].children.empty());
   const auto built = BuildFileFamilyTrees(*file, header, index,
-      std::get<FileFamily>(ReadFunctionFamily(*file, header, index, lookup, roles, sites, owner.Position(), identity, {}, nullptr, &owner)), owner);
+      std::get<FileFamily>(ReadFunctionFamily(*file, header, index, lookup, roles, sites, owner.Position(), identity, nullptr, &owner)), owner);
   if (const auto* failure = std::get_if<FamilyTreeFailure>(&built)) std::cerr << "array tree failure " << failure->cause.index() << '\n';
   test::Check(std::holds_alternative<ConstructedFamily>(built));
   const auto& tree = std::get<ConstructedFamily>(built);
@@ -116,7 +116,7 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool print, bool 
   test::Check(std::holds_alternative<PrintedFamilyDraft>(std::get<PreparedFamily>(prepared).PrintDraft(destination, output)));
   if (print) std::cout << nlohmann::json{{"source", output.str()}}.dump() << '\n';
   test::Check(unlink(path) == 0);
-  return checked.work + tree.work;
+  return output.str().size();
 }
 }
 int main(int argc, char** argv) {

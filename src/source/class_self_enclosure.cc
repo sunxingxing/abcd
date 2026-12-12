@@ -22,10 +22,9 @@
 namespace abcd::source {
 namespace {
 using Error = ClassSelfInitializationError;
-class Quota {
+class EnclosureCheck {
  public:
-  Quota(const ClassSelfDeferred& preparation, analysis::SemanticBudget budget)
-      : left(budget), initial(budget) {
+  explicit EnclosureCheck(const ClassSelfDeferred& preparation) {
     failure = preparation.diagnostic.recovery.value_or(
         ClassSelfInitializationFailure{Error::kCorrespondence});
   }
@@ -36,19 +35,9 @@ class Quota {
       throw f;
     }
   }
-  void Step(std::uint64_t n = 1) {
-    Require(n <= left.work, Error::kWorkLimit);
-    left.work -= n;
-  }
-  void Admit(std::size_t n, std::size_t w = 1) {
-    Require(w && n <= left.bytes / w, Error::kResourceLimit);
-    left.bytes -= n * w;
-  }
   template <class T>
   void Reserve(std::vector<T>& v, std::size_t n) {
-    Admit(n, sizeof(T));
     v.reserve(n);
-    Admit(v.capacity() - n, sizeof(T));
   }
   template <class T, class... U>
   T Take(std::variant<T, U...> value, Error kind) {
@@ -56,29 +45,19 @@ class Quota {
     Require(false, ClassSelfResource(value).value_or(kind));
     throw failure;
   }
-  void Account(ClassSelfInitializationCost c) {
-    Admit(c.bytes);
-    Step(c.work);
-  }
-  ClassSelfInitializationCost Cost() const {
-    return {initial.bytes - left.bytes, initial.work - left.work};
-  }
-  analysis::SemanticBudget left, initial;
   ClassSelfInitializationFailure failure{Error::kCorrespondence};
 };
 std::vector<ClassSelfFamilyInput> Families(const ClassSelfDeferred& p,
-                                           Quota& q) {
+                                           EnclosureCheck& q) {
   std::vector<ClassSelfFamilyInput> result;
   q.Reserve(result, p.members.bodies.size() + 1 + p.nested.roots.size());
   result.push_back({p.initializer_family, p.context});
   for (const auto& body : p.members.bodies) {
-    q.Step();
     const auto* family = std::get_if<FamilyPreparation>(&body);
     q.Require(family, Error::kScope);
     result.push_back({family->Input(), family->Context()});
   }
   for (const auto& root : p.nested.roots) {
-    q.Step();
     result.push_back(root);
   }
   return result;
@@ -86,7 +65,7 @@ std::vector<ClassSelfFamilyInput> Families(const ClassSelfDeferred& p,
 
 DescendantClasses PlaceClassSelfFamilies(ClassSelfDeferred& p,
     std::span<const ClassSelfFamilyInput> families, FunctionOwnerId initializer_start,
-    std::optional<FunctionOwnerId> member_start, Quota& q) {
+    std::optional<FunctionOwnerId> member_start, EnclosureCheck& q) {
   std::vector<std::optional<FunctionOwnerId>> starts;
   const auto direct = p.members.bodies.size() + 1;
   q.Reserve(starts, direct);
@@ -95,7 +74,6 @@ DescendantClasses PlaceClassSelfFamilies(ClassSelfDeferred& p,
   if (member_start) {
     auto next = std::uint64_t{member_start->value};
     for (std::size_t i = 1; i < direct; ++i) {
-      q.Step();
       q.Require(next <= UINT32_MAX && i < families.size() &&
           (p.nested.owner_counts.empty() || i < p.nested.owner_counts.size()), Error::kScope);
       starts[i] = FunctionOwnerId{static_cast<std::uint32_t>(next)};
@@ -108,9 +86,8 @@ DescendantClasses PlaceClassSelfFamilies(ClassSelfDeferred& p,
       auto& member = std::get<FamilyPreparation>(p.members.bodies[i - 1]);
       DescendantClasses empty;
       empty.owner_end = std::uint64_t{starts[i]->value} + member.MemberCount();
-      const auto cost = q.Take<FamilyCellCost>(member.PlaceClassOwners(*starts[i], std::move(empty), {}, q.left),
+      const auto cost = q.Take<FamilyCellCost>(member.PlaceClassOwners(*starts[i], std::move(empty), {}),
           Error::kScope);
-      q.Admit(cost.allocated_bytes); q.Step(cost.work);
     }
     return {};
   }
@@ -118,18 +95,16 @@ DescendantClasses PlaceClassSelfFamilies(ClassSelfDeferred& p,
   q.Reserve(inner, families.size());
   inner.resize(families.size());
   for (const auto& requirement : p.scope.Evidence().requirements) {
-    q.Step();
     if (requirement.kind == ClassSelfRequirementKind::kClassInner)
       inner[requirement.owner.family] = 1;
   }
-  auto placements = PlaceNestedClassOwners(families, p.nested, starts, inner, q.left, q.failure, p.member_names);
+  auto placements = PlaceNestedClassOwners(families, p.nested, starts, inner, q.failure, p.member_names);
   for (std::size_t i = 1; i < direct && member_start; ++i) {
     auto& placed = placements[i];
     q.Require(placed.first && placed.next == placed.classes.owner_end, Error::kScope);
     auto& member = std::get<FamilyPreparation>(p.members.bodies[i - 1]);
     const auto cost = q.Take<FamilyCellCost>(
-        member.PlaceClassOwners(*placed.first, std::move(placed.classes), {}, q.left), Error::kScope);
-    q.Admit(cost.allocated_bytes); q.Step(cost.work);
+        member.PlaceClassOwners(*placed.first, std::move(placed.classes), {}), Error::kScope);
   }
   auto& root = placements.front();
   q.Require(root.next == root.classes.owner_end, Error::kScope);
@@ -154,7 +129,7 @@ std::vector<OuterTarget> ResolveTargets(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     ClassCreator creator, const ClassSelfDeferred& p, CaptureTree parent,
-    const CaptureStorage* storage, Quota& q, CaptureCheck check) {
+    const CaptureStorage* storage, EnclosureCheck& q, CaptureCheck check) {
   const auto& raw = p.initialization.Evidence();
   const auto& scope = p.scope.Evidence();
   const auto& child = p.initializer_family.members[0].function;
@@ -168,7 +143,6 @@ std::vector<OuterTarget> ResolveTargets(
             Error::kOccurrence);
   if (creator.Phase() && !std::any_of(scope.requirements.begin(), scope.requirements.end(),
           [&](const auto& requirement) {
-            q.Step();
             return !requirement.owner.family && !requirement.owner.member &&
                 requirement.kind == ClassSelfRequirementKind::kOuter;
           })) return {};
@@ -180,23 +154,19 @@ std::vector<OuterTarget> ResolveTargets(
   std::optional<CaptureCells> local;
   if (!cached) {
     local.emplace(q.Take<CaptureCells>(BindClassRootCaptureCells(file, header, index,
-        lookup, creator, child.Capture(), p.context, q.left, storage), Error::kStorage));
-    q.Admit(local->allocated_bytes);
-    q.Step(local->work);
+        lookup, creator, child.Capture(), p.context, storage), Error::kStorage));
   }
   const auto& cells = cached ? *cached : *local;
   if (check == CaptureCheck::kVerify || !cached)
-    q.Step(q.Take<std::uint64_t>(VerifyClassRootCaptureCells(file, header, index, lookup,
-        creator, child.Capture(), p.context, cells, q.left, storage), Error::kStorage));
-  q.Step(q.Take<std::uint64_t>(VerifyDeferredCaptureTree(cells, parent, q.left),
-                               Error::kScope));
+    q.Take<std::uint64_t>(VerifyClassRootCaptureCells(file, header, index, lookup,
+        creator, child.Capture(), p.context, cells, storage), Error::kStorage);
+  q.Take<std::uint64_t>(VerifyDeferredCaptureTree(cells, parent), Error::kScope);
   const auto& bindings = parent.flow.original && parent.flow.original->cells
                              ? parent.flow.original->cells->bindings
                              : parent.flow.cell_bindings;
   std::vector<OuterTarget> result;
   q.Reserve(result, scope.requirements.size());
   for (const auto& requirement : scope.requirements) {
-    q.Step();
     if (requirement.owner.family || requirement.owner.member ||
         requirement.kind != ClassSelfRequirementKind::kOuter)
       continue;
@@ -210,7 +180,6 @@ std::vector<OuterTarget> ResolveTargets(
     const auto at =
         std::lower_bound(cells.targets.begin(), cells.targets.end(), *local,
                          [&](const auto& target, CellId id) {
-                           q.Step();
                            return target.child < id;
                          });
     q.Require(at != cells.targets.end() && at->child == *local,
@@ -256,27 +225,24 @@ std::vector<OuterTarget> ResolveTargets(
   }
   return result;
 }
-void AvoidCaptureShadowing(FunctionTree& tree, Quota& q) {
+void AvoidCaptureShadowing(FunctionTree& tree, EnclosureCheck& q) {
   if (tree.captures.empty()) return;
   const auto spelling = [&](NameId id) -> std::u16string_view {
     q.Require(id.value < tree.names.size(), Error::kName);
     return tree.names[id.value];
   };
   const auto less = [&](std::u16string_view a, std::u16string_view b) {
-    q.Step(std::min(a.size(), b.size()) + 1);
     return a < b;
   };
   std::vector<NameId> captures;
   q.Reserve(captures, tree.captures.size());
   for (const auto& capture : tree.captures) {
-    q.Step();
     captures.push_back(tree.symbols[capture.symbol.value].name);
   }
   std::ranges::sort(captures, less, spelling);
 
   std::vector<SymbolId> shadowing;
   for (std::size_t i = 0; i < tree.symbols.size(); ++i) {
-    q.Step();
     const auto& symbol = tree.symbols[i];
     if (symbol.evidence != NameEvidence::kSynthesized ||
         (symbol.kind != BindingKind::kLocal && symbol.kind != BindingKind::kCompilerTemporary &&
@@ -295,7 +261,6 @@ void AvoidCaptureShadowing(FunctionTree& tree, Quota& q) {
   std::vector<NameId> original;
   q.Reserve(original, tree.names.size());
   for (std::size_t i = 0; i < tree.names.size(); ++i) {
-    q.Step();
     original.push_back({static_cast<std::uint32_t>(i)});
   }
   std::ranges::sort(original, less, spelling);
@@ -310,19 +275,15 @@ void AvoidCaptureShadowing(FunctionTree& tree, Quota& q) {
   for (const auto symbol : shadowing) {
     std::u16string_view name;
     do {
-      q.Step();
       q.Require(next != std::numeric_limits<std::size_t>::max(), Error::kResourceLimit);
       const auto formatted = std::to_chars(digits.data(), digits.data() + digits.size(), next++);
       q.Require(formatted.ec == std::errc{}, Error::kName);
       const auto length = formatted.ptr - digits.data();
-      q.Step(length);
       std::copy_n(digits.begin(), length, candidate.begin() + prefix.size());
       name = {candidate.data(), prefix.size() + length};
     } while (std::ranges::binary_search(original, name, less, spelling));
-    q.Admit(name.size() + 1, sizeof(char16_t));
     const NameId id{static_cast<std::uint32_t>(tree.names.size())};
     tree.names.emplace_back(name);
-    q.Admit(tree.names.back().capacity() - name.size(), sizeof(char16_t));
     tree.symbols[symbol.value].name = id;
   }
 }
@@ -332,17 +293,16 @@ VerifyDeferredClassSelf(const corpus::AbcFile& f, const abc::Header& h,
                         const abc::MetadataIndex& i, const abc::MethodLookup& l,
                         const analysis::MethodRoleIndex& roles,
                         const analysis::ClassMethodSites& classes,
-                        ClassCreator creator, const ClassSelfDeferred& p,
-                        analysis::SemanticBudget budget) {
-  Quota q(p, budget);
+                        ClassCreator creator, const ClassSelfDeferred& p) {
+  EnclosureCheck q(p);
   try {
     const auto families = Families(p, q);
     const auto input = Input(f, h, i, l, roles, classes, creator, p, families);
-    q.Account(q.Take<ClassSelfInitializationCost>(
+    q.Take<ClassSelfInitializationCost>(
         VerifyClassSelfScope(input, p.initialization.Evidence(),
-                             p.scope.Evidence(), q.left),
-        Error::kCorrespondence));
-    return q.Cost();
+                             p.scope.Evidence()),
+        Error::kCorrespondence);
+    return ClassSelfInitializationCost{};
   } catch (const ClassSelfInitializationFailure& e) {
     return e;
   } catch (const std::bad_alloc&) {
@@ -360,15 +320,15 @@ VerifyClassSelfEnclosure(
     const analysis::ClassMethodSites& classes, ClassCreator creator,
     const ClassSelfDeferred& p, const ClassTree& layout,
     FunctionOwnerId syntax_owner, CaptureTree parent,
-    const CaptureStorage* storage, analysis::SemanticBudget budget) {
-  Quota q(p, budget);
+    const CaptureStorage* storage) {
+  EnclosureCheck q(p);
   try {
     const auto families = Families(p, q);
     const auto input = Input(f, h, i, l, roles, classes, creator, p, families);
-    q.Account(q.Take<ClassSelfInitializationCost>(
+    q.Take<ClassSelfInitializationCost>(
         VerifyClassSelfScope(input, p.initialization.Evidence(),
-                             p.scope.Evidence(), q.left),
-        Error::kCorrespondence));
+                             p.scope.Evidence()),
+        Error::kCorrespondence);
     const auto expected =
         ResolveTargets(f, h, i, l, creator, p, parent, storage, q, CaptureCheck::kVerify);
     const auto& tree = p.initializer.tree;
@@ -382,7 +342,6 @@ VerifyClassSelfEnclosure(
                   layout.class_self->outer.size() == expected.size(),
               Error::kScope);
     for (std::size_t n = 0; n < expected.size(); ++n) {
-      q.Step();
       const auto& target = expected[n];
       const auto& actual = p.bindings[n];
       q.Require(
@@ -415,17 +374,15 @@ VerifyClassSelfEnclosure(
                   layout.operation == creation &&
                   layout.identity == creator.Identity(),
               Error::kOccurrence);
-    q.Account(q.Take<ClassSelfInitializationCost>(
+    q.Take<std::monostate>(
         VerifyClassSelfClassDraft(input, p.initialization.Evidence(),
                                   p.scope.Evidence(), p.members.layout,
-                                  p.evaluation, p.initializer, q.left,
+                                  p.evaluation, p.initializer,
                                   p.bindings, syntax_owner),
-        Error::kCorrespondence));
+        Error::kCorrespondence);
     const auto structure = q.Take<TreeStructure>(
-        VerifyTreeStructure(parent.tree, q.left), Error::kName);
-    q.Admit(structure.allocated_bytes);
-    q.Step(structure.work);
-    return q.Cost();
+        VerifyTreeStructure(parent.tree), Error::kName);
+    return ClassSelfInitializationCost{};
   } catch (const ClassSelfInitializationFailure& e) {
     return e;
   } catch (const std::bad_alloc&) {
@@ -441,19 +398,18 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     const abc::MethodLookup& l, const analysis::MethodRoleIndex& roles,
     const analysis::ClassMethodSites& classes, ClassCreator creator,
     ClassSelfDeferred& p, ClassTree& layout, FunctionOwnerId syntax_owner,
-    CaptureTree parent, const CaptureStorage* storage,
-    analysis::SemanticBudget budget, const ModuleEnclosure* module_enclosure,
+    CaptureTree parent, const CaptureStorage* storage, const ModuleEnclosure* module_enclosure,
     const GlobalScope* globals, std::optional<FunctionOwnerId> member_start) {
   auto result = p.diagnostic;
-  Quota q(p, budget);
+  EnclosureCheck q(p);
   q.failure.projection.reset();
   try {
     const auto families = Families(p, q);
     const auto input = Input(f, h, i, l, roles, classes, creator, p, families);
-    q.Account(q.Take<ClassSelfInitializationCost>(
+    q.Take<ClassSelfInitializationCost>(
         VerifyClassSelfScope(input, p.initialization.Evidence(),
-                             p.scope.Evidence(), q.left),
-        Error::kCorrespondence));
+                             p.scope.Evidence()),
+        Error::kCorrespondence);
     auto targets = ResolveTargets(f, h, i, l, creator, p, parent, storage, q, CaptureCheck::kBuild);
     auto& tree = p.initializer.tree;
     q.Require(syntax_owner != parent.tree.owner, Error::kScope);
@@ -463,7 +419,6 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
                   previous_owner == p.initializer_family.first_owner, Error::kScope);
     tree.owner = syntax_owner;
     for (auto& expression : tree.expressions) {
-      q.Step();
       if (auto* receiver = std::get_if<ThisExpr>(&expression.expression)) {
         q.Require(receiver->owner == previous_owner, Error::kScope);
         receiver->owner = syntax_owner;
@@ -477,7 +432,6 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
       }
     }
     for (auto& function : p.evaluation.functions) {
-      q.Step();
       q.Require(function.child.value > previous_owner.value &&
                     function.child.value - previous_owner.value < count, Error::kScope);
       function.child.value = syntax_owner.value + (function.child.value - previous_owner.value);
@@ -492,11 +446,8 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     q.Require(targets.size() <= UINT32_MAX - tree.names.size(),
               Error::kResourceLimit);
     const auto name_count = tree.names.size() + targets.size();
-    q.Admit(name_count, sizeof(std::u16string));
     tree.names.reserve(name_count);
-    q.Admit(tree.names.capacity() - name_count, sizeof(std::u16string));
     for (const auto& target : targets) {
-      q.Step();
       q.Require(target.child.value < tree.symbols.size(), Error::kScope);
       auto& binding = tree.symbols[target.child.value];
       q.Require(binding.kind == BindingKind::kCaptureRequirement,
@@ -504,10 +455,8 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
       const auto& source =
           parent.tree.symbols[target.binding.target.symbol.value];
       const auto& name = parent.tree.names[source.name.value];
-      q.Admit(name.size() + 1, sizeof(char16_t));
       const NameId id{static_cast<std::uint32_t>(tree.names.size())};
       tree.names.push_back(name);
-      q.Admit(tree.names.back().capacity() - name.size(), sizeof(char16_t));
       binding.name = id;
       binding.evidence = source.evidence;
       binding.kind = BindingKind::kCapture;
@@ -526,22 +475,18 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
       if (phase) {
         const auto* aliases = phase->Phases().Modules();
         q.Require(aliases && aliases->owner == module_enclosure->Owner(), Error::kScope);
-        q.Step(q.Take<std::uint64_t>(
-            VerifyModuleAliasTree(*aliases, p.evaluation, tree, q.left), Error::kScope));
+        q.Take<std::uint64_t>(VerifyModuleAliasTree(*aliases, p.evaluation, tree), Error::kScope);
       } else {
         const auto& member = function.Normal();
         auto aliases = q.Take<ModuleAliases>(
             BindModuleAliases(f, h, i, member.input, member.values,
                               module_enclosure->Context(),
-                              module_enclosure->Owner(), {}, q.left),
+                              module_enclosure->Owner(), {}),
             Error::kScope);
-        q.Admit(aliases.allocated_bytes);
-        q.Step(aliases.work);
         q.Require(aliases.evaluations.size() == p.evaluation.modules.size() &&
                       aliases.aliases.size() == tree.modules.size(),
                   Error::kScope);
         for (std::size_t n = 0; n < aliases.evaluations.size(); ++n) {
-          q.Step();
           auto& old = p.evaluation.modules[n];
           const auto& actual = aliases.evaluations[n];
           q.Require(old.pair == actual.pair && old.read == actual.read &&
@@ -550,12 +495,9 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
           old.target = actual.target;
         }
         for (auto& alias : tree.modules) {
-          q.Step();
           alias.target.owner = module_enclosure->Owner();
         }
-        q.Step(q.Take<std::uint64_t>(
-            VerifyModuleAliasTree(aliases, p.evaluation, tree, q.left),
-            Error::kScope));
+        q.Take<std::uint64_t>(VerifyModuleAliasTree(aliases, p.evaluation, tree), Error::kScope);
       }
     }
 
@@ -587,16 +529,14 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     for (const auto& binding : p.bindings)
       initialization.outer.push_back(binding.target);
     layout.class_self.emplace(std::move(initialization));
-    const auto verified = q.Take<ClassSelfInitializationCost>(
+    q.Take<ClassSelfInitializationCost>(
         VerifyClassSelfEnclosure(f, h, i, l, roles, classes, creator, p, layout,
-                                 syntax_owner, parent, storage, q.left),
+                                 syntax_owner, parent, storage),
         Error::kCorrespondence);
-    q.Account(verified);
     result.bound_outer = static_cast<std::uint32_t>(p.bindings.size());
     tree.class_scope = q.Take<std::shared_ptr<const ClassInnerScopeProof>>(
-        ClassInnerScopeProof::Build(input, p.initialization.Evidence(), q.left),
+        ClassInnerScopeProof::Build(input, p.initialization.Evidence()),
         Error::kCorrespondence);
-    q.Account(tree.class_scope->Cost());
     layout.class_self->certificate = tree.class_scope;
     // Do not equate a native class's whole-expression Commit with the raw
     // self-store / initializer Before / initializer Commit / public-store
@@ -609,13 +549,10 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
         creator.Method());
     const auto& graph = function.Graph();
     auto constants = q.Take<TreeConstants>(
-        ResolveTreeConstants(f, h, i, p.context.Target(), graph, q.left),
+        ResolveTreeConstants(f, h, i, p.context.Target(), graph),
         Error::kCorrespondence);
-    q.Admit(constants.allocated_bytes);
-    q.Step(constants.work);
     if (!p.nested.creators.empty() && p.nested.creators.front().Key() == std::pair{0U, 0U}) {
       for (const auto& task : p.nested.creators.front().Plan().tasks) {
-        q.Step();
         q.Require(task.operation.value < constants.operations.size(), Error::kOccurrence);
         constants.operations[task.operation.value] = task.tree;
       }
@@ -626,15 +563,12 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
       exceptions.emplace(phase->Phases().TreeInput(phase->Body()));
       if (const auto* aliases = phase->Phases().Modules()) {
         for (const auto& store : aliases->writes) {
-          q.Step();
           q.Require(store.operation.value < constants.operations.size(), Error::kCorrespondence);
           constants.operations[store.operation.value] = store.binding;
         }
       }
     } else {
-      control.emplace(q.Take<ControlPlan>(BuildControlPlan(graph, q.left), Error::kCorrespondence));
-      q.Admit(control->allocated_bytes);
-      q.Step(control->work);
+      control.emplace(q.Take<ControlPlan>(BuildControlPlan(graph), Error::kCorrespondence));
     }
     auto names = constants.View();
     names.name_count = tree.names.size();
@@ -642,13 +576,11 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     names.destination = FamilyReadInput(globals).destination;
     const auto verify = [&](const FunctionTree& syntax) {
       return q.Take<TreeSemantics>(
-          exceptions ? VerifyExceptionTreeSemantics(graph, *exceptions, p.evaluation, syntax, names, q.left)
-                     : VerifyTreeSemantics(graph, *control, p.evaluation, syntax, names, q.left),
+          exceptions ? VerifyExceptionTreeSemantics(graph, *exceptions, p.evaluation, syntax, names)
+                     : VerifyTreeSemantics(graph, *control, p.evaluation, syntax, names),
           Error::kCorrespondence);
     };
     auto semantics = verify(tree);
-    q.Admit(semantics.allocated_bytes);
-    q.Step(semantics.work);
     std::optional<DescendantClasses> nested;
     if (member_start || p.InitializerOwners() > count) {
       auto placed = PlaceClassSelfFamilies(p, families, syntax_owner, member_start, q);
@@ -662,8 +594,7 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
       const ClassInitializerFamilyRoot root{*tree.class_scope, creator, p.context, layout.name};
       const auto record = p.initializer_family.members.front().function.Record();
       auto built = BuildClassInitializerFamilyTrees(f, h, i, p.initializer_family,
-          FamilyMember{std::move(tree), std::move(semantics.flow), {}, {}, {}, record}, root,
-          q.left, module_enclosure ? &module_enclosure->Context() : nullptr,
+          FamilyMember{std::move(tree), std::move(semantics.flow), {}, {}, {}, record}, root, module_enclosure ? &module_enclosure->Context() : nullptr,
           module_enclosure ? module_enclosure->Owner() : ModuleOwnerId{}, l, globals,
           nested ? &*nested : nullptr);
       q.failure.projection = ClassSelfInitializationFailure::Projection::kInitializerFamily;
@@ -672,13 +603,10 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
         q.failure.location.method = refused->method;
       }
       p.family.emplace(q.Take<ConstructedFamily>(std::move(built), Error::kCorrespondence));
-      q.Admit(p.family->allocated_bytes); q.Step(p.family->work);
       q.Require(p.family->OwnerCount() == p.InitializerOwners(), Error::kScope);
       if (nested) {
         auto& member = p.family->members[p.family->root.value];
         auto verified = verify(member.tree);
-        q.Admit(verified.allocated_bytes);
-        q.Step(verified.work);
         member.flow = std::move(verified.flow);
       }
     }
@@ -687,7 +615,7 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     result.recovery->location = OperationLocation(
         creator.Graph(), p.initialization.Evidence().call.call,
         creator.Method());
-    p.enclosure_cost = q.Cost();
+    p.enclosure_cost = ClassSelfInitializationCost{};
     return result;
   } catch (const ClassSelfInitializationFailure& e) {
     result.recovery = e;
@@ -705,7 +633,7 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     result.recovery = q.failure;
     result.recovery->kind = Error::kResourceLimit;
   }
-  p.enclosure_cost = q.Cost();
+  p.enclosure_cost = ClassSelfInitializationCost{};
   return result;
 }
 }  // namespace abcd::source

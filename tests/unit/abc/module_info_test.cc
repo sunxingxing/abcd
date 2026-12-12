@@ -20,7 +20,6 @@ void Word(std::vector<std::uint8_t>& bytes, std::uint32_t value) {
     bytes.push_back(static_cast<std::uint8_t>(value >> (i * 8)));
 }
 abcd::abc::ModuleResult Read(std::vector<std::uint8_t> payload,
-                             std::size_t budget = 1024 * 1024,
                              std::optional<std::size_t> phases = {}) {
   using namespace abcd::abc;
   std::vector<std::uint8_t> bytes(kDynamicHeaderSize);
@@ -39,7 +38,7 @@ abcd::abc::ModuleResult Read(std::vector<std::uint8_t> payload,
   header.layout = DynamicLayout{};
   header.file_size = bytes.size();
   const auto& file = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened);
-  auto result = ReadModuleInfo(file, header, {kDynamicHeaderSize}, {budget},
+  auto result = ReadModuleInfo(file, header, {kDynamicHeaderSize},
       phases ? std::optional{EntityOffset{static_cast<std::uint32_t>(kDynamicHeaderSize + *phases)}} : std::nullopt);
   Check(std::get<ModuleFailure>(ReadModuleInfo(file, header, {0})).kind ==
         ModuleError::kReference);
@@ -55,7 +54,7 @@ abcd::abc::ModuleResult Read(std::vector<std::uint8_t> payload,
 int main() {
   using namespace abcd::abc;
   std::vector<std::uint8_t> empty(7 * sizeof(std::uint32_t));
-  Check(std::get<ModuleInfo>(Read(empty, 0)).requests.empty());
+  Check(std::get<ModuleInfo>(Read(empty)).requests.empty());
   std::vector<std::uint8_t> bytes;
   Word(bytes, 123);  // Retained prefix; the pinned VM skips this word.
   Word(bytes, 2);
@@ -93,14 +92,6 @@ int main() {
   Check(module.indirect_exports[0].request.value == 1);
   Check(module.star_exports[0].value == 0);
   Check(module.end.value == kDynamicHeaderSize + bytes.size());
-  const auto required = 2 * sizeof(EntityOffset) + sizeof(ModuleImport) +
-                        sizeof(NamespaceImport) + sizeof(LocalExport) +
-                        sizeof(IndirectExport) + sizeof(ModuleRequestId);
-  Check(std::holds_alternative<ModuleInfo>(Read(bytes, required)));
-  Check(std::get<ModuleFailure>(Read(bytes, required - 1)).kind ==
-        ModuleError::kResourceLimit);
-  Check(std::get<ModuleFailure>(Read(bytes, 0)).kind ==
-        ModuleError::kResourceLimit);
   for (std::size_t size = 0; size < bytes.size(); ++size)
     Check(std::holds_alternative<ModuleFailure>(
         Read({bytes.begin(), bytes.begin() + size})));
@@ -135,16 +126,14 @@ int main() {
     for (unsigned section = 0; section < 5; ++section) Word(many, 0);
     const auto phases = many.size(); Word(many, count);
     for (std::uint32_t i = 0; i < count; ++i) many.push_back(i % 2 ? 255 : 0);
-    const auto bytes = count * (sizeof(EntityOffset) + sizeof(ModuleRequestPhase));
-    const auto good = Read(many, bytes, phases);
+    const auto good = Read(many, phases);
     Check(std::holds_alternative<ModuleInfo>(good));
     const auto& flags = std::get<ModuleInfo>(good).request_phases;
     Check(flags.size() == count && flags[0] == ModuleRequestPhase::kEager && flags[1] == ModuleRequestPhase::kLazy);
-    Check(std::get<ModuleFailure>(Read(many, bytes - 1, phases)).kind == ModuleError::kResourceLimit);
     many.pop_back();
-    Check(std::get<ModuleFailure>(Read(many, bytes, phases)).kind == ModuleError::kTruncated);
+    Check(std::get<ModuleFailure>(Read(many, phases)).kind == ModuleError::kTruncated);
     many.push_back(1); many[phases] ^= 1;
-    Check(std::get<ModuleFailure>(Read(many, bytes, phases)).kind == ModuleError::kRequestPhases);
+    Check(std::get<ModuleFailure>(Read(many, phases)).kind == ModuleError::kRequestPhases);
   }
 
 }

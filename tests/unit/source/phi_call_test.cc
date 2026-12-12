@@ -113,14 +113,12 @@ std::uint64_t PhiReceiver(bool computed, std::uint32_t copies = 0) {
     // tree scheduling; the compiled phased fixture checks the full pipeline.
     const auto& plan = std::get<CallPlan>(calls);
     Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(graph, evaluation, plan)));
-    SemanticBudget quota; quota.work = plan.work;
-    Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph, evaluation, quota)));
-    --quota.work;
-    Check(std::get<CallPlanFailure>(BuildCallPlan(graph, evaluation, quota)) == CallPlanError::kWorkLimit);
+
+    Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph, evaluation)));
     const auto wrong = Graph(computed, true, copies);
     const auto checked_wrong = std::get<EvaluationPlan>(BuildEvaluationPlan(wrong));
     Check(std::get<CallPlanFailure>(BuildCallPlan(wrong, checked_wrong)) == CallPlanError::kReceiver);
-    return plan.work;
+    return evaluation.operations.size();
   }
   const auto control = BuildControlPlan(graph);
   Check(std::holds_alternative<ControlPlan>(control));

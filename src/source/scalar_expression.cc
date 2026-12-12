@@ -129,8 +129,8 @@ std::optional<std::string_view> UnaryToken(UnaryOperator op) {
 
 class ExpressionWriter {
  public:
-  ExpressionWriter(ScalarNames names, EmitBudget budget, std::ostream* output)
-      : names_(names), limit_(budget.bytes), output_(output) {}
+  ExpressionWriter(ScalarNames names, std::ostream* output)
+      : names_(names), output_(output) {}
   std::variant<std::size_t, EmitError> Write(
       const ScalarExpression& expression) {
     std::visit([&](const auto& node) { Expression(node); }, expression);
@@ -141,7 +141,7 @@ class ExpressionWriter {
  private:
   void Append(std::string_view token) {
     if (error_) return;
-    if (token.size() > limit_ - bytes_) {
+    if (token.size() > std::numeric_limits<std::size_t>::max() - bytes_) {
       error_ = EmitError::kOutputLimit;
       return;
     }
@@ -319,7 +319,6 @@ class ExpressionWriter {
     Append("]");
   }
   ScalarNames names_;
-  std::size_t limit_;
   std::ostream* output_;
   std::size_t bytes_ = 0;
   std::optional<EmitError> error_;
@@ -330,15 +329,14 @@ bool IsSourceIdentifier(std::string_view name) { return Identifier(name); }
 bool IsSourceIdentifier(std::u16string_view name) { return Identifier(name); }
 
 std::variant<std::size_t, EmitError> WriteScalarExpression(
-    const ScalarExpression& expression, ScalarNames names, std::ostream& output,
-    EmitBudget budget) {
+    const ScalarExpression& expression, ScalarNames names, std::ostream& output) {
   // Same pure rendering path for preflight and output: invalid late operands
-  // or exhausted budgets cannot leak an earlier prefix into generated files.
+  // or invalid names cannot leak an earlier prefix into generated files.
   const auto checked =
-      ExpressionWriter(names, budget, nullptr).Write(expression);
+      ExpressionWriter(names, nullptr).Write(expression);
   if (std::holds_alternative<EmitError>(checked)) return checked;
   try {
-    return ExpressionWriter(names, budget, &output).Write(expression);
+    return ExpressionWriter(names, &output).Write(expression);
   } catch (const std::ios_base::failure&) {
     return EmitError::kWrite;
   }

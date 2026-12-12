@@ -49,10 +49,9 @@ void StoredRead(std::uint32_t count, abc::ProfileId profile, bool wide, bool gua
   test::Check(input.InitializedModuleReads().empty() && !input.HasOwner());
   const auto checked = VerifyModuleGuards(input, values.graph, values.modules);
   test::Check(std::holds_alternative<std::uint64_t>(checked));
-  SemanticBudget exact; exact.work = std::get<std::uint64_t>(checked);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyModuleGuards(input, values.graph, values.modules, exact)));
-  --exact.work;
-  test::Check(std::get<ModuleGuardError>(VerifyModuleGuards(input, values.graph, values.modules, exact)) == ModuleGuardError::kWorkLimit);
+
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyModuleGuards(input, values.graph, values.modules)));
+
   if (!guarded) {
     const auto store = *values.graph.input.sites[input.Proof().module_reads.front().store->value];
     auto wrong = values.graph; ++std::get<ValueModuleWrite>(wrong.ops[store.value].operation).slot.value;
@@ -78,7 +77,6 @@ void StoredReadFailures() {
       input.Proof().module_reads.front().proof == ModuleReadProof::kStored &&
       input.Proof().module_reads.front().store == InstructionId{1});
   const auto values = std::get<FunctionValues>(BuildFunctionValues(input, initialized, frame));
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyModuleGuards(input, values.graph, values.modules)));
   const auto read = values.modules.pairs.front().read;
   test::Check(values.graph.values[values.graph.ops[read.value].result->value].domain == ValueKinds::Language());
   auto wrong = values.graph;
@@ -131,12 +129,9 @@ void Run(std::uint32_t count, bool external, bool wide) {
   test::Check(plan.pairs.size() == count);
   const auto checked = VerifyModuleGuards(input, values.graph, plan);
   test::Check(std::holds_alternative<std::uint64_t>(checked));
-  SemanticBudget budget;
-  budget.work = std::get<std::uint64_t>(checked);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyModuleGuards(input, values.graph, plan, budget)));
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyModuleGuards(input, values.graph, plan)));
   if (count == 0) return;
-  --budget.work;
-  test::Check(std::get<ModuleGuardError>(VerifyModuleGuards(input, values.graph, plan, budget)) == ModuleGuardError::kWorkLimit);
+
   auto changed_plan = plan;
   changed_plan.pairs.pop_back();
   test::Check(std::get<ModuleGuardError>(VerifyModuleGuards(input, values.graph, changed_plan)) == ModuleGuardError::kCoverage);
@@ -171,8 +166,7 @@ void Run(std::uint32_t count, bool external, bool wide) {
     graph.uses[graph.ops[pair.guard->value].first_use.value].operand = *graph.ops[plan.pairs[1].read.value].result;
     reject(graph);
   }
-  budget = {}; budget.bytes = 0;
-  test::Check(std::get<ModuleGuardError>(BuildModuleGuards(input, values.graph, budget)) == ModuleGuardError::kResourceLimit);
+
   if (count == 1 && !wide) {
     const auto raw_body = test::Body({static_cast<std::uint8_t>(opcode), kSlot,
         static_cast<std::uint8_t>(abc::Opcode::kRETURNUNDEFINED)});

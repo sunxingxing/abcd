@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "abcd/analysis/transparent_rethrow.h"
 
 #include <algorithm>
@@ -12,7 +13,6 @@
 #include <vector>
 
 #include "abcd/abc/control_transfer.h"
-#include "abcd/analysis/detail/idf_scratch.h"
 #include "abcd/analysis/scalar.h"
 
 namespace abcd::analysis {
@@ -34,11 +34,11 @@ bool FallsThrough(const abc::BodyInstruction& instruction) {
 
 std::variant<std::size_t, RethrowProofError> ProveTransparentRethrow(
     std::span<const abc::BodyInstruction> instructions, std::uint64_t registers,
-    std::uint64_t locals, std::size_t bytes) {
+    std::uint64_t locals) {
   if (!instructions.empty() && instructions.front().decoded.opcode == abc::Opcode::kTHROW_PREF_NONE)
     return std::size_t{1};
   try {
-    detail::IdfScratch scratch(bytes);
+    std::pmr::memory_resource& scratch = *std::pmr::new_delete_resource();
     std::pmr::set<abc::RegisterId> caught(&scratch);
     for (std::size_t i = 0; i < instructions.size(); ++i) {
       const auto& decoded = instructions[i].decoded;
@@ -80,7 +80,7 @@ std::optional<std::pair<std::size_t, std::size_t>> RethrowSequence(
     if (decoded.opcode == abc::Opcode::kTHROW_PREF_NONE) {
       constexpr std::uint64_t kEncodedRegisterCount = std::uint64_t{UINT16_MAX} + 1;
       const auto proof = ProveTransparentRethrow(std::span(body.instructions).subspan(first, i - first + 1),
-          kEncodedRegisterCount, kEncodedRegisterCount, SIZE_MAX);
+          kEncodedRegisterCount, kEncodedRegisterCount);
       return std::holds_alternative<std::size_t>(proof) ? std::optional{std::pair{first, i}} : std::nullopt;
     }
     if (decoded.opcode != abc::Opcode::kSTA_V8 && decoded.opcode != abc::Opcode::kLDA_V8) return std::nullopt;

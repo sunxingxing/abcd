@@ -16,24 +16,22 @@ namespace abcd::test {
 inline int EmitExceptionFamily(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::ClassMethodSites& classes,
-    analysis::ClassSiteId site, const source::ModuleEnclosure& enclosure,
-    analysis::SemanticBudget budget) {
+    analysis::ClassSiteId site, const source::ModuleEnclosure& enclosure) {
   using namespace source;
-  const auto work_limit = budget.work;
-  const auto indexed = analysis::FunctionCreationSites::Build(file, header, index, lookup, budget);
+  const auto indexed = analysis::FunctionCreationSites::Build(file, header, index, lookup);
   const auto* functions = std::get_if<analysis::FunctionCreationSites>(&indexed);
-  if (!functions || functions->AllocatedBytes() > budget.bytes || functions->Work() > budget.work) return 1;
-  budget.bytes -= functions->AllocatedBytes(); budget.work -= functions->Work();
+  if (!functions) return 1;
+
   GlobalScope scope{}; scope.module_enclosure = &enclosure;
   const FamilyDestination destination{Strictness::kStrict, &scope, FunctionFragment::kClassMember};
   auto ready = PreparedFamily::PrepareClass(file, header, index, lookup, roles,
-      *functions, classes, site, enclosure.Identity(), destination, budget);
+      *functions, classes, site, enclosure.Identity(), destination);
   if (!std::holds_alternative<PreparedFamily>(ready)) {
     std::cerr << "family preparation failure " << std::get<FamilyPrepareFailure>(ready).cause.index() << '\n'; return 1;
   }
   std::ostringstream source, imports;
   if (!std::holds_alternative<std::size_t>(enclosure.WriteImports(file, header, imports))) return 1;
-  auto printed = FamilyEmission::Write(std::get<PreparedFamily>(std::move(ready)), destination, source, {}, {}, budget);
+  auto printed = FamilyEmission::Write(std::get<PreparedFamily>(std::move(ready)), destination, source, {});
   const auto* emission = std::get_if<FamilyEmission>(&printed);
   if (!emission) return 1;
   nlohmann::json members = nlohmann::json::array();
@@ -52,7 +50,7 @@ inline int EmitExceptionFamily(const corpus::AbcFile& file, const abc::Header& h
   }
   std::cout << nlohmann::json{{"fragment_complete", true}, {"record_complete", false},
       {"source", source.str()}, {"imports", imports.str()}, {"members", members},
-      {"work_limit", work_limit}, {"positions", members.at(emission->Family().Family().root.value).at("positions")}} << '\n';
+      {"positions", members.at(emission->Family().Family().root.value).at("positions")}} << '\n';
   return file.CheckUnchanged() ? 1 : 0;
 }
 }  // namespace abcd::test

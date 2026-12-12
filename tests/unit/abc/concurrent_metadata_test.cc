@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
         abc::ReadMergedRecordAttributes(*file, header, index, *r));
     Check(attrs.module.has_value());
     const auto module = Take<abc::ModuleInfo>(abc::ReadModuleInfo(
-        *file, header, *attrs.module, {}, attrs.request_phases));
+        *file, header, *attrs.module, attrs.request_phases));
     const auto read = Take<abc::ConcurrentRequests>(abc::ReadConcurrentRequests(
         *file, header, index, *m, r->offset, module.requests));
     Check(read.present &&
@@ -55,7 +55,6 @@ int main(int argc, char** argv) {
               << " present annotation=" << read.first_annotation->value
               << " requests=[";
     if (e.request) std::cout << *e.request;
-    std::cout << "] bytes=" << read.allocated_bytes << " work=" << read.work
-              << '\n';
+    std::cout << "]\n";
   }
 }

@@ -30,11 +30,10 @@ struct AsyncNotifications {
   std::uint64_t work = 0;
 };
 [[nodiscard]] std::variant<AsyncNotifications, ConcurrentFailure> ProveAsyncNotifications(
-    const abc::MethodBody&, const abc::FrameLayout&, abc::ProfileId,
-    analysis::SemanticBudget = {});
+    const abc::MethodBody&, const abc::FrameLayout&, abc::ProfileId);
 [[nodiscard]] std::variant<std::uint64_t, ConcurrentFailure> VerifyAsyncNotifications(
     const abc::MethodBody&, const abc::FrameLayout&, abc::ProfileId,
-    const AsyncNotifications&, analysis::SemanticBudget = {});
+    const AsyncNotifications&);
 struct ConcurrentAsyncBody {
   abc::MethodBody body;
   std::vector<abc::CodeOffset> origins;
@@ -47,8 +46,7 @@ struct ConcurrentAsyncBody {
 // state, resume, implicit rejection, user handlers and parameter prelude.
 using ConcurrentAsyncResult = std::variant<ConcurrentAsyncBody, ConcurrentFailure, AsyncCompletionFailure>;
 [[nodiscard]] ConcurrentAsyncResult NormalizeConcurrentAsync(
-    const abc::MethodBody&, const abc::FrameLayout&, abc::ProfileId,
-    analysis::SemanticBudget = {});
+    const abc::MethodBody&, const abc::FrameLayout&, abc::ProfileId);
 struct ConcurrentAsyncSite {
   abc::CodeOffset pc;
   std::optional<abc::CodeOffset> original;
@@ -66,11 +64,10 @@ struct ConcurrentAsyncEvidence {
 // the async normalization owner. A raw caller proves the protocol first.
 [[nodiscard]] std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsync(
     const abc::MethodBody&, const abc::FrameLayout&, abc::ProfileId,
-    const analysis::ValueProgram&, analysis::SemanticBudget = {});
+    const analysis::ValueProgram&);
 [[nodiscard]] std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsync(
-    const ConcurrentAsyncEvidence&, const analysis::ValueProgram&,
-    analysis::SemanticBudget = {});
+    const ConcurrentAsyncEvidence&, const analysis::ValueProgram&);
 [[nodiscard]] std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsync(
-    const ConcurrentAsyncEvidence&, const OriginalFlow&, analysis::SemanticBudget = {});
+    const ConcurrentAsyncEvidence&, const OriginalFlow&);
 }  // namespace abcd::source
 #endif

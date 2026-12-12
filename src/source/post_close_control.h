@@ -10,7 +10,7 @@ namespace abcd::source {
 // Move independently proved terminal tails out of an inherited iterator scope.
 // The result marks overrides, including overrides to a scope with no loop.
 std::vector<std::uint8_t> ReanchorClosedTails(ExceptionTopology&, const analysis::ValueProgram&,
-    std::span<std::optional<LoopId>> inherited, ControlQuota&);
+    std::span<std::optional<LoopId>> inherited);
 
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_POST_CLOSE_CONTROL_H_

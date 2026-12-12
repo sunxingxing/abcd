@@ -18,48 +18,37 @@ struct BufferUse { abc::PoolIndex slot; analysis::OpId operation; AggregateKind 
 constexpr std::size_t kPairEntries = 2; // v7 ExtractObjectDatas key/value pairs.
 class Resolver {
  public:
-  Resolver(TreeConstants& output, analysis::SemanticBudget budget) : out_(output), initial_(budget), left_(budget) {}
-  void Step(std::uint64_t n = 1) { if (n > left_.work) throw Error::kWorkLimit; left_.work -= n; }
-  void Admit(std::size_t n, std::size_t width) {
-    if (n > left_.bytes / width) throw Error::kResourceLimit;
-    left_.bytes -= n * width;
-  }
+  explicit Resolver(TreeConstants& output) : out_(output) {}
   template<class T> void Grow(std::vector<T>& values, std::size_t count) {
     if (count <= values.capacity()) return;
     if (values.capacity() <= std::numeric_limits<std::size_t>::max() / 2)
       count = std::max(count, values.capacity() * 2);
-    // Old storage stays charged during growth and conservatively thereafter.
-    Admit(count, sizeof(T)); values.reserve(count); Admit(values.capacity() - count, sizeof(T));
+    values.reserve(count);
   }
-  void Text(std::vector<std::u16string>& arena, std::u16string_view text) {
-    Step(text.size()); Admit(text.size(), sizeof(char16_t)); Admit(1, sizeof(char16_t));
-    auto& owned = arena.emplace_back(text);
-    Admit(owned.capacity() - text.size(), sizeof(char16_t));
-  }
-  ObjectConstantStorage Run(const corpus::AbcFile& file, const abc::Header& header,
+  std::monostate Run(const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, abc::EntityOffset method, const analysis::ValueProgram& graph,
       std::span<const SignatureConstant> signature) {
     std::vector<BufferUse> uses;
     std::size_t count = 0;
     for (const auto& op : graph.ops) {
-      Step(); const auto* object = std::get_if<analysis::ValueObjectAllocation>(&op.operation);
+      const auto* object = std::get_if<analysis::ValueObjectAllocation>(&op.operation);
       const auto* array = std::get_if<analysis::ValueArrayAllocation>(&op.operation);
       count += op.life == analysis::ValueLife::kLive && ((object && object->literal) || (array && array->literal));
     }
     for (const auto& constant : signature) {
-      Step(); count += constant.kind == SignatureConstantKind::kArrayBuffer ||
+      count += constant.kind == SignatureConstantKind::kArrayBuffer ||
                        constant.kind == SignatureConstantKind::kObjectBuffer;
     }
-    Grow(uses, count);
+    if (!count) return {};
+    uses.reserve(count);
     for (const auto& constant : signature) {
-      Step();
       if (constant.kind == SignatureConstantKind::kArrayBuffer)
         uses.push_back({constant.reference, constant.operation, AggregateKind::kArray});
       else if (constant.kind == SignatureConstantKind::kObjectBuffer)
         uses.push_back({constant.reference, constant.operation, AggregateKind::kObject});
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      Step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       const auto* object = std::get_if<analysis::ValueObjectAllocation>(&op.operation);
       if (op.life == analysis::ValueLife::kLive && object && object->literal)
         uses.push_back({*object->literal, {static_cast<std::uint32_t>(i)}, AggregateKind::kObject});
@@ -67,18 +56,18 @@ class Resolver {
       if (op.life == analysis::ValueLife::kLive && array && array->literal)
         uses.push_back({*array->literal, {static_cast<std::uint32_t>(i)}, AggregateKind::kArray});
     }
-    std::sort(uses.begin(), uses.end(), [&](const auto& a, const auto& b) { Step(); return a.kind == b.kind ? a.slot < b.slot : a.kind < b.kind; });
+    std::sort(uses.begin(), uses.end(), [&](const auto& a, const auto& b) { return a.kind == b.kind ? a.slot < b.slot : a.kind < b.kind; });
     for (std::size_t first = 0; first < uses.size();) {
-      Step(); auto end = first + 1;
-      while (end < uses.size() && uses[end].slot == uses[first].slot && uses[end].kind == uses[first].kind) { Step(); ++end; }
-      const MethodConstants context(file, header, index, method, {left_.bytes});
+      auto end = first + 1;
+      while (end < uses.size() && uses[end].slot == uses[first].slot && uses[end].kind == uses[first].kind) { ++end; }
+      const MethodConstants context(file, header, index, method);
       const auto origin = graph.ops[uses[first].operation.value].origin;
       if (origin.value >= graph.origins.size()) throw Error::kObjectLiteral;
       const auto kind = uses[first].kind;
       ObjectBuffer object_buffer;
       abc::LiteralArray array_buffer;
       if (kind == AggregateKind::kObject) {
-        auto read = ReadObjectBuffer({uses[first].slot}, graph.origins[origin.value].pc, context, {left_.bytes, left_.work}, ObjectBufferMode::kDescriptors);
+        auto read = ReadObjectBuffer({uses[first].slot}, graph.origins[origin.value].pc, context, ObjectBufferMode::kDescriptors);
         const auto* buffer = std::get_if<ObjectBuffer>(&read);
         if (!buffer) {
           const auto& failure = std::get<BodyEmitFailure>(read);
@@ -86,20 +75,18 @@ class Resolver {
           if (failure.object_error == ObjectBufferError::kWorkLimit) throw Error::kWorkLimit;
           throw failure.kind == BodyEmitError::kResourceLimit ? Error::kResourceLimit : Error::kObjectLiteral;
         }
-        Admit(buffer->allocated_bytes, 1); Step(buffer->work);
         object_buffer = std::get<ObjectBuffer>(std::move(read));
       } else {
         auto reference = abc::ResolvePoolReference(file, header, index, method,
             uses[first].slot, abc::PoolEntityKind::kLiteralArray);
         if (const auto* error = std::get_if<abc::MetadataError>(&reference)) throw *error;
-        auto read = abc::ReadLiteralArray(file, header, std::get<abc::PoolReference>(reference).offset, {left_.bytes});
+        auto read = abc::ReadLiteralArray(file, header, std::get<abc::PoolReference>(reference).offset);
         if (const auto* error = std::get_if<abc::LiteralFailure>(&read)) {
           if (error->kind == abc::LiteralError::kFileChanged) throw abc::MetadataError::kFileChanged;
           if (error->kind == abc::LiteralError::kRead) throw abc::MetadataError::kRead;
           throw error->kind == abc::LiteralError::kResourceLimit ? Error::kResourceLimit : Error::kObjectLiteral;
         }
         array_buffer = std::get<abc::LiteralArray>(std::move(read));
-        Admit(array_buffer.entries.capacity(), sizeof(abc::LiteralEntry));
       }
       const auto fields = kind == AggregateKind::kObject ? object_buffer.keys.size() : array_buffer.entries.size();
       constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
@@ -110,8 +97,8 @@ class Resolver {
       Grow(out_.texts, out_.texts.size() + fields);
       const AggregateConstant object{static_cast<std::uint32_t>(out_.properties.size()), static_cast<std::uint32_t>(fields), kind};
       for (std::size_t i = 0; i < fields; ++i) {
-        Step(); const NameId key{static_cast<std::uint32_t>(out_.names.size())};
-        if (kind == AggregateKind::kObject) Text(out_.names, object_buffer.keys[i]);
+        const NameId key{static_cast<std::uint32_t>(out_.names.size())};
+        if (kind == AggregateKind::kObject) out_.names.push_back(std::move(object_buffer.keys[i]));
         else {
           // Native array syntax uses dense ordered keys. No holes, methods or
           // embedded objects are silently converted to primitive elements.
@@ -122,7 +109,7 @@ class Resolver {
           char16_t key_text[kIndexDigits];
           const auto length = static_cast<std::size_t>(converted.ptr - digits);
           for (std::size_t digit = 0; digit < length; ++digit) key_text[digit] = digits[digit];
-          Text(out_.names, {key_text, length});
+          out_.names.emplace_back(key_text, length);
         }
         const auto& entry = kind == AggregateKind::kObject ? object_buffer.literal.entries[object_buffer.values[i]] : array_buffer.entries[i];
         TreeLiteral value;
@@ -135,11 +122,11 @@ class Resolver {
           continue;
         }
         if (entry.tag == abc::LiteralTag::kString) {
-          auto decoded = abc::ReadStringEntity(file, header, std::get<abc::EntityOffset>(entry.value), {left_.bytes});
-          const auto* text = std::get_if<std::u16string>(&decoded);
+          auto decoded = abc::ReadStringEntity(file, header, std::get<abc::EntityOffset>(entry.value));
+          auto* text = std::get_if<std::u16string>(&decoded);
           if (!text) throw std::get<abc::MetadataError>(decoded);
-          Admit(text->capacity(), sizeof(char16_t)); Admit(1, sizeof(char16_t));
-          value = TextId{static_cast<std::uint32_t>(out_.texts.size())}; Text(out_.texts, *text);
+          value = TextId{static_cast<std::uint32_t>(out_.texts.size())};
+          out_.texts.push_back(std::move(*text));
         } else {
           const auto* raw = std::get_if<abc::LiteralBits>(&entry.value);
           if (!raw) throw Error::kObjectLiteral;
@@ -163,21 +150,20 @@ class Resolver {
         }
         out_.properties.push_back({key, value});
       }
-      for (auto i = first; i < end; ++i) { Step(); out_.operations[uses[i].operation.value] = object; }
+      for (auto i = first; i < end; ++i) { out_.operations[uses[i].operation.value] = object; }
       first = end;
     }
-    return {initial_.bytes - left_.bytes, initial_.work - left_.work};
+    return {};
   }
  private:
   TreeConstants& out_;
-  analysis::SemanticBudget initial_, left_;
 };
 }  // namespace
-std::variant<ObjectConstantStorage, TreeConstantError, abc::MetadataError> ResolveObjectConstants(
+std::variant<std::monostate, TreeConstantError, abc::MetadataError> ResolveObjectConstants(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     abc::EntityOffset method, const analysis::ValueProgram& graph, TreeConstants& constants,
-    analysis::SemanticBudget budget, std::span<const SignatureConstant> signature) {
-  try { return Resolver(constants, budget).Run(file, header, index, method, graph, signature);
+    std::span<const SignatureConstant> signature) {
+  try { return Resolver(constants).Run(file, header, index, method, graph, signature);
   } catch (Error error) { return error;
   } catch (abc::MetadataError error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

@@ -8,25 +8,22 @@
 #include <stdexcept>
 namespace abcd::source {
 std::variant<FlowNextAnchors, TreeStructureError> AnalyzeFlowNextAnchors(
-    const RecoveryFlow& flow, std::span<const ExecutionAnchor> anchors,
-    analysis::SemanticBudget limit) {
+    const RecoveryFlow& flow, std::span<const ExecutionAnchor> anchors) {
   try {
-    TreeCheckBudget budget(limit);
     const auto count = flow.events.size();
     RequireTree(anchors.size() == count &&
                     count < std::numeric_limits<std::uint32_t>::max(),
                 TreeStructureError::kTarget);
     FlowNextAnchors result;
-    budget.Array(result.first, count);
+    result.first.resize(count);
     std::vector<std::size_t> offsets, pending;
-    budget.Array(pending, count);
+    pending.resize(count);
     std::vector<FlowPoint> predecessors, queue;
-    budget.Array(queue, count);
+    queue.resize(count);
     std::vector<std::uint8_t> resolved, conflict;
-    budget.Array(resolved, count);
-    budget.Array(conflict, count);
+    resolved.resize(count);
+    conflict.resize(count);
     for (const auto& edge : flow.edges) {
-      budget.Step();
       if (!edge.active) continue;
       RequireTree(edge.from.value < count && edge.to.value < count, TreeStructureError::kTarget);
       ++pending[edge.from.value];
@@ -34,9 +31,7 @@ std::variant<FlowNextAnchors, TreeStructureError> AnalyzeFlowNextAnchors(
     const bool linked = [&] {
       std::size_t covered = 0;
       for (std::size_t node = 0; node < count; ++node) {
-        budget.Step();
         for (auto edge = flow.events[node].incoming; edge;) {
-          budget.Step();
           if (*edge >= flow.edges.size()) return false;
           const auto& arc = flow.edges[*edge];
           if (!arc.active || arc.to.value != node || (arc.incoming && *arc.incoming >= *edge))
@@ -50,23 +45,20 @@ std::variant<FlowNextAnchors, TreeStructureError> AnalyzeFlowNextAnchors(
     // Edge-only fixtures and adapters can omit the incoming links. The
     // ordinary RecoveryFlow already owns the complete linked index.
     if (!linked) {
-      budget.Array(offsets, count + 1);
-      budget.Array(predecessors, flow.ActiveEdgeCount());
+      offsets.resize(count + 1);
+      predecessors.resize(flow.ActiveEdgeCount());
       for (const auto& edge : flow.edges) {
-        budget.Step();
         if (edge.active) ++offsets[edge.to.value + 1];
       }
-      for (std::size_t i = 1; i <= count; ++i) { budget.Step(); offsets[i] += offsets[i - 1]; }
+      for (std::size_t i = 1; i <= count; ++i) { offsets[i] += offsets[i - 1]; }
       for (const auto& edge : flow.edges) {
-        budget.Step();
         if (edge.active) predecessors[offsets[edge.to.value]++] = edge.from;
       }
-      for (std::size_t i = count; i; --i) { budget.Step(); offsets[i] = offsets[i - 1]; }
+      for (std::size_t i = count; i; --i) { offsets[i] = offsets[i - 1]; }
       offsets[0] = 0;
     }
     std::size_t first = 0, last = 0;
     for (std::size_t i = 0; i < count; ++i) {
-      budget.Step();
       RequireTree(anchors[i] == ExecutionAnchor::kNone ||
                       anchors[i] == ExecutionAnchor::kRequired,
                   TreeStructureError::kTarget);
@@ -78,10 +70,8 @@ std::variant<FlowNextAnchors, TreeStructureError> AnalyzeFlowNextAnchors(
       }
     }
     while (first != last) {
-      budget.Step();
       const auto current = queue[first++];
       const auto visit = [&](FlowPoint before) {
-        budget.Step();
         if (resolved[before.value]) return;
         const auto next = result.first[current.value];
         auto& candidate = result.first[before.value];
@@ -104,11 +94,8 @@ std::variant<FlowNextAnchors, TreeStructureError> AnalyzeFlowNextAnchors(
     // Unresolved dependency cycles can diverge forever even when they have
     // exits. Do not confuse a reachable anchor with inevitable execution.
     for (std::size_t i = 0; i < count; ++i) {
-      budget.Step();
       if (!resolved[i]) result.first[i].reset();
     }
-    result.allocated_bytes = budget.Bytes();
-    result.work = budget.Work();
     return result;
   } catch (TreeStructureError error) {
     return error;

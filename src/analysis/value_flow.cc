@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "value_flow.h"
 #include "phased_availability_scope.h"
 #include "guarded_reads.h"
@@ -12,7 +13,6 @@
 #include <stdexcept>
 
 #include "abcd/analysis/dominators.h"
-#include "abcd/analysis/detail/prepaid_shared.h"
 #include "abcd/analysis/environment_renewal.h"
 
 namespace abcd::analysis {
@@ -73,27 +73,6 @@ using Error = ValueAvailabilityError;
 void Require(bool condition, Error error) {
   if (!condition) throw error;
 }
-class FlowQuota {
- public:
-  explicit FlowQuota(SemanticBudget budget) : remaining_(budget) {}
-  void Work(std::uint64_t count = 1) {
-    Require(count <= remaining_.work, Error::kWorkLimit);
-    remaining_.work -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= remaining_.bytes / width, Error::kResourceLimit);
-    remaining_.bytes -= count * width;
-  }
-  template <typename T> void Reserve(std::vector<T>& items, std::size_t count) {
-    Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-    Admit(count, sizeof(T));
-    items.reserve(count);
-    if (items.capacity() > count) Admit(items.capacity() - count, sizeof(T));
-  }
-  SemanticBudget Remaining() const { return remaining_; }
- private:
-  SemanticBudget remaining_;
-};
 struct PhiKey {
   ValueId phi;
   std::optional<EdgeId> edge;  // Absence is MethodEntry, not a fabricated edge.
@@ -101,19 +80,18 @@ struct PhiKey {
 };
 
 // Validate the original SSA control and count each incoming edge for Phi arity.
-std::vector<std::size_t> ReadPredecessors(const ValueProgram& graph, FlowQuota& quota) {
+std::vector<std::size_t> ReadPredecessors(const ValueProgram& graph) {
   Require(!graph.blocks.empty(), Error::kInvalidGraph);
   const bool phased = !graph.phases.empty();
   Require(!phased || graph.phases.front().phase == ExceptionPhase::kBefore,
           Error::kInvalidGraph);
   std::vector<std::size_t> predecessors;
-  quota.Reserve(predecessors, graph.blocks.size());
-  quota.Work(graph.blocks.size());
+  Require(graph.blocks.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
+  predecessors.reserve(graph.blocks.size());
   predecessors.resize(graph.blocks.size());
   std::size_t next_op = 0;
   std::size_t next_edge = 0;
   for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-    quota.Work();
     const auto& block = graph.blocks[b];
     Require(block.first_op.value == next_op &&
         block.op_count <= graph.ops.size() - next_op &&
@@ -123,7 +101,6 @@ std::vector<std::size_t> ReadPredecessors(const ValueProgram& graph, FlowQuota& 
     std::optional<OpId> last;
     const ValuePhaseSite* phase = phased ? &graph.phases[b] : nullptr;
     if (phase) {
-      quota.Work();
       switch (phase->phase) {
         case ExceptionPhase::kBefore:
           Require(block.op_count == 1 && phase->operation == block.first_op,
@@ -155,7 +132,6 @@ std::vector<std::size_t> ReadPredecessors(const ValueProgram& graph, FlowQuota& 
       }
     }
     for (std::uint32_t order = 0; order < block.op_count; ++order) {
-      quota.Work();
       const auto index = next_op + order;
       const auto& op = graph.ops[index];
       Require(op.block.value == b && op.order == order, Error::kInvalidGraph);
@@ -180,7 +156,6 @@ std::vector<std::size_t> ReadPredecessors(const ValueProgram& graph, FlowQuota& 
     }
     next_op += block.op_count;
     for (std::uint8_t e = 0; e < block.edge_count; ++e) {
-      quota.Work();
       const auto& edge = graph.edges[next_edge++];
       Require(edge.source.value == b && edge.successor == e &&
               edge.target.value < graph.blocks.size(), Error::kInvalidGraph);
@@ -227,7 +202,6 @@ std::vector<std::size_t> ReadPredecessors(const ValueProgram& graph, FlowQuota& 
     }
     if (phase) {
       for (std::uint8_t e = 0; e < block.edge_count; ++e) {
-        quota.Work();
         const auto& edge = graph.edges[block.first_edge.value + e];
         Require(edge.kind != FlowEdgeKind::kException &&
             graph.phases[edge.target.value].phase == ExceptionPhase::kBefore,
@@ -285,23 +259,15 @@ bool ValueAvailableAt(const ValueProgram& graph, const DominatorTree& dominators
 }
 
 static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
-    const ValueProgram& graph, SemanticBudget budget) {
+    const ValueProgram& graph) {
   try {
-    FlowQuota quota{budget};
-    quota.Admit(graph.uses.size(), sizeof(std::uint8_t));
-    quota.Work(graph.values.size());
-    quota.Work(graph.ops.size());
-    quota.Work(graph.uses.size());
-    quota.Work(graph.uses.size());
-    quota.Work(graph.uses.size());
-    const auto uses = VerifyValueUseTopology(graph, graph.uses.size());
+    const auto uses = VerifyValueUseTopology(graph);
     if (const auto* error = std::get_if<ValueGraphError>(&uses))
       throw *error == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kInvalidGraph;
-    const auto predecessors = ReadPredecessors(graph, quota);
-    const auto allowance = quota.Remaining();
+    const auto predecessors = ReadPredecessors(graph);
     // Availability includes exception edges. Dominance borrows the same
     // validated topology without recoding it as a second normal-flow graph.
-    auto built = BuildValueDominators(graph, {}, {allowance.bytes, allowance.work});
+    auto built = BuildValueDominators(graph, {});
     auto* dominators = std::get_if<DominatorTree>(&built);
     if (!dominators) {
       const auto error = std::get<DominatorError>(built);
@@ -309,21 +275,16 @@ static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
       if (error == DominatorError::kResourceLimit) return Error::kResourceLimit;
       return Error::kInvalidGraph;
     }
-    quota.Work(dominators->work.steps);
-    // Conservatively retain the builder's peak allocation charge, although its
-    // temporary arrays have already been released. No independent full budget.
-    quota.Admit(dominators->work.allocated_bytes, 1);
     for (std::size_t b = 0; b < dominators->nodes.size(); ++b) {
-      quota.Work();
       const bool reachable = dominators->nodes[b].begin != 0;
       if (graph.phases.empty()) Require(reachable, Error::kUnreachableBlock);
       else Require(reachable == (graph.phases[b].reachability == PhaseReachability::kReachable),
           Error::kUnreachableBlock);
     }
     std::vector<PhiKey> keys;
-    quota.Reserve(keys, std::get<ValueUseTopology>(uses).live_phi_inputs);
+    Require(std::get<ValueUseTopology>(uses).live_phi_inputs <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
+    keys.reserve(std::get<ValueUseTopology>(uses).live_phi_inputs);
     for (const auto& use : graph.uses) {
-      quota.Work();
       if (use.life != ValueLife::kLive) continue;
       const auto* value = std::get_if<ValueId>(&use.operand);
       if (!value) continue;
@@ -353,27 +314,23 @@ static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
     // Walk the sorted phi inputs against their definitions. Real edge IDs
     // distinguish parallel predecessors. Method entry has its own key.
     std::sort(keys.begin(), keys.end(), [&](const PhiKey& a, const PhiKey& b) {
-      quota.Work();
       return a < b;
     });
     std::size_t next = 0;
     for (std::size_t i = 0; i < graph.values.size(); ++i) {
-      quota.Work();
       const auto& value = graph.values[i];
       const auto* phi = std::get_if<PhiDefinition>(&value.origin);
       if (!phi || value.life != ValueLife::kLive) continue;
       const auto expected = predecessors[phi->block.value] + (phi->block.value == 0);
       Require(expected != 0 && expected <= keys.size() - next, Error::kInvalidPhi);
       for (std::size_t input = 0; input < expected; ++input, ++next) {
-        quota.Work();
         Require(keys[next].phi.value == i && (input == 0 || keys[next] != keys[next - 1]),
                 Error::kInvalidPhi);
       }
     }
     Require(next == keys.size(), Error::kInvalidPhi);
     return ValueFlowProof{graph.revision, graph.cfg_revision,
-                          budget.work - quota.Remaining().work,
-                          budget.bytes - quota.Remaining().bytes, std::move(*dominators)};
+                          {}, {}, std::move(*dominators)};
   } catch (Error error) {
     return error;
   } catch (const std::bad_alloc&) {
@@ -384,58 +341,43 @@ static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
 }
 
 std::variant<ValueFlowProof, ValueAvailabilityError> VerifyValueFlow(
-    const ValueProgram& graph, SemanticBudget budget) {
+    const ValueProgram& graph) {
   if (!graph.phases.empty()) return Error::kInvalidGraph;
-  return VerifyAvailability(graph, budget);
+  return VerifyAvailability(graph);
 }
 
 std::variant<PhasedValueFlowProof, ValueAvailabilityError> VerifyPhasedValueFlow(
-    const ValueProgram& graph, SemanticBudget budget) {
+    const ValueProgram& graph) {
   if (graph.phases.empty()) return Error::kInvalidGraph;
   const auto* scope = PhasedAvailabilityScope::active_;
   if (scope && &scope->graph_ == &graph && scope->dominators_) {
     if (scope->revision_ != graph.revision || scope->cfg_revision_ != graph.cfg_revision)
       return Error::kInvalidGraph;
-    const auto count = scope->dominators_->nodes.size();
-    if (count > budget.work) return Error::kWorkLimit;
-    if (count > budget.bytes / sizeof(DominatorNode)) return Error::kResourceLimit;
     try {
       auto dominators = *scope->dominators_;
-      const auto bytes = dominators.nodes.capacity() * sizeof(DominatorNode);
-      if (bytes > budget.bytes) return Error::kResourceLimit;
-      return PhasedValueFlowProof{scope->revision_, scope->cfg_revision_, count, bytes,
+      return PhasedValueFlowProof{scope->revision_, scope->cfg_revision_, {}, {},
                                   std::move(dominators)};
     } catch (const std::bad_alloc&) {
       return Error::kResourceLimit;
     }
   }
-  auto checked = VerifyAvailability(graph, budget);
+  auto checked = VerifyAvailability(graph);
   if (auto* proof = std::get_if<ValueFlowProof>(&checked))
     return PhasedValueFlowProof{proof->revision, proof->cfg_revision, proof->work, proof->allocated_bytes, std::move(proof->dominators)};
   return std::get<ValueAvailabilityError>(checked);
 }
 
-PhasedAvailabilityScope::PhasedAvailabilityScope(const ValueProgram& graph,
-    SemanticBudget budget, const GuardedReads* guarded)
+PhasedAvailabilityScope::PhasedAvailabilityScope(const ValueProgram& graph, const GuardedReads* guarded)
     : previous_(active_), graph_(graph), revision_(graph.revision), cfg_revision_(graph.cfg_revision) {
   if (const auto* shared = Find(graph)) {
     dominators_ = shared->dominators_;
-    retained_bytes_ = shared->retained_bytes_;
     guarded_ = shared->guarded_;
   } else if (!graph.phases.empty()) {
-    auto checked = VerifyAvailability(graph, budget);
+    auto checked = VerifyAvailability(graph);
     if (auto* proof = std::get_if<ValueFlowProof>(&checked)) {
       try {
-        detail::IdfScratch storage(budget.bytes);
-        retained_bytes_ = proof->dominators.nodes.capacity() * sizeof(DominatorNode);
-        storage.Retain(retained_bytes_);
-        dominators_ = std::allocate_shared<const DominatorTree>(
-            detail::PrepaidSharedAllocator<DominatorTree>{storage, retained_bytes_},
-            std::move(proof->dominators));
-        owns_ = true;
-        work_ = proof->work;
+        dominators_ = std::make_shared<const DominatorTree>(std::move(proof->dominators));
       } catch (const std::bad_alloc&) {
-        retained_bytes_ = 0;
       }
     }
   }
@@ -448,9 +390,8 @@ const PhasedAvailabilityScope* PhasedAvailabilityScope::Find(const ValueProgram&
   return active_->revision_ == graph.revision && active_->cfg_revision_ == graph.cfg_revision ? active_ : nullptr;
 }
 std::shared_ptr<const DominatorTree> PhasedAvailabilityScope::ShareDominators(
-    const ValueProgram& graph, std::size_t& retained_bytes) {
+    const ValueProgram& graph) {
   const auto* scope = Find(graph);
-  retained_bytes = scope ? scope->retained_bytes_ : 0;
   return scope ? scope->dominators_ : nullptr;
 }
 }  // namespace abcd::analysis

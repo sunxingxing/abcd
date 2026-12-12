@@ -22,7 +22,7 @@ namespace abcd::source {
 // surrounding protection. No pending RETURN payload is synthesized/read.
 void RecoverFinalizers(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
                        const CompletionPlan& plan, const TreeFlow& flow,
-                       FunctionTree& tree, TreeCheckBudget& budget);
+                       FunctionTree& tree);
 
 // A sequence projection only: borrows expressions, symbols and statements from
 // the real AST. The actual AST is checked first for ownership and lexical
@@ -31,17 +31,16 @@ void RecoverFinalizers(const analysis::ValueProgram& graph, const EvaluationPlan
 // tree.
 class CompletionTreeView {
  public:
-  CompletionTreeView(const FunctionTree& tree, const CompletionPlan& plan,
-                     TreeCheckBudget& budget);
+  CompletionTreeView(const FunctionTree& tree, const CompletionPlan& plan);
   const BlockStmt& Block(StmtId statement) const;
   StmtId Child(std::uint32_t index) const;
   const AnchorPosition& Anchor(AnchorId anchor) const;
   ScopeId TryParent(StmtId statement, ScopeId parent) const;
   // Relocation of this exact original effect into a selected cleanup block.
   // The original-flow verifier still checks its actual exception target.
-  bool RetainedProtection(analysis::OpId, ScopeId, std::optional<analysis::CatchScope>, TreeCheckBudget&) const;
+  bool RetainedProtection(analysis::OpId, ScopeId, std::optional<analysis::CatchScope>) const;
   void Finish(const analysis::ValueProgram&, const EvaluationPlan&, const ForOfEmissionView*,
-      TreeFlow&, TreeCheckBudget&) const;
+      TreeFlow&) const;
   const std::vector<SymbolId>& Symbols() const { return symbols_; }
 
  private:

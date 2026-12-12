@@ -7,11 +7,10 @@
 #include "default_signature.h"
 
 namespace abcd::source {
-class TreeCheckBudget;
 // Exact occurrence/parameter association; capture scopes remain tree obligations.
 std::vector<const SignatureFunctionBinding*> IndexSignatureFunctions(
     const DefaultBody&, std::span<const SignatureFunctionBinding>,
-    std::size_t formal_count, TreeCheckBudget&);
+    std::size_t formal_count);
 
 struct DefaultFunctions {
   std::vector<FunctionBinding> body;
@@ -23,10 +22,9 @@ struct DefaultFunctions {
 // conditional child/capture obligations; it grants no signature scope or syntax.
 // Bindings remain sorted by creation/property, with exact signature coverage.
 [[nodiscard]] std::variant<DefaultFunctions, DefaultSignatureError>
-PartitionDefaultFunctions(const DefaultBody&, std::span<const FunctionBinding>,
-                          analysis::SemanticBudget = {});
+PartitionDefaultFunctions(const DefaultBody&, std::span<const FunctionBinding>);
 [[nodiscard]] std::variant<std::uint64_t, DefaultSignatureError>
 VerifyDefaultFunctions(const DefaultBody&, std::span<const FunctionBinding>,
-                       const DefaultFunctions&, analysis::SemanticBudget = {});
+                       const DefaultFunctions&);
 }  // namespace abcd::source
 #endif

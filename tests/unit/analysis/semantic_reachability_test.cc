@@ -23,12 +23,12 @@ void Verify(abc::ProfileId profile, std::size_t count, bool snapshot) {
     bytes.push_back(Wire(snapshot ? abc::Opcode::kGETUNMAPPEDARGS : abc::Opcode::kLDUNDEFINED));
   bytes.push_back(Wire(abc::Opcode::kRETURNUNDEFINED));
   const auto body = test::Body(bytes);
-  auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, profile, frame.registers, {}, {}, &frame));
+  auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, profile, frame.registers, {}, &frame));
   test::Check(method.ssa.Write({0}).has_value());
   test::Check(!method.ssa.Write(dead) && method.ssa.Reads(dead).empty());
   const ArgumentFrameFact arguments{frame};
   const auto prove = [&] { return VerifySemanticSource(body, method, frame.registers, frame.locals,
-      {}, CapturedValues::kReject, {}, ClosureWrites::kUnknown, {}, CallResultValues::kUnknown,
+      CapturedValues::kReject, {}, ClosureWrites::kUnknown, {}, CallResultValues::kUnknown,
       FrameReceiver::kUnknown, &arguments); };
   const auto checked = prove();
   test::Check(std::holds_alternative<SemanticProof>(checked));
@@ -101,9 +101,7 @@ void BranchPhi(abc::ProfileId profile) {
   test::Check(VerifyImportedValues(wrong, method, proof, frame).has_value());
   wrong = graph; ++wrong.blocks[1].op_count;
   test::Check(VerifyImportedValues(wrong, method, proof, frame).has_value());
-  const auto scratch = ImportedValueScratch(graph.uses.size(), method.flow.blocks.size());
-  test::Check(!VerifyImportedValues(graph, method, proof, frame, {scratch, UINT64_MAX}));
-  test::Check(VerifyImportedValues(graph, method, proof, frame, {scratch - 1, UINT64_MAX}).has_value());
+  test::Check(!VerifyImportedValues(graph, method, proof, frame));
   test::Check(std::holds_alternative<ValueSimplifyStats>(SimplifyValues(graph, graph.revision)));
 }
 void CreationBarriers(abc::ProfileId profile) {
@@ -144,7 +142,7 @@ void FrameLocals(abc::ProfileId profile, std::uint8_t local) {
   const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, profile, frame.registers));
   const auto verified = [&](const abc::MethodBody& candidate, const SemanticMethod& lifted,
                             FrameLocalInitialization initialization) {
-    return VerifySemanticSource(candidate, lifted, frame.registers, frame.locals, {},
+    return VerifySemanticSource(candidate, lifted, frame.registers, frame.locals,
         CapturedValues::kReject, {}, ClosureWrites::kUnknown, {}, CallResultValues::kUnknown,
         FrameReceiver::kUnknown, nullptr, ArithmeticSemantics::kPinnedRuntime,
         GlobalReadValues::kUnknown, ModuleReadPolicy::kExact, initialization);

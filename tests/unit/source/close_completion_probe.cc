@@ -108,11 +108,10 @@ int main(int argc,char**argv) {
     auto header=Take<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size),hash.size),"header");
     const auto probe=argc>3?std::string_view(argv[3]):std::string_view{};
     const bool nested_control = probe == "--nested-control";
-    abc::MetadataBudget metadata_budget;
     // The sample method is tiny compared with the whole file's metadata.
     constexpr std::size_t kCorpusIndexBytes = 256 * 1024 * 1024;
-    if (nested_control || probe == "--awaited-iteration") metadata_budget.bytes = kCorpusIndexBytes;
-    auto index=Take<abc::MetadataIndex>(abc::BuildMetadataIndex(*file,header,metadata_budget),"metadata");
+
+    auto index=Take<abc::MetadataIndex>(abc::BuildMetadataIndex(*file,header),"metadata");
     if(std::string_view(argv[2])=="--acquisitions") {
       std::size_t methods=0,refused=0,acquisitions=0;
       for(const auto& m:index.methods)if(m.code) {
@@ -142,11 +141,11 @@ int main(int argc,char**argv) {
     if(probe=="--mixed-advance-literal")AddAdvanceInput(body,frame,ExtraAdvanceInput::kLiteral);
     std::vector<abc::CodeOffset> origins;std::vector<AwaitSite> awaits;
     if((argc>4 && std::string_view(argv[4])=="--async") || (argc>3 && std::string_view(argv[3])=="--async"))
-      body=Take<abc::MethodBody>(ProveAsyncCompletion(body,frame,64*1024*1024,&origins,&awaits,header.profile,ResourceFailureScope::kExcluded),"async");
-    auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,header.profile,frame.registers,{},awaits,&frame),"flow");
+      body=Take<abc::MethodBody>(ProveAsyncCompletion(body,frame,&origins,&awaits,header.profile,ResourceFailureScope::kExcluded),"async");
+    auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,header.profile,frame.registers,awaits,&frame),"flow");
     for(std::size_t i=0;i<origins.size();++i)flow.instructions[i].origin=origins[i];
-    IdfQuota quota{kDefaultSemanticWork};
-    auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,quota),"ssa");
+
+    auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers),"ssa");
     std::vector<EntryValueFact> entry;
     for(std::uint32_t v=0;v<ssa.Values().size();++v)if(std::holds_alternative<MethodEntry>(ssa.Values()[v].origin))
       if(const auto* reg=std::get_if<abc::RegisterId>(&ssa.Values()[v].slot);reg && reg->value>=method->code->registers)
@@ -155,17 +154,17 @@ int main(int argc,char**argv) {
     // These are the SAME conditional premises as PhasedBody, not filled-in
     // Language facts: the ordinary source owner must still close captures and
     // transitive closure writes. This probe never publishes source/ownership.
-    auto locals=Take<ExceptionLocals>(ProveExceptionLocals(flow,env,{}, {},ClosureWrites::kLanguage),"locals");
+    auto locals=Take<ExceptionLocals>(ProveExceptionLocals(flow,env, {},ClosureWrites::kLanguage),"locals");
     auto captures=Take<ExceptionCaptures>(PlanExceptionCaptures(flow,env),"captures");
     auto modules=Take<ExceptionModules>(ProveExceptionModules(flow,ssa),"modules");
     std::vector<ExceptionLoadFact> loads=locals.loads;
     loads.insert(loads.end(),captures.loads.begin(),captures.loads.end());
     loads.insert(loads.end(),modules.loads.begin(),modules.loads.end());
-    auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,quota,{},PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic),"values");
-    auto checked=VerifyExceptionInputs(flow,ssa,env,values,kDefaultSemanticWork,nullptr,ExceptionInputDomain::kHoleTransport);
+    auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic),"values");
+    auto checked=VerifyExceptionInputs(flow,ssa,env,values,nullptr,ExceptionInputDomain::kHoleTransport);
     if(const auto* failed=std::get_if<ExceptionInputFailure>(&checked);failed && failed->kind==ExceptionInputError::kInternalValue) {
-      values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,quota,{},PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic,ExceptionThrowRefinement::kGuardedNonHole),"refined-values");
-      checked=VerifyExceptionInputs(flow,ssa,env,values,kDefaultSemanticWork,nullptr,ExceptionInputDomain::kHoleTransport);
+      values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic,ExceptionThrowRefinement::kGuardedNonHole),"refined-values");
+      checked=VerifyExceptionInputs(flow,ssa,env,values,nullptr,ExceptionInputDomain::kHoleTransport);
     }
     if(const auto* f=std::get_if<ExceptionInputFailure>(&checked)) {
       std::cout<<"input-failure kind="<<unsigned(f->kind)<<" working-pc="<<f->pc.value;
@@ -252,7 +251,7 @@ int main(int argc,char**argv) {
       test::Check(std::holds_alternative<CloseEntryFailure>(VerifyCloseEntries(
           body, header.profile, graph, input, plan, keys, scan, forged)));
       const auto summary = Take<CloseCompletionSummary>(AnalyzeCloseCompletion(body, header.profile,
-          graph, input, plan, keys, scan, {}, SourceContract::kLanguageSourceV4), "awaited-summary");
+          graph, input, plan, keys, scan, SourceContract::kLanguageSourceV4), "awaited-summary");
       const auto identity = Take<ForOfIdentityIndex>(IndexOriginalForOfValues(graph, input, keys, scan,
           summary), "awaited-advance-identity");
       for (const auto& loop : identity.loops) {
@@ -345,7 +344,7 @@ int main(int argc,char**argv) {
         },e);
       }
     }
-    auto result=AnalyzeCloseCompletion(body,header.profile,graph,input,plan,keys,scan,{},SourceContract::kLanguageSourceV4);
+    auto result=AnalyzeCloseCompletion(body,header.profile,graph,input,plan,keys,scan,SourceContract::kLanguageSourceV4);
     if(probe=="--mixed-advance-parameter" || probe=="--mixed-advance-literal") {
       if(const auto* failure=std::get_if<CloseCompletionFailure>(&result)) {
         test::Check(failure->derivation && failure->derivation->kind==CloseEntryError::kAdvanceIdentity);
@@ -389,7 +388,7 @@ int main(int argc,char**argv) {
     }
     if(argc>3 && (std::string_view(argv[3])=="--control" || std::string_view(argv[3])=="--evaluation")) {
       auto sealed=VerifyProtocolRegionOwnership(body,header.profile,graph,input,plan,
-          keys,scan,std::get<CloseCompletionSummary>(std::move(result)),{},SourceContract::kLanguageSourceV4);
+          keys,scan,std::get<CloseCompletionSummary>(std::move(result)),SourceContract::kLanguageSourceV4);
       if(const auto* f=std::get_if<CloseCompletionFailure>(&sealed);f && f->region) {
         const auto& r=plan.layout.regions[f->region->value];
         const auto& b=flow.instructions[r.body.begin.value];const auto& h=flow.instructions[r.handler.begin.value];
@@ -410,8 +409,8 @@ int main(int argc,char**argv) {
         std::cout<<'\n';
       }
       auto owner=Take<VerifiedProtocolRegionOwnership>(std::move(sealed),"ownership");
-      auto control=Take<ExceptionControl>(BuildExceptionControl(body,graph,input,plan,{},&owner),"control");
-      Take<std::uint64_t>(VerifyExceptionControl(body,graph,input,plan,control,{},&owner),"control-verify");
+      auto control=Take<ExceptionControl>(BuildExceptionControl(body,graph,input,plan,&owner),"control");
+      Take<std::uint64_t>(VerifyExceptionControl(body,graph,input,plan,control,&owner),"control-verify");
       if(std::string_view(argv[3])=="--evaluation") {
         const ForOfEvaluationInput source{body,input,plan,control,owner,SourceContract::kLanguageSourceV4};
         auto evaluation=Take<ForOfEvaluationPlan>(BuildForOfEvaluationPlan(graph,source),"evaluation");
@@ -423,7 +422,7 @@ int main(int argc,char**argv) {
     const auto& summary=std::get<CloseCompletionSummary>(result);
     if(probe=="--mixed-advance" || probe=="--stale-mixed-advance") {
       test::Check(!summary.mixed_advances.empty());
-      Take<std::uint64_t>(VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,summary,{},SourceContract::kLanguageSourceV4),"mixed-advance-verify");
+      Take<std::uint64_t>(VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,summary,SourceContract::kLanguageSourceV4),"mixed-advance-verify");
       const auto identity=Take<ForOfIdentityIndex>(IndexOriginalForOfValues(graph,input,keys,scan,summary),"mixed-advance-identity");
       const auto references=Take<std::vector<ForOfReference>>(ProveOriginalForOfReferences(graph,identity,summary),"mixed-advance-references");
       if(probe=="--stale-mixed-advance") {
@@ -458,9 +457,9 @@ int main(int argc,char**argv) {
         const auto& failure=std::get<ForOfIterationFailure>(stale);
         test::Check(failure.kind==ForOfIterationError::kIdentity && failure.operation==writer);
         const auto owner=Take<VerifiedProtocolRegionOwnership>(VerifyProtocolRegionOwnership(
-            body,header.profile,graph,input,plan,keys,scan,summary,{},kSourceContract),"ark-close-owner");
+            body,header.profile,graph,input,plan,keys,scan,summary,kSourceContract),"ark-close-owner");
         const auto control=Take<ExceptionControl>(
-            BuildExceptionControl(body,graph,input,plan,{},&owner),"ark-close-control");
+            BuildExceptionControl(body,graph,input,plan,&owner),"ark-close-control");
         const ForOfEvaluationInput source{body,input,plan,control,owner,kSourceContract};
         const auto evaluation=Take<ForOfEvaluationPlan>(BuildForOfEvaluationPlan(graph,source),"ark-close-evaluation");
         auto view=Take<ForOfEmissionView>(BuildForOfEmissionView(graph,source,evaluation),"ark-close-view");
@@ -479,16 +478,16 @@ int main(int argc,char**argv) {
       }
       auto forged=summary;
       forged.mixed_advances.front().callee=forged.mixed_advances.front().receiver;
-      const auto verified=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,{},SourceContract::kLanguageSourceV4);
+      const auto verified=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,SourceContract::kLanguageSourceV4);
       test::Check(std::get<CloseCompletionFailure>(verified).kind==CloseCompletionError::kCorrespondence);
       forged.mixed_advances.clear();
-      const auto omitted=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,{},SourceContract::kLanguageSourceV4);
+      const auto omitted=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,SourceContract::kLanguageSourceV4);
       test::Check(std::get<CloseCompletionFailure>(omitted).kind==CloseCompletionError::kCorrespondence);
       forged=summary;
       forged.mixed_advances.front().sources=AdvanceCalleeSources::kUnproved;
-      const auto sources=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,{},SourceContract::kLanguageSourceV4);
+      const auto sources=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,SourceContract::kLanguageSourceV4);
       test::Check(std::get<CloseCompletionFailure>(sources).kind==CloseCompletionError::kCorrespondence);
-      const auto sealed=VerifyProtocolRegionOwnership(body,header.profile,graph,input,plan,keys,scan,summary,{},SourceContract::kLanguageSourceV4);
+      const auto sealed=VerifyProtocolRegionOwnership(body,header.profile,graph,input,plan,keys,scan,summary,SourceContract::kLanguageSourceV4);
       const auto& rejected=std::get<CloseCompletionFailure>(sealed);
       test::Check(rejected.derivation && rejected.derivation->kind==CloseEntryError::kAdvanceIdentity);
       forged=summary;
@@ -501,7 +500,7 @@ int main(int argc,char**argv) {
       test::Check(removed_advance);
       const auto ungrounded=ProveOriginalForOfReferences(graph,identity,forged);
       test::Check(std::get<ForOfIterationFailure>(ungrounded).kind==ForOfIterationError::kIdentity);
-      const auto live_out=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,{},SourceContract::kLanguageSourceV4);
+      const auto live_out=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,SourceContract::kLanguageSourceV4);
       test::Check(std::get<CloseCompletionFailure>(live_out).kind==CloseCompletionError::kCorrespondence);
       for(const auto& mixed:summary.mixed_advances) {
         test::Check(mixed.sources==AdvanceCalleeSources::kProtocolReads);
@@ -578,7 +577,7 @@ int main(int argc,char**argv) {
       }
     }
 
-    Take<std::uint64_t>(VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,summary,{},SourceContract::kLanguageSourceV4),"verify");
+    Take<std::uint64_t>(VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,summary,SourceContract::kLanguageSourceV4),"verify");
     for(const auto& e:summary.entries) {
       std::cout<<"protocol="<<e.protocol.value<<" read="<<flow.instructions[flow.nodes[graph.phases[graph.ops[e.read.value].block.value].input.value].instruction.value].pc.value<<" entry="<<flow.instructions[flow.nodes[e.source.source.value].instruction.value].pc.value<<" completion="<<unsigned(e.pending.kind);
       if(const auto* value=std::get_if<SsaValueId>(&e.pending.payload))std::cout<<" payload=V"<<value->value;

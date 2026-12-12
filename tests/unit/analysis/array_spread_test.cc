@@ -108,8 +108,7 @@ int main() {
     abc::CatchHandler handler; handler.offset = {end}; handler.length = 1;
     caught.handlers.push_back(handler);
     const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(caught, abc::ProfileId::kDynamic1206, frame.registers));
-    IdfQuota quota{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+      const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
     unsigned commits = 0;
     for (std::size_t n = 0; n < flow.nodes.size(); ++n) {
       const auto& node = flow.nodes[n];

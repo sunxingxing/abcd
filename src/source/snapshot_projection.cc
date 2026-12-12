@@ -20,25 +20,24 @@ void SnapshotProjection::Publish(BindingInitializers& plan) && {
 }
 std::variant<SnapshotProjection,TreeStructureError> PlanSnapshotProjection(
     BindingPlanView current,std::span<const SnapshotMove> moves,
-    std::span<const SnapshotSelection> selections,PrimitiveId undefined,
-    analysis::SemanticBudget allowance) {
+    std::span<const SnapshotSelection> selections,PrimitiveId undefined) {
   try {
-    TreeCheckBudget budget(allowance);SnapshotProjection result;
+    SnapshotProjection result;
     const auto statements=current.statements.size(),expressions=current.replacements.size();
     RequireTree(selections.size()==moves.size()&&current.omitted.size()==statements&&
         current.forwarded_values.size()==statements&&current.declaration_values.size()==statements&&
         current.declaration_completions.size()==statements&&current.transports.size()==expressions&&
         undefined.value<current.primitives.size(),TreeStructureError::kOwnership);
     const auto copy=[&]<class T>(std::vector<T>& output,std::span<const T> input) {
-      budget.Array(output,input.size());budget.Step(input.size());
+      output.resize(input.size());
       std::copy(input.begin(),input.end(),output.begin());
     };
     copy(result.statements,current.statements);copy(result.omitted,current.omitted);
     copy(result.values,current.declaration_values);copy(result.completions,current.declaration_completions);
     copy(result.replacements,current.replacements);copy(result.forwarded_values,current.forwarded_values);
-    copy(result.transports,current.transports);budget.Array(result.transported_reads,expressions);
+    copy(result.transports,current.transports);result.transported_reads.resize(expressions);
     for(std::size_t i=0;i<moves.size();++i) {
-      budget.Step();const auto& move=moves[i];
+      const auto& move=moves[i];
       RequireTree(move.binding.value<current.aliases.size()&&move.declaration.value<statements&&
           move.statement.value<statements&&move.read.value<expressions&&move.value.value<expressions&&
           (!move.expression||move.expression->value<expressions)&&
@@ -62,7 +61,7 @@ std::variant<SnapshotProjection,TreeStructureError> PlanSnapshotProjection(
       auto& completion=result.completions[move.statement.value];
       if(completion&&completion->binding==move.binding)completion.reset();
     }
-    result.allocated_bytes=budget.Bytes();result.work=budget.Work();return result;
+    return result;
   }catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}

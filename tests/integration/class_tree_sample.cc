@@ -181,8 +181,5 @@ int main(int argc, char** argv) {
     Check(member.offset >= last && member.offset + member.positions.bytes <= positions.bytes);
     last = member.offset + member.positions.bytes;
   }
-  std::ostringstream limited;
-  const auto small = PrintClassTree(tree, limited, {1});
-  Check(std::get<TreePrintFailure>(small) == TreePrintError::kOutputLimit);
   std::cout << output.str();
 }

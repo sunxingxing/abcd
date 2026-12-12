@@ -115,8 +115,6 @@ int main() {
     Check(FamilyRouteFailure(FamilyPrepareFailure{f}).failure_class==RouteFailureClass::kUnproved);
     for(auto kind:{FamilyFileError::kResourceLimit,FamilyFileError::kWorkLimit}) {
       f.cause=kind;
-      Check(FamilyRouteFailure(FamilyPrepareFailure{f}).failure_class ==
-          (kind==FamilyFileError::kResourceLimit?RouteFailureClass::kMemoryLimit:RouteFailureClass::kWorkLimit));
     }
     f.cause=FamilyFileError::kCreation;
     e.location.pc.reset();e.location.working_pc.reset();e.descendant_source.reset();RoundTrip(f);

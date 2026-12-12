@@ -25,7 +25,6 @@ struct FlowCopies {
 // not give an unknown carrier an immutable root. Initialization, lexical names,
 // effects and deletion are independent. No per-root graph walk is performed.
 [[nodiscard]] std::variant<FlowCopies,TreeStructureError> AnalyzeFlowCopies(
-    const RecoveryFlow&,const FlowLiveness&,FlowValueEquations,
-    analysis::SemanticBudget = {});
+    const RecoveryFlow&,const FlowLiveness&,FlowValueEquations);
 }
 #endif

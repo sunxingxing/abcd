@@ -124,8 +124,7 @@ struct OriginalCarriedAccess {
   bool operator==(const OriginalCarriedAccess&) const = default;
 };
 inline const OriginalCarriedSlot* FindCarriedSlot(
-    std::span<const OriginalCarriedSlot> slots, CellId cell, TreeCheckBudget& budget) {
-  budget.Step(1 + std::bit_width(slots.size()));
+    std::span<const OriginalCarriedSlot> slots, CellId cell) {
   const auto found = std::lower_bound(slots.begin(), slots.end(), cell,
       [](const OriginalCarriedSlot& slot, CellId id) { return slot.cell < id; });
   return found != slots.end() && found->cell == cell ? &*found : nullptr;
@@ -202,21 +201,17 @@ class OriginalDefinitions {
   OriginalSourceDefinition* Find(Site site) {
     return const_cast<OriginalSourceDefinition*>(std::as_const(*this).Find(site));
   }
-  void Store(Site site, OriginalSourceDefinition definition, TreeCheckBudget& budget) {
+  void Store(Site site, OriginalSourceDefinition definition) {
     RequireTree(site.value < sites_, TreeStructureError::kOwnership);
     if (auto* current = Find(site)) {
       *current = std::move(definition);
       return;
     }
-    if (indices_.empty()) budget.Array(indices_, sites_);
+    if (indices_.empty()) indices_.resize(sites_);
     if (rows_.size() == rows_.capacity()) {
       const auto old = rows_.capacity();
       const auto wanted = old ? old + std::min(old, sites_ - old) : 1;
-      budget.Step(rows_.size());
-      budget.Admit(wanted, sizeof(OriginalSourceDefinition));
       rows_.reserve(wanted);
-      budget.Admit(rows_.capacity() - wanted, sizeof(OriginalSourceDefinition));
-      budget.Release(old * sizeof(OriginalSourceDefinition));
     }
     RequireTree(rows_.size() < std::numeric_limits<std::uint32_t>::max(),
         TreeStructureError::kResourceLimit);
@@ -440,7 +435,7 @@ class OriginalIteratorStorage {
   const OriginalIterations& operator*() const { return *value_; }
   OriginalIterations* operator->() { return value_.get(); }
   const OriginalIterations* operator->() const { return value_.get(); }
-  void Emplace(TreeCheckBudget&);
+  void Emplace();
  private:
   std::unique_ptr<OriginalIterations> value_;
 };
@@ -549,9 +544,9 @@ struct OriginalFlow {
   std::shared_ptr<const analysis::ValueEnvironments> environments;
 };
 [[nodiscard]] std::shared_ptr<OriginalFlow> RetainOriginalFlow(
-    const analysis::ValueProgram&,const FunctionTree&,TreeFlow&,TreeCheckBudget&);
+    const analysis::ValueProgram&,const FunctionTree&,TreeFlow&);
 void CheckOriginalFlow(const FunctionTree&,const OriginalFlow&);
-void VerifyInactiveOriginalRegions(const OriginalFlow&, TreeCheckBudget&);
+void VerifyInactiveOriginalRegions(const OriginalFlow&);
 struct OriginalResult {
   analysis::ValueId value;
   ExprId expression;

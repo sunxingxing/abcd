@@ -49,11 +49,11 @@ struct EvaluationLivenessCost {
 // Preserve the immutable input graph. Material phi copies remain roots,
 // including exceptional snapshots. Identity reads use the certified binding.
 [[nodiscard]] std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
-    const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget);
+    const analysis::ValueProgram& graph, EvaluationPlan& plan);
 // Independently check a proposed dead subgraph before its operands stop counting
 // as literal observations. Requires fresh value availability/use integrity.
 // No observable operation, retained input or identity root may enter the dead closure.
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
-    const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget);
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan);
 }  // namespace abcd::source
 #endif

@@ -28,11 +28,9 @@ void Require(bool ok, Error error) {
   if (!ok) throw error;
 }
 
-void Reserve(auto& values, std::size_t count, TreeCheckBudget& budget) {
+void Reserve(auto& values, std::size_t count) {
   using T = typename std::decay_t<decltype(values)>::value_type;
-  budget.Admit(count, sizeof(T));
   values.reserve(count);
-  budget.Admit(values.capacity() - count, sizeof(T));
 }
 
 const SemanticInstruction& Instruction(const ExceptionFlow& flow, ExceptionNodeId node) {
@@ -51,15 +49,13 @@ struct CaptureRead {
 
 std::vector<CaptureRead> IndexCaptureReads(const ValueProgram& graph,
     const CellPlan* cells, std::span<const FunctionBinding> children,
-    const ExceptionLocals& locals, std::span<const std::optional<ExceptionNodeId>> before,
-    TreeCheckBudget& budget) {
+    const ExceptionLocals& locals, std::span<const std::optional<ExceptionNodeId>> before) {
   if (!cells || children.empty() || locals.capture_scopes.empty()) return {};
   Require(cells->revision == graph.revision && cells->cfg_revision == graph.cfg_revision,
       Error::kRevision);
   std::vector<std::optional<EnvironmentId>> allocations;
-  budget.Array(allocations, before.size());
+  allocations.resize(before.size());
   for (std::uint32_t i = 0; i < locals.plan.allocations.size(); ++i) {
-    budget.Step();
     if (const auto allocation = locals.plan.allocations[i]) {
       Require(allocation->value < allocations.size() && !allocations[allocation->value], Error::kOrigin);
       allocations[allocation->value] = EnvironmentId{i};
@@ -75,14 +71,12 @@ std::vector<CaptureRead> IndexCaptureReads(const ValueProgram& graph,
   };
   std::size_t count = 0;
   for (const auto& child : children) {
-    budget.Step();
     Require(child.captures.size() <= SIZE_MAX - count, Error::kResourceLimit);
     count += child.captures.size();
   }
   std::vector<CaptureRead> reads;
-  Reserve(reads, count, budget);
+  Reserve(reads, count);
   for (const auto& child : children) {
-    budget.Step();
     if (child.captures.empty()) continue;
     const auto site = original(child.creation);
     Require(site < before.size() && before[site] &&
@@ -90,19 +84,16 @@ std::vector<CaptureRead> IndexCaptureReads(const ValueProgram& graph,
     const auto point = locals.capture_entries[before[site]->value];
     if (!point) continue;
     for (const auto cell : child.captures) {
-      budget.Step();
       Require(cell.value < cells->cells.size(), Error::kOrigin);
       const auto* storage = std::get_if<AllocatedCell>(&cells->cells[cell.value].storage);
       if (!storage) continue;
       // The local SSA below has no implicit copy across renewed activations.
-      budget.Step(1 + std::bit_width(cells->renewals.size()));
       if (FindRenewedCell(*cells, cell)) continue;
       const auto allocation = original(storage->allocation);
       if (!allocations[allocation]) continue;
       const auto key = std::pair(*allocations[allocation], storage->slot.value);
       const auto local = std::lower_bound(locals.plan.cells.begin(), locals.plan.cells.end(), key,
           [&](const auto& item, auto expected) {
-            budget.Step();
             return std::pair(item.environment, item.slot.value) < expected;
           });
       if (local == locals.plan.cells.end() || std::pair(local->environment, local->slot.value) != key)
@@ -110,7 +101,6 @@ std::vector<CaptureRead> IndexCaptureReads(const ValueProgram& graph,
       const LocalCellId id{static_cast<std::uint32_t>(local - locals.plan.cells.begin())};
       const auto scope = std::upper_bound(locals.capture_scopes.begin(), locals.capture_scopes.end(),
           std::pair(id.value, point), [&](auto expected, const auto& item) {
-            budget.Step();
             return expected < std::pair(item.cell.value, item.begin);
           });
       if (scope == locals.capture_scopes.begin() || (scope - 1)->cell.value != id.value || point >= (scope - 1)->end)
@@ -119,11 +109,9 @@ std::vector<CaptureRead> IndexCaptureReads(const ValueProgram& graph,
     }
   }
   std::sort(reads.begin(), reads.end(), [&](const auto& a, const auto& b) {
-    budget.Step();
     return std::pair(a.before, a.capture) < std::pair(b.before, b.capture);
   });
   const auto unique = std::unique(reads.begin(), reads.end(), [&](const auto& a, const auto& b) {
-    budget.Step();
     return a.capture == b.capture;
   });
   reads.erase(unique, reads.end());
@@ -147,9 +135,9 @@ std::optional<LocalValueIndex> LocalValues(const ValueProgram& graph, const Phas
     std::span<const std::optional<ExceptionNodeId>> before,
     std::span<const std::optional<ExceptionNodeId>> commits,
     std::span<const CapturePreservation> preserved, const CellPlan* cells,
-    std::span<const FunctionBinding> children, TreeCheckBudget& budget) {
+    std::span<const FunctionBinding> children) {
   const auto& flow = input.flow;
-  auto verified = ProveExceptionLocals(flow, input.environments, budget.Remaining(),
+  auto verified = ProveExceptionLocals(flow, input.environments,
                                        preserved, ClosureWrites::kUnknown);
   if (const auto* error = std::get_if<ExceptionLocalFailure>(&verified)) {
     if (error->kind == ExceptionLocalError::kResourceLimit) throw Error::kResourceLimit;
@@ -159,22 +147,19 @@ std::optional<LocalValueIndex> LocalValues(const ValueProgram& graph, const Phas
   }
   auto& locals = std::get<ExceptionLocals>(verified);
   if (locals.plan.cells.empty()) return {};
-  budget.Admit(locals.AllocatedBytes(), 1);
-  budget.Step(locals.plan.work_units);
-  auto captures = IndexCaptureReads(graph, cells, children, locals, before, budget);
+  auto captures = IndexCaptureReads(graph, cells, children, locals, before);
   Require(captures.size() <= UINT32_MAX - flow.nodes.size(), Error::kResourceLimit);
   NormalFlow topology;
   std::vector<RegisterSite> sites;
   std::vector<InstructionId> phase_sites;
   std::vector<ExceptionNodeId> original_nodes;
-  budget.Array(topology.blocks, flow.nodes.size());
-  budget.Array(phase_sites, flow.nodes.size());
-  budget.Array(sites, flow.nodes.size() + captures.size());
-  budget.Array(original_nodes, sites.size());
+  topology.blocks.resize(flow.nodes.size());
+  phase_sites.resize(flow.nodes.size());
+  sites.resize(flow.nodes.size() + captures.size());
+  original_nodes.resize(sites.size());
   std::uint32_t next_site = 0;
   std::size_t next_capture = 0;
   for (std::uint32_t i = 0; i < flow.nodes.size(); ++i) {
-    budget.Step();
     const auto& node = flow.nodes[i];
     const auto pc = Instruction(flow, {i}).pc;
     auto& block = topology.blocks[i];
@@ -186,7 +171,6 @@ std::optional<LocalValueIndex> LocalValues(const ValueProgram& graph, const Phas
     // These are analysis-only reads of exactly the cells that the original
     // creation captures. The phase graph, ABC and source IR remain unchanged.
     while (next_capture < captures.size() && captures[next_capture].before.value == i) {
-      budget.Step();
       auto& capture = captures[next_capture++];
       capture.site = {next_site};
       auto& read = sites[next_site];
@@ -199,14 +183,12 @@ std::optional<LocalValueIndex> LocalValues(const ValueProgram& graph, const Phas
     Require(node.successor_count <= block.successors.size(), Error::kOrigin);
     block.successor_count = node.successor_count;
     for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-      budget.Step();
       const auto target = node.successors[e].target;
       Require(target.value < flow.nodes.size(), Error::kOrigin);
       block.successors[e] = {{target.value}, FlowEdgeKind::kTaken};
     }
   }
   for (const auto& access : locals.plan.accesses) {
-    budget.Step();
     const auto i = access.instruction.value;
     Require(i < before.size() && before[i] && commits[i] &&
         access.cell.value < locals.plan.cells.size(), Error::kOrigin);
@@ -222,12 +204,8 @@ std::optional<LocalValueIndex> LocalValues(const ValueProgram& graph, const Phas
       effect.write = cell;
     }
   }
-  IdfQuota work{budget.Remaining().work};
-  auto ssa = RegisterSsa::BuildSites(sites, topology, locals.plan.cells.size(), work,
-                                     {budget.Remaining().bytes});
+  auto ssa = RegisterSsa::BuildSites(sites, topology, locals.plan.cells.size());
   if (auto* values = std::get_if<RegisterSsa>(&ssa)) {
-    budget.Step(work.Consumed());
-    budget.Admit(values->AllocatedBytes(), 1);
     return LocalValueIndex{std::move(*values), std::move(phase_sites),
                            std::move(original_nodes), std::move(captures),
                            std::move(locals.plan.cells), std::move(locals.plan.allocations)};
@@ -256,17 +234,16 @@ bool ConstructsReceiver(const SemanticOperation& operation) {
 
 class ReceiverProof {
  public:
-  ReceiverProof(const ValueProgram& graph, const PhasedValueInput& input, TreeCheckBudget& budget)
-      : graph_(graph), input_(input), budget_(budget) {}
+  ReceiverProof(const ValueProgram& graph, const PhasedValueInput& input)
+      : graph_(graph), input_(input) {}
 
   void Index(std::span<const CapturePreservation> preserved,
       const CellPlan* working_cells, std::span<const FunctionBinding> children) {
     const auto& flow = input_.flow;
-    budget_.Array(before_, flow.instructions.size());
-    budget_.Array(commits_, flow.instructions.size());
+    before_.resize(flow.instructions.size());
+    commits_.resize(flow.instructions.size());
     bool lexical = false;
     for (std::uint32_t i = 0; i < flow.nodes.size(); ++i) {
-      budget_.Step();
       const auto& node = flow.nodes[i];
       const auto& instruction = Instruction(flow, {i});
       if (node.phase == ExceptionPhase::kCatch) continue;
@@ -276,22 +253,20 @@ class ReceiverProof {
       lexical |= std::holds_alternative<LexicalLoad>(instruction.operation);
     }
     const auto locals = lexical || !children.empty() ?
-        LocalValues(graph_, input_, before_, commits_, preserved, working_cells, children, budget_) :
+        LocalValues(graph_, input_, before_, commits_, preserved, working_cells, children) :
         std::nullopt;
     const auto registers = input_.ssa.Values();
     const auto cells = locals ? locals->ssa.Values() : std::span<const RegisterValue>{};
     Require(registers.size() <= UINT32_MAX && cells.size() <= UINT32_MAX - registers.size(), Error::kResourceLimit);
-    budget_.Array(states_, registers.size() + cells.size());
+    states_.resize(registers.size() + cells.size());
     std::vector<DerivedValueEdge> equations;
     Reserve(equations, states_.size() + input_.ssa.AllInputs().size() +
-        (locals ? locals->ssa.AllInputs().size() : 0), budget_);
+        (locals ? locals->ssa.AllInputs().size() : 0));
     const auto source = [&](std::size_t i) {
       Require(i < before_.size() && before_[i], Error::kOrigin);
-      budget_.Step(1 + std::bit_width(input_.ssa.AllReads().size()));
       return input_.ssa.Reads(*before_[i]);
     };
     for (std::size_t v = 0; v < registers.size(); ++v) {
-      budget_.Step();
       const auto& value = registers[v];
       if (std::holds_alternative<PhiValue>(value.origin)) continue;
       auto& state = states_[v];
@@ -324,7 +299,6 @@ class ReceiverProof {
         }
       } else if (locals && std::holds_alternative<LexicalLoad>(op)) {
         Require(before_[site].has_value(), Error::kOrigin);
-        budget_.Step(1 + std::bit_width(locals->ssa.AllReads().size()));
         const auto reads = locals->ssa.Reads(locals->phase_sites[before_[site]->value]);
         if (!reads.empty()) {
           Require(reads.size() == 1 && reads[0].value.value < cells.size(), Error::kOrigin);
@@ -334,11 +308,9 @@ class ReceiverProof {
       }
     }
     for (const auto& arm : input_.ssa.AllInputs()) {
-      budget_.Step();
       equations.push_back({arm.value.value, arm.phi.value});
     }
     for (std::size_t v = 0; v < cells.size(); ++v) {
-      budget_.Step();
       const auto& value = cells[v];
       if (std::holds_alternative<PhiValue>(value.origin)) continue;
       const auto* definition = std::get_if<InstructionValue>(&value.origin);
@@ -352,24 +324,21 @@ class ReceiverProof {
       equations.push_back({reads[0].value.value, registers.size() + v});
     }
     if (locals) for (const auto& arm : locals->ssa.AllInputs()) {
-      budget_.Step();
       equations.push_back({registers.size() + arm.value.value, registers.size() + arm.phi.value});
     }
-    SolveDerivedValueStates(states_, equations, budget_);
+    SolveDerivedValueStates(states_, equations);
     if (!locals) return;
     const auto receiver_cell = IndexLexicalReceiver(*locals);
     if (locals->captures.empty()) return;
-    Reserve(captures_, locals->captures.size(), budget_);
+    Reserve(captures_, locals->captures.size());
     for (const auto& read : locals->captures) {
       // The binding protocol proves this cell agrees with the native receiver.
       // ProvePaths tracks the successful edges of guards and still requires
       // the receiver to be initialized at creation with no later replacement.
-      budget_.Step();
       if (receiver_cell && receiver_cell->value == read.cell.value) {
         captures_.push_back(read);
         continue;
       }
-      budget_.Step(1 + std::bit_width(locals->ssa.AllReads().size()));
       const auto value = locals->ssa.Reads(read.site);
       Require(value.size() == 1 && value.front().value.value < cells.size(), Error::kOrigin);
       if (states_[registers.size() + value.front().value.value] == State::kSuper)
@@ -377,9 +346,8 @@ class ReceiverProof {
     }
     if (captures_.empty()) return;
     capture_cell_count_ = locals->cells.size();
-    Reserve(other_writes_, cells.size(), budget_);
+    Reserve(other_writes_, cells.size());
     for (std::size_t v = 0; v < cells.size(); ++v) {
-      budget_.Step();
       const auto* definition = std::get_if<InstructionValue>(&cells[v].origin);
       if (!definition || states_[registers.size() + v] == State::kSuper) continue;
       const auto* slot = std::get_if<abc::RegisterId>(&cells[v].slot);
@@ -396,7 +364,6 @@ class ReceiverProof {
     DerivedProjection result{graph_.revision, graph_.cfg_revision, {}};
     std::size_t calls = 0, forwards = 0, guards = 0, returns = 0, properties = 0;
     for (const auto& instruction : flow.instructions) {
-      budget_.Step();
       calls += ConstructsReceiver(instruction.operation);
       forwards += std::holds_alternative<SuperForward>(instruction.operation);
       guards += std::holds_alternative<SuperCheck>(instruction.operation);
@@ -406,23 +373,20 @@ class ReceiverProof {
     Require(calls != 0, Error::kForwardingMissing);
     std::vector<bool> frame_changes;
     if (forwards) {
-      auto inspected = InspectInvocationFrame(flow, input_.ssa, before_, graph_, owner, budget_.Remaining());
+      auto inspected = InspectInvocationFrame(flow, input_.ssa, before_, graph_, owner);
       if (const auto* error = std::get_if<Error>(&inspected)) throw *error;
       auto frame = std::get<InvocationFrameWrites>(std::move(inspected));
-      budget_.Admit(frame.allocated_bytes, 1); budget_.Step(frame.work);
       frame_changes = std::move(frame.changes);
       result.form = DerivedConstructorForm::kInvocationRest;
     }
-    Reserve(result.calls, calls, budget_);
-    Reserve(result.guards, guards, budget_);
-    Reserve(property_receivers, properties, budget_);
-    auto identity = AnalyzeValueIdentities(graph_, budget_.Remaining());
+    Reserve(result.calls, calls);
+    Reserve(result.guards, guards);
+    Reserve(property_receivers, properties);
+    auto identity = AnalyzeValueIdentities(graph_);
     if (const auto* error = std::get_if<ValueSimplifyError>(&identity))
       throw *error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
             *error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kOperand;
     const auto& canonical = std::get<ValueIdentities>(identity);
-    budget_.Step(canonical.work);
-    budget_.Admit(canonical.allocated_bytes, 1);
     const auto retained = [&](std::size_t site) -> std::optional<OpId> {
       const auto id = graph_.input.sites[site];
       if (!id || id->value >= graph_.ops.size()) return std::nullopt;
@@ -460,7 +424,6 @@ class ReceiverProof {
       Require(matches_operand(id, ordinal, original, role, purpose), Error::kOperand);
     };
     for (std::size_t site = 0; site < flow.instructions.size(); ++site) {
-      budget_.Step();
       const auto& op = flow.instructions[site].operation;
       if (const auto* range = std::get_if<SuperRange>(&op)) {
         const auto id = actual(site);
@@ -473,7 +436,6 @@ class ReceiverProof {
         const auto reads = Reads(site);
         Require(reads.size() == range->count, Error::kOperand);
         for (std::uint32_t argument = 0; argument < reads.size(); ++argument) {
-          budget_.Step();
           operand(id, argument, reads[argument].value, OperandRole::kArgument);
         }
         result.calls.push_back(id);
@@ -531,8 +493,8 @@ class ReceiverProof {
     std::vector<OpId> implicit_guards;
     if (!return_ports.empty()) {
       result.native.emplace();
-      Reserve(implicit_guards, return_ports.size(), budget_);
-      Reserve(result.native->implicit_returns, return_ports.size(), budget_);
+      Reserve(implicit_guards, return_ports.size());
+      Reserve(result.native->implicit_returns, return_ports.size());
       const auto at = [&](ExceptionNodeId node) {
         Require(node.value < flow.nodes.size() && flow.nodes[node.value].phase == ExceptionPhase::kBefore,
             Error::kOrigin);
@@ -548,7 +510,6 @@ class ReceiverProof {
         return canonical.canonical[value->value];
       };
       for (const auto& port : return_ports) {
-        budget_.Step();
         const auto guard = at(port.guard), completion = at(port.completion);
         const auto* check = std::get_if<ValueSuperCheck>(&graph_.ops[guard.value].operation);
         Require(check && check->kind == SuperCheckKind::kRequireInitialized &&
@@ -558,14 +519,14 @@ class ReceiverProof {
         implicit_guards.push_back(guard);
         result.native->implicit_returns.push_back(completion);
       }
-      const auto less = [&](auto a, auto b) { budget_.Step(); return a < b; };
+      const auto less = [&](auto a, auto b) { return a < b; };
       std::ranges::sort(implicit_guards, less);
       std::ranges::sort(result.native->implicit_returns, less);
     }
     ProvePaths(result, receiver_captures, returns, frame_changes, canonical.canonical, implicit_guards);
-    std::sort(result.calls.begin(), result.calls.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
-    std::sort(result.guards.begin(), result.guards.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
-    std::sort(property_receivers.begin(), property_receivers.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
+    std::sort(result.calls.begin(), result.calls.end(), [&](auto a, auto b) { return a < b; });
+    std::sort(result.guards.begin(), result.guards.end(), [&](auto a, auto b) { return a < b; });
+    std::sort(property_receivers.begin(), property_receivers.end(), [&](auto a, auto b) { return a < b; });
     result.call = result.calls.front();
     return result;
   }
@@ -582,7 +543,7 @@ class ReceiverProof {
   // definition, while a loop-carried Phi can observe a prior activation.
   SsaValueId RegisterRoot(SsaValueId value) const {
     const auto values = input_.ssa.Values();
-    if (copy_roots_.empty()) budget_.Array(copy_roots_, values.size());
+    if (copy_roots_.empty()) copy_roots_.resize(values.size());
     const auto source = [&](SsaValueId id) -> std::optional<SsaValueId> {
       const auto* origin = std::get_if<InstructionValue>(&values[id.value].origin);
       if (!origin) return {};
@@ -601,7 +562,6 @@ class ReceiverProof {
     auto id = value;
     std::size_t depth = 0;
     while (!copy_roots_[id.value]) {
-      budget_.Step();
       const auto parent = source(id);
       if (!parent) { copy_roots_[id.value] = id; break; }
       Require(++depth <= values.size(), Error::kOrigin);
@@ -609,7 +569,6 @@ class ReceiverProof {
     }
     const auto root = *copy_roots_[id.value];
     while (value != id && !copy_roots_[value.value]) {
-      budget_.Step();
       const auto parent = source(value);
       Require(parent.has_value(), Error::kOrigin);
       copy_roots_[value.value] = root;
@@ -623,7 +582,6 @@ class ReceiverProof {
     bool needed = false;
     std::size_t calls = 0;
     for (std::size_t site = 0; site < flow.instructions.size(); ++site) {
-      budget_.Step();
       const auto& op = flow.instructions[site].operation;
       calls += ConstructsReceiver(op);
       if (const auto* check = std::get_if<SuperCheck>(&op);
@@ -639,7 +597,6 @@ class ReceiverProof {
       const auto& node = flow.nodes[commit.value];
       if (node.phase != ExceptionPhase::kCommit ||
           !std::holds_alternative<LexicalLoad>(Instruction(flow, commit).operation)) return {};
-      budget_.Step(1 + std::bit_width(locals.ssa.AllReads().size()));
       const auto load = before_[node.instruction.value];
       if (!load) return {};
       const auto loaded = locals.ssa.Reads(locals.phase_sites[load->value]);
@@ -655,7 +612,6 @@ class ReceiverProof {
     };
     std::optional<abc::RegisterId> carrier;
     for (std::size_t site = 0; site < flow.instructions.size(); ++site) {
-      budget_.Step();
       const auto* check = std::get_if<SuperCheck>(&flow.instructions[site].operation);
       if (!check || check->kind != SuperCheckKind::kRequireUninitialized) continue;
       const auto reads = Reads(site);
@@ -680,8 +636,8 @@ class ReceiverProof {
       }
       return target;
     };
-    budget_.Array(receiver_positions_, flow.nodes.size());
-    budget_.Array(receiver_events_, flow.nodes.size());
+    receiver_positions_.resize(flow.nodes.size());
+    receiver_events_.resize(flow.nodes.size());
     Require(carrier->value < locals.cells.size(), Error::kOrigin);
     const auto owner = locals.cells[carrier->value].environment.value;
     Require(owner < locals.allocations.size() && locals.allocations[owner], Error::kOrigin);
@@ -689,19 +645,16 @@ class ReceiverProof {
     Require(allocation < commits_.size() && commits_[allocation], Error::kOrigin);
     receiver_events_[commits_[allocation]->value] = ReceiverEvent::kEntry;
     std::vector<std::uint8_t> incoming;
-    budget_.Array(incoming, flow.nodes.size());
+    incoming.resize(flow.nodes.size());
     for (const auto& node : flow.nodes) for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-      budget_.Step();
       auto& count = incoming[node.successors[e].target.value];
       if (count < 2) ++count;
     }
     for (std::uint32_t i = 0; i < flow.nodes.size(); ++i) {
-      budget_.Step();
       const auto next = normal_exit(flow.nodes[i]);
       if (next && incoming[next->value] == 1) receiver_positions_[next->value].previous = ExceptionNodeId{i};
     }
     const auto next = [&](ExceptionNodeId at) {
-      budget_.Step();
       const auto target = normal_exit(flow.nodes[at.value]);
       Require(target && receiver_positions_[target->value].previous == at, Error::kOperand);
       return *target;
@@ -717,16 +670,15 @@ class ReceiverProof {
     // original must reach both in order, with no observation, bypass or
     // divergence between them. This route supports propagation to the same
     // caller. Handlers with stage-sensitive snapshots need a separate proof.
-    Reserve(lexical_bindings_, calls, budget_);
+    Reserve(lexical_bindings_, calls);
     std::vector<std::optional<ExceptionNodeId>> visited;
-    budget_.Array(visited, flow.nodes.size());
+    visited.resize(flow.nodes.size());
     const auto pass = [&](ExceptionNodeId at, ExceptionNodeId call) {
       Require(!visited[at.value] && harmless(at), Error::kOperand);
       visited[at.value] = call;
       return next(at);
     };
     for (std::size_t site = 0; site < flow.instructions.size(); ++site) {
-      budget_.Step();
       if (!ConstructsReceiver(flow.instructions[site].operation)) continue;
       Require(before_[site] && commits_[site] && graph_.input.sites[site], Error::kOrigin);
       const auto& construction = flow.nodes[before_[site]->value].exception;
@@ -757,7 +709,6 @@ class ReceiverProof {
               Instruction(flow, at).effects.exceptional == ExceptionalCompletion::kImpossible, Error::kOperand);
       const auto storage = *commits_[stored_site];
       Require(next(at) == storage, Error::kOperand);
-      budget_.Step(1 + std::bit_width(locals.ssa.Values().size()));
       const auto write = locals.ssa.Write(locals.phase_sites[storage.value]);
       const auto stored = Reads(stored_site);
       Require(write && is_carrier(locals.ssa.Values()[write->value]) &&
@@ -767,7 +718,6 @@ class ReceiverProof {
     }
 
     for (const auto& write : locals.ssa.Values()) {
-      budget_.Step();
       const auto* def = std::get_if<InstructionValue>(&write.origin);
       if (!def || !is_carrier(write)) continue;
       const auto node = locals.original_nodes[def->instruction.value];
@@ -776,23 +726,19 @@ class ReceiverProof {
       Require(reads.size() == 1 && states_[reads.front().value.value] == State::kUndefined, Error::kOperand);
       receiver_events_[node.value] = ReceiverEvent::kEntry;
     }
-    budget_.Array(receiver_loads_, values.size());
+    receiver_loads_.resize(values.size());
     for (std::uint32_t i = 0; i < values.size(); ++i) {
-      budget_.Step();
       const auto def = value_node({i});
       if (def && loaded_cell(*def) == carrier) receiver_loads_[i] = def;
     }
     for (std::uint32_t i = 0; i < flow.nodes.size(); ++i) {
-      budget_.Step();
       if (receiver_events_[i] == ReceiverEvent::kBindingStore || receiver_events_[i] == ReceiverEvent::kEntry)
         if (const auto succ = normal_exit(flow.nodes[i])) receiver_positions_[succ->value].previous.reset();
     }
     for (std::uint32_t i = 0; i < flow.nodes.size(); ++i) {
-      budget_.Step();
       if (receiver_positions_[i].previous) continue;
       auto at = ExceptionNodeId{i};
       for (std::uint32_t order = 0;; ++order) {
-        budget_.Step();
         auto& position = receiver_positions_[at.value];
         Require(!position.segment, Error::kOrigin);
         position.segment = ExceptionNodeId{i};
@@ -814,7 +760,6 @@ class ReceiverProof {
 
   std::span<const SsaRead> Reads(std::size_t site) const {
     Require(site < before_.size() && before_[site], Error::kOrigin);
-    budget_.Step(1 + std::bit_width(input_.ssa.AllReads().size()));
     return input_.ssa.Reads(*before_[site]);
   }
 
@@ -835,12 +780,12 @@ class ReceiverProof {
     const auto& flow = input_.flow;
     std::vector<PathState> incoming;
     std::vector<ExceptionNodeId> pending;
-    budget_.Array(incoming, flow.nodes.size());
+    incoming.resize(flow.nodes.size());
     // Two alternatives per state, a mixed receiver and its later commit,
     // and one monotone dirty bit when forwarding reads the physical slots.
     const std::size_t changes = frame_changes.empty() ? 6 : 7;
     Require(flow.nodes.size() <= SIZE_MAX / changes, Error::kResourceLimit);
-    Reserve(pending, flow.nodes.size() * changes, budget_);
+    Reserve(pending, flow.nodes.size() * changes);
     incoming[0] = {before, kOriginal};
     pending.push_back({0});
     const auto receiver_event = [&](ExceptionNodeId id) {
@@ -863,7 +808,6 @@ class ReceiverProof {
       return receiver;
     };
     for (std::size_t i = 0; i < pending.size(); ++i) {
-      budget_.Step();
       const auto id = pending[i];
       const auto& node = flow.nodes[id.value];
       const auto& instruction = Instruction(flow, id);
@@ -893,7 +837,6 @@ class ReceiverProof {
         state.new_target = states_[value->value] == State::kNewTarget ? kOriginal : kReplaced;
       }
       for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-        budget_.Step();
         const auto& edge = node.successors[e];
         const auto receiver = on_edge(id, node, operation, state.receiver, edge.kind);
         if (!receiver) continue;
@@ -929,7 +872,7 @@ class ReceiverProof {
         const auto kinds = input_.values.Facts()[id.value];
         if (kinds.IsDefined()) return;
         if (kinds.IsLanguage()) {
-          if (!domains) domains.emplace(graph_, input_, canonical, before_, commits_, states_, register_root, budget_);
+          if (!domains) domains.emplace(graph_, input_, canonical, before_, commits_, states_, register_root);
           if (domains->Defined(RegisterRoot(id), point, edge)) return;
         }
       }
@@ -938,10 +881,10 @@ class ReceiverProof {
       // Commit can reach this use, the Phi's pre-Commit value may be stale.
       Require(!(receiver & after) || !newer_commit, Error::kOperand);
       if (demanded.empty()) {
-        budget_.Array(demanded, values.size());
+        demanded.resize(values.size());
         // A value may need the before/after receiver separately from its
         // explicit result obligation. Grow the queue only for observed work.
-        Reserve(demands, values.size(), budget_);
+        Reserve(demands, values.size());
       }
       auto& seen = kind == DemandKind::kReceiver ? demanded[id.value].receiver : demanded[id.value].result;
       if ((seen & receiver) == receiver) return;
@@ -949,22 +892,20 @@ class ReceiverProof {
       if (demands.size() == demands.capacity()) {
         Require(demands.size() <= demands.max_size() / 2, Error::kResourceLimit);
         const auto previous = demands.capacity();
-        Reserve(demands, previous * 2, budget_);
-        budget_.Release(previous * sizeof(Demand));
+        Reserve(demands, previous * 2);
       }
       demands.push_back({id, receiver, kind});
     };
     if (!lexical_bindings_.empty() || !implicit_guards.empty()) {
       if (!result.native) result.native.emplace();
-      Reserve(result.native->reads, result.guards.size(), budget_);
-      Reserve(result.native->bindings, lexical_bindings_.size(), budget_);
+      Reserve(result.native->reads, result.guards.size());
+      Reserve(result.native->bindings, lexical_bindings_.size());
       result.native->bindings.assign(lexical_bindings_.begin(), lexical_bindings_.end());
       std::sort(result.native->bindings.begin(), result.native->bindings.end(), [&](const auto& a, const auto& b) {
-        budget_.Step(); return a.guard < b.guard;
+        return a.guard < b.guard;
       });
     }
     for (std::size_t site = 0; site < flow.instructions.size(); ++site) {
-      budget_.Step();
       if (!before_[site] || !incoming[before_[site]->value].receiver) continue;
       const auto& reached = incoming[before_[site]->value];
       const auto receiver = reached.receiver;
@@ -975,11 +916,10 @@ class ReceiverProof {
         if (!CurrentLexicalReceiver(value, *before_[site]))
           require_value(value, receiver, reached.commit_after_join, DemandKind::kReceiver, *before_[site]);
         const auto guard = *graph_.input.sites[site];
-        budget_.Step(1 + std::bit_width(implicit_guards.size()));
         if ((receiver & before) && !std::ranges::binary_search(implicit_guards, guard)) {
           if (!result.native) {
             result.native.emplace();
-            Reserve(result.native->reads, result.guards.size(), budget_);
+            Reserve(result.native->reads, result.guards.size());
           }
           result.native->reads.push_back(guard);
         }
@@ -990,7 +930,6 @@ class ReceiverProof {
         if (!CurrentLexicalReceiver(reads.front().value, *before_[site])) {
           bool implicit = false;
           if (result.native && !result.native->implicit_returns.empty()) {
-            budget_.Step(1 + std::bit_width(result.native->implicit_returns.size()));
             implicit = std::ranges::binary_search(result.native->implicit_returns, *graph_.input.sites[site]);
           }
           require_value(reads.front().value, after, reached.commit_after_join,
@@ -999,14 +938,12 @@ class ReceiverProof {
       }
     }
     for (std::size_t i = 0; i < demands.size(); ++i) {
-      budget_.Step();
       const auto [id, receiver, kind] = demands[i];
       const auto& origin = values[id.value].origin;
       if (const auto* phi = std::get_if<PhiValue>(&origin)) {
         const auto entry = incoming[phi->block.value].receiver;
         Require((entry & receiver) == receiver, Error::kOperand);
         for (const auto& input : input_.ssa.Inputs(id)) {
-          budget_.Step();
           const auto* edge = std::get_if<SsaEdge>(&input.edge);
           if (!edge) { require_value(input.value, before, false, kind, {}); continue; }
           const auto source = edge->source.value;
@@ -1038,43 +975,39 @@ class ReceiverProof {
     }
     if (result.native) {
       auto& native = *result.native;
-      Reserve(native.calls, result.calls.size(), budget_);
+      Reserve(native.calls, result.calls.size());
       native.calls.assign(result.calls.begin(), result.calls.end());
-      Reserve(native.returns, returns, budget_);
+      Reserve(native.returns, returns);
       for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
-        budget_.Step(); const auto& op = graph_.ops[i];
+        const auto& op = graph_.ops[i];
         if (op.life != ValueLife::kLive || !std::holds_alternative<ValueReturn>(op.operation)) continue;
         Require(native.returns.size() < native.returns.capacity(), Error::kOrigin);
         native.returns.push_back({i});
       }
-      const auto by_id = [&](auto a, auto b) { budget_.Step(); return a < b; };
+      const auto by_id = [&](auto a, auto b) { return a < b; };
       std::sort(native.calls.begin(), native.calls.end(), by_id);
       std::sort(native.reads.begin(), native.reads.end(), by_id);
       const auto end = std::remove_if(result.guards.begin(), result.guards.end(), [&](auto id) {
-        budget_.Step(1 + std::bit_width(native.reads.size()));
         return std::ranges::binary_search(native.reads, id);
       });
       result.guards.erase(end, result.guards.end());
     }
     if (captures_.empty()) return;
     std::vector<std::uint8_t> changed;
-    budget_.Array(changed, capture_cell_count_);
+    changed.resize(capture_cell_count_);
     // Captured cells stay live. A reaching receiver at creation is insufficient
     // if the parent can overwrite it later. Every certified creation follows
     // a successful super; no non-receiver store may commit in that state.
     // Child writes were independently excluded by the original capture proof.
     for (const auto& write : other_writes_) {
-      budget_.Step();
       if (incoming[write.commit.value].receiver & after) changed[write.cell.value] = 1;
     }
-    Reserve(receiver_captures, captures_.size(), budget_);
+    Reserve(receiver_captures, captures_.size());
     for (const auto& read : captures_) {
-      budget_.Step();
       if (incoming[read.before.value].receiver == after && !changed[read.cell.value])
         receiver_captures.push_back(read.capture);
     }
     std::sort(receiver_captures.begin(), receiver_captures.end(), [&](auto a, auto b) {
-      budget_.Step();
       return a < b;
     });
   }
@@ -1082,7 +1015,6 @@ class ReceiverProof {
   mutable std::vector<std::optional<SsaValueId>> copy_roots_;
   const ValueProgram& graph_;
   const PhasedValueInput& input_;
-  TreeCheckBudget& budget_;
   std::vector<std::optional<ExceptionNodeId>> before_, commits_;
   std::vector<State> states_;
   std::vector<ReceiverEvent> receiver_events_;
@@ -1106,8 +1038,7 @@ bool PhasedDerivedProjection::Matches(
 }
 
 std::variant<PhasedDerivedProjection, DerivedProjectionError> PhasedDerivedProjection::Prove(
-    const FilePhasedFunction& function, const FunctionContext& owner,
-    analysis::SemanticBudget allowance, const DerivedCaptureInput* captures,
+    const FilePhasedFunction& function, const FunctionContext& owner, const DerivedCaptureInput* captures,
     const CellPlan* cells, std::span<const FunctionBinding> children) {
   try {
     Require(owner.Callable() == CallableKind::kDerivedConstructor && owner.ConstructorSite() &&
@@ -1118,8 +1049,6 @@ std::variant<PhasedDerivedProjection, DerivedProjectionError> PhasedDerivedProje
         graph.input.sites.size() == input.flow.instructions.size() &&
         graph.input.values.size() == input.ssa.Values().size() && input.frame == owner.Frame() &&
         input.frame.this_value && input.frame.function && input.frame.new_target, Error::kOrigin);
-    TreeCheckBudget budget(allowance);
-    budget.Admit(1, sizeof(PhasedDerivedProjection));
     CapturePreservations preserved;
     if (captures) {
       Require(captures->file.Size() == owner.Identity().file_size && !captures->file.CheckReadConsistency() &&
@@ -1130,20 +1059,17 @@ std::variant<PhasedDerivedProjection, DerivedProjectionError> PhasedDerivedProje
           owner.Position().value < captures->index.methods.size() &&
           captures->index.methods[owner.Position().value].offset == owner.Target() &&
           captures->index.methods[owner.Position().value].owner_offset == function.Record(), Error::kOwner);
-      MethodConstants constants(captures->file, captures->header, captures->index, owner.Target(), {});
-      auto checked = ProveCapturePreservation(function.Body(), constants, &captures->lookup, budget.Remaining());
+      MethodConstants constants(captures->file, captures->header, captures->index, owner.Target());
+      auto checked = ProveCapturePreservation(function.Body(), constants, &captures->lookup);
       if (const auto* error = std::get_if<SourceFailure>(&checked))
         throw error->kind == SourceError::kResourceLimit ? Error::kResourceLimit : Error::kProtocol;
       preserved = std::get<CapturePreservations>(std::move(checked));
-      budget.Admit(preserved.AllocatedBytes(), 1);
-      budget.Step(preserved.work_units);
     }
-    ReceiverProof proof(graph, input, budget);
+    ReceiverProof proof(graph, input);
     proof.Index(preserved.sites, cells, children);
     std::vector<ReceiverCapture> receivers;
     std::vector<UseId> property_receivers;
     auto result = proof.Check(owner, receivers, property_receivers, function.Phases().ConstructorReturns());
-    result.work = budget.Work();
     return PhasedDerivedProjection(function, std::move(result), std::move(receivers), std::move(property_receivers));
   } catch (Error error) { return error; }
     catch (TreeStructureError error) {

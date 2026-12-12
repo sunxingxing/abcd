@@ -36,21 +36,14 @@ using State = DerivedValueState;
 // the ordinary operand scheduler can place the call. Op IDs only select this
 // spelling change. Call placement still owns execution count and effect order.
 void SelectReferenceGuards(const analysis::ValueProgram& graph,
-                           std::vector<analysis::OpId>& reads,
-                           analysis::SemanticBudget& budget) {
+                           std::vector<analysis::OpId>& reads) {
   using namespace analysis;
   if (reads.empty()) return;
-  const auto count = reads.size();
-  const auto sort_work = count * (1 + std::bit_width(count));
-  Require(sort_work <= budget.work, Error::kWorkLimit);
-  budget.work -= sort_work;
   std::sort(reads.begin(), reads.end());
   auto next = reads.rbegin();
   auto kept = reads.rbegin();
   std::size_t first = graph.ops.size();
   for (std::size_t i = graph.ops.size(); i && next != reads.rend();) {
-    Require(budget.work != 0, Error::kWorkLimit);
-    --budget.work;
     --i;
     if (next->value == i) {
       if (first < i) *kept++ = *next;
@@ -67,10 +60,9 @@ void SelectReferenceGuards(const analysis::ValueProgram& graph,
 
 std::variant<ReceiverPublications, Error> ProveReceiverPublications(
     const FileFunction& function, const DerivedProjection& projection,
-    std::span<const CellId> requested, analysis::SemanticBudget budget) {
+    std::span<const CellId> requested) {
   using namespace analysis;
   if (requested.empty()) return ReceiverPublications{};
-  const auto initial = budget;
   try {
     const auto& graph = function.values.graph;
     Require(graph.revision == projection.revision && graph.cfg_revision == projection.cfg_revision &&
@@ -78,20 +70,12 @@ std::variant<ReceiverPublications, Error> ProveReceiverPublications(
     const auto& cells = *function.values.cells;
     const auto calls = projection.calls.empty() ? std::span{&projection.call, 1} :
         std::span<const OpId>{projection.calls};
-    const auto step = [&](std::uint64_t amount = 1) {
-      Require(amount <= budget.work, Error::kWorkLimit);
-      budget.work -= amount;
-    };
     struct Candidate {
       std::size_t covered = 0;
       std::optional<OpId> last_call;
     };
-    Require(requested.size() <= budget.bytes / sizeof(Candidate), Error::kResourceLimit);
     std::vector<Candidate> candidates(requested.size());
-    Require(candidates.capacity() <= budget.bytes / sizeof(Candidate), Error::kResourceLimit);
-    budget.bytes -= candidates.capacity() * sizeof(Candidate);
     for (std::size_t i = 0; i < requested.size(); ++i) {
-      step(1 + std::bit_width(projection.receiver_initializations.size()));
       const auto cell = requested[i];
       const auto found = std::ranges::lower_bound(projection.receiver_initializations,
           cell, {}, &ReceiverInitialization::cell);
@@ -99,17 +83,15 @@ std::variant<ReceiverPublications, Error> ProveReceiverPublications(
           found->carrier_candidate && (!i || requested[i - 1] < cell), Error::kOperand);
     }
     {
-      auto proof = BuildEffectOrder(graph, budget);
+      auto proof = BuildEffectOrder(graph);
       if (const auto* error = std::get_if<ValueAvailabilityError>(&proof))
         throw *error == ValueAvailabilityError::kResourceLimit ? Error::kResourceLimit :
             *error == ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit : Error::kOrigin;
       const auto& order = std::get<EffectOrder>(proof);
-      step(order.work);
       for (const auto call : calls) {
         const auto receiver = graph.ops[call.value].result;
         auto previous = call;
         for (auto next = order->after[call.value]; receiver && next; next = order->after[next->value]) {
-          step(1 + std::bit_width(projection.guards.size()));
           const auto* incoming = std::get_if<OpId>(&order->before[next->value]);
           if (!incoming || *incoming != previous) break;
           previous = *next;
@@ -124,7 +106,6 @@ std::variant<ReceiverPublications, Error> ProveReceiverPublications(
           if (!std::holds_alternative<ValueLexicalStore>(op.operation)) break;
           const auto* stored = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
           if (!stored || *stored != *receiver) continue;
-          step(1 + std::bit_width(requested.size()));
           const auto found = std::ranges::lower_bound(requested, *cell);
           if (found == requested.end() || *found != *cell) continue;
           auto& candidate = candidates[found - requested.begin()];
@@ -136,16 +117,10 @@ std::variant<ReceiverPublications, Error> ProveReceiverPublications(
     }
     ReceiverPublications result;
     const auto count = std::ranges::count(candidates, calls.size(), &Candidate::covered);
-    step(candidates.size());
-    Require(static_cast<std::size_t>(count) <= budget.bytes / sizeof(CellId), Error::kResourceLimit);
     result.cells.reserve(count);
-    Require(result.cells.capacity() <= budget.bytes / sizeof(CellId), Error::kResourceLimit);
     for (std::size_t i = 0; i < requested.size(); ++i) {
-      step();
       if (candidates[i].covered == calls.size()) result.cells.push_back(requested[i]);
     }
-    result.allocated_bytes = result.cells.capacity() * sizeof(CellId);
-    result.work = initial.work - budget.work;
     return result;
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
@@ -153,12 +128,11 @@ std::variant<ReceiverPublications, Error> ProveReceiverPublications(
 }
 
 std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
-    const FileFunction& function, const FunctionContext& owner, analysis::SemanticBudget budget,
+    const FileFunction& function, const FunctionContext& owner,
     const DerivedCaptureInput* captures, const DefaultBody* defaults,
     std::optional<analysis::DerivedConstructorError>* protocol_failure) {
   using namespace analysis;
   if (protocol_failure) protocol_failure->reset();
-  const auto initial = budget;
   try {
     Require(owner.Callable() == CallableKind::kDerivedConstructor && owner.ConstructorSite() &&
         function.input.MatchesOwner(owner) && function.frame == owner.Frame(), Error::kOwner);
@@ -169,15 +143,13 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
           captures->lookup.Find(owner.Target()) == owner.Position() && owner.Position().value < captures->index.methods.size() &&
           captures->index.methods[owner.Position().value].offset == owner.Target() &&
           captures->index.methods[owner.Position().value].owner_offset == function.input.Record(), Error::kOwner);
-      MethodConstants constants(captures->file, captures->header, captures->index, owner.Target(), {});
-      auto checked = ProveCapturePreservation(function.body, constants, &captures->lookup, budget);
+      MethodConstants constants(captures->file, captures->header, captures->index, owner.Target());
+      auto checked = ProveCapturePreservation(function.body, constants, &captures->lookup);
       if (const auto* error = std::get_if<SourceFailure>(&checked)) {
         Require(error->kind != SourceError::kResourceLimit, Error::kResourceLimit);
         throw Error::kProtocol;
       }
       preserved = std::get<CapturePreservations>(std::move(checked));
-      Require(preserved.AllocatedBytes() <= budget.bytes && preserved.work_units <= budget.work, Error::kResourceLimit);
-      budget.bytes -= preserved.AllocatedBytes(); budget.work -= preserved.work_units;
     }
     bool forwarding = false;
     for (const auto& instruction : function.input.Input().instructions)
@@ -186,23 +158,17 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     std::optional<ConstructorForwardingProof> explicit_forward;
     if (forwarding) {
       Require(owner.Length() == 0, Error::kForwardingParameters);
-      auto elision = ProveImplicitConstructor(function, budget);
+      auto elision = ProveImplicitConstructor(function);
       if (const auto* proof = std::get_if<ImplicitConstructorProof>(&elision)) {
         implicit = *proof;
-        Require(proof->allocated_bytes <= budget.bytes, Error::kResourceLimit);
-        budget.bytes -= proof->allocated_bytes;
-        Require(proof->work <= budget.work, Error::kWorkLimit); budget.work -= proof->work;
       } else {
         const auto error = std::get<Error>(elision);
         if (error != Error::kProtocol && error != Error::kOperand) throw error;
         // Elision failure grants no body projection. Reprove the full explicit
         // protocol and frame independently; resource/input failures never retry.
-        auto checked = ProveConstructorForwarding(function, owner, budget, preserved.sites);
+        auto checked = ProveConstructorForwarding(function, owner, preserved.sites);
         if (const auto* failure = std::get_if<Error>(&checked)) throw *failure;
         explicit_forward = std::get<ConstructorForwardingProof>(std::move(checked));
-        Require(explicit_forward->allocated_bytes <= budget.bytes, Error::kResourceLimit);
-        budget.bytes -= explicit_forward->allocated_bytes;
-        Require(explicit_forward->work <= budget.work, Error::kWorkLimit); budget.work -= explicit_forward->work;
       }
     }
     bool spread = false;
@@ -213,15 +179,10 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
           std::holds_alternative<SuperRange>(instruction.operation);
     }
     const auto& input = function.input.Input();
-    auto local_proof = PrepareDerivedLocals(function, preserved.sites, budget);
+    auto local_proof = PrepareDerivedLocals(function, preserved.sites);
     if (const auto* error = std::get_if<Error>(&local_proof)) throw *error;
     auto locals = std::get<std::optional<LocalSsa>>(std::move(local_proof));
     if (locals) {
-      Require(locals->AllocatedBytes() <= budget.bytes &&
-                  locals->work_units <= budget.work,
-              Error::kResourceLimit);
-      budget.bytes -= locals->AllocatedBytes();
-      budget.work -= locals->work_units;
     }
     const auto* local = locals ? &*locals : nullptr;
     // Choose from the actual protocol. A unique spread can use the compact
@@ -237,7 +198,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       }
       if (spread && explicit_calls == 1) {
         const auto checked = ProveSpreadDerivedConstructor(
-            function.body, function.frame, {budget.bytes, budget.work},
+            function.body, function.frame,
             function.input.Identity().profile, preserved.sites, local);
         if (const auto* initialized = std::get_if<SpreadDerivedConstructor>(&checked))
           return initialized->super_pc;
@@ -246,8 +207,8 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
             error != DerivedConstructorError::kControlFlow) return error;
       }
       auto checked = spread ? ProveExplicitConstructorProtocol(function.body, function.frame,
-          input, {budget.bytes, budget.work}, local) : ProveRangeDerivedConstructor(
-              function.body, function.frame, {budget.bytes, budget.work},
+          input, local) : ProveRangeDerivedConstructor(
+              function.body, function.frame,
               function.input.Identity().profile, preserved.sites, local ? &input : nullptr, local);
       if (const auto* error = std::get_if<DerivedConstructorError>(&checked)) return *error;
       range_proof.emplace(
@@ -259,21 +220,14 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       if (protocol_failure) *protocol_failure = *error;
       throw Error::kProtocol;
     }
-    Require(budget.bytes >= sizeof(DerivedProjection), Error::kResourceLimit);
-    budget.bytes -= sizeof(DerivedProjection);
     const auto& graph = function.values.graph;
     Require(graph.input.sites.size() == input.instructions.size(), Error::kOrigin);
-    const auto step = [&](std::uint64_t count = 1) {
-      Require(count <= budget.work, Error::kWorkLimit);
-      budget.work -= count;
-    };
     DerivedProjection result{graph.revision, graph.cfg_revision, {}};
     result.form = implicit ? DerivedConstructorForm::kImplicit : explicit_forward ?
         DerivedConstructorForm::kInvocationRest : DerivedConstructorForm::kExplicit;
     if (explicit_forward) result.forwarding_calls = std::move(explicit_forward->calls);
     bool found = false;
     for (std::size_t i = 0; i < input.instructions.size(); ++i) {
-      step();
       const auto& original = input.instructions[i];
       if (original.pc != std::get<abc::CodeOffset>(proof)) continue;
       Require(graph.input.sites[i].has_value(), Error::kOrigin);
@@ -281,23 +235,13 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     }
     Require(found && result.call.value < graph.ops.size(), Error::kOrigin);
     if (range_proof) {
-      Require(range_proof->allocated_bytes <= budget.bytes,
-              Error::kResourceLimit);
-      budget.bytes -= range_proof->allocated_bytes;
-      Require(range_proof->work <= budget.work, Error::kWorkLimit);
-      budget.work -= range_proof->work;
-      Require(range_proof->sites.size() <= budget.bytes / sizeof(OpId),
-              Error::kResourceLimit);
-      budget.bytes -= range_proof->sites.size() * sizeof(OpId);
       result.calls.reserve(range_proof->sites.size());
       for (const auto& site : range_proof->sites) {
-        step();
         Require(site.instruction.value < graph.input.sites.size() &&
                     graph.input.sites[site.instruction.value],
                 Error::kOrigin);
         result.calls.push_back(*graph.input.sites[site.instruction.value]);
       }
-      step(result.calls.size() * (1 + std::bit_width(result.calls.size())));
       std::sort(result.calls.begin(), result.calls.end());
       const bool native =
           std::any_of(range_proof->coverage.begin(),
@@ -308,13 +252,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         result.native.emplace();
         auto& projected = *result.native;
         const auto reserve = [&](auto& values, std::size_t count) {
-          using T = typename std::decay_t<decltype(values)>::value_type;
-          Require(count <= budget.bytes / sizeof(T), Error::kResourceLimit);
-          budget.bytes -= count * sizeof(T);
           values.reserve(count);
-          Require(values.capacity() - count <= budget.bytes / sizeof(T),
-                  Error::kResourceLimit);
-          budget.bytes -= (values.capacity() - count) * sizeof(T);
         };
         reserve(projected.calls, result.calls.size());
         projected.calls.assign(result.calls.begin(), result.calls.end());
@@ -322,7 +260,6 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         reserve(projected.reads, range_proof->coverage.size());
         reserve(projected.bindings, range_proof->bindings.size());
         for (const auto& returned : range_proof->returns) {
-          step();
           Require(returned.instruction.value < graph.input.sites.size() &&
                       graph.input.sites[returned.instruction.value],
                   Error::kOrigin);
@@ -332,28 +269,24 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         std::vector<OpId> reference_guards;
         const auto quiet_reads = std::count_if(range_proof->coverage.begin(),
             range_proof->coverage.end(), [&](const auto& covered) {
-              step(); return covered.action == DerivedCheckAction::kInitializedRead;
+              return covered.action == DerivedCheckAction::kInitializedRead;
             });
         reserve(reference_guards, quiet_reads);
         for (const auto& covered : range_proof->coverage) {
-          step();
           const auto guard = graph.input.sites[covered.instruction.value];
           Require(guard.has_value(), Error::kOrigin);
           if (covered.action == DerivedCheckAction::kInitializedRead)
             reference_guards.push_back(*guard);
         }
-        SelectReferenceGuards(graph, reference_guards, budget);
+        SelectReferenceGuards(graph, reference_guards);
         for (const auto& covered : range_proof->coverage) {
-          step();
           const auto guard = *graph.input.sites[covered.instruction.value];
           if (covered.action == DerivedCheckAction::kRead ||
               (covered.action == DerivedCheckAction::kInitializedRead &&
                !std::binary_search(reference_guards.begin(), reference_guards.end(), guard)))
             projected.reads.push_back(guard);
         }
-        budget.bytes += reference_guards.capacity() * sizeof(OpId);
         for (const auto& binding : range_proof->bindings) {
-          step();
           Require(graph.input.sites[binding.guard.value] &&
                       graph.input.sites[binding.construction.value],
                   Error::kOrigin);
@@ -361,8 +294,6 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
               {*graph.input.sites[binding.guard.value],
                *graph.input.sites[binding.construction.value]});
         }
-        step(projected.bindings.size() *
-             (1 + std::bit_width(projected.bindings.size())));
         std::sort(projected.bindings.begin(), projected.bindings.end(),
                   [](auto a, auto b) {
                     return a.guard != b.guard ? a.guard < b.guard
@@ -372,14 +303,10 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     }
     const auto calls = range_proof ? std::span<const OpId>(result.calls) :
                                     std::span<const OpId>(&result.call, 1);
-    auto classified = BuildDerivedValueStates(function, calls, preserved.sites,
-                                               budget, &locals);
+    auto classified = BuildDerivedValueStates(function, calls, preserved.sites, &locals);
     if (const auto* error = std::get_if<Error>(&classified)) throw *error;
     const auto& states = std::get<DerivedValueStates>(classified);
-    Require(states.allocated_bytes <= budget.bytes && states.work <= budget.work, Error::kResourceLimit);
-    budget.bytes -= states.allocated_bytes; budget.work -= states.work;
     const auto classify = [&](const ValueOperand& operand) {
-      step();
       if (const auto* value = std::get_if<ValueId>(&operand)) {
         Require(value->value < states.values.size() && graph.values[value->value].life == ValueLife::kLive, Error::kOperand);
         return states.values[value->value];
@@ -389,36 +316,21 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     };
     std::size_t guard_count = 0, property_count = 0;
     for (const auto& original : input.instructions) {
-      step();
       guard_count += std::holds_alternative<SuperCheck>(original.operation);
       property_count += IsDerivedSuperProperty(original.operation);
     }
-    Require(guard_count <= budget.bytes / sizeof(OpId), Error::kResourceLimit);
     result.guards.reserve(guard_count);
-    Require(result.guards.capacity() <= budget.bytes / sizeof(OpId), Error::kResourceLimit);
-    budget.bytes -= result.guards.capacity() * sizeof(OpId);
     std::vector<UseId> property_receivers;
-    Require(property_count <= budget.bytes / sizeof(UseId), Error::kResourceLimit);
     property_receivers.reserve(property_count);
-    Require(property_receivers.capacity() <= budget.bytes / sizeof(UseId), Error::kResourceLimit);
-    budget.bytes -= property_receivers.capacity() * sizeof(UseId);
     if (captures && states.capture_writes_known && function.values.cells) {
       const auto& cells = *function.values.cells;
       Require(function.values.environments.has_value(), Error::kOrigin);
-      const auto verified = VerifyCellPlan(graph, *function.values.environments, cells, budget);
+      const auto verified = VerifyCellPlan(graph, *function.values.environments, cells);
       if (const auto* error = std::get_if<CellError>(&verified))
         throw *error == CellError::kResourceLimit ? Error::kResourceLimit :
             *error == CellError::kWorkLimit ? Error::kWorkLimit : Error::kOrigin;
-      const auto work = std::get<std::uint64_t>(verified);
-      Require(work <= budget.work, Error::kWorkLimit); budget.work -= work;
-      Require(cells.cells.size() <= budget.bytes / sizeof(CellId), Error::kResourceLimit);
       result.receiver_cells.reserve(cells.cells.size());
-      Require(result.receiver_cells.capacity() <= budget.bytes / sizeof(CellId), Error::kResourceLimit);
-      budget.bytes -= result.receiver_cells.capacity() * sizeof(CellId);
-      Require(cells.cells.size() <= budget.bytes / sizeof(ReceiverInitialization), Error::kResourceLimit);
       result.receiver_initializations.reserve(cells.cells.size());
-      Require(result.receiver_initializations.capacity() <= budget.bytes / sizeof(ReceiverInitialization), Error::kResourceLimit);
-      budget.bytes -= result.receiver_initializations.capacity() * sizeof(ReceiverInitialization);
       // One pass over indexed accesses, not one graph walk per captured cell.
       // Language initialization alone includes undefined. Only actual super
       // operands plus transitive preservation can strengthen that domain.
@@ -435,13 +347,12 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       std::optional<InstructionRank> first_construction;
       bool can_have_carrier = !result.native && result.form == DerivedConstructorForm::kExplicit;
       if (can_have_carrier) for (const auto call : calls) {
-        step();
         const auto at = rank(graph.ops[call.value]);
         if (!at) { can_have_carrier = false; break; }
         if (!first_construction || *at < *first_construction) first_construction = at;
       }
       for (std::size_t c = 0; c < cells.cells.size(); ++c) {
-        step(); const auto& cell = cells.cells[c];
+        const auto& cell = cells.cells[c];
         const auto* local = std::get_if<AllocatedCell>(&cell.storage);
         if (!local) continue;
         if (!states.capture_writes.empty()) {
@@ -451,7 +362,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
           const auto key = std::tuple(graph.origins[origin.value].site.value, local->slot.value);
           const auto write = std::lower_bound(states.capture_writes.begin(), states.capture_writes.end(), key,
               [&](const auto& a, auto b) {
-                step(); return std::tuple(a.allocation.value, a.slot.value) < b;
+                return std::tuple(a.allocation.value, a.slot.value) < b;
               });
           if (write != states.capture_writes.end() &&
               std::tuple(write->allocation.value, write->slot.value) == key) continue;
@@ -459,7 +370,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         bool stored = false, receiver = true, marker_writes = true;
         std::optional<InstructionRank> last_other;
         for (const auto& access : std::span(cells.accesses).subspan(cell.first, cell.count)) {
-          step(); if (access.kind != CellAccessKind::kStore) continue;
+          if (access.kind != CellAccessKind::kStore) continue;
           const auto& op = graph.ops[access.operation.value];
           const auto position = rank(op);
           if (!position) continue;
@@ -485,7 +396,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
           std::optional<InstructionId> initialized;
           std::optional<InstructionRank> first_receiver;
           for (const auto& access : std::span(cells.accesses).subspan(cell.first, cell.count)) {
-            step(); if (access.kind != CellAccessKind::kStore) continue;
+            if (access.kind != CellAccessKind::kStore) continue;
             const auto& op = graph.ops[access.operation.value];
             const auto position = rank(op);
             if (!position) continue;
@@ -508,10 +419,6 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     std::vector<SsaValueId> original_roots;
     if (result.native || (range_proof && spread)) {
       const auto count = input.ssa.Values().size();
-      Require(count <= budget.bytes /
-                           (sizeof(SsaValueId) * 2 + sizeof(std::uint8_t)),
-              Error::kResourceLimit);
-      budget.bytes -= count * (sizeof(SsaValueId) * 2 + sizeof(std::uint8_t));
       original_roots.resize(count);
       std::vector<std::uint8_t> done(count);
       std::vector<SsaValueId> path;
@@ -522,7 +429,6 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         path.clear();
         auto at = SsaValueId{v};
         while (!done[at.value]) {
-          step();
           done[at.value] = 1;
           path.push_back(at);
           const auto* origin = std::get_if<InstructionValue>(
@@ -566,7 +472,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       return actual && root.value < graph.input.values.size() && *actual == graph.input.values[root.value];
     };
     for (std::size_t i = 0; i < input.instructions.size(); ++i) {
-      step(); const auto& original = input.instructions[i];
+      const auto& original = input.instructions[i];
       const auto* check = std::get_if<SuperCheck>(&original.operation);
       const auto* call = std::get_if<SuperRange>(&original.operation);
       const auto* spread_call = std::get_if<SuperSpread>(&original.operation);
@@ -670,26 +576,20 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     }
     if (!property_receivers.empty()) {
       std::sort(property_receivers.begin(), property_receivers.end(), [&](auto a, auto b) {
-        step();
         return a < b;
       });
       result.property_receivers = DerivedPropertyReceivers{function, std::move(property_receivers)};
-    } else {
-      budget.bytes += property_receivers.capacity() * sizeof(UseId);
     }
-    result.allocated_bytes = initial.bytes - budget.bytes;
-    result.work = initial.work - budget.work;
     return result;
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 std::optional<DerivedProjectionError> VerifyDerivedProjection(
-    const FileFunction& function, const FunctionContext& owner, const DerivedProjection& projection,
-    analysis::SemanticBudget budget, const DerivedCaptureInput* captures, const DefaultBody* defaults) {
+    const FileFunction& function, const FunctionContext& owner, const DerivedProjection& projection, const DerivedCaptureInput* captures, const DefaultBody* defaults) {
   if (projection.revision != function.values.graph.revision ||
       projection.cfg_revision != function.values.graph.cfg_revision) return Error::kRevision;
-  const auto checked = ProjectDerivedConstructor(function, owner, budget, captures, defaults);
+  const auto checked = ProjectDerivedConstructor(function, owner, captures, defaults);
   if (const auto* error = std::get_if<Error>(&checked)) return *error;
   const auto& expected = std::get<DerivedProjection>(checked);
   const auto& receivers = projection.property_receivers;

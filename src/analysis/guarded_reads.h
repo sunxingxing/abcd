@@ -33,8 +33,8 @@ struct GuardedReads {
 // dominance cover all uses, including phi/catch transport. A shared finite
 // lattice computes the preceding observable event; no per-read path walks.
 [[nodiscard]] std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
-    const ValueProgram&, SemanticBudget = {});
+    const ValueProgram&);
 [[nodiscard]] std::variant<std::uint64_t, GuardedReadError> VerifyGuardedReads(
-    const ValueProgram&, const GuardedReads&, SemanticBudget = {});
+    const ValueProgram&, const GuardedReads&);
 }  // namespace abcd::analysis
 #endif

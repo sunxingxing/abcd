@@ -95,28 +95,12 @@ void Case(unsigned count,bool copies=false,bool split=false,bool swapped=false) 
     Check(!placement.projected_snapshot);
   }
   auto committed = tentative;
-  TreeCheckBudget budget({128 * 1024 * 1024, 100000000});
-  CommitPredicateSnapshots(graph, committed, budget);
+  CommitPredicateSnapshots(graph, committed);
   Check(SamePlacements(committed, plan));
 
   auto exact = tentative;
-  TreeCheckBudget precise({budget.Bytes(), budget.Work()});
-  CommitPredicateSnapshots(graph, exact, precise);
+  CommitPredicateSnapshots(graph, exact);
   Check(SamePlacements(exact, plan));
-  for (bool bytes : {false, true}) {
-    auto short_plan = tentative;
-    TreeCheckBudget short_budget({budget.Bytes() - (bytes ? 1 : 0),
-                                  budget.Work() - (bytes ? 0 : 1)});
-    bool refused = false;
-    try {
-      CommitPredicateSnapshots(graph, short_plan, short_budget);
-    } catch (TreeStructureError error) {
-      refused = error == (bytes ? TreeStructureError::kResourceLimit
-                               : TreeStructureError::kWorkLimit);
-    }
-    Check(refused);
-  }
-  Check(budget.Work() < 100 * (graph.ops.size() + graph.uses.size()));
 
   auto wrong=plan;wrong.operations[op.value]={EvaluationKind::kPredicateSnapshot,UseId{0},TemporaryReason::kMultipleUses};
   Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong)));

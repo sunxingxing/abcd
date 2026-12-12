@@ -46,14 +46,13 @@ ProveAwaitCatchInputs(const abc::MethodBody& body,
                      std::span<const AwaitRegion> regions,
                      abc::ProfileId profile, std::uint64_t frame_size,
                      abc::CodeOffset completion_handler,
-                     SemanticBudget budget = {},
                      std::optional<abc::CodeOffset> settlement = std::nullopt);
 // Rechecks the raw-flow certificate, then supplements ONLY fast-proof unknown
 // queries. Actual fast reads remain refusals. Generator/yield callers never use it.
 [[nodiscard]] std::variant<AwaitCatchProof, AwaitCatchFailure>
 ProveAwaitCatchInputsWithFlow(const abc::MethodBody&, std::span<const AwaitRegion>,
     abc::ProfileId, std::uint64_t frame_size, abc::CodeOffset completion_handler,
-    const AwaitCatchFlowProof&, SemanticBudget = {});
+    const AwaitCatchFlowProof&);
 // Same catch-input analysis for exact single-entry synchronous/async yields.
 // Native yield throws before committing result/mode, whereas the VM's THROW
 // route commits both. Admit that projection only when a selected user handler
@@ -68,7 +67,6 @@ ProveYieldCatchInputs(const abc::MethodBody& body,
                      std::span<const YieldSite> regions,
                      abc::ProfileId profile, std::uint64_t frame_size,
                      abc::CodeOffset completion_handler,
-                     SemanticBudget budget = {},
                      std::optional<abc::CodeOffset> settlement = std::nullopt,
                      std::span<const AwaitRegion> awaits = {});
 }  // namespace abcd::analysis

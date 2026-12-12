@@ -120,7 +120,7 @@ struct CloseOutcomeRelation {
     const abc::MethodBody&, abc::ProfileId, std::uint64_t frame_size,
     const ExceptionFlow&, const ExceptionSsa&, CloseOutcomeQuery,
     std::span<const CompletionEntry>, std::span<const CompletionExit>,
-    CompletionRelationBudget = {}, const CompletionRelationInputs* = nullptr);
+    CompletionReplay = CompletionReplay::kAwaits, const CompletionRelationInputs* = nullptr);
 // Observed roles are re-derived and the relation is recomputed with the
 // opposite worklist order. Optional shared facts come from immutable raw
 // inputs. Producer outcomes and predicate evidence are never trusted.
@@ -128,7 +128,7 @@ struct CloseOutcomeRelation {
     const abc::MethodBody&, abc::ProfileId, std::uint64_t frame_size,
     const ExceptionFlow&, const ExceptionSsa&, CloseOutcomeQuery,
     std::span<const CompletionEntry>, std::span<const CompletionExit>,
-    const CloseOutcomeRelation&, CompletionRelationBudget = {},
+    const CloseOutcomeRelation&, CompletionReplay = CompletionReplay::kAwaits,
     const CompletionRelationInputs* = nullptr);
 }  // namespace abcd::analysis
 #endif

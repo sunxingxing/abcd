@@ -12,97 +12,84 @@ namespace abcd::source {
 namespace {
 constexpr auto kProof = TreeStructureError::kOwnership;
 template <class T>
-void Copy(std::vector<T>& to, const std::vector<T>& from, TreeCheckBudget& b) {
-  b.Array(to, from.size());
+void Copy(std::vector<T>& to, const std::vector<T>& from) {
+  to.resize(from.size());
   std::copy(from.begin(), from.end(), to.begin());
 }
-void CopyProof(TemplateConstructions& to, const TemplateConstructions& from,
-               TreeCheckBudget& b) {
-  Copy(to.owners, from.owners, b);
-  Copy(to.hidden, from.hidden, b);
-  b.Array(to.sites, from.sites.size());
+void CopyProof(TemplateConstructions& to, const TemplateConstructions& from) {
+  Copy(to.owners, from.owners);
+  Copy(to.hidden, from.hidden);
+  to.sites.resize(from.sites.size());
   for (std::size_t i = 0; i < to.sites.size(); ++i) {
-    b.Step();
     const auto& x = from.sites[i];
     auto& y = to.sites[i];
     y.operation = x.operation;
     y.call = x.call;
     y.argument = x.argument;
-    Copy(y.quasis, x.quasis, b);
-    Copy(y.events, x.events, b);
-    Copy(y.exceptions, x.exceptions, b);
+    Copy(y.quasis, x.quasis);
+    Copy(y.events, x.events);
+    Copy(y.exceptions, x.exceptions);
   }
 }
-void CopyText(std::u16string& to, const std::u16string& from,
-              TreeCheckBudget& b) {
-  b.Admit(from.size() + 1, sizeof(char16_t));
-  b.Step(from.size());
+void CopyText(std::u16string& to, const std::u16string& from) {
   to = from;
-  b.Admit(to.capacity() > from.size() ? to.capacity() - from.size() : 0,
-          sizeof(char16_t));
 }
 }  // namespace
 void RetainTemplateInputs(const analysis::ValueProgram& g,
                           const EvaluationPlan& p, const FunctionTree& tree,
-                          ExpressionConstants constants, OriginalFlow& original,
-                          TreeCheckBudget& b) {
+                          ExpressionConstants constants, OriginalFlow& original) {
   if (!p.templates) return;
   RequireTree(VerifyTemplateConstructions(g, p.aliases, tree.identity.contract,
-                                          *p.templates, b),
+                                          *p.templates),
               kProof);
-  auto retained = std::allocate_shared<OriginalTemplates>(
-      RecoveryAllocator<OriginalTemplates>{b});
+  auto retained = std::make_shared<OriginalTemplates>();
   auto& input = retained->input;
   input.revision = g.revision;
   input.cfg_revision = g.cfg_revision;
   input.arguments = g.arguments;
-  Copy(input.blocks, g.blocks, b);
-  Copy(input.edges, g.edges, b);
-  Copy(input.ops, g.ops, b);
-  Copy(input.values, g.values, b);
-  Copy(input.uses, g.uses, b);
-  Copy(input.origins, g.origins, b);
-  Copy(input.exceptional_exits, g.exceptional_exits, b);
-  Copy(input.phases, g.phases, b);
-  Copy(input.input.sites, g.input.sites, b);
-  Copy(input.input.values, g.input.values, b);
-  Copy(retained->aliases, p.aliases, b);
-  CopyProof(retained->proof, *p.templates, b);
-  b.Array(retained->texts, p.templates->sites.size());
+  Copy(input.blocks, g.blocks);
+  Copy(input.edges, g.edges);
+  Copy(input.ops, g.ops);
+  Copy(input.values, g.values);
+  Copy(input.uses, g.uses);
+  Copy(input.origins, g.origins);
+  Copy(input.exceptional_exits, g.exceptional_exits);
+  Copy(input.phases, g.phases);
+  Copy(input.input.sites, g.input.sites);
+  Copy(input.input.values, g.input.values);
+  Copy(retained->aliases, p.aliases);
+  CopyProof(retained->proof, *p.templates);
+  retained->texts.resize(p.templates->sites.size());
   for (std::size_t i = 0; i < p.templates->sites.size(); ++i) {
-    b.Step();
     const auto& site = p.templates->sites[i];
     auto& text = retained->texts[i];
-    b.Array(text.quasis, site.quasis.size());
+    text.quasis.resize(site.quasis.size());
     for (std::size_t q = 0; q < site.quasis.size(); ++q) {
-      b.Step();
       const auto& quasi = site.quasis[q];
       const auto* raw =
           std::get_if<TextId>(&constants.operations[quasi.raw.value]);
       RequireTree(raw && raw->value < tree.texts.size(), kProof);
-      CopyText(text.quasis[q].raw, tree.texts[raw->value], b);
+      CopyText(text.quasis[q].raw, tree.texts[raw->value]);
       if (quasi.cooked) {
         const auto* cooked =
             std::get_if<TextId>(&constants.operations[quasi.cooked->value]);
         RequireTree(cooked && cooked->value < tree.texts.size(), kProof);
         text.quasis[q].cooked.emplace();
-        CopyText(*text.quasis[q].cooked, tree.texts[cooked->value], b);
+        CopyText(*text.quasis[q].cooked, tree.texts[cooked->value]);
       }
     }
   }
   original.templates = std::move(retained);
 }
-void VerifyTemplateCalls(const FunctionTree& tree, TreeCheckBudget& b) {
+void VerifyTemplateCalls(const FunctionTree& tree) {
   bool found = false;
   for (const auto& n : tree.expressions) {
-    b.Step();
     found |= std::holds_alternative<TemplateObjectExpr>(n.expression);
   }
   if (!found) return;
   std::vector<std::uint32_t> uses;
-  b.Array(uses, tree.expressions.size());
+  uses.resize(tree.expressions.size());
   for (const auto& n : tree.expressions) {
-    b.Step();
     const auto* call = std::get_if<CallExpr>(&n.expression);
     if (!call || call->array_arguments || !call->arguments.count) continue;
     RequireTree(call->arguments.first < tree.arguments.size(), kProof);
@@ -114,17 +101,16 @@ void VerifyTemplateCalls(const FunctionTree& tree, TreeCheckBudget& b) {
     RequireTree(site->quasis && site->quasis->size() == call->arguments.count &&
                     !uses[first.value]++,
                 kProof);
-    VerifyTemplateLiteral(*site, tree.texts, tree.identity.contract, b);
+    VerifyTemplateLiteral(*site, tree.texts, tree.identity.contract);
   }
   for (std::size_t i = 0; i < tree.expressions.size(); ++i) {
-    b.Step();
     if (std::holds_alternative<TemplateObjectExpr>(
             tree.expressions[i].expression))
       RequireTree(uses[i] == 1, kProof);
   }
 }
 void VerifyOriginalTemplates(const FunctionTree& tree,
-                             const OriginalFlow& original, TreeCheckBudget& b) {
+                             const OriginalFlow& original) {
   if (!original.templates) return;
   const auto& retained = *original.templates;
   const auto& g = retained.input;
@@ -138,7 +124,6 @@ void VerifyOriginalTemplates(const FunctionTree& tree,
           g.exceptional_exits.size() == original.exceptional_exits.size(),
       kProof);
   for (std::size_t i = 0; i < g.blocks.size(); ++i) {
-    b.Step();
     const auto& x = g.blocks[i];
     const auto& y = original.blocks[i];
     RequireTree(x.first_op == y.first_op && x.op_count == y.op_count &&
@@ -147,7 +132,6 @@ void VerifyOriginalTemplates(const FunctionTree& tree,
                 kProof);
   }
   for (std::size_t i = 0; i < g.uses.size(); ++i) {
-    b.Step();
     const auto& x = g.uses[i];
     const auto& y = original.uses[i];
     RequireTree(x.owner == y.owner && x.role == y.role &&
@@ -166,7 +150,6 @@ void VerifyOriginalTemplates(const FunctionTree& tree,
     RequireTree(same, kProof);
   }
   for (std::size_t i = 0; i < g.ops.size(); ++i) {
-    b.Step();
     const auto& x = g.ops[i];
     const auto& y = original.operations[i];
     RequireTree(x.block == y.block && x.first_use == y.first_use &&
@@ -177,7 +160,6 @@ void VerifyOriginalTemplates(const FunctionTree& tree,
                 kProof);
   }
   for (std::size_t i = 0; i < g.edges.size(); ++i) {
-    b.Step();
     const auto& x = g.edges[i];
     const auto& y = original.edges[i];
     RequireTree(x.source == y.source && x.target == y.target &&
@@ -185,7 +167,6 @@ void VerifyOriginalTemplates(const FunctionTree& tree,
                 kProof);
   }
   for (std::size_t i = 0; i < g.exceptional_exits.size(); ++i) {
-    b.Step();
     const auto& x = g.exceptional_exits[i];
     const auto& y = original.exceptional_exits[i];
     RequireTree(x.op == y.op && x.origin == y.origin &&
@@ -194,12 +175,11 @@ void VerifyOriginalTemplates(const FunctionTree& tree,
   }
   RequireTree(
       VerifyTemplateConstructions(g, retained.aliases, tree.identity.contract,
-                                  retained.proof, b),
+                                  retained.proof),
       kProof);
-  VerifyTemplateCalls(tree, b);
+  VerifyTemplateCalls(tree);
   RequireTree(retained.texts.size() == retained.proof.sites.size(), kProof);
   for (std::size_t i = 0; i < retained.proof.sites.size(); ++i) {
-    b.Step();
     const auto& site = retained.proof.sites[i];
     const auto object =
         original.operations[site.operation.value].intrinsic_expression;
@@ -220,7 +200,6 @@ void VerifyOriginalTemplates(const FunctionTree& tree,
     const auto& text = retained.texts[i];
     RequireTree(text.quasis.size() == actual->quasis->size(), kProof);
     for (std::size_t q = 0; q < text.quasis.size(); ++q) {
-      b.Step();
       const auto& value = (*actual->quasis)[q];
       RequireTree(
           value.raw.value < tree.texts.size() &&
@@ -232,9 +211,7 @@ void VerifyOriginalTemplates(const FunctionTree& tree,
             value.cooked->value < tree.texts.size() &&
                 *text.quasis[q].cooked == tree.texts[value.cooked->value],
             kProof);
-        b.Step(text.quasis[q].cooked->size());
       }
-      b.Step(text.quasis[q].raw.size());
     }
   }
 }

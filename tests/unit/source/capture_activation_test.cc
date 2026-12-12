@@ -26,7 +26,7 @@ std::optional<Input> Make(unsigned blocks,bool copy,bool loop=false,bool reset=f
  if(loop){op(abc::Opcode::kPOPLEXENV);auto jump=code.size();op(abc::Opcode::kJMP_IMM8);code.push_back(static_cast<std::uint8_t>(-static_cast<int>(jump)));code[3]=static_cast<std::uint8_t>(code.size()-2);}
  op(abc::Opcode::kRETURNUNDEFINED);
  auto body=test::Body(code);auto method=std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,3));
- auto verified=VerifySemanticSource(body,method,3,0,{}, {}, {},ClosureWrites::kLanguage);
+ auto verified=VerifySemanticSource(body,method,3,0, {}, {},ClosureWrites::kLanguage);
  if(reset){test::Check(std::holds_alternative<SemanticProofFailure>(verified));return {};}
  auto proof=std::get<SemanticProof>(std::move(verified));InstructionId creation,store;
  for(std::size_t i=0;i<method.instructions.size();++i){if(std::holds_alternative<FunctionCreation>(method.instructions[i].operation))creation={static_cast<std::uint32_t>(i)};if(std::holds_alternative<LexicalStore>(method.instructions[i].operation))store={static_cast<std::uint32_t>(i)};}
@@ -36,25 +36,17 @@ void Run(unsigned count,bool copy,bool loop=false){
  auto input=*Make(loop?1:count,copy,loop);const auto& method=input.method;auto& proof=input.proof;
  const CreationBinding creation{method.instructions[input.creation.value].pc,std::get<FunctionCreation>(method.instructions[input.creation.value].operation),{{0},{}},OrdinaryCapture{EnvironmentId{0}}};
  std::vector<CaptureUse> uses(count,CaptureUse{{{0},{0}},CaptureDomain::kGuarded});
- const auto local=[&](std::size_t bytes,std::uint64_t work=SemanticBudget{}.work) {
-  return ProveLocalAccesses(method,proof.environments,{bytes,work},ClosureWrites::kLanguage,{});
+ const auto local=[&]() {
+  return ProveLocalAccesses(method,proof.environments,ClosureWrites::kLanguage,{});
  };
- std::size_t lo=0,hi=SemanticBudget{}.bytes;
- test::Check(std::holds_alternative<LocalAccessPlan>(local(hi)));
- while(lo<hi){const auto mid=lo+(hi-lo)/2;if(std::holds_alternative<LocalAccessPlan>(local(mid)))hi=mid;else lo=mid+1;}
- const auto local_work=std::get<LocalAccessPlan>(local(lo)).work_units;
- test::Check(lo && std::holds_alternative<SemanticProofFailure>(local(lo-1)));
- test::Check(std::holds_alternative<LocalAccessPlan>(local(lo,local_work)));
- test::Check(local_work && std::holds_alternative<SemanticProofFailure>(local(lo,local_work-1)));
+ test::Check(std::holds_alternative<LocalAccessPlan>(local()));
  const ScopeFacts scopes(method,proof);
  const auto built=BuildCapturePlan(scopes,input.creation,creation,uses);
  test::Check(std::holds_alternative<CapturePlan>(built));
  const auto& plan=std::get<CapturePlan>(built);test::Check(plan.bindings.at(0).deferred==input.store);
  test::Check(std::holds_alternative<std::uint64_t>(VerifyCapturePlan(scopes,input.creation,creation,uses,plan)));
- SemanticBudget budget{plan.allocated_bytes,plan.work};
- test::Check(std::holds_alternative<CapturePlan>(BuildCapturePlan(scopes,input.creation,creation,uses,budget)));
- --budget.bytes;test::Check(std::get<CaptureFailure>(BuildCapturePlan(scopes,input.creation,creation,uses,budget))==CaptureError::kResourceLimit);
- ++budget.bytes;--budget.work;test::Check(std::get<CaptureFailure>(BuildCapturePlan(scopes,input.creation,creation,uses,budget))==CaptureError::kWorkLimit);
+ test::Check(std::holds_alternative<CapturePlan>(BuildCapturePlan(scopes,input.creation,creation,uses)));
+
  auto forged=plan;forged.bindings[0].deferred=InstructionId{0};test::Check(std::get<CaptureFailure>(VerifyCapturePlan(scopes,input.creation,creation,uses,forged))==CaptureError::kBinding);
  auto locals=proof.locals;
  // A second direct store/reset invalidates the unique-store activation proof.
@@ -121,7 +113,7 @@ void MultipleStores(bool disjoint) {
   emit(abc::Opcode::kRETURNUNDEFINED);
   auto body=test::Body(code);
   auto method=std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,3));
-  auto proof=std::get<SemanticProof>(VerifySemanticSource(body,method,3,0,{}, {}, {},ClosureWrites::kLanguage));
+  auto proof=std::get<SemanticProof>(VerifySemanticSource(body,method,3,0, {}, {},ClosureWrites::kLanguage));
   const auto creation=InstructionId{1};
   const CreationBinding binding{method.instructions[creation.value].pc,
       std::get<FunctionCreation>(method.instructions[creation.value].operation),

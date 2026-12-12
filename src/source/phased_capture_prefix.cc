@@ -18,8 +18,7 @@ namespace abcd::source {
 std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixes(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const abc::MethodInfo& method,
-    const RecordModuleContext* modules, const FilePhasedFunction& input,
-    analysis::SemanticBudget budget) {
+    const RecordModuleContext* modules, const FilePhasedFunction& input) {
   using Error = ModulePrefixError;
   using namespace analysis;
   try {
@@ -31,18 +30,8 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
     const auto attributes = abc::DecodeMethodAttributes(method.access_flags, header.profile);
     const auto* attr = std::get_if<abc::MethodAttributes>(&attributes);
     if (!attr || attr->sendable || attr->kind == abc::FunctionKind::kConcurrent) return result;
-    const auto initial_work = budget.work;
-    const auto step = [&](std::uint64_t work = 1) {
-      MethodTiming::Poll();
-      if (work > budget.work) throw Error::kWorkLimit;
-      budget.work -= work;
-    };
     const auto arena = [&]<class T>(std::vector<T>& values, std::size_t count) {
-      if (count > budget.bytes / sizeof(T)) throw Error::kResourceLimit;
       values.resize(count);
-      if (values.capacity() > budget.bytes / sizeof(T)) throw Error::kResourceLimit;
-      budget.bytes -= values.capacity() * sizeof(T);
-      step(count);
     };
     if (file.CheckReadConsistency()) return Error::kChanged;
     std::size_t module_slots = 0;
@@ -50,10 +39,9 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
         (attr->kind == abc::FunctionKind::kNone || attr->kind == abc::FunctionKind::kBaseConstructor) &&
         modules->OrdinarySynchronous(file, input.Record())) {
       if (const auto module = modules->ForOwner(file, input.Record())) {
-        auto named = ResolveModuleBindingNames(file, header, *module, {budget.bytes, budget.work});
+        auto named = ResolveModuleBindingNames(file, header, *module);
         if (const auto* slots = std::get_if<ModuleBindingNames>(&named)) {
-          if (slots->allocated_bytes > budget.bytes) return Error::kResourceLimit;
-          step(slots->work); module_slots = slots->locals.size();
+          module_slots = slots->locals.size();
           result.module_publications = true;
         } else {
           const auto& failure = std::get<ModuleBindingNameFailure>(named);
@@ -92,23 +80,22 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
     // A single multi-source reachability pass includes loop returns and all
     // exceptional edges; physical ordering cannot safely answer this query.
     for (const auto& allocation : source.input.environments.allocations) {
-      step(); mark(allocation.instruction);
+      mark(allocation.instruction);
     }
     while (next < count) {
-      step(); const auto& node = flow.nodes[pending[next++].value];
+      const auto& node = flow.nodes[pending[next++].value];
       for (std::size_t edge = 0; edge < node.successor_count; ++edge) {
-        step(); mark(node.successors[edge].target.value);
+        mark(node.successors[edge].target.value);
       }
     }
     // A local lexical store writes VM-owned storage, not a property setter.
     // Captured/foreign cells are deliberately absent from this local index.
     for (const auto& access : locals.plan.accesses) {
-      step();
       if (access.instruction.value >= private_effect.size()) return Error::kRead;
       if (access.kind == LocalAccessKind::kStore) private_effect[access.instruction.value] = 1;
     }
     for (std::size_t i = 0; i < flow.instructions.size(); ++i) {
-      step(); const auto& instruction = flow.instructions[i];
+      const auto& instruction = flow.instructions[i];
       const auto& operation = instruction.operation;
       // Pinned PushEnvironment allocates private VM storage. The same resource
       // exclusion as normal module capture applies, never language exceptions.
@@ -129,7 +116,6 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
         const auto site = graph.input.sites[i];
         const auto* working = site && site->value < graph.ops.size()
             ? std::get_if<SendableStore>(&graph.ops[site->value].operation) : nullptr;
-        step(std::numeric_limits<std::uint32_t>::digits);
         if (working && *working == *store && WritesLocalSendableSlot(sendable->flow, site->value, store->address))
           private_effect[i] = 1;
       }
@@ -137,7 +123,6 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
         private_effect[i] = store->slot.value < module_slots;
       if (const auto* creation = std::get_if<FunctionCreation>(&operation);
           creation && creation->kind == CreationKind::kFunction) {
-        step(std::bit_width(index.regions.size()) + std::bit_width(index.methods.size()) + 1);
         const auto target = abc::ResolveMethodTarget(file, header, index, lookup, method.offset, creation->method);
         if (const auto* error = std::get_if<abc::MetadataError>(&target))
           return *error == abc::MetadataError::kFileChanged ? Error::kChanged :
@@ -160,7 +145,7 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
     // slot must cover every possible observation, including a callback that
     // reaches an exported closure through a module cycle.
     for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
-      step(); const auto& node = flow.nodes[i];
+      const auto& node = flow.nodes[i];
       if (node.instruction.value >= flow.instructions.size()) return Error::kRead;
       const auto entry = locals.capture_entries[i];
       if (node.phase == ExceptionPhase::kCommit) commits[node.instruction.value] = entry;
@@ -176,7 +161,6 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
       module_observations.Add(entry);
     }
     for (const auto& candidate : locals.deferred_initializations) {
-      step(std::bit_width(locals.capture_scopes.size()) + 1);
       if (candidate.cell.value >= locals.plan.cells.size() || candidate.store.value >= commits.size()) return Error::kRead;
       const auto committed = commits[candidate.store.value];
       if (!committed) continue;
@@ -204,7 +188,6 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
       // The topology owns its slot bindings. Use the phase scopes to qualify
       // the stores at their successful Commit, never at their Before node.
       for (const auto& binding : sendable->flow.bindings) {
-        step();
         if (binding.instruction >= graph.ops.size()) return Error::kRead;
         const auto& op = graph.ops[binding.instruction];
         const auto* store = std::get_if<SendableStore>(&op.operation);
@@ -215,7 +198,6 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
         const InstructionId instruction{graph.origins[op.origin.value].site.value};
         if (instruction.value >= graph.input.sites.size() ||
             graph.input.sites[instruction.value] != OpId{binding.instruction}) return Error::kRead;
-        step(std::bit_width(locals.sendable_stores.size()) + 1);
         const auto scope = std::ranges::lower_bound(locals.sendable_stores, instruction,
             {}, &ExceptionSendableStoreScope::store);
         if (slot.store || scope == locals.sendable_stores.end() || scope->store != instruction ||
@@ -225,19 +207,15 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
         }
         slot.store = OpId{binding.instruction};
       }
-      step(stores.size());
       const auto count = std::ranges::count_if(stores, [](const auto& slot) { return slot.store && !slot.duplicate; });
       if (count) {
-        TreeCheckBudget checked(budget);
-        const bool reentered = CanReenterModuleHead(graph, head.block, head.block, checked);
-        step(checked.Work());
+        const bool reentered = CanReenterModuleHead(graph, head.block, head.block);
         if (!reentered) {
           auto& initialized = result.sendable.emplace();
           initialized.head = OpId{allocation.instruction};
           arena(initialized.stores, count);
           std::size_t next = 0;
           for (std::size_t i = 0; i < stores.size(); ++i) {
-            step();
             if (stores[i].store && !stores[i].duplicate)
               initialized.stores[next++] = {LexicalSlot{static_cast<std::uint16_t>(i)}, *stores[i].store};
           }
@@ -245,10 +223,6 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
       }
     }
     if (file.CheckReadConsistency()) return Error::kChanged;
-    result.bytes = result.initializations.capacity() * sizeof(decltype(result.initializations)::value_type);
-    if (result.sendable)
-      result.bytes += result.sendable->stores.capacity() * sizeof(SendableModuleInitialization::Store);
-    result.work = initial_work - budget.work;
     return result;
   } catch (Error error) { return error;
   } catch (TreeStructureError error) {

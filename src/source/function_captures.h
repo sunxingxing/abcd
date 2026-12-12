@@ -24,7 +24,7 @@ enum class FunctionCaptureError : std::uint8_t {
 // This is correspondence only, not parent initialization or child completion.
 [[nodiscard]] std::variant<std::uint64_t, FunctionCaptureError> VerifyFunctionCaptures(
     const FunctionInput& input, const analysis::ValueProgram& graph,
-    const analysis::ValueEnvironments& environments, analysis::SemanticBudget budget = {},
+    const analysis::ValueEnvironments& environments,
     const DefaultBody* defaults = nullptr);
 }  // namespace abcd::source
 #endif

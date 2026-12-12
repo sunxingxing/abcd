@@ -18,15 +18,8 @@ template<class T,class... U> T Take(std::variant<U...> value,std::source_locatio
   if(auto* found=std::get_if<T>(&value))return std::move(*found);
   std::cerr<<"creator requirements variant "<<at.line()<<" index "<<value.index()<<'\n';std::abort();
 }
-template<class T,class F> void Boundary(F&& f) {
-  std::size_t lo=0,hi=analysis::SemanticBudget{}.bytes;
-  while(lo<hi){const auto mid=lo+(hi-lo)/2;if(std::holds_alternative<T>(f({mid})))hi=mid;else lo=mid+1;}
-  Check(lo>0 && std::holds_alternative<T>(f({lo})) && !std::holds_alternative<T>(f({lo-1})));
-  std::uint64_t a=0,b=1;
-  while(!std::holds_alternative<T>(f({lo,b}))){Check(b<UINT64_MAX/2);b*=2;}
-  while(a<b){const auto mid=a+(b-a)/2;if(std::holds_alternative<T>(f({lo,mid})))b=mid;else a=mid+1;}
-  Check(a>0 && std::holds_alternative<T>(f({lo,a})) && !std::holds_alternative<T>(f({lo,a-1})));
-  std::cout<<lo<<'/'<<a<<' ';
+template<class T,class F> void CheckResult(F&& f) {
+  Check(std::holds_alternative<T>(f()));
 }
 void Run(const std::filesystem::path& path,std::size_t count,SourceContract contract) {
   auto file=Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
@@ -46,7 +39,7 @@ void Run(const std::filesystem::path& path,std::size_t count,SourceContract cont
   Check(occurrence.count==1);
   FunctionContext context{Take<CreationTreeContext>(CreationTreeContext::Resolve(*file,header,index,lookup,roles,functions,occurrence.first,identity))};
   FileFamily family;
-  auto read=ReadFunctionValues(*file,header,index,*creator,identity,InputCaptureMode::kConditional,{},nullptr,&context);
+  auto read=ReadFunctionValues(*file,header,index,*creator,identity,InputCaptureMode::kConditional,nullptr,&context);
   if(auto* error=std::get_if<FunctionFileFailure>(&read)) {
     FailureCauseChain causes;CollectFailureCauses(*error,causes);
     for(const auto& cause:causes.View())std::cerr<<cause.domain<<':'<<cause.value<<'\n';
@@ -57,7 +50,7 @@ void Run(const std::filesystem::path& path,std::size_t count,SourceContract cont
       {owner.Method(),{0},{0}}};
   Check(owner.Capture().OriginalInput().Captures().empty()); // Pure forwarding: no local lexical access.
   auto plan=Take<CreatorClasses>(DiscoverCreatorClasses(input));
-  Take<CreatorClassCost>(PrepareCreatorClasses(input,plan,nullptr,{1},RecoveryMode::kCompleteOnly,{},ClassRootBinding::kRequirements));
+  Take<CreatorClassCost>(PrepareCreatorClasses(input,plan,nullptr,{1},RecoveryMode::kCompleteOnly,ClassRootBinding::kRequirements));
   Check(plan.tasks.size()==count);
   std::vector<FamilyCellDemand> demands;
   ++plan.occurrence.member.value;
@@ -70,7 +63,7 @@ void Run(const std::filesystem::path& path,std::size_t count,SourceContract cont
   // No creator storage has been allocated for its incoming slot yet. A class
   // member requiring that slot must not bind against the raw FileFunction.
   Check(std::holds_alternative<CreatorClassFailure>(BindCreatorClasses(*file,header,index,lookup,owner.Normal(),nullptr,plan)));
-  Take<FamilyCellCost>(PlanFamilyCells(family,{},demands));
+  Take<FamilyCellCost>(PlanFamilyCells(family,demands));
   Check(owner.Storage() && !owner.Capture().Input().Captures().empty());
   Check(owner.Capture().OriginalInput().Captures().empty());
   for(const auto& use:owner.Capture().Input().Captures()) Check(use.domain==demands.front().demand.domain);
@@ -89,27 +82,27 @@ void Run(const std::filesystem::path& path,std::size_t count,SourceContract cont
   }
   Check(incoming && !self);
   std::cout<<path.filename().string()<<" contract="<<static_cast<unsigned>(contract)<<" collect/cells/bind ";
-  Boundary<CreatorClassCost>([&](analysis::SemanticBudget b) {
+  CheckResult<CreatorClassCost>([&]() {
     std::vector<FamilyCellDemand> collected;
-    return CollectCreatorClassDemands(input, plan, {0}, collected, b);
+    return CollectCreatorClassDemands(input, plan, {0}, collected);
   });
-  Boundary<FamilyCellCost>([&](analysis::SemanticBudget b){return PlanFamilyCells(family,b,demands);});
+  CheckResult<FamilyCellCost>([&](){return PlanFamilyCells(family,demands);});
   // A failed planning attempt is not a committed family. Restore its full view.
-  Take<FamilyCellCost>(PlanFamilyCells(family,{},demands));
-  Boundary<CreatorClassCost>([&](analysis::SemanticBudget b){return BindCreatorClasses(*file,header,index,lookup,owner.Normal(),owner.Storage(),plan,b);});
+  Take<FamilyCellCost>(PlanFamilyCells(family,demands));
+  CheckResult<CreatorClassCost>([&](){return BindCreatorClasses(*file,header,index,lookup,owner.Normal(),owner.Storage(),plan);});
   std::cout<<'\n';
   auto forged=*owner.Storage();++forged.cells.revision.value;
   Check(std::holds_alternative<CreatorClassFailure>(BindCreatorClasses(*file,header,index,lookup,owner.Normal(),&forged,plan)));
   auto changed=demands;changed.front().creator={1};
-  Check(std::holds_alternative<CaptureCellFailure>(PlanFamilyCells(family,{},changed)));
+  Check(std::holds_alternative<CaptureCellFailure>(PlanFamilyCells(family,changed)));
   changed=demands;changed.front().demand.creation={UINT32_MAX};
-  Check(std::holds_alternative<CaptureCellFailure>(PlanFamilyCells(family,{},changed)));
+  Check(std::holds_alternative<CaptureCellFailure>(PlanFamilyCells(family,changed)));
   // Requirements-only input is never accepted by the publication constructor.
   auto unfinished=Take<CreatorClasses>(DiscoverCreatorClasses(input));
-  Take<CreatorClassCost>(PrepareCreatorClasses(input,unfinished,nullptr,{1},RecoveryMode::kCompleteOnly,{},ClassRootBinding::kRequirements));
+  Take<CreatorClassCost>(PrepareCreatorClasses(input,unfinished,nullptr,{1},RecoveryMode::kCompleteOnly,ClassRootBinding::kRequirements));
   auto& body=std::get<FamilyPreparation>(unfinished.tasks.front().preparation->bodies.front());
   const FamilyDestination destination{Strictness::kStrict,nullptr,FunctionFragment::kClassMember,{1}};
-  auto rejected=PreparedFamily::Finish(*file,header,index,lookup,std::move(body),destination,{},&owner.Normal(),owner.Storage());
+  auto rejected=PreparedFamily::Finish(*file,header,index,lookup,std::move(body),destination,&owner.Normal(),owner.Storage());
   Check(std::get<FamilyPrepareError>(std::get<FamilyPrepareFailure>(rejected).cause)==FamilyPrepareError::kClassRequirements);
 }
 }

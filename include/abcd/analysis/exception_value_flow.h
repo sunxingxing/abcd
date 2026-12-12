@@ -46,8 +46,7 @@ class ExceptionValueFlow {
   // exception payloads nor Before operand validation.
   [[nodiscard]] static std::variant<ExceptionValueFlow, ValueFlowFailure> Build(
       const ExceptionFlow& flow, const ExceptionSsa& ssa,
-      std::span<const EntryValueFact> entries, IdfQuota& quota,
-      IdfBudget budget = {},
+      std::span<const EntryValueFact> entries,
       PendingExceptionValues pending = PendingExceptionValues::kUnknown,
       std::span<const ExceptionLoadFact> loads = {},
       // Per-edge facts override the global pending premise at their sites.

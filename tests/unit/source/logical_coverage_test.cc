@@ -82,12 +82,12 @@ EvaluationPlan Plan(const ValueProgram& graph) {
   Check(!std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,plan))); return plan;
 }
 std::vector<SelectionRegion> Regions(const ValueProgram& graph, const EvaluationPlan& plan) {
-  const auto control = std::get<ControlPlan>(BuildControlPlan(graph)); TreeCheckBudget budget({});
-  return FindSelectionExpressions(graph,control,plan,budget);
+  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+  return FindSelectionExpressions(graph,control,plan);
 }
 void Refused(const ValueProgram& graph, const EvaluationPlan& plan, LogicalCoverageCheck check) {
-  TreeCheckBudget budget({}); bool rejected = false;
-  try { VerifyLogicalValues(graph,plan,budget); }
+  bool rejected = false;
+  try { VerifyLogicalValues(graph,plan); }
   catch (const EvaluationFailure& f) {
     rejected = true; Check(f.kind == EvaluationError::kOwnership);
     Check(f.evaluation.logical_coverage && f.evaluation.logical_coverage->check == check);
@@ -99,7 +99,7 @@ void Mutations() {
   auto graph = Graph(); const auto plan = Plan(graph); const auto regions = Regions(graph,plan);
   Check(regions.size() == 1); const auto& r = regions.front();
   Check(plan.logical_values.empty() || !plan.logical_values[r.merged.value]);
-  TreeCheckBudget budget({}); const auto use = FindSelectionConsumer(graph,r,budget).InlineUse(); Check(use.has_value());
+  const auto use = FindSelectionConsumer(graph,r).InlineUse(); Check(use.has_value());
   Check(plan.operations[std::get<OpId>(graph.uses[use->value].owner).value].kind == EvaluationKind::kInitializer);
   // Reproduce the previous orphan registration: the value map and consumer are
   // correct, but this domain never consumes the initializer's input.
@@ -140,18 +140,6 @@ void Scale() {
   std::uint64_t previous = 0;
   for (unsigned count : {200,201,400,800}) {
     const auto graph = Graph(count,true,true,true); const auto plan = Plan(graph);
-    if (previous) Check(plan.work < previous*3); previous = plan.work;
-    Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{SemanticBudget{}.bytes,plan.work})));
-    Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{SemanticBudget{}.bytes,plan.work-1})) == EvaluationError::kWorkLimit);
-    std::size_t lo = 0, hi = SemanticBudget{}.bytes;
-    while (lo+1 < hi) {
-      const auto mid = lo+(hi-lo)/2; const auto result = BuildEvaluationPlan(graph,{mid,kDefaultSemanticWork});
-      if (std::holds_alternative<EvaluationPlan>(result)) hi=mid;
-      else { Check(std::get<EvaluationFailure>(result)==EvaluationError::kResourceLimit); lo=mid; }
-    }
-    Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{hi,kDefaultSemanticWork})));
-    Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{hi-1,kDefaultSemanticWork}))==EvaluationError::kResourceLimit);
-    std::cout << count << " work=" << plan.work << " budget=" << hi << '\n';
   }
 }
 }

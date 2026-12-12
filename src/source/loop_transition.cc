@@ -16,8 +16,7 @@ struct Definition { std::optional<StmtId> statement; bool multiple = false; };
 struct Position { std::uint32_t begin = 0; std::uint32_t end = 0; };
 struct Cursor { StmtId statement; std::size_t child = 0; };
 }
-void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, TreeCheckBudget& budget,
-    std::span<const std::uint8_t> bound) {
+void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, std::span<const std::uint8_t> bound) {
   if (tree.statements.empty()) return;
   std::vector<Definition> definitions;
   std::vector<Position> positions;
@@ -26,23 +25,23 @@ void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, TreeCheckBu
   std::vector<ExprId> expressions;
   std::vector<SymbolId> dependencies;
   std::vector<Cursor> visits;
-  budget.Array(definitions, tree.symbols.size()); budget.Array(observed, tree.symbols.size());
-  budget.Array(positions, tree.statements.size()); budget.Array(continuations, tree.statements.size());
-  budget.Array(statements, tree.statements.size()); budget.Array(expressions, tree.expressions.size());
-  budget.Array(dependencies, tree.expressions.size()); budget.Array(visits, tree.statements.size());
+  definitions.resize(tree.symbols.size()); observed.resize(tree.symbols.size());
+  positions.resize(tree.statements.size()); continuations.resize(tree.statements.size());
+  statements.resize(tree.statements.size()); expressions.resize(tree.expressions.size());
+  dependencies.resize(tree.expressions.size()); visits.resize(tree.statements.size());
   std::size_t pending = 1; visits[0] = {tree.body}; std::uint32_t stamp = 0;
   const auto blocks = [&](const BlockStmt& block) {
     return std::span<const StmtId>(tree.children).subspan(block.first_child, block.child_count);
   };
   while (pending) {
-    budget.Step(); auto& at = visits[pending - 1];
+    auto& at = visits[pending - 1];
     if (!at.child) positions[at.statement.value].begin = stamp++;
     const auto child = StatementChild(tree.statements[at.statement.value].statement, at.child++, blocks);
     if (child) { visits[pending++] = {*child}; continue; }
     positions[at.statement.value].end = stamp; --pending;
   }
   const auto define = [&](SymbolId symbol, StmtId statement) {
-    budget.Step(); auto& item = definitions[symbol.value];
+    auto& item = definitions[symbol.value];
     if (item.statement && item.statement != statement) item.multiple = true;
     item.statement = statement;
   };
@@ -50,7 +49,7 @@ void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, TreeCheckBu
     std::size_t count = 0;
     VisitStatementExpressions(tree.statements[statement.value].statement, [&](ExprId id) { expressions[count++] = id; });
     while (count) {
-      budget.Step(); const auto id = expressions[--count]; const auto& node = tree.expressions[id.value].expression;
+      const auto id = expressions[--count]; const auto& node = tree.expressions[id.value].expression;
       visit(node);
       VisitExpressionChildren(tree, node, [&](ExprId child) { expressions[count++] = child; });
     }
@@ -58,13 +57,13 @@ void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, TreeCheckBu
   const auto statement_walk = [&](StmtId root, std::optional<StmtId> excluded, auto visit) {
     std::size_t count = 0; statements[count++] = root;
     while (count) {
-      budget.Step(); const auto id = statements[--count]; if (id == excluded) continue;
+      const auto id = statements[--count]; if (id == excluded) continue;
       visit(id);
       StatementChildren(tree, id, [&](StmtId child) { statements[count++] = child; });
     }
   };
   for (std::size_t s = 0; s < tree.statements.size(); ++s) {
-    budget.Step(); const StmtId statement{static_cast<std::uint32_t>(s)};
+    const StmtId statement{static_cast<std::uint32_t>(s)};
     const auto& syntax = tree.statements[s].statement;
     if (const auto* transfer = std::get_if<ContinueStmt>(&syntax)) ++continuations[transfer->target.value];
     if (const auto* declaration = std::get_if<DeclarationStmt>(&syntax); declaration && declaration->initializer)
@@ -76,7 +75,7 @@ void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, TreeCheckBu
     });
   }
   for (std::size_t l = 0; l < tree.statements.size(); ++l) {
-    budget.Step(); if (!plan.conditions[l]) continue;
+    if (!plan.conditions[l]) continue;
     const StmtId loop{static_cast<std::uint32_t>(l)};
     const auto& condition = *plan.conditions[l];
     const auto& body = std::get<LoopStmt>(tree.statements[l].statement);
@@ -98,7 +97,7 @@ void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, TreeCheckBu
     // Transparent language blocks do not alter scope or handler ownership.
     // A declaration, label, nested loop or try is never crossed by this spine.
     while (true) {
-      budget.Step(); const auto& block = std::get<BlockStmt>(tree.statements[container.value].statement);
+      const auto& block = std::get<BlockStmt>(tree.statements[container.value].statement);
       if (block.label || bound[block.scope.value] || block.child_count <= lower) break;
       const auto last = tree.children[block.first_child + block.child_count - 1];
       const auto* nested = std::get_if<BlockStmt>(&tree.statements[last.value].statement);
@@ -109,7 +108,7 @@ void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, TreeCheckBu
     if (block.label || bound[block.scope.value]) continue;
     auto first = block.child_count;
     while (first > lower) {
-      budget.Step(); const auto& meaning = plan.meanings[tree.children[block.first_child + first - 1].value];
+      const auto& meaning = plan.meanings[tree.children[block.first_child + first - 1].value];
       if (!meaning.expressible || (meaning.exit && (meaning.transfer != LoopCompletionTransfer::kContinue || meaning.exit != loop))) break;
       --first;
     }
@@ -139,12 +138,12 @@ void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, TreeCheckBu
         });
       });
       for (std::size_t d = 0; d < count; ++d) {
-        budget.Step(); const auto& definition = definitions[dependencies[d].value];
+        const auto& definition = definitions[dependencies[d].value];
         if (!definition.statement || definition.multiple) continue;
         const auto position = positions[definition.statement->value].begin;
         std::uint32_t begin = first, end = block.child_count;
         while (begin < end) {
-          budget.Step(); const auto middle = begin + (end - begin) / 2;
+          const auto middle = begin + (end - begin) / 2;
           if (positions[tree.children[block.first_child + middle].value].begin <= position) begin = middle + 1;
           else end = middle;
         }
@@ -162,7 +161,7 @@ void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, TreeCheckBu
     // This is coverage of all transfer identities, never a fixed-count pattern.
     if (owned != continuations[l]) continue;
     auto end = block.child_count;
-    while (end > selected && plan.meanings[tree.children[block.first_child + end - 1].value].literal) { budget.Step(); --end; }
+    while (end > selected && plan.meanings[tree.children[block.first_child + end - 1].value].literal) { --end; }
     plan.transitions[l] = LoopTransitionSyntax{container, selected, end};
     plan.tail_starts[container.value] = selected;
   }

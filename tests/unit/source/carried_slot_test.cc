@@ -237,9 +237,9 @@ T CheckedTree(std::variant<T, FunctionTreeFailure> result) {
 void WritableChild(const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
                    abc::EntityOffset method, const abc::FrameLayout& frame, const abc::MethodBody& body) {
   using namespace analysis;
-  const auto flow = Checked<ExceptionFlow>(BuildExceptionFlow(body, header.profile, frame.registers, {}, {}, &frame));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa = Checked<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
+  const auto flow = Checked<ExceptionFlow>(BuildExceptionFlow(body, header.profile, frame.registers, {}, &frame));
+
+  const auto ssa = Checked<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::uint32_t v = 0; v < ssa.Values().size(); ++v) {
     const auto& value = ssa.Values()[v];
@@ -249,17 +249,16 @@ void WritableChild(const corpus::AbcFile& file, const abc::Header& header, const
   }
   const auto environments = Checked<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto captures = Checked<ExceptionCaptures>(PlanExceptionCaptures(flow, environments));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = Checked<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, value_work, {},
+
+  const auto values = Checked<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
       PendingExceptionValues::kLanguage, captures.loads, {}, CallResultValues::kLanguage));
-  const auto proof = Checked<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values,
-      kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport));
+  const auto proof = Checked<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values, nullptr, ExceptionInputDomain::kHoleTransport));
   const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
   const auto graph = Checked<ValueProgram>(ImportPhasedValues(input));
   Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(graph, input)));
   const auto guarded = Checked<GuardedReads>(ProveGuardedReads(graph));
   Check(!guarded.reads.empty());
-  const auto plan = Checked<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kConditional,
+  const auto plan = Checked<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, IncomingCells::kConditional,
       {}, {}, {}, {}, ClosureWrites::kLanguage, {}, guarded.reads));
   Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, plan)));
   auto constants = Checked<TreeConstants>(ResolveTreeConstants(file, header, index, method, graph));
@@ -272,7 +271,7 @@ void WritableChild(const corpus::AbcFile& file, const abc::Header& header, const
   duplicate.insert(duplicate.begin(), guards.front());
   Check(Checked<TreeConstantError>(ResolveNamedTdzConstants(file, header, index, method, graph,
       duplicate, constants.operations, constants.texts)) == TreeConstantError::kGuardName);
-  Check(std::holds_alternative<NamedTdzConstantCost>(ResolveNamedTdzConstants(file, header, index,
+  Check(std::holds_alternative<NamedTdzConstantsResolved>(ResolveNamedTdzConstants(file, header, index,
       method, graph, guards, constants.operations, constants.texts)));
   Check(constants.texts[sentinel] == u"pre-existing");
   for (const auto guard : guards) {
@@ -290,8 +289,7 @@ void WritableChild(const corpus::AbcFile& file, const abc::Header& header, const
   const CapturedSymbol target{{0}, {0}};
   const CarriedCapture source_capture[]{ {cells[0], target, {target, {0}, {0}, {0}}} };
   projected.carried_cells->captures = source_capture;
-  auto result = BuildPhasedExpressionForest(graph, plan, frame.parameters, owner, projected,
-      {}, {}, RecoveryMode::kCompleteOnly, constants.names);
+  auto result = BuildPhasedExpressionForest(graph, plan, frame.parameters, owner, projected, {}, RecoveryMode::kCompleteOnly, constants.names);
   Check(std::holds_alternative<ExpressionForest>(result));
   const auto& forest = Checked<ExpressionForest>(result);
   unsigned stores = 0;
@@ -386,7 +384,7 @@ void ObservedAssignment() {
       body, frame, InputCaptureMode::kConditional));
   const auto values = Checked<FunctionValues>(BuildFunctionValues(input, body, frame));
   const auto& graph = values.graph;
-  const auto plan = Checked<EvaluationPlan>(BuildEvaluationPlan(graph, {}, IncomingCells::kConditional));
+  const auto plan = Checked<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kConditional));
   Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
   const auto store = std::find_if(graph.ops.begin(), graph.ops.end(),
       [](const auto& op) { return std::holds_alternative<ValueLexicalStore>(op.operation); });
@@ -403,7 +401,7 @@ void ObservedAssignment() {
   const CarriedCapture capture[]{ {cells[0], target, {target, {0}, {0}, {0}}} };
   view.carried_cells->captures = capture;
   const auto forest = Checked<ExpressionForest>(BuildExpressionForest(graph, plan, frame.parameters,
-      owner, view, {}, {}, RecoveryMode::kCompleteOnly, names));
+      owner, view, {}, RecoveryMode::kCompleteOnly, names));
   const auto consumer = Checked<OpId>(graph.uses[plan.assignment_consumers[id]->value].owner);
   const auto result = *forest.operations[id];
   Check(forest.operations[consumer.value] == result);

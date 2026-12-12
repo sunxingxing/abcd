@@ -33,22 +33,13 @@ class DraftBuffer final : public std::streambuf {
   std::unique_ptr<char[]> bytes_;
 };
 void Draft(nlohmann::json& report, const ConstructedFamily& family,
-           const FunctionContext& context, analysis::SemanticBudget budget, std::ostream& positions) {
+           const FunctionContext& context, std::ostream& positions) {
   report["draft_prepared"] = false;
-  // Reserve both the fixed stream storage and the final JSON string copy.
-  constexpr std::size_t kOutputStorage = 2 * kDraftBytes;
-  if (family.allocated_bytes > budget.bytes || kOutputStorage > budget.bytes - family.allocated_bytes) {
-    report["draft_error"] = static_cast<unsigned>(TreePrintError::kResourceLimit); return;
-  }
-  if (family.work > budget.work) {
-    report["draft_error"] = static_cast<unsigned>(TreePrintError::kWorkLimit); return;
-  }
-  budget.bytes -= family.allocated_bytes + kOutputStorage; budget.work -= family.work;
   DraftBuffer buffer;
   std::ostream output(&buffer);
   const auto* member = context.ClassContext();
-  const auto printed = member ? PrintClassFamilyDraft(family, *member, output, {kDraftBytes}, budget)
-                              : PrintFamilyDraft(family, output, {kDraftBytes}, budget);
+  const auto printed = member ? PrintClassFamilyDraft(family, *member, output)
+                              : PrintFamilyDraft(family, output);
   const auto* draft = std::get_if<PrintedFamilyDraft>(&printed);
   if (!draft) {
     const auto& failure = std::get<TreePrintFailure>(printed);
@@ -168,8 +159,8 @@ nlohmann::json InspectFamilyValues(const abcd::corpus::AbcFile& file,
   if (root.value >= index.methods.size()) {
     report["family_error"] = Code(FamilyFileError::kMethod); return report;
   }
-  analysis::SemanticBudget budget;
-  const auto indexed_roles = analysis::MethodRoleIndex::Build(file, header, index, lookup, {budget.bytes});
+
+  const auto indexed_roles = analysis::MethodRoleIndex::Build(file, header, index, lookup);
   const auto* roles = std::get_if<analysis::MethodRoleIndex>(&indexed_roles);
   if (!roles) {
     const auto& error = std::get<analysis::MethodRoleFailure>(indexed_roles).error;
@@ -177,11 +168,7 @@ nlohmann::json InspectFamilyValues(const abcd::corpus::AbcFile& file,
     std::visit([&](const auto& reason) { report["roles_error"] = Code(reason); }, error);
     return report;
   }
-  if (roles->AllocatedBytes() > budget.bytes) {
-    report["family_error"] = Code(FamilyFileError::kResourceLimit); return report;
-  }
-  budget.bytes -= roles->AllocatedBytes();
-  const auto indexed_sites = analysis::FunctionCreationSites::Build(file, header, index, lookup, budget);
+  const auto indexed_sites = analysis::FunctionCreationSites::Build(file, header, index, lookup);
   const auto* sites = std::get_if<analysis::FunctionCreationSites>(&indexed_sites);
   if (!sites) {
     const auto& error = std::get<analysis::FunctionSiteFailure>(indexed_sites).error;
@@ -189,39 +176,27 @@ nlohmann::json InspectFamilyValues(const abcd::corpus::AbcFile& file,
     std::visit([&](const auto& reason) { report["sites_error"] = Code(reason); }, error);
     return report;
   }
-  if (sites->AllocatedBytes() > budget.bytes || sites->Work() > budget.work) {
-    report["family_error"] = Code(sites->AllocatedBytes() > budget.bytes
-        ? FamilyFileError::kResourceLimit : FamilyFileError::kWorkLimit); return report;
-  }
-  budget.bytes -= sites->AllocatedBytes(); budget.work -= sites->Work();
   // Resolve the actual occurrence before decoding: phase inputs and receiver
   // proofs need its ABI/owner stamp. Ambiguous owners remain diagnostic-only.
   std::optional<FunctionContext> context;
   const auto occurrences = sites->Find(index.methods[root.value].offset);
   if (occurrences.count == 1) {
     auto resolved = CreationTreeContext::Resolve(file, header, index, lookup, *roles, *sites,
-        occurrences.first, identity, budget);
+        occurrences.first, identity);
     if (auto* created = std::get_if<CreationTreeContext>(&resolved)) context.emplace(std::move(*created));
   } else if (occurrences.count == 0) {
-    auto indexed = analysis::ClassMethodSites::Build(file, header, index, lookup, budget);
+    auto indexed = analysis::ClassMethodSites::Build(file, header, index, lookup);
     if (const auto* classes = std::get_if<analysis::ClassMethodSites>(&indexed)) {
-      if (classes->AllocatedBytes() > budget.bytes || classes->Work() > budget.work) return report;
-      budget.bytes -= classes->AllocatedBytes(); budget.work -= classes->Work();
       const auto range = classes->Find(index.methods[root.value].offset);
       if (range.count == 1) {
         auto resolved = ClassTreeContext::Resolve(file, header, index, lookup, *roles, *classes,
-            range.first, identity, budget);
+            range.first, identity);
         if (auto* method = std::get_if<ClassTreeContext>(&resolved)) context.emplace(std::move(*method));
       }
     }
   }
   report["family_root_context"] = context.has_value();
-  if (context) {
-    if (context->AllocatedBytes() > budget.bytes || context->Work() > budget.work) return report;
-    budget.bytes -= context->AllocatedBytes(); budget.work -= context->Work();
-  }
-  auto prepared = ReadFunctionFamily(file, header, index, lookup, *roles, *sites, root, identity,
-      budget, modules, context ? &*context : nullptr);
+  auto prepared = ReadFunctionFamily(file, header, index, lookup, *roles, *sites, root, identity, modules, context ? &*context : nullptr);
   auto* family = std::get_if<FileFamily>(&prepared);
   if (!family) { Failure(report, std::get<FamilyFileFailure>(prepared)); return report; }
   report["family_prepared"] = true;
@@ -271,8 +246,7 @@ nlohmann::json InspectFamilyValues(const abcd::corpus::AbcFile& file,
   report["family_tree_prepared"] = false;
   // Ambiguous/unproved root owners are not guessed from method attributes.
   if (!context) return report;
-  const auto constructed = BuildFileFamilyTrees(file, header, index, std::move(*family), *context,
-      budget, modules, {}, &lookup, mode == FamilyInspectMode::kSourceDraft
+  const auto constructed = BuildFileFamilyTrees(file, header, index, std::move(*family), *context, modules, {}, &lookup, mode == FamilyInspectMode::kSourceDraft
           ? RecoveryMode::kAllowPartial : RecoveryMode::kCompleteOnly);
   if (const auto* tree = std::get_if<ConstructedFamily>(&constructed)) {
     report["family_tree_prepared"] = true;
@@ -298,7 +272,7 @@ nlohmann::json InspectFamilyValues(const abcd::corpus::AbcFile& file,
       report["family_tree_signatures"].push_back(std::move(signature));
     }
     if (mode == FamilyInspectMode::kSourceDraft) {
-      Draft(report, *tree, *context, budget, output);
+      Draft(report, *tree, *context, output);
     }
   } else {
     const auto& failure = std::get<FamilyTreeFailure>(constructed);

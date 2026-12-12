@@ -124,7 +124,7 @@ class ScopedExceptionControlCheck {
  private:
   friend std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
       const abc::MethodBody&, const analysis::ValueProgram&, const analysis::PhasedValueInput&,
-      const ExceptionPlan&, const ExceptionControl&, analysis::SemanticBudget,
+      const ExceptionPlan&, const ExceptionControl&,
       const VerifiedProtocolRegionOwnership*, TryExitMode);
   bool Matches(const abc::MethodBody&, const analysis::ValueProgram&,
       const analysis::PhasedValueInput&, const ExceptionPlan&, const ExceptionControl&,
@@ -150,7 +150,6 @@ struct ExceptionControlRegionFailure {
 [[nodiscard]] std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, ExceptionControlRegionFailure> BuildExceptionControl(
     const abc::MethodBody& body, const analysis::ValueProgram& graph,
     const analysis::PhasedValueInput& input, const ExceptionPlan& regions,
-    analysis::SemanticBudget budget = {},
     const VerifiedProtocolRegionOwnership* protocols = nullptr,
     std::shared_ptr<const IteratorContinuationProof> continuations = {},
     std::shared_ptr<const SinglePassScopes> single_pass = {},
@@ -159,7 +158,7 @@ struct ExceptionControlRegionFailure {
 [[nodiscard]] std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
     const abc::MethodBody& body, const analysis::ValueProgram& graph,
     const analysis::PhasedValueInput& input, const ExceptionPlan& regions,
-    const ExceptionControl& control, analysis::SemanticBudget budget = {},
+    const ExceptionControl& control,
     const VerifiedProtocolRegionOwnership* protocols = nullptr,
     TryExitMode exit_mode = TryExitMode::kLexical);
 }  // namespace abcd::source

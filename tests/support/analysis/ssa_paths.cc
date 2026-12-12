@@ -42,9 +42,9 @@ void VerifySsaPaths() {
     }
     const auto body = Body(code);
     const auto graph = std::get<NormalFlow>(BuildNormalFlow(body));
-    IdfQuota quota{1000000};
+
     const auto ssa = std::get<RegisterSsa>(
-        RegisterSsa::Build(body, graph, kRegisters, quota));
+        RegisterSsa::Build(body, graph, kRegisters));
     for (std::size_t path = 0; path < 8; ++path) {
       std::array<Token, kRegisters + 1> current{};
       for (std::uint32_t slot = 0; slot < current.size(); ++slot)

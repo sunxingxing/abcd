@@ -38,10 +38,10 @@ inline std::optional<ExprId> SuperPropertyBase(const TreeExpression& expression)
 // The file-backed caller may supply original-creation receiver identities
 // ordered by function and capture symbol. They include all descendant writes.
 // Other captures use the sparse identity join over all source writes.
-[[nodiscard]] std::variant<analysis::SemanticBudget, FamilyError> VerifyFamilySuper(
-    const ConstructedFamily&, analysis::SemanticBudget = {},
+[[nodiscard]] std::variant<std::monostate, FamilyError> VerifyFamilySuper(
+    const ConstructedFamily&,
     std::span<const CapturedReceiverIdentity> receivers = {});
-[[nodiscard]] std::variant<analysis::SemanticBudget, FamilyError> VerifyStandaloneSuper(
-    const FunctionTree&, const OriginalFlow*, analysis::SemanticBudget = {});
+[[nodiscard]] std::variant<std::monostate, FamilyError> VerifyStandaloneSuper(
+    const FunctionTree&, const OriginalFlow*);
 }
 #endif

@@ -98,7 +98,7 @@ int main(int argc, char** argv) {
     };
     if (mode == "selected-return") {
       const auto function = read_in_context([&](const FunctionContext& owner, const PhasedModuleBinding& binding) {
-        return Take<FilePhasedFunction>(FilePhasedFunction::Read(*file, header, index, owner, {}, &binding,
+        return Take<FilePhasedFunction>(FilePhasedFunction::Read(*file, header, index, owner, &binding,
             InputCaptureMode::kConditional));
       });
       const auto& phased = function.Phases();
@@ -130,14 +130,14 @@ int main(int argc, char** argv) {
     if (mode == "retained-return" || mode == "replacement-return" || mode == "unproved-retained-return" ||
         mode == "relay-gate" || mode == "nested-relay-gate") {
       const auto function = read_in_context([&](const FunctionContext& owner, const PhasedModuleBinding& binding) {
-        return Take<FilePhasedFunction>(FilePhasedFunction::Read(*file, header, index, owner, {}, &binding,
+        return Take<FilePhasedFunction>(FilePhasedFunction::Read(*file, header, index, owner, &binding,
             InputCaptureMode::kConditional));
       });
       const auto& phased = function.Phases();
       const auto view = phased.ForOfInput();
       Check(view.has_value());
       const auto& graph = phased.Graph();
-      const auto evaluation = Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kConditional,
+      const auto evaluation = Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, IncomingCells::kConditional,
           {}, {}, {}, {}, ClosureWrites::kUnknown, {}, {}, &*view));
       const auto plan = Take<CompletionPlan>(BuildCompletionPlan(graph, view->regions, view->control, evaluation));
       if (mode == "nested-relay-gate") {
@@ -261,7 +261,7 @@ int main(int argc, char** argv) {
     if (mode == "closed-return") {
       // Async methods must use the same normalized input as production.
       const auto function = read_in_context([&](const FunctionContext& owner, const PhasedModuleBinding& binding) {
-        return Take<FilePhasedFunction>(FilePhasedFunction::Read(*file, header, index, owner, {}, &binding));
+        return Take<FilePhasedFunction>(FilePhasedFunction::Read(*file, header, index, owner, &binding));
       });
       const auto& phased = function.Phases();
       const auto view = phased.ForOfInput();
@@ -328,10 +328,10 @@ int main(int argc, char** argv) {
       for(auto& handler:body.handlers){const auto end=shifted(handler.offset.value+handler.length);handler.offset.value=shifted(handler.offset.value);handler.length=end-handler.offset.value;}
       copy.offset={at};body.instructions.insert(body.instructions.begin()+1,copy);
     }
-    const auto flow_owner=std::make_shared<ExceptionFlow>(Take<ExceptionFlow>(BuildExceptionFlow(body, header.profile, frame.registers, {}, {}, &frame)));
+    const auto flow_owner=std::make_shared<ExceptionFlow>(Take<ExceptionFlow>(BuildExceptionFlow(body, header.profile, frame.registers, {}, &frame)));
     const auto& flow=*flow_owner;
-    IdfQuota work{kDefaultSemanticWork};
-    const auto ssa_owner=std::make_shared<ExceptionSsa>(Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work)));
+
+    const auto ssa_owner=std::make_shared<ExceptionSsa>(Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers)));
     const auto& ssa=*ssa_owner;
     std::vector<EntryValueFact> entries;
     for (std::uint32_t v = 0; v < ssa.Values().size(); ++v)
@@ -340,18 +340,16 @@ int main(int argc, char** argv) {
             reg && reg->value >= method.code->registers)
           entries.push_back({{v}, ValueKinds::Language()});
     const auto env = Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-    auto locals = Take<ExceptionLocals>(ProveExceptionLocals(flow, env, {}, {}, ClosureWrites::kLanguage));
+    auto locals = Take<ExceptionLocals>(ProveExceptionLocals(flow, env, {}, ClosureWrites::kLanguage));
     const auto captures = Take<ExceptionCaptures>(PlanExceptionCaptures(flow, env));
     const auto modules = Take<ExceptionModules>(ProveExceptionModules(flow, ssa));
     auto loads = locals.loads;
     loads.insert(loads.end(), captures.loads.begin(), captures.loads.end());
     loads.insert(loads.end(), modules.loads.begin(), modules.loads.end());
-    const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-        work, {}, PendingExceptionValues::kLanguage, loads, {}, CallResultValues::kLanguage,
+    const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, loads, {}, CallResultValues::kLanguage,
         FrameReceiver::kUnknown, kSourceArithmetic, ExceptionThrowRefinement::kGuardedCatchPayload,
         GlobalReadValues::kUnknown,flow_owner,ssa_owner));
-    const auto proof = Take<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values,
-        kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport));
+    const auto proof = Take<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values, nullptr, ExceptionInputDomain::kHoleTransport));
     const PhasedValueInput input{flow, ssa, env, values, proof, frame};
     const auto graph = Take<ValueProgram>(ImportPhasedValues(input));
     const auto plan = Take<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
@@ -359,7 +357,7 @@ int main(int argc, char** argv) {
     const auto scan = Take<IteratorProtocolScan>(ScanIteratorProtocols(graph, input, plan, keys));
     if (!padding && (mode.empty() || mode == "retained-cleanup")) {
       const auto phased = read_in_context([&](const FunctionContext& owner, const PhasedModuleBinding& binding) {
-        return Take<PhasedBody>(PhasedBody::Build(owner, body, {}, &binding));
+        return Take<PhasedBody>(PhasedBody::Build(owner, body, &binding));
       });
       const auto certificate = phased.ForOfInput();
       Check(certificate.has_value());
@@ -367,33 +365,19 @@ int main(int argc, char** argv) {
       Check(frozen.ownership.MatchesPrepared(frozen.body, phased.Graph(), frozen.input, frozen.regions));
       Check(!frozen.ownership.MatchesPrepared(body, phased.Graph(), frozen.input, frozen.regions));
       Check(Take<std::uint64_t>(VerifyExceptionControl(frozen.body, phased.Graph(), frozen.input,
-          frozen.regions, frozen.control, {0, 1}, &frozen.ownership)) == 1);
-      Check(Take<ExceptionControlError>(VerifyExceptionControl(frozen.body, phased.Graph(), frozen.input,
-          frozen.regions, frozen.control, {0, 0}, &frozen.ownership)) == ExceptionControlError::kWorkLimit);
+          frozen.regions, frozen.control, &frozen.ownership)) == 1);
       const auto copied_control = frozen.control;
-      Check(Take<std::uint64_t>(VerifyExceptionControl(frozen.body, phased.Graph(), frozen.input,
-          frozen.regions, copied_control, {}, &frozen.ownership)) > 1);
       Check(!frozen.ownership.MatchesCheckedControl(body, phased.Graph(), frozen.input, frozen.regions, frozen.control));
       const auto copied_regions = frozen.regions;
       Check(!frozen.ownership.MatchesCheckedControl(frozen.body, phased.Graph(), frozen.input,
           copied_regions, frozen.control));
-      Check(std::holds_alternative<ExceptionControlError>(VerifyExceptionControl(frozen.body,
-          phased.Graph(), frozen.input, frozen.regions, frozen.control, {0, 1}, &frozen.ownership,
-          TryExitMode::kSingleContinuation)));
       if (frozen.ownership.Summary().completion_ports) {
         const auto& checked = frozen.ownership.CheckedEvaluation();
-        Check(checked && checked->allocated_bytes <= phased.AllocatedBytes());
+        Check(static_cast<bool>(checked));
         EvaluationPlan evaluation;
-        SemanticBudget borrow{0, 1};
-        Check(!BuildForOfEvaluation(phased.Graph(), frozen, evaluation, borrow, nullptr));
-        Check(evaluation.for_of == checked && borrow.bytes == 0 && borrow.work == 0);
-        Check(Take<std::uint64_t>(VerifyForOfEvaluationPlan(phased.Graph(), frozen, *checked, {0, 1})) == 1);
-        for (const auto* control : {&frozen.control, &copied_control}) {
-          const ForOfEvaluationInput proposal{frozen.body, frozen.input, frozen.regions, *control,
-              frozen.ownership, frozen.contract};
-          Check(std::holds_alternative<ForOfIterationFailure>(
-              VerifyForOfEvaluationPlan(phased.Graph(), proposal, *checked, {0, 1})));
-        }
+        Check(!BuildForOfEvaluation(phased.Graph(), frozen, evaluation, nullptr));
+        Check(evaluation.for_of == checked);
+        Take<std::uint64_t>(VerifyForOfEvaluationPlan(phased.Graph(), frozen, *checked));
         auto changed = *checked;
         changed.uses.clear();
         Check(std::holds_alternative<ForOfIterationFailure>(
@@ -403,27 +387,26 @@ int main(int argc, char** argv) {
       ++next_graph.revision.value;
       Check(!frozen.ownership.MatchesPrepared(frozen.body, next_graph, frozen.input, frozen.regions));
       Check(Take<ExceptionControlError>(VerifyExceptionControl(frozen.body, next_graph, frozen.input,
-          frozen.regions, frozen.control, {}, &frozen.ownership)) == ExceptionControlError::kRevision);
+          frozen.regions, frozen.control, &frozen.ownership)) == ExceptionControlError::kRevision);
       const auto changed = body.tries.front().length;
       const auto* original_instructions = body.instructions.data();
       const auto* original_tries = body.tries.data();
       body.tries.front().length = 0;
       Check(body.instructions.data() == original_instructions && body.tries.data() == original_tries);
       Check(std::holds_alternative<ExceptionControlError>(VerifyExceptionControl(body, phased.Graph(),
-          frozen.input, frozen.regions, frozen.control, {}, &frozen.ownership)));
+          frozen.input, frozen.regions, frozen.control, &frozen.ownership)));
       body.tries.front().length = changed;
       Take<std::uint64_t>(VerifyExceptionControl(frozen.body, phased.Graph(), frozen.input,
-          frozen.regions, frozen.control, {}, &frozen.ownership));
+          frozen.regions, frozen.control, &frozen.ownership));
     }
-    const auto refused = Take<ExceptionControlRegionFailure>(BuildExceptionControl(body, graph, input, plan,
-        {}, nullptr, {}, {}, TryExitMode::kSingleContinuation));
+    const auto refused = Take<ExceptionControlRegionFailure>(BuildExceptionControl(body, graph, input, plan, nullptr, {}, {}, TryExitMode::kSingleContinuation));
     Check(refused.kind == ExceptionControlError::kMultipleExits);
     auto derived=DeriveCompletionPorts(body, header.profile, graph, input, plan,keys,scan,refused);
     if (mode == "no-transfer") {
       // The ordinary try really has distinct exits, but this iterator only
       // closes on throw. An independent placement can still emit the method.
       auto original = Take<OriginalCloseCompletion>(BuildOriginalCloseCompletion(
-          body, header.profile, graph, input, plan, keys, scan, {}, kSourceContract));
+          body, header.profile, graph, input, plan, keys, scan, kSourceContract));
       Check(!original.summary.has_nested_acquisition && !original.entries.closes.empty());
       for (const auto& close : original.entries.closes) {
         Check(!close.entries.empty());
@@ -435,7 +418,7 @@ int main(int argc, char** argv) {
       // pending throw. Replay validates this before activation sees the entry.
       original.entries.closes.front().entries.front().entry.pending.kind = PendingCompletionKind::kReturn;
       const auto forged = VerifyCloseEntries(body, header.profile, graph, input, plan, keys, scan,
-          original.entries, {}, CompletionReplay::kAllProtocols);
+          original.entries, CompletionReplay::kAllProtocols);
       Check(std::get<CloseEntryFailure>(forged).kind == CloseEntryError::kCorrespondence);
       ++count;
       continue;
@@ -543,8 +526,8 @@ int main(int argc, char** argv) {
               << " exits=" << ports.exits.size() << " resumes=" << ports.resumes.size()
               << " work=" << ports.work << " bytes=" << ports.allocated_bytes << " nodes=" << flow.nodes.size()
               << " qualified=" << ports.qualified.size() << '\n';
-    const auto verify = [&](const CompletionPorts& changed, SemanticBudget budget = SemanticBudget{}) {
-      return VerifyCompletionPorts(body, header.profile, graph, input, plan, keys, scan, changed, budget);
+    const auto verify = [&](const CompletionPorts& changed) {
+      return VerifyCompletionPorts(body, header.profile, graph, input, plan, keys, scan, changed);
     };
     Take<std::uint64_t>(verify(ports));
     if (mode == "retained-cleanup") {
@@ -567,7 +550,7 @@ int main(int argc, char** argv) {
       Check(std::get<CompletionPortFailure>(verify(changed)).kind == CompletionPortError::kEntry);
     }
     auto composed=Take<CloseCompletionSummary>(AnalyzeCloseCompletion(body,header.profile,graph,input,
-        plan,keys,scan,{},kSourceContract,std::make_shared<CompletionPorts>(ports)));
+        plan,keys,scan,kSourceContract,std::make_shared<CompletionPorts>(ports)));
     for(const auto& r:composed.regions)if(r.boundary && r.boundary->missing) {
       const auto& f=*r.boundary->missing;
       std::cerr<<"missing read="<<r.read.value<<" gap="<<unsigned(*f.ownership_gap);
@@ -576,31 +559,20 @@ int main(int argc, char** argv) {
     }
     auto owner=Take<VerifiedProtocolRegionOwnership>(VerifyProtocolRegionOwnership(body,header.profile,
         graph,input,plan,keys,scan,std::move(composed)));
-    auto controlled=Take<ExceptionControl>(BuildExceptionControl(body,graph,input,plan,{},&owner));
-    Take<std::uint64_t>(VerifyExceptionControl(body,graph,input,plan,controlled,{},&owner));
-    if (mode == "control-budget") {
-      // The padded ordinary try owns a separate lexical wrapper on the
-      // iterator projection. Reuse one grant across disjoint scratch phases;
-      // the old cumulative debit exhausted it while building the skeleton.
-      constexpr std::size_t kScopedControlBytes = 700'000;
-      constexpr SemanticBudget grant{kScopedControlBytes, kDefaultSemanticWork};
-      const auto bounded = Take<ExceptionControl>(BuildExceptionControl(body, graph, input, plan, grant, &owner));
-      Check(bounded.allocated_bytes == controlled.allocated_bytes && bounded.work == controlled.work);
-      const auto verify_control = [&](const ExceptionControl& proposal, SemanticBudget budget) {
-        return VerifyExceptionControl(body, graph, input, plan, proposal, budget, &owner);
+    auto controlled=Take<ExceptionControl>(BuildExceptionControl(body,graph,input,plan,&owner));
+    Take<std::uint64_t>(VerifyExceptionControl(body,graph,input,plan,controlled,&owner));
+    if (mode == "control-structure") {
+      const auto verify_control = [&](const ExceptionControl& proposal) {
+        return VerifyExceptionControl(body, graph, input, plan, proposal, &owner);
       };
-      Take<std::uint64_t>(verify_control(bounded, grant));
-      Check(Take<ExceptionControlError>(verify_control(bounded, {0, grant.work})) ==
-          ExceptionControlError::kResourceLimit);
-      Check(Take<ExceptionControlError>(verify_control(bounded, {grant.bytes, 0})) ==
-          ExceptionControlError::kWorkLimit);
-      auto changed = bounded;
+      Take<std::uint64_t>(verify_control(controlled));
+      auto changed = controlled;
       const auto role = std::ranges::find(changed.region_roles, ExceptionRegionRole::kOrdinaryTry);
       Check(role != changed.region_roles.end());
       auto& region = changed.regions[role - changed.region_roles.begin()];
       Check(region.has_value());
       region.reset();
-      Check(Take<ExceptionControlError>(verify_control(changed, grant)) == ExceptionControlError::kStructure);
+      Check(Take<ExceptionControlError>(verify_control(changed)) == ExceptionControlError::kStructure);
     }
     for(std::uint32_t t=0;t<plan.regions.size();++t) {
       bool compiler=false;for(const auto& region:scan.regions)compiler|=region.region.value==t;
@@ -684,8 +656,6 @@ int main(int argc, char** argv) {
     Check(std::get<CompletionPortFailure>(verify(broken)).kind==CompletionPortError::kProtection);
     broken=ports;broken.refused_exits[0].continuation=broken.refused_exits[1].continuation;
     Check(std::get<CompletionPortFailure>(verify(broken)).kind==CompletionPortError::kEntry);
-    Check(std::get<CompletionPortFailure>(verify(ports, {0, kDefaultSemanticWork})).kind == CompletionPortError::kResourceLimit);
-    Check(std::get<CompletionPortFailure>(verify(ports, {SemanticBudget{}.bytes, 0})).kind == CompletionPortError::kWorkLimit);
     ++count;
   }
   Check(count != 0);

@@ -7,24 +7,24 @@
 
 namespace abcd::source {
 namespace {
-std::vector<ExpressionSyntaxFacts> Facts(const FunctionTree& tree, TreeCheckBudget& budget) {
+std::vector<ExpressionSyntaxFacts> Facts(const FunctionTree& tree) {
   struct Visit { ExprId id; bool finish; };
   std::vector<ExpressionSyntaxFacts> result;
   std::vector<std::uint8_t> state;
   std::vector<Visit> stack;
-  budget.Array(result, tree.expressions.size());
-  budget.Array(state, tree.expressions.size());
+  result.resize(tree.expressions.size());
+  state.resize(tree.expressions.size());
   if (tree.expressions.size() > std::numeric_limits<std::size_t>::max() / 2)
     throw TreeStructureError::kResourceLimit;
-  budget.Array(stack, tree.expressions.size() * 2);
+  stack.resize(tree.expressions.size() * 2);
   // Postorder over the checked forest; no dependence on arena allocation order
   // and no repeated scans of a left spine. Every buffer is prepaid.
   for (std::size_t root = 0; root < tree.expressions.size(); ++root) {
-    budget.Step(); if (state[root] == 2) continue;
+    if (state[root] == 2) continue;
     std::size_t depth = 1;
     stack[0] = {ExprId{static_cast<std::uint32_t>(root)}, false};
     while (depth) {
-      budget.Step(); const auto visit = stack[--depth]; const auto id = visit.id.value;
+      const auto visit = stack[--depth]; const auto id = visit.id.value;
       RequireTree(id < result.size(), TreeStructureError::kOwnership);
       const auto& node = tree.expressions[id].expression;
       if (!visit.finish) {
@@ -34,7 +34,7 @@ std::vector<ExpressionSyntaxFacts> Facts(const FunctionTree& tree, TreeCheckBudg
         RequireTree(depth < stack.size(), TreeStructureError::kOwnership);
         stack[depth++] = {visit.id, true};
         VisitExpressionChildren(tree, node, [&](ExprId child) {
-          budget.Step(); RequireTree(depth < stack.size(), TreeStructureError::kOwnership);
+          RequireTree(depth < stack.size(), TreeStructureError::kOwnership);
           stack[depth++] = {child, false};
         });
         continue;
@@ -49,7 +49,7 @@ std::vector<ExpressionSyntaxFacts> Facts(const FunctionTree& tree, TreeCheckBudg
       if (const auto* binary = std::get_if<BinaryExpr>(&node))
         fact.contains_in = binary->operation == analysis::BinaryOperator::kIn;
       VisitExpressionChildren(tree, node, [&](ExprId child) {
-        budget.Step(); fact.contains_in |= result[child.value].contains_in;
+        fact.contains_in |= result[child.value].contains_in;
       });
       std::optional<ExprId> left;
       std::visit([&](const auto& n) {
@@ -94,20 +94,20 @@ std::optional<analysis::BinaryOperator> ReadableNegatedEquality(
 }
 std::vector<std::optional<ExprId>> BuildReadableEqualityTargets(
     const FunctionTree& tree,std::span<const std::optional<ExprId>> replacements,
-    TreeCheckBudget& budget,PrinterPolicy policy) {
+    PrinterPolicy policy) {
   RequireTree(replacements.size()==tree.expressions.size(),TreeStructureError::kOwnership);
   std::vector<std::optional<ExprId>> result;
   std::vector<std::uint8_t> state;
   std::vector<ExprId> path;
-  budget.Array(result,replacements.size());budget.Array(state,replacements.size());
-  budget.Array(path,replacements.size());
+  result.resize(replacements.size());state.resize(replacements.size());
+  path.resize(replacements.size());
   // Memoize the final printed operand after the already-proven replacement
   // projection. Shared tails are visited once; no per-occurrence subtree scan.
   for(std::uint32_t root=0;root<replacements.size();++root) {
-    budget.Step();if(state[root]==2)continue;
+    if(state[root]==2)continue;
     std::size_t depth=0;ExprId id{root};std::optional<ExprId> target;
     for(;;) {
-      budget.Step();RequireTree(id.value<state.size(),TreeStructureError::kOwnership);
+      RequireTree(id.value<state.size(),TreeStructureError::kOwnership);
       if(state[id.value]==2){target=result[id.value];break;}
       RequireTree(state[id.value]==0,TreeStructureError::kOwnership);
       state[id.value]=1;path[depth++]=id;
@@ -116,9 +116,8 @@ std::vector<std::optional<ExprId>> BuildReadableEqualityTargets(
           binary && ReadableNegatedEquality(binary->operation,policy))target=id;
       break;
     }
-    while(depth){budget.Step();const auto at=path[--depth];result[at.value]=target;state[at.value]=2;}
+    while(depth){const auto at=path[--depth];result[at.value]=target;state[at.value]=2;}
   }
-  budget.Release(state.capacity()*sizeof(state[0])+path.capacity()*sizeof(path[0]));
   return result;
 }
 GroupingDecision ReadableLiteralEnvelope(const TreeLiteral& literal,const TreeOperatorContext& context) {
@@ -150,21 +149,21 @@ ExpressionSyntaxFacts ExpressionHeadFacts(const TreeExpression& expression) {
 }
 GroupingDecision ReadableGrouping(const TreeExpression& expression, const GroupingContext& context,
     ExpressionSyntaxFacts facts) { return Decide(expression, facts, context); }
-GroupingPlan BuildGroupingPlan(const FunctionTree& tree, std::span<const GroupingOccurrence> uses, TreeCheckBudget& budget) {
-  GroupingPlan result; result.facts=Facts(tree,budget);budget.Array(result.occurrences,uses.size());
+GroupingPlan BuildGroupingPlan(const FunctionTree& tree, std::span<const GroupingOccurrence> uses) {
+  GroupingPlan result; result.facts=Facts(tree);result.occurrences.resize(uses.size());
   for(std::size_t i=0;i<uses.size();++i) {
-    budget.Step();const auto id=uses[i].expression.value;
+    const auto id=uses[i].expression.value;
     RequireTree(id<result.facts.size(),TreeStructureError::kOwnership);
     result.occurrences[i]=Decide(tree.expressions[id].expression,result.facts[id],uses[i].context);
   }
   return result;
 }
-bool VerifyGroupingPlan(const FunctionTree& tree,std::span<const GroupingOccurrence> uses,const GroupingPlan& plan,TreeCheckBudget& budget) {
+bool VerifyGroupingPlan(const FunctionTree& tree,std::span<const GroupingOccurrence> uses,const GroupingPlan& plan) {
   if(plan.policy!=PrinterPolicy::kReadableV1 || plan.occurrences.size()!=uses.size()) return false;
-  const auto facts=Facts(tree,budget);
+  const auto facts=Facts(tree);
   if(facts!=plan.facts) return false;
   for(std::size_t i=0;i<uses.size();++i) {
-    budget.Step();const auto id=uses[i].expression.value;
+    const auto id=uses[i].expression.value;
     if(id>=facts.size() || plan.occurrences[i]!=Decide(tree.expressions[id].expression,facts[id],uses[i].context)) return false;
   }
   return true;

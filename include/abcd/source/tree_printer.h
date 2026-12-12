@@ -82,8 +82,7 @@ struct PrintedFunction {
 // definitions. The caller establishes semantic correspondence, the actual
 // class receiver and placement.
 [[nodiscard]] std::variant<PrintedFunction, TreePrintFailure> PrintStaticFields(
-    const FunctionTree& tree, std::ostream& output,
-    EmitBudget output_budget = {}, analysis::SemanticBudget scratch = {}, std::size_t indent = 0,
+    const FunctionTree& tree, std::ostream& output, std::size_t indent = 0,
     const GlobalScope* scope = nullptr, std::optional<abc::EntityOffset> record = {},
     const OriginalFlow* original = nullptr, bool instance = false);
 
@@ -95,7 +94,6 @@ struct PrintedFunction {
 // arrow expressions have no child lookup; use the shared family entry for those.
 [[nodiscard]] std::variant<PrintedFunction, TreePrintFailure> PrintFunctionTree(
     const FunctionTree& tree, std::ostream& output,
-    EmitBudget output_budget = {}, analysis::SemanticBudget scratch = {},
     const GlobalScope* scope = nullptr,const OriginalFlow* original = nullptr);
 
 // Output context for an otherwise unchanged initializer AST. Only the record
@@ -109,7 +107,6 @@ struct ModuleDefaultExport { StmtId declaration; ModuleSymbol binding; };
 // The record adapter owns entry identity, declarations, imports and exports.
 [[nodiscard]] std::variant<PrintedFunction, TreePrintFailure> PrintModuleTree(
     const FunctionTree& tree, std::ostream& output,
-    EmitBudget output_budget = {}, analysis::SemanticBudget scratch = {},
     const GlobalScope* scope = nullptr,
     std::optional<ModuleDefaultExport> default_export = {},const OriginalFlow* original = nullptr);
 
@@ -124,7 +121,6 @@ struct ModuleDefaultExport { StmtId declaration; ModuleSymbol binding; };
 // the returned module_binding records that obligation, not record completion.
 [[nodiscard]] std::variant<PrintedFunction, TreePrintFailure> PrintFunctionTree(
     const VerifiedFunction& function, std::ostream& output,
-    EmitBudget output_budget = {}, analysis::SemanticBudget scratch = {},
     const GlobalScope* scope = nullptr);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_TREE_PRINTER_H_

@@ -84,11 +84,6 @@ enum class CompletionReplay : std::uint8_t {
   // stop before a raw coroutine event. Crossing one still requires a proof.
   kCapture
 };
-struct CompletionRelationBudget {
-  SemanticBudget resources;
-  std::size_t states = std::numeric_limits<std::size_t>::max();
-  CompletionReplay replay = CompletionReplay::kAwaits;
-};
 struct CompletionRelationCost { std::size_t peak_bytes, states; std::uint64_t work; };
 // Matching immutable synchronous body/ExceptionFlow/ExceptionSsa, built by the
 // original analyzers. Entries are explicit boundary assumptions; exits are an
@@ -107,12 +102,10 @@ struct CompletionRelationCost { std::size_t peak_bytes, states; std::uint64_t wo
 // paths; every original possibly-throwing edge remains, including resource
 // exceptions. Cycles need not terminate. Missing cuts/unknown raw effects and
 // exhaustion refuse the WHOLE query, never return a partial or dead result.
-// Sparse state admission is linear in input size; fixed-width persistent SSA
-// maps and ordered interning give O((V+E) log V) admitted work/storage accounting.
 [[nodiscard]] std::variant<CompletionRelation, CompletionRelationFailure> AnalyzeCompletionRelation(
     const abc::MethodBody&, abc::ProfileId, std::uint64_t frame_size,
     const ExceptionFlow&, const ExceptionSsa&, std::span<const CompletionEntry>,
-    std::span<const CompletionExit>, CompletionRelationBudget = {});
+    std::span<const CompletionExit>, CompletionReplay = CompletionReplay::kAwaits);
 // Rebuilds the raw graph and recomputes the relation with the opposite worklist
 // order, from immutable inputs. No producer state, environment or coverage is
 // trusted; telemetry is not a proof input. This verifies the relation under the
@@ -120,6 +113,6 @@ struct CompletionRelationCost { std::size_t peak_bytes, states; std::uint64_t wo
 [[nodiscard]] std::variant<CompletionRelationCost, CompletionRelationFailure> VerifyCompletionRelation(
     const abc::MethodBody&, abc::ProfileId, std::uint64_t frame_size,
     const ExceptionFlow&, const ExceptionSsa&, std::span<const CompletionEntry>,
-    std::span<const CompletionExit>, const CompletionRelation&, CompletionRelationBudget = {});
+    std::span<const CompletionExit>, const CompletionRelation&, CompletionReplay = CompletionReplay::kAwaits);
 }  // namespace abcd::analysis
 #endif

@@ -19,7 +19,7 @@ struct CompletionValue {
 };
 template<class T> struct CompletionLess {
   RawEventArena* arena;
-  bool operator()(const T& a, const T& b) const { arena->Step(); return a < b; }
+  bool operator()(const T& a, const T& b) const { return a < b; }
 };
 // Persistent fixed-width SSA map over keys [0, key_limit). The trie depth is
 // bit_width(key_limit - 1) (at least 1, at most 32), so an update copies at
@@ -56,7 +56,6 @@ class BasicCompletionValues {
   // Root IDs are private to one entry. Retain vector/bucket capacity for
   // the next entry, but release every old dynamic environment.
   void Clear() {
-    arena_.Step(nodes_.size() + values_.size());
     nodes_index_.clear();
     values_index_.clear();
     nodes_.resize(1);
@@ -65,7 +64,7 @@ class BasicCompletionValues {
   std::optional<Value> Get(std::uint32_t root, SsaValueId key) const {
     Key(key);
     for (unsigned bit = bits_; root && bit; --bit) {
-      arena_.Step(); const auto n = nodes_[root];
+      const auto n = nodes_[root];
       root = (key.value >> (bit - 1)) & 1 ? n.right : n.left;
     }
     if (!root) return {};
@@ -78,7 +77,7 @@ class BasicCompletionValues {
     std::array<std::uint32_t,kBits> path{};
     auto cursor=root;
     for (unsigned bit=bits_;cursor && bit;--bit) {
-      arena_.Step(); path[bits_-bit]=cursor;
+      path[bits_-bit]=cursor;
       cursor=(key.value>>(bit-1))&1 ? nodes_[cursor].right : nodes_[cursor].left;
     }
     if (cursor && values_[nodes_[cursor].atom] == value) return root;
@@ -106,7 +105,7 @@ class BasicCompletionValues {
     if (size>=UINT32_MAX) throw CompletionRelationFailure{CompletionRelationError::kResourceLimit};
   }
   std::uint32_t Intern(Node node) {
-    arena_.Step(); const auto at=nodes_index_.find(node);
+    const auto at=nodes_index_.find(node);
     if (at!=nodes_index_.end()) return at->second;
     Size(nodes_.size()); const auto id=static_cast<std::uint32_t>(nodes_.size());
     nodes_.push_back(node); nodes_index_.emplace(node,id); return id;

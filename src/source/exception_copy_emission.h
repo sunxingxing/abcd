@@ -9,7 +9,6 @@
 
 namespace abcd::source {
 struct EvaluationPlan;
-class TreeCheckBudget;
 enum class ExceptionStageDomain : std::uint8_t { kOriginal, kUniform };
 inline bool SameStageOperand(const analysis::ValueOperand& a, const analysis::ValueOperand& b) {
   return std::visit([](const auto& x, const auto& y) {
@@ -60,10 +59,10 @@ struct ExceptionCopyEmission {
 // Exact interned snapshots, indexed by OpId. Absence is not an empty snapshot.
 // Each original copy is inspected O(log K) times, not once per ancestor.
 std::vector<std::optional<std::uint32_t>> IndexExceptionSnapshots(
-    const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
+    const analysis::ValueProgram&, const EvaluationPlan&);
 ExceptionCopyEmission BuildExceptionCopyEmission(
-    const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
+    const analysis::ValueProgram&, const EvaluationPlan&);
 void VerifyExceptionCopyEmission(
-    const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
+    const analysis::ValueProgram&, const EvaluationPlan&);
 }  // namespace abcd::source
 #endif

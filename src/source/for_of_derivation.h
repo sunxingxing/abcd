@@ -13,14 +13,14 @@ namespace abcd::source {
 class ForOfEvaluationProofs {
  private:
   friend std::variant<ForOfEvaluationPlan, ForOfIterationFailure> BuildForOfEvaluationPlan(
-      const analysis::ValueProgram&, const ForOfEvaluationInput&, analysis::SemanticBudget);
+      const analysis::ValueProgram&, const ForOfEvaluationInput&);
   ForOfEvaluationProofs(const analysis::ValueProgram& graph, const ForOfEvaluationInput& input,
       const ForOfIdentityIndex& identity) : graph_(graph), input_(input), identity_(identity) {}
-  std::variant<ForOfIterationProof, ForOfIterationFailure> ProveIterations(analysis::SemanticBudget) const;
+  std::variant<ForOfIterationProof, ForOfIterationFailure> ProveIterations() const;
   std::variant<std::uint64_t, ForOfIterationFailure> VerifyIterations(
-      const ForOfIterationProof&, analysis::SemanticBudget) const;
+      const ForOfIterationProof&) const;
   std::variant<ForOfEvents, ForOfIterationFailure> BuildEvents(
-      const ForOfIterationProof&, analysis::SemanticBudget) const;
+      const ForOfIterationProof&) const;
   const analysis::ValueProgram& graph_;
   const ForOfEvaluationInput& input_;
   const ForOfIdentityIndex& identity_;

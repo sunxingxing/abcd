@@ -123,9 +123,9 @@ int main() {
   const abc::MethodBody generator_body{
       {{{}, generator, {}}, {suspend_pc, suspend, {}}, {private_read_pc, read, {}}, {generator_exit, exit, {}}},
       {}, {}};
-  const auto default_capture = BuildCaptureFlow(generator_body, abc::ProfileId::kDynamic1301, 2, {});
+  const auto default_capture = BuildCaptureFlow(generator_body, abc::ProfileId::kDynamic1301, 2);
   Check(std::get<SemanticFailure>(default_capture).kind == SemanticError::kUnprovedPrivateName);
-  const auto private_capture = BuildCaptureFlow(generator_body, abc::ProfileId::kDynamic1301, 2, {},
+  const auto private_capture = BuildCaptureFlow(generator_body, abc::ProfileId::kDynamic1301, 2,
       nullptr, nullptr, PrivateNameUse::kObserve);
   const auto* private_flow = std::get_if<ExceptionFlow>(&private_capture);
   Check(private_flow && std::holds_alternative<PrivateNameOperation>(private_flow->instructions[2].operation));
@@ -137,7 +137,7 @@ int main() {
         private_registers.write && std::holds_alternative<Accumulator>(*private_registers.write));
   const auto source = BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 2);
   Check(std::get<SemanticFailure>(source).kind == SemanticError::kUnprovedPrivateName);
-  const auto observation = BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 2, {}, {},
+  const auto observation = BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 2, {},
       nullptr, {}, {}, PrivateNameUse::kObserve);
   const auto& flow = std::get<ExceptionFlow>(observation);
   const auto event = std::ranges::find_if(flow.nodes, [](const auto& node) {
@@ -168,7 +168,7 @@ int main() {
       {phase_at(flow, catch_pc), {}, {0}}};
   const PrivateNameInstallCheck publication[]{{site, site}, {site, phase_at(flow, exit_pc)},
       {site, phase_at(flow, catch_pc)}};
-  const auto writes = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {}, demand, publication);
+  const auto writes = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, demand, publication);
   const auto& slot_facts = std::get<EnvironmentSlotWrites>(writes);
   const auto& slot = slot_facts.uses;
   Check(slot_facts.private_installed.size() == 1 &&
@@ -182,15 +182,15 @@ int main() {
     auto merged = body;
     merged.handlers[0].offset = exit_pc;
     const auto merged_flow = std::get<ExceptionFlow>(BuildExceptionFlow(merged, abc::ProfileId::kDynamic1301,
-        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+        2, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
     const auto merged_frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(merged_flow));
     const PrivateNameInstallCheck demand[]{{phase_at(merged_flow, creation_pc), phase_at(merged_flow, exit_pc)}};
-    const auto checked = AnalyzeEnvironmentSlotWrites(merged_flow, merged_frames, {}, {}, {}, {}, demand);
+    const auto checked = AnalyzeEnvironmentSlotWrites(merged_flow, merged_frames, {}, {}, {}, demand);
     Check(std::get<EnvironmentSlotWrites>(checked).private_installed.empty());
   }
   const auto layout = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota layout_work{kDefaultSemanticWork};
-  const auto registers = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 2, layout_work));
+
+  const auto registers = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 2));
   const EnvironmentLayoutBindings layout_bindings{layout.environments, layout.before, layout.allocations};
   Check(std::get<EnvironmentFrameError>(ProjectEnvironmentLayout(flow, frames, registers,
       layout_bindings, {}, EnvironmentRenewalResources::kExcluded)) == EnvironmentFrameError::kBinding);
@@ -220,7 +220,7 @@ int main() {
     append(method, returned);
     const PrivateInstallationSite installation{install_pc, creation};
     const auto normal = [&](std::span<const PrivateInstallationSite> premises) {
-      return BuildSemanticMethod(method, profile, frame.registers, {}, {}, &frame, {}, premises);
+      return BuildSemanticMethod(method, profile, frame.registers, {}, &frame, {}, premises);
     };
     const auto absent = std::get<SemanticFailure>(normal({}));
     Check(absent.kind == SemanticError::kUnprovedPrivateName && absent.pc == install_pc);
@@ -247,8 +247,7 @@ int main() {
     const auto second_pc = append(subsequent, create);
     append(subsequent, pop);
     append(subsequent, returned);
-    const auto second = std::get<SemanticFailure>(BuildSemanticMethod(subsequent, profile, frame.registers,
-        {}, {}, &frame, {}, {&installation, 1}));
+    const auto second = std::get<SemanticFailure>(BuildSemanticMethod(subsequent, profile, frame.registers, {}, &frame, {}, {&installation, 1}));
     Check(second.kind == SemanticError::kUnprovedPrivateName && second.pc == second_pc);
     const auto input = std::get<SemanticMethod>(normal({&installation, 1}));
     const auto proof = std::get<SemanticProof>(VerifySemanticSource(method, input, frame.registers, frame.locals));
@@ -277,14 +276,12 @@ int main() {
     append(method, exit);
     method.tries.push_back({install_pc, create.size, 0, 1});
     method.handlers.push_back({{}, caught, static_cast<std::uint32_t>(pop.size + exit.size)});
-    const auto phases = std::get<ExceptionFlow>(BuildExceptionFlow(method, profile, frame.registers,
-        {}, {}, &frame, {}, {}, PrivateNameUse::kRejectUnproved, nullptr, {}, {&installation, 1}));
+    const auto phases = std::get<ExceptionFlow>(BuildExceptionFlow(method, profile, frame.registers, {}, &frame, {}, {}, PrivateNameUse::kRejectUnproved, nullptr, {}, {&installation, 1}));
     const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(phases));
-    IdfQuota rename_work{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(phases, frame.registers, rename_work));
-    IdfQuota solve_work{kDefaultSemanticWork};
-    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(phases, ssa, {},
-        solve_work, {}, PendingExceptionValues::kLanguage));
+
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(phases, frame.registers));
+
+    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(phases, ssa, {}, PendingExceptionValues::kLanguage));
     const auto inputs = std::get<ExceptionInputProof>(VerifyExceptionInputs(phases, ssa, environments, values));
     const PhasedValueInput phase_input{phases, ssa, environments, values, inputs, frame};
     auto imported = std::get<ImportedPhases>(BuildPhasedValues(phase_input)).graph;
@@ -297,7 +294,7 @@ int main() {
     const auto at_catch_body = phase_at(phases, caught);
     const PrivateNameInstallCheck publication[]{{at_install, at_catch_body}};
     const auto writes = std::get<EnvironmentSlotWrites>(AnalyzeEnvironmentSlotWrites(phases, bound_frames,
-        {}, {}, {}, {}, publication));
+        {}, {}, {}, publication));
     Check(writes.private_installed.empty());
     ++std::get<CreatePrivateNames>(imported.ops[2].operation).fields;
     Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(imported, phase_input)));
@@ -327,7 +324,7 @@ int main() {
         PrivateFieldSite{has_pc, address, field, PrivateFieldAction::kHas}};
     const auto absence = std::get<SemanticFailure>(BuildSemanticMethod(method, profile, frame.registers));
     Check(absence.kind == SemanticError::kUnprovedPrivateName && absence.pc == get_pc);
-    const auto bound = std::get<SemanticMethod>(BuildSemanticMethod(method, profile, frame.registers, {}, {}, &frame, sites));
+    const auto bound = std::get<SemanticMethod>(BuildSemanticMethod(method, profile, frame.registers, {}, &frame, sites));
     const auto proof = std::get<SemanticProof>(VerifySemanticSource(method, bound, frame.registers, frame.locals));
     auto graph = std::get<ValueProgram>(ImportNormalValues(method, bound, proof, frame));
     Check(!VerifyImportedValues(graph, bound, proof, frame));
@@ -354,7 +351,7 @@ int main() {
     auto altered = sites;
     ++altered[0].address.slot.value;
     const auto rejected = [&](std::span<const PrivateFieldSite> facts, abc::CodeOffset at) {
-      const auto result = BuildSemanticMethod(method, profile, frame.registers, {}, {}, &frame, facts);
+      const auto result = BuildSemanticMethod(method, profile, frame.registers, {}, &frame, facts);
       const auto& failure = std::get<SemanticFailure>(result);
       Check(failure.kind == SemanticError::kPrivateFieldPremise && failure.pc == at);
     };
@@ -380,19 +377,17 @@ int main() {
     const auto handler = append(method, returned);
     method.tries.push_back({get_pc, std::uint32_t{read.size} + store.size + define.size, 0, 1});
     method.handlers.push_back({{}, handler, returned.size});
-    const auto phases = std::get<ExceptionFlow>(BuildExceptionFlow(method, profile, frame.registers,
-        {}, {}, &frame, {}, {}, PrivateNameUse::kRejectUnproved, nullptr, sites));
+    const auto phases = std::get<ExceptionFlow>(BuildExceptionFlow(method, profile, frame.registers, {}, &frame, {}, {}, PrivateNameUse::kRejectUnproved, nullptr, sites));
     const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(phases));
-    IdfQuota rename_work{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(phases, frame.registers, rename_work));
+
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(phases, frame.registers));
     std::vector<EntryValueFact> entries;
     for (std::size_t i = 0; i < ssa.Values().size(); ++i)
       if (std::holds_alternative<MethodEntry>(ssa.Values()[i].origin) &&
           std::holds_alternative<abc::RegisterId>(ssa.Values()[i].slot))
         entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
-    IdfQuota solve_work{kDefaultSemanticWork};
-    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(phases, ssa, entries,
-        solve_work, {}, PendingExceptionValues::kLanguage));
+
+    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(phases, ssa, entries, PendingExceptionValues::kLanguage));
     const auto inputs = std::get<ExceptionInputProof>(VerifyExceptionInputs(phases, ssa, environments, values));
     const PhasedValueInput phase_input{phases, ssa, environments, values, inputs, frame};
     const auto imported = std::get<ImportedPhases>(BuildPhasedValues(phase_input));
@@ -417,13 +412,13 @@ int main() {
     retry.tries.push_back({second, create.size, 0, 1});
     retry.handlers.push_back({{}, caught, static_cast<std::uint32_t>(pop.size + exit.size)});
     const auto phases = std::get<ExceptionFlow>(BuildExceptionFlow(retry, abc::ProfileId::kDynamic1301,
-        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+        2, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
     const auto layout = std::get<EnvironmentFrames>(EnvironmentFrames::Build(phases));
     const auto a = phase_at(phases, first), b = phase_at(phases, second);
     const auto normal_exit = phase_at(phases, published), exceptional_exit = phase_at(phases, caught);
     const PrivateNameInstallCheck checks[]{{a, b}, {a, normal_exit}, {b, normal_exit},
         {a, exceptional_exit}, {b, exceptional_exit}};
-    const auto found = AnalyzeEnvironmentSlotWrites(phases, layout, {}, {}, {}, {}, checks);
+    const auto found = AnalyzeEnvironmentSlotWrites(phases, layout, {}, {}, {}, checks);
     const auto& installed = std::get<EnvironmentSlotWrites>(found).private_installed;
     Check(installed.size() == 2);
     Check(installed[0].check.installation == a && installed[0].check.observer == b);
@@ -436,13 +431,13 @@ int main() {
   append(nested, push);
   const auto child = append(nested, pop);
   const auto parent = append(nested, exit);
-  const auto nested_observation = BuildExceptionFlow(nested, abc::ProfileId::kDynamic1301, 2, {}, {},
+  const auto nested_observation = BuildExceptionFlow(nested, abc::ProfileId::kDynamic1301, 2, {},
       nullptr, {}, {}, PrivateNameUse::kObserve);
   const auto& nested_flow = std::get<ExceptionFlow>(nested_observation);
   const auto nested_frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(nested_flow));
   const EnvironmentSlotCheck nested_demands[]{{phase_at(nested_flow, child), {}, {0}},
       {phase_at(nested_flow, child), {1}, {0}}, {phase_at(nested_flow, parent), {}, {0}}};
-  const auto nested_writes = AnalyzeEnvironmentSlotWrites(nested_flow, nested_frames, {}, {}, {}, nested_demands);
+  const auto nested_writes = AnalyzeEnvironmentSlotWrites(nested_flow, nested_frames, {}, {}, nested_demands);
   const auto& nested_slots = std::get<EnvironmentSlotWrites>(nested_writes).uses;
   Check(nested_slots.size() == 3 && nested_slots[2].writer == EnvironmentSlotWriter::kUnproved);
   Check(nested_slots[0].phase == nested_slots[1].phase &&
@@ -460,7 +455,7 @@ int main() {
     append(member, define);
     append(member, exit);
     const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(member, abc::ProfileId::kDynamic1301,
-        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+        2, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
     const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
     const auto uses = frames.Observations();
     Check(uses.size() == 2);
@@ -487,7 +482,7 @@ int main() {
     observed.tries.push_back({install, create.size, 0, 1});
     observed.handlers.push_back({{}, handler, static_cast<std::uint32_t>(pop.size + exit.size)});
     const auto phases = std::get<ExceptionFlow>(BuildExceptionFlow(observed, abc::ProfileId::kDynamic1301,
-        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+        2, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
     const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(phases));
     const auto creation = phase_at(phases, owner);
     const auto class_commit = phases.nodes[creation.value].successors.front().target;
@@ -498,7 +493,7 @@ int main() {
     const EnvironmentSlotCheck slots[]{{installing, {}, {0}}};
     const PrivateNameInstallCheck checks[]{{installing, published}};
     const PrivateNameClassObservation observers[]{{class_commit, published}, {class_commit, on_exception}};
-    const auto found = AnalyzeEnvironmentSlotWrites(phases, frames, {}, {}, {}, slots, checks, observers);
+    const auto found = AnalyzeEnvironmentSlotWrites(phases, frames, {}, {}, slots, checks, observers);
     const auto& facts = std::get<EnvironmentSlotWrites>(found);
     Check(facts.private_classes.size() == 1 && facts.private_classes.front().class_commit == class_commit);
     Check(facts.private_installed.size() == (joined ? 0 : 1));
@@ -513,11 +508,11 @@ int main() {
   const auto observed_class = [&](const abc::MethodBody& body, abc::CodeOffset installation,
                                   bool check_parent = false) -> std::optional<abc::CodeOffset> {
     const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301,
-        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+        2, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
     const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
     const auto before = phase_at(flow, installation);
     const EnvironmentSlotCheck demands[]{{before, {}, {0}}, {before, {}, {1}}, {before, {1}, {0}}};
-    const auto trained = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {},
+    const auto trained = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {},
         std::span(demands).first(check_parent ? 3 : 2));
     const auto& candidates = std::get<EnvironmentSlotWrites>(trained).private_classes;
     if (candidates.empty()) return {};
@@ -553,12 +548,12 @@ int main() {
     retained.instructions[choose] = branch(abc::Opcode::kJEQZ_IMM8, test, other);
     retained.instructions[transfer] = branch(abc::Opcode::kJMP_IMM8, skip, join);
     const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(retained, abc::ProfileId::kDynamic1301,
-        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+        2, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
     const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
     const auto commit = [&](abc::CodeOffset pc) { return flow.nodes[phase_at(flow, pc).value].successors.front().target; };
     const EnvironmentSlotCheck at_install[]{{phase_at(flow, install), {}, {3}}};
     const PrivateNameClassObservation at_publication[]{{commit(owner), phase_at(flow, published), LexicalSlot{3}}};
-    const auto result = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {}, at_install, {}, at_publication);
+    const auto result = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, at_install, {}, at_publication);
     const auto& facts = std::get<EnvironmentSlotWrites>(result);
     Check(facts.uses.size() == 1 && facts.uses.front().unique_write == commit(initializer));
     Check(facts.observed_installations.size() == 1);
@@ -578,11 +573,11 @@ int main() {
     append(retained, exit);
     retained.instructions[last] = branch(abc::Opcode::kJEQZ_IMM8, again, fresh ? allocation : initializer);
     const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(retained, abc::ProfileId::kDynamic1301,
-        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+        2, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
     const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
     const auto commit = [&](abc::CodeOffset pc) { return flow.nodes[phase_at(flow, pc).value].successors.front().target; };
     const PrivateNameClassObservation observation[]{{commit(owner), phase_at(flow, published), LexicalSlot{3}}};
-    const auto result = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {}, {}, {}, observation);
+    const auto result = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {}, {}, observation);
     const auto& facts = std::get<EnvironmentSlotWrites>(result);
     Check(facts.observed_installations.size() == 1);
     Check(facts.observed_installations.front().retained_write == (fresh ? std::optional{commit(initializer)} : std::nullopt));
@@ -643,12 +638,12 @@ int main() {
       abc::Opcode::kJEQZ_IMM8), static_cast<std::uint8_t>(header.value - backedge_pc)});
   append(repeated, backedge, header);
   append(repeated, exit);
-  const auto repeated_observation = BuildExceptionFlow(repeated, abc::ProfileId::kDynamic1301, 2, {}, {},
+  const auto repeated_observation = BuildExceptionFlow(repeated, abc::ProfileId::kDynamic1301, 2, {},
       nullptr, {}, {}, PrivateNameUse::kObserve);
   const auto& repeated_flow = std::get<ExceptionFlow>(repeated_observation);
   const auto repeated_frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(repeated_flow));
   const EnvironmentSlotCheck repeated_demand[]{{phase_at(repeated_flow, installation), {}, {0}}};
-  const auto repeated_writes = AnalyzeEnvironmentSlotWrites(repeated_flow, repeated_frames, {}, {}, {},
+  const auto repeated_writes = AnalyzeEnvironmentSlotWrites(repeated_flow, repeated_frames, {}, {},
       repeated_demand);
   const auto& repeated_slots = std::get<EnvironmentSlotWrites>(repeated_writes).uses;
   Check(repeated_slots.size() == 1 && repeated_slots.front().writer == EnvironmentSlotWriter::kAllocation);

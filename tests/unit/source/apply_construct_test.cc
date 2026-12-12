@@ -33,10 +33,6 @@ enum class Form { kEmpty, kBuffered, kComputed, kShared, kParameter, kObject, kL
 bool UnknownConstructor(Form form) {
   return form == Form::kUnknownConstructor || form == Form::kLateUnknownConstructor;
 }
-// Original-aware recovery of the 402-construction phased fixture admits
-// 68,569,914 bytes, exceeding the public 64 MiB default. Keep that production
-// default; this bounded validation budget covers the existing scale fixture.
-constexpr SemanticBudget kPrintBudget{128U*1024U*1024U};
 std::uint8_t Op(abc::Opcode code) { return static_cast<std::uint8_t>(code); }
 abc::MethodBody Body(bool wide, std::uint32_t count, std::uint32_t arguments,
                      Form form, bool caught, bool member, std::vector<std::uint8_t>* encoded = nullptr) {
@@ -223,12 +219,9 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
     definition = std::make_shared<ClassTree>(std::get<ClassTree>(std::move(class_result)));
   }
   if (!phased && count <= 2) {
-    const auto scope = std::get<ClassParentScope>(CheckClassParentScope(*definition));
-    test::Check(scope.independent && scope.work != 0);
-    test::Check(std::get<ClassTreeError>(CheckClassParentScope(*definition, scope.work - 1)) == ClassTreeError::kWorkLimit);
-    test::Check(std::get<ClassParentScope>(CheckClassParentScope(*definition, scope.work)).independent);
+    test::Check(IsClassParentIndependent(*definition));
     auto constructor = std::move(definition->constructor); definition->constructor.reset();
-    test::Check(!std::get<ClassParentScope>(CheckClassParentScope(*definition)).independent);
+    test::Check(!IsClassParentIndependent(*definition));
     definition->constructor = std::move(constructor);
   }
   ValueProgram graph;
@@ -240,8 +233,8 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
   std::optional<PhasedValueInput> input;
   if (phased) {
     phases = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-    IdfQuota work{kDefaultSemanticWork};
-    ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(*phases, frame.registers, work));
+
+    ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(*phases, frame.registers));
     std::vector<EntryValueFact> entries;
     for (std::size_t i = 0; i < ssa->Values().size(); ++i) {
       const auto& value = ssa->Values()[i]; const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
@@ -249,9 +242,8 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
         entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
     }
     env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(*phases));
-    domains = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(*phases, *ssa, entries,
-        work, {}, PendingExceptionValues::kLanguage));
-    proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(*phases, *ssa, *env, *domains, kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport));
+    domains = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(*phases, *ssa, entries, PendingExceptionValues::kLanguage));
+    proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(*phases, *ssa, *env, *domains, nullptr, ExceptionInputDomain::kHoleTransport));
     input.emplace(PhasedValueInput{*phases, *ssa, *env, *domains, *proof, frame});
     graph = std::get<ValueProgram>(ImportPhasedValues(*input));
     test::Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(graph, *input)));
@@ -271,18 +263,18 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
     stripped.exceptional = ExceptionalCompletion::kImpossible; test::Check(!CanErasePureOp(stripped));
   }
   test::Check(calls.size() == count);
-  const auto scheduled = phased ? BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {SourceContract::kLanguageSourceV5}) : BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {SourceContract::kLanguageSourceV5});
+  const auto scheduled = phased ? BuildPhasedEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {SourceContract::kLanguageSourceV5}) : BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {SourceContract::kLanguageSourceV5});
   test::Check(std::holds_alternative<EvaluationPlan>(scheduled));
   const auto evaluation = std::get<EvaluationPlan>(scheduled);
   const HostConstructApplyBinding binding{u"arkConstructApply"};
   GlobalScope destination{};
   if (hosted) destination.construct_apply_binding = &binding;
   const auto host = AvailableHostOperations(&destination);
-  const auto planned = phased ? BuildPhasedCallPlan(graph, evaluation, {}, nullptr, host)
-                              : BuildCallPlan(graph, evaluation, {}, nullptr, host);
+  const auto planned = phased ? BuildPhasedCallPlan(graph, evaluation, nullptr, host)
+                              : BuildCallPlan(graph, evaluation, nullptr, host);
   const auto ark = [&] {
-    return phased ? BuildPhasedCallPlan(graph, evaluation, {}, nullptr, {}, true) :
-        BuildCallPlan(graph, evaluation, {}, nullptr, {}, true);
+    return phased ? BuildPhasedCallPlan(graph, evaluation, nullptr, {}, true) :
+        BuildCallPlan(graph, evaluation, nullptr, {}, true);
   };
   if (form == Form::kShared || form == Form::kParameter || form == Form::kObject) {
     test::Check(std::get<CallPlanFailure>(planned) == CallPlanError::kArrayArguments);
@@ -342,7 +334,7 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
     regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, *input));
     exception_control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, *input, *regions));
     context.emplace(ExceptionTreeInput{body, *input, *regions, *exception_control});
-    const auto built = BuildExceptionFunctionDraft(graph, *context, evaluation, syntax, resolved, {});
+    const auto built = BuildExceptionFunctionDraft(graph, *context, evaluation, syntax, resolved);
     test::Check(std::holds_alternative<ExceptionFunctionDraft>(built));
     const auto& draft = std::get<ExceptionFunctionDraft>(built);
     test::Check(draft.flow.has_value());
@@ -360,7 +352,7 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
     test::Check(std::holds_alternative<ConstructedFunction>(built)); tree = std::get<ConstructedFunction>(built).tree;
   }
   const auto verify = [&](const FunctionTree& candidate) {
-    return phased ? VerifyExceptionTreeSemantics(graph, *context, evaluation, candidate, resolved, {})
+    return phased ? VerifyExceptionTreeSemantics(graph, *context, evaluation, candidate, resolved)
         : VerifyTreeSemantics(graph, *control, evaluation, candidate, resolved);
   };
   const auto verified=verify(tree);
@@ -402,11 +394,11 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
     }
   }
   std::ostringstream output;
-  const auto printed = PrintFunctionTree(tree, output,{}, kPrintBudget,hosted ? &destination : nullptr,&original);
+  const auto printed = PrintFunctionTree(tree, output,hosted ? &destination : nullptr,&original);
   if(const auto* error=std::get_if<TreePrintFailure>(&printed)) {
     std::cerr<<"apply print error "<<static_cast<unsigned>(*error)<<" count="<<count<<" arguments="<<arguments
         <<" phased="<<phased<<" form="<<static_cast<unsigned>(form)<<'\n';
-    const auto variables=PrepareSourceVariables(tree,kPrintBudget,&original);
+    const auto variables=PrepareSourceVariables(tree,&original);
     if(const auto* invalid=std::get_if<TreeStructureError>(&variables))
       std::cerr<<"apply variables error "<<static_cast<unsigned>(*invalid)<<'\n';
     else {const auto& measured=std::get<SourceVariables>(variables);
@@ -420,11 +412,11 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
     test::Check(positions.construct_apply_binding == binding.name);
     std::ostringstream rejected;
     test::Check(std::holds_alternative<TreePrintFailure>(PrintFunctionTree(
-        tree, rejected, {}, kPrintBudget, nullptr, &original)));
+        tree, rejected, nullptr, &original)));
     const HostReceiverCallBinding collision{binding.name};
     destination.receiver_call_binding = &collision;
     test::Check(std::holds_alternative<TreePrintFailure>(PrintFunctionTree(
-        tree, rejected, {}, kPrintBudget, &destination, &original)));
+        tree, rejected, &destination, &original)));
   }
   for (const auto& node : tree.expressions) if (const auto* construct = std::get_if<ConstructExpr>(&node.expression)) {
     if (const auto* arguments = std::get_if<ArrayArguments>(&construct->arguments)) {

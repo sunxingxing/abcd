@@ -45,7 +45,7 @@ void CheckCache() {
       const auto result = file->String(kProfile, kEntity,
           [&]() -> std::variant<DecodedString, MetadataError> {
             ++decodes;
-            return DecodedString{u"same entity", 32};
+            return DecodedString{u"same entity"};
           });
       results[i] = std::get<const DecodedString*>(result);
     });
@@ -59,9 +59,9 @@ void CheckCache() {
     const EntityOffset offset{1024 + i * 32};
     const auto result = file->String(kProfile, offset,
         [i]() -> std::variant<DecodedString, MetadataError> {
-          return DecodedString{u"growing pool", i};
+          return DecodedString{u"growing pool"};
         });
-    Check(std::get<const DecodedString*>(result)->required_bytes == i);
+    Check(std::holds_alternative<const DecodedString*>(result));
   }
   const auto retained = file->String(kProfile, kEntity,
       []() -> std::variant<DecodedString, MetadataError> {
@@ -148,9 +148,6 @@ int main() {
     Check(resolved.references[i].target.offset.value == 400 + i * 10);
     Check(resolved.references[i].first_use.value == 0);
   }
-  Check(std::get<ReferenceFailure>(
-            ResolveMethodReferences(file, header, index, {200}, body, {0}))
-            .kind == ReferenceError::kResourceLimit);
   body.instructions.back().decoded.operands[2].raw_bits = UINT64_MAX;
   const auto overflow = std::get<ReferenceFailure>(
       ResolveMethodReferences(file, header, index, {200}, body));
@@ -186,7 +183,7 @@ int main() {
             .kind == ReferenceError::kUnsupportedOperand);
   body.instructions.clear();
   Check(std::get<MethodReferences>(
-            ResolveMethodReferences(file, header, index, {200}, body, {0}))
+            ResolveMethodReferences(file, header, index, {200}, body))
             .references.empty());
   const std::array kinds{PoolEntityKind::kMethod, PoolEntityKind::kString,
                          PoolEntityKind::kLiteralArray};

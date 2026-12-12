@@ -124,8 +124,7 @@ SuperInstruction LiftSuperInstruction(
                         : SuperCheckKind::kNoop};
 }
 DerivedConstructorResult ProveForwardingDerivedConstructor(
-    const abc::MethodBody& body, const abc::FrameLayout& frame,
-    DerivedConstructorBudget budget) {
+    const abc::MethodBody& body, const abc::FrameLayout& frame) {
   using Error = DerivedConstructorError;
   if (!frame.function || !frame.new_target || !frame.this_value ||
       frame.locals > frame.registers ||
@@ -143,12 +142,8 @@ DerivedConstructorResult ProveForwardingDerivedConstructor(
     return Error::kFrame;
   if (!body.tries.empty() || !body.handlers.empty())
     return Error::kControlFlow;
-  if (frame.registers > budget.bytes / sizeof(Origin))
-    return Error::kResourceLimit;
   try {
     std::vector<Origin> registers(frame.registers);
-    if (registers.capacity() > budget.bytes / sizeof(Origin))
-      return Error::kResourceLimit;
     registers[frame.function->value].kind =
         OriginKind::kCurrentConstructor;
     registers[frame.this_value->value].kind =

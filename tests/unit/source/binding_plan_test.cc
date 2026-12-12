@@ -38,9 +38,6 @@ void ParameterAndUnusedFormals() {
   }
   auto missing = BuildBindingPlan(graph, std::get<EvaluationPlan>(evaluation), 0);
   Check(std::get<BindingError>(missing) == BindingError::kParameter);
-  auto limited = BuildBindingPlan(graph, std::get<EvaluationPlan>(evaluation), 1,
-                                  {0, 0});
-  Check(std::holds_alternative<BindingError>(limited));
 }
 void InvocationEntries() {
   for (analysis::EntryDefinition entry : {
@@ -72,7 +69,7 @@ void InvocationRest() {
   auto graph = Returning(analysis::ReceiverEntry{});
   const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
   for (const auto count : {0U, 1U, 200U, 201U, 4096U}) {
-    const auto result = BuildBindingPlan(graph, evaluation, count, {}, ParameterForm::kInvocationRest);
+    const auto result = BuildBindingPlan(graph, evaluation, count, ParameterForm::kInvocationRest);
     Check(std::holds_alternative<BindingPlan>(result));
     const auto& bindings = std::get<BindingPlan>(result);
     Check(bindings.parameter_count == count && bindings.parameters.formals.size() == count);
@@ -81,7 +78,7 @@ void InvocationRest() {
   }
   auto observed = Returning(analysis::ParameterEntry{0});
   const auto uses = std::get<EvaluationPlan>(BuildEvaluationPlan(observed));
-  Check(std::get<BindingError>(BuildBindingPlan(observed, uses, 1, {}, ParameterForm::kInvocationRest)) == BindingError::kParameter);
+  Check(std::get<BindingError>(BuildBindingPlan(observed, uses, 1, ParameterForm::kInvocationRest)) == BindingError::kParameter);
 }
 void ObservedCallableCopy() {
   using namespace analysis;

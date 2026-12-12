@@ -70,7 +70,7 @@ std::uint64_t Run(abc::ProfileId profile, SourceContract contract, unsigned copi
     test::Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, evaluation, tree, resolved)));
     use.operand = original;
   }
-  return std::get<ConstructedFunction>(built).work + std::get<TreeSemantics>(verified).work;
+  return evaluation.operations.size();
 }
 }
 int main() {

@@ -38,10 +38,8 @@ enum class RecordProgramError : unsigned {
   // Process allocation failure (bad_alloc/length_error) caught at the record
   // entry. Never isolated to one record: the export stops.
   kAllocationFailure = 18,
-  // Reserved for historical diagnostics. New records have no aggregate quota.
-  kRecordBudget = 19,
   // A whole-file source index (method roles, function/class creation sites,
-  // source path budget) could not be built; every record of the file reports
+  // source paths) could not be built; every record of the file reports
   // it with the typed causes. The structural export still completes.
   kFileIndex = 20,
   // This record's own source path could not be planned (identity evidence,

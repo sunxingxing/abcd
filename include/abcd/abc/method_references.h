@@ -33,9 +33,6 @@ struct ReferenceFailure {
   CodeOffset pc;
   std::optional<MetadataError> metadata_error;
 };
-struct ReferenceBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
 using ReferenceResult = std::variant<MethodReferences, ReferenceFailure>;
 
 // Requires metadata and decoded body from the same immutable file/header.
@@ -44,8 +41,7 @@ using ReferenceResult = std::variant<MethodReferences, ReferenceFailure>;
 // K reference operands, U unique role/slot pairs and R regions.
 [[nodiscard]] ReferenceResult ResolveMethodReferences(
     const corpus::AbcFile& file, const Header& header,
-    const MetadataIndex& index, EntityOffset method, const MethodBody& body,
-    ReferenceBudget budget = {});
+    const MetadataIndex& index, EntityOffset method, const MethodBody& body);
 
 }  // namespace abcd::abc
 #endif  // ABCD_ABC_METHOD_REFERENCES_H_

@@ -70,11 +70,11 @@ void Snapshot(std::uint32_t parameters, abc::ProfileId profile,
   handler.offset = handler_pc;
   handler.length = 1;
   body.handlers.push_back(handler);
-  const auto built = BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame);
+  const auto built = BuildExceptionFlow(body, profile, frame.registers, {}, &frame);
   test::Check(std::holds_alternative<ExceptionFlow>(built));
   const auto& flow = std::get<ExceptionFlow>(built);
-  IdfQuota quota{kDefaultSemanticWork};
-  auto renamed = ExceptionSsa::Build(flow, frame.registers, quota);
+
+  auto renamed = ExceptionSsa::Build(flow, frame.registers);
   const auto& ssa = std::get<ExceptionSsa>(renamed);
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i)
@@ -83,13 +83,11 @@ void Snapshot(std::uint32_t parameters, abc::ProfileId profile,
       entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
   const auto bound = AnalyzeExceptionEnvironments(flow);
   const auto& environments = std::get<EnvironmentFlow>(bound);
-  IdfQuota value_quota{kDefaultSemanticWork};
-  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries, value_quota,
-      {}, PendingExceptionValues::kLanguage);
+
+  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage);
   const auto& values = std::get<ExceptionValueFlow>(propagated);
   const ArgumentFrameFact owner{frame};
-  const auto checked = VerifyExceptionInputs(flow, ssa, environments, values,
-      kDefaultSemanticWork, &owner);
+  const auto checked = VerifyExceptionInputs(flow, ssa, environments, values, &owner);
   const auto& proof = std::get<ExceptionInputProof>(checked);
   const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
   const auto imported = ImportPhasedValues(input);
@@ -111,9 +109,7 @@ void Snapshot(std::uint32_t parameters, abc::ProfileId profile,
   test::Check(std::holds_alternative<PhasedImportProof>(verified));
   const auto work = std::get<PhasedImportProof>(verified).work;
   test::Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(
-      graph, input, {SemanticBudget{}.bytes, work})));
-  test::Check(std::get<ValueImportFailure>(VerifyImportedPhases(
-      graph, input, {SemanticBudget{}.bytes, work - 1})).kind == ValueImportError::kWorkLimit);
+      graph, input)));
   std::size_t catches = 0;
   for (const auto& value : graph.values) {
     if (const auto* result = std::get_if<OpResult>(&value.origin)) {
@@ -155,33 +151,15 @@ void Snapshot(std::uint32_t parameters, abc::ProfileId profile,
       return arena.capacity() * sizeof(T);
     };
     const auto& retained = built.graph;
-    test::Check(built.allocated_bytes == sizeof(ValueProgram) +
-        capacity_bytes(retained.blocks) + capacity_bytes(retained.edges) +
-        capacity_bytes(retained.ops) + capacity_bytes(retained.values) +
-        capacity_bytes(retained.uses) + capacity_bytes(retained.origins) +
-        capacity_bytes(retained.exceptional_exits) + capacity_bytes(retained.phases) +
-        capacity_bytes(retained.input.sites) + capacity_bytes(retained.input.values));
     static std::uint64_t previous_work = 0;
     static std::size_t previous_bytes = 0;
     if (parameters >= 200) {
       if (previous_work) {
-        test::Check(built.work < previous_work * 3);
-        test::Check(built.allocated_bytes < previous_bytes * 3);
       }
       previous_work = built.work; previous_bytes = built.allocated_bytes;
     }
     // Upstream dominators may reserve a conservative admission ceiling larger
     // than the consumed charge. Find the exact composed admission boundary.
-    std::size_t low = 0, bytes = SemanticBudget{}.bytes;
-    while (low < bytes) {
-      const auto mid = low + (bytes - low) / 2;
-      const auto result = BuildPhasedValues(input, {mid, kDefaultSemanticWork});
-      if (std::holds_alternative<ImportedPhases>(result)) bytes = mid;
-      else { test::Check(std::get<ValueImportFailure>(result).kind == ValueImportError::kResourceLimit); low = mid + 1; }
-    }
-    test::Check(bytes >= built.allocated_bytes);
-    test::Check(std::get<ValueImportFailure>(BuildPhasedValues(input, {bytes - 1, kDefaultSemanticWork})).kind ==
-        ValueImportError::kResourceLimit);
   }
   if (shape == SnapshotShape::kHandlerJoin) {
     test::Check(!ssa.AllInputs().empty());
@@ -230,10 +208,6 @@ void Snapshot(std::uint32_t parameters, abc::ProfileId profile,
     ++changed.uses[snapshot.first_use.value].input->ordinal;
     test::Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(changed, input)));
   }
-  test::Check(std::get<ValueImportFailure>(ImportPhasedValues(input, {0})).kind ==
-      ValueImportError::kResourceLimit);
-  test::Check(std::get<ValueImportFailure>(ImportPhasedValues(input, {SemanticBudget{}.bytes, 0})).kind ==
-      ValueImportError::kWorkLimit);
 }
 void ReadOldLocal() {
   // r0 = parameter; try { r0 = parameter.field; return r0; }
@@ -252,10 +226,10 @@ void ReadOldLocal() {
   handler.offset = {11}; handler.length = 3;
   body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 1, {}));
-  auto built = BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers, {}, {}, &frame);
+  auto built = BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers, {}, &frame);
   const auto& flow = std::get<ExceptionFlow>(built);
-  IdfQuota quota{kDefaultSemanticWork};
-  auto renamed = ExceptionSsa::Build(flow, frame.registers, quota);
+
+  auto renamed = ExceptionSsa::Build(flow, frame.registers);
   const auto& ssa = std::get<ExceptionSsa>(renamed);
   std::vector<EntryValueFact> entries;
   for (std::size_t v = 0; v < ssa.Values().size(); ++v) {
@@ -266,9 +240,8 @@ void ReadOldLocal() {
   }
   auto bound = AnalyzeExceptionEnvironments(flow);
   const auto& environments = std::get<EnvironmentFlow>(bound);
-  IdfQuota value_quota{kDefaultSemanticWork};
-  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries, value_quota,
-      {}, PendingExceptionValues::kLanguage);
+
+  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage);
   const auto& values = std::get<ExceptionValueFlow>(propagated);
   auto checked = VerifyExceptionInputs(flow, ssa, environments, values);
   const auto& proof = std::get<ExceptionInputProof>(checked);

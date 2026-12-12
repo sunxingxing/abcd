@@ -44,11 +44,9 @@ int main() {
     SemanticInstruction instruction{{0},c,{}};
     auto& e=instruction.effects.normal_registers;
     e.read_count=1; e.reads[0]=Accumulator{}; e.write=Accumulator{}; e.range=RegisterRange{{7},n};
-    const auto p=std::get<CallOperands>(CallOperands::Build(instruction,{sizeof(CallOperands),n+1U}));
+    const auto p=std::get<CallOperands>(CallOperands::Build(instruction));
     Check(p.Count()==n+1U && p.At(0)->role==OperandRole::kConstructor);
     Check(std::get<abc::RegisterId>(p.At(n)->value).value==n+6U);
-    Check(std::get<CallOperandError>(CallOperands::Build(instruction,{sizeof(CallOperands),n}))==CallOperandError::kWorkLimit);
-    Check(std::get<CallOperandError>(CallOperands::Build(instruction,{sizeof(CallOperands)-1,n+1U}))==CallOperandError::kResourceLimit);
     e.reads[0]=abc::RegisterId{7};
     Check(std::get<CallOperandError>(CallOperands::Build(instruction))==CallOperandError::kSlot);
   }

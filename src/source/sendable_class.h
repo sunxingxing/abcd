@@ -14,6 +14,6 @@ namespace abcd::source {
 [[nodiscard]] bool GenericSendableType(abc::SendableTypeMask);
 [[nodiscard]] bool ReferenceSendableType(abc::SendableTypeMask);
 [[nodiscard]] std::optional<SendableFailure> VerifySendableClass(
-    const ClassTree&, bool finished, analysis::SemanticBudget = {}, std::uint64_t* work = nullptr);
+    const ClassTree&, bool finished);
 }
 #endif

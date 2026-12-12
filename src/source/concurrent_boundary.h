@@ -9,6 +9,6 @@ namespace abcd::source {
 // Consume the already verified, descendant-inclusive storage summary. A pure
 // forwarded demand is a boundary capture even without a body lexical access.
 std::variant<std::uint64_t,ConcurrentFailure> VerifyConcurrentBoundary(
-    const analysis::ValueProgram&,const CellPlan*,analysis::SemanticBudget = {});
+    const analysis::ValueProgram&,const CellPlan*);
 }
 #endif

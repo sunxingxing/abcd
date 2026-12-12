@@ -45,9 +45,6 @@ int main(int argc, char** argv) {
   const auto wrong = ClassTreeContext::ResolveConstructor(file, header, index, lookup, roles,
       caller, {0}, identity);
   Check(std::holds_alternative<ClassContextFailure>(wrong));
-  const auto limited = ClassTreeContext::ResolveConstructor(file, header, index, lookup, roles,
-      caller, occurrence, identity, {0});
-  Check(std::holds_alternative<ClassContextFailure>(limited));
   const auto valid_context = ClassTreeContext::ResolveConstructor(file, header, index, lookup, roles,
       caller, occurrence, identity);
   const auto& context = std::get<ClassTreeContext>(valid_context);

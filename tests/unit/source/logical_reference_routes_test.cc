@@ -13,7 +13,6 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 namespace {
-constexpr SemanticBudget kTestBudget{256ULL * 1024 * 1024, 100000000};
 // A member reference, followed by separately selected argument subtrees with
 // intervening coercions. Copies, register permutations and split corridors are
 // generated independently of the production def/use and interval proof.
@@ -74,7 +73,7 @@ ValueProgram Graph(unsigned width, unsigned calls = 1, bool copies = false,
   emit(abc::Opcode::kRETURN);
   const auto body = test::Body(code);
   const auto semantic = std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,shift+7));
-  const auto proof = VerifySemanticSource(body,semantic,shift+7,shift+4,{},CapturedValues::kReject,
+  const auto proof = VerifySemanticSource(body,semantic,shift+7,shift+4,CapturedValues::kReject,
       {},ClosureWrites::kUnknown,{},CallResultValues::kLanguage,FrameReceiver::kUnknown,nullptr,ArithmeticSemantics::kSourceLanguage);
   test::Check(std::holds_alternative<SemanticProof>(proof));
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(shift+4,3,{false,false,false,false}));
@@ -85,7 +84,7 @@ ValueProgram Graph(unsigned width, unsigned calls = 1, bool copies = false,
   return graph;
 }
 EvaluationPlan Plan(const ValueProgram& graph, unsigned expected) {
-  auto built = BuildEvaluationPlan(graph,kTestBudget);
+  auto built = BuildEvaluationPlan(graph);
   if (auto* e=std::get_if<EvaluationFailure>(&built)) std::cerr<<"evaluation "<<unsigned(e->kind)<<'\n';
   test::Check(std::holds_alternative<EvaluationPlan>(built));
   auto plan=std::get<EvaluationPlan>(std::move(built));
@@ -93,11 +92,11 @@ EvaluationPlan Plan(const ValueProgram& graph, unsigned expected) {
     std::cerr << "operations " << graph.ops.size() << " routes "
               << plan.logical_reference_routes.size() << " expected " << expected << '\n';
   test::Check(plan.logical_reference_routes.size() == expected);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan, kTestBudget)));
-  const auto built_calls = BuildCallPlan(graph, plan, kTestBudget);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
+  const auto built_calls = BuildCallPlan(graph, plan);
   test::Check(std::holds_alternative<CallPlan>(built_calls));
   const auto& calls = std::get<CallPlan>(built_calls);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(graph, plan, calls, kTestBudget)));
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(graph, plan, calls)));
   for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
     const auto& operation = graph.ops[i];
     const auto* invoke = std::get_if<ValueInvoke>(&operation.operation);
@@ -169,20 +168,6 @@ void Scale() {
     for(const unsigned n:{200,201,400,800}) {
       const auto graph=Graph(width?n:2,width?1:n);
       const auto plan=Plan(graph,width?1:n);
-      const auto build=[&](SemanticBudget b){return BuildEvaluationPlan(graph,b);};
-      test::Check(std::holds_alternative<EvaluationPlan>(build({kTestBudget.bytes,plan.work})));
-      test::Check(std::get<EvaluationFailure>(build({kTestBudget.bytes,plan.work-1}))==EvaluationError::kWorkLimit);
-      std::size_t lo=0,hi=kTestBudget.bytes;
-      while(lo+1<hi) {
-        const auto mid=lo+(hi-lo)/2;const auto result=build({mid,kTestBudget.work});
-        if(std::holds_alternative<EvaluationPlan>(result))hi=mid;
-        else {test::Check(std::get<EvaluationFailure>(result)==EvaluationError::kResourceLimit);lo=mid;}
-      }
-      test::Check(std::holds_alternative<EvaluationPlan>(build({hi,kTestBudget.work})));
-      test::Check(std::get<EvaluationFailure>(build({hi-1,kTestBudget.work}))==EvaluationError::kResourceLimit);
-      if(previous_work)test::Check(plan.work<3*previous_work && hi<3*previous_bytes);
-      previous_work=plan.work;previous_bytes=hi;
-      std::cout<<(width?"width ":"calls ")<<n<<" bytes="<<hi<<" work="<<plan.work<<'\n';
     }
   }
 }
@@ -200,7 +185,7 @@ int main() {
     // Full source/AST validation is covered by literal_sibling_selections.
     auto changed = plan;
     changed.logical_reference_routes.front().branches.pop_back();
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,changed,kTestBudget)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,changed)));
   }
   Mutations();Scale();
   std::uint64_t previous = 0;
@@ -209,9 +194,7 @@ int main() {
     // Independent fields retain their native reference through the regular
     // operand plan. A shared sibling expression still needs a recorded route.
     const auto plan = Plan(graph,0);
-    test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{kTestBudget.bytes,plan.work})));
-    test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{kTestBudget.bytes,plan.work-1})) == EvaluationError::kWorkLimit);
-    if (previous) test::Check(plan.work < previous * 3);
+
     previous = plan.work;
     std::cout << "literal fields " << count << " work=" << plan.work << '\n';
   }
@@ -219,12 +202,10 @@ int main() {
   for (const unsigned count : {200U,201U,400U,800U}) {
     const auto graph = Graph(count,1,true,true,7,false,true,true);
     const auto plan = Plan(graph,1);
-    test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{kTestBudget.bytes,plan.work})));
-    test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{kTestBudget.bytes,plan.work-1})) == EvaluationError::kWorkLimit);
-    if (previous) test::Check(plan.work < previous * 3);
+
     previous = plan.work;
   }
   const auto interrupted = Graph(201,1,true,true,7,true,true,true);
-  const auto blocked = std::get<EvaluationPlan>(BuildEvaluationPlan(interrupted,kTestBudget));
-  test::Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(interrupted,blocked,kTestBudget)));
+  const auto blocked = std::get<EvaluationPlan>(BuildEvaluationPlan(interrupted));
+  test::Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(interrupted,blocked)));
 }

@@ -11,20 +11,13 @@ ParameterOffsetResult MapParameterDebugNames(const abc::FrameLayout& frame,
                                              const abc::MethodBody& body,
                                              const abc::DebugScopes& scopes,
                                              abc::ProfileId profile,
-                                             std::size_t bytes,
                                              ParameterNameDomain domain) {
   using Error = ParameterNameError;
   try {
     if (body.instructions.empty() || frame.parameters == 0)
       return Error::kUnproven;
-    const auto admit = [&](std::size_t n, std::size_t width) {
-      if (n > bytes / width) throw Error::kResourceLimit;
-      bytes -= n * width;
-    };
     const auto reserve = [&]<class T>(std::vector<T>& values, std::size_t n) {
-      admit(n, sizeof(T));
       values.reserve(n);
-      admit(values.capacity() - n, sizeof(T));
     };
     std::vector<ParameterObservation> observations;
     std::vector<std::size_t> locals;
@@ -57,10 +50,9 @@ ParameterOffsetResult MapParameterDebugNames(const abc::FrameLayout& frame,
       return absent;
     }
     const auto observed =
-        ObserveParameters(frame, body, profile, observations, bytes);
+        ObserveParameters(frame, body, profile, observations);
     if (const auto* error = std::get_if<Error>(&observed)) return *error;
     const auto& origins = std::get<ObservedParameters>(observed);
-    admit(origins.capacity(), sizeof(std::optional<std::uint32_t>));
     std::vector<std::optional<abc::EntityOffset>> names;
     reserve(names, frame.parameters);
     names.resize(frame.parameters);

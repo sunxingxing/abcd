@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
   const ParentModuleInput modules{parent.input, creation};
   const auto build = [&](const ParentModuleInput* premise, const FunctionContext* owner = nullptr) {
     return FunctionInput::Build(identity, target.offset, target.owner_offset, body, context.Frame(),
-        InputCaptureMode::kConditional, {}, owner, premise);
+        InputCaptureMode::kConditional, owner, premise);
   };
   const auto unproven = build(nullptr, &context);
   const auto refusal = std::get<SemanticProofFailure>(std::get<FunctionInputFailure>(unproven).cause);
@@ -106,11 +106,9 @@ int main(int argc, char** argv) {
   test::Check(graph.values[graph.ops[operation.value].result->value].domain.IsLanguage());
   const auto work = std::get<std::uint64_t>(VerifyInitializedModuleReads(parent.input, creation, child));
   test::Check(work != 0);
-  SemanticBudget exact; exact.work = work;
-  test::Check(std::get<std::uint64_t>(VerifyInitializedModuleReads(parent.input, creation, child, exact)) == work);
-  --exact.work;
-  test::Check(std::get<FunctionInputError>(VerifyInitializedModuleReads(parent.input, creation, child, exact)) ==
-      FunctionInputError::kWorkLimit);
+
+  test::Check(std::get<std::uint64_t>(VerifyInitializedModuleReads(parent.input, creation, child)) == work);
+
   test::Check(std::get<FunctionInputError>(VerifyInitializedModuleReads(parent.input, {0}, child)) ==
       FunctionInputError::kModuleOwner);
   // Genuine context, record/file identity and exact creation are mandatory.
@@ -161,7 +159,7 @@ int main(int argc, char** argv) {
   const auto module_context = std::get<RecordModuleContext>(ReadRecordModuleContext(
       file, header, index, *record, packaging));
   const auto prepared = std::get<FileFunction>(ReadFunctionValues(file, header, index, context.Position(), identity,
-      InputCaptureMode::kConditional, {}, &module_context, &context, &modules));
+      InputCaptureMode::kConditional, &module_context, &context, &modules));
   test::Check(prepared.values.modules.pairs.size() == 1 && !prepared.values.modules.pairs[0].guard);
   const auto aliases = std::get<ModuleAliases>(BindModuleAliases(file, header, index, prepared.input,
       prepared.values, module_context, {record->offset.value}));
@@ -181,7 +179,7 @@ int main(int argc, char** argv) {
   std::get<ValueModuleRead>(wrong_graph.ops[schedule[0].pair.read.value].operation).space = ModuleSpace::kExternal;
   test::Check(std::holds_alternative<EvaluationFailure>(IndexModuleEvaluations(wrong_graph, aliases.evaluations)));
   const auto family = std::get<FileFamily>(ReadFunctionFamily(file, header, index, lookup, roles, sites,
-      creator_position, identity, {}, &module_context, nullptr, {record->offset.value}, FamilyClassMode::kRetainRoot));
+      creator_position, identity, &module_context, nullptr, {record->offset.value}, FamilyClassMode::kRetainRoot));
   const auto actual_child = std::find_if(family.members.begin(), family.members.end(), [&](const auto& member) {
     return !member.function.Phase() && member.function.Normal().input.Method() == child.Method();
   });
@@ -197,7 +195,7 @@ int main(int argc, char** argv) {
     reader_code.push_back(static_cast<std::uint8_t>(abc::Opcode::kRETURN));
     const auto reader_body = test::Body(reader_code);
     const auto reader_input = std::get<FunctionInput>(FunctionInput::Build(identity, child.Method(), child.Record(),
-        reader_body, context.Frame(), InputCaptureMode::kConditional, {}, &context, &modules));
+        reader_body, context.Frame(), InputCaptureMode::kConditional, &context, &modules));
     const auto reader_values = std::get<FunctionValues>(BuildFunctionValues(reader_input, reader_body, context.Frame()));
     const ModuleOwnerId module_owner{record->offset.value};
     const auto reader_aliases = std::get<ModuleAliases>(BindModuleAliases(file, header, index, reader_input,
@@ -205,7 +203,7 @@ int main(int argc, char** argv) {
     test::Check(reader_aliases.evaluations.size() == count && reader_aliases.aliases.size() == 1);
     for (const auto& evaluated : reader_aliases.evaluations) test::Check(!evaluated.pair.guard);
     test::Check(reader_input.Children().empty() && reader_input.Captures().empty());
-    const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(reader_values.graph, {},
+    const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(reader_values.graph,
         IncomingCells::kConditional, {}, reader_aliases.evaluations, {}, {}, ClosureWrites::kLanguage));
     const auto control = std::get<ControlPlan>(BuildControlPlan(reader_values.graph));
     FunctionSyntax syntax{};
@@ -229,7 +227,7 @@ int main(int argc, char** argv) {
     scope.module_enclosure = &enclosure; scope.module_local_names = local_names; scope.record_bindings = record_names;
     test::Check(std::holds_alternative<ModuleDestination>(VerifyModuleDestination(tree, record->offset, &scope)));
     std::ostringstream output;
-    const auto printed = std::get<PrintedFunction>(PrintFunctionTree(tree, output, {}, {}, &scope));
+    const auto printed = std::get<PrintedFunction>(PrintFunctionTree(tree, output, &scope));
     test::Check(!printed.incomplete && output.str().find("PageABuilder") != std::string::npos);
     if (argc == 3 && count == 1) {
       test::Check(std::string_view(argv[2]) == "--source");

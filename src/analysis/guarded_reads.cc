@@ -1,9 +1,9 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "guarded_reads.h"
 #include "value_phi.h"
-#include "idf_scratch.h"
 #include "abcd/analysis/dominators.h"
 
 #include <algorithm>
@@ -37,13 +37,8 @@ bool Event(const ValueOp& op) {
 }
 }  // namespace
 std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
-    const ValueProgram& graph, SemanticBudget budget) {
+    const ValueProgram& graph) {
   try {
-    auto remaining = budget;
-    const auto step = [&](std::uint64_t count = 1) {
-      if (count > remaining.work) throw Error::kWorkLimit;
-      remaining.work -= count;
-    };
     if (graph.blocks.empty() || graph.phases.size() != graph.blocks.size() ||
         graph.blocks.size() >= UINT32_MAX || graph.ops.size() >= UINT32_MAX) return Error::kInput;
     const auto named_guard = [](const ValueOp& op) {
@@ -55,34 +50,31 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
     bool has_guard = false;
     bool has_binding_load = false;
     for (const auto& op : graph.ops) {
-      step();
       if (op.life != ValueLife::kLive) continue;
       has_guard |= named_guard(op);
       has_binding_load |= BindingLoad(op);
       if (has_guard && has_binding_load) break;
     }
     if (!has_guard || !has_binding_load)
-      return GuardedReads{graph.revision, graph.cfg_revision, {}, 0, budget.work - remaining.work};
-    detail::IdfScratch memory{remaining.bytes};
-    auto identities = AnalyzeValueIdentities(graph, {memory.Available(), remaining.work});
+      return GuardedReads{graph.revision, graph.cfg_revision, {}, 0, {}};
+    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+    auto identities = AnalyzeValueIdentities(graph);
     if (const auto* error = std::get_if<ValueSimplifyError>(&identities)) {
       if (*error == ValueSimplifyError::kResourceLimit) return Error::kResourceLimit;
       if (*error == ValueSimplifyError::kWorkLimit) return Error::kWorkLimit;
       return Error::kIdentity;
     }
     auto identity = std::get<ValueIdentities>(std::move(identities));
-    memory.Retain(identity.allocated_bytes); step(identity.work);
-    auto dominance = BuildValueDominators(graph, {}, {memory.Available(), remaining.work});
+    auto dominance = BuildValueDominators(graph, {});
     if (const auto* error = std::get_if<DominatorError>(&dominance)) {
       if (*error == DominatorError::kResourceLimit) return Error::kResourceLimit;
       if (*error == DominatorError::kWorkLimit) return Error::kWorkLimit;
       return Error::kInput;
     }
     auto dom = std::get<DominatorTree>(std::move(dominance));
-    memory.Retain(dom.work.allocated_bytes); step(dom.work.steps);
     std::pmr::vector<std::optional<std::size_t>> exits(graph.ops.size(), {}, &memory);
     for (std::size_t i = 0; i < graph.exceptional_exits.size(); ++i) {
-      step(); const auto& exit = graph.exceptional_exits[i];
+      const auto& exit = graph.exceptional_exits[i];
       if (exit.op.value >= graph.ops.size() || exits[exit.op.value]) return Error::kInput;
       exits[exit.op.value] = i;
     }
@@ -93,10 +85,10 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
     if (graph.blocks.size() > (std::numeric_limits<std::size_t>::max() - 1) / 2) return Error::kResourceLimit;
     queue.reserve(2 * graph.blocks.size() + 1);
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-      step(); const auto& block = graph.blocks[b];
+      const auto& block = graph.blocks[b];
       if (block.first_op.value > graph.ops.size() || block.op_count > graph.ops.size() - block.first_op.value) return Error::kInput;
       for (std::uint32_t n = 0; n < block.op_count; ++n) {
-        step(); const OpId id{block.first_op.value + n};
+        const OpId id{block.first_op.value + n};
         if (graph.ops[id.value].block.value != b) return Error::kInput;
         if (Event(graph.ops[id.value])) last[b] = id;
       }
@@ -113,11 +105,11 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
       }
     }
     for (std::size_t head = 0; head < queue.size(); ++head) {
-      step(); const auto b = queue[head].value;
+      const auto b = queue[head].value;
       const auto output = last[b] ? State{StateKind::kEvent, *last[b]} : incoming[b];
       const auto& block = graph.blocks[b];
       for (std::size_t e = block.first_edge.value; e < std::size_t(block.first_edge.value) + block.edge_count; ++e) {
-        step(); const auto& edge = graph.edges[e];
+        const auto& edge = graph.edges[e];
         if (edge.kind == FlowEdgeKind::kException || graph.phases[edge.target.value].phase == ExceptionPhase::kCatch) continue;
         auto& target = incoming[edge.target.value]; const auto joined = Join(target, output);
         if (joined == target) continue;
@@ -129,10 +121,10 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
     std::pmr::vector<std::optional<GuardedRead>> candidates(graph.ops.size(), {}, &memory);
     std::pmr::vector<std::uint8_t> invalid(graph.ops.size(), 0, &memory);
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-      step(); if (!dom.nodes[b].begin) continue;
+      if (!dom.nodes[b].begin) continue;
       auto prior = incoming[b]; const auto& block = graph.blocks[b];
       for (std::uint32_t n = 0; n < block.op_count; ++n) {
-        step(); const OpId id{block.first_op.value + n}; const auto& op = graph.ops[id.value];
+        const OpId id{block.first_op.value + n}; const auto& op = graph.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
         if (named_guard(op) && op.use_count == 1 && !op.result && commits[id.value]) {
           if (!exits[id.value] || op.exceptional != ExceptionalCompletion::kMayThrow ||
@@ -142,7 +134,7 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
           std::optional<WorkBlockId> handler;
           bool success = false;
           for (std::size_t e = block.first_edge.value; e < std::size_t(block.first_edge.value) + block.edge_count; ++e) {
-            step(); const auto& edge = graph.edges[e];
+            const auto& edge = graph.edges[e];
             if (edge.kind == FlowEdgeKind::kException) {
               if (handler || graph.phases[edge.target.value].phase != ExceptionPhase::kCatch) return Error::kCatchState;
               handler = edge.target;
@@ -175,7 +167,7 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
       }
     }
     for (const auto& use : graph.uses) {
-      step(); if (use.life != ValueLife::kLive) continue;
+      if (use.life != ValueLife::kLive) continue;
       const auto* value = std::get_if<ValueId>(&use.operand);
       if (!value) continue;
       const auto root = identity.canonical[value->value];
@@ -211,21 +203,18 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
     }
     GuardedReads proved{graph.revision, graph.cfg_revision};
     std::size_t count = 0;
-    for (std::size_t i = 0; i < candidates.size(); ++i) { step(); count += candidates[i].has_value() && !invalid[i]; }
-    if (count > memory.Available() / sizeof(GuardedRead)) return Error::kResourceLimit;
-    memory.Retain(count * sizeof(GuardedRead)); proved.reads.reserve(count);
-    memory.Retain((proved.reads.capacity() - count) * sizeof(GuardedRead));
-    for (std::size_t i = 0; i < candidates.size(); ++i) { step(); if (candidates[i] && !invalid[i]) proved.reads.push_back(*candidates[i]); }
-    proved.peak_bytes = memory.Peak(); proved.work = budget.work - remaining.work;
+    for (std::size_t i = 0; i < candidates.size(); ++i) { count += candidates[i].has_value() && !invalid[i]; }
+    proved.reads.reserve(count);
+    for (std::size_t i = 0; i < candidates.size(); ++i) { if (candidates[i] && !invalid[i]) proved.reads.push_back(*candidates[i]); }
     return proved;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 std::variant<std::uint64_t, GuardedReadError> VerifyGuardedReads(
-    const ValueProgram& graph, const GuardedReads& proposed, SemanticBudget budget) {
+    const ValueProgram& graph, const GuardedReads& proposed) {
   if (proposed.revision != graph.revision || proposed.cfg_revision != graph.cfg_revision) return Error::kCorrespondence;
-  auto built = ProveGuardedReads(graph, budget);
+  auto built = ProveGuardedReads(graph);
   if (const auto* error = std::get_if<Error>(&built)) return *error;
   const auto& actual = std::get<GuardedReads>(built);
   if (actual.reads != proposed.reads) return Error::kCorrespondence;

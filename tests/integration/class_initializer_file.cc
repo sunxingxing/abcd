@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
     const auto modules = std::get<RecordModuleContext>(ReadRecordModuleContext(file, header, index, *owner, packaging));
     const auto aliases = std::get<ModuleAliases>(BindModuleAliases(file, header, index, function.input,
         function.values, modules, {owner->offset.value}));
-    auto planned = BuildEvaluationPlan(function.values.graph, {}, IncomingCells::kConditional, {}, aliases.evaluations,
+    auto planned = BuildEvaluationPlan(function.values.graph, IncomingCells::kConditional, {}, aliases.evaluations,
         {}, {}, analysis::ClosureWrites::kLanguage);
     if (const auto* error = std::get_if<EvaluationFailure>(&planned))
       std::cerr << "literal callback evaluation failure " << static_cast<unsigned>(error->kind) << '\n';
@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
     auto loaded = ReadFunctionValues(file, header, index, *position, identity, InputCaptureMode::kClosed);
     Check(std::holds_alternative<FileFunction>(loaded));
     const auto& constructor = std::get<FileFunction>(loaded);
-    const auto proof = analysis::ProveRangeDerivedConstructor(constructor.body, constructor.frame, {}, header.profile);
+    const auto proof = analysis::ProveRangeDerivedConstructor(constructor.body, constructor.frame, header.profile);
     if (const auto* error = std::get_if<analysis::DerivedConstructorError>(&proof))
       std::cerr << "derived protocol failure " << static_cast<unsigned>(*error) << '\n';
     Check(std::holds_alternative<analysis::RangeDerivedConstructor>(proof));
@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
       site.decoded.operands[0].raw_bits = 0; mutated = true; break;
     }
     Check(mutated);
-    const auto rejected = analysis::ProveRangeDerivedConstructor(changed, constructor.frame, {}, header.profile);
+    const auto rejected = analysis::ProveRangeDerivedConstructor(changed, constructor.frame, header.profile);
     Check(std::get<analysis::DerivedConstructorError>(rejected) == analysis::DerivedConstructorError::kGuard);
 
   }
@@ -156,7 +156,7 @@ int main(int argc, char** argv) {
     Check(context.Target().value == 9865);
     const auto constructor_position = lookup.Find(context.Target()); Check(constructor_position.has_value());
     auto owned = ReadFunctionValues(file, header, index, *constructor_position, identity,
-        InputCaptureMode::kClosed, {}, nullptr, &context);
+        InputCaptureMode::kClosed, nullptr, &context);
     Check(std::holds_alternative<FileFunction>(owned));
     Check(std::get<FileFunction>(owned).input.MatchesOwner(context));
     Check(std::get<FileFunction>(owned).input.Proof().receiver == analysis::FrameReceiver::kUnknown);
@@ -190,8 +190,8 @@ int main(int argc, char** argv) {
     current_guard.kind = analysis::SuperCheckKind::kNoop;
     Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(derived, context)) == DerivedProjectionError::kOrigin);
     current_guard.kind = saved_kind;
-    Check(std::holds_alternative<DerivedProjectionError>(ProjectDerivedConstructor(derived, context, {0})));
-    Check(std::holds_alternative<DerivedProjectionError>(ProjectDerivedConstructor(derived, context, {64 * 1024 * 1024, 0})));
+    Check(std::holds_alternative<DerivedProjectionError>(ProjectDerivedConstructor(derived, context)));
+    Check(std::holds_alternative<DerivedProjectionError>(ProjectDerivedConstructor(derived, context)));
 
 
 
@@ -224,7 +224,7 @@ int main(int argc, char** argv) {
         derived.body, derived.values.graph, {0}));
     auto constants = syntax.View(); constants.receiver_guards = current_protocol.guards;
     const auto control = std::get<ControlPlan>(BuildControlPlan(derived.values.graph));
-    const auto constructor_evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(derived.values.graph, {}, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {}, current_protocol.guards));
+    const auto constructor_evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(derived.values.graph, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {}, current_protocol.guards));
     const auto built_tree = BuildFunctionTree(derived.values.graph, control, constructor_evaluation,
         std::move(syntax.syntax), constants);
     if (const auto* error = std::get_if<FunctionTreeFailure>(&built_tree))
@@ -234,10 +234,10 @@ int main(int argc, char** argv) {
     Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(derived.values.graph, control,
         constructor_evaluation, constructor_tree, constants)));
     auto constructor_family_input = ReadFunctionFamily(file, header, index, lookup, roles, sites,
-        context.Position(), identity, {}, nullptr, &context);
+        context.Position(), identity, nullptr, &context);
     Check(std::holds_alternative<FileFamily>(constructor_family_input));
     auto constructor_family = BuildFileFamilyTrees(file, header, index,
-        std::get<FileFamily>(std::move(constructor_family_input)), context, {}, nullptr, {}, &lookup);
+        std::get<FileFamily>(std::move(constructor_family_input)), context, nullptr, {}, &lookup);
     if (const auto* error = std::get_if<FamilyTreeFailure>(&constructor_family)) {
       std::cerr << "derived family failure " << error->cause.index() << '\n';
       std::visit([](const auto& cause) { if constexpr (std::is_enum_v<std::decay_t<decltype(cause)>>)
@@ -265,7 +265,7 @@ int main(int argc, char** argv) {
     no_heritage.name = u"Index"; no_heritage.callable = context.Callable();
     no_heritage.constructor = std::move(std::get<PreparedFamily>(prepared_constructor));
     std::ostringstream invalid_class;
-    const auto rejected_class = PrintClassTree(no_heritage, invalid_class, {}, {}, &constructor_globals);
+    const auto rejected_class = PrintClassTree(no_heritage, invalid_class, &constructor_globals);
     Check(std::get<TreePrintFailure>(rejected_class) == TreePrintError::kUnsupportedContext);
     Check(invalid_class.str().empty());
     // A creation-only fixture isolates outer heritage ownership using the real
@@ -314,7 +314,7 @@ int main(int argc, char** argv) {
     Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(creation_graph, creation_control,
         creation_plan, wrong_heritage, {creation_constants, 1})));
     std::ostringstream class_source;
-    Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(creation_tree, class_source, {}, {}, &constructor_globals)));
+    Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(creation_tree, class_source, &constructor_globals)));
     Check(class_source.str().find("extends (Parent)") != std::string::npos);
     if (argc == 3 && std::string_view(argv[2]) == "--extends") {
       std::cout << class_source.str(); return 0;
@@ -370,7 +370,7 @@ int main(int argc, char** argv) {
       Check(std::holds_alternative<ClassTreeContext>(render_context));
       const FunctionContext render_owner{std::get<ClassTreeContext>(std::move(render_context))};
       auto render_family = ReadFunctionFamily(file, header, index, lookup, roles, sites,
-          render_owner.Position(), identity, {}, &modules, &render_owner, {owner->offset.value});
+          render_owner.Position(), identity, &modules, &render_owner, {owner->offset.value});
       Check(std::holds_alternative<FileFamily>(render_family));
       bool guarded_child = false, logical_child = false;
       for (const auto& child : std::get<FileFamily>(render_family).members) {
@@ -390,7 +390,7 @@ int main(int argc, char** argv) {
           const auto allocation = std::get<analysis::OpResult>(graph.values[right.value].origin).op;
           Check(std::holds_alternative<analysis::ValueArrayAllocation>(graph.ops[allocation.value].operation));
           Check(graph.origins[graph.ops[allocation.value].origin.value].pc.value == 77);
-          const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, {}, IncomingCells::kConditional,
+          const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kConditional,
               child.children, {}, {}, {}, analysis::ClosureWrites::kLanguage));
           Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph, evaluation)));
           Check(evaluation.logical_values[region.merged.value] == region.branch);
@@ -404,14 +404,13 @@ int main(int argc, char** argv) {
           Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
           Check(evaluation.operations[allocation.value].kind == EvaluationKind::kPhiInput);
           Check(!evaluation.operations[allocation.value].temporary);
-          TreeCheckBudget logical_budget({});
-          const auto expressions = FindSelectionExpressions(graph, control, evaluation, logical_budget);
+          const auto expressions = FindSelectionExpressions(graph, control, evaluation);
           Check(expressions.size() == 1 && expressions.front().operation == TreeLogical::kOr);
         }
         if (child.function.Method().value != 10400) continue;
         guarded_child = true;
         const auto& function = child.function.Normal();
-        const auto evaluation = BuildEvaluationPlan(function.values.graph, {}, IncomingCells::kConditional,
+        const auto evaluation = BuildEvaluationPlan(function.values.graph, IncomingCells::kConditional,
             child.children, {}, {}, {}, analysis::ClosureWrites::kLanguage);
         Check(std::holds_alternative<EvaluationPlan>(evaluation));
         const auto& planned = std::get<EvaluationPlan>(evaluation);
@@ -424,7 +423,7 @@ int main(int argc, char** argv) {
           projected = true;
         }
         Check(projected);
-        Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(function.values.graph, {},
+        Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(function.values.graph,
             IncomingCells::kReject, child.children, {}, {}, {}, analysis::ClosureWrites::kLanguage)));
       }
       Check(guarded_child && logical_child);
@@ -464,7 +463,7 @@ int main(int argc, char** argv) {
     }
     Check(unbound == std::vector<unsigned>({77, 285}));
     auto read_family = ReadFunctionFamily(file, header, index, lookup, roles, sites, *position,
-        identity, {}, nullptr, nullptr, {}, FamilyClassMode::kRetainRoot);
+        identity, nullptr, nullptr, {}, FamilyClassMode::kRetainRoot);
     if (const auto* error = std::get_if<FamilyFileFailure>(&read_family)) {
       std::cerr << "record family failure " << error->cause.index();
       if (error->method) std::cerr << " method " << error->method->value;
@@ -500,11 +499,11 @@ int main(int argc, char** argv) {
     // Retention is explicit and does not change ordinary family acceptance.
     Check(std::holds_alternative<FamilyFileFailure>(ReadFunctionFamily(file, header, index, lookup,
         roles, sites, *position, identity)));
-    const auto bound_evaluation = BuildEvaluationPlan(entry_values.graph, {}, IncomingCells::kReject,
+    const auto bound_evaluation = BuildEvaluationPlan(entry_values.graph, IncomingCells::kReject,
         entry_family.members.front().children, {}, entry_family.members.front().function.Cells()->demands,
         entry_values.initializers.calls, analysis::ClosureWrites::kUnknown, entry_values.definitions.sites);
     Check(std::holds_alternative<EvaluationPlan>(bound_evaluation));
-    const auto evaluation = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+    const auto evaluation = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {},
         analysis::ClosureWrites::kUnknown, parent.values.definitions.sites);
     Check(std::get<EvaluationFailure>(evaluation) == EvaluationError::kOwnership);
     const unsigned pcs[] = {137, 160, 183, 206};
@@ -531,7 +530,7 @@ int main(int argc, char** argv) {
       }
       Check(std::holds_alternative<PreparedFamily>(prepared));
       const auto& family = std::get<PreparedFamily>(prepared);
-      const auto emitted = family.PrintDraft(destination, definitions, {}, {}, 1);
+      const auto emitted = family.PrintDraft(destination, definitions, 1);
       Check(std::holds_alternative<PrintedFamilyDraft>(emitted));
       auto wrong_identity = identity; ++wrong_identity.file_size;
       Check(std::holds_alternative<ClassContextFailure>(ClassTreeContext::ResolveDefinedMember(
@@ -573,7 +572,7 @@ int main(int argc, char** argv) {
     const auto& parent = std::get<FileFunction>(caller);
     Check(parent.values.initializers.calls.size() == 1);
     const auto& call = parent.values.initializers.calls.front();
-    auto loaded = ReadClassInitializerFunction(file, header, index, lookup, roles, sites, parent, call, {}, &modules);
+    auto loaded = ReadClassInitializerFunction(file, header, index, lookup, roles, sites, parent, call, &modules);
     if (const auto* failure = std::get_if<ClassInitializerReadFailure>(&loaded)) {
       std::cerr << "initializer read failure " << failure->index();
       if (const auto* body = std::get_if<FunctionFileFailure>(failure)) {
@@ -643,7 +642,7 @@ int main(int argc, char** argv) {
       for (const auto& name : bound.names) syntax.syntax.names.push_back(name);
       const auto constants_view = syntax.View();
       const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-      const auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, bound.evaluations);
+      const auto evaluated = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, bound.evaluations);
       if (const auto* error = std::get_if<EvaluationFailure>(&evaluated)) {
         const auto literal = BuildLiteralPlan(graph);
         if (const auto* error = std::get_if<LiteralError>(&literal)) std::cerr << "literal failure=" << static_cast<unsigned>(*error) << '\n';
@@ -669,7 +668,7 @@ int main(int argc, char** argv) {
       std::ostringstream wrong_output;
       // Static fragments can express assignments in blocks. Instance field
       // publication has no block form and must refuse the same statement.
-      const auto wrong_fields = PrintStaticFields(wrong_tree, wrong_output, {}, {}, 0, &scope,
+      const auto wrong_fields = PrintStaticFields(wrong_tree, wrong_output, 0, &scope,
           owner->offset, nullptr, true);
       Check(std::holds_alternative<TreePrintFailure>(wrong_fields));
       Check(std::get<TreePrintFailure>(wrong_fields) == TreePrintError::kUnsupportedContext);
@@ -678,14 +677,14 @@ int main(int argc, char** argv) {
       if (!tree.modules.empty()) {
         std::ostringstream missing, wrong_record, shadowed;
         Check(std::get<TreePrintFailure>(PrintStaticFields(tree, missing)) == TreePrintError::kUnsupportedContext);
-        Check(std::get<TreePrintFailure>(PrintStaticFields(tree, wrong_record, {}, {}, 0, &scope,
+        Check(std::get<TreePrintFailure>(PrintStaticFields(tree, wrong_record, 0, &scope,
             abc::EntityOffset{owner->offset.value + 1})) == TreePrintError::kUnsupportedContext);
         auto shadow = scope; shadow.class_binding = "BreakpointType";
-        Check(std::get<TreePrintFailure>(PrintStaticFields(tree, shadowed, {}, {}, 0, &shadow,
+        Check(std::get<TreePrintFailure>(PrintStaticFields(tree, shadowed, 0, &shadow,
             owner->offset)) == TreePrintError::kUnsupportedContext);
         Check(missing.str().empty() && wrong_record.str().empty() && shadowed.str().empty());
       }
-      const auto result = PrintStaticFields(tree, printed, {}, {}, 0, &scope, owner->offset);
+      const auto result = PrintStaticFields(tree, printed, 0, &scope, owner->offset);
       if (const auto* error = std::get_if<TreePrintFailure>(&result)) {
         std::cerr << "print failure=" << static_cast<unsigned>(*error) << '\n'; return 1;
       }

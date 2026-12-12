@@ -29,8 +29,7 @@ enum class LiteralReferenceDomain {
 // operand when the enclosing forest still owns the same original events.
 [[nodiscard]] std::vector<std::optional<LiteralReferenceView>>
 IndexLiteralReferences(
-    const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&,
-    std::vector<std::optional<analysis::OpId>>* members = nullptr,
+    const analysis::ValueProgram&, const EvaluationPlan&, std::vector<std::optional<analysis::OpId>>* members = nullptr,
     LiteralReferenceDomain = LiteralReferenceDomain::kMemberCalls,
     std::vector<std::optional<analysis::OpId>>* nested_intervals = nullptr);
 // Re-derive the private construction boundaries after a composition changes
@@ -40,7 +39,7 @@ IndexLiteralReferences(
 // The caller owns the optional immediate-leaf vector.
 // Published leaves keep their caller-owned charge through the composition trial.
 bool PublishStagedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&,
-    TreeCheckBudget&, std::span<const std::pair<analysis::OpId, analysis::OpId>>,
+    std::span<const std::pair<analysis::OpId, analysis::OpId>>,
     std::pmr::vector<analysis::OpId>* immediate_leaves = nullptr);
 }  // namespace abcd::source
 #endif

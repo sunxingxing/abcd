@@ -20,8 +20,7 @@ struct EnvironmentCaptureRoutes {
 // fixed entry-relative depth. The result covers neither slot values nor
 // transitive demands from further creations.
 [[nodiscard]] std::variant<EnvironmentCaptureRoutes, EnvironmentFrameError>
-AnalyzeEnvironmentCaptureRoutes(const ExceptionFlow&, std::span<const BoundLexicalSite>,
-    SemanticBudget = {});
+AnalyzeEnvironmentCaptureRoutes(const ExceptionFlow&, std::span<const BoundLexicalSite>);
 
 struct EnvironmentCaptureObservation {
   enum class State : std::uint8_t { kUnreached, kFixed, kVarying };
@@ -77,8 +76,7 @@ struct EnvironmentCaptureTransitions {
 // for diagnostics. Only a fixed chain holds for every arrival in its state.
 [[nodiscard]] std::variant<EnvironmentCaptureTransitions, EnvironmentFrameError>
 AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow&, std::span<const EnvironmentFrameEdge>,
-    std::span<const ExceptionNodeId> blocked_commits, std::span<const ExceptionNodeId> observations,
-    SemanticBudget = {}, std::span<const EnvironmentFrameEdge> inactive = {},
+    std::span<const ExceptionNodeId> blocked_commits, std::span<const ExceptionNodeId> observations, std::span<const EnvironmentFrameEdge> inactive = {},
     const ExceptionSsa* ssa = nullptr);
 
 // Propose the exceptional arrivals that disagree with the deepest reachable
@@ -90,7 +88,7 @@ struct RepresentativeFrameArrivals {
   std::uint64_t work;
 };
 [[nodiscard]] std::variant<RepresentativeFrameArrivals, EnvironmentFrameError>
-ProposeEnvironmentFrameArrivals(const ExceptionFlow&, SemanticBudget = {},
+ProposeEnvironmentFrameArrivals(const ExceptionFlow&,
     void (*checkpoint)() = nullptr);
 
 // Source binding candidates use representative arrivals to identify lexical
@@ -104,15 +102,13 @@ class ExceptionBindingView {
   // All physically reachable phases must still have a binding state.
   [[nodiscard]] static std::variant<ExceptionBindingView, EnvironmentFlowFailure>
   Build(const ExceptionFlow&, const EnvironmentFrames&,
-        std::span<const EnvironmentFrameEdge> alternative_arrivals, EnvironmentBudget = {});
+        std::span<const EnvironmentFrameEdge> alternative_arrivals);
 
   [[nodiscard]] const EnvironmentIndex& Environments() const { return bindings_.environments; }
   [[nodiscard]] std::span<const std::optional<EnvironmentRef>> Before() const { return bindings_.before; }
   [[nodiscard]] std::span<const BoundLexicalSite> Bindings() const { return bindings_.bindings; }
   [[nodiscard]] std::span<const EnvironmentAllocation> Allocations() const { return bindings_.allocations; }
   [[nodiscard]] EnvironmentCaptureAncestry CaptureAncestry() const { return ancestry_; }
-  [[nodiscard]] std::size_t AllocatedBytes() const { return bindings_.allocated_bytes; }
-  [[nodiscard]] std::uint64_t Work() const { return bindings_.instruction_visits; }
 
  private:
   friend class abcd::source::PhasedBody;
@@ -138,7 +134,6 @@ struct EnvironmentBindingTransitions {
 // must separately prove that its catch can name the same dynamic activation.
 [[nodiscard]] std::variant<EnvironmentBindingTransitions, EnvironmentFrameError>
 AnalyzeEnvironmentBindingTransitions(const ExceptionFlow&, const ExceptionBindingView&,
-    std::span<const EnvironmentFrameEdge>, std::span<const ExceptionNodeId> observations,
-    SemanticBudget = {});
+    std::span<const EnvironmentFrameEdge>, std::span<const ExceptionNodeId> observations);
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_EXCEPTION_BINDING_VIEW_H_

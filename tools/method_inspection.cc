@@ -154,7 +154,6 @@ MethodCounts& MethodCounts::operator+=(const MethodCounts& other) {
   reachable_blocks += other.reachable_blocks;
   dominator_edge_visits += other.dominator_edge_visits;
   dominator_eval_steps += other.dominator_eval_steps;
-  dominator_peak_bytes = std::max(dominator_peak_bytes, other.dominator_peak_bytes);
   return *this;
 }
 
@@ -200,8 +199,7 @@ nlohmann::json SerializeCounts(const MethodCounts& counts) {
           {"failed_dominator_methods", counts.failed_dominator_methods},
           {"reachable_blocks", counts.reachable_blocks},
           {"dominator_edge_visits", counts.dominator_edge_visits},
-          {"dominator_eval_steps", counts.dominator_eval_steps},
-          {"dominator_peak_bytes", counts.dominator_peak_bytes}};
+          {"dominator_eval_steps", counts.dominator_eval_steps}};
   result.update(SerializeCounts(counts.environments));
   result.update(SerializeCounts(counts.creations));
   result["failed_creation_indexes"] = counts.failed_creation_indexes;
@@ -327,8 +325,6 @@ MethodCounts InspectMethods(const corpus::AbcFile& file,
           if (node.begin != 0) ++counts.reachable_blocks;
         counts.dominator_edge_visits += tree.work.edge_visits;
         counts.dominator_eval_steps += tree.work.eval_steps;
-        counts.dominator_peak_bytes =
-            std::max(counts.dominator_peak_bytes, tree.work.allocated_bytes);
       }
       continue;
     }

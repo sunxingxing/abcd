@@ -14,9 +14,8 @@ using GeneratorSyntaxOwner = std::variant<ExprId, StmtId, PropertyId>;
 // Root membership is syntax ownership, independent of the CFG layout.
 template <class Visit>
 void VisitGeneratorEvents(const FunctionTree& tree, const OriginalFlow& original,
-    auto step, Visit visit) {
+    Visit visit) {
   for (const auto& op : original.operations) {
-    step();
     if (op.life != analysis::ValueLife::kLive) continue;
     const bool effect = op.normal != analysis::LanguageEffect::kNone ||
         op.before_throw != analysis::LanguageEffect::kNone ||

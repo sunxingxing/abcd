@@ -21,7 +21,6 @@ void Check(bool ok,std::source_location at=std::source_location::current()){
   if(!ok){std::cerr<<"binding interference check "<<at.line()<<'\n';std::abort();}}
 // Fixture cases own disjoint trees and plans. Two fixed workers bound live
 // preparation; serial mode remains available for deterministic comparison.
-// Each job keeps its complete geometric sequence and all exact-budget checks.
 thread_local std::ostream* fixture_output=&std::cout;
 class FixtureBatch {
  public:
@@ -201,9 +200,6 @@ std::uint64_t Run(Form form,unsigned count,bool reverse,bool emit){
   Check(!bindings.undefined_stores[empty_index]);
   if(live_undefined)Check(bindings.omitted[empty_index]);
   if(live_undefined&&count==0) {
-    Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work})));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes-1,bindings.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1}))==TreeStructureError::kWorkLimit);
   }
   std::ostringstream output;
   if(form==Form::kCapture){
@@ -221,7 +217,7 @@ std::uint64_t Run(Form form,unsigned count,bool reverse,bool emit){
   if(form==Form::kRoundTrip)Check(output.str().find("current")==std::string::npos);
   if(form==Form::kForwardedAliasShadow)Check(output.str().find("current")==std::string::npos);
   if(emit)*fixture_output<<nlohmann::json{{"form",unsigned(form)},{"count",count},{"reverse",reverse},{"merged",merged},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 // Canonical lexical scope must participate in representative selection, even
 // when both initializations dominate every use. An unrelated sibling shadow
@@ -256,14 +252,11 @@ std::uint64_t CanonicalScope(unsigned count,bool reverse,bool emit){
   const auto bindings=std::get<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish));
   Check(bindings.storage[4]==SymbolId{3});
   if(count==0) {
-    Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work})));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes-1,bindings.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1}))==TreeStructureError::kWorkLimit);
   }
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
   Check(output.str().find("scratch")==std::string::npos);
   if(emit)*fixture_output<<nlohmann::json{{"form",25},{"count",count},{"reverse",reverse},{"merged",true},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 // Both spellings have shadows, but only one shadow contains group references.
 // Global uniqueness cannot choose the feasible name; actual lexical observations can.
@@ -299,13 +292,10 @@ std::uint64_t NameScope(bool observed,unsigned count,bool reverse,bool emit){
   Check(bindings.Storage({3})==SymbolId{observed?4U:3U});
   Check(bindings.Storage({4})==SymbolId{observed?4U:3U});
   if(!count) {
-    Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work})));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes-1,bindings.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1}))==TreeStructureError::kWorkLimit);
   }
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
   if(emit)*fixture_output<<nlohmann::json{{"form",observed?26:27},{"count",count},{"reverse",reverse},{"merged",true},{"slot",observed?"scratch":"current"},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 // The current private shadow has been elided before storage selection. Its
 // original spelling must not block the outer slot; retained source locals do.
@@ -341,13 +331,10 @@ std::uint64_t RetiredShadow(bool retired,unsigned count,bool reverse,bool emit){
   Check(bool(bindings.omitted[at])==retired);
   Check(bindings.Storage({3})==SymbolId{3});Check(bindings.Storage({4})==SymbolId{retired?3U:4U});
   if(!count) {
-    Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work})));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes-1,bindings.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1}))==TreeStructureError::kWorkLimit);
   }
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
   if(emit)*fixture_output<<nlohmann::json{{"form",retired?28:29},{"count",count},{"reverse",reverse},{"merged",retired},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 std::uint64_t NarrowedShadow(bool loop,bool inside,unsigned count,bool reverse,bool emit){
   Fixture f(Form::kStraight);auto& tree=f.tree;
@@ -392,13 +379,10 @@ std::uint64_t NarrowedShadow(bool loop,bool inside,unsigned count,bool reverse,b
   Check(bindings.Storage({4}) == SymbolId{merged ? 3U : 4U});
   if(loop){const auto at=reverse?tree.statements.size()-1-looping->value:looping->value;Check(bindings.loop_declarations[at].has_value());}
   if(!count) {
-    Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work})));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes-1,bindings.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1}))==TreeStructureError::kWorkLimit);
   }
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
   if(emit)*fixture_output<<nlohmann::json{{"form",30+(loop?1:0)+(inside?2:0)},{"count",count},{"reverse",reverse},{"merged",merged},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 std::uint64_t RetiringCopies(unsigned form,unsigned count,bool reverse,bool emit){
   Fixture f(Form::kStraight);auto& tree=f.tree;tree.symbols[3].kind=BindingKind::kLocal;tree.symbols[3].temporary.reset();
@@ -432,7 +416,7 @@ std::uint64_t RetiringCopies(unsigned form,unsigned count,bool reverse,bool emit
   if(conditional)Check(bindings.Storage({6})==SymbolId{4});
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
   if(emit)*fixture_output<<nlohmann::json{{"form",form},{"count",count},{"reverse",reverse},{"merged",form==34},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 std::uint64_t StorageProposal(unsigned form,unsigned count,bool reverse,bool emit){
   Fixture f(Form::kStraight);auto& tree=f.tree;const bool local=form==39,conflict=form==40;
@@ -457,7 +441,7 @@ std::uint64_t StorageProposal(unsigned form,unsigned count,bool reverse,bool emi
   Check(bindings.Storage({5})==SymbolId{form==38?6U:5U});Check(bindings.Storage({6})==SymbolId{6});
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
   if(emit)*fixture_output<<nlohmann::json{{"form",form},{"count",count},{"reverse",reverse},{"merged",form==38},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 std::uint64_t StorageSnapshot(unsigned form,unsigned count,bool reverse,bool emit){
   Fixture f(Form::kStraight);auto& tree=f.tree;const bool local=form==42,conflict=form==43;
@@ -483,7 +467,7 @@ std::uint64_t StorageSnapshot(unsigned form,unsigned count,bool reverse,bool emi
   Check(bindings.Storage({5})==SymbolId{form==41?6U:5U});Check(bindings.replacements[read.value].has_value()==(form==41));
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
   if(emit)*fixture_output<<nlohmann::json{{"form",form},{"count",count},{"reverse",reverse},{"merged",form==41},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 std::uint64_t JoinedCopies(unsigned form,unsigned count,bool reverse,bool emit){
   Fixture f(Form::kStraight);auto& tree=f.tree;const bool invariant=form==44||form==46||form==48||form==49;
@@ -515,12 +499,11 @@ std::uint64_t JoinedCopies(unsigned form,unsigned count,bool reverse,bool emit){
   // invariant. Mapped entry cells must never borrow the latter certificate.
   Check(bool(bindings.omitted[at])==known);
   Check(bindings.ReadBinding(final_read,{4})==(known?SymbolId{0}:bindings.Storage({4})));
-  if(!count){Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work})));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes-1,bindings.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1}))==TreeStructureError::kWorkLimit);}
+  if(!count){
+    }
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
   if(emit)*fixture_output<<nlohmann::json{{"form",form},{"count",count},{"reverse",reverse},{"merged",known},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 std::uint64_t SharedCopies(unsigned form,unsigned count,bool reverse,bool emit){
   Fixture f(Form::kStraight);auto& tree=f.tree;
@@ -544,12 +527,11 @@ std::uint64_t SharedCopies(unsigned form,unsigned count,bool reverse,bool emit){
   if(!known)Check(bindings.Storage({3})==bindings.Storage({4}));
   Check(unsigned(bool(bindings.omitted[at(first)]))+unsigned(bool(bindings.omitted[at(second)]))==(known?2U:1U));
   Check(bindings.ReadBinding(final_read,{4})==(known?SymbolId{0}:bindings.Storage({4})));
-  if(!count){Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work})));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes-1,bindings.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1}))==TreeStructureError::kWorkLimit);}
+  if(!count){
+    }
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
   if(emit)*fixture_output<<nlohmann::json{{"form",form},{"count",count},{"reverse",reverse},{"merged",known},{"slot",bindings.Storage({3}).value},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 std::uint64_t ComposedCopies(unsigned form,unsigned count,bool reverse,bool emit){
   Fixture f(Form::kStraight);auto& tree=f.tree;std::vector<StmtId> roots{f.Stmt(DeclarationStmt{{3},{}})};
@@ -583,12 +565,11 @@ std::uint64_t ComposedCopies(unsigned form,unsigned count,bool reverse,bool emit
     std::ostringstream probe;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,probe)));std::cerr<<probe.str();
   }
   Check((bindings.Storage({3})==bindings.Storage({4}))==shared);
-  if(!count){Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work})));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes-1,bindings.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1}))==TreeStructureError::kWorkLimit);}
+  if(!count){
+    }
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
   if(emit)*fixture_output<<nlohmann::json{{"form",form},{"count",count},{"reverse",reverse},{"merged",shared},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 std::uint64_t ReadCopies(unsigned form,unsigned count,bool reverse,bool emit){
   Fixture f(Form::kStraight);auto& tree=f.tree;
@@ -629,11 +610,10 @@ std::uint64_t ReadCopies(unsigned form,unsigned count,bool reverse,bool emit){
   std::ostringstream output;const auto printed=PrintFunctionTree(tree,output);
   Check(std::holds_alternative<PrintedFunction>(printed));
   Check((output.str().rfind("return input;")!=std::string::npos)==known);
-  if(!count){Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work})));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes-1,bindings.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1}))==TreeStructureError::kWorkLimit);}
+  if(!count){
+    }
   if(emit)*fixture_output<<nlohmann::json{{"form",form},{"count",count},{"reverse",reverse},{"partial",true},{"merged",known},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 std::uint64_t AvailableCopies(unsigned form,unsigned count,bool reverse,bool emit){
   Fixture f(Form::kStraight);auto& tree=f.tree;
@@ -682,11 +662,10 @@ std::uint64_t AvailableCopies(unsigned form,unsigned count,bool reverse,bool emi
   Check(bindings.ReadBinding(first,{3})==(first_known?SymbolId{0}:bindings.Storage({3})));
   Check(bindings.ReadBinding(last,{3})==(last_known?SymbolId{0}:bindings.Storage({3})));
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
-  if(!count){Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work})));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes-1,bindings.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1}))==TreeStructureError::kWorkLimit);}
+  if(!count){
+    }
   if(emit)*fixture_output<<nlohmann::json{{"form",form},{"count",count},{"reverse",reverse},{"available",true},{"first",first_known},{"last",last_known},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 std::uint64_t TransitiveCopies(unsigned form,unsigned count,bool reverse,bool emit){
   Fixture f(Form::kStraight);auto& tree=f.tree;
@@ -742,11 +721,10 @@ std::uint64_t TransitiveCopies(unsigned form,unsigned count,bool reverse,bool em
   if(form!=93)Check(bindings.ReadBinding(second,{4})==(known?SymbolId{0}:bindings.Storage({4})));
   Check(bindings.ReadBinding(last,{4})==bindings.Storage({4}));
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
-  if(!count){Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work})));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes-1,bindings.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1}))==TreeStructureError::kWorkLimit);}
+  if(!count){
+    }
   if(emit)*fixture_output<<nlohmann::json{{"form",form},{"count",count},{"reverse",reverse},{"transitive",true},{"first",first_known},{"source",output.str()}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 std::uint64_t Many(unsigned count,bool emit){
   Fixture f(Form::kStraight);auto& tree=f.tree;std::vector<StmtId> declarations,body;
@@ -768,14 +746,6 @@ std::uint64_t Many(unsigned count,bool emit){
   Check(std::holds_alternative<BindingInitializers>(planned));
   const auto& bindings=std::get<BindingInitializers>(planned);
   unsigned aliases=0;for(const auto alias:bindings.storage)aliases+=alias.has_value();Check(aliases==count);
-  const auto bytes_short=PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes-1,bindings.work});
-  if(std::holds_alternative<BindingInitializers>(bytes_short))std::cerr<<"scale count="<<count<<" bytes-short accepted reported="<<bindings.allocated_bytes<<'\n';
-  Check(std::holds_alternative<TreeStructureError>(bytes_short));
-  Check(std::get<TreeStructureError>(bytes_short)==TreeStructureError::kResourceLimit);
-  const auto work_short=PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1});
-  if(std::holds_alternative<BindingInitializers>(work_short))std::cerr<<"scale count="<<count<<" work-short accepted reported="<<bindings.work<<'\n';
-  Check(std::holds_alternative<TreeStructureError>(work_short));
-  Check(std::get<TreeStructureError>(work_short)==TreeStructureError::kWorkLimit);
   std::ostringstream output;const auto printed=PrintFunctionTree(tree,output);
   if(const auto* error=std::get_if<TreePrintFailure>(&printed))
     std::cerr<<"scale count="<<count<<" print error="<<static_cast<unsigned>(*error)<<'\n';
@@ -783,7 +753,7 @@ std::uint64_t Many(unsigned count,bool emit){
   Check(output.str().find("scratch")==std::string::npos);
   if(emit)*fixture_output<<nlohmann::json{{"count",count},{"work",bindings.work},{"bytes",bindings.allocated_bytes},{"attempts",bindings.cost.attempts},{"commits",bindings.cost.commits},{"projections",bindings.cost.projections},{"nodes",bindings.cost.nodes},{"edges",bindings.cost.edges},{"live_facts",bindings.cost.live_facts},{"witnesses",bindings.cost.witnesses},{"source",output.str()}}<<'\n';
   Check(bindings.cost.commits<=bindings.cost.witnesses+2);
-  return bindings.work;
+  return bindings.statements.size();
 }
 
 std::uint64_t Chain(unsigned count,bool conflict,bool reverse,bool emit){
@@ -828,7 +798,7 @@ std::uint64_t Chain(unsigned count,bool conflict,bool reverse,bool emit){
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
   if(emit)*fixture_output<<nlohmann::json{{"count",count},{"conflict",conflict},{"reverse",reverse},{"work",bindings.work},{"bytes",bindings.allocated_bytes},{"attempts",bindings.cost.attempts},{"commits",bindings.cost.commits},{"projections",bindings.cost.projections},{"nodes",bindings.cost.nodes},{"edges",bindings.cost.edges},{"live_facts",bindings.cost.live_facts},{"witnesses",bindings.cost.witnesses},{"source",output.str()}}<<'\n';
   Check(bindings.cost.commits<=bindings.cost.witnesses+2);
-  return bindings.work;
+  return bindings.statements.size();
 }
 }
 // Observable roots are current lexical units, never immutable snapshots of a
@@ -904,9 +874,6 @@ std::uint64_t ScopedCopies(ScopedForm form,unsigned count,bool reverse,bool emit
   if(const auto* error=std::get_if<TreeStructureError>(&planned))std::cerr<<"scoped form "<<unsigned(form)<<" count "<<count<<" error "<<unsigned(*error)<<'\n';
   Check(std::holds_alternative<BindingInitializers>(planned));const auto& bindings=std::get<BindingInitializers>(planned);
   if(count==0){
-    Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work})));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes-1,bindings.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{bindings.allocated_bytes,bindings.work-1}))==TreeStructureError::kWorkLimit);
   }
   std::ostringstream output;
   if(form==ScopedForm::kCapturedCallback){
@@ -923,7 +890,7 @@ std::uint64_t ScopedCopies(ScopedForm form,unsigned count,bool reverse,bool emit
   if(form==ScopedForm::kCallback)Check(output.str().find("scratch")==std::string::npos);
   if(form==ScopedForm::kCapturedCallback)Check(output.str().find("scratch")!=std::string::npos);
   if(emit)*fixture_output<<nlohmann::json{{"form",unsigned(form)},{"count",count},{"reverse",reverse},{"source",output.str()},{"work",bindings.work},{"bytes",bindings.allocated_bytes}}<<'\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 std::uint64_t DeclarationRenewal(unsigned count,bool reverse,bool emit) {
   Fixture f(Form::kStraight);auto& tree=f.tree;
@@ -939,7 +906,7 @@ std::uint64_t DeclarationRenewal(unsigned count,bool reverse,bool emit) {
   std::ostringstream output;const auto printed=PrintFunctionTree(tree,output);
   Check(std::holds_alternative<PrintedFunction>(printed));
   if(emit)*fixture_output<<nlohmann::json{{"form",96},{"renewal",true},{"count",count},{"reverse",reverse},{"source",output.str()}}<<'\n';
-  return std::get<BindingInitializers>(planned).work;
+  return std::get<BindingInitializers>(planned).statements.size();
 }
 int main(int argc,char** argv){
   if(argc==3&&std::string_view(argv[1])=="--form") {

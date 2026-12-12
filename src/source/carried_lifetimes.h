@@ -54,7 +54,6 @@ struct CarriedLifetimes {
 // source syntax and correspondence at those exact origins may publish.
 [[nodiscard]] std::variant<CarriedLifetimes, CarryPlacementFailure>
 BuildCarriedLifetimes(const analysis::ValueProgram&, const analysis::ValueEnvironments&,
-    const CellPlan&, const CellLifetimes&, const ExceptionTreeInput&,
-    analysis::SemanticBudget = {}, std::span<const analysis::ValueId> canonical_values = {});
+    const CellPlan&, const CellLifetimes&, const ExceptionTreeInput&, std::span<const analysis::ValueId> canonical_values = {});
 }  // namespace abcd::source
 #endif

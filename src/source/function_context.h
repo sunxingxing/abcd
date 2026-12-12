@@ -47,7 +47,6 @@ class EntryTreeContext {
   CallableKind Callable() const { return CallableKind::kFunction; }
   Strictness Mode() const { return Strictness::kStrict; }
   std::size_t AllocatedBytes() const { return sizeof(*this); }
-  std::uint64_t Work() const { return 0; }
  private:
   RouteInputIdentity identity_;
   abc::MethodPosition position_;
@@ -146,7 +145,6 @@ class FunctionContext {
   Strictness Mode() const { return std::visit([](const auto& c) { return c.Mode(); }, context_); }
   FunctionOccurrence Occurrence() const;
   std::size_t AllocatedBytes() const { return std::visit([](const auto& c) { return c.AllocatedBytes(); }, context_); }
-  std::uint64_t Work() const { return std::visit([](const auto& c) { return c.Work(); }, context_); }
  private:
   friend struct ClassInitializerContextAccess;
   FunctionContext(CreationTreeContext value, ClassInitializerOccurrence initializer,

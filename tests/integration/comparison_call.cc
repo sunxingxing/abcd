@@ -125,7 +125,7 @@ std::uint64_t Run(abc::ProfileId profile, abc::Opcode comparison, Form form, uns
   test::Check(conditionals == count);
   std::ostringstream output; test::Check(!std::get<PrintedFunction>(PrintFunctionTree(tree, output)).incomplete);
   if (print) std::cout << output.str();
-  return evaluation.work + std::get<ConstructedFunction>(built).work + std::get<TreeSemantics>(semantics).work;
+  return evaluation.operations.size();
 }
 }
 int main(int argc, char**) {

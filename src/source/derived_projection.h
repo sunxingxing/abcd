@@ -38,7 +38,7 @@ class DerivedPropertyReceivers {
 
  private:
   friend std::variant<DerivedProjection, DerivedProjectionError> ProjectDerivedConstructor(
-      const FileFunction&, const FunctionContext&, analysis::SemanticBudget,
+      const FileFunction&, const FunctionContext&,
       const DerivedCaptureInput*, const DefaultBody*, std::optional<analysis::DerivedConstructorError>*);
   DerivedPropertyReceivers(const FileFunction& owner, std::vector<analysis::UseId> uses)
       : owner_(&owner), revision_(owner.values.graph.revision), cfg_revision_(owner.values.graph.cfg_revision),
@@ -93,7 +93,7 @@ struct DerivedProtocolFailure {
 // the retained input/work pair; original proof and projection use separate bounded
 // passes with disjoint scratch and the supplied per-pass work limit.
 [[nodiscard]] std::variant<DerivedProjection, DerivedProjectionError> ProjectDerivedConstructor(
-    const FileFunction&, const FunctionContext&, analysis::SemanticBudget = {},
+    const FileFunction&, const FunctionContext&,
     const DerivedCaptureInput* captures = nullptr, const DefaultBody* defaults = nullptr,
     std::optional<analysis::DerivedConstructorError>* protocol_failure = nullptr);
 struct ReceiverPublications {
@@ -104,14 +104,12 @@ struct ReceiverPublications {
 // Check publication timing only for proved candidates with a capture that
 // may run early. All stored values were classified by ProjectDerivedConstructor.
 [[nodiscard]] std::variant<ReceiverPublications, DerivedProjectionError> ProveReceiverPublications(
-    const FileFunction&, const DerivedProjection&, std::span<const CellId>,
-    analysis::SemanticBudget = {});
+    const FileFunction&, const DerivedProjection&, std::span<const CellId>);
 // Recheck against the current same-owner body/working graph before consuming a
 // cached projection. Revision equality alone is insufficient: IDs and complete
 // guard coverage must match a fresh protocol proof.
 [[nodiscard]] std::optional<DerivedProjectionError> VerifyDerivedProjection(
-    const FileFunction&, const FunctionContext&, const DerivedProjection&,
-    analysis::SemanticBudget = {}, const DerivedCaptureInput* captures = nullptr,
+    const FileFunction&, const FunctionContext&, const DerivedProjection&, const DerivedCaptureInput* captures = nullptr,
     const DefaultBody* defaults = nullptr);
 }
 #endif

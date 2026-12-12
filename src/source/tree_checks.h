@@ -13,60 +13,12 @@ namespace abcd::source {
 inline void RequireTree(bool condition, TreeStructureError error) {
   if (!condition) throw error;
 }
-class TreeCheckBudget {
- public:
-  explicit TreeCheckBudget(analysis::SemanticBudget budget) : initial_(budget), remaining_(budget) {}
-  void Step(std::uint64_t count = 1) {
-    // Check at the first visit of every traversal and amortize thread-local
-    // lookup on its hot path. Work still decrements at every visit.
-    if (!--visits_until_poll_) {
-      visits_until_poll_ = kTimingPollVisits;
-      MethodTiming::Poll<kTimingPollVisits>();
-    }
-    if(count>remaining_.work) {
-      PrintCharge(TreePrintBudgetKind::kWork,count,remaining_.work,initial_.work);
-      throw TreeStructureError::kWorkLimit;
-    }
-    remaining_.work -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    if(count>remaining_.bytes/width) {
-      PrintByteCharge(count,width,remaining_.bytes,initial_.bytes,peak_bytes_);
-      throw TreeStructureError::kResourceLimit;
-    }
-    remaining_.bytes -= count * width;
-    peak_bytes_ = std::max(peak_bytes_,initial_.bytes-remaining_.bytes);
-  }
-  // Release only a destroyed owner's admitted storage. Peak admission and
-  // cumulative work survive release; credit is not permission to reuse facts.
-  void Release(std::size_t bytes) {
-    RequireTree(bytes<=ActiveBytes(),TreeStructureError::kOwnership);
-    remaining_.bytes+=bytes;
-  }
-  template <class T> void Array(std::vector<T>& values, std::size_t count) {
-    Admit(count, sizeof(T));
-    Step(count);
-    values.resize(count);
-    Admit(values.capacity() - count, sizeof(T));
-  }
-  [[nodiscard]] std::size_t Bytes() const { return peak_bytes_; }
-  [[nodiscard]] std::size_t ActiveBytes() const {return initial_.bytes-remaining_.bytes;}
-  [[nodiscard]] std::uint64_t Work() const { return initial_.work - remaining_.work; }
-  [[nodiscard]] analysis::SemanticBudget Remaining() const { return remaining_; }
- private:
-  static constexpr unsigned kTimingPollVisits = 32;
-  analysis::SemanticBudget initial_;
-  analysis::SemanticBudget remaining_;
-  std::size_t peak_bytes_=0;
-  unsigned visits_until_poll_ = 1;
-};
 
 // Scope activation uses one slot per distinct spelling. SymbolId references
 // resolve in O(1), free spellings in O(log B), without per-use parent walks.
 class TreeScopeCheck {
  public:
-  TreeScopeCheck(const FunctionTree& tree, TreeCheckBudget& budget,
-      std::span<const SourceBindingPresence> presence = {});
+  TreeScopeCheck(const FunctionTree& tree, std::span<const SourceBindingPresence> presence = {});
   void Enter(ScopeId scope);
   void Leave(ScopeId scope);
   void Reference(SymbolId symbol, bool assignment = false);
@@ -87,7 +39,6 @@ class TreeScopeCheck {
  private:
   [[nodiscard]] std::optional<SymbolId> ActiveBinding(std::u16string_view name);
   const FunctionTree& tree_;
-  TreeCheckBudget& budget_;
   std::span<const SourceBindingPresence> presence_;
   std::vector<SymbolId> ordered_;
   std::vector<std::size_t> groups_;
@@ -111,20 +62,18 @@ struct TreeSpellingFacts {
   std::vector<SourceSpellingId> bindings;
   std::vector<std::optional<SourceSpellingId>> names;
 };
-[[nodiscard]] TreeSpellingFacts AnalyzeTreeSpellings(const FunctionTree&,TreeCheckBudget&);
+[[nodiscard]] TreeSpellingFacts AnalyzeTreeSpellings(const FunctionTree&);
 // Resolve a batch through the same spelling/activation model as structural
 // checking. Indexed scope/query adjacency avoids an ancestor walk per read.
 // The caller supplies a checked tree and the actual occurrence's lexical scope.
 [[nodiscard]] std::vector<std::uint8_t> ResolveTreeReferences(
-    const FunctionTree&, std::span<const TreeScopedReference>, TreeCheckBudget&,
-    std::span<const SourceBindingPresence> = {});
+    const FunctionTree&, std::span<const TreeScopedReference>, std::span<const SourceBindingPresence> = {});
 [[nodiscard]] std::vector<std::uint8_t> ResolveTreeNames(
-    const FunctionTree&, std::span<const TreeScopedName>, TreeCheckBudget&,
-    std::span<const SourceBindingPresence> = {});
+    const FunctionTree&, std::span<const TreeScopedName>, std::span<const SourceBindingPresence> = {});
 
 // Canonical origin arenas own contiguous part ranges, referencing only earlier
 // origins. Sharing uses origin IDs, never overlapping part-list storage.
-void CheckTreeOrigins(const FunctionTree& tree, TreeCheckBudget& budget);
+void CheckTreeOrigins(const FunctionTree& tree);
 inline bool SameLiteral(const TreeLiteral& syntax, const analysis::ValueOperand& value) {
   return std::visit([&](const auto& literal) {
     using T = std::decay_t<decltype(literal)>;

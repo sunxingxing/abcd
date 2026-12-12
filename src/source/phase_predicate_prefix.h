@@ -11,13 +11,12 @@ namespace abcd::source {
 // When requested, record the original operand use entering each final root,
 // or the nearest actual invocation argument along the inline path.
 std::vector<analysis::OpId> IndexPhaseInlineRoots(const analysis::ValueProgram&,
-    const EvaluationPlan&, TreeCheckBudget&,
-    std::span<std::optional<analysis::UseId>> root_inputs = {},
+    const EvaluationPlan&, std::span<std::optional<analysis::UseId>> root_inputs = {},
     std::span<std::optional<analysis::UseId>> argument_inputs = {});
 // The arm proof may also own events belonging to a verified native literal.
 // Connect their existing construction owner before resolving inline roots.
 std::vector<analysis::OpId> IndexPhaseInlineRootsWithLiteralFields(const analysis::ValueProgram&,
-    const EvaluationPlan&, TreeCheckBudget&);
+    const EvaluationPlan&);
 // A snapshot's assignment executes at the certified first observation. Its
 // expression dependencies have that test's execution owner, even though the
 // retained value can have other uses.
@@ -54,8 +53,7 @@ struct PhasePredicatePrefixes {
 // identifies its already charged tree, that scope must cover all uses of the
 // returned prefix. Otherwise charge the retained tree to this result.
 PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&,
-    const EvaluationPlan&, std::span<const analysis::OpId> roots, TreeCheckBudget&,
-    std::span<const SelectionRegion> regions = {}, const ReferenceArguments* arguments = nullptr,
+    const EvaluationPlan&, std::span<const analysis::OpId> roots, std::span<const SelectionRegion> regions = {}, const ReferenceArguments* arguments = nullptr,
     PhasePredicateOwnerIndex = PhasePredicateOwnerIndex::kDiscard,
     const analysis::DominatorTree* admitted_dominators = nullptr);
 // Populate the caller's empty discovery column from the same root-use
@@ -63,6 +61,6 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
 // and independent replay use the ordered prefix proof above.
 void IndexPhasePredicateOwners(const analysis::ValueProgram&, const EvaluationPlan&,
     std::span<const analysis::OpId> roots, std::span<std::optional<analysis::OpId>> owners,
-    TreeCheckBudget&, std::span<const SelectionRegion> regions = {});
+    std::span<const SelectionRegion> regions = {});
 }
 #endif

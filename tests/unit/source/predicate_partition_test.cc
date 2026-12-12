@@ -42,8 +42,8 @@ std::string Source(abc::ProfileId profile, unsigned locals, unsigned count, Shap
   abc::CatchHandler handler;handler.offset={handler_pc};handler.length=1;
   body.tries={region};body.handlers={handler};
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(locals, 1, {}));
-  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame));
-  IdfQuota quota{kDefaultSemanticWork}; const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, &frame));
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t v = 0; v < ssa.Values().size(); ++v) {
     const auto& value = ssa.Values()[v]; const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
@@ -52,9 +52,8 @@ std::string Source(abc::ProfileId profile, unsigned locals, unsigned count, Shap
   }
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto lexical = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env));
-  IdfQuota value_quota{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_quota, {}, PendingExceptionValues::kLanguage, lexical.loads, {}, CallResultValues::kLanguage));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, lexical.loads, {}, CallResultValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
@@ -74,7 +73,7 @@ std::string Source(abc::ProfileId profile, unsigned locals, unsigned count, Shap
     for(std::size_t i=0;i<graph.ops.size();++i)if(std::holds_alternative<ValueNamedRead>(graph.ops[i].operation))
       test::Check(evaluation.operations[i].kind==EvaluationKind::kRoot);
   }
-  work=evaluation.work;
+  work=evaluation.operations.size();
   // Deliberately reattach a retained throwing getter to the pure condition.
   // The independent verifier must reject loss of its original exception site.
   if(shape==Shape::kPure||shape==Shape::kOutsideCatch) {

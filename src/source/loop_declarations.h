@@ -33,7 +33,6 @@ struct LoopDeclarations {
 // invalidates analyses once, then applies the complete delta without queries.
 [[nodiscard]] std::variant<LoopDeclarations,TreeStructureError> PlanLoopDeclarations(
     const LoopSyntax&,BindingPlanView,
-    std::span<const std::optional<StmtId>> declarations,
-    analysis::SemanticBudget budget={});
+    std::span<const std::optional<StmtId>> declarations);
 }
 #endif

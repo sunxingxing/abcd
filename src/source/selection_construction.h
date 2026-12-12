@@ -8,9 +8,9 @@ namespace abcd::source {
 // Bind construction-arm dependencies from original control containment in one
 // traversal. Ownership here orders candidate proofs; it does not publish them.
 void BindConstructionPrefixes(const analysis::ValueProgram&, const ControlPlan&,
-    std::span<SelectionRegion>, TreeCheckBudget&);
+    std::span<SelectionRegion>);
 // A sealed selection owns both its direct branch and its same-phi descendants.
 [[nodiscard]] std::vector<std::optional<analysis::ValueId>> IndexOwnedSelectionBranches(
-    const EvaluationPlan&, std::span<const SelectionRegion>, TreeCheckBudget&);
+    const EvaluationPlan&, std::span<const SelectionRegion>);
 }
 #endif

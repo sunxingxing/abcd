@@ -21,7 +21,7 @@ bool Captures(const SemanticOperation& operation) {
 }
 }
 std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
-    const ExceptionFlow& flow, const EnvironmentFlow& environments, SemanticBudget budget,
+    const ExceptionFlow& flow, const EnvironmentFlow& environments,
     std::span<const CapturePreservation> preserved, ClosureWrites writes, SendableStoreScopes sendable) {
   using Error = ExceptionLocalError;
   const auto fail = [](Error kind, abc::CodeOffset pc = {}) { return ExceptionLocalFailure{kind, pc}; };
@@ -34,41 +34,25 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       const auto& e = *environments.renewal;
       if (e.flow.get() != &flow) return fail(Error::kInvalidEnvironment);
       const auto verified =
-          VerifyRenewedEnvironmentFlow(e, environments, budget);
+          VerifyRenewedEnvironmentFlow(e, environments);
       if (!std::holds_alternative<std::uint64_t>(verified))
         return fail(Error::kInvalidEnvironment);
-      const auto work = std::get<std::uint64_t>(verified);
-      if (work > budget.work) return fail(Error::kInvalidEnvironment);
-      budget.work -= work;
     }
     ExceptionLocals result;
     result.writes = writes;
     auto& plan = result.plan;
-    const auto charge = [&](std::uint64_t units = 1) {
-      if (units > budget.work - plan.work_units) throw fail(Error::kResourceLimit);
-      plan.work_units += units;
-    };
-    std::size_t spent = 0;
-    const auto reserve = [&]<class T>(std::vector<T>& storage, std::size_t count) {
-      if (count > (budget.bytes - spent) / sizeof(T)) throw fail(Error::kResourceLimit);
-      storage.reserve(count);
-      if (storage.capacity() > (budget.bytes - spent) / sizeof(T)) throw fail(Error::kResourceLimit);
-      spent += storage.capacity() * sizeof(T);
-    };
     // Validate complete same-flow PC coverage before accepting any exemption.
     // Index effect summaries once for Before/Commit/Catch node queries.
     std::vector<const CapturePreservation*> effects;
     if (!preserved.empty()) {
-      reserve(effects, flow.instructions.size());
+      effects.reserve(flow.instructions.size());
       effects.resize(flow.instructions.size());
       for (std::size_t p = 1; p < preserved.size(); ++p) {
-        charge();
         if (preserved[p - 1].pc >= preserved[p].pc)
           return fail(Error::kInvalidEnvironment, preserved[p].pc);
       }
       std::size_t p = 0;
       for (std::size_t i = 0; i < flow.instructions.size(); ++i) {
-        charge();
         const auto& instruction = flow.instructions[i];
         if (p == preserved.size() || preserved[p].pc > instruction.pc) continue;
         if (preserved[p].pc != instruction.pc || !Captures(instruction.operation))
@@ -78,35 +62,33 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       }
       if (p != preserved.size()) return fail(Error::kInvalidEnvironment, preserved[p].pc);
     }
-    reserve(plan.cells, environments.bindings.size());
+    plan.cells.reserve(environments.bindings.size());
     for (const auto& binding : environments.bindings) {
-      charge();
       if (const auto* owner = std::get_if<EnvironmentId>(&binding.binding.environment))
         plan.cells.push_back({*owner, binding.binding.slot});
     }
-    std::sort(plan.cells.begin(), plan.cells.end(), [&](auto a, auto b) { charge(); return LocalCellKey(a) < LocalCellKey(b); });
+    std::sort(plan.cells.begin(), plan.cells.end(), [&](auto a, auto b) { return LocalCellKey(a) < LocalCellKey(b); });
     plan.cells.erase(std::unique(plan.cells.begin(), plan.cells.end(),
-        [&](auto a, auto b) { charge(); return LocalCellKey(a) == LocalCellKey(b); }), plan.cells.end());
+        [&](auto a, auto b) { return LocalCellKey(a) == LocalCellKey(b); }), plan.cells.end());
     if (plan.cells.empty() && sendable == SendableStoreScopes::kOmit) return result;
     const auto allocation_count = environments.environments.Size();
     std::vector<std::optional<ExceptionNodeId>> allocations, commits;
     std::vector<std::uint8_t> captured;
     std::vector<std::uint8_t> capture_writes;
     std::vector<ExceptionCaptureScope> stores;
-    reserve(allocations, allocation_count);
-    reserve(commits, flow.instructions.size());
-    reserve(captured, allocation_count);
-    reserve(stores, environments.bindings.size());
-    reserve(plan.allocations, allocation_count);
-    reserve(plan.accesses, environments.bindings.size());
-    reserve(plan.stores, environments.bindings.size());
-    reserve(result.loads, environments.bindings.size());
+    allocations.reserve(allocation_count);
+    commits.reserve(flow.instructions.size());
+    captured.reserve(allocation_count);
+    stores.reserve(environments.bindings.size());
+    plan.allocations.reserve(allocation_count);
+    plan.accesses.reserve(environments.bindings.size());
+    plan.stores.reserve(environments.bindings.size());
+    result.loads.reserve(environments.bindings.size());
     allocations.resize(allocation_count);
     commits.resize(flow.instructions.size());
     captured.resize(allocation_count);
     plan.allocations.resize(allocation_count);
     for (const auto& allocation : environments.allocations) {
-      charge();
       if (allocation.environment.value >= allocations.size() ||
           allocation.instruction >= flow.nodes.size()) return fail(Error::kInvalidEnvironment);
       const auto& node = flow.nodes[allocation.instruction];
@@ -116,7 +98,6 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       plan.allocations[allocation.environment.value] = node.instruction;
     }
     for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
-      charge();
       const auto& node = flow.nodes[i];
       if (node.instruction.value >= commits.size() || node.successor_count > node.successors.size())
         return fail(Error::kInvalidEnvironment);
@@ -133,11 +114,11 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
         const auto* effect = effects.empty() ? nullptr : effects[node.instruction.value];
         if (effect && !effect->writes.empty()) {
           if (capture_writes.empty()) {
-            reserve(capture_writes, plan.cells.size());
+            capture_writes.reserve(plan.cells.size());
             capture_writes.resize(plan.cells.size());
           }
           if (!MarkCaptureWrites(environments.environments, *environments.before[i],
-                                 effect->writes, plan.cells, capture_writes, charge))
+                                 effect->writes, plan.cells, capture_writes))
             return fail(Error::kInvalidEnvironment, instruction.pc);
         } else if (!effect) {
           if (const auto* local = std::get_if<EnvironmentId>(&*environments.before[i])) {
@@ -147,7 +128,6 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
         }
       }
       for (std::size_t e = 0; e < node.successor_count; ++e) {
-        charge();
         if (node.successors[e].target.value >= flow.nodes.size())
           return fail(Error::kInvalidEnvironment, instruction.pc);
       }
@@ -155,7 +135,6 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
     // Environment IDs are parent-before-child. One reverse pass propagates
     // possible capture; never walk every ancestor for every creation or cell.
     for (std::size_t i = captured.size(); i > 0; --i) {
-      charge();
       const auto* definition = environments.environments.Find(EnvironmentId{static_cast<std::uint32_t>(i - 1)});
       if (!definition || !allocations[i - 1]) return fail(Error::kInvalidEnvironment);
       if (const auto* parent = std::get_if<EnvironmentId>(&definition->parent)) {
@@ -167,22 +146,17 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       return captured[plan.cells[cell.value].environment.value] ||
           (!capture_writes.empty() && capture_writes[cell.value]);
     };
-    const auto built = BuildExceptionDominators(flow, {}, {budget.bytes - spent});
+    const auto built = BuildExceptionDominators(flow, {});
     const auto* dominance = std::get_if<DominatorTree>(&built);
     if (!dominance) return fail(std::get<DominatorError>(built) == DominatorError::kResourceLimit
         ? Error::kResourceLimit : Error::kInvalidEnvironment);
-    charge(dominance->work.edge_visits);
-    charge(dominance->work.eval_steps);
     // The tree remains live through deferred/capture-index construction.
     // Admit it before allocating either output; a later failure is too late.
-    if (dominance->work.allocated_bytes > budget.bytes - spent)
-      return fail(Error::kResourceLimit);
-    spent += dominance->work.allocated_bytes;
     const auto cell_id = [&](const BoundLexicalSite& binding) {
       const auto owner = std::get<EnvironmentId>(binding.binding.environment);
       const LocalCell key{owner, binding.binding.slot};
       const auto found = std::lower_bound(plan.cells.begin(), plan.cells.end(), key,
-          [&](auto a, auto b) { charge(); return LocalCellKey(a) < LocalCellKey(b); });
+          [&](auto a, auto b) { return LocalCellKey(a) < LocalCellKey(b); });
       if (found == plan.cells.end() || LocalCellKey(*found) != LocalCellKey(key)) throw fail(Error::kInvalidEnvironment);
       return LocalCellId{static_cast<std::uint32_t>(found - plan.cells.begin())};
     };
@@ -195,7 +169,6 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       return access == EnvironmentRenewalRole::kResetRestore || access == EnvironmentRenewalRole::kTransferStore;
     };
     for (const auto& binding : environments.bindings) {
-      charge();
       if (!std::holds_alternative<EnvironmentId>(binding.binding.environment)) continue;
       if (binding.instruction >= flow.nodes.size()) return fail(Error::kInvalidEnvironment);
       const auto& node = flow.nodes[binding.instruction];
@@ -221,14 +194,12 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       }
     }
     std::sort(stores.begin(), stores.end(), [&](auto a, auto b) {
-      charge();
       return std::tie(a.cell.value, a.begin) < std::tie(b.cell.value, b.begin);
     });
     // Per-cell dominance subtrees are nested/disjoint. Keep their union so
     // each load needs one binary search, not a scan of all preceding stores.
     std::size_t retained = 0;
     for (const auto scope : stores) {
-      charge();
       if (retained && stores[retained - 1].cell.value == scope.cell.value &&
           scope.begin <= stores[retained - 1].end)
         stores[retained - 1].end = std::max(stores[retained - 1].end, scope.end);
@@ -236,7 +207,6 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
     }
     stores.resize(retained);
     for (const auto& binding : environments.bindings) {
-      charge();
       if (!std::holds_alternative<EnvironmentId>(binding.binding.environment)) continue;
       const auto& node = flow.nodes[binding.instruction];
       const auto& instruction = flow.instructions[node.instruction.value];
@@ -247,7 +217,7 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       const auto point = dominance->nodes[binding.instruction].begin;
       const auto key = std::tuple(cell.value, point);
       const auto found = std::upper_bound(stores.begin(), stores.end(), key,
-          [&](auto a, const auto& b) { charge(); return a < std::tuple(b.cell.value, b.begin); });
+          [&](auto a, const auto& b) { return a < std::tuple(b.cell.value, b.begin); });
       const bool initialized = point && found != stores.begin() && (found - 1)->cell.value == cell.value &&
           point < (found - 1)->end;
       auto proof = ExceptionLoadProof::kLanguage;
@@ -262,7 +232,6 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       result.loads.push_back({*commits[node.instruction.value], proof});
     }
     std::sort(plan.stores.begin(), plan.stores.end(), [&](auto a, auto b) {
-      charge();
       return std::tie(a.cell.value, a.instruction.value) < std::tie(b.cell.value, b.instruction.value);
     });
     // A deferred capture does not read the cell at creation. Keep the
@@ -272,26 +241,18 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
     // Language writes exclude a later reset to Hole. The source owner must
     // separately prove its lexical declaration scope and TDZ lifetime; no
     // initialized load is added.
-    reserve(result.deferred_initializations, plan.cells.size());
+    result.deferred_initializations.reserve(plan.cells.size());
     const auto retain_guarded = [&](ExceptionCaptureActivation activation) {
       auto& activations = result.guarded_activations;
-      if (activations.size() == activations.capacity()) {
-        const auto old = activations.capacity();
-        if (old > (budget.bytes - spent) / sizeof(activation) / 2)
-          throw fail(Error::kResourceLimit);
-        reserve(activations, old ? 2 * old : 1);
-        spent -= old * sizeof(activation);
-      }
       activations.push_back(activation);
     };
     for (std::size_t i = 0; i < plan.stores.size();) {
-      charge(); const auto first = i++;
-      while (i < plan.stores.size() && plan.stores[i].cell.value == plan.stores[first].cell.value) { charge(); ++i; }
+      const auto first = i++;
+      while (i < plan.stores.size() && plan.stores[i].cell.value == plan.stores[first].cell.value) { ++i; }
       if (writes != ClosureWrites::kLanguage) continue;
       std::optional<std::size_t> chosen;
       bool committed = true;
       for (std::size_t k = first; k < i; ++k) {
-        charge();
         const auto site = plan.stores[k].instruction;
         if (restores(site)) continue;
         if (!commits[site.value]) { committed = false; break; }
@@ -301,7 +262,6 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       if (!committed || !chosen) continue;
       bool dominates_all = true;
       for (std::size_t k = first; k < i && dominates_all; ++k) {
-        charge();
         const auto site = plan.stores[k].instruction;
         if (k != *chosen && !restores(site) &&
             !dominance->Dominates({commits[plan.stores[*chosen].instruction.value]->value},
@@ -323,7 +283,6 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
         // allocation to own every Commit and must not absorb restores.
         bool owns_stores = true;
         for (std::size_t k = first; k < i && owns_stores; ++k) {
-          charge();
           const auto site = plan.stores[k].instruction;
           owns_stores = !restores(site) &&
               dominance->Dominates({a}, {commits[site.value]->value});
@@ -339,20 +298,17 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       // cell-lifetime/AST scope consumer's responsibility, never a hoist permit.
       // The tree is still live: include its result in admission for the
       // retained phase-entry index. Move scopes rather than copy their buffer.
-      reserve(result.capture_entries, flow.nodes.size());
+      result.capture_entries.reserve(flow.nodes.size());
       for (const auto& node : dominance->nodes) {
-        charge();
         result.capture_entries.push_back(node.begin);
       }
       if (sendable == SendableStoreScopes::kRetain) {
         std::size_t count = 0;
         for (const auto& instruction : flow.instructions) {
-          charge();
           count += std::holds_alternative<SendableStore>(instruction.operation);
         }
-        reserve(result.sendable_stores, count);
+        result.sendable_stores.reserve(count);
         for (std::size_t i = 0; i < commits.size(); ++i) {
-          charge();
           if (!commits[i] || !std::holds_alternative<SendableStore>(flow.instructions[i].operation))
             continue;
           const auto& scope = dominance->nodes[commits[i]->value];
@@ -362,7 +318,6 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       }
       std::size_t scopes = 0;
       for (const auto scope : stores) {
-        charge();
         if (writes == ClosureWrites::kLanguage || !may_write(scope.cell))
           stores[scopes++] = scope;
       }
@@ -376,9 +331,9 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
 }
 std::variant<std::uint64_t, ExceptionLocalFailure> VerifyExceptionDeferredInitializations(
     const ExceptionFlow& flow, const EnvironmentFlow& environments,
-    const ExceptionLocals& locals, SemanticBudget budget,
+    const ExceptionLocals& locals,
     std::span<const CapturePreservation> preserved, ClosureWrites writes, SendableStoreScopes sendable) {
-  auto rebuilt = ProveExceptionLocals(flow, environments, budget, preserved, writes, sendable);
+  auto rebuilt = ProveExceptionLocals(flow, environments, preserved, writes, sendable);
   if (const auto* failure = std::get_if<ExceptionLocalFailure>(&rebuilt)) return *failure;
   const auto& expected = std::get<ExceptionLocals>(rebuilt);
   const auto invalid = ExceptionLocalFailure{ExceptionLocalError::kInvalidEnvironment, {}};
@@ -388,11 +343,6 @@ std::variant<std::uint64_t, ExceptionLocalFailure> VerifyExceptionDeferredInitia
       locals.plan.allocations.size() != expected.plan.allocations.size() ||
       locals.capture_entries.size() != expected.capture_entries.size() ||
       locals.sendable_stores.size() != expected.sendable_stores.size()) return invalid;
-  auto work = expected.plan.work_units;
-  const auto comparisons = locals.plan.cells.size() + locals.deferred_initializations.size() +
-      locals.plan.allocations.size() + locals.capture_entries.size() + locals.sendable_stores.size() +
-      locals.guarded_activations.size();
-  if (comparisons > budget.work - work) return ExceptionLocalFailure{ExceptionLocalError::kResourceLimit, {}};
   if (locals.plan.allocations != expected.plan.allocations ||
       locals.capture_entries != expected.capture_entries || locals.sendable_stores != expected.sendable_stores ||
       locals.guarded_activations != expected.guarded_activations) return invalid;
@@ -406,6 +356,6 @@ std::variant<std::uint64_t, ExceptionLocalFailure> VerifyExceptionDeferredInitia
     if (std::tie(a.cell.value, a.store.value, a.begin, a.end) !=
         std::tie(b.cell.value, b.store.value, b.begin, b.end)) return invalid;
   }
-  return work + comparisons;
+  return std::uint64_t{};
 }
 }  // namespace abcd::analysis

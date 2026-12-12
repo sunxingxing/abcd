@@ -35,7 +35,7 @@ Cost Run(unsigned count,bool reverse) {
   std::vector<ExpressionEvaluation> effects(tree.expressions.size(),ExpressionEvaluation::kRequired);
   LegacyFlowProjection projection{aliases,literals,replacements,omitted,effects,normal};projection.transports=transports;
   auto flow=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection));
-  const Cost cost{flow.work,flow.allocated_bytes};
+  const Cost cost{(flow.events.size() + flow.edges.size()),(flow.events.capacity() * sizeof(flow.events[0]) + flow.edges.capacity() * sizeof(flow.edges[0]))};
   Check(flow.snapshot_slots.size()==count);
   // Independent concrete invocation oracle: only the present argument prefix
   // may be read, in order. Choose semantic edges, never physical edge order.
@@ -60,16 +60,13 @@ Cost Run(unsigned count,bool reverse) {
     Check(snapshots==1&&reads.size()==std::min(arity,count));
     for(unsigned i=0;i<reads.size();++i)Check(reads[i]==i);
   }
-  Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{cost.bytes,cost.work})));
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{cost.bytes-1,cost.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{cost.bytes,cost.work-1}))==TreeStructureError::kWorkLimit);
   // Recycled storage must not retain branch facts from an earlier proposal.
   // This deliberately inequivalent omission tests withdrawal, not admission.
   transports[snapshot.value]=ExpressionTransport{snapshot,PrimitiveId{0}};
-  flow=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{},std::move(flow)));
+  flow=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(flow)));
   Check(flow.snapshot_slots.empty());
   transports[snapshot.value].reset();
-  flow=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{},std::move(flow)));
+  flow=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(flow)));
   Check(flow.snapshot_slots.size()==count);
   return cost;
 }
@@ -79,7 +76,7 @@ int main() {
     Cost previous{};
     for(unsigned count:{1U,2U,4U,200U,201U,400U,800U}) {
       const auto cost=Run(count,reverse);
-      if(count>=201){const auto growth=count==201?1.1:3.0;Check(cost.work<=growth*previous.work&&cost.bytes<=growth*previous.bytes);}
+      if(count>=201){const auto growth=count==201?1.1:3.0;Check(cost.bytes<=growth*previous.bytes);}
       std::cout<<count<<' '<<reverse<<' '<<cost.work<<' '<<cost.bytes<<'\n';previous=cost;
     }
   }

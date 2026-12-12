@@ -25,16 +25,13 @@ int main(int argc,char** argv){
   Check(entry.has_value());const auto recordId=index.methods[entry->value].owner_offset;const abc::RecordInfo* record=nullptr;for(const auto& r:index.records)if(r.offset==recordId)record=&r;Check(record);
   auto context=Take<RecordModuleContext>(ReadRecordModuleContext(*file,header,index,*record,Take<abc::FilePackaging>(abc::DetectFilePackaging(*file,header,index))));
   auto enclosure=Take<ModuleEnclosure>(ModuleEnclosure::Build(*file,header,context,identity,{recordId.value}));GlobalScope globals;globals.module_enclosure=&enclosure;
-  auto function=Take<FileFunction>(ReadFunctionValues(*file,header,index,*entry,identity,InputCaptureMode::kConditional,{},&context));
+  auto function=Take<FileFunction>(ReadFunctionValues(*file,header,index,*entry,identity,InputCaptureMode::kConditional,&context));
   CreatorClassInput input{*file,header,index,lookup,roles,functions,classes,function,identity,{index.methods[entry->value].offset,{0},{0}}};
   auto plan=Take<CreatorClasses>(DiscoverCreatorClasses(input));Check(plan.tasks.size()==1);
   Take<CreatorClassCost>(PrepareCreatorClasses(input,plan,&globals,{10},RecoveryMode::kCompleteOnly));
   Take<CreatorClassCost>(FinishCreatorClasses(input,plan,&globals,{10},nullptr,RecoveryMode::kCompleteOnly));auto& tree=*plan.tasks[0].tree;
   Check(!tree.sendable_types.empty());Check(!VerifySendableClass(tree,true));
-  const auto proof=Take<SendableTypeCost>(VerifySendableTypes(tree));Check(proof.allocated_bytes>0&&proof.work>0);
-  Check(std::holds_alternative<SendableTypeCost>(VerifySendableTypes(tree,{proof.allocated_bytes,proof.work})));
-  Check(std::get<SendableFailure>(VerifySendableTypes(tree,{proof.allocated_bytes-1,proof.work})).kind==SendableError::kResourceLimit);
-  Check(std::get<SendableFailure>(VerifySendableTypes(tree,{proof.allocated_bytes,proof.work-1})).kind==SendableError::kWorkLimit);
+  const auto proof=Take<SendableTypeCost>(VerifySendableTypes(tree));
   auto original=tree.sendable_types;auto wrong=[&]{Check(std::holds_alternative<SendableFailure>(VerifySendableTypes(tree)));tree.sendable_types=original;};
   ++tree.sendable_types.front().binding.symbol.value;wrong();++tree.sendable_types.front().field;wrong();++tree.sendable_types.front().constructor.value;wrong();++tree.sendable_types.front().assignment.value;wrong();++tree.sendable_types.front().depth;wrong();tree.sendable_types.pop_back();wrong();tree.sendable_types.push_back(original.front());wrong();
   auto& body=const_cast<FunctionTree&>(tree.constructor->Family().members[tree.constructor->Family().root.value].tree);
@@ -51,9 +48,9 @@ int main(int argc,char** argv){
   body.captures.push_back({});Check(VerifySendableClass(tree,true)->kind==SendableError::kCapture);body.captures.pop_back();
   const auto module=context.ForOwner(*file,recordId);analysis::ValueProgram graph;analysis::ValueOp op;op.life=analysis::ValueLife::kLive;
   op.operation=analysis::ValueModuleRead{analysis::ModuleSpace::kExternal,{0},analysis::ModuleLoading::kOrdinary,analysis::ModuleDomain::kSendable};graph.ops.push_back(op);
-  auto resolved=Take<ModuleReads>(ResolveModuleReads(*file,header,module.get(),graph,{},identity.contract));Check(resolved.bindings.size()==1);Check(std::holds_alternative<ImportedModuleBinding>(resolved.bindings[0].target));
-  Check(std::get<ModuleReadError>(std::get<ModuleReadFailure>(ResolveModuleReads(*file,header,module.get(),graph,{},SourceContract::kLanguageSourceV2)).reason)==ModuleReadError::kContract);
-  std::get<analysis::ValueModuleRead>(graph.ops[0].operation).slot={65535};Check(std::get<ModuleReadError>(std::get<ModuleReadFailure>(ResolveModuleReads(*file,header,module.get(),graph,{},identity.contract)).reason)==ModuleReadError::kSlot);
+  auto resolved=Take<ModuleReads>(ResolveModuleReads(*file,header,module.get(),graph,identity.contract));Check(resolved.bindings.size()==1);Check(std::holds_alternative<ImportedModuleBinding>(resolved.bindings[0].target));
+  Check(std::get<ModuleReadError>(std::get<ModuleReadFailure>(ResolveModuleReads(*file,header,module.get(),graph,SourceContract::kLanguageSourceV2)).reason)==ModuleReadError::kContract);
+  std::get<analysis::ValueModuleRead>(graph.ops[0].operation).slot={65535};Check(std::get<ModuleReadError>(std::get<ModuleReadFailure>(ResolveModuleReads(*file,header,module.get(),graph,identity.contract)).reason)==ModuleReadError::kSlot);
   Check(std::get<SharedModuleFailure>(SharedModuleProof::Build(context,*file,recordId,identity.contract)).kind==SharedModuleError::kAttributes);
   Check(std::get<SharedModuleFailure>(SharedModuleProof::Build(context,*file,{recordId.value+1},identity.contract)).kind==SharedModuleError::kOwner);
   if(argc==3){
@@ -83,5 +80,5 @@ int main(int argc,char** argv){
     }
     Check(checked);
   }
-  std::cout<<"types="<<tree.sendable_types.size()<<" budget="<<proof.allocated_bytes<<'/'<<proof.work<<'\n';
+  std::cout<<"types="<<tree.sendable_types.size()<<'\n';
 }

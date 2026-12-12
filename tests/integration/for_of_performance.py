@@ -26,12 +26,16 @@ def export(tool, source, method, output, entities=None):
     profile = rows[0]
     assert profile['method_performance'] == method and not profile['dropped'], profile
     assert profile['samples'], profile
+    assert profile['method_wall_ns'] == sum(row['wall_ns'] for row in profile['samples']
+                                            if row['phase'] == 'method') > 0, profile
+    assert not any({'accounted_peak_bytes', 'retained_bytes', 'charged_work'} & row.keys()
+                   for row in profile['samples']), profile
     assert all(row['wall_ns'] >= row['exclusive_wall_ns'] for row in profile['samples']), profile
     assert all(row['cpu_ns'] is None or row['cpu_ns'] >= row['exclusive_cpu_ns']
                for row in profile['samples']), profile
     manifest = json.loads((output / 'manifest.json').read_text())
     record = next(row for row in manifest['records'] if row['entity'] == profile['record'])
-    return profile, record, json.loads(result.stdout)['peak_rss_bytes']
+    return profile, record, json.loads(result.stdout).get('peak_rss_bytes')
 
 
 def census(profile):
@@ -48,12 +52,9 @@ def summarize(profile, rss):
     phases = {}
     for row in profile['samples']:
         stats = phases.setdefault(row['phase'], Counter())
-        for key in ('wall_ns', 'exclusive_wall_ns', 'cpu_ns', 'exclusive_cpu_ns', 'charged_work'):
-            if row[key] is not None:
+        for key in ('wall_ns', 'exclusive_wall_ns', 'cpu_ns', 'exclusive_cpu_ns'):
+            if row.get(key) is not None:
                 stats[key] += row[key]
-        for key in ('accounted_peak_bytes', 'retained_bytes'):
-            if row[key] is not None:
-                stats[key] = max(stats[key], row[key])
     return {'phases': phases, 'peak_rss_bytes': rss, 'counts': [
         {'phase': key[0], 'identity': json.loads(key[1]), 'verification': key[2], 'count': count}
         for key, count in sorted(census(profile).items())]}
@@ -100,10 +101,11 @@ def compare(baseline, candidate, source, method, out, entities):
                 samples[name].append(summarize(profile, rss))
     medians = {}
     for name, runs in samples.items():
-        observations = {'peak_rss_bytes': [run['peak_rss_bytes'] for run in runs]}
+        observations = {}
+        if all(run['peak_rss_bytes'] is not None for run in runs):
+            observations['peak_rss_bytes'] = [run['peak_rss_bytes'] for run in runs]
         for phase in sorted(set.union(*(set(run['phases']) for run in runs))):
-            for key in ('wall_ns', 'exclusive_wall_ns', 'cpu_ns', 'exclusive_cpu_ns',
-                        'accounted_peak_bytes', 'retained_bytes'):
+            for key in ('wall_ns', 'exclusive_wall_ns', 'cpu_ns', 'exclusive_cpu_ns'):
                 values = [run['phases'].get(phase, {}).get(key) for run in runs]
                 if all(value is not None for value in values):
                     observations[f'{phase}.{key}'] = values

@@ -22,46 +22,40 @@ struct Interval { std::uint32_t begin; std::uint32_t end; };
 struct Visit { CellScopeId scope; bool exit; };
 class Planner {
  public:
-  Planner(const analysis::ValueProgram& graph, const CellPlan& cells, const ControlPlan& control,
-      analysis::SemanticBudget budget, const ExceptionTreeInput* exceptions = nullptr,
+  Planner(const analysis::ValueProgram& graph, const CellPlan& cells, const ControlPlan& control, const ExceptionTreeInput* exceptions = nullptr,
       const ForOfEvaluationPlan* iteration = nullptr, const ForOfEmissionView* view = nullptr)
-      : graph_(graph), cells_(cells), control_(control), initial_(budget), left_(budget),
+      : graph_(graph), cells_(cells), control_(control),
         exceptions_(exceptions), iteration_(iteration), view_(view) {}
-  void Step(std::uint64_t n = 1) { Require(n <= left_.work, Error::kWorkLimit); left_.work -= n; }
-  void Admit(std::size_t n, std::size_t width) { Require(n <= left_.bytes / width, Error::kResourceLimit); left_.bytes -= n * width; }
   template <class T> void Reserve(std::vector<T>& items, std::size_t n) {
-    Admit(n, sizeof(T)); items.reserve(n); Admit(items.capacity() - n, sizeof(T));
+    items.reserve(n);
   }
-  template <class T> void Size(std::vector<T>& items, std::size_t n) { Reserve(items, n); Step(n); items.resize(n); }
+  template <class T> void Size(std::vector<T>& items, std::size_t n) { Reserve(items, n); items.resize(n); }
   CellLifetimes Build(const analysis::ValueEnvironments& environments,
       std::span<const std::optional<analysis::OpId>> deferred = {},
       std::optional<CellScopeEscape>* escape = nullptr) {
     const auto verify_cells = exceptions_ ? VerifyPhasedCellPlan : VerifyCellPlan;
-    const auto checked_cells = verify_cells(graph_, environments, cells_, left_);
+    const auto checked_cells = verify_cells(graph_, environments, cells_);
     if (const auto* error = std::get_if<CellError>(&checked_cells)) {
       if (*error == CellError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == CellError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kCells;
     }
-    Step(std::get<std::uint64_t>(checked_cells));
     if (exceptions_) {
       const auto checked = VerifyExceptionControl(exceptions_->body, graph_, exceptions_->input,
-          exceptions_->regions, exceptions_->control, left_,
+          exceptions_->regions, exceptions_->control,
           exceptions_->for_of ? &exceptions_->for_of->ownership : nullptr);
       if (const auto* error = std::get_if<ExceptionControlError>(&checked)) {
         if (*error == ExceptionControlError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == ExceptionControlError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kControl;
       }
-      Step(std::get<std::uint64_t>(checked));
     } else {
-      const auto checked_control = VerifyControlPlan(graph_, control_, left_);
+      const auto checked_control = VerifyControlPlan(graph_, control_);
       if (const auto* error = std::get_if<ControlError>(&checked_control)) {
         if (*error == ControlError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == ControlError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kControl;
       }
-      Step(std::get<std::uint64_t>(checked_control));
     }
     std::vector<std::optional<IteratorProtocolId>> decisions;
     if (exceptions_ && exceptions_->for_of) {
@@ -69,16 +63,15 @@ class Planner {
       // Recompute identity, ownership, ports and the emission projection from
       // immutable original inputs. The builder's consumed flags are no proof.
       const auto checked = VerifyForOfEmissionView(graph_, *exceptions_->for_of,
-          *iteration_, *view_, left_);
+          *iteration_, *view_);
       if (const auto* error = std::get_if<ForOfIterationFailure>(&checked)) {
         if (error->kind == ForOfIterationError::kResourceLimit) throw Error::kResourceLimit;
         if (error->kind == ForOfIterationError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kControl;
       }
-      Step(std::get<std::uint64_t>(checked));
       Size(decisions, control_.nodes.size());
       for (std::uint32_t i = 0; i < view_->loops.size(); ++i) {
-        Step(); const auto at = view_->loops[i].decision.value;
+        const auto at = view_->loops[i].decision.value;
         Require(at < decisions.size() && !decisions[at], Error::kControl);
         decisions[at] = view_->loops[i].protocol;
       }
@@ -86,23 +79,21 @@ class Planner {
     constexpr std::size_t kArms = 2;
     Require(control_.nodes.size() <= (std::numeric_limits<std::uint32_t>::max() - 1) / kArms, Error::kResourceLimit);
     const auto capacity = control_.nodes.size() * kArms + 1;
-    Admit(1, sizeof(CellLifetimes));
     CellLifetimes result{graph_.revision, graph_.cfg_revision};
     Reserve(result.scopes, capacity); Size(result.blocks, graph_.blocks.size());
     Size(result.cells, cells_.cells.size());
     std::vector<Task> tasks; Reserve(tasks, capacity);
     std::vector<std::uint8_t> seen; Size(seen, control_.nodes.size());
     if (exceptions_) for (const auto inactive : exceptions_->control.inactive_controls) {
-      Step();
       Require(inactive.value < seen.size() && !seen[inactive.value], Error::kControl);
       seen[inactive.value] = 1;
     }
     std::vector<std::optional<std::uint32_t>> switch_entries,switch_tests;
     if(control_.switches) {
       Size(switch_entries,graph_.blocks.size());Size(switch_tests,graph_.blocks.size());
-      for(std::uint32_t r=0;r<control_.switches->regions.size();++r){Step();switch_entries[control_.switches->regions[r].entry.value]=r;}
-      for(std::uint32_t c=0;c<control_.switches->clauses.size();++c)if(const auto& t=control_.switches->clauses[c].test){Step();switch_tests[t->block.value]=c;}
-      for(std::uint32_t p=0;p<control_.switches->ports.size();++p){Step();const auto kind=control_.switches->ports[p].kind;
+      for(std::uint32_t r=0;r<control_.switches->regions.size();++r){switch_entries[control_.switches->regions[r].entry.value]=r;}
+      for(std::uint32_t c=0;c<control_.switches->clauses.size();++c)if(const auto& t=control_.switches->clauses[c].test){switch_tests[t->block.value]=c;}
+      for(std::uint32_t p=0;p<control_.switches->ports.size();++p){const auto kind=control_.switches->ports[p].kind;
         if(kind==SwitchPortKind::kMatch||kind==SwitchPortKind::kMiss)seen[graph_.blocks.size()+p]=1;}
     }
     result.scopes.push_back({{}, CellBodyScope{}});
@@ -118,7 +109,7 @@ class Planner {
       tasks.push_back({control, add_scope(parent, origin)});
     };
     while (!tasks.empty()) {
-      Step(); const auto task = tasks.back(); tasks.pop_back();
+      const auto task = tasks.back(); tasks.pop_back();
       if (task.stop == task.control) continue;
       Require(task.control.value < seen.size() && !seen[task.control.value], Error::kControl);
       seen[task.control.value] = 1;
@@ -133,13 +124,13 @@ class Planner {
           tasks.push_back({*follow, task.scope, task.stop});
         }
         auto at=region.entry;
-        while(true){Step();if(at!=region.entry){Require(!seen[at.value],Error::kControl);seen[at.value]=1;}
+        while(true){if(at!=region.entry){Require(!seen[at.value],Error::kControl);seen[at.value]=1;}
           result.blocks[at.value]=at==region.entry?task.scope:scope;
           const auto t=switch_tests[at.value];const auto edge=t?proof.clauses[*t].test->miss:graph_.blocks[at.value].first_edge;
           const auto next=graph_.edges[edge.value].target;
           if(!proof.blocks[next.value]||proof.blocks[next.value]->region!=r||proof.blocks[next.value]->clause)break;at=next;
         }
-        for(std::uint32_t c=region.first_clause;c<region.first_clause+region.clause_count;++c){Step();
+        for(std::uint32_t c=region.first_clause;c<region.first_clause+region.clause_count;++c){
           if (const auto entry = SwitchClauseEntry(proof.clauses[c], graph_.blocks.size()))
             child(scope,CellSwitchCaseScope{region.entry,c},*entry);
         }
@@ -189,14 +180,14 @@ class Planner {
         ControlId predicate = task.control;
         bool selected_taken = node.arms && node.arms->taken.has_value();
         while (decision) {
-          Step(); auto at = decision->evaluate;
+          auto at = decision->evaluate;
           const auto last = decision->predicate.value_or(at);
           if (decision->prefix == DecisionPrefix::kRegion) {
             Require(at != last && tasks.size() < tasks.capacity(), Error::kControl);
             tasks.push_back({at, evaluation_scope, last}); at = last;
           }
           while (true) {
-            Step(); Require(at.value < seen.size() && !seen[at.value], Error::kControl);
+            Require(at.value < seen.size() && !seen[at.value], Error::kControl);
             seen[at.value] = 1;
             const auto& condition = control_.nodes[at.value];
             Require(std::holds_alternative<std::monostate>(condition.synthetic), Error::kControl);
@@ -244,11 +235,10 @@ class Planner {
       // Fresh control verification certifies disconnected provenance-only
       // phases. No reachable declaration/access is skipped.
       for (const auto block : exceptions_->control.inactive_phases) {
-        Step(); inactive[block.value] = 1;
+        inactive[block.value] = 1;
       }
     }
     for (std::size_t i = 0; i < seen.size(); ++i) {
-      Step();
       if (seen[i]) continue;
       Require(exceptions_ && std::holds_alternative<std::monostate>(control_.nodes[i].synthetic), Error::kControl);
       const auto at = control_.nodes[i].block.value;
@@ -269,34 +259,34 @@ class Planner {
     Size(heads, result.scopes.size()); Size(siblings, result.scopes.size());
     Size(intervals, result.scopes.size()); Reserve(pending, result.scopes.size() * kArms);
     for (std::size_t i = 1; i < result.scopes.size(); ++i) {
-      Step(); const auto parent = *result.scopes[i].parent;
+      const auto parent = *result.scopes[i].parent;
       siblings[i] = heads[parent.value]; heads[parent.value] = CellScopeId{static_cast<std::uint32_t>(i)};
     }
     pending.push_back({{0}, false}); std::uint32_t clock = 0;
     while (!pending.empty()) {
-      Step(); const auto visit = pending.back(); pending.pop_back();
+      const auto visit = pending.back(); pending.pop_back();
       if (visit.exit) { intervals[visit.scope.value].end = clock; continue; }
       intervals[visit.scope.value].begin = clock++;
       pending.push_back({visit.scope, true});
       for (auto child = heads[visit.scope.value]; child; child = siblings[child->value]) {
-        Step(); pending.push_back({*child, false});
+        pending.push_back({*child, false});
       }
     }
     for (const auto& access : cells_.accesses) {
-      Step(); Require(result.blocks[graph_.ops[access.operation.value].block.value].has_value(),
+      Require(result.blocks[graph_.ops[access.operation.value].block.value].has_value(),
                       Error::kScopeEscape);
     }
     std::vector<std::uint32_t> loop_depth;
     if (!deferred.empty()) {
       Size(loop_depth, result.scopes.size());
       for (std::size_t i = 0; i < result.scopes.size(); ++i) {
-        Step(); const auto& scope = result.scopes[i];
+        const auto& scope = result.scopes[i];
         loop_depth[i] = (scope.parent ? loop_depth[scope.parent->value] : 0) +
             (std::holds_alternative<CellLoopScope>(scope.origin) || std::holds_alternative<CellIteratorScope>(scope.origin));
       }
     }
     for (std::size_t c = 0; c < cells_.cells.size(); ++c) {
-      Step(); const auto& cell = cells_.cells[c];
+      const auto& cell = cells_.cells[c];
       const auto* allocation = std::get_if<AllocatedCell>(&cell.storage);
       if (!allocation) { result.cells[c] = IncomingLifetime{}; continue; }
       const auto allocation_scope = result.blocks[graph_.ops[allocation->allocation.value].block.value];
@@ -315,7 +305,6 @@ class Planner {
           // environment activation. Crossing a loop would create fresh cells
           // for an old allocation and is never admitted by containment alone.
           if (loop_depth[at->value] != loop_depth[allocation_scope->value]) {
-            Step(1 + std::bit_width(cells_.renewals.size()));
             const auto* binding = FindRenewedCell(cells_, {static_cast<std::uint32_t>(c)});
             const auto* reset = binding ? std::get_if<ResetCellBinding>(&binding->binding) : nullptr;
             Require(reset && reset->initializer == *store, Error::kScopeEscape);
@@ -325,7 +314,7 @@ class Planner {
       }
       result.cells[c] = declared; const auto owner = intervals[declared.value];
       for (std::uint32_t i = 0; i < cell.count; ++i) {
-        Step(); const auto op = cells_.accesses[cell.first + i].operation;
+        const auto op = cells_.accesses[cell.first + i].operation;
         const auto scope = result.blocks[graph_.ops[op.value].block.value];
         Require(scope.has_value(), Error::kScopeEscape);
         const auto use = intervals[scope->value].begin;
@@ -334,7 +323,6 @@ class Planner {
         // be hoisted. Record the layout requirement for one checked retry.
         if (escape && declared == *allocation_scope) {
           for (auto at = std::optional{declared}; at; at = result.scopes[at->value].parent) {
-            Step();
             const auto* loop = std::get_if<CellLoopScope>(&result.scopes[at->value].origin);
             if (!loop) continue;
             const auto interval = intervals[at->value];
@@ -349,7 +337,6 @@ class Planner {
     }
     std::optional<DeferredCaptureScopeEscape> capture_escape;
     if (!deferred.empty()) for (const auto& demand : cells_.demands) {
-      Step(2 * std::numeric_limits<std::uint32_t>::digits + std::bit_width(cells_.cells.size()) + 1);
       const auto cell = FindDemandCell(graph_, environments, cells_, demand);
       Require(cell.has_value(), Error::kCells);
       if (!deferred[cell->value]) continue;
@@ -367,25 +354,19 @@ class Planner {
       auto& captures = capture_escape->captures;
       if (captures.size() == captures.capacity()) {
         const auto previous = captures.capacity();
-        Step(previous);
         Reserve(captures, previous + std::min(previous + 1, cells_.demands.size() - previous));
-        left_.bytes += previous * sizeof(captures.front());
       }
       captures.push_back(graph_.ops[demand.creation.value].block);
     }
     if (capture_escape) {
       auto& captures = capture_escape->captures;
-      std::ranges::sort(captures, [&](auto a, auto b) { Step(); return a < b; });
-      Step(captures.size());
+      std::ranges::sort(captures, [&](auto a, auto b) { return a < b; });
       const auto repeated = std::ranges::unique(captures);
       captures.erase(repeated.begin(), repeated.end());
-      capture_escape->work = initial_.work - left_.work;
       *escape = std::move(*capture_escape);
       throw Error::kScopeEscape;
     }
-    result.allocated_bytes = sizeof(result) + result.scopes.capacity() * sizeof(CellScope) +
-        result.blocks.capacity() * sizeof(decltype(result.blocks)::value_type) + result.cells.capacity() * sizeof(decltype(result.cells)::value_type);
-    result.work = initial_.work - left_.work; return result;
+    return result;
   }
  private:
   void CloseUnit(ControlNodeId unit, const ProtocolCloseUnit& close) {
@@ -400,13 +381,13 @@ class Planner {
     // Only the ordinary continuation has a source scope; never assign one to
     // the implicit close subgraph or turn it into a transparent rethrow.
     for (std::uint32_t p = 0; p < entry.port_count; ++p) {
-      Step(); Require(view_->ports[entry.first_port + p].unit == unit, Error::kControl);
+      Require(view_->ports[entry.first_port + p].unit == unit, Error::kControl);
     }
   }
   const analysis::ValueProgram& graph_;
   const CellPlan& cells_;
   const ControlPlan& control_;
-  analysis::SemanticBudget initial_, left_;
+
   const ExceptionTreeInput* exceptions_;
   const ForOfEvaluationPlan* iteration_;
   const ForOfEmissionView* view_;
@@ -414,21 +395,21 @@ class Planner {
 }  // namespace
 std::variant<CellLifetimes, CellLifetimeError> BuildCellLifetimes(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    const CellPlan& cells, const ControlPlan& control, analysis::SemanticBudget budget,
+    const CellPlan& cells, const ControlPlan& control,
     std::span<const std::optional<analysis::OpId>> deferred) {
-  try { return Planner(graph, cells, control, budget).Build(environments, deferred);
+  try { return Planner(graph, cells, control).Build(environments, deferred);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 std::variant<CellLifetimes, CellLifetimeError> BuildPhasedCellLifetimes(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    const CellPlan& cells, const ExceptionTreeInput& exceptions, analysis::SemanticBudget budget,
+    const CellPlan& cells, const ExceptionTreeInput& exceptions,
     const ForOfEvaluationPlan* iteration, const ForOfEmissionView* view,
     std::span<const std::optional<analysis::OpId>> deferred,
     std::optional<CellScopeEscape>* escape) {
   if (escape) escape->reset();
-  try { return Planner(graph, cells, exceptions.control.skeleton, budget, &exceptions,
+  try { return Planner(graph, cells, exceptions.control.skeleton, &exceptions,
                        iteration, view).Build(environments, deferred, escape);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

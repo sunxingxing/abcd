@@ -60,23 +60,23 @@ std::variant<ConstructedFunction, FunctionTreeFailure> Build(
       })) {
     // Independent pinned expression analysis retains its refusal/partial path.
     const auto method = std::get<analysis::SemanticMethod>(analysis::BuildSemanticMethod(
-        body, identity.profile, frame.registers, {}, {}, &frame));
+        body, identity.profile, frame.registers, {}, &frame));
     const auto proof = std::get<analysis::SemanticProof>(test::NumericProof(body, identity.profile, frame));
     const auto graph = std::get<analysis::ValueProgram>(analysis::ImportNormalValues(body, method, proof, frame));
     const auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
     std::vector<ExpressionConstant> raw_constants(graph.ops.size());
     const auto raw = BuildExpressionForest(graph, plan, frame.parameters, syntax.owner,
-        {raw_constants}, {}, {}, RecoveryMode::kCompleteOnly);
+        {raw_constants}, {}, RecoveryMode::kCompleteOnly);
     test::Check(std::get<ExpressionFailure>(raw).kind == ExpressionError::kUnsupportedOperation);
     const auto partial = BuildExpressionForest(graph, plan, frame.parameters, syntax.owner,
-        {raw_constants}, {}, {}, RecoveryMode::kAllowPartial);
+        {raw_constants}, {}, RecoveryMode::kAllowPartial);
     if (graph.blocks.size() == 1)
       test::Check(std::get<ExpressionForest>(partial).recovery_stop.has_value());
     else
       test::Check(std::get<ExpressionFailure>(partial).kind == ExpressionError::kUnsupportedOperation);
   }
   auto result = BuildFunctionTree(values.graph, control, evaluation,
-      syntax, {constants, 0, 0}, {}, nullptr, recovery);
+      syntax, {constants, 0, 0}, nullptr, recovery);
   if (const auto* built = std::get_if<ConstructedFunction>(&result))
     test::Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(values.graph, control,
         evaluation, built->tree, {constants})));

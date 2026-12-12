@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "abcd/analysis/register_ssa.h"
 
 #include <algorithm>
@@ -11,8 +12,8 @@
 #include "idf_marks.h"
 
 namespace abcd::analysis {
-DominatorResult detail::RegisterFlow::RawDominators(BlockId entry, IdfBudget budget) const {
-  try { return detail::DominatorBuilder(*this, entry, {budget.bytes}).Build(); }
+DominatorResult detail::RegisterFlow::RawDominators(BlockId entry) const {
+  try { return detail::DominatorBuilder(*this, entry).Build(); }
   catch (DominatorError error) { return error; }
   catch (const std::bad_alloc&) { return DominatorError::kResourceLimit; }
 }
@@ -61,7 +62,7 @@ std::optional<IdfError> RegisterSsa::Builder::Place(const RegisterUses& uses,
                                                     const IdfIndex& index) {
   std::pmr::vector<std::uint32_t> rows{&memory};
   std::optional<detail::IdfMarks> workspace;
-  std::size_t sparse_peak = 0;
+  bool promote = false;
   bool allow_workspace = true;
   const auto release_workspace = [&] {
     workspace.reset();
@@ -69,7 +70,6 @@ std::optional<IdfError> RegisterSsa::Builder::Place(const RegisterUses& uses,
     allow_workspace = false;
   };
   for (std::size_t binding = 0; binding < uses.Bindings().size(); ++binding) {
-    Charge();
     const RegisterBindingId id{binding};
     const auto definitions = uses.Definitions(id), upward = uses.UpwardUses(id);
     if (definitions.empty()) continue;
@@ -77,33 +77,25 @@ std::optional<IdfError> RegisterSsa::Builder::Place(const RegisterUses& uses,
     // snapshots without fabricating a read of every binding at every query.
     // It uses the same indexed IDF; no per-binding whole-CFG walk is added.
     if (placement == SsaPlacement::kComplete) {
-      auto placed_result = index.Place(definitions, quota, {}, {memory.Available()});
+      auto placed_result = index.Place(definitions, {});
       if (const auto* error = std::get_if<IdfError>(&placed_result)) return *error;
       const auto& placed = std::get<PhiPlacement>(placed_result);
-      memory.Observe(placed.work.peak_bytes);
-      Retained placed_bytes{memory, placed.AllocatedBytes()};
       for (const auto block : placed.Blocks()) {
-        Charge();
         phis.push_back({block, id, {}});
       }
       continue;
     }
     if (upward.empty()) continue;
-    // Keep sparse queries sparse. Promote only after this SSA has used at
-    // least as much scalar-query scratch as one row per block would require.
-    if (allow_workspace && !workspace && index.count_ <= quota.Remaining() &&
-        index.count_ <= std::min(sparse_peak, memory.Available()) / sizeof(std::uint32_t)) {
+    if (allow_workspace && !workspace && promote) {
       try {
         rows.resize(index.count_);
-        Charge(index.count_);
         workspace.emplace(&memory, rows);
       } catch (const std::bad_alloc&) {
         release_workspace();
       }
     }
     const auto place = [&] {
-      return index.PlacePruned(definitions, upward, quota,
-          {memory.Available()}, workspace ? &*workspace : nullptr);
+      return index.PlacePruned(definitions, upward, workspace ? &*workspace : nullptr);
     };
     auto placed_result = place();
     if (const auto* error = std::get_if<IdfError>(&placed_result);
@@ -114,11 +106,8 @@ std::optional<IdfError> RegisterSsa::Builder::Place(const RegisterUses& uses,
     if (const auto* error = std::get_if<IdfError>(&placed_result))
       return *error;
     const auto& placed = std::get<PhiPlacement>(placed_result);
-    if (!workspace) sparse_peak = std::max(sparse_peak, placed.work.peak_bytes);
-    memory.Observe(placed.work.peak_bytes);
-    Retained placed_bytes{memory, placed.AllocatedBytes()};
+    if (!workspace) promote = placed.marked_blocks > index.count_ / 2;
     for (const auto block : placed.Blocks()) {
-      Charge();
       try {
         phis.push_back({block, id, {}});
       } catch (const std::bad_alloc&) {
@@ -129,7 +118,6 @@ std::optional<IdfError> RegisterSsa::Builder::Place(const RegisterUses& uses,
     }
   }
   std::sort(phis.begin(), phis.end(), [&](const PhiSite& a, const PhiSite& b) {
-    Charge();
     return a.block != b.block ? a.block < b.block
                               : a.binding.value < b.binding.value;
   });
@@ -140,11 +128,8 @@ RegisterSsa RegisterSsa::Builder::Publish() {
   RegisterSsa result;
   const auto copy = [&]<class T>(const std::pmr::vector<T>& source,
                                  std::unique_ptr<T[]>& target) {
-    Charge(source.size());
-    if (source.size() > memory.Available() / sizeof(T)) throw std::bad_alloc{};
     if (!source.empty()) {
       target = std::make_unique<T[]>(source.size());
-      memory.Retain(source.size() * sizeof(T));
       std::copy(source.begin(), source.end(), target.get());
     }
   };
@@ -158,70 +143,57 @@ RegisterSsa RegisterSsa::Builder::Publish() {
   result.read_count_ = reads.size();
   result.write_count_ = writes.size();
   result.input_count_ = inputs.size();
-  result.work = {instructions, quota.Consumed() - initial_units, phis.size(),
-                 memory.Peak()};
+  result.work = {instructions, 0, phis.size(),
+                 {}};
   return result;
 }
 
 std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError,
              SsaError>
 RegisterSsa::Build(const abc::MethodBody& body, const NormalFlow& graph,
-                   std::uint64_t frame_size, IdfQuota& quota,
-                   IdfBudget budget,
+                   std::uint64_t frame_size,
                    std::span<const SemanticInstruction> semantics) {
-  return BuildImpl(&body, detail::RegisterFlow{graph}, frame_size, quota, budget, semantics, {});
+  return BuildImpl(&body, detail::RegisterFlow{graph}, frame_size, semantics, {});
 }
 std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
 RegisterSsa::BuildSites(std::span<const RegisterSite> sites, const NormalFlow& graph,
-                       std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget, SsaPlacement placement) {
-  return BuildImpl(nullptr, detail::RegisterFlow{graph}, frame_size, quota, budget, {}, sites, placement);
+                       std::uint64_t frame_size, SsaPlacement placement) {
+  return BuildImpl(nullptr, detail::RegisterFlow{graph}, frame_size, {}, sites, placement);
 }
 std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
 RegisterSsa::BuildPhases(std::span<const RegisterSite> sites, const ExceptionFlow& graph,
-    std::span<const std::uint32_t> site_offsets, std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget,
+    std::span<const std::uint32_t> site_offsets, std::uint64_t frame_size,
     DominatorTree* dominance) {
-  return BuildImpl(nullptr, detail::RegisterFlow{graph, site_offsets}, frame_size, quota, budget, {}, sites,
+  return BuildImpl(nullptr, detail::RegisterFlow{graph, site_offsets}, frame_size, {}, sites,
       SsaPlacement::kPruned, dominance);
 }
 std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
-RegisterSsa::BuildRawEvents(const RawEventGraph& graph, std::uint64_t frame_size, IdfQuota& quota,
-                            IdfBudget budget) {
-  return BuildImpl(nullptr, detail::RegisterFlow{graph}, frame_size, quota, budget, {}, {});
+RegisterSsa::BuildRawEvents(const RawEventGraph& graph, std::uint64_t frame_size) {
+  return BuildImpl(nullptr, detail::RegisterFlow{graph}, frame_size, {}, {});
 }
 std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
 RegisterSsa::BuildImpl(const abc::MethodBody* body, const detail::RegisterFlow& graph,
-    std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget,
+    std::uint64_t frame_size,
     std::span<const SemanticInstruction> semantics,
     std::span<const RegisterSite> sites, SsaPlacement placement, DominatorTree* dominance) {
   try {
-    Builder builder{body, graph, frame_size, quota, budget, semantics, sites, placement};
-    auto used = RegisterUses::BuildImpl(body, graph, frame_size, quota,
-        {builder.memory.Available()}, semantics, sites);
+    Builder builder{body, graph, frame_size, semantics, sites, placement};
+    auto used = RegisterUses::BuildImpl(body, graph, frame_size, semantics, sites);
     if (const auto* error = std::get_if<RegisterUseFailure>(&used))
       return *error;
     const auto& uses = std::get<RegisterUses>(used);
-    builder.memory.Observe(uses.work.peak_bytes);
-    Builder::Retained uses_bytes{builder.memory, uses.AllocatedBytes()};
     DominatorTree tree;
-    std::optional<Builder::Retained> tree_bytes;
     {
-      builder.Charge(graph.Size());
       auto indexed =
-          IdfIndex::Build(graph, {}, {builder.memory.Available()}, &tree);
+          IdfIndex::Build(graph, {}, &tree);
       if (const auto* error = std::get_if<IdfError>(&indexed)) return *error;
       const auto& index = std::get<IdfIndex>(indexed);
-      builder.memory.Observe(index.PeakBytes());
-      tree_bytes.emplace(builder.memory,
-                         tree.nodes.capacity() * sizeof(DominatorNode));
-      Builder::Retained index_bytes{builder.memory, index.AllocatedBytes()};
       if (const auto error = builder.Place(uses, index)) return *error;
     }
     builder.Rename(uses, tree);
     auto result = builder.Publish();
     if (dominance) *dominance = std::move(tree);
     return result;
-  } catch (const detail::IdfWorkLimit&) {
-    return SsaError::kWorkLimit;
   } catch (const std::bad_alloc&) {
     return SsaError::kResourceLimit;
   } catch (const std::length_error&) {

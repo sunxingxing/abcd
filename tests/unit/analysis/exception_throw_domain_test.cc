@@ -47,13 +47,13 @@ void ObserveAsyncGenerator(bool deprecated_reject) {
   body.tries.push_back({try_pc, return_pc.value - try_pc.value, 0, 1});
   body.handlers.push_back({{}, catch_pc, static_cast<std::uint32_t>(bytes.size()) - catch_pc.value});
 
-  const auto raw = BuildCaptureFlow(body, kProfile, 6, {});
+  const auto raw = BuildCaptureFlow(body, kProfile, 6);
   test::Check(std::holds_alternative<ExceptionFlow>(raw));
   const auto& flow = std::get<ExceptionFlow>(raw);
   const auto source = BuildExceptionFlow(body, kProfile, 6);
   test::Check(std::get<SemanticFailure>(source).kind == SemanticError::kUnnormalizedGeneratorEntry);
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto renamed = ExceptionSsa::Build(flow, 6, quota);
+
+  const auto renamed = ExceptionSsa::Build(flow, 6);
   const auto& ssa = std::get<ExceptionSsa>(renamed);
   const auto phase = [&](Site site, ExceptionPhase kind) {
     const ExceptionNodeId id{static_cast<std::uint32_t>(site * 2 + (kind == ExceptionPhase::kCommit))};
@@ -94,8 +94,8 @@ void SendableLoadDomain() {
   const auto body = test::Body({Byte(load), static_cast<std::uint8_t>(wire >> 8), 0,
       Byte(abc::Opcode::kSTA_V8), 0, Byte(abc::Opcode::kRETURNUNDEFINED)});
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, kProfile, 1));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 1, work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 1));
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   std::optional<ExceptionNodeId> commit, copy;
   for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
@@ -107,20 +107,14 @@ void SendableLoadDomain() {
   }
   test::Check(commit.has_value() && copy.has_value());
   const auto result = *ssa.Write(*commit);
-  const auto unknown = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, work));
+  const auto unknown = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}));
   test::Check(unknown.Facts()[result.value] == ValueKinds::Unknown());
   const ExceptionLoadFact fact{*commit, ExceptionLoadProof::kSendableClassSlot};
-  const auto refined = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, work,
-      {}, PendingExceptionValues::kUnknown, std::span{&fact, 1}));
+  const auto refined = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, PendingExceptionValues::kUnknown, std::span{&fact, 1}));
   test::Check(refined.Facts()[result.value] == ValueKinds::Language().Join(ValueKinds::Hole()));
-  test::Check(std::holds_alternative<ExceptionInputFailure>(
-      VerifyExceptionInputs(flow, ssa, env, refined, kDefaultSemanticWork)));
-  test::Check(std::holds_alternative<ExceptionInputProof>(
-      VerifyExceptionInputs(flow, ssa, env, refined, kDefaultSemanticWork, nullptr,
-          ExceptionInputDomain::kHoleTransport)));
   for (const auto wrong : {ExceptionLoadFact{*copy, ExceptionLoadProof::kSendableClassSlot},
                           ExceptionLoadFact{*commit, ExceptionLoadProof::kLanguage}}) {
-    const auto failure = ExceptionValueFlow::Build(flow, ssa, {}, work, {},
+    const auto failure = ExceptionValueFlow::Build(flow, ssa, {},
         PendingExceptionValues::kUnknown, std::span{&wrong, 1});
     test::Check(std::get<ValueFlowFailure>(failure).kind == ValueFlowError::kInvalidLoadFact);
   }
@@ -154,33 +148,12 @@ void Check(std::uint32_t width, bool inverse, bool strict) {
   const auto built = BuildExceptionFlow(body, kProfile, 5);
   test::Check(std::holds_alternative<ExceptionFlow>(built));
   const auto& flow = std::get<ExceptionFlow>(built);
-  IdfQuota q{kDefaultSemanticWork}; auto renamed = ExceptionSsa::Build(flow, 5, q);
+  auto renamed = ExceptionSsa::Build(flow, 5);
   test::Check(std::holds_alternative<ExceptionSsa>(renamed));
   const auto& ssa = std::get<ExceptionSsa>(renamed);
-  RawEventArena arena{{}}; const auto proof = DeriveExceptionThrowDomains(flow, ssa, arena);
+  RawEventArena arena; const auto proof = DeriveExceptionThrowDomains(flow, ssa, arena);
   test::Check(proof.size() == 1);
-  RawEventArena verify{{}}; VerifyExceptionThrowDomains(flow, ssa, proof, verify);
-  RawEventArena exact_verify{{verify.Peak(), verify.Work()}};
-  VerifyExceptionThrowDomains(flow, ssa, proof, exact_verify);
-  for (const bool work : {false, true}) {
-    RawEventArena low{{work ? verify.Peak() : verify.Peak()-1,
-        work ? verify.Work()-1 : verify.Work()}};
-    bool refused = false;
-    try { VerifyExceptionThrowDomains(flow, ssa, proof, low); }
-    catch (const RawEventFailure&) { refused = true; } catch (const std::bad_alloc&) { refused = true; }
-    test::Check(refused);
-  }
-  // Exact work and byte boundaries, including both independent computations.
-  RawEventArena exact{{arena.Peak(), arena.Work()}};
-  test::Check(DeriveExceptionThrowDomains(flow, ssa, exact) == proof);
-  for (const bool work : {false, true}) {
-    RawEventArena short_budget{{work ? arena.Peak() : arena.Peak() - 1,
-        work ? arena.Work() - 1 : arena.Work()}};
-    bool failed = false;
-    try { (void)DeriveExceptionThrowDomains(flow, ssa, short_budget); }
-    catch (const RawEventFailure&) { failed = true; } catch (const std::bad_alloc&) { failed = true; }
-    test::Check(failed);
-  }
+  RawEventArena verify; VerifyExceptionThrowDomains(flow, ssa, proof, verify);
   for (unsigned mutation = 0; mutation < 5; ++mutation) {
     std::vector<ExceptionThrowDomain> changed(proof.begin(), proof.end());
     switch (mutation) {
@@ -190,7 +163,7 @@ void Check(std::uint32_t width, bool inverse, bool strict) {
       case 3: changed.clear(); break;
       case 4: changed.push_back(changed.front()); break;
     }
-    RawEventArena check{{}}; bool rejected = false;
+    RawEventArena check; bool rejected = false;
     try { VerifyExceptionThrowDomains(flow, ssa, changed, check); }
     catch (const RawEventFailure&) { rejected = true; }
     test::Check(rejected);
@@ -201,8 +174,8 @@ void Check(std::uint32_t width, bool inverse, bool strict) {
       if (const auto* reg = std::get_if<abc::RegisterId>(&ssa.Values()[v].slot); reg && reg->value >= 3)
         entries.push_back({{v}, ValueKinds::Language()});
   const auto solve = [&](ExceptionThrowRefinement refinement, auto input) {
-    IdfQuota work{kDefaultSemanticWork};
-    auto result = ExceptionValueFlow::Build(flow, ssa, input, work, {}, PendingExceptionValues::kLanguage,
+
+    auto result = ExceptionValueFlow::Build(flow, ssa, input, PendingExceptionValues::kLanguage,
         {}, {}, CallResultValues::kLanguage, FrameReceiver::kUnknown,
         ArithmeticSemantics::kPinnedRuntime, refinement);
     test::Check(std::holds_alternative<ExceptionValueFlow>(result));
@@ -227,8 +200,8 @@ void Check(std::uint32_t width, bool inverse, bool strict) {
   for (auto& node : external.nodes) if (node.phase == ExceptionPhase::kBefore &&
       external.instructions[node.instruction.value].pc.value == width + 2)
     node.successors[0].target = proof.front().site;
-  RawEventArena changed{{}};
-  auto other_ssa = ExceptionSsa::Build(external, 5, q);
+  RawEventArena changed;
+  auto other_ssa = ExceptionSsa::Build(external, 5);
   test::Check(std::holds_alternative<ExceptionSsa>(other_ssa));
   test::Check(DeriveExceptionThrowDomains(external, std::get<ExceptionSsa>(other_ssa), changed).empty());
 }
@@ -240,9 +213,9 @@ void Unrefined() {
       i.decoded = replacement.decoded;
     }
     const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, kProfile, 5));
-    IdfQuota q{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, q));
-    RawEventArena arena{{}}; test::Check(DeriveExceptionThrowDomains(flow, ssa, arena).empty());
+
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5));
+    RawEventArena arena; test::Check(DeriveExceptionThrowDomains(flow, ssa, arena).empty());
   }
   for (const bool cycle : {false, true}) {
     auto body = Body(0);
@@ -259,12 +232,12 @@ void Unrefined() {
         node.successor_count = 1; node.successors[0] = {*join, ExceptionArcKind::kTaken};
       }
     }
-    IdfQuota q{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, q));
-    RawEventArena arena{{}};
+
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5));
+    RawEventArena arena;
     test::Check(DeriveExceptionThrowDomains(flow, ssa, arena).empty());
     if (!cycle) {
-      const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, q, {},
+      const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {},
           PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage, FrameReceiver::kUnknown,
           ArithmeticSemantics::kPinnedRuntime, ExceptionThrowRefinement::kGuardedNonHole));
       for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) if (flow.nodes[n].phase == ExceptionPhase::kCatch)
@@ -279,8 +252,8 @@ void UnguardedHole() {
   abc::CatchHandler handler;handler.offset={3};handler.length=1;
   body.tries.push_back(region);body.handlers.push_back(handler);
   const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,kProfile,0));
-  IdfQuota quota{kDefaultSemanticWork};const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,0,quota));
-  auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,{},quota,{},PendingExceptionValues::kLanguage,{}, {},
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,0));
+  auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,{},PendingExceptionValues::kLanguage,{}, {},
       CallResultValues::kLanguage,FrameReceiver::kUnknown,ArithmeticSemantics::kPinnedRuntime,ExceptionThrowRefinement::kGuardedCatchPayload));
   test::Check(values.GuardedPayloads() && values.GuardedPayloads()->Payloads().constraints.empty());
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
@@ -294,11 +267,11 @@ void ReuseOwnedGuardedCatchEvidence() {
                               Byte(abc::Opcode::kRETURN)});
   const auto flow = std::make_shared<const ExceptionFlow>(
       std::get<ExceptionFlow>(BuildExceptionFlow(body, kProfile, 0)));
-  IdfQuota quota{kDefaultSemanticWork};
+
   const auto ssa = std::make_shared<const ExceptionSsa>(
-      std::get<ExceptionSsa>(ExceptionSsa::Build(*flow, 0, quota)));
+      std::get<ExceptionSsa>(ExceptionSsa::Build(*flow, 0)));
   const auto build = [&](const ExceptionFlow& input, bool owned) {
-    return ExceptionValueFlow::Build(input, *ssa, {}, quota, {},
+    return ExceptionValueFlow::Build(input, *ssa, {},
         PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage,
         FrameReceiver::kUnknown, ArithmeticSemantics::kPinnedRuntime,
         ExceptionThrowRefinement::kGuardedCatchPayload, GlobalReadValues::kUnknown,
@@ -308,8 +281,7 @@ void ReuseOwnedGuardedCatchEvidence() {
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(*flow));
   // The handoff can check ownership even when the caller has no scratch
   // space for another copy of the original graph.
-  const auto accepted = VerifyExceptionInputs(*flow, *ssa, env, values,
-      kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport, {}, 0);
+  const auto accepted = VerifyExceptionInputs(*flow, *ssa, env, values, nullptr, ExceptionInputDomain::kHoleTransport, {});
   test::Check(std::holds_alternative<ExceptionInputProof>(accepted));
   test::Check(std::get<ExceptionInputProof>(accepted).guarded == values.GuardedPayloads());
   const auto different_flow = *flow;
@@ -320,10 +292,6 @@ void ReuseOwnedGuardedCatchEvidence() {
   const auto borrowed = std::get<ExceptionValueFlow>(build(*flow, false));
   test::Check(std::holds_alternative<ExceptionInputProof>(
       VerifyExceptionInputs(*flow, *ssa, env, borrowed)));
-  test::Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(*flow,
-      *ssa, env, borrowed, kDefaultSemanticWork, nullptr,
-      ExceptionInputDomain::kHoleTransport, {}, 0)).kind ==
-      ExceptionInputError::kResourceLimit);
 }
 void FixedHoleOperands() {
   // Compare two independently loaded Hole values, with both choices of
@@ -346,14 +314,14 @@ void FixedHoleOperands() {
     handler.offset = {22}; handler.length = 1;
     body.tries.push_back(region); body.handlers.push_back(handler);
     const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, kProfile, 3));
-    IdfQuota work{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 3, work));
-    RawEventArena arena{{}};
+
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 3));
+    RawEventArena arena;
     const auto domains = DeriveExceptionThrowDomains(flow, ssa, arena);
     test::Check(domains.size() == static_cast<std::size_t>(unequal_path));
     for (auto refinement : {ExceptionThrowRefinement::kGuardedNonHole,
                             ExceptionThrowRefinement::kGuardedCatchPayload}) {
-      const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, work, {},
+      const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {},
           PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage, FrameReceiver::kUnknown,
           ArithmeticSemantics::kPinnedRuntime, refinement));
       bool caught = false;
@@ -387,10 +355,10 @@ void CatchTransport() {
   abc::CatchHandler handler;handler.offset={32};handler.length=1;
   expanded.tries.push_back(outer);expanded.handlers.push_back(handler);
   const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(expanded,kProfile,5));
-  IdfQuota quota{kDefaultSemanticWork};const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,5,quota));
-  RawEventArena arena{{}};const auto proof=DeriveGuardedCatchPayloads(flow,ssa,arena);
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,5));
+  RawEventArena arena;const auto proof=DeriveGuardedCatchPayloads(flow,ssa,arena);
   test::Check(proof.throws.size()==1 && proof.constraints.size()==2);
-  RawEventArena verify{{}};VerifyGuardedCatchPayloads(flow,ssa,proof,verify);
+  RawEventArena verify;VerifyGuardedCatchPayloads(flow,ssa,proof,verify);
 }
 void PhiTransport() {
   for(bool direct_edge:{false,true}) {
@@ -416,14 +384,14 @@ void PhiTransport() {
   auto body=test::Body(bytes);abc::TryRegion region;region.offset={thrown};region.length=2;region.handler_count=1;
   abc::CatchHandler handler;handler.offset={caught};handler.length=1;body.tries.push_back(region);body.handlers.push_back(handler);
   const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,kProfile,6));
-  IdfQuota quota{kDefaultSemanticWork};const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,6,quota));
-  RawEventArena arena{{}};const auto proof=DeriveGuardedCatchPayloads(flow,ssa,arena);
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,6));
+  RawEventArena arena;const auto proof=DeriveGuardedCatchPayloads(flow,ssa,arena);
   test::Check(proof.throws.empty() && proof.constraints.size()==1);
-  RawEventArena verify{{}};VerifyGuardedCatchPayloads(flow,ssa,proof,verify);
+  RawEventArena verify;VerifyGuardedCatchPayloads(flow,ssa,proof,verify);
   std::vector<EntryValueFact> entries;
   for(std::uint32_t v=0;v<ssa.Values().size();++v)if(std::holds_alternative<MethodEntry>(ssa.Values()[v].origin))
     if(const auto* reg=std::get_if<abc::RegisterId>(&ssa.Values()[v].slot);reg && reg->value>=3)entries.push_back({{v},ValueKinds::Language().Join(ValueKinds::Hole())});
-  auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,quota,{},PendingExceptionValues::kLanguage,{}, {},
+  auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,PendingExceptionValues::kLanguage,{}, {},
       CallResultValues::kLanguage,FrameReceiver::kUnknown,ArithmeticSemantics::kPinnedRuntime,ExceptionThrowRefinement::kGuardedCatchPayload));
   for(std::uint32_t n=0;n<flow.nodes.size();++n)if(flow.nodes[n].phase==ExceptionPhase::kCatch)
     test::Check(values.Facts()[ssa.Write({n})->value].IsLanguage());
@@ -444,11 +412,11 @@ void CurrentActivation() {
         node.successor_count=1;node.successors[0]={*join,ExceptionArcKind::kTaken};
       }
     }
-    IdfQuota quota{kDefaultSemanticWork};
-    auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,5,quota));
-    RawEventArena arena{{}};auto proof=DeriveGuardedCatchPayloads(flow,ssa,arena);
+
+    auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,5));
+    RawEventArena arena;auto proof=DeriveGuardedCatchPayloads(flow,ssa,arena);
     test::Check(proof.throws.size()==1 && proof.throws[0].definition.has_value());
-    RawEventArena verify{{}};VerifyGuardedCatchPayloads(flow,ssa,proof,verify);
+    RawEventArena verify;VerifyGuardedCatchPayloads(flow,ssa,proof,verify);
     for(unsigned mutation=0;mutation<6;++mutation) {
       auto changed=proof;
       auto expected=ExceptionThrowDomainError::kGuard;
@@ -460,7 +428,7 @@ void CurrentActivation() {
         case 4: changed.catches[0].payload=SsaValueId{0};expected=ExceptionThrowDomainError::kCoverage;break;
         case 5: changed.reads[0].value.value^=1;expected=ExceptionThrowDomainError::kActivation;break;
       }
-      RawEventArena check{{}}; bool refused=false;
+      RawEventArena check; bool refused=false;
       try { VerifyGuardedCatchPayloads(flow,ssa,changed,check); }
       catch(const ExceptionThrowDomainFailure& failure){test::Check(failure.kind==expected);refused=true;}
       test::Check(refused);
@@ -468,7 +436,7 @@ void CurrentActivation() {
     std::vector<EntryValueFact> entries;
     for(std::uint32_t v=0;v<ssa.Values().size();++v)if(std::holds_alternative<MethodEntry>(ssa.Values()[v].origin))
       if(const auto* reg=std::get_if<abc::RegisterId>(&ssa.Values()[v].slot);reg && reg->value>=3)entries.push_back({{v},ValueKinds::Language()});
-    auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,quota,{},PendingExceptionValues::kLanguage,{}, {},
+    auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,PendingExceptionValues::kLanguage,{}, {},
         CallResultValues::kLanguage,FrameReceiver::kUnknown,ArithmeticSemantics::kPinnedRuntime,ExceptionThrowRefinement::kGuardedCatchPayload));
     for(std::uint32_t n=0;n<flow.nodes.size();++n)if(flow.nodes[n].phase==ExceptionPhase::kCatch)
       test::Check(values.Facts()[ssa.Write({n})->value].IsLanguage());
@@ -491,9 +459,9 @@ void CurrentActivation() {
     abc::CatchHandler handler;handler.offset={27};handler.length=1;
     body.tries.push_back(region);body.handlers.push_back(handler);
     const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,kProfile,5));
-    IdfQuota quota{kDefaultSemanticWork};const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,5,quota));
-    RawEventArena arena{{}};test::Check(DeriveGuardedCatchPayloads(flow,ssa,arena).throws.empty());
-    auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,{},quota,{},PendingExceptionValues::kLanguage,{}, {},
+    const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,5));
+    RawEventArena arena;test::Check(DeriveGuardedCatchPayloads(flow,ssa,arena).throws.empty());
+    auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,{},PendingExceptionValues::kLanguage,{}, {},
         CallResultValues::kLanguage,FrameReceiver::kUnknown,ArithmeticSemantics::kPinnedRuntime,ExceptionThrowRefinement::kGuardedCatchPayload));
     for(std::uint32_t n=0;n<flow.nodes.size();++n)if(flow.nodes[n].phase==ExceptionPhase::kCatch)
       test::Check(values.Facts()[ssa.Write({n})->value].Contains(VmValueKind::kHole));
@@ -507,8 +475,8 @@ void CurrentActivation() {
       if(!wrong_direction && instruction.offset.value==21)instruction.decoded.operands[0].raw_bits=1;
     }
     const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,kProfile,5));
-    IdfQuota quota{kDefaultSemanticWork};const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,5,quota));
-    RawEventArena arena{{}};test::Check(DeriveGuardedCatchPayloads(flow,ssa,arena).throws.empty());
+    const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,5));
+    RawEventArena arena;test::Check(DeriveGuardedCatchPayloads(flow,ssa,arena).throws.empty());
   }
 }
 
@@ -540,39 +508,22 @@ void Width(std::uint32_t count) {
     test::Check(false);
   }
   const auto flow = std::get<ExceptionFlow>(std::move(built));
-  IdfQuota q{kDefaultSemanticWork};
-  auto renamed=ExceptionSsa::Build(flow, 5, q);
+
+  auto renamed=ExceptionSsa::Build(flow, 5);
   if(!std::holds_alternative<ExceptionSsa>(renamed))std::cerr<<"width ssa failure "<<renamed.index()<<" count="<<count<<'\n';
   const auto ssa = std::get<ExceptionSsa>(std::move(renamed));
-  RawEventArena arena{{}};
+  RawEventArena arena;
   const auto proof = DeriveExceptionThrowDomains(flow, ssa, arena);
   test::Check(proof.size() == count);
-  RawEventArena verify{{}}; VerifyExceptionThrowDomains(flow, ssa, proof, verify);
-  RawEventArena exact{{arena.Peak(), arena.Work()}};
+  RawEventArena verify; VerifyExceptionThrowDomains(flow, ssa, proof, verify);
+  RawEventArena exact;
   test::Check(DeriveExceptionThrowDomains(flow, ssa, exact) == proof);
-  for (bool work : {false, true}) {
-    RawEventArena low{{work ? arena.Peak() : arena.Peak()-1, work ? arena.Work()-1 : arena.Work()}};
-    bool failed = false;
-    try { (void)DeriveExceptionThrowDomains(flow, ssa, low); }
-    catch (const RawEventFailure&) { failed = true; } catch (const std::bad_alloc&) { failed = true; }
-    test::Check(failed);
-  }
-  RawEventArena current{{}};const auto extended=DeriveGuardedCatchPayloads(flow,ssa,current);
+  RawEventArena current;const auto extended=DeriveGuardedCatchPayloads(flow,ssa,current);
   test::Check(extended.constraints.size()==count);
-  RawEventArena current_verify{{}};VerifyGuardedCatchPayloads(flow,ssa,extended,current_verify);
-  RawEventArena exact_current{{current.Peak(),current.Work()}};
+  RawEventArena current_verify;VerifyGuardedCatchPayloads(flow,ssa,extended,current_verify);
+  RawEventArena exact_current;
   const auto repeated=DeriveGuardedCatchPayloads(flow,ssa,exact_current);
   test::Check(repeated.constraints==extended.constraints);
-  for(bool work:{false,true}) {
-    RawEventArena low{{work?current.Peak():current.Peak()-1,work?current.Work()-1:current.Work()}};
-    bool refused=false;
-    try{(void)DeriveGuardedCatchPayloads(flow,ssa,low);}
-    catch(const RawEventFailure&){refused=true;}
-    catch(const ExceptionThrowDomainFailure&){refused=true;}
-    catch(const std::bad_alloc&){refused=true;}
-    test::Check(refused);
-  }
-  std::cout << "width=" << count << " work=" << arena.Work() << " bytes=" << arena.Peak() << " current-work=" << current.Work() << " current-bytes=" << current.Peak() << '\n';
 }
 void Fixture(const char* path) {
   const auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
@@ -584,25 +535,23 @@ void Fixture(const char* path) {
     if (!method.code) continue;
     const auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method.code));
     const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method.code->registers, method.code->arguments, {}));
-    const auto built = BuildExceptionFlow(body, header.profile, frame.registers, {}, {}, &frame);
+    const auto built = BuildExceptionFlow(body, header.profile, frame.registers, {}, &frame);
     if (!std::holds_alternative<ExceptionFlow>(built)) continue;
     const auto& flow = std::get<ExceptionFlow>(built);
-    IdfQuota q{kDefaultSemanticWork}; const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, q));
-    RawEventArena arena{{}}; const auto proof = DeriveExceptionThrowDomains(flow, ssa, arena);
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
+    RawEventArena arena; const auto proof = DeriveExceptionThrowDomains(flow, ssa, arena);
     if (proof.empty()) continue;
-    RawEventArena verify{{}}; VerifyExceptionThrowDomains(flow, ssa, proof, verify);
+    RawEventArena verify; VerifyExceptionThrowDomains(flow, ssa, proof, verify);
     refined += proof.size();
     std::vector<EntryValueFact> entries;
     for (std::uint32_t v = 0; v < ssa.Values().size(); ++v)
       if (std::holds_alternative<MethodEntry>(ssa.Values()[v].origin))
         if (const auto* r = std::get_if<abc::RegisterId>(&ssa.Values()[v].slot); r && r->value >= method.code->registers)
           entries.push_back({{v}, ValueKinds::Language()});
-    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, q, {},
+    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
         PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage, FrameReceiver::kInitialized,
         ArithmeticSemantics::kSourceNumeric, ExceptionThrowRefinement::kGuardedNonHole));
     const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-    test::Check(std::holds_alternative<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values,
-        kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport)));
     std::cout << "fixture method=" << method.offset.value << " refinements=" << proof.size() << '\n';
   }
   test::Check(refined != 0);

@@ -46,8 +46,8 @@ void Run(std::uint32_t count, abc::ProfileId profile,
   body.tries.push_back(region); body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 4, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
     const auto& value = ssa.Values()[i];
@@ -56,13 +56,12 @@ void Run(std::uint32_t count, abc::ProfileId profile,
       entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
   }
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
-  const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {SourceContract::kLanguageSourceV5}));
+  const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {SourceContract::kLanguageSourceV5}));
   const auto binding = BuildPhasedBindingPlan(graph, evaluation, 1);
   if (returned == ReturnedEntry::kCallable) {
     // The observable copy must still return the current callable. The
@@ -95,14 +94,7 @@ void Run(std::uint32_t count, abc::ProfileId profile,
   test::Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(graph, input)));
   const auto checked = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation));
   test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(
-      graph, evaluation, {SemanticBudget{}.bytes, checked})));
-  test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(
-      graph, evaluation, {SemanticBudget{}.bytes, checked - 1})) == EvaluationError::kWorkLimit);
-  test::Check(std::holds_alternative<EvaluationPlan>(BuildPhasedEvaluationPlan(
-      graph, {SemanticBudget{}.bytes, evaluation.work})));
-  test::Check(std::get<EvaluationFailure>(BuildPhasedEvaluationPlan(
-      graph, {SemanticBudget{}.bytes, evaluation.work - 1})) == EvaluationError::kWorkLimit);
-  test::Check(std::get<EvaluationFailure>(BuildPhasedEvaluationPlan(graph, {0})) == EvaluationError::kResourceLimit);
+      graph, evaluation)));
   auto changed = evaluation;
   const auto load = prologue, getter = load + 1;
   test::Check(evaluation.operations[load].kind == EvaluationKind::kAlias);
@@ -133,19 +125,13 @@ void Run(std::uint32_t count, abc::ProfileId profile,
   syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
   syntax.parameters.resize(1); syntax.names = {u"value"};
   std::vector<ExpressionConstant> constants(graph.ops.size()); constants[getter] = NameId{0};
-  // The shared tree builder invokes independent graph checks at several
-  // boundaries. Keep the geometric fixture, with an explicit test-only budget.
-  constexpr std::uint64_t kTreeWork = kDefaultSemanticWork;
-  const SemanticBudget tree_budget{SemanticBudget{}.bytes, kTreeWork};
+
   auto tree = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(
-      graph, context, evaluation, syntax, {constants, 1}, tree_budget)).tree;
+      graph, context, evaluation, syntax, {constants, 1})).tree;
   test::Check(std::get<FunctionAbiError>(BuildFunctionAbi(graph, tree, frame, 1)) == FunctionAbiError::kEntry);
   const auto abi = std::get<ConstructedAbi>(BuildPhasedFunctionAbi(graph, evaluation, tree, frame, 1));
   test::Check(abi.abi.parameters.size() == 1 && abi.abi.length == 1);
-  test::Check(std::holds_alternative<ConstructedAbi>(BuildPhasedFunctionAbi(
-      graph, evaluation, tree, frame, 1, {SemanticBudget{}.bytes, abi.work})));
-  test::Check(std::get<FunctionAbiError>(BuildPhasedFunctionAbi(
-      graph, evaluation, tree, frame, 1, {SemanticBudget{}.bytes, abi.work - 1})) == FunctionAbiError::kWorkLimit);
+  test::Check(abi.work == 0 && abi.allocated_bytes == 0);
   test::Check(std::get<FunctionAbiError>(BuildPhasedFunctionAbi(graph, changed, tree, frame, 1)) ==
       FunctionAbiError::kEvaluation);
   test::Check(tree.operations.size() == graph.ops.size());
@@ -158,7 +144,7 @@ void Run(std::uint32_t count, abc::ProfileId profile,
   }
   // Moving a deleted PC across actual source evaluation is still forbidden.
   ++std::get<BlockBoundary>(tree.anchors.front().position).index;
-  const auto misplaced = VerifyExceptionTreeFlow(graph, context, evaluation, tree, tree_budget);
+  const auto misplaced = VerifyExceptionTreeFlow(graph, context, evaluation, tree);
   test::Check(std::get<TreeFlowError>(misplaced) == TreeFlowError::kSequence);
 }
 }  // namespace

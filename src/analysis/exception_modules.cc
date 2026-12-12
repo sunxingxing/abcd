@@ -1,16 +1,16 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "abcd/analysis/exception_modules.h"
 
 #include <algorithm>
 #include <bit>
 #include <stdexcept>
-#include "idf_scratch.h"
 
 namespace abcd::analysis {
 std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
-    const ExceptionFlow& flow, const ExceptionSsa& ssa, SemanticBudget budget,
+    const ExceptionFlow& flow, const ExceptionSsa& ssa,
     std::span<const LanguageLoadFact> initialized_modules, ModuleReadPolicy module_reads,
     SendableSlotInputs sendable_slots) {
   using Error = ExceptionModuleError;
@@ -21,15 +21,10 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
   enum class Entries : std::uint8_t { kNone, kSingle, kMultiple };
   try {
     ExceptionModules result;
-    const auto charge = [&](std::uint64_t work = 1) {
-      if (work > budget.work - result.work_units) throw Error::kResourceLimit;
-      result.work_units += work;
-    };
     if (flow.nodes.empty() || flow.nodes.size() > UINT32_MAX ||
         flow.instructions.size() > UINT32_MAX) return Error::kInvalidFlow;
     std::optional<InstructionId> previous;
     for (const auto& premise : initialized_modules) {
-      charge();
       const auto id = premise.instruction;
       if (id.value >= flow.instructions.size() || (previous && id <= *previous))
         return Error::kInvalidPremise;
@@ -39,16 +34,14 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
     }
     std::optional<LexicalSlot> prior_slot;
     for (const auto slot : sendable_slots.initialized_slots) {
-      charge();
       if (prior_slot && slot.value <= prior_slot->value) return Error::kInvalidPremise;
       prior_slot = slot;
     }
-    detail::IdfScratch memory{budget.bytes};
+    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
     std::pmr::vector<Sites> sites(flow.instructions.size(), {}, &memory);
     std::pmr::vector<Entries> incoming(flow.nodes.size(), Entries::kNone, &memory);
     std::pmr::vector<std::uint8_t> catch_acc(flow.nodes.size(), 0, &memory);
     for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
-      charge();
       const auto& node = flow.nodes[i];
       if (node.instruction.value >= sites.size() || node.successor_count > node.successors.size())
         return Error::kInvalidFlow;
@@ -66,7 +59,6 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
         case ExceptionPhase::kCatch: break;
       }
       for (std::size_t e = 0; e < node.successor_count; ++e) {
-        charge();
         const auto target = node.successors[e].target.value;
         if (target >= incoming.size()) return Error::kInvalidFlow;
         incoming[target] = incoming[target] == Entries::kNone ? Entries::kSingle : Entries::kMultiple;
@@ -75,7 +67,6 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
     // Index reachable SSA definitions once instead of binary-searching the
     // write table for every candidate module pair.
     for (const auto& value : ssa.Values()) {
-      charge();
       const auto* origin = std::get_if<InstructionValue>(&value.origin);
       if (!origin) continue;
       if (origin->instruction.value >= flow.nodes.size()) return Error::kInvalidFlow;
@@ -85,9 +76,7 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
         catch_acc[origin->instruction.value] = 1;
     }
     const auto reserve = [&]<class T>(std::vector<T>& items) {
-      if (sites.size() > memory.Available() / sizeof(T)) throw Error::kResourceLimit;
       items.reserve(sites.size());
-      memory.Retain(items.capacity() * sizeof(T));
     };
     reserve(result.reads);
     reserve(result.loads);
@@ -100,7 +89,6 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       bool normal = false;
       Exit exit;
       for (std::size_t e = 0; e < node.successor_count; ++e) {
-        charge();
         const auto& arc = node.successors[e];
         switch (arc.kind) {
           case ExceptionArcKind::kNormal:
@@ -122,7 +110,6 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
     };
     std::size_t initialized = 0;
     for (std::size_t i = 0; i < sites.size(); ++i) {
-      charge();
       const auto* load = std::get_if<ModuleLoad>(&flow.instructions[i].operation);
       if (!load) {
         if (!sendable_slots.class_slots && !sendable_slots.initialized_receiver &&
@@ -131,7 +118,6 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
         if (!sendable || sendable->address.depth.value) continue;
         const auto slot = sendable->address.slot;
         const bool receiver = sendable_slots.initialized_receiver == slot;
-        charge(std::bit_width(sendable_slots.initialized_slots.size()));
         const bool initialized_slot = std::ranges::binary_search(
             sendable_slots.initialized_slots, slot.value, {}, &LexicalSlot::value);
         if (!receiver && !initialized_slot &&
@@ -168,7 +154,7 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       const auto copy = [&](std::size_t k) {
         return AccumulatorCopy(std::get_if<ScalarAssignment>(&flow.instructions[k].operation));
       };
-      while (at < sites.size() && copy(at)) { charge(); ++at; }
+      while (at < sites.size() && copy(at)) { ++at; }
       const auto* guard = at < sites.size() ? std::get_if<HoleGuard>(&flow.instructions[at].operation) : nullptr;
       if (!guard && load && module_reads == ModuleReadPolicy::kApproximateExternal && IsEagerExternalValue(*load)) {
         if (!sites[i].before || !sites[i].commit) return Error::kInvalidFlow;
@@ -203,7 +189,6 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       bool chained = true;
       auto last = commit;
       for (auto k = i + 1; chained && k < at; ++k) {
-        charge();
         if (!sites[k].before || !sites[k].commit) return Error::kInvalidFlow;
         const auto& step = flow.nodes[sites[k].before->value];
         chained = falls_to(last, *sites[k].before) && !step.exception && step.successor_count == 1 &&
@@ -215,7 +200,6 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       if (!chained || !falls_to(last, next) || !guard_exit || !sites[i].written) continue;
       const InstructionId read_site{static_cast<std::uint32_t>(i)}, guard_site{static_cast<std::uint32_t>(at)};
       if (guard_exit->handler && at != i + 1) {
-        charge(std::bit_width(sites.size()) + 1);
         if (!ssa.HiddenGuardCopies(read_site, guard_site)) continue;
       }
       if (!load) {
@@ -243,13 +227,9 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       result.loads.push_back({commit, load_exit->handler
           ? ExceptionLoadProof::kCatchGuardedModule : ExceptionLoadProof::kCallerGuardedModule});
     }
-    charge(guarded_slots.size());
     result.guarded_sendable_slots.reserve(guarded_slots.size());
-    memory.Retain(result.guarded_sendable_slots.capacity() * sizeof(GuardedSendableSlot));
     result.guarded_sendable_slots.assign(guarded_slots.begin(), guarded_slots.end());
-    charge(initialized_sendable.size());
     result.initialized_sendable_loads.reserve(initialized_sendable.size());
-    memory.Retain(result.initialized_sendable_loads.capacity() * sizeof(InstructionId));
     result.initialized_sendable_loads.assign(initialized_sendable.begin(), initialized_sendable.end());
     return result;
   } catch (Error error) { return error;

@@ -19,17 +19,7 @@ namespace {
 using Error = FunctionSiteError;
 class SiteScan {
  public:
-  explicit SiteScan(SemanticBudget budget) : remaining_(budget) {}
   [[noreturn]] void Fail(Error error) const { throw FunctionSiteFailure{error, creator_, pc_}; }
-  void Step(std::uint64_t count = 1) {
-    if (count > remaining_.work) Fail(Error::kWorkLimit);
-    remaining_.work -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    if (count > remaining_.bytes / width) Fail(Error::kResourceLimit);
-    remaining_.bytes -= count * width;
-  }
-  void Release(std::size_t bytes) { remaining_.bytes += bytes; }
   template <class T, class... Alternatives> T Take(std::variant<Alternatives...> result) const {
     if (auto* value = std::get_if<T>(&result)) return std::move(*value);
     std::visit([&](const auto& error) {
@@ -54,26 +44,20 @@ class SiteScan {
     };
     if (instructions) {
       for (const auto& site : instructions->Functions()) {
-        creator_ = site.creator; pc_ = site.pc; Step();
+        creator_ = site.creator; pc_ = site.pc;
         publish(site.creator, site.pc, site.action);
       }
     } else {
       for (const auto& method : index.methods) {
-        creator_ = method.offset; pc_.reset(); Step();
+        creator_ = method.offset; pc_.reset();
         if (!method.code) continue;
-        Step(method.code->instruction_bytes);
         const auto failure = abc::VisitMethodInstructions(
-            file, header.profile, *method.code, {remaining_.bytes},
-            [&](const abc::BodyInstruction& instruction, std::size_t scratch,
-                std::size_t& decoder_limit) {
+            file, header.profile, *method.code,
+            [&](const abc::BodyInstruction& instruction) {
               pc_ = instruction.offset;
-              Step();
               const auto lifted = LiftFunctionSiteAction(instruction.decoded);
               if (const auto* action = std::get_if<FunctionSiteAction>(&lifted)) {
-                Admit(scratch, 1);
                 publish(method.offset, instruction.offset, *action);
-                Release(scratch);
-                decoder_limit = remaining_.bytes;
               } else if (std::get<CreationError>(lifted) != CreationError::kUnsupportedOpcode) {
                 Fail(Error::kMalformedCreation);
               }
@@ -94,8 +78,7 @@ class SiteScan {
       if (*error == abc::MetadataError::kFileChanged) throw FunctionSiteFailure{*error, creator_, pc_};
       return false;
     }
-    const auto read = abc::ReadLiteralArrayView(file, header, std::get<abc::PoolReference>(reference).offset,
-                                            {remaining_.bytes});
+    const auto read = abc::ReadLiteralArrayView(file, header, std::get<abc::PoolReference>(reference).offset);
     const auto* view = std::get_if<const abc::LiteralArray*>(&read);
     if (!view) {
       const auto kind = std::get<abc::LiteralFailure>(read).kind;
@@ -105,7 +88,6 @@ class SiteScan {
       return false;
     }
     const auto* literal = *view;
-    Step(literal->entries.size());
     const auto& entries = literal->entries;
     bool complete = true;
     std::uint32_t property = 0;
@@ -135,10 +117,7 @@ class SiteScan {
     }
     return complete;
   }
-  std::size_t Bytes() const { return remaining_.bytes; }
-  std::uint64_t Work() const { return remaining_.work; }
  private:
-  SemanticBudget remaining_;
   std::optional<abc::EntityOffset> creator_;
   std::optional<abc::CodeOffset> pc_;
 };
@@ -197,39 +176,27 @@ bool FunctionCreationSites::HasOpenLiteralTargets(abc::EntityOffset creator) con
 std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::Build(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    SemanticBudget allowance, const CreationSiteInstructions* instructions) {
+    const CreationSiteInstructions* instructions) {
   try {
     if (header.kind != abc::AbcKind::kDynamic || !std::holds_alternative<abc::DynamicLayout>(header.layout))
       return FunctionSiteFailure{abc::MetadataError::kUnsupportedProfile, {}, {}};
     if (file.Size() != header.file_size || file.CheckUnchanged())
       return FunctionSiteFailure{abc::MetadataError::kFileChanged, {}, {}};
     if (instructions && !instructions->Matches(file, header, index)) instructions = nullptr;
-    SiteScan scan(allowance);
-    scan.Admit(1, sizeof(FunctionCreationSites) + sizeof(SiteScan));
+    SiteScan scan;
     std::size_t count = 0;
     scan.Scan(file, header, index, instructions, [&](auto, auto, const auto&, auto, auto, auto, auto) {
-      if (count >= std::numeric_limits<std::uint32_t>::max() ||
-          count >= scan.Bytes() / sizeof(FunctionCreationSite)) scan.Fail(Error::kResourceLimit);
+      if (count >= std::numeric_limits<std::uint32_t>::max()) scan.Fail(Error::kResourceLimit);
       ++count;
     }, [](auto) {});
-    // Count then reserve once: retained occurrence storage is admitted before
-    // the second bounded scan. No growing vector overlaps uncharged bodies.
     FunctionCreationSites result;
-    scan.Admit(count, sizeof(FunctionCreationSite));
     result.sites_.reserve(count);
-    scan.Admit(result.sites_.capacity() - count, sizeof(FunctionCreationSite));
-    // ResolveMethodTarget looks up both caller and target, and resolves one
-    // regional pool entry. Charge every binary-search comparison upper bound.
-    constexpr std::size_t kMethodLookups = 2;
-    const auto lookup_work = std::bit_width(index.regions.size()) +
-        kMethodLookups * std::bit_width(index.methods.size()) + 1;
     scan.Scan(file, header, index, instructions, [&](auto caller, auto pc, const auto& creation,
                                        std::optional<abc::EntityOffset> literal,
                                        std::uint32_t property, abc::LiteralTag tag,
                                        std::optional<abc::PoolIndex> buffer) {
       if (result.sites_.size() >= count)
         throw FunctionSiteFailure{abc::MetadataError::kFileChanged, caller, pc};
-      scan.Step(lookup_work);
       const auto target = scan.Take<abc::MethodTarget>(literal
           ? abc::ResolveLiteralMethodTarget(index, header, lookup, caller, *literal)
           : abc::ResolveMethodTarget(file, header, index, lookup, caller, creation.method));
@@ -242,32 +209,24 @@ std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::
         const auto previous = open.capacity();
         if (previous > std::numeric_limits<std::size_t>::max() / 2) scan.Fail(Error::kResourceLimit);
         const auto capacity = std::max(std::size_t{1}, previous * 2);
-        scan.Admit(capacity, sizeof(abc::EntityOffset));
         open.reserve(capacity);
-        scan.Admit(open.capacity() - capacity, sizeof(abc::EntityOffset));
-        scan.Release(previous * sizeof(abc::EntityOffset));
       }
       open.push_back(creator);
     });
     if (result.sites_.size() != count || file.CheckUnchanged())
       return FunctionSiteFailure{abc::MetadataError::kFileChanged, {}, {}};
     std::sort(result.open_literal_creators_.begin(), result.open_literal_creators_.end(), [&](auto a, auto b) {
-      scan.Step(); return a < b;
+      return a < b;
     });
     std::sort(result.sites_.begin(), result.sites_.end(), [&](const auto& a, const auto& b) {
-      scan.Step();
       return std::tuple{a.target, a.creator, a.pc, a.property} <
              std::tuple{b.target, b.creator, b.pc, b.property};
     });
-    scan.Admit(count, sizeof(FunctionSiteId));
     result.creator_order_.reserve(count);
-    scan.Admit(result.creator_order_.capacity() - count, sizeof(FunctionSiteId));
     for (std::size_t i = 0; i < result.sites_.size(); ++i) {
-      scan.Step();
       result.creator_order_.push_back({static_cast<std::uint32_t>(i)});
     }
     std::sort(result.creator_order_.begin(), result.creator_order_.end(), [&](auto a, auto b) {
-      scan.Step();
       const auto& x = result.sites_[a.value]; const auto& y = result.sites_[b.value];
       return std::tuple{x.creator, x.pc, x.property} < std::tuple{y.creator, y.pc, y.property};
     });
@@ -275,18 +234,12 @@ std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::
     // It does not affect semantic admission or the fallback index route.
     if (instructions) {
       const auto counts = instructions->InstructionCounts();
-      const auto available = scan.Bytes() / sizeof(std::uint32_t);
-      if (!counts.empty() && counts.size() <= available && counts.size() <= scan.Work()) {
+      if (!counts.empty()) {
         try {
-          std::vector<std::uint32_t> exact(counts.begin(), counts.end());
-          if (exact.capacity() <= available) {
-            scan.Step(counts.size());
-            result.instruction_counts_ = std::move(exact);
-          }
+          result.instruction_counts_.assign(counts.begin(), counts.end());
         } catch (const std::bad_alloc&) { }
       }
     }
-    result.work_ = allowance.work - scan.Work();
     return result;
   } catch (const FunctionSiteFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FunctionSiteFailure{Error::kResourceLimit, {}, {}};

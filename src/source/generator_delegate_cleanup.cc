@@ -56,9 +56,9 @@ class CleanupProof {
   CleanupProof(const abc::MethodBody& body, const abc::FrameLayout& frame, const GeneratorNames& names,
       const ExceptionFlow& flow, const ExceptionDispatch& dispatch, const ExceptionSsa& ssa,
       std::span<DelegateModeFact> constants, const DelegateOpenReturns& open, abc::CodeOffset handler,
-      ExternalExceptionPolicy policy, std::size_t bytes)
+      ExternalExceptionPolicy policy)
       : body_(body), frame_(frame), names_(names), flow_(flow), dispatch_(dispatch), ssa_(ssa),
-        constants_(constants), open_(open), handler_(handler), policy_(policy), arena_({bytes}) {}
+        constants_(constants), open_(open), handler_(handler), policy_(policy) {}
 
   DelegateCleanup Prove();
 
@@ -95,7 +95,7 @@ class CleanupProof {
 bool CleanupProof::IsReturnName(abc::PoolIndex name) {
   const auto reference = abc::ResolvePoolReference(names_.file, names_.header, names_.index, names_.method,
       name, abc::PoolEntityKind::kString);
-  const auto result = abc::ReadStringEntity(names_.file, names_.header, Proof(reference).offset, {arena_.Available()});
+  const auto result = abc::ReadStringEntity(names_.file, names_.header, Proof(reference).offset);
   return Proof(result) == u"return";
 }
 
@@ -121,7 +121,6 @@ Corridor CleanupProof::Scan(const DelegateReturnPort& port, const AwaitRegion* a
   queue.push_back(entry);
   visited[entry.value] |= kReached;
   for (std::size_t i = 0; i < queue.size(); ++i) {
-    MethodTiming::Poll();
     const auto id = queue[i];
     const auto& node = flow_.nodes[id.value];
     const auto& instruction = Site(id);
@@ -172,7 +171,7 @@ AwaitRegion CleanupProof::ProveAwait(abc::CodeOffset at) {
   Require(instruction != body_.instructions.end() && instruction->offset == at);
   std::pmr::vector<std::uint8_t> skipped(body_.instructions.size(), 1, arena_.Resource());
   skipped[instruction - body_.instructions.begin()] = 0;
-  const auto found = FindAwaitRegions(body_, names_.header.profile, frame_.registers, arena_.Available(), {}, skipped);
+  const auto found = FindAwaitRegions(body_, names_.header.profile, frame_.registers, {}, skipped);
   const auto& regions = Proof(found);
   Require(regions.size() == 1 && regions.front().instructions &&
       regions.front().state == open_.delegate.origin.state);
@@ -225,19 +224,14 @@ void CleanupProof::ProvePort(const DelegateReturnPort& port, const CloseSites& s
   const auto profile = names_.header.profile;
   const auto registers = frame_.registers;
   if (!inputs_) {
-    inputs_.emplace(body_, profile, registers, flow_, ssa_, CompletionReplay::kCapture, policy_,
-        SemanticBudget{arena_.Available()});
-    arena_.Retain(inputs_->Bytes());
+    inputs_.emplace(body_, profile, registers, flow_, ssa_, CompletionReplay::kCapture, policy_);
   }
   auto query = CloseOutcomeQuery{*corridor.read, *corridor.call, policy_, {}, corridor.await, &sites.awaited};
   const std::array entries{CompletionEntry{port.edge,
       {PendingCompletionKind::kReturn, CompletionEntryPayload{0}, CompletionCaller{}}}};
-  const auto budget = [&] {
-    return CompletionRelationBudget{{arena_.Available()}, std::numeric_limits<std::size_t>::max(), CompletionReplay::kCapture};
-  };
   const auto analyze = [&] {
     return AnalyzeCloseOutcomeRelation(body_, profile, registers, flow_, ssa_, query, entries,
-        corridor.exits, budget(), &*inputs_);
+        corridor.exits, CompletionReplay::kCapture, &*inputs_);
   };
   std::pmr::vector<CompletionEdge> preserving(arena_.Resource());
   std::pmr::vector<CompletionEdge> close_failures(arena_.Resource());
@@ -264,10 +258,9 @@ void CleanupProof::ProvePort(const DelegateReturnPort& port, const CloseSites& s
   // replay still checks each physical edge with its own closed environment.
   std::pmr::set<ExceptionNodeId> checked_tails(arena_.Resource());
   for (const auto exit : preserving) {
-    MethodTiming::Poll();
     if (!checked_tails.insert(Target(exit)).second) continue;
     const auto result = ProveDelegateReturnTail(body_, open_.delegate.begin, open_.delegate.end,
-        open_.delegate.origin.state, frame_, names_, flow_, dispatch_, ssa_, constants_, port, exit, arena_.Available());
+        open_.delegate.origin.state, frame_, names_, flow_, dispatch_, ssa_, constants_, port, exit);
     const auto& tail = Proof(result);
     Require(!completion || (*completion == tail.completion && *settlement == tail.settlement));
     completion = tail.completion;
@@ -282,7 +275,6 @@ void CleanupProof::ProvePort(const DelegateReturnPort& port, const CloseSites& s
   std::optional<AwaitRegion> pending_await;
   if (port.pending_await) {
     for (const auto pc : members) {
-      MethodTiming::Poll();
       const auto at = std::ranges::lower_bound(body_.instructions, pc, {}, &abc::BodyInstruction::offset);
       Require(at != body_.instructions.end() && at->offset == pc);
       const auto lifted = LiftCoroutineInstruction(at->decoded, frame_.registers);
@@ -299,26 +291,9 @@ void CleanupProof::ProvePort(const DelegateReturnPort& port, const CloseSites& s
   query.captured_return = &tail;
   const auto result = analyze();
   const auto& relation = Proof(result);
-  const auto retained = [&] {
-    std::size_t bytes = 0;
-    const auto account = [&]<class T>(const std::vector<T>& items) {
-      if (items.capacity() > (arena_.Available() - bytes) / sizeof(T)) throw Error::kResourceLimit;
-      bytes += items.capacity() * sizeof(T);
-    };
-    account(relation.arrivals);
-    account(relation.leaving);
-    account(relation.comparisons);
-    account(relation.catch_payloads);
-    account(relation.events);
-    account(relation.forwarded);
-    account(relation.return_members);
-    return bytes;
-  }();
   for (const auto& row : relation.leaving) Require(!ClosePriorityMismatch(entries.front().pending, row));
-  auto verification = budget();
-  verification.resources.bytes -= retained;
   (void)Proof(VerifyCloseOutcomeRelation(body_, profile, registers, flow_, ssa_, query, entries, corridor.exits,
-      relation, verification, &*inputs_));
+      relation, CompletionReplay::kCapture, &*inputs_));
   for (const auto& event : relation.events) {
     const auto& site = Site(event.node);
     const auto in_await = std::ranges::find(*sites.awaited.instructions, site.pc) != sites.awaited.instructions->end();
@@ -346,13 +321,12 @@ DelegateCleanup CleanupProof::Prove() {
   const auto& delegate = open_.delegate;
   Require(open_.without_method && open_.completed_method);
   const auto count = delegate.end - delegate.begin;
-  arena_.Retain(count);
   DelegateCleanup result{{}, std::vector<std::uint8_t>(count)};
   for (const auto member : open_.members) result.covered[member - delegate.begin] = 1;
   const auto missing = Describe(*open_.without_method);
   const auto completed = Describe(*open_.completed_method);
   const std::array reads{missing.receivers[0], missing.receivers[1], completed.receivers[0], completed.receivers[1]};
-  const auto acquisitions = ProveIteratorAcquisitions(body_, frame_, flow_, ssa_, reads, arena_.Available());
+  const auto acquisitions = ProveIteratorAcquisitions(body_, frame_, flow_, ssa_, reads);
   const auto acquisition = acquisitions.front();
   Require(acquisition && *acquisition < delegate.origin.create &&
       std::ranges::all_of(acquisitions, [&](const auto& found) { return found == acquisition; }));
@@ -362,7 +336,6 @@ DelegateCleanup CleanupProof::Prove() {
   ProvePort(*open_.completed_method, completed, result.covered, replaced);
   std::ranges::sort(replaced);
   replaced.erase(std::ranges::unique(replaced).begin(), replaced.end());
-  if (replaced.size() > arena_.Available() / sizeof(CompletionEdge)) throw Error::kResourceLimit;
   result.replaced_exceptions.assign(replaced.begin(), replaced.end());
   return result;
 }
@@ -372,9 +345,9 @@ std::variant<DelegateCleanup, FunctionEmitError, abc::MetadataError> ProveDelega
     const abc::MethodBody& body, const abc::FrameLayout& frame, const GeneratorNames& names,
     const ExceptionFlow& flow, const ExceptionDispatch& dispatch, const ExceptionSsa& ssa,
     std::span<DelegateModeFact> constants, const DelegateOpenReturns& open, abc::CodeOffset handler,
-    ExternalExceptionPolicy policy, std::size_t bytes) {
+    ExternalExceptionPolicy policy) {
   try {
-    return CleanupProof(body, frame, names, flow, dispatch, ssa, constants, open, handler, policy, bytes).Prove();
+    return CleanupProof(body, frame, names, flow, dispatch, ssa, constants, open, handler, policy).Prove();
   } catch (Error error) { return error;
   } catch (abc::MetadataError error) { return error;
   } catch (const RawEventFailure& error) {

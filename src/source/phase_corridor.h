@@ -13,7 +13,6 @@ namespace abcd::source {
 struct ExceptionResultStages;
 struct EvaluationShape;
 class PhaseSnapshotReads;
-class TreeCheckBudget;
 // Borrow the checked lexical layout for this immutable phased graph. An
 // operation without a throw port can still anchor an expression in a try.
 class ScopedExceptionLayout {
@@ -30,42 +29,6 @@ class ScopedExceptionLayout {
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_revision_;
   const analysis::ExceptionRegions* layout_;
-};
-class PhaseBudget {
- public:
-  explicit PhaseBudget(analysis::SemanticBudget budget) : initial_(budget), remaining_(budget) {}
-  void Step(std::size_t count = 1);
-  template<class T> void Array(std::vector<T>& values, std::size_t count) {
-    if (count > remaining_.bytes / sizeof(T)) throw EvaluationError::kResourceLimit;
-    Step(count); values.resize(count);
-    if (values.capacity() > remaining_.bytes / sizeof(T)) throw EvaluationError::kResourceLimit;
-    Admit(values.capacity() * sizeof(T));
-  }
-  analysis::SemanticBudget Remaining() const { return remaining_; }
-  void Charge(std::size_t bytes, std::uint64_t work) {
-    if (bytes > remaining_.bytes) throw EvaluationError::kResourceLimit;
-    Step(work); Admit(bytes);
-  }
-  std::size_t ActiveBytes() const { return initial_.bytes - remaining_.bytes; }
-  // Credit storage after its lifetime ends. Preserve the maximum across
-  // sequential proofs because several callers report their admitted peak.
-  void Release(std::size_t bytes) {
-    if (bytes > ActiveBytes()) throw EvaluationError::kInvalidGraph;
-    remaining_.bytes += bytes;
-  }
-  PhaseEvaluationCost Cost() const {
-    return {peak_bytes_, initial_.work - remaining_.work};
-  }
-  // The caller inherits the historical peak and keeps only live storage.
-  void AccountStorage(TreeCheckBudget&) const;
- private:
-  void Admit(std::size_t bytes) {
-    remaining_.bytes -= bytes;
-    const auto active = ActiveBytes();
-    if (active > peak_bytes_) peak_bytes_ = active;
-  }
-  analysis::SemanticBudget initial_, remaining_;
-  std::size_t peak_bytes_ = 0;
 };
 struct PhaseEffectInterval {
   std::size_t count = 0, end = 0;
@@ -86,13 +49,13 @@ enum class PhaseLiteralIntervals : std::uint8_t { kExclude, kInclude };
 // definition proof (including dense facts) and canonical prefix snapshot sort.
 class PhaseCorridors {
  public:
-  PhaseCorridors(const analysis::ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget,
+  PhaseCorridors(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
       PhaseLiteralIntervals literals = PhaseLiteralIntervals::kInclude,
       CheckedReadFusion checked = CheckedReadFusion::kStandalone);
-  PhaseCorridors(const analysis::ValueProgram&, const EvaluationPlan&, PhaseBudget&, std::size_t& effect_extent);
+  PhaseCorridors(const analysis::ValueProgram&, const EvaluationPlan&, std::size_t& effect_extent);
   // Explicit normal-save mode. Dispatch remains exact; only independently
   // proven normal-result slots leave the before-throw prefix obligation.
-  PhaseCorridors(const analysis::ValueProgram&, const EvaluationPlan&, PhaseBudget&,
+  PhaseCorridors(const analysis::ValueProgram&, const EvaluationPlan&,
       const ExceptionResultStages&, analysis::WorkBlockId entry,
       PhaseLiteralIntervals = PhaseLiteralIntervals::kInclude,
       CheckedReadFusion = CheckedReadFusion::kStandalone);
@@ -197,7 +160,7 @@ class PhaseCorridors {
    private:
     std::uint32_t occurrence_ = 0;
   };
-  PhaseCorridors(const analysis::ValueProgram&, const EvaluationPlan&, PhaseBudget&,
+  PhaseCorridors(const analysis::ValueProgram&, const EvaluationPlan&,
       PhaseLiteralIntervals, CheckedReadFusion, std::size_t* effect_extent);
   std::optional<bool> FusionSemantics(analysis::OpId, analysis::OpId, analysis::UseId, bool saved) const;
   bool PureLanguageExpression(analysis::OpId, const EvaluationShape&) const;
@@ -205,7 +168,6 @@ class PhaseCorridors {
   std::uint32_t ThrowBundle(analysis::OpId op) const { return throws_.empty() ? 0 : throws_[op.value]; }
   const analysis::ValueProgram& graph_;
   const EvaluationPlan& plan_;
-  PhaseBudget& budget_;
   CheckedReadFusion checked_;
   std::vector<Position> positions_;
   std::vector<CanonicalUse> uses_;

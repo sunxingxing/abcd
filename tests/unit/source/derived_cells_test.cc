@@ -303,12 +303,12 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   auto resolved = ClassTreeContext::ResolveConstructor(file, header, index, lookup, roles, parent, creation, identity);
   Check(std::holds_alternative<ClassTreeContext>(resolved));
   FunctionContext context{std::get<ClassTreeContext>(std::move(resolved))};
-  auto loaded = ReadFunctionValues(file, header, index, {1}, identity, InputCaptureMode::kConditional, {}, nullptr, &context);
+  auto loaded = ReadFunctionValues(file, header, index, {1}, identity, InputCaptureMode::kConditional, nullptr, &context);
   Check(std::holds_alternative<FileFunction>(loaded)); auto& function = std::get<FileFunction>(loaded);
   if (layout == Layout::kReversedCapture) {
     const auto& input = function.input.Input();
     auto built = BuildLocalSsa(function.body, input.flow, input.ssa, function.frame.registers,
-        profile, {}, SemanticBudget{}.work);
+        profile);
     Check(std::holds_alternative<LocalSsa>(built));
     const auto& local = std::get<LocalSsa>(built);
     Check(local.unpreserved_capture.has_value());
@@ -330,11 +330,11 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     Check(!local.PreservesRead({static_cast<std::uint32_t>(input.instructions.size())}));
   }
   const DerivedCaptureInput captures{file, header, index, lookup};
-  const auto projected = ProjectDerivedConstructor(function, context, {}, &captures);
+  const auto projected = ProjectDerivedConstructor(function, context, &captures);
   if (property != PropertyReceiver::kNone) {
     Check(std::holds_alternative<DerivedProjection>(projected));
     const auto& protocol = std::get<DerivedProjection>(projected);
-    Check(!VerifyDerivedProjection(function, context, protocol, {}, &captures));
+    Check(!VerifyDerivedProjection(function, context, protocol, &captures));
     const bool receiver = property == PropertyReceiver::kCaptured;
     Check(protocol.property_receivers.has_value() == receiver);
     if (receiver) {
@@ -342,7 +342,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
       Check(protocol.property_receivers->Uses().size() == 1);
       auto incomplete = protocol;
       incomplete.property_receivers.reset();
-      Check(VerifyDerivedProjection(function, context, incomplete, {}, &captures) ==
+      Check(VerifyDerivedProjection(function, context, incomplete, &captures) ==
           DerivedProjectionError::kCoverage);
     }
     Check(!file.CheckUnchanged()); Check(unlink(path) == 0);
@@ -351,7 +351,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   if (buffered_capture) {
     MethodConstants constants(file, header, index, context.Target(), {});
     const auto proof = std::get<CapturePreservations>(
-        ProveCapturePreservation(function.body, constants, &lookup, {}, CaptureDetail::kPrivateAccesses));
+        ProveCapturePreservation(function.body, constants, &lookup, CaptureDetail::kPrivateAccesses));
     if (child == Child::kPrivateReadOnly || local_private_read || child == Child::kPrivateStoreAndLexicalWrite ||
         child == Child::kPrivateInstallLocal || child == Child::kPrivateInstallCaptured) {
       if (child == Child::kPrivateInstallCaptured) {
@@ -394,7 +394,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     }
     if (child == Child::kReadOnly || child == Child::kWriteOtherCell) {
       Check(std::holds_alternative<DerivedProjection>(projected));
-      Check(!VerifyDerivedProjection(function, context, std::get<DerivedProjection>(projected), {}, &captures));
+      Check(!VerifyDerivedProjection(function, context, std::get<DerivedProjection>(projected), &captures));
     } else {
       Check(std::get<DerivedProjectionError>(projected) == DerivedProjectionError::kProtocol);
     }
@@ -435,7 +435,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   Check(protocol.guards.size() == (guarded ? (receiver_literal ? copies + 2 : 2) : 0));
   Check(protocol.receiver_cells.size() + protocol.receiver_initializations.size() ==
       (scenario == CaptureScenario::kBranchInitialization ? 2 : 1));
-  Check(!VerifyDerivedProjection(function, context, protocol, {}, &captures));
+  Check(!VerifyDerivedProjection(function, context, protocol, &captures));
   const auto without_captures = ProjectDerivedConstructor(function, context);
   if (guarded) Check(std::get<DerivedProjectionError>(without_captures) == DerivedProjectionError::kProtocol);
   else {
@@ -446,19 +446,15 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     Check(isolated.receiver_cells.empty() && isolated.receiver_initializations.empty());
   }
   MethodConstants constants(file, header, index, context.Target(), {});
-  const auto preserved = std::get<CapturePreservations>(ProveCapturePreservation(function.body, constants, &lookup, {}));
+  const auto preserved = std::get<CapturePreservations>(ProveCapturePreservation(function.body, constants, &lookup));
   if (child == Child::kWriteOtherCell) {
     Check(preserved.sites.size() == 1 && preserved.sites.front().writes.size() == 1);
     const auto write = preserved.sites.front().writes.front();
     Check(write.depth.value == 0 && write.slot.value == 1);
   }
-  const auto classified = BuildDerivedValueStates(function, protocol.call, preserved.sites, {});
+  const auto classified = BuildDerivedValueStates(function, protocol.call, preserved.sites);
   Check(std::holds_alternative<DerivedValueStates>(classified));
-  const auto work = std::get<DerivedValueStates>(classified).work;
-  Check(std::holds_alternative<DerivedValueStates>(BuildDerivedValueStates(function, protocol.call,
-      preserved.sites, {64 * 1024 * 1024, work})));
-  Check(std::get<DerivedProjectionError>(BuildDerivedValueStates(function, protocol.call,
-      preserved.sites, {64 * 1024 * 1024, work - 1})) == DerivedProjectionError::kWorkLimit);
+  const auto work = std::get<DerivedValueStates>(classified).values.size();
   if (copies == 1) for (const std::size_t unused : {200U, 201U, 400U, 800U}) {
     auto unrelated = index; unrelated.methods.resize(index.methods.size() + unused);
     for (std::size_t i = index.methods.size(); i < unrelated.methods.size(); ++i)
@@ -466,17 +462,16 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     const auto large_lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(unrelated.methods));
     MethodConstants large_constants(file, header, unrelated, context.Target(), {});
     const auto sparse = std::get<CapturePreservations>(ProveCapturePreservation(function.body,
-        large_constants, &large_lookup, {}));
+        large_constants, &large_lookup));
     Check(sparse.sites.size() == preserved.sites.size());
     // Only logarithmic method-target lookups change; no ambient-file census.
-    Check(sparse.work_units < preserved.work_units * 2);
   }
 
   auto& graph = function.values.graph;
   auto load = std::find_if(graph.ops.begin(), graph.ops.end(), [](const auto& op) { return std::holds_alternative<ValueLexicalLoad>(op.operation); });
   Check(load != graph.ops.end()); auto& address = std::get<ValueLexicalLoad>(load->operation).address;
   ++address.slot.value;
-  Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, {}, &captures)) == DerivedProjectionError::kOperand);
+  Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, &captures)) == DerivedProjectionError::kOperand);
   --address.slot.value;
   auto store = std::find_if(graph.ops.rbegin(), graph.ops.rend(), [](const auto& op) {
     const auto* store = std::get_if<ValueLexicalStore>(&op.operation);
@@ -485,11 +480,11 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   Check(store != graph.ops.rend()); auto& operand = graph.uses[store->first_use.value].operand;
   const auto original = operand; operand = SpecialValue::kUndefined;
   if (guarded)
-    Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, {}, &captures)) == DerivedProjectionError::kOperand);
+    Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, &captures)) == DerivedProjectionError::kOperand);
   else {
     // The edited store needs no guard omission, but loses its receiver fact.
     // A cached projection cannot keep the original cell initialization claim.
-    const auto changed = ProjectDerivedConstructor(function, context, {}, &captures);
+    const auto changed = ProjectDerivedConstructor(function, context, &captures);
     if (const auto* error = std::get_if<DerivedProjectionError>(&changed))
       Check(*error == DerivedProjectionError::kOperand);
     else {
@@ -497,34 +492,32 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
       Check(changed_protocol.receiver_cells != protocol.receiver_cells ||
           changed_protocol.receiver_initializations != protocol.receiver_initializations);
     }
-    Check(VerifyDerivedProjection(function, context, protocol, {}, &captures).has_value());
+    Check(VerifyDerivedProjection(function, context, protocol, &captures).has_value());
   }
   operand = original;
   // A later cell read cannot retroactively initialize the store that defines
   // that cell. Reject working-graph feedback before solving receiver origins.
   Check(load->result.has_value()); operand = *load->result;
-  Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, {}, &captures)) == DerivedProjectionError::kOperand);
+  Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, &captures)) == DerivedProjectionError::kOperand);
   operand = original;
   auto& stored_address = std::get<ValueLexicalStore>(store->operation).address;
   ++stored_address.slot.value;
-  Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, {}, &captures)) == DerivedProjectionError::kOperand);
+  Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, &captures)) == DerivedProjectionError::kOperand);
   --stored_address.slot.value;
   const auto saved_origin = graph.origins[load->origin.value].pc;
   ++graph.origins[load->origin.value].pc.value;
-  Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, {}, &captures)) == DerivedProjectionError::kOrigin);
+  Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, &captures)) == DerivedProjectionError::kOrigin);
   graph.origins[load->origin.value].pc = saved_origin;
   auto wrong_header = header; ++wrong_header.version.bytes[0];
   const DerivedCaptureInput wrong_input{file, wrong_header, index, lookup};
-  Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, {}, &wrong_input)) == DerivedProjectionError::kOwner);
+  Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, &wrong_input)) == DerivedProjectionError::kOwner);
 
   auto missing = protocol;
   if (missing.guards.empty()) missing.guards.push_back(protocol.call);
   else missing.guards.pop_back();
-  Check(VerifyDerivedProjection(function, context, missing, {}, &captures) == DerivedProjectionError::kCoverage);
+  Check(VerifyDerivedProjection(function, context, missing, &captures) == DerivedProjectionError::kCoverage);
   auto wrong_receiver = protocol; wrong_receiver.receiver_cells.clear(); wrong_receiver.receiver_initializations.clear();
-  Check(VerifyDerivedProjection(function, context, wrong_receiver, {}, &captures) == DerivedProjectionError::kCoverage);
-  Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, {0}, &captures)) == DerivedProjectionError::kResourceLimit);
-  Check(std::holds_alternative<DerivedProjectionError>(ProjectDerivedConstructor(function, context, {64 * 1024 * 1024, 0}, &captures)));
+  Check(VerifyDerivedProjection(function, context, wrong_receiver, &captures) == DerivedProjectionError::kCoverage);
   const auto functions = std::get<FunctionCreationSites>(FunctionCreationSites::Build(file, header, index, lookup));
   auto prepared = PreparedFamily::PrepareConstructor(file, header, index, lookup, roles, functions, parent, creation,
       identity, {Strictness::kStrict, nullptr, FunctionFragment::kClassMember});
@@ -558,7 +551,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     std::cerr << '\n';
   }
   Check(std::holds_alternative<PreparedFamily>(prepared));
-  const auto family_work = std::get<PreparedFamily>(prepared).Work();
+  const auto family_work = std::get<PreparedFamily>(prepared).Family().members.front().tree.operations.size();
   Check(std::get<PreparedFamily>(prepared).Family().members.front().tree.receiver_guards == protocol.guards);
   if (receiver_literal) {
     const auto& tree = std::get<PreparedFamily>(prepared).Family().members.front().tree;

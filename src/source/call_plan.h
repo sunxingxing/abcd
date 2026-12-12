@@ -84,29 +84,27 @@ struct CallArgumentUses {
 // and alias copies are not observations; snapshots/escapes remain observations.
 // Requires fresh evaluation verification, supplied by call/tree verification.
 [[nodiscard]] std::variant<CallArgumentUses, CallPlanError> IndexCallArgumentUses(
-    const analysis::ValueProgram&, const EvaluationPlan&, analysis::SemanticBudget = {});
+    const analysis::ValueProgram&, const EvaluationPlan&);
 // Normal, verified IR only. Member syntax consumes an inlined property read
 // with exactly the same stable receiver value. No .call lookup or staged IIFE.
 // Value calls must print indirect-call syntax even if their identifier is eval.
 [[nodiscard]] std::variant<CallPlan, CallPlanFailure> BuildCallPlan(
-    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
+    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, const ForOfEvaluationInput* iteration = nullptr,
     HostOperationSet host = {}, bool ark_spread = false);
 // Checks supplied binding records, not a regenerated plan. Does not replace
 // final AST operand/receiver and generated-order correspondence checks.
 [[nodiscard]] std::variant<std::uint64_t, CallPlanFailure> VerifyCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    const CallPlan& plan, analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
+    const CallPlan& plan, const ForOfEvaluationInput* iteration = nullptr,
     HostOperationSet host = {}, bool ark_spread = false);
 // Same call/reference checks with verified phased evaluation. In particular,
 // an explicit receiver does not permit a .call lookup or getter re-evaluation.
 [[nodiscard]] std::variant<CallPlan, CallPlanFailure> BuildPhasedCallPlan(
-    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
+    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, const ForOfEvaluationInput* iteration = nullptr,
     HostOperationSet host = {}, bool ark_spread = false);
 [[nodiscard]] std::variant<std::uint64_t, CallPlanFailure> VerifyPhasedCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    const CallPlan& plan, analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
+    const CallPlan& plan, const ForOfEvaluationInput* iteration = nullptr,
     HostOperationSet host = {}, bool ark_spread = false);
 }  // namespace abcd::source
 #endif

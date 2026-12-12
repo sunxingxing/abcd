@@ -74,7 +74,7 @@ LiteralError ReadError(MetadataError error) {
                                        : LiteralError::kTruncated;
 }
 LiteralResult DecodeLiteral(const corpus::AbcFile& file, const Header& header,
-                            EntityOffset offset, LiteralBudget budget) {
+                            EntityOffset offset) {
   const auto fail = [&](LiteralError kind) {
     return LiteralFailure{kind, offset};
   };
@@ -87,12 +87,8 @@ LiteralResult DecodeLiteral(const corpus::AbcFile& file, const Header& header,
   const auto entries = count / kCountUnitsPerEntry;
   if (entries > (header.file_size - cursor.Position()) / kMinimumEntryBytes)
     return fail(LiteralError::kTruncated);
-  if (entries > budget.bytes / sizeof(LiteralEntry))
-    return fail(LiteralError::kResourceLimit);
   LiteralArray array;
   array.entries.reserve(entries);
-  if (array.entries.capacity() > budget.bytes / sizeof(LiteralEntry))
-    return fail(LiteralError::kResourceLimit);
   for (std::uint32_t i = 0; i < entries; ++i) {
     offset.value = cursor.Position();
     const auto tag_result = cursor.U8();
@@ -126,8 +122,7 @@ LiteralResult DecodeLiteral(const corpus::AbcFile& file, const Header& header,
 }  // namespace
 
 std::variant<const LiteralArray*, LiteralFailure> ReadLiteralArrayView(
-    const corpus::AbcFile& file, const Header& header, EntityOffset offset,
-    LiteralBudget budget) {
+    const corpus::AbcFile& file, const Header& header, EntityOffset offset) {
   if (header.kind != AbcKind::kDynamic || !Supported(header.profile) ||
       !std::holds_alternative<DynamicLayout>(header.layout))
     return LiteralFailure{LiteralError::kUnsupportedProfile, offset};
@@ -137,12 +132,10 @@ std::variant<const LiteralArray*, LiteralFailure> ReadLiteralArrayView(
     return LiteralFailure{LiteralError::kReference, offset};
   try {
     const auto cached = file.Constants().Literal(header.profile, offset, [&] {
-      return DecodeLiteral(file, header, offset, budget);
+      return DecodeLiteral(file, header, offset);
     });
     if (const auto* failure = std::get_if<LiteralFailure>(&cached)) return *failure;
     const auto* array = std::get<const LiteralArray*>(cached);
-    if (array->entries.capacity() > budget.bytes / sizeof(LiteralEntry))
-      return LiteralFailure{LiteralError::kResourceLimit, offset};
     return array;
   } catch (const std::bad_alloc&) {
     return LiteralFailure{LiteralError::kResourceLimit, offset};
@@ -150,9 +143,8 @@ std::variant<const LiteralArray*, LiteralFailure> ReadLiteralArrayView(
 }
 
 LiteralResult ReadLiteralArray(const corpus::AbcFile& file,
-                               const Header& header, EntityOffset offset,
-                               LiteralBudget budget) {
-  const auto cached = ReadLiteralArrayView(file, header, offset, budget);
+                               const Header& header, EntityOffset offset) {
+  const auto cached = ReadLiteralArrayView(file, header, offset);
   if (const auto* failure = std::get_if<LiteralFailure>(&cached)) return *failure;
   try {
     return *std::get<const LiteralArray*>(cached);

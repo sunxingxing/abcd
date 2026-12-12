@@ -90,30 +90,15 @@ namespace {
 using namespace analysis;
 using Error = CallPlanError;
 void Require(bool condition, Error error) { if (!condition) throw error; }
-class CallBudget {
- public:
-  explicit CallBudget(SemanticBudget budget) : initial_(budget), remaining_(budget) {}
-  void Step(std::uint64_t count = 1) {
-    Require(count <= remaining_.work, Error::kWorkLimit); remaining_.work -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= remaining_.bytes / width, Error::kResourceLimit); remaining_.bytes -= count * width;
-  }
-  void Evaluation(const ValueProgram& graph, const EvaluationPlan& evaluation, EvaluationFlow flow, const ForOfEvaluationInput* iteration) {
-    const auto checked = flow == EvaluationFlow::kNormal ? VerifyEvaluationPlan(graph, evaluation, remaining_)
-        : VerifyPhasedEvaluationPlan(graph, evaluation, remaining_, iteration);
-    if (const auto* work = std::get_if<std::uint64_t>(&checked)) { Step(*work); return; }
-    const auto error = std::get<EvaluationFailure>(checked);
-    if (error == EvaluationError::kResourceLimit) throw Error::kResourceLimit;
-    if (error == EvaluationError::kWorkLimit) throw Error::kWorkLimit;
-    throw Error::kEvaluation;
-  }
-  SemanticBudget Remaining() const { return remaining_; }
-  std::uint64_t Work() const { return initial_.work - remaining_.work; }
- private:
-  SemanticBudget initial_;
-  SemanticBudget remaining_;
-};
+void CheckEvaluation(const ValueProgram& graph, const EvaluationPlan& evaluation, EvaluationFlow flow, const ForOfEvaluationInput* iteration) {
+  const auto checked = flow == EvaluationFlow::kNormal ? VerifyEvaluationPlan(graph, evaluation)
+      : VerifyPhasedEvaluationPlan(graph, evaluation, iteration);
+  if (const auto* work = std::get_if<std::uint64_t>(&checked)) { return; }
+  const auto error = std::get<EvaluationFailure>(checked);
+  if (error == EvaluationError::kResourceLimit) throw Error::kResourceLimit;
+  if (error == EvaluationError::kWorkLimit) throw Error::kWorkLimit;
+  throw Error::kEvaluation;
+}
 bool SameValue(const ValueOperand& left, const ValueOperand& right) {
   if (left.index() != right.index()) return false;
   return std::visit([&](const auto& value) {
@@ -153,14 +138,12 @@ struct JoinedReferenceInputs {
   std::optional<PhiEquationInputs> indexed;
 };
 std::optional<OpId> JoinedReferenceProperty(const ValueProgram& graph, const EvaluationPlan& evaluation,
-    const ValueOp& call, JoinedReferenceInputs& inputs, CallBudget& budget) {
+    const ValueOp& call, JoinedReferenceInputs& inputs) {
   if (!evaluation.phis || call.use_count < 2) return {};
   const auto& phis = *evaluation.phis;
   const auto copy_input = [&](ValueOperand operand) -> std::optional<ValueOperand> {
     operand = ResolveEvaluationOperand(evaluation, operand);
     while (const auto* id = std::get_if<ValueId>(&operand)) {
-      if (!budget.Remaining().work) return {};
-      budget.Step();
       const auto& value = graph.values[id->value];
       const auto* result = std::get_if<OpResult>(&value.origin);
       if (!result) break;
@@ -212,15 +195,13 @@ std::optional<OpId> JoinedReferenceProperty(const ValueProgram& graph, const Eva
   // total bounded by original uses, without rebuilding predecessors.
   if (inputs.scanned) {
     if (!inputs.indexed) {
-      auto result = IndexPhiEquationInputs(graph, budget.Remaining());
+      auto result = IndexPhiEquationInputs(graph);
       if (const auto* error = std::get_if<ValueSimplifyError>(&result)) {
         if (*error == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
         if (*error == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
         throw Error::kBinding;
       }
       inputs.indexed = std::get<PhiEquationInputs>(std::move(result));
-      budget.Step(inputs.indexed->work);
-      budget.Admit(inputs.indexed->allocated_bytes, 1);
     }
     const auto& index = *inputs.indexed;
     const auto range = [&](ValueId id) {
@@ -231,8 +212,6 @@ std::optional<OpId> JoinedReferenceProperty(const ValueProgram& graph, const Eva
     const auto receivers = range(*receiver);
     if (functions.size() != receivers.size()) return {};
     for (std::size_t i = 0; i < functions.size(); ++i) {
-      if (!budget.Remaining().work) return {};
-      budget.Step();
       const auto& a = functions[i];
       const auto& b = receivers[i];
       if (!a.edge || a.edge != b.edge || !pair(*a.edge, graph.uses[a.use.value].operand,
@@ -242,15 +221,11 @@ std::optional<OpId> JoinedReferenceProperty(const ValueProgram& graph, const Eva
   }
   inputs.scanned = true;
   for (const auto& bundle : phis.bundles) {
-    if (!budget.Remaining().work) return {};
-    budget.Step();
     const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
     if (!edge || graph.edges[edge->value].target != join) continue;
     const ParallelCopy* function = nullptr;
     const ParallelCopy* base = nullptr;
     for (const auto& copy : std::span(phis.copies).subspan(bundle.first, bundle.count)) {
-      if (!budget.Remaining().work) return {};
-      budget.Step();
       if (copy.destination == callee) function = &copy;
       if (copy.destination == receiver) base = &copy;
     }
@@ -262,11 +237,9 @@ std::optional<OpId> JoinedReferenceProperty(const ValueProgram& graph, const Eva
 // property result. Re-forming a member reference at each call would duplicate
 // the getter. The verified alias table identifies the value across copies.
 bool SharedCallee(const ValueProgram& graph, const EvaluationPlan& evaluation,
-    OpId call, ValueId property, CallBudget& budget) {
+    OpId call, ValueId property) {
   const auto callee = ResolveEvaluationValue(evaluation, property);
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    if (!budget.Remaining().work) return false;
-    budget.Step();
     const auto& op = graph.ops[i];
     if (i == call.value || op.life != ValueLife::kLive || !op.use_count ||
         !std::holds_alternative<ValueInvoke>(op.operation)) continue;
@@ -279,13 +252,13 @@ bool SharedCallee(const ValueProgram& graph, const EvaluationPlan& evaluation,
 }
 // `o.m?.(...)`: the member read is a predicate snapshot; besides the call's
 // callee, every live observation is a pure null/undefined comparison.
-bool GuardedSnapshot(const ValueProgram& graph, const EvaluationPlan& evaluation, OpId call, OpId property, CallBudget& budget) {
+bool GuardedSnapshot(const ValueProgram& graph, const EvaluationPlan& evaluation, OpId call, OpId property) {
   const auto& read = graph.ops[property.value];
   if (evaluation.operations[property.value].kind != EvaluationKind::kPredicateSnapshot || !read.result) return false;
   if (evaluation.flow == EvaluationFlow::kPhased) return PhasedGuardedCallee(graph, evaluation, property, call);
   std::size_t callees = 0;
   for (auto at = graph.values[read.result->value].first_use; at; at = graph.uses[at->value].next) {
-    budget.Step(); const auto& use = graph.uses[at->value];
+    const auto& use = graph.uses[at->value];
     if (use.life != ValueLife::kLive) continue;
     const auto* owner = std::get_if<OpId>(&use.owner);
     if (!owner) return false;
@@ -326,20 +299,16 @@ bool GuardedSnapshot(const ValueProgram& graph, const EvaluationPlan& evaluation
   }
   throw failure;
 }
-std::vector<std::size_t> ArrayUses(const ValueProgram& graph, const EvaluationPlan& evaluation,
-    CallBudget& budget) {
+std::vector<std::size_t> ArrayUses(const ValueProgram& graph, const EvaluationPlan& evaluation) {
   bool needed = false;
   for (const auto& op : graph.ops) {
-    budget.Step(); needed |= op.life == ValueLife::kLive &&
+    needed |= op.life == ValueLife::kLive &&
         (std::holds_alternative<ValueConstructApply>(op.operation) ||
          (std::holds_alternative<ValueInvoke>(op.operation) && std::get<ValueInvoke>(op.operation).form == CallArgumentForm::kApplyArray));
   }
   if (!needed) return {};
-  budget.Admit(graph.values.size(), sizeof(std::size_t)); budget.Step(graph.values.size());
   std::vector<std::size_t> counts(graph.values.size());
-  budget.Admit(counts.capacity() - graph.values.size(), sizeof(std::size_t));
   for (const auto& use : graph.uses) {
-    budget.Step();
     if (const auto* owner = std::get_if<OpId>(&use.owner)) {
       const auto kind = evaluation.operations[owner->value].kind;
       if (graph.ops[owner->value].life != ValueLife::kLive || kind == EvaluationKind::kAlias ||
@@ -438,35 +407,30 @@ bool CanHost(const ValueInvoke& invoke, HostOperationSet host) {
   return host.Contains(HostOperation::kCallReceiver) && invoke.receiver == InvokeReceiver::kExplicit &&
       invoke.form == CallArgumentForm::kRegisters;
 }
-void CheckExplicitReceiverOperands(const ValueProgram& graph, const ValueOp& op, const ValueInvoke& invoke, CallBudget& quota) {
+void CheckExplicitReceiverOperands(const ValueProgram& graph, const ValueOp& op, const ValueInvoke& invoke) {
   constexpr std::uint32_t kPrefix = 2;  // Callee followed by the explicit receiver.
   Require(op.use_count >= kPrefix && op.use_count - kPrefix == invoke.arguments &&
       graph.uses[op.first_use.value].role == OperandRole::kCallee &&
       graph.uses[op.first_use.value + 1].role == OperandRole::kReceiver, Error::kBinding);
   for (std::uint32_t i = kPrefix; i < op.use_count; ++i) {
-    quota.Step();
     Require(graph.uses[op.first_use.value + i].role == OperandRole::kArgument, Error::kBinding);
   }
 }
 std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const ValueProgram& graph,
-    const EvaluationPlan& evaluation, const CallPlan& plan, SemanticBudget budget, EvaluationFlow flow,
+    const EvaluationPlan& evaluation, const CallPlan& plan, EvaluationFlow flow,
     const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread,
     std::span<CallBinding> alternatives = {});
 std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, analysis::SemanticBudget budget, EvaluationFlow flow,
+    const EvaluationPlan& evaluation, EvaluationFlow flow,
     const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
   try {
-    CallBudget checked(budget);
-    checked.Evaluation(graph, evaluation, flow, iteration);
-    checked.Admit(1, sizeof(CallPlan));
-    checked.Admit(graph.ops.size(), sizeof(CallBinding)); checked.Step(graph.ops.size());
+    CheckEvaluation(graph, evaluation, flow, iteration);
     CallPlan plan{graph.revision, graph.cfg_revision, {}};
     plan.operations.resize(graph.ops.size());
-    checked.Admit(plan.operations.capacity() - graph.ops.size(), sizeof(CallBinding));
-    const auto array_uses = ArrayUses(graph, evaluation, checked);
+    const auto array_uses = ArrayUses(graph, evaluation);
     JoinedReferenceInputs joined_inputs;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      checked.Step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive || evaluation.operations[i].kind == EvaluationKind::kMemberProjection || evaluation.operations[i].kind == EvaluationKind::kForOfEvent) continue;
       if (std::holds_alternative<ValueConstruct>(op.operation)) {
         plan.operations[i] = ConstructCall{};
@@ -494,7 +458,7 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
       }
       Require(value != nullptr, Error::kCallee);
       if (!result || !Property(graph.ops[result->op.value].operation)) {
-        const auto joined = JoinedReferenceProperty(graph, evaluation, op, joined_inputs, checked);
+        const auto joined = JoinedReferenceProperty(graph, evaluation, op, joined_inputs);
         if (joined && invoke->form == CallArgumentForm::kRegisters) {
           plan.operations[i] = JoinedReceiverCall{*joined};
           continue;
@@ -505,15 +469,12 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
       const UseId receiver{op.first_use.value + 1};
       const OpId call{static_cast<std::uint32_t>(i)};
       plan.operations[i] = MemberCall{result->op, receiver, spread,
-          !MemberReferenceInline(graph, evaluation, call, result->op) && GuardedSnapshot(graph, evaluation, call, result->op, checked)};
+          !MemberReferenceInline(graph, evaluation, call, result->op) && GuardedSnapshot(graph, evaluation, call, result->op)};
     }
     // Independent checking below validates the proposed property/receiver
     // association, including the suppressed raw receiver occurrence.
-    const auto verified = VerifyCalls(graph, evaluation, plan, checked.Remaining(), flow, iteration, host, ark_spread, plan.operations);
+    const auto verified = VerifyCalls(graph, evaluation, plan, flow, iteration, host, ark_spread, plan.operations);
     if (const auto* error = std::get_if<CallPlanFailure>(&verified)) return *error;
-    checked.Step(std::get<std::uint64_t>(verified));
-    plan.allocated_bytes = sizeof(CallPlan) + plan.operations.capacity() * sizeof(CallBinding);
-    plan.work = checked.Work();
     return plan;
   } catch (const CallPlanFailure& failure) { return failure;
   } catch (Error error) { return error;
@@ -522,36 +483,33 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
 }
 
 std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, EvaluationFlow flow,
+    const EvaluationPlan& evaluation, const CallPlan& plan, EvaluationFlow flow,
     const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread, std::span<CallBinding> alternatives) {
   try {
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
     Require(plan.operations.size() == graph.ops.size(), Error::kBinding);
-    CallBudget checked(budget);
-    checked.Evaluation(graph, evaluation, flow, iteration);
-    const auto array_uses = ArrayUses(graph, evaluation, checked);
+    CheckEvaluation(graph, evaluation, flow, iteration);
+    const auto array_uses = ArrayUses(graph, evaluation);
     JoinedReferenceInputs joined_inputs;
     std::optional<ValueIdentities> identities;
     const auto same_identity = [&](const ValueOperand& left, const ValueOperand& right) {
-      checked.Step();
       if (SameValue(left, right)) return true;
       const auto* a = std::get_if<ValueId>(&left);
       const auto* b = std::get_if<ValueId>(&right);
       if (!a || !b) return false;
       if (!identities) {
-        auto analyzed = AnalyzeValueIdentities(graph, checked.Remaining());
+        auto analyzed = AnalyzeValueIdentities(graph);
         if (const auto* error = std::get_if<ValueSimplifyError>(&analyzed)) {
           if (*error == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
           if (*error == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
           throw Error::kReceiver;
         }
         identities = std::get<ValueIdentities>(std::move(analyzed));
-        checked.Admit(identities->allocated_bytes, 1); checked.Step(identities->work);
       }
       return identities->canonical[a->value] == identities->canonical[b->value];
     };
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      checked.Step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       const auto& binding = plan.operations[i];
       const auto* invoke = std::get_if<ValueInvoke>(&op.operation);
       if (op.life != ValueLife::kLive || evaluation.operations[i].kind == EvaluationKind::kMemberProjection || evaluation.operations[i].kind == EvaluationKind::kForOfEvent ||
@@ -577,14 +535,14 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
       const bool may_host = CanHost(*invoke, host);
       if (std::holds_alternative<HostedReceiverCall>(binding)) {
         Require(may_host, Error::kBinding);
-        CheckExplicitReceiverOperands(graph, op, *invoke, checked);
+        CheckExplicitReceiverOperands(graph, op, *invoke);
         continue;
       }
       if (const auto* joined = std::get_if<JoinedReceiverCall>(&binding)) {
         Require(!spread && invoke->form == CallArgumentForm::kRegisters, Error::kBinding);
-        CheckExplicitReceiverOperands(graph, op, *invoke, checked);
+        CheckExplicitReceiverOperands(graph, op, *invoke);
         if (alternatives.empty())
-          Require(JoinedReferenceProperty(graph, evaluation, op, joined_inputs, checked) == joined->property,
+          Require(JoinedReferenceProperty(graph, evaluation, op, joined_inputs) == joined->property,
               Error::kBinding);
         continue;
       }
@@ -600,13 +558,13 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
             CallReferenceError::kNotPropertyResult);
       const bool inline_read = MemberReferenceInline(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property);
       Require(!member->guarded || (!inline_read &&
-          GuardedSnapshot(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property, checked)), Error::kBinding);
+          GuardedSnapshot(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property)), Error::kBinding);
       const bool native_reference = inline_read || member->guarded;
       if (!native_reference) {
         if (!may_host || alternatives.empty()) {
           const OpId call{static_cast<std::uint32_t>(i)};
           ReferenceFailure(graph, evaluation, call, member->property,
-              SharedCallee(graph, evaluation, call, *property.result, checked) ?
+              SharedCallee(graph, evaluation, call, *property.result) ?
                   CallReferenceError::kSharedCallee : CallReferenceError::kNotInline);
         }
       } else {
@@ -621,10 +579,10 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
       }
       // Only plan construction may replace a failed native reference. Its
       // already-verified evaluation and the raw operand order remain the same.
-      CheckExplicitReceiverOperands(graph, op, *invoke, checked);
+      CheckExplicitReceiverOperands(graph, op, *invoke);
       alternatives[i] = HostedReceiverCall{};
     }
-    return checked.Work();
+    return std::uint64_t{};
   } catch (const CallPlanFailure& failure) { return failure;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -648,30 +606,29 @@ bool NeedsMemberReference(const analysis::ValueProgram& graph, const EvaluationP
       !(invoke->form == analysis::CallArgumentForm::kApplyArray && HasUndefinedApplyReceiver(graph, plan, op));
 }
 std::variant<CallArgumentUses, CallPlanError> IndexCallArgumentUses(
-    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, analysis::SemanticBudget budget) {
+    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation) {
   try {
-    CallBudget quota(budget); quota.Admit(1, sizeof(CallArgumentUses));
-    auto uses = ArrayUses(graph, evaluation, quota);
+    auto uses = ArrayUses(graph, evaluation);
     const auto bytes = sizeof(CallArgumentUses) + uses.capacity() * sizeof(std::size_t);
-    return CallArgumentUses{std::move(uses), bytes, quota.Work()};
+    return CallArgumentUses{std::move(uses), bytes, {}};
   } catch (CallPlanError error) { return error;
   } catch (const std::bad_alloc&) { return CallPlanError::kResourceLimit;
   } catch (const std::length_error&) { return CallPlanError::kResourceLimit; }
 }
 std::variant<CallPlan, CallPlanFailure> BuildCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
-  return BuildCalls(graph, evaluation, budget, EvaluationFlow::kNormal, iteration, host, ark_spread);
+    const EvaluationPlan& evaluation, const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
+  return BuildCalls(graph, evaluation, EvaluationFlow::kNormal, iteration, host, ark_spread);
 }
 std::variant<std::uint64_t, CallPlanFailure> VerifyCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
-  return VerifyCalls(graph, evaluation, plan, budget, EvaluationFlow::kNormal, iteration, host, ark_spread);
+    const EvaluationPlan& evaluation, const CallPlan& plan, const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
+  return VerifyCalls(graph, evaluation, plan, EvaluationFlow::kNormal, iteration, host, ark_spread);
 }
 std::variant<CallPlan, CallPlanFailure> BuildPhasedCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
-  return BuildCalls(graph, evaluation, budget, EvaluationFlow::kPhased, iteration, host, ark_spread);
+    const EvaluationPlan& evaluation, const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
+  return BuildCalls(graph, evaluation, EvaluationFlow::kPhased, iteration, host, ark_spread);
 }
 std::variant<std::uint64_t, CallPlanFailure> VerifyPhasedCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
-  return VerifyCalls(graph, evaluation, plan, budget, EvaluationFlow::kPhased, iteration, host, ark_spread);
+    const EvaluationPlan& evaluation, const CallPlan& plan, const ForOfEvaluationInput* iteration, HostOperationSet host, bool ark_spread) {
+  return VerifyCalls(graph, evaluation, plan, EvaluationFlow::kPhased, iteration, host, ark_spread);
 }
 }  // namespace abcd::source

@@ -35,19 +35,18 @@ struct TreeNodes {
 struct Obligation { FunctionOwnerId function, home; ExprId receiver; SuperReceiver form; };
 class Check {
  public:
-  explicit Check(analysis::SemanticBudget budget) : budget_(budget) {}
-  analysis::SemanticBudget Run(const ConstructedFamily& family,
+  explicit Check()  {}
+  std::monostate Run(const ConstructedFamily& family,
       std::span<const CapturedReceiverIdentity> receivers) {
     for (std::size_t i = 1; i < receivers.size(); ++i) {
-      budget_.Step();
       Require(receivers[i - 1].Key() < receivers[i].Key(), Error::kSuperReceiver);
     }
     std::vector<std::optional<FunctionOwnerId>> homes;
-    budget_.Array(homes, family.members.size());
+    homes.resize(family.members.size());
     Require(family.order.size() == family.members.size() &&
         family.parents.size() == family.members.size(), Error::kHomeObject);
     for (const auto id : family.order) {
-      budget_.Step(); Require(id.value < family.members.size(), Error::kHomeObject);
+      Require(id.value < family.members.size(), Error::kHomeObject);
       const auto& tree = family.members[id.value].tree;
       if (id == family.root) {
         Require(tree.home_object != HomeObjectBinding::kLexicalClass, Error::kHomeObject);
@@ -61,16 +60,15 @@ class Check {
       if (tree.home_object == HomeObjectBinding::kClass) homes[id.value] = tree.owner;
       if (homes[id.value]) Collect(tree, family.members[id.value].flow.original.get(), *homes[id.value], receivers);
     }
-    if (obligations_.empty()) return {budget_.Bytes(), budget_.Work()};
+    if (obligations_.empty()) return {};
     for (const auto& member : family.members) AddTree(member.tree, member.flow.original.get());
     return Solve();
   }
-  analysis::SemanticBudget Run(const FunctionTree& tree, const OriginalFlow* original) {
+  std::monostate Run(const FunctionTree& tree, const OriginalFlow* original) {
     Require(tree.home_object != HomeObjectBinding::kLexicalClass, Error::kHomeObject);
     if (tree.home_object == HomeObjectBinding::kClass) Collect(tree, original, tree.owner, {});
-    if (obligations_.empty()) return {budget_.Bytes(), budget_.Work()};
+    if (obligations_.empty()) return {};
     for (const auto& node : tree.expressions) {
-      budget_.Step();
       Require(!std::holds_alternative<FunctionExpr>(node.expression), Error::kSuperReceiver);
     }
     AddTree(tree, original);
@@ -90,7 +88,6 @@ class Check {
     }
     auto proof = proven.begin();
     for (std::uint32_t i = 0; i < tree.expressions.size(); ++i) {
-      budget_.Step();
       const ExprId property{i};
       const auto receiver = SuperPropertyBase(tree.expressions[i].expression);
       if (proof != proven.end() && proof->property == property) {
@@ -115,7 +112,7 @@ class Check {
         const auto symbol = std::get<SymbolExpr>(tree.expressions[receiver->value].expression).symbol;
         const auto key = std::pair(tree.owner, symbol);
         const auto found = std::lower_bound(receivers.begin(), receivers.end(), key,
-            [&](const auto& proof, auto target) { budget_.Step(); return proof.Key() < target; });
+            [&](const auto& proof, auto target) { return proof.Key() < target; });
         if (found != receivers.end() && found->Key() == key) {
           Require(found->receiver == home, Error::kSuperReceiver);
           continue;
@@ -125,91 +122,87 @@ class Check {
     }
     Require(proof == proven.end(), Error::kSuperReceiver);
   }
-  analysis::SemanticBudget Solve() {
+  std::monostate Solve() {
     // Classes own separately prepared families. Include their writes, not just
     // ordinary FunctionExpr children: a captured cache may be mutated there.
     for (std::size_t t = 0; t < trees_.size(); ++t) {
       const auto* tree = trees_[t].tree;
       Require(tree->recovery_issues.empty(), Error::kSuperReceiver);
       for (const auto& expression : tree->expressions) {
-        budget_.Step(); const auto* value = std::get_if<ClassExpr>(&expression.expression);
+        const auto* value = std::get_if<ClassExpr>(&expression.expression);
         if (!value) continue;
         Require(value->definition != nullptr, Error::kSuperReceiver);
         const auto& cls = *value->definition;
         Require(cls.omissions.empty(), Error::kSuperReceiver);
         const auto add = [&](const PreparedFamily& p) {
-          for (const auto& member : p.Family().members) { budget_.Step(); AddTree(member.tree, member.flow.original.get()); }
+          for (const auto& member : p.Family().members) { AddTree(member.tree, member.flow.original.get()); }
         };
         if (cls.constructor) add(*cls.constructor);
-        for (const auto& member : cls.members) { budget_.Step(); if (member) add(*member); }
+        for (const auto& member : cls.members) { if (member) add(*member); }
         for (const auto& definition : cls.definitions) {
-          budget_.Step();
           for (const auto& omission : definition.omissions) Require(!omission, Error::kSuperReceiver);
           for (const auto& member : definition.bodies) if (member) add(*member);
         }
         if (cls.initializer) {
           if (const auto* family = cls.initializer->Family()) {
             for (const auto& member : family->members) {
-              budget_.Step(); AddTree(member.tree, member.flow.original.get());
+              AddTree(member.tree, member.flow.original.get());
             }
           } else AddTree(cls.initializer->Tree(), cls.initializer->Flow().original.get());
         }
         if (cls.instance_fields) {
           if (const auto* family = cls.instance_fields->Family()) {
             for (const auto& member : family->members) {
-              budget_.Step(); AddTree(member.tree, member.flow.original.get());
+              AddTree(member.tree, member.flow.original.get());
             }
           } else AddTree(cls.instance_fields->Tree(), cls.instance_fields->Flow().original.get());
         }
       }
     }
     std::sort(trees_.begin(), trees_.end(), [&](const auto& a, const auto& b) {
-      budget_.Step(); return a.tree->owner < b.tree->owner;
+      return a.tree->owner < b.tree->owner;
     });
     std::size_t count = 0;
     for (std::size_t t = 0; t < trees_.size(); ++t) {
-      budget_.Step(); auto& tree = trees_[t];
+      auto& tree = trees_[t];
       Require(!t || trees_[t - 1].tree->owner != tree.tree->owner, Error::kOwner);
       tree.symbols = count; AddCount(count, tree.tree->symbols.size());
       tree.expressions = count; AddCount(count, tree.tree->expressions.size());
     }
     for (const auto& obligation : obligations_) {
-      budget_.Step();
       if (obligation.form != SuperReceiver::kLocal) continue;
       auto* tree = Find(obligation.function);
       Require(tree, Error::kSuperReceiver);
       tree->local_receivers = true;
     }
-    budget_.Array(nodes_, count);
+    nodes_.resize(count);
     // Each lattice node changes at most twice. Reserve the complete worklist
     // once; adjacency visits are O(V+E), independently of capture/copy depth.
     Require(count <= std::numeric_limits<std::size_t>::max() / 2, Error::kResourceLimit);
     Reserve(queue_, count * 2);
     for (const auto& tree : trees_) Constraints(tree);
     for (std::size_t i = 0; i < nodes_.size(); ++i) {
-      budget_.Step(); if (!nodes_[i].input) Seed({i}, {IdentityKind::kUnknown, {}});
+      if (!nodes_[i].input) Seed({i}, {IdentityKind::kUnknown, {}});
     }
     for (std::size_t q = 0; q < queue_.size(); ++q) {
-      budget_.Step(); const auto source = queue_[q];
+      const auto source = queue_[q];
       for (auto edge = nodes_[source.value].first; edge; edge = edges_[*edge].next) {
-        budget_.Step(); Seed(edges_[*edge].target, nodes_[source.value].identity);
+        Seed(edges_[*edge].target, nodes_[source.value].identity);
       }
     }
     for (const auto& obligation : obligations_) {
-      budget_.Step(); const auto* tree = Find(obligation.function);
+      const auto* tree = Find(obligation.function);
       Require(tree, Error::kSuperReceiver);
       const auto identity = nodes_[Expression(*tree, obligation.receiver).value].identity;
       Require(identity.kind == IdentityKind::kReceiver && identity.owner == obligation.home,
           Error::kSuperReceiver);
     }
-    return {budget_.Bytes(), budget_.Work()};
+    return {};
   }
   template<class T> void Reserve(std::vector<T>& values, std::size_t count) {
-    budget_.Admit(count, sizeof(T)); values.reserve(count);
-    budget_.Admit(values.capacity() - count, sizeof(T));
+    values.reserve(count);
   }
   template<class T> void Push(std::vector<T>& values, T value) {
-    budget_.Step();
     if (values.size() == values.capacity()) {
       Require(values.capacity() <= (std::numeric_limits<std::size_t>::max() - 1) / 2, Error::kResourceLimit);
       Reserve(values, values.capacity() * 2 + 1);
@@ -222,7 +215,7 @@ class Check {
   }
   TreeNodes* Find(FunctionOwnerId owner) {
     const auto at = std::lower_bound(trees_.begin(), trees_.end(), owner,
-        [&](const auto& tree, auto wanted) { budget_.Step(); return tree.tree->owner < wanted; });
+        [&](const auto& tree, auto wanted) { return tree.tree->owner < wanted; });
     return at != trees_.end() && at->tree->owner == owner ? &*at : nullptr;
   }
   NodeId Symbol(const TreeNodes& tree, SymbolId id) {
@@ -250,10 +243,9 @@ class Check {
   void CheckLocalReads(const FunctionTree& tree, const RecoveryFlow& flow,
       const FlowInitializations& initialized) {
     std::vector<std::uint8_t> pending;
-    budget_.Array(pending, tree.expressions.size());
+    pending.resize(tree.expressions.size());
     std::size_t count = 0;
     for (const auto& node : tree.expressions) {
-      budget_.Step();
       const auto base = SuperPropertyBase(node.expression);
       if (!base || SuperReceiverForm(tree, *base) != SuperReceiver::kLocal) continue;
       Require(!pending[base->value], Error::kSuperReceiver);
@@ -261,67 +253,59 @@ class Check {
       ++count;
     }
     for (const auto& reference : flow.references) {
-      budget_.Step();
       const auto* expression = std::get_if<ExprId>(&reference.site);
       if (reference.kind != FlowReferenceKind::kRead || !expression || !pending[expression->value]) continue;
-      budget_.Step(1 + std::bit_width(initialized.completed.size()));
       Require(initialized.Completed(reference.binding, reference.point), Error::kSuperReceiver);
       pending[expression->value] = 0;
       --count;
     }
     Require(count == 0, Error::kSuperReceiver);
-    budget_.Release(pending.capacity());
   }
   std::vector<std::uint8_t> UnobservedDeclarations(const TreeNodes& t) {
     const auto& tree = *t.tree;
     bool empty = false, creates = false, local = false;
     for (const auto& symbol : tree.symbols) {
-      budget_.Step(); local |= symbol.kind == BindingKind::kLocal || symbol.kind == BindingKind::kCompilerTemporary;
+      local |= symbol.kind == BindingKind::kLocal || symbol.kind == BindingKind::kCompilerTemporary;
     }
     for (const auto& expression : tree.expressions) {
-      budget_.Step(); creates |= std::holds_alternative<FunctionExpr>(expression.expression) ||
+      creates |= std::holds_alternative<FunctionExpr>(expression.expression) ||
           std::holds_alternative<ClassExpr>(expression.expression);
     }
     for (const auto& statement : tree.statements) {
-      budget_.Step();
       const auto* declaration = std::get_if<DeclarationStmt>(&statement.statement);
       empty |= declaration && !declaration->initializer;
     }
     if (!empty && !(creates && local) && !t.local_receivers) return {};
-    const auto start_bytes = budget_.ActiveBytes();
     std::vector<std::uint8_t> result;
-    if (empty) budget_.Array(result, tree.statements.size());
-    const auto retained = budget_.ActiveBytes() - start_bytes;
+    if (empty) result.resize(tree.statements.size());
     {
       std::vector<std::optional<SymbolId>> aliases;
       std::vector<std::optional<PrimitiveId>> literals;
       std::vector<std::optional<ExprId>> replacements;
       std::vector<std::uint8_t> omitted, normal;
       std::vector<ExpressionEvaluation> effects;
-      budget_.Array(aliases, tree.symbols.size()); budget_.Array(literals, tree.symbols.size());
-      for (std::uint32_t i = 0; i < aliases.size(); ++i) { budget_.Step(); aliases[i] = SymbolId{i}; }
-      budget_.Array(replacements, tree.expressions.size()); budget_.Array(normal, tree.expressions.size());
-      budget_.Array(effects, tree.expressions.size()); budget_.Array(omitted, tree.statements.size());
-      for (auto& effect : effects) { budget_.Step(); effect = ExpressionEvaluation::kRequired; }
+      aliases.resize(tree.symbols.size()); literals.resize(tree.symbols.size());
+      for (std::uint32_t i = 0; i < aliases.size(); ++i) { aliases[i] = SymbolId{i}; }
+      replacements.resize(tree.expressions.size()); normal.resize(tree.expressions.size());
+      effects.resize(tree.expressions.size()); omitted.resize(tree.statements.size());
+      for (auto& effect : effects) { effect = ExpressionEvaluation::kRequired; }
       LegacyFlowProjection projection{aliases, literals, replacements, omitted, effects, normal};
       projection.original = t.original;
-      auto built = BuildRecoveryFlow(tree, projection, budget_.Remaining());
+      auto built = BuildRecoveryFlow(tree, projection);
       if (const auto* error = std::get_if<TreeStructureError>(&built)) throw *error;
       const auto& flow = std::get<RecoveryFlow>(built);
-      budget_.Admit(flow.allocated_bytes, 1); budget_.Step(flow.work);
       if (flow.unit_captures_complete) {
         std::vector<LiveBinding> captures;
-        budget_.Array(captures, flow.unit_captures.size());
+        captures.resize(flow.unit_captures.size());
         for (std::size_t i = 0; i < captures.size(); ++i) {
-          budget_.Step(); captures[i] = {flow.unit_captures[i].point, flow.unit_captures[i].binding};
+          captures[i] = {flow.unit_captures[i].point, flow.unit_captures[i].binding};
         }
-        auto initialized = AnalyzeFlowInitializations(flow, captures, budget_.Remaining());
+        auto initialized = AnalyzeFlowInitializations(flow, captures);
         if (const auto* error = std::get_if<TreeStructureError>(&initialized)) throw *error;
         const auto& completed = std::get<FlowInitializations>(initialized);
-        budget_.Admit(completed.allocated_bytes, 1); budget_.Step(completed.work);
         if (t.local_receivers) CheckLocalReads(tree, flow, completed);
         for (const auto capture : captures) {
-          budget_.Step(); const auto kind = tree.symbols[capture.binding.value].kind;
+          const auto kind = tree.symbols[capture.binding.value].kind;
           // Dropping a captured read must not drop its TDZ failure. Incoming
           // aliases inherit this obligation; local storage must be initialized
           // in its current activation before it becomes visible to a closure.
@@ -329,13 +313,11 @@ class Check {
               !completed.Completed(capture.binding, capture.point)) Unknown(Symbol(t, capture.binding));
         }
         if (empty) {
-          auto analyzed = AnalyzeFlowLiveness(flow, budget_.Remaining(), captures);
+          auto analyzed = AnalyzeFlowLiveness(flow, captures);
           if (const auto* error = std::get_if<TreeStructureError>(&analyzed)) throw *error;
           const auto& live = std::get<FlowLiveness>(analyzed);
-          budget_.Admit(live.allocated_bytes, 1); budget_.Step(live.work);
-          budget_.Release(live.allocated_bytes - live.RetainedBytes());
           for (std::size_t i = 0; i < flow.definitions.size(); ++i) {
-            budget_.Step(); const auto& definition = flow.definitions[i];
+            const auto& definition = flow.definitions[i];
             if (definition.kind == FlowDefinitionKind::kUndefined && definition.declaration &&
                 !live.live_definitions[i]) {
               Require(definition.declaration->value < result.size(), Error::kSuperReceiver);
@@ -346,7 +328,7 @@ class Check {
       } else {
         Require(!t.local_receivers, Error::kSuperReceiver);
         for (std::uint32_t i = 0; i < tree.symbols.size(); ++i) {
-          budget_.Step(); if (tree.symbols[i].kind == BindingKind::kLocal ||
+          if (tree.symbols[i].kind == BindingKind::kLocal ||
               tree.symbols[i].kind == BindingKind::kCompilerTemporary) Unknown(Symbol(t, {i}));
         }
       }
@@ -354,18 +336,17 @@ class Check {
     // The common reset-aware all-read liveness includes capture creation as an
     // explicit query. Only an unobserved synthetic undefined initialization is
     // omitted from the value join; no statement or initialization is erased.
-    budget_.Release(budget_.ActiveBytes() - start_bytes - retained);
     return result;
   }
   void Constraints(const TreeNodes& t) {
     const auto& tree = *t.tree;
     for (std::size_t s = 0; s < tree.symbols.size(); ++s) {
-      budget_.Step(); const auto kind = tree.symbols[s].kind;
+      const auto kind = tree.symbols[s].kind;
       if (kind != BindingKind::kLocal && kind != BindingKind::kCompilerTemporary && kind != BindingKind::kCapture)
         Unknown({t.symbols + s});
     }
     for (const auto& capture : tree.captures) {
-      budget_.Step(); const auto child = Symbol(t, capture.symbol);
+      const auto child = Symbol(t, capture.symbol);
       const auto* parent = Find(capture.target.owner);
       if (!parent) { Unknown(child); continue; }
       const auto source = Symbol(*parent, capture.target.symbol);
@@ -374,7 +355,7 @@ class Check {
       Link(source, child); Link(child, source);
     }
     for (std::size_t e = 0; e < tree.expressions.size(); ++e) {
-      budget_.Step(); const NodeId result{t.expressions + e};
+      const NodeId result{t.expressions + e};
       std::visit([&](const auto& node) {
         using T = std::decay_t<decltype(node)>;
         if constexpr (std::is_same_v<T, ThisExpr>) {
@@ -418,7 +399,7 @@ class Check {
     }
     const auto unobserved = UnobservedDeclarations(t);
     for (std::size_t i = 0; i < tree.statements.size(); ++i) {
-      budget_.Step(); const auto& statement = tree.statements[i];
+      const auto& statement = tree.statements[i];
       std::visit([&](const auto& node) {
         using T = std::decay_t<decltype(node)>;
         if constexpr (std::is_same_v<T, DeclarationStmt>) {
@@ -439,7 +420,6 @@ class Check {
       }, statement.statement);
     }
   }
-  TreeCheckBudget budget_;
   std::vector<TreeNodes> trees_;
   std::vector<Node> nodes_;
   std::vector<Edge> edges_;
@@ -448,9 +428,9 @@ class Check {
 };
 }  // namespace
 template <class... Inputs>
-std::variant<analysis::SemanticBudget, FamilyError> VerifySuper(
-    analysis::SemanticBudget budget, const Inputs&... inputs) {
-  try { return Check(budget).Run(inputs...); }
+std::variant<std::monostate, FamilyError> VerifySuper(
+    const Inputs&... inputs) {
+  try { return Check().Run(inputs...); }
   catch (FamilyError error) { return error; }
   catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit :
@@ -459,13 +439,13 @@ std::variant<analysis::SemanticBudget, FamilyError> VerifySuper(
   catch (const std::bad_alloc&) { return Error::kResourceLimit; }
   catch (const std::length_error&) { return Error::kResourceLimit; }
 }
-std::variant<analysis::SemanticBudget, FamilyError> VerifyFamilySuper(
-    const ConstructedFamily& family, analysis::SemanticBudget budget,
+std::variant<std::monostate, FamilyError> VerifyFamilySuper(
+    const ConstructedFamily& family,
     std::span<const CapturedReceiverIdentity> receivers) {
-  return VerifySuper(budget, family, receivers);
+  return VerifySuper(family, receivers);
 }
-std::variant<analysis::SemanticBudget, FamilyError> VerifyStandaloneSuper(
-    const FunctionTree& tree, const OriginalFlow* original, analysis::SemanticBudget budget) {
-  return VerifySuper(budget, tree, original);
+std::variant<std::monostate, FamilyError> VerifyStandaloneSuper(
+    const FunctionTree& tree, const OriginalFlow* original) {
+  return VerifySuper(tree, original);
 }
 }  // namespace abcd::source

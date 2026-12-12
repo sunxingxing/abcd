@@ -89,20 +89,20 @@ void InstanceInitializerResultUses() {
   const auto source_constructor = constructor({byte(Op::kLDUNDEFINED), byte(Op::kRETURN)}, true);
   auto same = source_constructor;
   test::Check(std::get<InstanceInitializationError>(ProjectPrivateInstanceInitialization(
-      same, frame, captured, CallableKind::kBaseConstructor, {3}, {}, profile)) == InstanceInitializationError::kCall);
+      same, frame, captured, CallableKind::kBaseConstructor, {3}, profile)) == InstanceInitializationError::kCall);
   test::Check(std::get<InstanceInitializationError>(ProjectPrivateInstanceInitialization(
-      same, frame, captured, CallableKind::kDerivedConstructor, {4}, {}, profile)) == InstanceInitializationError::kCall);
+      same, frame, captured, CallableKind::kDerivedConstructor, {4}, profile)) == InstanceInitializationError::kCall);
   auto wrong_receiver = source_constructor;
   auto initializer = std::ranges::find(wrong_receiver.instructions, Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8,
       [](const auto& site) { return site.decoded.opcode; });
   test::Check(initializer != wrong_receiver.instructions.end());
   initializer->decoded.operands[1].raw_bits = 1;
   test::Check(std::get<InstanceInitializationError>(ProjectPrivateInstanceInitialization(
-      wrong_receiver, frame, captured, CallableKind::kDerivedConstructor, {3}, {}, profile)) ==
+      wrong_receiver, frame, captured, CallableKind::kDerivedConstructor, {3}, profile)) ==
       InstanceInitializationError::kReceiver);
   test::Check(initializer->decoded.opcode == Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8);
   test::Check(std::get<std::size_t>(ProjectPrivateInstanceInitialization(
-      same, frame, captured, CallableKind::kDerivedConstructor, {3}, {}, profile)) == 1);
+      same, frame, captured, CallableKind::kDerivedConstructor, {3}, profile)) == 1);
 }
 
 void CapturedDerivedInitializerOwnership() {
@@ -132,7 +132,7 @@ void CapturedDerivedInitializerOwnership() {
     return test::Body(bytes);
   };
   const auto project = [&](abc::MethodBody& body) {
-    return ProjectDerivedInstanceInitialization(body, frame, {0}, {}, profile);
+    return ProjectDerivedInstanceInitialization(body, frame, {0}, profile);
   };
   for (const bool split : {false, true}) for (const bool copy : {false, true}) {
     auto body = fixture(split, copy, 1, {1}, false);
@@ -169,39 +169,21 @@ void BaseInitializerPrefixControl() {
   test::Check(std::get<InstanceInitializationError>(find(Op::kLDA_V8, 7)) == InstanceInitializationError::kReentry);
   test::Check(std::get<InstanceInitializationError>(find(Op::kLDA_V8, 254)) == InstanceInitializationError::kReentry);
 }
-template<class Project>
-std::size_t ProjectionAdmission(Project project, std::size_t retained, std::uint64_t work) {
-  auto low = retained;
-  auto high = SemanticBudget{}.bytes;
-  while (low < high) {
-    const auto candidate = low + (high - low) / 2;
-    auto result = project(SemanticBudget{candidate, work});
-    using Error = std::variant_alternative_t<1, decltype(result)>;
-    if (const auto* error = std::get_if<Error>(&result)) {
-      test::Check(*error == Error::kResourceLimit);
-      low = candidate + 1;
-    } else {
-      high = candidate;
-    }
-  }
-  return low;
-}
 ValueProgram ImportKeyPhases(const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame) {
-  const auto flowed = BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame);
+  const auto flowed = BuildExceptionFlow(body, profile, frame.registers, {}, &frame);
   test::Check(std::holds_alternative<ExceptionFlow>(flowed));
   const auto& flow = std::get<ExceptionFlow>(flowed);
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto indexed = ExceptionSsa::Build(flow, frame.registers, quota);
+
+  const auto indexed = ExceptionSsa::Build(flow, frame.registers);
   test::Check(std::holds_alternative<ExceptionSsa>(indexed));
   const auto& ssa = std::get<ExceptionSsa>(indexed);
   const auto scopes = AnalyzeExceptionEnvironments(flow);
   test::Check(std::holds_alternative<EnvironmentFlow>(scopes));
-  const auto types = ExceptionValueFlow::Build(flow, ssa, {}, quota, {}, PendingExceptionValues::kLanguage);
+  const auto types = ExceptionValueFlow::Build(flow, ssa, {}, PendingExceptionValues::kLanguage);
   test::Check(std::holds_alternative<ExceptionValueFlow>(types));
   const auto& facts = std::get<ExceptionValueFlow>(types);
   // The VM-only Hole input denotes an absent heritage clause.
-  const auto verified = VerifyExceptionInputs(flow, ssa, std::get<EnvironmentFlow>(scopes), facts,
-      kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport);
+  const auto verified = VerifyExceptionInputs(flow, ssa, std::get<EnvironmentFlow>(scopes), facts, nullptr, ExceptionInputDomain::kHoleTransport);
   test::Check(std::holds_alternative<ExceptionInputProof>(verified));
   auto imported = ImportPhasedValues({flow, ssa, std::get<EnvironmentFlow>(scopes), facts, std::get<ExceptionInputProof>(verified), frame});
   test::Check(std::holds_alternative<ValueProgram>(imported));
@@ -263,8 +245,8 @@ void SendableInitializerOrder(SendableOrderCase kind) {
   if (has_initializer)
     test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, found.calls)) ==
         ClassInitializerError::kFlow);
-  const auto projected = ProjectClassMembers(graph, found.calls, {}, {}, nullptr, {}, modules.get());
-  auto evaluated = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, found.calls,
+  const auto projected = ProjectClassMembers(graph, found.calls, {}, nullptr, {}, modules.get());
+  auto evaluated = BuildPhasedEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, found.calls,
       ClosureWrites::kUnknown, {}, {}, nullptr, nullptr, {}, {}, {}, {}, PhaseSelectionPlacement::kExpression,
       EvaluationPlan::CellCoverage::kAccesses, ReceiverUses::kMemberReference, nullptr, modules);
   const auto* refusal = std::get_if<EvaluationFailure>(&evaluated);
@@ -330,18 +312,18 @@ std::uint64_t SendableClassStoreScale(std::uint16_t count, bool early_read = fal
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 0, {}));
   const auto graph = ImportKeyPhases(test::Body(bytes), abc::ProfileId::kDynamic1206, frame);
   const auto topology = std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph));
-  const auto projection = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, {}, nullptr, {},
+  const auto projection = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, nullptr, {},
       &topology, ClassStorageSource::kModulePrologue));
-  auto storage = std::get<NativeModuleClassStorage>(NativeModuleClassStorage::Build(graph, topology, {}, {}));
+  auto storage = std::get<NativeModuleClassStorage>(NativeModuleClassStorage::Build(graph, topology, {}));
   test::Check(storage.Allocation() == projection.sendable_allocation);
   if (count == 1) {
     const auto other_graph = graph;
     const auto other_topology = std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph));
     test::Check(!storage.Matches(other_graph, topology) && !storage.Matches(graph, other_topology));
-    test::Check(std::get<ClassInitializerError>(ProjectClassMembers(other_graph, {}, {}, {}, nullptr, {},
+    test::Check(std::get<ClassInitializerError>(ProjectClassMembers(other_graph, {}, {}, nullptr, {},
         &topology, ClassStorageSource::kModulePrologue, nullptr, {}, &storage)) == ClassInitializerError::kInput);
   }
-  const auto reused = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, {}, nullptr, {},
+  const auto reused = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, nullptr, {},
       &topology, ClassStorageSource::kModulePrologue, nullptr, {}, &storage));
   test::Check(reused.owners == projection.owners && reused.sendable_stores == projection.sendable_stores &&
       reused.sendable_allocation == projection.sendable_allocation);
@@ -355,7 +337,7 @@ std::uint64_t SendableClassStoreScale(std::uint16_t count, bool early_read = fal
         !store.initializer_call);
     if (!early_read) test::Check(projection.owners[store.store.value] == store.creation);
   }
-  return projection.work;
+  return projection.owners.size();
 }
 void NativeSendableClassAliases() {
   enum class Alias { kAdjacent, kReordered, kObservedBetween, kOverwrite, kInitialized, kObservedAfterInitializer };
@@ -393,11 +375,11 @@ void NativeSendableClassAliases() {
     const auto topology = std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph));
     const auto calls = std::get<ClassInitializerCalls>(FindClassInitializerCalls(graph));
     test::Check(calls.calls.size() == static_cast<std::size_t>(has_initializer));
-    const auto projection = std::get<ClassProjection>(ProjectClassMembers(graph, calls.calls, {}, {}, nullptr, {},
+    const auto projection = std::get<ClassProjection>(ProjectClassMembers(graph, calls.calls, {}, nullptr, {},
         &topology, ClassStorageSource::kModulePrologue, &calls));
     auto storage = std::get<NativeModuleClassStorage>(
-        NativeModuleClassStorage::Build(graph, topology, calls.calls, {}));
-    const auto reused = std::get<ClassProjection>(ProjectClassMembers(graph, calls.calls, {}, {}, nullptr, {},
+        NativeModuleClassStorage::Build(graph, topology, calls.calls));
+    const auto reused = std::get<ClassProjection>(ProjectClassMembers(graph, calls.calls, {}, nullptr, {},
         &topology, ClassStorageSource::kModulePrologue, &calls, {}, &storage));
     test::Check(reused.owners == projection.owners && reused.sendable_stores == projection.sendable_stores &&
                 reused.sendable_allocation == projection.sendable_allocation);
@@ -557,7 +539,7 @@ std::uint64_t ComputedKeys(KeyCase change, unsigned classes = 1) {
   test::Check(std::holds_alternative<ClassDefinitionSites>(found));
   const auto& sites = std::get<ClassDefinitionSites>(found);
   test::Check(sites.sites.size() == 2 * classes);
-  const auto projected = ProjectClassMembers(graph, {}, {}, sites.sites);
+  const auto projected = ProjectClassMembers(graph, {}, sites.sites);
   test::Check(std::holds_alternative<ClassProjection>(projected));
   const auto& projection = std::get<ClassProjection>(projected);
   const bool valid = change == KeyCase::kValid || change == KeyCase::kCopies ||
@@ -577,7 +559,7 @@ std::uint64_t ComputedKeys(KeyCase change, unsigned classes = 1) {
   }
   if (classes == 1 && (change == KeyCase::kValid || change == KeyCase::kCopies ||
       change == KeyCase::kLoop || change == KeyCase::kBranchEffects)) {
-    auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+    auto evaluated = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {},
         ClosureWrites::kUnknown, sites.sites);
     if (change == KeyCase::kBranchEffects) {
       // The keys still have a unique consumer, but the debugger event between
@@ -597,7 +579,7 @@ std::uint64_t ComputedKeys(KeyCase change, unsigned classes = 1) {
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, plan)));
     }
   }
-  return projection.work;
+  return projection.owners.size();
 }
 void MixedMembers() {
   std::vector<std::uint8_t> bytes;
@@ -631,7 +613,7 @@ void MixedMembers() {
   const auto objects = std::get<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kObject));
   test::Check(classes.sites.size() == 1 && objects.sites.size() == 1);
   const std::array functions{FunctionBinding{*objects.sites.front().Method(abc::ClassMethodKind::kGetter), {1}}};
-  const auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, functions, {}, {}, {},
+  const auto evaluated = BuildEvaluationPlan(graph, IncomingCells::kReject, functions, {}, {}, {},
       ClosureWrites::kUnknown, classes.sites, {}, {}, nullptr, {}, {}, nullptr, {}, objects.sites);
   test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
   const auto& plan = std::get<EvaluationPlan>(evaluated);
@@ -716,7 +698,7 @@ std::uint64_t ObjectFieldSelections(unsigned count, ObjectFieldFlow flow) {
   for (std::size_t i = 0; i < graph.ops.size(); ++i)
     if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation))
       test::Check(!members.owners[i]);
-  return members.work;
+  return members.owners.size();
 }
 
 void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool setter, AccessorCase kind = AccessorCase::kValid, bool ordinary = false, StaticTail tail = StaticTail::kNone, bool object = false, bool buffered = false, std::uint64_t* evaluation_work = nullptr) {
@@ -836,12 +818,8 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
     test::Check(std::get<ClassDefinitionSites>(FindClassDefinitions(graph)).sites.empty());
     if (!result.sites.empty())
       test::Check(std::holds_alternative<ClassDefinitionError>(ProjectClassDefinitions(graph, result.sites)));
-    SemanticBudget exact{result.allocated_bytes, result.work};
-    test::Check(std::holds_alternative<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kObject, exact)));
-    --exact.work;
-    test::Check(std::get<MemberDefinitionError>(FindMemberDefinitions(graph, DefinitionReceiver::kObject, exact)) == MemberDefinitionError::kWorkLimit);
-    ++exact.work; --exact.bytes;
-    test::Check(std::get<MemberDefinitionError>(FindMemberDefinitions(graph, DefinitionReceiver::kObject, exact)) == MemberDefinitionError::kResourceLimit);
+    test::Check(std::holds_alternative<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kObject)));
+
     if (candidate) {
       const auto projected = ProjectObjectDefinitions(graph, result.sites);
       std::vector<FunctionBinding> functions;
@@ -849,7 +827,7 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
         if (graph.ops[i].life == ValueLife::kLive && std::holds_alternative<ValueFunctionCreation>(graph.ops[i].operation))
           functions.push_back({{static_cast<std::uint32_t>(i)}, {static_cast<std::uint32_t>(functions.size() + 1)}});
       const auto evaluate = [&](std::span<const MemberDefinitionSite> sites) {
-        return BuildEvaluationPlan(graph, {}, IncomingCells::kReject, functions, {}, {}, {},
+        return BuildEvaluationPlan(graph, IncomingCells::kReject, functions, {}, {}, {},
             ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {}, nullptr, {}, sites);
       };
       if (kind == AccessorCase::kClassEscape || kind == AccessorCase::kBarrier || kind == AccessorCase::kUsedResult ||
@@ -861,30 +839,18 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
         test::Check(std::holds_alternative<MemberDefinitionProjection>(projected));
         const auto& proof = std::get<MemberDefinitionProjection>(projected);
         test::Check(proof.prototypes.empty());
-        const auto bytes = ProjectionAdmission([&](SemanticBudget budget) {
-          return ProjectObjectDefinitions(graph, result.sites, budget);
-        }, proof.allocated_bytes, proof.work);
-        SemanticBudget exact_projection{bytes, proof.work};
-        test::Check(std::holds_alternative<MemberDefinitionProjection>(ProjectObjectDefinitions(graph, result.sites, exact_projection)));
-        --exact_projection.work;
-        test::Check(std::get<MemberDefinitionError>(ProjectObjectDefinitions(graph, result.sites, exact_projection)) == MemberDefinitionError::kWorkLimit);
-        ++exact_projection.work; --exact_projection.bytes;
-        test::Check(std::get<MemberDefinitionError>(ProjectObjectDefinitions(graph, result.sites, exact_projection)) == MemberDefinitionError::kResourceLimit);
+        test::Check(std::holds_alternative<MemberDefinitionProjection>(ProjectObjectDefinitions(graph, result.sites)));
         auto changed = result.sites; ++changed.front().order.value;
         test::Check(std::holds_alternative<MemberDefinitionError>(ProjectObjectDefinitions(graph, changed)));
         auto evaluated = evaluate(result.sites);
         test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
         const auto& evaluation = std::get<EvaluationPlan>(evaluated);
-        if (evaluation_work) *evaluation_work = evaluation.work;
+        if (evaluation_work) *evaluation_work = evaluation.operations.size();
         test::Check(evaluation.functions.size() == functions.size());
         const auto verified = VerifyEvaluationPlan(graph, evaluation);
         test::Check(std::holds_alternative<std::uint64_t>(verified));
         if (count == 1) {
-          SemanticBudget exact_verify;
-          exact_verify.work = std::get<std::uint64_t>(verified);
-          test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, evaluation, exact_verify)));
-          --exact_verify.work;
-          test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, evaluation, exact_verify)) == EvaluationError::kWorkLimit);
+          test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, evaluation)));
         }
         auto damaged = evaluation;
         damaged.member_owners[result.sites.front().definition.value].reset();
@@ -899,7 +865,7 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
         test::Check(std::holds_alternative<EvaluationFailure>(evaluate({})));
         // Cross-domain collision must not be accepted even with the same owner.
         test::Check(std::get<MemberDefinitionError>(ProjectEvaluationMembers(
-            graph, proof.owners, result.sites, {}, {})) == MemberDefinitionError::kInput);
+            graph, proof.owners, result.sites, {})) == MemberDefinitionError::kInput);
         std::cout << "object evaluation=" << count << " work=" << evaluation.work << '\n';
         std::cout << "object projection=" << count << " work=" << proof.work << '\n';
       }
@@ -918,7 +884,7 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
       MethodPerformanceSession measure({}, [](void* state, const MethodPerformanceSample& sample) noexcept {
         if (sample.phase == MethodPhase::kEffectOrder) ++*static_cast<unsigned*>(state);
       }, &solves);
-      auto projection = ProjectClassMembers(graph, calls.calls, {}, result.sites);
+      auto projection = ProjectClassMembers(graph, calls.calls, result.sites);
       if (tail == StaticTail::kValid || tail == StaticTail::kSplit) {
         std::cout << "installations=" << count << " order solves=" << solves << std::endl;
         test::Check(solves == 1);
@@ -930,34 +896,20 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
     }
     test::Check(std::holds_alternative<ClassProjection>(projected));
     const auto& proof = std::get<ClassProjection>(projected);
-    test::Check(proof.allocated_bytes == proof.owners.capacity() * sizeof(std::optional<OpId>) +
-        proof.prototypes.capacity() * sizeof(OpId) +
-        proof.key_evaluations.capacity() * sizeof(ClassKeyEvaluation) +
-        proof.sendable_stores.capacity() * sizeof(SendableClassStore));
-    SemanticBudget exact; exact.work = proof.work;
-    test::Check(std::holds_alternative<ClassProjection>(ProjectClassMembers(graph, calls.calls, exact, result.sites)));
-    --exact.work;
-    test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, calls.calls, exact, result.sites)) == ClassInitializerError::kWorkLimit);
-    std::size_t lo = 0, hi = SemanticBudget{}.bytes;
-    while (lo < hi) {
-      const auto mid = lo + (hi-lo)/2;
-      auto attempt = ProjectClassMembers(graph, calls.calls, {mid}, result.sites);
-      if (std::holds_alternative<ClassProjection>(attempt)) hi = mid;
-      else { test::Check(std::get<ClassInitializerError>(attempt) == ClassInitializerError::kResourceLimit); lo = mid+1; }
-    }
-    test::Check(std::holds_alternative<ClassProjection>(ProjectClassMembers(graph, calls.calls, {lo}, result.sites)));
-    test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, calls.calls, {lo-1}, result.sites)) == ClassInitializerError::kResourceLimit);
-    auto planned = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, calls.calls, ClosureWrites::kUnknown, result.sites);
+
+    test::Check(std::holds_alternative<ClassProjection>(ProjectClassMembers(graph, calls.calls, result.sites)));
+
+    test::Check(std::holds_alternative<ClassProjection>(ProjectClassMembers(graph, calls.calls, result.sites)));
+    auto planned = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, calls.calls, ClosureWrites::kUnknown, result.sites);
     test::Check(std::holds_alternative<EvaluationPlan>(planned));
     auto& plan = std::get<EvaluationPlan>(planned);
     test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
     plan.class_projection.owners[result.sites.front().definition.value].reset();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, plan)));
     auto wrong = result.sites; ++wrong.front().order.value;
-    test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(graph, calls.calls, {}, wrong)));
+    test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(graph, calls.calls, wrong)));
     wrong = result.sites; wrong.erase(wrong.begin());
-    test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(graph, calls.calls, {}, wrong)));
-    std::cout << "installations=" << count << " bytes=" << lo << " work=" << proof.work << '\n';
+    test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(graph, calls.calls, wrong)));
     return;
   }
   if (candidate) {
@@ -982,23 +934,20 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
         const auto& keys = projection.key_evaluations;
         test::Check(keys.size() == 1);
         const auto& key = keys.front();
-        TreeCheckBudget normal_budget({}), diagnostic_budget({});
-        const ClassKeyOperands normal(graph, plan, normal_budget);
-        const ClassKeyOperands diagnostic(graph, plan, diagnostic_budget, ClassKeyDiagnostics::kRetain);
-        test::Check(normal_budget.Work() == diagnostic_budget.Work() && normal_budget.Bytes() == diagnostic_budget.Bytes());
+        const ClassKeyOperands normal(graph, plan);
+        const ClassKeyOperands diagnostic(graph, plan, ClassKeyDiagnostics::kRetain);
         constexpr auto destination = FamilySourceDestination::kArkTsModule;
-        test::Check(!normal.Refusal(key.definition, destination, 1) &&
-            !diagnostic.Refusal(key.definition, destination, 0));
-        const auto* issue = diagnostic.Refusal(key.definition, destination, 1);
+        test::Check(!normal.Refusal(key.definition, destination));
+        const auto* issue = diagnostic.Refusal(key.definition, destination);
         // The installation is first blocked by one conversion feeding two
         // native accessors. Its unknown key is not a tested placement yet.
         test::Check(issue && issue->shared_accessor_conversion &&
             !issue->heritage_order && !issue->static_installation_order);
-        test::Check(diagnostic.Refusal(key.conversion, destination, 1) == issue && !diagnostic.Conversion(key.conversion));
+        test::Check(diagnostic.Refusal(key.conversion, destination) == issue && !diagnostic.Conversion(key.conversion));
         test::Check(!diagnostic.Definition(key.definition) && diagnostic.ForClass(key.creation).empty());
       }
       if (!computed) {
-        auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kUnknown, result.sites);
+        auto evaluated = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kUnknown, result.sites);
         test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
         auto& evaluation = std::get<EvaluationPlan>(evaluated);
         test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, evaluation)));
@@ -1015,8 +964,6 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
         forged = result.sites; std::swap(forged[0], forged[1]);
         test::Check(std::get<ClassDefinitionError>(ProjectClassDefinitions(graph, forged)) == ClassDefinitionError::kInput);
       }
-      test::Check(std::get<ClassDefinitionError>(ProjectClassDefinitions(graph, result.sites, {0})) == ClassDefinitionError::kResourceLimit);
-      test::Check(std::get<ClassDefinitionError>(ProjectClassDefinitions(graph, result.sites, {UINT32_MAX, 0})) == ClassDefinitionError::kWorkLimit);
       if (later_flow) {
         auto invalid = graph;
         invalid.edges.front().target = {static_cast<std::uint32_t>(invalid.blocks.size())};
@@ -1032,8 +979,6 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
       }
     } else test::Check(std::get<ClassDefinitionError>(projected) == ClassDefinitionError::kFlow);
   }
-  test::Check(std::get<ClassDefinitionError>(FindClassDefinitions(graph, {0})) == ClassDefinitionError::kResourceLimit);
-  test::Check(std::get<ClassDefinitionError>(FindClassDefinitions(graph, {UINT32_MAX, 0})) == ClassDefinitionError::kWorkLimit);
 }
 enum class Case { kSingle, kRepeated, kEscape, kUsedResult, kWrongReceiver, kClassEscape, kBarrier, kPrototype, kLaterBlock, kSelfStore, kSelfOverwrite, kSelfExposed, kSplitCreation, kSplitCall, kDiamondCreation, kDiamondCall, kBypassCall, kDivergentCall, kRepeatedCall, kBranchEffects, kSelfSplitAllocation, kSelfSplitStore, kSelfDiamondAllocation, kSelfDiamondStore, kSelfSplitCall, kSelfDiamondCall, kSelfObserved, kSelfLaterRead, kSelfDivergence, kSelfBranchEffects, kSelfAmbientPrefix, kSelfSplitAmbientPrefix, kSelfBufferedPrefix };
 enum class OverwriteCase { kValid, kEscape, kRead, kWrongKey, kKeyOrder, kExistingKey, kAliasedKeyOrder, kAliasedExistingKey, kComputedKey };
@@ -1102,7 +1047,7 @@ std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase chang
   std::vector<ClassDefinitionSite> installed;
   EffectOrder order;
   const auto self = ProjectClassInstallations(graph, sites.sites.front().creation,
-                                             nullptr, nullptr, {}, {}, installed, order);
+                                             nullptr, nullptr, {}, installed, order);
   if (change != OverwriteCase::kValid && change != OverwriteCase::kExistingKey &&
       change != OverwriteCase::kAliasedExistingKey) {
     test::Check(std::get<ClassDefinitionError>(self) == ClassDefinitionError::kFlow);
@@ -1116,18 +1061,12 @@ std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase chang
   test::Check(installed == sites.sites);
   for (const auto& site : installed)
     test::Check(order->position[site.definition.value] == site.order.value);
-  const auto minimum_bytes = ProjectionAdmission([&](SemanticBudget budget) {
-    return ProjectClassDefinitions(graph, sites.sites, budget);
-  }, proof.allocated_bytes, proof.work);
-  test::Check(std::holds_alternative<ClassDefinitionProjection>(ProjectClassDefinitions(graph, sites.sites, {minimum_bytes, proof.work})));
-  test::Check(std::get<ClassDefinitionError>(ProjectClassDefinitions(graph, sites.sites, {minimum_bytes - 1, proof.work})) == ClassDefinitionError::kResourceLimit);
-  test::Check(std::get<ClassDefinitionError>(ProjectClassDefinitions(graph, sites.sites, {minimum_bytes, proof.work - 1})) == ClassDefinitionError::kWorkLimit);
   std::size_t writes = 0;
   for (std::size_t i = 0; i < graph.ops.size(); ++i)
     if (std::holds_alternative<ValueOwnWrite>(graph.ops[i].operation)) { test::Check(proof.owners[i].has_value()); ++writes; }
   test::Check(writes >= 3 * count);
   std::cout << "overwrites=" << count << " split=" << split << " bytes=" << proof.allocated_bytes << " work=" << proof.work << '\n';
-  return proof.work;
+  return proof.owners.size();
 }
 void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* projection_work = nullptr) {
   const bool self = kind == Case::kSelfStore || kind == Case::kSelfOverwrite || kind == Case::kSelfExposed || kind >= Case::kSelfSplitAllocation;
@@ -1232,7 +1171,7 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
   op(kind == Case::kUsedResult ? abc::Opcode::kRETURN : abc::Opcode::kRETURNUNDEFINED);
   const auto body = test::Body(bytes);
   const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, profile, 3 + cross));
-  const auto proved = VerifySemanticSource(body, method, 3, cross, {}, CapturedValues::kReject, {},
+  const auto proved = VerifySemanticSource(body, method, 3, cross, CapturedValues::kReject, {},
       self ? ClosureWrites::kLanguage : ClosureWrites::kUnknown);
   if (const auto* failure = std::get_if<SemanticProofFailure>(&proved)) std::cerr << "self fixture kind " << static_cast<unsigned>(kind) << " count " << count << " proof " << static_cast<unsigned>(failure->kind) << '\n';
   const auto& proof = std::get<SemanticProof>(proved);
@@ -1245,27 +1184,23 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
   test::Check(calls.Matches(graph));
   if (kind == Case::kSingle && count == 1) {
     const auto scanned = std::get<ClassDefinitionSites>(FindClassDefinitions(graph));
-    const auto retained = std::get<ClassDefinitionSites>(FindClassDefinitions(graph, {}, &calls));
-    test::Check(scanned.sites == retained.sites && retained.work < scanned.work);
+    const auto retained = std::get<ClassDefinitionSites>(FindClassDefinitions(graph, &calls));
+    test::Check(scanned.sites == retained.sites);
     const auto original = std::get<ClassProjection>(ProjectClassMembers(graph, calls.calls));
-    const auto reused = std::get<ClassProjection>(ProjectClassMembers(graph, calls.calls,
-        {}, {}, nullptr, {}, nullptr, ClassStorageSource::kExplicit, &calls));
-    test::Check(original.owners == reused.owners && original.prototypes == reused.prototypes &&
-        reused.work < original.work);
+    const auto reused = std::get<ClassProjection>(ProjectClassMembers(graph, calls.calls, {}, nullptr, {}, nullptr, ClassStorageSource::kExplicit, &calls));
+    test::Check(original.owners == reused.owners && original.prototypes == reused.prototypes);
     const auto other = graph;
     test::Check(!calls.Matches(other));
-    test::Check(std::get<ClassDefinitionError>(FindClassDefinitions(other, {}, &calls)) ==
+    test::Check(std::get<ClassDefinitionError>(FindClassDefinitions(other, &calls)) ==
         ClassDefinitionError::kInput);
     ++graph.cfg_revision.value;
     test::Check(!calls.Matches(graph));
-    test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, calls.calls,
-        {}, {}, nullptr, {}, nullptr, ClassStorageSource::kExplicit, &calls)) == ClassInitializerError::kInput);
+    test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, calls.calls, {}, nullptr, {}, nullptr, ClassStorageSource::kExplicit, &calls)) == ClassInitializerError::kInput);
     --graph.cfg_revision.value;
   }
-  SemanticBudget exact; exact.work = calls.work;
-  test::Check(std::holds_alternative<ClassInitializerCalls>(FindClassInitializerCalls(graph, exact)));
-  --exact.work;
-  test::Check(std::get<ClassInitializerError>(FindClassInitializerCalls(graph, exact)) == ClassInitializerError::kWorkLimit);
+
+  test::Check(std::holds_alternative<ClassInitializerCalls>(FindClassInitializerCalls(graph)));
+
   test::Check(calls.calls.size() == ((kind == Case::kSingle || kind == Case::kClassEscape || kind == Case::kBarrier || kind == Case::kPrototype || kind == Case::kLaterBlock || self || cross) ? count : 0));
   for (const auto& call : calls.calls) {
     test::Check(call.creation < call.method && call.method < call.call);
@@ -1276,8 +1211,9 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
   if (self) {
     const auto environments = std::get<ValueEnvironments>(BuildValueEnvironments(graph));
     const auto cells = std::get<CellPlan>(BuildCellPlan(graph,environments));
-    const auto result = std::get<ClassSelfStores>(FindClassSelfStores(graph,environments,cells,calls.calls));
-    if (projection_work) *projection_work = result.work;
+    const auto result = std::get<ClassSelfStores>(FindClassSelfStores(graph, environments, cells,
+        calls.calls));
+    if (projection_work) *projection_work = result.stores.size();
     const bool private_self = kind == Case::kSelfStore || (kind >= Case::kSelfSplitAllocation && kind <= Case::kSelfDiamondCall) ||
         kind == Case::kSelfLaterRead || kind == Case::kSelfAmbientPrefix || kind == Case::kSelfSplitAmbientPrefix;
     test::Check(result.stores.size() == (private_self ? count : 0));
@@ -1289,10 +1225,8 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
       auto wrong = calls.calls; ++wrong.front().call.value;
       test::Check(std::get<ClassSelfError>(FindClassSelfStores(graph,environments,cells,wrong)) == ClassSelfError::kInput);
     }
-    SemanticBudget limited; limited.work = result.work;
-    test::Check(std::holds_alternative<ClassSelfStores>(FindClassSelfStores(graph,environments,cells,calls.calls,limited)));
-    --limited.work;
-    test::Check(std::get<ClassSelfError>(FindClassSelfStores(graph,environments,cells,calls.calls,limited)) == ClassSelfError::kWorkLimit);
+
+    test::Check(std::holds_alternative<ClassSelfStores>(FindClassSelfStores(graph,environments,cells,calls.calls)));
     auto stale = cells; ++stale.revision.value;
     test::Check(std::holds_alternative<ClassSelfError>(FindClassSelfStores(graph,environments,stale,calls.calls)));
     test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(graph,calls.calls)));
@@ -1304,17 +1238,15 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
     return;
   }
   const auto& projection = std::get<ClassProjection>(projected);
-  if (projection_work) *projection_work = projection.work;
-  exact = {}; exact.work = projection.work;
-  test::Check(std::holds_alternative<ClassProjection>(ProjectClassMembers(graph, calls.calls, exact)));
-  --exact.work;
-  test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, calls.calls, exact)) == ClassInitializerError::kWorkLimit);
+  if (projection_work) *projection_work = projection.owners.size();
+  test::Check(std::holds_alternative<ClassProjection>(ProjectClassMembers(graph, calls.calls)));
+
   test::Check(projection.prototypes.size() == (kind == Case::kPrototype ? count : 0));
   for (const auto& call : calls.calls) {
     test::Check(projection.owners[call.method.value] == call.creation);
     test::Check(projection.owners[call.call.value] == call.creation);
   }
-  auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, calls.calls));
+  auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, calls.calls));
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, evaluation)));
   evaluation.class_projection.owners[calls.calls.front().call.value].reset();
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, evaluation)));

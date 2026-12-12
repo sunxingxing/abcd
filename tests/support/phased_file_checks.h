@@ -36,17 +36,9 @@ inline void CheckPhasedFile(const corpus::AbcFile& file, const abc::Header& head
   check(&moved.Body() == body && &moved.Phases().Graph() == graph);
   check(std::holds_alternative<std::uint64_t>(VerifyExceptionControl(
       *body, *graph, view.input, view.regions, view.control)));
-  auto budget = analysis::SemanticBudget{}; budget.work = moved.Work();
-  check(std::holds_alternative<FilePhasedFunction>(FilePhasedFunction::Read(file, header, index, context, budget)));
-  --budget.work;
-  check(std::holds_alternative<PhasedFileFailure>(FilePhasedFunction::Read(file, header, index, context, budget)));
   const auto check_error = [&](auto result, PhasedFileError expected) {
     check(std::get<PhasedFileError>(std::get<PhasedFileFailure>(result)) == expected);
   };
-  budget = {}; budget.bytes = 0;
-  check_error(FilePhasedFunction::Read(file, header, index, context, budget), PhasedFileError::kResourceLimit);
-  budget = {}; budget.work = 0;
-  check_error(FilePhasedFunction::Read(file, header, index, context, budget), PhasedFileError::kWorkLimit);
   auto wrong_header = header; ++wrong_header.file_size;
   check_error(FilePhasedFunction::Read(file, wrong_header, index, context), PhasedFileError::kIdentity);
   auto wrong_index = index;

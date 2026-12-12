@@ -44,8 +44,8 @@ std::string Source(abc::ProfileId profile, unsigned locals, unsigned copies, boo
   abc::CatchHandler handler; handler.offset = {static_cast<std::uint32_t>(handler_pc)}; handler.length = static_cast<std::uint32_t>(bytes.size() - handler_pc);
   body.tries = {region}; body.handlers = {handler};
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(locals, 3, {}));
-  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame));
-  IdfQuota quota{kDefaultSemanticWork}; const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, &frame));
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t v = 0; v < ssa.Values().size(); ++v) {
     const auto& value = ssa.Values()[v]; const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
@@ -54,9 +54,8 @@ std::string Source(abc::ProfileId profile, unsigned locals, unsigned copies, boo
   }
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto lexical = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env));
-  IdfQuota value_quota{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_quota, {}, PendingExceptionValues::kLanguage, lexical.loads, {}, CallResultValues::kLanguage));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, lexical.loads, {}, CallResultValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));

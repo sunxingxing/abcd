@@ -22,7 +22,6 @@ class CopyExpressions {
   CopyExpressions(const analysis::ValueProgram& graph,
                   const EvaluationPlan& evaluation, ExpressionForest& forest,
                   FunctionOwnerId owner, CallableKind callable,
-                  std::size_t& available, std::uint64_t work,
                   std::span<const std::uint8_t> selected_edges, const ExceptionResultStageIndex* results,
                   const ForOfEmissionView* iteration, const ForInEmissionView* enumeration)
       : graph_(graph),
@@ -30,11 +29,8 @@ class CopyExpressions {
         forest_(forest),
         owner_(owner),
         callable_(callable),
-        available_(available),
-        work_(work),
         selected_edges_(selected_edges), results_(results), iteration_(iteration), enumeration_(enumeration) {}
   EdgeExpressions Normal(std::size_t b) {
-    Step();
     const auto& bundle = evaluation_.phis->bundles[b];
     const auto* edge = std::get_if<analysis::EdgeId>(&bundle.incoming);
     Require(!edge || ((!iteration_ || !iteration_->exit_copies.Suppresses(*edge)) &&
@@ -52,7 +48,6 @@ class CopyExpressions {
     }
     const auto origin = Origin(edge ? TreeOrigin{EdgeOrigin{*edge}} : TreeOrigin{EntryOrigin{}});
     for (const auto& copy : bundle.schedule.steps) {
-      Step();
       const auto* temporary = std::get_if<CopyTempId>(&copy.destination);
       const auto destination = temporary ? CycleSymbol(b, *temporary)
           : PhiSymbol(std::get<analysis::ValueId>(copy.destination));
@@ -66,7 +61,7 @@ class CopyExpressions {
       Push(forest_.edge_assignments, Add(AssignmentExpr{SymbolTarget{destination}, source}, origin));
     }
     for (std::uint32_t j = 0; j < step.count; ++j) {
-      Step(); const auto& slot = steps->slots[step.first_slot + j];
+      const auto& slot = steps->slots[step.first_slot + j];
       Require(slot.repeat_value.has_value(), Error::kOwnership);
       const auto source = Add(SymbolExpr{PhiSymbol(*slot.repeat_value)}, origin);
       Push(forest_.edge_assignments, Add(AssignmentExpr{SymbolTarget{SlotSymbol(slot.slot)}, source}, origin));
@@ -76,7 +71,6 @@ class CopyExpressions {
   void Append() {
     if (!evaluation_.phis) return;
     for (std::size_t b = 0; b < evaluation_.phis->bundles.size(); ++b) {
-      Step();
       const auto& bundle = evaluation_.phis->bundles[b];
       const auto* edge = std::get_if<analysis::EdgeId>(&bundle.incoming);
       if (edge && iteration_ && iteration_->exit_copies.Suppresses(*edge)) continue;
@@ -93,7 +87,7 @@ class CopyExpressions {
           }
           bool ordinary=false;
           for(std::size_t i=bundle.first;i<std::size_t(bundle.first)+bundle.count;++i) {
-            Step();ordinary|=!ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,i) && !SavedResult(i);
+            ordinary|=!ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,i) && !SavedResult(i);
           }
           if(ordinary) {
             const auto origin = Origin(edge ? TreeOrigin{EdgeOrigin{*edge}} : TreeOrigin{EntryOrigin{}});
@@ -112,7 +106,6 @@ class CopyExpressions {
         Commit(commit);
       }
   }
-  std::uint64_t Remaining() const { return work_; }
  private:
   const LoopStepStages* StepPlan(const analysis::EdgeId* edge) const {
     if (!edge) return nullptr;
@@ -124,20 +117,17 @@ class CopyExpressions {
   bool SavedResult(std::size_t copy) const {
     return results_ && results_->copies[copy].has_value();
   }
-  void Step() { Require(work_ != 0, Error::kWorkLimit); --work_; }
   template <typename T> void Push(std::vector<T>& items, T value) {
     Require(items.size() < items.capacity(), Error::kResourceLimit);
     items.push_back(std::move(value));
   }
   ExprId Add(TreeExpression expression, TreeOriginId origin) {
-    Step();
-    Require(GrowSyntax(forest_.expressions, 1, available_), Error::kResourceLimit);
+    Require(GrowSyntax(forest_.expressions, 1), Error::kResourceLimit);
     const ExprId id{static_cast<std::uint32_t>(forest_.expressions.size())};
     Push(forest_.expressions, ExprNode{std::move(expression), origin});
     return id;
   }
   TreeOriginId Origin(TreeOrigin value) {
-    Step();
     const TreeOriginId id{static_cast<std::uint32_t>(forest_.origins.size())};
     Push(forest_.origins, std::move(value));
     return id;
@@ -229,7 +219,7 @@ class CopyExpressions {
     if (results_) {
       count = 0;
       for (std::uint32_t j = 0; j < group.count; ++j) {
-        Step(); const auto slot = evaluation_.exception_emission.assignments[group.first + j].slot;
+        const auto slot = evaluation_.exception_emission.assignments[group.first + j].slot;
         count += !results_->saved_slots[slot.value];
       }
     }
@@ -237,7 +227,7 @@ class CopyExpressions {
     const auto origin = Origin(EdgeOrigin{original.edge});
     const auto first = static_cast<std::uint32_t>(forest_.throw_assignments.size());
     for (std::uint32_t j = 0; j < group.count; ++j) {
-      Step(); const auto& assignment = evaluation_.exception_emission.assignments[group.first + j];
+      const auto& assignment = evaluation_.exception_emission.assignments[group.first + j];
       if (results_ && results_->saved_slots[assignment.slot.value]) continue;
       const auto source = Operand(assignment.source, origin);
       Push(forest_.throw_assignments, Add(AssignmentExpr{SymbolTarget{SlotSymbol(assignment.slot)}, source}, origin));
@@ -248,7 +238,6 @@ class CopyExpressions {
   void Stage(const PhiBundle& bundle, ThrowCopies placement, TreeOriginId origin) {
     const auto first = static_cast<std::uint32_t>(forest_.throw_assignments.size());
     for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
-      Step();
       if(ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,i) || SavedResult(i))continue;
       const auto slot = evaluation_.exceptions->staging[i];
       Require(slot.has_value(), Error::kBinding);
@@ -268,7 +257,6 @@ class CopyExpressions {
       const auto origin = Origin(EdgeOrigin{close.edge});
       const auto first = static_cast<std::uint32_t>(forest_.throw_assignments.size());
       for (auto i = range.first; i < range.first + range.count; ++i) {
-        Step();
         const auto& row = plan.assignments[i];
         const auto source = Operand(row.source, origin);
         const auto root = Add(AssignmentExpr{SymbolTarget{SlotSymbol(row.slot)}, source}, origin);
@@ -279,19 +267,19 @@ class CopyExpressions {
           {close.edge, *operation, graph_.edges[close.edge.value].target}, execution.value_or(*operation), first, range.count});
     };
     for (std::uint32_t i = 0; i < plan.before.size(); ++i) {
-      Step(); if (const auto* site = iteration_->SourceStage(analysis::OpId{i})) emit(site->unit, analysis::OpId{i}, site->execution);
+      if (const auto* site = iteration_->SourceStage(analysis::OpId{i})) emit(site->unit, analysis::OpId{i}, site->execution);
     }
     for (std::uint32_t i = 0; i < plan.transfers.size(); ++i) {
-      Step(); if (plan.transfers[i]) emit(ControlId{i}, {});
+      if (plan.transfers[i]) emit(ControlId{i}, {});
     }
   }
   void EmitForwardedStages(const ForwardedStages& plan) {
     for (std::uint32_t i = 0; i < plan.before.size(); ++i) {
-      Step(); const auto& site = plan.before[i]; if (!site) continue;
+      const auto& site = plan.before[i]; if (!site) continue;
       const auto origin = Origin(EdgeOrigin{site->entry});
       const auto first = static_cast<std::uint32_t>(forest_.throw_assignments.size());
       for (const auto& row : std::span{plan.assignments}.subspan(site->first, site->count)) {
-        Step(); const auto source = Operand(row.source, origin);
+        const auto source = Operand(row.source, origin);
         Push(forest_.throw_assignments, Add(AssignmentExpr{SymbolTarget{SlotSymbol(row.slot)}, source}, origin));
       }
       const analysis::OpId operation{i};
@@ -299,7 +287,6 @@ class CopyExpressions {
     }
   }
   void Commit(const CatchCommit& commit) {
-    Step();
     Require(commit.block.value < graph_.blocks.size() &&
         graph_.phases[commit.block.value].phase == analysis::ExceptionPhase::kCatch, Error::kBinding);
     const auto& block = graph_.blocks[commit.block.value];
@@ -309,7 +296,6 @@ class CopyExpressions {
     const auto origin = Origin(EdgeOrigin{block.first_edge});
     const auto first = static_cast<std::uint32_t>(forest_.catch_assignments.size());
     for (std::uint32_t i = 0; i < commit.count; ++i) {
-      Step();
       const CatchSlotId slot{commit.first.value + i};
       const auto& copy = evaluation_.exceptions->slots[slot.value];
       const auto source = Add(SymbolExpr{SlotSymbol(slot)}, origin);
@@ -322,35 +308,31 @@ class CopyExpressions {
   ExpressionForest& forest_;
   FunctionOwnerId owner_;
   CallableKind callable_;
-  std::size_t& available_;
-  std::uint64_t work_;
   std::span<const std::uint8_t> selected_edges_;
   const ExceptionResultStageIndex* results_;
   const ForOfEmissionView* iteration_;
   const ForInEmissionView* enumeration_;
 };
 }  // namespace
-std::variant<std::uint64_t, ExpressionFailure> AppendCopyExpressions(
+std::optional<ExpressionFailure> AppendCopyExpressions(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     ExpressionForest& forest, FunctionOwnerId owner, CallableKind callable,
-    std::size_t& available, std::uint64_t work, std::span<const std::uint8_t> selected_edges,
+    std::span<const std::uint8_t> selected_edges,
     const ExceptionResultStageIndex* results,
     const ForOfEmissionView* iteration, const ForInEmissionView* enumeration) {
   try {
-    CopyExpressions builder(graph, evaluation, forest, owner, callable, available, work,
+    CopyExpressions builder(graph, evaluation, forest, owner, callable,
                             selected_edges, results, iteration, enumeration);
     builder.Append();
-    return work - builder.Remaining();
-  } catch (Error error) { return error; }
+    return std::nullopt;
+  } catch (Error error) { return ExpressionFailure{error}; }
 }
 EdgeExpressions AppendSelectedEdgeCopies(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, ExpressionForest& forest, FunctionOwnerId owner,
-    CallableKind callable, std::size_t bundle, std::size_t& available, std::uint64_t& work,
+    CallableKind callable, std::size_t bundle,
     const ForOfEmissionView* iteration, const ForInEmissionView* enumeration) {
-  CopyExpressions copies(graph, evaluation, forest, owner, callable, available, work,
+  CopyExpressions copies(graph, evaluation, forest, owner, callable,
       {}, nullptr, iteration, enumeration);
-  const auto result = copies.Normal(bundle);
-  work = copies.Remaining();
-  return result;
+  return copies.Normal(bundle);
 }
 }  // namespace abcd::source

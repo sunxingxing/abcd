@@ -42,7 +42,7 @@ struct EnvironmentFrameRouteConditions {
 // method entry and does not admit explicit exits.
 [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
 VerifyEnvironmentFrameRoutes(const ExceptionFlow& original, const ExceptionFlow& lowered,
-    std::span<const EnvironmentFrameRouteAnchor>, SemanticBudget = {},
+    std::span<const EnvironmentFrameRouteAnchor>,
     const EnvironmentFrameRouteConditions& = {});
 
 enum class EnvironmentFrameBranchOrder : std::uint8_t { kSame, kInverted };
@@ -50,7 +50,6 @@ using EnvironmentFrameEventMatch = std::function<std::optional<EnvironmentFrameB
     ExceptionNodeId original, ExceptionNodeId lowered)>;
 struct EnvironmentFrameRouteProof {
   std::vector<EnvironmentFrameRouteAnchor> anchors;
-  std::uint64_t work;
 };
 
 // Derive the interior event pairs of matched regions. The caller provides
@@ -63,8 +62,7 @@ struct EnvironmentFrameRouteProof {
 // layout that duplicates an observable event needs a separate correspondence.
 [[nodiscard]] std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError>
 ProveEnvironmentFrameRoutes(const ExceptionFlow& original, const ExceptionFlow& lowered,
-    std::span<const EnvironmentFrameRouteAnchor> boundaries, const EnvironmentFrameEventMatch&,
-    SemanticBudget = {}, const EnvironmentFrameRouteConditions& = {});
+    std::span<const EnvironmentFrameRouteAnchor> boundaries, const EnvironmentFrameEventMatch&, const EnvironmentFrameRouteConditions& = {});
 
 using EnvironmentFrameExitMatch = std::function<bool(ExceptionNodeId original, ExceptionNodeId lowered)>;
 struct EnvironmentFrameEntryReachability {
@@ -86,6 +84,6 @@ struct EnvironmentFrameRouteCuts {
 [[nodiscard]] std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError>
 ProveEnvironmentFrameRoutes(const ExceptionFlow& original, const ExceptionFlow& lowered,
     const EnvironmentFrameRouteCuts&, const EnvironmentFrameEventMatch&,
-    const EnvironmentFrameExitMatch&, SemanticBudget = {}, const EnvironmentFrameRouteConditions& = {});
+    const EnvironmentFrameExitMatch&, const EnvironmentFrameRouteConditions& = {});
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_ENVIRONMENT_FRAME_ROUTES_H_

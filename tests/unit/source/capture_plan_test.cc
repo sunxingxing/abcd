@@ -22,8 +22,7 @@ void Deferred() {
     bytes.insert(bytes.end(), {0x00, 0x3d, 0, 0x65});
     const auto body = test::Body(bytes);
     const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 3));
-    const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, 3, 0,
-        {}, {}, {}, ClosureWrites::kLanguage));
+    const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, 3, 0, {}, {}, ClosureWrites::kLanguage));
     const ScopeFacts scopes(method, proof);
     const CaptureUse use{{{0}, {0}}, CaptureDomain::kLanguage, CaptureOrigin{{77}, abc::CodeOffset{91}, abc::CodeOffset{83}}};
     const CreationBinding creation{{2}, std::get<FunctionCreation>(method.instructions[1].operation),
@@ -98,12 +97,10 @@ void Run() {
     const auto* plan = std::get_if<CapturePlan>(&result);
     Check(plan && plan->bindings.size() == count);
     Check(std::holds_alternative<std::uint64_t>(VerifyCapturePlan(scopes, {2}, creation, uses, *plan)));
-    SemanticBudget budget; budget.work = plan->work;
-    Check(std::holds_alternative<CapturePlan>(BuildCapturePlan(scopes, {2}, creation, uses, budget)));
-    --budget.work;
-    Check(std::get<CaptureFailure>(BuildCapturePlan(scopes, {2}, creation, uses, budget)) == CaptureError::kWorkLimit);
-    budget = {}; budget.bytes = 0;
-    Check(std::get<CaptureFailure>(BuildCapturePlan(scopes, {2}, creation, uses, budget)) == CaptureError::kResourceLimit);
+
+    Check(std::holds_alternative<CapturePlan>(BuildCapturePlan(scopes, {2}, creation, uses)));
+
+
     if (!count) continue;
     auto forged = *plan;
     forged.bindings[0].domain = CaptureDomain::kDefined;

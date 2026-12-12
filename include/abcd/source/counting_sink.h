@@ -7,8 +7,7 @@
 #include <cstdint>
 #include <limits>
 namespace abcd::source {
-// Diagnostic sink: runs the real writer, retains no output bytes. It does not
-// replace production publication or grant a larger printer budget.
+// Diagnostic sink: runs the real writer, retains no output bytes.
 class CountingSink final : public std::streambuf {
  public:
   std::size_t Bytes() const { return bytes_; }

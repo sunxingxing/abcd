@@ -41,9 +41,9 @@ struct GuardedStores {
 // native PutValue's extra TDZ test cannot fail after that original guard.
 [[nodiscard]] GuardedStores BuildGuardedStores(const analysis::ValueProgram&,
     const analysis::ValueEnvironments&, const analysis::GuardedReads&,
-    const analysis::ExceptionDispatch&, TreeCheckBudget&);
+    const analysis::ExceptionDispatch&);
 void VerifyGuardedStores(const analysis::ValueProgram&,
     const analysis::ValueEnvironments&, const analysis::GuardedReads&,
-    const analysis::ExceptionDispatch&, const GuardedStores&, TreeCheckBudget&);
+    const analysis::ExceptionDispatch&, const GuardedStores&);
 }  // namespace abcd::source
 #endif

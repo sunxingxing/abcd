@@ -36,7 +36,7 @@ inline nlohmann::json AsyncCompletionJson(const AsyncCompletionEvidence& e) {
 inline std::optional<AsyncCompletionEvidence> ParseAsyncCompletion(const nlohmann::json& j) {
   if(!j.is_object())return {};
   std::uint32_t check;
-  if(!FailureNumber(j,"check",check) || check > static_cast<unsigned>(AsyncCompletionCheck::kBudget))return {};
+  if(!FailureNumber(j,"check",check) || check > static_cast<unsigned>(AsyncCompletionCheck::kHandlerBoundary))return {};
   const auto at=j.find("location");if(at==j.end())return {};
   const auto location=ParseTreeLocation(*at);if(!location)return {};
   AsyncCompletionEvidence e{static_cast<AsyncCompletionCheck>(check),*location,{}};

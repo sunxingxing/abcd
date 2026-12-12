@@ -24,7 +24,6 @@ class VerifiedProtocolRegionOwnership {
   const IteratorProtocolScan& Scan() const { return scan_; }
   abc::ProfileId Profile() const { return profile_; }
   SourceContract Contract() const { return contract_; }
-  std::uint64_t VerificationWork() const { return verification_work_; }
   const std::shared_ptr<const ForOfEvaluationPlan>& CheckedEvaluation() const { return checked_evaluation_; }
   // Only PhasedBody publishes the independently verified result against its
   // unchanged, owner-held input. Standalone callers still replay verification.
@@ -79,7 +78,7 @@ class VerifiedProtocolRegionOwnership {
       IteratorProtocolScan scan, ProtocolForwarding forwarding, abc::ProfileId profile, SourceContract contract,
       std::uint64_t work, BodyIdentity body, InputIdentity input)
       : summary_(std::move(summary)), keys_(std::move(keys)), scan_(std::move(scan)),
-        forwarding_(std::move(forwarding)), profile_(profile), contract_(contract), verification_work_(work),
+        forwarding_(std::move(forwarding)), profile_(profile), contract_(contract),
         body_(body), input_(input) {}
   CloseCompletionSummary summary_;
   IteratorKeys keys_;
@@ -87,7 +86,6 @@ class VerifiedProtocolRegionOwnership {
   ProtocolForwarding forwarding_;
   abc::ProfileId profile_;
   SourceContract contract_;
-  std::uint64_t verification_work_;
   BodyIdentity body_;
   InputIdentity input_;
   std::optional<ControlInput> checked_control_;
@@ -97,11 +95,11 @@ class VerifiedProtocolRegionOwnership {
   friend std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
       const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
       const analysis::PhasedValueInput&, const ExceptionPlan&, IteratorKeys,
-      IteratorProtocolScan, CloseCompletionSummary, analysis::SemanticBudget, SourceContract, const VerifiedCompletionPorts*);
+      IteratorProtocolScan, CloseCompletionSummary, SourceContract, const VerifiedCompletionPorts*);
 };
 [[nodiscard]] std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&, IteratorKeys,
-    IteratorProtocolScan, CloseCompletionSummary, analysis::SemanticBudget = {}, SourceContract = kSourceContract, const VerifiedCompletionPorts* = nullptr);
+    IteratorProtocolScan, CloseCompletionSummary, SourceContract = kSourceContract, const VerifiedCompletionPorts* = nullptr);
 }
 #endif

@@ -17,8 +17,6 @@ struct TreeConstants {
   std::vector<ExpressionConstant> operations;
   std::optional<TextId> number_type_text;
   std::vector<ConstantProperty> properties;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   // Borrow the object installations prepared for this same value revision.
   const ObjectDescriptorPlan* object_descriptors = nullptr;
   std::vector<NameId> object_keys;
@@ -43,21 +41,17 @@ using TreeConstantResult = std::variant<TreeConstants, TreeConstantError, abc::M
 [[nodiscard]] TreeConstantResult ResolveTreeConstants(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
+    const analysis::ValueProgram& graph,
     std::span<const SignatureConstant> signature = {},
     std::span<const analysis::OpId> named_guards = {},
     const ObjectDescriptorPlan* object_descriptors = nullptr);
-struct NamedTdzConstantCost {
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
-};
+struct NamedTdzConstantsResolved {};
 // A late checked capture edge may admit additional named guards after syntax
 // resolution. Append only those sorted distinct guard IDs, preserving all
 // existing NameIds/TextIds. Refusal aborts construction of this draft.
-[[nodiscard]] std::variant<NamedTdzConstantCost, TreeConstantError, abc::MetadataError> ResolveNamedTdzConstants(
+[[nodiscard]] std::variant<NamedTdzConstantsResolved, TreeConstantError, abc::MetadataError> ResolveNamedTdzConstants(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, abc::EntityOffset method,
     const analysis::ValueProgram&, std::span<const analysis::OpId> guards,
-    std::span<ExpressionConstant> operations, std::vector<std::u16string>& texts,
-    analysis::SemanticBudget = {});
+    std::span<ExpressionConstant> operations, std::vector<std::u16string>& texts);
 }  // namespace abcd::source
 #endif

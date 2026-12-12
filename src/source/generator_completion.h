@@ -60,7 +60,7 @@ struct GeneratorBody {
 // after dispatch construction; O(I+Y+R) storage.
 [[nodiscard]] std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> NormalizeGenerator(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
-    abc::ProfileId profile, ResourceFailureScope resources, std::size_t bytes, const GeneratorNames* names = nullptr,
+    abc::ProfileId profile, ResourceFailureScope resources, const GeneratorNames* names = nullptr,
     GeneratorExecution execution = GeneratorExecution::kSynchronous,
     GeneratorEntry entry = GeneratorEntry::kNative,
     analysis::ExternalExceptionPolicy exceptions = analysis::ExternalExceptionPolicy::kPinnedRuntime);

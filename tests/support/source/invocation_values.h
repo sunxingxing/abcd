@@ -64,7 +64,7 @@ inline void CheckInvocationValues(const source::FunctionTree& tree,const source:
   for(const auto id:owned)InvocationCheck(!candidate.original_actions[id.value]);
   auto missing=original;for(const auto id:owned)missing.operations[id.value].invocation_parameter.reset();
   for(auto& transport:transports)transport.reset();projection.original=&missing;
-  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{},std::move(candidate)));
+  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));
   for(const auto id:owned)InvocationCheck(!candidate.original_invocations[id.value]&&!FindFlowOriginalResult(candidate,id));
   if(!original.phases.empty()) {
     auto wrong=original;
@@ -73,19 +73,17 @@ inline void CheckInvocationValues(const source::FunctionTree& tree,const source:
       std::get<OpResult>(wrong.values[operation.result->value].origin).commit=operation.block;
     }
     projection.original=&wrong;
-    candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{},std::move(candidate)));
+    candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));
     for(const auto id:owned)InvocationCheck(!FindFlowOriginalResult(candidate,id));
   }
   projection.original=&original;
-  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{},std::move(candidate)));
+  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));
   for(const auto id:owned)InvocationCheck(candidate.original_invocations[id.value]==entry.parameter);
   projection.original=nullptr;
-  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{},std::move(candidate)));
+  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));
   InvocationCheck(candidate.original_invocations.empty()&&candidate.invocation_values.size()==1);
   projection.original=&original;
-  InvocationCheck(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{current.allocated_bytes,current.work})));
-  InvocationCheck(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{current.allocated_bytes-1,current.work}))==TreeStructureError::kResourceLimit);
-  InvocationCheck(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{current.allocated_bytes,current.work-1}))==TreeStructureError::kWorkLimit);
+  InvocationCheck(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection)));
 }
 }
 #endif

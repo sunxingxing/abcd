@@ -18,22 +18,22 @@ void Require(bool condition) { RequireTree(condition, TreeStructureError::kOwner
 
 class Index {
  public:
-  Index(const FunctionTree& tree, const OriginalFlow& original, TreeCheckBudget& budget)
-      : tree_(tree), original_(original), budget_(budget) {
+  Index(const FunctionTree& tree, const OriginalFlow& original)
+      : tree_(tree), original_(original) {
     Require(original.cells.has_value() &&
         original.carried_accesses.size() == original.operations.size() &&
         original.cells->references.size() == original.operations.size());
-    budget_.Array(result_.expressions, tree_.expressions.size());
-    budget_.Array(result_.actions, original_.operations.size());
-    budget_.Array(states_, tree_.symbols.size());
-    budget_.Array(pending_, tree_.symbols.size());
-    budget_.Array(slots_, original_.cells->bindings.size());
-    budget_.Array(declarations_, tree_.statements.size());
-    budget_.Array(result_.bindings, tree_.symbols.size());
-    budget_.Array(result_.statements, tree_.statements.size());
-    budget_.Array(result_.opaque_values, original_.values.size());
+    result_.expressions.resize(tree_.expressions.size());
+    result_.actions.resize(original_.operations.size());
+    states_.resize(tree_.symbols.size());
+    pending_.resize(tree_.symbols.size());
+    slots_.resize(original_.cells->bindings.size());
+    declarations_.resize(tree_.statements.size());
+    result_.bindings.resize(tree_.symbols.size());
+    result_.statements.resize(tree_.statements.size());
+    result_.opaque_values.resize(original_.values.size());
     if (!original_.guarded_local_slots.empty())
-      budget_.Array(guarded_locals_, original_.cells->bindings.size());
+      guarded_locals_.resize(original_.cells->bindings.size());
   }
 
   CarriedRecoveryIndex Run() {
@@ -41,12 +41,10 @@ class Index {
     for (const auto cell : original_.guarded_local_slots) LocalSlot(cell);
     for (const auto& seed : original_.carried_seeds) Seed(seed);
     for (std::uint32_t i = 0; i < original_.carried_accesses.size(); ++i) {
-      budget_.Step();
       const auto& access = original_.carried_accesses[i];
       if (access && access->kind == Access::kGuard) Guard({i}, *access);
     }
     for (std::uint32_t i = 0; i < original_.carried_accesses.size(); ++i) {
-      budget_.Step();
       const auto& access = original_.carried_accesses[i];
       if (access && access->kind != Access::kGuard && !result_.actions[i])
         Operation({i}, *access);
@@ -55,13 +53,11 @@ class Index {
     if (!original_.canonical_values.empty()) {
       Require(original_.canonical_values.size() == result_.opaque_values.size());
       for (std::size_t i = 0; i < result_.opaque_values.size(); ++i) {
-        budget_.Step();
         const auto canonical = original_.canonical_values[i].value;
         Require(canonical < result_.opaque_values.size());
         if (result_.opaque_values[i]) result_.opaque_values[canonical] = 1;
       }
       for (std::size_t i = 0; i < result_.opaque_values.size(); ++i) {
-        budget_.Step();
         result_.opaque_values[i] |= result_.opaque_values[original_.canonical_values[i].value];
       }
     }
@@ -91,7 +87,6 @@ class Index {
     return original_.cells->bindings[id.value];
   }
   void Slot(const OriginalCarriedSlot& slot) {
-    budget_.Step();
     const auto& cell = Cell(slot.cell);
     Require(cell.declaration == slot.declaration && !cell.activation &&
         !slots_[slot.cell.value] && slot.pending.value < pending_.size() &&
@@ -110,7 +105,6 @@ class Index {
     Mark(*declaration.initializer, Kind::kPendingRead);
   }
   void Seed(const OriginalCarriedSeed& seed) {
-    budget_.Step();
     const auto& op = Raw(seed.allocation);
     const auto* slot = seed.cell.value < slots_.size() ? slots_[seed.cell.value] : nullptr;
     Require(slot && VerifyCarriedSeed(tree_, seed.statement, slot->pending, {op.origin.value}));
@@ -122,7 +116,6 @@ class Index {
     result_.statements[seed.statement.value] = 1;
   }
   void LocalSlot(CellId id) {
-    budget_.Step();
     const auto& cell = Cell(id);
     Require(cell.activation && cell.activation->marker && cell.declaration &&
         cell.declaration->value < tree_.statements.size() && !slots_[id.value] &&
@@ -270,7 +263,6 @@ class Index {
             range.first <= original_.inputs.size() && range.count <= original_.inputs.size() - range.first);
         bool recorded = false;
         for (const auto& occurrence : std::span(original_.inputs).subspan(range.first, range.count)) {
-          budget_.Step();
           if (occurrence.occurrence != op.first_use) continue;
           const auto* actual = std::get_if<ValueId>(&occurrence.operand);
           Require(!recorded && occurrence.expression == input && actual && *actual == *saved);
@@ -291,11 +283,9 @@ class Index {
     // carrying its verified snapshot, or in a closure's proved lexical alias.
     // Pending itself is never captured or evaluated by arbitrary source.
     for (const auto binding : tree_.closure_captures) {
-      budget_.Step();
       Require(binding.value < pending_.size() && !pending_[binding.value]);
     }
     for (std::uint32_t i = 0; i < tree_.statements.size(); ++i) {
-      budget_.Step();
       const auto* declaration = std::get_if<DeclarationStmt>(&tree_.statements[i].statement);
       if (!declaration) continue;
       const auto symbol = declaration->symbol.value;
@@ -307,7 +297,6 @@ class Index {
       }
     }
     for (std::uint32_t i = 0; i < tree_.expressions.size(); ++i) {
-      budget_.Step();
       const auto& expr = tree_.expressions[i].expression;
       std::optional<SymbolId> symbol;
       if (const auto* read = std::get_if<SymbolExpr>(&expr)) symbol = read->symbol;
@@ -323,7 +312,6 @@ class Index {
 
   const FunctionTree& tree_;
   const OriginalFlow& original_;
-  TreeCheckBudget& budget_;
   CarriedRecoveryIndex result_;
   std::vector<const OriginalCarriedSlot*> slots_;
   std::vector<std::uint8_t> states_, pending_, declarations_, guarded_locals_;
@@ -350,9 +338,9 @@ SourceEffects CarriedRecoveryEffects(CarriedRecoveryKind kind) {
 }
 
 CarriedRecoveryIndex IndexCarriedRecovery(
-    const FunctionTree& tree, const OriginalFlow& original, TreeCheckBudget& budget) {
+    const FunctionTree& tree, const OriginalFlow& original) {
   if (original.carried_slots.empty() && original.carried_accesses.empty() && original.carried_seeds.empty()) return {};
   Require(tree.identity.contract == SourceContract::kLanguageSourceV10);
-  return Index(tree, original, budget).Run();
+  return Index(tree, original).Run();
 }
 }  // namespace abcd::source

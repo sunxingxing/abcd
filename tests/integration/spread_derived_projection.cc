@@ -59,10 +59,10 @@ int main(int argc, char** argv) {
   Check(context.Target().value == 5083 && context.Callable() == CallableKind::kDerivedConstructor);
   const auto position = lookup.Find(context.Target()); Check(position.has_value());
   auto loaded = ReadFunctionValues(file, header, index, *position, identity,
-      InputCaptureMode::kClosed, {}, nullptr, &context);
+      InputCaptureMode::kClosed, nullptr, &context);
   Check(std::holds_alternative<FileFunction>(loaded));
   auto& function = std::get<FileFunction>(loaded);
-  const auto proof = ProveSpreadDerivedConstructor(function.body, function.frame, {}, header.profile);
+  const auto proof = ProveSpreadDerivedConstructor(function.body, function.frame, header.profile);
   Check(std::holds_alternative<SpreadDerivedConstructor>(proof));
   Check(std::get<SpreadDerivedConstructor>(proof).super_pc.value == 18);
   const auto projected = ProjectDerivedConstructor(function, context);
@@ -107,15 +107,15 @@ int main(int argc, char** argv) {
   const auto shape = DescribeEvaluation(call.operation);
   Check(shape && shape->arguments == 0 && shape->roles.size() == 2 &&
       shape->roles[0] == OperandRole::kConstructor && shape->roles[1] == OperandRole::kInput);
-  const auto scheduled = BuildEvaluationPlan(graph, {}, IncomingCells::kReject,
+  const auto scheduled = BuildEvaluationPlan(graph, IncomingCells::kReject,
       {}, {}, {}, {}, ClosureWrites::kLanguage, {}, protocol.guards);
   Check(std::holds_alternative<EvaluationPlan>(scheduled));
   const auto sites = std::get<FunctionCreationSites>(FunctionCreationSites::Build(file, header, index, lookup));
   auto family = ReadFunctionFamily(file, header, index, lookup, roles, sites, *position,
-      identity, {}, nullptr, &context);
+      identity, nullptr, &context);
   Check(std::holds_alternative<FileFamily>(family));
   auto partial = BuildFileFamilyTrees(file, header, index, std::get<FileFamily>(std::move(family)),
-      context, {}, nullptr, {}, &lookup, RecoveryMode::kAllowPartial);
+      context, nullptr, {}, &lookup, RecoveryMode::kAllowPartial);
   if (const auto* error = std::get_if<FamilyTreeFailure>(&partial)) {
     std::cerr << "partial tree cause " << error->cause.index() << '\n';
     std::visit([](const auto& cause) {
@@ -136,7 +136,7 @@ int main(int argc, char** argv) {
   Check(output.view().find("return ") == std::string_view::npos);
   const FamilyDestination destination{Strictness::kStrict, nullptr, FunctionFragment::kClassMember};
   auto ready = PreparedFamily::PrepareConstructor(file, header, index, lookup, roles, sites,
-      parent, *creation, identity, destination, {}, RecoveryMode::kAllowPartial);
+      parent, *creation, identity, destination, RecoveryMode::kAllowPartial);
   Check(std::holds_alternative<PreparedFamily>(ready));
   auto& prepared = std::get<PreparedFamily>(ready);
   Check(prepared.Receipt(prepared.Family().root).stage == SourceStage::kTreeVerified);

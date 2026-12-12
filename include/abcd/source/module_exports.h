@@ -26,10 +26,6 @@ enum class ModuleExportError {
   kOutputLimit,
   kWrite
 };
-struct ModuleExportBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-  abc::StringBudget strings;
-};
 // Wire slot grouping of a record's local exports, with duplicate-export
 // validation. Printing exports belongs to the value-tree record printer.
 class ModuleExports {
@@ -48,7 +44,7 @@ class ModuleExports {
  private:
   friend std::variant<ModuleExports, ModuleExportError, abc::MetadataError>
   BuildModuleExports(const corpus::AbcFile&, const abc::Header&,
-                     const abc::ModuleInfo&, ModuleExportBudget);
+                     const abc::ModuleInfo&);
   std::vector<Alias> aliases_;
   std::vector<std::size_t> by_name_;
   std::size_t slot_count_ = 0;
@@ -60,7 +56,7 @@ using ModuleExportResult =
 // share a VM slot. Nonadjacent repeats remain distinct slots, not a name map.
 [[nodiscard]] ModuleExportResult BuildModuleExports(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::ModuleInfo& module, ModuleExportBudget budget = {});
+    const abc::ModuleInfo& module);
 }  // namespace abcd::source
 
 #endif  // ABCD_SOURCE_MODULE_EXPORTS_H_

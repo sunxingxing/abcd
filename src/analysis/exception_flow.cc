@@ -16,7 +16,6 @@
 namespace abcd::analysis {
 namespace {
 constexpr std::size_t kInstructionPhases = 2;
-struct WorkLimit {};
 ExceptionNodeId Before(std::size_t instruction) {
   return {static_cast<std::uint32_t>(instruction * kInstructionPhases)};
 }
@@ -109,7 +108,7 @@ std::optional<SemanticInstruction> ObserveCoroutine(
 
 namespace {
 ExceptionFlowResult Build(const abc::MethodBody& body,
-    abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
+    abc::ProfileId profile, std::uint64_t frame_size,
     std::span<const AwaitSite> awaits, const abc::FrameLayout* frame,
     std::span<const YieldSite> yields, std::span<const PatternSite> patterns,
     FlowUse use, PrivateNameUse private_names, ExceptionDispatch* retained_dispatch,
@@ -119,59 +118,30 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
     LexicalAllocationFailures lexical_allocations = LexicalAllocationFailures::kObservable) {
   if (frame && frame->registers != frame_size)
     return SemanticFailure{SemanticError::kMalformedInstruction, {}};
-  auto normal = BuildNormalFlow(body, {budget.bytes});
+  auto normal = BuildNormalFlow(body);
   if (const auto* failure = std::get_if<FlowFailure>(&normal)) return *failure;
   const auto& graph = std::get<NormalFlow>(normal);
-  const auto normal_bytes = graph.blocks.capacity() * sizeof(FlowBlock);
-  if (normal_bytes > budget.bytes) return Resource();
-  auto available = budget.bytes - normal_bytes;
-  auto selected = BuildExceptionDispatch(body, profile, {available});
+  auto selected = BuildExceptionDispatch(body, profile);
   if (const auto* failure = std::get_if<DispatchFailure>(&selected)) return *failure;
   auto& dispatch = std::get<ExceptionDispatch>(selected);
-  const auto dispatch_bytes = dispatch.spans.capacity() * sizeof(DispatchSpan);
-  if (dispatch_bytes > available) return Resource();
-  available -= dispatch_bytes;
-  if (awaits.size() > available / sizeof(AwaitSite)) return Resource();
-  available -= awaits.size() * sizeof(AwaitSite);
-  if (yields.size() > available / sizeof(YieldSite)) return Resource();
-  available -= yields.size() * sizeof(YieldSite);
-  if (patterns.size() > available / sizeof(PatternSite)) return Resource();
-  available -= patterns.size() * sizeof(PatternSite);
   const auto count = body.instructions.size();
   const auto catches = std::min(count, body.handlers.size());
   constexpr auto kNodeLimit = std::numeric_limits<std::uint32_t>::max();
   if (catches > kNodeLimit || count > (kNodeLimit - catches) / kInstructionPhases)
     return Resource();
   const auto node_limit = count * kInstructionPhases + catches;
-  if (node_limit > available / sizeof(ExceptionNode)) return Resource();
-  available -= node_limit * sizeof(ExceptionNode);
-  constexpr auto kInstructionBytes = sizeof(SemanticInstruction) +
-      sizeof(std::optional<ExceptionNodeId>);
-  if (count > available / kInstructionBytes) return Resource();
   try {
-    auto work = budget.graph_work;
-    const auto charge = [&](std::uint64_t units = 1) {
-      if (units > work) throw WorkLimit{};
-      work -= units;
-    };
     ExceptionFlow result;
     result.awaits.assign(awaits.begin(), awaits.end());
-    if (result.awaits.capacity() > awaits.size()) return Resource();
     result.yields.assign(yields.begin(), yields.end());
     result.patterns.assign(patterns.begin(), patterns.end());
-    if (result.yields.capacity() > yields.size() || result.patterns.capacity() > patterns.size()) return Resource();
-    charge(awaits.size() + yields.size() + patterns.size());
     if (frame) result.frame = *frame;
     result.nodes.reserve(node_limit);
     result.instructions.reserve(count);
     std::vector<std::optional<ExceptionNodeId>> entries(count);
-    if (result.nodes.capacity() > node_limit ||
-        result.instructions.capacity() > count || entries.capacity() > count)
-      return Resource();
     detail::SemanticLifter lifter{profile, frame_size, awaits, frame, yields, patterns, private_names,
         private_fields, private_installations};
     for (std::size_t i = 0; i < count; ++i) {
-      charge();
       const auto& site = body.instructions[i];
       auto lifted = lifter.Lift(site);
       if (auto* instruction = std::get_if<SemanticInstruction>(&lifted);
@@ -182,11 +152,6 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
       }
       if (auto* failure = std::get_if<SemanticFailure>(&lifted)) {
         const bool generator = failure->kind == SemanticError::kUnnormalizedGeneratorEntry;
-        if (generator) {
-          failure->allocated_bytes = budget.bytes - available + entries.capacity() * sizeof(entries[0]) +
-              result.instructions.capacity() * sizeof(SemanticInstruction);
-          failure->work_units = budget.graph_work - work;
-        }
         if (use != FlowUse::kCapture ||
             (!generator && failure->kind != SemanticError::kUnsupportedInstruction))
           return *failure;
@@ -206,7 +171,6 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
     const auto find = [&](abc::CodeOffset pc) -> std::optional<std::size_t> {
       const auto it = std::lower_bound(body.instructions.begin(), body.instructions.end(), pc,
           [&](const auto& site, auto target) {
-            charge();
             return site.offset < target;
           });
       if (it == body.instructions.end() || it->offset != pc) return {};
@@ -214,12 +178,10 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
     };
     const auto connect = [&](ExceptionNodeId from, ExceptionNodeId to,
                               ExceptionArcKind kind) {
-      charge();
       auto& node = result.nodes[from.value];
       node.successors[node.successor_count++] = {to, kind};
     };
     for (std::size_t i = 0; i < count; ++i) {
-      charge(1 + std::bit_width(dispatch.spans.size()));
       const auto& instruction = result.instructions[i];
       const auto before = Before(i);
       const auto commit = Commit(i);
@@ -243,7 +205,6 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
       }
     }
     for (const auto& block : graph.blocks) {
-      charge();
       const auto end = std::size_t(block.first_instruction) + block.instruction_count;
       for (std::size_t i = block.first_instruction; i + 1 < end; ++i)
         connect(Commit(i), Before(i + 1), ExceptionArcKind::kFallthrough);
@@ -256,45 +217,38 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
                                                : ExceptionArcKind::kFallthrough);
       }
     }
-    result.allocated_bytes = result.nodes.capacity() * sizeof(ExceptionNode) +
-        result.instructions.capacity() * sizeof(SemanticInstruction) +
-        result.awaits.capacity() * sizeof(AwaitSite) + result.yields.capacity() * sizeof(YieldSite) +
-        result.patterns.capacity() * sizeof(PatternSite);
-    result.work_units = budget.graph_work - work;
     if (retained_dispatch) *retained_dispatch = std::move(dispatch);
     if (retained_normal) *retained_normal = std::get<NormalFlow>(std::move(normal));
     return result;
-  } catch (const WorkLimit&) {
-    return SemanticFailure{SemanticError::kSsa, {}, SsaError::kWorkLimit};
   } catch (const std::bad_alloc&) { return Resource();
   } catch (const std::length_error&) { return Resource(); }
 }
 }  // namespace
 
 ExceptionFlowResult BuildExceptionFlow(const abc::MethodBody& body,
-    abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
+    abc::ProfileId profile, std::uint64_t frame_size,
     std::span<const AwaitSite> awaits, const abc::FrameLayout* frame,
     std::span<const YieldSite> yields, std::span<const PatternSite> patterns,
     PrivateNameUse private_names, ExceptionDispatch* retained_dispatch,
     std::span<const PrivateFieldSite> private_fields,
     std::span<const PrivateInstallationSite> private_installations,
     LexicalAllocationFailures lexical_allocations) {
-  return Build(body, profile, frame_size, budget, awaits, frame, yields, patterns,
+  return Build(body, profile, frame_size, awaits, frame, yields, patterns,
                FlowUse::kSource, private_names, retained_dispatch, private_fields, private_installations,
                nullptr, lexical_allocations);
 }
 
 ExceptionFlowResult BuildCaptureFlow(const abc::MethodBody& body,
-    abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
+    abc::ProfileId profile, std::uint64_t frame_size,
     const abc::FrameLayout* frame, ExceptionDispatch* retained_dispatch, PrivateNameUse private_names) {
-  return BuildCaptureFlow(body, profile, frame_size, budget, frame, retained_dispatch, private_names, nullptr);
+  return BuildCaptureFlow(body, profile, frame_size, frame, retained_dispatch, private_names, nullptr);
 }
 
 ExceptionFlowResult BuildCaptureFlow(const abc::MethodBody& body,
-    abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
+    abc::ProfileId profile, std::uint64_t frame_size,
     const abc::FrameLayout* frame, ExceptionDispatch* retained_dispatch, PrivateNameUse private_names,
     NormalFlow* retained_normal) {
-  return Build(body, profile, frame_size, budget, {}, frame, {}, {},
+  return Build(body, profile, frame_size, {}, frame, {}, {},
                FlowUse::kCapture, private_names, retained_dispatch, {}, {}, retained_normal);
 }
 }  // namespace abcd::analysis

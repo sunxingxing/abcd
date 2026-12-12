@@ -23,23 +23,16 @@ constexpr auto Wire(abc::Opcode opcode) { return static_cast<std::uint8_t>(opcod
 void VerifyOperandIndex(std::uint32_t count) {
   constexpr std::uint32_t expressions = 7;
   OriginalFlow original;
-  TreeCheckBudget budget(analysis::SemanticBudget{});
-  budget.Array(original.input_ranges, expressions);
-  const auto ranges = budget.ActiveBytes();
-  OriginalInputBuilder inputs(original, budget);
+  original.input_ranges.resize(expressions);
+  OriginalInputBuilder inputs(original);
   const auto owner = [&](std::uint32_t occurrence) {
     return ExprId{expressions - 1 - occurrence % expressions};
   };
   for (std::uint32_t i = 0; i < count; ++i)
     inputs.Record(analysis::SpecialValue::kTrue,
         analysis::SpecialValue::kFalse, owner(i), analysis::UseId{i});
-  // Staged rows use the process memory limit. Only the published index
-  // enters the tree's checked storage once, regardless of its staging arena.
-  Check(original.inputs.empty() && budget.ActiveBytes() == ranges);
+  Check(original.inputs.empty());
   inputs.Finish();
-  const auto indexed_bytes = original.inputs.capacity() * sizeof(OriginalInput);
-  Check(budget.Bytes() == ranges + indexed_bytes);
-  Check(budget.ActiveBytes() == ranges + indexed_bytes);
   std::size_t total = 0;
   for (std::uint32_t expression = 0; expression < expressions; ++expression) {
     const auto range = original.input_ranges[expression];
@@ -58,28 +51,19 @@ void VerifyOperandIndex(std::uint32_t count) {
   }
   Check(total == count);
 }
-void VerifyOperandPublicationBudget() {
-  const auto run = [](analysis::SemanticBudget limits) {
+void VerifyOperandPublication() {
+  const auto run = []() {
     OriginalFlow original;
-    TreeCheckBudget budget(limits);
-    budget.Array(original.input_ranges, 1);
-    OriginalInputBuilder inputs(original, budget);
+    original.input_ranges.resize(1);
+    OriginalInputBuilder inputs(original);
     for (std::uint32_t i = 0; i < 639; ++i) {
       inputs.Record(analysis::SpecialValue::kTrue,
           analysis::SpecialValue::kTrue, {0}, analysis::UseId{i});
     }
     inputs.Finish();
     Check(original.inputs.size() == 639);
-    return analysis::SemanticBudget{budget.Bytes(), budget.Work()};
   };
-  const auto exact = run({});
-  Check(run(exact).bytes == exact.bytes);
-  try {
-    (void)run({exact.bytes - 1, exact.work});
-    Check(false);
-  } catch (TreeStructureError error) {
-    Check(error == TreeStructureError::kResourceLimit);
-  }
+  run();
 }
 void Verify(abc::ProfileId profile, bool diamond, unsigned count) {
   std::vector<std::uint8_t> bytes;
@@ -125,7 +109,7 @@ void Verify(abc::ProfileId profile, bool diamond, unsigned count) {
       Check(calls() < fresh);
     }
     const std::array demands{ControlScopeDemand{{0}, {0}}};
-    const auto scoped = std::get<CheckedNormalControl>(CheckedNormalControl::Build(graph, {}, demands));
+    const auto scoped = std::get<CheckedNormalControl>(CheckedNormalControl::Build(graph, demands));
     const ScopedNormalPlans proof(nullptr, &scoped);
     Check(ScopedNormalPlans::SelectionControl(graph) == nullptr);
     Check(calls() == fresh);
@@ -140,12 +124,7 @@ void Verify(abc::ProfileId profile, bool diamond, unsigned count) {
   const auto sources = std::get<InstructionSources>(BuildInstructionSources(input, graph, tree));
   Check(sources.input_sites == body.instructions.size() && sources.occurrences.size() == body.instructions.size());
   Check(sources.RetainedBytes() == sources.occurrences.capacity() * sizeof(InstructionSource));
-  Check(sources.RetainedBytes() < sources.allocated_bytes);
-  const analysis::SemanticBudget exact{sources.allocated_bytes, sources.work};
-  Check(std::holds_alternative<InstructionSources>(BuildInstructionSources(input, graph, tree, exact)));
-  const analysis::SemanticBudget retained_only{sources.RetainedBytes(), sources.work};
-  Check(std::get<InstructionSourceError>(BuildInstructionSources(input, graph, tree, retained_only)) ==
-        InstructionSourceError::kResourceLimit);
+  Check(std::holds_alternative<InstructionSources>(BuildInstructionSources(input, graph, tree)));
   unsigned unreachable = 0;
   for (const auto& source : sources.occurrences) {
     const bool dead = !input.Proof().environments.before[source.site.value];
@@ -175,7 +154,7 @@ void Verify(abc::ProfileId profile, bool diamond, unsigned count) {
 }
 int main() {
   for (const auto count : {0U, 1U, 200U, 201U, 400U, 800U}) VerifyOperandIndex(count);
-  VerifyOperandPublicationBudget();
+  VerifyOperandPublication();
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
     Verify(profile, true, 0);
     for (const auto count : {1U, 200U, 201U, 400U}) Verify(profile, false, count);

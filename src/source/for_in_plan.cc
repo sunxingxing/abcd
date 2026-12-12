@@ -1,12 +1,12 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "for_in_plan.h"
-#include "for_in_quota.h"
+#include "for_in_checks.h"
 #include "exception_forwarding.h"
 #include "loop_forest.h"
 #include "../analysis/value_phi.h"
-#include "abcd/analysis/detail/prepaid_shared.h"
 #include "abcd/analysis/dominators.h"
 #include <algorithm>
 #include <new>
@@ -33,7 +33,7 @@ struct Event {
 };
 class Proof {
  public:
-  Proof(const ValueProgram& graph, detail::ForInQuota& quota)
+  Proof(const ValueProgram& graph, detail::ForInChecks& quota)
       : g(graph), q(quota), vertices(&q.memory), arcs(&q.memory), originals(&q.memory),
         exits(&q.memory), commits(&q.memory), facts(&q.memory), inert_tests(&q.memory),
         live(&q.memory), begin(&q.memory), end(&q.memory), acquired(&q.memory),
@@ -42,17 +42,16 @@ class Proof {
     q.Require(!g.blocks.empty() && g.blocks.size() < UINT32_MAX && g.ops.size() < UINT32_MAX &&
         g.edges.size() < UINT32_MAX && g.uses.size() < UINT32_MAX && g.values.size() < UINT32_MAX);
     q.Require(g.phases.empty() || g.phases.size() == g.blocks.size());
-    q.memory.Observe(g.uses.size());
-    const auto uses = VerifyValueUses(g, q.memory.Available());
-    q.Require(!uses, uses == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kCorrespondence); q.Step(g.uses.size() + g.values.size() + g.ops.size());
-    auto identity = AnalyzeValueIdentities(g, q.Remaining());
+    const auto uses = VerifyValueUses(g);
+    q.Require(!uses, uses == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kCorrespondence);
+    auto identity = AnalyzeValueIdentities(g);
     if (const auto* error = std::get_if<ValueSimplifyError>(&identity))
       q.Fail(*error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
           *error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kIdentity);
-    ids = std::get<ValueIdentities>(std::move(identity)); q.memory.Retain(ids.allocated_bytes); q.Step(ids.work);
+    ids = std::get<ValueIdentities>(std::move(identity));
     commits.resize(g.ops.size());
     for (std::uint32_t b = 0; b < g.phases.size(); ++b) {
-      q.Step(); const auto& phase = g.phases[b];
+      const auto& phase = g.phases[b];
       if (phase.phase == ExceptionPhase::kCommit && phase.operation) {
         q.Require(b < g.blocks.size() && phase.operation->value < commits.size());
         q.Require(!commits[phase.operation->value]);
@@ -61,17 +60,17 @@ class Proof {
     }
     exits.resize(g.ops.size());
     for (std::uint32_t e = 0; e < g.exceptional_exits.size(); ++e) {
-      q.Step(); const auto& exit = g.exceptional_exits[e];
+      const auto& exit = g.exceptional_exits[e];
       q.Require(exit.op.value < exits.size() && !exits[exit.op.value]); exits[exit.op.value] = e;
     }
     vertices.resize(g.blocks.size()); arcs.reserve(g.edges.size()); originals.reserve(g.edges.size());
     for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
-      q.Step(); const auto& block = g.blocks[b];
+      const auto& block = g.blocks[b];
       q.Require(block.first_op.value <= g.ops.size() && block.op_count <= g.ops.size() - block.first_op.value);
       q.Require(block.first_edge.value <= g.edges.size() && block.edge_count <= g.edges.size() - block.first_edge.value);
       auto& node = vertices[b]; node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
       for (std::uint32_t e = 0; e < block.edge_count; ++e) {
-        q.Step(); const EdgeId id{block.first_edge.value + e}; const auto& edge = g.edges[id.value];
+        const EdgeId id{block.first_edge.value + e}; const auto& edge = g.edges[id.value];
         q.Require(edge.source.value == b && edge.target.value < g.blocks.size());
         if (edge.kind == FlowEdgeKind::kException) continue;
         q.Require(edge.kind != FlowEdgeKind::kResume, Error::kActivation);
@@ -83,17 +82,17 @@ class Proof {
     // Reuse execution dominance from the same ValueProgram for both loop
     // membership and the acquisition/advance ordering proof. Normal arcs still
     // define the backedges and the event sequence.
-    auto dominated = BuildValueDominators(g, {}, {q.memory.Available(), q.remaining});
+    auto dominated = BuildValueDominators(g, {});
     if (const auto* error = std::get_if<DominatorError>(&dominated))
       q.Fail(*error == DominatorError::kResourceLimit ? Error::kResourceLimit :
           *error == DominatorError::kWorkLimit ? Error::kWorkLimit : Error::kCorrespondence);
-    dom = std::get<DominatorTree>(std::move(dominated)); q.memory.Retain(dom.work.allocated_bytes); q.Step(dom.work.steps);
+    dom = std::get<DominatorTree>(std::move(dominated));
     auto discovered = BuildLoopForestWithExecutionDominance(
-        ControlGraphView{ControlProjection{g.revision, g.cfg_revision, vertices, arcs}}, dom, q.Remaining());
+        ControlGraphView{ControlProjection{g.revision, g.cfg_revision, vertices, arcs}}, dom);
     if (const auto* error = std::get_if<LoopError>(&discovered))
       q.Fail(*error == LoopError::kResourceLimit ? Error::kResourceLimit :
           *error == LoopError::kWorkLimit ? Error::kWorkLimit : Error::kAdvance);
-    loops = std::get<LoopForest>(std::move(discovered)); q.memory.Retain(loops.allocated_bytes); q.Step(loops.work);
+    loops = std::get<LoopForest>(std::move(discovered));
     LoopIntervals(); LiveValues(); Truths();
     acquired.resize(g.ops.size()); advances.resize(g.ops.size()); decisions.resize(g.ops.size()); key_loop.resize(g.ops.size());
   }
@@ -124,16 +123,16 @@ class Proof {
     struct Visit { LoopId loop; bool leave; };
     std::pmr::vector<Visit> stack(&q.memory); stack.reserve(count * 2);
     for (std::uint32_t l = 0; l < count; ++l) {
-      q.Step(); const auto p = loops.loops[l].parent; const auto slot = p ? p->value : count;
+      const auto p = loops.loops[l].parent; const auto slot = p ? p->value : count;
       next[l] = first[slot]; first[slot] = LoopId{l};
     }
-    for (auto root = first[count]; root; root = next[root->value]) { q.Step(); stack.push_back({*root, false}); }
+    for (auto root = first[count]; root; root = next[root->value]) { stack.push_back({*root, false}); }
     std::uint32_t stamp = 0;
     while (!stack.empty()) {
-      q.Step(); const auto item = stack.back(); stack.pop_back();
+      const auto item = stack.back(); stack.pop_back();
       if (item.leave) { end[item.loop.value] = stamp; continue; }
       begin[item.loop.value] = stamp++; stack.push_back({item.loop, true});
-      for (auto child = first[item.loop.value]; child; child = next[child->value]) { q.Step(); stack.push_back({*child, false}); }
+      for (auto child = first[item.loop.value]; child; child = next[child->value]) { stack.push_back({*child, false}); }
     }
     q.Require(stamp == count);
   }
@@ -144,7 +143,7 @@ class Proof {
     std::pmr::vector<ValueId> queue(&q.memory); queue.reserve(g.values.size());
     const auto mark = [&](ValueId value) { if (!live[value.value]) { live[value.value] = 1; queue.push_back(value); } };
     for (std::uint32_t u = 0; u < g.uses.size(); ++u) {
-      q.Step(); const auto& use = g.uses[u]; if (use.life != ValueLife::kLive) continue;
+      const auto& use = g.uses[u]; if (use.life != ValueLife::kLive) continue;
       const auto* value = std::get_if<ValueId>(&use.operand); if (!value) continue;
       std::optional<ValueId> transport;
       if (const auto* phi = std::get_if<ValueId>(&use.owner)) transport = *phi;
@@ -156,8 +155,8 @@ class Proof {
       else mark(*value);
     }
     for (std::size_t i = 0; i < queue.size(); ++i) {
-      q.Step(); for (auto u = heads[queue[i].value]; u; u = next[u->value]) {
-        q.Step(); mark(std::get<ValueId>(g.uses[u->value].operand));
+      for (auto u = heads[queue[i].value]; u; u = next[u->value]) {
+        mark(std::get<ValueId>(g.uses[u->value].operand));
       }
     }
   }
@@ -196,14 +195,14 @@ class Proof {
     std::pmr::vector<std::optional<UseId>> heads(g.values.size(), {}, &q.memory), next(g.uses.size(), {}, &q.memory);
     std::pmr::vector<ValueId> queue(&q.memory); queue.reserve(g.values.size());
     for (std::uint32_t u = 0; u < g.uses.size(); ++u) {
-      q.Step(); const auto& use = g.uses[u]; if (use.life != ValueLife::kLive) continue;
+      const auto& use = g.uses[u]; if (use.life != ValueLife::kLive) continue;
       const auto* owner = std::get_if<OpId>(&use.owner); const auto* value = std::get_if<ValueId>(&use.operand);
       if (!owner || !value) continue;
       const auto root = Canon(*value); next[u] = heads[root.value]; heads[root.value] = UseId{u}; ++pending[owner->value];
     }
     std::pmr::vector<std::uint8_t> waiting(g.ops.size(), 0, &q.memory);
     for (std::uint32_t v = 0; v < g.values.size(); ++v) {
-      q.Step(); if (Canon({v}) != ValueId{v}) continue;
+      if (Canon({v}) != ValueId{v}) continue;
       const auto* result = std::get_if<OpResult>(&g.values[v].origin);
       if (result) {
         const auto& op = g.ops[result->op.value];
@@ -218,8 +217,8 @@ class Proof {
       queue.push_back({v});
     }
     for (std::size_t i = 0; i < queue.size(); ++i) {
-      q.Step(); for (auto u = heads[queue[i].value]; u; u = next[u->value]) {
-        q.Step(); const auto owner = std::get<OpId>(g.uses[u->value].owner); if (!waiting[owner.value]) continue;
+      for (auto u = heads[queue[i].value]; u; u = next[u->value]) {
+        const auto owner = std::get<OpId>(g.uses[u->value].owner); if (!waiting[owner.value]) continue;
         q.Require(pending[owner.value] != 0);
         if (--pending[owner.value] == 0) {
           waiting[owner.value] = 0; const auto& op = g.ops[owner.value];
@@ -228,7 +227,7 @@ class Proof {
       }
     }
     for (std::uint32_t o = 0; o < g.ops.size(); ++o) {
-      q.Step(); const auto& op = g.ops[o];
+      const auto& op = g.ops[o];
       // This refinement is a primitive-domain theorem, not a raw effect erasure:
       // equality with null/undefined cannot coerce String/Symbol/Undefined.
       if (op.result && facts[Canon(*op.result).value].kind == FactKind::kTest &&
@@ -250,21 +249,21 @@ class Proof {
       return op.life == ValueLife::kLive && ((branches && std::holds_alternative<ValueBranch>(op.operation)) ||
           (!detail::Inert(op) && !inert_tests[id.value] && !scope_pop));
     };
-    for (const auto& edge : arcs) { q.Step(); ++pending[edge.source.value]; ++offsets[edge.target.value + 1]; }
-    for (std::size_t b = 1; b < offsets.size(); ++b) { q.Step(); offsets[b] += offsets[b - 1]; }
+    for (const auto& edge : arcs) { ++pending[edge.source.value]; ++offsets[edge.target.value + 1]; }
+    for (std::size_t b = 1; b < offsets.size(); ++b) { offsets[b] += offsets[b - 1]; }
     auto cursor = std::pmr::vector<std::uint32_t>{offsets, &q.memory};
-    for (const auto& edge : arcs) { q.Step(); preds[cursor[edge.target.value]++] = {edge.source.value}; }
+    for (const auto& edge : arcs) { preds[cursor[edge.target.value]++] = {edge.source.value}; }
     for (std::uint32_t b = 0; b < count; ++b) {
-      q.Step(); const auto& block = g.blocks[b];
+      const auto& block = g.blocks[b];
       for (std::uint32_t n = 0; n < block.op_count; ++n) {
-        q.Step(); const OpId id{block.first_op.value + n}; if (barrier(id)) { first[b] = {true, id}; cut[b] = 1; break; }
+        const OpId id{block.first_op.value + n}; if (barrier(id)) { first[b] = {true, id}; cut[b] = 1; break; }
       }
       if (cut[b] || !pending[b]) { if (!cut[b]) first[b].resolved = true; queue.push_back({b}); }
     }
     for (std::size_t at = 0; at < queue.size(); ++at) {
-      q.Step(); const auto b = queue[at].value;
+      const auto b = queue[at].value;
       for (auto p = offsets[b]; p < offsets[b + 1]; ++p) {
-        q.Step(); const auto pred = preds[p].value; if (cut[pred]) continue;
+        const auto pred = preds[p].value; if (cut[pred]) continue;
         q.Require(pending[pred] != 0);
         if (!first[pred].resolved) first[pred] = first[b];
         else if (first[pred] != first[b]) conflict[pred] = 1;
@@ -275,18 +274,18 @@ class Proof {
       }
     }
     for (std::uint32_t b = 0; b < count; ++b) {
-      q.Step(); if (pending[b] && !cut[b]) first[b] = {};
+      if (pending[b] && !cut[b]) first[b] = {};
     }
     for (std::uint32_t b = 0; b < count; ++b) {
-      q.Step(); Event tail{true, {}}; bool seen = false;
+      Event tail{true, {}}; bool seen = false;
       const auto& vertex = vertices[b];
       for (std::uint32_t e = 0; e < vertex.arc_count; ++e) {
-        q.Step(); const auto value = first[arcs[vertex.first_arc.value + e].target.value];
+        const auto value = first[arcs[vertex.first_arc.value + e].target.value];
         if (!seen) { tail = value; seen = true; } else if (tail != value) tail = {true, {}};
       }
       const auto& block = g.blocks[b];
       for (auto n = block.op_count; n != 0; --n) {
-        q.Step(); const OpId id{block.first_op.value + n - 1}; after[id.value] = tail;
+        const OpId id{block.first_op.value + n - 1}; after[id.value] = tail;
         if (barrier(id)) tail = {true, id};
       }
     }
@@ -296,7 +295,7 @@ class Proof {
     Index(); ForInPlan plan; plan.revision = g.revision; plan.cfg_revision = g.cfg_revision;
     q.Reserve(plan.loops, g.ops.size()); q.Reserve(plan.keys, g.uses.size()); q.Reserve(plan.forwarding, g.ops.size());
     for (std::uint32_t o = 0; o < g.ops.size(); ++o) {
-      q.Step(); const OpId id{o}; const auto& op = g.ops[o]; if (op.life != ValueLife::kLive) continue;
+      const OpId id{o}; const auto& op = g.ops[o]; if (op.life != ValueLife::kLive) continue;
       const auto* enumeration = std::get_if<ValueEnumeration>(&op.operation); if (!enumeration) continue;
       q.witness = {Error::kIdentity, {}, id}; q.Require(op.result && op.use_count == 1, Error::kIdentity);
       if (enumeration->action == EnumerationAction::kAcquire) {
@@ -306,7 +305,7 @@ class Proof {
       }
     }
     for (std::uint32_t o = 0; o < g.ops.size(); ++o) {
-      q.Step(); const auto& op = g.ops[o]; const auto* enumeration = std::get_if<ValueEnumeration>(&op.operation);
+      const auto& op = g.ops[o]; const auto* enumeration = std::get_if<ValueEnumeration>(&op.operation);
       if (op.life != ValueLife::kLive || !enumeration || enumeration->action != EnumerationAction::kNext) continue;
       q.witness = {Error::kIdentity, {}, OpId{o}};
       const auto* value = std::get_if<ValueId>(&g.uses[op.first_use.value].operand); q.Require(value, Error::kIdentity);
@@ -322,7 +321,7 @@ class Proof {
     std::pmr::vector<std::optional<std::uint32_t>> owners(loops.loops.size(), {}, &q.memory);
     bool single_pass = false;
     for (std::uint32_t l = 0; l < plan.loops.size(); ++l) {
-      q.Step(); auto& loop = plan.loops[l]; q.witness = {Error::kAdvance, loop.acquisition, loop.advance};
+      auto& loop = plan.loops[l]; q.witness = {Error::kAdvance, loop.acquisition, loop.advance};
       q.Require(advances[loop.acquisition.value].has_value(), Error::kAdvance);
       const auto step = g.ops[loop.advance.value].block;
       auto natural = loops.owners[step.value];
@@ -355,7 +354,6 @@ class Proof {
       const auto& vertex = vertices[Success(loop.decision).value]; q.Require(vertex.arc_count == 2, Error::kDone);
       bool saw_taken = false, saw_fallthrough = false;
       for (std::uint32_t e = 0; e < vertex.arc_count; ++e) {
-        q.Step();
         const auto a = vertex.first_arc.value + e; const auto& arc = arcs[a];
         q.Require(arc.kind == FlowEdgeKind::kTaken || arc.kind == FlowEdgeKind::kFallthrough, Error::kDone);
         const bool taken = arc.kind == FlowEdgeKind::kTaken;
@@ -371,13 +369,13 @@ class Proof {
     }
     if (single_pass) VerifySinglePassEntries(plan, event);
     for (std::uint32_t e = 0; e < arcs.size(); ++e) {
-      q.Step(); if (!loops.backedges[e] || !owners[loops.backedges[e]->value]) continue;
+      if (!loops.backedges[e] || !owners[loops.backedges[e]->value]) continue;
       const auto& loop = plan.loops[*owners[loops.backedges[e]->value]];
       q.witness = {Error::kAdvance, loop.acquisition, loop.advance, {}, {}, {}, originals[e]};
       q.Require(Dominates(g.ops[loop.decision.value].block, {arcs[e].source.value}), Error::kAdvance);
     }
     Uses(plan); Catches(plan); Members(plan); StepPrefixes(plan, after, owners);
-    plan.allocated_bytes = q.memory.Peak(); plan.work = q.initial - q.remaining; return plan;
+    return plan;
   }
   void VerifySinglePassEntries(const ForInPlan& plan, std::span<const Event> event) {
     // The normal event index defines the cone of transparent paths to each
@@ -385,7 +383,6 @@ class Proof {
     // way to enter that cone is a new successful acquisition; a completed
     // step cannot reenter through a catch or a transparent backedge.
     for (std::uint32_t i = 0; i < g.edges.size(); ++i) {
-      q.Step();
       const auto& edge = g.edges[i];
       if (!dom.nodes[edge.source.value].begin) continue;
       const auto next = event[edge.target.value];
@@ -406,13 +403,13 @@ class Proof {
       std::span<const std::optional<std::uint32_t>> owners) {
     if (g.phases.empty() || plan.loops.empty()) return;
     for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
-      q.Step(); const auto& op = g.ops[i];
+      const auto& op = g.ops[i];
       if (op.life != ValueLife::kLive || plan.operations[i] || !op.result || !live[op.result->value]) continue;
       const auto loop = loops.owners[op.block.value];
       if (!loop || !owners[loop->value]) continue;
       const auto& native = plan.loops[*owners[loop->value]];
       if (after[i] != Event{true, native.advance} || Dominates(g.ops[native.advance.value].block, op.block)) continue;
-      if (plan.step_prefixes.empty()) q.Array(plan.step_prefixes, g.ops.size());
+      if (plan.step_prefixes.empty()) plan.step_prefixes.resize(g.ops.size());
       plan.step_prefixes[i] = 1;
       if (!std::holds_alternative<ValueCopy>(op.operation) || !detail::Inert(op) || op.use_count != 1) continue;
       const auto* input = std::get_if<ValueId>(&g.uses[op.first_use.value].operand);
@@ -425,7 +422,7 @@ class Proof {
       // Any original use is dominated by this copy. A later header activation
       // can reach that use only by executing the dominated definition again.
       // Thus the current phi suffices, including reads on the exhaustion edge.
-      if (plan.step_transports.empty()) q.Array(plan.step_transports, g.ops.size());
+      if (plan.step_transports.empty()) plan.step_transports.resize(g.ops.size());
       plan.step_transports[i] = *input;
     }
   }
@@ -439,7 +436,6 @@ class Proof {
     q.Require(first, Error::kDone);
     auto pending = std::optional{Canon(*first)};
     while (pending) {
-      q.Step();
       const auto value = *pending;
       pending.reset();
       auto& fact = facts[value.value];
@@ -450,7 +446,6 @@ class Proof {
       q.Require(origin, Error::kDone);
       const auto& op = g.ops[origin->op.value];
       for (const auto& use : std::span(g.uses).subspan(op.first_use.value, op.use_count)) {
-        q.Step();
         const auto* input = std::get_if<ValueId>(&use.operand);
         if (!input) continue;
         const auto root = Canon(*input);
@@ -462,7 +457,7 @@ class Proof {
   }
   void Uses(ForInPlan& plan) {
     for (std::uint32_t u = 0; u < g.uses.size(); ++u) {
-      q.Step(); const auto& use = g.uses[u]; const auto* raw = std::get_if<ValueId>(&use.operand);
+      const auto& use = g.uses[u]; const auto* raw = std::get_if<ValueId>(&use.operand);
       if (use.life != ValueLife::kLive || !raw || !live[raw->value]) continue;
       const auto value = Canon(*raw); const auto* result = std::get_if<OpResult>(&g.values[value.value].origin);
       q.witness = {Error::kEscape, {}, {}, value, UseId{u}};
@@ -513,7 +508,7 @@ class Proof {
     q.Reserve(plan.values, g.values.size()); plan.values.resize(g.values.size());
     q.Reserve(plan.uses, g.uses.size()); plan.uses.resize(g.uses.size());
     for (std::uint32_t v = 0; v < g.values.size(); ++v) {
-      q.Step(); if (g.values[v].life != ValueLife::kLive) continue;
+      if (g.values[v].life != ValueLife::kLive) continue;
       const auto root = Canon({v});
       const auto* result = std::get_if<OpResult>(&g.values[root.value].origin);
       if (result && acquired[result->op.value])
@@ -524,14 +519,14 @@ class Proof {
         plan.values[v] = ForInMember{*key_loop[facts[root.value].advance.value], ForInRole::kDoneTest};
     }
     for (std::uint32_t o = 0; o < g.ops.size(); ++o) {
-      q.Step(); const auto& op = g.ops[o]; if (op.life != ValueLife::kLive) continue;
+      const auto& op = g.ops[o]; if (op.life != ValueLife::kLive) continue;
       if (decisions[o]) plan.operations[o] = ForInMember{*decisions[o], ForInRole::kDecision};
       else if (op.result && (std::holds_alternative<ValueEnumeration>(op.operation) ||
           (std::holds_alternative<ValueCopy>(op.operation) && detail::Inert(op)) || inert_tests[o]))
         plan.operations[o] = plan.values[op.result->value];
     }
     for (std::uint32_t u = 0; u < g.uses.size(); ++u) {
-      q.Step(); const auto& use = g.uses[u]; if (use.life != ValueLife::kLive) continue;
+      const auto& use = g.uses[u]; if (use.life != ValueLife::kLive) continue;
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
         const auto member = plan.operations[owner->value];
         // The RHS is an ordinary observation, evaluated before acquisition.
@@ -545,7 +540,7 @@ class Proof {
   void Catches(ForInPlan& plan) {
     bool needed = false;
     for (const auto& loop : plan.loops) {
-      q.Step(); q.witness = {Error::kCatchState, loop.acquisition, loop.advance};
+      q.witness = {Error::kCatchState, loop.acquisition, loop.advance};
       const auto& acquire = Exit(loop.acquisition);
       const auto& advance = Exit(loop.advance);
       if (advance.handler) {
@@ -555,7 +550,7 @@ class Proof {
         const auto& block = g.blocks[g.ops[loop.advance.value].block.value];
         bool routed = false;
         for (std::uint32_t i = 0; i < block.edge_count; ++i) {
-          q.Step(); const auto& edge = g.edges[block.first_edge.value + i];
+          const auto& edge = g.edges[block.first_edge.value + i];
           if (edge.kind != FlowEdgeKind::kException) continue;
           q.Require(!routed && edge.target == advance.handler->entry, Error::kCatchState);
           routed = true;
@@ -567,17 +562,16 @@ class Proof {
     if (!needed) return;
     std::optional<ExceptionForwarding> forwarding;
     if (needed) {
-      auto built = AnalyzeExceptionForwarding(g, q.Remaining());
+      auto built = AnalyzeExceptionForwarding(g);
       if (const auto* failure = std::get_if<ForInFailure>(&built)) throw *failure;
       forwarding = std::get<ExceptionForwarding>(std::move(built));
-      q.memory.Retain(forwarding->allocated_bytes); q.Step(forwarding->work);
     }
     std::pmr::vector<std::optional<ValueId>> catches(g.blocks.size(), {}, &q.memory);
     for (std::uint32_t v = 0; v < g.values.size(); ++v) {
-      q.Step(); if (const auto* entry = std::get_if<CatchDefinition>(&g.values[v].origin)) catches[entry->block.value] = ValueId{v};
+      if (const auto* entry = std::get_if<CatchDefinition>(&g.values[v].origin)) catches[entry->block.value] = ValueId{v};
     }
     for (const auto& loop : plan.loops) {
-      q.Step(); q.witness = {Error::kCatchState, loop.acquisition, loop.advance};
+      q.witness = {Error::kCatchState, loop.acquisition, loop.advance};
       const auto& advance = Exit(loop.advance);
       const auto& exit = Exit(loop.acquisition); if (exit.handler == advance.handler) continue;
       const auto entry = exit.handler->entry; q.witness.block = entry;
@@ -590,7 +584,7 @@ class Proof {
     }
   }
   const ValueProgram& g;
-  detail::ForInQuota& q;
+  detail::ForInChecks& q;
   ValueIdentities ids;
   LoopForest loops;
   DominatorTree dom;
@@ -607,8 +601,8 @@ class Proof {
   std::pmr::vector<std::optional<std::uint32_t>> decisions, key_loop;
 };
 }
-std::variant<ForInPlan, ForInFailure> BuildForInPlan(const ValueProgram& graph, SemanticBudget budget) {
-  detail::ForInQuota quota{budget};
+std::variant<ForInPlan, ForInFailure> BuildForInPlan(const ValueProgram& graph) {
+  detail::ForInChecks quota;
   try { return Proof(graph, quota).Build(); }
   catch (ForInFailure failure) { return failure; }
   catch (const std::bad_alloc&) { quota.witness.kind = Error::kResourceLimit; return quota.witness; }
@@ -627,31 +621,15 @@ const ForInPlan* ScopedForInPlan::Checked(const ValueProgram& graph) {
   return active_ && active_->Matches(graph) ? active_->proof_.get() : nullptr;
 }
 std::variant<std::shared_ptr<const ForInPlan>, ForInFailure> ScopedForInPlan::Share(
-    const ValueProgram& graph, SemanticBudget budget) {
+    const ValueProgram& graph) {
   if (const auto* proof = Checked(graph)) {
-    if (proof->allocated_bytes > budget.bytes) return ForInFailure{Error::kResourceLimit};
-    if (proof->work > budget.work) return ForInFailure{Error::kWorkLimit};
     return active_->proof_;
   }
-  detail::ForInQuota quota{budget};
   try {
-    auto built = BuildForInPlan(graph, budget);
+    auto built = BuildForInPlan(graph);
     if (const auto* error = std::get_if<ForInFailure>(&built)) return *error;
     auto plan = std::get<ForInPlan>(std::move(built));
-    const auto bytes = [](const auto& column) {
-      using Element = typename std::decay_t<decltype(column)>::value_type;
-      return column.capacity() * sizeof(Element);
-    };
-    // BuildForInPlan checked the computation's scratch peak. Only the raw
-    // evidence columns and their shared owner survive into another candidate.
-    quota.memory.Retain(bytes(plan.loops) + bytes(plan.keys) + bytes(plan.forwarding) +
-        bytes(plan.operations) + bytes(plan.values) + bytes(plan.uses) +
-        bytes(plan.step_transports) + bytes(plan.step_prefixes));
-    std::size_t shared_bytes = 0;
-    auto proof = std::allocate_shared<ForInPlan>(
-        analysis::detail::PrepaidSharedAllocator<ForInPlan>{quota.memory, shared_bytes},
-        std::move(plan));
-    proof->allocated_bytes = quota.memory.Live();
+    auto proof = std::make_shared<ForInPlan>(std::move(plan));
     if (active_ && active_->Matches(graph)) active_->proof_ = proof;
     return std::shared_ptr<const ForInPlan>(std::move(proof));
   } catch (const std::bad_alloc&) {
@@ -659,20 +637,18 @@ std::variant<std::shared_ptr<const ForInPlan>, ForInFailure> ScopedForInPlan::Sh
   }
 }
 std::variant<std::uint64_t, ForInFailure> VerifyForInPlan(
-    const ValueProgram& graph, const ForInPlan& plan, SemanticBudget budget) {
+    const ValueProgram& graph, const ForInPlan& plan) {
   // Re-derive raw obligations from the immutable graph; no flags in the supplied
   // certificate grant identity, scope, termination or exception correspondence.
   // This raw-plan check does not replace independent tree/recovery verification.
-  detail::ForInQuota quota{budget};
+  detail::ForInChecks quota;
   try {
     quota.Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision);
     auto checked = Proof(graph, quota).Build();
-    quota.Step(plan.loops.size() + plan.keys.size() + plan.forwarding.size() + plan.operations.size() + plan.values.size() + plan.uses.size());
     quota.Require(plan.operations == checked.operations && plan.values == checked.values && plan.uses == checked.uses);
     quota.Require(plan.loops == checked.loops && plan.keys == checked.keys && plan.forwarding == checked.forwarding);
-    quota.Step(plan.step_transports.size() + plan.step_prefixes.size());
     quota.Require(plan.step_transports == checked.step_transports && plan.step_prefixes == checked.step_prefixes);
-    return quota.initial - quota.remaining;
+    return std::uint64_t{};
   } catch (ForInFailure failure) { return failure; }
   catch (const std::bad_alloc&) { quota.witness.kind = Error::kResourceLimit; return quota.witness; }
   catch (const std::length_error&) { quota.witness.kind = Error::kResourceLimit; return quota.witness; }

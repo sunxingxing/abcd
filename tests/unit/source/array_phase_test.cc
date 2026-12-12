@@ -43,8 +43,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   body.tries.push_back(region);body.handlers.push_back(caught);
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(staging ? 4 : 2,1,{}));
   const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1206,frame.registers), "flow");
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,ssa_work), "ssa");
+
+  const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers), "ssa");
   std::vector<EntryValueFact> entries;
   for(std::size_t i=0;i<ssa.Values().size();++i) {
     const auto& value=ssa.Values()[i];const auto* reg=std::get_if<abc::RegisterId>(&value.slot);
@@ -52,15 +52,15 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
       entries.push_back({{static_cast<std::uint32_t>(i)},ValueKinds::Language()});
   }
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,value_work,{},PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage), "values");
+
+  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage), "values");
   const auto proof=Take<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values), "proof");
   const PhasedValueInput input{flow,ssa,env,values,proof,frame};
   const auto graph=Take<ValueProgram>(ImportPhasedValues(input), "import");
   std::vector<ExpressionConstant> constants(graph.ops.size());
   std::vector<std::u16string> names{u"source"};
   const ExpressionConstants resolved{constants,names.size()};
-  const auto result=BuildPhasedEvaluationPlan(graph,{},IncomingCells::kReject,{},{},{},{},ClosureWrites::kUnknown,
+  const auto result=BuildPhasedEvaluationPlan(graph,IncomingCells::kReject,{},{},{},{},ClosureWrites::kUnknown,
       {SourceContract::kLanguageSourceV1,resolved,names});
   if(staging || observe) {
     const auto& failure = std::get<EvaluationFailure>(result);

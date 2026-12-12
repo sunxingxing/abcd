@@ -9,10 +9,10 @@ namespace abcd::source {
 namespace { enum class Direction { kForward,kBackward };
 enum class Observations { kAll, kBoundaries };
 std::variant<FlowMotion,TreeStructureError> SolveMotion(
-    const RecoveryFlow& flow,std::span<const std::uint8_t> invocation,analysis::SemanticBudget allowance,
+    const RecoveryFlow& flow,std::span<const std::uint8_t> invocation,
     std::span<const FlowPoint> boundaries = {}, Observations observations = Observations::kAll) {
   try {
-    TreeCheckBudget budget(allowance);FlowMotion result;
+    FlowMotion result;
     const auto size=flow.events.size();
     RequireTree(size<std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
     std::vector<std::size_t> remaining;
@@ -21,23 +21,22 @@ std::variant<FlowMotion,TreeStructureError> SolveMotion(
     std::vector<FlowPoint> queue;
     std::vector<std::uint8_t> requested;
     if(observations==Observations::kBoundaries) {
-      budget.Array(requested,size);
+      requested.resize(size);
       for(const auto point:boundaries) {
-        budget.Step();RequireTree(point.value<size,TreeStructureError::kTarget);requested[point.value]=1;
+        RequireTree(point.value<size,TreeStructureError::kTarget);requested[point.value]=1;
       }
     }
-    budget.Array(remaining,size);budget.Array(first,size);budget.Array(anchors,size);
-    budget.Array(ready,size);budget.Array(joined,size);budget.Array(queue,size);
-    if(invocation.empty())budget.Array(reachable,size);
+    remaining.resize(size);first.resize(size);anchors.resize(size);
+    ready.resize(size);joined.resize(size);queue.resize(size);
+    if(invocation.empty())reachable.resize(size);
     std::size_t count=0;
     if(size&&invocation.empty()) {
       RequireTree(flow.entry.value<size,TreeStructureError::kTarget);
       queue[count++]=flow.entry;reachable[flow.entry.value]=1;
     }
     for(std::size_t at=0;at<count;++at) {
-      budget.Step();
       for(auto edge=flow.events[queue[at].value].outgoing;edge;edge=flow.edges[*edge].outgoing) {
-        budget.Step();const auto target=flow.edges[*edge].to;
+        const auto target=flow.edges[*edge].to;
         if(!reachable[target.value]){reachable[target.value]=1;queue[count++]=target;}
       }
     }
@@ -52,10 +51,10 @@ std::variant<FlowMotion,TreeStructureError> SolveMotion(
       const auto admitted=[&](FlowPoint point){return !reachable_only || reached[point.value];};
       count=0;
       for(std::size_t i=0;i<size;++i) {
-        budget.Step();remaining[i]=0;first[i].reset();anchors[i]=ready[i]=joined[i]=0;
+        remaining[i]=0;first[i].reset();anchors[i]=ready[i]=joined[i]=0;
         if(reachable_only && !reached[i])continue;
         const auto& event=flow.events[i];
-        for(auto edge=head(i,true);edge;edge=next(*edge,true)){budget.Step();if(admitted(target(*edge,true)))++remaining[i];}
+        for(auto edge=head(i,true);edge;edge=next(*edge,true)){if(admitted(target(*edge,true)))++remaining[i];}
         // Backward invocation history stops at entry. Unreachable structural
         // exits must not create fictitious earlier activations of a real read.
         // Retention does not imply an externally observable ordering effect.
@@ -69,9 +68,9 @@ std::variant<FlowMotion,TreeStructureError> SolveMotion(
         if(anchors[i]){first[i]=FlowPoint{static_cast<std::uint32_t>(i)};ready[i]=1;queue[count++]=*first[i];}
       }
       for(std::size_t at=0;at<count;++at) {
-        budget.Step();const auto point=queue[at];
+        const auto point=queue[at];
         for(auto edge=head(point.value,false);edge;edge=next(*edge,false)) {
-          budget.Step();const auto from=target(*edge,false);
+          const auto from=target(*edge,false);
           if(!admitted(from) || anchors[from.value])continue;
           if(!joined[from.value]){first[from.value]=first[point.value];joined[from.value]=1;}
           else if(first[from.value]!=first[point.value])first[from.value].reset();
@@ -81,12 +80,12 @@ std::variant<FlowMotion,TreeStructureError> SolveMotion(
           }
         }
       }
-      budget.Array(output,size);
+      output.resize(size);
       for(std::size_t i=0;i<size;++i) {
-        budget.Step();if(reachable_only && !reached[i])continue;
+        if(reachable_only && !reached[i])continue;
         bool seen=false,agrees=true;
         for(auto edge=head(i,true);edge;edge=next(*edge,true)) {
-          budget.Step();const auto to=target(*edge,true);if(!admitted(to))continue;
+          const auto to=target(*edge,true);if(!admitted(to))continue;
           if(!ready[to.value] || !first[to.value])agrees=false;
           if(!seen){output[i]=first[to.value];seen=true;}
           else if(output[i]!=first[to.value])agrees=false;
@@ -96,41 +95,38 @@ std::variant<FlowMotion,TreeStructureError> SolveMotion(
     };
     solve(Direction::kForward,result.next);solve(Direction::kBackward,result.previous);
     if(observations==Observations::kBoundaries)result.reachable=std::move(reachable);
-    result.allocated_bytes=budget.Bytes();result.work=budget.Work();return result;
+    return result;
   }catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
 }
 } // namespace
 std::variant<FlowMotion,TreeStructureError> AnalyzeFlowMotion(
-    const RecoveryFlow& flow,analysis::SemanticBudget allowance) {
-  return SolveMotion(flow,{},allowance);
+    const RecoveryFlow& flow) {
+  return SolveMotion(flow,{});
 }
 std::variant<FlowMotion,TreeStructureError> AnalyzeFlowMotion(
-    const RecoveryFlow& flow,const FlowLiveness& live,analysis::SemanticBudget allowance) {
+    const RecoveryFlow& flow,const FlowLiveness& live) {
   if(live.reachable.size()!=flow.events.size())return TreeStructureError::kOwnership;
-  return SolveMotion(flow,live.reachable,allowance);
+  return SolveMotion(flow,live.reachable);
 }
 std::variant<FlowMotion,TreeStructureError> AnalyzeFlowBoundaryMotion(
-    const RecoveryFlow& flow,std::span<const FlowPoint> boundaries,analysis::SemanticBudget allowance) {
-  return SolveMotion(flow,{},allowance,boundaries,Observations::kBoundaries);
+    const RecoveryFlow& flow,std::span<const FlowPoint> boundaries) {
+  return SolveMotion(flow,{},boundaries,Observations::kBoundaries);
 }
 
 bool ProveSnapshotOperandOrder(const RecoveryFlow& flow,
-    std::span<const FlowSnapshotOperand> operands, std::span<std::uint8_t> visits,
-    TreeCheckBudget& budget) {
+    std::span<const FlowSnapshotOperand> operands, std::span<std::uint8_t> visits) {
   if (operands.empty() || flow.normal_exits.empty()) return false;
   RequireTree(visits.size() == flow.events.size() &&
       operands.front().initializer.value < flow.statements.size(), TreeStructureError::kOwnership);
   auto point = flow.statements[operands.front().initializer.value];
   const auto exceptions = operands.front().exceptions;
   const auto advance = [&](bool in_initializer = false) {
-    budget.Step();
     if (visits[point.value]) return false;
     visits[point.value] = 1;
     std::optional<FlowPoint> next;
     for (auto edge = flow.events[point.value].outgoing; edge; edge = flow.edges[*edge].outgoing) {
-      budget.Step();
       const auto& transition = flow.edges[*edge];
       if (in_initializer && transition.completion == FlowCompletion::kThrow &&
           transition.to == exceptions.thrown) continue;
@@ -158,7 +154,6 @@ bool ProveSnapshotOperandOrder(const RecoveryFlow& flow,
     return true;
   };
   for (const auto& operand : operands) {
-    budget.Step();
     RequireTree(operand.initializer.value < flow.statements.size() &&
         operand.value.value < flow.expressions.size() && operand.value.value < flow.normal_exits.size() &&
         operand.commit.value < flow.events.size() && operand.read.value < flow.events.size(),
@@ -172,7 +167,6 @@ bool ProveSnapshotOperandOrder(const RecoveryFlow& flow,
   // Once the RHSs move, their execution order is the order of the original
   // reads. No intervening observation is allowed between these reads.
   for (const auto& operand : operands) {
-    budget.Step();
     if (!walk(operand.read)) return false;
     const auto& read = flow.events[point.value];
     if (!read.read || read.read_completion != FlowReadCompletion::kInitialized ||

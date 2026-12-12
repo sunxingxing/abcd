@@ -63,7 +63,7 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool buffered = f
     constexpr auto legacy_contract = SourceContract::kLanguageSourceV8;
     auto unsupported = graph;
     std::get<ValueGlobalRead>(unsupported.ops[global_reads.front().value].operation).lookup = GlobalLookup::kVar;
-    const auto legacy = BuildLiteralPlan(unsupported, {}, {}, {}, {}, nullptr, nullptr, legacy_contract);
+    const auto legacy = BuildLiteralPlan(unsupported, {}, {}, {}, nullptr, nullptr, legacy_contract);
     if (direct) {
       test::Check(std::holds_alternative<LiteralError>(legacy));
     } else {
@@ -71,7 +71,7 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool buffered = f
       const auto& staged = std::get<LiteralPlan>(legacy);
       test::Check(!staged.objects.empty() && staged.objects.front().form == LiteralForm::kStatements);
       test::Check(std::holds_alternative<std::uint64_t>(
-          VerifyLiteralPlan(unsupported, staged, {}, {}, {}, {}, nullptr, nullptr, legacy_contract)));
+          VerifyLiteralPlan(unsupported, staged, {}, {}, {}, nullptr, nullptr, legacy_contract)));
     }
 
     auto shared = graph;
@@ -118,7 +118,7 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool buffered = f
     const auto& failure = std::get<FunctionTreeFailure>(built);
     test::Check(failure == FunctionTreeError::kExpression);
     test::Check(std::holds_alternative<ExpressionFailure>(failure.cause));
-    return evaluation.work;
+    return evaluation.operations.size();
   }
   test::Check(std::holds_alternative<ConstructedFunction>(built));
   const auto& tree = std::get<ConstructedFunction>(built).tree;
@@ -131,9 +131,9 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool buffered = f
   test::Check(std::holds_alternative<TreeGlobals>(VerifyTreeGlobals(tree, &globals)));
   test::Check(std::get<TreeGlobalError>(VerifyTreeGlobals(tree, &collision)) == TreeGlobalError::kShadowed);
   std::ostringstream output;
-  test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, {}, {}, &globals)));
+  test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, &globals)));
   if (print) std::cout << output.str();
-  return evaluation.literals->work;
+  return evaluation.operations.size();
 }
 }  // namespace
 int main(int argc, char** argv) {

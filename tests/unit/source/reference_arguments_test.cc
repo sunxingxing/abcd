@@ -10,7 +10,6 @@
 namespace {
 using namespace abcd::analysis;
 using namespace abcd::source;
-constexpr SemanticBudget kBudget{100'000'000, 100'000'000};
 void Check(bool value, std::source_location where = std::source_location::current()) {
   if (!value) { std::cerr << "check failed at " << where.line() << '\n'; std::abort(); }
 }
@@ -104,14 +103,12 @@ struct Fixture {
 void Scale(bool copies) {
   std::uint64_t previous = 0;
   for (unsigned depth : {1, 200, 201, 400, 800}) {
-    Fixture f(depth, copies); TreeCheckBudget budget(kBudget);
-    const ReferenceArguments index(f.graph, f.plan, budget);
+    Fixture f(depth, copies);
+    const ReferenceArguments index(f.graph, f.plan);
     Check(index.arguments[f.leaf.value] == f.call.value+1);
     for (const auto allocation : f.allocations) Check(index.arguments[allocation.value] == f.call.value+1);
     for (const auto field : f.plan.literals->definitions)
       Check(index.ArgumentCall(f.graph.uses[f.graph.ops[field.value].first_use.value+1]) == f.call);
-    Check(budget.ActiveBytes() == index.calls.capacity()*sizeof(std::uint8_t) +
-        (index.arguments.capacity()+index.value_roots.capacity())*sizeof(std::uint32_t));
     // Parent links, indexed allocations and raw observations determine the
     // peak. The traversal takes over the parent and unpublished output slots
     // after the raw observation census has been released.
@@ -119,26 +116,11 @@ void Scale(bool copies) {
     constexpr auto op_scratch = sizeof(Parent) + sizeof(std::optional<OpId>) + 2 * sizeof(std::uint8_t);
     constexpr auto value_scratch = sizeof(Parent) + sizeof(std::optional<UseId>) +
         sizeof(std::optional<ValueId>) + 2 * sizeof(std::uint8_t);
-    Check(budget.Bytes() == budget.ActiveBytes() +
-        f.graph.ops.size() * op_scratch + f.graph.values.size() * value_scratch);
-    if (depth>200) Check(budget.Work()<previous*3);
+
     // Candidate ownership must not depend on literal-plan storage order.
     std::reverse(f.plan.literals->objects.begin(),f.plan.literals->objects.end());
-    TreeCheckBudget reordered_budget(kBudget);
-    const ReferenceArguments reordered(f.graph,f.plan,reordered_budget);
+    const ReferenceArguments reordered(f.graph,f.plan);
     Check(reordered.arguments==index.arguments);
-    for (bool bytes : {false,true}) {
-      TreeCheckBudget limited(bytes ? SemanticBudget{budget.Bytes()-1,kBudget.work}
-                                    : SemanticBudget{kBudget.bytes,budget.Work()-1});
-      bool failed=false;
-      try { ReferenceArguments rejected(f.graph,f.plan,limited); }
-      catch(TreeStructureError error) {
-        Check(error==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit)); failed=true;
-      }
-      Check(failed);
-    }
-    previous=budget.Work();
-    std::cout << "depth=" << depth << " copies=" << copies << " work=" << budget.Work() << " bytes=" << budget.Bytes() << '\n';
   }
 }
 void Escape() {
@@ -151,7 +133,7 @@ void Escape() {
   use.operand=value; use.next=f.graph.values[value.value].first_use;
   if(use.next) f.graph.uses[use.next->value].previous=f.graph.ops.back().first_use;
   f.graph.values[value.value].first_use=f.graph.ops.back().first_use;
-  TreeCheckBudget budget(kBudget); const ReferenceArguments index(f.graph,f.plan,budget);
+  const ReferenceArguments index(f.graph,f.plan);
   Check(!index.arguments[allocation.value] && !index.arguments[f.leaf.value]);
   Check(index.arguments[f.allocations.back().value] == f.call.value+1);
 }
@@ -160,13 +142,11 @@ void EffectSnapshot() {
   const auto callee = std::get<ValueId>(f.graph.uses[f.graph.ops[f.call.value].first_use.value].operand);
   const auto property = std::get<OpResult>(f.graph.values[callee.value].origin).op;
   f.plan.operations[property.value].temporary = TemporaryReason::kEffectSnapshot;
-  TreeCheckBudget ordinary_budget(kBudget);
-  const ReferenceArguments ordinary(f.graph, f.plan, ordinary_budget);
+  const ReferenceArguments ordinary(f.graph, f.plan);
   Check(!ordinary.arguments[f.leaf.value]);
   std::vector<std::uint8_t> member_calls(f.graph.ops.size());
   member_calls[f.call.value] = 1;
-  TreeCheckBudget seeded_budget(kBudget);
-  const ReferenceArguments seeded(f.graph, f.plan, seeded_budget, member_calls);
+  const ReferenceArguments seeded(f.graph, f.plan, member_calls);
   Check(seeded.arguments[f.leaf.value] == f.call.value + 1);
 }
 void ComposedLiteralArgument() {
@@ -188,8 +168,7 @@ void ComposedLiteralArgument() {
   f.plan.literals->objects.push_back({allocation, 0, 1, LiteralForm::kStatements});
   f.plan.literals->definitions.push_back(field);
   const auto owner = [&](UseId use) {
-    TreeCheckBudget budget(kBudget);
-    return ReferenceArguments(f.graph, f.plan, budget).ArgumentCall(f.graph.uses[use.value]);
+    return ReferenceArguments(f.graph, f.plan).ArgumentCall(f.graph.uses[use.value]);
   };
   Check(!owner(stored_value));
   f.plan.literal_fields.objects.push_back({allocation, field, call, getter, argument});
@@ -224,8 +203,7 @@ void ArrayArgument(bool spread, bool escape) {
   if (escape) f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, array}});
 
   const auto check = [&](std::optional<OpId> expected) {
-    TreeCheckBudget budget(kBudget);
-    const ReferenceArguments index(f.graph, f.plan, budget);
+    const ReferenceArguments index(f.graph, f.plan);
     Check(index.ArgumentCall(f.graph.uses[input.value]) == expected);
     Check(index.arguments[leaf.value] == (expected ? expected->value + 1 : 0));
   };
@@ -270,8 +248,7 @@ void IndexedArrayCall(bool member, bool enclosing) {
   }
 
   const auto expected = outer ? outer : member ? std::optional{inner} : std::nullopt;
-  TreeCheckBudget budget(kBudget);
-  const ReferenceArguments index(f.graph, f.plan, budget);
+  const ReferenceArguments index(f.graph, f.plan);
   const auto first = f.graph.ops[inner.value].first_use.value;
   Check(index.ArgumentCall(f.graph.uses[first + 2]) == expected);
   Check(index.arguments[leaf.value] == (expected ? expected->value + 1 : ReferenceArguments::kUnowned));

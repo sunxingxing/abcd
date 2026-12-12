@@ -19,9 +19,7 @@ bool ReferenceSendableType(abc::SendableTypeMask type) {
   return (type.bits & static_cast<unsigned>(abc::SendableFieldType::kTypeReference)) &&
       !(type.bits & static_cast<unsigned>(abc::SendableFieldType::kGeneric));
 }
-std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool finished,analysis::SemanticBudget budget,std::uint64_t* work) {
-  struct Cost {std::uint64_t initial;const analysis::SemanticBudget& budget;std::uint64_t* out;
-    ~Cost(){if(out)*out=initial-budget.work;}} cost{budget.work,budget,work};
+std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool finished) {
   const auto kind=tree.creation.creation.kind;
   if(kind==abc::ClassKind::kOrdinary) {
     if(!tree.sendable) {
@@ -33,8 +31,6 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
   SendableFailure at;at.method=tree.creation.creator;at.pc=tree.creation.pc;
   at.constructor=tree.creation.target;at.pool=tree.creation.creation.literal;
   const auto fail=[&](SendableError e){at.kind=e;return std::optional{at};};
-  const auto step=[&](std::uint64_t n=1){if(n>budget.work)return false;budget.work-=n;return true;};
-  if(!step())return fail(SendableError::kWorkLimit);
   if(kind!=abc::ClassKind::kSendable || !tree.sendable)return fail(SendableError::kCorrespondence);
   const auto& source=*tree.sendable;at.literal=source.literal;at.field_types=source.members.field_types;
   if(SendableOutput(tree.identity.contract)!=SendableOutputPolicy::kArkDirectiveV1)return fail(SendableError::kOutputPolicy);
@@ -56,7 +52,6 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
   if(has_static_fields && !tree.initializer_site)return fail(SendableError::kPreparationGate);
   for(std::size_t i=0;i<source.fields.fields.size();++i) {
     at.field=static_cast<std::uint32_t>(i);at.mask=source.fields.fields[i].type.bits;
-    if(!step(std::bit_width(source.field_names.size())+1))return fail(SendableError::kWorkLimit);
     const auto* name=source.FieldName(i);
     if(!name)return fail(SendableError::kCorrespondence);
     // Class-field grammar, not IdentifierName/member-access grammar. The
@@ -85,9 +80,8 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
         occurrence->creation!=tree.operation || occurrence->method!=initializer.call.method)
       return fail(SendableError::kCorrespondence);
   }
-  const auto types=VerifySendableTypes(tree,budget);
+  const auto types=VerifySendableTypes(tree);
   if(const auto* failure=std::get_if<SendableFailure>(&types))return *failure;
-  if(!step(std::get<SendableTypeCost>(types).work))return fail(SendableError::kWorkLimit);
   const auto& constructor=tree.constructor->Family();
   if(constructor.root.value>=constructor.members.size())return fail(SendableError::kCorrespondence);
   const auto& root=constructor.members[constructor.root.value].tree;
@@ -117,19 +111,16 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
     if(body.module_domain!=analysis::ModuleDomain::kSendable)return fail(SendableError::kEnvironment);
     if((family.root_capture && !family.root_capture->targets.empty()) || !body.captures.empty())return fail(SendableError::kCapture);
     for(const auto& member:family.members) {
-      if(!step())return fail(SendableError::kWorkLimit);
       if(!member.tree.recovery_issues.empty())return fail(SendableError::kPreparationGate);
       if (member.tree.class_scope && member.tree.class_scope->Sendable()) {
         needs_name = true;
         const auto& scope = member.tree.class_inner;
-        if (!step(tree.name.size())) return fail(SendableError::kWorkLimit);
         if (*member.tree.class_scope->Sendable() != expected_name || !scope ||
             scope->name.value >= member.tree.names.size() || member.tree.names[scope->name.value] != tree.name ||
             member.tree.class_scope->Identity() != tree.identity)
           return fail(SendableError::kCorrespondence);
       }
       for(const auto& alias:member.tree.modules) {
-        if(!step())return fail(SendableError::kWorkLimit);
         if(alias.local || alias.access!=ModuleAccess::kReadOnly || alias.symbol.value>=member.tree.symbols.size() ||
             member.tree.symbols[alias.symbol.value].kind!=BindingKind::kModule)return fail(SendableError::kEnvironment);
       }
@@ -140,7 +131,6 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
   if(auto error=closed(*tree.constructor,true))return error;
   for(std::size_t i=0;i<tree.members.size();++i) {
     const auto& member=tree.members[i];
-    if(!step())return fail(SendableError::kWorkLimit);
     if(!member)return fail(SendableError::kPreparationGate);
     if(auto error=closed(*member,false))return error;
     const auto* method=std::get_if<abc::ClassMethod>(&source.members.properties[i].value);

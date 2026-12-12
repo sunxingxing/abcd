@@ -30,9 +30,9 @@ struct PhiCount { bool present = false; bool missing = false; };
 class Checker {
  public:
   Checker(const ValueProgram& graph, const ParameterPlan& parameters,
-          const DefaultCandidates& candidates, SemanticBudget budget,
+          const DefaultCandidates& candidates,
           const CapturedDefaultBinding* capture = nullptr)
-      : graph_(graph), parameters_(parameters), candidates_(candidates), initial_(budget), budget_(budget), capture_(capture) {}
+      : graph_(graph), parameters_(parameters), candidates_(candidates), capture_(capture) {}
   std::vector<DefaultOpPlacement> Check(std::uint32_t length) {
     Require(parameters_.revision == graph_.revision && parameters_.cfg_revision == graph_.cfg_revision &&
         candidates_.revision == graph_.revision && candidates_.cfg_revision == graph_.cfg_revision, Error::kRevision);
@@ -46,28 +46,26 @@ class Checker {
     Array(phi_counts_, candidates_.values.size());
     Array(formals_, parameters_.formals.size());
     for (std::size_t i = 0; i < candidates_.values.size(); ++i) {
-      Step(); CheckCandidate(static_cast<std::uint32_t>(i));
+      CheckCandidate(static_cast<std::uint32_t>(i));
     }
     for (const auto& edge : graph_.edges) {
-      Step(); Require(edge.source.value < blocks_.size() && edge.target.value < blocks_.size());
+      Require(edge.source.value < blocks_.size() && edge.target.value < blocks_.size());
       Require(predecessors_[edge.target.value] < std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
       ++predecessors_[edge.target.value];
     }
     Require(predecessors_[0] == 0, Error::kControl);
     for (const auto& candidate : candidates_.values) {
-      Step(); Require(predecessors_[candidate.arm.value] == 1 &&
+      Require(predecessors_[candidate.arm.value] == 1 &&
           predecessors_[candidate.join.value] == 2, Error::kControl);
     }
     CheckValues();
     std::vector<DefaultOpPlacement> operations;
     // At most every operation is moved; admit the retained copy alongside all
     // verifier scratch. No per-parameter walk over operations or uses.
-    Admit(graph_.ops.size(), sizeof(DefaultOpPlacement));
     operations.reserve(graph_.ops.size());
-    Admit(operations.capacity() - graph_.ops.size(), sizeof(DefaultOpPlacement));
     std::optional<std::uint16_t> prefix_slots;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-      Step(); const auto& op = graph_.ops[i];
+      const auto& op = graph_.ops[i];
       Require(op.block.value < blocks_.size());
       if (!blocks_[op.block.value]) continue;
       const auto& proposed = candidates_.values[blocks_[op.block.value]->candidate];
@@ -109,22 +107,16 @@ class Checker {
       }
       operations.push_back({id, candidate.parameter});
     }
-    for (const auto& use : graph_.uses) { Step(); if (use.life == ValueLife::kLive) CheckUse(use); }
+    for (const auto& use : graph_.uses) { if (use.life == ValueLife::kLive) CheckUse(use); }
     for (std::size_t i = 0; i < phi_counts_.size(); ++i) {
-      Step(); if (candidates_.values[i].merged) Require(phi_counts_[i].present && phi_counts_[i].missing);
+      if (candidates_.values[i].merged) Require(phi_counts_[i].present && phi_counts_[i].missing);
     }
     return operations;
   }
-  void Step(std::uint64_t count = 1) { Require(count <= budget_.work, Error::kWorkLimit); budget_.work -= count; }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= budget_.bytes / width, Error::kResourceLimit); budget_.bytes -= count * width;
-  }
-  std::uint64_t Work() const { return initial_.work - budget_.work; }
  private:
   template <class T> void Array(std::vector<T>& array, std::size_t count) {
     Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-    Admit(count, sizeof(T)); Step(count); array.resize(count);
-    Admit(array.capacity() - count, sizeof(T));
+    array.resize(count);
   }
   const ValueOp& Op(OpId id, WorkBlockId block) {
     Require(id.value < graph_.ops.size()); const auto& op = graph_.ops[id.value];
@@ -301,7 +293,7 @@ class Checker {
   }
   void CheckValues() {
     for (std::size_t i = 0; i < graph_.values.size(); ++i) {
-      Step(); const auto& value = graph_.values[i];
+      const auto& value = graph_.values[i];
       if (value.life != ValueLife::kLive) continue;
       if (const auto* entry = std::get_if<EntryDefinition>(&value.origin)) {
         if (const auto* parameter = std::get_if<ParameterEntry>(entry)) {
@@ -370,8 +362,6 @@ class Checker {
   const ValueProgram& graph_;
   const ParameterPlan& parameters_;
   const DefaultCandidates& candidates_;
-  SemanticBudget initial_;
-  SemanticBudget budget_;
   const CapturedDefaultBinding* capture_;
   std::vector<std::optional<BlockOwner>> blocks_;
   std::vector<std::uint32_t> predecessors_;
@@ -385,22 +375,15 @@ class Checker {
 std::variant<DefaultValueProof, DefaultProofError> DefaultValueProof::BuildChecked(
     const analysis::ValueProgram& graph, const ParameterPlan& parameters,
     const DefaultCandidates& candidates, std::uint32_t length,
-    std::optional<CapturedDefaultBinding> capture, analysis::SemanticBudget budget) {
+    std::optional<CapturedDefaultBinding> capture) {
   try {
-    Checker checker(graph, parameters, candidates, budget, capture ? &*capture : nullptr);
-    checker.Admit(1, sizeof(DefaultValueProof));
-    checker.Admit(candidates.values.size(), sizeof(DefaultCandidate));
+    Checker checker(graph, parameters, candidates, capture ? &*capture : nullptr);
     DefaultValueProof proof;
     proof.capture_ = capture;
     proof.defaults_ = candidates.values;
-    checker.Admit(proof.defaults_.capacity() - candidates.values.size(), sizeof(DefaultCandidate));
-    checker.Step(candidates.values.size());
     proof.operations_ = checker.Check(length);
     proof.body_ = proof.defaults_.back().join;
     proof.revision_ = graph.revision; proof.cfg_revision_ = graph.cfg_revision;
-    proof.allocated_bytes_ = sizeof(DefaultValueProof) + proof.defaults_.capacity() * sizeof(DefaultCandidate) +
-        proof.operations_.capacity() * sizeof(DefaultOpPlacement);
-    proof.work_ = checker.Work();
     return proof;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -408,23 +391,21 @@ std::variant<DefaultValueProof, DefaultProofError> DefaultValueProof::BuildCheck
 }
 std::variant<DefaultValueProof, DefaultProofError> DefaultValueProof::Build(
     const ValueProgram& graph, const ParameterPlan& parameters,
-    const DefaultCandidates& candidates, std::uint32_t length, SemanticBudget budget) {
-  return BuildChecked(graph, parameters, candidates, length, {}, budget);
+    const DefaultCandidates& candidates, std::uint32_t length) {
+  return BuildChecked(graph, parameters, candidates, length, {});
 }
 std::variant<DefaultValueProof, DefaultProofError> DefaultValueProof::BuildCaptured(
     const ValueProgram& graph, const ValueEnvironments& environments,
     const CellPlan& cells, const ParameterPlan& parameters,
-    const DefaultCandidates& candidates, std::uint32_t length, SemanticBudget budget) {
+    const DefaultCandidates& candidates, std::uint32_t length) {
   try {
     Require(candidates.capture.has_value(), Error::kLiteral);
-    const auto checked = VerifyCellPlan(graph, environments, cells, budget);
+    const auto checked = VerifyCellPlan(graph, environments, cells);
     if (const auto* error = std::get_if<CellError>(&checked)) {
       if (*error == CellError::kResourceLimit) return Error::kResourceLimit;
       if (*error == CellError::kWorkLimit) return Error::kWorkLimit;
       return Error::kRevision;
     }
-    const auto scope_work = std::get<std::uint64_t>(checked);
-    Require(scope_work <= budget.work, Error::kWorkLimit); budget.work -= scope_work;
     const auto& capture = *candidates.capture;
     Require(capture.shape.initializer.value < cells.operations.size(), Error::kShape);
     const auto cell = cells.operations[capture.shape.initializer.value];
@@ -432,20 +413,15 @@ std::variant<DefaultValueProof, DefaultProofError> DefaultValueProof::BuildCaptu
     const auto* incoming = std::get_if<IncomingCell>(&cells.cells[cell->value].storage);
     Require(incoming != nullptr, Error::kEffect);
     // One normalized candidate list reuses the exact CFG/SSA/escape checker.
-    // Charge the copy alongside the retained proof, never once per parameter.
     const auto count = candidates.values.size() + 1;
-    Require(count > candidates.values.size() && count <= budget.bytes / sizeof(DefaultCandidate), Error::kResourceLimit);
-    Require(count <= budget.work, Error::kWorkLimit); budget.work -= count;
+    Require(count > candidates.values.size(), Error::kResourceLimit);
     DefaultCandidates normalized;
     normalized.revision = candidates.revision; normalized.cfg_revision = candidates.cfg_revision;
     normalized.values.reserve(count);
-    Require(normalized.values.capacity() <= budget.bytes / sizeof(DefaultCandidate), Error::kResourceLimit);
-    budget.bytes -= normalized.values.capacity() * sizeof(DefaultCandidate);
     normalized.values.insert(normalized.values.end(), candidates.values.begin(), candidates.values.end());
     normalized.values.push_back(capture.shape);
     auto result = BuildChecked(graph, parameters, normalized, length,
-        CapturedDefaultBinding{capture, *incoming}, budget);
-    if (auto* proof = std::get_if<DefaultValueProof>(&result)) proof->work_ += scope_work + count;
+        CapturedDefaultBinding{capture, *incoming});
     return result;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

@@ -26,7 +26,6 @@ struct Fixture {
     original.operations.resize(count * 2); original.values.resize(count);
     original.phases.resize(count * 3 + 1);
     original.definitions = OriginalDefinitions<ExprId>(count * 2);
-    TreeCheckBudget definitions_budget({});
     const analysis::WorkBlockId handler{count * 3};
     original.phases[handler.value].phase = analysis::ExceptionPhase::kCatch;
     flow.original_phases[handler.value] = flow.terminal;
@@ -54,7 +53,7 @@ struct Fixture {
       original.edges.push_back({invoke, handler, analysis::FlowEdgeKind::kException, 0});
       original.exceptional_exits.push_back({call, {}, analysis::LanguageEffect::kNone, {}});
       original.definitions.Store(assignment, {
-          OriginalResultDefinition{producer, analysis::ValueId{i}, input}, SymbolId{i}, input}, definitions_budget);
+          OriginalResultDefinition{producer, analysis::ValueId{i}, input}, SymbolId{i}, input});
       original.exception_stages.push_back({assignment, input, producer, call, analysis::EdgeId{i}, handler});
       flow.expressions[input.value] = flow.expressions[assignment.value] = entry;
       flow.bindings[i].kind = BindingKind::kCompilerTemporary;
@@ -91,22 +90,20 @@ struct Fixture {
     flow.events[to].incoming = flow.events[from].outgoing = id;
   }
 };
-void Verify(Fixture& fixture, TreeCheckBudget& budget,
+void Verify(Fixture& fixture,
             std::span<const FlowCloseFailureArrival> close_failures = {}) {
   // Normal-result writes have their own count proof; no fake prefix stage is
   // returned for the old before-expression checker.
-  test::Check(VerifyExceptionStageRecovery(fixture.flow, budget, nullptr, nullptr, nullptr, close_failures).empty());
-  RequireTree(ExceptionStageCountsMatch(fixture.flow, budget), TreeStructureError::kOwnership);
+  test::Check(VerifyExceptionStageRecovery(fixture.flow, nullptr, nullptr, nullptr, close_failures).empty());
+  RequireTree(ExceptionStageCountsMatch(fixture.flow), TreeStructureError::kOwnership);
 }
 void ConservativeCompletion() {
   Fixture fixture(1, false);
   // A bootstrap assignment can still throw until the joint initialization
   // solver proves its store. Correspondence is valid; count is not yet valid.
   fixture.Link(1, fixture.flow.terminal.value, FlowCompletion::kThrow);
-  TreeCheckBudget correspondence({});
-  test::Check(VerifyExceptionStageRecovery(fixture.flow, correspondence).empty());
-  TreeCheckBudget count({});
-  test::Check(!ExceptionStageCountsMatch(fixture.flow, count));
+  test::Check(VerifyExceptionStageRecovery(fixture.flow).empty());
+  test::Check(!ExceptionStageCountsMatch(fixture.flow));
 }
 void RelayedResult() {
   enum class Change { kNone, kWrongAction, kWrongEntry, kWrongHandler, kCleanup, kStaleSnapshot };
@@ -137,9 +134,9 @@ void RelayedResult() {
     }
     bool accepted = false;
     try {
-      TreeCheckBudget budget({});
-      test::Check(VerifyExceptionStageRecovery(fixture.flow, budget).empty() != saved);
-      test::Check(ExceptionStageCountsMatch(fixture.flow, budget));
+
+      test::Check(VerifyExceptionStageRecovery(fixture.flow).empty() != saved);
+      test::Check(ExceptionStageCountsMatch(fixture.flow));
       accepted = true;
     }
     catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
@@ -160,12 +157,12 @@ void SharedResult() {
   fixture.flow.definitions[1].point = FlowPoint{2};
   fixture.flow.definitions[1].value = ExprId{2};
   fixture.flow.expressions[3] = FlowPoint{0};
-  TreeCheckBudget budget({}); Verify(fixture, budget);
+  Verify(fixture);
   const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(fixture.flow));
   test::Check(demand.definitions[0] && demand.definitions[1]);
   fixture.flow.definitions[1].value = ExprId{1};
   bool rejected = false;
-  try { TreeCheckBudget changed({}); Verify(fixture, changed); }
+  try { Verify(fixture); }
   catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
   test::Check(rejected);
   fixture.flow.definitions[1].value = ExprId{2};
@@ -176,7 +173,7 @@ void SharedResult() {
   fixture.flow.definitions[1].kind = FlowDefinitionKind::kInitializer;
   fixture.flow.events[2].discarded = DiscardedId{0};
   fixture.flow.discarded.push_back({StmtId{0}, ExpressionEvaluation::kInert, SymbolId{1}, ExprId{2}});
-  TreeCheckBudget declaration({}); Verify(fixture, declaration);
+  Verify(fixture);
   const auto live = std::get<FlowDemand>(AnalyzeFlowDemand(fixture.flow));
   test::Check(live.definitions[1] && live.retained[0]);
   test::Check(std::get<BindingElisions>(FindUnusedBindings(fixture.flow, live)).declarations.empty());
@@ -206,7 +203,7 @@ void EquivalentResultReads() {
     }
     if (!direct) fixture.flow.events[7].expression = ExprId{0}; // An enclosing expression's entry read.
     bool accepted = false;
-    try { TreeCheckBudget budget({}); Verify(fixture, budget); accepted = true; }
+    try { Verify(fixture); accepted = true; }
     catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
     test::Check(accepted == (!changed && direct));
   }
@@ -235,9 +232,8 @@ void EquivalentResultLiterals() {
     const LegacyFlowProjection projection{.literals = binding_literals, .read_literals = read_literals};
     bool accepted = false;
     try {
-      TreeCheckBudget budget({});
-      test::Check(VerifyExceptionStageRecovery(fixture.flow, budget, &tree, &projection).empty());
-      accepted = ExceptionStageCountsMatch(fixture.flow, budget);
+      test::Check(VerifyExceptionStageRecovery(fixture.flow, &tree, &projection).empty());
+      accepted = ExceptionStageCountsMatch(fixture.flow);
     } catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
     test::Check(accepted == (change == Change::kNone));
   }
@@ -288,8 +284,7 @@ void ProjectedSavedReads() {
     if (change != Change::kMissingProjection) projected_reads[source.value] = replacement;
     bool accepted = false;
     try {
-      TreeCheckBudget budget({});
-      test::Check(!VerifyExceptionStageRecovery(flow, budget, nullptr, nullptr, nullptr, {}, projected_reads).empty());
+      test::Check(!VerifyExceptionStageRecovery(flow, nullptr, nullptr, nullptr, {}, projected_reads).empty());
       accepted = true;
     } catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
     test::Check(accepted == (change == Change::kNone));
@@ -338,26 +333,22 @@ void EquivalentReceiverSnapshots() {
       fixture.Link(1, 7, FlowCompletion::kThrow);
       fixture.original.exception_stages.erase(fixture.original.exception_stages.begin());
     }
-    TreeCheckBudget budget({});
     bool accepted = false;
     try {
       const auto* source = change == Change::kMissingTree ? nullptr : &tree;
-      test::Check(!VerifyExceptionStageRecovery(flow, budget, source).empty());
+      test::Check(!VerifyExceptionStageRecovery(flow, source).empty());
       accepted = true;
     } catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
     test::Check(accepted == (change == Change::kNone || change == Change::kExceptionToLaterRead));
     for (std::uint32_t i = 0; i < count; ++i)
       test::Check(flow.events[i * 6 + 1].initialized_receiver_read == (i > 0 && change == Change::kNone));
-    return budget.Work();
+    return flow.events.size();
   };
   for (const auto change : {Change::kMissingTree, Change::kForeignOwner, Change::kOtherEvaluation,
                             Change::kBypassNormalRead, Change::kExceptionToLaterRead})
     verify(2, change);
-  std::uint64_t previous = 0;
   for (auto count : {2U, 200U, 201U, 400U, 800U}) {
-    const auto work = verify(count, Change::kNone);
-    if (count >= 400) test::Check(work < previous * 3);
-    previous = work;
+    verify(count, Change::kNone);
   }
 }
 void RetainedWrites() {
@@ -442,7 +433,7 @@ void InitializedGuardExclusion() {
     // The original guard cannot observe this later write. The actual load
     // still cannot borrow that exclusion, even with the same snapshot slot.
     bool accepted = false;
-    try { TreeCheckBudget budget({}); Verify(fixture, budget); accepted = true; }
+    try { Verify(fixture); accepted = true; }
     catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
     test::Check(accepted == (change == Change::kNone));
     if (accepted) {
@@ -452,9 +443,8 @@ void InitializedGuardExclusion() {
       };
       test::Check(!elides_read());
       original.exception_stages.clear();
-      TreeCheckBudget next_projection({});
-      IndexOriginalEvaluationDemand(flow, next_projection);
-      Verify(fixture, next_projection);
+      IndexOriginalEvaluationDemand(flow);
+      Verify(fixture);
       test::Check(elides_read());
     }
   }
@@ -489,8 +479,7 @@ void ActionRegionStageDemand() {
       }
       bool accepted = false;
       try {
-        TreeCheckBudget budget({});
-        Verify(fixture, budget);
+        Verify(fixture);
         accepted = true;
       } catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
       test::Check(accepted == (port == Port::kMatched));
@@ -501,9 +490,8 @@ void ActionRegionStageDemand() {
       };
       test::Check(!elides_read());
       original.exception_stages.clear();
-      TreeCheckBudget next_projection({});
-      IndexOriginalEvaluationDemand(flow, next_projection);
-      Verify(fixture, next_projection);
+      IndexOriginalEvaluationDemand(flow);
+      Verify(fixture);
       test::Check(elides_read());
     }
   }
@@ -530,7 +518,7 @@ void ResourceOnlyStageExclusion() {
     // The real throw precedes the save. It cannot share the resource-only
     // route's exemption even though both coverage rows name the same write.
     bool accepted = false;
-    try { TreeCheckBudget budget({}); Verify(fixture, budget); accepted = true; }
+    try { Verify(fixture); accepted = true; }
     catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
     test::Check(accepted == (route == Route::kExcluded));
   }
@@ -548,8 +536,7 @@ void IteratorCloseResult() {
     Fixture fixture(1, false);
     auto& flow = fixture.flow;
     auto& original = fixture.original;
-    TreeCheckBudget setup({});
-    original.iterations.Emplace(setup);
+    original.iterations.Emplace();
     const auto handler = original.exception_stages.front().handler;
     original.exceptional_exits.front().handler = analysis::ValueHandler{{}, handler};
     flow.original_actions[1].reset();
@@ -595,7 +582,7 @@ void IteratorCloseResult() {
       }
     }
     bool recovered = false;
-    try { TreeCheckBudget budget({}); Verify(fixture, budget, close_failures); recovered = true; }
+    try { Verify(fixture, close_failures); recovered = true; }
     catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
     test::Check(recovered == (change == Change::kNone || change == Change::kExcluded ||
         change == Change::kTwoArrivals || change == Change::kDirectFailure));
@@ -616,7 +603,7 @@ void Refusals() {
       case 8: std::get<analysis::OpResult>(fixture.original.values[0].origin).commit.reset(); break;
     }
     bool rejected = false;
-    try { TreeCheckBudget budget({}); Verify(fixture, budget); }
+    try { Verify(fixture); }
     catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
     test::Check(rejected);
   }
@@ -624,7 +611,7 @@ void Refusals() {
   overwritten.flow.definitions.push_back({FlowPoint{2}, SymbolId{0}, FlowDefinitionKind::kAssignment});
   overwritten.flow.events[2].definition = FlowDefinitionId{1};
   bool rejected = false;
-  try { TreeCheckBudget budget({}); Verify(overwritten, budget); }
+  try { Verify(overwritten); }
   catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
   test::Check(rejected);
 }
@@ -645,26 +632,11 @@ int main() {
   ResourceOnlyStageExclusion();
   IteratorCloseResult();
   for (bool coincident : {false, true}) for (bool loop : {false, true}) for (bool reverse : {false, true}) {
-    std::uint64_t previous = 0;
     for (auto count : {1U, 200U, 201U, 400U, 800U}) {
       Fixture fixture(count, coincident);
       if (loop) fixture.Link(count * 6 - 1, 0);
       if (reverse) fixture.ReversePoints();
-      TreeCheckBudget budget({}); Verify(fixture, budget);
-      TreeCheckBudget exact({budget.Bytes(), budget.Work()}); Verify(fixture, exact);
-      for (bool work : {false, true}) {
-        bool rejected = false;
-        try {
-          TreeCheckBudget short_budget({budget.Bytes() - !work, budget.Work() - work}); Verify(fixture, short_budget);
-        } catch (TreeStructureError error) {
-          rejected = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit);
-        }
-        test::Check(rejected);
-      }
-      if (count >= 400) test::Check(budget.Work() < previous * 3);
-      previous = budget.Work();
-      std::cout << "result-recovery " << count << " coincident " << coincident << " loop " << loop
-                << " reverse " << reverse << " work " << budget.Work() << " bytes " << budget.Bytes() << '\n';
+      Verify(fixture);
     }
   }
 }

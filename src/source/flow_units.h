@@ -18,16 +18,13 @@ struct FlowUnitRelations {
   std::size_t allocated_bytes=0;
   std::uint64_t work=0;
 };
-// Compare dynamic-unit partitions at observable accesses, not allocation-site
-// IDs. A path between consecutive observations must reset both units or neither.
-// Closed units use reference/definition observations; external units also
-// require the shared complete capture census. Identical
-// lifetimes do not need that restriction. One batched finite-state worklist,
-// One shared SCC/dominator index, plus sparse observation/fact-edge work.
-// Cost includes visited fact-edge incidences, not just graph size; each
-// (point, lifetime pair) has at most four reset states, admitted by the budget.
-// See algorithms.md; dense binding demands are measured rather than discarded.
+// Compare dynamic-unit partitions at observable accesses, not allocation-site IDs. A path between
+// consecutive observations must reset both units or neither. Closed units use reference/definition
+// observations; external units also require the shared complete capture census. Identical lifetimes do
+// not need that restriction. One batched finite-state worklist, One shared SCC/dominator index, plus
+// sparse observation/fact-edge work. Each (point, lifetime pair) has at most four reset states. See
+// algorithms.md; dense binding demands are measured rather than discarded.
 [[nodiscard]] std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
-    const RecoveryFlow&,std::span<const FlowUnitQuery>,analysis::SemanticBudget={});
+    const RecoveryFlow&,std::span<const FlowUnitQuery>);
 }
 #endif

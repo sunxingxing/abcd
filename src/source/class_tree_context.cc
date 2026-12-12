@@ -31,14 +31,8 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::ClassMethodSites& sites,
-    analysis::ClassSiteId site, RouteInputIdentity identity,
-    analysis::SemanticBudget budget, FamilySourceDestination destination) {
+    analysis::ClassSiteId site, RouteInputIdentity identity, FamilySourceDestination destination) {
   try {
-    auto work = budget.work;
-    const auto step = [&](std::uint64_t count = 1) {
-      Require(count <= work, Error::kWorkLimit); work -= count;
-    };
-    step();
     Require(abc::HasPinnedRuntimeSemantics(header.profile), Error::kProfile);
     Require(IsSourceContract(identity.contract) && identity.profile == header.profile && identity.file_size == header.file_size &&
             identity.abc_version == header.version, Error::kProfile);
@@ -74,8 +68,6 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     const auto arity = ClassAccessorArity(occurrence->kind);
     Require(!attributes.sendable && expected_role != Role::kAsyncGenerator &&
         (!arity || attributes.kind == abc::FunctionKind::kNone), Error::kKind);
-    Require(sizeof(ClassTreeContext) <= budget.bytes, Error::kResourceLimit);
-    auto bytes = budget.bytes - sizeof(ClassTreeContext);
     std::unique_ptr<ConcurrentMetadata> concurrent;
     CallableKind callable;
     switch (attributes.kind) {
@@ -92,19 +84,15 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
       case abc::FunctionKind::kConcurrent: {
         Require(occurrence->kind == abc::ClassMethodKind::kOrdinary &&
             occurrence->creation.kind == abc::ClassKind::kOrdinary, Error::kKind);
-        Require(sizeof(ConcurrentMetadata) <= bytes, Error::kResourceLimit);
-        bytes -= sizeof(ConcurrentMetadata);
         ConcurrentFailure location;
         location.creator = occurrence->creator;
         location.creation_pc = occurrence->pc;
         location.occurrence = site;
-        auto read = ReadConcurrentMetadata(file, header, index, method, location, {bytes, work});
+        auto read = ReadConcurrentMetadata(file, header, index, method, location);
         if (const auto* failure = std::get_if<ConcurrentFailure>(&read)) return ClassContextFailure{*failure};
         auto& metadata = std::get<ConcurrentMetadata>(read);
-        if (const auto failure = CompleteConcurrentMetadata(file, header, method, identity.contract, metadata, {bytes, work}))
+        if (const auto failure = CompleteConcurrentMetadata(file, header, method, identity.contract, metadata))
           return ClassContextFailure{*failure};
-        step(metadata.work);
-        bytes -= metadata.allocated_bytes;
         // The class buffer still owns installation and the home object. The
         // same body evidence as a concurrent function distinguishes async.
         callable = metadata.asynchronous ? CallableKind::kAsyncMethod : CallableKind::kMethod;
@@ -115,12 +103,7 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     }
     const auto* key = std::get_if<abc::EntityOffset>(&occurrence->key.value);
     Require(occurrence->key.tag == abc::LiteralTag::kString && key, Error::kName);
-    auto name = Take<std::u16string>(abc::ReadStringEntity(file, header, *key, {bytes}));
-    Require(name.capacity() <= bytes / sizeof(char16_t), Error::kResourceLimit);
-    bytes -= name.capacity() * sizeof(char16_t);
-    Require(sizeof(char16_t) <= bytes, Error::kResourceLimit);
-    bytes -= sizeof(char16_t);
-    step(name.size() + method.name.size());
+    auto name = Take<std::u16string>(abc::ReadStringEntity(file, header, *key));
     const auto runtime_name = RuntimeName(method);
     Require(runtime_name && !IsElementName(name), Error::kName);
     // In the pinned Ark frontend Helpers::GetName supplies a method name for
@@ -134,7 +117,7 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     // Pinned class-layout special properties are not ordinary member syntax.
     Require(occurrence->placement == abc::ClassPlacement::kPrototype
         ? name != u"constructor" : name != u"name" && name != u"length" && name != u"prototype", Error::kName);
-    const auto call = Take<abc::CallType>(abc::ReadCallType(file, header, index, method.annotations, {bytes}));
+    const auto call = Take<abc::CallType>(abc::ReadCallType(file, header, index, method.annotations));
     const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(
         method.code->registers, method.code->arguments, abc::DecodeCallFlags(call.value)));
     // A shorter encoded length requires independently proved native defaults
@@ -152,7 +135,6 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     result.concurrent_ = std::move(concurrent);
     result.name_ = std::move(name);
     result.ark_literal_name_ = ark_literal;
-    result.work_ = budget.work - work;
     return result;
   } catch (const ClassContextFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return ClassContextFailure{Error::kResourceLimit};

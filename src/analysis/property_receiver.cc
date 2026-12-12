@@ -28,8 +28,7 @@ ReceiverError Error(ScalarError error) {
 }  // namespace
 std::variant<std::vector<PropertyReceiver>, ReceiverError>
 ProvePropertyReceivers(const abc::MethodBody& body, std::uint32_t registers,
-                       std::optional<abc::RegisterId> entry_this,
-                       ReceiverBudget budget) {
+                       std::optional<abc::RegisterId> entry_this) {
   if (entry_this && entry_this->value >= registers)
     return ReceiverError::kFrameRange;
   std::uint32_t stop = UINT32_MAX;
@@ -46,9 +45,6 @@ ProvePropertyReceivers(const abc::MethodBody& body, std::uint32_t registers,
   }
   for (const auto& handler : body.handlers)
     stop = std::min(stop, handler.offset.value);
-  if (registers > budget.bytes ||
-      count > (budget.bytes - registers) / sizeof(PropertyReceiver))
-    return ReceiverError::kResourceLimit;
   try {
     std::vector<ReceiverOrigin> aliases(registers, ReceiverOrigin::kUnknown);
     if (entry_this) aliases[entry_this->value] = ReceiverOrigin::kEntryThis;

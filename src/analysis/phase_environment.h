@@ -62,8 +62,7 @@ inline bool ObservesEnvironment(const SemanticInstruction& instruction) {
 }
 
 [[nodiscard]] std::variant<EnvironmentFlow, EnvironmentFlowFailure>
-AnalyzeEnvironmentGraph(std::span<const EnvironmentSite>, EnvironmentGraph,
-                        EnvironmentBudget, const EnvironmentDemand*, EnvironmentPopCheck);
+AnalyzeEnvironmentGraph(std::span<const EnvironmentSite>, EnvironmentGraph, const EnvironmentDemand*, EnvironmentPopCheck);
 
 // The pinned interpreter installs an allocation only on success. Handler
 // dispatch and owner-normalized await/yield retain the frame at their port.

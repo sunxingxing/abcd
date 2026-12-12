@@ -19,37 +19,36 @@ class MethodBodyCache {
  public:
   using Body = std::shared_ptr<const MethodBody>;
 
-  [[nodiscard]] Body Find(ProfileId profile, const CodeInfo& code, std::size_t available) {
+  [[nodiscard]] Body Find(ProfileId profile, const CodeInfo& code) {
     if (!used_.load(std::memory_order_acquire)) return {};
     auto& slot = SlotFor(code.offset);
     std::unique_lock lock(slot.mutex);
-    return WaitForBody(slot, lock, {profile, code}, available);
+    return WaitForBody(slot, lock, {profile, code});
   }
 
   template<class Decode>
   [[nodiscard]] BorrowedBodyResult Borrow(ProfileId profile, const CodeInfo& code,
-                                          std::size_t available, Decode decode) {
+                                          Decode decode) {
     const Key key{profile, code};
     auto& slot = SlotFor(code.offset);
     std::unique_lock lock(slot.mutex);
-    if (auto cached = WaitForBody(slot, lock, key, available)) return cached;
-    std::size_t peak = 0;
+    if (auto cached = WaitForBody(slot, lock, key)) return cached;
     if (slot.decoding) {
       // An unrelated key collided with this slot. Its decode is independent.
       lock.unlock();
-      return decode(peak);
+      return decode();
     }
     slot.decoding = key;
     used_.store(true, std::memory_order_release);
     lock.unlock();
     const DecodeClaim claim{slot};
-    auto result = decode(peak);
+    auto result = decode();
     if (const auto* body = std::get_if<Body>(&result)) {
       const auto bytes = (*body)->instructions.capacity() * sizeof(BodyInstruction) +
           (*body)->tries.capacity() * sizeof(TryRegion) + (*body)->handlers.capacity() * sizeof(CatchHandler);
       if (bytes <= kRetentionBytesPerSlot) {
         std::lock_guard publish(slot.mutex);
-        slot.entry = {key, peak, *body};
+        slot.entry = {key, *body};
       }
     }
     return result;
@@ -65,7 +64,6 @@ class MethodBodyCache {
   };
   struct Entry {
     Key key;
-    std::size_t peak = 0;
     Body body;
   };
   struct Slot {
@@ -84,9 +82,8 @@ class MethodBodyCache {
       slot.ready.notify_all();
     }
   };
-  static Body WaitForBody(Slot& slot, std::unique_lock<std::mutex>& lock, const Key& key,
-                          std::size_t available) {
-    const auto matches = [&] { return slot.entry.key == key && slot.entry.peak <= available; };
+  static Body WaitForBody(Slot& slot, std::unique_lock<std::mutex>& lock, const Key& key) {
+    const auto matches = [&] { return slot.entry.key == key; };
     // The producer already runs synchronously with no deferred worker work.
     // Wait only for the same decode, never for an unrelated slot collision.
     slot.ready.wait(lock, [&] { return matches() || slot.decoding != key; });

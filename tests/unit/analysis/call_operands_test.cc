@@ -18,7 +18,7 @@ void FixedCalls() {
   effects.reads = {Accumulator{}, abc::RegisterId{7}, abc::RegisterId{7}, abc::RegisterId{7}};
   effects.write = Accumulator{};
   const auto plan = std::get<CallOperands>(CallOperands::Build(instruction));
-  Check(plan.Count() == 4 && plan.Work() == 4);
+  Check(plan.Count() == 4);
   Check(plan.At(0)->role == OperandRole::kCallee);
   Check(plan.At(1)->role == OperandRole::kReceiver);
   for (std::uint32_t i = 2; i < 4; ++i) {
@@ -42,20 +42,12 @@ void Ranges() {
     effects.range = RegisterRange{{0}, count};
     effects.write = Accumulator{};
     const auto plan = std::get<CallOperands>(CallOperands::Build(instruction));
-    Check(plan.Count() == count + 1U && plan.Work() == count + 1U);
-    Check(std::get<CallOperands>(CallOperands::Build(instruction,
-        {sizeof(CallOperands), count + 1U})).Count() == count + 1U);
-    Check(std::get<CallOperandError>(CallOperands::Build(instruction,
-        {sizeof(CallOperands) - 1, count + 1U})) == CallOperandError::kResourceLimit);
+    Check(plan.Count() == count + 1U);
     if (count != 0) {
       const auto last = *plan.At(count);
       Check(last.role == OperandRole::kArgument && last.read_ordinal == count);
       Check(std::get<abc::RegisterId>(last.value).value == count - 1U);
     }
-    Check(std::get<CallOperandError>(CallOperands::Build(instruction, {sizeof(CallOperands), count})) ==
-          CallOperandError::kWorkLimit);
-    Check(std::get<CallOperandError>(CallOperands::Build(instruction, {0, 0})) ==
-          CallOperandError::kResourceLimit);
   }
   constexpr std::uint16_t kLargestEncodedRange = UINT16_MAX;
   SemanticInstruction receiver{
@@ -73,9 +65,6 @@ void Ranges() {
   Check(std::get<abc::RegisterId>(wide.At(kLastRead)->value).value ==
         kLargestEncodedRange);
   Check(!wide.At(wide.Count()) && !wide.At(UINT32_MAX));
-  Check(std::get<CallOperandError>(CallOperands::Build(
-            receiver, {sizeof(CallOperands), wide.Count() - 1})) ==
-        CallOperandError::kWorkLimit);
   // Wide semantic effects must not wrap their total down to a valid call.
   receiver.operation = OrdinaryCall{CallRange{{0}, 0}};
   effect.range = RegisterRange{{0}, UINT32_MAX};
@@ -88,7 +77,7 @@ void SuperCalls() {
     auto& effect = instruction.effects.normal_registers;
     effect.range = RegisterRange{{1}, count}; effect.write = Accumulator{};
     const auto plan = std::get<CallOperands>(CallOperands::Build(instruction));
-    Check(plan.Count() == count && plan.Work() == count && !plan.At(count));
+    Check(plan.Count() == count && !plan.At(count));
     for (std::uint32_t i = 0; i < count; ++i) {
       const auto operand = *plan.At(i);
       Check(operand.role == OperandRole::kArgument && operand.read_ordinal == i);

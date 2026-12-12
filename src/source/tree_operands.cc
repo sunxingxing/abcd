@@ -104,18 +104,16 @@ class OperandCheck {
  public:
   OperandCheck(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
       const FunctionTree& tree, const TreeFlow& flow,
-      ExpressionConstants constants, TreeCheckBudget& budget, OriginalFlow& original,
+      ExpressionConstants constants, OriginalFlow& original,
       OriginalInputBuilder& inputs)
       : graph_(graph), evaluation_(evaluation), tree_(tree), flow_(flow),
-        constants_(constants), budget_(budget), original_(original), inputs_(inputs) {}
+        constants_(constants), original_(original), inputs_(inputs) {}
   void Run() {
-    if (!evaluation_.class_projection.key_evaluations.empty()) class_keys_.emplace(graph_, evaluation_, budget_);
-    const auto before_properties = budget_.ActiveBytes();
-    VerifyObjectPropertyConstants(graph_, evaluation_, tree_, flow_, constants_, budget_);
-    budget_.Release(budget_.ActiveBytes() - before_properties);
+    if (!evaluation_.class_projection.key_evaluations.empty()) class_keys_.emplace(graph_, evaluation_);
+    VerifyObjectPropertyConstants(graph_, evaluation_, tree_, flow_, constants_);
     RequireMeaning(original_.environment_renewal == graph_.environment_renewal,
                    Error::kOperand);
-    if (flow_.carried_declarations.empty()) VerifyRenewalBindings(tree_, original_, budget_);
+    if (flow_.carried_declarations.empty()) VerifyRenewalBindings(tree_, original_);
     RequireMeaning(original_.guarded_catches == graph_.guarded_catches, Error::kOperand);
     RequireMeaning(constants_.operations.size() == graph_.ops.size() &&
                    constants_.name_count <= tree_.names.size() &&
@@ -125,52 +123,44 @@ class OperandCheck {
       // VerifyTreeFlow has checked this plan's array structure and ownership.
       // The operand phase independently verifies the pool facts it consumed.
       const auto checked = VerifyArrayInitializationMetadata(graph_, *arrays, tree_.identity.contract,
-          constants_, tree_.names, budget_.Remaining());
+          constants_, tree_.names);
       if (const auto* error = std::get_if<ArrayInitializationError>(&checked)) {
         if (*error == ArrayInitializationError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == ArrayInitializationError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kOperand;
       }
-      budget_.Step(std::get<std::uint64_t>(checked));
       for (const auto& step : arrays->steps) {
-        budget_.Step();
         if (step.kind == ArrayStepKind::kLength || step.kind == ArrayStepKind::kAdvance)
           original_.operations[step.operation.value].private_array_cursor = true;
       }
     }
-    const auto super_rhs = SuperStoreRhsCandidates(tree_, budget_);
-    const auto indexed = IndexCallArgumentUses(graph_, evaluation_, budget_.Remaining());
+    const auto super_rhs = SuperStoreRhsCandidates(tree_);
+    const auto indexed = IndexCallArgumentUses(graph_, evaluation_);
     if (const auto* error = std::get_if<CallPlanError>(&indexed)) {
       if (*error == CallPlanError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == CallPlanError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kOperand;
     }
     const auto& uses = std::get<CallArgumentUses>(indexed);
-    budget_.Admit(uses.allocated_bytes, 1); budget_.Step(uses.work);
-    if (evaluation_.literals) RequireMeaning(CheckStagedLiteralNames(*evaluation_.literals, evaluation_.logical_objects, constants_, tree_.names,
-        [&](std::uint64_t count) { budget_.Step(count); },
-        [&](std::size_t count, std::size_t width) { budget_.Admit(count, width); }), Error::kConstant);
+    if (evaluation_.literals) RequireMeaning(CheckStagedLiteralNames(*evaluation_.literals, evaluation_.logical_objects, constants_, tree_.names), Error::kConstant);
     if (constants_.number_type_text)
       RequireMeaning(constants_.number_type_text->value < constants_.text_count &&
                      tree_.texts[constants_.number_type_text->value] == u"number", Error::kConstant);
     for (const auto& site : evaluation_.class_prototype_reads) {
-      budget_.Step();
       RequireMeaning(HasClassPrototypeKey(site, constants_, tree_.names, tree_.texts), Error::kConstant);
       RequireMeaning(site.creation.value < constants_.operations.size(), Error::kConstant);
       const auto* definition = std::get_if<std::shared_ptr<const ClassTree>>(&constants_.operations[site.creation.value]);
       RequireMeaning(definition && *definition && (*definition)->operation == site.creation, Error::kConstant);
     }
     for (const auto read : evaluation_.class_projection.prototypes) {
-      budget_.Step();
       RequireMeaning(read.value < constants_.operations.size(), Error::kConstant);
       const auto site = std::lower_bound(evaluation_.class_prototype_reads.begin(), evaluation_.class_prototype_reads.end(), read,
-          [&](const auto& entry, auto id) { budget_.Step(); return entry.read < id; });
+          [&](const auto& entry, auto id) { return entry.read < id; });
       if (site != evaluation_.class_prototype_reads.end() && site->read == read) continue;
       const auto* name = std::get_if<NameId>(&constants_.operations[read.value]);
       RequireMeaning(name && name->value < tree_.names.size() && tree_.names[name->value] == u"prototype", Error::kConstant);
     }
     for (const auto& call : evaluation_.class_initializers) {
-      budget_.Step();
       RequireMeaning(call.creation.value < constants_.operations.size(), Error::kConstant);
       const auto* definition = std::get_if<std::shared_ptr<const ClassTree>>(&constants_.operations[call.creation.value]);
       RequireMeaning(definition && *definition && (*definition)->initializer_site &&
@@ -190,7 +180,6 @@ class OperandCheck {
     }
     if (!evaluation_.class_projection.owners.empty()) {
       for (const auto& exit : graph_.exceptional_exits) {
-        budget_.Step();
         const auto member = exit.op.value;
         const auto owner = evaluation_.class_projection.owners[member];
         if (!owner) continue;
@@ -203,17 +192,15 @@ class OperandCheck {
       }
     }
     for (const auto& definition_site : evaluation_.class_definitions) {
-      budget_.Step();
       RequireMeaning(definition_site.creation.value < constants_.operations.size(), Error::kConstant);
       const auto* definition = std::get_if<std::shared_ptr<const ClassTree>>(&constants_.operations[definition_site.creation.value]);
       RequireMeaning(definition && *definition, Error::kConstant);
       const auto& members = (*definition)->definitions;
       const auto found = std::lower_bound(members.begin(), members.end(), definition_site.order,
-          [&](const auto& member, auto position) { budget_.Step(); return member.site.order < position; });
+          [&](const auto& member, auto position) { return member.site.order < position; });
       RequireMeaning(found != members.end() && found->site == definition_site, Error::kConstant);
       const auto check = [&](const ClassDefinedMember* site, const RouteInputIdentity& identity,
           analysis::OpId method_id, abc::ClassMethodKind kind) {
-        budget_.Step();
         const auto* method = std::get_if<analysis::ValueFunctionCreation>(&graph_.ops[method_id.value].operation);
         const auto* key = std::get_if<ComputedMemberKey>(&definition_site.key);
         RequireMeaning(site && method && identity == tree_.identity &&
@@ -239,21 +226,20 @@ class OperandCheck {
         }
       }
     }
-    budget_.Array(functions_seen_, evaluation_.functions.size());
-    budget_.Array(function_children_, evaluation_.functions.size());
+    functions_seen_.resize(evaluation_.functions.size());
+    function_children_.resize(evaluation_.functions.size());
     for (std::size_t i = 0; i < evaluation_.functions.size(); ++i) {
-      budget_.Step(); function_children_[i] = {evaluation_.functions[i].child, i};
+      function_children_[i] = {evaluation_.functions[i].child, i};
     }
     std::sort(function_children_.begin(), function_children_.end(), [&](const auto& a, const auto& b) {
-      budget_.Step(); return a.first < b.first;
+      return a.first < b.first;
     });
     for (std::size_t i = 1; i < function_children_.size(); ++i) {
-      budget_.Step(); RequireMeaning(function_children_[i - 1].first != function_children_[i].first, Error::kOperand);
+      RequireMeaning(function_children_[i - 1].first != function_children_[i].first, Error::kOperand);
     }
     for (const auto& site : evaluation_.object_definitions) {
-      budget_.Step();
       for (const auto& member : site.Methods()) {
-        budget_.Step(); if (!member.operation) continue;
+        if (!member.operation) continue;
         const auto id = *member.operation;
         RequireMeaning(id.value < flow_.expressions.size() && flow_.expressions[id.value], Error::kOperand);
         const auto expression = *flow_.expressions[id.value];
@@ -265,14 +251,13 @@ class OperandCheck {
     std::size_t next_module = 0;
     std::size_t next_capture = evaluation_.modules.size();
     if(!evaluation_.modules.empty() || !evaluation_.guarded_reads.empty()) {
-      budget_.Array(original_.action_regions,evaluation_.modules.size() + evaluation_.guarded_reads.size());
-      budget_.Array(original_.action_region_members,graph_.ops.size());
+      original_.action_regions.resize(evaluation_.modules.size() + evaluation_.guarded_reads.size());
+      original_.action_region_members.resize(graph_.ops.size());
     }
     std::vector<std::optional<std::size_t>> module_aliases;
     if (!tree_.modules.empty()) {
-      budget_.Array(module_aliases, tree_.symbols.size());
+      module_aliases.resize(tree_.symbols.size());
       for (std::size_t i = 0; i < tree_.modules.size(); ++i) {
-        budget_.Step();
         const auto symbol = tree_.modules[i].symbol;
         RequireMeaning(symbol.value < module_aliases.size() && !module_aliases[symbol.value], Error::kOperand);
         module_aliases[symbol.value] = i;
@@ -284,9 +269,8 @@ class OperandCheck {
           &constants_.implicit_constructor->values.graph == &graph_ &&
           tree_.identity == constants_.implicit_constructor->input.Identity() &&
           tree_.method == constants_.implicit_constructor->input.Method(), Error::kOperand);
-      const auto proof = ProveImplicitConstructor(*constants_.implicit_constructor, budget_.Remaining());
+      const auto proof = ProveImplicitConstructor(*constants_.implicit_constructor);
       RequireMeaning(std::holds_alternative<ImplicitConstructorProof>(proof), Error::kOperand);
-      budget_.Step(std::get<ImplicitConstructorProof>(proof).work);
     }
     if (tree_.parameter_form == ParameterForm::kInvocationRest && graph_.phases.empty()) {
       RequireMeaning(constants_.derived_constructor && constants_.invocation_owner &&
@@ -296,14 +280,13 @@ class OperandCheck {
       // Recompute from the immutable original frame and current working graph;
       // a synthetic parameter or a cached projection is never proof authority.
       const auto checked = ProjectDerivedConstructor(*constants_.derived_constructor,
-          *constants_.invocation_owner, budget_.Remaining(), constants_.forwarding_captures);
+          *constants_.invocation_owner, constants_.forwarding_captures);
       if (const auto* error = std::get_if<DerivedProjectionError>(&checked)) {
         if (*error == DerivedProjectionError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == DerivedProjectionError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kOperand;
       }
       const auto& proof = std::get<DerivedProjection>(checked);
-      budget_.Admit(proof.allocated_bytes, 1); budget_.Step(proof.work);
       RequireMeaning(proof.form == DerivedConstructorForm::kInvocationRest &&
           proof.guards == tree_.receiver_guards, Error::kOperand);
     }
@@ -314,8 +297,7 @@ class OperandCheck {
               constants_.derived_constructor && constants_.invocation_owner,
           Error::kOperand);
       auto checked = ProjectDerivedConstructor(
-          *constants_.derived_constructor, *constants_.invocation_owner,
-          budget_.Remaining(), constants_.forwarding_captures, constants_.derived_defaults);
+          *constants_.derived_constructor, *constants_.invocation_owner, constants_.forwarding_captures, constants_.derived_defaults);
       if (const auto* error = std::get_if<DerivedProjectionError>(&checked)) {
         if (*error == DerivedProjectionError::kResourceLimit)
           throw Error::kResourceLimit;
@@ -324,8 +306,6 @@ class OperandCheck {
         throw Error::kOperand;
       }
       const auto& proof = std::get<DerivedProjection>(checked);
-      budget_.Admit(proof.allocated_bytes, 1);
-      budget_.Step(proof.work);
       RequireMeaning(proof.native == tree_.derived_protocol &&
                          proof.guards == tree_.receiver_guards,
                      Error::kOperand);
@@ -355,12 +335,9 @@ class OperandCheck {
       super_receivers_ = receivers->Uses();
     }
     const auto receiver_count = super_receivers_.size();
-    budget_.Admit(receiver_count, sizeof(OriginalSuperReceiver));
     original_.super_receivers.reserve(receiver_count);
-    budget_.Admit(original_.super_receivers.capacity() - receiver_count, sizeof(OriginalSuperReceiver));
     std::optional<DerivedValueStates> derived_states;
     for (std::size_t i = 0; !phased_derived && i < graph_.ops.size(); ++i) {
-      budget_.Step();
       if (graph_.ops[i].life != analysis::ValueLife::kLive ||
           evaluation_.operations[i].kind == EvaluationKind::kMemberProjection ||
           !std::holds_alternative<analysis::ValueSuperSpread>(graph_.ops[i].operation)) continue;
@@ -369,25 +346,23 @@ class OperandCheck {
           tree_.identity == constants_.derived_constructor->input.Identity() &&
           tree_.method == constants_.derived_constructor->input.Method(), Error::kOperand);
       auto states = BuildDerivedValueStates(*constants_.derived_constructor,
-          analysis::OpId{static_cast<std::uint32_t>(i)}, {}, budget_.Remaining());
+          analysis::OpId{static_cast<std::uint32_t>(i)}, {});
       if (const auto* error = std::get_if<DerivedProjectionError>(&states)) {
         if (*error == DerivedProjectionError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == DerivedProjectionError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kOperand;
       }
       derived_states.emplace(std::get<DerivedValueStates>(std::move(states)));
-      budget_.Step(derived_states->work);
-      budget_.Admit(derived_states->allocated_bytes, 1);
       break; // One shared identity index for every original super occurrence.
     }
     if(original_.iterations)for(std::uint32_t l=0;l<original_.iterations->loops.size();++l) {
-      budget_.Step();const auto& native=*original_.iterations;
+      const auto& native=*original_.iterations;
       current_=native.loops[l].acquisition;origin_={graph_.ops[current_.value].origin.value};
       const auto& syntax=std::get<ForOfStmt>(tree_.statements[native.statements[l].value].statement);
       InputAt(0,syntax.iterable);
     }
     for (const auto& native : original_.enumerations) {
-      budget_.Step(); current_ = native.original.acquisition.operation;
+      current_ = native.original.acquisition.operation;
       origin_ = {graph_.ops[current_.value].origin.value};
       const auto& syntax = std::get<ForInStmt>(tree_.statements[native.statement.value].statement);
       RequireMeaning(syntax.object == native.object && syntax.key == native.key, Error::kOperand);
@@ -398,18 +373,15 @@ class OperandCheck {
         std::equal(tree_.receiver_guards.begin(), tree_.receiver_guards.end(), constants_.receiver_guards.begin()), Error::kOperand);
     if (tree_.derived_protocol) {
       for (const auto call : tree_.derived_protocol->calls) {
-        budget_.Step();
         RequireMeaning(flow_.expressions[call.value].has_value(),
                        Error::kOperand);
         original_.operations[call.value].derived_construction =
             *flow_.expressions[call.value];
       }
-      budget_.Array(original_.derived_bindings,
-                    tree_.derived_protocol->bindings.size());
+      original_.derived_bindings.resize(tree_.derived_protocol->bindings.size());
       for (std::uint32_t b = 0; b < tree_.derived_protocol->bindings.size();
            ++b) {
         const auto binding = tree_.derived_protocol->bindings[b];
-        budget_.Step();
         RequireMeaning(
             flow_.expressions[binding.construction.value].has_value(),
             Error::kOperand);
@@ -420,15 +392,12 @@ class OperandCheck {
         ++range->count;
       }
     }
-    VerifyMemberUpdates(graph_, evaluation_, budget_);
-    RetainTemplateInputs(graph_,evaluation_,tree_,constants_,original_,budget_);
-    budget_.Admit(MemberUpdates(evaluation_).updates.size(), sizeof(OriginalMemberUpdate));
+    VerifyMemberUpdates(graph_, evaluation_);
+    RetainTemplateInputs(graph_,evaluation_,tree_,constants_,original_);
     original_.member_updates.reserve(MemberUpdates(evaluation_).updates.size());
-    budget_.Admit(original_.member_updates.capacity()-MemberUpdates(evaluation_).updates.size(), sizeof(OriginalMemberUpdate));
     std::size_t numeric_count = 0;
     std::size_t unobserved_stores = 0;
     for (std::size_t i = 0; i < evaluation_.operations.size(); ++i) {
-      budget_.Step();
       const auto kind = evaluation_.operations[i].kind;
       numeric_count += kind == EvaluationKind::kPostfixUpdate;
       unobserved_stores += kind == EvaluationKind::kElidedPure &&
@@ -437,15 +406,10 @@ class OperandCheck {
     if (unobserved_stores) {
       RequireMeaning(original_.cells.has_value(), Error::kOperand);
       auto& stores = original_.cells->unobserved_stores;
-      budget_.Admit(unobserved_stores, sizeof(analysis::OpId));
       stores.reserve(unobserved_stores);
-      budget_.Admit(stores.capacity() - unobserved_stores, sizeof(analysis::OpId));
     }
-    budget_.Admit(numeric_count, sizeof(OriginalNumericUpdate));
     original_.numeric_updates.reserve(numeric_count);
-    budget_.Admit(original_.numeric_updates.capacity()-numeric_count, sizeof(OriginalNumericUpdate));
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-      budget_.Step();
       const auto& op = graph_.ops[i];
       if (evaluation_.operations[i].kind == EvaluationKind::kElidedPure &&
           std::holds_alternative<analysis::ValueLexicalStore>(op.operation)) {
@@ -547,13 +511,11 @@ class OperandCheck {
           InputAt(1,std::get<MemberCompound>(native.operation).rhs);
         }
         for(const auto& port:proof->ports) {
-          budget_.Step();RequireMeaning(flow_.expressions[port.operation.value]==expression,Error::kOperand);
+          RequireMeaning(flow_.expressions[port.operation.value]==expression,Error::kOperand);
           original_.operations[port.operation.value].completion=OriginalCompletionBoundary::kIntrinsicAction;
           if(graph_.ops[port.operation.value].result==proof->value)
             original_.operations[port.operation.value].result_expression=expression;
         }
-        budget_.Admit(proof->inputs.size(),sizeof(MemberUpdateInput));
-        budget_.Admit(proof->ports.size(),sizeof(MemberUpdatePort));
         original_.member_updates.push_back({expression,*proof,native});
         continue;
       }
@@ -583,7 +545,7 @@ class OperandCheck {
         while (tree_.expressions[condition.value].origin == origin_) {
           const auto* prefix = std::get_if<SequenceExpr>(&tree_.expressions[condition.value].expression);
           if (!prefix) break;
-          budget_.Step(); condition = prefix->right;
+          condition = prefix->right;
         }
         Input(graph_.uses[op.first_use.value].operand, condition, op.first_use);
         // The verified conditional uses this exact Boolean input. Retain the
@@ -602,7 +564,7 @@ class OperandCheck {
         const auto role = spread ? analysis::OperandRole::kSource : analysis::OperandRole::kStoredValue;
         bool found = false;
         for (std::uint32_t u = 0; u < op.use_count; ++u) {
-          budget_.Step(); const analysis::UseId use{op.first_use.value + u};
+          const analysis::UseId use{op.first_use.value + u};
           if (graph_.uses[use.value].role == role) {
             RequireMeaning(!found, Error::kOperand); found = true;
             Input(graph_.uses[use.value].operand, value, use);
@@ -620,7 +582,7 @@ class OperandCheck {
           const auto* buffer = std::get_if<AggregateConstant>(&constants_.operations[i]);
           RequireMeaning(buffer && buffer->count == array->buffered, Error::kConstant);
           for (std::uint32_t p = 0; p < array->buffered; ++p) {
-            budget_.Step(); const auto& element = Node<ArrayElement>(tree_.arguments[syntax.elements.first + p]);
+            const auto& element = Node<ArrayElement>(tree_.arguments[syntax.elements.first + p]);
             BufferedLiteral(constants_.properties[buffer->first + p].value,
                 std::get<ArrayValueElement>(element.element).value);
           }
@@ -678,11 +640,10 @@ class OperandCheck {
           if (snapshot.form == ArgumentSnapshotForm::kNativeEntry) {
             RequireMeaning(NativeArguments(tree_.identity.contract) && tree_.strictness == Strictness::kStrict,
                 Error::kOperand);
-            const auto result = ProveNativeArguments(graph_, tree_.callable, budget_,
-                evaluation_.cells ? &evaluation_.cells->cells : nullptr);
+            const auto result = ProveNativeArguments(graph_, tree_.callable, evaluation_.cells ? &evaluation_.cells->cells : nullptr);
             const auto* proof = std::get_if<NativeArgumentsProof>(&result);
             RequireMeaning(proof && proof->snapshot == current_, Error::kOperand);
-            VerifyNativeArgumentsNames(tree_, budget_);
+            VerifyNativeArgumentsNames(tree_);
           }
           Arguments(op, snapshot.slots, 0, operation.slots);
         } else if constexpr (std::is_same_v<T, analysis::ValueThisProperty>) {
@@ -750,7 +711,7 @@ class OperandCheck {
           RequireMeaning(rest.keys.count==operation.keys,Error::kOperand);
           original_.operations[i].intrinsic_expression=expression;
           InputAt(0,rest.source);
-          for(std::uint32_t k=0;k<operation.keys;++k){budget_.Step();InputAt(k+1,tree_.arguments[rest.keys.first+k]);}
+          for(std::uint32_t k=0;k<operation.keys;++k){InputAt(k+1,tree_.arguments[rest.keys.first+k]);}
         } else if constexpr (std::is_same_v<T, analysis::ValueThrow>) {
           if(analysis::ThrowsIntrinsicTypeError(operation.kind)){Node<PatternFailureExpr>(expression);original_.operations[i].intrinsic_expression=expression;}
           else if (operation.kind == analysis::ThrowKind::kNamedTdz) {
@@ -800,7 +761,7 @@ class OperandCheck {
         } else if constexpr (std::is_same_v<T, analysis::ValueUnary>) {
           if(operation.op==analysis::UnaryOperator::kTemplateObject){
             const auto* site=TemplateSite(evaluation_,current_);RequireMeaning(site,Error::kOperand);const auto& object=Node<TemplateObjectExpr>(expression);RequireMeaning(object.quasis&&object.quasis->size()==site->quasis.size(),Error::kConstant);
-            for(std::size_t q=0;q<site->quasis.size();++q){budget_.Step();const auto& expected=site->quasis[q];const auto* raw=std::get_if<TextId>(&constants_.operations[expected.raw.value]);RequireMeaning(raw&&(*object.quasis)[q].raw==*raw,Error::kConstant);const auto* cooked=expected.cooked?std::get_if<TextId>(&constants_.operations[expected.cooked->value]):nullptr;RequireMeaning((*object.quasis)[q].cooked==(cooked?std::optional{*cooked}:std::nullopt),Error::kConstant);}
+            for(std::size_t q=0;q<site->quasis.size();++q){const auto& expected=site->quasis[q];const auto* raw=std::get_if<TextId>(&constants_.operations[expected.raw.value]);RequireMeaning(raw&&(*object.quasis)[q].raw==*raw,Error::kConstant);const auto* cooked=expected.cooked?std::get_if<TextId>(&constants_.operations[expected.cooked->value]):nullptr;RequireMeaning((*object.quasis)[q].cooked==(cooked?std::optional{*cooked}:std::nullopt),Error::kConstant);}
             original_.operations[i].intrinsic_expression=expression;
           } else original_.operations[i].intrinsic_expression=Unary(operation.op, input(0), expression);
         } else if constexpr (std::is_same_v<T, analysis::ValueAwait>) {
@@ -814,7 +775,7 @@ class OperandCheck {
             RequireMeaning(static_cast<bool>(evaluation_.for_of), Error::kOperator);
             const auto& routes = evaluation_.for_of->delegate_returns;
             const auto found = std::ranges::lower_bound(routes, current_,
-                [&](auto a, auto b) { budget_.Step(); return a < b; }, &ForOfDelegateReturn::yield);
+                [&](auto a, auto b) { return a < b; }, &ForOfDelegateReturn::yield);
             RequireMeaning(found != routes.end() && found->yield == current_, Error::kOperator);
           }
           if (tree_.callable == CallableKind::kAsyncGenerator) {
@@ -953,7 +914,6 @@ class OperandCheck {
               tree_.symbols[symbol.value].name.value < tree_.names.size() &&
               next_capture < original_.action_regions.size() && flow_.expressions[exit.value] == expression, Error::kOperand);
           const auto& spelling = tree_.names[tree_.symbols[symbol.value].name.value];
-          budget_.Step(spelling.size());
           RequireMeaning(spelling == *(*name)->spelling, Error::kOperand);
           // Read and guard own one native GetValue. Its abrupt completion
           // belongs to the original guard, including a user catch if present.
@@ -968,7 +928,6 @@ class OperandCheck {
               flow_.statements[i] && binding->creation.value < flow_.expressions.size() &&
               flow_.expressions[binding->creation.value] == expression &&
               std::holds_alternative<FunctionExpr>(tree_.expressions[expression.value].expression), Error::kOperand);
-          budget_.Step(std::bit_width(storage->stores.size()) + 1);
           const auto found = std::ranges::lower_bound(storage->stores, binding->slot.value, {}, [](const auto& store) {
             return store.slot.value;
           });
@@ -1372,7 +1331,7 @@ class OperandCheck {
                 std::holds_alternative<EmptyArrayExpr>(allocation), Error::kOperand);
             RequireMeaning(arguments->count == (array ? array->properties.count : 0), Error::kOperand);
             for (std::uint32_t a = 0; a < arguments->count; ++a) {
-              budget_.Step(); const auto& member = Node<MemberExpr>(tree_.arguments[arguments->first + a]);
+              const auto& member = Node<MemberExpr>(tree_.arguments[arguments->first + a]);
               const auto* key = std::get_if<ComputedKey>(&member.key);
               RequireMeaning(key && Literal<NumberLiteral>(key->expression).bits ==
                   std::bit_cast<std::uint64_t>(static_cast<double>(a)), Error::kOperand);
@@ -1418,14 +1377,14 @@ class OperandCheck {
             if (constants_.object_descriptors) {
               const auto& buffers = constants_.object_descriptors->buffers;
               const auto found = std::lower_bound(buffers.begin(), buffers.end(), current_,
-                  [&](const auto& buffer, auto id) { budget_.Step(); return buffer.allocation < id; });
+                  [&](const auto& buffer, auto id) { return buffer.allocation < id; });
               if (found != buffers.end() && found->allocation == current_) {
                 // Keys/values and the complete event list were checked above.
                 // Buffer functions bind by their original ordinal, not their
                 // new position among explicit descriptor properties.
                 const auto& object = Node<ObjectExpr>(expression);
                 for (std::uint32_t p = 0; p < object.properties.count; ++p) {
-                  budget_.Step(); const auto& property = tree_.properties[object.properties.first + p];
+                  const auto& property = tree_.properties[object.properties.first + p];
                   if (property.origin.value == graph_.ops[current_.value].origin.value &&
                       property.kind == ObjectPropertyKind::kMethod)
                     ConsumeBufferedFunction(current_, property.value);
@@ -1444,14 +1403,13 @@ class OperandCheck {
                 flow_.buffered_properties[i] == expected->count &&
                 object.properties.count >= expected->count, Error::kConstant);
             for (std::uint32_t p = 0; p < expected->count; ++p) {
-              budget_.Step();
               const auto& source = constants_.properties[expected->first + p];
               const auto& actual = tree_.properties[object.properties.first + p];
               RequireMeaning(source.key.value < constants_.name_count, Error::kConstant);
               const auto& source_name = tree_.names[source.key.value];
               RequireMeaning(actual.key && actual.key->value < tree_.names.size(),Error::kConstant);
               const auto& actual_name = tree_.names[actual.key->value];
-              budget_.Step(source_name.size()); budget_.Step(actual_name.size());
+
               RequireMeaning(actual_name == source_name, Error::kConstant);
               RequireMeaning(!std::holds_alternative<BufferedAccessorConstant>(source.value), Error::kConstant);
               const bool method = std::holds_alternative<BufferedMethodConstant>(source.value);
@@ -1464,7 +1422,7 @@ class OperandCheck {
                 BufferedLiteral(source.value, actual.value);
             }
             for (auto p = expected->count; p < object.properties.count; ++p) {
-              budget_.Step(); RequireMeaning(tree_.properties[object.properties.first + p].kind == ObjectPropertyKind::kData, Error::kConstant);
+              RequireMeaning(tree_.properties[object.properties.first + p].kind == ObjectPropertyKind::kData, Error::kConstant);
             }
             if constexpr (array) return;
             // A folded own definition may replace only the last buffered
@@ -1472,18 +1430,18 @@ class OperandCheck {
             // overwrite it. Check actual keys, not NameId equality or a builder
             // supplied lookup; distinct pool entries can spell the same name.
             std::vector<std::uint32_t> order;
-            budget_.Array(order, expected->count);
+            order.resize(expected->count);
             for (std::uint32_t p = 0; p < expected->count; ++p) order[p] = p;
             const auto key = [&](auto p) -> std::u16string_view {
               return tree_.names[constants_.properties[expected->first + p].key.value];
             };
             std::sort(order.begin(), order.end(), [&](auto a, auto b) {
-              const auto x = key(a), y = key(b); budget_.Step(); budget_.Step(x.size()); budget_.Step(y.size());
+              const auto x = key(a), y = key(b);
               return x == y ? a < b : x < y;
             });
             for (std::size_t p = 1; p < order.size(); ++p) {
               const auto x = key(order[p - 1]), y = key(order[p]);
-              budget_.Step(); budget_.Step(x.size()); budget_.Step(y.size());
+
               if (x == y) RequireMeaning(!flow_.defined_properties[object.properties.first + order[p - 1]], Error::kConstant);
             }
             return;
@@ -1509,16 +1467,13 @@ class OperandCheck {
               definition.creation.creation.length == operation.length &&
               definition.creation.creation.cache_slot == operation.cache_slot &&
               definition.creation.creation.kind == operation.kind && op.use_count == 1, Error::kOperand);
-          std::uint64_t sendable_work=0;
-          if(const auto failure=VerifySendableClass(definition,definition.DraftPrepared(),budget_.Remaining(),&sendable_work)) {
+          if(const auto failure=VerifySendableClass(definition,definition.DraftPrepared())) {
             if(failure->kind==SendableError::kWorkLimit)throw Error::kWorkLimit;
             throw Error::kOperand;
           }
-          budget_.Step(sendable_work);
           const auto* heritage = std::get_if<analysis::ValueId>(&input(0));
           const bool absent = heritage && graph_.values[heritage->value].domain == analysis::ValueKinds::Hole();
           if (evaluation_.flow == EvaluationFlow::kPhased) {
-            budget_.Step();
             RequireMeaning(definition.phase_binding &&
                                definition.phase_binding->Matches(
                                    constants_.class_creator, current_),
@@ -1537,7 +1492,6 @@ class OperandCheck {
           RequireMeaning(created.keys.count == keys.size() && created.key_timing == timing &&
               CanEmitClassKeyTiming(timing, constants_.destination), Error::kOperand);
           for (std::size_t index = 0; index < keys.size(); ++index) {
-            budget_.Step();
             const auto expression = tree_.arguments[created.keys.first + index];
             RequireMeaning(flow_.expressions[keys[index].conversion.value] == expression, Error::kOperand);
           }
@@ -1578,20 +1532,20 @@ class OperandCheck {
           (original_.action_region_members.empty()||!original_.action_region_members[i]))
         original_.operations[i].result_expression=expression;
     }
-    for (const auto seen : functions_seen_) { budget_.Step(); RequireMeaning(seen, Error::kOperand); }
+    for (const auto seen : functions_seen_) { RequireMeaning(seen, Error::kOperand); }
     RequireMeaning(next_module == evaluation_.modules.size(), Error::kOperand);
     RequireMeaning(next_capture == original_.action_regions.size(), Error::kOperand);
     // One indexed scatter retains successful region exits independently of
     // block numbering, storage order, or individual raw result Commit sites.
     if(!original_.action_regions.empty())for(std::size_t i=0;i<graph_.phases.size();++i) {
-      budget_.Step();const auto& phase=graph_.phases[i];
+      const auto& phase=graph_.phases[i];
       if(!phase.operation||phase.phase!=analysis::ExceptionPhase::kCommit)continue;
       const auto owner=original_.action_region_members[phase.operation->value];
       if(owner&&original_.action_regions[owner->value].exit==*phase.operation)
         original_.action_regions[owner->value].commit=analysis::WorkBlockId{static_cast<std::uint32_t>(i)};
     }
     CopyInputs();
-    original_.object_installations = IndexObjectInstallationPorts(graph_, evaluation_, tree_, flow_, budget_);
+    original_.object_installations = IndexObjectInstallationPorts(graph_, evaluation_, tree_, flow_);
     // RecoveryFlow maps the complete installation group, then the common
     // effect refinement verifies its inevitable, non-observing completion.
     // Operand provenance alone is not a publication witness.
@@ -1600,7 +1554,6 @@ class OperandCheck {
  private:
   void CheckPrivateClassInstallations() {
     for (const auto& installation : PrivateInstallations(evaluation_)) {
-      budget_.Step();
       const auto creation = installation.Creation();
       const auto store = installation.Store();
       const auto event = installation.Installation();
@@ -1658,7 +1611,7 @@ class OperandCheck {
   void ConsumeFunction(analysis::OpId creation, std::uint32_t property, ExprId expression) {
     const auto key = std::pair(creation, property);
     const auto found = std::lower_bound(evaluation_.functions.begin(), evaluation_.functions.end(), key,
-        [&](const auto& binding, auto sought) { budget_.Step(); return binding.Key() < sought; });
+        [&](const auto& binding, auto sought) { return binding.Key() < sought; });
     RequireMeaning(found != evaluation_.functions.end() && found->Key() == key, Error::kOperand);
     const auto index = static_cast<std::size_t>(found - evaluation_.functions.begin());
     RequireMeaning(!functions_seen_[index], Error::kOperand); functions_seen_[index] = 1;
@@ -1666,7 +1619,7 @@ class OperandCheck {
     RequireMeaning(found->child != tree_.owner && created.child == found->child &&
         created.captures.count == found->captures.size(), Error::kOperand);
     for (std::size_t c = 0; c < found->captures.size(); ++c) {
-      budget_.Step(); const auto cell = found->captures[c];
+      const auto cell = found->captures[c];
       RequireMeaning(cell.value < flow_.cells.size() && flow_.cells[cell.value] &&
           tree_.closure_captures[created.captures.first + c] == *flow_.cells[cell.value], Error::kOperand);
     }
@@ -1675,7 +1628,7 @@ class OperandCheck {
   void ConsumeBufferedFunction(analysis::OpId allocation, ExprId expression) {
     const auto& created = Node<FunctionExpr>(expression);
     const auto found = std::lower_bound(function_children_.begin(), function_children_.end(), created.child,
-        [&](const auto& entry, auto child) { budget_.Step(); return entry.first < child; });
+        [&](const auto& entry, auto child) { return entry.first < child; });
     RequireMeaning(found != function_children_.end() && found->first == created.child, Error::kOperand);
     const auto& binding = evaluation_.functions[found->second];
     RequireMeaning(binding.creation == allocation && binding.property != analysis::kNoLiteralProperty, Error::kOperand);
@@ -1693,7 +1646,6 @@ class OperandCheck {
     if (lookup != analysis::PropertyLookup::kSuper || super_receivers_.empty()) return;
     const auto use = graph_.ops[current_.value].first_use;
     if (!std::binary_search(super_receivers_.begin(), super_receivers_.end(), use, [&](auto a, auto b) {
-          budget_.Step();
           return a < b;
         })) return;
     RequireMeaning(original_.super_receivers.size() < original_.super_receivers.capacity(), Error::kOperand);
@@ -1754,7 +1706,6 @@ class OperandCheck {
     if (!operation.result || !graph_.values[operation.result->value].domain.IsLanguage()) return false;
     const auto site = graph_.origins[operation.origin.value].site;
     const auto accesses = phase->CaptureAccesses();
-    budget_.Step(1 + std::bit_width(accesses.size()));
     const auto found = std::ranges::lower_bound(accesses, analysis::InstructionId{site.value}, {}, &InputCaptureAccess::instruction);
     if (found == accesses.end() || found->instruction.value != site.value || found->kind != analysis::LocalAccessKind::kLoad)
       return false;
@@ -1774,7 +1725,6 @@ class OperandCheck {
   void RetainCarried(analysis::OpId operation, OriginalCarriedAccessKind kind, CellId cell,
                      ExprId expression, std::optional<analysis::OpId> load = {},
                      std::shared_ptr<const NamedTdzConstant> name = {}) {
-    budget_.Step();
     RequireMeaning(operation.value < original_.carried_accesses.size() &&
         !original_.carried_accesses[operation.value] &&
         cell.value < flow_.cells.size() && flow_.cells[cell.value], Error::kOperand);
@@ -1782,7 +1732,7 @@ class OperandCheck {
     const auto* input = load ? CarriedAt(*load) : nullptr;
     const bool pending = input && input->pending;
     if (pending) {
-      const auto* slot = FindCarriedSlot(flow_.carried_declarations, cell, budget_);
+      const auto* slot = FindCarriedSlot(flow_.carried_declarations, cell);
       RequireMeaning(slot && !name, Error::kOperand);
       binding = slot->pending;
     }
@@ -1800,8 +1750,6 @@ class OperandCheck {
     RequireMeaning(named && *named && (*named)->spelling, Error::kConstant);
     // Charge the comparison and grammar check for the name emitted twice at
     // this exact source occurrence. Pool decoding still shares the spelling.
-    budget_.Step((*named)->spelling->size());
-    budget_.Step((*named)->spelling->size());
     const auto checked = VerifyCarriedSlotGuardedRead(graph_, exit, constants_, tree_, binding, expression,
         origin_, tree_.expressions[expression.value].origin);
     RequireMeaning(checked && CellSymbol(checked->test_state, CellAccessKind::kLoad) == binding.state, Error::kOperand);
@@ -1825,7 +1773,7 @@ class OperandCheck {
     auto storage = state;
     if (access.UsesPending()) {
       RequireMeaning(!incoming, Error::kOperand);
-      const auto* slot = FindCarriedSlot(flow_.carried_declarations, access.cell, budget_);
+      const auto* slot = FindCarriedSlot(flow_.carried_declarations, access.cell);
       RequireMeaning(slot != nullptr, Error::kOperand);
       storage = slot->pending;
     }
@@ -1910,7 +1858,7 @@ class OperandCheck {
     RequireMeaning(flow_.shared_stages.size() == emission.assignments.size(), Error::kOperand);
     std::size_t local_coverage = 0;
     for (const auto& copies : flow_.copies) {
-      budget_.Step(); if (copies.embedded_stage) local_coverage += copies.expressions.size();
+      if (copies.embedded_stage) local_coverage += copies.expressions.size();
     }
     const auto result_copy = [&](std::size_t copy) {
       return flow_.result_stages && flow_.result_stages->copies[copy].has_value();
@@ -1920,27 +1868,26 @@ class OperandCheck {
     };
     std::size_t shared_coverage = 0, result_coverage = 0;
     for (const auto& cover : emission.coverage) {
-      budget_.Step(); shared_coverage += !result_copy(cover.copy) && !replaced_stage(cover.edge);
+      shared_coverage += !result_copy(cover.copy) && !replaced_stage(cover.edge);
     }
     if (flow_.result_stages) for (const auto& copy : flow_.result_stages->copies) {
-      budget_.Step(); result_coverage += copy.has_value();
+      result_coverage += copy.has_value();
     }
     if (flow_.result_stages) {
       const auto range = flow_.result_stages->invocation;
       for (std::size_t i = range.first; i < range.first + range.count; ++i) {
-        budget_.Step(); const auto root = flow_.result_assignments[i];
+        const auto root = flow_.result_assignments[i];
         origin_ = tree_.expressions[root.value].origin;
         Input(flow_.result_stages->writes[i].value, Node<AssignmentExpr>(root).value);
       }
     }
-    budget_.Array(original_.exception_stages, shared_coverage + local_coverage + result_coverage);
+    original_.exception_stages.resize(shared_coverage + local_coverage + result_coverage);
     // Evaluation verification rebuilds equivalence to each original copy.
     // Check each physical write once and preserve every covered throw below.
     for (const auto& group : emission.groups) {
-      budget_.Step();
       if (replaced_stage(std::get<ThrowCopies>(evaluation_.exceptions->placements[group.bundle]).edge)) continue;
       for (auto i = group.first; i < group.first + group.count; ++i) {
-        budget_.Step(); const auto& assignment = emission.assignments[i];
+        const auto& assignment = emission.assignments[i];
         if (flow_.result_stages && flow_.result_stages->saved_slots[assignment.slot.value]) continue;
         const auto root = flow_.shared_stages[i];
         origin_ = tree_.expressions[root.value].origin;
@@ -1949,7 +1896,7 @@ class OperandCheck {
     }
     std::size_t covered = 0;
     for (const auto& cover : emission.coverage) {
-      budget_.Step(); if (result_copy(cover.copy) || replaced_stage(cover.edge)) continue;
+      if (result_copy(cover.copy) || replaced_stage(cover.edge)) continue;
       const auto root = flow_.shared_stages[cover.assignment];
       const auto& group = emission.groups[cover.group];
       RequireMeaning(flow_.expressions[group.root.value].has_value(), Error::kOperand);
@@ -1959,7 +1906,6 @@ class OperandCheck {
           group.entry, cover.operation, cover.edge, group.handler, tail};
     }
     for (std::size_t i = 0; i < flow_.copies.size(); ++i) {
-      budget_.Step();
       const auto& copies = flow_.copies[i];
       const auto* edge = std::get_if<analysis::EdgeId>(&copies.incoming);
       const bool suppressed = edge && ((!flow_.enumeration_copy_placements.empty() &&
@@ -1978,7 +1924,6 @@ class OperandCheck {
         // Native iteration can replace the physical prefixes for some slots
         // of this edge. Result saves still owe a reaching write at this throw.
         for (std::size_t c = bundle.first; c < std::size_t(bundle.first) + bundle.count; ++c) {
-          budget_.Step();
           if (result_copy(c)) {
             const auto id = *flow_.result_stages->copies[c];
             const auto& write = flow_.result_stages->writes[id.value];
@@ -1996,11 +1941,9 @@ class OperandCheck {
           continue;
         }
         RequireMeaning(!copies.stage_group, Error::kOperand);
-        budget_.Step(bundle.count);
         RequireMeaning(copies.expressions.size() == prefix_count && copies.temporaries.empty(), Error::kOperand);
         for (std::uint32_t j = 0, placed = 0; j < bundle.count; ++j) {
           if(ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,bundle.first+j) || result_copy(bundle.first+j))continue;
-          budget_.Step();
           const auto root = copies.expressions[placed++];
           origin_ = tree_.expressions[root.value].origin;
           // Snapshot the pre-throw operand, not a normal result or a cycle
@@ -2084,7 +2027,6 @@ class OperandCheck {
       }
       RequireMeaning(copies.expressions.size() == schedule.steps.size(), Error::kOperand);
       for (std::size_t j = 0; j < copies.expressions.size(); ++j) {
-        budget_.Step();
         const auto root = copies.expressions[j];
         const auto& assignment = Node<AssignmentExpr>(root);
         origin_ = tree_.expressions[root.value].origin;
@@ -2104,11 +2046,11 @@ class OperandCheck {
     }
     RequireMeaning(covered == original_.exception_stages.size(), Error::kOperand);
     const auto& forwarded = flow_.forwarded_stages;
-    budget_.Array(original_.forwarded_exception_stages, forwarded.assignments.size());
+    original_.forwarded_exception_stages.resize(forwarded.assignments.size());
     for (std::uint32_t op = 0; op < forwarded.before.size(); ++op) {
-      budget_.Step(); const auto& site = forwarded.before[op]; if (!site) continue;
+      const auto& site = forwarded.before[op]; if (!site) continue;
       for (auto i = site->first; i < site->first + site->count; ++i) {
-        budget_.Step(); const auto root = flow_.forwarded_stage_assignments[i];
+        const auto root = flow_.forwarded_stage_assignments[i];
         RequireMeaning(root.has_value(), Error::kOperand);
         origin_ = tree_.expressions[root->value].origin;
         Input(forwarded.assignments[i].source, Node<AssignmentExpr>(*root).value);
@@ -2117,14 +2059,13 @@ class OperandCheck {
     }
     const auto save_steps = [&](const LoopStepStages& plan, const auto& expressions,
         const auto& setup, auto& assignments, auto& setup_assignments) {
-      budget_.Array(assignments, plan.assignment_count);
-      budget_.Array(setup_assignments, plan.slots.size());
+      assignments.resize(plan.assignment_count);
+      setup_assignments.resize(plan.slots.size());
       for (std::size_t i = 0; i < plan.slots.size(); ++i) {
-        budget_.Step();
         setup_assignments[i] = setup(plan.slots[i]);
       }
       for (const auto& edge : plan.edges) for (std::uint32_t j = 0; j < edge.count; ++j) {
-        budget_.Step(); const auto i = edge.first_assignment + j;
+        const auto i = edge.first_assignment + j;
         const auto at = expressions[i];
         RequireMeaning(at.has_value(), Error::kOperand);
         origin_ = tree_.expressions[at->value].origin;
@@ -2158,16 +2099,15 @@ class OperandCheck {
       RequireMeaning(original_.iterations.has_value(), Error::kOperand);
       const auto& plan = original_.iterations->view.close_stages;
       std::size_t count = 0;
-      for (const auto at : flow_.close_assignments) { budget_.Step(); count += at.has_value(); }
+      for (const auto at : flow_.close_assignments) { count += at.has_value(); }
       for (const auto& coverage : plan.coverage) {
-        budget_.Step(); count += plan.entries[coverage.owner.value].count;
+        count += plan.entries[coverage.owner.value].count;
       }
-      budget_.Array(original_.close_exception_stages, count);
+      original_.close_exception_stages.resize(count);
       std::size_t placed = 0;
       const auto check = [&](ControlId unit, ControlId owner, std::optional<analysis::OpId> entry) {
         const auto& range = plan.entries[owner.value];
         for (auto i = range.first; i < range.first + range.count; ++i) {
-          budget_.Step();
           const auto at = flow_.close_assignments[i];
           RequireMeaning(at.has_value() && placed < count, Error::kOperand);
           if (unit == owner) {
@@ -2178,15 +2118,14 @@ class OperandCheck {
         }
       };
       for (std::uint32_t i = 0; i < plan.before.size(); ++i) {
-        budget_.Step();
         if (const auto* site = original_.iterations->view.SourceStage(analysis::OpId{i}))
           check(site->unit, site->unit, analysis::OpId{i});
       }
       for (std::uint32_t i = 0; i < plan.transfers.size(); ++i) {
-        budget_.Step(); if (plan.transfers[i]) check(ControlId{i}, ControlId{i}, {});
+        if (plan.transfers[i]) check(ControlId{i}, ControlId{i}, {});
       }
       for (const auto& coverage : plan.coverage) {
-        budget_.Step(); check(coverage.unit, coverage.owner, coverage.entry);
+        check(coverage.unit, coverage.owner, coverage.entry);
       }
       RequireMeaning(placed == count, Error::kOperand);
     }
@@ -2199,7 +2138,7 @@ class OperandCheck {
       const analysis::UseId use{op.first_use.value + prefix + i};
       auto value = tree_.arguments[arguments.first + i];
       for (const auto root : evaluation_.argument_prefixes.For(use)) {
-        budget_.Step(); const auto& expression = tree_.expressions[value.value];
+        const auto& expression = tree_.expressions[value.value];
         const auto* sequence = std::get_if<SequenceExpr>(&expression.expression);
         RequireMeaning(sequence && expression.origin.value == op.origin.value, Error::kOperand);
         const auto* saved = original_.definitions.Find(sequence->left);
@@ -2214,15 +2153,13 @@ class OperandCheck {
   void SameReceiver(analysis::ValueId a, analysis::ValueId b) {
     if (a == b) return;
     if (!receiver_identities_) {
-      auto analyzed = analysis::AnalyzeValueIdentities(graph_, budget_.Remaining());
+      auto analyzed = analysis::AnalyzeValueIdentities(graph_);
       if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&analyzed)) {
         if (*error == analysis::ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
         if (*error == analysis::ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
         throw Error::kOperand;
       }
       receiver_identities_ = std::get<analysis::ValueIdentities>(std::move(analyzed));
-      budget_.Admit(receiver_identities_->allocated_bytes, 1);
-      budget_.Step(receiver_identities_->work);
     }
     RequireMeaning(receiver_identities_->canonical[a.value] ==
         receiver_identities_->canonical[b.value], Error::kOperand);
@@ -2375,7 +2312,6 @@ class OperandCheck {
     Input(graph_.uses[use.value].operand, expression, use);
   }
   void Input(const analysis::ValueOperand& operand, ExprId expression, std::optional<analysis::UseId> occurrence = {}) {
-    budget_.Step();
     if (!flow_.staged_values.empty() && flow_.staged_values[expression.value]) expression = *flow_.staged_values[expression.value];
     if (occurrence) if (const auto assignment = AssignmentProducer(evaluation_, *occurrence)) {
       const auto& use = graph_.uses[occurrence->value];
@@ -2405,9 +2341,7 @@ class OperandCheck {
           const auto old = original_.enumeration_inputs.capacity();
           const auto next = old ? old * 2 : 1;
           RequireMeaning(next > old, Error::kResourceLimit);
-          budget_.Admit(next, sizeof(OriginalEnumerationInput));
           original_.enumeration_inputs.reserve(next);
-          budget_.Admit(original_.enumeration_inputs.capacity()-next, sizeof(OriginalEnumerationInput));
         }
         original_.enumeration_inputs.push_back({member.loop,*occurrence,expression});
       }
@@ -2422,7 +2356,7 @@ class OperandCheck {
       if(occurrence) {
         if(native.inputs.size()==native.inputs.capacity()) {
           const auto old=native.inputs.capacity(),next=old?old*2:1;RequireMeaning(next>old,Error::kResourceLimit);
-          budget_.Admit(next,sizeof(OriginalIterationInput));native.inputs.reserve(next);budget_.Admit(native.inputs.capacity()-next,sizeof(OriginalIterationInput));
+          native.inputs.reserve(next);
         }
         native.inputs.push_back({member.protocol,*occurrence,expression});
       }
@@ -2730,8 +2664,8 @@ class OperandCheck {
       if constexpr(std::is_same_v<Site,ExprId>)return original_.definitions;
       else {static_assert(std::is_same_v<Site,StmtId>);return original_.declarations;}
     }();
-    budget_.Step();RequireMeaning(site.value<definitions.size()&&!definitions.Find(site),Error::kOperand);
-    definitions.Store(site, {OriginalSavedDefinition{operand,current_},binding,input}, budget_);
+    RequireMeaning(site.value<definitions.size()&&!definitions.Find(site),Error::kOperand);
+    definitions.Store(site, {OriginalSavedDefinition{operand,current_},binding,input});
   }
   void Predicate(analysis::UnaryOperator operation, const analysis::ValueOperand& operand, ExprId expression) {
     using B = analysis::BinaryOperator;
@@ -2765,7 +2699,6 @@ class OperandCheck {
   const FunctionTree& tree_;
   const TreeFlow& flow_;
   ExpressionConstants constants_;
-  TreeCheckBudget& budget_;
   OriginalFlow& original_;
   OriginalInputBuilder& inputs_;
   std::span<const analysis::UseId> super_receivers_;
@@ -2779,29 +2712,24 @@ class OperandCheck {
 
 void CheckTreeOperands(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
-    const TreeFlow& flow, ExpressionConstants constants, TreeCheckBudget& budget, OriginalFlow& original, const ForOfEvaluationInput* iteration) {
+    const TreeFlow& flow, ExpressionConstants constants, OriginalFlow& original, const ForOfEvaluationInput* iteration) {
   if(iteration && iteration->control.single_pass) {
     auto checked=VerifySinglePassScopes(iteration->body,graph,iteration->input,iteration->regions,
-        iteration->control,iteration->ownership,*iteration->control.single_pass,budget.Remaining());
+        iteration->control,iteration->ownership,*iteration->control.single_pass);
     if(const auto* f=std::get_if<SinglePassFailure>(&checked))throw f->kind==SinglePassError::kResourceLimit?TreeStructureError::kResourceLimit:f->kind==SinglePassError::kWorkLimit?TreeStructureError::kWorkLimit:TreeStructureError::kOwnership;
-    budget.Step(std::get<std::uint64_t>(checked));
   }
   if (iteration && iteration->control.continuations) {
     auto checked = VerifyIteratorContinuations(iteration->body, graph, iteration->input,
-        iteration->regions, iteration->ownership, *iteration->control.continuations, budget.Remaining());
+        iteration->regions, iteration->ownership, *iteration->control.continuations);
     if (const auto* f = std::get_if<ForOfPlacementFailure>(&checked))
       throw f->kind == ForOfPlacementError::kResourceLimit ? TreeStructureError::kResourceLimit :
           f->kind == ForOfPlacementError::kWorkLimit ? TreeStructureError::kWorkLimit : TreeStructureError::kOwnership;
-    budget.Step(std::get<std::uint64_t>(checked));
   }
   // The flow check already verified the immutable graph and tree input.
-  OriginalInputBuilder inputs(original, budget);
-  budget.Admit(1, sizeof(OperandCheck));
-  OperandCheck(graph, evaluation, tree, flow, constants, budget, original, inputs).Run();
-  budget.Release(sizeof(OperandCheck));
+  OriginalInputBuilder inputs(original);
+  OperandCheck(graph, evaluation, tree, flow, constants, original, inputs).Run();
   inputs.Finish();
   std::sort(original.super_receivers.begin(), original.super_receivers.end(), [&](const auto& a, const auto& b) {
-    budget.Step();
     return a.property < b.property;
   });
 }

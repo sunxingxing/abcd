@@ -17,10 +17,9 @@ constexpr std::size_t kRequestBytes = sizeof(std::uint16_t);
 class ModuleReader {
  public:
   ModuleReader(const corpus::AbcFile& file, const Header& header,
-               EntityOffset offset, ModuleBudget budget)
+               EntityOffset offset)
       : cursor_(file, offset.value, header.file_size),
-        limit_(header.file_size),
-        budget_(budget.bytes) {}
+        limit_(header.file_size) {}
 
   ModuleResult Read(std::optional<EntityOffset> phases) {
     ModuleInfo module;
@@ -64,12 +63,7 @@ class ModuleReader {
         return ModuleFailure{ModuleError::kRequestPhases, *phases};
       if (count > limit_ - cursor_.Position())
         return ModuleFailure{ModuleError::kTruncated, *phases};
-      if (count > (budget_ - spent_) / sizeof(ModuleRequestPhase))
-        return ModuleFailure{ModuleError::kResourceLimit, *phases};
       module.request_phases.reserve(count);
-      if (module.request_phases.capacity() > (budget_ - spent_) / sizeof(ModuleRequestPhase))
-        return ModuleFailure{ModuleError::kResourceLimit, *phases};
-      spent_ += module.request_phases.capacity() * sizeof(ModuleRequestPhase);
       for (std::uint32_t i = 0; i < count; ++i) {
         std::uint8_t flag = 0;
         if (!Take(cursor_.U8(), &flag)) return failure_;
@@ -108,12 +102,7 @@ class ModuleReader {
     if (!Take(cursor_.U32(), &count)) return false;
     if (count > (limit_ - cursor_.Position()) / encoded_bytes)
       return Fail(ModuleError::kTruncated);
-    if (count > (budget_ - spent_) / sizeof(T))
-      return Fail(ModuleError::kResourceLimit);
     entries->reserve(count);
-    if (entries->capacity() > (budget_ - spent_) / sizeof(T))
-      return Fail(ModuleError::kResourceLimit);
-    spent_ += entries->capacity() * sizeof(T);
     for (std::uint32_t i = 0; i < count; ++i) {
       T entry{};
       if (!read(&entry)) return false;
@@ -123,8 +112,6 @@ class ModuleReader {
   }
   MetadataCursor cursor_;
   std::uint32_t limit_;
-  std::size_t budget_;
-  std::size_t spent_ = 0;
   ModuleFailure failure_{ModuleError::kTruncated, {}};
 };
 
@@ -146,7 +133,7 @@ bool Supported(ProfileId profile) {
 }  // namespace
 
 ModuleResult ReadModuleInfo(const corpus::AbcFile& file, const Header& header,
-                            EntityOffset offset, ModuleBudget budget, std::optional<EntityOffset> phases) {
+                            EntityOffset offset, std::optional<EntityOffset> phases) {
   if (header.kind != AbcKind::kDynamic || !Supported(header.profile) ||
       !std::holds_alternative<DynamicLayout>(header.layout))
     return ModuleFailure{ModuleError::kUnsupportedProfile, offset};
@@ -155,7 +142,7 @@ ModuleResult ReadModuleInfo(const corpus::AbcFile& file, const Header& header,
   if (offset.value < kDynamicHeaderSize || offset.value >= header.file_size)
     return ModuleFailure{ModuleError::kReference, offset};
   try {
-    ModuleReader reader(file, header, offset, budget);
+    ModuleReader reader(file, header, offset);
     auto result = reader.Read(phases);
     if (file.CheckReadConsistency())
       return ModuleFailure{ModuleError::kFileChanged, offset};

@@ -23,6 +23,6 @@ struct ValueRewriteProof {
 // cyclic equations alone cannot justify replacing an uninitialized phi ring.
 [[nodiscard]] std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
     const ValueProgram& before, const ValueProgram& after,
-    std::span<const ValueId> representatives, SemanticBudget budget = {});
+    std::span<const ValueId> representatives);
 }  // namespace abcd::analysis
 #endif

@@ -23,7 +23,7 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveInitializer(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const ClassCreator& parent,
-    ClassInitializerOccurrence initializer, analysis::SemanticBudget budget,
+    ClassInitializerOccurrence initializer,
     const SendableModuleSlots* slots = nullptr) {
   using Error = ClassInitializerError;
   const auto& graph = parent.Graph();
@@ -40,7 +40,7 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveInitializer(
   if (!occurrence || !MatchesInitializerCreation(graph, initializer.method, parent.Method(), sites.At(*occurrence)))
     return ClassInitializerReadFailure{Error::kInput};
   auto resolved_context = CreationTreeContext::Resolve(file, header, index, lookup, roles, sites,
-      *occurrence, parent.Identity(), budget, CreationContextMode::kMethodBody);
+      *occurrence, parent.Identity(), CreationContextMode::kMethodBody);
   if (const auto* failure = std::get_if<CreationContextFailure>(&resolved_context))
     return ClassInitializerReadFailure{*failure};
   auto context = std::get<CreationTreeContext>(std::move(resolved_context));
@@ -50,16 +50,11 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveInitializer(
 }
 std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadInitializer(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
-    const ClassCreator& parent, std::variant<FunctionContext, ClassInitializerReadFailure> resolved,
-    analysis::SemanticBudget budget, const RecordModuleContext* modules, InputCaptureMode mode,
+    const ClassCreator& parent, std::variant<FunctionContext, ClassInitializerReadFailure> resolved, const RecordModuleContext* modules, InputCaptureMode mode,
     std::span<const analysis::PrivateFieldSite> fields = {}) {
   using Error = ClassInitializerError;
   if (const auto* failure = std::get_if<ClassInitializerReadFailure>(&resolved)) return *failure;
   auto context = std::get<FunctionContext>(std::move(resolved));
-  if (context.AllocatedBytes() > budget.bytes) return ClassInitializerReadFailure{Error::kResourceLimit};
-  budget.bytes -= context.AllocatedBytes();
-  if (context.Work() > budget.work) return ClassInitializerReadFailure{Error::kWorkLimit};
-  budget.work -= context.Work();
   const auto site = parent.Site(context);
   if (!site) return ClassInitializerReadFailure{Error::kInput};
   const auto* normal = parent.Normal();
@@ -69,19 +64,17 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadInitiali
       ? std::optional<ParentModuleInput>{{normal->input, *site}} : std::nullopt;
   const auto inherited = parent.Phase() ? parent.Phase()->ModuleInputBefore(*site) : std::nullopt;
   auto loaded = ReadFunctionValues(file, header, index, context.Position(), context.Identity(),
-      mode, budget, modules, &context, entry ? &*entry : nullptr, FunctionBodyMode::kOriginal,
+      mode, modules, &context, entry ? &*entry : nullptr, FunctionBodyMode::kOriginal,
       inherited ? &*inherited : nullptr, nullptr, 0, fields);
   if (const auto* failure = std::get_if<FunctionFileFailure>(&loaded)) return ClassInitializerReadFailure{*failure};
   auto function = std::get<FileFunction>(std::move(loaded));
   std::uint64_t module_work = 0;
   if (entry || inherited) {
-    budget.bytes -= function.allocated_bytes;
-    const auto checked = entry ? VerifyInitializedModuleReads(entry->parent, *site, function.input, budget)
+    const auto checked = entry ? VerifyInitializedModuleReads(entry->parent, *site, function.input)
         : VerifyInheritedModuleReads(inherited->slots, inherited->creator, inherited->pc,
-            function.input.EntryModules(), function.input.InitializedModuleReads(), budget);
+            function.input.EntryModules(), function.input.InitializedModuleReads());
     if (const auto* error = std::get_if<FunctionInputError>(&checked))
       return ClassInitializerReadFailure{*error == FunctionInputError::kWorkLimit ? Error::kWorkLimit : Error::kInput};
-    module_work = std::get<std::uint64_t>(checked);
   }
   return ClassInitializerFunction{std::move(context), std::move(function), module_work};
 }
@@ -104,7 +97,7 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInitializ
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const ClassCreator& parent,
-    const ClassInitializerCall& call, analysis::SemanticBudget budget,
+    const ClassInitializerCall& call,
     const SendableClassStore* receiver, const SendableModuleSlots* slots) {
   using Error = ClassInitializerError;
   // The creator's calls are found on this same graph (sorted by method).
@@ -120,30 +113,27 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInitializ
       receiver->slot.value < slots->count
           ? std::optional{receiver->slot} : std::nullopt;
   return ResolveInitializer(file, header, index, lookup, roles, sites, parent,
-      {call.creation, call.method, ClassInitializerKind::kStatic, sendable_receiver}, budget, slots);
+      {call.creation, call.method, ClassInitializerKind::kStatic, sendable_receiver}, slots);
 }
 
 std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassInitializerFunction(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const ClassCreator& parent,
-    const ClassInitializerCall& call, analysis::SemanticBudget budget, const RecordModuleContext* modules,
+    const ClassInitializerCall& call, const RecordModuleContext* modules,
     InputCaptureMode mode, const ClassPrivateInstallation* private_class) {
-  auto resolved = ResolveClassInitializerContext(file, header, index, lookup, roles, sites, parent, call, budget);
+  auto resolved = ResolveClassInitializerContext(file, header, index, lookup, roles, sites, parent, call);
   auto* context = std::get_if<FunctionContext>(&resolved);
   if (!context || !private_class)
-    return ReadInitializer(file, header, index, parent, std::move(resolved), budget, modules, mode);
+    return ReadInitializer(file, header, index, parent, std::move(resolved), modules, mode);
   if (!parent.Normal()) return ClassInitializerReadFailure{ClassInitializerError::kInput};
-  auto bound = ReadClassPrivateFieldSites(*parent.Normal(), *context, *private_class, budget);
+  auto bound = ReadClassPrivateFieldSites(*parent.Normal(), *context, *private_class);
   if (const auto* error = std::get_if<ClassInitializerError>(&bound)) return ClassInitializerReadFailure{*error};
   const auto& fields = std::get<ClassPrivateFieldSites>(bound);
   if (!fields.sites.empty())
     ClassInitializerContextAccess::PrivateFields(*context, fields.sites.front().field.creation,
                                                 private_class->FieldWindow()->fields);
-  budget.bytes -= fields.sites.capacity() * sizeof(analysis::PrivateFieldSite);
-  budget.work -= fields.work;
-  auto initialized = ReadInitializer(file, header, index, parent, std::move(resolved), budget, modules, mode, fields.sites);
-  if (auto* loaded = std::get_if<ClassInitializerFunction>(&initialized)) loaded->verification_work += fields.work;
+  auto initialized = ReadInitializer(file, header, index, parent, std::move(resolved), modules, mode, fields.sites);
   return initialized;
 }
 
@@ -151,7 +141,7 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceI
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const FileFunction& parent,
-    const ClassInstanceInitializer& instance, analysis::SemanticBudget budget,
+    const ClassInstanceInitializer& instance,
     const ClassPrivateInstallation* private_class) {
   using Error = ClassInitializerError;
   const auto& values = parent.values;
@@ -170,42 +160,36 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceI
     occurrence.private_class = origin.original.value_or(origin.pc);
     occurrence.private_field_count = private_class->FieldWindow()->fields;
   }
-  return ResolveInitializer(file, header, index, lookup, roles, sites, ClassCreator{parent}, occurrence, budget);
+  return ResolveInitializer(file, header, index, lookup, roles, sites, ClassCreator{parent}, occurrence);
 }
 std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassInstanceInitializer(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const FileFunction& parent,
-    const ClassInstanceInitializer& instance, analysis::SemanticBudget budget, const RecordModuleContext* modules,
+    const ClassInstanceInitializer& instance, const RecordModuleContext* modules,
     InputCaptureMode mode, const ClassPrivateInstallation* private_class) {
   auto resolved = ResolveClassInstanceInitializerContext(
-      file, header, index, lookup, roles, sites, parent, instance, budget, private_class);
+      file, header, index, lookup, roles, sites, parent, instance, private_class);
   const auto* context = std::get_if<FunctionContext>(&resolved);
   if (!private_class || !context)
-    return ReadInitializer(file, header, index, parent, std::move(resolved), budget, modules, mode);
-  auto bound = ReadClassPrivateFieldSites(parent, *context, *private_class, budget);
+    return ReadInitializer(file, header, index, parent, std::move(resolved), modules, mode);
+  auto bound = ReadClassPrivateFieldSites(parent, *context, *private_class);
   if (const auto* error = std::get_if<ClassInitializerError>(&bound)) return ClassInitializerReadFailure{*error};
   const auto& fields = std::get<ClassPrivateFieldSites>(bound);
-  budget.bytes -= fields.sites.capacity() * sizeof(analysis::PrivateFieldSite);
-  budget.work -= fields.work;
-  auto loaded = ReadInitializer(file, header, index, parent, std::move(resolved), budget, modules, mode, fields.sites);
-  if (auto* body = std::get_if<ClassInitializerFunction>(&loaded)) body->verification_work += fields.work;
+  auto loaded = ReadInitializer(file, header, index, parent, std::move(resolved), modules, mode, fields.sites);
   return loaded;
 }
 
 namespace {
 std::variant<ClassPrivateFieldSites, ClassInitializerError> BindClassPrivateFieldSites(
     const ClassPrivateFieldScope& scope, std::span<const CapturedPrivateAccess> accesses,
-    bool initializer, bool require_definition, TreeCheckBudget& checked) {
+    bool initializer, bool require_definition) {
   using Error = ClassInitializerError;
   const auto& window = *scope.window;
   ClassPrivateFieldSites fields{{}, 0, scope};
-  checked.Admit(accesses.size(), sizeof(analysis::PrivateFieldSite));
   fields.sites.reserve(accesses.size());
-  checked.Admit(fields.sites.capacity() - accesses.size(), sizeof(analysis::PrivateFieldSite));
   bool defines = false;
   for (const auto& access : accesses) {
-    checked.Step();
     if (access.cell.depth != scope.depth || access.cell.slot.value < window.first.value) continue;
     const auto ordinal = static_cast<std::uint16_t>(access.cell.slot.value - window.first.value);
     if (ordinal >= window.fields) continue;
@@ -219,14 +203,12 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> BindClassPrivateFiel
     fields.sites.push_back({access.pc, access.address, {scope.creator, scope.creation, ordinal}, action});
   }
   if (require_definition && !defines) return Error::kInput;
-  fields.work = checked.Work();
   return fields;
 }
 }  // namespace
 
 std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFieldSites(
-    const FileFunction& parent, const FunctionContext& context, const ClassPrivateInstallation& installation,
-    analysis::SemanticBudget budget) {
+    const FileFunction& parent, const FunctionContext& context, const ClassPrivateInstallation& installation) {
   using namespace analysis;
   using Error = ClassInitializerError;
   try {
@@ -237,7 +219,6 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
     const auto& proof = parent.cleanup->Proof();
     const auto* site = proof.PrivateNamesAt(install.original.value_or(install.pc));
     if (!site) return Error::kInput;
-    TreeCheckBudget checked(budget);
     const auto creator = parent.input.Method();
     const auto& initializer = context.InitializerSite();
     abc::CodeOffset creation = site->class_site;
@@ -275,7 +256,6 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
         const auto captured = environments.Chain(*capture_frame);
         if (!klass || !captured || klass->locals > captured->locals) return ClassPrivateFieldSites{};
         depth = CapturedDepth{captured->locals - klass->locals};
-        checked.Step(std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
         const auto found = environments.AncestorAt(*capture_frame, depth);
         const auto* ancestor = std::get_if<EnvironmentRef>(&found);
         if (!ancestor || *ancestor != *class_frame) return ClassPrivateFieldSites{};
@@ -300,12 +280,11 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
     if (!accesses.empty() || instance) {
       const auto targets = proof.PrivateTargetsAt(creation);
       if (!std::ranges::binary_search(targets, context.Position(), [&](auto left, auto right) {
-            checked.Step();
             return left < right;
           }, &PrivateCaptureTarget::method)) return Error::kInput;
     }
     const ClassPrivateFieldScope scope{&proof, &*installation.FieldWindow(), creator, site->class_site, depth};
-    return BindClassPrivateFieldSites(scope, accesses, initializer.has_value(), instance, checked);
+    return BindClassPrivateFieldSites(scope, accesses, initializer.has_value(), instance);
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit; }
@@ -313,11 +292,10 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
 }
 
 std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadCapturedPrivateFieldSites(
-    const ClassPrivateFieldScope& scope, abc::MethodPosition target, analysis::SemanticBudget budget) {
+    const ClassPrivateFieldScope& scope, abc::MethodPosition target) {
   using Error = ClassInitializerError;
   try {
-    TreeCheckBudget checked(budget);
-    return BindClassPrivateFieldSites(scope, scope.proof->PrivateAccessesFor(target), false, false, checked);
+    return BindClassPrivateFieldSites(scope, scope.proof->PrivateAccessesFor(target), false, false);
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit; }

@@ -27,23 +27,22 @@ struct ValueIdentities {
 // whose other equations carry genuinely different values.
 enum class ValueIdentityMode : std::uint8_t { kComponents, kTrivialEquations };
 [[nodiscard]] std::variant<ValueIdentities, ValueSimplifyError> AnalyzeValueIdentities(
-    const ValueProgram& graph, SemanticBudget budget = {},
+    const ValueProgram& graph,
     ValueIdentityMode mode = ValueIdentityMode::kComponents);
 // Refine the verified copy/Phi component map for the same immutable graph.
 // Reuses those components and the IR's use owners without rebuilding SCCs.
 [[nodiscard]] std::variant<ValueIdentities, ValueSimplifyError> RefineValueIdentities(
-    const ValueProgram&, std::span<const ValueId> components, SemanticBudget budget = {});
+    const ValueProgram&, std::span<const ValueId> components);
 // Add exact, edge-aligned equations between phis in the same block to an
 // already checked flat identity map, then close the resulting unanimous copy
 // and phi equations in place. Availability and source placement are separate.
 [[nodiscard]] std::variant<std::uint64_t, ValueSimplifyError> CoalesceValuePhis(
-    const ValueProgram&, std::span<ValueId> identities, std::span<std::uint8_t> joined,
-    SemanticBudget budget = {});
+    const ValueProgram&, std::span<ValueId> identities, std::span<std::uint8_t> joined);
 // Candidate-only operation after copy canonicalization and input flow checking.
 // Failure requires discarding the candidate. Caller checks resulting flow before
-// committing. Budget covers additional scratch, not the already admitted graph.
+// committing.
 [[nodiscard]] std::variant<PhiSimplifyStats, ValueSimplifyError> SimplifyPhis(
-    ValueProgram& candidate, SemanticBudget budget,
+    ValueProgram& candidate,
     std::span<ValueId> representatives = {});
 }  // namespace abcd::analysis
 #endif

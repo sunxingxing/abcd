@@ -73,8 +73,7 @@ void CheckStagedDescriptorKeys() {
   staged.objects.push_back({{0}, 0, 1, LiteralForm::kStatements});
   staged.definitions.push_back({1});
   const auto check = [&] {
-    return CheckStagedLiteralNames(staged, {}, constants, names,
-        [](std::uint64_t) {}, [](std::size_t, std::size_t) {});
+    return CheckStagedLiteralNames(staged, {}, constants, names);
   };
   test::Check(check());
   staged.definitions[0] = {2};
@@ -194,18 +193,7 @@ std::uint64_t Scale(std::uint32_t count) {
     test::Check(value.getter == analysis::OpId{3 * i + 2} &&
                 value.setter == analysis::OpId{3 * i + 1});
   }
-  analysis::SemanticBudget exact{result.allocated_bytes, result.work};
-  test::Check(std::holds_alternative<ObjectDescriptorState>(
-      FoldObjectDescriptors(updates, exact)));
-  --exact.work;
-  test::Check(std::get<ObjectDescriptorError>(FoldObjectDescriptors(
-                  updates, exact)) == ObjectDescriptorError::kWorkLimit);
-  ++exact.work;
-  --exact.bytes;
-  test::Check(std::get<ObjectDescriptorError>(FoldObjectDescriptors(
-                  updates, exact)) == ObjectDescriptorError::kResourceLimit);
-  std::cout << "properties=" << count << " work=" << result.work << '\n';
-  return result.work;
+  return result.properties.size();
 }
 }  // namespace
 int main() {

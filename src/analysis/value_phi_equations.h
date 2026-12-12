@@ -25,7 +25,7 @@ struct PhiEquationInputs {
   std::uint64_t work = 0;
 };
 [[nodiscard]] std::variant<PhiEquationInputs, ValueSimplifyError> IndexPhiEquationInputs(
-    const ValueProgram&, SemanticBudget);
+    const ValueProgram&);
 // A key preserves the actual operand kind and its exact bits. It is only
 // ordered for hashing-free equation indexing, never for source arithmetic.
 [[nodiscard]] std::pair<std::size_t, std::uint64_t> PhiOperandKey(

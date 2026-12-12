@@ -13,17 +13,16 @@
 
 #include <bit>
 #include <cstdlib>
+#include <cstdio>
+#include <source_location>
 
 namespace {
 using namespace abcd::analysis;
 using namespace abcd::source;
-void Check(bool condition) { if (!condition) std::abort(); }
-SemanticBudget PhiBudget(const ValueProgram& graph) {
-  // Explicit O(U log U) fixture grant; production defaults are unchanged.
-  constexpr std::uint64_t kWorkPerInputLogBound = 512;
-  SemanticBudget budget;
-  budget.work = kWorkPerInputLogBound * graph.uses.size() * std::bit_width(graph.uses.size());
-  return budget;
+void Check(bool condition, std::source_location where = std::source_location::current()) {
+  if (condition) return;
+  std::fprintf(stderr, "%s:%u\n", where.file_name(), where.line());
+  std::abort();
 }
 void Append(ValueProgram& graph, OperandUse use) {
   const UseId id{static_cast<std::uint32_t>(graph.uses.size())};
@@ -63,11 +62,11 @@ ValueProgram Graph(std::uint32_t count, bool loop, bool identity = false) {
   }
   return graph;
 }
-PhiCopies Plan(const ValueProgram& graph, SemanticBudget budget = {}) {
-  auto built = BuildPhiCopies(graph, budget);
+PhiCopies Plan(const ValueProgram& graph) {
+  auto built = BuildPhiCopies(graph);
   Check(std::holds_alternative<PhiCopies>(built));
   auto plan = std::get<PhiCopies>(std::move(built));
-  Check(std::holds_alternative<std::uint64_t>(VerifyPhiCopies(graph, plan, budget)));
+  Check(std::holds_alternative<std::uint64_t>(VerifyPhiCopies(graph, plan)));
   return plan;
 }
 FunctionSyntax Syntax() {
@@ -79,15 +78,15 @@ FunctionSyntax Syntax() {
   return syntax;
 }
 FunctionTree Tree(const ValueProgram& graph, const EvaluationPlan& evaluation,
-    ExpressionConstants constants, SemanticBudget budget = {}) {
-  const auto control = BuildControlPlan(graph, budget);
+    ExpressionConstants constants) {
+  const auto control = BuildControlPlan(graph);
   Check(std::holds_alternative<ControlPlan>(control));
   auto built = BuildFunctionTree(graph, std::get<ControlPlan>(control), evaluation,
-      Syntax(), constants, budget);
+      Syntax(), constants);
   Check(std::holds_alternative<ConstructedFunction>(built));
   auto tree = std::get<ConstructedFunction>(std::move(built)).tree;
   Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph,
-      std::get<ControlPlan>(control), evaluation, tree, constants, budget)));
+      std::get<ControlPlan>(control), evaluation, tree, constants)));
   return tree;
 }
 void Mutations() {
@@ -116,30 +115,25 @@ void Mutations() {
   graph = Graph(2, false); graph.uses[3].incoming = EdgeId{0};
   Check(std::get<PhiCopyError>(BuildPhiCopies(graph)) == PhiCopyError::kFlow);
   graph = Graph(2, false);
-  SemanticBudget budget;
-  budget.work = plan.work;
-  Check(std::holds_alternative<PhiCopies>(BuildPhiCopies(graph, budget)));
-  --budget.work;
-  Check(std::get<PhiCopyError>(BuildPhiCopies(graph, budget)) == PhiCopyError::kWorkLimit);
-  budget = {}; budget.bytes = 0;
-  Check(std::get<PhiCopyError>(BuildPhiCopies(graph, budget)) == PhiCopyError::kResourceLimit);
+  Check(std::holds_alternative<PhiCopies>(BuildPhiCopies(graph)));
+
+
 }
 void EntryAndScaling() {
   for (const std::uint32_t count : {1U, 2U, 200U, 201U, 4096U}) {
     for (const bool loop : {false, true}) {
       const auto graph = Graph(count, loop);
-      auto budget = PhiBudget(graph);
-      const auto plan = Plan(graph, budget);
+      const auto plan = Plan(graph);
       Check(plan.bundles.size() == 2);
       Check(plan.bundles[0].count == count && plan.bundles[1].count == count);
       Check(std::holds_alternative<MethodEntryKey>(plan.bundles[0].incoming) == loop);
       Check(plan.bundles[0].schedule.temporaries == 0);
       Check(plan.bundles[1].schedule.temporaries == (loop && count > 1 ? 1U : 0U));
-      const auto evaluated = BuildEvaluationPlan(graph, budget);
+      const auto evaluated = BuildEvaluationPlan(graph);
       Check(std::holds_alternative<EvaluationPlan>(evaluated));
       const auto& evaluation = std::get<EvaluationPlan>(evaluated);
       Check(evaluation.phis && evaluation.phis->bundles.size() == 2);
-      const auto bound = BuildBindingPlan(graph, evaluation, 1, budget);
+      const auto bound = BuildBindingPlan(graph, evaluation, 1);
       Check(std::holds_alternative<BindingPlan>(bound));
       const auto& bindings = std::get<BindingPlan>(bound);
       for (std::uint32_t i = 1; i <= count; ++i) {
@@ -154,9 +148,9 @@ void EntryAndScaling() {
       }
       auto missing = evaluation;
       missing.phis.reset();
-      Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, missing, budget)) == EvaluationError::kLivePhi);
+      Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, missing)) == EvaluationError::kLivePhi);
       const auto same = Graph(count, loop, true);
-      const auto identity_plan = Plan(same, PhiBudget(same));
+      const auto identity_plan = Plan(same);
       for (const auto& bundle : identity_plan.bundles)
         Check(bundle.schedule.steps.empty() && bundle.schedule.temporaries == 0);
       for (const auto projection : identity_plan.projection)
@@ -164,11 +158,8 @@ void EntryAndScaling() {
       auto forged = identity_plan;
       forged.projection[0] = PhiCopyUse::kRetained;
       Check(std::get<PhiCopyError>(VerifyPhiCopies(same, forged)) == PhiCopyError::kInput);
-      Check(plan.work <= budget.work);
-      budget.work = plan.work;
-      Check(std::holds_alternative<PhiCopies>(BuildPhiCopies(graph, budget)));
-      --budget.work;
-      Check(std::get<PhiCopyError>(BuildPhiCopies(graph, budget)) == PhiCopyError::kWorkLimit);
+      Check(std::holds_alternative<PhiCopies>(BuildPhiCopies(graph)));
+
     }
   }
 }
@@ -200,17 +191,17 @@ void IdentityReadLiveness() {
     evaluation.operations.resize(graph.ops.size(), {EvaluationKind::kRoot});
     evaluation.phis = Plan(graph);
     Check(evaluation.phis->IdentityRoot(merged) == (identity ? std::optional{producer} : std::nullopt));
-    Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, evaluation, {})));
+    Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, evaluation)));
     Check(evaluation.operations[0].kind == EvaluationKind::kRoot);
     Check(evaluation.operations[1].kind == (identity ? EvaluationKind::kElidedPure : EvaluationKind::kRoot));
-    Check(std::holds_alternative<std::uint64_t>(VerifyElidedPureEvaluations(graph, evaluation, {})));
+    Check(std::holds_alternative<std::uint64_t>(VerifyElidedPureEvaluations(graph, evaluation)));
     if (identity) {
       auto altered = evaluation;
       altered.phis->identity_roots[merged.value] = param;
       Check(std::get<PhiCopyError>(VerifyPhiCopies(graph, *altered.phis)) == PhiCopyError::kInput);
       evaluation.operations[0].kind = EvaluationKind::kElidedPure;
     } else evaluation.operations[1].kind = EvaluationKind::kElidedPure;
-    Check(std::get<EvaluationFailure>(VerifyElidedPureEvaluations(graph, evaluation, {})) == EvaluationError::kOwnership);
+    Check(std::get<EvaluationFailure>(VerifyElidedPureEvaluations(graph, evaluation)) == EvaluationError::kOwnership);
     if (identity) continue;
     const UseId copied_input{4};
     const auto protocol = std::make_shared<ForOfEvaluationPlan>();
@@ -228,15 +219,15 @@ void IdentityReadLiveness() {
     Check(!PhiInputDemand(graph, evaluation, copied_input));
     // That same value can be observed by a source completion even when its
     // original phi occurrence is only a private VM snapshot.
-    Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, evaluation, {})));
+    Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, evaluation)));
     Check(evaluation.operations[1].kind == EvaluationKind::kElidedPure);
     protocol->outputs.push_back({copy, copied_input});
-    Check(std::get<EvaluationFailure>(VerifyElidedPureEvaluations(graph, evaluation, {})) == EvaluationError::kOwnership);
+    Check(std::get<EvaluationFailure>(VerifyElidedPureEvaluations(graph, evaluation)) == EvaluationError::kOwnership);
     evaluation.operations.assign(graph.ops.size(), {EvaluationKind::kRoot});
-    Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, evaluation, {})));
+    Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, evaluation)));
     Check(evaluation.operations[0].kind == EvaluationKind::kRoot);
     Check(evaluation.operations[1].kind == EvaluationKind::kRoot);
-    Check(std::holds_alternative<std::uint64_t>(VerifyElidedPureEvaluations(graph, evaluation, {})));
+    Check(std::holds_alternative<std::uint64_t>(VerifyElidedPureEvaluations(graph, evaluation)));
   }
 }
 void PhiInputSnapshot() {
@@ -417,8 +408,7 @@ ValueProgram InertTail() {
 void PhiExpressionTails() {
   const auto candidate = [](const ValueProgram& graph) {
     const auto copies = Plan(graph);
-    TreeCheckBudget budget({});
-    return IndexPhiExpressionInputs(graph, copies, {}, {}, budget)[0];
+    return IndexPhiExpressionInputs(graph, copies, {}, {})[0];
   };
   const auto graph = InertTail();
   Check(candidate(graph) == UseId{3});
@@ -501,11 +491,9 @@ void PhiExpressionTails() {
                              {6 + i}});
     }
     const auto copies = Plan(changed);
-    TreeCheckBudget budget({});
-    Check(IndexPhiExpressionInputs(changed, copies, {}, {}, budget)[0] ==
+    Check(IndexPhiExpressionInputs(changed, copies, {}, {})[0] ==
           UseId{3});
-    if (previous_work && count > 200) Check(budget.Work() <= previous_work * 3);
-    previous_work = budget.Work();
+
   }
 }
 void SavedSelectionParallelCopy() {
@@ -580,8 +568,7 @@ void SavedSelectionParallelCopy() {
   Check(std::holds_alternative<PhiCopies>(built));
   evaluation.phis = std::get<PhiCopies>(std::move(built));
   const auto candidate = [&] {
-    TreeCheckBudget budget({});
-    return IndexPhiExpressionInputs(graph, *evaluation.phis, {}, {}, budget, {}, &evaluation)[carrier.value];
+    return IndexPhiExpressionInputs(graph, *evaluation.phis, {}, {}, {}, &evaluation)[carrier.value];
   };
   Check(candidate() == carrier_input);
   evaluation.logical_values.resize(graph.values.size());
@@ -597,12 +584,11 @@ void EdgeSyntax() {
   for (const std::uint32_t count : {1U, 2U, 200U, 201U, 4096U}) {
     auto graph = Graph(count, false);
     graph.origins = {{{0}, {0}, {}}, {{1}, {1}, {}}};
-    const auto allowance = PhiBudget(graph);
-    const auto evaluated = BuildEvaluationPlan(graph, allowance);
+    const auto evaluated = BuildEvaluationPlan(graph);
     Check(std::holds_alternative<EvaluationPlan>(evaluated));
     const auto& evaluation = std::get<EvaluationPlan>(evaluated);
     const std::vector<ExpressionConstant> constants(graph.ops.size());
-    const auto built = BuildExpressionForest(graph, evaluation, 1, {0}, {constants}, allowance);
+    const auto built = BuildExpressionForest(graph, evaluation, 1, {0}, {constants});
     Check(std::holds_alternative<ExpressionForest>(built));
     const auto& forest = std::get<ExpressionForest>(built);
     Check(forest.edges.size() == 2 && forest.edge_assignments.size() == count * 2);
@@ -627,14 +613,10 @@ void EdgeSyntax() {
         else Check(std::holds_alternative<ThisExpr>(rhs.expression));
       }
     }
-    SemanticBudget budget;
-    budget.work = forest.work;
-    Check(std::holds_alternative<ExpressionForest>(BuildExpressionForest(graph, evaluation, 1, {0}, {constants}, budget)));
-    --budget.work;
-    Check(std::get<ExpressionFailure>(BuildExpressionForest(graph, evaluation, 1, {0}, {constants}, budget)) == ExpressionError::kWorkLimit);
-    const auto tree = Tree(graph, evaluation, {constants, 2}, allowance);
+    Check(forest.work == 0 && forest.allocated_bytes == 0);
+    const auto tree = Tree(graph, evaluation, {constants, 2});
     const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-    const auto flow = std::get<TreeFlow>(VerifyTreeFlow(graph, control, evaluation, tree, allowance));
+    const auto flow = std::get<TreeFlow>(VerifyTreeFlow(graph, control, evaluation, tree));
     Check(flow.copies.size() == 2 && flow.copies[0].expressions.size() == count);
     for (std::uint32_t i = 1; i <= count; ++i) Check(flow.phis[i].has_value());
     if (count == 2) {
@@ -691,19 +673,17 @@ void EmptyCopyPlacement() {
     const auto verify = [count](bool identity, bool visit_first) -> std::optional<TreeFlowError> {
       auto graph = Graph(count, false, identity);
       graph.origins = {{{0}, {0}, {}}, {{1}, {1}, {}}};
-      const auto allowance = PhiBudget(graph);
-      const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, allowance));
+      const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
       Check(evaluation.phis->bundles.size() == 2);
       for (const auto& bundle : evaluation.phis->bundles) {
         Check(bundle.count == count && bundle.schedule.steps.empty() == identity);
       }
       FunctionTree tree;
       TreeFlow flow;
-      TreeCheckBudget budget(allowance);
       const CompletionPlan completions;
-      const CompletionTreeView sequences(tree, completions, budget);
+      const CompletionTreeView sequences(tree, completions);
       std::vector<std::uint8_t> declared, assigned;
-      TreeEdgeFlow copies(graph, evaluation, tree, flow, declared, assigned, budget, sequences);
+      TreeEdgeFlow copies(graph, evaluation, tree, flow, declared, assigned, sequences);
       std::uint32_t child = 0;
       if (visit_first) copies.Consume(EdgeId{0}, BlockStmt{}, child);
       Check(child == 0);

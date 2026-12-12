@@ -13,8 +13,8 @@ namespace abcd::analysis {
 std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
     const ExceptionFlow& flow, const ExceptionSsa& ssa,
     const EnvironmentFlow& environments, const ExceptionValueFlow& values,
-    std::uint64_t work, const ArgumentFrameFact* arguments, ExceptionInputDomain domain,
-    std::span<const LanguageLoadFact> initialized_modules, std::size_t bytes) {
+    const ArgumentFrameFact* arguments, ExceptionInputDomain domain,
+    std::span<const LanguageLoadFact> initialized_modules) {
   using Error = ExceptionInputError;
   ExceptionInputProof proof;
   const auto fail = [&](Error kind, abc::CodeOffset pc = {},
@@ -31,10 +31,9 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
     if (e.flow.get() != &flow || e.ssa.get() != &ssa)
       return fail(Error::kMismatchedAnalysis);
     const auto checked =
-        VerifyRenewedEnvironmentFlow(e, environments, {bytes, work});
+        VerifyRenewedEnvironmentFlow(e, environments);
     if (!std::holds_alternative<std::uint64_t>(checked))
       return fail(Error::kMismatchedAnalysis);
-    proof.work_units += std::get<std::uint64_t>(checked);
   }
   if (values.GuardedPayloads()) {
     try {
@@ -42,9 +41,8 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
       if ((owner.flow && owner.flow.get()!=&flow) || (owner.ssa && owner.ssa.get()!=&ssa))
         throw ExceptionThrowDomainFailure{ExceptionThrowDomainError::kInput};
       if (!owner.HasOwnedInputs()) {
-        RawEventArena arena{{bytes, work}};
+        RawEventArena arena;
         VerifyGuardedCatchPayloads(flow, ssa, owner.Payloads(), arena);
-        proof.work_units += arena.Work();
       }
       proof.guarded = values.GuardedPayloads();
     } catch (const ExceptionThrowDomainFailure& error) {
@@ -59,12 +57,7 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
   const auto reads = ssa.AllReads();
   std::optional<ArgumentWindow> window;
   std::size_t cursor = 0;
-  const auto charge = [&](std::uint64_t units = 1) {
-    if (units > work - proof.work_units) return false;
-    proof.work_units += units;
-    return true;
-  };
-  detail::EntryAccumulatorOrigin entry_accumulator{bytes};
+  detail::EntryAccumulatorOrigin entry_accumulator;
   const auto commit_site = [&](InstructionId site) -> std::optional<InstructionId> {
     if (site.value >= flow.nodes.size()) return {};
     const auto& node = flow.nodes[site.value];
@@ -84,12 +77,8 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
     if (operands.size() != 1) return {};
     return operands.front().value;
   };
-  const auto charge_origin = [&](std::uint64_t units) {
-    if (!charge(units)) throw detail::IdfWorkLimit{};
-  };
   std::optional<InstructionId> previous_module;
   for (const auto& premise : initialized_modules) {
-    if (!charge()) return fail(Error::kResourceLimit);
     if (premise.instruction.value >= flow.instructions.size() ||
         (previous_module && premise.instruction <= *previous_module)) return fail(Error::kMismatchedAnalysis);
     const auto* load = std::get_if<ModuleLoad>(&flow.instructions[premise.instruction.value].operation);
@@ -98,7 +87,6 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
   }
   proof.initialized_modules = initialized_modules;
   for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
-    if (!charge()) return fail(Error::kResourceLimit);
     const ExceptionNodeId id{static_cast<std::uint32_t>(i)};
     const auto& node = flow.nodes[i];
     if (node.instruction.value >= flow.instructions.size())
@@ -129,7 +117,6 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
         return fail(Error::kMismatchedAnalysis, pc, id);
       std::optional<ExceptionNodeId> commit;
       for (const auto& edge : std::span(node.successors).first(node.successor_count)) {
-        if (!charge()) return fail(Error::kResourceLimit, pc, id);
         if (edge.kind != ExceptionArcKind::kNormal) continue;
         if (commit || edge.target.value >= flow.nodes.size())
           return fail(Error::kMismatchedAnalysis, pc, id);
@@ -138,8 +125,6 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
       if (!commit || flow.nodes[commit->value].phase != ExceptionPhase::kCommit ||
           flow.nodes[commit->value].instruction != node.instruction)
         return fail(Error::kMismatchedAnalysis, pc, id);
-      if (!charge(std::bit_width(ssa.Values().size()) + 1))
-        return fail(Error::kResourceLimit, pc, id);
       const auto result = ssa.Write(*commit);
       if (!result || result->value >= ssa.Values().size())
         return fail(Error::kMismatchedAnalysis, pc, id);
@@ -153,7 +138,6 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
       return fail(Error::kMismatchedAnalysis, pc, id);
     std::uint32_t ordinal = 0;
     while (cursor < reads.size() && reads[cursor].instruction.value == i) {
-      if (!charge()) return fail(Error::kResourceLimit, pc, id);
       const auto& read = reads[cursor++];
       if (node.phase != ExceptionPhase::kBefore)
         return fail(Error::kMismatchedAnalysis, pc, id, read.value);
@@ -192,9 +176,7 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
       if (domain == ExceptionInputDomain::kHoleTransport && kinds == ValueKinds::Unknown() &&
           detail::RegisterTransport(instruction.operation)) {
         try {
-          opaque_copy = entry_accumulator.Prove(read.value, ssa, copy_input, charge_origin);
-        } catch (const detail::IdfWorkLimit&) {
-          return fail(Error::kResourceLimit, pc, id, read.value);
+          opaque_copy = entry_accumulator.Prove(read.value, ssa, copy_input);
         } catch (const std::bad_alloc&) {
           return fail(Error::kResourceLimit, pc, id, read.value);
         }
@@ -206,8 +188,7 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
         if (const auto reason = InternalReason(kinds); reason == InternalValueReason::kMixed) {
           auto input = detail::DiagnoseMixedRegisterInput(ssa, flow.instructions, read.value,
               commit_site, copy_input,
-              [&](InstructionId, SsaValueId value) { return values.Facts()[value.value].IsLanguage(); },
-              charge);
+              [&](InstructionId, SsaValueId value) { return values.Facts()[value.value].IsLanguage(); });
           if (input) {
             auto producer = ssa.Values()[read.value.value].origin;
             if (auto* operation = std::get_if<InstructionValue>(&producer)) {

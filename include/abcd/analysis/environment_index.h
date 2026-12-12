@@ -50,10 +50,6 @@ enum class EnvironmentError {
   kDepthRange,
   kResourceLimit
 };
-struct EnvironmentBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
-
 // Immutable ancestry index for ONE ordinary lexical capture context. Definition
 // IDs are input positions, and local parents must precede children. Captured
 // depth zero is the unknown method-entry environment, not a fresh local scope.
@@ -75,8 +71,7 @@ class EnvironmentIndex {
   EnvironmentIndex& operator=(const EnvironmentIndex&) = delete;
 
   [[nodiscard]] static std::variant<EnvironmentIndex, EnvironmentError> Build(
-      std::span<const EnvironmentDefinition> definitions,
-      EnvironmentBudget budget = {});
+      std::span<const EnvironmentDefinition> definitions);
   [[nodiscard]] std::variant<EnvironmentRef, EnvironmentError> Ancestor(
       EnvironmentRef current, LexicalDepth distance) const;
   // Capture composition can exceed the ISA operand width.

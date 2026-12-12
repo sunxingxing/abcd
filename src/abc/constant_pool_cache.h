@@ -26,13 +26,10 @@ struct EncodedString {
   std::string_view text;
   std::unique_ptr<std::string> streamed;
   std::uint32_t utf16_length;
-  std::uint32_t storage;
-  std::uint32_t required_bytes;
 };
 
 struct DecodedString {
   std::u16string text;
-  std::size_t required_bytes;
 };
 
 struct PoolSlotPage {

@@ -71,10 +71,10 @@ void GuardedSlots(unsigned width, bool copies) {
   const auto& flow = input.flow;
   const auto& environment = input.environments;
   const auto writes = ClosureWrites::kLanguage;
-  auto locals = std::get<ExceptionLocals>(ProveExceptionLocals(flow, environment, {}, {}, writes));
+  auto locals = std::get<ExceptionLocals>(ProveExceptionLocals(flow, environment, {}, writes));
   test::Check(locals.deferred_initializations.empty() && locals.guarded_activations.size() == 1);
   test::Check(locals.plan.stores.size() == 2);
-  const auto checked = VerifyExceptionDeferredInitializations(flow, environment, locals, {}, {}, writes);
+  const auto checked = VerifyExceptionDeferredInitializations(flow, environment, locals, {}, writes);
   test::Check(std::holds_alternative<std::uint64_t>(checked));
   const auto& operation = std::get<FunctionCreation>(flow.instructions[input.creation.value].operation);
   const CreationBinding creation{flow.instructions[input.creation.value].pc, operation, {{0}, {}},
@@ -98,19 +98,19 @@ void GuardedSlots(unsigned width, bool copies) {
   test::Check(explicit_plan.bindings.front().storage == CaptureStorageForm::kGuardedSlot);
   locals.guarded_activations.front().cell.value++;
   test::Check(std::get<ExceptionLocalFailure>(VerifyExceptionDeferredInitializations(
-      flow, environment, locals, {}, {}, writes)).kind == ExceptionLocalError::kInvalidEnvironment);
+      flow, environment, locals, {}, writes)).kind == ExceptionLocalError::kInvalidEnvironment);
   const auto open = std::get<ExceptionLocals>(ProveExceptionLocals(flow, environment));
   test::Check(open.guarded_activations.empty());
 }
 void Run(unsigned width, bool copies) {
   auto input = Make(width, copies);
   auto& flow = input.flow; auto& env = input.environments;
-  const auto build = [&](SemanticBudget budget = {}) {
-    return ProveExceptionLocals(flow, env, budget, {}, ClosureWrites::kLanguage);
+  const auto build = [&]() {
+    return ProveExceptionLocals(flow, env, {}, ClosureWrites::kLanguage);
   };
   auto locals = std::get<ExceptionLocals>(build());
   test::Check(locals.deferred_initializations.size() == 1);
-  const auto verified = VerifyExceptionDeferredInitializations(flow, env, locals, {}, {}, ClosureWrites::kLanguage);
+  const auto verified = VerifyExceptionDeferredInitializations(flow, env, locals, {}, ClosureWrites::kLanguage);
   test::Check(std::holds_alternative<std::uint64_t>(verified));
   const auto& operation = std::get<FunctionCreation>(flow.instructions[input.creation.value].operation);
   const CreationBinding creation{flow.instructions[input.creation.value].pc, operation, {{0}, {}},
@@ -120,12 +120,7 @@ void Run(unsigned width, bool copies) {
   auto plan = std::get<CapturePlan>(BuildCapturePlan(scope, input.creation, creation, uses));
   test::Check(plan.bindings.front().deferred == locals.deferred_initializations.front().store);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyCapturePlan(scope, input.creation, creation, uses, plan)));
-  const auto exact = SemanticBudget{plan.allocated_bytes, plan.work};
-  test::Check(std::holds_alternative<CapturePlan>(BuildCapturePlan(scope, input.creation, creation, uses, exact)));
-  test::Check(std::get<CaptureFailure>(BuildCapturePlan(scope, input.creation, creation, uses,
-      {exact.bytes - 1, exact.work})) == CaptureError::kResourceLimit);
-  test::Check(std::get<CaptureFailure>(BuildCapturePlan(scope, input.creation, creation, uses,
-      {exact.bytes, exact.work - 1})) == CaptureError::kWorkLimit);
+  test::Check(std::holds_alternative<CapturePlan>(BuildCapturePlan(scope, input.creation, creation, uses)));
   const ScopeFacts previous(ExceptionScopeFacts{flow, env, locals, input.before, false});
   test::Check(std::get<CaptureFailure>(BuildCapturePlan(previous, input.creation, creation, uses)) == CaptureError::kScope);
   for (auto domain : {CaptureDomain::kLanguage, CaptureDomain::kDefined}) {
@@ -144,39 +139,27 @@ void Run(unsigned width, bool copies) {
       case 5: bad.plan.allocations.front() = input.creation; break;
     }
     test::Check(std::get<ExceptionLocalFailure>(VerifyExceptionDeferredInitializations(
-        flow, env, bad, {}, {}, ClosureWrites::kLanguage)).kind == ExceptionLocalError::kInvalidEnvironment);
+        flow, env, bad, {}, ClosureWrites::kLanguage)).kind == ExceptionLocalError::kInvalidEnvironment);
   }
   auto forged = plan; forged.bindings.front().deferred = input.creation;
   test::Check(std::get<CaptureFailure>(VerifyCapturePlan(scope, input.creation, creation, uses, forged)) == CaptureError::kBinding);
   auto unknown = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env));
   test::Check(unknown.deferred_initializations.empty());
-  std::size_t lo = 0, hi = SemanticBudget{}.bytes;
-  while (lo < hi) { const auto mid = lo + (hi - lo) / 2;
-    if (std::holds_alternative<ExceptionLocals>(build({mid}))) hi = mid; else lo = mid + 1; }
-  auto bounded = std::get<ExceptionLocals>(build({lo}));
-  test::Check(lo && std::get<ExceptionLocalFailure>(build({lo - 1})).kind == ExceptionLocalError::kResourceLimit);
-  test::Check(std::holds_alternative<ExceptionLocals>(build({lo, bounded.plan.work_units})));
-  test::Check(std::get<ExceptionLocalFailure>(build({lo, bounded.plan.work_units - 1})).kind == ExceptionLocalError::kResourceLimit);
+  auto bounded = std::get<ExceptionLocals>(build());
   const auto vwork = std::get<std::uint64_t>(verified);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionDeferredInitializations(flow, env, locals,
-      {SemanticBudget{}.bytes, vwork}, {}, ClosureWrites::kLanguage)));
-  test::Check(std::get<ExceptionLocalFailure>(VerifyExceptionDeferredInitializations(flow, env, locals,
-      {SemanticBudget{}.bytes, vwork - 1}, {}, ClosureWrites::kLanguage)).kind == ExceptionLocalError::kResourceLimit);
-  std::cout << "width=" << width << " copies=" << copies << " locals=" << lo << '/'
-      << bounded.plan.work_units << " plan=" << exact.bytes << '/' << exact.work << '\n';
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionDeferredInitializations(flow, env, locals, {}, ClosureWrites::kLanguage)));
 }
 void Native(unsigned width, bool copies, bool repeat = false) {
   auto raw = Make(width, copies, false, true, repeat);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3, 0, {}));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(raw.flow, frame.registers, quota));
-  const auto locals = std::get<ExceptionLocals>(ProveExceptionLocals(raw.flow, raw.environments, {}, {}, ClosureWrites::kLanguage));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(raw.flow, frame.registers));
+  const auto locals = std::get<ExceptionLocals>(ProveExceptionLocals(raw.flow, raw.environments, {}, ClosureWrites::kLanguage));
   std::vector<EntryValueFact> entries;
   for (std::uint32_t i = 0; i < ssa.Values().size(); ++i)
     if (std::holds_alternative<MethodEntry>(ssa.Values()[i].origin) &&
         std::holds_alternative<abc::RegisterId>(ssa.Values()[i].slot)) entries.push_back({{i}, ValueKinds::Language()});
-  auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(raw.flow, ssa, entries, quota,
-      {}, PendingExceptionValues::kLanguage, locals.loads, {}, CallResultValues::kLanguage));
+  auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(raw.flow, ssa, entries, PendingExceptionValues::kLanguage, locals.loads, {}, CallResultValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(raw.flow, ssa, raw.environments, values));
   const PhasedValueInput input{raw.flow, ssa, raw.environments, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
@@ -191,7 +174,7 @@ void Native(unsigned width, bool copies, bool repeat = false) {
     else outside = {i};
   }
   const CellDemand demand{creation, {{0}, {0}}, CaptureDomain::kSourceAccess};
-  auto evaluation = std::get<CellEvaluation>(BuildPhasedCellEvaluation(graph, {}, IncomingCells::kReject,
+  auto evaluation = std::get<CellEvaluation>(BuildPhasedCellEvaluation(graph, IncomingCells::kReject,
       ClosureWrites::kLanguage, {&demand, 1}));
   OpId store{};
   for (std::uint32_t i = 0; i < graph.ops.size(); ++i)
@@ -205,24 +188,21 @@ void Native(unsigned width, bool copies, bool repeat = false) {
   carried.cells.renewals.push_back({{0}, {0}, {0}, CarriedCellBinding{{0}}});
   // Defer-to-store is valid for the input cell but cannot stand in for a
   // generation that inherits a value. Rejection leaves the plan unchanged.
-  test::Check(!MarkDeferredCells(graph, carried, {&deferred, 1}, {}, &rejected));
-  test::Check(rejected == 0 && carried.deferred.empty() &&
-              carried.allocated_bytes == fresh_bytes);
+  test::Check(!MarkDeferredCells(graph, carried, {&deferred, 1}, &rejected));
+  test::Check(rejected == 0 && carried.deferred.empty());
   test::Check(std::get<CellError>(VerifyPhasedCellPlan(
       graph, *evaluation.environments, carried.cells)) == CellError::kCoverage);
-  test::Check(!MarkDeferredCells(graph, evaluation, requests, {}, &rejected));
-  test::Check(rejected == 1 && evaluation.deferred.empty() &&
-              evaluation.allocated_bytes == fresh_bytes);
-  test::Check(MarkDeferredCells(graph, evaluation, {&deferred, 1}, {}).has_value());
+  test::Check(!MarkDeferredCells(graph, evaluation, requests, &rejected));
+  test::Check(rejected == 1 && evaluation.deferred.empty());
+  test::Check(MarkDeferredCells(graph, evaluation, {&deferred, 1}).has_value());
   const auto merged_bytes = evaluation.allocated_bytes;
-  test::Check(MarkDeferredCells(graph, evaluation, {&deferred, 1}, {}).has_value());
-  test::Check(!MarkDeferredCells(graph, evaluation, requests, {}, &rejected));
-  test::Check(rejected == 1 && evaluation.deferred[0] == store &&
-              evaluation.allocated_bytes == merged_bytes);
-  test::Check(VerifyDeferredCells(graph, evaluation, {}).has_value());
+  test::Check(MarkDeferredCells(graph, evaluation, {&deferred, 1}).has_value());
+  test::Check(!MarkDeferredCells(graph, evaluation, requests, &rejected));
+  test::Check(rejected == 1 && evaluation.deferred[0] == store);
+  test::Check(VerifyDeferredCells(graph, evaluation).has_value());
   std::optional<CellScopeEscape> capture_escape;
-  const auto build = [&](const CellPlan& cells, SemanticBudget budget = {}) {
-    return BuildPhasedCellLifetimes(graph, *evaluation.environments, cells, exceptions, budget,
+  const auto build = [&](const CellPlan& cells) {
+    return BuildPhasedCellLifetimes(graph, *evaluation.environments, cells, exceptions,
         nullptr, nullptr, evaluation.deferred, &capture_escape);
   };
   if (repeat) {
@@ -230,21 +210,13 @@ void Native(unsigned width, bool copies, bool repeat = false) {
     test::Check(!capture_escape);
     return;
   }
-  const auto mark = [&](SemanticBudget budget) {
+  const auto mark = [&]() {
     auto trial = evaluation;
     std::vector<std::optional<OpId>>{}.swap(trial.deferred);
-    return MarkDeferredCells(graph, trial, {&deferred, 1}, budget);
+    return MarkDeferredCells(graph, trial, {&deferred, 1});
   };
-  std::size_t mark_lo = 0, mark_hi = SemanticBudget{}.bytes;
-  while (mark_lo < mark_hi) { const auto mid = mark_lo + (mark_hi - mark_lo) / 2;
-    if (mark({mid})) mark_hi = mid; else mark_lo = mid + 1; }
-  const auto mark_work = *mark({mark_lo});
-  test::Check(mark({mark_lo, mark_work}).has_value());
-  test::Check(!mark({mark_lo - 1, mark_work}));
-  test::Check(!mark({mark_lo, mark_work - 1}));
-  const auto verify_work = *VerifyDeferredCells(graph, evaluation, {});
-  test::Check(VerifyDeferredCells(graph, evaluation, {SemanticBudget{}.bytes, verify_work}).has_value());
-  test::Check(!VerifyDeferredCells(graph, evaluation, {SemanticBudget{}.bytes, verify_work - 1}));
+  test::Check(mark().has_value());
+  test::Check(VerifyDeferredCells(graph, evaluation).has_value());
   const auto scopes = std::get<CellLifetimes>(build(evaluation.cells));
   const auto declared = std::get<CellScopeId>(scopes.cells[0]);
   const auto allocation = std::get<AllocatedCell>(evaluation.cells.cells[0].storage).allocation;
@@ -255,30 +227,23 @@ void Native(unsigned width, bool copies, bool repeat = false) {
   test::Check(broken.regions[0].has_value());
   broken.regions[0]->handler = broken.regions[0]->body;
   test::Check(std::get<CellLifetimeError>(BuildPhasedCellLifetimes(graph, *evaluation.environments,
-      evaluation.cells, {raw.body, input, regions, broken}, {}, nullptr, nullptr, evaluation.deferred)) == CellLifetimeError::kControl);
+      evaluation.cells, {raw.body, input, regions, broken}, nullptr, nullptr, evaluation.deferred)) == CellLifetimeError::kControl);
   auto external = evaluation.cells; external.demands[0].creation = outside;
   test::Check(std::get<CellLifetimeError>(build(external)) == CellLifetimeError::kScopeEscape);
   const auto* witness = capture_escape ? std::get_if<DeferredCaptureScopeEscape>(&*capture_escape) : nullptr;
   test::Check(witness && witness->declaration == store && witness->creation == outside &&
               witness->captures == std::vector{graph.ops[outside.value].block});
   // An outer creation cannot see a declaration private to a protected arm.
-  const auto rejected_scope = BuildExceptionControl(raw.body, graph, input, regions, {},
+  const auto rejected_scope = BuildExceptionControl(raw.body, graph, input, regions,
       nullptr, {}, {}, TryExitMode::kLexical,
       ForwardCaptureScopeDemand{graph.ops[store.value].block, witness->captures});
   test::Check(std::get<ExceptionControlError>(rejected_scope) == ExceptionControlError::kCrossEntry);
   test::Check(std::holds_alternative<CellLifetimes>(build(evaluation.cells)) && !capture_escape);
   auto wrong = evaluation; wrong.deferred[0] = creation;
-  test::Check(!VerifyDeferredCells(graph, wrong, {}));
+  test::Check(!VerifyDeferredCells(graph, wrong));
   // A native initializer on a different storage/store must never be accepted.
   wrong = evaluation; wrong.cells.cells[0].storage = IncomingCell{{0}, {0}};
-  test::Check(!VerifyDeferredCells(graph, wrong, {}));
-  std::size_t lo = 0, hi = SemanticBudget{}.bytes;
-  while (lo < hi) { const auto mid = lo + (hi - lo) / 2;
-    if (std::holds_alternative<CellLifetimes>(build(evaluation.cells, {mid}))) hi = mid; else lo = mid + 1; }
-  test::Check(std::holds_alternative<CellLifetimes>(build(evaluation.cells, {lo, scopes.work})));
-  test::Check(std::get<CellLifetimeError>(build(evaluation.cells, {lo - 1, scopes.work})) == CellLifetimeError::kResourceLimit);
-  test::Check(std::get<CellLifetimeError>(build(evaluation.cells, {lo, scopes.work - 1})) == CellLifetimeError::kWorkLimit);
-  std::cout << "native width=" << width << " copies=" << copies << " exact=" << lo << '/' << scopes.work << '\n';
+  test::Check(!VerifyDeferredCells(graph, wrong));
 }
 
 void CarriedDeclarations() {
@@ -331,7 +296,7 @@ int main() {
   GuardedSlots(1, false); GuardedSlots(201, true);
   Native(1, false, true); Native(1, true, true);
   auto reset = Make(1, false, true);
-  const auto locals = std::get<ExceptionLocals>(ProveExceptionLocals(reset.flow, reset.environments, {}, {}, ClosureWrites::kLanguage));
+  const auto locals = std::get<ExceptionLocals>(ProveExceptionLocals(reset.flow, reset.environments, {}, ClosureWrites::kLanguage));
   // Two direct stores: the first dominates the second, so it is the
   // declaring store and the later one is an assignment (Language writes, no
   // reset to Hole). Before 2026-10-23 a unique store was required.

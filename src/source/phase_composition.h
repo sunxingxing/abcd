@@ -15,20 +15,20 @@ struct ExceptionResultStages;
 // Final projected read availability and source-flow correspondence remain
 // obligations of the consumer; this entry never changes the supplied plan.
 ResultSavedComposition PlanResultSavedExpressions(const analysis::ValueProgram&,
-    const EvaluationPlan&, const ExceptionResultStages&, TreeCheckBudget&);
+    const EvaluationPlan&, const ExceptionResultStages&);
 std::vector<std::uint8_t> VerifyResultSavedExpressions(const analysis::ValueProgram&, const EvaluationPlan&,
-    const ExceptionResultStages&, const ResultSavedComposition&, TreeCheckBudget&);
+    const ExceptionResultStages&, const ResultSavedComposition&);
 
 // Attach only a separately verified proposal, retaining its original schedule.
 void ApplyResultSavedExpressions(const analysis::ValueProgram&, EvaluationPlan&,
-    const ExceptionResultStages&, const ResultSavedComposition&, TreeCheckBudget&);
+    const ExceptionResultStages&, const ResultSavedComposition&);
 OpEvaluation BeforeResultComposition(const EvaluationPlan&, std::size_t operation);
 // An existing, exact eager operand. Discovery can follow the owner without
 // moving any event or assigning the producer a second source occurrence.
 std::optional<analysis::OpId> PublishedEagerOwner(const analysis::ValueProgram&,
     const EvaluationPlan&, analysis::OpId producer, bool argument = false);
 std::vector<std::uint8_t> VerifyResultSavedEvaluation(const analysis::ValueProgram&,
-    const EvaluationPlan&, TreeCheckBudget&);
+    const EvaluationPlan&);
 // Phased expression composition across committed selections
 // (docs/design/source-recovery/call-references.md §5.4). A committed top-level
 // selection is one atomic event of its consumer's tree; its predicate, prefix
@@ -43,28 +43,27 @@ std::vector<std::uint8_t> VerifyResultSavedEvaluation(const analysis::ValueProgr
 // Reference, independent of the presence of a selection/literal. Each complete
 // tree proves its original events and final-root catch state; the selection
 // proof, when present, remains unchanged except for its execution owner.
-void ComposePhaseExpressions(const analysis::ValueProgram& graph, EvaluationPlan& plan,
-    TreeCheckBudget& budget);
+void ComposePhaseExpressions(const analysis::ValueProgram& graph, EvaluationPlan& plan);
 // A private staged literal can own composed fields at its original allocation.
 // The caller and verifier both check the complete construction's order and exits.
-void ComposeNativeLiteralFields(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
+void ComposeNativeLiteralFields(const analysis::ValueProgram&, EvaluationPlan&);
 // Extend completed operand routes only for references the original schedule
 // could not place. Verification replays only the roots proved in this domain.
-bool ComposeNestedPhaseReferences(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&, bool guarded_argument);
+bool ComposeNestedPhaseReferences(const analysis::ValueProgram&, EvaluationPlan&, bool guarded_argument);
 // Argument occurrences whose entire suffix reaches a selection join in a
 // verified expression root. The earlier selection and callee retain their
 // independent prefix, scope and catch proof.
 [[nodiscard]] std::vector<std::optional<analysis::WorkBlockId>> IndexComposedArgumentJoins(
-    const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
+    const analysis::ValueProgram&, const EvaluationPlan&);
 // Repair only unmet member references, treating a verified capture load/guard
 // as an atomic throwing operand. Already valid call plans keep every placement.
 // It uses the same path/ownership proof without requiring a selection region.
-void ComposeCheckedCalls(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
+void ComposeCheckedCalls(const analysis::ValueProgram&, EvaluationPlan&);
 // Independently re-proves every listed composition. Returns an OpId-indexed
 // mask of operations owned by a composed tree (roots and inline members); the
 // ordinary corridor equations do not apply to them. Throws EvaluationError.
 inline constexpr std::uint8_t kComposedCellPostfixMember = 2;
 [[nodiscard]] std::vector<std::uint8_t> VerifyPhaseCompositions(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget, const ExceptionCopyEmission* verified_emission);
+    const EvaluationPlan& plan, const ExceptionCopyEmission* verified_emission);
 }  // namespace abcd::source
 #endif

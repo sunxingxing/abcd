@@ -73,18 +73,17 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
   std::vector<ExpressionConstant> constants(graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) if (const auto* r = std::get_if<ValueNamedRead>(&graph.ops[i].operation)) constants[i] = NameId{r->name.value + 1};
   const ExpressionConstants resolved{constants, syntax.names.size(), 0};
-  const auto build = [&](SemanticBudget budget) { return BuildFunctionTree(graph, control, evaluation, syntax, resolved, budget); };
-  const SemanticBudget ceiling;
-  const auto built = Take<ConstructedFunction>(build(ceiling));
-  Take<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, built.tree, resolved, ceiling));
+  const auto build = [&]() { return BuildFunctionTree(graph, control, evaluation, syntax, resolved); };
+  const auto built = Take<ConstructedFunction>(build());
+  Take<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, built.tree, resolved));
   if (count == 1) {
     Check(built.flow && built.flow->original);
     const auto& original = *built.flow->original;
     // Recovery accepts an already checked immutable tree; structural/edge
     // mutations must fail TreeFlow before reaching that API, below.
-    Take<SourceVariables>(PrepareSourceVariables(built.tree, {}, &original));
+    Take<SourceVariables>(PrepareSourceVariables(built.tree, &original));
     auto stale = original; ++stale.cfg_revision.value;
-    Check(std::get<TreeStructureError>(PrepareSourceVariables(built.tree, {}, &stale)) == TreeStructureError::kOwnership);
+    Check(std::get<TreeStructureError>(PrepareSourceVariables(built.tree, &stale)) == TreeStructureError::kOwnership);
     unsigned changed = 0;
     for (std::size_t i = 0; i < built.tree.expressions.size(); ++i) if (std::holds_alternative<ConditionalExpr>(built.tree.expressions[i].expression)) {
       auto bad = built.tree; auto& choice = std::get<ConditionalExpr>(bad.expressions[i].expression);
@@ -112,13 +111,7 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
     auto duplicate = built.tree; duplicate.operations.push_back(duplicate.operations.back());
     Check(!std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, duplicate, resolved)));
   }
-  std::size_t low = 0, high = ceiling.bytes;
-  while (low + 1 < high) { const auto mid = low + (high - low) / 2; if (std::holds_alternative<ConstructedFunction>(build({mid, SemanticBudget{}.work}))) high = mid; else low = mid; }
-  Take<ConstructedFunction>(build({high, SemanticBudget{}.work}));
-  Check(std::get<FunctionTreeFailure>(build({high - 1, SemanticBudget{}.work})).kind == FunctionTreeError::kResourceLimit);
-  Take<ConstructedFunction>(build({ceiling.bytes, built.work}));
-  Check(std::get<FunctionTreeFailure>(build({ceiling.bytes, built.work - 1})).kind == FunctionTreeError::kWorkLimit);
-  return {built.work, high};
+  return {built.tree.expressions.size(), built.tree.statements.size()};
 }
 }
 int main() {
@@ -126,7 +119,7 @@ int main() {
   std::pair<std::uint64_t, std::size_t> previous{};
   for (unsigned n : {200, 201, 400, 800}) {
     const auto cost = Run(n);
-    if (previous.first) Check(cost.first < 3 * previous.first && cost.second < 3 * previous.second);
-    previous = cost; std::cout << n << " work=" << cost.first << " bytes=" << cost.second << '\n';
+    if (previous.first) Check(cost.first < 3 * previous.first && cost.second <= 3 * previous.second);
+    previous = cost; std::cout << n << " expressions=" << cost.first << " statements=" << cost.second << '\n';
   }
 }

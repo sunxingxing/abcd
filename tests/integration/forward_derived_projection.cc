@@ -64,14 +64,14 @@ int main(int argc, char** argv) {
   Check(context.Target().value == 9544 && context.Callable() == CallableKind::kDerivedConstructor);
   const auto position = lookup.Find(context.Target()); Check(position.has_value());
   auto loaded = ReadFunctionValues(file, header, index, *position, identity,
-      InputCaptureMode::kClosed, {}, nullptr, &context);
+      InputCaptureMode::kClosed, nullptr, &context);
   Check(std::holds_alternative<FileFunction>(loaded));
   auto& function = std::get<FileFunction>(loaded);
   std::cerr << "frame parameters=" << function.frame.parameters << " extra=" << function.frame.extra_arguments << " length=" << context.Length() << '\n';
   const auto fixture = [&](std::vector<std::uint8_t> bytes, bool accept) {
     auto body = test::Body(bytes);
     auto built = FunctionInput::Build(identity, context.Target(), function.input.Record(), body,
-        function.frame, InputCaptureMode::kClosed, {}, &context);
+        function.frame, InputCaptureMode::kClosed, &context);
     Check(std::holds_alternative<FunctionInput>(built));
     auto input = std::get<FunctionInput>(std::move(built));
     auto values = BuildFunctionValues(input, body, function.frame);
@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
       Check(std::holds_alternative<DerivedProjection>(projected));
       const auto& protocol = std::get<DerivedProjection>(projected);
       const auto control = std::get<ControlPlan>(BuildControlPlan(candidate.values.graph));
-      const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(candidate.values.graph, {}, IncomingCells::kReject,
+      const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(candidate.values.graph, IncomingCells::kReject,
           {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {}, protocol.guards));
       auto syntax = std::get<ResolvedSyntax>(ResolveFunctionSyntax(file, header, index, context,
           candidate.body, candidate.values.graph, {0}));
@@ -146,7 +146,7 @@ int main(int argc, char** argv) {
       emit(bytes, abc::Opcode::kLDA_V8); bytes.push_back(0); emit(bytes, abc::Opcode::kRETURN);
       auto body = test::Body(bytes);
       auto input = std::get<FunctionInput>(FunctionInput::Build(identity, context.Target(), function.input.Record(),
-          body, function.frame, InputCaptureMode::kClosed, {}, &context));
+          body, function.frame, InputCaptureMode::kClosed, &context));
       auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, function.frame));
       FileFunction candidate{std::move(body), function.frame, std::move(input), std::move(values)};
       const auto projected = ProjectDerivedConstructor(candidate, context);

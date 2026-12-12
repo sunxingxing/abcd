@@ -55,7 +55,6 @@ struct RestFrameEvidence {
 [[nodiscard]] std::variant<RestOwnership, RestOwnershipError>
 ProveRestOwnership(const analysis::ValueProgram&, const abc::MethodBody&,
                    const abc::FrameLayout&, std::uint16_t first,
-                   analysis::SemanticBudget = {},
                    RestOwnershipFailure* = nullptr,
                    const analysis::ValueEnvironments* = nullptr,
                    const analysis::GuardedReads* = nullptr,
@@ -65,7 +64,7 @@ ProveRestOwnership(const analysis::ValueProgram&, const abc::MethodBody&,
 [[nodiscard]] std::variant<RestOwnership, RestOwnershipError>
 VerifyRestOwnership(const analysis::ValueProgram&, const abc::MethodBody&,
                     const abc::FrameLayout&, std::uint16_t first,
-                    const RestOwnership&, analysis::SemanticBudget = {},
+                    const RestOwnership&,
                     const analysis::ValueEnvironments* = nullptr,
                     const analysis::GuardedReads* = nullptr,
                     RestFrameEvidence = {});

@@ -153,9 +153,19 @@ authorized. Linked specialist contracts remain binding.
   record when work resumes or the same obligation fails in another record.
 
 ## 2. Performance
+- Never calculate resource budgets in the decompiler. This applies to every
+  build, including diagnostic builds. Do not assign, reserve, debit, refund or
+  propagate estimated work units, elapsed time or memory allowances for a
+  function, record, stage or operation. Do not walk containers to price a pass.
+- Optional diagnostics may report elapsed time per method and peak RSS for the
+  whole process. Crossing a diagnostic threshold must never stop a method,
+  change recovery or alter output. Preserve actual allocation error handling,
+  checked arithmetic, input validation, convergence and explicit cancellation.
+- Test output, semantics, real failures and scaling. Never add synthetic
+  exhaustion tests or require internal work counters to measure performance.
 - Entire decompiler process peak memory must not exceed 1,500,000,000 bytes
   (1.5 GB), including all workers, file mappings,
-  caches, IR, dependencies, and output buffers. Bound admission and memory;
+  caches, IR, dependencies, and output buffers. Bound concurrency and memory,
   stream or spill when needed, report typed resource exhaustion rather than
   silently changing semantics. Verify peak RSS on full-corpus runs; allocator
   counters alone do not prove compliance. Aggregate child processes if used.
@@ -168,8 +178,7 @@ authorized. Linked specialist contracts remain binding.
 - Test 200/201 and geometric scaling; follow `docs/design/algorithms.md`.
 - At an analysis handoff, release temporary allocations when their last
   consumer finishes and transfer only the retained result. For performance
-  diagnostics, distinguish live storage, temporary peak and cumulative work.
-  Keep those measurements out of recovery admission. Reuse a single immutable
+  diagnostics, measure memory at process level. Reuse a single immutable
   input image when available. Verify the backing descriptor at file and record
   boundaries and before publication. Keep streaming reads for uncached inputs.
 - Assign each reusable topology, immutable index, and proof to one analysis
@@ -198,7 +207,7 @@ authorized. Linked specialist contracts remain binding.
 
 ## 3. Function Tasks
 - Default asynchronous, parallel, lazy function decompilation: proven bounded
-  executor, worker/memory budgets, cancellation, backpressure. No thread or
+  executor, bounded worker count, cancellation, backpressure. No thread or
   unbounded std::async per method, or blocking on same-pool queued dependencies.
 - Deduplicate in-flight work, isolate mutable method state, publish immutable
   results, preserve file lifetime, schedule dependencies and handle cycles.

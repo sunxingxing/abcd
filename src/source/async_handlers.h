@@ -29,15 +29,15 @@ bool HasAsyncCompletionCatch(const abc::MethodBody& body,
 std::optional<FunctionEmitError> RebaseAsyncHandlers(
     std::span<const abc::BodyInstruction> instructions, std::span<const abc::TryRegion> tries,
     std::span<const abc::CatchHandler> handlers, std::span<const abc::CodeOffset> origins,
-    abc::MethodBody& source, std::size_t bytes, AsyncCompletionEvidence* evidence = nullptr,
+    abc::MethodBody& source, AsyncCompletionEvidence* evidence = nullptr,
     std::span<const abc::CodeOffset> removed_copies = {});
 
 inline std::optional<FunctionEmitError> RebaseAsyncHandlers(
     const abc::MethodBody& original, std::span<const abc::CodeOffset> origins,
-    abc::MethodBody& source, std::size_t bytes, AsyncCompletionEvidence* evidence = nullptr,
+    abc::MethodBody& source, AsyncCompletionEvidence* evidence = nullptr,
     std::span<const abc::CodeOffset> removed_copies = {}) {
   return RebaseAsyncHandlers(original.instructions, original.tries, original.handlers,
-      origins, source, bytes, evidence, removed_copies);
+      origins, source, evidence, removed_copies);
 }
 }  // namespace abcd::source
 #endif

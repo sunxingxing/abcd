@@ -17,11 +17,10 @@ auto Run(std::size_t count, bool copies = false, bool split = false,
     const auto reads=std::get<GuardedReads>(ProveGuardedReads(graph));
     const auto env=std::get<ValueEnvironments>(BuildPhasedValueEnvironments(graph));
     const auto dispatch=std::get<ExceptionDispatch>(BuildExceptionDispatch(body,abc::ProfileId::kDynamic1301));
-    const auto build=[&](SemanticBudget limit=SemanticBudget{}){
-      TreeCheckBudget budget(limit);
-      const auto proof=BuildGuardedStores(graph,env,reads,dispatch,budget);
-      VerifyGuardedStores(graph,env,reads,dispatch,proof,budget);
-      return std::tuple{proof,budget.Bytes(),budget.Work()};
+    const auto build=[&](){
+      const auto proof=BuildGuardedStores(graph,env,reads,dispatch);
+      VerifyGuardedStores(graph,env,reads,dispatch,proof);
+      return std::tuple{proof,graph.ops.size(),graph.edges.size()};
     };
     const auto [proof,bytes,work]=build();test::Check(proof.stores.size()==count);
     const auto use = variant == test::GuardedStoreCase::kObserveOldValue ?
@@ -31,7 +30,7 @@ auto Run(std::size_t count, bool copies = false, bool split = false,
     test::Check(!proof.Find(graph, proof.stores.front().read));
     auto stale=proof; ++stale.cfg_revision.value;
     test::Check(!stale.Find(graph, proof.stores.front().store));
-    const auto rejected=[&](const auto& changed){try{TreeCheckBudget b({});VerifyGuardedStores(graph,env,reads,dispatch,changed,b);return false;}catch(GuardedStoreError){return true;}};
+    const auto rejected=[&](const auto& changed){try{VerifyGuardedStores(graph,env,reads,dispatch,changed);return false;}catch(GuardedStoreError){return true;}};
     auto wrong=proof;wrong.stores.front().slot.value++;test::Check(rejected(wrong));
     wrong=proof;wrong.stores.front().depth.value++;test::Check(rejected(wrong));
     wrong=proof;wrong.stores.front().input.value++;test::Check(rejected(wrong));
@@ -43,13 +42,13 @@ auto Run(std::size_t count, bool copies = false, bool split = false,
     wrong=proof;wrong.stores.erase(wrong.stores.begin());test::Check(rejected(wrong));
     wrong=proof;wrong.stores.push_back(proof.stores.front());test::Check(rejected(wrong));
     // A wrong dispatch scope must keep Language.
-    auto outside=dispatch;outside.spans.clear();TreeCheckBudget b({});
-    test::Check(BuildGuardedStores(graph,env,reads,outside,b).stores.empty());
+    auto outside=dispatch;outside.spans.clear();
+    test::Check(BuildGuardedStores(graph,env,reads,outside).stores.empty());
     auto missing_guard=reads;missing_guard.reads.clear();
-    try{TreeCheckBudget check({});VerifyGuardedStores(graph,env,missing_guard,dispatch,proof,check);test::Check(false);}catch(GuardedStoreError){}
+    try{VerifyGuardedStores(graph,env,missing_guard,dispatch,proof);test::Check(false);}catch(GuardedStoreError){}
     auto changed=graph;const auto site=proof.stores.front().store;
     std::get<ValueLexicalStore>(changed.ops[site.value].operation).address.slot.value++;
-    try{TreeCheckBudget check({});VerifyGuardedStores(changed,env,reads,dispatch,proof,check);test::Check(false);}catch(GuardedStoreError){}
+    try{VerifyGuardedStores(changed,env,reads,dispatch,proof);test::Check(false);}catch(GuardedStoreError){}
     // Keeping the same UseId cannot hide a changed stored SSA operand.
     changed=graph;
     const auto different=std::find_if(graph.values.begin(),graph.values.end(),[&](const auto& value){
@@ -57,11 +56,8 @@ auto Run(std::size_t count, bool copies = false, bool split = false,
     });
     test::Check(different!=graph.values.end());
     changed.uses[proof.stores.front().input.value].operand=ValueId{static_cast<std::uint32_t>(different-graph.values.begin())};
-    try{TreeCheckBudget check({});VerifyGuardedStores(changed,env,reads,dispatch,proof,check);test::Check(false);}catch(GuardedStoreError){}
-    test::Check(std::get<0>(build({bytes,work})).stores==proof.stores);
-    for(const auto limit:{SemanticBudget{bytes-1,work},SemanticBudget{bytes,work-1}}){
-      try{build(limit);test::Check(false);}catch(TreeStructureError e){test::Check(e==(limit.bytes<bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit));}
-    }
+    try{VerifyGuardedStores(changed,env,reads,dispatch,proof);test::Check(false);}catch(GuardedStoreError){}
+    test::Check(std::get<0>(build()).stores==proof.stores);
     std::cout<<count<<" bytes="<<bytes<<" work="<<work<<'\n';return std::pair{bytes,work};
   },false,false,test::GuardedCallCase::kPlain,false,true,variant);
 }
@@ -83,12 +79,12 @@ void FileHandoff(const char* fixture) {
   const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
   const auto roles = std::get<MethodRoleIndex>(MethodRoleIndex::Build(*file, header, index, lookup));
   const auto sites = std::get<FunctionCreationSites>(FunctionCreationSites::Build(*file, header, index, lookup));
-  const auto call = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, entry->annotations, {}));
+  const auto call = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, entry->annotations));
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(
       entry->code->registers, entry->code->arguments, abc::DecodeCallFlags(call.value)));
   const FunctionContext owner{EntryTreeContext{identity, pos, entry->offset, frame}};
   const auto family = std::get<FileFamily>(ReadFunctionFamily(
-      *file, header, index, lookup, roles, sites, pos, identity, {}, &modules, &owner, {record->offset.value}));
+      *file, header, index, lookup, roles, sites, pos, identity, &modules, &owner, {record->offset.value}));
   std::size_t retained = 0;
   for (const auto& member : family.members) {
     const auto* phased = member.function.Phase();
@@ -123,8 +119,7 @@ int main(int argc, char** argv){
       const auto reads = std::get<GuardedReads>(ProveGuardedReads(graph));
       const auto env = std::get<ValueEnvironments>(BuildPhasedValueEnvironments(graph));
       const auto dispatch = std::get<ExceptionDispatch>(BuildExceptionDispatch(body, abc::ProfileId::kDynamic1301));
-      TreeCheckBudget budget({});
-      const auto proof = BuildGuardedStores(graph, env, reads, dispatch, budget);
+      const auto proof = BuildGuardedStores(graph, env, reads, dispatch);
       if (variant == test::GuardedStoreCase::kReset) {
         // The intervening store is itself guarded, but the later store cannot
         // borrow its earlier guard across that write. The uncovered access
@@ -135,7 +130,7 @@ int main(int argc, char** argv){
           if (std::holds_alternative<ValueLexicalStore>(graph.ops[i].operation)) last = {static_cast<std::uint32_t>(i)};
         test::Check(proof.stores.front().store != last);
         auto forged = proof; forged.stores.front().store = last;
-        try { TreeCheckBudget checked({}); VerifyGuardedStores(graph, env, reads, dispatch, forged, checked); test::Check(false); }
+        try { VerifyGuardedStores(graph, env, reads, dispatch, forged); test::Check(false); }
         catch (GuardedStoreError) {}
       } else test::Check(proof.stores.empty());
     }, false, false, test::GuardedCallCase::kPlain, false, true, variant);

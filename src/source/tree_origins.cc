@@ -9,12 +9,11 @@
 #include <type_traits>
 
 namespace abcd::source {
-void CheckTreeOrigins(const FunctionTree& tree, TreeCheckBudget& budget) {
+void CheckTreeOrigins(const FunctionTree& tree) {
   using Error = TreeStructureError;
-  VerifyPhasedDefaultSignature(tree, budget);
+  VerifyPhasedDefaultSignature(tree);
   std::size_t next_part = 0;
   for (std::size_t i = 0; i < tree.origins.size(); ++i) {
-    budget.Step();
     std::visit([&](const auto& origin) {
       using T = std::decay_t<decltype(origin)>;
       if constexpr (std::is_same_v<T, CombinedOrigin>) {
@@ -23,7 +22,6 @@ void CheckTreeOrigins(const FunctionTree& tree, TreeCheckBudget& budget) {
                     origin.part_count >= kMinimumCombinedParts &&
                     origin.part_count <= tree.origin_parts.size() - next_part, Error::kOrigin);
         for (std::uint32_t p = 0; p < origin.part_count; ++p) {
-          budget.Step();
           RequireTree(tree.origin_parts[next_part++].value < i, Error::kOrigin);
         }
       } else if constexpr (std::is_same_v<T, BindingOrigin>) {
@@ -41,7 +39,6 @@ void CheckTreeOrigins(const FunctionTree& tree, TreeCheckBudget& budget) {
   }
   RequireTree(next_part == tree.origin_parts.size(), Error::kOrigin);
   for (const auto& anchor : tree.anchors) {
-    budget.Step();
     RequireTree(anchor.origin.value < tree.origins.size(), Error::kOrigin);
     if (const auto* boundary = std::get_if<BlockBoundary>(&anchor.position)) {
       RequireTree(boundary->block.value < tree.statements.size(), Error::kRange);
@@ -51,13 +48,11 @@ void CheckTreeOrigins(const FunctionTree& tree, TreeCheckBudget& budget) {
   }
   std::vector<std::uint8_t> anchors;
   std::vector<analysis::OpId> operations;
-  budget.Admit(1, sizeof(anchors) + sizeof(operations));
-  budget.Array(anchors, tree.anchors.size());
+  anchors.resize(tree.anchors.size());
   RequireTree(tree.signature.size() <= std::numeric_limits<std::size_t>::max() - tree.operations.size(),
               Error::kResourceLimit);
-  budget.Array(operations, tree.operations.size() + tree.signature.size());
+  operations.resize(tree.operations.size() + tree.signature.size());
   for (std::size_t i = 0; i < tree.operations.size(); ++i) {
-    budget.Step();
     const auto& placement = tree.operations[i];
     operations[i] = placement.operation;
     std::visit([&](const auto& node) {
@@ -76,7 +71,6 @@ void CheckTreeOrigins(const FunctionTree& tree, TreeCheckBudget& budget) {
     }, placement.node);
   }
   for (std::size_t i = 0; i < tree.signature.size(); ++i) {
-    budget.Step();
     const auto& placement = tree.signature[i];
     RequireTree(placement.parameter.value < tree.parameters.size(), Error::kRange);
     RequireTree(tree.parameters[placement.parameter.value].initializer.has_value(), Error::kOrigin);
@@ -85,11 +79,11 @@ void CheckTreeOrigins(const FunctionTree& tree, TreeCheckBudget& budget) {
     operations[tree.operations.size() + i] = placement.operation;
   }
   std::sort(operations.begin(), operations.end(), [&](auto left, auto right) {
-    budget.Step(); return left < right;
+    return left < right;
   });
   for (std::size_t i = 1; i < operations.size(); ++i) {
-    budget.Step(); RequireTree(operations[i - 1] != operations[i], Error::kOwnership);
+    RequireTree(operations[i - 1] != operations[i], Error::kOwnership);
   }
-  for (const auto seen : anchors) { budget.Step(); RequireTree(seen, Error::kOwnership); }
+  for (const auto seen : anchors) { RequireTree(seen, Error::kOwnership); }
 }
 }  // namespace abcd::source

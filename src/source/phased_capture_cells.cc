@@ -27,32 +27,29 @@ std::variant<CaptureCells, CaptureCellFailure> BindPhasedCaptureCells(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const PhasedBody& parent, const abc::MethodBody& body,
     const analysis::ExceptionLocals& locals, const PhasedCreationSite& creation,
-    CaptureChild child, const FunctionContext& owner, analysis::SemanticBudget budget, const CellPlan* parent_cells) {
-  auto bound = BindPhasedFunctionInputs(index, lookup, parent, body, locals, creation, child.Input(), owner, budget);
+    CaptureChild child, const FunctionContext& owner, const CellPlan* parent_cells) {
+  auto bound = BindPhasedFunctionInputs(index, lookup, parent, body, locals, creation, child.Input(), owner);
   if (const auto* error = std::get_if<CaptureFailure>(&bound)) return InputError(*error);
   if (std::holds_alternative<InputBindingError>(bound)) return CaptureCellError::kOwner;
   auto input = std::get<CapturePlan>(std::move(bound));
-  const auto work = input.work; budget.work -= work;
   auto built = BindCaptureTargets(Parent(parent, body, locals, creation, parent_cells), child,
-      creation.instruction, creation.binding, std::move(input), budget);
+      creation.instruction, creation.binding, std::move(input));
   if (const auto* error = std::get_if<CaptureCellFailure>(&built)) return *error;
-  auto result = std::get<CaptureCells>(std::move(built)); result.work += work;
+  auto result = std::get<CaptureCells>(std::move(built));
   return result;
 }
 std::variant<std::uint64_t, CaptureCellFailure> VerifyPhasedCaptureCells(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const PhasedBody& parent, const abc::MethodBody& body,
     const analysis::ExceptionLocals& locals, const PhasedCreationSite& creation,
-    CaptureChild child, const FunctionContext& owner, const CaptureCells& plan,
-    analysis::SemanticBudget budget, const CellPlan* parent_cells) {
+    CaptureChild child, const FunctionContext& owner, const CaptureCells& plan, const CellPlan* parent_cells) {
   const auto checked = VerifyPhasedFunctionInputs(index, lookup, parent, body, locals, creation,
-      child.Input(), owner, plan.input, budget);
+      child.Input(), owner, plan.input);
   if (const auto* error = std::get_if<CaptureFailure>(&checked)) return InputError(*error);
   if (std::holds_alternative<InputBindingError>(checked)) return CaptureCellError::kOwner;
-  const auto work = std::get<std::uint64_t>(checked); budget.work -= work;
   const auto verified = VerifyCaptureTargets(Parent(parent, body, locals, creation, parent_cells), child,
-      creation.instruction, creation.binding, plan, budget);
+      creation.instruction, creation.binding, plan);
   if (const auto* error = std::get_if<CaptureCellFailure>(&verified)) return *error;
-  return work + std::get<std::uint64_t>(verified);
+  return std::uint64_t{};
 }
 }  // namespace abcd::source

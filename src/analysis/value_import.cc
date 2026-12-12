@@ -25,28 +25,10 @@ bool SameSlot(const ScalarSlot& a, const ScalarSlot& b) {
   const auto* reg = std::get_if<abc::RegisterId>(&a);
   return !reg || *reg == std::get<abc::RegisterId>(b);
 }
-class ImportBudget {
- public:
-  explicit ImportBudget(SemanticBudget budget) : bytes_(budget.bytes), work_(budget.work) {}
-  void Work(std::size_t count = 1) {
-    Require(count <= work_, Error::kWorkLimit);
-    work_ -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= std::numeric_limits<std::uint32_t>::max() &&
-            count <= bytes_ / width, Error::kResourceLimit);
-    bytes_ -= count * width;
-  }
-  template <typename T> void Reserve(std::vector<T>& values, std::size_t count) {
-    Admit(count, sizeof(T));
-    values.reserve(count);
-    if (values.capacity() > count) Admit(values.capacity() - count, sizeof(T));
-  }
-  SemanticBudget Remaining() const { return {bytes_, work_}; }
- private:
-  std::size_t bytes_;
-  std::uint64_t work_;
-};
+template <typename T> void Reserve(std::vector<T>& values, std::size_t count) {
+  Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
+  values.reserve(count);
+}
 EntryDefinition Entry(const ScalarSlot& slot, const abc::FrameLayout& frame,
     FrameLocalInitialization frame_locals) {
   const auto* reg = std::get_if<abc::RegisterId>(&slot);
@@ -227,10 +209,9 @@ ValueOperation Operation(const SemanticOperation& operation, std::optional<abc::
     }
   }, operation);
 }
-OperandView Operands(const SemanticInstruction& instruction, ImportBudget& quota) {
-  auto result = OperandView::Build(instruction, quota.Remaining());
+OperandView Operands(const SemanticInstruction& instruction) {
+  auto result = OperandView::Build(instruction);
   if (auto* view = std::get_if<OperandView>(&result)) {
-    quota.Work(view->Work());
     return std::move(*view);
   }
   Error error = Error::kOperandMismatch;
@@ -265,8 +246,7 @@ EntryDefinition ImportEntryValue(const ScalarSlot& slot, const abc::FrameLayout&
 
 std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
     const abc::MethodBody& body, const SemanticMethod& method,
-    const SemanticProof& proof, const abc::FrameLayout& frame,
-    SemanticBudget budget) {
+    const SemanticProof& proof, const abc::FrameLayout& frame) {
   try {
     Require(body.tries.empty() && body.handlers.empty(), Error::kExceptionFlow);
     const auto count = method.instructions.size();
@@ -277,32 +257,29 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
             frame.first_parameter.value <= frame.registers &&
             frame.parameters <= frame.registers - frame.first_parameter.value,
             Error::kInputMismatch);
-    ImportBudget quota{budget};
     const auto checked = VerifyArgumentInputs(body, method, frame.registers,
-        frame.locals, proof.arguments ? &*proof.arguments : nullptr, proof.environments.before, quota.Remaining());
+        frame.locals, proof.arguments ? &*proof.arguments : nullptr, proof.environments.before);
     if (const auto* failure = std::get_if<SemanticProofFailure>(&checked))
       throw ValueImportFailure{failure->kind == SemanticProofError::kResourceLimit
           ? Error::kWorkLimit : Error::kInputMismatch, failure->pc};
     const auto& argument_inputs = std::get<ArgumentInputCheck>(checked);
-    quota.Work(argument_inputs.work);
     Require(argument_inputs.fact == proof.arguments, Error::kInputMismatch);
     ValueProgram graph;
     graph.arguments = argument_inputs.fact;
-    quota.Reserve(graph.ops, count);
-    quota.Reserve(graph.origins, count);
-    quota.Reserve(graph.exceptional_exits, count);
-    quota.Reserve(graph.input.sites, count);
+    Reserve(graph.ops, count);
+    Reserve(graph.origins, count);
+    Reserve(graph.exceptional_exits, count);
+    Reserve(graph.input.sites, count);
     graph.input.sites.resize(count);
-    quota.Reserve(graph.values, values.size());
-    quota.Reserve(graph.input.values, values.size());
-    quota.Reserve(graph.blocks, method.flow.blocks.size());
+    Reserve(graph.values, values.size());
+    Reserve(graph.input.values, values.size());
+    Reserve(graph.blocks, method.flow.blocks.size());
     std::size_t edge_count = 0;
     for (const auto& block : method.flow.blocks) {
-      quota.Work();
       Require(block.successor_count <= block.successors.size(), Error::kInvalidGraph);
       edge_count += block.successor_count;
     }
-    quota.Reserve(graph.edges, edge_count);
+    Reserve(graph.edges, edge_count);
     Require(count <= std::numeric_limits<std::size_t>::max() / kScalarOperandCapacity,
             Error::kResourceLimit);
     // Scalar literals need bounded slots; variable calls need one slot per SSA
@@ -314,24 +291,23 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
     Require(method.ssa.AllInputs().size() <=
             std::numeric_limits<std::size_t>::max() - operands, Error::kResourceLimit);
     const auto use_capacity = operands + method.ssa.AllInputs().size();
-    quota.Reserve(graph.uses, use_capacity);
+    Reserve(graph.uses, use_capacity);
     // Preserve physical instruction/OpId identity, including dead arena slots.
     // Only executable blocks/edges enter the work CFG. Dead storage following
     // a live block belongs to that block as removed slots, never as effects or
     // fabricated SSA results; all origin PCs and source occurrence IDs survive.
     std::vector<WorkBlockId> block_map;
-    quota.Reserve(block_map, method.flow.blocks.size());
+    Reserve(block_map, method.flow.blocks.size());
     block_map.resize(method.flow.blocks.size());
     Require(proof.environments.before.size() == count, Error::kInputMismatch);
     std::size_t next_instruction = 0;
     for (std::size_t b = 0; b < method.flow.blocks.size(); ++b) {
-      quota.Work();
       const auto& block = method.flow.blocks[b];
       Require(block.first_instruction == next_instruction && block.instruction_count != 0 &&
               block.instruction_count <= count - next_instruction, Error::kInvalidGraph);
       const bool reachable = proof.environments.before[block.first_instruction].has_value();
       for (std::size_t i = next_instruction; i < next_instruction + block.instruction_count; ++i) {
-        quota.Work(); Require(proof.environments.before[i].has_value() == reachable, Error::kInputMismatch);
+        Require(proof.environments.before[i].has_value() == reachable, Error::kInputMismatch);
       }
       next_instruction += block.instruction_count;
       if (reachable) {
@@ -340,7 +316,6 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
         graph.blocks.push_back({{block.first_instruction}, block.instruction_count,
             {static_cast<std::uint32_t>(graph.edges.size())}, block.successor_count});
         for (std::uint8_t e = 0; e < block.successor_count; ++e) {
-          quota.Work();
           const auto& edge = block.successors[e];
           Require(edge.kind != FlowEdgeKind::kResume, Error::kResumeFlow);
           Require(edge.target.value < method.flow.blocks.size(), Error::kInvalidGraph);
@@ -356,9 +331,8 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
       }
     }
     Require(next_instruction == count, Error::kInvalidGraph);
-    for (auto& edge : graph.edges) { quota.Work(); edge.target = block_map[edge.target.value]; }
+    for (auto& edge : graph.edges) { edge.target = block_map[edge.target.value]; }
     for (std::size_t v = 0; v < values.size(); ++v) {
-      quota.Work();
       const auto& value = values[v];
       ValueDefinition definition{Entry(value.slot, frame, proof.frame_locals), proof.values.Facts()[v], {}};
       if (const auto* result = std::get_if<InstructionValue>(&value.origin)) {
@@ -376,13 +350,12 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
       const auto& block = graph.blocks[b];
       for (std::uint32_t order = 0; order < block.op_count; ++order) {
-        quota.Work();
         const auto index = block.first_op.value + order;
         const auto& instruction = method.instructions[index];
         Require(instruction.pc == body.instructions[index].offset,
                 Error::kInputMismatch, instruction.pc);
         Require(!instruction.origin, Error::kResumeFlow, instruction.pc);
-        const auto operands = Operands(instruction, quota);
+        const auto operands = Operands(instruction);
         graph.origins.push_back({{index}, instruction.pc, {}});
         graph.input.sites[index] = OpId{index};
         const bool reachable = proof.environments.before[index].has_value();
@@ -399,7 +372,6 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
       }
     }
     for (std::size_t v = 0; v < values.size(); ++v) {
-      quota.Work();
       if (const auto* result = std::get_if<OpResult>(&graph.values[v].origin)) {
         auto& op = graph.ops[result->op.value];
         Require(!op.result, Error::kInputMismatch);
@@ -409,7 +381,6 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
     const auto reads = method.ssa.AllReads();
     std::size_t read_index = 0;
     for (std::size_t i = 0; i < count; ++i) {
-      quota.Work();
       const auto& instruction = method.instructions[i];
       auto& op = graph.ops[i];
       op.first_use = UseId{static_cast<std::uint32_t>(graph.uses.size())};
@@ -426,13 +397,12 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
       }
       if (op.exceptional != ExceptionalCompletion::kImpossible)
         graph.exceptional_exits.push_back({site, op.origin, op.before_throw});
-      const auto plan = Operands(instruction, quota);
+      const auto plan = Operands(instruction);
       Require(plan.Write().has_value() == op.result.has_value(), Error::kInputMismatch, instruction.pc);
       if (op.result)
         Require(SameSlot(*plan.Write(), values[op.result->value].slot), Error::kInputMismatch, instruction.pc);
       op.first_use = UseId{static_cast<std::uint32_t>(graph.uses.size())};
       for (std::uint32_t ordinal = 0; ordinal < plan.Count(); ++ordinal) {
-        quota.Work();
         const auto described = plan.At(ordinal);
         Require(described.has_value(), Error::kOperandMismatch, instruction.pc);
         const auto& operand = *described;
@@ -465,7 +435,6 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
     }
     Require(read_index == reads.size(), Error::kInputMismatch);
     for (const auto& incoming : method.ssa.AllInputs()) {
-      quota.Work();
       Require(incoming.phi.value < values.size() && incoming.value.value < values.size(), Error::kInvalidPhi);
       const auto* phi = std::get_if<PhiDefinition>(&graph.values[incoming.phi.value].origin);
       Require(phi != nullptr, Error::kInvalidPhi);
@@ -486,9 +455,9 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
       LinkUse(graph, {ValueId{incoming.phi.value}, OperandRole::kPhiInput,
           ReadPurpose::kOperand, ValueId{incoming.value.value}, key, {}, {}, {}});
     }
-    // Availability validates and budgets the occurrence lists before walking
+    // Availability validates the occurrence lists before walking
     // the CFG. This is the same private graph that will be published below.
-    const auto flow = VerifyValueFlow(graph, quota.Remaining());
+    const auto flow = VerifyValueFlow(graph);
     if (const auto* error = std::get_if<ValueAvailabilityError>(&flow)) {
       switch (*error) {
         case ValueAvailabilityError::kWorkLimit: throw ValueImportFailure{Error::kWorkLimit, {}};
@@ -502,7 +471,6 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
           throw ValueImportFailure{Error::kInvalidGraph, {}};
       }
     }
-    quota.Work(std::get<ValueFlowProof>(flow).work);
     return graph;
   } catch (const ValueImportFailure& failure) {
     return failure;

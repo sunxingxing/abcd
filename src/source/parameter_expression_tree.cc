@@ -111,21 +111,17 @@ TreeUnary Unary(UnaryOperator u) {
   }
 }
 template <class T>
-void Reserve(std::vector<T>& v, std::size_t count, TreeCheckBudget& q) {
+void Reserve(std::vector<T>& v, std::size_t count) {
   if (count <= v.capacity()) return;
   Need(v.capacity() <= SIZE_MAX / 2);
   count = std::max(count, v.capacity() * 2);
-  q.Admit(count, sizeof(T));
-  q.Step(v.size());
   v.reserve(count);
-  q.Admit(v.capacity() - count, sizeof(T));
 }
 }  // namespace
 class ParameterTreeBuilder {
   const DefaultBody& body;
   FunctionTree& tree;
   const DefaultSignatureContext& context;
-  TreeCheckBudget& q;
   std::shared_ptr<ParameterExpressionSource> source;
   std::vector<std::optional<ExprId>> values;
   std::vector<std::optional<std::uint32_t>> formals;
@@ -133,7 +129,7 @@ class ParameterTreeBuilder {
   std::vector<std::pair<ModuleSymbol, SymbolId>> aliases;
   ExprId Add(TreeExpression expression, OriginId origin) {
     Need(tree.expressions.size() < UINT32_MAX);
-    Reserve(tree.expressions, tree.expressions.size() + 1, q);
+    Reserve(tree.expressions, tree.expressions.size() + 1);
     ExprId id{static_cast<std::uint32_t>(tree.expressions.size())};
     tree.expressions.push_back({std::move(expression), {origin.value}});
     return id;
@@ -157,7 +153,6 @@ class ParameterTreeBuilder {
     const auto* name =
         std::get_if<NameId>(&context.constants->operations[op.value]);
     Need(name && name->value < tree.names.size());
-    q.Admit(tree.names[name->value].size() + 1, sizeof(char16_t));
     source->names_[op.value] = tree.names[name->value];
     return *name;
   }
@@ -168,7 +163,7 @@ class ParameterTreeBuilder {
     const auto* buffer = std::get_if<AggregateConstant>(&constants.operations[operation.value]);
     Need(buffer && buffer->kind == kind && buffer->first <= constants.properties.size() &&
         buffer->count <= constants.properties.size() - buffer->first);
-    Reserve(source->buffers_, source->buffers_.size() + 1, q);
+    Reserve(source->buffers_, source->buffers_.size() + 1);
     source->buffers_.push_back({operation, 0});
     return *buffer;
   }
@@ -181,18 +176,16 @@ class ParameterTreeBuilder {
     const auto prefix = buffer ? buffer->count : 0;
     const auto count = static_cast<std::size_t>(prefix) + fields.size();
     Need(start <= UINT32_MAX && count <= UINT32_MAX - start);
-    Reserve(tree.properties, start + count, q);
+    Reserve(tree.properties, start + count);
     for (std::uint32_t i = 0; i < prefix; ++i) {
-      q.Step();
       const auto& entry = context.constants->properties[buffer->first + i];
       const auto* literal = std::get_if<TreeLiteral>(&entry.value);
       Need(literal && entry.key.value < tree.names.size());
       tree.properties.push_back({entry.key, Add(*literal, origin), {origin.value}});
     }
     if (!fields.empty() && source->fields_.empty())
-      q.Array(source->fields_, source->Input().ops.size());
+      source->fields_.resize(source->Input().ops.size());
     for (const auto& field : fields) {
-      q.Step();
       source->fields_[field.definition.value] = PropertyId{static_cast<std::uint32_t>(tree.properties.size())};
       tree.properties.emplace_back();
     }
@@ -209,9 +202,8 @@ class ParameterTreeBuilder {
     Need(tree.arguments.size() <= UINT32_MAX && count <= UINT32_MAX - tree.arguments.size());
     const ArgumentRange elements{static_cast<std::uint32_t>(tree.arguments.size()),
                                  static_cast<std::uint32_t>(count)};
-    Reserve(tree.arguments, tree.arguments.size() + count, q);
+    Reserve(tree.arguments, tree.arguments.size() + count);
     for (std::uint32_t i = 0; i < prefix; ++i) {
-      q.Step();
       const auto* value = std::get_if<TreeLiteral>(&context.constants->properties[buffer->first + i].value);
       Need(value);
       const auto child = Add(*value, origin);
@@ -220,7 +212,6 @@ class ParameterTreeBuilder {
     const auto& graph = source->Input();
     ArrayCursor cursor{{}, prefix};
     for (const auto& definition : definitions) {
-      q.Step();
       const auto step = IndexedArrayElement(graph, definition.definition, cursor);
       const auto* element = std::get_if<ArrayInitializationStep>(&step);
       Need(element != nullptr);
@@ -242,70 +233,58 @@ class ParameterTreeBuilder {
     // The resolver interns property ranges by pool slot and kind. Keep one
     // immutable value sequence per resolved range after that arena is released.
     std::sort(source->buffers_.begin(), source->buffers_.end(), [&](const auto& a, const auto& b) {
-      q.Step(); return range(a) < range(b);
+      return range(a) < range(b);
     });
     std::optional<std::tuple<std::uint32_t, std::uint32_t, AggregateKind>> previous;
     for (auto& use : source->buffers_) {
-      q.Step();
       const auto current = range(use);
       if (current != previous) {
         previous = current;
         const auto [first, count, kind] = current;
-        Reserve(source->buffer_data_, source->buffer_data_.size() + 1, q);
+        Reserve(source->buffer_data_, source->buffer_data_.size() + 1);
         auto& buffer = source->buffer_data_.emplace_back(ParameterBufferData{{first, count}, {}, {}});
-        Reserve(buffer.values, count, q);
-        if (kind == AggregateKind::kObject) Reserve(buffer.keys, count, q);
+        Reserve(buffer.values, count);
+        if (kind == AggregateKind::kObject) Reserve(buffer.keys, count);
         for (std::uint32_t i = 0; i < count; ++i) {
-          q.Step();
           const auto& property = constants.properties[first + i];
           if (kind == AggregateKind::kObject) {
             Need(property.key.value < tree.names.size());
             const auto& key = tree.names[property.key.value];
-            q.Step(key.size());
-            q.Admit(key.size() + 1, sizeof(char16_t));
             const auto& saved = buffer.keys.emplace_back(key);
-            q.Admit(saved.capacity() - key.size(), sizeof(char16_t));
           }
           const auto& value = std::get<TreeLiteral>(property.value);
           if (const auto* id = std::get_if<TextId>(&value)) {
             Need(id->value < tree.texts.size());
             const auto& text = tree.texts[id->value];
-            q.Step(text.size()); q.Admit(text.size() + 1, sizeof(char16_t));
             const auto& saved = buffer.values.emplace_back(std::in_place_type<std::u16string>, text);
-            q.Admit(std::get<std::u16string>(saved).capacity() - text.size(), sizeof(char16_t));
           } else buffer.values.emplace_back(value);
         }
       }
       use.buffer = static_cast<std::uint32_t>(source->buffer_data_.size() - 1);
     }
     std::sort(source->buffers_.begin(), source->buffers_.end(), [&](const auto& a, const auto& b) {
-      q.Step(); return a.operation < b.operation;
+      return a.operation < b.operation;
     });
   }
 
  public:
   ParameterTreeBuilder(const DefaultBody& b, FunctionTree& t,
-                       const DefaultSignatureContext& c, TreeCheckBudget& quota)
-      : body(b), tree(t), context(c), q(quota) {}
+                       const DefaultSignatureContext& c)
+      : body(b), tree(t), context(c) {}
   void Run() {
     Need(body.Expressions() && body.CellParameterOriginal() &&
          !tree.parameter_expressions && tree.signature.empty());
-    q.Admit(1, sizeof(ParameterExpressionSource));
     source = std::shared_ptr<ParameterExpressionSource>(
-        new ParameterExpressionSource,
-        std::default_delete<ParameterExpressionSource>{},
-        RecoveryAllocator<ParameterExpressionSource>{q});
+        new ParameterExpressionSource);
     source->input_ = body.ExpressionInput();
     Need(source->input_ && source->input_->graph == body.CellParameterOriginal());
     const auto& g = source->Input();
     const auto& c = source->Certificate();
-    auto parameter = BuildParameterPlan(g, c.formals, q.Remaining());
+    auto parameter = BuildParameterPlan(g, c.formals);
     Result(parameter, ParameterPlanError::kResourceLimit,
            ParameterPlanError::kWorkLimit);
     const auto& p = std::get<ParameterPlan>(parameter);
-    q.Admit(p.allocated_bytes, 1);
-    q.Step(p.work);
-    auto verified = VerifyParameterExpressions(g, p, c, q.Remaining());
+    auto verified = VerifyParameterExpressions(g, p, c);
     if (const auto* e = std::get_if<ParameterExpressionFailure>(&verified))
       throw e->kind == ParameterExpressionError::kResourceLimit
           ? TreeStructureError::kResourceLimit
@@ -313,33 +292,26 @@ class ParameterTreeBuilder {
           ? TreeStructureError::kWorkLimit
           : TreeStructureError::kOwnership;
     const auto cost = std::get<ParameterExpressionCost>(verified);
-    q.Admit(cost.allocated_bytes, 1);
-    q.Step(cost.work);
-    q.Array(source->operations_, g.ops.size());
-    q.Array(source->roots_, tree.parameters.size());
-    q.Array(source->names_, g.ops.size());
-    q.Array(source->bindings_, g.ops.size());
-    q.Array(values, g.values.size());
-    q.Array(formals, g.values.size());
+    source->operations_.resize(g.ops.size());
+    source->roots_.resize(tree.parameters.size());
+    source->names_.resize(g.ops.size());
+    source->bindings_.resize(g.ops.size());
+    values.resize(g.values.size());
+    formals.resize(g.values.size());
     for (std::uint32_t i = 0; i < p.formals.size(); ++i) {
-      q.Step();
       if (p.formals[i].entry) formals[p.formals[i].entry->value] = i;
     }
     for (const auto& d : c.defaults) {
-      q.Step();
       if (d.merged) formals[d.merged->value] = d.parameter;
     }
     std::vector<std::optional<SymbolId>> captures;
     if (!body.SignatureCaptures().empty()) {
       auto flow = VerifyTreeFlow(body.Graph(), context.control,
-                                 context.evaluation, tree, q.Remaining());
+                                 context.evaluation, tree);
       Result(flow, TreeFlowError::kResourceLimit, TreeFlowError::kWorkLimit);
       const auto& f = std::get<TreeFlow>(flow);
-      q.Admit(f.allocated_bytes, 1);
-      q.Step(f.work);
-      q.Array(captures, g.ops.size());
+      captures.resize(g.ops.size());
       for (const auto& s : body.SignatureCaptures()) {
-        q.Step();
         Need(context.evaluation.cells);
         const auto cell = FindCell(context.evaluation.cells->cells, s.storage);
         Need(cell && cell->value < f.cells.size() && f.cells[cell->value]);
@@ -347,36 +319,31 @@ class ParameterTreeBuilder {
       }
     }
     if (context.modules) {
-      q.Array(modules, context.modules->signature_evaluations.size());
+      modules.resize(context.modules->signature_evaluations.size());
       std::copy(context.modules->signature_evaluations.begin(),
                 context.modules->signature_evaluations.end(), modules.begin());
       std::sort(modules.begin(), modules.end(),
                 [&](const auto& a, const auto& b) {
-                  q.Step();
                   return a.pair.read < b.pair.read;
                 });
     }
-    q.Array(aliases, tree.modules.size());
+    aliases.resize(tree.modules.size());
     for (std::size_t i = 0; i < aliases.size(); ++i) {
-      q.Step();
       aliases[i] = {tree.modules[i].target, tree.modules[i].symbol};
     }
     std::sort(aliases.begin(), aliases.end(),
               [&](const auto& a, const auto& b) {
-                q.Step();
                 return a.first < b.first;
               });
     // Already ordered original events are a topological expression schedule. No
     // recursive subtree copying: a result has one value consumer (guards
     // apart).
     for (const auto& e : c.events) {
-      q.Step();
       const auto& op = g.ops[e.operation.value];
       const auto& d =
           c.defaults[std::lower_bound(c.defaults.begin(),
                                           c.defaults.end(), e.parameter,
                                           [&](const auto& a, auto p) {
-                                            q.Step();
                                             return a.parameter < p;
                                           }) -
                          c.defaults.begin()];
@@ -418,7 +385,6 @@ class ParameterTreeBuilder {
             &context.constants->operations[e.operation.value]);
         Need(text && text->value < tree.texts.size());
         node = TreeLiteral{*text};
-        q.Admit(tree.texts[text->value].size() + 1, sizeof(char16_t));
         source->names_[e.operation.value] = tree.texts[text->value];
       } else if (const auto* read = std::get_if<ValueNamedRead>(&op.operation))
         node = MemberExpr{Operand(use(0), op.origin), Name(e.operation),
@@ -445,14 +411,12 @@ class ParameterTreeBuilder {
         const auto binding =
             std::lower_bound(modules.begin(), modules.end(), e.operation,
                              [&](const auto& m, auto op) {
-                               q.Step();
                                return m.pair.read < op;
                              });
         Need(binding != modules.end() && binding->pair.read == e.operation);
         const auto symbol =
             std::lower_bound(aliases.begin(), aliases.end(), binding->target,
                              [&](const auto& m, auto target) {
-                               q.Step();
                                return m.first < target;
                              });
         Need(symbol != aliases.end() && symbol->first == binding->target);
@@ -475,8 +439,8 @@ class ParameterTreeBuilder {
         const auto prefix = member ? 2U : 1U;
         Need(op.use_count == prefix + invoke->arguments);
         std::vector<ExprId> arguments;
-        for (auto n = prefix; n < op.use_count; ++n) { q.Step(); arguments.push_back(Operand(use(n), op.origin)); }
-        Reserve(tree.arguments, tree.arguments.size() + arguments.size(), q);
+        for (auto n = prefix; n < op.use_count; ++n) { arguments.push_back(Operand(use(n), op.origin)); }
+        Reserve(tree.arguments, tree.arguments.size() + arguments.size());
         const ArgumentRange range{static_cast<std::uint32_t>(tree.arguments.size()), invoke->arguments};
         tree.arguments.insert(tree.arguments.end(), arguments.begin(), arguments.end());
         node = CallExpr{callee, range, member ? CallReference::kMember : CallReference::kValue};
@@ -484,8 +448,8 @@ class ParameterTreeBuilder {
         const auto callee = Operand(use(0), op.origin);
         Need(op.use_count == 1 + construct->arguments);
         std::vector<ExprId> arguments;
-        for (std::uint32_t n = 1; n < op.use_count; ++n) { q.Step(); arguments.push_back(Operand(use(n), op.origin)); }
-        Reserve(tree.arguments, tree.arguments.size() + arguments.size(), q);
+        for (std::uint32_t n = 1; n < op.use_count; ++n) { arguments.push_back(Operand(use(n), op.origin)); }
+        Reserve(tree.arguments, tree.arguments.size() + arguments.size());
         const ArgumentRange range{static_cast<std::uint32_t>(tree.arguments.size()), construct->arguments};
         tree.arguments.insert(tree.arguments.end(), arguments.begin(), arguments.end());
         node = ConstructExpr{callee, range};
@@ -498,7 +462,6 @@ class ParameterTreeBuilder {
       values[op.result->value] = id;
     }
     for (const auto& d : c.defaults) {
-      q.Step();
       if (d.input)
         source->roots_[d.parameter] =
             Operand(d.fallback, g.ops[d.branch.value].origin);
@@ -508,25 +471,22 @@ class ParameterTreeBuilder {
       }
       tree.parameters[d.parameter].initializer = source->roots_[d.parameter];
     }
-    Reserve(tree.signature, c.events.size(), q);
+    Reserve(tree.signature, c.events.size());
     for (const auto& e : c.events) {
-      q.Step();
       tree.signature.push_back({e.operation,
                                 {e.parameter},
                                 {g.ops[e.operation.value].origin.value}});
     }
     RetainBuffers();
     tree.parameter_expressions = std::move(source);
-    VerifyParameterExpressionTree(tree, q);
+    VerifyParameterExpressionTree(tree);
   }
 };
 void BuildParameterExpressionSignature(const DefaultBody& b, FunctionTree& t,
-                                       const DefaultSignatureContext& c,
-                                       TreeCheckBudget& q) {
-  ParameterTreeBuilder{b, t, c, q}.Run();
+                                       const DefaultSignatureContext& c) {
+  ParameterTreeBuilder{b, t, c}.Run();
 }
-static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBudget& q,
-                                          const ExpressionConstants* constants) {
+static void VerifyParameterExpressionTree(const FunctionTree& tree, const ExpressionConstants* constants) {
   Need(tree.parameter_expressions);
   Need(tree.strictness == Strictness::kStrict &&
        !IsAsyncCallable(tree.callable) && !IsGeneratorCallable(tree.callable));
@@ -536,13 +496,11 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
   Need(tree.value_revision.value == g.revision.value + 1 &&
        tree.cfg_revision.value == g.cfg_revision.value + 1 &&
        tree.parameters.size() == c.formals);
-  auto parameters = BuildParameterPlan(g, c.formals, q.Remaining());
+  auto parameters = BuildParameterPlan(g, c.formals);
   Result(parameters, ParameterPlanError::kResourceLimit,
          ParameterPlanError::kWorkLimit);
   const auto& p = std::get<ParameterPlan>(parameters);
-  q.Admit(p.allocated_bytes, 1);
-  q.Step(p.work);
-  auto raw = VerifyParameterExpressions(g, p, c, q.Remaining());
+  auto raw = VerifyParameterExpressions(g, p, c);
   if (auto* e = std::get_if<ParameterExpressionFailure>(&raw))
     throw e->kind == ParameterExpressionError::kResourceLimit
         ? TreeStructureError::kResourceLimit
@@ -550,8 +508,6 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
         ? TreeStructureError::kWorkLimit
         : TreeStructureError::kOwnership;
   const auto cost = std::get<ParameterExpressionCost>(raw);
-  q.Admit(cost.allocated_bytes, 1);
-  q.Step(cost.work);
   Need(s.Roots().size() == tree.parameters.size() &&
        s.Operations().size() == g.ops.size() &&
        s.Names().size() == g.ops.size() &&
@@ -562,47 +518,40 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
     if (const auto* text = std::get_if<std::u16string>(&expected)) {
       const auto* id = std::get_if<TextId>(&value);
       Need(id && id->value < tree.texts.size());
-      q.Step(tree.texts[id->value].size());
       return tree.texts[id->value] == *text;
     }
     return SameLiteral(value, std::get<TreeLiteral>(expected));
   };
   if (constants) for (const auto& buffer : s.BufferData()) {
-    q.Step();
     const auto [first, count] = buffer.properties;
     Need(first <= constants->properties.size() && count <= constants->properties.size() - first &&
         count == buffer.values.size());
     for (std::size_t i = 0; i < count; ++i) {
-      q.Step();
       const auto* literal = std::get_if<TreeLiteral>(&constants->properties[first + i].value);
       Need(literal && same_buffer_value(*literal, buffer.values[i]));
       if (!buffer.keys.empty()) {
         const auto key = constants->properties[first + i].key;
         Need(key.value < tree.names.size() && tree.names[key.value] == buffer.keys[i]);
-        q.Step(buffer.keys[i].size());
       }
     }
   }
   for (std::uint32_t i = 0; i < tree.parameters.size(); ++i) {
-    q.Step();
     Need(tree.parameters[i].initializer == s.Roots()[i] &&
          (!s.Roots()[i] || !tree.parameters[i].rest));
   }
   std::vector<std::optional<std::uint32_t>> formals;
   std::vector<ModuleEvaluation> modules;
   std::vector<std::pair<ModuleSymbol, SymbolId>> aliases;
-  q.Array(formals, g.values.size());
+  formals.resize(g.values.size());
   for (std::uint32_t i = 0; i < p.formals.size(); ++i) {
-    q.Step();
     if (p.formals[i].entry) formals[p.formals[i].entry->value] = i;
   }
   for (const auto& d : c.defaults) {
-    q.Step();
     if (d.merged) formals[d.merged->value] = d.parameter;
   }
   const auto buffer_for = [&](OpId op, AggregateKind kind) -> const ParameterBufferData& {
     const auto match = std::lower_bound(s.Buffers().begin(), s.Buffers().end(), op,
-        [&](const auto& row, OpId id) { q.Step(); return row.operation < id; });
+        [&](const auto& row, OpId id) { return row.operation < id; });
     Need(match != s.Buffers().end() && match->operation == op && match->buffer < s.BufferData().size());
     const auto& buffer = s.BufferData()[match->buffer];
     if (constants) {
@@ -622,17 +571,16 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
   std::vector<Task> tasks;
   Need(c.literal_definitions.size() <= SIZE_MAX - c.defaults.size() &&
        tree.expressions.size() <= (SIZE_MAX - c.defaults.size() - c.literal_definitions.size()) / 2);
-  Reserve(tasks, tree.expressions.size() * 2 + c.defaults.size() + c.literal_definitions.size(), q);
+  Reserve(tasks, tree.expressions.size() * 2 + c.defaults.size() + c.literal_definitions.size());
   std::vector<std::uint8_t> seen;
-  q.Array(seen, tree.expressions.size());
+  seen.resize(tree.expressions.size());
   std::vector<std::optional<ExprId>> observed;
-  q.Array(observed, g.ops.size());
+  observed.resize(g.ops.size());
   std::vector<OpId> order;
-  Reserve(order, c.events.size(), q);
+  Reserve(order, c.events.size());
   std::vector<std::optional<OpId>> guard;
-  q.Array(guard, g.ops.size());
+  guard.resize(g.ops.size());
   for (const auto& e : c.events) {
-    q.Step();
     const auto& op = g.ops[e.operation.value];
     if (std::holds_alternative<ValueGuard>(op.operation)) {
       const auto* v = std::get_if<ValueId>(&g.uses[op.first_use.value].operand);
@@ -644,12 +592,10 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
   }
   for (auto i = c.defaults.size(); i-- > 0;) {
     const auto& d = c.defaults[i];
-    q.Step();
     Need(s.Roots()[d.parameter]);
     tasks.push_back({d.fallback, *s.Roots()[d.parameter], d.parameter});
   }
   while (!tasks.empty()) {
-    q.Step();
     const auto task = tasks.back();
     tasks.pop_back();
     Need(task.expression.value < tree.expressions.size());
@@ -696,7 +642,6 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
     };
     const auto name = [&](NameId actual) {
       Need(s.Names()[opid.value] && actual.value < tree.names.size());
-      q.Step(tree.names[actual.value].size());
       Need(tree.names[actual.value] == *s.Names()[opid.value]);
     };
     if (std::holds_alternative<ValueCopy>(op.operation)) {
@@ -772,13 +717,11 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
       };
       Need(!buffer || buffer->keys.size() == prefix);
       for (std::size_t i = 0; i < prefix; ++i) {
-        q.Step();
         const auto& entry = property(i, op.origin);
         Need(entry.value.value < tree.expressions.size() && !seen[entry.value.value]);
         seen[entry.value.value] = 1;
         const auto& leaf = tree.expressions[entry.value.value];
         const auto* literal = std::get_if<TreeLiteral>(&leaf.expression);
-        q.Step(buffer->keys[i].size());
         Need(leaf.origin == node.origin && literal && same_buffer_value(*literal, buffer->values[i]) &&
             tree.names[entry.key->value] == buffer->keys[i]);
       }
@@ -788,14 +731,12 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
       order.push_back(opid);
       auto index = actual->properties.count;
       for (const auto& field : fields | std::views::reverse) {
-        q.Step();
         --index;
         const auto id = field.definition;
         const auto& definition = g.ops[id.value];
         const auto& entry = property(index, definition.origin);
         Need(!s.Fields().empty() && s.Fields()[id.value] == PropertyId{actual->properties.first + index} &&
             s.Names()[id.value] && tasks.capacity() - tasks.size() >= 2);
-        q.Step(tree.names[entry.key->value].size());
         Need(tree.names[entry.key->value] == *s.Names()[id.value]);
         if (constants) {
           Need(id.value < constants->operations.size());
@@ -833,7 +774,6 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
         return value->value;
       };
       for (std::uint32_t i = 0; i < prefix; ++i) {
-        q.Step();
         const auto value = element_value(tree.arguments[actual->elements.first + i], op.origin);
         const auto* literal = std::get_if<TreeLiteral>(&leaf(value, op.origin));
         Need(literal && same_buffer_value(*literal, buffer->values[i]));
@@ -842,7 +782,6 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
       order.push_back(opid);
       auto index = actual->elements.count;
       for (const auto& definition : definitions | std::views::reverse) {
-        q.Step();
         --index;
         const auto id = definition.definition;
         const auto step = IndexedArrayElement(g, id, {{}, index});
@@ -903,7 +842,6 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
   }
   std::size_t next = 0;
   for (const auto& e : c.events) {
-    q.Step();
     const auto& op = g.ops[e.operation.value];
     if (s.Operations()[e.operation.value] ||
         (!s.Fields().empty() && s.Fields()[e.operation.value])) {
@@ -912,7 +850,6 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
   }
   Need(next == order.size());
   for (std::size_t i = 0; i < c.events.size(); ++i) {
-    q.Step();
     const auto& e = c.events[i];
     const auto& placement = tree.signature[i];
     Need(placement.operation == e.operation &&
@@ -930,11 +867,10 @@ static void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBud
       Need(observed[e.operation.value] == s.Operations()[e.operation.value]);
   }
 }
-void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBudget& q) {
-  VerifyParameterExpressionTree(tree, q, nullptr);
+void VerifyParameterExpressionTree(const FunctionTree& tree) {
+  VerifyParameterExpressionTree(tree, nullptr);
 }
-void VerifyParameterExpressionTree(const FunctionTree& tree, TreeCheckBudget& q,
-                                   const ExpressionConstants& constants) {
-  VerifyParameterExpressionTree(tree, q, &constants);
+void VerifyParameterExpressionTree(const FunctionTree& tree, const ExpressionConstants& constants) {
+  VerifyParameterExpressionTree(tree, &constants);
 }
 }  // namespace abcd::source

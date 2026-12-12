@@ -53,7 +53,7 @@ struct Fixture {
     for (char c : v) bytes[at++] = c;
     bytes[at] = 0;
   }
-  auto Read(ConcurrentRequestBudget budget = {}) {
+  auto Read() {
     char path[] = "/tmp/abcd-concurrent-XXXXXX";
     int fd = mkstemp(path);
     Check(fd >= 0);
@@ -64,7 +64,7 @@ struct Fixture {
         std::holds_alternative<std::unique_ptr<abcd::corpus::AbcFile>>(opened));
     auto result = ReadConcurrentRequests(
         *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened), header,
-        index, method, record.offset, requests, budget);
+        index, method, record.offset, requests);
     unlink(path);
     return result;
   }
@@ -116,15 +116,5 @@ int main() {
     Fixture scale(n);
     auto proof = std::get<ConcurrentRequests>(scale.Read());
     Check(proof.entries.size() == n);
-    Check(proof.allocated_bytes == n * sizeof(ConcurrentRequest));
-    Check(std::holds_alternative<ConcurrentRequests>(
-        scale.Read({proof.allocated_bytes, proof.work})));
-    Check(std::get<ConcurrentRequestFailure>(
-              scale.Read({proof.allocated_bytes - 1, proof.work}))
-              .kind == ConcurrentRequestError::kResourceLimit);
-    Check(std::get<ConcurrentRequestFailure>(
-              scale.Read({proof.allocated_bytes, proof.work - 1}))
-              .kind == ConcurrentRequestError::kWorkLimit);
-    Check(proof.work < 1000ull * (n + 1));
   }
 }

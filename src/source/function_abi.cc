@@ -25,22 +25,21 @@ void Require(bool condition, Error error) { if (!condition) throw error; }
 class AbiBuilder {
  public:
   AbiBuilder(const analysis::ValueProgram& graph, const FunctionTree& tree,
-             const abc::FrameLayout& frame, analysis::SemanticBudget budget,
+             const abc::FrameLayout& frame,
              const EvaluationPlan* evaluation, const ForOfEvaluationInput* for_of,
              const RestAbiInput* rest, std::span<const analysis::OpId> lexical_receiver_checks)
-      : graph_(graph), tree_(tree), frame_(frame), initial_(budget), remaining_(budget),
+      : graph_(graph), tree_(tree), frame_(frame),
         evaluation_(evaluation), for_of_(for_of), rest_(rest),
         lexical_receiver_checks_(lexical_receiver_checks) {}
   ConstructedAbi Build(std::uint32_t length) {
     Require(graph_.revision == tree_.value_revision && graph_.cfg_revision == tree_.cfg_revision, Error::kRevision);
     if (evaluation_ && evaluation_->flow == EvaluationFlow::kPhased) {
-      const auto verified = VerifyPhasedEvaluationPlan(graph_, *evaluation_, remaining_,for_of_);
+      const auto verified = VerifyPhasedEvaluationPlan(graph_, *evaluation_,for_of_);
       if (const auto* error = std::get_if<EvaluationFailure>(&verified)) {
         if (*error == EvaluationError::kWorkLimit) throw Error::kWorkLimit;
         if (*error == EvaluationError::kResourceLimit) throw Error::kResourceLimit;
         throw Error::kEvaluation;
       }
-      Step(std::get<std::uint64_t>(verified));
     }
     if (evaluation_) {
       Require(evaluation_->revision == graph_.revision &&
@@ -50,15 +49,11 @@ class AbiBuilder {
           Error::kEvaluation);
     }
     if (tree_.class_scope) {
-      TreeCheckBudget q(remaining_);
-      VerifyClassInnerScope(tree_, q);
-      remaining_ = q.Remaining();
+      VerifyClassInnerScope(tree_);
     }
-    if (tree_.phased_defaults) { TreeCheckBudget q(remaining_); VerifyPhasedDefaultInput(graph_, tree_, q); remaining_ = q.Remaining(); }
+    if (tree_.phased_defaults) { VerifyPhasedDefaultInput(graph_, tree_); }
     if (tree_.parameter_expressions) {
-      TreeCheckBudget q(remaining_);
-      VerifyParameterExpressionTree(tree_, q);
-      remaining_ = q.Remaining();
+      VerifyParameterExpressionTree(tree_);
       if (tree_.parameter_expressions->Certificate().callable_entry)
         Entry(analysis::CallableEntry{});
     }
@@ -88,14 +83,13 @@ class AbiBuilder {
           (IsArrowCallable(tree_.callable) && tree_.self_form == SelfForm::kCreationBinding)) &&
           tree_.self->value < tree_.symbols.size() &&
           tree_.symbols[tree_.self->value].kind == BindingKind::kFunctionSelf, Error::kSyntax);
-    Array(result_.parameters, tree_.parameters.size());
-    Array(formals_, tree_.symbols.size());
+    result_.parameters.resize(tree_.parameters.size());
+    formals_.resize(tree_.symbols.size());
     result_.length = length;
     std::uint32_t source_length = frame_.parameters;
     bool has_defaults = false;
     bool has_rest = false;
     for (std::size_t i = 0; i < tree_.parameters.size(); ++i) {
-      Step();
       const auto& parameter = tree_.parameters[i];
       Require(parameter.symbol.value < formals_.size(), Error::kParameter);
       if (parameter.rest) {
@@ -135,7 +129,6 @@ class AbiBuilder {
     // SSA uses carry already-simplified entry identities. Do not count removed
     // MOVs as source ABI uses or use their register destinations as symbols.
     for (const auto& use : graph_.uses) {
-      Step();
       if (use.life != analysis::ValueLife::kLive || (evaluation_ && IsIdentityPhiInput(*evaluation_, use))) continue;
       if (evaluation_)
         if (const auto* owner = std::get_if<analysis::OpId>(&use.owner);
@@ -199,25 +192,23 @@ class AbiBuilder {
     // census therefore counts only body syntax.
     std::vector<std::uint8_t> signature;
     if (tree_.parameter_expressions) {
-      Array(signature, tree_.expressions.size());
+      signature.resize(tree_.expressions.size());
       std::vector<ExprId> pending;
       for (const auto& parameter : tree_.parameters) {
-        Step();
         if (!parameter.initializer) continue;
         Require(parameter.initializer->value < signature.size(), Error::kParameter);
-        Admit(1, sizeof(ExprId)); pending.push_back(*parameter.initializer);
+        pending.push_back(*parameter.initializer);
       }
       while (!pending.empty()) {
-        Step(); const auto id = pending.back(); pending.pop_back();
+        const auto id = pending.back(); pending.pop_back();
         Require(id.value < signature.size() && !signature[id.value], Error::kParameter);
         signature[id.value] = 1;
         VisitExpressionChildren(tree_, tree_.expressions[id.value].expression, [&](ExprId child) {
-          Admit(1, sizeof(ExprId)); pending.push_back(child);
+          pending.push_back(child);
         });
       }
     }
     for (std::size_t i = 0; i < tree_.expressions.size(); ++i) {
-      Step();
       const auto& expression = tree_.expressions[i];
       if (!signature.empty() && signature[i]) {
         const auto* symbol = std::get_if<SymbolExpr>(&expression.expression);
@@ -230,7 +221,6 @@ class AbiBuilder {
         const auto* origin = std::get_if<OriginalSite>(&tree_.origins[expression.origin.value]);
         Require(origin && origin->site.value < graph_.input.sites.size(), Error::kReceiver);
         const auto id = graph_.input.sites[origin->site.value];
-        Step(1 + std::bit_width(lexical_receiver_checks_.size()));
         Require(id && std::binary_search(lexical_receiver_checks_.begin(),
             lexical_receiver_checks_.end(), *id), Error::kReceiver);
         continue;  // An enclosing lexical binding does not read this frame.
@@ -238,7 +228,6 @@ class AbiBuilder {
       std::visit([&](const auto& value) { Expression(value); }, expression.expression);
     }
     for (const auto& capture : tree_.closure_captures) {
-      Step();
       if (invocation_rest) Require(capture != tree_.parameters.front().symbol, Error::kParameter);
     }
     std::uint64_t rest_reads = 0, forwarding_calls = 0;
@@ -253,7 +242,6 @@ class AbiBuilder {
               rest->first_argument + 1U == tree_.parameters.size() && op.use_count == 0, Error::kParameter);
           Increment(rest_reads);
         }
-      Step();
       if (op.life == analysis::ValueLife::kLive &&
           (std::holds_alternative<analysis::ValueFrameThis>(op.operation)||std::holds_alternative<analysis::ValueThisProperty>(op.operation))) {
         Require(tree_.callable == CallableKind::kFunction || tree_.callable == CallableKind::kAsyncFunction ||
@@ -270,7 +258,6 @@ class AbiBuilder {
       }
     }
     for (std::size_t i = 0; i < result_.parameters.size(); ++i) {
-      Step();
       const auto& parameter = result_.parameters[i];
       if (tree_.parameters[i].rest) {
         // The physical parameter entry is the first actual rest argument, not
@@ -285,7 +272,7 @@ class AbiBuilder {
           // proof may establish that they initialize private cells overwritten
           // before observation; source reference counts alone cannot do so.
           auto checked = ProveRestOwnership(graph_, rest_->body, frame_,
-              static_cast<std::uint16_t>(i), remaining_, nullptr,
+              static_cast<std::uint16_t>(i), nullptr,
               rest_->environments, rest_->guarded_reads,
               {tree_.strictness, evaluation_ && evaluation_->cells ? &evaluation_->cells->cells : nullptr});
           if (const auto* error = std::get_if<RestOwnershipError>(&checked)) {
@@ -294,7 +281,7 @@ class AbiBuilder {
             throw Error::kParameter;
           }
           const auto& proof = std::get<RestOwnership>(checked);
-          Admit(proof.allocated_bytes, 1); Step(proof.work);
+
         }
         if (invocation_rest)
           Require(rest_reads == 0 && forwarding_calls != 0 &&
@@ -320,21 +307,9 @@ class AbiBuilder {
         (result_.receiver.operands == 0 && result_.frame_receiver_reads == 0 &&
          result_.receiver.references == 0), Error::kReceiver);
     Require(tree_.invocation != InvocationForm::kArrowMethod || snapshot_, Error::kEntry);
-    return {std::move(result_), initial_.bytes - remaining_.bytes,
-            initial_.work - remaining_.work};
+    return {std::move(result_), 0, 0};
   }
  private:
-  void Step(std::uint64_t count = 1) {
-    Require(count <= remaining_.work, Error::kWorkLimit); remaining_.work -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= remaining_.bytes / width, Error::kResourceLimit);
-    remaining_.bytes -= count * width;
-  }
-  template <class T> void Array(std::vector<T>& values, std::size_t count) {
-    Admit(count, sizeof(T)); Step(count); values.resize(count);
-    Admit(values.capacity() - count, sizeof(T));
-  }
   static void Increment(std::uint64_t& count) {
     Require(count != std::numeric_limits<std::uint64_t>::max(), Error::kResourceLimit);
     ++count;
@@ -427,8 +402,7 @@ class AbiBuilder {
   const analysis::ValueProgram& graph_;
   const FunctionTree& tree_;
   const abc::FrameLayout& frame_;
-  analysis::SemanticBudget initial_;
-  analysis::SemanticBudget remaining_;
+
   const EvaluationPlan* evaluation_;
   const ForOfEvaluationInput* for_of_;
   const RestAbiInput* rest_;
@@ -441,11 +415,10 @@ class AbiBuilder {
 
 std::variant<ConstructedAbi, FunctionAbiError> BuildFunctionAbi(
     const analysis::ValueProgram& graph, const FunctionTree& tree,
-    const abc::FrameLayout& frame, std::uint32_t length,
-    analysis::SemanticBudget budget, const RestAbiInput* rest,
+    const abc::FrameLayout& frame, std::uint32_t length, const RestAbiInput* rest,
     const EvaluationPlan* verified_normal, std::span<const analysis::OpId> lexical_receiver_checks) {
   if (verified_normal && verified_normal->flow != EvaluationFlow::kNormal) return Error::kEvaluation;
-  try { return AbiBuilder(graph, tree, frame, budget, verified_normal, nullptr, rest, lexical_receiver_checks).Build(length);
+  try { return AbiBuilder(graph, tree, frame, verified_normal, nullptr, rest, lexical_receiver_checks).Build(length);
   } catch (TreeStructureError e) {
     return e == TreeStructureError::kWorkLimit       ? Error::kWorkLimit
            : e == TreeStructureError::kResourceLimit ? Error::kResourceLimit
@@ -460,11 +433,11 @@ std::variant<ConstructedAbi, FunctionAbiError> BuildFunctionAbi(
 }
 std::variant<ConstructedAbi, FunctionAbiError> BuildPhasedFunctionAbi(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, const FunctionTree& tree,
-    const abc::FrameLayout& frame, std::uint32_t length, analysis::SemanticBudget budget,
+    const abc::FrameLayout& frame, std::uint32_t length,
     const ForOfEvaluationInput* for_of, const RestAbiInput* rest,
     std::span<const analysis::OpId> lexical_receiver_checks) {
   if (evaluation.flow != EvaluationFlow::kPhased) return Error::kEvaluation;
-  try { return AbiBuilder(graph, tree, frame, budget, &evaluation, for_of, rest, lexical_receiver_checks).Build(length);
+  try { return AbiBuilder(graph, tree, frame, &evaluation, for_of, rest, lexical_receiver_checks).Build(length);
   } catch (TreeStructureError e) {
     return e == TreeStructureError::kWorkLimit       ? Error::kWorkLimit
            : e == TreeStructureError::kResourceLimit ? Error::kResourceLimit

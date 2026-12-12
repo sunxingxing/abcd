@@ -10,7 +10,6 @@ namespace abcd::source {
 // Reuse the exact same abstract SSA state analysis and validate all live
 // writes.
 std::variant<analysis::ModuleInitialization, ModuleGuardError>
-BuildWorkingModuleState(const analysis::ValueProgram&,
-                        analysis::SemanticBudget);
+BuildWorkingModuleState(const analysis::ValueProgram&);
 }  // namespace abcd::source
 #endif

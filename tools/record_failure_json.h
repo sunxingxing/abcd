@@ -28,16 +28,6 @@ void WriteRecordMethodSpans(std::ostream&, std::span<const source::MethodGenerat
                            std::optional<abc::EntityOffset> method = {});
 void WriteExportDiagnostic(const nlohmann::json& value);
 void ReportSlowMethod(abc::EntityOffset, std::chrono::milliseconds);
-// Process-level failures stop the export. They are decided out of band, not
-// from the record's error code, because stages fold unrelated errors into
-// kRead/kWrite (e.g. malformed name strings into kRead, invalid literals into
-// kWrite of an in-memory stream). process_fault is the caller's observation
-// of a sticky real allocation failure (tools/process_limit.h), a sticky input
-// read failure (corpus::AbcFile::ReadFailed) or an input change; with it every
-// outcome is fatal, including recovered success. Without it only an
-// allocation failure caught at the record entry (kAllocationFailure) is fatal;
-// every other typed failure, including budgets, is isolated to the record.
-// Output file I/O is checked by the caller where the files are written.
 [[nodiscard]] bool RecordFailureIsFatal(const source::RecordSourceResult& result,
                                         bool process_fault);
 }  // namespace abcd::tools

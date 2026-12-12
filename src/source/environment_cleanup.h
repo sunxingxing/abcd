@@ -119,8 +119,7 @@ class EnvironmentCleanup {
   EnvironmentCleanup(EnvironmentCleanup&&) noexcept = default;
   EnvironmentCleanup& operator=(EnvironmentCleanup&&) noexcept = default;
   static std::variant<EnvironmentCleanup, CleanupFailure> Build(
-      const abc::MethodBody&, abc::ProfileId, const abc::FrameLayout&,
-      analysis::SemanticBudget = {}, const CleanupCaptureContext* = nullptr);
+      const abc::MethodBody&, abc::ProfileId, const abc::FrameLayout&, const CleanupCaptureContext* = nullptr);
   std::span<const CleanupHandler> Handlers() const { return handlers_; }
   const analysis::ExceptionDispatch& Dispatch() const { return dispatch_; }
   bool Matches(abc::ProfileId profile, const abc::FrameLayout& frame) const {
@@ -147,7 +146,6 @@ class EnvironmentCleanup {
   std::span<const CapturedPrivateAccess> PrivateAccessesFor(abc::MethodPosition) const;
   std::span<const BufferedMemberOccurrence> BufferedMembersAt(abc::CodeOffset creation) const;
   std::size_t AllocatedBytes() const { return bytes_; }
-  std::uint64_t Work() const { return work_; }
  private:
   EnvironmentCleanup(abc::ProfileId profile, const abc::FrameLayout& frame)
       : profile_(profile), frame_(frame) {}
@@ -159,8 +157,8 @@ class EnvironmentCleanup {
   std::vector<analysis::InstructionId> moves_;
   std::vector<PrivateNamePreparation> private_names_;
   std::vector<PrivateClassDirectUse> direct_class_uses_;
-  std::uint64_t PrepareCapturedAccesses(const abc::MethodBody&, const analysis::ExceptionFlow&,
-      const analysis::EnvironmentFrames&, const CleanupCaptureContext&, analysis::SemanticBudget);
+  void PrepareCapturedAccesses(const abc::MethodBody&, const analysis::ExceptionFlow&,
+      const analysis::EnvironmentFrames&, const CleanupCaptureContext&);
   PrivateNameDirectEffects direct_effects_;
   std::optional<std::vector<PrivateSlotUse>> captured_writes_;
   std::vector<ResolvedCaptureRead> captured_reads_;
@@ -170,7 +168,6 @@ class EnvironmentCleanup {
   std::vector<CapturedPrivateAccess> private_accesses_;
   std::vector<BufferedMemberOccurrence> buffered_members_;
   std::size_t bytes_ = 0;
-  std::uint64_t work_ = 0;
 };
 }  // namespace abcd::source
 #endif

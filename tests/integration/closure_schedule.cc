@@ -101,7 +101,7 @@ std::uint64_t Run(abc::ProfileId profile, unsigned count, bool print) {
   // for its cumulative preparation charge; production defaults stay separate.
   constexpr std::size_t kFamilyPreparationBytes = 128 * 1024 * 1024;
   auto prepared = PreparedFamily::PrepareCreated(*file, header, index, lookup, roles, sites,
-      sites.Find({kParent}).first, identity, destination, {kFamilyPreparationBytes});
+      sites.Find({kParent}).first, identity, destination);
   if (!std::holds_alternative<PreparedFamily>(prepared)) test::Check(unlink(path) == 0);
   test::Check(std::holds_alternative<PreparedFamily>(prepared));
   const auto& family = std::get<PreparedFamily>(prepared);
@@ -112,7 +112,7 @@ std::uint64_t Run(abc::ProfileId profile, unsigned count, bool print) {
         *file, header, index, lookup, roles, sites, sites.Find({kParent}).first, identity))};
     for (const auto fault : {BindingFault::kOrder, BindingFault::kDuplicate, BindingFault::kSelfOwner}) {
       auto inputs = std::get<FileFamily>(ReadFunctionFamily(*file, header, index, lookup, roles, sites,
-          owner.Position(), identity, {}, nullptr, &owner));
+          owner.Position(), identity, nullptr, &owner));
       auto& member = inputs.members[0]; auto& bindings = member.children;
       test::Check(bindings.size() == 3);
       switch (fault) {
@@ -125,7 +125,7 @@ std::uint64_t Run(abc::ProfileId profile, unsigned count, bool print) {
       const auto& graph = member.function.Graph();
       const auto demands = member.function.Cells() ? std::span<const CellDemand>(member.function.Cells()->demands) :
           std::span<const CellDemand>{};
-      const auto evaluation = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, bindings, {}, demands, {},
+      const auto evaluation = BuildEvaluationPlan(graph, IncomingCells::kReject, bindings, {}, demands, {},
           analysis::ClosureWrites::kLanguage);
       if (fault != BindingFault::kSelfOwner) {
         test::Check(std::holds_alternative<EvaluationFailure>(evaluation)); continue;
@@ -144,7 +144,7 @@ std::uint64_t Run(abc::ProfileId profile, unsigned count, bool print) {
   test::Check(std::holds_alternative<PrintedFamilyDraft>(family.PrintDraft(destination, output)));
   if (print) std::cout << output.str();
   test::Check(unlink(path) == 0);
-  return family.Work();
+  return output.str().size();
 }
 }  // namespace
 int main(int argc, char** argv) {

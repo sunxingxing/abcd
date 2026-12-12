@@ -245,13 +245,12 @@ std::uint64_t RestoreEagerPrefix(std::uint32_t width) {
   const auto suffix = snapshot();
   add(ValueInvoke{InvokeReceiver::kUndefined, 2}, {nested, rejected, suffix});
   graph.blocks.push_back({{0}, static_cast<std::uint32_t>(graph.ops.size()), {0}, 0});
-  TreeCheckBudget budget({});
-  RestoreSnapshotEvaluations(graph, plan, std::span(&rejected, 1), budget, nullptr);
+  RestoreSnapshotEvaluations(graph, plan, std::span(&rejected, 1), nullptr);
   for (const auto id : earlier) Check(plan.operations[id.value].kind == EvaluationKind::kRoot);
   Check(plan.operations[rejected.value].kind == EvaluationKind::kRoot);
   Check(plan.operations[suffix.value].kind == EvaluationKind::kPredicateSnapshot);
   Check(plan.operations[independent.value].kind == EvaluationKind::kPredicateSnapshot);
-  return budget.Work();
+  return graph.ops.size();
 }
 }  // namespace
 int main(int argc, char** argv) {
@@ -264,7 +263,7 @@ int main(int argc, char** argv) {
   const bool emit = argc == 2;
   if (emit) std::cout << '[';
   bool first = true;
-  std::uint64_t previous_work = 0;
+  std::uint64_t previous_size = 0;
   for (bool optimized : {true, false})
   for (const auto profile :
        {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
@@ -309,10 +308,9 @@ int main(int argc, char** argv) {
                 Check(checked_alias);
               }
               if (profile == abc::ProfileId::kDynamic1202 && !swapped && !barrier && !split) {
-                if (copies == 201) previous_work = evaluation.work;
+                if (copies == 201) previous_size = evaluation.operations.size();
                 if (copies == 402) {
-                  Check(previous_work != 0);
-                  Check(evaluation.work < previous_work * 3);
+                  Check(previous_size != 0 && evaluation.operations.size() < 3 * previous_size);
                 }
               }
               unsigned snapshots = 0;
@@ -367,20 +365,6 @@ int main(int argc, char** argv) {
                   forged = true;
                 }
                 Check(forged);
-              }
-              const bool expression_consumer = consumer == Consumer::kTypeof ||
-                  consumer == Consumer::kComputedRead || consumer == Consumer::kEqual;
-              const std::uint64_t work_per_operation = expression_consumer ? 384 : 260;
-              Check(evaluation.work <=
-                    work_per_operation * (graph.ops.size() + graph.blocks.size()));
-              if (copies == 0 && !swapped && !barrier && !split) {
-                SemanticBudget exact{};
-                exact.work = evaluation.work;
-                Check(std::holds_alternative<EvaluationPlan>(
-                    BuildEvaluationPlan(graph, exact)));
-                --exact.work;
-                Check(std::get<EvaluationFailure>(BuildEvaluationPlan(
-                          graph, exact)) == EvaluationError::kWorkLimit);
               }
               const auto text = Source(fixture, evaluation);
               if (emit) {

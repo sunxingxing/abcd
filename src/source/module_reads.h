@@ -51,8 +51,6 @@ struct ModuleReads {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
   std::vector<ModuleReadBinding> bindings; // Sorted by operation, not by name.
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class ModuleReadError : std::uint8_t {
   kMissingModule, kSlot, kRequest, kResourceLimit, kWorkLimit, kContract, kRequestPhases, kBinding, kModuleKind
@@ -68,7 +66,6 @@ struct ModuleReadFailure {
 // equal nonadjacent names do not. Supplied module/graph storage is caller-owned.
 [[nodiscard]] std::variant<ModuleReads, ModuleReadFailure> ResolveModuleReads(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::ModuleInfo* module, const analysis::ValueProgram& graph,
-    analysis::SemanticBudget budget = {}, SourceContract contract = kSourceContract);
+    const abc::ModuleInfo* module, const analysis::ValueProgram& graph, SourceContract contract = kSourceContract);
 }  // namespace abcd::source
 #endif

@@ -1,12 +1,12 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "close_entries.h"
 
 #include "close_guard_edges.h"
 #include "loop_forest.h"
 #include "protocol_performance.h"
-#include "../analysis/idf_scratch.h"
 #include "../analysis/exception_dominance.h"
 #include "../analysis/completion_relation_inputs.h"
 #include "../analysis/value_edits.h"
@@ -22,19 +22,15 @@
 namespace abcd::source {
 namespace {
 using namespace analysis;
-struct Quota {
-  detail::IdfScratch memory;
-  std::uint64_t left, initial;
-  explicit Quota(SemanticBudget b) : memory(b.bytes),left(b.work),initial(b.work) {}
-  void Step(std::uint64_t n=1) { if(n>left) throw CloseEntryFailure{CloseEntryError::kWorkLimit};left-=n; }
+struct Checks {
+  std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
   void Require(bool ok,CloseEntryError kind=CloseEntryError::kCorrespondence,
       std::optional<ExceptionNodeId> node={}) {
     if(!ok) throw CloseEntryFailure{kind,{}, {},node};
   }
-  SemanticBudget Remaining() const { return {memory.Available(),left}; }
   template<class T> void Reserve(std::vector<T>& v,std::size_t n) {
-    Require(n<=UINT32_MAX && n<=memory.Available()/sizeof(T),CloseEntryError::kResourceLimit);
-    memory.Retain(n*sizeof(T));v.reserve(n);memory.Retain((v.capacity()-n)*sizeof(T));
+    Require(n<=UINT32_MAX,CloseEntryError::kResourceLimit);
+    v.reserve(n);
   }
 };
 // The storage carried by a predicate's pure value dependencies is separate
@@ -101,8 +97,8 @@ class Derivation {
  public:
   Derivation(const abc::MethodBody& body,abc::ProfileId profile,const ValueProgram& graph,
       const PhasedControlInput& input,const ExceptionPlan& regions,const IteratorKeys& keys,
-      const IteratorProtocolScan& scan,SemanticBudget budget,bool verify,CompletionReplay replay)
-      : body_(body),profile_(profile),g_(graph),in_(input),regions_(regions),keys_(keys),scan_(scan),q_(budget),
+      const IteratorProtocolScan& scan,bool verify,CompletionReplay replay)
+      : body_(body),profile_(profile),g_(graph),in_(input),regions_(regions),keys_(keys),scan_(scan),
         before_(&q_.memory),commit_(&q_.memory),catch_(&q_.memory),copy_(&q_.memory),deps_(&q_.memory),
         ready_(&q_.memory),normal_(&q_.memory),original_(&q_.memory),guards_(&q_.memory),
         protocol_loop_(&q_.memory),protocol_advance_(&q_.memory),advance_await_(&q_.memory),awaits_(&q_.memory),pred_offsets_(&q_.memory),preds_(&q_.memory),
@@ -113,45 +109,37 @@ class Derivation {
         continuation_arrivals_(&q_.memory),exit_witnesses_(&q_.memory),exit_witness_ranges_(&q_.memory),
         writes_(&q_.memory),read_offsets_(&q_.memory),phi_offsets_(&q_.memory),phi_values_(&q_.memory),
         mixed_advances_(&q_.memory),verify_(verify),replay_(replay) {
-    // Dense loop/entry contexts are a resource refusal, not quadratic admitted
-    // work. This grant includes delegated analyses and all sparse graph walks.
-    constexpr std::uint64_t kWorkPerInput=4096;
     const auto count=std::uint64_t(in_.flow.nodes.size())+g_.uses.size()+g_.values.size()+scan.regions.size()+in_.frame.registers+1;
     q_.Require(count<=UINT32_MAX,CloseEntryError::kResourceLimit);
-    q_.left=q_.initial=std::min(q_.left,kWorkPerInput*count*(1+std::bit_width(count)));
-    const auto checked=VerifyIteratorCandidates(g_,in_,regions_,keys,scan_,q_.Remaining());
+    const auto checked=VerifyIteratorCandidates(g_,in_,regions_,keys,scan_);
     if(const auto* e=std::get_if<IteratorScanFailure>(&checked))
       q_.Require(false,e->kind==IteratorScanError::kResourceLimit?CloseEntryError::kResourceLimit:
           e->kind==IteratorScanError::kWorkLimit?CloseEntryError::kWorkLimit:CloseEntryError::kInput);
-    q_.Step(std::get<std::uint64_t>(checked));
-    // Candidate verification's grant is exclusive. Its temporary peak is
-    // conservatively observed; it is gone before allocating these indexes.
-    q_.memory.Observe(q_.memory.Available());
     q_.Require(g_.values.size()==in_.ssa.Values().size() &&
         g_.ops.size()==in_.flow.instructions.size(),CloseEntryError::kInput);
-    auto identity=AnalyzeValueIdentities(g_,q_.Remaining());
+    auto identity=AnalyzeValueIdentities(g_);
     if(const auto* e=std::get_if<ValueSimplifyError>(&identity))
       q_.Require(false,*e==ValueSimplifyError::kResourceLimit?CloseEntryError::kResourceLimit:
           *e==ValueSimplifyError::kWorkLimit?CloseEntryError::kWorkLimit:CloseEntryError::kInput);
     identities_=std::get<ValueIdentities>(std::move(identity));
-    q_.memory.Observe(identities_.allocated_bytes);q_.memory.Retain(identities_.allocated_bytes);q_.Step(identities_.work);
+
     Index();Dominance();Loops();Dependencies();BranchAliases();
     if(!verify_)Guards();else guards_.resize(in_.flow.nodes.size());
   }
   CloseEntries Run(bool reverse = false, const CloseEntries* known_relations = nullptr) {
     if (std::ranges::any_of(scan_.candidates, [&](const auto& candidate) {
-          q_.Step(); return UsesAsyncIterator(candidate.id);
+          return UsesAsyncIterator(candidate.id);
         })) IndexAwaitConsumers();
     ProtocolLoops();StateIndex();
     CloseEntries out;q_.Reserve(out.closes,scan_.regions.size());
     q_.Reserve(out.iterations,scan_.candidates.size());
     for(const auto& protocol:scan_.candidates) {
-      q_.Step();q_.Require(protocol.id.value==out.iterations.size());
+      q_.Require(protocol.id.value==out.iterations.size());
       out.iterations.push_back(Iteration(protocol.id));
     }
     for(std::size_t at=0;at<scan_.regions.size();++at) {
       const auto& region=scan_.regions[reverse?scan_.regions.size()-1-at:at];
-      q_.Step();if(region.role!=IteratorRegionRole::kReturnProtection)continue;
+      if(region.role!=IteratorRegionRole::kReturnProtection)continue;
       current_protocol_=region.protocol;current_read_=region.read.operation;
       const DerivedClose* known = nullptr;
       if (known_relations) {
@@ -164,9 +152,9 @@ class Derivation {
     VerifyUnclosedIterations(out);
     VerifyArkClosedState();
     if(reverse)std::reverse(out.closes.begin(),out.closes.end());
-    q_.Reserve(out.mixed_advances,mixed_advances_.size());q_.Step(mixed_advances_.size());
+    q_.Reserve(out.mixed_advances,mixed_advances_.size());
     out.mixed_advances.assign(mixed_advances_.begin(),mixed_advances_.end());
-    out.peak_bytes=q_.memory.Peak();out.work=q_.initial-q_.left;return out;
+    return out;
   }
   std::optional<IteratorProtocolId> current_protocol_;
   std::optional<OpId> current_read_;
@@ -200,7 +188,7 @@ class Derivation {
     else if(const auto* reg=std::get_if<abc::RegisterId>(&scalar))slot=*reg;
     if(!slot)return {};
     for(const auto& r:Reads(n)) {
-      q_.Step();const auto& s=in_.ssa.Values()[r.value.value].slot;
+      const auto& s=in_.ssa.Values()[r.value.value].slot;
       if(s.index()==slot->index() && (s.index()==0 || std::get<abc::RegisterId>(s)==std::get<abc::RegisterId>(*slot)))return r.value;
     }
     q_.Require(false,CloseEntryError::kPayload,n);return {};
@@ -214,53 +202,48 @@ class Derivation {
     before_.resize(f.instructions.size());commit_.resize(f.instructions.size());catch_.resize(f.instructions.size());
     pred_offsets_.resize(f.nodes.size()+1);
     for(std::uint32_t n=0;n<f.nodes.size();++n) {
-      q_.Step();const auto& v=f.nodes[n];q_.Require(v.instruction.value<f.instructions.size());
+      const auto& v=f.nodes[n];q_.Require(v.instruction.value<f.instructions.size());
       auto& slot=v.phase==ExceptionPhase::kBefore?before_[v.instruction.value]:
         v.phase==ExceptionPhase::kCommit?commit_[v.instruction.value]:catch_[v.instruction.value];
       q_.Require(!slot);slot=ExceptionNodeId{n};
-      for(std::uint8_t e=0;e<v.successor_count;++e) {q_.Step();q_.Require(v.successors[e].target.value<f.nodes.size());++pred_offsets_[v.successors[e].target.value+1];}
+      for(std::uint8_t e=0;e<v.successor_count;++e) {q_.Require(v.successors[e].target.value<f.nodes.size());++pred_offsets_[v.successors[e].target.value+1];}
     }
-    for(std::size_t n=1;n<pred_offsets_.size();++n){q_.Step();pred_offsets_[n]+=pred_offsets_[n-1];}
+    for(std::size_t n=1;n<pred_offsets_.size();++n){pred_offsets_[n]+=pred_offsets_[n-1];}
     preds_.resize(pred_offsets_.back());
-    stamps_.resize(f.nodes.size());header_loop_.resize(f.nodes.size());boundaries_.resize(f.nodes.size());q_.Step(f.nodes.size()*3);
+    stamps_.resize(f.nodes.size());header_loop_.resize(f.nodes.size());boundaries_.resize(f.nodes.size());
     // Raw SSA queries otherwise perform a binary search. Index them once so
     // sparse verification/region walks cannot hide another log factor.
     writes_.resize(f.nodes.size());read_offsets_.resize(f.nodes.size()+1);
-    phi_offsets_.resize(in_.ssa.Values().size()+1);q_.Step(f.nodes.size()*2+in_.ssa.Values().size());
+    phi_offsets_.resize(in_.ssa.Values().size()+1);
     for(std::uint32_t v=0;v<in_.ssa.Values().size();++v) {
-      q_.Step();if(const auto* origin=std::get_if<InstructionValue>(&in_.ssa.Values()[v].origin)) {
+      if(const auto* origin=std::get_if<InstructionValue>(&in_.ssa.Values()[v].origin)) {
         q_.Require(origin->instruction.value<f.nodes.size() && !writes_[origin->instruction.value]);
         writes_[origin->instruction.value]=SsaValueId{v};
       }
     }
-    for(const auto& r:in_.ssa.AllReads()){q_.Step();q_.Require(r.instruction.value<f.nodes.size());++read_offsets_[r.instruction.value+1];}
-    for(std::size_t n=1;n<read_offsets_.size();++n){q_.Step();read_offsets_[n]+=read_offsets_[n-1];}
-    for(const auto& arm:in_.ssa.AllInputs()){q_.Step();q_.Require(arm.phi.value<in_.ssa.Values().size());++phi_offsets_[arm.phi.value+1];}
-    for(std::size_t v=1;v<phi_offsets_.size();++v){q_.Step();phi_offsets_[v]+=phi_offsets_[v-1];}
+    for(const auto& r:in_.ssa.AllReads()){q_.Require(r.instruction.value<f.nodes.size());++read_offsets_[r.instruction.value+1];}
+    for(std::size_t n=1;n<read_offsets_.size();++n){read_offsets_[n]+=read_offsets_[n-1];}
+    for(const auto& arm:in_.ssa.AllInputs()){q_.Require(arm.phi.value<in_.ssa.Values().size());++phi_offsets_[arm.phi.value+1];}
+    for(std::size_t v=1;v<phi_offsets_.size();++v){phi_offsets_[v]+=phi_offsets_[v-1];}
     phi_values_.resize(phi_offsets_.back());std::pmr::vector<std::uint32_t> phi_cursor(phi_offsets_,&q_.memory);
-    for(const auto& arm:in_.ssa.AllInputs()){q_.Step();phi_values_[phi_cursor[arm.phi.value]++]=arm.value;}
+    for(const auto& arm:in_.ssa.AllInputs()){phi_values_[phi_cursor[arm.phi.value]++]=arm.value;}
     std::pmr::vector<std::uint32_t> cursor(pred_offsets_,&q_.memory);
     for(std::uint32_t n=0;n<f.nodes.size();++n)for(std::uint8_t e=0;e<f.nodes[n].successor_count;++e) {
-      q_.Step();preds_[cursor[f.nodes[n].successors[e].target.value]++]={{n},e};
+      preds_[cursor[f.nodes[n].successors[e].target.value]++]={{n},e};
     }
   }
   void Dominance() {
-    auto result = detail::BuildExceptionDominatorsWithIncoming(in_.flow, pred_offsets_, preds_,
-        {q_.Remaining().bytes, q_.left});
+    auto result = detail::BuildExceptionDominatorsWithIncoming(in_.flow, pred_offsets_, preds_);
     if(const auto* e=std::get_if<DominatorError>(&result))
       q_.Require(false,*e==DominatorError::kResourceLimit?CloseEntryError::kResourceLimit:
           *e==DominatorError::kWorkLimit?CloseEntryError::kWorkLimit:CloseEntryError::kInput);
     dom_=std::get<DominatorTree>(std::move(result));
-    q_.memory.Observe(dom_.work.allocated_bytes);q_.memory.Retain(dom_.work.allocated_bytes);
-    q_.Step(dom_.work.steps+dom_.work.edge_visits+dom_.work.eval_steps);
-    auto indexed=BuildExceptionEdgeDominance(in_.flow,dom_,{},{q_.Remaining().bytes,q_.left});
+
+    auto indexed=BuildExceptionEdgeDominance(in_.flow,dom_,{});
     if(const auto* e=std::get_if<DominatorError>(&indexed))
       q_.Require(false,*e==DominatorError::kResourceLimit?CloseEntryError::kResourceLimit:
           *e==DominatorError::kWorkLimit?CloseEntryError::kWorkLimit:CloseEntryError::kInput);
     edge_dom_=std::get<EdgeDominance>(std::move(indexed));
-    q_.memory.Observe(edge_dom_.allocated_bytes);
-    q_.memory.Retain(edge_dom_.entry_edges.capacity()*sizeof(edge_dom_.entry_edges[0]));
-    q_.Step(edge_dom_.work);
   }
   void Loops() {
     // Normal control and exception entry are distinct. Catch roots have their
@@ -270,13 +253,13 @@ class Derivation {
     std::pmr::vector<bool> live(in_.flow.nodes.size(),false,&q_.memory);
     roots.push_back({0});
     for(std::uint32_t n=0;n<in_.flow.nodes.size();++n) {
-      q_.Step();if(in_.flow.nodes[n].phase==ExceptionPhase::kCatch && dom_.nodes[n].begin)roots.push_back({n});
+      if(in_.flow.nodes[n].phase==ExceptionPhase::kCatch && dom_.nodes[n].begin)roots.push_back({n});
     }
     for(auto root:roots){if(!live[root.value]){live[root.value]=true;queue.push_back(root);}}
     for(std::size_t i=0;i<queue.size();++i) {
-      q_.Step();const auto& n=Node(queue[i]);
+      const auto& n=Node(queue[i]);
       for(std::uint8_t e=0;e<n.successor_count;++e) {
-        q_.Step();const auto& a=n.successors[e];if(a.kind==ExceptionArcKind::kException)continue;
+        const auto& a=n.successors[e];if(a.kind==ExceptionArcKind::kException)continue;
         if(!live[a.target.value]){live[a.target.value]=true;queue.push_back(a.target);}
       }
     }
@@ -287,49 +270,49 @@ class Derivation {
     // handlers that only exit never reach a latch and stay outside loops.
     std::pmr::vector<bool> raised(in_.flow.nodes.size(),false,&q_.memory);
     for(std::uint32_t n=0;n<live.size();++n) {
-      q_.Step();if(!live[n])continue;const auto& node=Node({n});
+      if(!live[n])continue;const auto& node=Node({n});
       for(std::uint8_t e=0;e<node.successor_count;++e) {
-        q_.Step();const auto& a=node.successors[e];
+        const auto& a=node.successors[e];
         if(a.kind==ExceptionArcKind::kException && live[a.target.value] && Node(a.target).phase==ExceptionPhase::kCatch)raised[a.target.value]=true;
       }
     }
     normal_.resize(in_.flow.nodes.size());
-    for(std::uint32_t n=0;n<live.size();++n) {q_.Step();if(live[n]){normal_[n]=ControlNodeId{static_cast<std::uint32_t>(original_.size())};original_.push_back({n});}}
+    for(std::uint32_t n=0;n<live.size();++n) {if(live[n]){normal_[n]=ControlNodeId{static_cast<std::uint32_t>(original_.size())};original_.push_back({n});}}
     std::pmr::vector<ControlVertex> nodes(&q_.memory);std::pmr::vector<ControlLink> arcs(&q_.memory);
     std::pmr::vector<ControlNodeId> entries(&q_.memory);
     for(auto root:roots)if(root.value==0 || !raised[root.value])entries.push_back(*normal_[root.value]);
     for(std::uint32_t n=0;n<original_.size();++n) {
-      q_.Step();const auto& raw=Node(original_[n]);ControlVertex v{{static_cast<std::uint32_t>(arcs.size())},0};
+      const auto& raw=Node(original_[n]);ControlVertex v{{static_cast<std::uint32_t>(arcs.size())},0};
       for(std::uint8_t e=0;e<raw.successor_count;++e) {
-        q_.Step();const auto& a=raw.successors[e];
+        const auto& a=raw.successors[e];
         if(a.kind==ExceptionArcKind::kException && !(normal_[a.target.value] && Node(a.target).phase==ExceptionPhase::kCatch))continue;
         q_.Require(normal_[a.target.value].has_value());
         arcs.push_back({{n},*normal_[a.target.value],a.kind==ExceptionArcKind::kTaken?FlowEdgeKind::kTaken:FlowEdgeKind::kFallthrough,v.arc_count++});
       }
       if(!v.arc_count)v.termination=ControlTermination::kAbrupt;nodes.push_back(v);
     }
-    auto built=BuildLoopForest(ControlGraphView{ControlProjection{g_.revision,g_.cfg_revision,nodes,arcs}},entries,q_.Remaining());
+    auto built=BuildLoopForest(ControlGraphView{ControlProjection{g_.revision,g_.cfg_revision,nodes,arcs}},entries);
     if(const auto* e=std::get_if<LoopError>(&built))q_.Require(false,*e==LoopError::kResourceLimit?CloseEntryError::kResourceLimit:
         *e==LoopError::kWorkLimit?CloseEntryError::kWorkLimit:CloseEntryError::kLoop);
-    loops_=std::get<LoopForest>(std::move(built));q_.memory.Observe(loops_.allocated_bytes);q_.memory.Retain(loops_.allocated_bytes);q_.Step(loops_.work);
+    loops_=std::get<LoopForest>(std::move(built));
     // Parent-linked intervals answer containment/outer-continue queries in
     // constant time, including deeply nested loops; no per-entry parent walk.
     const auto count=loops_.loops.size();loop_begin_.resize(count);loop_end_.resize(count);
     std::pmr::vector<std::uint32_t> child_offsets(count+2,0,&q_.memory);
     for(std::uint32_t l=0;l<count;++l) {
-      q_.Step();const auto parent=loops_.loops[l].parent;
+      const auto parent=loops_.loops[l].parent;
       ++child_offsets[(parent?parent->value:count)+1];
       header_loop_[original_[loops_.loops[l].header.value].value]=LoopId{l};
     }
-    for(std::size_t l=1;l<child_offsets.size();++l){q_.Step();child_offsets[l]+=child_offsets[l-1];}
+    for(std::size_t l=1;l<child_offsets.size();++l){child_offsets[l]+=child_offsets[l-1];}
     std::pmr::vector<LoopId> children(count,{},&q_.memory);
     std::pmr::vector<std::uint32_t> position(child_offsets,&q_.memory);
-    for(std::uint32_t l=0;l<count;++l){q_.Step();const auto p=loops_.loops[l].parent;children[position[p?p->value:count]++]={l};}
+    for(std::uint32_t l=0;l<count;++l){const auto p=loops_.loops[l].parent;children[position[p?p->value:count]++]={l};}
     struct Visit{LoopId loop;bool leave;};std::pmr::vector<Visit> stack(&q_.memory);
     for(auto l=child_offsets[count];l<child_offsets[count+1];++l)stack.push_back({children[l],false});
     std::uint32_t stamp=0;
     while(!stack.empty()) {
-      q_.Step();const auto v=stack.back();stack.pop_back();
+      const auto v=stack.back();stack.pop_back();
       if(v.leave){loop_end_[v.loop.value]=stamp;continue;}
       loop_begin_[v.loop.value]=stamp++;stack.push_back({v.loop,true});
       for(auto i=child_offsets[v.loop.value];i<child_offsets[v.loop.value+1];++i)stack.push_back({children[i],false});
@@ -341,7 +324,7 @@ class Derivation {
     for(std::uint32_t v=0;v<count;++v) {
       stack.push_back({{v},false});
       while(!stack.empty()) {
-        q_.Step();const auto visit=stack.back();stack.pop_back();const auto id=visit.id.value;
+        const auto visit=stack.back();stack.pop_back();const auto id=visit.id.value;
         if(ready_[id]==2)continue;
         const auto& value=in_.ssa.Values()[id];
         const auto* def=std::get_if<InstructionValue>(&value.origin);
@@ -409,7 +392,7 @@ class Derivation {
     std::pmr::vector<Guard> active(&q_.memory);std::pmr::vector<bool> pushed(in_.flow.nodes.size(),false,&q_.memory);
     std::pmr::vector<Visit> visits(&q_.memory);visits.push_back({{0},false});guards_.resize(in_.flow.nodes.size());
     while(!visits.empty()) {
-      q_.Step();const auto [id,leave]=visits.back();visits.pop_back();const auto& n=Node(id);
+      const auto [id,leave]=visits.back();visits.pop_back();const auto& n=Node(id);
       if(leave) {
         if(pushed[id.value])active.pop_back();
         while(changes.size()>restore[id.value]){const auto change=changes.back();changes.pop_back();branches[change.slot.value]=change.before;}continue;
@@ -419,7 +402,7 @@ class Derivation {
       if(n.phase==ExceptionPhase::kCommit) {
         if(const auto* b=std::get_if<BranchOperation>(&Instruction(id).operation)) {
           const auto value=Read(*before_[n.instruction.value],b->predicate.input);
-          if(value)for(const auto slot:Aliases(id)){q_.Step();changes.push_back({slot,branches[slot.value]});branches[slot.value]=id;}
+          if(value)for(const auto slot:Aliases(id)){changes.push_back({slot,branches[slot.value]});branches[slot.value]=id;}
         }
         if(const auto value=Write(id)) {
           const auto* slot=std::get_if<abc::RegisterId>(&in_.ssa.Values()[value->value].slot);
@@ -453,24 +436,24 @@ class Derivation {
   }
   bool Aliased(ExceptionNodeId branch,abc::RegisterId slot) {
     const auto values=Aliases(branch);
-    return std::binary_search(values.begin(),values.end(),slot,[&](auto a,auto b){q_.Step();return a<b;});
+    return std::binary_search(values.begin(),values.end(),slot,[&](auto a,auto b){return a<b;});
   }
   void BranchAliases() {
-    branch_aliases_.resize(in_.flow.nodes.size());q_.Step(in_.flow.nodes.size());
-    std::pmr::vector<std::uint32_t> marks(in_.frame.registers,0,&q_.memory);q_.Step(in_.frame.registers);
+    branch_aliases_.resize(in_.flow.nodes.size());
+    std::pmr::vector<std::uint32_t> marks(in_.frame.registers,0,&q_.memory);
     std::uint32_t generation=0;
     for(std::uint32_t n=0;n<in_.flow.nodes.size();++n) {
-      q_.Step();if(Node({n}).phase!=ExceptionPhase::kCommit)continue;
+      if(Node({n}).phase!=ExceptionPhase::kCommit)continue;
       const auto* b=std::get_if<BranchOperation>(&Instruction({n}).operation);if(!b)continue;
       auto value=Read(*before_[Node({n}).instruction.value],b->predicate.input);if(!value)continue;
       q_.Require(++generation!=0,CloseEntryError::kResourceLimit);
       const auto start=alias_slots_.size();
       while(value) {
-        q_.Step();const auto* slot=std::get_if<abc::RegisterId>(&in_.ssa.Values()[value->value].slot);
+        const auto* slot=std::get_if<abc::RegisterId>(&in_.ssa.Values()[value->value].slot);
         if(slot && marks[slot->value]!=generation){marks[slot->value]=generation;alias_slots_.push_back(*slot);}
         value=copy_[value->value];
       }
-      std::sort(alias_slots_.begin()+start,alias_slots_.end(),[&](auto a,auto b){q_.Step();return a<b;});
+      std::sort(alias_slots_.begin()+start,alias_slots_.end(),[&](auto a,auto b){return a<b;});
       q_.Require(alias_slots_.size()<=UINT32_MAX,CloseEntryError::kResourceLimit);
       branch_aliases_[n]={static_cast<std::uint32_t>(start),static_cast<std::uint32_t>(alias_slots_.size()-start)};
     }
@@ -481,18 +464,17 @@ class Derivation {
   }
   void IndexAwaitConsumers() {
     for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
-      q_.Step();
       const auto& op = g_.ops[i];
       if (op.life != ValueLife::kLive || !std::holds_alternative<ValueAwait>(op.operation)) continue;
       for (std::uint32_t n = 0; n < op.use_count; ++n) {
-        q_.Step(); const auto& use = g_.uses[op.first_use.value + n];
+        const auto& use = g_.uses[op.first_use.value + n];
         if (use.role == OperandRole::kInput)
           if (const auto* value = std::get_if<ValueId>(&use.operand))
             awaits_.push_back({{Canonical({value->value}).value}, {i}});
       }
     }
     std::sort(awaits_.begin(), awaits_.end(), [&](const auto& a, const auto& b) {
-      q_.Step(); return a.input < b.input;
+      return a.input < b.input;
     });
   }
   ExceptionNodeId AwaitForCall(OpId call) {
@@ -502,7 +484,7 @@ class Derivation {
     q_.Require(invocation.result && commit, CloseEntryError::kAcquisition, before);
     const ValueId value{Canonical({invocation.result->value}).value};
     const auto found = std::lower_bound(awaits_.begin(), awaits_.end(), value,
-        [&](const AwaitConsumer& use, ValueId id) { q_.Step(); return use.input < id; });
+        [&](const AwaitConsumer& use, ValueId id) { return use.input < id; });
     q_.Require(found != awaits_.end() && found->input == value &&
         (std::next(found) == awaits_.end() || std::next(found)->input != value),
         CloseEntryError::kAcquisition, before);
@@ -513,7 +495,7 @@ class Derivation {
   void ProtocolLoops() {
     protocol_loop_.resize(scan_.candidates.size());protocol_advance_.resize(scan_.candidates.size());
     exhausted_.resize(scan_.candidates.size());success_.resize(scan_.candidates.size());value_read_.resize(scan_.candidates.size());value_ambiguous_.resize(scan_.candidates.size());
-    calls_.resize(g_.values.size());q_.Step(g_.values.size());
+    calls_.resize(g_.values.size());
     std::pmr::vector<std::optional<IteratorProtocolId>> callee(g_.values.size(),{},&q_.memory);
     for(const auto& c:scan_.candidates)if(c.next) {
       const auto& read=g_.ops[c.next->value];q_.Require(read.result.has_value(),CloseEntryError::kAcquisition);
@@ -521,10 +503,10 @@ class Derivation {
     }
     for(std::uint32_t i=0;i<g_.ops.size();++i) {
       const auto& op=g_.ops[i];
-      q_.Step();if(op.life!=ValueLife::kLive || !std::holds_alternative<ValueInvoke>(op.operation))continue;
+      if(op.life!=ValueLife::kLive || !std::holds_alternative<ValueInvoke>(op.operation))continue;
       std::optional<ValueId> function,receiver;
       for(std::uint32_t u=0;u<op.use_count;++u) {
-        q_.Step();const auto& use=g_.uses[op.first_use.value+u];
+        const auto& use=g_.uses[op.first_use.value+u];
         if(const auto* value=std::get_if<ValueId>(&use.operand)) {
           if(use.role==OperandRole::kCallee)function=*value;
           if(use.role==OperandRole::kReceiver)receiver=*value;
@@ -541,7 +523,6 @@ class Derivation {
       q_.Require(receiver && Canonical({receiver->value}).value==scan_.candidates[protocol->value].iterator.value,CloseEntryError::kAcquisition);
       RegisterAdvance(*protocol,g_.phases[op.block.value].input);
     }
-    q_.Step(protocol_advance_.size());
     if(std::ranges::any_of(protocol_advance_,[](const auto& advance){return !advance;}))FindMixedAdvances();
     std::pmr::vector<std::optional<IteratorProtocolId>> results(g_.values.size(),{},&q_.memory),done(g_.values.size(),{},&q_.memory);
     if (!awaits_.empty()) advance_await_.resize(protocol_advance_.size());
@@ -557,11 +538,11 @@ class Derivation {
       results[Canonical({op.result->value}).value]=IteratorProtocolId{static_cast<std::uint32_t>(p)};
     }
     for(const auto& key:keys_.uses) {
-      q_.Step();const auto kind=keys_.origins[key.origin].key;
+      const auto kind=keys_.origins[key.origin].key;
       if(kind!=IteratorKey::kDone && kind!=IteratorKey::kValue)continue;
       const auto& op=g_.ops[key.operation.value];
       for(std::uint32_t u=0;u<op.use_count;++u) {
-        q_.Step();const auto& use=g_.uses[op.first_use.value+u];
+        const auto& use=g_.uses[op.first_use.value+u];
         if(use.role!=OperandRole::kBase)continue;
         if(const auto* base=std::get_if<ValueId>(&use.operand))
           if(const auto p=results[Canonical({base->value}).value]) {
@@ -577,7 +558,7 @@ class Derivation {
       }
     }
     for(std::uint32_t n=0;n<in_.flow.nodes.size();++n) {
-      q_.Step();if(Node({n}).phase!=ExceptionPhase::kCommit)continue;
+      if(Node({n}).phase!=ExceptionPhase::kCommit)continue;
       const auto* b=std::get_if<BranchOperation>(&Instruction({n}).operation);if(!b)continue;
       const auto value=Read(*before_[Node({n}).instruction.value],b->predicate.input);if(!value)continue;
       const auto& d=deps_[value->value];const auto p=done[Canonical({d.root.value}).value];if(!p)continue;
@@ -585,7 +566,7 @@ class Derivation {
       q_.Require(truth && truth->first!=truth->second && !exhausted_[p->value],CloseEntryError::kLoop,ExceptionNodeId{n});
       const auto& node=Node({n});q_.Require(node.successor_count==2,CloseEntryError::kLoop,ExceptionNodeId{n});
       for(std::uint8_t e=0;e<node.successor_count;++e) {
-        q_.Step();const auto& edge=node.successors[e];const bool taken=edge.kind==ExceptionArcKind::kTaken;
+        const auto& edge=node.successors[e];const bool taken=edge.kind==ExceptionArcKind::kTaken;
         if(taken==truth->second)exhausted_[p->value]=CompletionEdge{{n},e};
         else success_[p->value]=edge.target;
       }
@@ -615,7 +596,6 @@ class Derivation {
     std::pmr::vector<std::optional<IteratorProtocolId>> iterators(g_.values.size(),{},&q_.memory);
     std::pmr::vector<std::optional<IteratorProtocolId>> protected_reads(g_.ops.size(),{},&q_.memory);
     std::pmr::vector<ValueId> pending(&q_.memory);
-    q_.Step(g_.values.size()*2+g_.ops.size());
     const auto offer=[&](ValueId value,Origins incoming) {
       auto& fact=origins[value.value];
       if(fact.conflicting)return;
@@ -624,23 +604,20 @@ class Derivation {
       if(fact!=incoming){fact=incoming;pending.push_back(value);}
     };
     for(const auto& protocol:scan_.candidates) {
-      q_.Step();
       if(protocol_advance_[protocol.id.value] || !protocol.next)continue;
       iterators[protocol.iterator.value]=protocol.id;
       offer(*g_.ops[protocol.next->value].result,{protocol.id,true,false});
     }
     for(const auto& region:scan_.regions) {
-      q_.Step();
       if(region.role==IteratorRegionRole::kReturnProtection)
         protected_reads[region.read.operation.value]=region.protocol;
     }
     for(const auto& named:keys_.uses) {
-      q_.Step();
       if(keys_.origins[named.origin].key!=IteratorKey::kReturn)continue;
       const auto& read=g_.ops[named.operation.value];
       if(!read.result)continue;
       for(std::uint32_t i=0;i<read.use_count;++i) {
-        q_.Step();const auto& use=g_.uses[read.first_use.value+i];
+        const auto& use=g_.uses[read.first_use.value+i];
         const auto* base=std::get_if<ValueId>(&use.operand);
         if(use.role==OperandRole::kBase && base)
           if(const auto protocol=iterators[Canonical({base->value}).value])
@@ -663,9 +640,8 @@ class Derivation {
     std::size_t cursor=0;
     const auto propagate=[&] {
       for(;cursor<pending.size();++cursor) {
-        q_.Step();const auto value=pending[cursor];const auto fact=origins[value.value];
+        const auto value=pending[cursor];const auto fact=origins[value.value];
         for(auto u=g_.values[value.value].first_use;u;u=g_.uses[u->value].next) {
-          q_.Step();
           if(const auto owner=transport(g_.uses[u->value]))offer(*owner,fact);
         }
       }
@@ -675,7 +651,7 @@ class Derivation {
     // copy/phi edge of its cone, including literal arms and unseeded SCCs.
     // Propagate a missing premise through the same bounded worklist.
     for(const auto& use:g_.uses) {
-      q_.Step();const auto owner=transport(use);
+      const auto owner=transport(use);
       if(!owner)continue;
       auto fact=origins[owner->value];
       if(!fact.protocol || fact.unproved)continue;
@@ -686,11 +662,11 @@ class Derivation {
     }
     propagate();
     for(std::uint32_t i=0;i<g_.ops.size();++i) {
-      q_.Step();const auto& op=g_.ops[i];const auto* call=std::get_if<ValueInvoke>(&op.operation);
+      const auto& op=g_.ops[i];const auto* call=std::get_if<ValueInvoke>(&op.operation);
       if(op.life!=ValueLife::kLive || !call || call->receiver!=InvokeReceiver::kExplicit)continue;
       std::optional<ValueId> callee,receiver;
       for(std::uint32_t u=0;u<op.use_count;++u) {
-        q_.Step();const auto& use=g_.uses[op.first_use.value+u];
+        const auto& use=g_.uses[op.first_use.value+u];
         if(const auto* operand=std::get_if<ValueId>(&use.operand)) {
           if(use.role==OperandRole::kCallee)callee=*operand;
           if(use.role==OperandRole::kReceiver)receiver=*operand;
@@ -709,12 +685,12 @@ class Derivation {
           fact.unproved?AdvanceCalleeSources::kUnproved:AdvanceCalleeSources::kProtocolReads});
     }
     std::sort(mixed_advances_.begin(),mixed_advances_.end(),[&](const auto& a,const auto& b){
-      q_.Step();return a.protocol<b.protocol;
+      return a.protocol<b.protocol;
     });
   }
   bool Inside(LoopId loop,ExceptionNodeId n) {
     if(!normal_[n.value])return false;
-    const auto owner=loops_.owners[normal_[n.value]->value];q_.Step();
+    const auto owner=loops_.owners[normal_[n.value]->value];
     return owner && loop_begin_[loop.value]<=loop_begin_[owner->value] && loop_begin_[owner->value]<loop_end_[loop.value];
   }
   std::uint32_t Stamp() {q_.Require(generation_!=UINT32_MAX,CloseEntryError::kResourceLimit);return ++generation_;}
@@ -744,17 +720,15 @@ class Derivation {
     }
     // Verifier discovery walks immutable dominance ancestors from the read,
     // rather than trusting the producer's forward mutable guard stacks.
-    // Every step consumes the same N log N admission grant; a dense set of
-    // independent contexts refuses instead of running an unbounded walk.
     auto cursor=dom_.nodes[read.value].parent;
     while(cursor) {
-      q_.Step();const ExceptionNodeId write{cursor->value};const auto value=Write(write);
+      const ExceptionNodeId write{cursor->value};const auto value=Write(write);
       if(value && Node(write).phase==ExceptionPhase::kCommit && deps_[value->value].boolean==true) {
         const auto* slot=std::get_if<abc::RegisterId>(&in_.ssa.Values()[value->value].slot);
         if(slot) {
           auto ancestor=dom_.nodes[write.value].parent;
           while(ancestor) {
-            q_.Step();const ExceptionNodeId branch{ancestor->value};
+            const ExceptionNodeId branch{ancestor->value};
             const auto* b=Node(branch).phase==ExceptionPhase::kCommit?std::get_if<BranchOperation>(&Instruction(branch).operation):nullptr;
             if(b) {
               const auto input=Read(*before_[Node(branch).instruction.value],b->predicate.input);
@@ -763,7 +737,7 @@ class Derivation {
                 unsigned controlled=0;std::optional<ExceptionNodeId> bypass;
                 bool taken=false;
                 for(std::uint8_t e=0;e<n.successor_count;++e) {
-                  q_.Step();if(EdgeDominates(branch,e,write))++controlled;
+                  if(EdgeDominates(branch,e,write))++controlled;
                   else {bypass=n.successors[e].target;taken=n.successors[e].kind==ExceptionArcKind::kTaken;}
                 }
                 if(controlled==1 && bypass && truth && truth->first!=truth->second && truth->second==taken && deps_[input->value].first) {
@@ -789,7 +763,7 @@ class Derivation {
     // the guard and the read can target another register than the test.
     std::optional<ExceptionNodeId> write;
     for(auto ancestor=dom_.nodes[read.value].parent;ancestor;ancestor=dom_.nodes[ancestor->value].parent) {
-      q_.Step();const ExceptionNodeId branch{ancestor->value};const auto& n=Node(branch);
+      const ExceptionNodeId branch{ancestor->value};const auto& n=Node(branch);
       if(const auto value=Write(branch);!write && value && n.phase==ExceptionPhase::kCommit && deps_[value->value].boolean==true && LiteralStore(*value))
         if(std::holds_alternative<abc::RegisterId>(in_.ssa.Values()[value->value].slot)){write=branch;continue;}
       const auto* b=n.phase==ExceptionPhase::kCommit?std::get_if<BranchOperation>(&Instruction(branch).operation):nullptr;
@@ -802,7 +776,7 @@ class Derivation {
       if(!reads_state && !d.boolean)return {};
       unsigned controlled=0;std::optional<ExceptionNodeId> bypass;bool taken=false;
       for(std::uint8_t e=0;e<n.successor_count;++e) {
-        q_.Step();if(EdgeDominates(branch,e,read))++controlled;
+        if(EdgeDominates(branch,e,read))++controlled;
         else {bypass=n.successors[e].target;taken=n.successors[e].kind==ExceptionArcKind::kTaken;}
       }
       if(controlled!=1 || !bypass)return {};
@@ -829,7 +803,7 @@ class Derivation {
         !Dominates(guard.predicate,*literal))return {};
     const auto& branch=Node(guard.predicate);
     for(std::uint8_t i=0;i<branch.successor_count;++i) {
-      q_.Step();const auto target=branch.successors[i].target;
+      const auto target=branch.successors[i].target;
       if(target!=guard.bypass && EdgeDominates(guard.predicate,i,*literal))return literal;
     }
     return {};
@@ -838,9 +812,8 @@ class Derivation {
     state_checked_.resize(scan_.candidates.size());value_stamps_.resize(g_.values.size());
     close_guards_.resize(in_.flow.nodes.size());
     guard_owner_.resize(in_.flow.nodes.size());region_offsets_.resize(scan_.candidates.size()+1);
-    q_.Step(g_.values.size()+in_.flow.nodes.size()+scan_.candidates.size()*2);
     for(const auto& r:scan_.regions)if(r.role==IteratorRegionRole::kReturnProtection) {
-      q_.Step();++region_offsets_[r.protocol.value+1];const auto guard=GuardFor(r.read.before);
+      ++region_offsets_[r.protocol.value+1];const auto guard=GuardFor(r.read.before);
       q_.Require(!close_guards_[guard.first.value],CloseEntryError::kGuard,guard.first);
       close_guards_[guard.first.value]=&r;
       for(const auto n:{std::optional{guard.predicate},guard.write,GuardLiteral(guard)}) {
@@ -848,30 +821,28 @@ class Derivation {
         q_.Require(!guard_owner_[n->value] || guard_owner_[n->value]==r.protocol,CloseEntryError::kGuard,*n);guard_owner_[n->value]=r.protocol;
       }
     }
-    for(std::size_t p=1;p<region_offsets_.size();++p){q_.Step();region_offsets_[p]+=region_offsets_[p-1];}
+    for(std::size_t p=1;p<region_offsets_.size();++p){region_offsets_[p]+=region_offsets_[p-1];}
     region_index_.resize(region_offsets_.back());std::pmr::vector<std::uint32_t> cursor(region_offsets_,&q_.memory);
     for(std::uint32_t r=0;r<scan_.regions.size();++r) {
-      q_.Step();const auto& value=scan_.regions[r];if(value.role==IteratorRegionRole::kReturnProtection)region_index_[cursor[value.protocol.value]++]=r;
+      const auto& value=scan_.regions[r];if(value.role==IteratorRegionRole::kReturnProtection)region_index_[cursor[value.protocol.value]++]=r;
     }
   }
   void IndexProtectedIterations() {
     if (protected_iterations_indexed_) return;
     protected_iterations_indexed_ = true;
     for (const auto& region : scan_.regions) {
-      q_.Step();
       if (region.role != IteratorRegionRole::kEnclosingHandler) continue;
       const auto& body = regions_.layout.regions[region.region.value];
       if (!body.inactive)
         protected_iterations_.push_back({region.protocol, body.body.begin, body.body.end});
     }
     std::sort(protected_iterations_.begin(), protected_iterations_.end(), [&](const auto& a, const auto& b) {
-      q_.Step(); return a < b;
+      return a < b;
     });
     // Multiple close copies can name the same body. For a protocol only
     // the union of verified protected instruction ranges is queried here.
     std::size_t count = 0;
     for (const auto range : protected_iterations_) {
-      q_.Step();
       if (count && protected_iterations_[count - 1].protocol == range.protocol &&
           range.begin < protected_iterations_[count - 1].end) {
         auto& prior = protected_iterations_[count - 1];
@@ -891,7 +862,7 @@ class Derivation {
     const auto instruction = Node(acquisition).instruction;
     const auto found = std::upper_bound(protected_iterations_.begin(), protected_iterations_.end(),
         std::pair{outer, instruction}, [&](const auto& key, const auto& range) {
-          q_.Step(); return key < std::pair{range.protocol, range.begin};
+          return key < std::pair{range.protocol, range.begin};
         });
     if (found == protected_iterations_.begin()) return false;
     const auto& range = *std::prev(found);
@@ -901,9 +872,7 @@ class Derivation {
     if(mixed_advances_.empty())return;
     std::pmr::vector<std::optional<IteratorProtocolId>> writes(in_.flow.nodes.size(),{},&q_.memory);
     std::pmr::vector<bool> mixed(scan_.candidates.size(),false,&q_.memory);
-    q_.Step(writes.size()+mixed.size());
     for(const auto& advance:mixed_advances_) {
-      q_.Step();
       mixed[advance.protocol.value]=advance.sources==AdvanceCalleeSources::kProtocolReads;
     }
     struct Query {
@@ -921,13 +890,11 @@ class Derivation {
     const auto limit=dimension*kStatesPerInput;
     std::size_t traversed=0;
     const auto add=[&](Query query) {
-      q_.Step();
       q_.Require(traversed<limit,CloseEntryError::kResourceLimit,query.node);
       ++traversed;
       if(seen.insert(query).second)pending.push_back(query);
     };
     for(const auto& region:scan_.regions) {
-      q_.Step();
       if(region.role!=IteratorRegionRole::kReturnProtection || !mixed[region.protocol.value])continue;
       const auto guard=GuardFor(region.read.before);
       // A constant predicate supplies no flag version for the mixed advance
@@ -943,7 +910,6 @@ class Derivation {
       add({region.protocol,reads.front().value,guard.first});
     }
     for(std::size_t cursor=0;cursor<pending.size();++cursor) {
-      q_.Step();
       const auto [protocol,operand,node]=pending[cursor];
       const auto acquisition=scan_.candidates[protocol.value].acquisition.before;
       const auto activation=*commit_[Node(acquisition).instruction.value];
@@ -985,7 +951,6 @@ class Derivation {
       }
       bool incoming=false;
       for(auto i=pred_offsets_[node.value];i<pred_offsets_[node.value+1];++i) {
-        q_.Step();
         const auto from=preds_[i].source;
         if(!dom_.nodes[from.value].begin)continue;
         incoming=true;
@@ -999,7 +964,7 @@ class Derivation {
     q_.Require(Dominates(begin,end),CloseEntryError::kGuard,end);
     const auto stamp=Stamp();std::pmr::vector<ExceptionNodeId> queue(&q_.memory);queue.push_back(end);
     for(std::size_t i=0;i<queue.size();++i) {
-      q_.Step();const auto node=queue[i];if(node==begin || stamps_[node.value]==stamp)continue;stamps_[node.value]=stamp;
+      const auto node=queue[i];if(node==begin || stamps_[node.value]==stamp)continue;stamps_[node.value]=stamp;
       if(pure) {
         const auto& effects=Instruction(node).effects;
         q_.Require(effects.exceptional==ExceptionalCompletion::kImpossible && effects.normal==LanguageEffect::kNone &&
@@ -1011,7 +976,7 @@ class Derivation {
               (allow_spill && !deps_[write->value].boolean && copy_[write->value] &&
                std::holds_alternative<abc::RegisterId>(in_.ssa.Values()[copy_[write->value]->value].slot)),CloseEntryError::kGuard,node);
       }
-      for(auto p=pred_offsets_[node.value];p<pred_offsets_[node.value+1];++p){q_.Step();queue.push_back(preds_[p].source);}
+      for(auto p=pred_offsets_[node.value];p<pred_offsets_[node.value+1];++p){queue.push_back(preds_[p].source);}
     }
   }
   // A register value defined from a Boolean literal through accumulator
@@ -1019,7 +984,7 @@ class Derivation {
   // copy of an earlier state value, which the state walk follows instead.
   bool LiteralStore(SsaValueId id) {
     for(auto at=copy_[id.value];at;at=copy_[at->value]) {
-      q_.Step();if(!std::holds_alternative<Accumulator>(in_.ssa.Values()[at->value].slot))return false;
+      if(!std::holds_alternative<Accumulator>(in_.ssa.Values()[at->value].slot))return false;
     }
     return true;
   }
@@ -1032,7 +997,7 @@ class Derivation {
     // The backward walk below proves each reaching value is protocol state.
     bool reads_state=false;
     for(auto p=region_offsets_[region.protocol.value];p<region_offsets_[region.protocol.value+1];++p) {
-      q_.Step();const auto& r=scan_.regions[region_index_[p]];const auto candidate=GuardFor(r.read.before);
+      const auto& r=scan_.regions[region_index_[p]];const auto candidate=GuardFor(r.read.before);
       if(candidate.storage) {
         reads_state=true;
         const auto reads=Reads(candidate.first);
@@ -1043,10 +1008,10 @@ class Derivation {
     }
     bool has_state_definition = false;
     for(std::size_t i=0;i<queue.size();++i) {
-      q_.Step();const auto id=queue[i];if(value_stamps_[id.value]==stamp)continue;value_stamps_[id.value]=stamp;
+      const auto id=queue[i];if(value_stamps_[id.value]==stamp)continue;value_stamps_[id.value]=stamp;
       const auto& value=in_.ssa.Values()[id.value];
       if(std::holds_alternative<PhiValue>(value.origin)) {
-        for(const auto arm:PhiInputs(id)){q_.Step();queue.push_back(arm);}continue;
+        for(const auto arm:PhiInputs(id)){queue.push_back(arm);}continue;
       }
       const auto* origin=std::get_if<InstructionValue>(&value.origin);
       q_.Require(origin && Node({origin->instruction.value}).phase==ExceptionPhase::kCommit,CloseEntryError::kGuard);
@@ -1075,9 +1040,9 @@ class Derivation {
     // real SSA use links through transport/phis to the certified predicates.
     const auto forward=Stamp();
     for(std::size_t i=0;i<queue.size();++i) {
-      q_.Step();const auto id=queue[i];if(value_stamps_[id.value]==forward)continue;value_stamps_[id.value]=forward;
+      const auto id=queue[i];if(value_stamps_[id.value]==forward)continue;value_stamps_[id.value]=forward;
       for(auto use=g_.values[id.value].first_use;use;use=g_.uses[use->value].next) {
-        q_.Step();const auto& u=g_.uses[use->value];
+        const auto& u=g_.uses[use->value];
         if(const auto* phi=std::get_if<ValueId>(&u.owner)){queue.push_back({phi->value});continue;}
         const auto op=std::get<OpId>(u.owner);const auto& value=g_.ops[op.value];
         if(std::holds_alternative<ValueCopy>(value.operation) || std::holds_alternative<ValueUnary>(value.operation)) {
@@ -1097,7 +1062,7 @@ class Derivation {
       const auto root_reads=Reads(guard.first);q_.Require(root_reads.size()==1,CloseEntryError::kGuard,guard.first);
       auto version=root_reads[0].value;auto snapshot=guard.first;
       for(;;) {
-        q_.Step();const auto& value=in_.ssa.Values()[version.value];
+        const auto& value=in_.ssa.Values()[version.value];
         const auto* slot=std::get_if<abc::RegisterId>(&value.slot);
         if(slot && *slot==*storage)break;
         const auto* origin=std::get_if<InstructionValue>(&value.origin);
@@ -1147,7 +1112,6 @@ class Derivation {
   bool SharedBoundary(ExceptionNodeId n) {
     bool reached=false;
     for(auto i=pred_offsets_[n.value];i<pred_offsets_[n.value+1];++i) {
-      q_.Step();
       if(!dom_.nodes[preds_[i].source.value].begin) continue;
       if(reached) return true;
       reached=true;
@@ -1158,7 +1122,6 @@ class Derivation {
     const auto stamp=Stamp();
     std::pmr::vector<ExceptionNodeId> path(&q_.memory);
     for(;;) {
-      q_.Step();
       if(boundaries_[n.value]) break;
       q_.Require(stamps_[n.value]!=stamp,CloseEntryError::kContinuation,n);
       stamps_[n.value]=stamp;
@@ -1174,7 +1137,6 @@ class Derivation {
     // reachable join so shared code retains its own scope and phi inputs.
     // Cache backwards once the transport path is known to be acyclic.
     for(auto node=path.rbegin();node!=path.rend();++node) {
-      q_.Step();
       if(SharedBoundary(*node)) result=*node;
       boundaries_[node->value]=result;
     }
@@ -1187,12 +1149,11 @@ class Derivation {
     return owner && !Inside(*owner,target) ? owner : std::nullopt;
   }
   ExitWitnessRange ExitWitnesses(ExceptionNodeId target) {
-    q_.Step(1+std::bit_width(exit_witness_ranges_.size()));
     const auto [range,created]=exit_witness_ranges_.try_emplace(target,ExitWitnessRange{exit_witnesses_.size(),0});
     if(!created)return range->second;
     const auto first=pred_offsets_[target.value], last=pred_offsets_[target.value+1];
     for(auto i=first;i<last;++i) {
-      q_.Step();const auto owner=ExitingLoop(preds_[i],target);
+      const auto owner=ExitingLoop(preds_[i],target);
       if(!owner)continue;
       // A normal exit witnesses an outward break only for strict descendants
       // of its owner. Each predecessor contributes one half-open interval.
@@ -1202,9 +1163,9 @@ class Derivation {
       exit_witnesses_.push_back({end,-1});
     }
     auto witnesses=std::span(exit_witnesses_).subspan(range->second.first);
-    std::sort(witnesses.begin(),witnesses.end(),[&](auto a,auto b){q_.Step();return a.position<b.position;});
+    std::sort(witnesses.begin(),witnesses.end(),[&](auto a,auto b){return a.position<b.position;});
     std::int64_t active=0;
-    for(auto& witness:witnesses){q_.Step();active+=witness.count;witness.count=active;}
+    for(auto& witness:witnesses){active+=witness.count;witness.count=active;}
     range->second.count=witnesses.size();
     return range->second;
   }
@@ -1217,7 +1178,7 @@ class Derivation {
     const auto witnesses=std::span(exit_witnesses_).subspan(range.first,range.count);
     const auto position=loop_begin_[loop.value];
     const auto after=std::upper_bound(witnesses.begin(),witnesses.end(),position,
-        [&](auto at,auto witness){q_.Step();return at<witness.position;});
+        [&](auto at,auto witness){return at<witness.position;});
     if(after==witnesses.begin() || std::prev(after)->count==0)return false;
     if(std::prev(after)->count>1)return true;
     const auto owner=ExitingLoop(arriving,target);
@@ -1229,13 +1190,12 @@ class Derivation {
     std::optional<ExceptionNodeId> continuation;
     auto completion_exit=exhausted;
     if(continuation_arrivals_.empty()) {
-      q_.Step(in_.flow.nodes.size());
       continuation_arrivals_.resize(in_.flow.nodes.size());
     }
     std::uint32_t order=0, after_close=0;
     std::pmr::vector<SsaValueId> transport_writes(&q_.memory);
     for(;;) {
-      q_.Step();q_.Require(stamps_[n.value]!=stamp,CloseEntryError::kContinuation,n);stamps_[n.value]=stamp;
+      q_.Require(stamps_[n.value]!=stamp,CloseEntryError::kContinuation,n);stamps_[n.value]=stamp;
       continuation_arrivals_[n.value]={incoming,order++};
       // Derive the eventual completion through an enclosing close's bypass,
       // but cut this relation at its original entry. No enclosing effects are
@@ -1336,7 +1296,6 @@ class Derivation {
     // prepared before the first comparison. Query the original SSA copy
     // roots so that several reads never retraverse the same copy chain.
     const auto retain=[&](SsaValueId value) {
-      q_.Step();
       const auto* origin=std::get_if<InstructionValue>(&in_.ssa.Values()[value.value].origin);
       if(!origin)return;
       const auto before=before_[Node({origin->instruction.value}).instruction.value];
@@ -1356,7 +1315,7 @@ class Derivation {
     if (!observable_reads_) {
       observable_reads_.emplace(&q_.memory);
       for (const auto& read : in_.ssa.AllReads()) {
-        q_.Step();
+
         const ExceptionNodeId use{read.instruction.value};
         const auto visit = dom_.nodes[use.value].begin;
         if (!visit || BoundaryTransport(use)) continue;
@@ -1365,13 +1324,13 @@ class Derivation {
         if (root != read.value) observable_reads_->emplace_back(root, visit);
       }
       std::sort(observable_reads_->begin(), observable_reads_->end(), [&](const auto& left, const auto& right) {
-        q_.Step();
+
         return left < right;
       });
     }
     const auto& subtree = dom_.nodes[action.value];
     for (const auto written : transport_writes) {
-      q_.Step(1 + std::bit_width(observable_reads_->size()));
+
       const auto use = std::lower_bound(observable_reads_->begin(), observable_reads_->end(),
           std::pair{written, subtree.begin});
       if (use != observable_reads_->end() && use->first == written && use->second < subtree.end)
@@ -1382,7 +1341,6 @@ class Derivation {
   CompletionEdge BypassEdge(const Guard& guard) {
     const auto& predicate=Node(guard.predicate);
     for(std::uint8_t edge=0;edge<predicate.successor_count;++edge) {
-      q_.Step();
       if(predicate.successors[edge].target==guard.bypass) return {guard.predicate,edge};
     }
     throw CloseEntryFailure{CloseEntryError::kGuard};
@@ -1392,7 +1350,6 @@ class Derivation {
     // A phi outside that walk is state already carried into the close. Do
     // not replace it with a merge of all arms or a recreated producer.
     for(;;) {
-      q_.Step();
       value=deps_[value.value].copy_root;
       const auto* phi=std::get_if<PhiValue>(&in_.ssa.Values()[value.value].origin);
       if(!phi || stamps_[phi->block.value]!=stamp) return value;
@@ -1421,7 +1378,6 @@ class Derivation {
     const auto key = std::tuple{phi, BlockId{edge.source.value}, edge.successor};
     const auto selected = std::lower_bound(inputs.begin(), inputs.end(), key,
         [&](const PhiInput& arm, const auto& wanted) {
-          q_.Step();
           if (arm.phi != std::get<0>(wanted)) return arm.phi < std::get<0>(wanted);
           const auto* from = std::get_if<SsaEdge>(&arm.edge);
           return !from || std::tuple{from->source, from->successor} <
@@ -1454,7 +1410,6 @@ class Derivation {
     bool reached = false;
   };
   std::pmr::vector<ReachableBranches> BooleanReachability() {
-    q_.Step(in_.flow.nodes.size());
     std::pmr::vector<ReachableBranches> reachable(in_.flow.nodes.size(), {}, &q_.memory);
     std::pmr::vector<ExceptionNodeId> work(&q_.memory);
     reachable.front().reached = true;
@@ -1462,12 +1417,10 @@ class Derivation {
     // Borrow original successors. The structural dominators include both
     // branch arms, including dead prefixes split across multiple blocks.
     for (std::size_t i = 0; i < work.size(); ++i) {
-      q_.Step();
       const auto source = work[i];
       const auto& node = Node(source);
       const auto taken = KnownBranch(source);
       for (std::uint8_t successor = 0; successor < node.successor_count; ++successor) {
-        q_.Step();
         const auto& edge = node.successors[successor];
         if (taken && *taken != (edge.kind == ExceptionArcKind::kTaken)) continue;
         reachable[source.value].arcs |= std::uint8_t{1} << successor;
@@ -1482,17 +1435,15 @@ class Derivation {
   void ProveClosedEntries(CloseEntries& entries) {
     std::pmr::vector<bool> demanded(&q_.memory);
     for (const auto& close : entries.closes) {
-      q_.Step();
       if (!close.state_write || !close.entries.front().retained_continuation) continue;
       if (demanded.empty()) {
-        q_.Step(entries.iterations.size());
         demanded.resize(entries.iterations.size());
       }
       demanded[close.protocol.value] = true;
     }
     if (demanded.empty()) return;
     const auto reachable = BooleanReachability();
-    CloseGuardEdges guard_edges([&] { q_.Step(); }, &q_.memory);
+    CloseGuardEdges guard_edges(&q_.memory);
     const auto write = [&](ExceptionNodeId node) { return Write(node); };
     const auto pure_copy = [&](SsaValueId value) {
       // Dependencies resets the root at every non-copy, potentially
@@ -1500,7 +1451,6 @@ class Derivation {
       return deps_[value.value].copy_root != value ? copy_[value.value] : std::nullopt;
     };
     for (const auto& close : entries.closes) {
-      q_.Step();
       if (!demanded[close.protocol.value]) continue;
       const auto read = g_.phases[g_.ops[close.read.value].block.value].input;
       const auto& guard = guards_[read.value];
@@ -1531,7 +1481,6 @@ class Derivation {
       std::optional<SsaValueId> waiting;
       bool reached = false;
     };
-    q_.Step(in_.ssa.Values().size());
     std::pmr::vector<Truth> memo(in_.ssa.Values().size(), Truth::kUnseen, &q_.memory);
     std::pmr::vector<Frame> pending(&q_.memory);
     const auto start = [&](SsaValueId value) {
@@ -1547,7 +1496,6 @@ class Derivation {
       const auto root = deps_[original.value].copy_root;
       start(root);
       while (!pending.empty()) {
-        q_.Step();
         auto& frame = pending.back();
         if (frame.waiting && memo[frame.waiting->value] != Truth::kTrue) {
           memo[frame.value.value] = Truth::kUnproved;
@@ -1586,7 +1534,6 @@ class Derivation {
       return Premise{selector, catcher};
     };
     for (auto& close : entries.closes) {
-      q_.Step();
       if (!demanded[close.protocol.value]) continue;
       const auto& first = close.entries.front();
       if (!first.catcher && first.entry.pending.kind != PendingCompletionKind::kReturn) continue;
@@ -1602,7 +1549,6 @@ class Derivation {
       // normal guard entry can be reached before or after an earlier close.
       // Static branch facts exclude only their own impossible edges.
       for (auto& entry : close.entries) {
-        q_.Step();
         const auto boundary = entry.catcher.value_or(guard->first);
         const auto value = phi && phi->block.value == boundary.value ?
             FindIncomingValue(root, entry.entry.edge) : std::optional{root};
@@ -1619,10 +1565,8 @@ class Derivation {
       }
     }
     for (std::size_t i = 0; i < pending_selectors.size(); ++i) {
-      q_.Step();
       const auto current = pending_selectors[i];
       for (const auto& arm : in_.ssa.Inputs(current.selector)) {
-        q_.Step();
         const auto* incoming = std::get_if<SsaEdge>(&arm.edge);
         if (!incoming) continue;
         const CompletionEdge edge{{incoming->source.value}, incoming->successor};
@@ -1644,7 +1588,7 @@ class Derivation {
         entries.closed_gate_arrivals.push_back({current.selector, edge, premise});
       }
     }
-    const auto less = [&](const auto& a, const auto& b) { q_.Step(); return a < b; };
+    const auto less = [&](const auto& a, const auto& b) { return a < b; };
     std::sort(entries.closed_gate_selections.begin(), entries.closed_gate_selections.end(), less);
     std::sort(entries.closed_gate_arrivals.begin(), entries.closed_gate_arrivals.end(), less);
   }
@@ -1670,8 +1614,6 @@ class Derivation {
       const auto target=source.successors[entry.entry.edge.successor].target;
       if(stamps_[target.value]!=stamp){stamps_[target.value]=stamp;queue.push_back(target);}
     }
-    // No dense per-close bit matrix survives; work is globally prepaid. Each
-    // reachable edge is visited once in this sparse close query.
     std::pmr::vector<CompletionExit> cuts(&q_.memory);
     const auto target=close.entries.front().entry.pending.target;
     std::pmr::set<ExceptionNodeId> shared(&q_.memory);
@@ -1681,27 +1623,26 @@ class Derivation {
       // a close is still a member of that close, even if it reaches the same
       // final target. The exhaustion corridor retains its own scalar writes.
       while(n!=close.iteration.exit) {
-        q_.Step();q_.Require(Boundary(n)==close.iteration.exit && Node(n).successor_count==1,
+        q_.Require(Boundary(n)==close.iteration.exit && Node(n).successor_count==1,
             CloseEntryError::kContinuation,n);
-        q_.Step(1+std::bit_width(shared.size()));
         q_.Require(shared.insert(n).second,CloseEntryError::kContinuation,n);
         n=Node(n).successors[0].target;
       }
     }
     for(std::size_t i=0;i<queue.size();++i) {
-      q_.Step();const auto n=queue[i];const auto& node=Node(n);const auto& instruction=Instruction(n);
+      const auto n=queue[i];const auto& node=Node(n);const auto& instruction=Instruction(n);
       if((node.exception && !node.exception->target) ||
           (node.phase==ExceptionPhase::kCommit && std::holds_alternative<ReturnOperation>(instruction.operation)))
         cuts.push_back(CompletionCallerExit{n});
       for(std::uint8_t e=0;e<node.successor_count;++e) {
-        q_.Step();const auto& edge=node.successors[e];
+        const auto& edge=node.successors[e];
         const bool external=edge.kind==ExceptionArcKind::kException &&
           (!node.exception || !node.exception->target || node.exception->target->region!=internal);
         // Cut before the exhaustion corridor. Its jumps and scalar writes
         // belong to ordinary control; close-only copies keep their SSA uses.
         const bool completion=edge.kind!=ExceptionArcKind::kException && std::holds_alternative<ExceptionNodeId>(target) &&
           (edge.target==std::get<ExceptionNodeId>(target) ||
-           (q_.Step(1+std::bit_width(shared.size())),shared.contains(edge.target)));
+           shared.contains(edge.target));
         const bool chained=edge.kind!=ExceptionArcKind::kException && close.continuation==edge.target;
         if(external || completion || chained)cuts.push_back(CompletionEdge{n,e});
         else if(stamps_[edge.target.value]!=stamp){stamps_[edge.target.value]=stamp;queue.push_back(edge.target);}
@@ -1723,21 +1664,17 @@ class Derivation {
   void VerifyUnclosedIterations(const CloseEntries& entries) {
     if(entries.iterations.empty())return;
     std::pmr::vector<bool> closes(entries.iterations.size(),false,&q_.memory);
-    q_.Step(closes.size());
-    for(const auto& close:entries.closes){q_.Step();closes[close.protocol.value]=true;}
-    if(std::all_of(closes.begin(),closes.end(),[&](bool closed){q_.Step();return closed;}))return;
+    for(const auto& close:entries.closes){closes[close.protocol.value]=true;}
+    if(std::all_of(closes.begin(),closes.end(),[&](bool closed){return closed;}))return;
 
     // Follow original exception edges from the value's successful Commit.
     // Scope wrappers and handler projections may cut real normal backedges.
     // Exiting the activation, returning, or propagating a throw here would
     // execute native IteratorClose and needs a corresponding explicit close.
-    // Reuse one mark/worklist arena across protocols. Every traversed edge is
-    // charged against this derivation's method-wide N log N admission grant.
     std::pmr::vector<std::uint32_t> seen(in_.flow.nodes.size(),0,&q_.memory);
     std::pmr::vector<ExceptionNodeId> pending(&q_.memory);
-    q_.Step(seen.size());
     for(const auto& candidate:scan_.candidates) {
-      q_.Step();const auto id=candidate.id.value;
+      const auto id=candidate.id.value;
       if(closes[id])continue;
       current_protocol_=candidate.id;current_read_.reset();
       const auto& iteration=entries.iterations[id];
@@ -1753,10 +1690,10 @@ class Derivation {
       };
       pending.clear();offer(*start);
       for(std::size_t i=0;i<pending.size();++i) {
-        q_.Step();const auto n=pending[i];const auto& node=Node(n);
+        const auto n=pending[i];const auto& node=Node(n);
         q_.Require(node.successor_count && (!node.exception || node.exception->target),
             CloseEntryError::kContinuation,n);
-        for(std::uint8_t e=0;e<node.successor_count;++e){q_.Step();offer(node.successors[e].target);}
+        for(std::uint8_t e=0;e<node.successor_count;++e){offer(node.successors[e].target);}
       }
     }
   }
@@ -1798,13 +1735,13 @@ class Derivation {
       const ExceptionNodeId catcher{origin->instruction.value};
       bool associated=false;
       for(const auto& r:scan_.regions) {
-        q_.Step();if(r.protocol!=region.protocol || r.read!=region.read || r.role!=IteratorRegionRole::kEnclosingHandler)continue;
+        if(r.protocol!=region.protocol || r.read!=region.read || r.role!=IteratorRegionRole::kEnclosingHandler)continue;
         associated|=regions_.layout.regions[r.region.value].handler.begin==Node(catcher).instruction;
       }
       q_.Require(associated && Dominates(catcher,guard.first),CloseEntryError::kCatch,catcher);
       q_.Reserve(close.entries,pred_offsets_[catcher.value+1]-pred_offsets_[catcher.value]);
       for(auto i=pred_offsets_[catcher.value];i<pred_offsets_[catcher.value+1];++i) {
-        q_.Step();const auto edge=preds_[i];const auto& source=Node(edge.source);
+        const auto edge=preds_[i];const auto& source=Node(edge.source);
         if(!dom_.nodes[edge.source.value].begin)continue;
         // The body handler can also be entered by an error from an inlined
         // close copy. Its CURRENT exception is the pending Throw here. Do not
@@ -1827,7 +1764,7 @@ class Derivation {
     } else {
       q_.Reserve(close.entries,pred_offsets_[guard.first.value+1]-pred_offsets_[guard.first.value]);
       for(auto i=pred_offsets_[guard.first.value];i<pred_offsets_[guard.first.value+1];++i) {
-        q_.Step();const auto edge=preds_[i];
+        const auto edge=preds_[i];
         if(!dom_.nodes[edge.source.value].begin)continue;
         q_.Require(Node(edge.source).successors[edge.successor].kind!=ExceptionArcKind::kException &&
             Dominates(success,edge.source),CloseEntryError::kExternalEntry,edge.source);
@@ -1847,7 +1784,6 @@ class Derivation {
           known->return_merge == close.return_merge &&
           close.entries.size() == known->entries.size() && close.exits.size() == known->exits.size(),
           CloseEntryError::kCorrespondence, read);
-      q_.Step(close.entries.size() + close.exits.size());
       q_.Require(std::ranges::equal(close.entries, known->entries,
           [](const auto& a, const auto& b) { return Same(a.entry, b.entry); }) &&
           close.exits == known->exits, CloseEntryError::kCorrespondence, read);
@@ -1864,7 +1800,7 @@ class Derivation {
     if (!relation_inputs_) {
       try {
         relation_inputs_.emplace(body_, profile_, in_.frame.registers, in_.flow,
-            in_.ssa, replay_, std::nullopt, q_.Remaining());
+            in_.ssa, replay_, std::nullopt);
       } catch (const CompletionRelationFailure& failure) {
         fail_relation(failure);
       } catch (const RawEventFailure& failure) {
@@ -1874,22 +1810,18 @@ class Derivation {
                                                       CloseEntryError::kCorrespondence,
             region.protocol, region.read.operation};
       }
-      q_.memory.Observe(relation_inputs_->Peak());
-      q_.memory.Retain(relation_inputs_->Bytes());
-      q_.Step(relation_inputs_->Work());
     }
     auto relation=AnalyzeCompletionRelation(body_,profile_,in_.frame.registers,in_.flow,in_.ssa,
-        entries,close.exits,{q_.Remaining(),std::numeric_limits<std::size_t>::max(),replay_},
+        entries,close.exits,replay_,
         &*relation_inputs_);
     if(const auto* failure=std::get_if<CompletionRelationFailure>(&relation)) fail_relation(*failure);
     close.relation=std::get<CompletionRelation>(std::move(relation));
-    q_.memory.Observe(close.relation.peak_bytes);q_.Step(close.relation.work);
-    q_.memory.Retain(close.relation.arrivals.capacity()*sizeof(CompletionArrival)+close.relation.leaving.capacity()*sizeof(CompletionLeaving));
     return close;
   }
   const abc::MethodBody& body_;abc::ProfileId profile_;const ValueProgram& g_;
   const PhasedControlInput& in_;const ExceptionPlan& regions_;const IteratorKeys& keys_;const IteratorProtocolScan& scan_;
-  mutable Quota q_;ValueIdentities identities_;DominatorTree dom_;EdgeDominance edge_dom_;LoopForest loops_;
+  mutable Checks q_;
+  ValueIdentities identities_;DominatorTree dom_;EdgeDominance edge_dom_;LoopForest loops_;
   std::optional<CompletionRelationInputs> relation_inputs_;
   std::pmr::vector<std::optional<ExceptionNodeId>> before_,commit_,catch_;
   std::pmr::vector<std::optional<SsaValueId>> copy_;
@@ -1930,16 +1862,13 @@ class Derivation {
 };
 std::variant<CloseEntries,CloseEntryFailure> Build(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
-    const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,
-    SemanticBudget budget,bool reverse,CompletionReplay replay,const CloseEntries* known_relations = nullptr) {
+    const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,bool reverse,CompletionReplay replay,const CloseEntries* known_relations = nullptr) {
   MethodPerformanceScope performance(MethodPhase::kCloseEntries);
   if (performance) performance.Analysis(ProtocolPerformanceInput(graph, input, replay), reverse);
   try {
-    Derivation proof(body,profile,graph,input,regions,keys,scan,budget,reverse,replay);
+    Derivation proof(body,profile,graph,input,regions,keys,scan,reverse,replay);
     try {
-      auto entries = proof.Run(reverse, known_relations);
-      performance.Measure(entries.peak_bytes, {}, entries.work);
-      return entries;
+      return proof.Run(reverse, known_relations);
     } catch(CloseEntryFailure f) {
       // A partial raw analysis can still establish why native projection is
       // unavailable. Preserve that receipt while propagating real limits.
@@ -1959,14 +1888,12 @@ CloseEntryFailure NativeAdvanceFailure(const MixedIteratorAdvance& mixed) {
 }
 std::variant<CloseEntries,CloseEntryFailure> DeriveCloseEntries(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
-    const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,SemanticBudget budget,CompletionReplay replay) {
-  return Build(body,profile,graph,input,regions,keys,scan,budget,false,replay);
+    const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,CompletionReplay replay) {
+  return Build(body,profile,graph,input,regions,keys,scan,false,replay);
 }
 namespace {
 std::variant<std::uint64_t, CloseEntryFailure> CheckEntries(const CloseEntries& expected,
-    const CloseEntries& supplied, SemanticBudget budget, bool same_relation_inputs) {
-  auto work=expected.work;
-  const auto step=[&]() {if(work==budget.work)return false;++work;return true;};
+    const CloseEntries& supplied, bool same_relation_inputs) {
   if(expected.closes.size()!=supplied.closes.size() || expected.iterations.size()!=supplied.iterations.size() ||
       expected.mixed_advances.size()!=supplied.mixed_advances.size() ||
       expected.closed_gate_selections.size()!=supplied.closed_gate_selections.size() ||
@@ -1974,7 +1901,6 @@ std::variant<std::uint64_t, CloseEntryFailure> CheckEntries(const CloseEntries& 
     return CloseEntryFailure{CloseEntryError::kCorrespondence};
   const auto check_gates = [&](const auto& a, const auto& b) -> std::optional<CloseEntryFailure> {
     for (std::size_t i=0; i<a.size(); ++i) {
-      if (!step()) return CloseEntryFailure{CloseEntryError::kWorkLimit};
       if (a[i]!=b[i]) return CloseEntryFailure{CloseEntryError::kCorrespondence};
     }
     return {};
@@ -1982,23 +1908,19 @@ std::variant<std::uint64_t, CloseEntryFailure> CheckEntries(const CloseEntries& 
   if (const auto failed=check_gates(expected.closed_gate_selections,supplied.closed_gate_selections)) return *failed;
   if (const auto failed=check_gates(expected.closed_gate_arrivals,supplied.closed_gate_arrivals)) return *failed;
   for(std::size_t i=0;i<expected.mixed_advances.size();++i) {
-    if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
     if(expected.mixed_advances[i]!=supplied.mixed_advances[i])return CloseEntryFailure{CloseEntryError::kCorrespondence};
   }
   for(std::size_t i=0;i<expected.iterations.size();++i) {
-    if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
     if(expected.iterations[i]!=supplied.iterations[i])return CloseEntryFailure{CloseEntryError::kCorrespondence};
   }
   for(std::size_t i=0;i<expected.closes.size();++i) {
     const auto& a=expected.closes[i];const auto& b=supplied.closes[i];
-    if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
     if(a.protocol!=b.protocol || a.read!=b.read || a.iteration!=b.iteration || a.predicate!=b.predicate ||
         a.state_write!=b.state_write || a.state_slot!=b.state_slot || a.guard_bypass!=b.guard_bypass ||
         a.continuation!=b.continuation || a.await!=b.await || a.return_merge!=b.return_merge || a.precision!=b.precision ||
         a.entries.size()!=b.entries.size() || a.exits.size()!=b.exits.size())
       return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
     for(std::size_t e=0;e<a.exits.size();++e) {
-      if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
       if(a.exits[e]!=b.exits[e])return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
     }
     if (!same_relation_inputs) {
@@ -2006,63 +1928,42 @@ std::variant<std::uint64_t, CloseEntryFailure> CheckEntries(const CloseEntries& 
           a.relation.leaving.size() != b.relation.leaving.size())
         return CloseEntryFailure{CloseEntryError::kCorrespondence, a.protocol, a.read};
       for(std::size_t e=0;e<a.relation.arrivals.size();++e) {
-        if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
         if(a.relation.arrivals[e]!=b.relation.arrivals[e])return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
       }
       for(std::size_t e=0;e<a.relation.leaving.size();++e) {
-        if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
         if(a.relation.leaving[e]!=b.relation.leaving[e])return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
       }
     }
     for(std::size_t e=0;e<a.entries.size();++e) {
       const auto& x=a.entries[e];const auto& y=b.entries[e];
-      if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
       if(!Same(x.entry,y.entry)||x.origin!=y.origin || x.catcher!=y.catcher || x.transfer!=y.transfer ||
           x.closed_guard!=y.closed_guard || x.retained_continuation!=y.retained_continuation)
         return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
     }
   }
-  return work;
+  return std::uint64_t{};
 }
 }  // namespace
-std::size_t CloseEntryBytes(const CloseEntries& entries) {
-  const auto bytes = [](const auto& rows) {
-    return rows.capacity() * sizeof(typename std::decay_t<decltype(rows)>::value_type);
-  };
-  auto size = bytes(entries.closes) + bytes(entries.iterations) + bytes(entries.mixed_advances) +
-      bytes(entries.closed_gate_selections) + bytes(entries.closed_gate_arrivals);
-  for (const auto& close : entries.closes)
-    size += bytes(close.entries) + bytes(close.exits) +
-        bytes(close.relation.arrivals) + bytes(close.relation.leaving);
-  return size;
-}
-
 std::variant<std::uint64_t,CloseEntryFailure> VerifyCloseEntries(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
     const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,
-    const CloseEntries& supplied,SemanticBudget budget,CompletionReplay replay) {
-  const auto rebuilt = Build(body, profile, graph, input, regions, keys, scan, budget, true, replay);
+    const CloseEntries& supplied,CompletionReplay replay) {
+  const auto rebuilt = Build(body, profile, graph, input, regions, keys, scan, true, replay);
   if (const auto* failure = std::get_if<CloseEntryFailure>(&rebuilt)) return *failure;
-  return CheckEntries(std::get<CloseEntries>(rebuilt), supplied, budget, false);
+  return CheckEntries(std::get<CloseEntries>(rebuilt), supplied, false);
 }
 
 std::variant<CloseEntries,CloseEntryFailure> DeriveCheckedCloseEntries(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
-    const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,
-    SemanticBudget budget,CompletionReplay replay) {
-  auto derived = DeriveCloseEntries(body, profile, graph, input, regions, keys, scan, budget, replay);
+    const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,CompletionReplay replay) {
+  auto derived = DeriveCloseEntries(body, profile, graph, input, regions, keys, scan, replay);
   if (const auto* failure = std::get_if<CloseEntryFailure>(&derived)) return *failure;
   auto& entries = std::get<CloseEntries>(derived);
-  const auto retained = CloseEntryBytes(entries);
-  if (retained > budget.bytes) return CloseEntryFailure{CloseEntryError::kResourceLimit};
-  const SemanticBudget left{budget.bytes - retained, budget.work - entries.work};
-  const auto checked = Build(body, profile, graph, input, regions, keys, scan, left, true, replay, &entries);
+  const auto checked = Build(body, profile, graph, input, regions, keys, scan, true, replay, &entries);
   if (const auto* failure = std::get_if<CloseEntryFailure>(&checked)) return *failure;
   const auto& expected = std::get<CloseEntries>(checked);
-  const auto work = CheckEntries(expected, entries, left, true);
+  const auto work = CheckEntries(expected, entries, true);
   if (const auto* failure = std::get_if<CloseEntryFailure>(&work)) return *failure;
-  entries.peak_bytes = std::max(entries.peak_bytes, retained + expected.peak_bytes);
-  entries.work += std::get<std::uint64_t>(work);
   return derived;
 }
 }  // namespace abcd::source

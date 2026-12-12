@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <limits>
 #include "loop_syntax.h"
 #include "expression_grammar.h"
 #include "nullish_syntax.h"
@@ -28,40 +29,39 @@ LoopCompletionMeaning Follow(LoopCompletionMeaning left, const LoopCompletionMea
 struct Visit { StmtId statement; bool finish; };
 }
 std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
-    const FunctionTree& tree, analysis::SemanticBudget limit, const NullishSyntax* nullish) {
+    const FunctionTree& tree, const NullishSyntax* nullish) {
   try {
-    TreeCheckBudget budget(limit);
     LoopSyntax result;
-    budget.Array(result.meanings, tree.statements.size());
-    budget.Array(result.conditions, tree.statements.size());
-    budget.Array(result.transitions, tree.statements.size());
-    budget.Array(result.tail_starts, tree.statements.size());
-    budget.Array(result.initializers, tree.statements.size());
-    budget.Array(result.initializer_owners, tree.statements.size());
+    result.meanings.resize(tree.statements.size());
+    result.conditions.resize(tree.statements.size());
+    result.transitions.resize(tree.statements.size());
+    result.tail_starts.resize(tree.statements.size());
+    result.initializers.resize(tree.statements.size());
+    result.initializer_owners.resize(tree.statements.size());
     std::vector<std::uint8_t> bound, seen;
-    budget.Array(bound, tree.scopes.size()); budget.Array(seen, tree.statements.size());
+    bound.resize(tree.scopes.size()); seen.resize(tree.statements.size());
     for (const auto& symbol : tree.symbols) {
-      budget.Step(); RequireTree(symbol.scope.value < bound.size(), TreeStructureError::kScope);
+      RequireTree(symbol.scope.value < bound.size(), TreeStructureError::kScope);
       bound[symbol.scope.value] = 1;
     }
     std::vector<Visit> pending;
     // At most one enter and one leave per uniquely owned statement.
     constexpr std::size_t kVisitsPerStatement = 2;
-    RequireTree(tree.statements.size() <= budget.Remaining().bytes / sizeof(Visit) / kVisitsPerStatement,
+    RequireTree(tree.statements.size() <= std::numeric_limits<std::size_t>::max() / sizeof(Visit) / kVisitsPerStatement,
         TreeStructureError::kResourceLimit);
-    budget.Array(pending, tree.statements.size() * kVisitsPerStatement);
+    pending.resize(tree.statements.size() * kVisitsPerStatement);
     std::size_t count = 0;
     bool has_condition = false;
     if (!tree.statements.empty()) pending[count++] = {tree.body, false};
     while (count) {
-      budget.Step(); const auto visit = pending[--count]; const auto id = visit.statement;
+      const auto visit = pending[--count]; const auto id = visit.statement;
       RequireTree(id.value < tree.statements.size(), TreeStructureError::kRange);
       if (!visit.finish) {
         RequireTree(!seen[id.value], TreeStructureError::kOwnership); seen[id.value] = 1;
         RequireTree(count < pending.size(), TreeStructureError::kOwnership);
         pending[count++] = {id, true};
         StatementChildren(tree, id, [&](StmtId child) {
-          budget.Step(); RequireTree(count < pending.size(), TreeStructureError::kOwnership);
+          RequireTree(count < pending.size(), TreeStructureError::kOwnership);
           pending[count++] = {child, false};
         });
         continue;
@@ -91,7 +91,7 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
           if (block->label || bound[block->scope.value]) return;
           meaning = Normal();
           for (std::uint32_t i = 0; i < block->child_count; ++i) {
-            budget.Step(); meaning = Follow(meaning, result.meanings[tree.children[block->first_child + i].value]);
+            meaning = Follow(meaning, result.meanings[tree.children[block->first_child + i].value]);
           }
         } else if constexpr (std::is_same_v<T, IfStmt>) {
           const auto* branch = &syntax;
@@ -106,7 +106,7 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
           const auto& body = std::get<BlockStmt>(tree.statements[loop->body.value].statement);
           if (body.label || bound[body.scope.value]) return;
           for (std::uint32_t i = 0; i < body.child_count; ++i) {
-            budget.Step(); const auto child = tree.children[body.first_child + i];
+            const auto child = tree.children[body.first_child + i];
             const auto& header = result.meanings[child.value];
             if (header.expressible) {
               if (!header.exit) continue;
@@ -138,12 +138,12 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
     // Transition and initializer programs are consumed only by recovered
     // loop conditions. Without one, there are no entry or update owners.
     if (has_condition) {
-      PlanLoopTransitions(tree, result, budget, bound);
-      PlanLoopInitializers(tree, result, budget, bound);
+      PlanLoopTransitions(tree, result, bound);
+      PlanLoopInitializers(tree, result, bound);
     }
-    result.allocated_bytes = budget.Bytes(); result.work = budget.Work(); return result;
+    return result;
   } catch (TreeStructureError error) { return error;
-  } catch (const std::bad_alloc&) { PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0); return TreeStructureError::kResourceLimit;
-  } catch (const std::length_error&) { PrintCharge(TreePrintBudgetKind::kCapacityOverflow,{},0,0); return TreeStructureError::kResourceLimit; }
+  } catch (const std::bad_alloc&) { return TreeStructureError::kResourceLimit;
+  } catch (const std::length_error&) { return TreeStructureError::kResourceLimit; }
 }
 }

@@ -29,17 +29,16 @@ void Run(abc::ProfileId profile, std::size_t count = 1) {
   body.tries.push_back(region); body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 4, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i)
     if (std::holds_alternative<MethodEntry>(ssa.Values()[i].origin) &&
         std::holds_alternative<abc::RegisterId>(ssa.Values()[i].slot))
       entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const auto graph = std::get<ValueProgram>(ImportPhasedValues({flow, ssa, env, values, proof, frame}));
   const auto environments = std::get<ValueEnvironments>(BuildPhasedValueEnvironments(graph));
@@ -57,7 +56,7 @@ void Run(abc::ProfileId profile, std::size_t count = 1) {
   // entry cell. It does not acquire a synthetic original read or store.
   const IncomingCell alternate{{1}, {0}};
   const IncomingCell requested[] = {{{0}, {0}}, alternate};
-  auto extended = std::get<CellPlan>(BuildDemandedPhasedCellPlan(graph, environments, {}, {}, requested));
+  auto extended = std::get<CellPlan>(BuildDemandedPhasedCellPlan(graph, environments, {}, requested));
   const auto alternate_cell = FindCell(extended, alternate);
   test::Check(alternate_cell.has_value());
   test::Check(extended.cells[alternate_cell->value].observed && extended.cells[alternate_cell->value].count == 0);
@@ -73,23 +72,18 @@ void Run(abc::ProfileId profile, std::size_t count = 1) {
   FunctionSyntax syntax; syntax.parameters.resize(1); syntax.names = {u"captured"};
   for (const auto& cell : cells.cells) if (const auto* local = std::get_if<AllocatedCell>(&cell.storage))
     syntax.locals.push_back({local->allocation, local->slot, {0}});
-  test::Check(std::holds_alternative<ParameterCellNameCost>(NameCellParameters(graph, cells, syntax)));
+  test::Check(std::holds_alternative<std::monostate>(NameCellParameters(graph, cells, syntax)));
   test::Check(syntax.parameters[0].name == NameId{0} && syntax.parameters[0].evidence == NameEvidence::kMetadata);
   test::Check(std::get<CellError>(BuildCellPlan(graph, environments)) == CellError::kEnvironment);
   test::Check(std::get<CellError>(VerifyCellPlan(graph, environments, cells)) == CellError::kEnvironment);
   test::Check(std::get<CellInitializationError>(BuildCellInitializations(
       graph, environments, cells, ClosureWrites::kUnknown)) == CellInitializationError::kCells);
-  SemanticBudget budget;
-  budget.work = cells.work;
-  test::Check(std::holds_alternative<CellPlan>(BuildPhasedCellPlan(graph, environments, budget)));
-  --budget.work;
-  test::Check(std::get<CellError>(BuildPhasedCellPlan(graph, environments, budget)) == CellError::kWorkLimit);
-  budget = {}; budget.bytes = 0;
-  test::Check(std::get<CellError>(BuildPhasedCellPlan(graph, environments, budget)) == CellError::kResourceLimit);
-  budget = {}; budget.work = std::get<std::uint64_t>(checked);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedCellPlan(graph, environments, cells, budget)));
-  --budget.work;
-  test::Check(std::get<CellError>(VerifyPhasedCellPlan(graph, environments, cells, budget)) == CellError::kWorkLimit);
+  test::Check(std::holds_alternative<CellPlan>(BuildPhasedCellPlan(graph, environments)));
+
+
+
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedCellPlan(graph, environments, cells)));
+
   ++cells.revision.value;
   test::Check(std::get<CellError>(verify()) == CellError::kRevision);
   --cells.revision.value;

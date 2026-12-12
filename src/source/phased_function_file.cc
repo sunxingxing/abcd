@@ -16,7 +16,6 @@
 #include <stdexcept>
 
 #include "module_aliases.h"
-#include "abcd/analysis/detail/prepaid_shared.h"
 #include "abcd/analysis/exception_flow.h"
 #include "abcd/analysis/exception_modules.h"
 #include "abcd/analysis/hole_guard.h"
@@ -62,22 +61,13 @@ FilePhasedFunction::FilePhasedFunction(FilePhasedFunction&&) noexcept = default;
 FilePhasedFunction& FilePhasedFunction::operator=(FilePhasedFunction&&) noexcept = default;
 FilePhasedFunction::~FilePhasedFunction() = default;
 std::variant<std::uint64_t, ExceptionControlError> FilePhasedFunction::RetryLexicalScope(
-    LexicalScopeDemand scope, analysis::SemanticBudget budget) {
-  const auto bytes = storage_->phases.AllocatedBytes();
-  auto result = storage_->phases.RetryLexicalScope(Body(), scope, budget);
-  if (const auto* work = std::get_if<std::uint64_t>(&result)) {
-    storage_->bytes += storage_->phases.AllocatedBytes() - bytes;
-    storage_->work += *work;
-  }
+    LexicalScopeDemand scope) {
+  auto result = storage_->phases.RetryLexicalScope(Body(), scope);
   return result;
 }
 std::variant<std::uint64_t, ForOfPlacementFailure> FilePhasedFunction::RetryIteratorContinuation(
-    const TreeCensusFailure& census, analysis::SemanticBudget budget) {
-  const auto bytes = storage_->phases.AllocatedBytes();
-  const auto work = storage_->phases.Work();
-  auto result = storage_->phases.RetryIteratorContinuation(Body(), census, budget);
-  storage_->bytes += storage_->phases.AllocatedBytes() - bytes;
-  storage_->work += storage_->phases.Work() - work;
+    const TreeCensusFailure& census) {
+  auto result = storage_->phases.RetryIteratorContinuation(Body(), census);
   return result;
 }
 const abc::MethodBody& FilePhasedFunction::Body() const {
@@ -116,18 +106,12 @@ const SendableModuleInitialization* FilePhasedFunction::SendableInitialization()
 std::variant<std::uint64_t, ModulePrefixError> FilePhasedFunction::QualifyCapturePrefixes(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const abc::MethodInfo& method,
-    const RecordModuleContext* modules, analysis::SemanticBudget budget) {
-  auto built = BuildPhasedCapturePrefixes(file, header, index, lookup, method, modules, *this, budget);
+    const RecordModuleContext* modules) {
+  auto built = BuildPhasedCapturePrefixes(file, header, index, lookup, method, modules, *this);
   if (const auto* error = std::get_if<ModulePrefixError>(&built)) return *error;
   auto proof = std::get<PhasedCapturePrefixes>(std::move(built));
   auto& plan = storage_->locals.plan;
   using Prefixes = decltype(proof.initializations);
-  storage_->bytes -= (plan.module_prefix_initializations.capacity() + plan.unexposed_initializations.capacity()) *
-      sizeof(Prefixes::value_type);
-  if (storage_->sendable_initialization)
-    storage_->bytes -= storage_->sendable_initialization->stores.capacity() * sizeof(SendableModuleInitialization::Store);
-  storage_->bytes += proof.bytes;
-  storage_->work += proof.work;
   storage_->sendable_initialization = std::move(proof.sendable);
   plan.module_prefix_initializations = proof.module_publications ? std::move(proof.initializations) : Prefixes{};
   plan.unexposed_initializations = proof.module_publications ? Prefixes{} : std::move(proof.initializations);
@@ -137,7 +121,7 @@ std::span<const CaptureUse> FilePhasedFunction::FrameCaptures() const {
   return storage_->frame_captures;
 }
 void FilePhasedFunction::QualifyLocalFrameCaptures(
-    const ClassCreator& creator, analysis::OpId creation, analysis::SemanticBudget budget) {
+    const ClassCreator& creator, analysis::OpId creation) {
   const auto frame = Phases().ConditionalBindingJoin();
   if (!frame || !frame->frame_reads || !creator.CaptureChainAt(creation)) return;
   const auto& enclosing = creator.Environments()->flow;
@@ -146,10 +130,7 @@ void FilePhasedFunction::QualifyLocalFrameCaptures(
   const auto* cells = Phases().Cells();
   const auto& guards = GuardedReads();
   if (!cells || guards.revision != graph.revision || guards.cfg_revision != graph.cfg_revision) return;
-  const auto cost = std::numeric_limits<std::uint32_t>::digits +
-      std::bit_width(cells->cells.size()) + std::bit_width(guards.reads.size()) + 3;
   const auto& reads = frame->frame_reads->reads;
-  if (reads.size() > budget.work / cost || reads.size() > budget.bytes / sizeof(CaptureUse)) return;
   std::vector<CaptureUse> captures;
   for (const auto& read : reads) {
     const auto& alternate = read.alternate;
@@ -178,8 +159,6 @@ void FilePhasedFunction::QualifyLocalFrameCaptures(
     captures.push_back({{incoming.depth, incoming.slot}, domain,
         CaptureOrigin{Phases().Target(), origin.original.value_or(origin.pc), origin.pc}});
   }
-  storage_->work += reads.size() * cost;
-  storage_->bytes += captures.capacity() * sizeof(CaptureUse);
   storage_->frame_captures = std::move(captures);
 }
 const analysis::GuardedReads& FilePhasedFunction::GuardedReads() const { return storage_->guarded; }
@@ -236,7 +215,6 @@ bool FilePhasedFunction::IsModuleEntry() const {
 }
 abc::EntityOffset FilePhasedFunction::Record() const { return storage_->record; }
 std::size_t FilePhasedFunction::AllocatedBytes() const { return storage_->bytes; }
-std::uint64_t FilePhasedFunction::Work() const { return storage_->work; }
 namespace {
 using Error = PhasedFileError;
 void Require(bool ok, Error error) { if (!ok) throw PhasedFileFailure{error}; }
@@ -253,26 +231,15 @@ template<class T, class... E> T Take(std::variant<T, E...> result) {
 }  // namespace
 std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
-    const FunctionContext& context, analysis::SemanticBudget budget, const PhasedModuleBinding* modules,
+    const FunctionContext& context, const PhasedModuleBinding* modules,
     InputCaptureMode mode, const ParentModuleInput* parent_modules, const InheritedModuleInput* inherited,
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
     const SendableModuleSlots* sendable_slots, analysis::EntryFrameCount entry_frames,
     std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields,
     const ClassPrivateInstallation* private_class, const abc::MethodLookup* lookup) {
   try {
-    auto left = budget;
-    const auto admit = [&](std::size_t count, std::size_t width = 1) {
-      Require(count <= left.bytes / width, Error::kResourceLimit); left.bytes -= count * width;
-    };
-    const auto step = [&](std::uint64_t work) {
-      Require(work <= left.work, Error::kWorkLimit); left.work -= work;
-    };
-    const auto arena = [&]<class T>(const std::vector<T>& values) { admit(values.capacity(), sizeof(T)); };
-    const auto release = [&]<class T>(std::vector<T>& items) {
-      const auto bytes = items.capacity() * sizeof(T);
-      std::vector<T>{}.swap(items);
-      left.bytes += bytes;
-    };
+
+    constexpr auto release = []<class T>(std::vector<T>& items) { std::vector<T>{}.swap(items); };
     const auto& identity = context.Identity();
     Require(IsSourceContract(identity.contract) && identity.profile == header.profile && identity.abc_version == header.version &&
         identity.file_size == header.file_size, Error::kIdentity);
@@ -299,15 +266,11 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       Require(&modules->file == &file && &modules->header == &header && &modules->index == &index &&
           modules->record.record() == method.owner_offset, Error::kIdentity);
     }
-    admit(sizeof(Storage));
-    const auto call = Take<abc::CallType>(abc::ReadCallType(file, header, index, method.annotations, {left.bytes}));
+    const auto call = Take<abc::CallType>(abc::ReadCallType(file, header, index, method.annotations));
     const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(method.code->registers,
         method.code->arguments, abc::DecodeCallFlags(call.value)));
     Require(frame == context.Frame(), Error::kFrame);
-    step(method.code->instruction_bytes);
-    auto body = Take<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *method.code,
-        {left.bytes, instruction_count_hint}));
-    arena(body.instructions); arena(body.tries); arena(body.handlers);
+    auto body = Take<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *method.code, instruction_count_hint));
     std::optional<abc::MethodBody> original;
     std::vector<abc::CodeOffset> source_pcs;
     std::vector<analysis::AwaitSite> awaits;
@@ -322,7 +285,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       const auto slot = class_method->InstanceInitializer();
       Require(initializer && slot, Error::kInitializer);
       const auto projected = ProjectPrivateInstanceInitialization(body, frame, *initializer,
-          context.Callable(), *slot, left, header.profile);
+          context.Callable(), *slot, header.profile);
       if (const auto* error = std::get_if<InstanceInitializationError>(&projected)) {
         throw *error == InstanceInitializationError::kResourceLimit ? Error::kResourceLimit :
             *error == InstanceInitializationError::kWorkLimit ? Error::kWorkLimit : Error::kInitializer;
@@ -336,7 +299,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     if (native_generator || raw_generator) {
       const GeneratorNames names{file, header, index, method.offset, lookup};
       auto normalization = NormalizeGenerator(body, frame, header.profile,
-          kSourceResourceFailures, left.bytes, &names,
+          kSourceResourceFailures, &names,
           context.Callable() == CallableKind::kAsyncGenerator ? GeneratorExecution::kAsynchronous : GeneratorExecution::kSynchronous,
           raw_generator ? GeneratorEntry::kOrdinaryMethod : GeneratorEntry::kNativeFormals,
           ExternalExceptionNoHole(context.Identity().contract));
@@ -347,8 +310,6 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       } else {
         if (const auto* error = std::get_if<abc::MetadataError>(&normalization)) throw PhasedFileFailure{*error};
         auto normalized = std::get<GeneratorBody>(std::move(normalization));
-        arena(normalized.body.instructions); arena(normalized.source_pcs); arena(normalized.yields); arena(normalized.awaits);
-        arena(normalized.body.tries); arena(normalized.body.handlers);
         if (raw_generator || normalized.requires_formal_projection) generator_invocation_end = normalized.creation;
         generator_parameter_writes = normalized.writes_parameters;
         ark_async_generator_return = normalized.ark_explicit_return;
@@ -358,7 +319,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     } else if (IsAsyncCallable(context.Callable())) {
       AsyncCompletion completion = FunctionEmitError::kKind;
       if (context.Concurrent()) {
-        auto projected = NormalizeConcurrentAsync(body, frame, header.profile, left);
+        auto projected = NormalizeConcurrentAsync(body, frame, header.profile);
         if (auto* failure = std::get_if<ConcurrentFailure>(&projected)) {
           failure->method = method.offset; failure->record = context.Concurrent()->location.record;
           throw PhasedFileFailure{*failure};
@@ -370,18 +331,15 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         concurrent_projection = true;
         // The concurrent route's notification proof and its intermediate
         // body die in the normalizer. Only its result lives across this scope.
-        step(normalized.work);
         source_pcs = std::move(normalized.origins); awaits = std::move(normalized.awaits);
         completion = std::move(normalized.body);
-      } else completion = ProveAsyncCompletion(body, frame, left.bytes, &source_pcs, &awaits,
+      } else completion = ProveAsyncCompletion(body, frame, &source_pcs, &awaits,
           header.profile, ResourceFailureScope::kExcluded);
       if (auto* failure = std::get_if<AsyncCompletionFailure>(&completion)) {
         failure->async.location.method = method.offset;
         throw PhasedFileFailure{*failure};
       }
       auto normalized = std::get<abc::MethodBody>(std::move(completion));
-      arena(normalized.instructions); arena(normalized.tries); arena(normalized.handlers);
-      arena(source_pcs); arena(awaits);
       original.emplace(std::move(body)); body = std::move(normalized);
     }
     // Folding compacts WORKING byte offsets; source_pcs keeps immutable original
@@ -391,16 +349,12 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     std::optional<ArrayRestStoreGap> rest_store_gap;
     {
       const GeneratorNames names{file, header, index, method.offset};
-      auto folded = NormalizeArrayPatterns(body, source_pcs, frame, names, left.bytes, &rest_store_gap);
+      auto folded = NormalizeArrayPatterns(body, source_pcs, frame, names, &rest_store_gap);
       if (const auto* error = std::get_if<abc::MetadataError>(&folded)) throw PhasedFileFailure{*error};
       auto* normalized = std::get_if<ArrayPatternBody>(&folded);
       // The remapper borrows both live bodies; include all returned arenas in
       // the live grant before allocating its verification scratch. Without a
       // fold both sides borrow the original working body and its coordinates.
-      if (normalized) {
-        arena(normalized->body.instructions); arena(normalized->body.tries); arena(normalized->body.handlers);
-        arena(normalized->source_pcs); arena(normalized->sites); arena(normalized->folds);
-      }
       const auto& after = normalized ? normalized->body : body;
       const auto& after_origins = normalized ? normalized->source_pcs : source_pcs;
       const auto folds = normalized ? std::span<const FoldRange>(normalized->folds) : std::span<const FoldRange>{};
@@ -419,13 +373,11 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         }
         return error;
       };
-      auto remapped = RebaseProtocols(relocation, left);
+      auto remapped = RebaseProtocols(relocation);
       if (const auto* error = std::get_if<ProtocolRebaseError>(&remapped)) throw rebase_error(*error);
       auto protocols = std::get<RebasedProtocols>(std::move(remapped));
-      admit(protocols.allocated_bytes); step(protocols.work);
-      const auto checked = VerifyRebasedProtocols(relocation, protocols, left);
+      const auto checked = VerifyRebasedProtocols(relocation, protocols);
       if (const auto* error = std::get_if<ProtocolRebaseError>(&checked)) throw rebase_error(*error);
-      step(std::get<std::uint64_t>(checked));
       awaits = std::move(protocols.awaits); yields = std::move(protocols.yields);
       if (normalized) {
         concurrent_projection = false;
@@ -447,7 +399,6 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       if (parent_modules) {
         Require(mode == InputCaptureMode::kConditional &&
             parent_modules->parent.IsCreatorOf(context, method.owner_offset, parent_modules->creation), Error::kIdentity);
-        step(parent_modules->parent.ModuleInitializationWork());
         entry_modules = parent_modules->parent.InitializedModulesBefore(parent_modules->creation);
       }
       std::size_t count = 0;
@@ -468,18 +419,14 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
           return std::optional<analysis::ModuleSlot>{};
         return std::optional{load->slot};
       };
-      for (std::size_t i = 0; i < body.instructions.size(); ++i) {step(ModuleSlotSet::kPathWork + 2); count += candidate(i).has_value();}
-      admit(count, sizeof(analysis::LanguageLoadFact)); initialized.reserve(count);
-      admit(initialized.capacity() - count, sizeof(analysis::LanguageLoadFact));
-      admit(count, sizeof(InputModuleRead)); module_reads.reserve(count);
-      admit(module_reads.capacity() - count, sizeof(InputModuleRead));
+      for (std::size_t i = 0; i < body.instructions.size(); ++i) {count += candidate(i).has_value();}
+      initialized.reserve(count);
+      module_reads.reserve(count);
       for (std::size_t i = 0; i < body.instructions.size(); ++i) {
-        step(ModuleSlotSet::kPathWork + 2);
         const auto slot = candidate(i); if (!slot) continue;
         const analysis::InstructionId site{static_cast<std::uint32_t>(i)};
         initialized.push_back({site});
         if (inherited) { module_reads.push_back({site, *slot, inherited->creator, inherited->pc, std::nullopt}); continue; }
-        step(parent_modules->parent.ModuleInitializationWork());
         module_reads.push_back({site, *slot, parent_modules->parent.Method(),
             parent_modules->parent.Input().instructions[parent_modules->creation.value].pc,
             parent_modules->parent.ModuleStoreBefore(*slot, parent_modules->creation)});
@@ -491,7 +438,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     auto lexical_allocations = analysis::LexicalAllocationFailures::kObservable;
     const auto build_once = [&](bool allow_caller_cleanup, bool prepare_parameter_prelude,
                                 ConstructorReturnRetry* returns) {
-      return PhasedBody::Build(context, body, left, modules,
+      return PhasedBody::Build(context, body, modules,
           mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
           analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
           carry, iterator_surface, lexical_bindings, slot_inputs, entry_frames, generator_invocation_end,
@@ -504,21 +451,17 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       const auto* failure = std::get_if<PhasedInputFailure>(&analyzed);
       if (kSourceResourceFailures != ResourceFailureScope::kExcluded || returns ||
           lexical_allocations != analysis::LexicalAllocationFailures::kObservable ||
-          !failure || failure->cause.kind != analysis::ExceptionInputError::kResourceReachability ||
-          failure->work > left.work)
+          !failure || failure->cause.kind != analysis::ExceptionInputError::kResourceReachability)
         return analyzed;
 
       // The failed graph and its SSA have been released. Rebuild them
       // together under the resource premise already used by renewal.
-      const auto remaining = left.work;
-      step(failure->work);
       lexical_allocations = analysis::LexicalAllocationFailures::kExcluded;
       auto replay = build_once(allow_caller_cleanup, prepare_parameter_prelude, nullptr);
       if (std::holds_alternative<PhasedBody>(replay) ||
           std::holds_alternative<std::shared_ptr<PhasedParameterPrelude>>(replay))
         return replay;
 
-      left.work = remaining;
       lexical_allocations = analysis::LexicalAllocationFailures::kObservable;
       return analyzed;
     };
@@ -544,11 +487,9 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         const auto index = static_cast<std::size_t>(site - body.instructions.begin());
         const auto origin = source_pcs.empty() ? site->offset : source_pcs[index];
         Require(origin == cut.pc, Error::kIdentity);
-        step(failure->work);
         if (!original) {
           const auto retain = [&](const auto& items) {
             using T = typename std::decay_t<decltype(items)>::value_type;
-            admit(items.size(), sizeof(T)); step(items.size());
           };
           retain(body.instructions); retain(body.tries); retain(body.handlers);
           original = body;
@@ -559,28 +500,18 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         const auto instruction = *site;
         *site = abc::BodyInstruction{.offset = site->offset,
             .decoded = {.opcode = abc::Opcode::kRETURNUNDEFINED, .size = site->decoded.size}};
-        const auto refusal_bytes = module_chain ? failure->allocated_bytes : 0;
-        if (refusal_bytes > left.bytes) return PhasedFileFailure{std::move(*failure)};
-        admit(refusal_bytes);
         auto retained = build_phases(false);
         if (const auto* phases = std::get_if<PhasedBody>(&retained)) {
           std::shared_ptr<const PhasedOmissionRefusal> refusal;
           if (module_chain) {
             // The original refusal remains the fallback if the verified
             // prefix later cannot be represented by the local function tree.
-            if (phases->AllocatedBytes() > left.bytes) return PhasedFileFailure{std::move(*failure)};
-            analysis::detail::IdfScratch memory{left.bytes - phases->AllocatedBytes()};
-            std::size_t bytes = 0;
             failure->framed_values.reset();
-            refusal = std::allocate_shared<PhasedOmissionRefusal>(
-                analysis::detail::PrepaidSharedAllocator<PhasedOmissionRefusal>{memory, bytes},
-                std::move(*failure));
-            admit(bytes);
+            refusal = std::make_shared<PhasedOmissionRefusal>(std::move(*failure));
           }
           capture_gap = Storage::CaptureGap{cut, std::move(refusal)};
           analyzed = std::move(retained);
         } else {
-          left.bytes += refusal_bytes;
           *site = instruction;
         }
       }
@@ -590,34 +521,23 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       // Only unpublished topology survives. Rebuild the reachability-sensitive
       // SSA and environment proofs after changing the constructor's exits.
       auto retry = failure->constructor_returns;
-      step(retry->work);
       analyzed = build_phases(false, false, retry.get());
     }
     if (const auto* failure = std::get_if<PhasedControlFailure>(&analyzed);
-        failure && failure->caller_cleanup_work) {
+        failure && failure->retry_caller_cleanup) {
       concurrent_projection = false;
-      step(*failure->caller_cleanup_work);
       const auto& projected = failure->caller_cleanup_regions;
-      admit(projected.capacity(), sizeof(analysis::TryId));
       // Dispatch and catch reachability changed. Rebuild the affected phase
       // and SSA facts from the working body; original instructions and PCs
       // remain available for occurrence and ABI correspondence.
       if (!original) {
         const auto count = body.instructions.size();
-        admit(count, sizeof(abc::BodyInstruction));
-        step(count);
         auto instructions = body.instructions;
-        admit(instructions.capacity() - count, sizeof(abc::BodyInstruction));
         std::vector<abc::TryRegion> tries;
         std::vector<abc::CatchHandler> handlers;
         if (!projected.empty()) {
-          admit(body.tries.size(), sizeof(abc::TryRegion));
-          admit(body.handlers.size(), sizeof(abc::CatchHandler));
-          step(body.tries.size() + body.handlers.size());
           tries = body.tries;
           handlers = body.handlers;
-          admit(tries.capacity() - body.tries.size(), sizeof(abc::TryRegion));
-          admit(handlers.capacity() - body.handlers.size(), sizeof(abc::CatchHandler));
         }
         original.emplace(std::move(body));
         body = {std::move(instructions), std::move(tries), std::move(handlers)};
@@ -627,7 +547,6 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         std::vector<abc::CatchHandler>{}.swap(body.handlers);
       } else {
         for (const auto region : projected) {
-          step(1);
           body.tries[region.value].length = 0;
         }
       }
@@ -636,28 +555,13 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     std::shared_ptr<const PhasedParameterDefaults> parameter_defaults;
     if (auto* prelude = std::get_if<std::shared_ptr<PhasedParameterPrelude>>(&analyzed)) {
       concurrent_projection = false;
-      admit((*prelude)->AllocatedBytes()); step((*prelude)->Work());
       parameter_defaults = Take<std::shared_ptr<const PhasedParameterDefaults>>(
-          PhasedParameterDefaults::Build(std::move(*prelude), std::move(body), frame, left));
-      admit(parameter_defaults->AllocatedBytes()); step(parameter_defaults->Work());
-      auto residual = Take<PhasedParameterResidual>(parameter_defaults->Residual(left));
-      admit(residual.allocated_bytes); step(residual.work); body = std::move(residual.body);
+          PhasedParameterDefaults::Build(std::move(*prelude), std::move(body), frame));
+      auto residual = Take<PhasedParameterResidual>(parameter_defaults->Residual());
+      body = std::move(residual.body);
       analyzed = build_phases(false);
     }
-    if (auto* failure = std::get_if<PhasedInputFailure>(&analyzed)) {
-      failure->allocated_bytes += budget.bytes - left.bytes;
-      failure->work += budget.work - left.work;
-    }
-    if (auto* failure = std::get_if<PhasedFlowFailure>(&analyzed);
-        failure && (IsOmittablePhasedFrame(*failure) || failure->UnnormalizedGeneratorEntry())) {
-      failure->allocated_bytes += budget.bytes - left.bytes;
-      failure->work += budget.work - left.work;
-    }
     if (auto* failure = std::get_if<PhasedControlFailure>(&analyzed)) {
-      if (failure->input_gap) {
-        failure->input_gap->allocated_bytes += budget.bytes - left.bytes;
-        failure->input_gap->work += budget.work - left.work;
-      }
       if (iterator_surface == IteratorSurface::kNative && rest_store_gap &&
           failure->pc && *failure->pc >= rest_store_gap->begin &&
           *failure->pc < rest_store_gap->end && failure->completion_ports_failure) {
@@ -675,21 +579,17 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
             failure->rest_store_gap = rest_store_gap;
             failure->pc = store;
             failure->working_pc = *working_store;
-            failure->allocated_bytes += budget.bytes - left.bytes;
-            failure->work += budget.work - left.work;
           }
         }
       }
     }
     auto phases = Take<PhasedBody>(std::move(analyzed));
-    admit(phases.AllocatedBytes()); step(phases.Work());
     // An existing rest signature or invocation-forwarding call owns the
     // frame/length mismatch. Only the remaining legacy ABI route projects
     // defaults. Forwarding still needs the original slots for its proof.
     bool legacy_rest = false;
     bool forwarding_frame = false;
     if (!parameter_defaults && context.Length() < frame.parameters) for (const auto& op : phases.Graph().ops) {
-      step(1);
       if (op.life != analysis::ValueLife::kLive) continue;
       if (const auto* rest = std::get_if<analysis::ValueRestArguments>(&op.operation))
         legacy_rest |= rest->first_argument == context.Length() &&
@@ -703,20 +603,14 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     if (!parameter_defaults && context.Length() < frame.parameters && !legacy_rest && !forwarding_frame) {
       concurrent_projection = false;
       // Decode and normalization prepaid all three current body arenas.
-      const auto supplied_body = body.instructions.capacity() * sizeof(abc::BodyInstruction) +
-          body.tries.capacity() * sizeof(abc::TryRegion) +
-          body.handlers.capacity() * sizeof(abc::CatchHandler);
       parameter_defaults = Take<std::shared_ptr<const PhasedParameterDefaults>>(
           PhasedParameterDefaults::Build(std::move(phases), std::move(body), frame,
-                                        context.Length(), left));
+                                        context.Length()));
       // The native protocol owns its immutable body snapshot. When the
       // certificate uses that input, Build has destroyed the supplied copy.
-      if (!parameter_defaults->body_) left.bytes += supplied_body;
-      admit(parameter_defaults->AllocatedBytes()); step(parameter_defaults->Work());
-      auto residual = Take<PhasedParameterResidual>(parameter_defaults->Residual(left));
-      admit(residual.allocated_bytes); step(residual.work); body = std::move(residual.body);
+      auto residual = Take<PhasedParameterResidual>(parameter_defaults->Residual());
+      body = std::move(residual.body);
       phases = Take<PhasedBody>(build_phases(false));
-      admit(phases.AllocatedBytes()); step(phases.Work());
     }
     if (generator_parameter_writes) {
       Require(generator_invocation_end && source_pcs.size() == body.instructions.size() &&
@@ -724,7 +618,6 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       // Invocation writes to ABI formals must already have moved through the
       // native default certificate. A live body write is still a prefix gap.
       for (std::size_t i = 0; i < source_pcs.size() && source_pcs[i] < *generator_invocation_end; ++i) {
-        step(1);
         if (phases.Graph().ops[i].life != analysis::ValueLife::kLive) continue;
         const auto lifted = analysis::LiftRegisterEffect(body.instructions[i].decoded, frame.registers);
         const auto* effect = std::get_if<analysis::RegisterEffect>(&lifted);
@@ -736,17 +629,15 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       }
     }
     const auto input = phases.TreeInput(body).input;
-    auto guarded_result = analysis::ProveGuardedReads(phases.Graph(), left);
+    auto guarded_result = analysis::ProveGuardedReads(phases.Graph());
     if (const auto* error = std::get_if<analysis::GuardedReadError>(&guarded_result)) {
       if (*error == analysis::GuardedReadError::kResourceLimit) throw PhasedFileFailure{Error::kResourceLimit};
       if (*error == analysis::GuardedReadError::kWorkLimit) throw PhasedFileFailure{Error::kWorkLimit};
       throw PhasedFileFailure{*error};
     }
     auto guarded = std::get<analysis::GuardedReads>(std::move(guarded_result));
-    admit(guarded.RetainedBytes()); step(guarded.work);
     const auto& graph = phases.Graph();
     for (const auto& slot : phases.GuardedSendableSlots()) {
-      step(1);
       // Raw input facts enable value propagation only. Publication still
       // needs the exact pair in the verified working graph, including
       // identity, Guard Commit dominance and the same exception destination.
@@ -757,7 +648,6 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       const auto guard = operation(slot.guard);
       if (!read || !guard) throw PhasedFileFailure{analysis::GuardedReadError::kCorrespondence};
       const auto found = std::ranges::lower_bound(guarded.reads, *read, [&](auto a, auto b) {
-        step(1);
         return a < b;
       }, &analysis::GuardedRead::read);
       if (found == guarded.reads.end() || found->read != *read || found->guard != *guard ||
@@ -770,7 +660,6 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     // Every guarded write needs a proved read/guard pair from this graph.
     const bool covered_capture_store = !guarded.reads.empty() && !body.tries.empty() &&
         std::ranges::any_of(input.environments.bindings, [&](const auto& binding) {
-          step(1);
           const auto site = input.flow.nodes[binding.instruction].instruction;
           return std::holds_alternative<analysis::CapturedDepth>(binding.binding.environment) &&
               std::holds_alternative<analysis::LexicalStore>(input.flow.instructions[site.value].operation);
@@ -780,29 +669,22 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       // a user handler. All other captured stores retain Language admission.
       // Dispatch checks both boundaries and sorts/sweeps region events. Prepay
       // the shared index once, including handler-boundary binary searches.
-      step(body.instructions.size());
       for (const auto& region : body.tries) {
         (void)region;
-        step(2 * (std::bit_width(body.instructions.size()) + 1) +
-             8 * (std::bit_width(body.tries.size()) + 1));
       }
       for (const auto& handler : body.handlers) {
         (void)handler;
-        step(2 * (std::bit_width(body.instructions.size()) + 1));
       }
-      auto selected = analysis::BuildExceptionDispatch(body, identity.profile, {left.bytes});
+      auto selected = analysis::BuildExceptionDispatch(body, identity.profile);
       if (const auto* failure = std::get_if<analysis::DispatchFailure>(&selected)) {
         if (failure->kind == analysis::DispatchError::kResourceLimit) throw PhasedFileFailure{Error::kResourceLimit};
         throw PhasedFileFailure{GuardedStoreError::kCatchState};
       }
       const auto& dispatch = std::get<analysis::ExceptionDispatch>(selected);
-      TreeCheckBudget checked(left);
-      checked.Admit(dispatch.spans.capacity(), sizeof(analysis::DispatchSpan));
-      checked_stores = BuildGuardedStores(graph, *phases.CellEnvironments(), guarded, dispatch, checked);
-      VerifyGuardedStores(graph, *phases.CellEnvironments(), guarded, dispatch, checked_stores, checked);
+      checked_stores = BuildGuardedStores(graph, *phases.CellEnvironments(), guarded, dispatch);
+      VerifyGuardedStores(graph, *phases.CellEnvironments(), guarded, dispatch, checked_stores);
       // Keep only the verified rows. The capture census and later planning
       // can refer to the same guard, write, value and completion identities.
-      arena(checked_stores.stores); step(checked.Work());
     }
     std::size_t next_guarded = 0;
     // Retain the conditional scope proof once per method. This does NOT
@@ -812,22 +694,19 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         sendable_environment->flow.allocations.size() == 1
         ? analysis::SendableStoreScopes::kRetain : analysis::SendableStoreScopes::kOmit;
     auto locals = Take<analysis::ExceptionLocals>(analysis::ProveExceptionLocals(input.flow,
-        input.environments, left, {}, analysis::ClosureWrites::kLanguage, sendable_scopes));
-    admit(locals.AllocatedBytes()); step(locals.plan.work_units);
+        input.environments, {}, analysis::ClosureWrites::kLanguage, sendable_scopes));
     if (!locals.deferred_initializations.empty())
-      step(Take<std::uint64_t>(analysis::VerifyExceptionDeferredInitializations(input.flow,
-          input.environments, locals, left, {}, analysis::ClosureWrites::kLanguage, sendable_scopes)));
+      Take<std::uint64_t>(analysis::VerifyExceptionDeferredInitializations(input.flow,
+          input.environments, locals, {}, analysis::ClosureWrites::kLanguage, sendable_scopes));
     std::size_t count = 0;
     bool module_stores = false;
     for (std::size_t i = 0; i < input.flow.instructions.size(); ++i) {
-      step(1); count += IsPhasedCreationBarrier(graph, {static_cast<std::uint32_t>(i)});
+      count += IsPhasedCreationBarrier(graph, {static_cast<std::uint32_t>(i)});
       module_stores |= std::holds_alternative<analysis::ModuleStore>(input.flow.instructions[i].operation);
     }
     std::vector<analysis::InstructionId> children;
-    admit(count, sizeof(analysis::InstructionId)); children.reserve(count);
-    admit(children.capacity() - count, sizeof(analysis::InstructionId));
+    children.reserve(count);
     for (std::size_t i = 0; i < input.flow.instructions.size(); ++i) {
-      step(1);
       const analysis::InstructionId site{static_cast<std::uint32_t>(i)};
       if (IsPhasedCreationBarrier(graph, site)) children.push_back(site);
     }
@@ -835,14 +714,11 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     // reads and writes in original instruction order for the common binder.
     std::size_t capture_count = 0;
     for (const auto& binding : input.environments.bindings) {
-      step(1); capture_count += std::holds_alternative<analysis::CapturedDepth>(binding.binding.environment);
+      capture_count += std::holds_alternative<analysis::CapturedDepth>(binding.binding.environment);
     }
     std::vector<CaptureUse> uses;
     std::vector<InputCaptureAccess> accesses;
-    admit(capture_count, sizeof(CaptureUse) + sizeof(InputCaptureAccess));
     uses.reserve(capture_count); accesses.reserve(capture_count);
-    admit(uses.capacity() - capture_count, sizeof(CaptureUse));
-    admit(accesses.capacity() - capture_count, sizeof(InputCaptureAccess));
     // Under the approved source TDZ premise, an access is a source access when
     // the normalized body keeps no handler: only the proven async/generator
     // completion protocol remains, which turns an early TDZ throw into the
@@ -850,7 +726,6 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     const auto domain = body.tries.empty()
         ? analysis::CaptureDomain::kSourceAccess : analysis::CaptureDomain::kLanguage;
     for (const auto& binding : input.environments.bindings) {
-      step(1);
       const auto* depth = std::get_if<analysis::CapturedDepth>(&binding.binding.environment);
       if (!depth) continue;
       Require(binding.instruction < input.flow.nodes.size(), Error::kMethod);
@@ -864,13 +739,12 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       const auto& instruction = input.flow.instructions[before.instruction.value];
       const auto working = phases.Graph().input.sites[before.instruction.value];
       while (working && next_guarded < guarded.reads.size() && guarded.reads[next_guarded].read < *working) {
-        step(1); ++next_guarded;
+        ++next_guarded;
       }
       const bool checked = load && working && next_guarded < guarded.reads.size() &&
           guarded.reads[next_guarded].read == *working;
       bool checked_store = false;
       if (!load && working && !checked_stores.stores.empty()) {
-        step(std::bit_width(checked_stores.stores.size()));
         checked_store = checked_stores.Find(graph, *working) != nullptr;
       }
       uses.push_back({{*depth, binding.binding.slot}, checked_store ? analysis::CaptureDomain::kSourceAccess :
@@ -883,12 +757,11 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     // Empty inherited state with no local stores stays empty on both exits.
     // The checked creation and Before/Commit correspondence remain in Phases.
     if (module_stores || !entry_modules.Empty()) {
-      auto creations = analysis::ExceptionCreationModuleStates(input.flow, entry_modules, left);
+      auto creations = analysis::ExceptionCreationModuleStates(input.flow, entry_modules);
       if (const auto* error = std::get_if<analysis::ModuleInitializationError>(&creations))
         throw PhasedFileFailure{*error == analysis::ModuleInitializationError::kWorkLimit ? Error::kWorkLimit :
             *error == analysis::ModuleInitializationError::kResourceLimit ? Error::kResourceLimit : Error::kMethod};
       states = std::get<analysis::ModuleInitialization>(std::move(creations));
-      admit(states.allocated_bytes, 1); step(states.work);
     }
     Require(!file.CheckReadConsistency(), Error::kChanged);
     if (phases.ForOfInput()) {
@@ -898,10 +771,10 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       release(body.tries);
       release(body.handlers);
     }
-    if (capture_gap) admit(1, sizeof(Storage::CaptureGap));
     auto storage = std::make_unique<Storage>(Storage{std::move(body), std::move(original), std::move(phases), std::move(parameter_defaults),
         std::move(locals), std::move(guarded), std::move(checked_stores), std::move(children), mode, std::move(uses), std::move(accesses), context.Occurrence(), std::move(entry_modules), std::move(module_reads), method.owner_offset,
-        budget.bytes - left.bytes, budget.work - left.work});
+        0,
+        0});
     storage->module_creations = std::move(states.states);
     storage->concurrent_projection = concurrent_projection;
     storage->ark_async_generator_return = ark_async_generator_return;
@@ -915,18 +788,12 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
   } catch (const std::length_error&) { return PhasedFileFailure{Error::kResourceLimit}; }
 }
 std::variant<std::uint64_t, FunctionInputError> VerifyInitializedModuleReads(
-    const FunctionInput& parent, analysis::InstructionId creation, const FilePhasedFunction& child,
-    analysis::SemanticBudget budget) {
+    const FunctionInput& parent, analysis::InstructionId creation, const FilePhasedFunction& child) {
   using Error = FunctionInputError;
   try {
     std::uint64_t work = 0;
-    const auto step = [&](std::uint64_t count = 1) {
-      if (count > budget.work - work) throw Error::kWorkLimit;
-      work += count;
-    };
     const auto premises = child.InitializedModuleReads();
     if (premises.empty() && child.EntryModules().Empty()) return work;
-    step(parent.ModuleInitializationWork());
     if (!child.MatchesModuleCreation(parent, creation) ||
         !child.EntryModules().Same(parent.InitializedModulesBefore(creation))) throw Error::kModuleOwner;
     const auto input = child.Phases().TreeInput(child.Body()).input;
@@ -935,8 +802,6 @@ std::variant<std::uint64_t, FunctionInputError> VerifyInitializedModuleReads(
     const auto& entry = parent.Input().flow.blocks.front();
     for (std::size_t i = 0; i < premises.size(); ++i) {
       const auto& premise = premises[i];
-      const auto cost = std::bit_width(parent.Input().instructions.size()) + 1;
-      step(cost + ModuleSlotSet::kPathWork);
       if (premise.instruction != input.proof.initialized_modules[i].instruction ||
           premise.creator != parent.Method() || premise.creation_pc != parent.Input().instructions[creation.value].pc ||
           premise.instruction.value >= input.flow.instructions.size() || entry.first_instruction != 0 ||
@@ -948,7 +813,6 @@ std::variant<std::uint64_t, FunctionInputError> VerifyInitializedModuleReads(
       if (premise.store->value >= entry.instruction_count || *premise.store >= creation) throw Error::kModuleOwner;
       const auto* store = std::get_if<analysis::ModuleStore>(&parent.Input().instructions[premise.store->value].operation);
       if (!store || store->slot != premise.slot) throw Error::kModuleOwner;
-      step(cost);
       const auto reads = parent.Input().ssa.Reads(*premise.store);
       const auto kinds = reads.size() == 1 ? parent.Proof().values.At(reads.front().value) : std::nullopt;
       if (!kinds || !kinds->IsLanguage()) throw Error::kModuleOwner;

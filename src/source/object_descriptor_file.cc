@@ -17,21 +17,9 @@ namespace {
 using Error = ObjectDescriptorError;
 class Reader {
  public:
-  explicit Reader(analysis::SemanticBudget budget)
-      : initial_(budget), left_(budget) {}
-  void Step(std::uint64_t n = 1) {
-    if (n > left_.work) Fail(Error::kWorkLimit);
-    left_.work -= n;
-  }
-  void Admit(std::size_t n, std::size_t width = 1) {
-    if (n > left_.bytes / width) Fail(Error::kResourceLimit);
-    left_.bytes -= n * width;
-  }
   template <class T>
   void Reserve(std::vector<T>& values, std::size_t n) {
-    Admit(n, sizeof(T));
     values.reserve(n);
-    Admit(values.capacity() - n, sizeof(T));
   }
   template <class E>
   [[noreturn]] static void Fail(E error) {
@@ -58,14 +46,10 @@ class Reader {
     result.revision = graph.revision;
     result.cfg_revision = graph.cfg_revision;
     auto found =
-        Take(FindMemberDefinitions(graph, DefinitionReceiver::kObject, left_));
-    Admit(found.allocated_bytes);
-    Step(found.work);
+        Take(FindMemberDefinitions(graph, DefinitionReceiver::kObject));
     result.sites = std::move(found.sites);
     result.projection =
-        Take(ProjectObjectDefinitions(graph, result.sites, left_, guarded));
-    Admit(result.projection.allocated_bytes);
-    Step(result.projection.work);
+        Take(ProjectObjectDefinitions(graph, result.sites, guarded));
     std::vector<analysis::OpId> allocations;
     std::vector<abc::PoolIndex> slots;
     Reserve(allocations, result.sites.size());
@@ -74,7 +58,6 @@ class Reader {
       Fail(Error::kResourceLimit);
     Reserve(slots, result.sites.size() + fields);
     for (const auto& site : result.sites) {
-      Step();
       allocations.push_back(site.creation);
       if (const auto* named = std::get_if<abc::PoolIndex>(&site.key)) slots.push_back(*named);
     }
@@ -86,17 +69,14 @@ class Reader {
       return std::nullopt;
     };
     for (const auto& field : result.projection.data_definitions) {
-      Step();
       if (const auto slot = field_slot(field)) slots.push_back(*slot);
     }
     const auto unique = [&]<class T>(std::vector<T>& ids) {
       std::sort(ids.begin(), ids.end(), [&](auto a, auto b) {
-        Step();
         return a < b;
       });
       ids.erase(std::unique(ids.begin(), ids.end(),
                             [&](auto a, auto b) {
-                              Step();
                               return a == b;
                             }),
                 ids.end());
@@ -110,21 +90,16 @@ class Reader {
     std::vector<Key> keys;
     Reserve(keys, slots.size());
     for (auto slot : slots) {
-      Step(1 + std::bit_width(constants.index.regions.size()));
       const auto reference = Take(abc::ResolvePoolReference(
           constants.file, constants.header, constants.index, constants.method,
           slot, abc::PoolEntityKind::kString));
       auto name = Take(abc::ReadStringEntity(
-          constants.file, constants.header, reference.offset,
-          {std::min(left_.bytes, constants.string_budget.bytes)}));
-      Step(name.size());
-      Admit(name.capacity() + 1, sizeof(char16_t));
+          constants.file, constants.header, reference.offset));
       keys.push_back({slot, std::move(name)});
     }
     Reserve(result.buffers, allocations.size());
     std::size_t count = result.sites.size() + fields;
     for (auto allocation : allocations) {
-      Step();
       const auto& op = graph.ops[allocation.value];
       const auto* object =
           std::get_if<analysis::ValueObjectAllocation>(&op.operation);
@@ -133,10 +108,7 @@ class Reader {
       ObjectDescriptorBuffer entry{allocation, {}};
       if (object->literal) {
         entry.buffer = Take(ReadObjectBuffer(
-            {*object->literal}, graph.origins[op.origin.value].pc, constants,
-            {left_.bytes, left_.work}, ObjectBufferMode::kDescriptors));
-        Admit(entry.buffer->allocated_bytes);
-        Step(entry.buffer->work);
+            {*object->literal}, graph.origins[op.origin.value].pc, constants, ObjectBufferMode::kDescriptors));
         if (entry.buffer->keys.size() >
             std::numeric_limits<std::size_t>::max() - count)
           Fail(Error::kResourceLimit);
@@ -147,11 +119,9 @@ class Reader {
     std::vector<ObjectDescriptorUpdate> updates;
     Reserve(updates, count);
     for (const auto& object : result.buffers) {
-      Step();
       if (!object.buffer) continue;
       const auto& buffer = *object.buffer;
       for (std::size_t key = 0; key < buffer.keys.size(); ++key) {
-        Step();
         if (key > UINT32_MAX) Fail(Error::kResourceLimit);
         const BufferPropertyIndex index{static_cast<std::uint32_t>(key)};
         ObjectDescriptorValue value = index;
@@ -162,14 +132,12 @@ class Reader {
     const auto key_name = [&](abc::PoolIndex slot) -> std::u16string_view {
       const auto key = std::lower_bound(keys.begin(), keys.end(), slot,
                                         [&](const auto& key, auto slot) {
-                                          Step();
                                           return key.slot < slot;
                                         });
       if (key == keys.end() || key->slot != slot) Fail(Error::kInput);
       return key->name;
     };
     for (const auto& site : result.sites) {
-      Step();
       if (const auto* computed = std::get_if<ComputedMemberKey>(&site.key)) {
         const auto* method = std::get_if<MethodDefinition>(&site.members);
         if (!method) Fail(Error::kInput);
@@ -182,7 +150,6 @@ class Reader {
       updates.push_back({site.creation, key_name(std::get<abc::PoolIndex>(site.key)), site.order, value});
     }
     for (const auto& field : result.projection.data_definitions) {
-      Step();
       if (const auto slot = field_slot(field)) {
         updates.push_back({field.allocation, key_name(*slot), field.order, ObjectDataWrite{field.definition}});
       } else {
@@ -190,25 +157,17 @@ class Reader {
         updates.push_back({field.allocation, {}, field.order, ObjectMutationDefinition{field.definition, mutation.kind}});
       }
     }
-    result.state = Take(FoldObjectDescriptors(updates, left_));
-    Admit(result.state.allocated_bytes);
-    Step(result.state.work);
+    result.state = Take(FoldObjectDescriptors(updates));
     for (const auto& property : result.state.properties) {
-      Step();
       const auto* accessor = std::get_if<AccessorDefinition>(&property.value);
       if (accessor && !accessor->getter && !accessor->setter)
         Fail(Error::kInput);
     }
-    result.property_order = Take(OrderObjectProperties(result.state, left_));
-    Admit(result.property_order.allocated_bytes);
-    Step(result.property_order.work);
-    result.allocated_bytes = initial_.bytes - left_.bytes;
-    result.work = initial_.work - left_.work;
+    result.property_order = Take(OrderObjectProperties(result.state));
     return result;
   }
 
  private:
-  analysis::SemanticBudget initial_, left_;
 };
 }  // namespace
 bool ObjectDescriptorPlan::BindResidualConstants(const analysis::ValueProgram& original,
@@ -245,10 +204,9 @@ bool ObjectDescriptorPlan::MatchesConstants(const analysis::ValueProgram& graph)
 std::variant<ObjectDescriptorPlan, ObjectDescriptorReadFailure>
 ReadObjectDescriptors(const analysis::ValueProgram& graph,
                       const MethodConstants& constants,
-                      analysis::SemanticBudget budget,
                       std::span<const analysis::GuardedRead> guarded) {
   try {
-    return Reader(budget).Run(graph, constants, guarded);
+    return Reader{}.Run(graph, constants, guarded);
   } catch (const ObjectDescriptorReadFailure& failure) {
     return failure;
   } catch (const std::bad_alloc&) {

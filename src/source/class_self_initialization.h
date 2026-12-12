@@ -137,7 +137,7 @@ class ClassSelfInitializationProof {
       ClassSelfInitializationProof&&) noexcept = default;
   static std::variant<ClassSelfInitializationProof,
                       ClassSelfInitializationFailure>
-  Build(const ClassSelfInitializationInput&, analysis::SemanticBudget = {});
+  Build(const ClassSelfInitializationInput&);
   const ClassSelfInitialization& Evidence() const { return evidence_; }
   const ClassSelfInitializationCost& Cost() const { return cost_; }
 
@@ -164,7 +164,6 @@ struct ClassSelfInstallations {
 std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
 VerifyClassSelfInitialization(const ClassSelfInitializationInput&,
                               const ClassSelfInitialization&,
-                              analysis::SemanticBudget = {},
                               ClassSelfInstallations* = nullptr);
 }  // namespace abcd::source
 #endif

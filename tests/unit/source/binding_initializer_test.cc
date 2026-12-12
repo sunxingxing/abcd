@@ -303,7 +303,7 @@ std::uint64_t Constant(unsigned form, unsigned count, unsigned literal, bool rev
   for (const auto range : std::get<PrintedFunction>(printed).expressions) test::Check(range.begin<=range.end && range.end<=output.str().size());
   for (const auto anchor : std::get<PrintedFunction>(printed).anchors) test::Check(anchor>0 && anchor<=output.str().size());
   if (emit) std::cout<<nlohmann::json{{"source",output.str()},{"constant",form},{"count",count},{"literal",literal},{"folded",folded}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 std::uint64_t Alias(unsigned form,unsigned count,bool reverse,bool emit) {
   Fixture fixture(form==9||form==10?3:0,form==15?0:count);auto& tree=fixture.tree;
@@ -473,7 +473,7 @@ std::uint64_t Alias(unsigned form,unsigned count,bool reverse,bool emit) {
   for(const auto range:std::get<PrintedFunction>(printed).expressions)test::Check(range.begin<=range.end&&range.end<=output.str().size());
   for(const auto anchor:std::get<PrintedFunction>(printed).anchors)test::Check(anchor>0&&anchor<=output.str().size());
   if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"alias",form},{"count",count},{"folded",folded}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 void Decoded(abc::ProfileId profile, unsigned copies, bool split, bool branch, bool emit) {
   using namespace analysis;
@@ -614,17 +614,15 @@ std::uint64_t Deep(unsigned depth, bool reverse, bool emit) {
   test::Check(std::holds_alternative<BindingInitializers>(result));
   const auto& plan = std::get<BindingInitializers>(result);
   test::Check(plan.omitted[fixture.declaration.value] && plan.statements[fixture.store.value]);
-  analysis::SemanticBudget exact{plan.allocated_bytes, plan.work};
-  test::Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree, loops, nullish, exact)));
-  --exact.work;
-  test::Check(std::get<TreeStructureError>(PlanBindingInitializers(tree, loops, nullish, exact)) == TreeStructureError::kWorkLimit);
+  test::Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree, loops, nullish)));
+
   if (depth <= 201) {
     std::ostringstream output;
     test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
     if (emit) std::cout << nlohmann::json{{"source", output.str()}, {"form", 8}, {"count", 1},
         {"fold", true}, {"decoded", false}, {"depth", depth}} << '\n';
   }
-  return plan.work;
+  return plan.statements.size();
 }
 std::uint64_t NativeDeep(unsigned form, unsigned depth, bool reverse, bool emit) {
   Fixture fixture(form, 1); auto& tree = fixture.tree;
@@ -658,7 +656,7 @@ std::uint64_t NativeDeep(unsigned form, unsigned depth, bool reverse, bool emit)
     if (emit) std::cout << nlohmann::json{{"source", output.str()}, {"form", form}, {"count", 1},
         {"fold", form == 13}, {"decoded", false}, {"depth", depth}} << '\n';
   }
-  return plan.work;
+  return plan.statements.size();
 }
 }
 int main(int argc, char** argv) {
@@ -712,9 +710,8 @@ int main(int argc, char** argv) {
     const auto nullish = std::get<NullishSyntax>(PlanNullishSyntax(fixture.tree));
     const auto planned = PlanBindingInitializers(fixture.tree, loops, nullish);
     test::Check(std::holds_alternative<BindingInitializers>(planned));
-    if (!reverse && count == 400) small[form] = std::get<BindingInitializers>(planned).work;
-    if (!reverse && count == 800) large[form] = std::get<BindingInitializers>(planned).work;
-    test::Check(std::get<TreeStructureError>(PlanBindingInitializers(fixture.tree, loops, nullish, {0})) == TreeStructureError::kResourceLimit);
+    if (!reverse && count == 400) small[form] = std::get<BindingInitializers>(planned).statements.size();
+    if (!reverse && count == 800) large[form] = std::get<BindingInitializers>(planned).statements.size();
     const auto printed = PrintFunctionTree(fixture.tree, output);
     test::Check(std::holds_alternative<PrintedFunction>(printed));
     const auto& ranges = std::get<PrintedFunction>(printed);

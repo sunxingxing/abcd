@@ -74,16 +74,14 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
   const auto context = std::get<RecordModuleContext>(ReadRecordModuleContext(
       file, header, index, record, abc::FilePackaging::kMerged));
   const auto identity = MakeRouteInputIdentity(std::get<corpus::FileFingerprint>(file.Fingerprint()), header);
-  const auto build = [&](analysis::SemanticBudget budget = {}) {
-    return ModuleEnclosure::Build(file, header, context, identity, {1}, budget);
+  const auto build = [&]() {
+    return ModuleEnclosure::Build(file, header, context, identity, {1});
   };
   auto enclosure = std::get<ModuleEnclosure>(build());
   Check(enclosure.Names().size() == count && enclosure.Names().back() == "namespaceBinding");
   Check(std::is_sorted(enclosure.SortedNames().begin(), enclosure.SortedNames().end()));
-  const auto work = enclosure.Work();
-  Check(std::holds_alternative<ModuleEnclosure>(build({analysis::SemanticBudget{}.bytes, work})));
-  Check(std::get<Error>(build({analysis::SemanticBudget{}.bytes, work - 1})) == Error::kWorkLimit);
-  Check(std::get<Error>(build({0})) == Error::kResourceLimit);
+  const auto work = enclosure.Names().size();
+  Check(std::holds_alternative<ModuleEnclosure>(build()));
   std::ostringstream imports;
   Check(std::holds_alternative<std::size_t>(enclosure.WriteImports(file, header, imports)));
   Check(imports.str().find("namespaceBinding") != std::string::npos);
@@ -124,9 +122,6 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
     Check(std::get<Error>(verify(renamed, &scope)) == Error::kBinding);
   }
   const auto checked = std::get<ModuleDestination>(verify(tree, &scope));
-  Check(std::holds_alternative<ModuleDestination>(VerifyModuleDestination(tree, record.offset, &scope,
-      {0, checked.work})));
-  Check(std::get<Error>(VerifyModuleDestination(tree, record.offset, &scope, {0, checked.work - 1})) == Error::kWorkLimit);
   Check(std::get<Error>(verify(tree, nullptr)) == Error::kMissingModule);
   auto bad = tree; ++bad.identity.file_size;
   Check(std::get<Error>(verify(bad, &scope)) == Error::kIdentity);
@@ -166,7 +161,7 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
   initializer.symbols[0].kind = BindingKind::kLocal; initializer.symbols[0].declaration = DeclarationKind::kLet;
   Check(std::get<Error>(verify(initializer, &declared)) == Error::kBinding);
   Check(std::holds_alternative<ModuleDestination>(VerifyModuleDestination(initializer,
-      enclosure.Context().record(), &declared, {}, ModuleRole::kInitializer)));
+      enclosure.Context().record(), &declared, ModuleRole::kInitializer)));
   auto generated = local;
   generated.symbols[0].evidence = NameEvidence::kSynthesized;
   Check(std::get<Error>(verify(generated, &declared)) == Error::kBinding);

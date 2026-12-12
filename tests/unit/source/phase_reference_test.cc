@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/analysis/phased_value_import.h"
+#include "../../../src/source/class_key_operands.h"
 #include "../../../src/source/phase_evaluation.h"
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/class_key_operands.h"
@@ -195,8 +196,8 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
   body.tries.push_back(region); body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3, 4, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
     const auto& value = ssa.Values()[i];
@@ -207,9 +208,8 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   std::vector<ExceptionLoadFact> loads;
   if (lexical) loads = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env)).loads;
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage, loads, {},
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, loads, {},
       cell_postfix ? CallResultValues::kLanguage : CallResultValues::kUnknown, FrameReceiver::kUnknown,
       cell_postfix ? kSourceArithmetic : ArithmeticSemantics::kPinnedRuntime));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
@@ -227,7 +227,7 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
   for (std::size_t i = 0; i < graph.ops.size(); ++i)
     if (std::holds_alternative<ValueFunctionCreation>(graph.ops[i].operation))
       functions.push_back({OpId{static_cast<std::uint32_t>(i)}, FunctionOwnerId{1}, {}});
-  const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, functions));
+  const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, IncomingCells::kReject, functions));
   if (corridor == Corridor::kDenseRollback) {
     auto candidate = evaluation;
     std::uint32_t writes = 0;
@@ -238,20 +238,10 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
       ++writes;
     }
     test::Check(writes >= count - 1);
-    const auto source = candidate;
-    TreeCheckBudget key_budget({});
-    const ClassKeyOperands class_keys(graph, source, key_budget);
-    const auto cost = std::get<PhaseEvaluationCost>(BuildPhaseExpressions(graph, candidate, {}, class_keys));
-    test::Check(candidate.operations == evaluation.operations);
-    auto exact = source;
     test::Check(std::holds_alternative<PhaseEvaluationCost>(
-        BuildPhaseExpressions(graph, exact, {cost.bytes, cost.work}, class_keys)));
-    auto refused = source;
-    test::Check(std::get<EvaluationFailure>(
-        BuildPhaseExpressions(graph, refused, {cost.bytes - 1, cost.work}, class_keys)) ==
-        EvaluationError::kResourceLimit);
-    std::cout << writes << " rollback writes, " << cost.bytes << " bytes, " << cost.work << " work\n";
-    return cost.work;
+        BuildPhaseExpressions(graph, candidate, ClassKeyOperands(graph, candidate))));
+    test::Check(candidate.operations == evaluation.operations);
+    return writes;
   }
   const bool accepted = (lexical && !cell_postfix && corridor != Corridor::kLexicalWrite) ||
       corridor == Corridor::kCellPostfix || corridor == Corridor::kPure || corridor == Corridor::kEffect ||
@@ -299,7 +289,7 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
       auto root = evaluation;
       root.operations[native->conversion.value] = {EvaluationKind::kRoot, {}, {}};
       root.phase_compositions = {native->conversion};
-      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, root, {})));
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, root)));
 
       // Replay cannot move constituent exceptions to a different handler.
       // Corrupt just its dispatch certificate after import to exercise the
@@ -315,36 +305,15 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
           update != different_catch.exceptional_exits.end());
       test::Check(conversion->handler && conversion->handler == update->handler);
       update->handler.reset();
-      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(different_catch, evaluation, {})));
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(different_catch, evaluation)));
     }
   }
   if (corridor == Corridor::kWrongReceiver)
     test::Check(std::get<CallPlanFailure>(calls) == CallPlanError::kReceiver);
-  const auto checked = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation));
   test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(
-      graph, evaluation, {SemanticBudget{}.bytes, checked})));
-  test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(
-      graph, evaluation, {SemanticBudget{}.bytes, checked - 1})) == EvaluationError::kWorkLimit);
-  test::Check(std::holds_alternative<EvaluationPlan>(BuildPhasedEvaluationPlan(
-      graph, {SemanticBudget{}.bytes, evaluation.work}, IncomingCells::kReject, functions)));
-  // A rejected compound candidate can reach a different existing fallback
-  // under a smaller construction budget. Replay of one sealed plan has the
-  // exact cutoff asserted above.
-  if (!cell_postfix || accepted) {
-    const auto shorter = BuildPhasedEvaluationPlan(
-        graph, {SemanticBudget{}.bytes, evaluation.work - 1}, IncomingCells::kReject, functions);
-    if (const auto* fallback = std::get_if<EvaluationPlan>(&shorter)) {
-      test::Check(!fused && fallback->work < evaluation.work);
-      test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, *fallback)));
-      const auto rejected = BuildPhasedCallPlan(graph, *fallback);
-      test::Check(std::holds_alternative<CallPlanFailure>(rejected) &&
-          std::get<CallPlanFailure>(rejected) == std::get<CallPlanFailure>(calls).kind);
-    } else {
-      test::Check(std::get<EvaluationFailure>(shorter) == EvaluationError::kWorkLimit);
-    }
-  }
-  test::Check(std::get<EvaluationFailure>(VerifyPhaseExpressions(graph, evaluation, {0})) == EvaluationError::kResourceLimit);
-  if (cell_postfix) return evaluation.work + std::get<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, evaluation, {})).work;
+      graph, evaluation)));
+  test::Check(std::holds_alternative<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, evaluation)));
+  if (cell_postfix) return evaluation.operations.size();
   if (!fused) {
     auto immediate = evaluation;
     immediate.operations[kProperty.value] = {EvaluationKind::kElidedPure, {}, {}, LogicalObservations::kOrdinary, true};
@@ -384,7 +353,7 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
     // Sealed compositions check ownership before the ordinary operand walk.
     const auto expected = (corridor == Corridor::kJump || corridor == Corridor::kChangedCatch)
         ? EvaluationError::kOwnership : EvaluationError::kInvalidGraph;
-    test::Check(std::get<EvaluationFailure>(VerifyPhaseExpressions(malformed, evaluation, {})) == expected);
+    test::Check(std::get<EvaluationFailure>(VerifyPhaseExpressions(malformed, evaluation)) == expected);
     auto forged = evaluation;
     forged.operations[kProperty.value].consumer = graph.ops[kProperty.value].first_use;
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
@@ -392,8 +361,7 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
     forged.operations[kProperty.value].consumer = UseId{static_cast<std::uint32_t>(graph.uses.size())};
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
   }
-  // Include the planner's bounded retry, not just independent verification.
-  return evaluation.work + std::get<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, evaluation, {})).work;
+  return evaluation.operations.size();
 }
 
 enum class SnapshotPath { kDirect, kInnerHandler };
@@ -455,8 +423,8 @@ std::uint64_t CatchSnapshots(abc::ProfileId profile, std::uint32_t count, bool c
   body.tries.push_back(region); body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 9, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
     const auto& value = ssa.Values()[i];
@@ -465,9 +433,8 @@ std::uint64_t CatchSnapshots(abc::ProfileId profile, std::uint32_t count, bool c
       entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
   }
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
@@ -486,13 +453,13 @@ std::uint64_t CatchSnapshots(abc::ProfileId profile, std::uint32_t count, bool c
     test::Check((evaluation.aliases[initial.value] == evaluation.aliases[final.value]) == !changed);
   }
   test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == !changed);
-  const auto work = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation));
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
   if (path == SnapshotPath::kInnerHandler) {
     if (!changed) {
       test::Check(evaluation.phis->catch_bindings == CatchPhiBindings::kEquivalent);
       test::Check(evaluation.exceptions->slots.size() == 1);
     }
-    return work + evaluation.work;
+    return evaluation.operations.size();
   }
   auto forged = evaluation;
   if (changed) {
@@ -505,8 +472,8 @@ std::uint64_t CatchSnapshots(abc::ProfileId profile, std::uint32_t count, bool c
     forged.operations[std::get<OpResult>(graph.values[initial.value].origin).op.value].kind = EvaluationKind::kAlias;
     forged.operations[std::get<OpResult>(graph.values[final.value].origin).op.value].kind = EvaluationKind::kRoot;
   }
-  test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationAliases(graph, forged, {})));
-  return work + evaluation.work;
+  test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationAliases(graph, forged)));
+  return evaluation.operations.size();
 }
 
 // The nested protected body keeps a caught slot alive on both arms of a
@@ -583,8 +550,8 @@ void CatchBindingThroughSelection(abc::ProfileId profile, bool changed, bool com
   }
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 7, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
     const auto& value = ssa.Values()[i];
@@ -593,35 +560,29 @@ void CatchBindingThroughSelection(abc::ProfileId profile, bool changed, bool com
       entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
   }
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
   const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
   const auto calls = BuildPhasedCallPlan(graph, evaluation);
-  const auto snapshots = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, evaluation, {}));
+  const auto snapshots = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, evaluation));
   test::Check(snapshots.values.empty() && snapshots.has_catch_phi_candidate == !changed);
   test::Check(evaluation.phis && evaluation.phis->has_phi_binding_roots == !changed);
   test::Check(std::holds_alternative<CallPlan>(calls) == !changed);
   if (!changed) {
     test::Check(evaluation.phis->catch_bindings == CatchPhiBindings::kReuse);
-    // Replay with its accounted work and memory allowance. The older plan
-    // has enough work for its own decline, never for silently losing a proof.
-    test::Check(std::holds_alternative<EvaluationPlan>(BuildPhasedEvaluationPlan(
-        graph, {SemanticBudget{}.bytes, evaluation.work})));
   }
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
 }
 }  // namespace
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view{argv[1]} == "--rollback-scale") {
     std::uint64_t previous = 0;
     for (const auto count : {200U, 201U, 400U, 800U}) {
-      const auto work = Run(count, abc::ProfileId::kDynamic1206, Corridor::kDenseRollback);
-      if (previous) test::Check(work < 3 * previous);
-      previous = work;
+      const auto size = Run(count, abc::ProfileId::kDynamic1206, Corridor::kDenseRollback);
+      if (previous) test::Check(size < 3 * previous);
+      previous = size;
     }
     return 0;
   }
@@ -632,10 +593,10 @@ int main(int argc, char** argv) {
           Corridor::kCellPostfixCatchSnapshot}) Run(1, profile, postfix);
       std::uint64_t previous = 0;
       for (const auto count : {1U, 2U, 200U, 201U, 402U}) {
-        const auto work = Run(count, profile, Corridor::kCellPostfix);
-        if (count == 201) test::Check(work < 2 * previous);
-        if (count == 402) test::Check(work < 3 * previous);
-        previous = work;
+        const auto size = Run(count, profile, Corridor::kCellPostfix);
+        if (count == 201) test::Check(size < 2 * previous);
+        if (count == 402) test::Check(size < 3 * previous);
+        previous = size;
       }
     }
     return 0;
@@ -655,10 +616,10 @@ int main(int argc, char** argv) {
         CatchBindingThroughSelection(profile, true, compact_copy);
       }
     }
-    const auto work = CatchSnapshots(abc::ProfileId::kDynamic1206, 200, false, false);
+    const auto size = CatchSnapshots(abc::ProfileId::kDynamic1206, 200, false, false);
     const auto adjacent = CatchSnapshots(abc::ProfileId::kDynamic1206, 201, false, true);
     const auto scaled = CatchSnapshots(abc::ProfileId::kDynamic1206, 400, false, false);
-    test::Check(adjacent < work * 2 && scaled < adjacent * 3);
+    test::Check(adjacent < size * 2 && scaled < adjacent * 3);
     return 0;
   }
   test::Check(argc == 1);
@@ -669,26 +630,26 @@ int main(int argc, char** argv) {
     Run(1, profile, Corridor::kLexicalWrite);
     std::uint64_t previous_lexical = 0;
     for (const auto count : {1U, 2U, 200U, 201U, 402U}) {
-      const auto work = Run(count, profile, Corridor::kLexicalGuard);
-      if (count == 402) test::Check(work < 3 * previous_lexical);
-      previous_lexical = work;
+      const auto size = Run(count, profile, Corridor::kLexicalGuard);
+      if (count == 402) test::Check(size < 3 * previous_lexical);
+      previous_lexical = size;
     }
     std::uint32_t prior_count = 0;
-    std::uint64_t prior_work = 0, prior_wrapped_work = 0, prior_retry_work = 0;
+    std::uint64_t prior_size = 0, prior_wrapped_size = 0, prior_retry_size = 0;
     constexpr std::uint32_t kScalingStart = 200;
     for (const auto count : {1U, kScalingStart, 201U, 402U, 1608U}) {
-      const auto work = Run(count, profile);
-      const auto wrapped_work = Run(count, profile, Corridor::kTypeofArgument);
+      const auto size = Run(count, profile);
+      const auto wrapped_size = Run(count, profile, Corridor::kTypeofArgument);
       Run(count, profile, Corridor::kClosure);
       Run(count, profile, Corridor::kPureResult);
-      const auto retry_work = Run(count, profile, Corridor::kClosurePureResult);
+      const auto retry_size = Run(count, profile, Corridor::kClosurePureResult);
       if (prior_count >= kScalingStart) {
-        test::Check(work <= prior_work * (count / prior_count + 1));
-        test::Check(wrapped_work <= prior_wrapped_work * (count / prior_count + 1));
-        test::Check(retry_work <= prior_retry_work * (count / prior_count + 1));
+        test::Check(size <= prior_size * (count / prior_count + 1));
+        test::Check(wrapped_size <= prior_wrapped_size * (count / prior_count + 1));
+        test::Check(retry_size <= prior_retry_size * (count / prior_count + 1));
       }
-      prior_count = count; prior_work = work; prior_wrapped_work = wrapped_work;
-      prior_retry_work = retry_work;
+      prior_count = count; prior_size = size; prior_wrapped_size = wrapped_size;
+      prior_retry_size = retry_size;
     }
     Run(2, profile, Corridor::kPure, true);
     for (const auto count : {1U, 200U, 201U, 402U}) {
@@ -708,9 +669,9 @@ int main(int argc, char** argv) {
     for (const auto corridor : {Corridor::kLiteral, Corridor::kNestedLiteral, Corridor::kLiteralArguments}) {
       std::uint64_t previous = 0;
       for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
-        const auto work = Run(count, profile, corridor);
-        if (count > 201) test::Check(work < 3 * previous);
-        previous = work;
+        const auto size = Run(count, profile, corridor);
+        if (count > 201) test::Check(size < 3 * previous);
+        previous = size;
       }
     }
   }

@@ -8,7 +8,6 @@
 #include <memory_resource>
 
 #include "abcd/analysis/coroutine.h"
-#include "abcd/analysis/detail/idf_scratch.h"
 #include "../analysis/capture_flow.h"
 #include "generator_delegate_flow.h"
 #include "method_timing.h"
@@ -75,7 +74,6 @@ std::optional<CompletedAsyncExit> AnalyzeTerminal(const abc::MethodBody& body, c
   std::pmr::vector<Pending> pending(count, &memory);
   std::pmr::vector<Incoming> incoming(&memory);
   for (auto i = begin; i < last; ++i) {
-    MethodTiming::Poll();
     const auto& commit = flow.nodes[OriginalNode(flow, i, ExceptionPhase::kCommit).value];
     for (const auto edge : std::span(commit.successors).first(commit.successor_count)) {
       const auto target = flow.nodes[edge.target.value].instruction.value;
@@ -91,11 +89,9 @@ std::optional<CompletedAsyncExit> AnalyzeTerminal(const abc::MethodBody& body, c
   std::pmr::vector<std::uint32_t> ready({static_cast<std::uint32_t>(last)}, &memory);
   suffixes[last] = Suffix::kReturn;
   for (std::size_t head = 0; head < ready.size(); ++head) {
-    MethodTiming::Poll();
     const auto target = ready[head];
     const auto proved = suffixes[target];
     for (auto link = pending[target - begin].head; link != absent; link = incoming[link].next) {
-      MethodTiming::Poll();
       const auto site = incoming[link].site;
       auto& pred = pending[site - begin];
       if (!pred.exits) continue;
@@ -126,7 +122,6 @@ std::optional<CompletedAsyncExit> AnalyzeTerminal(const abc::MethodBody& body, c
   // separately rejects an execution leaving or entering its interior.
   auto first = last;
   while (first > begin && suffixes[first - 1] != Suffix::kUnknown) {
-    MethodTiming::Poll();
     --first;
   }
   if (suffixes[first] != Suffix::kComplete) return {};
@@ -136,10 +131,9 @@ std::optional<CompletedAsyncExit> AnalyzeTerminal(const abc::MethodBody& body, c
 
 std::vector<CompletedAsyncExit> ProveBareAsyncReturnFlows(const abc::MethodBody& body, const abc::FrameLayout& frame,
     const ExceptionFlow& flow, const ExceptionSsa& ssa, std::size_t creation,
-    std::span<const std::uint8_t> selected, std::size_t bytes) {
-  analysis::detail::IdfScratch memory(bytes);
-  const auto origins = ProveGeneratorOrigins(body, frame, flow, ssa, creation, memory.Available());
-  memory.Retain(origins.capacity() * sizeof(GeneratorOrigin));
+    std::span<const std::uint8_t> selected) {
+  auto& memory = *std::pmr::new_delete_resource();
+  const auto origins = ProveGeneratorOrigins(body, frame, flow, ssa, creation);
   const auto size = selected.size();
   std::pmr::vector<Role> roles(size, &memory);
   std::pmr::vector<Suffix> suffixes(size, &memory);
@@ -147,7 +141,6 @@ std::vector<CompletedAsyncExit> ProveBareAsyncReturnFlows(const abc::MethodBody&
   std::size_t begin = 0;
   bool has_resolution = false;
   for (std::size_t i = 0; i < size; ++i) {
-    MethodTiming::Poll();
     const auto role = roles[i] = selected[i] ? Classify(body.instructions[i], flow.instructions[i], frame.registers) : Role::kOutside;
     if (role == Role::kResolve) has_resolution = true;
     if (role != Role::kOutside && role != Role::kReturn) continue;
@@ -170,7 +163,6 @@ std::vector<CompletedAsyncExit> ProveBareAsyncReturnFlows(const abc::MethodBody&
   std::pmr::vector<InstructionId> entries(&memory);
   for (const auto exit : candidates) entries.push_back(exit.first);
   for (const auto& node : flow.nodes) {
-    MethodTiming::Poll();
     if (!node.successor_count) continue;
     const auto source = owner(node.instruction);
     for (const auto edge : std::span(node.successors).first(node.successor_count)) {
@@ -184,7 +176,6 @@ std::vector<CompletedAsyncExit> ProveBareAsyncReturnFlows(const abc::MethodBody&
   for (std::size_t i = 0; i < candidates.size(); ++i)
     invalid[i] = suffixes[candidates[i].first.value] != Suffix::kComplete;
   for (const auto& node : flow.nodes) {
-    MethodTiming::Poll();
     if (!node.successor_count) continue;
     const auto source = owner(node.instruction);
     for (const auto edge : std::span(node.successors).first(node.successor_count)) {
@@ -199,7 +190,6 @@ std::vector<CompletedAsyncExit> ProveBareAsyncReturnFlows(const abc::MethodBody&
     }
   }
   std::vector<CompletedAsyncExit> result;
-  if (candidates.size() > memory.Available() / sizeof(CompletedAsyncExit)) throw std::bad_alloc{};
   result.reserve(candidates.size());
   for (std::size_t i = 0; i < candidates.size(); ++i)
     if (!invalid[i]) result.push_back(candidates[i]);

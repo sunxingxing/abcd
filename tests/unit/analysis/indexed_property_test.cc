@@ -40,17 +40,6 @@ int main() {
     test::Check(abc::Opcode::kLDA_V8 == static_cast<abc::Opcode>(0x60));
     test::Check(abc::Opcode::kRETURNUNDEFINED == static_cast<abc::Opcode>(0x65));
     const auto body = test::Body(bytes);
-    std::size_t lo = 0, hi = 64 * 1024 * 1024;
-    while (lo < hi) {
-      const auto mid = lo + (hi - lo) / 2;
-      const auto result = BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 1, {mid});
-      if (std::holds_alternative<SemanticMethod>(result)) hi = mid;
-      else {
-        test::Check(std::get<SemanticFailure>(result).kind == SemanticError::kResourceLimit);
-        lo = mid + 1;
-      }
-    }
-    test::Check(std::holds_alternative<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 1, {lo})));
-    test::Check(std::holds_alternative<SemanticFailure>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 1, {lo - 1})));
+    test::Check(std::holds_alternative<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 1)));
   }
 }

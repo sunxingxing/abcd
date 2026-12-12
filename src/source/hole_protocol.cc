@@ -29,9 +29,8 @@ struct Predecessor {
 }  // namespace
 
 std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget, EvaluationInputSite* failure,
+    const analysis::ValueProgram& graph, EvaluationInputSite* failure,
     const ForOfEvaluationPlan* for_of) {
-  const auto initial = budget;
   if (failure) *failure = {};
   try {
     Require(!graph.blocks.empty() &&
@@ -41,21 +40,10 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
                 graph.blocks.size() <= UINT32_MAX &&
                 graph.edges.size() <= UINT32_MAX,
             Error::kResourceLimit);
-    const auto step = [&](std::size_t count = 1) {
-      Require(count <= budget.work, Error::kWorkLimit);
-      budget.work -= count;
-    };
     const auto array = [&]<class T>(std::vector<T>& values, std::size_t count) {
-      Require(count <= budget.bytes / sizeof(T), Error::kResourceLimit);
-      budget.bytes -= count * sizeof(T);
       values.resize(count);
     };
-    Require(graph.uses.size() <= budget.bytes, Error::kResourceLimit);
-    budget.bytes -= graph.uses.size();
-    step(graph.values.size());
-    step(graph.ops.size());
-    step(graph.uses.size());
-    Require(!VerifyValueUses(graph, graph.uses.size()));
+    Require(!VerifyValueUses(graph));
     // The caller has independently verified these dispositions against the
     // original close ownership seal. Protocol catch/phi payloads never become
     // source Hole transport. All non-protocol observations still go through
@@ -71,7 +59,6 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
     array(visits, graph.values.size());
     array(pending, std::max(graph.values.size(), graph.blocks.size()));
     for (std::uint32_t v = 0; v < graph.values.size(); ++v) {
-      step();
       roots[v] = {v};
       const auto& value = graph.values[v];
       EvaluationInputScope site(failure, {EvaluationInputCheck::kHoleTransport,
@@ -108,13 +95,11 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
     // Identity tracing differs from inlining: catch and phi copies remain in
     // the AST, but their payload identity is shared by the guard and rethrow.
     for (std::uint32_t v = 0; v < roots.size(); ++v) {
-      step();
       if (visits[v] == Visit::kDone) continue;
       std::size_t size = 0;
       auto cursor = v;
       while (visits[cursor] == Visit::kUnseen &&
              roots[cursor].value != cursor) {
-        step();
         visits[cursor] = Visit::kActive;
         pending[size++] = cursor;
         cursor = roots[cursor].value;
@@ -122,7 +107,6 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
       Require(visits[cursor] != Visit::kActive);
       visits[cursor] = Visit::kDone;
       while (size) {
-        step();
         const auto id = pending[--size];
         roots[id] = roots[cursor];
         visits[id] = Visit::kDone;
@@ -141,8 +125,6 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
     HoleProtocol result;
     const auto reserve = [&]<class T>(std::vector<T>& values,
                                       std::size_t count) {
-      Require(count <= budget.bytes / sizeof(T), Error::kResourceLimit);
-      budget.bytes -= count * sizeof(T);
       values.reserve(count);
     };
     reserve(result.comparisons, graph.ops.size());
@@ -150,7 +132,6 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
     std::vector<std::optional<std::size_t>> comparisons;
     array(comparisons, graph.ops.size());
     for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-      step();
       const auto& op = graph.ops[i];
       Require(op.first_use.value <= graph.uses.size() &&
               op.use_count <= graph.uses.size() - op.first_use.value);
@@ -182,7 +163,6 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
     visits.clear();
     array(visits, graph.blocks.size());
     for (std::uint32_t e = 0; e < graph.edges.size(); ++e) {
-      step();
       const auto& edge = graph.edges[e];
       Require(edge.source.value < graph.blocks.size() &&
               edge.target.value < predecessors.size());
@@ -195,13 +175,11 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
     // A single-parent chain has at most one nearest conditional boundary.
     // Memoize it once; no per-throw backward graph traversal or V*B fact map.
     for (std::uint32_t b = 0; !graph.phases.empty() && b < graph.blocks.size(); ++b) {
-      step();
       if (visits[b] == Visit::kDone) continue;
       std::size_t size = 0;
       auto cursor = b;
       std::optional<Guard> guard;
       while (visits[cursor] == Visit::kUnseen) {
-        step();
         visits[cursor] = Visit::kActive;
         pending[size++] = cursor;
         const auto& pred = predecessors[cursor];
@@ -235,7 +213,6 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
       }
       if (visits[cursor] == Visit::kDone) guard = guards[cursor];
       while (size) {
-        step();
         const auto id = pending[--size];
         guards[id] = guard;
         visits[id] = Visit::kDone;
@@ -246,7 +223,6 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
           std::get_if<OpId>(&use.owner) ? std::optional{std::get<OpId>(use.owner)} : std::nullopt,
           UseId{static_cast<std::uint32_t>(&use - graph.uses.data())},
           std::get_if<ValueId>(&use.operand) ? std::optional{std::get<ValueId>(use.operand)} : std::nullopt});
-      step();
       if (use.life != ValueLife::kLive) continue;
       const auto* value = std::get_if<ValueId>(&use.operand);
       if (!value) continue;
@@ -288,8 +264,6 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
       }
       throw Error::kEscape;
     }
-    result.allocated_bytes = initial.bytes - budget.bytes;
-    result.work = initial.work - budget.work;
     return result;
   } catch (Error error) {
     return error;

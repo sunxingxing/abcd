@@ -35,28 +35,11 @@ namespace {
 using namespace analysis;
 using Error = ArrayInitializationError;
 void Require(bool ok, Error error) { if (!ok) throw error; }
-class Budget {
- public:
-  explicit Budget(SemanticBudget quota) : initial_(quota), left_(quota) {}
-  void Step(std::uint64_t n = 1) { Require(n <= left_.work, Error::kWorkLimit); left_.work -= n; }
-  void Admit(std::size_t n, std::size_t width = 1) {
-    Require(n <= left_.bytes / width, Error::kResourceLimit); left_.bytes -= n * width;
-  }
-  template<class T> void Array(std::vector<T>& v, std::size_t n) {
-    Admit(n, sizeof(T)); Step(n); v.resize(n); Admit(v.capacity() - n, sizeof(T));
-  }
-  SemanticBudget Remaining() const { return left_; }
-  std::size_t Bytes() const { return initial_.bytes - left_.bytes; }
-  std::uint64_t Work() const { return initial_.work - left_.work; }
- private:
-  SemanticBudget initial_, left_;
-};
 template<class Record>
 void VisitMetadata(const ValueProgram& graph, ExpressionConstants constants,
-    std::span<const std::u16string> names, Budget& budget, Record record) {
+    std::span<const std::u16string> names, Record record) {
   Require(constants.operations.size() == graph.ops.size(), Error::kCorrespondence);
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step();
     const auto& op = graph.ops[i];
     if (op.life != ValueLife::kLive) {
       record(i, std::nullopt, ArrayLengthAccess::kNone);
@@ -70,13 +53,13 @@ void VisitMetadata(const ValueProgram& graph, ExpressionConstants constants,
       // The pool adapter materializes a dense array prefix, not object keys.
       // Recheck its textual boundary here; index identity stays numeric below.
       for (std::uint32_t p = 0; p < buffer->count; ++p) {
-        budget.Step(); const auto key = constants.properties[buffer->first + p].key;
+        const auto key = constants.properties[buffer->first + p].key;
         Require(key.value < names.size(), Error::kDefinition);
         constexpr auto kIndexDigits = std::numeric_limits<std::uint32_t>::digits10 + 1;
         char digits[kIndexDigits]; const auto text = std::to_chars(digits, digits + kIndexDigits, p);
         Require(text.ec == std::errc{} && names[key.value].size() == static_cast<std::size_t>(text.ptr - digits), Error::kDefinition);
         for (std::size_t n = 0; n < names[key.value].size(); ++n) {
-          budget.Step(); Require(names[key.value][n] == static_cast<char16_t>(digits[n]), Error::kDefinition);
+          Require(names[key.value][n] == static_cast<char16_t>(digits[n]), Error::kDefinition);
         }
       }
       count = buffer->count;
@@ -85,35 +68,32 @@ void VisitMetadata(const ValueProgram& graph, ExpressionConstants constants,
   }
 }
 ArrayInitializationMetadata Metadata(const ValueProgram& graph, ExpressionConstants constants,
-    std::span<const std::u16string> names, Budget& budget) {
+    std::span<const std::u16string> names) {
   Require(constants.operations.size() == graph.ops.size(), Error::kCorrespondence);
   ArrayInitializationMetadata result;
-  budget.Array(result.buffers, graph.ops.size()); budget.Array(result.lengths, graph.ops.size());
-  VisitMetadata(graph, constants, names, budget, [&](std::size_t i, std::optional<std::uint32_t> count, ArrayLengthAccess length) {
+  result.buffers.resize(graph.ops.size()); result.lengths.resize(graph.ops.size());
+  VisitMetadata(graph, constants, names, [&](std::size_t i, std::optional<std::uint32_t> count, ArrayLengthAccess length) {
     result.buffers[i] = count;
     result.lengths[i] = length;
   });
   return result;
 }
 void CheckMetadata(const ValueProgram& graph, const ArrayInitializationPlan& plan,
-    SourceContract contract, ExpressionConstants constants, std::span<const std::u16string> names,
-    Budget& budget) {
+    SourceContract contract, ExpressionConstants constants, std::span<const std::u16string> names) {
   Require(IsSourceContract(contract), Error::kContract);
   Require(plan.contract == contract && plan.revision == graph.revision &&
       plan.cfg_revision == graph.cfg_revision && plan.metadata.buffers.size() == graph.ops.size() &&
       plan.metadata.lengths.size() == graph.ops.size(), Error::kCorrespondence);
-  VisitMetadata(graph, constants, names, budget, [&](std::size_t i, std::optional<std::uint32_t> count, ArrayLengthAccess length) {
+  VisitMetadata(graph, constants, names, [&](std::size_t i, std::optional<std::uint32_t> count, ArrayLengthAccess length) {
     Require(plan.metadata.buffers[i] == count && plan.metadata.lengths[i] == length,
         Error::kCorrespondence);
   });
 }
 }  // namespace
 std::variant<std::vector<std::optional<std::uint32_t>>, ArrayInitializationError>
-ArrayBufferCounts(const ValueProgram& graph, ExpressionConstants constants, std::span<const std::u16string> names,
-    SemanticBudget allowance) {
+ArrayBufferCounts(const ValueProgram& graph, ExpressionConstants constants, std::span<const std::u16string> names) {
   try {
-    Budget budget(allowance);
-    auto metadata = Metadata(graph, constants, names, budget);
+    auto metadata = Metadata(graph, constants, names);
     return std::move(metadata.buffers);
   } catch (ArrayInitializationError error) { return error;
   } catch (const std::bad_alloc&) { return ArrayInitializationError::kResourceLimit;
@@ -122,40 +102,38 @@ ArrayBufferCounts(const ValueProgram& graph, ExpressionConstants constants, std:
 namespace {
 class Construction {
  public:
-  Construction(const ValueProgram& graph, SourceContract contract, const ArrayInitializationMetadata& metadata,
-      Budget& budget, const EvaluationPlan* phases, EvaluationInputSite* failure = nullptr,
+  Construction(const ValueProgram& graph, SourceContract contract, const ArrayInitializationMetadata& metadata, const EvaluationPlan* phases, EvaluationInputSite* failure = nullptr,
       const PrepareLiteralFields* prepare_fields = nullptr)
-      : g_(graph), contract_(contract), metadata_(metadata), b_(budget), evaluation_(phases), failure_(failure),
+      : g_(graph), contract_(contract), metadata_(metadata), evaluation_(phases), failure_(failure),
         prepare_fields_(prepare_fields), fields_(phases && phases->literals ? &*phases->literals : nullptr) {}
   ArrayInitializationPlan Run(const ArrayInitializationPlan* supplied) {
     Require(IsSourceContract(contract_), Error::kContract);
     Require(metadata_.buffers.size() == g_.ops.size() && metadata_.lengths.size() == g_.ops.size(), Error::kCorrespondence);
     if (evaluation_ && !g_.phases.empty()) {
-      const auto live = VerifyElidedPureEvaluations(g_, *evaluation_, b_.Remaining());
+      const auto live = VerifyElidedPureEvaluations(g_, *evaluation_);
       if (const auto* error = std::get_if<EvaluationFailure>(&live))
         throw *error == EvaluationError::kResourceLimit ? Error::kResourceLimit :
             *error == EvaluationError::kWorkLimit ? Error::kWorkLimit : Error::kCorrespondence;
-      b_.Step(std::get<std::uint64_t>(live));
     }
-    auto flow = BuildEffectOrder(g_, b_.Remaining());
+    auto flow = BuildEffectOrder(g_);
     if (const auto* error = std::get_if<ValueAvailabilityError>(&flow))
       throw *error == ValueAvailabilityError::kResourceLimit ? Error::kResourceLimit :
           *error == ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit : Error::kCorrespondence;
-    effects_ = std::get<EffectOrder>(std::move(flow)); b_.Admit(effects_.allocated_bytes); b_.Step(effects_.work);
-    auto identities = AnalyzeValueIdentities(g_, b_.Remaining());
+    effects_ = std::get<EffectOrder>(std::move(flow));
+    auto identities = AnalyzeValueIdentities(g_);
     if (const auto* error = std::get_if<ValueSimplifyError>(&identities))
       throw *error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
           *error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kCorrespondence;
-    identity_ = std::get<ValueIdentities>(std::move(identities)); b_.Admit(identity_.allocated_bytes); b_.Step(identity_.work);
+    identity_ = std::get<ValueIdentities>(std::move(identities));
     auto storage = DiscoverStorage();
     ArrayInitializationPlan result{g_.revision, g_.cfg_revision, contract_};
     result.metadata = std::move(storage.metadata);
     result.owners = std::move(storage.owners);
-    b_.Array(result.selection_order, Operands(result));
-    std::vector<ExecutionAnchor> anchors; b_.Array(anchors, g_.ops.size());
+    result.selection_order.resize(Operands(result));
+    std::vector<ExecutionAnchor> anchors; anchors.resize(g_.ops.size());
     std::size_t steps = 0, arrays = 0;
     for (std::size_t i = 0; i < g_.ops.size(); ++i) {
-      b_.Step(); if (arrays_[i]) { ++arrays; anchors[i] = ExecutionAnchor::kRequired; }
+      if (arrays_[i]) { ++arrays; anchors[i] = ExecutionAnchor::kRequired; }
       if (result.owners[i] && !arrays_[result.owners[i]->value]) result.owners[i].reset();
       if (result.owners[i]) { ++steps; anchors[i] = ExecutionAnchor::kRequired; }
     }
@@ -163,23 +141,23 @@ class Construction {
     // Group all writes using one dominance index, then prove must-execute and
     // effect order for the composed expression in Replay. Another array's
     // allocation between two writes is not part of this array's cursor.
-    std::vector<OpId> storage_order; b_.Array(storage_order, steps);
+    std::vector<OpId> storage_order; storage_order.resize(steps);
     std::size_t storage_size = 0;
     for (std::uint32_t i = 0; i < result.owners.size(); ++i) {
-      b_.Step(); if (result.owners[i]) storage_order[storage_size++] = OpId{i};
+      if (result.owners[i]) storage_order[storage_size++] = OpId{i};
     }
     const auto key = [&](OpId id) {
       const auto& op = g_.ops[id.value];
       return std::tuple{*result.owners[id.value], effects_->Dominators().nodes[op.block.value].begin, op.order};
     };
     std::sort(storage_order.begin(), storage_order.end(), [&](OpId left, OpId right) {
-      b_.Step(); return key(left) < key(right);
+      return key(left) < key(right);
     });
-    b_.Array(result.arrays, arrays); b_.Array(result.steps, steps);
-    b_.Array(array_indices_, g_.ops.size());
+    result.arrays.resize(arrays); result.steps.resize(steps);
+    array_indices_.resize(g_.ops.size());
     std::size_t group = 0, step = 0;
     for (std::size_t i = 0; i < arrays_.size(); ++i) {
-      b_.Step(); if (!arrays_[i]) continue;
+      if (!arrays_[i]) continue;
       const OpId allocation{static_cast<std::uint32_t>(i)};
       const auto prefix = Prefix(allocation);
       array_indices_[i] = group;
@@ -188,7 +166,7 @@ class Construction {
       ArrayCursor current{{}, prefix}, represented = current;
       auto previous = allocation;
       while (step < steps && result.owners[storage_order[step].value] == allocation) {
-        b_.Step(); const auto next = storage_order[step];
+        const auto next = storage_order[step];
         const auto& op = g_.ops[next.value];
         Require(effects_.Before(g_, previous, op.block, op.order), Error::kOrder);
         ArrayInitializationStep item{next, ArrayStepKind::kElement, current, current, {}};
@@ -257,17 +235,12 @@ class Construction {
       array.trailing_elisions = Elisions(represented, current);
       finals_[i] = previous;
     }
-    std::optional<PhaseBudget> phase_budget;
     std::optional<PhaseCorridors> corridors;
     if (!g_.phases.empty()) {
-      Require(evaluation_ != nullptr, Error::kCatch); phase_budget.emplace(b_.Remaining());
-      corridors.emplace(g_, *evaluation_, *phase_budget, PhaseLiteralIntervals::kExclude);
-      const auto cost = phase_budget->Cost();
-      b_.Admit(cost.bytes);
-      b_.Step(cost.work);
+      Require(evaluation_ != nullptr, Error::kCatch);
+      corridors.emplace(g_, *evaluation_, PhaseLiteralIntervals::kExclude);
     }
     for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
-      b_.Step();
       if (operand_arrays_[i] && (!corridors || !StablePhiRead({i}, result, *corridors)))
         anchors[i] = ExecutionAnchor::kRequired;
     }
@@ -275,31 +248,21 @@ class Construction {
     // explicitly paired with an owned read still has its original anchor.
     const auto receiver_guards = evaluation_ ? std::span<const OpId>{evaluation_->receiver_guards} :
         std::span<const OpId>{};
-    auto ordered = BuildEffectOrder(g_, b_.Remaining(), {}, anchors, receiver_guards);
+    auto ordered = BuildEffectOrder(g_, {}, anchors, receiver_guards);
     if (const auto* error = std::get_if<ValueAvailabilityError>(&ordered))
       throw *error == ValueAvailabilityError::kResourceLimit ? Error::kResourceLimit :
           *error == ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit : Error::kOrder;
-    b_.Admit(std::get<EffectOrder>(ordered).allocated_bytes);
-    b_.Step(std::get<EffectOrder>(ordered).work);
     effects_ = std::get<EffectOrder>(std::move(ordered));
-    // The corridors retain the same budget object for replay. Their index is
-    // already charged; resume with the allowance left after effect ordering.
-    if (phase_budget) *phase_budget = PhaseBudget(b_.Remaining());
     std::vector<std::size_t> component;
-    if (!result.selection_inputs.empty()) b_.Array(component, result.arrays.size());
+    if (!result.selection_inputs.empty()) component.resize(result.arrays.size());
     std::size_t selections = 0;
     for (auto& array : result.arrays) {
-      b_.Step();
       if (!result.nested[array.allocation.value]) Replay(array, result, component,
           corridors ? &*corridors : nullptr, anchors, selections);
     }
     Require(selections == result.selection_order.size(), Error::kCorrespondence);
-    if (phase_budget) b_.Step(phase_budget->Cost().work);
     Census(result);
     if (supplied) {
-      b_.Step(result.arrays.size() + result.steps.size() + result.owners.size() +
-          result.nested.size() + result.guards.size() + result.repeated_immediates.size() +
-          result.selection_inputs.size() + result.selection_order.size());
       Require(supplied->revision == g_.revision && supplied->cfg_revision == g_.cfg_revision &&
           supplied->contract == contract_ && supplied->arrays == result.arrays &&
           supplied->steps == result.steps && supplied->owners == result.owners &&
@@ -308,13 +271,7 @@ class Construction {
           supplied->selection_inputs == result.selection_inputs &&
           supplied->selection_order == result.selection_order, Error::kCorrespondence);
     }
-    result.allocated_bytes = sizeof(result) + result.arrays.capacity() * sizeof(ArrayInitialization) +
-        result.steps.capacity() * sizeof(ArrayInitializationStep) + result.owners.capacity() * sizeof(std::optional<OpId>) + result.metadata.buffers.capacity() * sizeof(std::optional<std::uint32_t>) + result.metadata.lengths.capacity() * sizeof(ArrayLengthAccess);
-    result.allocated_bytes += result.nested.capacity() * sizeof(std::optional<UseId>) +
-        result.guards.capacity() * sizeof(std::optional<OpId>) + result.repeated_immediates.capacity() +
-        result.selection_inputs.capacity() * sizeof(result.selection_inputs.front()) +
-        result.selection_order.capacity() * sizeof(UseId);
-    result.peak_bytes = b_.Bytes(); result.work = b_.Work(); return result;
+    return result;
   }
  private:
   // Discovery owns storage/cursor identity only. In particular, a phi iterable
@@ -355,9 +312,9 @@ class Construction {
     // A value also used as a constructor index still requires the cursor proof
     // and its private-use census. Only value-only components stay independent.
     struct Uses { bool index = false, value = false; };
-    std::vector<Uses> uses; b_.Array(uses, g_.ops.size());
+    std::vector<Uses> uses; uses.resize(g_.ops.size());
     for (const auto& use : g_.uses) {
-      b_.Step(); if (use.life != ValueLife::kLive) continue;
+      if (use.life != ValueLife::kLive) continue;
       const auto* input = std::get_if<ValueId>(&use.operand); if (!input) continue;
       const auto canonical = Canonical(*input);
       const auto owner = cursor_owners_[canonical.value]; if (!owner) continue;
@@ -372,7 +329,6 @@ class Construction {
       }
     }
     for (const auto cursor : cursors) {
-      b_.Step();
       const auto root = *roots[cursor.value];
       if (!uses[root.value].value || uses[root.value].index || !LengthRead(root)) continue;
       storage.owners[cursor.value].reset();
@@ -381,16 +337,16 @@ class Construction {
   }
   StorageCandidates DiscoverStorage() {
     StorageCandidates result;
-    b_.Array(result.metadata.buffers, g_.ops.size()); b_.Array(result.metadata.lengths, g_.ops.size());
+    result.metadata.buffers.resize(g_.ops.size()); result.metadata.lengths.resize(g_.ops.size());
     std::copy(metadata_.buffers.begin(), metadata_.buffers.end(), result.metadata.buffers.begin());
     std::copy(metadata_.lengths.begin(), metadata_.lengths.end(), result.metadata.lengths.begin());
-    b_.Array(result.owners, g_.ops.size());
-    b_.Array(arrays_, g_.ops.size()); b_.Array(cursor_owners_, g_.values.size());
-    b_.Array(cursors_, g_.values.size()); b_.Array(finals_, g_.ops.size());
+    result.owners.resize(g_.ops.size());
+    arrays_.resize(g_.ops.size()); cursor_owners_.resize(g_.values.size());
+    cursors_.resize(g_.values.size()); finals_.resize(g_.ops.size());
     // Seed construction at spreads and explicit writes to an array's length.
     // The same cursor and private-storage proof owns either construction.
     for (std::size_t i = 0; i < g_.ops.size(); ++i) {
-      b_.Step(); const auto& op = g_.ops[i];
+      const auto& op = g_.ops[i];
       if (op.life != ValueLife::kLive) continue;
       if (std::holds_alternative<ValueArraySpread>(op.operation)) {
         Require(op.use_count == 3 && op.result.has_value(), Error::kDefinition);
@@ -400,10 +356,10 @@ class Construction {
         if (const auto allocation = Allocation(Input(op, 0))) arrays_[allocation->value] = 1;
       }
     }
-    std::vector<OpId> pending; b_.Array(pending, g_.ops.size()); std::size_t count = 0;
-    std::vector<std::optional<OpId>> roots; b_.Array(roots, g_.ops.size());
+    std::vector<OpId> pending; pending.resize(g_.ops.size()); std::size_t count = 0;
+    std::vector<std::optional<OpId>> roots; roots.resize(g_.ops.size());
     for (std::size_t i = 0; i < g_.ops.size(); ++i) {
-      b_.Step(); const auto& op = g_.ops[i]; if (op.life != ValueLife::kLive) continue;
+      const auto& op = g_.ops[i]; if (op.life != ValueLife::kLive) continue;
       const OpId id{static_cast<std::uint32_t>(i)};
       const bool spread = std::holds_alternative<ValueArraySpread>(op.operation);
       const bool indexed = std::holds_alternative<ValueIndexedWrite>(op.operation);
@@ -424,18 +380,18 @@ class Construction {
     // Index unary cursor dependencies once. Multiple advances are retained in
     // a use adjacency list below; no per-cell or per-array scans.
     std::vector<std::optional<OpId>> head, next;
-    b_.Array(head, g_.values.size()); b_.Array(next, g_.ops.size());
+    head.resize(g_.values.size()); next.resize(g_.ops.size());
     for (std::size_t i = 0; i < g_.ops.size(); ++i) {
-      b_.Step(); const auto& op = g_.ops[i]; const auto* unary = std::get_if<ValueUnary>(&op.operation);
+      const auto& op = g_.ops[i]; const auto* unary = std::get_if<ValueUnary>(&op.operation);
       if (op.life != ValueLife::kLive || !unary || unary->op != UnaryOperator::kIncrement || op.use_count != 1 || !op.result) continue;
       if (const auto* input = std::get_if<ValueId>(&Input(op, 0))) {
         const auto value = Canonical(*input); next[i] = head[value.value]; head[value.value] = OpId{static_cast<std::uint32_t>(i)};
       }
     }
     for (std::size_t at = 0; at < count; ++at) {
-      b_.Step(); const auto producer = pending[at]; const auto value = Canonical(*g_.ops[producer.value].result);
+      const auto producer = pending[at]; const auto value = Canonical(*g_.ops[producer.value].result);
       for (auto child = head[value.value]; child; child = next[child->value]) {
-        b_.Step(); Require(!result.owners[child->value], Error::kCursor);
+        Require(!result.owners[child->value], Error::kCursor);
         result.owners[child->value] = cursor_owners_[value.value];
         cursor_owners_[Canonical(*g_.ops[child->value].result).value] = cursor_owners_[value.value];
         roots[child->value] = roots[producer.value];
@@ -513,7 +469,7 @@ class Construction {
       const auto* origin = std::get_if<OpResult>(&g_.values[value.value].origin);
       if (!origin || !ImmediateCopyOperand(g_, origin->op)) return false;
       if (plan) {
-        if (plan->repeated_immediates.empty()) b_.Array(plan->repeated_immediates, g_.ops.size());
+        if (plan->repeated_immediates.empty()) plan->repeated_immediates.resize(g_.ops.size());
         plan->repeated_immediates[origin->op.value] = 1;
       }
     }
@@ -557,7 +513,7 @@ class Construction {
     Require(fields_->revision == g_.revision && fields_->cfg_revision == g_.cfg_revision &&
         (fields_->nested.empty() || fields_->nested.size() == g_.ops.size()), Error::kCorrespondence);
     const auto found = std::lower_bound(fields_->objects.begin(), fields_->objects.end(), allocation,
-        [&](const ObjectInit& object, OpId id) { b_.Step(); return object.allocation < id; });
+        [&](const ObjectInit& object, OpId id) { return object.allocation < id; });
     return found != fields_->objects.end() && found->allocation == allocation ? &*found : nullptr;
   }
   std::span<const OpId> Definitions(const ObjectInit& object) const {
@@ -574,14 +530,13 @@ class Construction {
     return origin && fields_->nested[origin->op.value] == use;
   }
   std::size_t Operands(ArrayInitializationPlan& plan) {
-    b_.Array(plan.nested, g_.ops.size()); b_.Array(plan.guards, g_.ops.size());
-    b_.Array(guard_reads_, g_.ops.size()); b_.Array(operand_arrays_, g_.ops.size());
-    b_.Array(stack_, g_.ops.size() + g_.uses.size());
+    plan.nested.resize(g_.ops.size()); plan.guards.resize(g_.ops.size());
+    guard_reads_.resize(g_.ops.size()); operand_arrays_.resize(g_.ops.size());
+    stack_.resize(g_.ops.size() + g_.uses.size());
     if (evaluation_) for (const auto& module : evaluation_->modules) {
-      b_.Step(); plan.guards[module.pair.read.value] = module.pair.guard;
+      plan.guards[module.pair.read.value] = module.pair.guard;
     }
     if (evaluation_) for (const auto& read : evaluation_->guarded_reads) {
-      b_.Step();
       Require(read.read.value < g_.ops.size() && read.guard.value < g_.ops.size(), Error::kCorrespondence);
       plan.guards[read.read.value] = read.guard;
     }
@@ -589,7 +544,6 @@ class Construction {
     // Keep it in the ordered replay without counting its VM operand as
     // a second source observation of the captured receiver.
     if (evaluation_) for (const auto guard : evaluation_->receiver_guards) {
-      b_.Step();
       Require(guard.value < g_.ops.size(), Error::kCorrespondence);
       const auto& op = g_.ops[guard.value];
       const auto* check = std::get_if<ValueSuperCheck>(&op.operation);
@@ -601,7 +555,6 @@ class Construction {
     // A cell read's TDZ check, already proved satisfied, pairs with its read
     // exactly as a module read's guard does.
     if (evaluation_ && evaluation_->cells) for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
-      b_.Step();
       const auto input = InitializedCellGuardInput(g_, *evaluation_->cells, OpId{i});
       if (!input) continue;
       const auto* read = std::get_if<OpResult>(&g_.values[Canonical(*input).value].origin);
@@ -609,13 +562,13 @@ class Construction {
     }
     // Discover only values unavailable at allocation. Ownership is one-use,
     // independent of physical blocks, register names, and instruction order.
-    std::vector<OpId> pending; b_.Array(pending, g_.ops.size());
+    std::vector<OpId> pending; pending.resize(g_.ops.size());
     std::size_t count = 0, selections = 0;
     const auto own = [&](UseId use, OpId array) {
-      b_.Step(); const auto& input = g_.uses[use.value].operand;
+      const auto& input = g_.uses[use.value].operand;
       if (Early(input, array, &plan)) return;
       if (const auto selected = SelectedInput(use, array)) {
-        if (plan.selection_inputs.empty()) b_.Array(plan.selection_inputs, g_.uses.size());
+        if (plan.selection_inputs.empty()) plan.selection_inputs.resize(g_.uses.size());
         Require(!plan.selection_inputs[use.value], Error::kCorrespondence);
         plan.selection_inputs[use.value] = selected;
         ++selections;
@@ -662,30 +615,27 @@ class Construction {
     // still have to pass the same cursor, escape, effect and catch proofs.
     std::vector<std::optional<OpId>> writes, next;
     for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
-      b_.Step(); if (!plan.owners[i]) continue;
+      if (!plan.owners[i]) continue;
       const auto owner = *plan.owners[i];
       if (arrays_[owner.value]) { own_definition(i); continue; }
       if (writes.empty()) {
-        b_.Array(writes, g_.ops.size()); b_.Array(next, g_.ops.size());
+        writes.resize(g_.ops.size()); next.resize(g_.ops.size());
       }
       next[i] = writes[owner.value]; writes[owner.value] = OpId{i};
     }
     for (std::size_t at = 0; at < count; ++at) {
-      b_.Step(); const auto id = pending[at]; const auto& op = g_.ops[id.value];
+      const auto id = pending[at]; const auto& op = g_.ops[id.value];
       if (!writes.empty() && writes[id.value]) {
         arrays_[id.value] = 1;
         for (auto write = writes[id.value]; write; write = next[write->value]) {
-          b_.Step(); own_definition(write->value);
+          own_definition(write->value);
         }
       }
       if (std::holds_alternative<ValueObjectAllocation>(op.operation)) {
         if (!fields_ && prepare_fields_ && *prepare_fields_) {
-          fields_ = &(*prepare_fields_)(plan.owners, plan.metadata.buffers, b_.Remaining());
-          b_.Admit(fields_->allocated_bytes);
-          b_.Step(fields_->work);
+          fields_ = &(*prepare_fields_)(plan.owners, plan.metadata.buffers);
         }
         if (const auto* object = ObjectFields(id)) for (const auto field : Definitions(*object)) {
-          b_.Step();
           Require(field.value < g_.ops.size() && !operand_arrays_[field.value] && !plan.owners[field.value],
               Error::kCorrespondence);
           const auto& definition = g_.ops[field.value];
@@ -697,7 +647,7 @@ class Construction {
           // Borrow its exact operand occurrences and replay the whole object.
           operand_arrays_[field.value] = id;
           for (std::uint32_t i = 1; i < definition.use_count; ++i) {
-            b_.Step(); const UseId use{definition.first_use.value + i};
+            const UseId use{definition.first_use.value + i};
             // A staged field has no native operand ownership yet. Check its
             // actual inputs with the array's full use and interval proof.
             if (object->form == LiteralForm::kStatements || LiteralOperand(use))
@@ -707,7 +657,7 @@ class Construction {
       }
       const auto shape = *DescribeEvaluation(op.operation);
       for (std::uint32_t n = 0; n < op.use_count; ++n) {
-        const UseId use{op.first_use.value + n}; b_.Step();
+        const UseId use{op.first_use.value + n};
         Require(!CheckEvaluationUse(g_, g_.uses[use.value], shape, n), Error::kOperand);
         if (Receiver(use)) continue;
         Require((!shape.NeedsSnapshot(g_.uses[use.value].role) &&
@@ -719,7 +669,7 @@ class Construction {
     // Original canonical use chains include catch/phi observations. Never
     // duplicate a getter/call or silently absorb storage seen by a handler.
     for (std::size_t u = 0; u < g_.uses.size(); ++u) {
-      b_.Step(); const auto& use = g_.uses[u]; if (use.life != ValueLife::kLive) continue;
+      const auto& use = g_.uses[u]; if (use.life != ValueLife::kLive) continue;
       const auto* value = std::get_if<ValueId>(&use.operand); if (!value) continue;
       const auto canonical = Canonical(*value);
       const auto* origin = std::get_if<OpResult>(&g_.values[canonical.value].origin);
@@ -739,7 +689,7 @@ class Construction {
         SharedOperand(EvaluationInputCheck::kArrayOperandUse, observation, canonical);
     }
     // Store only actually consumed guard peers in the certificate.
-    for (std::size_t i = 0; i < plan.guards.size(); ++i) { b_.Step(); if (!plan.nested[i]) plan.guards[i].reset(); }
+    for (std::size_t i = 0; i < plan.guards.size(); ++i) { if (!plan.nested[i]) plan.guards[i].reset(); }
     return selections;
   }
   bool StablePhiRead(OpId id, const ArrayInitializationPlan& plan, const PhaseCorridors& corridors) {
@@ -766,7 +716,7 @@ class Construction {
     std::optional<OpId> throwing;
   };
   void Event(OpId id, InitializationOrder& sequence, PhaseCorridors* corridors, bool selected = false) {
-    b_.Step(); Require(selected || (effects_->after[sequence.previous.value] == id &&
+    Require(selected || (effects_->after[sequence.previous.value] == id &&
         effects_->before[id.value] == EffectPredecessor{sequence.previous}), Error::kOrder);
     if (corridors && g_.ops[id.value].exceptional == ExceptionalCompletion::kMayThrow) {
       if (sequence.throwing)
@@ -802,7 +752,7 @@ class Construction {
     };
     const auto push_steps = [&](const ArrayInitialization& array) {
       for (std::uint32_t n = array.count; n-- > 0;) {
-        b_.Step(); const auto& step = plan.steps[array.first + n];
+        const auto& step = plan.steps[array.first + n];
         schedule(Commit{step.operation});
         if (step.value) push(*step.value);
       }
@@ -820,7 +770,7 @@ class Construction {
     };
     push_steps(root);
     while (size) {
-      b_.Step(); const auto item = stack_[--size];
+      const auto item = stack_[--size];
       if (const auto* input = std::get_if<UseId>(&item)) {
         Require(selections < plan.selection_order.size(), Error::kCorrespondence);
         if (!root.selected_inputs) root.first_selection = static_cast<std::uint32_t>(selections);
@@ -848,17 +798,17 @@ class Construction {
         replay(id);
         const auto fields = Definitions(*object);
         for (auto it = fields.rbegin(); it != fields.rend(); ++it) {
-          b_.Step(); const auto& definition = g_.ops[it->value];
+          const auto& definition = g_.ops[it->value];
           schedule(Commit{*it});
           for (std::uint32_t n = definition.use_count; n-- > 1;) {
-            b_.Step(); push({definition.first_use.value + n});
+            push({definition.first_use.value + n});
           }
         }
       } else {
         schedule(Commit{id});
         const auto& op = g_.ops[id.value];
         for (std::uint32_t n = op.use_count; n-- > 0;) {
-          b_.Step(); const UseId input{op.first_use.value + n}; if (!Receiver(input)) push(input);
+          const UseId input{op.first_use.value + n}; if (!Receiver(input)) push(input);
         }
       }
     }
@@ -866,13 +816,13 @@ class Construction {
     if (root.selected_inputs) {
       root.composed = true;
       for (const auto index : component.first(nested_count)) {
-        b_.Step(); plan.arrays[index].composed = true;
+        plan.arrays[index].composed = true;
       }
     }
   }
   void Census(const ArrayInitializationPlan& plan) {
     for (std::size_t u = 0; u < g_.uses.size(); ++u) {
-      b_.Step(); const auto& use = g_.uses[u]; if (use.life != ValueLife::kLive) continue;
+      const auto& use = g_.uses[u]; if (use.life != ValueLife::kLive) continue;
       const auto* input = std::get_if<ValueId>(&use.operand); if (!input) continue;
       const auto value = Canonical(*input); const auto array = Allocation(use.operand);
       const auto cursor = cursor_owners_[value.value];
@@ -897,7 +847,7 @@ class Construction {
     }
   }
   const ValueProgram& g_; SourceContract contract_; const ArrayInitializationMetadata& metadata_;
-  Budget& b_; const EvaluationPlan* evaluation_;
+  const EvaluationPlan* evaluation_;
   EvaluationInputSite* failure_;
   const PrepareLiteralFields* prepare_fields_;
   const LiteralPlan* fields_;
@@ -951,13 +901,13 @@ bool PrivateArrayIndexDefinition(const analysis::ValueProgram& graph, analysis::
 }
 std::variant<ArrayInitializationPlan, ArrayInitializationError> BuildArrayInitializations(
     const analysis::ValueProgram& graph, SourceContract contract, ExpressionConstants constants,
-    std::span<const std::u16string> names, analysis::SemanticBudget quota, const EvaluationPlan* phases,
+    std::span<const std::u16string> names, const EvaluationPlan* phases,
     EvaluationInputSite* failure, const PrepareLiteralFields& fields) {
   if (failure) *failure = {};
-  try { Budget budget(quota);
+  try {
     Require(IsSourceContract(contract), Error::kContract);
-    const auto metadata = Metadata(graph, constants, names, budget);
-    return Construction(graph, contract, metadata, budget, phases, failure, &fields).Run(nullptr); }
+    const auto metadata = Metadata(graph, constants, names);
+    return Construction(graph, contract, metadata, phases, failure, &fields).Run(nullptr); }
   catch (Error error) { return error; }
   catch (EvaluationError error) { return error == EvaluationError::kResourceLimit ? Error::kResourceLimit :
       error == EvaluationError::kWorkLimit ? Error::kWorkLimit : Error::kCatch; }
@@ -966,11 +916,10 @@ std::variant<ArrayInitializationPlan, ArrayInitializationError> BuildArrayInitia
 }
 std::variant<std::uint64_t, ArrayInitializationError> VerifyArrayInitializations(
     const analysis::ValueProgram& graph, const ArrayInitializationPlan& plan, SourceContract contract,
-    ExpressionConstants constants, std::span<const std::u16string> names,
-    analysis::SemanticBudget quota, const EvaluationPlan* phases) {
-  try { Budget budget(quota);
-    CheckMetadata(graph, plan, contract, constants, names, budget);
-    (void)Construction(graph, contract, plan.metadata, budget, phases).Run(&plan); return budget.Work(); }
+    ExpressionConstants constants, std::span<const std::u16string> names, const EvaluationPlan* phases) {
+  try {
+    CheckMetadata(graph, plan, contract, constants, names);
+    (void)Construction(graph, contract, plan.metadata, phases).Run(&plan); return std::uint64_t{}; }
   catch (Error error) { return error; }
   catch (EvaluationError error) { return error == EvaluationError::kResourceLimit ? Error::kResourceLimit :
       error == EvaluationError::kWorkLimit ? Error::kWorkLimit : Error::kCatch; }
@@ -979,18 +928,15 @@ std::variant<std::uint64_t, ArrayInitializationError> VerifyArrayInitializations
 }
 std::variant<std::uint64_t, ArrayInitializationError> VerifyArrayInitializationMetadata(
     const analysis::ValueProgram& graph, const ArrayInitializationPlan& plan, SourceContract contract,
-    ExpressionConstants constants, std::span<const std::u16string> names,
-    analysis::SemanticBudget quota) {
+    ExpressionConstants constants, std::span<const std::u16string> names) {
   try {
-    Budget budget(quota);
-    CheckMetadata(graph, plan, contract, constants, names, budget);
-    return budget.Work();
+    CheckMetadata(graph, plan, contract, constants, names);
+    return std::uint64_t{};
   } catch (Error error) { return error; }
 }
 std::variant<std::uint64_t, ArrayInitializationError> VerifyArrayInitializationStructure(
-    const analysis::ValueProgram& graph, const ArrayInitializationPlan& plan,
-    analysis::SemanticBudget quota, const EvaluationPlan* phases) {
-  try { Budget budget(quota); (void)Construction(graph, plan.contract, plan.metadata, budget, phases).Run(&plan); return budget.Work(); }
+    const analysis::ValueProgram& graph, const ArrayInitializationPlan& plan, const EvaluationPlan* phases) {
+  try { (void)Construction(graph, plan.contract, plan.metadata, phases).Run(&plan); return std::uint64_t{}; }
   catch (Error error) { return error; }
   catch (EvaluationError error) { return error == EvaluationError::kResourceLimit ? Error::kResourceLimit :
       error == EvaluationError::kWorkLimit ? Error::kWorkLimit : Error::kCatch; }

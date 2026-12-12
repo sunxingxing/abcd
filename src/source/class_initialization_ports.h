@@ -12,15 +12,13 @@ class FlowDominanceCache;
 // it cannot stand in for the raw inner Commit.
 void VerifyClassInitializationCache(const RecoveryFlow&,
                                     const OriginalClassInitializationPort&,
-                                    const FlowOriginalAction&,
-                                    TreeCheckBudget&);
+                                    const FlowOriginalAction&);
 // Fresh original graph is required when retaining ports. Subsequent proposals
 // recheck those immutable roles against native class events and physical
 // writes.
 void RetainClassInitializationPorts(const analysis::ValueProgram&,
-                                    const FunctionTree&, OriginalFlow&,
-                                    TreeCheckBudget&);
+                                    const FunctionTree&, OriginalFlow&);
 void VerifyClassInitializationRecovery(const FunctionTree&, const RecoveryFlow&,
-                                       TreeCheckBudget&, FlowDominanceCache* = nullptr);
+                                       FlowDominanceCache* = nullptr);
 }  // namespace abcd::source
 #endif

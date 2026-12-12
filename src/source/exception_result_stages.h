@@ -54,20 +54,18 @@ struct ExceptionResultStageIndex {
 // availability at other uses and source execution counts need their own proof.
 // With native iterators, only retained catch commits can own result saves.
 ExceptionResultStages BuildExceptionResultStages(const analysis::ValueProgram&,
-    const EvaluationPlan&, analysis::WorkBlockId entry, TreeCheckBudget&,
-    const ForOfEvaluationInput* = nullptr);
+    const EvaluationPlan&, analysis::WorkBlockId entry, const ForOfEvaluationInput* = nullptr);
 // Re-proves the supplied writes, never regenerates missing candidates. A
 // conservative Unproven slot is allowed; every claimed Proven slot must pass
 // all original throw queries. Writes have unique physical ownership.
 void VerifyExceptionResultStages(const analysis::ValueProgram&, const EvaluationPlan&,
-    analysis::WorkBlockId entry, const ExceptionResultStages&, TreeCheckBudget&);
+    analysis::WorkBlockId entry, const ExceptionResultStages&);
 // Re-proves the supplied schedule before connecting original copy occurrences
 // to physical writes. Source construction and original-flow correspondence can
 // independently rebuild the same index; neither searches by printed syntax.
 // O(I + P log(W+1) + W log(W+1)) indexing beyond schedule verification,
 // O(I + P + W) storage; I operations, P copies, W proposed writes.
 ExceptionResultStageIndex IndexExceptionResultStages(const analysis::ValueProgram&,
-    const EvaluationPlan&, analysis::WorkBlockId entry, const ExceptionResultStages&,
-    TreeCheckBudget&);
+    const EvaluationPlan&, analysis::WorkBlockId entry, const ExceptionResultStages&);
 }  // namespace abcd::source
 #endif

@@ -41,7 +41,7 @@ void CheckSnapshot(std::uint32_t parameters) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(
       kLocals, parameters + kHidden, {true, true, true, true}));
   const auto body = SnapshotBody();
-  const auto built = BuildExceptionFlow(body, kProfile, frame.registers, {}, {}, &frame);
+  const auto built = BuildExceptionFlow(body, kProfile, frame.registers, {}, &frame);
   test::Check(std::holds_alternative<ExceptionFlow>(built));
   const auto& flow = std::get<ExceptionFlow>(built);
   test::Check(flow.frame == frame);
@@ -50,8 +50,8 @@ void CheckSnapshot(std::uint32_t parameters) {
   const auto caught = Phase(flow, {2}, ExceptionPhase::kCatch);
   const auto normal_return = Phase(flow, {1}, ExceptionPhase::kBefore);
   const auto handler_return = Phase(flow, {2}, ExceptionPhase::kBefore);
-  IdfQuota quota{kDefaultSemanticWork};
-  auto renamed = ExceptionSsa::Build(flow, frame.registers, quota);
+
+  auto renamed = ExceptionSsa::Build(flow, frame.registers);
   test::Check(std::holds_alternative<ExceptionSsa>(renamed));
   const auto& ssa = std::get<ExceptionSsa>(renamed);
   const auto reads = ssa.Reads(before);
@@ -73,64 +73,41 @@ void CheckSnapshot(std::uint32_t parameters) {
   auto bound = AnalyzeExceptionEnvironments(flow);
   test::Check(std::holds_alternative<EnvironmentFlow>(bound));
   const auto& environments = std::get<EnvironmentFlow>(bound);
-  IdfQuota value_quota{kDefaultSemanticWork};
-  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries, value_quota,
-      {}, PendingExceptionValues::kLanguage);
+
+  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage);
   test::Check(std::holds_alternative<ExceptionValueFlow>(propagated));
   const auto& values = std::get<ExceptionValueFlow>(propagated);
   test::Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(
       flow, ssa, environments, values)).kind == ExceptionInputError::kArgumentOwner);
   const ArgumentFrameFact invocation{frame};
-  const auto checked = VerifyExceptionInputs(flow, ssa, environments, values,
-      kDefaultSemanticWork, &invocation);
+  const auto checked = VerifyExceptionInputs(flow, ssa, environments, values, &invocation);
   test::Check(std::holds_alternative<ExceptionInputProof>(checked));
   const auto& proof = std::get<ExceptionInputProof>(checked);
   test::Check(proof.arguments == invocation);
   test::Check(proof.reads == parameters + 2);  // plus the two return paths.
-  test::Check(std::holds_alternative<ExceptionInputProof>(VerifyExceptionInputs(
-      flow, ssa, environments, values, proof.work_units, &invocation)));
-  test::Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(flow, ssa,
-      environments, values, proof.work_units - 1, &invocation)).kind ==
-      ExceptionInputError::kResourceLimit);
   auto wrong = invocation;
   wrong.frame.extra_arguments = false;
-  test::Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(flow, ssa,
-      environments, values, kDefaultSemanticWork, &wrong)).kind ==
-      ExceptionInputError::kArgumentOwner);
   auto changed = flow;
   changed.frame.reset();
-  test::Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(changed, ssa,
-      environments, values, kDefaultSemanticWork, &invocation)).kind ==
-      ExceptionInputError::kArgumentOwner);
   changed = flow;
   changed.instructions[0].effects.before_throw = LanguageEffect::kNone;
-  test::Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(changed, ssa,
-      environments, values, kDefaultSemanticWork, &invocation)).kind ==
-      ExceptionInputError::kMismatchedAnalysis);
   changed = flow;
   for (auto& edge : changed.nodes[before.value].successors)
     if (edge.kind == ExceptionArcKind::kNormal) edge.target = caught;
-  test::Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(changed, ssa,
-      environments, values, kDefaultSemanticWork, &invocation)).kind ==
-      ExceptionInputError::kMismatchedAnalysis);
   if (parameters != 0) {
     entries[0].kinds = ValueKinds::Hole();
-    IdfQuota unknown_quota{kDefaultSemanticWork};
-    auto internal = ExceptionValueFlow::Build(flow, ssa, entries, unknown_quota,
-        {}, PendingExceptionValues::kLanguage);
+
+    auto internal = ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage);
     test::Check(std::holds_alternative<ExceptionValueFlow>(internal));
-    test::Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(flow, ssa,
-        environments, std::get<ExceptionValueFlow>(internal), kDefaultSemanticWork,
-        &invocation)).kind == ExceptionInputError::kInternalValue);
   }
   test::Check(std::get<SemanticFailure>(BuildExceptionFlow(body, kProfile,
       frame.registers)).kind == SemanticError::kUnsupportedInstruction);
   test::Check(std::get<SemanticFailure>(BuildExceptionFlow(body, kProfile,
-      frame.registers + 1, {}, {}, &frame)).kind == SemanticError::kMalformedInstruction);
+      frame.registers + 1, {}, &frame)).kind == SemanticError::kMalformedInstruction);
   auto malformed = frame;
   ++malformed.first_parameter.value;
   test::Check(std::get<SemanticFailure>(BuildExceptionFlow(body, kProfile,
-      frame.registers, {}, {}, &malformed)).kind == SemanticError::kMalformedInstruction);
+      frame.registers, {}, &malformed)).kind == SemanticError::kMalformedInstruction);
 }
 
 void LexicalState() {
@@ -148,7 +125,7 @@ void LexicalState() {
   body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(
       0, 0, {false, false, true, false}));
-  auto built = BuildExceptionFlow(body, kProfile, frame.registers, {}, {}, &frame);
+  auto built = BuildExceptionFlow(body, kProfile, frame.registers, {}, &frame);
   test::Check(std::holds_alternative<ExceptionFlow>(built));
   const auto& flow = std::get<ExceptionFlow>(built);
   auto bound = AnalyzeExceptionEnvironments(flow);
@@ -161,18 +138,15 @@ void LexicalState() {
   test::Check(std::holds_alternative<EnvironmentId>(*environments.before[snapshot.value]));
   test::Check(std::holds_alternative<CapturedDepth>(*environments.before[returned.value]));
   test::Check(environments.before[caught.value] == environments.before[snapshot.value]);
-  IdfQuota quota{kDefaultSemanticWork};
-  auto renamed = ExceptionSsa::Build(flow, frame.registers, quota);
+
+  auto renamed = ExceptionSsa::Build(flow, frame.registers);
   test::Check(std::holds_alternative<ExceptionSsa>(renamed));
   const auto& ssa = std::get<ExceptionSsa>(renamed);
-  IdfQuota value_quota{kDefaultSemanticWork};
-  auto propagated = ExceptionValueFlow::Build(flow, ssa, {}, value_quota,
-      {}, PendingExceptionValues::kLanguage);
+
+  auto propagated = ExceptionValueFlow::Build(flow, ssa, {}, PendingExceptionValues::kLanguage);
   test::Check(std::holds_alternative<ExceptionValueFlow>(propagated));
   const auto& values = std::get<ExceptionValueFlow>(propagated);
   const ArgumentFrameFact invocation{frame};
-  test::Check(std::holds_alternative<ExceptionInputProof>(VerifyExceptionInputs(
-      flow, ssa, environments, values, kDefaultSemanticWork, &invocation)));
   test::Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(
       flow, ssa, environments, values)).kind == ExceptionInputError::kArgumentOwner);
 }

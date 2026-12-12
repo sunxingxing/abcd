@@ -10,7 +10,7 @@
 namespace abcd::source {
 ValueMethod BuildValueStage(RouteInputIdentity identity, abc::EntityOffset method,
     abc::EntityOffset record, const abc::MethodBody& body,
-    const abc::FrameLayout& frame, analysis::SemanticBudget budget,
+    const abc::FrameLayout& frame,
     const FunctionContext* context, std::span<const analysis::PrivateFieldSite> private_fields,
     std::span<const PrefixCaptureBinding> prefix_captures) {
   ValueMethod result;
@@ -26,19 +26,9 @@ ValueMethod BuildValueStage(RouteInputIdentity identity, abc::EntityOffset metho
     receipt.failure = RouteFailure{kind, reason, pc};
     return std::move(result);
   };
-  auto remaining = budget.bytes;
-  const auto admit = [&](std::size_t count, std::size_t width) {
-    if (count > remaining / width) return false;
-    remaining -= count * width;
-    return true;
-  };
-  if (!admit(body.instructions.capacity(), sizeof(abc::BodyInstruction)) ||
-      !admit(body.tries.capacity(), sizeof(abc::TryRegion)) ||
-      !admit(body.handlers.capacity(), sizeof(abc::CatchHandler)))
-    return fail(RouteFailureClass::kMemoryLimit, ValueRouteError::kInputStage);
   const auto mode = prefix_captures.empty() ? InputCaptureMode::kClosed : InputCaptureMode::kConditional;
   auto prepared = FunctionInput::Build(identity, method, record, body, frame,
-      mode, {remaining, budget.work}, context, nullptr,
+      mode, context, nullptr,
       analysis::GlobalReadValues::kUnknown, nullptr, private_fields);
   const auto* owner = std::get_if<FunctionInput>(&prepared);
   if (!owner) {
@@ -65,9 +55,6 @@ ValueMethod BuildValueStage(RouteInputIdentity identity, abc::EntityOffset metho
   if (mode == InputCaptureMode::kConditional) {
     auto access = owner->CaptureAccesses().begin();
     for (const auto& use : owner->Captures()) {
-      const auto work = std::bit_width(prefix_captures.size()) + 1;
-      if (work > budget.work) return fail(RouteFailureClass::kWorkLimit, ValueRouteError::kInputStage);
-      budget.work -= work;
       if (access->kind != analysis::LocalAccessKind::kLoad || use.domain != analysis::CaptureDomain::kGuarded ||
           !FindPrefixCapture(prefix_captures,use.cell))
         return fail(RouteFailureClass::kUnproved, ValueRouteError::kInputStage);
@@ -76,9 +63,7 @@ ValueMethod BuildValueStage(RouteInputIdentity identity, abc::EntityOffset metho
   }
   receipt.stage = SourceStage::kInputVerified;
   // The envelope charge includes its input method, proof and capture ledgers.
-  if (!admit(owner->AllocatedBytes(), 1))
-    return fail(RouteFailureClass::kMemoryLimit, ValueRouteError::kImportStage);
-  auto built = BuildFunctionValues(*owner, body, frame, {remaining, budget.work});
+  auto built = BuildFunctionValues(*owner, body, frame);
   auto* values = std::get_if<FunctionValues>(&built);
   if (!values) {
     const auto& error = std::get<FunctionValueFailure>(built);

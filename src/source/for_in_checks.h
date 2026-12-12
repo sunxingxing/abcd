@@ -1,40 +1,29 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#ifndef ABCD_SOURCE_FOR_IN_QUOTA_H_
-#define ABCD_SOURCE_FOR_IN_QUOTA_H_
+#ifndef ABCD_SOURCE_FOR_IN_CHECKS_H_
+#define ABCD_SOURCE_FOR_IN_CHECKS_H_
+#include <memory_resource>
 #include "for_in_plan.h"
 #include "method_timing.h"
-#include "../analysis/idf_scratch.h"
 #include <limits>
 
 namespace abcd::source::detail {
-struct ForInQuota {
-  analysis::detail::IdfScratch memory;
-  std::uint64_t remaining, initial;
+struct ForInChecks {
+  std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
   ForInFailure witness{ForInError::kCorrespondence};
-  explicit ForInQuota(analysis::SemanticBudget budget)
-      : memory(budget.bytes), remaining(budget.work), initial(budget.work) {}
-  void Step(std::uint64_t count = 1) {
-    MethodTiming::Poll();
-    if (count > remaining) Fail(ForInError::kWorkLimit);
-    remaining -= count;
-  }
   [[noreturn]] void Fail(ForInError kind) {
     witness.kind = kind; throw witness;
   }
   template<class T> void Require(const T& condition, ForInError kind = ForInError::kCorrespondence) {
     if (!condition) Fail(kind);
   }
-  analysis::SemanticBudget Remaining() { return {memory.Available(), remaining}; }
   template<class T> void Reserve(std::vector<T>& values, std::size_t count) {
-    Require(count <= UINT32_MAX && count <= memory.Available() / sizeof(T), ForInError::kResourceLimit);
-    memory.Retain(count * sizeof(T));
+    Require(count <= UINT32_MAX, ForInError::kResourceLimit);
     values.reserve(count);
-    memory.Retain((values.capacity() - count) * sizeof(T));
   }
   template<class T> void Array(std::vector<T>& values, std::size_t count) {
-    Step(count); Reserve(values, count); values.resize(count);
+    Reserve(values, count); values.resize(count);
   }
 };
 inline bool Inert(const analysis::ValueOp& op) {

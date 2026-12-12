@@ -35,11 +35,10 @@ std::optional<ValueOperand> ImmediateCopyOperand(const ValueProgram& graph, OpId
   return input.operand;
 }
 
-ValueId CopyRoot(const ValueProgram& graph, ValueId value, std::uint64_t& steps) {
+ValueId CopyRoot(const ValueProgram& graph, ValueId value) {
   // A copy's operand is defined before it, so the chain is acyclic; the
   // bound below only guards malformed input.
   for (std::size_t hops = 0; hops <= graph.ops.size(); ++hops) {
-    ++steps;
     if (value.value >= graph.values.size()) return value;
     const auto* produced = std::get_if<OpResult>(&graph.values[value.value].origin);
     if (!produced || produced->op.value >= graph.ops.size()) return value;

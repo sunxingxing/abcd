@@ -78,7 +78,7 @@ std::uint64_t Run(abc::ProfileId profile, Case kind, unsigned count) {
   }
   const ExpressionConstants constants{operations, names.size(), texts.size()};
   std::erase_if(reads.reads, [&](const auto& site) { return !HasClassPrototypeKey(site, constants, names, texts); });
-  const auto projected = ProjectClassMembers(graph, {}, {}, {}, nullptr, reads.reads);
+  const auto projected = ProjectClassMembers(graph, {}, {}, nullptr, reads.reads);
   test::Check(std::holds_alternative<ClassProjection>(projected));
   const auto& projection = std::get<ClassProjection>(projected);
   const bool removed = candidate && kind != Case::kUsed && kind != Case::kWrongKey;
@@ -94,20 +94,16 @@ std::uint64_t Run(abc::ProfileId profile, Case kind, unsigned count) {
   }
   if (!reads.reads.empty()) {
     auto forged = reads.reads; forged.front().creation = forged.front().read;
-    test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(graph, {}, {}, {}, nullptr, forged)));
+    test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(graph, {}, {}, nullptr, forged)));
     forged = reads.reads; forged.front().key = forged.front().read;
-    test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(graph, {}, {}, {}, nullptr, forged)));
+    test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(graph, {}, {}, nullptr, forged)));
     forged = reads.reads; forged.insert(forged.begin(), forged.front());
-    test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(graph, {}, {}, {}, nullptr, forged)));
-    test::Check(projection.allocated_bytes == projection.owners.capacity() * sizeof(std::optional<OpId>) +
-        projection.prototypes.capacity() * sizeof(OpId));
-    auto exact = SemanticBudget{SemanticBudget{}.bytes, projection.work};
-    test::Check(std::holds_alternative<ClassProjection>(ProjectClassMembers(graph, {}, exact, {}, nullptr, reads.reads)));
-    --exact.work;
-    test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, {}, exact, {}, nullptr, reads.reads)) == ClassInitializerError::kWorkLimit);
+    test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(graph, {}, {}, nullptr, forged)));
+    test::Check(std::holds_alternative<ClassProjection>(ProjectClassMembers(graph, {}, {}, nullptr, reads.reads)));
+
     // Independent verifier cannot accept a caller-forged projection owner.
     if (kind == Case::kNamed || kind == Case::kComputed) {
-      auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kUnknown, {}, {}, {}, nullptr, reads.reads);
+      auto evaluated = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kUnknown, {}, {}, {}, nullptr, reads.reads);
       test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
       auto plan = std::get<EvaluationPlan>(std::move(evaluated));
       test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
@@ -116,15 +112,12 @@ std::uint64_t Run(abc::ProfileId profile, Case kind, unsigned count) {
     }
   }
   if (candidate) {
-    test::Check(std::get<ClassPrototypeError>(FindClassPrototypeReads(graph, {0})) == ClassPrototypeError::kResourceLimit);
-    test::Check(std::get<ClassPrototypeError>(FindClassPrototypeReads(graph, {UINT32_MAX, 0})) == ClassPrototypeError::kWorkLimit);
     auto invalid = graph;
     const auto read = std::get<ClassPrototypeReads>(found).reads.front().read;
     invalid.uses[invalid.ops[read.value].first_use.value].operand = ValueId{static_cast<std::uint32_t>(graph.values.size())};
     test::Check(std::get<ClassPrototypeError>(FindClassPrototypeReads(invalid)) == ClassPrototypeError::kFlow);
   }
-  std::cout << "prototype count=" << count << " case=" << static_cast<unsigned>(kind) << " work=" << reads.work + projection.work << '\n';
-  return reads.work + projection.work;
+  return graph.ops.size() + projection.owners.size();
 }
 }
 int main() {

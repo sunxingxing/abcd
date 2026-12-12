@@ -15,10 +15,14 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <exception>
+#include <cstdio>
 #include <optional>
 
 namespace abcd {
+#if defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
+inline std::optional<std::uint64_t> PeakResidentBytes() { return {}; }
+inline bool CheckProcessMemory(std::optional<std::uint64_t> = {}) noexcept { return false; }
+#else
 inline std::optional<std::uint64_t> PeakResidentBytes() {
 #if defined(_WIN32)
   PROCESS_MEMORY_COUNTERS usage{};
@@ -35,14 +39,19 @@ inline std::optional<std::uint64_t> PeakResidentBytes() {
 #endif
 }
 
-struct ProcessMemoryFailure final : std::exception {
-  explicit ProcessMemoryFailure(std::optional<std::uint64_t> measured) : peak(measured) {}
-  const char* what() const noexcept override { return "process RSS unavailable or over limit"; }
-  std::optional<std::uint64_t> peak;
-};
-
-inline void CheckProcessMemory(std::optional<std::uint64_t> peak = PeakResidentBytes()) {
-  if (!peak || *peak > kProcessMemoryBytes) throw ProcessMemoryFailure(peak);
+inline bool CheckProcessMemory(std::optional<std::uint64_t> peak = PeakResidentBytes()) noexcept {
+  static std::atomic_flag unavailable{};
+  static std::atomic_flag exceeded{};
+  if (!peak) {
+    if (!unavailable.test_and_set(std::memory_order_relaxed))
+      std::fputs("{\"warning\":\"rss_unavailable\"}\n", stderr);
+    return false;
+  }
+  if (*peak <= kProcessMemoryBytes) return false;
+  if (!exceeded.test_and_set(std::memory_order_relaxed))
+    std::fprintf(stderr, "{\"warning\":\"memory_baseline_exceeded\",\"peak_rss_bytes\":%llu,\"baseline_bytes\":%zu}\n",
+                 static_cast<unsigned long long>(*peak), kProcessMemoryBytes);
+  return true;
 }
 
 // Share one sample across workers. Peak RSS includes short-lived allocations
@@ -58,5 +67,6 @@ inline void PollProcessMemory(std::chrono::steady_clock::time_point now) {
   if (next.compare_exchange_strong(due, (current + interval).count(), std::memory_order_relaxed))
     CheckProcessMemory();
 }
+#endif
 }  // namespace abcd
 #endif

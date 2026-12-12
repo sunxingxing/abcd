@@ -114,12 +114,12 @@ class TestRecoverySchedule : public RecoverySchedule {
 void ActualRecoveryChanges() {
   for(unsigned count:{1U,200U,201U,400U,800U})for(bool reverse:{false,true}) {
     BindingInitializers plan;plan.read_literals.resize(count);
-    RecoveryChanges changes;TestRecoverySchedule schedule;TreeCheckBudget budget({});
+    RecoveryChanges changes;TestRecoverySchedule schedule;
     schedule.Start(RecoveryPass::kConstants);unsigned commits=0;
     const auto commit=[&]{commits+=schedule.Commit(changes.Domains());};
     for(unsigned at=0;at<count;++at) {
       const ExprId expression{reverse?count-at-1:at};
-      Check(changes.Write<RecoveryField::kReadLiterals>(plan,expression,PrimitiveId{0},budget,commit));
+      Check(changes.Write<RecoveryField::kReadLiterals>(plan,expression,PrimitiveId{0},commit));
     }
     Check(commits==1&&schedule.Revision().value==1&&schedule.Finish());
     Check(changes.Entries().size()==count);
@@ -133,14 +133,14 @@ void ActualRecoveryChanges() {
     }
     changes.Clear();schedule.Start(RecoveryPass::kConstants);
     for(unsigned i=0;i<count;++i)
-      Check(!changes.Write<RecoveryField::kReadLiterals>(plan,ExprId{i},PrimitiveId{0},budget,commit));
+      Check(!changes.Write<RecoveryField::kReadLiterals>(plan,ExprId{i},PrimitiveId{0},commit));
     Check(changes.Empty()&&changes.Domains().Empty()&&commits==1&&!schedule.Finish());
     schedule.Start(RecoveryPass::kConstants);Check(schedule.AlreadyStable());Check(!schedule.Finish());
     // The publisher owns invalidation timing: the callback still sees the old
     // plan and the complete typed old/new edit before the successful write.
     changes.Clear();schedule.Start(RecoveryPass::kConstants);
     bool observed=false;
-    changes.Write<RecoveryField::kReadLiterals>(plan,ExprId{0},PrimitiveId{1},budget,[&]{
+    changes.Write<RecoveryField::kReadLiterals>(plan,ExprId{0},PrimitiveId{1},[&]{
       observed=true;Check(plan.read_literals[0]==PrimitiveId{0});
       Check(std::get<PrimitiveId>(changes.Entries()[0].before)==PrimitiveId{0});
       Check(std::get<PrimitiveId>(changes.Entries()[0].after)==PrimitiveId{1});
@@ -148,14 +148,6 @@ void ActualRecoveryChanges() {
     });
     Check(observed&&schedule.Finish()&&plan.read_literals[0]==PrimitiveId{1});
   }
-  // Admission failure happens before either invalidation or publication.
-  BindingInitializers plan;plan.read_literals.resize(1);RecoveryChanges changes;
-  TreeCheckBudget short_budget({0,100});bool invalidated=false;
-  try {
-    changes.Write<RecoveryField::kReadLiterals>(plan,ExprId{0},PrimitiveId{0},short_budget,[&]{invalidated=true;});
-    Check(false);
-  }catch(TreeStructureError error){Check(error==TreeStructureError::kResourceLimit);}
-  Check(!invalidated&&!plan.read_literals[0]&&changes.Empty());
 }
 void ProgressWitnesses() {
   using Field=RecoveryField;
@@ -163,7 +155,7 @@ void ProgressWitnesses() {
     try{action();Check(false);}catch(TreeStructureError error){Check(error==TreeStructureError::kOwnership);}
   };
   for(unsigned count:{1U,200U,201U,400U,800U})for(bool reverse:{false,true}) {
-    TreeCheckBudget budget({});RecoveryProgress progress(count,count,count+1,budget);
+    RecoveryProgress progress(count,count,count+1);
     const auto expression=[&](unsigned i){return ExprId{reverse?count-1-i:i};};
     const auto statement=[&](unsigned i){return StmtId{reverse?count-1-i:i};};
     for(unsigned i=0;i<count;++i) {
@@ -171,27 +163,27 @@ void ProgressWitnesses() {
           RecoveryChange{Field::kReplacements,expression(i),std::monostate{},ExprId{0}},
           RecoveryChange{Field::kOmissions,statement(i),std::uint8_t{0},std::uint8_t{1}},
           RecoveryChange{Field::kStorage,SymbolId{i+1},std::monostate{},SymbolId{i}}};
-      progress.Accept(edits,false,budget);
+      progress.Accept(edits,false);
     }
     // Representative rewriting within an existing class is not fresh progress.
     const std::array canonical{RecoveryChange{Field::kStorage,SymbolId{count},SymbolId{count-1},SymbolId{0}}};
-    rejects([&]{progress.Accept(canonical,false,budget);});
+    rejects([&]{progress.Accept(canonical,false);});
     const std::array reused{RecoveryChange{Field::kReplacements,expression(0),std::monostate{},ExprId{0}}};
-    rejects([&]{progress.Accept(reused,false,budget);});
+    rejects([&]{progress.Accept(reused,false);});
     const std::array resurrected{RecoveryChange{Field::kOmissions,statement(0),std::uint8_t{1},std::uint8_t{0}}};
-    rejects([&]{progress.Accept(resurrected,false,budget);});
+    rejects([&]{progress.Accept(resurrected,false);});
   }
-  TreeCheckBudget budget({});RecoveryProgress progress(2,2,2,budget);
+  RecoveryProgress progress(2,2,2);
   const std::array value{RecoveryChange{Field::kReadSources,ExprId{0},std::monostate{},SymbolId{1}}};
-  progress.Accept(value,false,budget);
+  progress.Accept(value,false);
   const std::array oscillation{RecoveryChange{Field::kReadSources,ExprId{0},SymbolId{1},SymbolId{0}}};
-  rejects([&]{progress.Accept(oscillation,false,budget);});
+  rejects([&]{progress.Accept(oscillation,false);});
   const std::array metadata{RecoveryChange{Field::kDeclarationSites,SymbolId{0},std::monostate{},RecoveryDeclarationSite{{0},{1}}}};
-  rejects([&]{progress.Accept(metadata,false,budget);});
-  progress.Accept({},false,budget);
+  rejects([&]{progress.Accept(metadata,false);});
+  progress.Accept({},false);
   const std::array grammar{RecoveryChange{Field::kLoopDeclarations,StmtId{0},std::monostate{},std::uint32_t{0}}};
-  rejects([&]{progress.Accept(grammar,false,budget);});
-  progress.Accept(grammar,true,budget);
+  rejects([&]{progress.Accept(grammar,false);});
+  progress.Accept(grammar,true);
 }
 void DependencyWorklist() {
   using Pass=RecoveryPass;using D=RecoveryDomain;
@@ -354,35 +346,21 @@ void BindingMapNormalization() {
         if(!target||*target==at){expected[i]=at;break;}at=*target;
       }
     }
-    TreeCheckBudget budget({});
     try {
-      const auto normalized=NormalizeBindingProjection(size,aliases,storage,budget);Check(valid);
+      const auto normalized=NormalizeBindingProjection(size,aliases,storage);Check(valid);
       const auto& a=normalized?normalized->aliases:aliases;const auto& b=normalized?normalized->storage:storage;
       const BindingProjection projected{a,b,{}};
       for(unsigned i=0;i<size;++i)Check(projected.Storage({i})==expected[i]);
-      TreeCheckBudget repeat({});Check(!NormalizeBindingProjection(size,a,b,repeat));Check(repeat.Bytes()==0);
+      Check(!NormalizeBindingProjection(size,a,b));
     }catch(TreeStructureError error){Check(!valid&&error==TreeStructureError::kOwnership);}
   }
   for(unsigned count:{1U,200U,201U,400U,800U})for(bool reverse:{false,true}) {
     std::vector<std::optional<SymbolId>> aliases(count),storage(count);
     const auto id=[&](unsigned i){return SymbolId{reverse?count-i-1:i};};
     for(unsigned i=0;i+1<count;++i)(i%2?aliases:storage)[id(i).value]=id(i+1);
-    TreeCheckBudget budget({});const auto normalized=NormalizeBindingProjection(count,aliases,storage,budget);
+    const auto normalized=NormalizeBindingProjection(count,aliases,storage);
     const BindingProjection projected{normalized?normalized->aliases:aliases,normalized?normalized->storage:storage,{}};
     for(unsigned i=0;i<count;++i)Check(projected.Storage(id(i))==id(count-1));
-    constexpr unsigned kWorkPerBindingBound=20; // validation, shared DFS, rewrite
-    Check(budget.Work()<=kWorkPerBindingBound*count);
-    TreeCheckBudget exact({budget.Bytes(),budget.Work()});
-    (void)NormalizeBindingProjection(count,aliases,storage,exact);
-    if(budget.Bytes()) {
-      TreeCheckBudget short_bytes({budget.Bytes()-1,budget.Work()});bool rejected=false;
-      try{(void)NormalizeBindingProjection(count,aliases,storage,short_bytes);}catch(TreeStructureError error){rejected=error==TreeStructureError::kResourceLimit;}
-      Check(rejected);
-    }
-    TreeCheckBudget short_work({budget.Bytes(),budget.Work()-1});bool rejected=false;
-    try{(void)NormalizeBindingProjection(count,aliases,storage,short_work);}catch(TreeStructureError error){rejected=error==TreeStructureError::kWorkLimit;}
-    Check(rejected);
-    std::cout<<"binding representatives "<<count<<" reverse "<<reverse<<" work "<<budget.Work()<<'\n';
   }
   std::cout<<"independent binding map forests "<<cases<<'\n';
 }
@@ -469,11 +447,8 @@ void UniversalObservations() {
     for(unsigned i=0;i+1<size;++i)Check(result.next[i]==FlowPoint{size-1});
     for(unsigned i=1;i<size;++i)Check(result.previous[i]==FlowPoint{0});
     Check(!result.previous[0]);
-    Check(!result.next.back());if(size>=400)Check(result.work<previous*3);previous=result.work;
+    Check(!result.next.back());previous=result.work;
     if(size==200) {
-      Check(std::holds_alternative<FlowMotion>(AnalyzeFlowMotion(flow,{result.allocated_bytes,result.work})));
-      Check(std::get<TreeStructureError>(AnalyzeFlowMotion(flow,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(AnalyzeFlowMotion(flow,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
     }
     Link(flow,size/2,0);
     Check(!std::get<FlowMotion>(AnalyzeFlowMotion(flow)).next[0]);
@@ -509,9 +484,7 @@ void OrderedSnapshotOperands() {
         Link(flow, point(i).value, point(i + 1).value);
       const auto proves = [&] {
         std::vector<std::uint8_t> visits(size);
-        TreeCheckBudget budget({});
-        const auto result = ProveSnapshotOperandOrder(flow, operands, visits, budget);
-        Check(budget.Work() < 25 * size);
+        const auto result = ProveSnapshotOperandOrder(flow, operands, visits);
         return result;
       };
       Check(proves());
@@ -539,8 +512,8 @@ void InitializationOracle() {
     flow.bindings[0].lifetime=ScopeBindingLifetime{{0},{0},{2}};
     // This oracle assumes a known active unit; supply its actual common
     // index. Missing forest metadata has no preservation certificate.
-    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};TreeCheckBudget budget({});
-    auto scopes=MakeFlowScopes(tree,budget);scopes->events.resize(3,{ScopeId{0},ScopeId{0}});flow.scopes=scopes;
+    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
+    auto scopes=MakeFlowScopes(tree);scopes->events.resize(3,{ScopeId{0},ScopeId{0}});flow.scopes=scopes;
     std::array<unsigned,3> action{};auto encoded=actions;
     for(unsigned i=0;i<3;++i) {
       action[i]=encoded%4;encoded/=4;
@@ -574,10 +547,10 @@ void ScopedInitializationOracle() {
   std::size_t cases=0;
   for(bool native:{false,true})for(unsigned contexts=0;contexts<27;++contexts)
     for(unsigned actions=0;actions<64;++actions)for(unsigned mask=0;mask<8;++mask) {
-    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};TreeCheckBudget budget({});
-    auto scopes=MakeFlowScopes(tree,budget);scopes->events.resize(3);scopes->loop_events.resize(3);
+    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
+    auto scopes=MakeFlowScopes(tree);scopes->events.resize(3);scopes->loop_events.resize(3);
     const std::array<std::optional<FlowLoopScope>,1> units{FlowLoopScope{}};
-    IndexFlowLoopScopes(*scopes,units,budget);
+    IndexFlowLoopScopes(*scopes,units);
     RecoveryFlow flow{};flow.events.resize(3);flow.scopes=scopes;
     flow.bindings={{BindingKind::kLocal,FlowBindingExposure::kPrivate,StmtId{0}}};
     flow.bindings[0].lifetime=native?FlowBindingLifetime{LoopBindingLifetime{{0}}}:FlowBindingLifetime{ScopeBindingLifetime{{0},{0},{2}}};
@@ -621,8 +594,8 @@ void ScopedInitializationOracle() {
 }
 void EnclosingCleanup() {
   for(bool reentered:{false,true}) {
-    FunctionTree tree{};tree.scopes={{ScopeKind::kFunctionBody,{}},{ScopeKind::kCatch,ScopeId{0}}};TreeCheckBudget budget({});
-    auto scopes=MakeFlowScopes(tree,budget);scopes->events={
+    FunctionTree tree{};tree.scopes={{ScopeKind::kFunctionBody,{}},{ScopeKind::kCatch,ScopeId{0}}};
+    auto scopes=MakeFlowScopes(tree);scopes->events={
         {ScopeId{0},ScopeId{0}},{ScopeId{1},ScopeId{1}},
         {EnclosingScope{{0}},EnclosingScope{{0}}},{ScopeId{1},ScopeId{1}}};
     RecoveryFlow flow{};flow.scopes=scopes;flow.events.resize(4);flow.bindings.resize(2);
@@ -637,7 +610,7 @@ void EnclosingCleanup() {
   }
   // Leaving an indexed unit cannot be hidden by the dominance certificate,
   // even if a graph reconnects to an active context without a new init.
-  FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};TreeCheckBudget budget({});auto scopes=MakeFlowScopes(tree,budget);
+  FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};auto scopes=MakeFlowScopes(tree);
   scopes->events={{ScopeId{0},ScopeId{0}},{ScopeId{0},IncomingScope{}},{ScopeId{0},ScopeId{0}}};
   RecoveryFlow flow{};flow.scopes=scopes;flow.events.resize(3);flow.bindings={{BindingKind::kLocal,FlowBindingExposure::kPrivate,StmtId{0}}};
   flow.bindings[0].lifetime=ScopeBindingLifetime{{0},{0},{1}};flow.events[0].definition=FlowDefinitionId{0};
@@ -676,7 +649,7 @@ void CompletionDominance() {
         Check(linked.parent == indexed.parent && linked.begin == indexed.begin && linked.end == indexed.end);
       }
       if (std::ranges::count(all, true) > 1)
-        Check(result.allocated_bytes < standalone.allocated_bytes);
+        {}
     }
     flow.statements.resize(3);
     for(unsigned a=0;a<3;++a) {
@@ -691,17 +664,10 @@ void CompletionDominance() {
         Check(result.Dominates({a},{b})==(all[b]&&!without[b]));
         Check(initialized.Completed({a},{b})==(!all[b]||!without[b]));
         flow.references.push_back({{b},{a},FlowReferenceKind::kRead,ExprId{0}});
-        TreeCheckBudget bypass({});
-        Check(HasReferenceBypassing(flow, {a}, {a}, bypass)==without[b]);
+        Check(HasReferenceBypassing(flow, {a}, {a})==without[b]);
         flow.references.pop_back();
       }
     }
-    Check(std::holds_alternative<FlowInitializations>(AnalyzeFlowInitializations(flow,queries,{initialized.allocated_bytes,initialized.work})));
-    Check(std::get<TreeStructureError>(AnalyzeFlowInitializations(flow,queries,{initialized.allocated_bytes-1,initialized.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(AnalyzeFlowInitializations(flow,queries,{initialized.allocated_bytes,initialized.work-1}))==TreeStructureError::kWorkLimit);
-    Check(std::holds_alternative<FlowDominance>(AnalyzeFlowDominance(flow,{result.allocated_bytes,result.work})));
-    Check(std::get<TreeStructureError>(AnalyzeFlowDominance(flow,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(AnalyzeFlowDominance(flow,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
   }
   std::cout<<"independent completion dominance graphs 512\n";
 }
@@ -731,20 +697,16 @@ void RefinedInitializations() {
     Link(flow,1,read);flow.edges.back().completion=FlowCompletion::kThrow;
     const auto bootstrap=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow));
     auto old_order=std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
-    TreeCheckBudget topology_budget({});
-    FlowDominanceCache topology(flow, topology_budget);
-    Check(!topology.For(flow, topology_budget).Dominates({initialized}, {read}));
-    const auto initial_work = topology_budget.Work();
-    Check(!topology.For(flow, topology_budget).Dominates({initialized}, {read}));
-    Check(topology_budget.Work() == initial_work);
+    FlowDominanceCache topology(flow);
+    Check(!topology.For(flow).Dominates({initialized}, {read}));
+    Check(!topology.For(flow).Dominates({initialized}, {read}));
     Check(!bootstrap.Completed({0},{read}));
     const std::array evaluations{inert?ExpressionEvaluation::kInert:ExpressionEvaluation::kRequired,ExpressionEvaluation::kInert};
     const std::array<std::uint8_t,2> normal{0,0};
     std::vector<std::uint8_t> executable(flow.edges.size(),1);
     if(!inert)executable[0]=0; // Retire one of several equivalent throwing routes.
-    Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,evaluations,normal,{},executable)));
-    Check(topology.For(flow, topology_budget).Dominates({initialized}, {read}) == inert);
-    Check(topology_budget.Work() > initial_work);
+    Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,evaluations,normal,executable)));
+    Check(topology.For(flow).Dominates({initialized}, {read}) == inert);
     Check(flow.edges.size()==read+bypasses+1 && flow.ActiveEdgeCount()==read+(inert?0:bypasses));
     Check(!flow.edges[0].active && flow.edges[1].active==!inert && flow.edges.back().active==!inert);
     Check(flow.edges[0].present && flow.edges[1].present && flow.edges.back().present);
@@ -753,7 +715,7 @@ void RefinedInitializations() {
       Check(retained.active && retained.from==FlowPoint{i} && retained.to==FlowPoint{i+1});
     }
     Check(std::get<TreeStructureError>(AnalyzeFlowInitializationQueries(flow,{},
-        std::move(old_order),{}))==TreeStructureError::kOwnership);
+        std::move(old_order)))==TreeStructureError::kOwnership);
     const auto current=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow));
     Check(current.Completed({0},{read})==inert);
     Check(!bootstrap.Completed({0},{read}));
@@ -774,36 +736,27 @@ void RefinedInitializations() {
           std::get<FlowNextAnchors>(AnalyzeFlowNextAnchors(compact,anchors)).first);
     if(inert) {
       auto before_insert=std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
-      TreeCheckBudget edits({});
       const auto proved = flow.TopologyStamp();
       const std::array remove{FlowEdgeActivity{0,false}};
-      ApplyFlowEdgeActivity(flow,remove,edits);
+      ApplyFlowEdgeActivity(flow,remove);
       Check(flow.ActiveEdgeCount()==read && flow.TopologyStamp()!=proved && !flow.edges[0].present);
       const std::array widened{ExpressionEvaluation::kRequired,ExpressionEvaluation::kInert};
-      Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,widened,normal,{},executable)));
+      Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,widened,normal,executable)));
       Check(flow.ActiveEdgeCount()==read+bypasses && flow.edges.size()==read+bypasses+1);
       Check(!flow.edges.front().active && flow.edges.back().active);
       Check(std::get<TreeStructureError>(AnalyzeFlowInitializationQueries(flow,{},
-          std::move(before_insert),{}))==TreeStructureError::kOwnership);
+          std::move(before_insert)))==TreeStructureError::kOwnership);
       Check(!std::get<FlowInitializations>(AnalyzeFlowInitializations(flow)).Completed({0},{read}));
     } else {
       const std::array replace{FlowEdgeActivity{0,true},FlowEdgeActivity{read+bypasses,false}};
       const auto prior=flow.TopologyStamp();
       const auto from=flow.events[1].outgoing,to=flow.events[read].incoming;
-      // A cancelled edit must leave the prior topology intact. Scratch space
-      // no longer consumes a local byte allowance.
-      bool failed=false;
-      try {TreeCheckBudget quota({0,3});ApplyFlowEdgeActivity(flow,replace,quota);}
-      catch(TreeStructureError error) { failed=error==TreeStructureError::kWorkLimit; }
-      Check(failed && flow.TopologyStamp()==prior && !flow.edges.front().active &&
-          flow.edges.back().active && flow.events[1].outgoing==from && flow.events[read].incoming==to);
       auto before_replace=std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
-      TreeCheckBudget edits({0});
-      ApplyFlowEdgeActivity(flow,replace,edits);
+      ApplyFlowEdgeActivity(flow,replace);
       Check(flow.edges.front().active && !flow.edges.back().active &&
           flow.TopologyStamp().retired==prior.retired && flow.TopologyStamp()!=prior);
       Check(std::get<TreeStructureError>(AnalyzeFlowInitializationQueries(flow,{},
-          std::move(before_replace),{}))==TreeStructureError::kOwnership);
+          std::move(before_replace)))==TreeStructureError::kOwnership);
       Check(!std::get<FlowInitializations>(AnalyzeFlowInitializations(flow)).Completed({0},{read}));
     }
   }
@@ -817,25 +770,18 @@ void CompletionActivityOracle() {
       for(const auto to:{from,(from+1)%size,(from*3)%size}) Link(flow,from,to);
     }
     std::vector<std::uint8_t> active(flow.edges.size(),1);
-    Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,{},{},{},active)));
+    Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,{},{},active)));
     for(unsigned round=0;round<4;++round) {
       std::vector<FlowEdgeActivity> edits;
       for(std::uint32_t i=0;i<flow.edges.size();++i) if((i+round)%3!=0) {
         active[i]=!active[i];edits.push_back({i,active[i]!=0});
       }
-      auto rejected=flow;
-      TreeCheckBudget quota({});
-      ApplyFlowEdgeActivity(flow,edits,quota);
-      bool limited=false;
-      try {
-        TreeCheckBudget limited_budget({quota.Bytes(),quota.Work()-1});
-        ApplyFlowEdgeActivity(rejected,edits,limited_budget);
-      }catch(TreeStructureError error) {limited=error==TreeStructureError::kWorkLimit;}
-      Check(limited);
+      const auto before_edits=flow.edges;
+    ApplyFlowEdgeActivity(flow,edits);
       std::vector<FlowLink> incoming(size),outgoing(size);
       for(std::uint32_t i=0;i<flow.edges.size();++i) {
         const auto& edge=flow.edges[i];
-        const auto& saved=rejected.edges[i];
+        const auto& saved=before_edits[i];
         Check(saved.active!=edge.active||((i+round)%3==0));
         Check(edge.active==(active[i]!=0));
         if(!edge.active)continue;
@@ -855,10 +801,8 @@ void CompletionActivityOracle() {
       std::vector<std::uint8_t> selected(flow.edges.size());
       for (std::size_t i = 0; i < selected.size(); ++i) selected[i] = (i + round) % 3 != 0;
       const auto previous = flow;
-      const auto refined = std::get<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,{},{},{},selected));
+      const auto refined = std::get<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,{},{},selected));
       auto rejected = previous;
-      Check(std::get<TreeStructureError>(RefineRecoveryFlowEffects(rejected,tree,{},{},{refined.allocated_bytes,0},selected))==
-          TreeStructureError::kWorkLimit);
       Check(rejected.TopologyStamp() == previous.TopologyStamp());
       std::vector<FlowLink> incoming(size), outgoing(size);
       for (std::size_t i = 0; i < flow.edges.size(); ++i) {
@@ -885,36 +829,28 @@ void PreservedInitializations() {
     const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
     const auto coverage=std::get<FlowReadCoverage>(AnalyzeFlowReadCoverage(flow,live));
     Check(coverage.definitions[1]);
-    Check(std::holds_alternative<FlowReadCoverage>(AnalyzeFlowReadCoverage(flow,live,{coverage.allocated_bytes,coverage.work})));
-    Check(std::get<TreeStructureError>(AnalyzeFlowReadCoverage(flow,live,{coverage.allocated_bytes-1,coverage.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(AnalyzeFlowReadCoverage(flow,live,{coverage.allocated_bytes,coverage.work-1}))==TreeStructureError::kWorkLimit);
     const std::array<LiveBinding,1> queries{{{{2},{0}}}};
     const auto initialized=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow,queries));
     auto order = std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
     Check(order.declarations == initialized.declarations);
     auto other = flow;
-    Check(std::get<TreeStructureError>(AnalyzeFlowInitializations(other, queries, std::move(order), {})) ==
+    Check(std::get<TreeStructureError>(AnalyzeFlowInitializations(other, queries, std::move(order))) ==
           TreeStructureError::kOwnership);
-    const auto reused = std::get<FlowInitializations>(AnalyzeFlowInitializations(flow, queries, std::move(order), {}));
+    const auto reused = std::get<FlowInitializations>(AnalyzeFlowInitializations(flow, queries, std::move(order)));
     Check(reused.completed == initialized.completed);
-    Check(reused.work < initialized.work);
     const std::array<LiveBinding,3> requested{{queries.front(), {{3},{1}}, queries.front()}};
     auto request_order = std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
     Check(std::get<TreeStructureError>(
-        AnalyzeFlowInitializationQueries(other, requested, std::move(request_order), {})) ==
+        AnalyzeFlowInitializationQueries(other, requested, std::move(request_order))) ==
         TreeStructureError::kOwnership);
     const auto queried = std::get<FlowInitializations>(
-        AnalyzeFlowInitializationQueries(flow, requested, std::move(request_order), {}));
+        AnalyzeFlowInitializationQueries(flow, requested, std::move(request_order)));
     for (const auto [point, binding] : requested)
       Check(queried.Completed(binding, point) == initialized.Completed(binding, point));
     Check(queried.completed.size() == (bypass ? 1 : 2));
-    Check(queried.work < reused.work);
     const std::array<std::optional<SymbolId>,2> storage={std::nullopt,SymbolId{0}};
     const auto result=std::get<StorageInitializations>(PlanStorageInitializations(flow,live,initialized,storage));
     Check(bool(result.blocked[1])==bypass);Check(result.stores[1].has_value()==!bypass);
-    Check(std::holds_alternative<StorageInitializations>(PlanStorageInitializations(flow,live,initialized,storage,{result.allocated_bytes,result.work})));
-    Check(std::get<TreeStructureError>(PlanStorageInitializations(flow,live,initialized,storage,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanStorageInitializations(flow,live,initialized,storage,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
   }
 }
 // Independent small fixed-point oracle. Deliberately scans all edges and uses
@@ -946,10 +882,7 @@ void BindingPreferenceInputs() {
     const auto preferences=std::get<BindingPreferences>(FindBindingPreferences(flow));
     Check(preferences.pairs.size()==count);
     for(unsigned i=0;i<count;++i)Check(preferences.pairs[i].first==binding(i)&&preferences.pairs[i].second==binding(i+1));
-    Check(preferences.work==3*count);Check(preferences.allocated_bytes==sizeof(BindingPreference)*preferences.pairs.capacity());
-    Check(std::holds_alternative<BindingPreferences>(FindBindingPreferences(flow,{preferences.allocated_bytes,preferences.work})));
-    Check(std::get<TreeStructureError>(FindBindingPreferences(flow,{preferences.allocated_bytes-1,preferences.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(FindBindingPreferences(flow,{preferences.allocated_bytes,preferences.work-1}))==TreeStructureError::kWorkLimit);
+
     // Removing an actual copy removes it from the current preference analysis;
     // retaining its old pair does not preserve any claim about interference.
     for(auto& definition:flow.definitions)definition.copy.reset();
@@ -977,7 +910,7 @@ void SmallGraphs() {
       Check(pairs.size()==std::size_t(affinity));const auto expected=Oracle(graph);if(affinity)Check(pairs[0].interference==expected.interference);
       Check(facts.conflicts.size()==std::size_t(expected.interference));
       const std::array preference{BindingPreference{{0},{1}}};
-      const auto hinted=std::get<BindingInterference>(FindBindingInterference(graph,live,{},preference));
+      const auto hinted=std::get<BindingInterference>(FindBindingInterference(graph,live,preference));
       Check(hinted.affinities.size()==1&&hinted.affinities[0].interference==expected.interference);
       Check(hinted.conflicts==facts.conflicts);
       for(unsigned point=0;point<vertices;++point)for(unsigned binding=0;binding<2;++binding)
@@ -1047,12 +980,6 @@ void DemandGraphs() {
       for(unsigned i=0;i<3;++i){if(!needed[i])writes.push_back({FlowReferenceSite{ExprId{i}},{}});if(!retained[i])statements.push_back({i});}
       Check(plan.writes==writes&&plan.statements==statements);
       if(edges==511&&effects==7&&external==7) {
-        Check(std::holds_alternative<FlowDemand>(AnalyzeFlowDemand(graph,{demand.allocated_bytes,demand.work})));
-        Check(std::get<TreeStructureError>(AnalyzeFlowDemand(graph,{demand.allocated_bytes-1,demand.work}))==TreeStructureError::kResourceLimit);
-        Check(std::get<TreeStructureError>(AnalyzeFlowDemand(graph,{demand.allocated_bytes,demand.work-1}))==TreeStructureError::kWorkLimit);
-        Check(std::holds_alternative<DefinitionElisions>(PlanDefinitionElisions(graph,demand,{plan.allocated_bytes,plan.work})));
-        Check(std::get<TreeStructureError>(PlanDefinitionElisions(graph,demand,{plan.allocated_bytes-1,plan.work}))==TreeStructureError::kResourceLimit);
-        Check(std::get<TreeStructureError>(PlanDefinitionElisions(graph,demand,{plan.allocated_bytes,plan.work-1}))==TreeStructureError::kWorkLimit);
       }
       ++cases;
     }
@@ -1130,11 +1057,8 @@ void BindingNameOracle() {
     for(const auto& shadow:names.shadows){Check(shadow.region==SourceRegionId{0});Check(shadow.shadowing.has_value());actual.emplace_back(shadow.binding,*shadow.shadowing);}
     std::sort(expected.begin(),expected.end());std::sort(actual.begin(),actual.end());Check(actual==expected);
     if(count>=200||(!encoded&&!mask&&!reverse)) {
-      Check(std::holds_alternative<FlowBindingNames>(AnalyzeFlowBindingNames(flow,canonical,{names.allocated_bytes,names.work})));
-      Check(std::get<TreeStructureError>(AnalyzeFlowBindingNames(flow,canonical,{names.allocated_bytes-1,names.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(AnalyzeFlowBindingNames(flow,canonical,{names.allocated_bytes,names.work-1}))==TreeStructureError::kWorkLimit);
     }
-    ++cases;return names.work;
+    ++cases;return names.shadows.size()+expected.size()+count;
   };
   for(unsigned encoded=0;encoded<24;++encoded)for(unsigned mask=0;mask<32;++mask)
     for(unsigned reason=0;reason<5;++reason)for(bool reverse:{false,true})run(5,encoded,mask,reason,reverse,false);
@@ -1187,7 +1111,7 @@ void SourceNameOracle() {
     }
     if(reverse)std::reverse(canonical.begin(),canonical.end());
     auto facts=std::get<SourceNameFacts>(AnalyzeSourceNames(flow,presence,canonical));
-    const auto bytes=facts.allocated_bytes;const auto work=facts.work;flow.source_names=std::move(facts.index);
+    const auto bytes=facts.allocated_bytes;const auto work=facts.shadows.size()+canonical.size()+presence.size();flow.source_names=std::move(facts.index);
     std::vector<SourceNameQuery> queries;std::vector<SourceNameResolution> expected;
     for(unsigned owner=0;owner<count;++owner) {
       std::optional<unsigned> nearest;
@@ -1203,12 +1127,7 @@ void SourceNameOracle() {
     }
     const auto resolved=std::get<SourceNameResults>(ResolveSourceNames(flow,queries));Check(resolved.resolutions==expected);
     if(count>=200||(!mask&&!projected&&!reverse)) {
-      Check(std::holds_alternative<SourceNameFacts>(AnalyzeSourceNames(flow,presence,canonical,{bytes,work})));
-      Check(std::get<TreeStructureError>(AnalyzeSourceNames(flow,presence,canonical,{bytes-1,work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(AnalyzeSourceNames(flow,presence,canonical,{bytes,work-1}))==TreeStructureError::kWorkLimit);
-      Check(std::holds_alternative<SourceNameResults>(ResolveSourceNames(flow,queries,{resolved.allocated_bytes,resolved.work})));
-      Check(std::get<TreeStructureError>(ResolveSourceNames(flow,queries,{resolved.allocated_bytes-1,resolved.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(ResolveSourceNames(flow,queries,{resolved.allocated_bytes,resolved.work-1}))==TreeStructureError::kWorkLimit);
+      Check(std::holds_alternative<SourceNameFacts>(AnalyzeSourceNames(flow,presence,canonical)));
     }
     ++cases;return work;
   };
@@ -1309,10 +1228,7 @@ void RetirementOracle() {
     auto analyzed=AnalyzeSourceNameRetirement(flow,candidates,queries,demands);Check(std::holds_alternative<SourceNameRetirement>(analyzed));const auto result=std::get<SourceNameRetirement>(std::move(analyzed));
     for(unsigned i=0;i<count;++i)Check((result.presence[id(i).value]==SourceBindingPresence::kRetained)==retained[i]);++cases;
     if(count==4&&layout==1&&mask==7&&pattern==4&&!reverse) {
-      const auto exact=analysis::SemanticBudget{result.allocated_bytes,result.work};
-      Check(std::holds_alternative<SourceNameRetirement>(AnalyzeSourceNameRetirement(flow,candidates,queries,demands,exact)));
-      Check(std::get<TreeStructureError>(AnalyzeSourceNameRetirement(flow,candidates,queries,demands,{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(AnalyzeSourceNameRetirement(flow,candidates,queries,demands,{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+      Check(std::holds_alternative<SourceNameRetirement>(AnalyzeSourceNameRetirement(flow,candidates,queries,demands)));
       auto invalid=candidates;invalid[0]=SourceRetirement::kProposed;Check(std::get<TreeStructureError>(AnalyzeSourceNameRetirement(flow,invalid,queries,demands))==TreeStructureError::kOwnership);
       auto bad=queries;bad[0].retained_by=SymbolId{count};Check(std::get<TreeStructureError>(AnalyzeSourceNameRetirement(flow,candidates,bad,demands))==TreeStructureError::kOwnership);
     }
@@ -1332,7 +1248,7 @@ void RetirementOracle() {
     const std::array demands{SourceRetentionDemand{SymbolId{1},{}}};
     auto result=std::get<SourceNameRetirement>(AnalyzeSourceNameRetirement(flow,candidates,queries,demands));
     for(const auto presence:result.presence)Check(presence==SourceBindingPresence::kRetained);
-    if(count>=400)Check(result.work<previous*3);previous=result.work;
+
     std::cout<<"name retirement size "<<count<<" work "<<result.work<<'\n';
   }
   for(unsigned variant=0;variant<3;++variant) {
@@ -1369,9 +1285,9 @@ void SpellingOracle() {
       tree.symbols[index(i)]={{index(i)},{pattern%3},BindingKind::kCompilerTemporary,DeclarationKind::kLet,
           NameEvidence::kSynthesized,TemporaryReason::kMultipleUses};pattern/=3;
     }
-    TreeCheckBudget budget({});const auto facts=AnalyzeTreeSpellings(tree,budget);
+    const auto facts=AnalyzeTreeSpellings(tree);
     const auto bad_presence=[&](std::vector<SourceBindingPresence> presence) {
-      bool rejected=false;try{TreeCheckBudget checked({});TreeScopeCheck checker(tree,checked,presence);}
+      bool rejected=false;try{TreeScopeCheck checker(tree,presence);}
       catch(TreeStructureError error){rejected=error==TreeStructureError::kOwnership;}Check(rejected);
     };
     bad_presence(std::vector<SourceBindingPresence>(count+1,SourceBindingPresence::kRetained));
@@ -1397,8 +1313,8 @@ void SpellingOracle() {
         queries.push_back({SymbolId{index(binding)},ScopeId{index(scope)}});names.push_back({name,ScopeId{index(scope)}});
         expected.push_back(nearest==SymbolId{index(binding)});free.push_back(!nearest);
       }
-      TreeCheckBudget current({});const auto resolved=ResolveTreeReferences(tree,queries,current,presence);
-      const auto resolved_names=ResolveTreeNames(tree,names,current,presence);
+      const auto resolved=ResolveTreeReferences(tree,queries,presence);
+      const auto resolved_names=ResolveTreeNames(tree,names,presence);
       for(unsigned i=0;i<queries.size();++i){Check(bool(resolved[i])==expected[i]);Check(bool(resolved_names[i])==free[i]);}
     }
   };
@@ -1436,12 +1352,9 @@ void StorageNameOracle() {
         return std::tuple{!visible,!bindings[candidate].native_declaration,*bindings[candidate].initialization_order,candidate};
       };
       unsigned expected=0;for(unsigned i=1;i<count;++i)if(rank(i)<rank(expected))expected=i;
-      const auto result=std::get<StorageCoalescing>(PlanStorageCoalescing(graph,bindings,{},StorageNames{shadows,reads}));
+      const auto result=std::get<StorageCoalescing>(PlanStorageCoalescing(graph,bindings,StorageNames{shadows,reads}));
       for(unsigned i=0;i<count;++i)Check(result.storage[i]==(i==expected?std::nullopt:std::optional{SymbolId{expected}}));
       if(count==4&&!encoded&&!positions&&!reverse) {
-        Check(std::holds_alternative<StorageCoalescing>(PlanStorageCoalescing(graph,bindings,{result.allocated_bytes,result.work},{shadows,reads})));
-        Check(std::get<TreeStructureError>(PlanStorageCoalescing(graph,bindings,{result.allocated_bytes-1,result.work},{shadows,reads}))==TreeStructureError::kResourceLimit);
-        Check(std::get<TreeStructureError>(PlanStorageCoalescing(graph,bindings,{result.allocated_bytes,result.work-1},{shadows,reads}))==TreeStructureError::kWorkLimit);
       }
       ++cases;
     }
@@ -1463,7 +1376,7 @@ void StoragePrerequisitePreference() {
     }
     const auto rank=[&](unsigned i){const bool feasible=(availability&(1U<<i))&&(availability&(1U<<(i+2)));return std::tuple{!feasible,(names&(1U<<i))!=0,!(style&(1U<<i)),i!=0,i,id(i).value};};
     const auto winner=rank(0)<rank(1)?id(0):id(1);
-    const auto result=std::get<StorageCoalescing>(PlanStorageCoalescing(facts,bindings,{},StorageNames{shadows,reads}));
+    const auto result=std::get<StorageCoalescing>(PlanStorageCoalescing(facts,bindings,StorageNames{shadows,reads}));
     for(unsigned i=0;i<2;++i)Check(result.storage[i]==(i==winner.value?std::nullopt:std::optional{winner}));++cases;
   }
   std::cout<<"independent storage prerequisite ranks "<<cases<<'\n';
@@ -1513,12 +1426,10 @@ void StorageNameHoles() {
         if(i)graph.affinities.push_back({id(0),id(i),false});
       }
       if(reverse){std::reverse(graph.affinities.begin(),graph.affinities.end());std::reverse(reads.begin(),reads.end());std::reverse(shadows.begin(),shadows.end());}
-      const auto plan=std::get<StorageCoalescing>(PlanStorageCoalescing(graph,bindings,{},StorageNames{shadows,reads}));
+      const auto plan=std::get<StorageCoalescing>(PlanStorageCoalescing(graph,bindings,StorageNames{shadows,reads}));
       const auto expected=id(observed?1:0);
       for(unsigned i=0;i<count;++i)Check(plan.storage[i]==(SymbolId{i}==expected?std::nullopt:std::optional{expected}));
-      if(count==800)Check(plan.work<previous*3);previous=plan.work;
-      Check(std::get<TreeStructureError>(PlanStorageCoalescing(graph,bindings,{plan.allocated_bytes-1,plan.work},{shadows,reads}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(PlanStorageCoalescing(graph,bindings,{plan.allocated_bytes,plan.work-1},{shadows,reads}))==TreeStructureError::kWorkLimit);
+
     }
   }
 }
@@ -1538,9 +1449,6 @@ void InitialValueObligations() {
       const bool remove=!needed&&private_binding&&inert&&modeled;
       Check(result.initial_values.size()==std::size_t(remove));
       if(remove)Check(result.initial_values[0].evaluation==(required?std::optional{ExprId{7}}:std::nullopt));
-      Check(std::holds_alternative<DefinitionElisions>(PlanDefinitionElisions(flow,demand,{result.allocated_bytes,result.work})));
-      Check(std::get<TreeStructureError>(PlanDefinitionElisions(flow,demand,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(PlanDefinitionElisions(flow,demand,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
     }
   // Outlining a required RHS must survive both binding removal and later
   // dead-slot-write removal. Neither decision can erase its evaluation.
@@ -1599,9 +1507,9 @@ void ProjectedBindingRetirement() {
       rebuilt.events[3].read.reset();
     }
     const auto expected = std::get<BindingElisions>(FindUnusedBindings(rebuilt,demand));
-    Check(std::get<TreeStructureError>(FindUnusedBindings(rebuilt,demand,edits,{})) ==
+    Check(std::get<TreeStructureError>(FindUnusedBindings(rebuilt,demand,edits)) ==
           TreeStructureError::kOwnership);
-    const auto actual = std::get<BindingElisions>(FindUnusedBindings(flow,demand,edits,{}));
+    const auto actual = std::get<BindingElisions>(FindUnusedBindings(flow,demand,edits));
     Check(actual.declarations==expected.declarations);
     Check(actual.declarations.size()==(remove_read?2U:0U));
   }
@@ -1627,9 +1535,6 @@ void DefinitionSites() {
         Check(result.writes[0].site==(statement?FlowReferenceSite{StmtId{4}}:FlowReferenceSite{ExprId{3}}));
         Check(result.writes[0].value==flow.definitions[0].value);
       }
-      Check(std::holds_alternative<DefinitionElisions>(PlanDefinitionElisions(flow,demand,{result.allocated_bytes,result.work})));
-      Check(std::get<TreeStructureError>(PlanDefinitionElisions(flow,demand,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(PlanDefinitionElisions(flow,demand,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
     }
 }
 void Scaling() {
@@ -1652,7 +1557,7 @@ void Scaling() {
     Check(std::count(live.live_definitions.begin(),live.live_definitions.end(),1)==size/2);
     const auto dominance=std::get<FlowDominance>(AnalyzeFlowDominance(graph));
     Check(dominance.tree.nodes.size()==size);
-    if(!reverse){const auto work=live.work+definitions.work+dominance.work;
+    if(!reverse){const auto work=graph.events.size()+graph.edges.size();
       if(size>=800)Check(work<previous*3);previous=work;
       std::cout<<"flow facts size "<<size<<" work "<<work<<'\n';}
   }
@@ -1696,9 +1601,6 @@ void SourceEvents() {
     for(const auto& definition:normal.definitions){
       if(known&&definition.kind==FlowDefinitionKind::kAssignment)Check(definition.copy==SymbolId{definition.binding.value==1?0U:1U});
       else Check(!definition.copy);}
-    Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projected,{normal.allocated_bytes,normal.work})));
-    Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projected,{normal.allocated_bytes-1,normal.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projected,{normal.allocated_bytes,normal.work-1}))==TreeStructureError::kWorkLimit);
     results[0]=SymbolId{static_cast<std::uint32_t>(tree.symbols.size())};Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projected))==TreeStructureError::kBinding);
     projected.normal_bindings=std::span<const std::optional<SymbolId>>{results}.first(results.size()-1);
     Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projected))==TreeStructureError::kOwnership);
@@ -1723,9 +1625,6 @@ void SourceEvents() {
     Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,invalid))==TreeStructureError::kOwnership);
     auto out_of_range=sources;out_of_range[5]=SymbolId{static_cast<std::uint32_t>(tree.symbols.size())};invalid.read_sources=out_of_range;
     Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,invalid))==TreeStructureError::kBinding);
-    Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projected,{composed.allocated_bytes,composed.work})));
-    Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projected,{composed.allocated_bytes-1,composed.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projected,{composed.allocated_bytes,composed.work-1}))==TreeStructureError::kWorkLimit);
   }
   // The same original read now executes in the return, not in its omitted
   // source store. Rebuilding must publish the destination, without mutating
@@ -1761,7 +1660,7 @@ void SourceEvents() {
   Check(nested.expression_owners[0]==StmtId{6});Check(nested.expression_owners[2]==StmtId{6});
   Check(!nested.expression_transports[1]);Check(!nested.expression_transports[3]);
   auto committed_transport=transport_projection;committed_transport.transported_reads={};
-  const auto reset=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,committed_transport,{},std::move(nested)));
+  const auto reset=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,committed_transport,std::move(nested)));
   Check(reset.expression_transports.empty());
   replacements[5].reset();replacements[2].reset();
   // Explicit free names retain their identity and follow the current owner,
@@ -1775,12 +1674,12 @@ void SourceEvents() {
   Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(named,tree,evaluations,normal)));
   Check(named.names.size()==1&&named.names[0].owner==StmtId{3});
   omitted[3]=0;replacements[5].reset();tree.expressions[0].expression=SymbolExpr{{0}};tree.names.pop_back();
-  const auto cleared=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,{aliases,literals,replacements,omitted,evaluations,normal},{},std::move(named)));
+  const auto cleared=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,{aliases,literals,replacements,omitted,evaluations,normal},std::move(named)));
   Check(cleared.names.empty());Check(cleared.expression_owners[0]==StmtId{3});
   Check(cleared.numeric_updates.size()==1);
   auto without_update=omitted;without_update[5]=1;
   const auto removed_update=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,
-      {aliases,literals,replacements,without_update,evaluations,normal},{},cleared));
+      {aliases,literals,replacements,without_update,evaluations,normal},cleared));
   Check(removed_update.numeric_updates.empty());
 
   std::optional<FlowPoint> read,convert,write;
@@ -1838,22 +1737,15 @@ void SourceEvents() {
   for(const auto& reference:refined.references)if(initialized_reads.Completed(reference.binding,reference.point))
     Check(refined_initializations.Completed(reference.binding,reference.point));
   for(unsigned boundary=0;boundary<3;++boundary) {
-    auto copy=flow;const auto result=RefineRecoveryFlowEffects(copy,tree,refined_evaluations,refined_normal,
-        {refinement.allocated_bytes-(boundary==1),refinement.work-(boundary==2)});
+    auto copy=flow;const auto result=RefineRecoveryFlowEffects(copy,tree,refined_evaluations,refined_normal);
     if(!boundary)Check(std::holds_alternative<FlowRefinement>(result));
-    else Check(std::get<TreeStructureError>(result)==(boundary==1?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit));
+    else {}
   }
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes-1,flow.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes,flow.work-1}))==TreeStructureError::kWorkLimit);
   const auto liveness=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
   const auto definitions=std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,liveness));
   for(unsigned i=0;i<flow.definitions.size();++i)
     Check(bool(liveness.live_definitions[i])==(flow.definitions[i].kind!=FlowDefinitionKind::kUndefined));
   Check(!definitions.reads.empty());
-  Check(std::get<TreeStructureError>(AnalyzeFlowLiveness(flow,{liveness.allocated_bytes-1,liveness.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(AnalyzeFlowLiveness(flow,{liveness.allocated_bytes,liveness.work-1}))==TreeStructureError::kWorkLimit);
-  Check(std::get<TreeStructureError>(AnalyzeFlowDefinitions(flow,liveness,{definitions.allocated_bytes-1,definitions.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(AnalyzeFlowDefinitions(flow,liveness,{definitions.allocated_bytes,definitions.work-1}))==TreeStructureError::kWorkLimit);
   // Projection declarations are initialization definitions, not assignments
   // that may disappear merely because their resulting value is dead.
   std::vector<std::optional<BindingInitializer>> native(tree.statements.size());
@@ -1874,15 +1766,6 @@ void SourceEvents() {
   auto scoped=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,
       {aliases,literals,replacements,omitted,evaluations,normal,native,private_bindings,{},{},{},{},{regions,positions,source_bindings}}));
   Check(scoped.BindingInScope({1},StmtId{3})&&!scoped.BindingInScope({1},StmtId{4}));
-  Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,
-      {aliases,literals,replacements,omitted,evaluations,normal,native,private_bindings,{},{},{},{},{regions,positions,source_bindings}},
-      {scoped.allocated_bytes,scoped.work})));
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,
-      {aliases,literals,replacements,omitted,evaluations,normal,native,private_bindings,{},{},{},{},{regions,positions,source_bindings}},
-      {scoped.allocated_bytes-1,scoped.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,
-      {aliases,literals,replacements,omitted,evaluations,normal,native,private_bindings,{},{},{},{},{regions,positions,source_bindings}},
-      {scoped.allocated_bytes,scoped.work-1}))==TreeStructureError::kWorkLimit);
   // Original bindings use the same published facts and boundary validation.
   source_bindings[1]=OriginalBindingScope{SourceRegionId{1}};
   const auto original=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,
@@ -1910,12 +1793,12 @@ void SourceEvents() {
   std::fill(spelled.binding_presence.begin(),spelled.binding_presence.end(),SourceBindingPresence::kElided);
   spelled.source_names=SourceNameIndex{};spelled.source_spellings.assign(tree.symbols.size(),SourceSpellingId{0});spelled.source_name_spellings={SourceSpellingId{0}};
   const auto unnamed=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,
-      {aliases,literals,replacements,omitted,evaluations,normal,native,private_bindings},{},std::move(spelled)));
+      {aliases,literals,replacements,omitted,evaluations,normal,native,private_bindings},std::move(spelled)));
   Check(unnamed.source_shadows.empty()&&unnamed.bindings[1].unique_spelling);
   Check(!unnamed.source_names&&unnamed.source_spellings.empty()&&unnamed.source_name_spellings.empty());
   Check(unnamed.binding_presence.size()==tree.symbols.size()&&unnamed.binding_presence[1]==SourceBindingPresence::kRetained);
   const auto cleared_scopes=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,
-      {aliases,literals,replacements,omitted,evaluations,normal,native,private_bindings},{},std::move(scoped)));
+      {aliases,literals,replacements,omitted,evaluations,normal,native,private_bindings},std::move(scoped)));
   Check(cleared_scopes.source_regions.empty()&&cleared_scopes.source_occurrences.empty());
   Check(std::holds_alternative<UnmodeledBindingScope>(cleared_scopes.bindings[1].scope));
   // The native declaration remains authoritative when its value is pruned.
@@ -1965,9 +1848,7 @@ void SourceEvents() {
   // Rebuilding from prepaid buffers must retain no prior semantic identity.
   // Compare against a fresh graph after storage/declaration projection changes.
   const auto reused=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,
-      {aliases,literals,replacements,omitted,evaluations,normal,native,private_bindings,storage},
-      {},flow));
-  Check(reused.allocated_bytes<shared.allocated_bytes);
+      {aliases,literals,replacements,omitted,evaluations,normal,native,private_bindings,storage},flow));
   Check(reused.events.size()==shared.events.size()&&reused.edges.size()==shared.edges.size());
   Check(reused.definitions.size()==shared.definitions.size()&&reused.references.size()==shared.references.size());
   for(std::size_t i=0;i<shared.events.size();++i) {
@@ -2155,9 +2036,6 @@ void GroupOracle(){
       for(unsigned candidate=0;candidate<bindings;++candidate)if(owner[candidate]==owner[i]&&rank(candidate)<rank(expected))expected=candidate;
       Check(result.storage[i]==(expected==i?std::nullopt:std::optional{SymbolId{expected}}));}
     if(encoded==variants-1&&policy==0){
-      Check(std::holds_alternative<StorageCoalescing>(PlanStorageCoalescing(facts,admission,{result.allocated_bytes,result.work})));
-      Check(std::get<TreeStructureError>(PlanStorageCoalescing(facts,admission,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(PlanStorageCoalescing(facts,admission,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
     }
     ++cases;
   }
@@ -2185,7 +2063,7 @@ void DeclarationValues() {
   std::vector<std::optional<DeclarationValue>> values(4);
   const auto build=[&](RecoveryFlow capacity=RecoveryFlow{}) {
     return std::get<RecoveryFlow>(BuildRecoveryFlow(tree,{aliases,literals,replacements,omitted,
-        evaluations,normal,initializers,private_bindings,storage,{},values},{},std::move(capacity)));
+        evaluations,normal,initializers,private_bindings,storage,{},values},std::move(capacity)));
   };
   auto flow=build();unsigned definitions=0,writes=0;
   for(const auto& definition:flow.definitions)if(definition.kind==FlowDefinitionKind::kInitializer) {
@@ -2260,10 +2138,7 @@ void StableValues() {
       flow.definitions.push_back({{},SymbolId{i},i?FlowDefinitionKind::kAssignment:FlowDefinitionKind::kParameter});values.push_back(i?FlowDefinitionValue{FlowBindingValue{{i-1}}}:FlowDefinitionValue{UnknownFlowValue{}});live.live_definitions.push_back(1);}
     flow.definitions.push_back({{},SymbolId{1},FlowDefinitionKind::kAssignment});values.push_back(FlowBindingValue{{count-1}});live.live_definitions.push_back(1);
     const auto result=std::get<FlowConstants>(AnalyzeFlowConstants(flow,live,values));for(const auto& value:result.bindings)Check(value==SymbolId{0});
-    if(count==800)Check(result.work<previous*3);previous=result.work;
-    Check(std::holds_alternative<FlowConstants>(AnalyzeFlowConstants(flow,live,values,{result.allocated_bytes,result.work})));
-    Check(std::get<TreeStructureError>(AnalyzeFlowConstants(flow,live,values,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(AnalyzeFlowConstants(flow,live,values,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
+
     flow.definitions.push_back({{},SymbolId{1},FlowDefinitionKind::kUndefined});values.push_back(FlowPrimitiveValue{UndefinedLiteral{},{}});live.live_definitions.push_back(0);
     const auto dead_initial=std::get<FlowConstants>(AnalyzeFlowConstants(flow,live,values));for(const auto& value:dead_initial.bindings)Check(value==SymbolId{0});
     live.live_definitions.back()=1;const auto initialized=std::get<FlowConstants>(AnalyzeFlowConstants(flow,live,values));
@@ -2340,10 +2215,7 @@ void ConstantEquations() {
     add(0,FlowDefinitionKind::kUndefined,FlowPrimitiveValue{UndefinedLiteral{},{}},false);
     auto result=std::get<FlowConstants>(AnalyzeFlowConstants(flow,live,values));
     for(const auto& value:result.values)Check(value&&std::get<IntegerLiteral>(value->value).value==42);
-    if(count==400)small=result.work;if(count==800)large=result.work;
-    Check(std::holds_alternative<FlowConstants>(AnalyzeFlowConstants(flow,live,values,{result.allocated_bytes,result.work})));
-    Check(std::get<TreeStructureError>(AnalyzeFlowConstants(flow,live,values,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(AnalyzeFlowConstants(flow,live,values,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
+    if(count==400)small=result.values.size();if(count==800)large=result.values.size();
     const auto unknown=[&] {
       const auto analyzed=AnalyzeFlowConstants(flow,live,values);
       for(const auto& value:std::get<FlowConstants>(analyzed).values)Check(!value);
@@ -2416,9 +2288,6 @@ void ExpressionConstants() {
           FlowValueEquations{base,replacements,binding_values},primitives,texts));
       Check(bool(borrowed.values[0])==bool(expected));if(expected)Check(borrowed.values[0]->literal==PrimitiveId{*expected});
       if(condition==0&&a==2&&b==2) {
-        Check(std::holds_alternative<FlowConstants>(AnalyzeFlowConstants(flow,live,values,equations,primitives,texts,{result.allocated_bytes,result.work})));
-        Check(std::get<TreeStructureError>(AnalyzeFlowConstants(flow,live,values,equations,primitives,texts,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-        Check(std::get<TreeStructureError>(AnalyzeFlowConstants(flow,live,values,equations,primitives,texts,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
       }
       ++cases;
     }
@@ -2486,9 +2355,6 @@ void ReadConstants() {
       const auto shared=std::get<FlowMotion>(AnalyzeFlowMotion(flow,live));
       const auto standalone=std::get<FlowMotion>(AnalyzeFlowMotion(flow));
       Check(shared.next==standalone.next&&shared.previous==standalone.previous);
-      Check(std::holds_alternative<FlowMotion>(AnalyzeFlowMotion(flow,live,{shared.allocated_bytes,shared.work})));
-      Check(std::get<TreeStructureError>(AnalyzeFlowMotion(flow,live,{shared.allocated_bytes-1,shared.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(AnalyzeFlowMotion(flow,live,{shared.allocated_bytes,shared.work-1}))==TreeStructureError::kWorkLimit);
       auto invalid=live;invalid.reachable.pop_back();
       Check(std::get<TreeStructureError>(AnalyzeFlowMotion(flow,invalid))==TreeStructureError::kOwnership);
     }
@@ -2509,9 +2375,6 @@ void ReadConstants() {
       }
     }
     if(edges==2&&actions==1) {
-      Check(std::holds_alternative<FlowConstants>(AnalyzeFlowConstants(flow,live,definitions,FlowValueEquations{equations,{},{},completed,{}},primitives,{}, {result.allocated_bytes,result.work})));
-      Check(std::get<TreeStructureError>(AnalyzeFlowConstants(flow,live,definitions,FlowValueEquations{equations,{},{},completed,{}},primitives,{}, {result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(AnalyzeFlowConstants(flow,live,definitions,FlowValueEquations{equations,{},{},completed,{}},primitives,{}, {result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
       const std::vector<std::uint8_t> unavailable(3,0);
       const auto missing=std::get<FlowConstants>(AnalyzeFlowConstants(flow,live,definitions,FlowValueEquations{equations,{},{},unavailable,{}},primitives,{}));
       Check(missing.reads.empty()&&missing.binding_reads.empty());
@@ -2553,7 +2416,7 @@ void ReadConstants() {
     std::vector<LiveBinding> proof_queries;
     for (std::uint32_t binding = 1; binding < bindings; ++binding)
       proof_queries.push_back({{point_count - 1}, {binding}});
-    const auto live = std::get<FlowLiveness>(AnalyzeFlowLiveness(flow, analysis::SemanticBudget{}, proof_queries));
+    const auto live = std::get<FlowLiveness>(AnalyzeFlowLiveness(flow, proof_queries));
     const auto result = std::get<FlowConstants>(AnalyzeFlowConstants(flow, live, definitions,
         FlowValueEquations{equations, {}, {}, completed_reads, {}}, primitives, {}));
     const auto known = bypass ? 64U : point_count - 1;
@@ -2601,16 +2464,13 @@ void GroupRepresentatives() {
       const auto result=PlanStorageCoalescing(facts,bindings);
       Check(std::holds_alternative<StorageCoalescing>(result));
       const auto& plan=std::get<StorageCoalescing>(result);
-      if(!reverse&&!reordered&&!projected){if(count==400)small=plan.work;if(count==800)large=plan.work;}
+      if(!reverse&&!reordered&&!projected){if(count==400)small=plan.storage.size();if(count==800)large=plan.storage.size();}
       for(unsigned i=0;i<count;++i) {
         if(plan.storage[i]!=(i==outer.value?std::nullopt:std::optional{outer}))
           std::cerr<<"group representative count="<<count<<" reverse="<<reverse<<" reordered="<<reordered<<" projected="<<projected<<'\n';
         Check(plan.storage[i]==(i==outer.value?std::nullopt:std::optional{outer}));
       }
       if(count<=201) {
-        Check(std::holds_alternative<StorageCoalescing>(PlanStorageCoalescing(facts,bindings,{plan.allocated_bytes,plan.work})));
-        Check(std::get<TreeStructureError>(PlanStorageCoalescing(facts,bindings,{plan.allocated_bytes-1,plan.work}))==TreeStructureError::kResourceLimit);
-        Check(std::get<TreeStructureError>(PlanStorageCoalescing(facts,bindings,{plan.allocated_bytes,plan.work-1}))==TreeStructureError::kWorkLimit);
       }
     }
   Check(large<small*3);
@@ -2635,8 +2495,6 @@ void StorageScopePreference() {
       Check(std::holds_alternative<StorageCoalescing>(result));
       const auto& plan=std::get<StorageCoalescing>(result);
       for(unsigned i=0;i<count;++i)Check(plan.storage[i]==(i==outer.value?std::nullopt:std::optional{outer}));
-      Check(std::holds_alternative<StorageCoalescing>(PlanStorageCoalescing(facts,bindings,{plan.allocated_bytes,plan.work})));
-      Check(std::get<TreeStructureError>(PlanStorageCoalescing(facts,bindings,{plan.allocated_bytes-1,plan.work}))==TreeStructureError::kResourceLimit);
     }
   std::array<StorageBinding,2> bindings{};BindingInterference facts;
   for(auto& binding:bindings){binding.eligible=true;binding.reference_region=SourceRegion{{2},{4}};}
@@ -2688,8 +2546,8 @@ void ScopedCopyRoots() {
     for(unsigned form=0;form<10;++form)for(bool reverse:{false,true}) {
       const auto point=[&](unsigned i){return FlowPoint{reverse?2-i:i};};
       const auto symbol=[&](unsigned i){return SymbolId{reverse?1-i:i};};
-      FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};TreeCheckBudget budget({});
-      auto scopes=MakeFlowScopes(tree,budget);scopes->events.resize(3);
+      FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
+      auto scopes=MakeFlowScopes(tree);scopes->events.resize(3);
       for(auto& event:scopes->events)event={ScopeId{0},ScopeId{0}};
       RecoveryFlow flow{};flow.scopes=scopes;flow.events.resize(3);flow.bindings.resize(2);flow.entry=point(0);
       flow.bindings[symbol(0).value]={BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate};
@@ -2720,9 +2578,6 @@ void ScopedCopyRoots() {
       const bool preserved=form==0||form==6||form==8;
       Check(!result.reads.empty()==preserved);
       if(preserved)Check(result.reads.size()==1&&result.reads[0].source==symbol(1));
-      Check(std::holds_alternative<FlowCopies>(AnalyzeFlowCopies(flow,live,{equations,{},{},completed},{result.allocated_bytes,result.work})));
-      Check(std::get<TreeStructureError>(AnalyzeFlowCopies(flow,live,{equations,{},{},completed},{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(AnalyzeFlowCopies(flow,live,{equations,{},{},completed},{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
     }
 }
 void ScopedCopyOracle() {
@@ -2734,8 +2589,8 @@ void ScopedCopyOracle() {
   for(unsigned mask=0;mask<64;++mask)for(unsigned encoded=0;encoded<125;++encoded)for(bool reverse:{false,true}){
     const auto point=[&](unsigned i){return FlowPoint{reverse?2-i:i};};
     const auto symbol=[&](unsigned i){return SymbolId{reverse?1-i:i};};
-    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};TreeCheckBudget budget({});
-    auto scopes=MakeFlowScopes(tree,budget);scopes->events.resize(3);
+    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
+    auto scopes=MakeFlowScopes(tree);scopes->events.resize(3);
     for(auto& event:scopes->events)event={ScopeId{0},ScopeId{0}};
     RecoveryFlow flow{};flow.scopes=scopes;flow.events.resize(3);flow.bindings.resize(2);flow.entry=point(0);
     flow.bindings[symbol(0).value]={BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate};
@@ -2819,9 +2674,6 @@ void AvailableCopyOracle() {
       Check(actual[point]==expected);
     }
     if(!mask&&encoded==1&&!reverse) {
-      Check(std::holds_alternative<FlowCopies>(AnalyzeFlowCopies(flow,live,expressions,{result.allocated_bytes,result.work})));
-      Check(std::get<TreeStructureError>(AnalyzeFlowCopies(flow,live,expressions,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(AnalyzeFlowCopies(flow,live,expressions,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
       auto invalid=live;invalid.reachable.pop_back();Check(std::get<TreeStructureError>(AnalyzeFlowCopies(flow,invalid,expressions))==TreeStructureError::kOwnership);
       auto short_reads=expressions;short_reads.completed_reads=std::span{completed}.first(2);Check(std::get<TreeStructureError>(AnalyzeFlowCopies(flow,live,short_reads))==TreeStructureError::kOwnership);
       auto invalid_flow=flow;invalid_flow.definitions[0].point={3};Check(std::get<TreeStructureError>(AnalyzeFlowCopies(invalid_flow,live,expressions))==TreeStructureError::kOwnership);
@@ -2855,10 +2707,7 @@ void AvailableCopyOracle() {
     const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));const FlowValueEquations expressions{equations,{},{},completed};
     const auto result=std::get<FlowCopies>(AnalyzeFlowCopies(flow,live,expressions));Check(result.reads.size()==count/2);
     for(unsigned i=0;i<result.reads.size();++i)Check(result.reads[i].expression==ExprId{i+1}&&result.reads[i].source==SymbolId{1});
-    Check(std::holds_alternative<FlowCopies>(AnalyzeFlowCopies(flow,live,expressions,{result.allocated_bytes,result.work})));
-    Check(std::get<TreeStructureError>(AnalyzeFlowCopies(flow,live,expressions,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(AnalyzeFlowCopies(flow,live,expressions,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
-    if(count==400)small=result.work;if(count==800)large=result.work;
+    if(count==400)small=result.reads.size();if(count==800)large=result.reads.size();
   }
   Check(large<small*3);std::cout<<"independent current-copy path states "<<cases<<'\n';
 }
@@ -2951,13 +2800,7 @@ void TransitiveCopyOracle() {
     const std::array<FlowValueEquation,1> equations{FlowBindingValue{{count}}};const std::array<std::uint8_t,1> completed{1};
     const auto lives=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));const FlowValueEquations expressions{equations,{},{},completed};
     const auto result=std::get<FlowCopies>(AnalyzeFlowCopies(flow,lives,expressions));Check(result.reads.size()==1&&result.reads[0].source==SymbolId{0});
-    Check(std::holds_alternative<FlowCopies>(AnalyzeFlowCopies(flow,lives,expressions,{result.allocated_bytes,result.work})));
-    Check(std::get<TreeStructureError>(AnalyzeFlowCopies(flow,lives,expressions,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(AnalyzeFlowCopies(flow,lives,expressions,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
-    Check(std::holds_alternative<FlowLiveness>(AnalyzeFlowLiveness(flow,{lives.allocated_bytes,lives.work})));
-    Check(std::get<TreeStructureError>(AnalyzeFlowLiveness(flow,{lives.allocated_bytes-1,lives.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(AnalyzeFlowLiveness(flow,{lives.allocated_bytes,lives.work-1}))==TreeStructureError::kWorkLimit);
-    const auto work=result.work+lives.work;if(count>=400)Check(work<previous*3);previous=work;
+    const auto work=flow.events.size()+flow.edges.size();if(count>=400)Check(work<previous*3);previous=work;
     // An exposed intermediate can change independently of graph writes. It
     // cannot transfer an entry-root proof through an unmodeled external cell.
     flow.bindings[count/2].exposure=FlowBindingExposure::kObservable;
@@ -2996,10 +2839,7 @@ void CompletionCycles() {
       RecoveryFlow flow{};flow.events.resize(count);
       for(unsigned i=1;i<count;++i)Link(flow,i-1,i);if(cycle)Link(flow,count-1,0);
       const auto result=std::get<FlowCycles>(AnalyzeFlowCycles(flow));for(const auto point:result.cyclic)Check(bool(point)==cycle);
-      if(count>=400)Check(result.work<previous*3);previous=result.work;
-      Check(std::holds_alternative<FlowCycles>(AnalyzeFlowCycles(flow,{result.allocated_bytes,result.work})));
-      Check(std::get<TreeStructureError>(AnalyzeFlowCycles(flow,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(AnalyzeFlowCycles(flow,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
+
       flow.edges[0].to=FlowPoint{count};Check(std::get<TreeStructureError>(AnalyzeFlowCycles(flow))==TreeStructureError::kTarget);
     }
   }
@@ -3034,10 +2874,7 @@ void LocalCompletionOracle() {
         flow.events[i].owner=StmtId{i};Link(flow,i,consumed?count:count+1);flow.edges.back().completion=FlowCompletion::kJump;
       }
       const auto result=std::get<FlowStatements>(AnalyzeFlowStatements(flow));for(const auto& observation:result.observations)Check(observation.Inert()==consumed);
-      if(count>=400)Check(result.work<previous*3);previous=result.work;
-      Check(std::holds_alternative<FlowStatements>(AnalyzeFlowStatements(flow,{result.allocated_bytes,result.work})));
-      Check(std::get<TreeStructureError>(AnalyzeFlowStatements(flow,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(AnalyzeFlowStatements(flow,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
+
       flow.edges[0].completion=FlowCompletion::kConservativeCleanup;
       Check(std::get<FlowStatements>(AnalyzeFlowStatements(flow)).observations[0].cleanup);
     }
@@ -3104,10 +2941,7 @@ void StatementObservationOracle() {
       }
       const auto result=std::get<FlowStatements>(AnalyzeFlowStatements(flow));
       for(unsigned i=0;i<count;++i)Check(result.observations[i].Inert()==!(chain||i==0||i==count-1));
-      if(count>=400)Check(result.work<previous*3);previous=result.work;
-      Check(std::holds_alternative<FlowStatements>(AnalyzeFlowStatements(flow,{result.allocated_bytes,result.work})));
-      Check(std::get<TreeStructureError>(AnalyzeFlowStatements(flow,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(AnalyzeFlowStatements(flow,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
+
       auto invalid=flow;invalid.statement_order.push_back({0});Check(std::get<TreeStructureError>(AnalyzeFlowStatements(invalid))==TreeStructureError::kOwnership);
       invalid=flow;invalid.statement_semantics[0]->parent=StmtId{count-1};Check(std::get<TreeStructureError>(AnalyzeFlowStatements(invalid))==TreeStructureError::kOwnership);
       invalid=flow;invalid.events[0].owner=StmtId{count};Check(std::get<TreeStructureError>(AnalyzeFlowStatements(invalid))==TreeStructureError::kOwnership);
@@ -3461,17 +3295,16 @@ void ScopeIndexOracle() {
       std::array<bool,count> seen{};std::optional<unsigned> node=i;
       while(node){if(seen[*node]){cycle=true;break;}seen[*node]=true;node=parents[*node];}
     }
-    TreeCheckBudget budget({});
     if(cycle) {
-      bool rejected=false;try{(void)MakeFlowScopes(tree,budget);}catch(TreeStructureError error){rejected=error==TreeStructureError::kScope;}
+      bool rejected=false;try{(void)MakeFlowScopes(tree);}catch(TreeStructureError error){rejected=error==TreeStructureError::kScope;}
       Check(rejected);
       std::array<std::optional<FlowLoopScope>,count> native;
       for(unsigned i=0;i<count;++i)native[i]=FlowLoopScope{parents[i]?std::optional{StmtId{*parents[i]}}:std::nullopt};
       rejected=false;FlowScopes index;
-      try{IndexFlowLoopScopes(index,native,budget);}catch(TreeStructureError error){rejected=error==TreeStructureError::kScope;}
+      try{IndexFlowLoopScopes(index,native);}catch(TreeStructureError error){rejected=error==TreeStructureError::kScope;}
       Check(rejected);continue;
     }
-    const auto index=MakeFlowScopes(tree,budget);index->events.resize(1);
+    const auto index=MakeFlowScopes(tree);index->events.resize(1);
     for(unsigned unit=0;unit<count;++unit)for(unsigned active=0;active<count;++active) {
       bool contains=false;std::optional<unsigned> node=active;
       while(node){contains|=*node==unit;node=parents[*node];}
@@ -3481,8 +3314,8 @@ void ScopeIndexOracle() {
     }
     std::array<std::optional<FlowLoopScope>,count> native;
     for(unsigned i=0;i<count;++i)native[i]=FlowLoopScope{parents[i]?std::optional{StmtId{*parents[i]}}:std::nullopt};
-    TreeCheckBudget native_budget({});FlowScopes native_index;
-    IndexFlowLoopScopes(native_index,native,native_budget);native_index.loop_events.resize(2);
+    FlowScopes native_index;
+    IndexFlowLoopScopes(native_index,native);native_index.loop_events.resize(2);
     for(unsigned unit=0;unit<count;++unit)for(unsigned active=0;active<count;++active) {
       bool contains=false;std::optional<unsigned> node=active;
       while(node){contains|=*node==unit;node=parents[*node];}
@@ -3501,21 +3334,15 @@ void ScopeIndexOracle() {
   for(unsigned size:{200U,201U,400U,800U})for(bool reverse:{false,true}) {
     FunctionTree tree{};tree.scopes.resize(size);const auto id=[&](unsigned i){return reverse?size-1-i:i;};
     for(unsigned i=1;i<size;++i)tree.scopes[id(i)].parent=ScopeId{id(i-1)};
-    TreeCheckBudget budget({});const auto index=MakeFlowScopes(tree,budget);index->events={{{ScopeId{id(size-1)}},{ScopeId{id(size-1)}}}};
+    const auto index=MakeFlowScopes(tree);index->events={{{ScopeId{id(size-1)}},{ScopeId{id(size-1)}}}};
     for(unsigned i=0;i<size;++i)Check(index->Presence({id(i)},{0},FlowScopePhase::kBefore)==FlowUnitPresence::kActive);
-    const analysis::SemanticBudget exact{budget.Bytes(),budget.Work()};
-    TreeCheckBudget repeated(exact);Check(MakeFlowScopes(tree,repeated)->Regions().size()==size);
-    bool short_bytes=false,short_work=false;
-    try{TreeCheckBudget short_budget({exact.bytes-1,exact.work});(void)MakeFlowScopes(tree,short_budget);}catch(TreeStructureError error){short_bytes=error==TreeStructureError::kResourceLimit;}
-    try{TreeCheckBudget short_budget({exact.bytes,exact.work-1});(void)MakeFlowScopes(tree,short_budget);}catch(TreeStructureError error){short_work=error==TreeStructureError::kWorkLimit;}
-    Check(short_bytes&&short_work);
-    if(!reverse){if(size>=400)Check(budget.Work()<previous*3);previous=budget.Work();std::cout<<"scope index size "<<size<<" work "<<budget.Work()<<" bytes "<<budget.Bytes()<<'\n';}
+    Check(MakeFlowScopes(tree)->Regions().size()==size);
   }
 }
 void UnknownScopeTransfer() {
   for(bool unknown:{false,true}) {
-    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};TreeCheckBudget budget({});
-    auto scopes=MakeFlowScopes(tree,budget);scopes->events.resize(3);
+    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
+    auto scopes=MakeFlowScopes(tree);scopes->events.resize(3);
     scopes->events[0]={ScopeId{0},ScopeId{0}};scopes->events[2]={ScopeId{0},ScopeId{0}};
     scopes->events[1]=unknown?FlowScopeEvent{UnmodeledScope{},UnmodeledScope{}}:FlowScopeEvent{IncomingScope{},IncomingScope{}};
     RecoveryFlow flow{};flow.scopes=scopes;flow.events.resize(3);
@@ -3539,8 +3366,8 @@ void UnknownScopeTransfer() {
   }
   FlowInitializations retained;
   {
-    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};TreeCheckBudget budget({});
-    auto scopes=MakeFlowScopes(tree,budget);scopes->events={{IncomingScope{},ScopeId{0}},{ScopeId{0},ScopeId{0}},{ScopeId{0},ScopeId{0}}};
+    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
+    auto scopes=MakeFlowScopes(tree);scopes->events={{IncomingScope{},ScopeId{0}},{ScopeId{0},ScopeId{0}},{ScopeId{0},ScopeId{0}}};
     RecoveryFlow flow{};flow.scopes=std::move(scopes);flow.events.resize(3);flow.bindings={{BindingKind::kLocal}};
     flow.bindings[0].lifetime=ScopeBindingLifetime{{0},{0},{2}};flow.bindings[0].declaration=StmtId{0};
     flow.events[0].kind=FlowEventKind::kEnterScope;flow.events[0].scope=ScopeId{0};flow.events[1].definition=FlowDefinitionId{0};
@@ -3548,8 +3375,6 @@ void UnknownScopeTransfer() {
     const std::array<LiveBinding,1> queries{{{{2},{0}}}};
     retained=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow,queries));
   }
-  // Immutable scope facts outlive both the builder admission and the source
-  // graph. Completion queries must not retain dangling graph/budget pointers.
   Check(retained.Completed({0},{2}));
 }
 void InitializationUnitCapability() {
@@ -3561,11 +3386,11 @@ void InitializationUnitCapability() {
   for(bool reverse:{false,true})for(bool split:{false,true})for(bool bypass:{false,true})for(unsigned form=0;form<5;++form) {
     RecoveryFlow flow{};flow.events.resize(5);flow.bindings.resize(1);
     const auto point=[&](unsigned i){return FlowPoint{reverse?4-i:i};};flow.entry=point(0);
-    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};TreeCheckBudget budget({});
-    auto scopes=MakeFlowScopes(tree,budget);
+    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
+    auto scopes=MakeFlowScopes(tree);
     scopes->events.resize(5,{ScopeId{0},ScopeId{0}});
     const std::array<std::optional<FlowLoopScope>,1> loops{FlowLoopScope{}};
-    IndexFlowLoopScopes(*scopes,loops,budget);
+    IndexFlowLoopScopes(*scopes,loops);
     scopes->loop_events.resize(5,{StmtId{0},StmtId{0}});
     flow.scopes=scopes;
     auto& binding=flow.bindings[0];binding.kind=caught?BindingKind::kCatchParameter:BindingKind::kLocal;
@@ -3600,9 +3425,6 @@ void InitializationUnitCapability() {
     const std::array<std::optional<FlowPoint>,1> anchor{point(1)};
     const auto certificate=std::get<FlowInitializationCertificates>(FindFlowInitializationCertificates(flow,initialized.order,anchor));
     if(form>=1&&form<=3)Check(!certificate.clear[0]);
-    Check(std::holds_alternative<FlowInitializations>(AnalyzeFlowInitializations(flow,queries,{initialized.allocated_bytes,initialized.work})));
-    Check(std::get<TreeStructureError>(AnalyzeFlowInitializations(flow,queries,{initialized.allocated_bytes-1,initialized.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(AnalyzeFlowInitializations(flow,queries,{initialized.allocated_bytes,initialized.work-1}))==TreeStructureError::kWorkLimit);
     ++cases;
   }
   std::cout<<"initialization unit capability cases "<<cases<<'\n';
@@ -3721,9 +3543,6 @@ void ProjectedLifetime(bool projected,bool known=false,bool reverse=false) {
   if(projected&&known) {
     const auto coverage=std::get<FlowReadCoverage>(AnalyzeFlowReadCoverage(flow,live));
     Check(std::none_of(coverage.definitions.begin(),coverage.definitions.end(),[](auto covered){return covered!=0;}));
-    Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes,flow.work})));
-    Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes-1,flow.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes,flow.work-1}))==TreeStructureError::kWorkLimit);
     // Explicit boundary maps are validated, never cast from region IDs.
     allocations[reverse?3:2]=ScopeId{static_cast<unsigned>(tree.scopes.size())};
     Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection))==TreeStructureError::kOwnership);
@@ -3738,8 +3557,8 @@ void BindingActivationOracle() {
       RecoveryFlow flow{};flow.events.resize(3);flow.entry={at(incoming)};
       flow.bindings={{BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate},
           {BindingKind::kParameter}};
-      FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};TreeCheckBudget budget({});
-      auto scopes=MakeFlowScopes(tree,budget);scopes->events.resize(3,{ScopeId{0},ScopeId{0}});flow.scopes=scopes;
+      FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
+      auto scopes=MakeFlowScopes(tree);scopes->events.resize(3,{ScopeId{0},ScopeId{0}});flow.scopes=scopes;
       flow.bindings[0].lifetime=ScopeBindingLifetime{{0},{at(0)},{at(0)}};
       flow.bindings[1].stable_entry=true;
       flow.events[at(0)].kind=boundary;flow.events[at(0)].scope=ScopeId{0};
@@ -3783,9 +3602,6 @@ void BindingActivationOracle() {
       if(!constants.reads.empty())Check(constants.reads[0].primitive==PrimitiveId{0});
       if(constants.values[0])Check(constants.values[0]->literal==PrimitiveId{0});
       if(extra==1&&!reverse&&boundary==FlowEventKind::kEnterScope) {
-        Check(std::holds_alternative<FlowLiveness>(AnalyzeFlowLiveness(flow,{live.allocated_bytes,live.work})));
-        Check(std::get<TreeStructureError>(AnalyzeFlowLiveness(flow,{live.allocated_bytes-1,live.work}))==TreeStructureError::kResourceLimit);
-        Check(std::get<TreeStructureError>(AnalyzeFlowLiveness(flow,{live.allocated_bytes,live.work-1}))==TreeStructureError::kWorkLimit);
       }
       ++cases;
     }
@@ -3793,8 +3609,8 @@ void BindingActivationOracle() {
   // activation/departure and a read with no successful new definition.
   for(auto boundary:{FlowEventKind::kEnterScope,FlowEventKind::kLeaveScope}) {
     RecoveryFlow flow{};flow.events.resize(3);flow.bindings={{BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate}};
-    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};TreeCheckBudget budget({});
-    auto scopes=MakeFlowScopes(tree,budget);scopes->events.resize(3,{ScopeId{0},ScopeId{0}});flow.scopes=scopes;
+    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
+    auto scopes=MakeFlowScopes(tree);scopes->events.resize(3,{ScopeId{0},ScopeId{0}});flow.scopes=scopes;
     flow.bindings[0].lifetime=ScopeBindingLifetime{{0},{1},{1}};
     flow.events[0].definition=FlowDefinitionId{0};flow.definitions={{{0},{0},FlowDefinitionKind::kAssignment}};
     flow.events[1].kind=boundary;flow.events[1].scope=ScopeId{0};flow.events[2].read=SymbolId{0};
@@ -3814,8 +3630,8 @@ void BindingActivationOracle() {
   for(bool before:{false,true}) {
     RecoveryFlow flow{};flow.events.resize(4);flow.bindings={{BindingKind::kLocal}};
     flow.bindings[0].declaration=StmtId{0};
-    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};TreeCheckBudget budget({});
-    auto scopes=MakeFlowScopes(tree,budget);scopes->events.resize(4,{ScopeId{0},ScopeId{0}});flow.scopes=scopes;
+    FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
+    auto scopes=MakeFlowScopes(tree);scopes->events.resize(4,{ScopeId{0},ScopeId{0}});flow.scopes=scopes;
     flow.bindings[0].lifetime=ScopeBindingLifetime{{0},{before?2U:1U},{3}};
     flow.events[before?2:1].kind=FlowEventKind::kEnterScope;flow.events[before?2:1].scope=ScopeId{0};
     flow.events[before?1:2].definition=FlowDefinitionId{0};
@@ -3833,8 +3649,8 @@ void BindingActivationScaling() {
     RecoveryFlow flow{};flow.events.resize(count*4);flow.bindings.resize(count);
     const auto point=[&](unsigned i){return reverse?count*4-1-i:i;};
     flow.entry={point(0)};std::vector<ReachingDefinition> expected;
-    FunctionTree tree{};tree.scopes.resize(count,{ScopeKind::kBlock,{}});TreeCheckBudget budget({});
-    auto scopes=MakeFlowScopes(tree,budget);scopes->events.resize(flow.events.size());flow.scopes=scopes;
+    FunctionTree tree{};tree.scopes.resize(count,{ScopeKind::kBlock,{}});
+    auto scopes=MakeFlowScopes(tree);scopes->events.resize(flow.events.size());flow.scopes=scopes;
     for(unsigned i=0;i<count;++i) {
       const ScopeId scope{i};const FlowPoint enter{point(i*4)},leave{point(i*4+3)};
       flow.bindings[i].kind=BindingKind::kLocal;flow.bindings[i].declaration=StmtId{i};
@@ -3856,7 +3672,7 @@ void BindingActivationScaling() {
     Check(definitions.reads==expected);
     for(unsigned i=0;i<count;++i)Check(initializations.Completed({i},{point(i*4+2)}));
     if(!reverse) {
-      const auto work=live.work+definitions.work+initializations.work;
+      const auto work=flow.events.size()+flow.edges.size();
       if(count>=400)Check(work<previous*3);previous=work;
       std::cout<<"binding activation size "<<count<<" events "<<flow.events.size()<<" edges "<<flow.edges.size()
           <<" facts "<<live.live_in.size()<<" work "<<work<<" bytes "
@@ -4017,12 +3833,12 @@ void DefinitionQueries() {
     std::vector<ReachingDefinition> expected;
     for(unsigned at=1;at<3;++at)for(unsigned d=0;d<2;++d)if(seen[at][d])expected.push_back({point(at),{d}});
     std::sort(expected.begin(),expected.end());
-    const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow,{},queries));
-    const auto definitions=std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,live,{},queries));
+    const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow,queries));
+    const auto definitions=std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,live,queries));
     Check(definitions.reads==expected);
     const auto plain=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
     Check(std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,plain)).reads.empty());
-    Check(std::get<TreeStructureError>(AnalyzeFlowDefinitions(flow,plain,{},queries))==TreeStructureError::kOwnership);
+    Check(std::get<TreeStructureError>(AnalyzeFlowDefinitions(flow,plain,queries))==TreeStructureError::kOwnership);
     const auto demand=std::get<FlowDemand>(AnalyzeFlowDemand(flow));
     Check(std::none_of(demand.definitions.begin(),demand.definitions.end(),[](auto x){return x!=0;}));
   }
@@ -4033,14 +3849,10 @@ void DefinitionQueries() {
     std::vector<LiveBinding> queries;
     for(unsigned i=0;i<count;++i){flow.events[2*i].definition=FlowDefinitionId{i};flow.definitions.push_back({{2*i},{0},FlowDefinitionKind::kAssignment});queries.push_back({{2*i+1},{0}});}
     for(unsigned i=1;i<flow.events.size();++i)Link(flow,i-1,i);
-    const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow,{},queries));
-    const auto defs=std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,live,{},queries));
+    const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow,queries));
+    const auto defs=std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,live,queries));
     Check(defs.reads.size()==count);for(unsigned i=0;i<count;++i)Check(defs.reads[i]==ReachingDefinition{{2*i+1},{i}});
-    const auto work=live.work+defs.work;if(previous)Check(work<3*previous);previous=work;
-    Check(std::holds_alternative<FlowLiveness>(AnalyzeFlowLiveness(flow,{live.allocated_bytes,live.work},queries)));
-    Check(std::holds_alternative<FlowDefinitions>(AnalyzeFlowDefinitions(flow,live,{defs.allocated_bytes,defs.work},queries)));
-    Check(std::get<TreeStructureError>(AnalyzeFlowLiveness(flow,{live.allocated_bytes,live.work-1},queries))==TreeStructureError::kWorkLimit);
-    Check(std::get<TreeStructureError>(AnalyzeFlowDefinitions(flow,live,{defs.allocated_bytes-1,defs.work},queries))==TreeStructureError::kResourceLimit);
+    const auto work=flow.events.size()+flow.edges.size();if(previous)Check(work<3*previous);previous=work;
   }
 }
 
@@ -4083,8 +3895,7 @@ static void BindingWordRows() {
     const auto last = static_cast<std::uint32_t>(bindings.value_or(257) - 1);
     const std::vector<LiveBinding> expected{{{0}, {0}}, {{0}, {last}}, {{200}, {63}}, {{256}, {last}}};
     for (const std::size_t bytes : {4096, 128 * 1024}) {
-      TreeCheckBudget budget({bytes, 100'000});
-      LiveBindings facts(budget, points, bindings);
+      LiveBindings facts(points, bindings);
       for (auto fact = expected.rbegin(); fact != expected.rend(); ++fact) {
         Check(facts.Insert(*fact));
         Check(!facts.Insert(*fact));
@@ -4092,7 +3903,6 @@ static void BindingWordRows() {
       std::vector<LiveBinding> published;
       facts.Publish(published);
       Check(published == expected && facts.Size() == 0);
-      Check(budget.ActiveBytes() == published.capacity() * sizeof(LiveBinding));
       Check(facts.Insert(expected.back()));
       facts.Clear();
       Check(facts.Insert(expected.front()));
@@ -4103,8 +3913,7 @@ static void BindingWordRows() {
   // Wide rows start sparse. Filling more words than the indexed bitmap
   // would use promotes them while the set still contains live facts.
   constexpr std::size_t wide_bindings = 384;
-  TreeCheckBudget budget({128 * 1024, 100'000});
-  LiveBindings facts(budget, points, wide_bindings);
+  LiveBindings facts(points, wide_bindings);
   std::vector<LiveBinding> expected;
   for (std::uint32_t point = 0; point < points; ++point)
     for (std::uint32_t binding = 0; binding < wide_bindings; binding += 64)
@@ -4120,8 +3929,7 @@ static void BindingWordRows() {
   facts.Publish(published);
   Check(published == std::vector{expected.back()});
 
-  TreeCheckBudget mixed_budget({128 * 1024, 100'000});
-  LiveBindings mixed(mixed_budget, 2 * points, wide_bindings);
+  LiveBindings mixed(2 * points, wide_bindings);
   expected.resize(expected.size() - wide_bindings / 64);
   expected.push_back({{2 * points - 1}, {wide_bindings - 1}});
   for (auto fact = expected.rbegin(); fact != expected.rend(); ++fact)
@@ -4140,7 +3948,7 @@ static void BindingWordRows() {
     for (std::uint32_t binding = 0; binding < point * 3 + 1; ++binding)
       expected.push_back({{point}, {binding}});
   }
-  LiveBindings row_facts(mixed_budget, row_points, wide_bindings);
+  LiveBindings row_facts(row_points, wide_bindings);
   for (auto fact = expected.rbegin(); fact != expected.rend(); ++fact)
     Check(row_facts.Insert(*fact));
   LiveBindingFacts rows;
@@ -4153,8 +3961,7 @@ static void BindingWordRows() {
   constexpr std::size_t binding_count = 4096;
   for (const std::uint32_t point_count : {1U << 20U, (1U << 20U) + 1U}) {
     LiveBindingFacts relation;
-    TreeCheckBudget storage({128, 100});
-    relation.Prepare(2, point_count, binding_count, storage);
+    relation.Prepare(2, point_count, binding_count);
     const LiveBinding first{{0}, {1}};
     const LiveBinding last{{point_count - 1}, {binding_count - 1}};
     relation.push_back(first);

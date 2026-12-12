@@ -108,26 +108,23 @@ BindClassRootCaptureCells(const corpus::AbcFile&, const abc::Header&,
                           const abc::MetadataIndex&, const abc::MethodLookup&,
                           ClassCreator creator, CaptureChild child,
                           const FunctionContext& owner,
-                          analysis::SemanticBudget = {},
                           const CaptureStorage* creator_storage = nullptr);
 [[nodiscard]] std::variant<std::uint64_t, CaptureCellFailure>
 VerifyClassRootCaptureCells(const corpus::AbcFile&, const abc::Header&,
                             const abc::MetadataIndex&, const abc::MethodLookup&,
                             ClassCreator creator, CaptureChild child,
                             const FunctionContext& owner, const CaptureCells&,
-                            analysis::SemanticBudget = {},
                             const CaptureStorage* creator_storage = nullptr);
 // One genuine same-file resolved creation. Per-function plans are prepared
 // once, not rebuilt per creation. Same target at two sites produces two plans.
 [[nodiscard]] std::variant<CaptureCells, CaptureCellFailure> BindCaptureCells(
     const abc::MetadataIndex& index, CaptureFunction parent, CaptureChild child,
-    analysis::InstructionId site, const CaptureSite& creation,
-    analysis::SemanticBudget budget = {});
+    analysis::InstructionId site, const CaptureSite& creation);
 // Checks the supplied cell map against WORKING creation topology and ORIGINAL
 // initialized capture occurrences. Does not rebuild BindCaptureCells.
 [[nodiscard]] std::variant<std::uint64_t, CaptureCellFailure> VerifyCaptureCells(
     const abc::MetadataIndex& index, CaptureFunction parent, CaptureChild child,
     analysis::InstructionId site, const CaptureSite& creation,
-    const CaptureCells& plan, analysis::SemanticBudget budget = {});
+    const CaptureCells& plan);
 }  // namespace abcd::source
 #endif

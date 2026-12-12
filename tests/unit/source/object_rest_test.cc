@@ -42,7 +42,7 @@ Fixture Phased(Fixture f) {
  }
  return f;
 }
-bool Proves(const Fixture& f,SemanticBudget grant={}){try{TreeCheckBudget b(grant);return BuildObjectRests(f.g,f.p,b).entries.size()==1;}catch(TreeStructureError){return false;}}
+bool Proves(const Fixture& f){try{return BuildObjectRests(f.g,f.p).entries.size()==1;}catch(TreeStructureError){return false;}}
 }
 int main(){
  {SemanticInstruction intrinsic{};intrinsic.operation=ThrowOperation{ScalarValue{SpecialValue::kUndefined},ThrowKind::kPatternNonCoercible};intrinsic.effects.exceptional=ExceptionalCompletion::kAlwaysThrow;auto edge=ResolveExceptionEdge(intrinsic,{});Check(edge&&std::holds_alternative<PendingException>(edge->exception));intrinsic.operation=ThrowOperation{ScalarValue{SpecialValue::kUndefined}};edge=ResolveExceptionEdge(intrinsic,{});Check(edge&&std::holds_alternative<ThrownValue>(edge->exception));}
@@ -54,16 +54,14 @@ int main(){
   auto decoded=std::get<abc::DecodedInstruction>(abc::DecodeInstruction(bytes,abc::ProfileId::kDynamic2400));
   const auto semantic=std::get<SemanticInstruction>(LiftSemanticInstruction({{0},decoded},abc::ProfileId::kDynamic2400,count+4));
   const auto& op=std::get<ObjectRest>(semantic.operation);Check(op.count==count&&op.first.value==3&&op.object.value==1);
-  auto operands=std::get<OperandView>(OperandView::Build(semantic,{sizeof(OperandView),1}));Check(operands.Count()==count+1);Check(operands.At(0)->role==OperandRole::kBase);Check(std::get<abc::RegisterId>(operands.At(count)->value).value==count+2);Check(!operands.At(count+1));
-  Check(std::get<OperandViewError>(OperandView::Build(semantic,{sizeof(OperandView)-1,1}))==OperandViewError::kResourceLimit);Check(std::get<OperandViewError>(OperandView::Build(semantic,{sizeof(OperandView),0}))==OperandViewError::kWorkLimit);
+  auto operands=std::get<OperandView>(OperandView::Build(semantic));Check(operands.Count()==count+1);Check(operands.At(0)->role==OperandRole::kBase);Check(std::get<abc::RegisterId>(operands.At(count)->value).value==count+2);Check(!operands.At(count+1));
   Check(std::holds_alternative<ScalarError>(LiftObjectRest(decoded,count+2)));auto wrong=decoded;wrong.operands[2].raw_bits=256;Check(std::get<ScalarError>(LiftObjectRest(wrong,2000))==ScalarError::kMalformedInstruction);
  }
 
- for(auto count:{0U,1U,200U,201U,400U,800U}){auto f=Make(count);auto split=Phased(f);if(!Proves(split)){auto flow=VerifyPhasedValueFlow(split.g);std::cerr<<"phased failed count="<<count<<" availability="<<(std::holds_alternative<ValueAvailabilityError>(flow)?int(std::get<ValueAvailabilityError>(flow)):-1)<<"\n";}Check(Proves(split));TreeCheckBudget budget({});auto proof=BuildObjectRests(f.g,f.p,budget);Check(proof.entries.size()==1&&proof.entries[0].fields.size()==count);TreeCheckBudget verify({});Check(VerifyObjectRests(f.g,f.p,proof,verify));auto omitted=proof; if(count){omitted.entries[0].fields.pop_back();TreeCheckBudget missing({});Check(!VerifyObjectRests(f.g,f.p,omitted,missing));} if(count>1){auto swapped=proof;std::swap(swapped.entries[0].fields[0],swapped.entries[0].fields[1]);TreeCheckBudget order({});Check(!VerifyObjectRests(f.g,f.p,swapped,order));} auto duplicated=proof;duplicated.entries.push_back(duplicated.entries.front());TreeCheckBudget repeated({});Check(!VerifyObjectRests(f.g,f.p,duplicated,repeated));auto forged=std::move(proof);++forged.entries[0].source.value;TreeCheckBudget check({});Check(!VerifyObjectRests(f.g,f.p,forged,check));
+ for(auto count:{0U,1U,200U,201U,400U,800U}){auto f=Make(count);auto split=Phased(f);if(!Proves(split)){auto flow=VerifyPhasedValueFlow(split.g);std::cerr<<"phased failed count="<<count<<" availability="<<(std::holds_alternative<ValueAvailabilityError>(flow)?int(std::get<ValueAvailabilityError>(flow)):-1)<<"\n";}Check(Proves(split));auto proof=BuildObjectRests(f.g,f.p);Check(proof.entries.size()==1&&proof.entries[0].fields.size()==count);Check(VerifyObjectRests(f.g,f.p,proof));auto omitted=proof; if(count){omitted.entries[0].fields.pop_back();Check(!VerifyObjectRests(f.g,f.p,omitted));} if(count>1){auto swapped=proof;std::swap(swapped.entries[0].fields[0],swapped.entries[0].fields[1]);Check(!VerifyObjectRests(f.g,f.p,swapped));} auto duplicated=proof;duplicated.entries.push_back(duplicated.entries.front());Check(!VerifyObjectRests(f.g,f.p,duplicated));auto forged=std::move(proof);++forged.entries[0].source.value;Check(!VerifyObjectRests(f.g,f.p,forged));
  auto wrong=f;wrong.g.edges[0].target={2};Check(!Proves(wrong));wrong=f;std::get<ValueBinary>(wrong.g.ops[0].operation).op=BinaryOperator::kStrictEqual;Check(!Proves(wrong));
  wrong=f;wrong.g.exceptional_exits.clear();Check(!Proves(wrong));
  if(count){wrong=f;wrong.g.exceptional_exits.front().handler=ValueHandler{{{0},{0},{123}},{3}};Check(!Proves(wrong));wrong=f;for(auto& op:wrong.g.ops)if(auto* read=std::get_if<ValueNamedRead>(&op.operation)){++read->name.value;break;}Check(!Proves(wrong));}
- for(bool bytes:{false,true}){std::uint64_t lo=0,hi=10000000;while(lo<hi){auto mid=(lo+hi)/2;SemanticBudget grant{};if(bytes)grant.bytes=mid;else grant.work=mid;if(Proves(f,grant))hi=mid;else lo=mid+1;}SemanticBudget exact{};if(bytes)exact.bytes=lo;else exact.work=lo;Check(Proves(f,exact));if(count==800)std::cout<<"800 "<<(bytes?"bytes=":"work=")<<lo<<"\n";if(lo){if(bytes)--exact.bytes;else --exact.work;Check(!Proves(f,exact));}}
  }
- std::cout<<"object-rest identity, guard, key, mutation and exact budgets passed\n";
+ std::cout<<"object-rest identity, guard, key, mutation passed\n";
 }

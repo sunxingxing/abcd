@@ -24,28 +24,16 @@ template <class T, class E> T Take(std::variant<T, E> result, Error failure) {
   if (error == E::kWorkLimit) throw Error::kWorkLimit;
   throw failure;
 }
-class Quota {
- public:
-  explicit Quota(analysis::SemanticBudget budget) : initial_(budget), left_(budget) {}
-  void Step(std::uint64_t n) { if (n > left_.work) throw Error::kWorkLimit; left_.work -= n; }
-  void Admit(std::size_t bytes) { if (bytes > left_.bytes) throw Error::kResourceLimit; left_.bytes -= bytes; }
-  analysis::SemanticBudget Remaining() const { return left_; }
-  std::uint64_t Work() const { return initial_.work - left_.work; }
- private:
-  analysis::SemanticBudget initial_, left_;
-};
-void Identities(const analysis::ValueProgram& graph, const CellPlan& cells, IncomingCells incoming, Quota& quota, EvaluationInputSite* failure = nullptr) {
+void Identities(const analysis::ValueProgram& graph, const CellPlan& cells, IncomingCells incoming, EvaluationInputSite* failure = nullptr) {
   switch (incoming) {
     case IncomingCells::kReject: case IncomingCells::kConditional: break;
     default: throw Error::kInitialization;
   }
   for (const auto& cell : cells.cells) {
-    quota.Step(1);
     if (std::holds_alternative<IncomingCell>(cell.storage) && incoming == IncomingCells::kReject)
       throw Error::kInitialization;
   }
   for (const auto& op : graph.ops) {
-    quota.Step(1);
     if (op.life != analysis::ValueLife::kLive || !IsEnvironmentState(op.operation)) continue;
     EvaluationInputScope site(failure, {EvaluationInputCheck::kCellIdentity,
         analysis::OpId{static_cast<std::uint32_t>(&op - graph.ops.data())}, {}, op.result});
@@ -86,7 +74,6 @@ std::optional<analysis::ValueId> InitializedCellGuardInput(const analysis::Value
 }
 namespace {
 struct DeferredActivation {
-  analysis::SemanticBudget budget;
   std::optional<analysis::DominatorTree> flow;
   std::vector<std::optional<analysis::WorkBlockId>> commits;
   Error failure = Error::kInitialization;
@@ -97,26 +84,19 @@ struct DeferredActivation {
         error && *error == analysis::ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit : Error::kInitialization);
   }
   bool Before(const analysis::ValueProgram& graph, analysis::OpId allocation,
-      analysis::OpId store, std::uint64_t& work) {
+      analysis::OpId store) {
     if (!flow) {
-      if (work > budget.work) return Fail(Error::kWorkLimit);
       if (graph.phases.empty()) {
-        auto checked = analysis::VerifyValueFlow(graph, {budget.bytes, budget.work - work});
+        auto checked = analysis::VerifyValueFlow(graph);
         auto* proof = std::get_if<analysis::ValueFlowProof>(&checked);
         if (!proof) return FlowFailure(checked);
-        work += proof->work; flow.emplace(std::move(proof->dominators));
+        flow.emplace(std::move(proof->dominators));
       } else {
-        if (graph.ops.size() > budget.bytes / sizeof(decltype(commits)::value_type)) return Fail(Error::kResourceLimit);
         commits.resize(graph.ops.size());
-        const auto bytes = commits.capacity() * sizeof(decltype(commits)::value_type);
-        if (bytes > budget.bytes) return Fail(Error::kResourceLimit);
-        auto checked = analysis::VerifyPhasedValueFlow(graph, {budget.bytes - bytes, budget.work - work});
+        auto checked = analysis::VerifyPhasedValueFlow(graph);
         auto* proof = std::get_if<analysis::PhasedValueFlowProof>(&checked);
         if (!proof) return FlowFailure(checked);
-        work += proof->work;
         for (std::size_t b = 0; b < graph.phases.size(); ++b) {
-          if (work == budget.work) return Fail(Error::kWorkLimit);
-          ++work;
           const auto& phase = graph.phases[b];
           if (phase.phase != analysis::ExceptionPhase::kCommit) continue;
           if (!phase.operation || commits[phase.operation->value]) return false;
@@ -137,8 +117,7 @@ struct DeferredActivation {
 // or the cell's only store, in another block. Local reads separately need a
 // dominating store (CellInitializations); the owner tree places the store.
 bool DeferredStore(const analysis::ValueProgram& graph, const CellPlan& plan, CellId cell,
-    analysis::OpId store, std::uint64_t& work, DeferredActivation& activation) {
-  work += std::bit_width(plan.accesses.size()) + 1;
+    analysis::OpId store, DeferredActivation& activation) {
   if (cell.value >= plan.cells.size() || store.value >= graph.ops.size() ||
       store.value >= plan.operations.size() || plan.operations[store.value] != cell) return false;
   const auto* local = std::get_if<AllocatedCell>(&plan.cells[cell.value].storage);
@@ -152,8 +131,7 @@ bool DeferredStore(const analysis::ValueProgram& graph, const CellPlan& plan, Ce
   if (found == last || found->operation != store || found->kind != CellAccessKind::kStore) return false;
   if (graph.ops[local->allocation.value].block != op.block) {
     // The only store of this cell: count stores among its sorted accesses.
-    work += entry.count;
-    if (!activation.Before(graph, local->allocation, store, work)) return false;
+    if (!activation.Before(graph, local->allocation, store)) return false;
     if (std::count_if(first, last, [](const CellAccess& access) { return access.kind == CellAccessKind::kStore; }) == 1)
       return true;
     // Several stores: the declaring store dominates every other access of the
@@ -161,7 +139,7 @@ bool DeferredStore(const analysis::ValueProgram& graph, const CellPlan& plan, Ce
     // t = later;`). Each check is one dominance query.
     for (auto it = first; it != last; ++it) {
       if (it->operation == store) continue;
-      if (!activation.Before(graph, store, it->operation, work)) return false;
+      if (!activation.Before(graph, store, it->operation)) return false;
     }
     return true;
   }
@@ -172,31 +150,23 @@ bool DeferredStore(const analysis::ValueProgram& graph, const CellPlan& plan, Ce
 }
 }  // namespace
 std::optional<std::uint64_t> MarkDeferredCells(const analysis::ValueProgram& graph,
-    CellEvaluation& cells, std::span<const DeferredCellInitialization> deferred, analysis::SemanticBudget budget,
+    CellEvaluation& cells, std::span<const DeferredCellInitialization> deferred,
     std::optional<std::size_t>* rejected, CellEvaluationError* failure) {
   if (failure) *failure = Error::kInitialization;
   const auto fail = [&](Error error) -> std::optional<std::uint64_t> { if (failure) *failure = error; return {}; };
   if (rejected) rejected->reset();
   const auto count = cells.cells.cells.size();
   const bool has_declarations = !cells.deferred.empty();
-  std::uint64_t work = count + 1;
   if (cells.cells.revision != graph.revision || cells.cells.cfg_revision != graph.cfg_revision ||
       (has_declarations && cells.deferred.size() != count)) return {};
-  if (count > budget.bytes / sizeof(std::optional<analysis::OpId>))
-    return fail(Error::kResourceLimit);
   // Keep requests separate from retained declarations. A matching retained
   // store is validated once on the current graph before reuse.
   std::vector<std::optional<analysis::OpId>> requested(count);
-  const auto bytes = requested.capacity() * sizeof(requested[0]);
-  if (bytes > budget.bytes) return fail(Error::kResourceLimit);
-  DeferredActivation activation{{budget.bytes - bytes, budget.work}, {}};
+  DeferredActivation activation;
   for (const auto& entry : deferred) {
     if (rejected) *rejected = static_cast<std::size_t>(&entry - deferred.data());
-    if (work >= budget.work) return fail(Error::kWorkLimit);
     if (entry.cell.value >= requested.size()) return {};
-    ++work;
     if (!cells.cells.renewals.empty()) {
-      work += 1 + std::bit_width(cells.cells.renewals.size());
       const auto* renewal = FindRenewedCell(cells.cells, entry.cell);
       if (renewal && std::holds_alternative<CarriedCellBinding>(renewal->binding)) return {};
     }
@@ -206,38 +176,31 @@ std::optional<std::uint64_t> MarkDeferredCells(const analysis::ValueProgram& gra
     }
     auto& slot = requested[entry.cell.value];
     if (slot) { if (*slot != entry.store) return {}; continue; }
-    if (!DeferredStore(graph, cells.cells, entry.cell, entry.store, work, activation)) return fail(activation.failure);
+    if (!DeferredStore(graph, cells.cells, entry.cell, entry.store, activation)) return fail(activation.failure);
     slot = entry.store;
   }
-  if (work > budget.work) return fail(Error::kWorkLimit);
   if (has_declarations) {
-    if (count > budget.work - work) return fail(Error::kWorkLimit);
-    work += count;
     for (std::size_t i = 0; i < count; ++i)
       if (requested[i]) cells.deferred[i] = requested[i];
   } else {
     cells.deferred = std::move(requested);
-    cells.allocated_bytes += bytes;
   }
   if (rejected) rejected->reset();
-  return work;
+  return std::uint64_t{};
 }
 std::optional<std::uint64_t> VerifyDeferredCells(const analysis::ValueProgram& graph,
-    const CellEvaluation& cells, analysis::SemanticBudget budget, CellEvaluationError* failure) {
+    const CellEvaluation& cells, CellEvaluationError* failure) {
   if (failure) *failure = Error::kInitialization;
   const auto fail = [&](Error error) -> std::optional<std::uint64_t> { if (failure) *failure = error; return {}; };
-  std::uint64_t work = cells.deferred.size() + 1;
-  if (cells.deferred.empty()) return work;
+  if (cells.deferred.empty()) return std::uint64_t{};
   if (cells.deferred.size() != cells.cells.cells.size() || cells.cells.revision != graph.revision ||
       cells.cells.cfg_revision != graph.cfg_revision) return {};
-  DeferredActivation activation{budget, {}};
+  DeferredActivation activation;
   for (std::size_t i = 0; i < cells.deferred.size(); ++i) {
-    if (work > budget.work) return fail(Error::kWorkLimit);
     if (cells.deferred[i] && !DeferredStore(graph, cells.cells, CellId{static_cast<std::uint32_t>(i)},
-        *cells.deferred[i], work, activation)) return fail(activation.failure);
+        *cells.deferred[i], activation)) return fail(activation.failure);
   }
-  if (work > budget.work) return fail(Error::kWorkLimit);
-  return work;
+  return std::uint64_t{};
 }
 bool IsInitializedCellGuard(const analysis::ValueProgram& graph, const CellEvaluation& cells, analysis::OpId id) {
   return InitializedCellGuardInput(graph,cells,id).has_value();
@@ -253,24 +216,20 @@ bool NeedsCellEvaluation(const analysis::ValueOperation& operation) {
 }
 namespace {
 std::variant<std::uint64_t, CellEvaluationError> VerifyEvaluation(
-    const analysis::ValueProgram& graph, const CellEvaluation& plan, analysis::SemanticBudget budget,
+    const analysis::ValueProgram& graph, const CellEvaluation& plan,
     CellFlow flow, EvaluationInputSite* failure) {
   try {
-    Quota quota(budget);
     if (!plan.environments) throw Error::kEnvironment;
     const auto& environments = *plan.environments;
     // VerifyCellInitializations checks CellPlan and its supplied environment
     // transitions independently. Rebuilding here would hide stale plan facts.
     const auto verify_initialization = flow == CellFlow::kPhased
         ? VerifyPhasedCellInitializations : VerifyCellInitializations;
-    quota.Step(Take(verify_initialization(graph, environments, plan.cells,
-        plan.initialization.closure_writes, plan.initialization, quota.Remaining()), Error::kInitialization));
+    Take(verify_initialization(graph, environments, plan.cells, plan.initialization.closure_writes,
+                               plan.initialization), Error::kInitialization);
     if (graph.environment_renewal) {
-      TreeCheckBudget check(quota.Remaining());
-      VerifyRenewalTopologyInput(graph, check);
-      quota.Step(check.Work());
+      VerifyRenewalTopologyInput(graph);
       for (const auto& renewal : plan.cells.renewals) {
-        quota.Step(1);
         const auto declaration = renewal.cell.value < plan.deferred.size()
             ? plan.deferred[renewal.cell.value] : std::nullopt;
         if (const auto* reset = std::get_if<ResetCellBinding>(&renewal.binding)) {
@@ -280,67 +239,45 @@ std::variant<std::uint64_t, CellEvaluationError> VerifyEvaluation(
         }
       }
     }
-    Identities(graph, plan.cells, plan.incoming, quota, failure);
-    const auto identities=Take(analysis::AnalyzeValueIdentities(graph,quota.Remaining()),Error::kInternalIdentity);
-    quota.Admit(identities.allocated_bytes);quota.Step(identities.work);
+    Identities(graph, plan.cells, plan.incoming, failure);
+    const auto identities=Take(analysis::AnalyzeValueIdentities(graph),Error::kInternalIdentity);
     if(plan.identities.canonical!=identities.canonical)throw Error::kInternalIdentity;
-    return quota.Work();
+    return std::uint64_t{};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 std::variant<CellEvaluation, CellEvaluationError> BuildEvaluation(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget, IncomingCells incoming,
+    const analysis::ValueProgram& graph, IncomingCells incoming,
     analysis::ClosureWrites writes, CellFlow flow, std::span<const CellDemand> demands,
     std::span<const IncomingCell> entry_demands, EvaluationInputSite* failure,
     std::span<const CellStorage> binding_demands) {
   try {
-    Quota quota(budget); quota.Admit(sizeof(CellEvaluation));
     const auto build_environments = flow == CellFlow::kPhased
         ? analysis::BuildPhasedValueEnvironments : analysis::BuildValueEnvironments;
-    auto environments = Take(build_environments(graph, quota.Remaining()), Error::kEnvironment);
-    quota.Admit(environments.allocated_bytes); quota.Step(environments.work);
+    auto environments = Take(build_environments(graph), Error::kEnvironment);
     auto cells = Take(flow == CellFlow::kPhased
-        ? BuildDemandedPhasedCellPlan(graph, environments, demands, quota.Remaining(), entry_demands)
-        : BuildDemandedCellPlan(graph, environments, demands, quota.Remaining(), entry_demands, binding_demands), Error::kCells);
-    quota.Admit(cells.allocated_bytes); quota.Step(cells.work);
+        ? BuildDemandedPhasedCellPlan(graph, environments, demands, entry_demands)
+        : BuildDemandedCellPlan(graph, environments, demands, entry_demands, binding_demands), Error::kCells);
     const auto build_initialization = flow == CellFlow::kPhased
         ? BuildPhasedCellInitializations : BuildCellInitializations;
     auto initialization = Take(build_initialization(graph, environments, cells,
-        writes, quota.Remaining()), Error::kInitialization);
-    quota.Admit(initialization.allocated_bytes); quota.Step(initialization.work);
-    Identities(graph, cells, incoming, quota, failure);
-    auto identities=Take(analysis::AnalyzeValueIdentities(graph,quota.Remaining()),Error::kInternalIdentity);
-    quota.Admit(identities.allocated_bytes);quota.Step(identities.work);
-    TreeCheckBudget ownership(quota.Remaining());
-    const auto topology_bytes = environments.allocated_bytes;
-    auto topology = std::allocate_shared<analysis::ValueEnvironments>(
-        RecoveryAllocator<analysis::ValueEnvironments>{ownership}, std::move(environments));
-    quota.Admit(ownership.Bytes());
-    topology->allocated_bytes += ownership.Bytes();
-    const auto retained = sizeof(CellEvaluation) + cells.allocated_bytes + initialization.allocated_bytes +
-        topology_bytes + ownership.Bytes()+identities.allocated_bytes;
+        writes), Error::kInitialization);
+    Identities(graph, cells, incoming, failure);
+    auto identities=Take(analysis::AnalyzeValueIdentities(graph),Error::kInternalIdentity);
+    auto topology = std::make_shared<analysis::ValueEnvironments>(std::move(environments));
     CellEvaluation result{std::move(cells),
                           std::move(initialization),
                           incoming,
-                          retained,
-                          quota.Work(),
+                          {}, {},
                           std::move(topology),
                           std::move(identities)};
     if (!result.cells.renewals.empty()) {
-      quota.Admit(result.cells.cells.size() *
-                  sizeof(std::optional<analysis::OpId>));
       result.deferred.resize(result.cells.cells.size());
-      quota.Admit((result.deferred.capacity() - result.deferred.size()) *
-                  sizeof(std::optional<analysis::OpId>));
       for (const auto& renewal : result.cells.renewals) {
-        quota.Step(1);
         if (const auto* reset = std::get_if<ResetCellBinding>(&renewal.binding))
           result.deferred[renewal.cell.value] = reset->initializer;
       }
-      result.allocated_bytes +=
-          result.deferred.capacity() * sizeof(result.deferred[0]);
-      result.work = quota.Work();
     }
     return result;
   } catch (Error error) { return error;
@@ -351,35 +288,34 @@ std::variant<CellEvaluation, CellEvaluationError> BuildEvaluation(
 }
 }  // namespace
 std::variant<CellEvaluation, CellEvaluationError> BuildCellEvaluation(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget, IncomingCells incoming,
+    const analysis::ValueProgram& graph, IncomingCells incoming,
     analysis::ClosureWrites writes, std::span<const CellDemand> demands,
     std::span<const IncomingCell> entry_demands, EvaluationInputSite* failure,
     std::span<const CellStorage> binding_demands) {
   if (failure) *failure = {};
-  return BuildEvaluation(graph, budget, incoming, writes, CellFlow::kNormal, demands, entry_demands, failure, binding_demands);
+  return BuildEvaluation(graph, incoming, writes, CellFlow::kNormal, demands, entry_demands, failure, binding_demands);
 }
 std::variant<std::uint64_t, CellEvaluationError> VerifyCellEvaluation(
-    const analysis::ValueProgram& graph, const CellEvaluation& plan, analysis::SemanticBudget budget, EvaluationInputSite* failure) {
+    const analysis::ValueProgram& graph, const CellEvaluation& plan, EvaluationInputSite* failure) {
   if (failure) *failure = {};
-  return VerifyEvaluation(graph, plan, budget, CellFlow::kNormal, failure);
+  return VerifyEvaluation(graph, plan, CellFlow::kNormal, failure);
 }
 std::variant<CellEvaluation, CellEvaluationError> BuildPhasedCellEvaluation(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget, IncomingCells incoming,
+    const analysis::ValueProgram& graph, IncomingCells incoming,
     analysis::ClosureWrites writes, std::span<const CellDemand> demands, EvaluationInputSite* failure,
     std::span<const IncomingCell> entry_demands) {
   if (failure) *failure = {};
-  return BuildEvaluation(graph, budget, incoming, writes, CellFlow::kPhased, demands, entry_demands, failure, {});
+  return BuildEvaluation(graph, incoming, writes, CellFlow::kPhased, demands, entry_demands, failure, {});
 }
 std::variant<std::uint64_t, CellEvaluationError> VerifyPhasedCellEvaluation(
-    const analysis::ValueProgram& graph, const CellEvaluation& plan, analysis::SemanticBudget budget, EvaluationInputSite* failure) {
+    const analysis::ValueProgram& graph, const CellEvaluation& plan, EvaluationInputSite* failure) {
   if (failure) *failure = {};
-  return VerifyEvaluation(graph, plan, budget, CellFlow::kPhased, failure);
+  return VerifyEvaluation(graph, plan, CellFlow::kPhased, failure);
 }
 std::variant<VerifiedCellEvaluation, CellEvaluationError> VerifiedCellEvaluation::Check(
-    const analysis::ValueProgram& graph, const CellEvaluation& plan,
-    analysis::SemanticBudget budget, EvaluationInputSite* failure) {
+    const analysis::ValueProgram& graph, const CellEvaluation& plan, EvaluationInputSite* failure) {
   if (failure) *failure = {};
-  const auto checked = VerifyEvaluation(graph, plan, budget,
+  const auto checked = VerifyEvaluation(graph, plan,
       graph.phases.empty() ? CellFlow::kNormal : CellFlow::kPhased, failure);
   if (const auto* error = std::get_if<CellEvaluationError>(&checked)) return *error;
   return VerifiedCellEvaluation(graph, plan, std::get<std::uint64_t>(checked));

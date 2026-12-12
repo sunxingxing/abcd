@@ -78,7 +78,7 @@ class RegisterSsa {
   [[nodiscard]] static std::variant<RegisterSsa, RegisterUseFailure, IdfError,
                                     DominatorError, SsaError>
   Build(const abc::MethodBody& body, const NormalFlow& graph,
-        std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget = {},
+        std::uint64_t frame_size,
         std::span<const SemanticInstruction> semantics = {});
   // SSA IDs index this supplied effect program. In particular InstructionValue
   // is a site index, not an original ABC instruction index; owners retain the
@@ -86,7 +86,7 @@ class RegisterSsa {
   [[nodiscard]] static std::variant<RegisterSsa, RegisterUseFailure, IdfError,
                                     DominatorError, SsaError>
   BuildSites(std::span<const RegisterSite> sites, const NormalFlow& graph,
-             std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget = {},
+             std::uint64_t frame_size,
              SsaPlacement placement = SsaPlacement::kPruned);
   // Borrow the original phase arcs. An empty offset span assigns one effect
   // site per phase. Otherwise offsets partition the contiguous site program
@@ -95,13 +95,12 @@ class RegisterSsa {
   [[nodiscard]] static std::variant<RegisterSsa, RegisterUseFailure, IdfError,
                                     DominatorError, SsaError>
   BuildPhases(std::span<const RegisterSite> sites, const ExceptionFlow& graph,
-              std::span<const std::uint32_t> site_offsets, std::uint64_t frame_size,
-              IdfQuota& quota, IdfBudget budget = {}, DominatorTree* dominance = nullptr);
+              std::span<const std::uint32_t> site_offsets, std::uint64_t frame_size, DominatorTree* dominance = nullptr);
   // Borrow a connected raw event graph whose owner checked reachable effects.
   // SSA coordinates remain raw event node IDs in their original order.
   [[nodiscard]] static std::variant<RegisterSsa, RegisterUseFailure, IdfError,
                                     DominatorError, SsaError>
-  BuildRawEvents(const RawEventGraph&, std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget = {});
+  BuildRawEvents(const RawEventGraph&, std::uint64_t frame_size);
   [[nodiscard]] std::span<const RegisterValue> Values() const {
     return {values_.get(), values_ ? value_count_ : 0};
   }
@@ -124,7 +123,7 @@ class RegisterSsa {
   static std::variant<RegisterSsa, RegisterUseFailure, IdfError,
                       DominatorError, SsaError>
   BuildImpl(const abc::MethodBody* body, const detail::RegisterFlow& graph,
-            std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget,
+            std::uint64_t frame_size,
             std::span<const SemanticInstruction> semantics,
             std::span<const RegisterSite> sites,
             SsaPlacement placement = SsaPlacement::kPruned, DominatorTree* dominance = nullptr);

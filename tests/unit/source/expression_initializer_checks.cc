@@ -153,7 +153,7 @@ std::uint64_t Check(unsigned form,unsigned count,bool reverse,bool emit) {
   if(form==18)test::Check(!plan.aliases[symbol(copies.front()).value]);
   CheckExpressionRanges(tree,plan,std::get<PrintedFunction>(result),output.str().size());
   for(const auto anchor:std::get<PrintedFunction>(result).anchors)test::Check(anchor>0&&anchor<=output.str().size());
-  if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"expression",form},{"count",count},{"folded",folded}}<<'\n';return plan.work;
+  if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"expression",form},{"count",count},{"folded",folded}}<<'\n';return plan.statements.size();
 }
 std::uint64_t Sequence(unsigned form,unsigned count,bool reverse,bool emit) {
   Expressions f;auto& tree=f.tree;tree.callable=form==14?CallableKind::kAsyncFunction:form==15?CallableKind::kGenerator:CallableKind::kFunction;
@@ -218,7 +218,7 @@ std::uint64_t Sequence(unsigned form,unsigned count,bool reverse,bool emit) {
   std::ostringstream output;const auto printed=PrintFunctionTree(tree,output);test::Check(std::holds_alternative<PrintedFunction>(printed));
   CheckExpressionRanges(tree,plan,std::get<PrintedFunction>(printed),output.str().size());
   if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"sequence",form},{"count",count},{"inert",inert}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 void LoopProjection(bool reverse,bool emit) {
   Expressions f;auto& tree=f.tree;tree.callable=CallableKind::kFunction;tree.strictness=Strictness::kStrict;

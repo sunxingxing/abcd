@@ -36,17 +36,17 @@ FlowUnitTransfer FlowScopes::Transfer(ScopeId unit,FlowPoint from,FlowPoint to) 
 namespace {
 template<class Id,class Parent,class Present>
 void IndexRegions(std::size_t size,const Parent& parent,const Present& present,
-    std::vector<FlowScopeRegion>& regions,std::vector<FlowScopePath>& paths,TreeCheckBudget& budget) {
-  budget.Array(regions,size);auto& memory = *std::pmr::new_delete_resource();
+    std::vector<FlowScopeRegion>& regions,std::vector<FlowScopePath>& paths) {
+  regions.resize(size);auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<std::optional<Id>> heads(&memory),next(&memory);
   std::pmr::vector<std::uint8_t> seen(&memory);
   struct Cursor {Id scope;std::optional<Id> child;};
   std::pmr::vector<Cursor> pending(&memory);
-  budget.Step(size);heads.resize(size);next.resize(size);seen.resize(size);
+  heads.resize(size);next.resize(size);seen.resize(size);
   RequireTree(size<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
   std::size_t members=0;
   for(std::size_t i=0;i<size;++i) {
-    budget.Step();if(!present(i))continue;++members;
+    if(!present(i))continue;++members;
     if(const auto enclosing=parent(i)) {
       RequireTree(enclosing->value<size&&present(enclosing->value),TreeStructureError::kScope);
       const Id child{static_cast<std::uint32_t>(i)};next[i]=heads[enclosing->value];heads[enclosing->value]=child;
@@ -58,9 +58,9 @@ void IndexRegions(std::size_t size,const Parent& parent,const Present& present,
     regions[scope.value].first={position++};pending.push_back({scope,heads[scope.value]});
   };
   for(std::size_t i=0;i<size;++i) {
-    budget.Step();if(!present(i)||parent(i))continue;enter({static_cast<std::uint32_t>(i)});
+    if(!present(i)||parent(i))continue;enter({static_cast<std::uint32_t>(i)});
     while(!pending.empty()) {
-      budget.Step();auto& cursor=pending.back();
+      auto& cursor=pending.back();
       if(const auto child=cursor.child){cursor.child=next[child->value];enter(*child);}
       else {regions[cursor.scope.value].last={position};pending.pop_back();}
     }
@@ -69,21 +69,21 @@ void IndexRegions(std::size_t size,const Parent& parent,const Present& present,
   // Largest-subtree heavy child leaves at most half the remaining nodes on
   // each light hop. A second iterative preorder preserves Euler containment.
   std::pmr::vector<std::optional<Id>> heavy(&memory);
-  std::pmr::vector<std::size_t> widths(&memory);budget.Step(size);heavy.resize(size);widths.resize(size);
-  for(std::size_t i=0;i<size;++i){budget.Step();widths[i]=regions[i].last.value-regions[i].first.value;}
+  std::pmr::vector<std::size_t> widths(&memory);heavy.resize(size);widths.resize(size);
+  for(std::size_t i=0;i<size;++i){widths[i]=regions[i].last.value-regions[i].first.value;}
   for(std::size_t i=0;i<size;++i)for(auto child=heads[i];child;child=next[child->value]) {
-    budget.Step();if(!heavy[i]||widths[child->value]>widths[heavy[i]->value])heavy[i]=child;
+    if(!heavy[i]||widths[child->value]>widths[heavy[i]->value])heavy[i]=child;
   }
   struct PathEntry {Id unit;std::optional<ScopePosition> parent,head;std::uint32_t depth;};
-  std::pmr::vector<PathEntry> entries(&memory);budget.Array(paths,members);position=0;
+  std::pmr::vector<PathEntry> entries(&memory);paths.resize(members);position=0;
   for(std::size_t i=0;i<size;++i) {
-    budget.Step();if(!present(i)||parent(i))continue;entries.push_back({Id{static_cast<std::uint32_t>(i)},{},{},0});
+    if(!present(i)||parent(i))continue;entries.push_back({Id{static_cast<std::uint32_t>(i)},{},{},0});
     while(!entries.empty()) {
-      budget.Step();const auto at=entries.back();entries.pop_back();const ScopePosition index{position++};
+      const auto at=entries.back();entries.pop_back();const ScopePosition index{position++};
       const auto head=at.head.value_or(index);paths[index.value]={at.parent,head,at.depth};
       regions[at.unit.value]={index,{index.value+widths[at.unit.value]}};
       for(auto child=heads[at.unit.value];child;child=next[child->value]) {
-        budget.Step();if(child!=heavy[at.unit.value])entries.push_back({*child,index,{},at.depth+1});
+        if(child!=heavy[at.unit.value])entries.push_back({*child,index,{},at.depth+1});
       }
       if(const auto child=heavy[at.unit.value])entries.push_back({*child,index,head,at.depth+1});
     }
@@ -119,21 +119,21 @@ FlowUnitPresence FlowScopes::LoopPresence(StmtId unit,FlowPoint point,FlowScopeP
 FlowUnitTransfer FlowScopes::LoopTransfer(StmtId unit,FlowPoint from,FlowPoint to) const {
   return UnitTransfer(LoopPresence(unit,from,FlowScopePhase::kAfter),LoopPresence(unit,to,FlowScopePhase::kBefore));
 }
-std::shared_ptr<const LexicalFlowIndex> BuildLexicalFlowIndex(const FunctionTree& tree,TreeCheckBudget& budget) {
-  auto index=std::allocate_shared<LexicalFlowIndex>(RecoveryAllocator<LexicalFlowIndex>{budget});
+std::shared_ptr<const LexicalFlowIndex> BuildLexicalFlowIndex(const FunctionTree& tree) {
+  auto index=std::make_shared<LexicalFlowIndex>();
   IndexRegions<ScopeId>(tree.scopes.size(),[&](std::size_t i){return tree.scopes[i].parent;},
-      [](std::size_t){return true;},index->regions,index->paths,budget);
+      [](std::size_t){return true;},index->regions,index->paths);
   return index;
 }
-std::shared_ptr<FlowScopes> MakeFlowScopes(std::shared_ptr<const LexicalFlowIndex> lexical,TreeCheckBudget& budget) {
-  auto scopes=std::allocate_shared<FlowScopes>(RecoveryAllocator<FlowScopes>{budget});
+std::shared_ptr<FlowScopes> MakeFlowScopes(std::shared_ptr<const LexicalFlowIndex> lexical) {
+  auto scopes=std::make_shared<FlowScopes>();
   scopes->lexical=std::move(lexical);
   return scopes;
 }
-std::shared_ptr<FlowScopes> MakeFlowScopes(const FunctionTree& tree,TreeCheckBudget& budget) {
-  return MakeFlowScopes(BuildLexicalFlowIndex(tree,budget),budget);
+std::shared_ptr<FlowScopes> MakeFlowScopes(const FunctionTree& tree) {
+  return MakeFlowScopes(BuildLexicalFlowIndex(tree));
 }
-void IndexFlowLoopScopes(FlowScopes& result,std::span<const std::optional<FlowLoopScope>> scopes,TreeCheckBudget& budget) {
-  IndexRegions<StmtId>(scopes.size(),[&](std::size_t i){return scopes[i]?scopes[i]->parent:std::nullopt;},[&](std::size_t i){return scopes[i].has_value();},result.loop_regions,result.loop_paths,budget);
+void IndexFlowLoopScopes(FlowScopes& result,std::span<const std::optional<FlowLoopScope>> scopes) {
+  IndexRegions<StmtId>(scopes.size(),[&](std::size_t i){return scopes[i]?scopes[i]->parent:std::nullopt;},[&](std::size_t i){return scopes[i].has_value();},result.loop_regions,result.loop_paths);
 }
 }

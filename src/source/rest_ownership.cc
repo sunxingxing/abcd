@@ -18,16 +18,12 @@
 namespace abcd::source {
 std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
     const analysis::ValueProgram& graph, const abc::MethodBody& body,
-    const abc::FrameLayout& frame, std::uint16_t first,
-    analysis::SemanticBudget budget, RestOwnershipFailure* failure,
+    const abc::FrameLayout& frame, std::uint16_t first, RestOwnershipFailure* failure,
     const analysis::ValueEnvironments* environments,
     const analysis::GuardedReads* guarded_reads, RestFrameEvidence frame_evidence) {
   using namespace analysis; using Error = RestOwnershipError;
   if (failure) *failure = {};
   try {
-    const auto initial = budget;
-    const auto step = [&](std::uint64_t count = 1) {if (count > budget.work) throw Error::kWorkLimit; budget.work -= count;};
-    const auto admit = [&](std::size_t count, std::size_t width) {if (count > budget.bytes / width) throw Error::kResourceLimit; budget.bytes -= count * width;};
     const auto window_result = ArgumentWindow::Build(frame);
     const auto* window = std::get_if<ArgumentWindow>(&window_result);
     if (!window || window->Count() != std::uint32_t{first} + 1) return Error::kFrame;
@@ -47,7 +43,7 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
     };
     std::optional<OpId> allocation;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step(); const auto& op = graph.ops[i]; if (op.life != ValueLife::kLive) continue;
+      const auto& op = graph.ops[i]; if (op.life != ValueLife::kLive) continue;
       if (std::holds_alternative<ValueArgumentSnapshot>(op.operation) &&
           (CheckArgumentSnapshot(graph, op) || graph.arguments->frame != frame))
         refuse(Error::kArgumentUse, OpId{static_cast<std::uint32_t>(i)});
@@ -63,22 +59,19 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
     // Commit/handler edges therefore participate without flattening completion.
     // The same traversal exposes a cycle through its block; native rest cannot
     // replace distinct arrays allocated on repeated loop iterations.
-    admit(graph.blocks.size(), sizeof(std::vector<WorkBlockId>));
     std::vector<std::vector<WorkBlockId>> predecessors(graph.blocks.size());
     std::vector<std::uint32_t> counts;
-    admit(graph.blocks.size(), sizeof(std::uint32_t)); counts.resize(graph.blocks.size());
-    for (const auto& edge : graph.edges) {step(); ++counts[edge.target.value];}
+    counts.resize(graph.blocks.size());
+    for (const auto& edge : graph.edges) {++counts[edge.target.value];}
     for (std::size_t b = 0; b < counts.size(); ++b) {
-      step(); admit(counts[b], sizeof(WorkBlockId)); predecessors[b].reserve(counts[b]);
-      admit(predecessors[b].capacity() - counts[b], sizeof(WorkBlockId));
+      predecessors[b].reserve(counts[b]);
     }
-    for (const auto& edge : graph.edges) {step(); predecessors[edge.target.value].push_back(edge.source);}
-    admit(graph.blocks.size(), sizeof(std::uint8_t)); std::vector<std::uint8_t> before(graph.blocks.size());
-    admit(graph.blocks.size(), sizeof(WorkBlockId)); std::vector<WorkBlockId> pending; pending.reserve(graph.blocks.size());
-    admit(pending.capacity() - graph.blocks.size(), sizeof(WorkBlockId));
+    for (const auto& edge : graph.edges) {predecessors[edge.target.value].push_back(edge.source);}
+    std::vector<std::uint8_t> before(graph.blocks.size());
+    std::vector<WorkBlockId> pending; pending.reserve(graph.blocks.size());
     before[rest.block.value] = 1; pending.push_back(rest.block);
     for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) for (const auto prior : predecessors[pending[cursor].value]) {
-      step(); if (prior == rest.block) return Error::kAllocation;
+      if (prior == rest.block) return Error::kAllocation;
       if (!before[prior.value]) {before[prior.value] = 1; pending.push_back(prior);}
     }
     const auto prefix = [&](const ValueOp& op) {
@@ -95,7 +88,6 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
     bool private_prefix = false;
     bool early_closure = false;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step();
       const auto& op = graph.ops[i];
       if (!declaration_prefix(op)) continue;
       early_closure |= std::holds_alternative<ValueFunctionCreation>(op.operation);
@@ -108,7 +100,6 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
       // A new path only: preserve the legacy proof/cost for pure transports.
       // Closing this cut excludes early publication/return through side paths.
       for (const auto& edge : graph.edges) {
-        step();
         if (edge.source != rest.block && before[edge.source.value] &&
             !before[edge.target.value])
           refuse(Error::kOrder, graph.blocks[edge.source.value].first_op);
@@ -121,10 +112,8 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
       std::vector<std::optional<OpId>> allocated;
       if (environments) {
         const auto count = environments->flow.environments.Size();
-        admit(count, sizeof(std::optional<OpId>));
         allocated.resize(count);
         for (const auto& entry : environments->flow.allocations) {
-          step();
           if (entry.environment.value >= allocated.size() ||
               entry.instruction >= graph.ops.size())
             refuse(Error::kOrder, allocation);
@@ -141,17 +130,13 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
       constexpr auto callback_effects = LanguageEffect::kHeapRead |
           LanguageEffect::kHeapWrite | LanguageEffect::kGlobalAccess |
           LanguageEffect::kAllocation | LanguageEffect::kUserCode;
-      admit(graph.ops.size(), sizeof(RestDeclarationEvent));
       declarations.reserve(graph.ops.size());
-      admit(declarations.capacity() - graph.ops.size(),
-            sizeof(RestDeclarationEvent));
       if (guarded_reads && guarded_reads->revision == graph.revision &&
           guarded_reads->cfg_revision == graph.cfg_revision) {
         // The file input proved the raw read, guard and every value use.
         // Its uncaught failure cannot observe the newly allocated rest array.
         // Both events stay at their original sites in the recovered method.
         for (const auto& pair : guarded_reads->reads) {
-          step();
           if (pair.handler || !prefix(graph.ops[pair.read.value]) ||
               !prefix(graph.ops[pair.guard.value]) ||
               !std::holds_alternative<ValueLexicalLoad>(
@@ -160,14 +145,12 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           declarations.push_back({pair.guard, RestDeclarationRole::kCellGuard});
         }
         std::sort(declarations.begin(), declarations.end(), [&](const auto& a, const auto& b) {
-          step();
           return a.operation < b.operation;
         });
       }
       const auto guarded_count = declarations.size();
       std::size_t next_guarded = 0;
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        step();
         const auto& op = graph.ops[i];
         if (!declaration_prefix(op)) continue;
         const OpId id{static_cast<std::uint32_t>(i)};
@@ -215,7 +198,6 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
               op.use_count != (store ? 1 : 0) || i >= environments->flow.before.size() ||
               !environments->flow.before[i])
             refuse(Error::kOrder, id);
-          step(std::numeric_limits<std::uint32_t>::digits);
           const auto resolved = environments->flow.environments.Resolve(
               *environments->flow.before[i], store ? store->address : load->address);
           const auto* binding = std::get_if<LexicalBinding>(&resolved);
@@ -263,12 +245,11 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
     struct ArgumentWrite { abc::CodeOffset pc; bool mapped = false; };
     std::vector<ArgumentWrite> writes;
     for (const auto& instruction : body.instructions) {
-      step();
       const auto accesses = abc::GetRegisterAccesses(instruction.decoded, frame.registers);
       const auto* known = std::get_if<abc::RegisterAccesses>(&accesses);
       if (!known) return Error::kFrame;
       for (std::size_t i = 0; i < known->count; ++i) {
-        step(); const auto& range = known->windows[i];
+        const auto& range = known->windows[i];
         if (range.access == abc::OperandAccess::kRead ||
             physical.value < range.first.value ||
             physical.value - range.first.value >= range.count) continue;
@@ -276,9 +257,7 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           const auto growth = std::min(body.instructions.size() - writes.size(),
                                        std::max(std::size_t{1}, writes.size()));
           const auto capacity = writes.size() + growth;
-          admit(capacity, sizeof(ArgumentWrite));
           writes.reserve(capacity);
-          admit(writes.capacity() - capacity, sizeof(ArgumentWrite));
         }
         writes.push_back({instruction.offset});
         break;
@@ -286,7 +265,6 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
     }
     if (!writes.empty()) {
       for (const auto mapped : graph.input.sites) {
-        step();
         if (!mapped) continue;
         if (mapped->value >= graph.ops.size()) return Error::kFrame;
         const auto& op = graph.ops[mapped->value];
@@ -295,7 +273,6 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
         const auto pc = origin.original.value_or(origin.pc);
         const auto write = std::lower_bound(writes.begin(), writes.end(), pc,
             [&](const ArgumentWrite& candidate, abc::CodeOffset site) {
-              step();
               return candidate.pc < site;
             });
         if (write == writes.end() || write->pc != pc) continue;
@@ -304,7 +281,6 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
         write->mapped = true;
       }
       for (const auto& write : writes) {
-        step();
         // Once a write is absent from the working CFG, that graph cannot
         // prove it was outside the prefix of this implicit frame read.
         if (write.mapped) continue;
@@ -315,19 +291,17 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
     // Follow the last declared scalar's transparent def-use transports once.
     // It may be copied and overwritten, but cannot become an observable array
     // value merely because the source signature now binds ...rest.
-    admit(graph.values.size(), sizeof(std::uint8_t)); std::vector<std::uint8_t> tainted(graph.values.size());
-    admit(graph.values.size(), sizeof(ValueId)); std::vector<ValueId> values; values.reserve(graph.values.size());
-    admit(values.capacity() - graph.values.size(), sizeof(ValueId));
+    std::vector<std::uint8_t> tainted(graph.values.size());
+    std::vector<ValueId> values; values.reserve(graph.values.size());
     const auto mark = [&](ValueId id) {if (!tainted[id.value]) {tainted[id.value] = 1; values.push_back(id);}};
     for (std::size_t i = 0; i < graph.values.size(); ++i) {
-      step(); const auto* entry = std::get_if<EntryDefinition>(&graph.values[i].origin);
+      const auto* entry = std::get_if<EntryDefinition>(&graph.values[i].origin);
       const auto* parameter = entry ? std::get_if<ParameterEntry>(entry) : nullptr;
       if (parameter && parameter->index == first) mark({static_cast<std::uint32_t>(i)});
     }
     std::optional<std::vector<std::uint8_t>> overwritten;
     const auto private_overwrites = [&]() -> const std::vector<std::uint8_t>& {
       if (overwritten) return *overwritten;
-      admit(graph.ops.size(), sizeof(std::uint8_t));
       overwritten.emplace(graph.ops.size());
       if (!environments || !rest.result) return *overwritten;
       // Actual cells and immutable value identities, not lexical depth/slot or
@@ -336,16 +310,14 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
       std::optional<CellPlan> owned_cells;
       if (!frame_evidence.cells) {
         auto cells_result = graph.phases.empty()
-            ? BuildCellPlan(graph, *environments, budget)
-            : BuildPhasedCellPlan(graph, *environments, budget);
+            ? BuildCellPlan(graph, *environments)
+            : BuildPhasedCellPlan(graph, *environments);
         if (const auto* error = std::get_if<CellError>(&cells_result)) {
           if (*error == CellError::kResourceLimit) throw Error::kResourceLimit;
           if (*error == CellError::kWorkLimit) throw Error::kWorkLimit;
           throw Error::kOrder;
         }
         owned_cells = std::get<CellPlan>(std::move(cells_result));
-        admit(owned_cells->allocated_bytes, 1);
-        step(owned_cells->work);
       }
       const auto& cells = frame_evidence.cells ? *frame_evidence.cells : *owned_cells;
       if (cells.revision != graph.revision || cells.cfg_revision != graph.cfg_revision ||
@@ -359,29 +331,28 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           throw Error::kOrder;
         }
         auto& proof = std::get<0>(checked);
-        admit(proof.allocated_bytes, 1); step(proof.work);
+
         dominators = std::move(proof.dominators);
       };
-      if (graph.phases.empty()) flow(VerifyValueFlow(graph, budget));
-      else flow(VerifyPhasedValueFlow(graph, budget));
-      auto identities_result = AnalyzeValueIdentities(graph, budget);
+      if (graph.phases.empty()) flow(VerifyValueFlow(graph));
+      else flow(VerifyPhasedValueFlow(graph));
+      auto identities_result = AnalyzeValueIdentities(graph);
       if (const auto* error = std::get_if<ValueSimplifyError>(&identities_result)) {
         if (*error == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kOrder;
       }
       const auto& identities = std::get<ValueIdentities>(identities_result);
-      admit(identities.allocated_bytes, 1); step(identities.work);
+
       // Conservative observation frontier: all effects, possible throws and
       // publication exits after the private prefix. We do not yet distinguish
       // disjoint heap effects. Euler extrema index the whole frontier once;
       // no per-cell graph walk or quadratic dominance scan.
       constexpr auto absent = std::numeric_limits<std::uint32_t>::max();
-      admit(graph.blocks.size(), sizeof(std::uint32_t));
       std::vector<std::uint32_t> earliest(graph.blocks.size(), absent);
       std::uint32_t low = absent, high = 0;
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        step(); const auto& op = graph.ops[i];
+        const auto& op = graph.ops[i];
         if (op.life != ValueLife::kLive || prefix(op) || i == allocation->value)
           continue;
         if (op.normal == LanguageEffect::kNone &&
@@ -395,10 +366,9 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
         earliest[op.block.value] = std::min(earliest[op.block.value], op.order);
       }
       enum class Overwrite : std::uint8_t { kUnproved, kBeforeObservation, kPrefixRead };
-      admit(cells.cells.size(), sizeof(Overwrite));
       std::vector<Overwrite> replaced(cells.cells.size());
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        step(); const auto& op = graph.ops[i];
+        const auto& op = graph.ops[i];
         if (op.life != ValueLife::kLive || !cells.operations[i]) continue;
         const auto cell = *cells.operations[i];
         if (prefix(op)) {
@@ -424,7 +394,6 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           replaced[cell.value] = Overwrite::kBeforeObservation;
       }
       for (const auto& event : declarations) {
-        step();
         if (event.role == RestDeclarationRole::kCellStore &&
             cells.operations[event.operation.value] &&
             replaced[cells.operations[event.operation.value]->value] ==
@@ -435,7 +404,7 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
     };
     for (std::size_t cursor = 0; cursor < values.size(); ++cursor) {
       for (auto use = graph.values[values[cursor].value].first_use; use; use = graph.uses[use->value].next) {
-        step(); const auto& occurrence = graph.uses[use->value]; if (occurrence.life != ValueLife::kLive) continue;
+        const auto& occurrence = graph.uses[use->value]; if (occurrence.life != ValueLife::kLive) continue;
         if (const auto* phi = std::get_if<ValueId>(&occurrence.owner)) {mark(*phi); continue;}
         const auto* owner = std::get_if<OpId>(&occurrence.owner); if (!owner) return Error::kArgumentUse;
         const auto& op = graph.ops[owner->value]; if (op.life != ValueLife::kLive) continue;
@@ -450,8 +419,7 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
         mark(*op.result);
       }
     }
-    return RestOwnership{initial.bytes - budget.bytes,
-                         initial.work - budget.work, std::move(declarations)};
+    return RestOwnership{{}, {}, std::move(declarations)};
   } catch (const RestOwnershipError error) {
     if (failure) failure->kind = error;
     return error;
@@ -464,18 +432,15 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
 std::variant<RestOwnership, RestOwnershipError> VerifyRestOwnership(
     const analysis::ValueProgram& graph, const abc::MethodBody& body,
     const abc::FrameLayout& frame, std::uint16_t first,
-    const RestOwnership& candidate, analysis::SemanticBudget budget,
+    const RestOwnership& candidate,
     const analysis::ValueEnvironments* environments,
     const analysis::GuardedReads* guarded_reads, RestFrameEvidence frame_evidence) {
-  auto actual = ProveRestOwnership(graph, body, frame, first, budget, nullptr,
+  auto actual = ProveRestOwnership(graph, body, frame, first, nullptr,
                                    environments, guarded_reads, frame_evidence);
   if (auto* proof = std::get_if<RestOwnership>(&actual)) {
     if (proof->declarations.size() != candidate.declarations.size())
       return RestOwnershipError::kOrder;
     const auto count = proof->declarations.size();
-    if (count > budget.work - proof->work)
-      return RestOwnershipError::kWorkLimit;
-    proof->work += count;
     for (std::size_t i = 0; i < count; ++i)
       if (proof->declarations[i] != candidate.declarations[i])
         return RestOwnershipError::kOrder;

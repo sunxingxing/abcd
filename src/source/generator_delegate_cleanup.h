@@ -24,6 +24,6 @@ struct DelegateCleanup {
 [[nodiscard]] std::variant<DelegateCleanup, FunctionEmitError, abc::MetadataError> ProveDelegateCleanup(
     const abc::MethodBody&, const abc::FrameLayout&, const GeneratorNames&, const analysis::ExceptionFlow&,
     const analysis::ExceptionDispatch&, const analysis::ExceptionSsa&, std::span<DelegateModeFact>,
-    const DelegateOpenReturns&, abc::CodeOffset rejection_handler, analysis::ExternalExceptionPolicy, std::size_t bytes);
+    const DelegateOpenReturns&, abc::CodeOffset rejection_handler, analysis::ExternalExceptionPolicy);
 }  // namespace abcd::source
 #endif

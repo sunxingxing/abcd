@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "abcd/analysis/await_catch.h"
 
 #include <algorithm>
@@ -17,11 +18,6 @@
 namespace abcd::analysis {
 namespace {
 enum class FirstUse : std::uint8_t { kUnknown, kRead, kWrite, kExit, kSplit };
-struct WorkLimit {};
-void Charge(std::uint64_t& remaining, std::uint64_t units = 1) {
-  if (units > remaining) throw WorkLimit{};
-  remaining -= units;
-}
 struct CatchProbe {
   abc::CodeOffset handler;
   abc::RegisterId slot;
@@ -33,15 +29,14 @@ struct CatchProbe {
 // first failed query, so every visited state is reusable across later queries.
 class CatchRegisterPaths {
  public:
-  CatchRegisterPaths(const OriginalYieldCatchGraph& graph, std::size_t bytes, std::uint64_t& work,
+  CatchRegisterPaths(const OriginalYieldCatchGraph& graph,
       std::optional<abc::CodeOffset> settlement, std::span<const AwaitRegion> awaits)
-      : graph_(graph), work_(work), settlement_(settlement), awaits_(awaits),
-        memory_(bytes), checked_(&memory_), pending_(&memory_) {}
+      : graph_(graph), settlement_(settlement), awaits_(awaits), checked_(&memory_), pending_(&memory_) {}
 
   bool Unobserved(const CatchProbe& probe) {
     const auto& flow = graph_.flow;
     const auto at = std::lower_bound(flow.instructions.begin(), flow.instructions.end(), probe.handler,
-        [&](const auto& instruction, auto pc) { Charge(work_); return instruction.pc < pc; });
+        [&](const auto& instruction, auto pc) { return instruction.pc < pc; });
     if (at == flow.instructions.end() || at->pc != probe.handler) return false;
     const auto site = static_cast<std::size_t>(at - flow.instructions.begin());
     // Catch entry only writes acc. Local-register queries start at Before.
@@ -51,7 +46,6 @@ class CatchRegisterPaths {
         flow.nodes[root].instruction.value != site) return false;
     pending_.clear();
     const auto add = [&](ExceptionNodeId node) {
-      Charge(work_, 1 + std::bit_width(checked_.size()));
       if (checked_.insert({node.value, probe.slot}).second) pending_.push_back(node);
     };
     add({static_cast<std::uint32_t>(root)});
@@ -60,12 +54,10 @@ class CatchRegisterPaths {
       return reg && *reg == probe.slot;
     };
     for (std::size_t i = 0; i < pending_.size(); ++i) {
-      Charge(work_);
       const auto& node = flow.nodes[pending_[i].value];
       const auto instruction = node.instruction.value;
       if (settlement_ && flow.instructions[instruction].pc >= *settlement_) continue;
       if (!graph_.completed_exits.empty()) {
-        Charge(work_, 1 + std::bit_width(graph_.completed_exits.size()));
         if (std::ranges::binary_search(graph_.completed_exits, node.instruction, {}, &CompletedAsyncExit::first)) continue;
       }
       const auto& registers = flow.instructions[instruction].effects.normal_registers;
@@ -88,7 +80,7 @@ class CatchRegisterPaths {
  private:
   bool CommitsAwait(abc::CodeOffset pc, abc::RegisterId slot) {
     const auto after = std::upper_bound(awaits_.begin(), awaits_.end(), pc,
-        [&](auto offset, const AwaitRegion& region) { Charge(work_); return offset < region.await; });
+        [&](auto offset, const AwaitRegion& region) { return offset < region.await; });
     if (after == awaits_.begin()) return false;
     const auto& region = *std::prev(after);
     // An independently certified ordinary await retains these definitions on
@@ -100,10 +92,9 @@ class CatchRegisterPaths {
   }
 
   const OriginalYieldCatchGraph& graph_;
-  std::uint64_t& work_;
   std::optional<abc::CodeOffset> settlement_;
   std::span<const AwaitRegion> awaits_;
-  detail::IdfScratch memory_;
+  std::pmr::memory_resource& memory_ = *std::pmr::new_delete_resource();
   std::pmr::set<CatchFlowState> checked_;
   std::pmr::vector<ExceptionNodeId> pending_;
 };
@@ -112,8 +103,8 @@ constexpr std::size_t kResumeRegisters = 2;
 constexpr std::size_t kTreeNodesPerSlot = 4;
 class FirstUseIndex {
  public:
-  FirstUseIndex(std::span<FirstUse> nodes, std::size_t slots, std::uint64_t& work)
-      : nodes_(nodes), slots_(slots), work_(work) {}
+  FirstUseIndex(std::span<FirstUse> nodes, std::size_t slots)
+      : nodes_(nodes), slots_(slots) {}
   void Reset(FirstUse use) { nodes_[1] = use; }
   void Assign(std::size_t begin, std::size_t end, FirstUse use) {
     if (begin != end) Assign(1, 0, slots_, begin, end, use);
@@ -121,7 +112,6 @@ class FirstUseIndex {
   FirstUse At(std::size_t slot) {
     std::size_t node = 1, begin = 0, end = slots_;
     while (true) {
-      Charge(work_);
       if (nodes_[node] != FirstUse::kSplit) return nodes_[node];
       const auto middle = begin + (end - begin) / 2;
       node *= 2;
@@ -133,7 +123,6 @@ class FirstUseIndex {
  private:
   void Assign(std::size_t node, std::size_t begin, std::size_t end,
               std::size_t first, std::size_t last, FirstUse use) {
-    Charge(work_);
     if (first <= begin && end <= last) { nodes_[node] = use; return; }
     if (nodes_[node] != FirstUse::kSplit) {
       nodes_[node * 2] = nodes_[node];
@@ -146,7 +135,6 @@ class FirstUseIndex {
   }
   std::span<FirstUse> nodes_;
   std::size_t slots_;
-  std::uint64_t& work_;
 };
 const AwaitRegion& Region(const AwaitRegion& region) { return region; }
 const YieldRegion& Region(const YieldSite& site) { return site.origin; }
@@ -157,7 +145,7 @@ template <class Certificate>
 std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
     const abc::MethodBody& body, std::span<const Certificate> regions,
     abc::ProfileId profile, std::uint64_t frame_size,
-    abc::CodeOffset completion_handler, SemanticBudget budget,
+    abc::CodeOffset completion_handler,
     std::optional<abc::CodeOffset> settlement = std::nullopt,
     std::span<const AwaitRegion> awaits = {},
     std::span<const CatchFlowEvidence> flow = {},
@@ -175,23 +163,16 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
     if (*settlement >= completion_handler) return fail(AwaitCatchError::kRegion, *settlement);
   }
   try {
-    auto work = budget.work;
-    const auto charge = [&] { Charge(work); };
     const auto completed_exits = original ? original->completed_exits : std::span<const CompletedAsyncExit>{};
     std::size_t lower = 0;
     for (const auto& exit : completed_exits) {
-      charge();
       if (exit.first.value < lower || exit.last < exit.first || exit.last.value >= body.instructions.size())
         return fail(AwaitCatchError::kRegion);
       lower = std::size_t(exit.last.value) + 1;
     }
-    const auto retain = [&](std::size_t bytes) {
-      if (bytes > budget.bytes) throw std::bad_alloc{};
-      budget.bytes -= bytes;
-    };
     std::optional<ExceptionDispatch> local_dispatch;
     if (!original) {
-      auto selected = BuildExceptionDispatch(body, profile, {budget.bytes});
+      auto selected = BuildExceptionDispatch(body, profile);
       if (const auto* error = std::get_if<DispatchFailure>(&selected)) {
         // Only boundary failures guarantee a real PC, including PC0.
         const auto pc = error->kind == DispatchError::kInvalidBoundary
@@ -200,7 +181,6 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
             ? AwaitCatchError::kResourceLimit : AwaitCatchError::kRegion, pc);
       }
       local_dispatch = std::get<ExceptionDispatch>(std::move(selected));
-      retain(local_dispatch->spans.capacity() * sizeof(DispatchSpan));
     }
     const auto& dispatch = original ? original->dispatch : *local_dispatch;
     std::size_t probe_count = 0;
@@ -216,18 +196,16 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
             count = 0;
           } else {
             const auto slots = range ? std::size_t(range->count) : AsyncYieldRegisters{}.size();
-            if (slots > budget.bytes / sizeof(CatchProbe) / 2) throw std::bad_alloc{};
+            if (slots > SIZE_MAX / 2) throw std::bad_alloc{};
             count = 2 * slots;
           }
         }
       }
-      if (count > budget.bytes / sizeof(CatchProbe) - probe_count) throw std::bad_alloc{};
+      if (count > SIZE_MAX - probe_count) throw std::bad_alloc{};
       probe_count += count;
     }
     std::vector<CatchProbe> probes; probes.reserve(probe_count);
-    retain(probes.capacity() * sizeof(CatchProbe));
     const auto target_at = [&](abc::CodeOffset pc) {
-      Charge(work, 1 + std::bit_width(dispatch.spans.size()));
       return dispatch.Find(pc);
     };
     const auto local = [&](abc::CodeOffset pc) {
@@ -236,7 +214,6 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
     };
     for (const auto& certificate : regions) {
       const auto& region = Region(certificate);
-      charge();
       const auto target = target_at(Start(region));
       if (target != target_at(region.reject) ||
           region.result.value >= frame_size || region.resume_mode.value >= frame_size)
@@ -248,7 +225,6 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
         if (region.private_registers) {
           if (std::holds_alternative<DelegateErasedDefinitions>(*region.private_registers)) continue;
           const auto probe = [&](abc::RegisterId slot, bool written_on_next) {
-            charge();
             // Only result and mode commits survive async NEXT. The omitted
             // writes must be unobserved on that edge; injected THROW and
             // return rejection can also bypass them at a user catch.
@@ -282,28 +258,20 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
       probes.push_back({target->handler_pc, region.result, Start(region)});
       probes.push_back({target->handler_pc, region.resume_mode, Start(region)});
     }
-    if (probes.empty()) return AwaitCatchProof{budget.work - work};
+    if (probes.empty()) return AwaitCatchProof{};
     std::sort(probes.begin(), probes.end(), [&](const auto& a, const auto& b) {
-      charge();
       return a.handler > b.handler;
     });
-    if (probes.size() > budget.bytes / sizeof(abc::RegisterId)) throw std::bad_alloc{};
     std::vector<abc::RegisterId> slots;
     slots.reserve(probes.size());
-    retain(slots.capacity() * sizeof(abc::RegisterId));
-    for (const auto& probe : probes) { charge(); slots.push_back(probe.slot); }
-    std::sort(slots.begin(), slots.end(), [&](auto a, auto b) { charge(); return a < b; });
+    for (const auto& probe : probes) { slots.push_back(probe.slot); }
+    std::sort(slots.begin(), slots.end(), [&](auto a, auto b) { return a < b; });
     slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
-    if (slots.size() > budget.bytes / kTreeNodesPerSlot / sizeof(FirstUse))
-      throw std::bad_alloc{};
+    if (slots.size() > SIZE_MAX / kTreeNodesPerSlot) return fail(AwaitCatchError::kResourceLimit);
     std::vector<FirstUse> nodes(slots.size() * kTreeNodesPerSlot, FirstUse::kUnknown);
-    retain(nodes.capacity() * sizeof(FirstUse));
-    FirstUseIndex uses{nodes, slots.size(), work};
-    if (slots.size() > budget.bytes / kTreeNodesPerSlot / sizeof(FirstUse))
-      throw std::bad_alloc{};
+    FirstUseIndex uses{nodes, slots.size()};
     std::vector<FirstUse> suffix_nodes(slots.size() * kTreeNodesPerSlot, FirstUse::kExit);
-    retain(suffix_nodes.capacity() * sizeof(FirstUse));
-    FirstUseIndex suffix_reads{suffix_nodes, slots.size(), work};
+    FirstUseIndex suffix_reads{suffix_nodes, slots.size()};
     // FindAwaitRegions forbids interior entries but deliberately allows entry
     // at the retained continuation load. Such an entry may observe the old
     // result; only protocol-owned continuation edges make that read local.
@@ -312,39 +280,34 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
     // lower_bound on creation-ordered certificates would miss external entries
     // and could incorrectly treat an incoming private result as overwritten.
     struct Continuation { abc::CodeOffset pc; std::size_t region; };
-    constexpr auto kContinuationStorage = sizeof(Continuation) + sizeof(std::uint8_t);
-    if (regions.size() > budget.bytes / kContinuationStorage) throw std::bad_alloc{};
     std::vector<std::uint8_t> continuation_entries(regions.size());
     std::vector<Continuation> continuations;
     continuations.reserve(regions.size());
-    retain(continuation_entries.capacity());
-    retain(continuations.capacity() * sizeof(Continuation));
     for (std::size_t i = 0; i < regions.size(); ++i) {
-      charge(); continuations.push_back({Region(regions[i]).continuation, i});
+      continuations.push_back({Region(regions[i]).continuation, i});
     }
     std::sort(continuations.begin(), continuations.end(), [&](const auto& a, const auto& b) {
-      charge(); return a.pc < b.pc;
+      return a.pc < b.pc;
     });
     const auto entry = [&](abc::CodeOffset pc, std::optional<abc::CodeOffset> source) {
       const auto found = std::lower_bound(continuations.begin(), continuations.end(), pc,
           [&](const Continuation& continuation, abc::CodeOffset target) {
-            charge(); return continuation.pc < target;
+            return continuation.pc < target;
           });
       if (found != continuations.end() && found->pc == pc && source != Region(regions[found->region]).branch)
         continuation_entries[found->region] = 1;
     };
     for (const auto& site : body.instructions) {
-      charge();
       if (site.branch_target) entry(*site.branch_target, site.offset);
     }
-    for (const auto& handler : body.handlers) { charge(); entry(handler.offset, std::nullopt); }
+    for (const auto& handler : body.handlers) { entry(handler.offset, std::nullopt); }
     std::optional<CatchRegisterPaths> paths;
     bool suffix_known = true;
     std::optional<abc::CodeOffset> suffix_target;
     const auto position = [&](std::uint64_t reg) {
       return static_cast<std::size_t>(std::lower_bound(slots.begin(), slots.end(), reg,
           [&](abc::RegisterId slot, std::uint64_t value) {
-            charge(); return slot.value < value;
+            return slot.value < value;
           }) - slots.begin());
     };
     const auto mark = [&](const ScalarSlot& slot, FirstUse use) {
@@ -354,15 +317,14 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
     std::size_t next_probe = 0, suffix_region = regions.size(), suffix_await = awaits.size();
     auto suffix_exit = completed_exits.size();
     for (auto site = body.instructions.rbegin(); site != body.instructions.rend(); ++site) {
-      charge();
       while (suffix_region && site->offset < Start(Region(regions[suffix_region - 1]))) {
-        charge(); --suffix_region;
+        --suffix_region;
       }
       const auto* region = suffix_region ? &Region(regions[suffix_region - 1]) : nullptr;
-      while (suffix_await && site->offset < awaits[suffix_await - 1].await) { charge(); --suffix_await; }
+      while (suffix_await && site->offset < awaits[suffix_await - 1].await) { --suffix_await; }
       const auto* awaited = suffix_await ? &awaits[suffix_await - 1] : nullptr;
       const auto index = static_cast<std::size_t>(site.base() - body.instructions.begin() - 1);
-      while (suffix_exit && index < completed_exits[suffix_exit - 1].first.value) { charge(); --suffix_exit; }
+      while (suffix_exit && index < completed_exits[suffix_exit - 1].first.value) { --suffix_exit; }
       const auto lifted = LiftSemanticInstruction(*site, profile, frame_size);
       const auto* instruction = std::get_if<SemanticInstruction>(&lifted);
       // A closed suffix with no possible reads proves a register dead even
@@ -513,11 +475,10 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
           if (use != FirstUse::kRead && !flow.empty()) {
             auto at = std::lower_bound(flow.begin(), flow.end(), probe.suspension,
                 [&](const CatchFlowEvidence& evidence, abc::CodeOffset pc) {
-                  charge(); return evidence.query.await < pc;
+                  return evidence.query.await < pc;
                 });
             bool covered = false;
             for (; at != flow.end() && at->query.await == probe.suspension; ++at) {
-              charge();
               if (at->query.handler == probe.handler && at->query.slot == probe.slot)
                 switch (at->outcome) {
                   case CatchFlowOutcome::kUnobserved:
@@ -533,8 +494,8 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
           if (use != FirstUse::kRead && original) {
             if (!paths) {
               if constexpr (std::is_same_v<Certificate, AwaitRegion>)
-                paths.emplace(*original, budget.bytes, work, settlement, regions);
-              else paths.emplace(*original, budget.bytes, work, settlement, awaits);
+                paths.emplace(*original, settlement, regions);
+              else paths.emplace(*original, settlement, awaits);
             }
             if (paths->Unobserved(probe)) continue;
           }
@@ -545,10 +506,9 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
           return failure;
         }
       }
-      if (next_probe == probes.size()) return AwaitCatchProof{budget.work - work};
+      if (next_probe == probes.size()) return AwaitCatchProof{};
     }
     return fail(AwaitCatchError::kRegion);
-  } catch (const WorkLimit&) { return fail(AwaitCatchError::kResourceLimit);
   } catch (const std::bad_alloc&) { return fail(AwaitCatchError::kResourceLimit);
   } catch (const std::length_error&) { return fail(AwaitCatchError::kResourceLimit); }
 }
@@ -557,46 +517,41 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
 std::variant<AwaitCatchProof, AwaitCatchFailure> ProveAwaitCatchInputs(
     const abc::MethodBody& body, std::span<const AwaitRegion> regions,
     abc::ProfileId profile, std::uint64_t frame_size,
-    abc::CodeOffset completion_handler, SemanticBudget budget, std::optional<abc::CodeOffset> settlement) {
-  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler, budget, settlement);
+    abc::CodeOffset completion_handler, std::optional<abc::CodeOffset> settlement) {
+  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler, settlement);
 }
 std::variant<AwaitCatchProof, AwaitCatchFailure> ProveAwaitCatchInputsWithFlow(
     const abc::MethodBody& body, std::span<const AwaitRegion> regions,
     abc::ProfileId profile, std::uint64_t frame_size, abc::CodeOffset completion_handler,
-    const AwaitCatchFlowProof& proof, SemanticBudget budget) {
-  const auto verified = VerifyAwaitCatchFlow(body, regions, profile, frame_size, completion_handler, proof, budget);
+    const AwaitCatchFlowProof& proof) {
+  const auto verified = VerifyAwaitCatchFlow(body, regions, profile, frame_size, completion_handler, proof);
   if (const auto* error = std::get_if<CatchFlowFailure>(&verified))
     return AwaitCatchFailure{error->kind == CatchFlowError::kResourceLimit || error->kind == CatchFlowError::kWorkLimit
         ? AwaitCatchError::kResourceLimit : AwaitCatchError::kRegion, error->pc};
-  const auto cost = std::get<CatchFlowCost>(verified);
-  if (cost.work > budget.work) return AwaitCatchFailure{AwaitCatchError::kResourceLimit, {}};
-  budget.work -= cost.work;
-  auto result = ProveCatchInputs(body, regions, profile, frame_size, completion_handler,
-      budget, std::nullopt, {}, proof.queries);
-  if (auto* accepted = std::get_if<AwaitCatchProof>(&result)) accepted->work_units += cost.work;
+  auto result = ProveCatchInputs(body, regions, profile, frame_size, completion_handler, std::nullopt, {}, proof.queries);
   return result;
 }
 std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputs(
     const abc::MethodBody& body, std::span<const YieldSite> regions,
     abc::ProfileId profile, std::uint64_t frame_size,
-    abc::CodeOffset completion_handler, SemanticBudget budget, std::optional<abc::CodeOffset> settlement,
+    abc::CodeOffset completion_handler, std::optional<abc::CodeOffset> settlement,
     std::span<const AwaitRegion> awaits) {
-  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler, budget, settlement, awaits);
+  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler, settlement, awaits);
 }
 std::variant<AwaitCatchProof, AwaitCatchFailure> ProveAwaitCatchInputsWithOriginalGraph(
     const abc::MethodBody& body, std::span<const AwaitRegion> regions,
     abc::ProfileId profile, std::uint64_t frame_size, abc::CodeOffset completion_handler,
-    const OriginalYieldCatchGraph& original, SemanticBudget budget, abc::CodeOffset settlement) {
+    const OriginalYieldCatchGraph& original, abc::CodeOffset settlement) {
   const auto count = body.instructions.size();
   if (original.flow.instructions.size() != count || original.retained.size() != count ||
       original.interior.size() != count) return AwaitCatchFailure{AwaitCatchError::kRegion, {}};
-  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler, budget,
+  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler,
       settlement, {}, {}, &original);
 }
 std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputsWithOriginalGraph(
     const abc::MethodBody& body, std::span<const YieldSite> regions,
     abc::ProfileId profile, std::uint64_t frame_size, abc::CodeOffset completion_handler,
-    const OriginalYieldCatchGraph& original, SemanticBudget budget,
+    const OriginalYieldCatchGraph& original,
     std::optional<abc::CodeOffset> settlement, std::span<const AwaitRegion> awaits) {
   const auto count = body.instructions.size();
   if (original.flow.instructions.size() != count || original.retained.size() != count ||
@@ -617,7 +572,6 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputsWithOrigin
   }
   // Only fast-unknown probes borrow this topology. The same path walk
   // recognizes actual raw reads and never uses an omitted write as a kill.
-  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler,
-      budget, settlement, awaits, {}, &original);
+  return ProveCatchInputs(body, regions, profile, frame_size, completion_handler, settlement, awaits, {}, &original);
 }
 }  // namespace abcd::analysis

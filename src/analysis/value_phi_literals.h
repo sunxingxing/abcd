@@ -11,6 +11,6 @@ namespace abcd::analysis {
 // revisions only when changed. Does not move getters or internal VM values.
 // SimplifyValues applies the same expansion after its identity-rewrite proof.
 [[nodiscard]] std::variant<ValueSimplifyStats, ValueSimplifyError> MaterializePhiLiterals(
-    ValueProgram& graph, IrRevision expected, SemanticBudget budget = {});
+    ValueProgram& graph, IrRevision expected);
 }
 #endif

@@ -121,8 +121,8 @@ assert.equal(captured.name, 'state');
 assert.equal(captured(), 42);
 const scaled = emit('--name-scale').trim().split('\n').map(line => JSON.parse(line));
 assert.deepEqual(scaled.map(test => test.count), [1, 200, 201, 402]);
-assert(scaled[2].work > scaled[1].work && scaled[2].work < 2 * scaled[1].work);
-assert(scaled[3].work < 3 * scaled[2].work);
+assert(scaled[2].source.length > scaled[1].source.length && scaled[2].source.length < 2 * scaled[1].source.length);
+assert(scaled[3].source.length < 3 * scaled[2].source.length);
 for (const test of scaled) {
   const factory = vm.runInNewContext(test.source);
   const functions = factory(), others = factory();
@@ -131,7 +131,7 @@ for (const test of scaled) {
     assert.equal(fn.name, ''); assert.equal(fn.length, 1);
     assert.equal(fn(index), index); assert.notEqual(fn, others[index]);
   }
-  console.log(`native-name family count=${test.count} work=${test.work} allocated=${test.allocated}`);
+  console.log(`native-name family count=${test.count} source length=${test.source.length}`);
 }
 console.log(`${cases.length} native-name contexts, ${snapshots.length} forwarded snapshots, ${methods.length} method names, ${mutations} valid mutations and mutable capture verified`);
 

@@ -15,6 +15,6 @@ namespace abcd::source {
 // and every normal path from the retained entry must return that resolution.
 [[nodiscard]] std::vector<analysis::CompletedAsyncExit> ProveBareAsyncReturnFlows(
     const abc::MethodBody&, const abc::FrameLayout&, const analysis::ExceptionFlow&, const analysis::ExceptionSsa&,
-    std::size_t creation, std::span<const std::uint8_t> selected, std::size_t bytes);
+    std::size_t creation, std::span<const std::uint8_t> selected);
 }  // namespace abcd::source
 #endif

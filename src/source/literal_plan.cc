@@ -33,35 +33,17 @@ std::uint64_t BufferPrefix(std::span<const std::optional<std::uint32_t>> buffers
   if (!array || !array->literal || allocation.value >= buffers.size() || !buffers[allocation.value]) return 0;
   return *buffers[allocation.value];
 }
-class LiteralBudget {
- public:
-  explicit LiteralBudget(analysis::SemanticBudget budget) : initial_(budget), remaining_(budget) {}
-  void Step(std::uint64_t count = 1) {
-    Require(count <= remaining_.work, Error::kWorkLimit); remaining_.work -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= remaining_.bytes / width, Error::kResourceLimit); remaining_.bytes -= count * width;
-  }
-  template <class T> void Size(std::vector<T>& values, std::size_t count) {
-    Admit(count, sizeof(T)); Step(count); values.resize(count);
-    Admit(values.capacity() - count, sizeof(T));
-  }
-  analysis::SemanticBudget Remaining() const { return remaining_; }
-  std::uint64_t Work() const { return initial_.work - remaining_.work; }
- private:
-  analysis::SemanticBudget initial_, remaining_;
-};
 // This conditional proof is discharged by the family receiver projection, not
 // inferred from a Language operand here. Index it once for both use and interval
 // censuses; an uninitialized/repeated-super check never becomes a literal elision.
 std::vector<std::uint8_t> InitializedReceiverChecks(const analysis::ValueProgram& graph,
-    std::span<const analysis::OpId> guards, LiteralBudget& budget, const EvaluationPlan* evaluation) {
+    std::span<const analysis::OpId> guards, const EvaluationPlan* evaluation) {
   std::vector<std::uint8_t> initialized;
   if (guards.empty()) return initialized;
   Require(!evaluation && graph.phases.empty(), Error::kReceiver);
-  budget.Size(initialized, graph.ops.size());
+  initialized.resize(graph.ops.size());
   for (std::size_t i = 0; i < guards.size(); ++i) {
-    budget.Step(); const auto id = guards[i];
+    const auto id = guards[i];
     Require((i == 0 || guards[i - 1] < id) && id.value < graph.ops.size(), Error::kReceiver);
     const auto& op = graph.ops[id.value];
     const auto* check = std::get_if<analysis::ValueSuperCheck>(&op.operation);
@@ -78,65 +60,57 @@ std::vector<std::uint8_t> InitializedReceiverChecks(const analysis::ValueProgram
   }
   return initialized;
 }
-analysis::DominatorTree Flow(const analysis::ValueProgram& graph, LiteralBudget& budget, const EvaluationPlan* evaluation, const CellEvaluation* cells) {
+analysis::DominatorTree Flow(const analysis::ValueProgram& graph, const EvaluationPlan* evaluation, const CellEvaluation* cells) {
   if (evaluation) {
     Require(evaluation->flow == EvaluationFlow::kPhased && !graph.phases.empty() &&
         evaluation->operations.size() == graph.ops.size(), Error::kFlow);
-    auto proof = analysis::VerifyPhasedValueFlow(graph, budget.Remaining());
+    auto proof = analysis::VerifyPhasedValueFlow(graph);
     if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&proof)) {
       if (*error == analysis::ValueAvailabilityError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == analysis::ValueAvailabilityError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kFlow;
     }
-    budget.Step(std::get<analysis::PhasedValueFlowProof>(proof).work);
     auto& dominators = std::get<analysis::PhasedValueFlowProof>(proof).dominators;
-    budget.Admit(dominators.nodes.capacity(), sizeof(analysis::DominatorNode));
     // Guard omission requires a fresh completed-store/owner witness, not merely
     // a caller-supplied placement. Keep catch edges and original PC identities.
     std::optional<VerifiedCellEvaluation> verified_cells;
     if (evaluation->cells) {
-      const auto cells = VerifiedCellEvaluation::Check(graph, *evaluation->cells, budget.Remaining());
+      const auto cells = VerifiedCellEvaluation::Check(graph, *evaluation->cells);
       if (const auto* error = std::get_if<CellEvaluationError>(&cells)) {
         if (*error == CellEvaluationError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == CellEvaluationError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kFlow;
       }
       verified_cells = std::get<VerifiedCellEvaluation>(cells);
-      budget.Step(verified_cells->Work());
     }
-    const auto aliases = VerifyEvaluationAliases(graph, *evaluation, budget.Remaining(), &dominators,
+    const auto aliases = VerifyEvaluationAliases(graph, *evaluation, &dominators,
         nullptr, verified_cells ? &*verified_cells : nullptr);
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) {
       if (*error == EvaluationError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == EvaluationError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kFlow;
     }
-    budget.Step(std::get<std::uint64_t>(aliases));
-    const auto elided = VerifyElidedPureEvaluations(graph, *evaluation, budget.Remaining());
+    const auto elided = VerifyElidedPureEvaluations(graph, *evaluation);
     if (const auto* error = std::get_if<EvaluationFailure>(&elided)) {
       if (*error == EvaluationError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kFlow;
     }
-    budget.Step(std::get<std::uint64_t>(elided));
     return std::move(dominators);
   }
-  auto proof = analysis::VerifyValueFlow(graph, budget.Remaining());
+  auto proof = analysis::VerifyValueFlow(graph);
   if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&proof)) {
     if (*error == analysis::ValueAvailabilityError::kResourceLimit) throw Error::kResourceLimit;
     if (*error == analysis::ValueAvailabilityError::kWorkLimit) throw Error::kWorkLimit;
     throw Error::kFlow;
   }
-  budget.Step(std::get<analysis::ValueFlowProof>(proof).work);
   auto& dominators = std::get<analysis::ValueFlowProof>(proof).dominators;
-  budget.Admit(dominators.nodes.capacity(), sizeof(analysis::DominatorNode));
   if (cells) {
-    const auto checked = VerifyCellEvaluation(graph, *cells, budget.Remaining());
+    const auto checked = VerifyCellEvaluation(graph, *cells);
     if (const auto* error = std::get_if<CellEvaluationError>(&checked)) {
       if (*error == CellEvaluationError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == CellEvaluationError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kFlow;
     }
-    budget.Step(std::get<std::uint64_t>(checked));
   }
   return std::move(dominators);
 }
@@ -147,40 +121,38 @@ class LiteralPath {
   bool ReceiverField(const analysis::ValueOp& op) const {
     return IsReceiverField(graph_, op, (evaluation_ ? *evaluation_ : normal_aliases_).aliases);
   }
-  LiteralPath(const analysis::ValueProgram& graph, const EvaluationPlan* evaluation, LiteralBudget& budget,
+  LiteralPath(const analysis::ValueProgram& graph, const EvaluationPlan* evaluation,
       const analysis::DominatorTree& dominators, const CellEvaluation* cells)
       : graph_(graph), evaluation_(evaluation),
         cells_(evaluation ? (evaluation->cells ? &*evaluation->cells : nullptr) : cells),
         dominators_(dominators) {
     if (!evaluation) {
-      budget.Size(normal_aliases_.operations, graph.ops.size());
-      const auto aliases = BuildEvaluationAliases(graph, normal_aliases_, budget.Remaining(), cells);
+      normal_aliases_.operations.resize(graph.ops.size());
+      const auto aliases = BuildEvaluationAliases(graph, normal_aliases_, cells);
       if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) {
         if (*error == EvaluationError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == EvaluationError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kFlow;
       }
       const auto cost = std::get<EvaluationAliasCost>(aliases);
-      budget.Admit(cost.bytes, 1); budget.Step(cost.work);
     }
-    auto effects = BuildEffectOrder(graph, budget.Remaining());
+    auto effects = BuildEffectOrder(graph);
     if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&effects)) {
       if (*error == analysis::ValueAvailabilityError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == analysis::ValueAvailabilityError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kFlow;
     }
     effects_ = std::get<EffectOrder>(std::move(effects));
-    budget.Admit(effects_.allocated_bytes, 1); budget.Step(effects_.work);
     // Native initialization with already available RHSs is an all-path
     // effect chain. Forward must-reach and exact predecessor identities prove
     // each write executes once per allocation, including arbitrary pure CFG
     // splits/joins. Counts only bound this walk; they do not prove identity.
     std::vector<std::optional<analysis::OpId>> owners;
     std::vector<std::uint32_t> count;
-    budget.Size(owners, graph.ops.size()); budget.Size(count, graph.ops.size());
-    budget.Size(flat_, graph.ops.size());
+    owners.resize(graph.ops.size()); count.resize(graph.ops.size());
+    flat_.resize(graph.ops.size());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation);
       computed_names_ |= op.life == analysis::ValueLife::kLive && computed &&
           computed->name_setting == analysis::PropertyNameSetting::kPropertyKey;
@@ -193,12 +165,12 @@ class LiteralPath {
       owners[i] = result->op; ++count[result->op.value];
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); if (!count[i]) continue;
+      if (!count[i]) continue;
       const auto& allocation = graph.ops[i];
       analysis::OpId previous{static_cast<std::uint32_t>(i)};
       bool native = true;
       for (std::uint32_t n = 0; n < count[i]; ++n) {
-        budget.Step(); const auto next = effects_->after[previous.value];
+        const auto next = effects_->after[previous.value];
         if (!next || owners[next->value] != analysis::OpId{static_cast<std::uint32_t>(i)} ||
             effects_->before[next->value] != EffectPredecessor{previous}) { native = false; break; }
         const auto& write = graph.ops[next->value];
@@ -215,15 +187,15 @@ class LiteralPath {
     std::vector<std::size_t> incoming;
     std::vector<std::optional<analysis::WorkBlockId>> next;
     std::vector<std::uint8_t> previous;
-    budget.Size(incoming, graph.blocks.size()); budget.Size(next, graph.blocks.size());
-    budget.Size(previous, graph.blocks.size()); budget.Size(positions_, graph.blocks.size());
-    for (const auto& edge : graph.edges) { budget.Step(); ++incoming[edge.target.value]; }
+    incoming.resize(graph.blocks.size()); next.resize(graph.blocks.size());
+    previous.resize(graph.blocks.size()); positions_.resize(graph.blocks.size());
+    for (const auto& edge : graph.edges) { ++incoming[edge.target.value]; }
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-      budget.Step(); const auto& block = graph.blocks[b];
+      const auto& block = graph.blocks[b];
       std::optional<analysis::EdgeId> normal;
       std::size_t count = 0;
       for (std::size_t e = block.first_edge.value; e < std::size_t(block.first_edge.value) + block.edge_count; ++e) {
-        budget.Step(); if (graph.edges[e].kind == analysis::FlowEdgeKind::kException) continue;
+        if (graph.edges[e].kind == analysis::FlowEdgeKind::kException) continue;
         ++count; normal = analysis::EdgeId{static_cast<std::uint32_t>(e)};
       }
       if (count != 1 || graph.phases[b].phase == analysis::ExceptionPhase::kCatch) continue;
@@ -233,10 +205,10 @@ class LiteralPath {
       next[b] = edge.target; previous[edge.target.value] = 1;
     }
     for (std::size_t root = 0; root < graph.blocks.size(); ++root) {
-      budget.Step(); if (previous[root]) continue;
+      if (previous[root]) continue;
       std::size_t b = root, order = 0;
       for (;;) {
-        budget.Step(); Require(!positions_[b].head, Error::kFlow);
+        Require(!positions_[b].head, Error::kFlow);
         positions_[b] = {analysis::WorkBlockId{static_cast<std::uint32_t>(root)}, order++};
         if (!next[b]) break;
         b = next[b]->value;
@@ -264,12 +236,11 @@ class LiteralPath {
   }
   std::uint32_t Position(analysis::OpId id) const { return effects_->position[id.value]; }
   bool ComputedNames() const { return computed_names_; }
-  bool MustFollow(analysis::OpId before, analysis::OpId after, LiteralBudget& budget) const {
+  bool MustFollow(analysis::OpId before, analysis::OpId after) const {
     // Both directions must agree at every step. An initialized cell guard
     // can occupy an event in the original graph but has no source effect.
     // These mutually unique links give each skipped guard one predecessor.
     while (const auto next = effects_->after[before.value]) {
-      budget.Step();
       if (effects_->before[next->value] != EffectPredecessor{before}) return false;
       if (*next == after) return true;
       if (!InitializedGuard(*next)) return false;
@@ -375,37 +346,32 @@ analysis::OpId Allocation(const analysis::ValueProgram& graph, analysis::OpId id
       (!same_path || path.Before(allocation, op)), Error::kReceiver);
   return result->op;
 }
-void RepeatImmediate(LiteralPlan& plan, analysis::OpId producer, LiteralBudget& budget) {
-  if (plan.repeated_immediates.empty()) budget.Size(plan.repeated_immediates, plan.nested.size());
+void RepeatImmediate(LiteralPlan& plan, analysis::OpId producer) {
+  if (plan.repeated_immediates.empty()) plan.repeated_immediates.resize(plan.nested.size());
   plan.repeated_immediates[producer.value] = 1;
   plan.nested[producer.value].reset();
 }
 
 struct LiteralStaging {
-  void Preserve(analysis::OpId allocation, std::size_t operations,
-                LiteralBudget& budget) {
-    if (allocations.empty()) budget.Size(allocations, operations);
+  void Preserve(analysis::OpId allocation, std::size_t operations) {
+    if (allocations.empty()) allocations.resize(operations);
     allocations[allocation.value] = 1;
   }
 
   // Moving a nested allocation's writes out of the expression also moves its
   // enclosing initializers out. Owners precede their nested producers, so a
   // single reverse pass closes requests, including shared ancestors.
-  void Close(std::span<const std::optional<analysis::OpId>> owners,
-             LiteralBudget& budget) {
+  void Close(std::span<const std::optional<analysis::OpId>> owners) {
     for (std::size_t i = owners.size(); i-- > 0;) {
-      budget.Step();
       if (allocations[i] && owners[i]) allocations[owners[i]->value] = 1;
     }
-    work = budget.Work();
   }
 
   std::vector<std::uint8_t> allocations;
-  std::uint64_t work = 0;
 };
 
 void NestUse(const analysis::ValueProgram& graph, LiteralPlan& plan,
-    analysis::OpId producer, analysis::UseId use, LiteralBudget& budget,
+    analysis::OpId producer, analysis::UseId use,
     std::span<const std::optional<analysis::OpId>> owners, LiteralStaging* staging) {
   if (!plan.repeated_immediates.empty() && plan.repeated_immediates[producer.value]) return;
   const auto& occurrence = graph.uses[use.value];
@@ -416,7 +382,7 @@ void NestUse(const analysis::ValueProgram& graph, LiteralPlan& plan,
         ImmediateCopyOperand(graph, producer) == analysis::ValueOperand{analysis::SpecialValue::kUndefined}) {
       // A plain spread call supplies undefined implicitly. Preserve the
       // checked immediate rather than owning an operand with no source site.
-      RepeatImmediate(plan, producer, budget);
+      RepeatImmediate(plan, producer);
       return;
     }
   }
@@ -429,14 +395,14 @@ void NestUse(const analysis::ValueProgram& graph, LiteralPlan& plan,
   // catch state. Keep both use occurrences instead of assigning them one
   // expression node. All other computations retain single syntax ownership.
   if (ImmediateCopyOperand(graph, producer)) {
-    RepeatImmediate(plan, producer, budget);
+    RepeatImmediate(plan, producer);
     return;
   }
   Require(staging != nullptr, Error::kObserved);
   for (const auto occurrence : {*previous, use}) {
     const auto parent = std::get<analysis::OpId>(graph.uses[occurrence.value].owner);
     Require(owners[parent.value].has_value(), Error::kDefinition);
-    staging->Preserve(*owners[parent.value], graph.ops.size(), budget);
+    staging->Preserve(*owners[parent.value], graph.ops.size());
   }
 }
 
@@ -536,7 +502,7 @@ bool ReferenceReceiver(const analysis::ValueProgram& graph, analysis::UseId use,
 // operand order. Name globals retain their actual read site and lexical
 // destination; var/object-global lookups, catch snapshots and escapes refuse.
 void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
-    const std::vector<std::optional<analysis::OpId>>& owners, LiteralBudget& budget, Guards guards, Guards projected,
+    const std::vector<std::optional<analysis::OpId>>& owners, Guards guards, Guards projected,
     const LiteralPath& path, const EvaluationPlan* evaluation,
     std::span<const std::uint8_t> initialized_receivers, EvaluationInputSite* failure,
     SourceContract contract, LiteralStaging* staging, bool check_key_order,
@@ -546,20 +512,19 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
   std::vector<std::optional<analysis::OpId>> ends;
   std::vector<analysis::OpId> stack;
   std::vector<std::size_t> first_read, last_write;
-  budget.Size(first_read, graph.ops.size()); budget.Size(last_write, graph.ops.size());
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) { budget.Step(); first_read[i] = last_write[i] = i; }
+  first_read.resize(graph.ops.size()); last_write.resize(graph.ops.size());
+  for (std::size_t i = 0; i < graph.ops.size(); ++i) { first_read[i] = last_write[i] = i; }
   std::vector<std::optional<analysis::OpId>> value_owners;
-  budget.Size(value_owners, graph.ops.size());
-  budget.Size(ends, graph.ops.size()); budget.Size(stack, graph.ops.size());
+  value_owners.resize(graph.ops.size());
+  ends.resize(graph.ops.size()); stack.resize(graph.ops.size());
   std::vector<std::optional<analysis::OpId>> catch_sites;
-  if (evaluation) budget.Size(catch_sites, stack.size());
-  PhaseBudget phase_budget(budget.Remaining());
+  if (evaluation) catch_sites.resize(stack.size());
   std::optional<PhaseCorridors> phases;
   // This pass proves literal intervals; it needs catch indexing, not a second
   // interval index derived from a candidate EvaluationPlan::literals witness.
-  if (evaluation) phases.emplace(graph, *evaluation, phase_budget, PhaseLiteralIntervals::kExclude);
+  if (evaluation) phases.emplace(graph, *evaluation, PhaseLiteralIntervals::kExclude);
   for (const auto& object : plan.objects) {
-    budget.Step(); if (object.form == LiteralForm::kStatements) continue;
+    if (object.form == LiteralForm::kStatements) continue;
     ends[object.allocation.value] = plan.definitions[object.first + object.count - 1];
   }
   const auto is_array = [&](analysis::OpId id) {
@@ -570,7 +535,6 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
   // them. Borrow its construction extent in the existing interval stack so
   // objects within that extent can retain their own field proofs.
   for (std::uint32_t i = 0; i < projected.size(); ++i) {
-    budget.Step();
     if (const auto owner = projected[i]) {
       Require(owner->value < graph.ops.size(), Error::kDefinition);
       if (is_array(*owner)) ends[owner->value] = analysis::OpId{i};
@@ -581,7 +545,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
         projected[ends[id.value]->value] == id;
   };
   for (std::size_t i = graph.ops.size(); i-- > 0;) {
-    budget.Step(); if (!plan.nested[i]) continue;
+    if (!plan.nested[i]) continue;
     EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralNesting, analysis::OpId{static_cast<std::uint32_t>(i)}, plan.nested[i]});
     Require(plan.nested[i]->value < graph.uses.size(), Error::kDefinition);
     const auto* parent = std::get_if<analysis::OpId>(&graph.uses[plan.nested[i]->value].owner);
@@ -591,7 +555,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     Require(value_owners[i] && value_owners[i]->value < i, Error::kDefinition);
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); if (!plan.nested[i]) continue;
+    if (!plan.nested[i]) continue;
     EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralNesting, analysis::OpId{static_cast<std::uint32_t>(i)}, plan.nested[i]});
     const auto& op = graph.ops[i]; const auto use = *plan.nested[i];
     const auto* naming_parent = std::get_if<analysis::OpId>(&graph.uses[use.value].owner);
@@ -609,7 +573,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
   // indirect consumer and catch/phi observation, without walking aliases per
   // nested node or silently treating transport reads as unique ownership.
   for (std::size_t u = 0; u < graph.uses.size(); ++u) {
-    budget.Step(); const auto& read = graph.uses[u];
+    const auto& read = graph.uses[u];
     if (read.life != analysis::ValueLife::kLive) continue;
     const auto* user = std::get_if<analysis::OpId>(&read.owner);
     // Flow independently certified dead closure before this census. Its
@@ -634,7 +598,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
                                           user ? std::optional{*user} : std::nullopt, at, *value});
       throw Error::kObserved;
     }
-    staging->Preserve(*value_owners[i], graph.ops.size(), budget);
+    staging->Preserve(*value_owners[i], graph.ops.size());
   }
   // Observations, operand order and independent effects can each require
   // staging in different initializers. Collect their requests against this
@@ -643,16 +607,16 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
   // ahead of an inlined RHS. Prove its entire operand tree in the existing
   // postorder visit. External operands are available snapshots checked below.
   std::vector<std::uint8_t> inert;
-  if (check_key_order) budget.Size(inert, graph.ops.size());
+  if (check_key_order) inert.resize(graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); if (!plan.nested[i] || Aggregate(graph.ops[i].operation)) continue;
+    if (!plan.nested[i] || Aggregate(graph.ops[i].operation)) continue;
     const auto& op = graph.ops[i];
     if (!inert.empty()) inert[i] = analysis::CanErasePureOp(op);
     const auto shape = DescribeEvaluation(op.operation);
     Require(shape.has_value(), Error::kDefinition);
     std::optional<std::size_t> previous;
     for (std::uint32_t u = 0; u < op.use_count; ++u) {
-      budget.Step(); const analysis::UseId use{op.first_use.value + u};
+      const analysis::UseId use{op.first_use.value + u};
       Require(!CheckEvaluationUse(graph, graph.uses[use.value], *shape, u), Error::kDefinition);
       if (ReferenceReceiver(graph, use, path)) continue;
       const auto operand = path.Resolve(graph.uses[use.value].operand);
@@ -675,7 +639,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
           EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralNesting,
               analysis::OpId{static_cast<std::uint32_t>(i)}, use, *value});
           Require(staging != nullptr, Error::kObserved);
-          staging->Preserve(*value_owners[i], graph.ops.size(), budget);
+          staging->Preserve(*value_owners[i], graph.ops.size());
         }
         first_read[i] = std::min(first_read[i], first_read[result->op.value]);
         previous = finish;
@@ -685,18 +649,17 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
   }
   bool class_heritage = false;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); class_heritage |= plan.nested[i] &&
+    class_heritage |= plan.nested[i] &&
         std::holds_alternative<analysis::ValueClassCreation>(graph.ops[i].operation);
   }
   if (class_heritage) {
-    auto checked = AnalyzeHoleProtocol(graph, budget.Remaining());
+    auto checked = AnalyzeHoleProtocol(graph);
     if (const auto* error = std::get_if<HoleProtocolError>(&checked)) {
       if (*error == HoleProtocolError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == HoleProtocolError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kNameSettingProof;
     }
     const auto& proof = std::get<HoleProtocol>(checked);
-    budget.Admit(proof.allocated_bytes, 1); budget.Step(proof.work);
   }
   std::size_t depth = 0;
   std::optional<analysis::OpId> previous_effect;
@@ -711,10 +674,10 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     // object is staged. Close() propagates requests to its enclosing owners.
     EvaluationInputScope input(failure, {EvaluationInputCheck::kLiteralNesting, site});
     Require(staging != nullptr, Error::kObserved);
-    staging->Preserve(stack[frame], graph.ops.size(), budget);
+    staging->Preserve(stack[frame], graph.ops.size());
   };
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); const auto& op = graph.ops[i];
+    const auto& op = graph.ops[i];
     if (depth && !(path.ComputedNames() && !path.Phased()))
       Require(path.Same(graph.ops[stack[0].value].block, op.block), Error::kFlow);
     const analysis::OpId id{static_cast<std::uint32_t>(i)};
@@ -728,7 +691,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
          !projected_array(*projected[i])) ||
         op.life != analysis::ValueLife::kLive || path.Alias({static_cast<std::uint32_t>(i)}) || path.InitializedGuard({static_cast<std::uint32_t>(i)})) continue;
     if (path.ComputedNames() && !path.Phased() && HasOrderedEffect(op)) {
-      if (depth) Require(previous_effect && path.MustFollow(*previous_effect, id, budget), Error::kFlow);
+      if (depth) Require(previous_effect && path.MustFollow(*previous_effect, id), Error::kFlow);
       previous_effect = id;
     }
     // Every effect folded into native aggregate syntax retains the outer
@@ -788,7 +751,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
                   computed->name_setting == analysis::PropertyNameSetting::kNone &&
                   !inert[result->op.value] && !CoercionPrimitive(graph,
                     path.Resolve(graph.uses[op.first_use.value + 1].operand))) {
-                if (late_computed_keys.empty()) budget.Size(late_computed_keys, graph.ops.size());
+                if (late_computed_keys.empty()) late_computed_keys.resize(graph.ops.size());
                 late_computed_keys[i] = 1;
               }
             }
@@ -800,7 +763,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
       } else if (plan.nested[i]) {
         Require(value_owners[i] == stack[depth - 1], Error::kObserved);
         for (std::uint32_t p = 0; p < op.use_count; ++p) {
-          budget.Step(); const analysis::UseId use{op.first_use.value + p};
+          const analysis::UseId use{op.first_use.value + p};
           if (ReferenceReceiver(graph, use, path)) continue;
           const auto operand = path.Resolve(graph.uses[use.value].operand);
           if (AbsentHeritage(graph, op, operand)) continue;
@@ -825,7 +788,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
           EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralNesting,
               analysis::OpId{static_cast<std::uint32_t>(i)}});
           Require(staging != nullptr, Error::kObserved);
-          staging->Preserve(stack[depth - 1], graph.ops.size(), budget);
+          staging->Preserve(stack[depth - 1], graph.ops.size());
         }
       }
     }
@@ -835,9 +798,8 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     }
   }
   Require(depth == 0, Error::kDefinition);
-  budget.Step(phase_budget.Cost().work);
   if (staging && !staging->allocations.empty()) {
-    staging->Close(value_owners, budget);
+    staging->Close(value_owners);
     throw Error::kObserved;
   }
 }
@@ -851,20 +813,20 @@ void VerifyStagedActivations(const analysis::ValueProgram& graph,
     const analysis::DominatorTree& dom,
     std::span<const std::optional<analysis::OpId>> finals,
     std::span<const std::optional<analysis::OpId>> allocations,
-    std::span<const analysis::WorkBlockId> commits, LiteralBudget& budget,
+    std::span<const analysis::WorkBlockId> commits,
     EvaluationInputSite* failure) {
   const auto n = graph.blocks.size();
   Require(n <= std::numeric_limits<std::uint32_t>::max() - 2, Error::kResourceLimit);
   std::vector<std::uint8_t> color;
   std::vector<std::size_t> stack, next, sources, targets;
-  budget.Size(color, n); budget.Size(stack, n); budget.Size(next, n);
-  budget.Size(sources, n + 2); budget.Size(targets, n + 2);
+  color.resize(n); stack.resize(n); next.resize(n);
+  sources.resize(n + 2); targets.resize(n + 2);
   bool natural_feedback = true;
   for (std::size_t root = 0; root < n; ++root) {
-    budget.Step(); if (color[root] || !dom.nodes[root].begin) continue;
+    if (color[root] || !dom.nodes[root].begin) continue;
     std::size_t depth = 1; stack[0] = root; next[0] = 0; color[root] = 1;
     while (depth) {
-      budget.Step(); const auto b = stack[depth - 1]; const auto& block = graph.blocks[b];
+      const auto b = stack[depth - 1]; const auto& block = graph.blocks[b];
       if (next[depth - 1] == block.edge_count) { color[b] = 2; --depth; continue; }
       const auto target = graph.edges[block.first_edge.value + next[depth - 1]++].target.value;
       if (color[target] == 1) {
@@ -876,7 +838,7 @@ void VerifyStagedActivations(const analysis::ValueProgram& graph,
     }
   }
   for (std::size_t i = 1; i < sources.size(); ++i) {
-    budget.Step(); sources[i] += sources[i - 1]; targets[i] += targets[i - 1];
+    sources[i] += sources[i - 1]; targets[i] += targets[i - 1];
   }
   const auto census = [](const auto& index, const analysis::DominatorNode& node) {
     return index[node.end - 1] - index[node.begin - 1];
@@ -888,14 +850,12 @@ void VerifyStagedActivations(const analysis::ValueProgram& graph,
       // and the nearest dominating feedback target, stored as a preorder stamp.
       std::size_t reached = 0;
       for (std::size_t i = 0; i < n; ++i) {
-        budget.Step();
         if (const auto stamp = dom.nodes[i].begin) {
           next[stamp - 1] = i;
           ++reached;
         }
       }
       for (std::size_t i = 0; i < reached; ++i) {
-        budget.Step();
         const auto id = next[i];
         const auto& node = dom.nodes[id];
         if (targets[node.begin] != targets[node.begin - 1]) stack[id] = node.begin;
@@ -914,9 +874,8 @@ void VerifyStagedActivations(const analysis::ValueProgram& graph,
     if (reentry_sources.empty()) {
       // All natural feedback sources to a header are in one dominator subtree
       // exactly when both extremes of their preorder stamps are in it.
-      budget.Size(reentry_sources, n);
+      reentry_sources.resize(n);
       for (const auto& edge : graph.edges) {
-        budget.Step();
         if (!dom.Dominates({edge.target.value}, {edge.source.value})) continue;
         const auto stamp = dom.nodes[edge.source.value].begin;
         auto& range = reentry_sources[edge.target.value];
@@ -928,7 +887,7 @@ void VerifyStagedActivations(const analysis::ValueProgram& graph,
     return range.last && commit.begin <= range.first && range.last < commit.end;
   };
   for (std::size_t v = 0; v < finals.size(); ++v) {
-    budget.Step(); if (!finals[v]) continue;
+    if (!finals[v]) continue;
     EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralStagedAcyclic, allocations[v]});
     const auto a = graph.ops[allocations[v]->value].block;
     const auto f = commits[finals[v]->value];
@@ -962,20 +921,19 @@ bool IsPrivateLiteralUse(const analysis::ValueProgram& graph, std::size_t use,
 // Staged writes retain their CFG sites. The historical DAG proof is unchanged;
 // cyclic methods additionally prove activation-local coverage before use checks.
 void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
-    Guards owners, Guards projected, LiteralBudget& budget, const LiteralPath& path, EvaluationInputSite* failure) {
+    Guards owners, Guards projected, const LiteralPath& path, EvaluationInputSite* failure) {
   if (plan.staged.empty()) return;
   std::vector<std::size_t> incoming, order, rank;
-  budget.Size(incoming, graph.blocks.size()); budget.Size(order, graph.blocks.size()); budget.Size(rank, graph.blocks.size());
+  incoming.resize(graph.blocks.size()); order.resize(graph.blocks.size()); rank.resize(graph.blocks.size());
   for (const auto& edge : graph.edges) {
-    budget.Step();
     ++incoming[edge.target.value];
   }
   std::size_t count = 0;
-  for (std::size_t b = 0; b < incoming.size(); ++b) { budget.Step(); if (!incoming[b]) order[count++] = b; }
+  for (std::size_t b = 0; b < incoming.size(); ++b) { if (!incoming[b]) order[count++] = b; }
   for (std::size_t i = 0; i < count; ++i) {
-    budget.Step(); const auto b = order[i]; rank[b] = i;
+    const auto b = order[i]; rank[b] = i;
     for (std::uint32_t e = 0; e < graph.blocks[b].edge_count; ++e) {
-      budget.Step(); const auto target = graph.edges[graph.blocks[b].first_edge.value + e].target.value;
+      const auto target = graph.edges[graph.blocks[b].first_edge.value + e].target.value;
       if (!--incoming[target]) order[count++] = target;
     }
   }
@@ -984,15 +942,15 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
   const auto& dom = path.Dominators();
   std::vector<analysis::WorkBlockId> commits;
   if (cyclic) {
-    budget.Size(commits, graph.ops.size());
+    commits.resize(graph.ops.size());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); const auto& op = graph.ops[i]; commits[i] = op.block;
+      const auto& op = graph.ops[i]; commits[i] = op.block;
       if (!path.Phased()) continue;
       const auto& before = graph.blocks[op.block.value];
       if (graph.phases[op.block.value].phase != analysis::ExceptionPhase::kBefore) continue;
       std::optional<analysis::WorkBlockId> commit;
       for (std::uint32_t e = 0; e < before.edge_count; ++e) {
-        budget.Step(); const auto& edge = graph.edges[before.first_edge.value + e];
+        const auto& edge = graph.edges[before.first_edge.value + e];
         if (edge.kind == analysis::FlowEdgeKind::kException) continue;
         const auto& phase = graph.phases[edge.target.value];
         Require(!commit && phase.phase == analysis::ExceptionPhase::kCommit &&
@@ -1008,9 +966,9 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
         (first.block != second.block || first.order < second.order);
   };
   std::vector<std::optional<analysis::OpId>> finals, allocations;
-  budget.Size(finals, graph.values.size()); budget.Size(allocations, graph.values.size());
+  finals.resize(graph.values.size()); allocations.resize(graph.values.size());
   for (const auto& object : plan.objects) {
-    budget.Step(); if (object.form != LiteralForm::kStatements) continue;
+    if (object.form != LiteralForm::kStatements) continue;
     EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralStagedStorage, object.allocation});
     const auto& allocation = graph.ops[object.allocation.value];
     const auto* buffer = std::get_if<analysis::ValueObjectAllocation>(&allocation.operation);
@@ -1021,7 +979,7 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
             Error::kDefinition);
     auto last = object.allocation;
     for (std::uint32_t i = 0; i < object.count; ++i) {
-      budget.Step(); const auto id = plan.definitions[object.first + i]; const auto& op = graph.ops[id.value];
+      const auto id = plan.definitions[object.first + i]; const auto& op = graph.ops[id.value];
       const auto* indexed = std::get_if<analysis::ValueIndexedWrite>(&op.operation);
       Require(
           object.indexed_first
@@ -1042,11 +1000,11 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     finals[allocation.result->value] = last;
     allocations[allocation.result->value] = object.allocation;
   }
-  if (cyclic) VerifyStagedActivations(graph, dom, finals, allocations, commits, budget, failure);
+  if (cyclic) VerifyStagedActivations(graph, dom, finals, allocations, commits, failure);
   // Resolve each occurrence once. Copy aliases in phased IR must not hide an
   // early escape; conversely, a pure register copy is not an observation.
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-    budget.Step(); const auto& use = graph.uses[i];
+    const auto& use = graph.uses[i];
     if (use.life != analysis::ValueLife::kLive) continue;
     const auto operand = path.Resolve(use.operand);
     const auto* value = std::get_if<analysis::ValueId>(&operand);
@@ -1073,7 +1031,7 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
       const auto& before = graph.blocks[final.block.value];
       std::optional<analysis::WorkBlockId> commit;
       for (std::uint32_t e = 0; e < before.edge_count; ++e) {
-        budget.Step(); const auto& edge = graph.edges[before.first_edge.value + e];
+        const auto& edge = graph.edges[before.first_edge.value + e];
         if (edge.kind == analysis::FlowEdgeKind::kException) continue;
         const auto& phase = graph.phases[edge.target.value];
         Require(!commit && phase.phase == analysis::ExceptionPhase::kCommit &&
@@ -1092,26 +1050,23 @@ bool RequiresNativeDefinition(const analysis::ValueOperation& operation) {
       IsComputedDataDefinition(operation);
 }
 std::variant<std::uint64_t, LiteralError> VerifyLiterals(
-    const analysis::ValueProgram& graph, const LiteralPlan& plan, const EvaluationPlan* evaluation,
-    analysis::SemanticBudget allowance, Guards guards, Guards projected,
+    const analysis::ValueProgram& graph, const LiteralPlan& plan, const EvaluationPlan* evaluation, Guards guards, Guards projected,
     std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure,
     SourceContract contract, LiteralStaging* staging = nullptr,
     std::vector<std::uint8_t>* built_keys = nullptr, const LiteralPath* checked_path = nullptr) {
-  LiteralBudget budget(allowance);
   try {
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
     Require(guards.empty() || guards.size() == graph.ops.size(), Error::kDefinition);
     Require(projected.empty() || projected.size() == graph.ops.size(), Error::kDefinition);
     for (std::size_t i = 0; i < guards.size(); ++i) {
-      budget.Step();
       if (guards[i]) Require(guards[i]->value < graph.ops.size() &&
           guards[guards[i]->value] == analysis::OpId{static_cast<std::uint32_t>(i)}, Error::kDefinition);
     }
     std::optional<analysis::DominatorTree> dominators;
     std::optional<LiteralPath> owned_path;
     if (!checked_path) {
-      dominators.emplace(Flow(graph, budget, evaluation, cells));
-      owned_path.emplace(graph, evaluation, budget, *dominators, cells);
+      dominators.emplace(Flow(graph, evaluation, cells));
+      owned_path.emplace(graph, evaluation, *dominators, cells);
       checked_path = &*owned_path;
     }
     const auto& path = *checked_path;
@@ -1120,21 +1075,18 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     Require(plan.repeated_immediates.empty() ||
         (plan.repeated_immediates.size() == graph.ops.size() && plan.nested.size() == graph.ops.size()), Error::kCoverage);
     for (std::size_t i = 0; i < plan.repeated_immediates.size(); ++i) {
-      budget.Step();
       if (plan.repeated_immediates[i])
         Require(!plan.nested[i] && ImmediateCopyOperand(graph, {static_cast<std::uint32_t>(i)}).has_value(), Error::kDefinition);
     }
     Require(plan.staged.empty() || plan.staged.size() == graph.ops.size(), Error::kCoverage);
     std::vector<std::optional<analysis::OpId>> owners;
     std::vector<std::uint8_t> allocations;
-    budget.Admit(1, sizeof(owners) + sizeof(allocations));
-    budget.Size(owners, graph.ops.size()); budget.Size(allocations, graph.ops.size());
+    owners.resize(graph.ops.size()); allocations.resize(graph.ops.size());
     std::size_t next = 0, indexed_next = 0;
     bool check_key_order = false;
     std::vector<std::uint8_t> late_computed_keys;
     std::optional<analysis::OpId> previous_allocation;
     for (const auto& object : plan.objects) {
-      budget.Step();
       Require(object.allocation.value < graph.ops.size() && !allocations[object.allocation.value] &&
           (!previous_allocation || *previous_allocation < object.allocation) &&
           object.first == next && object.count != 0 && object.count <= plan.definitions.size() - next,
@@ -1157,7 +1109,6 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
         ArrayCursor cursor{};
         cursor.offset = BufferPrefix(plan.buffers, object.allocation, graph);
         for (std::uint32_t p = 0; p < object.count; ++p) {
-          budget.Step();
           const auto id = plan.definitions[object.first + p];
           EvaluationInputScope site(failure,
                                     {EvaluationInputCheck::kLiteralOrder, id});
@@ -1179,7 +1130,6 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
       bool requires_native = indexed_staged;
       std::optional<std::uint32_t> previous_index;
       for (std::uint32_t i = 0; i < object.count; ++i) {
-        budget.Step();
         const auto id = plan.definitions[next++];
         Require(Allocation(graph, id, path, object.form == LiteralForm::kExpression, failure) == object.allocation && !owners[id.value], Error::kCoverage);
         Require(IsStagedLiteral(&plan, id) == (object.form == LiteralForm::kStatements), Error::kCoverage);
@@ -1202,7 +1152,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
             Require(IsComputedDataDefinition(op.operation), Error::kNameSettingProof);
             const auto key = path.Resolve(graph.uses[op.first_use.value + 1].operand);
             if (!CoercionPrimitive(graph, key)) {
-              if (late_computed_keys.empty()) budget.Size(late_computed_keys, graph.ops.size());
+              if (late_computed_keys.empty()) late_computed_keys.resize(graph.ops.size());
               late_computed_keys[id.value] = 1;
             }
           }
@@ -1264,29 +1214,27 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
                 indexed_next == plan.indexed_commits.size(),
             Error::kCoverage);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step();
       const bool own = (projected.empty() || !projected[i] || IsProjectedComputedObjectMethod(graph, projected, i)) &&
           graph.ops[i].life == analysis::ValueLife::kLive && !path.ReceiverField(graph.ops[i]) &&
           IsLiteralDefinition(graph.ops[i].operation);
       Require(owners[i].has_value() == own && (!IsStagedLiteral(&plan, {static_cast<std::uint32_t>(i)}) || own), Error::kCoverage);
     }
-    VerifyStaged(graph, plan, owners, projected, budget, path, failure);
-    const auto initialized_receivers = InitializedReceiverChecks(graph, receiver_guards, budget, evaluation);
-    VerifyNesting(graph, plan, owners, budget, guards, projected, path, evaluation,
+    VerifyStaged(graph, plan, owners, projected, path, failure);
+    const auto initialized_receivers = InitializedReceiverChecks(graph, receiver_guards, evaluation);
+    VerifyNesting(graph, plan, owners, guards, projected, path, evaluation,
         initialized_receivers, failure, contract, staging, check_key_order, late_computed_keys);
     if (!built_keys) {
-      budget.Step(late_computed_keys.size());
       Require(late_computed_keys == plan.late_computed_keys, Error::kDefinition);
     }
     {
       std::vector<std::optional<std::size_t>> objects;
-      budget.Size(objects, graph.values.size());
+      objects.resize(graph.values.size());
       for (std::size_t i = 0; i < plan.objects.size(); ++i) {
-        budget.Step(); objects[graph.ops[plan.objects[i].allocation.value].result->value] = i;
+        objects[graph.ops[plan.objects[i].allocation.value].result->value] = i;
       }
       // One census over canonical uses, not one graph/alias walk per field.
       for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-        budget.Step(); const auto& use = graph.uses[i];
+        const auto& use = graph.uses[i];
         if (use.life != analysis::ValueLife::kLive) continue;
         const auto operand = path.Resolve(use.operand);
         const auto* value = std::get_if<analysis::ValueId>(&operand);
@@ -1303,7 +1251,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
         Require(path.After(graph.ops[last.value], use), Error::kObserved);
       }
       if (built_keys) *built_keys = std::move(late_computed_keys);
-      return budget.Work();
+      return std::uint64_t{};
     }
   } catch (Error error) {
     return error;
@@ -1315,40 +1263,36 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
 }
 
 std::variant<LiteralPlan, LiteralError> BuildLiterals(
-    const analysis::ValueProgram& graph, const EvaluationPlan* evaluation, const LiteralPath& path,
-    analysis::SemanticBudget allowance, Guards guards, Guards projected,
+    const analysis::ValueProgram& graph, const EvaluationPlan* evaluation, const LiteralPath& path, Guards guards, Guards projected,
     std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure, SourceContract contract,
     std::span<const std::optional<std::uint32_t>> buffers, LiteralStaging* staging = nullptr,
     std::span<const std::uint8_t> staged_literals = {}) {
   try {
-    LiteralBudget budget(allowance);
     LiteralPlan staged_buffers;
     if (!buffers.empty()) {
       Require(buffers.size() == graph.ops.size(), Error::kDefinition);
-      budget.Size(staged_buffers.buffers, buffers.size());
+      staged_buffers.buffers.resize(buffers.size());
       std::copy(buffers.begin(), buffers.end(), staged_buffers.buffers.begin());
     }
     Require(guards.empty() || guards.size() == graph.ops.size(), Error::kDefinition);
     Require(projected.empty() || projected.size() == graph.ops.size(), Error::kDefinition);
     for (std::size_t i = 0; i < guards.size(); ++i) {
-      budget.Step();
       if (guards[i]) Require(guards[i]->value < graph.ops.size() &&
           guards[guards[i]->value] == analysis::OpId{static_cast<std::uint32_t>(i)}, Error::kDefinition);
     }
     Require(graph.ops.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
     std::size_t count = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       count += (projected.empty() || !projected[i] || IsProjectedComputedObjectMethod(graph, projected, i)) &&
           op.life == analysis::ValueLife::kLive && !path.ReceiverField(op) && IsLiteralDefinition(op.operation);
     }
     std::vector<FieldOwner> fields;
     LiteralPlan plan{graph.revision, graph.cfg_revision};
     plan.buffers = std::move(staged_buffers.buffers);
-    budget.Admit(1, sizeof(fields) + sizeof(plan)); budget.Size(fields, count);
+    fields.resize(count);
     std::size_t next = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step();
       const auto& op = graph.ops[i];
       if ((!projected.empty() && projected[i] && !IsProjectedComputedObjectMethod(graph, projected, i)) ||
           op.life != analysis::ValueLife::kLive || path.ReceiverField(op) || !IsLiteralDefinition(op.operation)) continue;
@@ -1356,17 +1300,15 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
       fields[next++] = {Allocation(graph, id, path, false, failure), id};
     }
     std::sort(fields.begin(), fields.end(), [&](const auto& a, const auto& b) {
-      budget.Step();
       return a.allocation != b.allocation ? a.allocation < b.allocation : path.Position(a.definition) < path.Position(b.definition);
     });
     std::size_t objects = 0;
     for (std::size_t i = 0; i < count; ++i) {
-      budget.Step(); objects += i == 0 || fields[i].allocation != fields[i - 1].allocation;
+      objects += i == 0 || fields[i].allocation != fields[i - 1].allocation;
     }
-    budget.Size(plan.objects, objects); budget.Size(plan.definitions, count);
+    plan.objects.resize(objects); plan.definitions.resize(count);
     next = 0;
     for (std::size_t i = 0; i < count; ++i) {
-      budget.Step();
       if (i == 0 || fields[i].allocation != fields[i - 1].allocation)
         plan.objects[next++] = {fields[i].allocation, static_cast<std::uint32_t>(i), 0};
       ++plan.objects[next - 1].count;
@@ -1374,15 +1316,14 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
     }
     for (auto& object : plan.objects) {
       for (std::uint32_t p = 0; p < object.count; ++p) {
-        budget.Step(); const auto id = plan.definitions[object.first + p];
+        const auto id = plan.definitions[object.first + p];
         if (!path.NativeBefore(object.allocation, graph.ops[id.value])) object.form = LiteralForm::kStatements;
       }
       if (!staged_literals.empty() && staged_literals[object.allocation.value])
         object.form = LiteralForm::kStatements;
       if (object.form == LiteralForm::kStatements) {
-        if (plan.staged.empty()) budget.Size(plan.staged, graph.ops.size());
+        if (plan.staged.empty()) plan.staged.resize(graph.ops.size());
         for (std::uint32_t p = 0; p < object.count; ++p) {
-          budget.Step();
           const auto id = plan.definitions[object.first + p];
           plan.staged[id.value] = 1;
           object.requires_native = object.requires_native || RequiresNativeDefinition(graph.ops[id.value].operation);
@@ -1391,7 +1332,6 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
     }
     std::size_t indexed_count = 0;
     for (auto& object : plan.objects) {
-      budget.Step();
       if (object.form != LiteralForm::kStatements ||
           !std::holds_alternative<analysis::ValueArrayAllocation>(
               graph.ops[object.allocation.value].operation))
@@ -1403,14 +1343,12 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
       object.requires_native = true;
       indexed_count += object.count;
     }
-    budget.Size(plan.indexed_commits, indexed_count);
+    plan.indexed_commits.resize(indexed_count);
     for (const auto& object : plan.objects) {
-      budget.Step();
       if (!object.indexed_first) continue;
       ArrayCursor cursor{};
       cursor.offset = BufferPrefix(plan.buffers, object.allocation, graph);
       for (std::uint32_t p = 0; p < object.count; ++p) {
-        budget.Step();
         const auto id = plan.definitions[object.first + p];
         EvaluationInputScope site(failure,
                                   {EvaluationInputCheck::kLiteralOrder, id});
@@ -1425,7 +1363,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
     std::vector<std::optional<analysis::OpId>> allocation;
     {
       for (const auto& object : plan.objects) for (std::uint32_t p = 0; p < object.count; ++p) {
-        budget.Step(); if (object.form == LiteralForm::kStatements) continue;
+        if (object.form == LiteralForm::kStatements) continue;
         const auto& definition = graph.ops[plan.definitions[object.first + p].value];
         for (std::uint32_t ordinal = 1; ordinal < definition.use_count; ++ordinal) {
         const analysis::UseId rhs{definition.first_use.value + ordinal};
@@ -1436,21 +1374,20 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
             NamesValue(definition))) ||
             !path.Before(graph.ops[object.allocation.value], graph.ops[result->op.value])) continue;
         if (plan.nested.empty()) {
-          budget.Size(plan.nested, graph.ops.size());
-          budget.Size(allocation, graph.ops.size());
+          plan.nested.resize(graph.ops.size());
+          allocation.resize(graph.ops.size());
           for (const auto& field : fields) {
-            budget.Step();
             allocation[field.definition.value] = field.allocation;
           }
         }
-        NestUse(graph, plan, result->op, rhs, budget, allocation, staging);
+        NestUse(graph, plan, result->op, rhs, allocation, staging);
       }}
     }
     if (!plan.nested.empty()) {
       // Consumers follow their inputs in SSA order. A reverse scan visits each
       // late read tree once and identifies the initializer owning each use.
       for (std::size_t i = graph.ops.size(); i-- > 0;) {
-        budget.Step(); if (!plan.nested[i]) continue;
+        if (!plan.nested[i]) continue;
         EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralNesting, analysis::OpId{static_cast<std::uint32_t>(i)}, plan.nested[i]});
         const auto parent = std::get<analysis::OpId>(graph.uses[plan.nested[i]->value].owner);
         Require(parent.value > i && allocation[parent.value] &&
@@ -1459,7 +1396,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
         if (Aggregate(graph.ops[i].operation)) continue;
         const auto& op = graph.ops[i];
         for (std::uint32_t p = 0; p < op.use_count; ++p) {
-          budget.Step(); const analysis::UseId use{op.first_use.value + p};
+          const analysis::UseId use{op.first_use.value + p};
           if (ReferenceReceiver(graph, use, path)) continue;
           const auto operand = path.Resolve(graph.uses[use.value].operand);
           if (AbsentHeritage(graph, op, operand)) continue;
@@ -1474,16 +1411,15 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
             // part of this initializer. Preserve both original evaluation
             // sites and let staged storage prove the allocation stays private.
             Require(staging && graph.values[value->value].domain.IsLanguage(), Error::kLateValue);
-            staging->Preserve(*allocation[i], graph.ops.size(), budget);
+            staging->Preserve(*allocation[i], graph.ops.size());
             continue;
           }
-          NestUse(graph, plan, result->op, use, budget, allocation, staging);
+          NestUse(graph, plan, result->op, use, allocation, staging);
         }
       }
       // A live use outside the literal also competes with unique nesting.
       // Normalize aliases once per occurrence, including phi and catch uses.
       for (std::uint32_t u = 0; u < graph.uses.size(); ++u) {
-        budget.Step();
         const auto& read = graph.uses[u];
         if (read.life != analysis::ValueLife::kLive) continue;
         const auto* user = std::get_if<analysis::OpId>(&read.owner);
@@ -1496,28 +1432,18 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
         if (user && ((!projected.empty() && projected[user->value] && plan.nested[projected[user->value]->value]) ||
                      (plan.nested[user->value] && ReferenceReceiver(graph, {u}, path)) ||
                      path.GuardPeer(guards, result->op) == *user)) continue;
-        if (ImmediateCopyOperand(graph, result->op)) RepeatImmediate(plan, result->op, budget);
+        if (ImmediateCopyOperand(graph, result->op)) RepeatImmediate(plan, result->op);
       }
     }
     if (staging && !staging->allocations.empty()) {
-      staging->Close(allocation, budget);
+      staging->Close(allocation);
       return Error::kObserved;
     }
-    const auto verified = VerifyLiterals(graph, plan, evaluation, budget.Remaining(), guards, projected,
+    const auto verified = VerifyLiterals(graph, plan, evaluation, guards, projected,
         receiver_guards, cells, failure, contract, staging, &plan.late_computed_keys, &path);
     if (const auto* error = std::get_if<Error>(&verified)) {
-      if (staging && !staging->allocations.empty()) staging->work += budget.Work();
       return *error;
     }
-    budget.Step(std::get<std::uint64_t>(verified));
-    plan.allocated_bytes =
-        sizeof(plan) + plan.objects.capacity() * sizeof(ObjectInit) +
-        plan.definitions.capacity() * sizeof(analysis::OpId) +
-        plan.indexed_commits.capacity() * sizeof(ArrayInitializationStep) +
-        plan.nested.capacity() * sizeof(std::optional<analysis::UseId>) +
-        plan.staged.capacity() + plan.repeated_immediates.capacity() + plan.late_computed_keys.capacity() +
-        plan.buffers.capacity() * sizeof(std::optional<std::uint32_t>);
-    plan.work = budget.Work();
     return plan;
   } catch (Error error) { return error;
   } catch (EvaluationError error) {
@@ -1528,8 +1454,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
 }
 
 std::variant<LiteralPlan, LiteralError> BuildWithStaging(
-    const analysis::ValueProgram& graph, const EvaluationPlan* evaluation,
-    analysis::SemanticBudget budget, Guards guards, Guards projected,
+    const analysis::ValueProgram& graph, const EvaluationPlan* evaluation, Guards guards, Guards projected,
     std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells,
     EvaluationInputSite* failure, SourceContract contract,
     std::span<const std::optional<std::uint32_t>> buffers) {
@@ -1537,25 +1462,17 @@ std::variant<LiteralPlan, LiteralError> BuildWithStaging(
     // Both forms change only the source plan. The immutable value graph,
     // checked aliases, dominance and effect order are the same through this
     // build and verification. A standalone verifier still checks its inputs.
-    LiteralBudget inputs(budget);
-    const auto dominators = Flow(graph, inputs, evaluation, cells);
-    const LiteralPath path(graph, evaluation, inputs, dominators, cells);
-    budget = inputs.Remaining();
+    const auto dominators = Flow(graph, evaluation, cells);
+    const LiteralPath path(graph, evaluation, dominators, cells);
     LiteralStaging staging;
-    auto result = BuildLiterals(graph, evaluation, path, budget, guards, projected,
+    auto result = BuildLiterals(graph, evaluation, path, guards, projected,
         receiver_guards, cells, failure, contract, buffers, &staging);
     const auto* error = std::get_if<LiteralError>(&result);
     if (error && *error == LiteralError::kObserved && !staging.allocations.empty()) {
-      const auto occupied = staging.allocations.capacity() * sizeof(std::uint8_t);
-      Require(occupied <= budget.bytes, Error::kResourceLimit);
-      Require(staging.work <= budget.work, Error::kWorkLimit);
-      budget.bytes -= occupied;
-      budget.work -= staging.work;
       if (failure) *failure = {};
-      result = BuildLiterals(graph, evaluation, path, budget, guards, projected,
+      result = BuildLiterals(graph, evaluation, path, guards, projected,
           receiver_guards, cells, failure, contract, buffers, nullptr, staging.allocations);
     }
-    if (auto* plan = std::get_if<LiteralPlan>(&result)) plan->work += inputs.Work() + staging.work;
     return result;
   } catch (Error error) { return error; }
   catch (const std::bad_alloc&) { return Error::kResourceLimit; }
@@ -1593,30 +1510,29 @@ std::optional<analysis::ValueOperand> RepeatedLiteralOperand(
 }
 
 std::variant<LiteralPlan, LiteralError> BuildLiteralPlan(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget, Guards guards, Guards projected,
+    const analysis::ValueProgram& graph, Guards guards, Guards projected,
     std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure, SourceContract contract,
     std::span<const std::optional<std::uint32_t>> buffers) {
   if (failure) *failure = {};
-  return BuildWithStaging(graph, nullptr, budget, guards, projected,
+  return BuildWithStaging(graph, nullptr, guards, projected,
                          receiver_guards, cells, failure, contract, buffers);
 }
 std::variant<std::uint64_t, LiteralError> VerifyLiteralPlan(
-    const analysis::ValueProgram& graph, const LiteralPlan& plan, analysis::SemanticBudget budget, Guards guards, Guards projected,
+    const analysis::ValueProgram& graph, const LiteralPlan& plan, Guards guards, Guards projected,
     std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure, SourceContract contract) {
   if (failure) *failure = {};
-  return VerifyLiterals(graph, plan, nullptr, budget, guards, projected, receiver_guards, cells, failure, contract);
+  return VerifyLiterals(graph, plan, nullptr, guards, projected, receiver_guards, cells, failure, contract);
 }
 std::variant<LiteralPlan, LiteralError> BuildPhasedLiteralPlan(
-    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, analysis::SemanticBudget budget,
+    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     Guards guards, Guards projected, EvaluationInputSite* failure, std::span<const std::optional<std::uint32_t>> buffers) {
   if (failure) *failure = {};
-  return BuildWithStaging(graph, &evaluation, budget, guards, projected, {},
+  return BuildWithStaging(graph, &evaluation, guards, projected, {},
                          nullptr, failure, evaluation.call_spread_contract, buffers);
 }
 std::variant<std::uint64_t, LiteralError> VerifyPhasedLiteralPlan(
-    const analysis::ValueProgram& graph, const LiteralPlan& plan, const EvaluationPlan& evaluation,
-    analysis::SemanticBudget budget, Guards guards, Guards projected, EvaluationInputSite* failure) {
+    const analysis::ValueProgram& graph, const LiteralPlan& plan, const EvaluationPlan& evaluation, Guards guards, Guards projected, EvaluationInputSite* failure) {
   if (failure) *failure = {};
-  return VerifyLiterals(graph, plan, &evaluation, budget, guards, projected, {}, nullptr, failure, evaluation.call_spread_contract);
+  return VerifyLiterals(graph, plan, &evaluation, guards, projected, {}, nullptr, failure, evaluation.call_spread_contract);
 }
 }  // namespace abcd::source

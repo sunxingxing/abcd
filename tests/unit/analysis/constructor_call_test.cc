@@ -65,11 +65,11 @@ int main() {
     code.push_back(0x64);
     const auto body = Body(code);
     const auto graph = std::get<NormalFlow>(BuildNormalFlow(body));
-    IdfQuota work{UINT64_MAX};
+
     const auto ssa = std::get<RegisterSsa>(
-        RegisterSsa::Build(body, graph, names.size(), work));
+        RegisterSsa::Build(body, graph, names.size()));
     const auto values = std::get<RegisterValueFlow>(
-        RegisterValueFlow::Build(body, ssa, names.size(), {}, work));
+        RegisterValueFlow::Build(body, ssa, names.size(), {}));
     Check(values.At(*ssa.Write({0})) == ValueKinds::Language());
     auto malformed = decoded;
     malformed.operand_count = 0;

@@ -15,20 +15,11 @@ void Require(bool condition, Error error) { if (!condition) throw error; }
 }  // namespace
 std::variant<CaptureAliases, CaptureTreeError> BindCaptureAliases(
     const CaptureCells& cells, CaptureTree parent, FunctionOwnerId child,
-    NameId first_name, analysis::SemanticBudget budget, const ClassCaptureAnchor* class_anchor) {
+    NameId first_name, const ClassCaptureAnchor* class_anchor) {
   try {
-    auto bytes = budget.bytes;
-    auto work = budget.work;
-    const auto step = [&](std::uint64_t count = 1) {
-      Require(count <= work, Error::kWorkLimit); work -= count;
-    };
-    const auto admit = [&](std::size_t count, std::size_t width) {
-      Require(count <= bytes / width, Error::kResourceLimit); bytes -= count * width;
-    };
     const auto reserve = [&]<class T>(std::vector<T>& values, std::size_t count) {
-      admit(count, sizeof(T)); values.reserve(count); admit(values.capacity() - count, sizeof(T));
+      values.reserve(count);
     };
-    step();
     const auto& tree = parent.tree;
     const auto& flow = parent.flow;
     Require(tree.owner != child && tree.identity == cells.identity && tree.method == cells.parent, Error::kOwner);
@@ -36,25 +27,22 @@ std::variant<CaptureAliases, CaptureTreeError> BindCaptureAliases(
         flow.value_revision == cells.parent_revision && flow.cfg_revision == cells.parent_cfg, Error::kRevision);
     CaptureRange range{};
     if (class_anchor) {
-      const auto checked = VerifyClassCaptureAnchor(cells, parent, *class_anchor, {bytes, work});
+      const auto checked = VerifyClassCaptureAnchor(cells, parent, *class_anchor);
       if (const auto* error = std::get_if<Error>(&checked)) throw *error;
-      step(std::get<std::uint64_t>(checked));
     } else {
       std::uint64_t examined = 0;
       const auto expression = FunctionCreationExpression(parent, cells.creation, &examined);
-      step(examined); Require(expression.has_value(), Error::kCreation); examined = 0;
+      Require(expression.has_value(), Error::kCreation); examined = 0;
       const auto* creation = CreationFunctionExpr(tree, *expression, child, &examined);
-      step(examined); Require(creation != nullptr, Error::kCreation);
+      Require(creation != nullptr, Error::kCreation);
       range = creation->captures;
       Require(range.first <= tree.closure_captures.size() && range.count <= tree.closure_captures.size() - range.first &&
           range.count == cells.targets.size(), Error::kCoverage);
     }
     Require(cells.targets.size() <= std::numeric_limits<std::uint32_t>::max() - first_name.value, Error::kResourceLimit);
     CaptureAliases result;
-    admit(1, sizeof(result));
     reserve(result.aliases, cells.targets.size()); reserve(result.names, cells.targets.size());
     for (std::size_t i = 0; i < cells.targets.size(); ++i) {
-      step();
       const auto& binding = cells.targets[i];
       Require(i == 0 || cells.targets[i - 1].child < binding.child, Error::kCoverage);
       const auto* target = std::get_if<ParentCell>(&binding.target);
@@ -73,14 +61,11 @@ std::variant<CaptureAliases, CaptureTreeError> BindCaptureAliases(
       } else Require(source.kind == BindingKind::kLocal || source.kind == BindingKind::kCapture, Error::kCell);
       Require(source.name.value < tree.names.size(), Error::kName);
       const auto& name = tree.names[source.name.value];
-      step(name.size()); admit(name.size(), sizeof(char16_t)); admit(1, sizeof(char16_t));
+
       auto& copied = result.names.emplace_back(name);
-      admit(copied.capacity() - name.size(), sizeof(char16_t));
       result.aliases.push_back({binding.child, {tree.owner, symbol},
           {first_name.value + static_cast<std::uint32_t>(i)}, source.evidence});
     }
-    result.allocated_bytes = budget.bytes - bytes;
-    result.work = budget.work - work;
     return result;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

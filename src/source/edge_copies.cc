@@ -18,22 +18,19 @@ struct CopyDependency {
 };
 }  // namespace
 std::variant<EdgeCopies, CopyError> BuildEdgeCopies(
-    std::span<const ParallelCopy> copies, analysis::SemanticBudget allowance) {
+    std::span<const ParallelCopy> copies) {
   try {
-    CopyBudget budget(allowance);
-    CopyIndex index(copies, budget);
+    CopyIndex index(copies);
     std::vector<CopyDependency> dependencies;
     std::vector<std::uint32_t> ready;
-    budget.Array(dependencies, copies.size());
-    budget.Reserve(ready, copies.size());
+    dependencies.resize(copies.size());
+    ready.reserve(copies.size());
     EdgeCopies result;
-    budget.Admit(1, sizeof(result));
     constexpr std::size_t kMaximumStepsPerCopy = 2; // One write plus at most one cycle save.
     RequireCopy(copies.size() <= std::numeric_limits<std::size_t>::max() / kMaximumStepsPerCopy, CopyError::kResourceLimit);
-    budget.Reserve(result.steps, copies.size() * kMaximumStepsPerCopy);
+    result.steps.reserve(copies.size() * kMaximumStepsPerCopy);
     std::size_t pending = 0;
     for (std::size_t i = 0; i < copies.size(); ++i) {
-      budget.Step();
       auto& row = dependencies[i];
       const auto* value = std::get_if<analysis::ValueId>(&copies[i].source);
       if (value && *value == copies[i].destination) { row.pending = false; continue; }
@@ -47,23 +44,20 @@ std::variant<EdgeCopies, CopyError> BuildEdgeCopies(
       ++source.users;
     }
     for (std::size_t i = 0; i < copies.size(); ++i) {
-      budget.Step();
       if (dependencies[i].pending && dependencies[i].users == 0) ready.push_back(static_cast<std::uint32_t>(i));
     }
     std::size_t cursor = 0, cycle = 0;
     while (pending != 0) {
-      budget.Step();
       if (cursor == ready.size()) {
         // All remaining components contain cycles. The monotonically advancing
         // cursor avoids rescanning finished components once per cycle.
-        while (cycle < copies.size() && !dependencies[cycle].pending) { budget.Step(); ++cycle; }
+        while (cycle < copies.size() && !dependencies[cycle].pending) { ++cycle; }
         RequireCopy(cycle < copies.size(), CopyError::kValue);
         auto& saved = dependencies[cycle];
         const CopyTempId temporary{result.temporaries++};
         result.steps.push_back({temporary, analysis::ValueOperand{copies[cycle].destination}});
         auto user = saved.first_user;
         while (user) {
-          budget.Step();
           auto& row = dependencies[*user];
           if (row.pending) { row.saved = temporary; row.source.reset(); }
           user = row.next_user;
@@ -85,11 +79,8 @@ std::variant<EdgeCopies, CopyError> BuildEdgeCopies(
         if (source.pending && source.users == 0) ready.push_back(*row.source);
       }
     }
-    const auto checked = VerifyEdgeCopies(copies, result, budget.Remaining());
+    const auto checked = VerifyEdgeCopies(copies, result);
     if (const auto* error = std::get_if<CopyError>(&checked)) return *error;
-    budget.Step(std::get<std::uint64_t>(checked));
-    result.allocated_bytes = sizeof(result) + result.steps.capacity() * sizeof(CopyStep);
-    result.work = budget.Work();
     return result;
   } catch (CopyError error) { return error;
   } catch (const std::bad_alloc&) { return CopyError::kResourceLimit;

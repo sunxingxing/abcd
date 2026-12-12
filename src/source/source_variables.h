@@ -39,6 +39,6 @@ struct SourceVariables {
 // coordinator supplies the retained original input to the same revision-owned
 // facts. Absence preserves the conservative language-only adapter.
 [[nodiscard]] std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
-    const FunctionTree&,analysis::SemanticBudget = {},const OriginalFlow* = nullptr);
+    const FunctionTree&,const OriginalFlow* = nullptr);
 }
 #endif

@@ -28,12 +28,12 @@ struct OriginalYieldCatchGraph {
 [[nodiscard]] std::variant<AwaitCatchProof, AwaitCatchFailure>
 ProveAwaitCatchInputsWithOriginalGraph(const abc::MethodBody&, std::span<const AwaitRegion>,
     abc::ProfileId, std::uint64_t frame_size, abc::CodeOffset completion_handler,
-    const OriginalYieldCatchGraph&, SemanticBudget, abc::CodeOffset settlement);
+    const OriginalYieldCatchGraph&, abc::CodeOffset settlement);
 
 [[nodiscard]] std::variant<AwaitCatchProof, AwaitCatchFailure>
 ProveYieldCatchInputsWithOriginalGraph(const abc::MethodBody&, std::span<const YieldSite>,
     abc::ProfileId, std::uint64_t frame_size, abc::CodeOffset completion_handler,
-    const OriginalYieldCatchGraph&, SemanticBudget = {},
+    const OriginalYieldCatchGraph&,
     std::optional<abc::CodeOffset> settlement = std::nullopt,
     std::span<const AwaitRegion> awaits = {});
 }  // namespace abcd::analysis

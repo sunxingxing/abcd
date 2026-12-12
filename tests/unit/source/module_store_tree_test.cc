@@ -56,7 +56,7 @@ void Run(std::uint32_t count, abc::ProfileId profile, bool print) {
   const auto& original=*std::get<TreeSemantics>(verified).flow.original;
   test::CheckModuleWrites(tree,original,stores,tree.modules[0].symbol,tree.modules[1].symbol);
   std::ostringstream output;
-  const auto printed = PrintModuleTree(tree, output, {}, {}, nullptr, {}, &original);
+  const auto printed = PrintModuleTree(tree, output, nullptr, {}, &original);
   test::Check(std::holds_alternative<PrintedFunction>(printed));
   test::Check(output.str().find("let exported = 0;") != std::string::npos);
   test::Check(output.str().find("return") == std::string::npos);

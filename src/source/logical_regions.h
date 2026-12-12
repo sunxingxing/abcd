@@ -13,13 +13,12 @@
 #include "truth_domains.h"
 
 namespace abcd::source {
-class TreeCheckBudget;
 struct EvaluationPlan;
 struct ExceptionTreeInput;
 struct ReferenceArguments;
 // Predicate continuations inherited from the verified shared decision.
 std::vector<std::optional<analysis::WorkBlockId>> IndexSharedDecisionJoins(
-    const ControlPlan&, TreeCheckBudget&);
+    const ControlPlan&);
 // Control ancestry only. The returned block identifies a candidate result
 // join; it does not prove that a predicate or either arm can move.
 std::optional<analysis::WorkBlockId> SelectionDecisionJoin(
@@ -79,7 +78,6 @@ struct SelectionConstructionArm {
   analysis::UseId input;
   analysis::EdgeId entry, exit;
 };
-std::size_t DiscardedSelectionsBytes(const std::vector<DiscardedSelection>&, TreeCheckBudget&);
 struct SelectionRegion {
   TreeLogical operation;
   analysis::OpId boolean;
@@ -163,8 +161,6 @@ struct SelectionRegion {
     return consequent ? effects.first(consequent_effects) : effects.subspan(consequent_effects);
   }
 };
-[[nodiscard]] std::size_t SelectionRegionsBytes(const std::vector<SelectionRegion>&,
-    TreeCheckBudget&);
 inline bool IsSelectionConstant(const analysis::ValueProgram& graph, analysis::OpId id) {
   if (id.value >= graph.ops.size()) return false;
   const auto& op = graph.ops[id.value];
@@ -179,13 +175,12 @@ inline bool IsSelectionConstant(const analysis::ValueProgram& graph, analysis::O
 // O(operations + values + uses + control nodes), with indexed block summaries;
 // never scans the whole graph separately for each branch or phi.
 [[nodiscard]] std::vector<SelectionRegion> FindLogicalRegions(
-    const analysis::ValueProgram& graph, const ControlPlan& control, TreeCheckBudget* budget = nullptr);
+    const analysis::ValueProgram& graph, const ControlPlan& control);
 // Select short-circuit regions or two-arm conditional regions. Every selected
 // arm must be one owned evaluation subtree; the predicate remains at its site.
 [[nodiscard]] std::vector<SelectionRegion> FindSelectionExpressions(
     const analysis::ValueProgram& graph, const ControlPlan& control,
-    const EvaluationPlan& evaluation, TreeCheckBudget& budget,
-    const ExceptionTreeInput* exceptions = nullptr,
+    const EvaluationPlan& evaluation, const ExceptionTreeInput* exceptions = nullptr,
     std::span<const JointSelectionUse> joints = {},
     // False: discovery without the plan's committed joint proofs (the
     // proposal search itself, identical before and after commitment).
@@ -196,8 +191,7 @@ inline bool IsSelectionConstant(const analysis::ValueProgram& graph, analysis::O
 // SSA value. Copies/aliases, unary composition and predicate polarity share
 // one indexed proof; VM numeric predicates require a Boolean input.
 void ProjectSelectionLogicals(const analysis::ValueProgram& graph, const ControlPlan& control,
-    const EvaluationPlan& evaluation, std::span<SelectionRegion> regions, TreeCheckBudget& budget,
-    std::span<const JointSelectionUse> joints = {});
+    const EvaluationPlan& evaluation, std::span<SelectionRegion> regions, std::span<const JointSelectionUse> joints = {});
 // Candidate discovery from checked phase/SSA edges before a control tree is
 // available. Endpoints are original block IDs; keep_path/evaluate_path remain
 // empty until FindPhasedSelections binds the actual control owner.
@@ -206,8 +200,7 @@ void ProjectSelectionLogicals(const analysis::ValueProgram& graph, const Control
 // Operand proof callers can take the literal-aware predicate roots from this
 // discovery pass. These roots describe the current evaluation placements.
 [[nodiscard]] std::vector<SelectionRegion> FindPhasedPhiSelections(
-    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, TreeCheckBudget& budget,
-    std::optional<ReferenceArguments>* arguments = nullptr,
+    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, std::optional<ReferenceArguments>* arguments = nullptr,
     std::vector<std::uint8_t>* repeated_immediates = nullptr,
     std::vector<analysis::OpId>* literal_roots = nullptr);
 // Phased adapter for the same SelectionRegion/AST path. Requires verified
@@ -215,13 +208,12 @@ void ProjectSelectionLogicals(const analysis::ValueProgram& graph, const Control
 // authoritative. Selected expression arms cannot require pre-throw copies.
 [[nodiscard]] std::vector<SelectionRegion> FindPhasedSelections(
     const analysis::ValueProgram& graph, const ControlPlan& control,
-    const EvaluationPlan& evaluation, TreeCheckBudget& budget,
-    const ExceptionTreeInput* exceptions = nullptr);
+    const EvaluationPlan& evaluation, const ExceptionTreeInput* exceptions = nullptr);
 // Indexed eligible LHS producers; only the exact predicate/keep-edge pair is
 // projected. Requires checked value uses and base evaluation placements. Each
 // producer stays in its header, across no observable event/environment change.
 [[nodiscard]] std::vector<std::optional<analysis::UseId>> FindLogicalLeftInputs(
-    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, TreeCheckBudget& budget);
+    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation);
 // Pinned predicate meaning over the verified input category. A numeric VM
 // predicate may use JS truth domains only when its input proof permits it.
 // Reused for native conditional correspondence; this proves no movement.

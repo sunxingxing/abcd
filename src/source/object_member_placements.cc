@@ -15,34 +15,29 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
                                         const EvaluationPlan& evaluation,
                                         const FunctionTree& tree,
                                         TreeFlow& flow,
-                                        std::vector<std::uint8_t>& allocations,
-                                        TreeCheckBudget& budget) {
+                                        std::vector<std::uint8_t>& allocations) {
   if (evaluation.object_definitions.empty()) return 0;
   Require(flow.expressions.size() == graph.ops.size() &&
               (flow.initializers.empty() || flow.initializers.size() == graph.ops.size()) &&
               flow.defined_properties.size() == tree.properties.size() &&
               evaluation.operations.size() == graph.ops.size(),
           Error::kPlacement);
-  budget.Array(allocations, graph.ops.size());
+  allocations.resize(graph.ops.size());
   std::vector<std::optional<std::size_t>> definitions;
-  budget.Array(definitions, graph.ops.size());
+  definitions.resize(graph.ops.size());
   std::vector<const FunctionBinding*> children;
-  budget.Array(children, evaluation.functions.size());
+  children.resize(evaluation.functions.size());
   for (std::size_t i = 0; i < children.size(); ++i) {
-    budget.Step();
     children[i] = &evaluation.functions[i];
   }
   std::sort(children.begin(), children.end(), [&](auto a, auto b) {
-    budget.Step();
     return a->child < b->child;
   });
   for (std::size_t i = 1; i < children.size(); ++i) {
-    budget.Step();
     Require(children[i - 1]->child != children[i]->child, Error::kPlacement);
   }
   const auto owners = EvaluationMemberOwners(evaluation);
   for (std::size_t i = 0; i < evaluation.object_definitions.size(); ++i) {
-    budget.Step();
     const auto& site = evaluation.object_definitions[i];
     Require(site.creation.value < allocations.size() &&
                 site.definition.value < graph.ops.size() &&
@@ -53,7 +48,6 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
             Error::kPlacement);
     Require(!flow.Initializer(site.definition), Error::kPlacement);
     for (const auto& member : site.Methods()) {
-      budget.Step();
       if (!member.operation) continue;
       const auto id = *member.operation;
       Require(id.value < graph.ops.size() && !definitions[id.value] &&
@@ -68,7 +62,6 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
   }
   std::size_t count = 0;
   for (std::size_t i = 0; i < allocations.size(); ++i) {
-    budget.Step();
     if (!allocations[i]) continue;
     Require(flow.expressions[i].has_value(), Error::kPlacement);
     const auto& node = tree.expressions[flow.expressions[i]->value];
@@ -79,7 +72,6 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
     for (std::size_t p = object->properties.first;
          p < std::size_t(object->properties.first) + object->properties.count;
          ++p) {
-      budget.Step();
       const auto& property = tree.properties[p];
       const auto& value = tree.expressions[property.value.value];
       if (property.origin.value == graph.ops[i].origin.value) {
@@ -100,7 +92,6 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
       const auto found =
           std::lower_bound(children.begin(), children.end(), function->child,
                            [&](auto child, auto id) {
-                             budget.Step();
                              return child->child < id;
                            });
       Require(found != children.end() && (*found)->child == function->child,
@@ -149,7 +140,6 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
                   function->captures.count == binding->captures.size(),
               Error::kPlacement);
       for (std::size_t c = 0; c < binding->captures.size(); ++c) {
-        budget.Step();
         const auto cell = binding->captures[c];
         Require(cell.value < flow.cells.size() && flow.cells[cell.value] &&
                     tree.closure_captures[function->captures.first + c] ==
@@ -163,16 +153,14 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
       // Paired accessors need not be adjacent. This representative does not
       // replace the individual creation/expression correspondences above.
       if (!flow.Initializer(site.definition))
-        flow.SetInitializer(site.definition, PropertyId{static_cast<std::uint32_t>(p)}, budget);
+        flow.SetInitializer(site.definition, PropertyId{static_cast<std::uint32_t>(p)});
     }
     count += object->properties.count;
   }
   for (const auto& site : evaluation.object_definitions) {
-    budget.Step();
     Require(flow.Initializer(site.definition).has_value(),
             Error::kPlacement);
     for (const auto& member : site.Methods()) {
-      budget.Step();
       if (!member.operation) continue;
       Require(flow.expressions[member.operation->value].has_value(),
               Error::kPlacement);

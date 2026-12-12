@@ -71,16 +71,13 @@ std::optional<AggregateKind> EmptyAllocation(const ValueOp& op) {
 class Analysis {
  public:
   Analysis(const ValueProgram& g, const ValueEnvironments& e, const CellPlan& c,
-      const ParameterPlan& p, SemanticBudget budget)
-      : g_(g), e_(e), c_(c), p_(p), initial_(budget), left_(budget) {}
-  CellParameterDefaultCost Cost() const { return {initial_.bytes-left_.bytes,initial_.work-left_.work}; }
-  void Step(std::uint64_t n=1) { Require(n<=left_.work,Error::kWorkLimit); left_.work-=n; }
-  void Charge(std::size_t n,std::size_t w) { Require(n<=left_.bytes/w,Error::kResourceLimit);left_.bytes-=n*w; }
+      const ParameterPlan& p)
+      : g_(g), e_(e), c_(c), p_(p) {}
   template<class T> void Size(std::vector<T>& v,std::size_t n) {
-    Charge(n,sizeof(T));Step(n);v.resize(n);Charge(v.capacity()-n,sizeof(T));
+    v.resize(n);
   }
   template<class T> void Reserve(std::vector<T>& v,std::size_t n) {
-    Charge(n,sizeof(T));v.reserve(n);Charge(v.capacity()-n,sizeof(T));
+    v.reserve(n);
   }
   void Require(bool ok,Error error) const { if(!ok){auto f=failure_;f.kind=error;throw f;} }
   void At(OpId id) { failure_.location=OperationLocation(g_,id); }
@@ -93,20 +90,19 @@ class Analysis {
   void Index() {
     Require(g_.phases.empty(),Error::kCatchState);
     Require(p_.revision==g_.revision&&p_.cfg_revision==g_.cfg_revision,Error::kCorrespondence);
-    const auto cells=VerifyCellPlan(g_,e_,c_,left_);
+    const auto cells=VerifyCellPlan(g_,e_,c_);
     if(const auto* error=std::get_if<CellError>(&cells))
       Require(false,*error==CellError::kResourceLimit?Error::kResourceLimit:*error==CellError::kWorkLimit?Error::kWorkLimit:Error::kCorrespondence);
-    Step(std::get<std::uint64_t>(cells));
-    auto flow=VerifyValueFlow(g_,left_);
+    auto flow=VerifyValueFlow(g_);
     if(const auto* error=std::get_if<ValueAvailabilityError>(&flow))
       Require(false,*error==ValueAvailabilityError::kResourceLimit?Error::kResourceLimit:*error==ValueAvailabilityError::kWorkLimit?Error::kWorkLimit:Error::kCorrespondence);
-    auto& f=std::get<ValueFlowProof>(flow);Charge(f.allocated_bytes,1);Step(f.work);dom_=std::move(f.dominators);
+    auto& f=std::get<ValueFlowProof>(flow);dom_=std::move(f.dominators);
     Size(canonical_,g_.values.size());Size(colors_,g_.values.size());Reserve(path_,g_.values.size());
     // Copy identity is computed once even for reverse-numbered definitions.
     for(std::uint32_t i=0;i<g_.values.size();++i) {
-      Step();if(colors_[i]==2)continue;ValueId v{i};path_.clear();CanonicalValue end{v,v};
+      if(colors_[i]==2)continue;ValueId v{i};path_.clear();CanonicalValue end{v,v};
       for(;;) {
-        Step();Require(v.value<g_.values.size(),Error::kCorrespondence);
+        Require(v.value<g_.values.size(),Error::kCorrespondence);
         if(colors_[v.value]==2){end=canonical_[v.value];break;}
         Require(colors_[v.value]!=1,Error::kCorrespondence);colors_[v.value]=1;path_.push_back(v);
         const auto* def=std::get_if<OpResult>(&g_.values[v.value].origin);
@@ -115,17 +111,17 @@ class Analysis {
         end={g_.uses[op.first_use.value].operand,v};
         if(const auto* next=std::get_if<ValueId>(&end.operand))v=*next;else break;
       }
-      for(const auto x:path_){Step();canonical_[x.value]=end;colors_[x.value]=2;}
+      for(const auto x:path_){canonical_[x.value]=end;colors_[x.value]=2;}
     }
     Size(guards_,g_.values.size());Size(guard_counts_,g_.values.size());Size(exit_,g_.ops.size());Size(role_,g_.ops.size());
     Size(region_,g_.blocks.size());Size(prefix_,g_.blocks.size());Size(walk_color_,g_.blocks.size());
     Reserve(stack_,g_.blocks.size());Size(compare_branch_,g_.ops.size());Size(load_compare_,g_.values.size());
     for(std::uint32_t i=0;i<g_.exceptional_exits.size();++i) {
-      Step();const auto& x=g_.exceptional_exits[i];At(x.op);Require(!exit_[x.op.value],Error::kCatchState);
+      const auto& x=g_.exceptional_exits[i];At(x.op);Require(!exit_[x.op.value],Error::kCatchState);
       exit_[x.op.value]=i;
     }
     for(std::uint32_t i=0;i<g_.ops.size();++i) {
-      Step();const auto& op=g_.ops[i];if(op.life!=ValueLife::kLive)continue;At({i});
+      const auto& op=g_.ops[i];if(op.life!=ValueLife::kLive)continue;At({i});
       if(std::holds_alternative<ValueGuard>(op.operation)) {
         const auto value=Operand({i},OperandRole::kGuardValue);
         if(const auto* id=std::get_if<ValueId>(&value)) {
@@ -143,19 +139,18 @@ class Analysis {
       }
     }
     for (const auto& edge : g_.edges) {
-      Step();
       Require(edge.kind != FlowEdgeKind::kException, Error::kCatchState);
     }
-    auto post = BuildValuePostdominators(g_, {left_.bytes, left_.work});
+    auto post = BuildValuePostdominators(g_);
     if(const auto* error=std::get_if<DominatorError>(&post))Require(false,*error==DominatorError::kResourceLimit?Error::kResourceLimit:*error==DominatorError::kWorkLimit?Error::kWorkLimit:Error::kCorrespondence);
-    post_=std::get<DominatorTree>(std::move(post));Charge(post_.work.allocated_bytes,1);Step(post_.work.steps);
+    post_=std::get<DominatorTree>(std::move(post));
     failure_={};
   }
   std::vector<CellParameterDefault> Discover(std::uint32_t length) {
     std::vector<CellParameterDefault> out;Reserve(out,p_.formals.size());
     // Visit each cell access list once. No per-parameter method walk.
     for(std::uint32_t i=0;i<c_.cells.size();++i) {
-      Step();const auto& cell=c_.cells[i];const auto* local=std::get_if<AllocatedCell>(&cell.storage);
+      const auto& cell=c_.cells[i];const auto* local=std::get_if<AllocatedCell>(&cell.storage);
       if(!local||cell.count<2)continue;
       const auto& first=c_.accesses[cell.first];if(first.kind!=CellAccessKind::kStore)continue;
       auto value=Operand(first.operation,OperandRole::kStoredValue);const auto* id=std::get_if<ValueId>(&value);
@@ -196,7 +191,7 @@ class Analysis {
         Require(g_.edges[edge.value].kind==FlowEdgeKind::kTaken||g_.edges[edge.value].kind==FlowEdgeKind::kFallthrough,Error::kParameterIdentity);
         ((g_.edges[edge.value].kind==FlowEdgeKind::kTaken)==missing_taken?d.missing:d.provided)=edge;}
       std::optional<OpId> fallback;
-      for(std::uint32_t j=2;j<cell.count;++j){Step();const auto a=c_.accesses[cell.first+j];
+      for(std::uint32_t j=2;j<cell.count;++j){const auto a=c_.accesses[cell.first+j];
         if(a.kind==CellAccessKind::kStore&&!dom_.Dominates({d.join.value},{g_.ops[a.operation.value].block.value})) {
           Require(!fallback,Error::kBodyState);fallback=a.operation;
         }}
@@ -207,12 +202,12 @@ class Analysis {
       d.fallback_store = *fallback;
       Require(out.size()<out.capacity(),Error::kParameterIdentity);out.push_back(d);
     }
-    Step(out.size()*std::bit_width(out.size()+1));std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.parameter<b.parameter;});
+    std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.parameter<b.parameter;});
     Require(!out.empty(),Error::kParameterIdentity);return out;
   }
   void ResolveSources(std::span<CellParameterDefault> defaults) {
     for (auto& d : defaults) {
-      Step(); Context(d, false);
+      Context(d, false);
       const auto use=FindOperand(d.fallback_store,OperandRole::kStoredValue);
       const auto producer=Producer(Canon(g_.uses[use.value].operand));
       if(const auto literal=DefaultLiteral(d, use)) {
@@ -230,6 +225,8 @@ class Analysis {
         d.source=capture;
       }
     }
+
+
   }
 
   void VerifyRetained(const CellParameterDefault& d, std::uint32_t length) {
@@ -240,7 +237,7 @@ class Analysis {
     Require(local.count >= 3 && c_.accesses[local.first].operation == d.initial_store &&
         c_.accesses[local.first + 1].operation == d.test, Error::kLocalCell);
     for (std::uint32_t i = 2; i < local.count; ++i) {
-      Step(); const auto& access = c_.accesses[local.first + i];
+      const auto& access = c_.accesses[local.first + i];
       if (access.kind != CellAccessKind::kStore || access.operation == d.fallback_store) continue;
       Require(dom_.Dominates({d.join.value}, {Op(access.operation).block.value}), Error::kBodyState);
     }
@@ -260,8 +257,9 @@ class Analysis {
     Require(!defaults.empty()&&defaults.front().parameter==length,Error::kParameterOrder);
     std::optional<WorkBlockId> last_effectful_default;
     for(std::size_t i=0;i<defaults.size();++i) {
-      Step();const auto& d=defaults[i];Context(d);
+      const auto& d=defaults[i];Context(d);
       VerifyBoundary(d);
+
       const auto* capture=std::get_if<CellParameterCapture>(&d.source);
       const auto* literal=std::get_if<CellParameterLiteral>(&d.source);
       if (!literal) last_effectful_default = d.join;
@@ -341,7 +339,7 @@ class Analysis {
     const auto body=defaults.back().join;
     Walk({0},body,[&](WorkBlockId b){prefix_[b.value]=1;});
     for(std::uint32_t i=0;i<g_.ops.size();++i) {
-      Step();const OpId id{i};const auto& op=g_.ops[i];if(op.life!=ValueLife::kLive)continue;At(id);
+      const OpId id{i};const auto& op=g_.ops[i];if(op.life!=ValueLife::kLive)continue;At(id);
       if(!prefix_[op.block.value]){Require(!role_[i],Error::kBodyState);continue;}
       if(role_[i])continue;
       if(std::holds_alternative<ValueEnvironmentPush>(op.operation)) {
@@ -382,7 +380,7 @@ class Analysis {
         Require(!restricted[v->value],Error::kAlias);restricted[v->value]=i;
       }}
     for(std::uint32_t i=0;i<g_.uses.size();++i) {
-      Step();const auto& u=g_.uses[i];if(u.life!=ValueLife::kLive)continue;
+      const auto& u=g_.uses[i];if(u.life!=ValueLife::kLive)continue;
       const auto* input=std::get_if<ValueId>(&u.operand);if(!input)continue;
       const auto v=canonical_[input->value].root;if(!restricted[v.value])continue;
       const auto& d=defaults[*restricted[v.value]];Context(d);failure_.use=UseId{i};
@@ -401,7 +399,7 @@ class Analysis {
     for(const auto& d:defaults) {
       Context(d);Require(prefix_[Op(d.destination.allocation).block.value]&&prefix_[Op(d.initial_store).block.value],Error::kLocalCell);
       const auto& local=c_.cells[d.local.value];
-      for(std::uint32_t i=0;i<local.count;++i){Step();const auto a=c_.accesses[local.first+i];
+      for(std::uint32_t i=0;i<local.count;++i){const auto a=c_.accesses[local.first+i];
         if(prefix_[Op(a.operation).block.value])Require(a.operation==d.initial_store||a.operation==d.test||a.operation==d.fallback_store,Error::kBodyState);
         else Require(dom_.Dominates({body.value},{Op(a.operation).block.value}),Error::kBodyState);
       }
@@ -495,7 +493,7 @@ class Analysis {
   }
   UseId FindOperand(OpId id,OperandRole role) {
     const auto& op=Op(id);std::optional<UseId> result;
-    for(std::uint32_t j=0;j<op.use_count;++j){Step();const UseId use{op.first_use.value+j};if(g_.uses[use.value].role==role){Require(!result,Error::kCorrespondence);result=use;}}
+    for(std::uint32_t j=0;j<op.use_count;++j){const UseId use{op.first_use.value+j};if(g_.uses[use.value].role==role){Require(!result,Error::kCorrespondence);result=use;}}
     Require(result.has_value(),Error::kCorrespondence);return *result;
   }
   ValueOperand Operand(OpId id,OperandRole role) {return Canon(g_.uses[FindOperand(id,role).value].operand);}
@@ -522,7 +520,6 @@ class Analysis {
     path_.clear();
     std::optional<ValueOperand> result;
     for (;;) {
-      Step();
       operand = Canon(operand);
       const auto* value = std::get_if<ValueId>(&operand);
       if (!value) { result = operand; break; }
@@ -538,12 +535,11 @@ class Analysis {
       const auto range = phi_inputs_->ranges[value->value];
       const auto inputs = std::span(phi_inputs_->inputs).subspan(range.first, range.count);
       const auto found = std::lower_bound(inputs.begin(), inputs.end(), arrival.edge,
-          [&](const auto& input, EdgeId edge) { Step(); return input.edge < edge; });
+          [&](const auto& input, EdgeId edge) { return input.edge < edge; });
       if (found == inputs.end() || found->edge != arrival.edge) break;
       operand = g_.uses[found->use.value].operand;
     }
     for (const auto value : path_) {
-      Step();
       folded_values_[value.value].value = result;
     }
     return result;
@@ -558,14 +554,13 @@ class Analysis {
     if (!std::holds_alternative<PhiDefinition>(origin) &&
         !(producer && std::holds_alternative<ValueUnary>(Op(producer->op).operation))) return {};
     if (!phi_inputs_) {
-      auto indexed = IndexPhiEquationInputs(g_, left_);
+      auto indexed = IndexPhiEquationInputs(g_);
       if (const auto* error = std::get_if<ValueSimplifyError>(&indexed)) {
         Require(false, *error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
             *error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kCorrespondence);
       }
       phi_inputs_ = std::get<PhiEquationInputs>(std::move(indexed));
-      Step(phi_inputs_->work);
-      Charge(phi_inputs_->allocated_bytes, 1);
+
       Size(folded_arrivals_, g_.blocks.size());
       Size(folded_values_, g_.values.size());
     }
@@ -575,14 +570,12 @@ class Analysis {
     ++fold_generation_;
     auto incoming = d.missing;
     while (true) {
-      Step();
       const auto target = g_.edges[incoming.value].target;
       if (target == d.join || folded_arrivals_[target.value].generation == fold_generation_) return {};
       folded_arrivals_[target.value] = {fold_generation_, incoming};
       const auto& block = g_.blocks[target.value];
       std::optional<bool> taken;
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
-        Step();
         const OpId id{block.first_op.value + i};
         if (id == d.fallback_store) {
           const auto result = FoldedOperand(g_.uses[use.value].operand);
@@ -619,7 +612,7 @@ class Analysis {
     Require(generation_<=UINT32_MAX-2,Error::kResourceLimit);generation_+=2;stack_.clear();
     if(start==stop)return;stack_.push_back({start,0});walk_color_[start.value]=generation_;
     while(!stack_.empty()) {
-      Step();auto& item=stack_.back();const auto& block=g_.blocks[item.first.value];
+      auto& item=stack_.back();const auto& block=g_.blocks[item.first.value];
       Require(post_.Dominates({stop.value},{item.first.value}),Error::kBodyState);
       if(item.second==0)visit(item.first);
       if(item.second==block.edge_count){walk_color_[item.first.value]=generation_+1;stack_.pop_back();continue;}
@@ -630,7 +623,7 @@ class Analysis {
     }
   }
   const ValueProgram& g_;const ValueEnvironments& e_;const CellPlan& c_;const ParameterPlan& p_;
-  SemanticBudget initial_,left_;CellParameterDefaultFailure failure_;
+  CellParameterDefaultFailure failure_;
   DominatorTree dom_,post_;
   struct FoldedValue { std::uint32_t generation = 0; std::optional<ValueOperand> value; };
   struct FoldedArrival { std::uint32_t generation = 0; EdgeId edge; };
@@ -647,11 +640,11 @@ class Analysis {
 }
 std::variant<CellParameterDefaultProof,CellParameterDefaultFailure> CellParameterDefaultProof::Build(
     const analysis::ValueProgram& g,const analysis::ValueEnvironments& e,const CellPlan& c,
-    const ParameterPlan& p,std::uint32_t length,analysis::SemanticBudget budget,
+    const ParameterPlan& p,std::uint32_t length,
     std::optional<RetainedCellParameterDefault>* retained) {
   if (retained) retained->reset();
   try {
-    Analysis analysis(g,e,c,p,budget);
+    Analysis analysis(g,e,c,p);
     analysis.Index();
     CellParameterDefaultProof proof;
     proof.defaults_ = analysis.Discover(length);
@@ -663,40 +656,40 @@ std::variant<CellParameterDefaultProof,CellParameterDefaultFailure> CellParamete
         return error;
       try {
         analysis.VerifyRetained(proof.defaults_.front(), length);
-        *retained = RetainedCellParameterDefault(g, length, analysis.Cost());
+        *retained = RetainedCellParameterDefault(g, length);
       } catch (const CellParameterDefaultFailure& rejected) {
         if (rejected.kind == Error::kResourceLimit || rejected.kind == Error::kWorkLimit) return rejected;
       }
       return error;
     }
-    proof.cost_ = analysis.Cost();
     proof.revision_ = g.revision;
     proof.cfg_revision_ = g.cfg_revision;
-    if (retained) *retained = RetainedCellParameterDefault(g, length, proof.cost_);
+    if (retained) *retained = RetainedCellParameterDefault(g, length);
     return proof;
   }
+
   catch(const CellParameterDefaultFailure& f){return f;}
   catch(const std::bad_alloc&){return CellParameterDefaultFailure{CellParameterDefaultError::kResourceLimit};}
   catch(const std::length_error&){return CellParameterDefaultFailure{CellParameterDefaultError::kResourceLimit};}
 }
 std::variant<CellParameterDefaultCost,CellParameterDefaultFailure> VerifyCellParameterDefaults(
     const analysis::ValueProgram& g,const analysis::ValueEnvironments& e,const CellPlan& c,
-    const ParameterPlan& p,std::uint32_t length,std::span<const CellParameterDefault> defaults,analysis::SemanticBudget budget) {
-  try {Analysis a(g,e,c,p,budget);a.Index();a.Verify(defaults,length);return a.Cost();}
+    const ParameterPlan& p,std::uint32_t length,std::span<const CellParameterDefault> defaults) {
+  try {Analysis a(g,e,c,p);a.Index();a.Verify(defaults,length);return CellParameterDefaultCost{};}
   catch(const CellParameterDefaultFailure& f){return f;}
   catch(const std::bad_alloc&){return CellParameterDefaultFailure{CellParameterDefaultError::kResourceLimit};}
   catch(const std::length_error&){return CellParameterDefaultFailure{CellParameterDefaultError::kResourceLimit};}
 }
 CellParameterDefaultDiagnostic DiagnoseCellParameterDefaults(const analysis::ValueProgram& g,
     const analysis::ValueEnvironments& e,const CellPlan& c,const ParameterPlan& p,std::uint32_t length,
-    abc::EntityOffset method,analysis::SemanticBudget budget) {
+    abc::EntityOffset method) {
   CellParameterDefaultDiagnostic d;
-  auto result=CellParameterDefaultProof::Build(g,e,c,p,length,budget);
+  auto result=CellParameterDefaultProof::Build(g,e,c,p,length);
   if(const auto* f=std::get_if<CellParameterDefaultFailure>(&result))d.evidence=*f;
   else {
-    const auto& proof=std::get<CellParameterDefaultProof>(result);const auto cost=proof.Cost();
-    budget.bytes-=cost.allocated_bytes;budget.work-=cost.work;
-    const auto checked=VerifyCellParameterDefaults(g,e,c,p,length,proof.Defaults(),budget);
+    const auto& proof=std::get<CellParameterDefaultProof>(result);
+
+    const auto checked=VerifyCellParameterDefaults(g,e,c,p,length,proof.Defaults());
     if(const auto* f=std::get_if<CellParameterDefaultFailure>(&checked))d.evidence=*f;
     else {d.verified=true;d.count=static_cast<std::uint32_t>(proof.Defaults().size());const auto& item=proof.Defaults().front();
       d.evidence.parameter=item.parameter;d.evidence.local=item.destination;d.evidence.location=OperationLocation(g,item.branch,method);

@@ -13,16 +13,13 @@ namespace abcd::analysis {
 // Dominator intervals nest or are disjoint. Keep each cell's outermost
 // regions and the count of stores they cover. Equal intervals keep the
 // earliest in-block store.
-template <class Step>
-void CompactLocalInitializations(std::vector<LocalInitialization>& facts, Step step) {
+inline void CompactLocalInitializations(std::vector<LocalInitialization>& facts) {
   const auto key = [](const auto& fact) { return std::tuple(fact.cell.value, fact.begin, fact.store.value); };
   std::sort(facts.begin(), facts.end(), [&](const auto& left, const auto& right) {
-    step();
     return key(left) < key(right);
   });
   std::size_t kept = 0;
   for (const auto fact : facts) {
-    step();
     if (kept && facts[kept - 1].cell.value == fact.cell.value && fact.begin < facts[kept - 1].end)
       facts[kept - 1].covered_stores += fact.covered_stores;
     else
@@ -46,7 +43,7 @@ void CompactLocalInitializations(std::vector<LocalInitialization>& facts, Step s
 // capture before initialization, never an early local read or external escape.
 std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
     const SemanticMethod& method, const EnvironmentFlow& environments,
-    SemanticBudget budget, ClosureWrites closure_writes,
+    ClosureWrites closure_writes,
     std::span<const CapturePreservation> preserved);
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_SEMANTIC_LOCALS_H_

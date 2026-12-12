@@ -45,11 +45,6 @@ struct ExceptionDispatch {
   [[nodiscard]] std::optional<DispatchTarget> Find(abc::CodeOffset pc) const;
 };
 
-struct DispatchBudget {
-  // Additional peak storage owned by construction; the input body remains
-  // caller-owned and immutable throughout this call.
-  std::size_t bytes = kProcessMemoryBytes;
-};
 
 enum class DispatchError {
   kUnsupportedProfile,
@@ -68,8 +63,7 @@ using DispatchResult = std::variant<ExceptionDispatch, DispatchFailure>;
 
 // Borrows an already decoded body without modifying or retaining it.
 [[nodiscard]] DispatchResult BuildExceptionDispatch(const abc::MethodBody& body,
-                                                    abc::ProfileId profile,
-                                                    DispatchBudget budget = {});
+                                                    abc::ProfileId profile);
 
 }  // namespace abcd::analysis
 

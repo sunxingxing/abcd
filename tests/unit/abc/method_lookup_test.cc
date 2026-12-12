@@ -26,19 +26,28 @@ int main() {
       Check(found && found->value == i);
     }
     Check(std::holds_alternative<MethodLookup>(
-        MethodLookup::Build(methods, {lookup.AllocatedBytes()})));
+        MethodLookup::Build(methods)));
     if (count) {
-      Check(std::get<MethodLookupError>(
-                MethodLookup::Build(methods, {lookup.AllocatedBytes() - 1})) ==
-            MethodLookupError::kResourceLimit);
-      Check(std::get<MethodLookupError>(MethodLookup::Build(methods, {0})) ==
-            MethodLookupError::kResourceLimit);
       auto moved = std::move(lookup);
       Check(lookup.Size() == 0 && !lookup.Find(methods[0].offset));
       Check(moved.Find(methods[0].offset)->value == 0);
     }
     if (count > 1) {
       methods.back().offset = methods.front().offset;
+      Check(std::get<MethodLookupError>(MethodLookup::Build(methods)) ==
+            MethodLookupError::kDuplicateOffset);
+      for (std::size_t index = 0; index < count; ++index)
+        methods[index].offset.value = static_cast<std::uint32_t>(2 * index);
+      const auto ordered = std::get<MethodLookup>(MethodLookup::Build(methods));
+      for (std::size_t index = 0; index < count; ++index) {
+        const auto position = ordered.Find(methods[index].offset);
+        Check(position && position->value == index);
+      }
+      std::swap(methods.back().offset, methods[count - 2].offset);
+      const auto inverted = std::get<MethodLookup>(MethodLookup::Build(methods));
+      const auto last = inverted.Find(methods.back().offset);
+      Check(last && last->value == count - 1);
+      methods.back().offset = methods[count - 2].offset;
       Check(std::get<MethodLookupError>(MethodLookup::Build(methods)) ==
             MethodLookupError::kDuplicateOffset);
     }

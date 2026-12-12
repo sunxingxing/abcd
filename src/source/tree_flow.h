@@ -17,7 +17,6 @@ struct CompletionPlan;
 struct ExceptionTreeInput;
 struct SelectionRegion;
 class TreeBuilder;
-class TreeCheckBudget;
 // Facts proved from the immutable plan before assembling syntax. Only the
 // synchronous builder can issue this handoff; the checker still proves the
 // actual AST independently. Storage charges transfer with the views.
@@ -139,7 +138,7 @@ struct TreeFlow {
   [[nodiscard]] std::optional<PropertyId> Initializer(analysis::OpId operation) const {
     return operation.value < initializers.size() ? initializers[operation.value] : std::nullopt;
   }
-  void SetInitializer(analysis::OpId, PropertyId, TreeCheckBudget&);
+  void SetInitializer(analysis::OpId, PropertyId);
   // Actual original buffer prefix length per allocation. Constants verify the
   // count/keys; definitions may overwrite prefix positions in RHS order.
   std::vector<std::uint32_t> buffered_properties;
@@ -208,15 +207,12 @@ struct TreeFlow {
   std::size_t released_bytes = 0;
   [[nodiscard]] std::size_t RetainedBytes() const { return allocated_bytes - released_bytes; }
 };
-// Requires admitted/verified input IR. Checks actual tree sequences and arm
-// ownership against normal ControlPlan and EvaluationPlan. Does not yet prove
-// expression operands/operators, input constants, or original-PC fidelity.
-// Counts tree storage and all owned verification output/scratch in budget;
-// caller separately admits input graph/control/evaluation storage.
+// Requires admitted/verified input IR. Checks actual tree sequences and arm ownership against normal
+// ControlPlan and EvaluationPlan. Does not yet prove expression operands/operators, input constants, or
+// original-PC fidelity.
 [[nodiscard]] std::variant<TreeFlow, TreeFlowError> VerifyTreeFlow(
     const analysis::ValueProgram& graph, const ControlPlan& control,
-    const EvaluationPlan& evaluation, const FunctionTree& tree,
-    analysis::SemanticBudget budget = {}, TreeLocation* failure_location = nullptr, TreeCensusFailure* census = nullptr,
+    const EvaluationPlan& evaluation, const FunctionTree& tree, TreeLocation* failure_location = nullptr, TreeCensusFailure* census = nullptr,
     const CarriedExpressionCells* incoming = nullptr, TreeControlCheck control_check = TreeControlCheck::kFresh,
     TreeAssemblyFacts* assembly = nullptr);
 // Checks the actual tree against freshly verified original exceptional control
@@ -227,7 +223,6 @@ struct TreeFlow {
 [[nodiscard]] std::variant<TreeFlow, TreeFlowError> VerifyExceptionTreeFlow(
     const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
-    analysis::SemanticBudget budget = {},
     TreeControlCheck control_check = TreeControlCheck::kFresh, TreeLocation* failure_location = nullptr, TreeCensusFailure* census = nullptr,
     const CarriedExpressionCells* incoming = nullptr, TreeAssemblyFacts* assembly = nullptr);
 }  // namespace abcd::source

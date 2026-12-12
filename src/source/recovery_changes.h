@@ -92,20 +92,20 @@ class RecoveryChanges {
   [[nodiscard]] std::span<const RecoveryChange> Entries() const {return changes_;}
   template<RecoveryField field,class Value,class Commit>
   bool Write(BindingInitializers& plan,typename RecoveryFieldTraits<field>::Site site,
-      Value value,TreeCheckBudget& budget,Commit&& commit) {
-    return WriteIndexed<field>(RecoveryFieldTraits<field>::Values(plan),site,std::move(value),budget,std::forward<Commit>(commit));
+      Value value,Commit&& commit) {
+    return WriteIndexed<field>(RecoveryFieldTraits<field>::Values(plan),site,std::move(value),std::forward<Commit>(commit));
   }
   template<RecoveryField field,class Entry,class Value,class Commit>
   bool WriteIndexed(std::vector<Entry>& values,typename RecoveryFieldTraits<field>::Site site,
-      Value value,TreeCheckBudget& budget,Commit&& commit) {
-    RequireTree(site.value<values.size(),TreeStructureError::kOwnership);budget.Step();
+      Value value,Commit&& commit) {
+    RequireTree(site.value<values.size(),TreeStructureError::kOwnership);
     const Entry next=std::move(value);
     if(values[site.value]==next)return false;
     if constexpr(field==RecoveryField::kDeclarationKinds) {
       RequireTree(values[site.value]&&next&&values[site.value]->symbol==next->symbol&&
           values[site.value]->assignment==next->assignment,TreeStructureError::kOwnership);
     }
-    Record({field,site,ValueOf(values[site.value]),ValueOf(next)},budget);
+    Record({field,site,ValueOf(values[site.value]),ValueOf(next)});
     // Journal allocation precedes invalidation. After the callback there is
     // no analysis read or throwing allocation. The whole private preparation
     // is discarded if any later edit fails; no partial result is published.
@@ -117,16 +117,14 @@ class RecoveryChanges {
   template<class T> static RecoveryValue ValueOf(const std::optional<T>& value){
     return value?RecoveryValue{*value}:RecoveryValue{std::monostate{}};
   }
-  void Record(RecoveryChange change,TreeCheckBudget& budget) {
+  void Record(RecoveryChange change) {
     if(changes_.size()==changes_.capacity()) {
       // Geometric growth gives amortized linear journaling. Admit both old
       // and new buffers during reserve, then release the old owned capacity.
       const auto old=changes_.capacity();
       RequireTree(old<=std::numeric_limits<std::size_t>::max()/2,TreeStructureError::kResourceLimit);
       const auto capacity=old?old*2:1;
-      budget.Admit(capacity,sizeof(RecoveryChange));changes_.reserve(capacity);
-      budget.Admit(changes_.capacity()-capacity,sizeof(RecoveryChange));
-      budget.Release(old*sizeof(RecoveryChange));
+      changes_.reserve(capacity);
     }
     changes_.push_back(std::move(change));
   }

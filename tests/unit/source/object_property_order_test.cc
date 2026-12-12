@@ -172,27 +172,16 @@ std::uint64_t Scale(unsigned n, bool mixed) {
   auto state = Fold(updates);
   auto order = std::get<ObjectPropertyOrder>(OrderObjectProperties(state));
   test::Check(order.events.size() == 3 * n);
-  analysis::SemanticBudget exact{order.allocated_bytes, order.work};
   test::Check(std::holds_alternative<ObjectPropertyOrder>(
-      OrderObjectProperties(state, exact)));
-  --exact.work;
-  test::Check(std::get<ObjectDescriptorError>(OrderObjectProperties(
-                  state, exact)) == ObjectDescriptorError::kWorkLimit);
-  ++exact.work;
-  --exact.bytes;
-  test::Check(std::get<ObjectDescriptorError>(OrderObjectProperties(
-                  state, exact)) == ObjectDescriptorError::kResourceLimit);
+      OrderObjectProperties(state)));
+
+
   auto check = std::get<ObjectPropertyOrderCheck>(
       VerifyObjectPropertyOrder(state, order.events));
-  exact = {check.allocated_bytes, check.work};
   test::Check(std::holds_alternative<ObjectPropertyOrderCheck>(
-      VerifyObjectPropertyOrder(state, order.events, exact)));
-  --exact.work;
-  test::Check(std::get<ObjectDescriptorError>(
-                  VerifyObjectPropertyOrder(state, order.events, exact)) ==
-              ObjectDescriptorError::kWorkLimit);
-  std::cout << n << " work=" << order.work << '\n';
-  return order.work;
+      VerifyObjectPropertyOrder(state, order.events)));
+
+  return order.events.size();
 }
 }  // namespace
 int main() {

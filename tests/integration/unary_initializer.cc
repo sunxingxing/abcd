@@ -68,7 +68,7 @@ std::uint64_t Run(abc::Opcode unary, abc::ProfileId profile, unsigned count, boo
   test::Check(std::holds_alternative<InstructionSources>(BuildInstructionSources(input, graph, tree)));
   std::ostringstream output; test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
   if (print) std::cout << output.str();
-  return evaluation.work;
+  return evaluation.operations.size();
 }
 }
 int main(int argc, char** argv) {

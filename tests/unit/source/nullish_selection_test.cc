@@ -108,8 +108,7 @@ std::optional<std::string> Source(unsigned count, Form form, abc::ProfileId prof
   for (std::size_t i = 0; i < graph.ops.size(); ++i)
     if (const auto* read = std::get_if<analysis::ValueNamedRead>(&graph.ops[i].operation)) constants[i] = NameId{read->name.value + 1};
   const ExpressionConstants view{constants, 4, 0, {}, {}};
-  TreeCheckBudget projection_budget({});
-  const auto regions = FindSelectionExpressions(graph, control, evaluation, projection_budget);
+  const auto regions = FindSelectionExpressions(graph, control, evaluation);
   if (form == Form::kBarrier || form >= Form::kEffectPrefix) {
     // Original statements and discarded effectful reads must execute on their
     // original conditional paths; a native logical cannot erase that prefix.
@@ -267,12 +266,12 @@ std::string PhasedControlSource(unsigned count,Form form,abc::ProfileId profile,
   const auto body=Body(count,form,profile);
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(2,1,{}));
   const auto raw=std::get<ExceptionFlow>(BuildExceptionFlow(body,profile,frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(raw,frame.registers,ssa_work));
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(raw,frame.registers));
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(raw));
   std::vector<EntryValueFact> entries;
   for(unsigned i=0;i<ssa.Values().size();++i)if(std::holds_alternative<MethodEntry>(ssa.Values()[i].origin))entries.push_back({{i},ValueKinds::Language()});
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(raw,ssa,entries,value_work,{},
+
+  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(raw,ssa,entries,
       PendingExceptionValues::kLanguage,{}, {},CallResultValues::kLanguage));
   const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(raw,ssa,env,values));
   const PhasedValueInput input{raw,ssa,env,values,proof,frame};const auto graph=std::get<ValueProgram>(ImportPhasedValues(input));
@@ -374,8 +373,8 @@ std::string PhasedControlSource(unsigned count,Form form,abc::ProfileId profile,
       }
     }
   }
-  work=model.flow.work;bytes=model.flow.allocated_bytes;
-  std::ostringstream source;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,source,{}, {},nullptr,&original)));
+  work=model.flow.events.size()+model.flow.edges.size();bytes=model.flow.events.capacity()*sizeof(model.flow.events[0])+model.flow.edges.capacity()*sizeof(model.flow.edges[0]);
+  std::ostringstream source;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,source,nullptr,&original)));
   return source.str();
 }
 }

@@ -27,11 +27,11 @@ int main() {
               std::holds_alternative<analysis::Accumulator>(*effect.write));
   const auto graph = std::get<analysis::NormalFlow>(
       analysis::BuildNormalFlow(body));
-  analysis::IdfQuota work{UINT64_MAX};
+
   const auto ssa = std::get<analysis::RegisterSsa>(
-      analysis::RegisterSsa::Build(body, graph, 2, work));
+      analysis::RegisterSsa::Build(body, graph, 2));
   const auto values = std::get<analysis::RegisterValueFlow>(
-      analysis::RegisterValueFlow::Build(body, ssa, 2, {}, work));
+      analysis::RegisterValueFlow::Build(body, ssa, 2, {}));
   test::Check(values.At(*ssa.Write({0})) ==
               analysis::ValueKinds::Language());
   auto malformed = decoded;

@@ -12,46 +12,38 @@ using namespace abcd::analysis;
 using namespace abcd::source;
 
 ValueProgram Import(const abc::MethodBody& body, std::uint32_t parameters,
-                    abc::ProfileId profile, SemanticBudget budget) {
+                    abc::ProfileId profile) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(
       0, parameters, {false, false, true, false}));
   const ArgumentFrameFact invocation{frame};
   const auto method = std::get<SemanticMethod>(BuildSemanticMethod(
-      body, profile, frame.registers, budget, {}, &frame));
+      body, profile, frame.registers, {}, &frame));
   const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method,
-      frame.registers, frame.locals, budget, CapturedValues::kReject, {},
+      frame.registers, frame.locals, CapturedValues::kReject, {},
       ClosureWrites::kUnknown, {}, CallResultValues::kUnknown,
       FrameReceiver::kUnknown, &invocation));
-  auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame, budget));
-  test::Check(!VerifyImportedValues(graph, method, proof, frame, budget));
+  auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
+  test::Check(!VerifyImportedValues(graph, method, proof, frame));
   test::Check(std::holds_alternative<ValueSimplifyStats>(
-      SimplifyValues(graph, graph.revision, budget)));
+      SimplifyValues(graph, graph.revision)));
   return graph;
 }
 
 void CheckPlan(const abc::MethodBody& body, std::uint32_t parameters,
                abc::ProfileId profile) {
-  auto budget = SemanticBudget{};
-  budget.work = UINT64_MAX;
-  const auto graph = Import(body, parameters, profile, budget);
-  const auto built = BuildEvaluationPlan(graph, budget);
+  const auto graph = Import(body, parameters, profile);
+  const auto built = BuildEvaluationPlan(graph);
   test::Check(std::holds_alternative<EvaluationPlan>(built));
   const auto& plan = std::get<EvaluationPlan>(built);
   test::Check(plan.arguments == graph.arguments);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan, budget)));
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
   auto forged = plan;
   forged.arguments.reset();
-  test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, forged, budget)) ==
+  test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)) ==
       EvaluationError::kOwnership);
   auto unowned = graph;
   unowned.arguments.reset();
-  test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(unowned, budget)) == EvaluationError::kOwnership);
-  auto limited = budget;
-  limited.work = 0;
-  test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph, limited)) == EvaluationError::kWorkLimit);
-  limited = budget;
-  limited.bytes = 0;
-  test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph, limited)) == EvaluationError::kResourceLimit);
+  test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(unowned)) == EvaluationError::kOwnership);
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const auto& op = graph.ops[i];
     if (!std::holds_alternative<ValueArgumentSnapshot>(op.operation)) continue;
@@ -60,30 +52,30 @@ void CheckPlan(const abc::MethodBody& body, std::uint32_t parameters,
         shape->NeedsSnapshot(OperandRole::kArgument));
     auto changed = graph;
     ++std::get<ValueArgumentSnapshot>(changed.ops[i].operation).slots;
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(changed, plan, budget)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(changed, plan)));
     changed = graph;
     changed.ops[i].before_throw = LanguageEffect::kNone;
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(changed, plan, budget)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(changed, plan)));
     if (op.use_count == 0) continue;
     changed = graph;
     changed.uses[op.first_use.value].purpose = ReadPurpose::kOperand;
-    test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(changed, plan, budget)) ==
+    test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(changed, plan)) ==
         EvaluationError::kProtocolOperand);
     changed = graph;
     ++changed.uses[op.first_use.value].input->ordinal;
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(changed, plan, budget)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(changed, plan)));
     const auto& use = graph.uses[op.first_use.value];
     const auto value = std::get<ValueId>(use.operand);
     changed = graph;
     changed.values[value.value].domain = ValueKinds::Hole();
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(changed, plan, budget)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(changed, plan)));
     // Even a single-use pure wrapper must not carry its effectful subtree into
     // a conditional slot. Forge that exact motion for the independent checker.
     if (const auto* result = std::get_if<OpResult>(&graph.values[value.value].origin)) {
       test::Check(plan.operations[result->op.value].kind == EvaluationKind::kRoot);
       forged = plan;
       forged.operations[result->op.value] = {EvaluationKind::kInline, op.first_use, {}};
-      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged, budget)));
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
     }
   }
 }

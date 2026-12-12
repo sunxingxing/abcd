@@ -83,12 +83,10 @@ void Import(Width width) {
   ++environments.revision.value;
   test::Check(std::get<ValueEnvironmentError>(VerifyValueEnvironments(changed, environments)) == ValueEnvironmentError::kRevision);
   --environments.revision.value;
-  SemanticBudget budget; budget.work = environments.work;
-  test::Check(std::holds_alternative<ValueEnvironments>(BuildValueEnvironments(changed, budget)));
-  --budget.work;
-  test::Check(std::get<ValueEnvironmentError>(BuildValueEnvironments(changed, budget)) == ValueEnvironmentError::kWorkLimit);
-  budget = {}; budget.bytes = 0;
-  test::Check(std::get<ValueEnvironmentError>(BuildValueEnvironments(changed, budget)) == ValueEnvironmentError::kResourceLimit);
+
+  test::Check(std::holds_alternative<ValueEnvironments>(BuildValueEnvironments(changed)));
+
+
 }
 void Metadata() {
   const auto push = std::get<ValueEnvironmentPush>(ImportValueOperation(PushEnvironment{257, abc::PoolIndex{513}}));

@@ -16,21 +16,15 @@ struct MethodPosition {
   auto operator<=>(const MethodPosition&) const = default;
 };
 enum class MethodLookupError { kDuplicateOffset, kResourceLimit };
-struct MethodLookupBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
-
-// Immutable entity-membership index, not a closure-instance identity table.
-// Positions refer to the unchanged source method vector. Build once per file;
-// no per-reference table scan or copying of names/body metadata. The caller
-// must not mix file/index contexts. Payload is admitted before allocation;
-// caller metadata and allocator overhead are outside this budget.
+// Immutable entity-membership index, not a closure-instance identity table. Positions refer to the
+// unchanged source method vector. Build once per file; no per-reference table scan or copying of
+// names/body metadata. The caller must not mix file/index contexts.
 class MethodLookup {
  public:
   MethodLookup(MethodLookup&&) noexcept = default;
   MethodLookup& operator=(MethodLookup&&) noexcept = default;
   [[nodiscard]] static std::variant<MethodLookup, MethodLookupError> Build(
-      std::span<const MethodInfo> methods, MethodLookupBudget budget = {});
+      std::span<const MethodInfo> methods);
   [[nodiscard]] std::optional<MethodPosition> Find(EntityOffset offset) const;
   [[nodiscard]] std::size_t Size() const { return entries_ ? size_ : 0; }
   [[nodiscard]] std::size_t AllocatedBytes() const {

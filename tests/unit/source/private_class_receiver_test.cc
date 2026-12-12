@@ -100,20 +100,10 @@ void Run(unsigned count, bool split, bool copied = false) {
     wrong.exceptional_exits.front().before_throw = wrong.ops[field-2].normal;
     test::Check(std::get<PrivateClassReceiverError>(BuildPrivateClassReceiver(wrong)) == PrivateClassReceiverError::kObservation);
   }
-  SemanticBudget exact; exact.work = proof.work;
-  test::Check(std::holds_alternative<PrivateClassReceiverProof>(BuildPrivateClassReceiver(graph, exact)));
-  --exact.work;
-  test::Check(std::get<PrivateClassReceiverError>(BuildPrivateClassReceiver(graph, exact)) == PrivateClassReceiverError::kWorkLimit);
-  std::size_t lo = 0, hi = SemanticBudget{}.bytes;
-  while (lo < hi) {
-    const auto mid = lo + (hi-lo)/2;
-    auto attempt = BuildPrivateClassReceiver(graph, {mid});
-    if (std::holds_alternative<PrivateClassReceiverProof>(attempt)) hi = mid;
-    else { test::Check(std::get<PrivateClassReceiverError>(attempt) == PrivateClassReceiverError::kResourceLimit); lo = mid+1; }
-  }
-  test::Check(std::holds_alternative<PrivateClassReceiverProof>(BuildPrivateClassReceiver(graph, {lo})));
-  test::Check(std::get<PrivateClassReceiverError>(BuildPrivateClassReceiver(graph, {lo-1})) == PrivateClassReceiverError::kResourceLimit);
-  std::cout << count << " split=" << split << " copied=" << copied << " bytes=" << lo << " work=" << proof.work << '\n';
+
+  test::Check(std::holds_alternative<PrivateClassReceiverProof>(BuildPrivateClassReceiver(graph)));
+
+  test::Check(std::holds_alternative<PrivateClassReceiverProof>(BuildPrivateClassReceiver(graph)));
 }
 }
 int main() { for (auto n : {200U, 201U, 400U, 800U}) { Run(n, false); Run(n, true); Run(n, true, true); } }

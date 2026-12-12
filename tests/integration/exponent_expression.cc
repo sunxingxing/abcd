@@ -66,7 +66,7 @@ std::uint64_t Run(abc::ProfileId profile, abc::Opcode binary, std::int32_t seed,
   test::Check(std::holds_alternative<InstructionSources>(BuildInstructionSources(input, graph, tree)));
   std::ostringstream out; test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, out)));
   if (print) std::cout << out.str();
-  return evaluation.work;
+  return evaluation.operations.size();
 }
 }
 int main(int argc, char** argv) {

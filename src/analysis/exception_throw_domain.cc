@@ -56,7 +56,7 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
   std::pmr::vector<std::optional<ExceptionNodeId>> before(flow.instructions.size(), {}, memory);
   std::pmr::vector<std::uint32_t> offsets(nn + 1, 0, memory);
   for (std::size_t n = 0; n < nn; ++n) {
-    arena.Step(); const auto& node = flow.nodes[n];
+    const auto& node = flow.nodes[n];
     if (node.instruction.value >= before.size() || node.successor_count > node.successors.size()) fail();
     if (node.phase == ExceptionPhase::kBefore) {
       if (before[node.instruction.value]) fail();
@@ -71,7 +71,6 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
   for (std::uint32_t n = 0; n < nn; ++n) {
     const auto& node = flow.nodes[n];
     for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-      arena.Step();
       const auto target = node.successors[e].target.value;
       if (target >= nn) fail();
       ++reverse_start[target + 1];
@@ -79,7 +78,6 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
     }
   }
   for (std::size_t i = 1; i < reverse_start.size(); ++i) {
-    arena.Step();
     reverse_start[i] += reverse_start[i - 1];
   }
   {
@@ -87,7 +85,6 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
     for (std::uint32_t n = 0; n < nn; ++n) {
       const auto& node = flow.nodes[n];
       for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-        arena.Step();
         reverse[cursor[node.successors[e].target.value]++] = offsets[n] + e;
       }
     }
@@ -95,7 +92,7 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
   const auto result = [&]() -> DominatorResult {
     try {
       return detail::DominatorBuilder(SplitExceptionAdjacency{flow, offsets, owners, reverse_start, reverse},
-          {}, {arena.Available(), arena.RemainingWork()}).Build();
+          {}).Build();
     } catch (DominatorError error) {
       return error;
     } catch (const std::bad_alloc&) {
@@ -104,17 +101,15 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
   }();
   const auto* dom = std::get_if<DominatorTree>(&result);
   if (!dom) throw RawEventFailure{RawEventError::kResourceLimit};
-  arena.Observe(dom->work.allocated_bytes); arena.Step(dom->work.steps);
-  arena.Retain(dom->nodes.capacity() * sizeof(DominatorNode));
   // Subdivision preserves mutual reachability of every pair of original
   // nodes. Only those nodes are queried for re-entry, so SCC borrows the
   // original successors and the same target index as dominance.
   std::pmr::vector<std::uint8_t> seen(nn, 0, memory), cursor(nn, 0, memory);
   std::pmr::vector<std::uint32_t> order(memory), stack(memory), component(nn, UINT32_MAX, memory);
   for (std::uint32_t root = 0; root < nn; ++root) {
-    arena.Step(); if (seen[root]) continue; seen[root] = 1; stack.push_back(root);
+    if (seen[root]) continue; seen[root] = 1; stack.push_back(root);
     while (!stack.empty()) {
-      arena.Step(); const auto n = stack.back();
+      const auto n = stack.back();
       const auto& node = flow.nodes[n];
       if (cursor[n] == node.successor_count) { order.push_back(n); stack.pop_back(); continue; }
       const auto to = node.successors[cursor[n]++].target.value;
@@ -123,12 +118,12 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
   }
   std::uint32_t number = 0;
   for (auto it = order.rbegin(); it != order.rend(); ++it) {
-    arena.Step(); if (component[*it] != UINT32_MAX) continue;
+    if (component[*it] != UINT32_MAX) continue;
     component[*it] = number; stack.push_back(*it);
     while (!stack.empty()) {
-      arena.Step(); const auto n = stack.back(); stack.pop_back();
+      const auto n = stack.back(); stack.pop_back();
       for (auto e = reverse_start[n]; e < reverse_start[n + 1]; ++e) {
-        arena.Step(); const auto to = owners[reverse[e]];
+        const auto to = owners[reverse[e]];
         if (component[to] == UINT32_MAX) { component[to] = number; stack.push_back(to); }
       }
     }
@@ -138,7 +133,7 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
   // phis, captures, heap reads or activations is invented.
   std::pmr::vector<std::uint32_t> copies(nv, 0, memory), roots(nv, UINT32_MAX, memory);
   for (std::uint32_t v = 0; v < nv; ++v) {
-    arena.Step(); copies[v] = v;
+    copies[v] = v;
     const auto* origin = std::get_if<InstructionValue>(&ssa.Values()[v].origin);
     if (!origin) continue;
     if (origin->instruction.value >= nn) fail();
@@ -149,21 +144,21 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
     const auto* value = std::get_if<ScalarValue>(&assignment->expression);
     if (!value || (!std::holds_alternative<Accumulator>(*value) && !std::holds_alternative<abc::RegisterId>(*value))) continue;
     if (!before[node.instruction.value]) fail();
-    const auto reads = ssa.Reads(*before[node.instruction.value]); arena.Step();
+    const auto reads = ssa.Reads(*before[node.instruction.value]);
     if (reads.size() != 1 || reads[0].value.value >= nv) fail();
     copies[v] = reads[0].value.value;
   }
   seen.assign(nv, 0);
   for (std::uint32_t v = 0; v < nv; ++v) {
-    arena.Step(); auto current = v;
+    auto current = v;
     while (roots[current] == UINT32_MAX && !seen[current]) {
-      arena.Step(); seen[current] = 1; stack.push_back(current);
+      seen[current] = 1; stack.push_back(current);
       if (copies[current] == current) { roots[current] = current; break; }
       current = copies[current];
     }
     if (roots[current] == UINT32_MAX) fail();
     const auto root = roots[current];
-    while (!stack.empty()) { arena.Step(); roots[stack.back()] = root; stack.pop_back(); }
+    while (!stack.empty()) { roots[stack.back()] = root; stack.pop_back(); }
   }
   const auto definition = [&](std::uint32_t v) -> std::optional<std::uint32_t> {
     const auto& origin = ssa.Values()[v].origin;
@@ -177,7 +172,6 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
         std::holds_alternative<LoadHole>(flow.instructions[flow.nodes[*site].instruction.value].operation);
   };
   const auto dominates = [&](std::uint32_t a, std::uint32_t b) {
-    arena.Step();
     return a < total && b < total && dom->nodes[a].begin && dom->nodes[b].begin &&
         dom->nodes[a].begin <= dom->nodes[b].begin && dom->nodes[b].begin < dom->nodes[a].end;
   };
@@ -192,13 +186,13 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
     certificate->definitions.reserve(nv);
     std::pmr::vector<std::uint32_t> predecessors(nn, 0, memory), phi_inputs(nv, 0, memory), read_counts(nn, 0, memory);
     for (std::uint32_t n = 0; n < nn; ++n) {
-      arena.Step(); if (!dom->nodes[n].begin) continue;
+      if (!dom->nodes[n].begin) continue;
       for (std::uint8_t e = 0; e < flow.nodes[n].successor_count; ++e) {
-        arena.Step(); ++predecessors[flow.nodes[n].successors[e].target.value];
+        ++predecessors[flow.nodes[n].successors[e].target.value];
       }
     }
     for (std::uint32_t v = 0; v < nv; ++v) {
-      arena.Step(); const auto& value = ssa.Values()[v]; const auto site = definition(v);
+      const auto& value = ssa.Values()[v]; const auto site = definition(v);
       ThrowValueDefinition evidence{{v}, {}, {}, std::holds_alternative<PhiValue>(value.origin)};
       if (site) {
         if (*site >= nn || !dom->nodes[*site].begin) reject(ExceptionThrowDomainError::kActivation);
@@ -219,7 +213,7 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
     }
     certificate->reads.reserve(ssa.AllReads().size());
     for (const auto& read : ssa.AllReads()) {
-      arena.Step(); const auto n = read.instruction.value;
+      const auto n = read.instruction.value;
       if (n >= nn || read.value.value >= nv || flow.nodes[n].phase != ExceptionPhase::kBefore ||
           !dom->nodes[n].begin || read.ordinal != read_counts[n]++) reject(ExceptionThrowDomainError::kActivation);
       const auto& effect = flow.instructions[flow.nodes[n].instruction.value].effects.normal_registers;
@@ -233,7 +227,7 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
       certificate->reads.push_back(read);
     }
     for (std::uint32_t n = 0; n < nn; ++n) {
-      arena.Step(); if (!dom->nodes[n].begin || flow.nodes[n].phase != ExceptionPhase::kBefore) continue;
+      if (!dom->nodes[n].begin || flow.nodes[n].phase != ExceptionPhase::kBefore) continue;
       const auto& effect = flow.instructions[flow.nodes[n].instruction.value].effects.normal_registers;
       if (read_counts[n] != effect.read_count + (effect.range ? effect.range->count : 0))
         reject(ExceptionThrowDomainError::kActivation);
@@ -241,7 +235,6 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
     certificate->phis.reserve(ssa.AllInputs().size());
     std::optional<std::tuple<SsaValueId, std::optional<ExceptionNodeId>, std::uint8_t>> previous_phi;
     for (const auto& input : ssa.AllInputs()) {
-      arena.Step();
       if (input.phi.value >= nv || input.value.value >= nv) reject(ExceptionThrowDomainError::kPhi);
       const auto* phi = std::get_if<PhiValue>(&ssa.Values()[input.phi.value].origin);
       const auto* edge = std::get_if<SsaEdge>(&input.edge);
@@ -267,15 +260,15 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
       ++phi_inputs[input.phi.value];
     }
     for (std::uint32_t v = 0; v < nv; ++v) {
-      arena.Step(); if (const auto* phi = std::get_if<PhiValue>(&ssa.Values()[v].origin))
+      if (const auto* phi = std::get_if<PhiValue>(&ssa.Values()[v].origin))
         if (phi_inputs[v] != predecessors[phi->block.value] + (phi->block.value == 0 ? 1 : 0))
           reject(ExceptionThrowDomainError::kCoverage);
     }
     for (std::uint32_t n = 0; n < nn; ++n) {
-      arena.Step(); if (!dom->nodes[n].begin) continue;
+      if (!dom->nodes[n].begin) continue;
       const auto& node = flow.nodes[n];
       for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-        arena.Step(); const auto& arc = node.successors[e];
+        const auto& arc = node.successors[e];
         if (arc.kind != ExceptionArcKind::kException) continue;
         if (node.phase != ExceptionPhase::kBefore || flow.nodes[arc.target.value].phase != ExceptionPhase::kCatch || !node.exception)
           reject(ExceptionThrowDomainError::kCoverage);
@@ -291,7 +284,7 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
   }
   std::pmr::vector<Guard> guards(memory);
   for (std::uint32_t n = 0; n < nn; ++n) {
-    arena.Step(); const auto& node = flow.nodes[n];
+    const auto& node = flow.nodes[n];
     if (node.phase != ExceptionPhase::kCommit || !dom->nodes[n].begin) continue;
     const auto* branch = std::get_if<BranchOperation>(&flow.instructions[node.instruction.value].operation);
     if (!branch) continue;
@@ -301,7 +294,7 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
       case UnaryOperator::kFalseOrZero: case UnaryOperator::kLogicalNot: taken_true = false; break;
       default: continue;
     }
-    const auto reads = ssa.Reads(*before[node.instruction.value]); arena.Step();
+    const auto reads = ssa.Reads(*before[node.instruction.value]);
     if (reads.size() != 1 || reads[0].value.value >= nv) fail();
     const auto comparison = definition(roots[reads[0].value.value]);
     if (!comparison || *comparison >= nn) continue;
@@ -317,7 +310,7 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
       case BinaryOperator::kNotEqual: case BinaryOperator::kStrictNotEqual: equality = false; break;
       default: continue;
     }
-    const auto operands = ssa.Reads(*before[c.instruction.value]); arena.Step();
+    const auto operands = ssa.Reads(*before[c.instruction.value]);
     if (operands.size() != 2) continue;
     const auto left = roots[operands[0].value.value], right = roots[operands[1].value.value];
     const auto add_guards = [&](std::uint32_t value) {
@@ -325,7 +318,7 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
       if (def && (*def >= nn || (!certificate && component[*def] == component[n]))) return;
       if (certificate && def && !dominates(*def, *comparison)) return;
       for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-        arena.Step(); const auto kind = node.successors[e].kind;
+        const auto kind = node.successors[e].kind;
         if (kind != ExceptionArcKind::kTaken && kind != ExceptionArcKind::kFallthrough) continue;
         const auto true_result = kind == ExceptionArcKind::kTaken ? taken_true : !taken_true;
         if (true_result == equality) continue;
@@ -341,24 +334,24 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
     if (hole(right) && (!left_is_hole || left != right)) add_guards(left);
   }
   std::sort(guards.begin(), guards.end(), [&](const auto& a, const auto& b) {
-    arena.Step(); return std::tuple(a.value, a.begin) < std::tuple(b.value, b.begin);
+    return std::tuple(a.value, a.begin) < std::tuple(b.value, b.begin);
   });
   std::size_t kept = 0;
   for (const auto g : guards) {
-    arena.Step(); if (kept && guards[kept - 1].value == g.value && g.begin < guards[kept - 1].end) continue;
+    if (kept && guards[kept - 1].value == g.value && g.begin < guards[kept - 1].end) continue;
     guards[kept++] = g;
   }
   guards.resize(kept);
   std::pmr::vector<ExceptionThrowDomain> out(memory);
   for (std::uint32_t n = 0; n < nn; ++n) {
-    arena.Step(); const auto& node = flow.nodes[n];
+    const auto& node = flow.nodes[n];
     if (node.phase != ExceptionPhase::kBefore || !dom->nodes[n].begin || !node.exception ||
         !std::holds_alternative<ThrownValue>(node.exception->exception)) continue;
-    const auto reads = ssa.Reads({n}); arena.Step(); if (reads.size() != 1) fail();
+    const auto reads = ssa.Reads({n}); if (reads.size() != 1) fail();
     const auto value = SsaValueId{roots[reads[0].value.value]};
     const auto begin = dom->nodes[n].begin;
     const auto after = std::upper_bound(guards.begin(), guards.end(), std::tuple(value, begin), [&](const auto& key, const auto& g) {
-      arena.Step(); return key < std::tuple(g.value, g.begin);
+      return key < std::tuple(g.value, g.begin);
     });
     if (after == guards.begin()) continue;
     const auto& g = *std::prev(after);
@@ -378,19 +371,19 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
     struct KeyLess {
       RawEventArena* arena;
       bool operator()(const std::pair<SsaValueId,ThrowFactUse>& a,
-                      const std::pair<SsaValueId,ThrowFactUse>& b) const { arena->Step();return a<b; }
+                      const std::pair<SsaValueId,ThrowFactUse>& b) const { return a<b; }
     };
     std::pmr::map<std::pair<SsaValueId,ThrowFactUse>,std::uint32_t,KeyLess> queries(KeyLess{&arena},memory);
     std::pmr::vector<std::uint32_t> phi_begin(nv+1,0,memory), catch_begin(nn+1,0,memory);
-    for(const auto& row:certificate->phis){arena.Step();++phi_begin[row.phi.value+1];}
-    for(std::size_t i=1;i<phi_begin.size();++i){arena.Step();phi_begin[i]+=phi_begin[i-1];}
+    for(const auto& row:certificate->phis){++phi_begin[row.phi.value+1];}
+    for(std::size_t i=1;i<phi_begin.size();++i){phi_begin[i]+=phi_begin[i-1];}
     // Catch coverage is indexed once; do not scan all throwing sites for each query.
-    for(const auto& row:certificate->catches){arena.Step();++catch_begin[row.destination.value+1];}
-    for(std::size_t i=1;i<catch_begin.size();++i){arena.Step();catch_begin[i]+=catch_begin[i-1];}
+    for(const auto& row:certificate->catches){++catch_begin[row.destination.value+1];}
+    for(std::size_t i=1;i<catch_begin.size();++i){catch_begin[i]+=catch_begin[i-1];}
     std::pmr::vector<std::uint32_t> catch_cursor(catch_begin,memory), catch_sources(certificate->catches.size(),0,memory);
-    for(std::uint32_t i=0;i<certificate->catches.size();++i){arena.Step();catch_sources[catch_cursor[certificate->catches[i].destination.value]++]=i;}
+    for(std::uint32_t i=0;i<certificate->catches.size();++i){catch_sources[catch_cursor[certificate->catches[i].destination.value]++]=i;}
     const auto query=[&](SsaValueId value,ThrowFactUse use) {
-      arena.Step();const auto root=SsaValueId{roots[value.value]};const auto key=std::pair{root,use};
+      const auto root=SsaValueId{roots[value.value]};const auto key=std::pair{root,use};
       if(const auto found=queries.find(key);found!=queries.end())return found->second;
       if(certificate->facts.size()>=UINT32_MAX)throw ExceptionThrowDomainFailure{ExceptionThrowDomainError::kResourceLimit};
       const auto id=static_cast<std::uint32_t>(certificate->facts.size());
@@ -401,18 +394,18 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
     // exceptions. Unsupported/unseeded cycles stay unknown at the least fixed
     // point. Runtime pending payloads are left to the solver's owner premise.
     for(std::uint32_t n=0;n<nn;++n) {
-      arena.Step();if(!dom->nodes[n].begin || !flow.nodes[n].exception ||
+      if(!dom->nodes[n].begin || !flow.nodes[n].exception ||
           !std::holds_alternative<ThrownValue>(flow.nodes[n].exception->exception))continue;
       const auto reads=ssa.Reads({n});if(reads.size()!=1)fail();
       const auto fact=query(reads[0].value,{{n},{}});
       certificate->constraints.push_back({{n},reads[0].value,fact});
     }
     for(std::uint32_t id=0;id<certificate->facts.size();++id) {
-      arena.Step();const auto value=certificate->facts[id].value;const auto use=certificate->facts[id].use;
+      const auto value=certificate->facts[id].value;const auto use=certificate->facts[id].use;
       const auto def=definition(value.value);
       const auto point=use.successor ? nn+offsets[use.node.value]+*use.successor : use.node.value;
       const auto begin=dom->nodes[point].begin;
-      const auto after=std::upper_bound(guards.begin(),guards.end(),std::tuple(value,begin),[&](const auto& key,const auto& guard){arena.Step();return key<std::tuple(guard.value,guard.begin);});
+      const auto after=std::upper_bound(guards.begin(),guards.end(),std::tuple(value,begin),[&](const auto& key,const auto& guard){return key<std::tuple(guard.value,guard.begin);});
       if(after!=guards.begin()) {
         const auto& guard=*std::prev(after);
         if(guard.value==value && begin>=guard.begin && begin<guard.end &&
@@ -431,7 +424,7 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
       if(std::holds_alternative<PhiValue>(origin)) {
         certificate->facts[id].kind=ThrowFactKind::kPhi;
         for(auto i=phi_begin[value.value];i<phi_begin[value.value+1];++i) {
-          arena.Step();const auto& row=certificate->phis[i];
+          const auto& row=certificate->phis[i];
           if(!row.source){certificate->facts[id].kind=ThrowFactKind::kUnknown;continue;}
           const auto input=query(row.value,{*row.source,row.successor});
           certificate->inputs.push_back({id,input,i});
@@ -439,7 +432,7 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
       } else if(flow.nodes[*def].phase==ExceptionPhase::kCatch) {
         certificate->facts[id].kind=ThrowFactKind::kCatch;
         for(auto i=catch_begin[*def];i<catch_begin[*def+1];++i) {
-          arena.Step();const auto index=catch_sources[i];const auto& row=certificate->catches[index];
+          const auto index=catch_sources[i];const auto& row=certificate->catches[index];
           if(!row.payload){certificate->facts[id].kind=ThrowFactKind::kUnknown;continue;}
           const auto input=query(*row.payload,{row.source,{}});
           certificate->inputs.push_back({id,input,index});
@@ -455,19 +448,19 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
     }
     const auto count=certificate->facts.size();
     std::pmr::vector<std::uint32_t> needed(count,0,memory), starts(count+1,0,memory), queue(memory);
-    for(const auto& edge:certificate->inputs){arena.Step();++needed[edge.fact];++starts[edge.input+1];}
-    for(std::size_t i=1;i<starts.size();++i){arena.Step();starts[i]+=starts[i-1];}
+    for(const auto& edge:certificate->inputs){++needed[edge.fact];++starts[edge.input+1];}
+    for(std::size_t i=1;i<starts.size();++i){starts[i]+=starts[i-1];}
     std::pmr::vector<std::uint32_t> cursor(starts,memory), targets(certificate->inputs.size(),0,memory);
-    for(const auto& edge:certificate->inputs){arena.Step();targets[cursor[edge.input]++]=edge.fact;}
-    for(std::uint32_t id=0;id<count;++id){arena.Step();if(certificate->facts[id].non_hole)queue.push_back(id);}
+    for(const auto& edge:certificate->inputs){targets[cursor[edge.input]++]=edge.fact;}
+    for(std::uint32_t id=0;id<count;++id){if(certificate->facts[id].non_hole)queue.push_back(id);}
     for(std::size_t i=0;i<queue.size();++i)for(auto e=starts[queue[i]];e<starts[queue[i]+1];++e) {
-      arena.Step();const auto target=targets[e];auto& fact=certificate->facts[target];
+      const auto target=targets[e];auto& fact=certificate->facts[target];
       if(--needed[target]==0 && (fact.kind==ThrowFactKind::kPhi || fact.kind==ThrowFactKind::kCatch || fact.kind==ThrowFactKind::kTransport)) {
         fact.non_hole=true;queue.push_back(target);
       }
     }
     std::size_t kept=0;
-    for(const auto& constraint:certificate->constraints){arena.Step();if(certificate->facts[constraint.fact].non_hole)certificate->constraints[kept++]=constraint;}
+    for(const auto& constraint:certificate->constraints){if(certificate->facts[constraint.fact].non_hole)certificate->constraints[kept++]=constraint;}
     certificate->constraints.resize(kept);
   }
   return out;
@@ -481,7 +474,7 @@ void VerifyExceptionThrowDomains(const ExceptionFlow& flow, const ExceptionSsa& 
   const auto expected = DeriveExceptionThrowDomains(flow, ssa, arena);
   if (expected.size() != supplied.size()) throw RawEventFailure{RawEventError::kCorrespondence};
   for (std::size_t i = 0; i < expected.size(); ++i) {
-    arena.Step(); if (expected[i] != supplied[i]) throw RawEventFailure{RawEventError::kCorrespondence};
+    if (expected[i] != supplied[i]) throw RawEventFailure{RawEventError::kCorrespondence};
   }
 }
 GuardedCatchPayloads DeriveGuardedCatchPayloads(
@@ -490,9 +483,7 @@ GuardedCatchPayloads DeriveGuardedCatchPayloads(
   // verification. Dense occurrence relations refuse work rather than turn
   // this shared proof into a per-value whole-CFG traversal.
   const auto size=std::uint64_t(flow.nodes.size())+ssa.Values().size()+ssa.AllReads().size()+ssa.AllInputs().size()+1;
-  constexpr std::uint64_t kWorkPerInput=4096;
   if(size>UINT32_MAX)throw ExceptionThrowDomainFailure{ExceptionThrowDomainError::kResourceLimit};
-  if(arena.Work()==0)arena.LimitWork(std::min(arena.RemainingWork(),kWorkPerInput*size*(1+std::bit_width(size))));
   GuardedCatchPayloads result{arena.Resource()};
   result.throws = DeriveThrowDomains(flow, ssa, arena, &result);
   return result;
@@ -503,7 +494,7 @@ void VerifyGuardedCatchPayloads(const ExceptionFlow& flow, const ExceptionSsa& s
   const auto check = [&](const auto& a, const auto& b, ExceptionThrowDomainError error) {
     if (a.size() != b.size()) throw ExceptionThrowDomainFailure{ExceptionThrowDomainError::kCoverage};
     for (std::size_t i = 0; i < a.size(); ++i) {
-      arena.Step(); if (a[i] != b[i]) throw ExceptionThrowDomainFailure{error};
+      if (a[i] != b[i]) throw ExceptionThrowDomainFailure{error};
     }
   };
   check(supplied.throws, expected.throws, ExceptionThrowDomainError::kGuard);
@@ -511,7 +502,7 @@ void VerifyGuardedCatchPayloads(const ExceptionFlow& flow, const ExceptionSsa& s
   check(supplied.phis, expected.phis, ExceptionThrowDomainError::kPhi);
   if (supplied.reads.size() != expected.reads.size()) throw ExceptionThrowDomainFailure{ExceptionThrowDomainError::kCoverage};
   for (std::size_t i=0;i<supplied.reads.size();++i) {
-    arena.Step(); const auto& a=supplied.reads[i]; const auto& b=expected.reads[i];
+    const auto& a=supplied.reads[i]; const auto& b=expected.reads[i];
     if(a.instruction!=b.instruction || a.ordinal!=b.ordinal || a.value!=b.value)
       throw ExceptionThrowDomainFailure{ExceptionThrowDomainError::kActivation};
   }

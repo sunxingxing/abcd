@@ -172,8 +172,7 @@ bool MetadataCursor::Skip(std::uint64_t count) {
 }
 
 std::variant<std::string, MetadataError> ReadMetadataString(
-    MetadataCursor* cursor, std::uint32_t* utf16_length, std::size_t* spent,
-    std::size_t budget, std::size_t* required_bytes) {
+    MetadataCursor* cursor, std::uint32_t* utf16_length) {
   const auto prefix = cursor->Uleb();
   if (std::holds_alternative<MetadataError>(prefix))
     return std::get<MetadataError>(prefix);
@@ -181,26 +180,8 @@ std::variant<std::string, MetadataError> ReadMetadataString(
   *utf16_length = encoded >> kStringLengthShift;
   const bool ascii = (encoded & kStringAsciiFlag) != 0;
   std::string value;
-  std::size_t charged_capacity = 0;
   const auto append = [&](std::uint8_t byte) -> bool {
     if (value.size() >= kMaxStringBytes) return false;
-    if (value.size() == value.capacity()) {
-      const std::size_t old_capacity = value.capacity();
-      const std::size_t target =
-          old_capacity > (std::numeric_limits<std::size_t>::max() - 1) / 2
-              ? std::numeric_limits<std::size_t>::max()
-              : old_capacity * 2 + 1;
-      // During reserve, both old and new heap buffers may be live.
-      if (target >= budget - *spent) return false;
-      value.reserve(target);
-      const auto new_capacity = value.capacity();
-      if (new_capacity >= budget - *spent) return false;
-      if (required_bytes)
-        *required_bytes = std::max(*required_bytes, *spent + std::max(target, new_capacity) + 1);
-      const auto new_charge = new_capacity + 1;
-      *spent += new_charge - charged_capacity;
-      charged_capacity = new_charge;
-    }
     value.push_back(static_cast<char>(byte));
     return true;
   };

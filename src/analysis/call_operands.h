@@ -16,15 +16,13 @@ enum class CallOperandError : std::uint8_t {
 class CallOperands {
  public:
   [[nodiscard]] static std::variant<CallOperands, CallOperandError> Build(
-      const SemanticInstruction& instruction, SemanticBudget budget = {});
+      const SemanticInstruction& instruction);
   [[nodiscard]] std::uint32_t Count() const;
   [[nodiscard]] std::optional<InputOperand> At(std::uint32_t index) const;
-  [[nodiscard]] std::uint64_t Work() const { return work_; }
  private:
   using Call = std::variant<OrdinaryCall, ReceiverCall, ConstructorCall, SuperRange>;
   explicit CallOperands(Call call) : call_(std::move(call)) {}
   Call call_;
-  std::uint64_t work_ = 0;
 };
 }  // namespace abcd::analysis
 #endif

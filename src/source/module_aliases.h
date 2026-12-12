@@ -30,8 +30,6 @@ struct ModuleAliases {
   // evidence; never executable source. Guard names retain raw metadata.
   NameId first_name;
   std::vector<std::u16string> names;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   // Actual retained writes into bindings initialized at callable creation.
   // These are assignments only; declaration ownership stays in the record.
   std::vector<ModuleWriteBinding> writes;
@@ -63,7 +61,7 @@ struct ModuleAliasFailure {
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const FunctionInput& input,
     const FunctionValues& values, const RecordModuleContext& context,
-    ModuleOwnerId owner, NameId first_name = {}, analysis::SemanticBudget budget = {},
+    ModuleOwnerId owner, NameId first_name = {},
     ModuleAccess access = ModuleAccess::kReadOnly);
 
 struct PhasedModuleInput {
@@ -94,8 +92,7 @@ struct PhasedModuleBinding {
 [[nodiscard]] std::variant<ModuleAliases, ModuleAliasFailure> BindPhasedModuleAliases(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const PhasedModuleInput& input,
-    const RecordModuleContext& context, ModuleOwnerId owner, NameId first_name = {},
-    analysis::SemanticBudget budget = {});
+    const RecordModuleContext& context, ModuleOwnerId owner, NameId first_name = {});
 
 enum class ModuleAliasTreeError : std::uint8_t {
   kIdentity, kRevision, kCoverage, kTarget, kName, kAccess,
@@ -107,7 +104,7 @@ enum class ModuleAliasTreeError : std::uint8_t {
 // Does not certify the record owner assignment or module initialization order.
 [[nodiscard]] std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
     const ModuleAliases& bindings, const EvaluationPlan& evaluation,
-    const FunctionTree& tree, analysis::SemanticBudget budget = {},
+    const FunctionTree& tree,
     std::span<const ModuleSyntax> additional = {});
 }  // namespace abcd::source
 #endif

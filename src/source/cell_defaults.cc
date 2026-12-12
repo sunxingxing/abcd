@@ -19,8 +19,7 @@ struct BlockSummary {
 };
 class Finder {
  public:
-  Finder(const ValueProgram& graph, const CellPlan& cells, const ParameterPlan& parameters,
-      SemanticBudget budget) : graph_(graph), cells_(cells), parameters_(parameters), initial_(budget), left_(budget) {}
+  Finder(const ValueProgram& graph, const CellPlan& cells, const ParameterPlan& parameters) : graph_(graph), cells_(cells), parameters_(parameters) {}
   CellDefaults Find(std::uint32_t length) {
     Require(cells_.revision == graph_.revision && cells_.cfg_revision == graph_.cfg_revision &&
         parameters_.revision == graph_.revision && parameters_.cfg_revision == graph_.cfg_revision, Error::kRevision);
@@ -28,14 +27,13 @@ class Finder {
     Require(cells_.operations.size() == graph_.ops.size(), Error::kGraph);
     Require(graph_.ops.size() < std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
     CellDefaults result{graph_.revision, graph_.cfg_revision};
-    Admit(1, sizeof(Finder));
     Reserve(blocks_, graph_.blocks.size()); blocks_.resize(graph_.blocks.size());
     for (const auto& edge : graph_.edges) {
-      Step(); Require(edge.target.value < blocks_.size(), Error::kGraph);
+      Require(edge.target.value < blocks_.size(), Error::kGraph);
       ++blocks_[edge.target.value].predecessors;
     }
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-      Step(); const auto& op = graph_.ops[i];
+      const auto& op = graph_.ops[i];
       Require(op.block.value < blocks_.size(), Error::kGraph);
       if (op.life != ValueLife::kLive || std::holds_alternative<ValueNop>(op.operation)) continue;
       auto& block = blocks_[op.block.value];
@@ -52,25 +50,19 @@ class Finder {
     WorkBlockId header{0};
     auto next = length;
     while (next < parameters_.formals.size() && header.value < blocks_.size() && !blocks_[header.value].visited) {
-      Step(); blocks_[header.value].visited = true;
+      blocks_[header.value].visited = true;
       auto candidate = Match(header);
       if (!candidate || candidate->parameter < next ||
           (result.candidates.empty() && candidate->parameter != length)) break;
       result.candidates.push_back(*candidate);
       next = candidate->parameter + 1; header = candidate->join;
     }
-    result.allocated_bytes = initial_.bytes - left_.bytes;
-    result.work = initial_.work - left_.work;
     return result;
   }
  private:
   void Require(bool ok, Error error) const { if (!ok) throw error; }
-  void Step() { Require(left_.work != 0, Error::kWorkLimit); --left_.work; }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= left_.bytes / width, Error::kResourceLimit); left_.bytes -= count * width;
-  }
   template<class T> void Reserve(std::vector<T>& array, std::size_t count) {
-    Admit(count, sizeof(T)); array.reserve(count); Admit(array.capacity() - count, sizeof(T));
+    array.reserve(count);
   }
   const ValueOperand& Operand(OpId id, std::uint32_t ordinal) {
     Require(id.value < graph_.ops.size(), Error::kGraph);
@@ -164,13 +156,12 @@ class Finder {
   const ValueProgram& graph_;
   const CellPlan& cells_;
   const ParameterPlan& parameters_;
-  SemanticBudget initial_, left_;
   std::vector<BlockSummary> blocks_;
 };
 }  // namespace
 std::variant<CellDefaults, CellDefaultError> FindCellDefaults(const analysis::ValueProgram& graph,
-    const CellPlan& cells, const ParameterPlan& parameters, std::uint32_t length, analysis::SemanticBudget budget) {
-  try { return Finder(graph, cells, parameters, budget).Find(length);
+    const CellPlan& cells, const ParameterPlan& parameters, std::uint32_t length) {
+  try { return Finder(graph, cells, parameters).Find(length);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

@@ -17,8 +17,7 @@ bool SameFrame(const abc::FrameLayout& left, const abc::FrameLayout& right) {
 }  // namespace
 
 FunctionEmissionResult WriteClassMethod(const ClassMethod& method,
-    VerifiedFunction function, std::ostream& output, GeneratedOffset destination,
-    EmitBudget output_budget, analysis::SemanticBudget scratch, const GlobalScope* scope) {
+    VerifiedFunction function, std::ostream& output, GeneratedOffset destination, const GlobalScope* scope) {
   const auto* creation = function.ClassCreation();
   if (!creation) return FunctionEmitError::kCreation;
   const auto& site = *creation;
@@ -44,25 +43,22 @@ FunctionEmissionResult WriteClassMethod(const ClassMethod& method,
     default: return FunctionEmitError::kFrame;
   }
 
-  auto emitted = FunctionEmission::Write(std::move(function), output, destination,
-                                         output_budget, scratch, scope);
+  auto emitted = FunctionEmission::Write(std::move(function), output, destination, scope);
   if (auto* result = std::get_if<FunctionEmission>(&emitted)) return std::move(*result);
   return std::get<TreePrintFailure>(emitted);
 }
 
 std::variant<FunctionEmission, TreePrintFailure> FunctionEmission::Write(
-    VerifiedFunction function, std::ostream& output, GeneratedOffset destination,
-    EmitBudget output_budget, analysis::SemanticBudget scratch, const GlobalScope* scope) {
+    VerifiedFunction function, std::ostream& output, GeneratedOffset destination, const GlobalScope* scope) {
   if (ValidateRouteReceipt(function.Receipt()) ||
       function.Receipt().stage != SourceStage::kTreeVerified)
     return TreePrintError::kUnsupportedContext;
-  // Overflow is an output-budget failure before any wrapping addition, never
-  // a wrapped generated position. The caller counts the enclosing segment.
-  output_budget.bytes = std::min(output_budget.bytes,
-      std::numeric_limits<std::size_t>::max() - destination.byte);
-  auto printed = PrintFunctionTree(function, output, output_budget, scratch, scope);
+  if (destination.byte == std::numeric_limits<std::size_t>::max()) return TreePrintError::kOutputLimit;
+  auto printed = PrintFunctionTree(function, output, scope);
   auto* positions = std::get_if<PrintedFunction>(&printed);
   if (!positions) return std::get<TreePrintFailure>(printed);
+  if (positions->bytes > std::numeric_limits<std::size_t>::max() - destination.byte)
+    return TreePrintError::kOutputLimit;
   const GeneratedRange range{destination.byte, destination.byte + positions->bytes};
   auto receipt = function.Receipt();
   receipt.stage = SourceStage::kPrinted;
@@ -86,8 +82,6 @@ std::variant<FunctionEmission, TreePrintFailure> FunctionEmission::Write(
     TreePrintFailure failure{TreePrintError::kResourceLimit};
     failure.site=TreePrintSite::kPublication;failure.written_bytes=positions->bytes;
     failure.location.method=function.Tree().method;failure.owner=function.Tree().owner;
-    failure.budget=TreeBudgetEvidence{TreePrintBudgetKind::kCapacityOverflow,{},
-      std::numeric_limits<std::size_t>::max()-owned,std::numeric_limits<std::size_t>::max(),owned,owned,owned};
     return failure;
   }
   return FunctionEmission{std::move(function), std::move(*positions), range, receipt, owned};

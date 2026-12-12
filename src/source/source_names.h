@@ -20,10 +20,10 @@ struct SourceNameResults {
 // regions define activation; neither name resolution nor containment proves TDZ.
 [[nodiscard]] std::variant<SourceNameFacts,TreeStructureError> AnalyzeSourceNames(
     const RecoveryFlow&,std::span<const SourceBindingPresence>,
-    std::span<const SourceBindingShadow>,analysis::SemanticBudget = {});
+    std::span<const SourceBindingShadow>);
 [[nodiscard]] std::variant<SourceNameResults,TreeStructureError> ResolveSourceNames(
-    const RecoveryFlow&,const SourceNameIndex&,std::span<const SourceNameQuery>,analysis::SemanticBudget = {});
+    const RecoveryFlow&,const SourceNameIndex&,std::span<const SourceNameQuery>);
 [[nodiscard]] std::variant<SourceNameResults,TreeStructureError> ResolveSourceNames(
-    const RecoveryFlow&,std::span<const SourceNameQuery>,analysis::SemanticBudget = {});
+    const RecoveryFlow&,std::span<const SourceNameQuery>);
 }
 #endif

@@ -190,7 +190,7 @@ class Fixture {
     const auto printed = PrintFunctionTree(tree, out);
     test::Check(std::holds_alternative<PrintedFunction>(printed));
     const auto& positions = std::get<PrintedFunction>(printed);
-    work_ = positions.work;
+    work_ = positions.expressions.size();
     const auto text = out.str();
     for (std::size_t i = 0; i < positions.expressions.size(); ++i) {
       const auto range = positions.expressions[i];

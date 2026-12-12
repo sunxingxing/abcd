@@ -85,7 +85,7 @@ std::uint64_t Run(abc::ProfileId profile, abc::Opcode binary, unsigned form, uns
     const auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
     const auto& graph = values.graph;
     const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-    const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph)); work = evaluation.work;
+    const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph)); work = evaluation.operations.size();
     std::vector<ExpressionConstant> constants(graph.ops.size()); const ExpressionConstants resolved{constants, syntax.names.size()};
     const auto tree = std::get<ConstructedFunction>(BuildFunctionTree(graph, control, evaluation, syntax, resolved)).tree;
     test::Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, tree, resolved)));
@@ -94,23 +94,22 @@ std::uint64_t Run(abc::ProfileId profile, abc::Opcode binary, unsigned form, uns
     test::Check(std::holds_alternative<InstructionSourceError>(BuildInstructionSources(input, graph, changed_contract)));
     test::Check(!std::get<PrintedFunction>(PrintFunctionTree(tree, output)).incomplete);
   } else {
-    const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame));
-    IdfQuota quota{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+    const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, &frame));
+
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
     std::vector<EntryValueFact> entries;
     for (std::size_t i = 0; i < ssa.Values().size(); ++i) if (std::holds_alternative<MethodEntry>(ssa.Values()[i].origin))
       if (const auto* reg = std::get_if<abc::RegisterId>(&ssa.Values()[i].slot); reg && reg->value >= frame.locals)
         entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
     const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, quota,
-        {}, PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage,
+    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage,
         FrameReceiver::kUnknown, kSourceArithmetic));
     const auto checked = VerifyExceptionInputs(flow, ssa, environments, values);
     test::Check(std::holds_alternative<ExceptionInputProof>(checked));
     const PhasedValueInput input{flow, ssa, environments, values, std::get<ExceptionInputProof>(checked), frame};
     const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
     test::Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(graph, input)));
-    const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph)); work = evaluation.work;
+    const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph)); work = evaluation.operations.size();
     const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
     const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
     std::vector<ExpressionConstant> constants(graph.ops.size()); const ExpressionConstants resolved{constants, syntax.names.size()};

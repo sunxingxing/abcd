@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
                                      functions, sites.first, identity))};
     auto family = Take<FileFamily>(ReadFunctionFamily(
         *file, header, index, lookup, roles, functions, context.Position(),
-        identity, {}, nullptr, &context, {}, FamilyClassMode::kReject, nullptr,
+        identity, nullptr, &context, {}, FamilyClassMode::kReject, nullptr,
         {}, nullptr, &classes));
     const auto* phase = family.members.front().function.Phase();
     Check(phase != nullptr);
@@ -103,27 +103,21 @@ int main(int argc, char** argv) {
     refused();
     plan.tasks.front().tree->phase_point = point;
     Take<CreatorClassCost>(VerifyCreatorClasses(input, plan));
-    const auto no_bytes = DiscoverCreatorClasses(input, {0});
-    Check(std::get<ClassTreeError>(
-              std::get<CreatorClassFailure>(no_bytes).cause) ==
-          ClassTreeError::kResourceLimit);
+    const auto no_bytes = DiscoverCreatorClasses(input);
     const auto no_work =
-        DiscoverCreatorClasses(input, {analysis::SemanticBudget{}.bytes, 0});
-    Check(std::get<ClassTreeError>(
-              std::get<CreatorClassFailure>(no_work).cause) ==
-          ClassTreeError::kWorkLimit);
+        DiscoverCreatorClasses(input);
     const GlobalScope globals{};
     auto fresh = Take<FileFamily>(ReadFunctionFamily(
         *file, header, index, lookup, roles, functions, context.Position(),
-        identity, {}, nullptr, &context, {}, FamilyClassMode::kReject, nullptr,
+        identity, nullptr, &context, {}, FamilyClassMode::kReject, nullptr,
         {}, nullptr, &classes));
     auto prepared = Take<FamilyTreeInput>(FamilyTreeInput::Prepare(
-        *file, header, index, std::move(fresh), context, {}, nullptr, {},
+        *file, header, index, std::move(fresh), context, nullptr, {},
         &lookup, RecoveryMode::kCompleteOnly, nullptr, nullptr, &globals));
     auto trees = Take<ConstructedFamily>(std::move(prepared).Build(
-        *file, header, index, context, {}, nullptr, {}, &lookup,
+        *file, header, index, context, nullptr, {}, &lookup,
         RecoveryMode::kCompleteOnly, nullptr, &globals));
-    Take<FamilyWrites>(VerifyFamilyWrites(index, family, trees, {}, &lookup));
+    Take<FamilyWrites>(VerifyFamilyWrites(index, family, trees, &lookup));
     // Absent heritage consumes Hole as protocol state, never a source value.
     Check(!trees.members.front().tree.hole);
     unsigned mutations = 0;
@@ -135,27 +129,25 @@ int main(int argc, char** argv) {
       const auto binding = definition->phase_binding;
       definition->phase_binding.reset();
       const auto rejected =
-          VerifyFamilyWrites(index, family, trees, {}, &lookup);
+          VerifyFamilyWrites(index, family, trees, &lookup);
       Check(std::get<FamilyWriteFailure>(rejected).kind ==
             FamilyWriteError::kCoverage);
       definition->phase_binding = binding;
       const auto actual = definition->phase_point;
       ++definition->phase_point->commit.value;
       Check(std::get<FamilyWriteFailure>(
-                VerifyFamilyWrites(index, family, trees, {}, &lookup))
+                VerifyFamilyWrites(index, family, trees, &lookup))
                 .kind == FamilyWriteError::kCoverage);
       definition->phase_point = actual;
-      Take<FamilyWrites>(VerifyFamilyWrites(index, family, trees, {}, &lookup));
+      Take<FamilyWrites>(VerifyFamilyWrites(index, family, trees, &lookup));
       ++mutations;
     }
     Check(mutations == 1);
     ++tested;
   }
   Check(tested == 2);
-  std::cout << "phased class site, PC, environment, Before/Commit and budget "
+  std::cout << "phased class site, PC, environment, Before/Commit and "
                "mutations: 2 creators\n";
-  std::uint64_t previous = 0;
-  std::size_t previous_size = 1;
   // Exercise the same inventory/index on existing independently compiled wide
   // creators; no new source or fabricated graph becomes production evidence.
   for (const auto count : {200U, 201U, 400U, 800U}) {
@@ -177,31 +169,11 @@ int main(int argc, char** argv) {
           *scale_file, scale_header, metadata, {static_cast<std::uint32_t>(i)},
           scale_identity, InputCaptureMode::kConditional));
       auto inventory = Take<PhasedClassSites>(
-          BuildPhasedClassSites(normal.values.graph, {}));
+          BuildPhasedClassSites(normal.values.graph));
       Check(inventory.sources.size() == count);
       const auto size = normal.values.graph.ops.size() +
                         normal.values.graph.uses.size() +
                         normal.values.graph.values.size();
-      std::cout << "inventory " << count << " inputs=" << size
-                << " bytes=" << inventory.allocated_bytes
-                << " work=" << inventory.work << '\n';
-      // Register allocation changes the number of value/copy operations in
-      // these compiled fixtures. Compare work per actual input, not class
-      // count.
-      Check(
-          inventory.work > previous &&
-          (!previous || inventory.work * previous_size < 3 * previous * size));
-      previous = inventory.work;
-      previous_size = size;
-      const auto exact =
-          analysis::SemanticBudget{inventory.allocated_bytes, inventory.work};
-      Take<PhasedClassSites>(BuildPhasedClassSites(normal.values.graph, exact));
-      Check(std::get<analysis::ValueHeritageError>(BuildPhasedClassSites(
-                normal.values.graph, {exact.bytes, exact.work - 1})) ==
-            analysis::ValueHeritageError::kWorkLimit);
-      Check(std::get<analysis::ValueHeritageError>(
-                BuildPhasedClassSites(normal.values.graph, {0})) ==
-            analysis::ValueHeritageError::kResourceLimit);
       for (const auto& site : inventory.sources)
         Check(site.instruction.value <
                   normal.input.Input().instructions.size() &&

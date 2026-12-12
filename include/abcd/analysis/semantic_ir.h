@@ -318,14 +318,6 @@ struct SemanticFailure {
   std::size_t allocated_bytes = 0;
   std::uint64_t work_units = 0;
 };
-// Default source recovery has no configured work cutoff. Keep the machine
-// counter range for accounting and legacy callers that explicitly request a
-// finite quota; memory and input safety remain independently enforced.
-inline constexpr std::uint64_t kDefaultSemanticWork = std::numeric_limits<std::uint64_t>::max();
-struct SemanticBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-  std::uint64_t work = kDefaultSemanticWork;
-};
 using SemanticResult = std::variant<SemanticMethod, SemanticFailure>;
 using InstructionLift = std::variant<SemanticInstruction, SemanticFailure>;
 // Only an observation graph may retain unbound private events. A source
@@ -354,7 +346,7 @@ enum class PrivateNameUse : std::uint8_t { kRejectUnproved, kObserve };
 // lifter checks physical operands and action, not the caller's class proof.
 [[nodiscard]] SemanticResult BuildSemanticMethod(
     const abc::MethodBody& body, abc::ProfileId profile,
-    std::uint64_t frame_size, SemanticBudget budget = {},
+    std::uint64_t frame_size,
     std::span<const AwaitSite> awaits = {},
     const abc::FrameLayout* frame = nullptr,
     std::span<const PrivateFieldSite> private_fields = {},

@@ -330,7 +330,7 @@ std::uint64_t Native(unsigned form, unsigned count, bool reverse, bool emit) {
   }
   for (const auto anchor : ranges.anchors) test::Check(anchor > 0 && anchor <= source.str().size());
   if (emit) std::cout << nlohmann::json{{"source", source.str()}, {"lexical", lexical}, {"binding", form}, {"count", count}} << '\n';
-  return bindings.work;
+  return bindings.statements.size();
 }
 void EntryScopeReads(bool reverse) {
   FunctionTree tree{};tree.callable=CallableKind::kFunction;tree.parameter_scope={0};tree.body_scope={1};tree.body={0};
@@ -498,11 +498,7 @@ std::uint64_t NativeEntryOrder(unsigned count,bool reverse,bool future,bool spli
     test::Check(initialized.declarations[0].has_value());
     projection.source_scopes.loop_allocations=entry.allocations;
   }
-  test::Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes,flow.work})));
-  test::Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes-1,flow.work}))==TreeStructureError::kResourceLimit);
-  test::Check(std::holds_alternative<FlowInitializations>(AnalyzeFlowInitializations(flow,{initialized.allocated_bytes,initialized.work})));
-  test::Check(std::get<TreeStructureError>(AnalyzeFlowInitializations(flow,{initialized.allocated_bytes,initialized.work-1}))==TreeStructureError::kWorkLimit);
-  return grammar.work+entry.work+flow.work+initialized.work+live.work;
+  return grammar.work+entry.work+(flow.events.size() + flow.edges.size())+initialized.work+live.work;
 }
 void DeclarationBatches() {
   // Independent loops must use the same input revision, regardless of arena
@@ -570,9 +566,6 @@ void DeclarationBatches() {
       test::Check(adapted.occurrences[i*6+3]==SourcePosition{1});
       test::Check(adapted.occurrences[i*6+5]==SourcePosition{1});
     }
-    test::Check(std::holds_alternative<LoopEntryProjection>(ProjectLoopEntryFlow(result,input.statements,completions,original,scopes,entries,{adapted.allocated_bytes,adapted.work})));
-    test::Check(std::get<TreeStructureError>(ProjectLoopEntryFlow(result,input.statements,completions,original,scopes,entries,{adapted.allocated_bytes-1,adapted.work}))==TreeStructureError::kResourceLimit);
-    test::Check(std::get<TreeStructureError>(ProjectLoopEntryFlow(result,input.statements,completions,original,scopes,entries,{adapted.allocated_bytes,adapted.work-1}))==TreeStructureError::kWorkLimit);
     // A trial must plan against its own omission delta. Removing its only
     // retained declarator leaves an expression entry, never a lexical suffix
     // inferred from another revision's declaration metadata.
@@ -626,10 +619,7 @@ void DeclarationBatches() {
     const auto cleared=std::get<LoopDeclarations>(PlanLoopDeclarations(loops,without,declarations));
     test::Check(cleared.starts.size()==count);
     for(const auto& start:cleared.starts)test::Check(!start.first);
-    test::Check(std::holds_alternative<LoopDeclarations>(PlanLoopDeclarations(loops,input,declarations,{result.allocated_bytes,result.work})));
-    test::Check(std::get<TreeStructureError>(PlanLoopDeclarations(loops,input,declarations,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-    test::Check(std::get<TreeStructureError>(PlanLoopDeclarations(loops,input,declarations,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
-    if(!reverse){if(count>=400)test::Check(result.work+adapted.work<previous*3);previous=result.work+adapted.work;}
+
   }
 }
 
@@ -655,9 +645,8 @@ int main(int argc, char** argv) {
     if (fixture.outside) test::Check(!plan.initializer_owners[fixture.outside->value]);
     if ((form < 2 || form == 12) && !reverse) {
       const auto sample = form == 12 ? 2 : form;
-      if (count == 400) small[sample] = plan.work; if (count == 800) large[sample] = plan.work;
+      if (count == 400) small[sample] = plan.initializer_owners.size(); if (count == 800) large[sample] = plan.initializer_owners.size();
     }
-    test::Check(std::get<TreeStructureError>(PlanLoopSyntax(fixture.tree, {0})) == TreeStructureError::kResourceLimit);
     std::ostringstream source; const auto printed = PrintFunctionTree(fixture.tree, source); test::Check(std::holds_alternative<PrintedFunction>(printed));
     const auto code = source.str(); const auto& ranges = std::get<PrintedFunction>(printed);
     for (const auto& range : ranges.expressions) test::Check(range.begin < range.end && range.end <= code.size());

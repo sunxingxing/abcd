@@ -15,8 +15,7 @@ inline constexpr PrinterPolicy kReadablePrinterPolicy = PrinterPolicy::kReadable
 [[nodiscard]] std::optional<analysis::BinaryOperator> ReadableNegatedEquality(
     analysis::BinaryOperator, PrinterPolicy);
 [[nodiscard]] std::vector<std::optional<ExprId>> BuildReadableEqualityTargets(
-    const FunctionTree&, std::span<const std::optional<ExprId>>, TreeCheckBudget&,
-    PrinterPolicy = kReadablePrinterPolicy);
+    const FunctionTree&, std::span<const std::optional<ExprId>>, PrinterPolicy = kReadablePrinterPolicy);
 enum class GroupingReason : std::uint8_t {
   kNone, kPrecedence, kStatementStart, kDirective, kNoIn,
   kArrowBody, kChainBoundary, kUnknown
@@ -56,8 +55,8 @@ struct GroupingPlan {
   std::vector<GroupingDecision> occurrences;
 };
 [[nodiscard]] GroupingPlan BuildGroupingPlan(const FunctionTree&,
-    std::span<const GroupingOccurrence>, TreeCheckBudget&);
+    std::span<const GroupingOccurrence>);
 [[nodiscard]] bool VerifyGroupingPlan(const FunctionTree&,
-    std::span<const GroupingOccurrence>, const GroupingPlan&, TreeCheckBudget&);
+    std::span<const GroupingOccurrence>, const GroupingPlan&);
 }  // namespace abcd::source
 #endif

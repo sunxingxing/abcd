@@ -41,45 +41,38 @@ enum class DominatorError {
   kWorkLimit,
   kResourceLimit
 };
-struct DominatorBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-  // Existing input analyzers retain their historical allowance when absent.
-  // Working-IR verification supplies its remaining shared work quota.
-  std::optional<std::uint64_t> work;
-};
 using DominatorResult = std::variant<DominatorTree, DominatorError>;
 
 // Simple Lengauer-Tarjan with iterative path compression: O((B+E) log B),
-// O(B+E) additional storage. Budget includes result and simultaneous scratch.
+// O(B+E) additional storage.
 // Includes the supplied normal/resume edges, NOT missing exception dispatch.
 // Root and unreachable nodes have no parent; begin distinguishes reachability.
 // Do not use this normal-only result as dominance over exceptional execution.
 [[nodiscard]] DominatorResult BuildNormalDominators(
-    const NormalFlow& graph, BlockId entry = {}, DominatorBudget budget = {});
+    const NormalFlow& graph, BlockId entry = {});
 // Borrow the complete topology in its owning representation. A ValueProgram
 // includes any exception edges represented in its working blocks.
 [[nodiscard]] DominatorResult BuildValueDominators(
-    const ValueProgram&, BlockId entry = {}, DominatorBudget budget = {});
+    const ValueProgram&, BlockId entry = {});
 [[nodiscard]] DominatorResult BuildExceptionDominators(
-    const ExceptionFlow&, BlockId entry = {}, DominatorBudget budget = {});
+    const ExceptionFlow&, BlockId entry = {});
 // The transposed graph adds a virtual exit after the last original block.
 // Its predecessor traversal borrows the original successor rows.
 [[nodiscard]] DominatorResult BuildNormalPostdominators(
-    const NormalFlow&, DominatorBudget budget = {});
+    const NormalFlow&);
 [[nodiscard]] DominatorResult BuildValuePostdominators(
-    const ValueProgram&, DominatorBudget budget = {});
-// General completion graphs use CSR adjacency without synthetic binary-fanout
-// nodes. The same LT implementation and budgets apply to every supplied edge.
+    const ValueProgram&);
+// General completion graphs use CSR adjacency without synthetic binary-fanout nodes.
 struct DominatorAdjacency {
   std::span<const std::uint32_t> offsets;
   std::span<const BlockId> successors;
 };
 [[nodiscard]] DominatorResult BuildDominators(
-    DominatorAdjacency graph,BlockId entry = {},DominatorBudget budget = {});
+    DominatorAdjacency graph,BlockId entry = {});
 // The caller already grouped typed (source, target) arcs by source.
 [[nodiscard]] DominatorResult BuildGroupedArcDominators(
     std::span<const std::uint32_t> offsets, std::span<const std::pair<BlockId, BlockId>> arcs,
-    BlockId entry = {}, DominatorBudget budget = {});
+    BlockId entry = {});
 
 struct DominatorEdge {
   BlockId source;
@@ -99,11 +92,10 @@ struct EdgeDominance {
 // can bypass an edge. This proves dominance, not control dependence or the
 // freshness of a fact across a cycle.
 [[nodiscard]] std::variant<EdgeDominance, DominatorError> BuildEdgeDominance(
-    DominatorAdjacency graph, const DominatorTree& tree, BlockId entry = {},
-    DominatorBudget budget = {});
+    DominatorAdjacency graph, const DominatorTree& tree, BlockId entry = {});
 [[nodiscard]] std::variant<EdgeDominance, DominatorError> BuildValueEdgeDominance(
-    const ValueProgram& graph, const DominatorTree& tree, BlockId entry = {}, DominatorBudget budget = {});
+    const ValueProgram& graph, const DominatorTree& tree, BlockId entry = {});
 [[nodiscard]] std::variant<EdgeDominance, DominatorError> BuildExceptionEdgeDominance(
-    const ExceptionFlow& graph, const DominatorTree& tree, BlockId entry = {}, DominatorBudget budget = {});
+    const ExceptionFlow& graph, const DominatorTree& tree, BlockId entry = {});
 }  // namespace abcd::analysis
 #endif

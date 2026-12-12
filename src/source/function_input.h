@@ -58,7 +58,7 @@ class FunctionInput {
   [[nodiscard]] static std::variant<FunctionInput, FunctionInputFailure> Build(
       RouteInputIdentity identity, abc::EntityOffset method, abc::EntityOffset record,
       const abc::MethodBody& body, const abc::FrameLayout& frame,
-      InputCaptureMode mode, analysis::SemanticBudget budget = {},
+      InputCaptureMode mode,
       const FunctionContext* owner = nullptr, const ParentModuleInput* modules = nullptr,
       analysis::GlobalReadValues globals = analysis::GlobalReadValues::kUnknown,
       const InheritedModuleInput* inherited = nullptr,
@@ -94,9 +94,6 @@ class FunctionInput {
   bool MatchesModuleCreation(const FunctionInput& parent, analysis::InstructionId creation) const;
   // Same typed creation check for normal/phased children, before input build.
   bool IsCreatorOf(const FunctionContext&, abc::EntityOffset child_record, analysis::InstructionId) const;
-  std::uint64_t ModuleInitializationWork() const {
-    return std::bit_width(module_creations_.size()) + 1;
-  }
   // All reachable unpreserved callable/class/buffer sites.
   // Complete transitive child validation must discharge these separately.
   std::span<const analysis::InstructionId> Children() const { return proof_.locals.capture_barriers; }
@@ -107,8 +104,7 @@ class FunctionInput {
   friend struct FunctionInputAccess;
   static std::variant<FunctionInput, FunctionInputFailure> BuildInput(
       RouteInputIdentity, abc::EntityOffset method, abc::EntityOffset record,
-      const abc::MethodBody&, const abc::FrameLayout&, InputCaptureMode,
-      analysis::SemanticBudget, const FunctionContext*, const ParentModuleInput*,
+      const abc::MethodBody&, const abc::FrameLayout&, InputCaptureMode, const FunctionContext*, const ParentModuleInput*,
       analysis::GlobalReadValues, const InheritedModuleInput*,
       std::span<const analysis::PrivateFieldSite>, std::span<const analysis::PrivateInstallationSite>,
       analysis::ModuleReadPolicy, ModuleStorage);
@@ -139,7 +135,7 @@ class FunctionInput {
   ModuleSlotSet entry_modules_;
   std::vector<analysis::ModuleStateSnapshot> module_creations_;
   friend std::variant<std::uint64_t, FunctionInputError> VerifyInitializedModuleReads(
-      const FunctionInput&, analysis::InstructionId, const FunctionInput&, analysis::SemanticBudget);
+      const FunctionInput&, analysis::InstructionId, const FunctionInput&);
 };
 // Borrowed only while reading the immediate child. Never retain a pointer to a
 // family member across vector growth. FunctionInput validates the genuine
@@ -165,13 +161,12 @@ struct InheritedModuleInput {
 // prefix identity and original local reads/stores; never grants value snapshots.
 std::variant<std::uint64_t, FunctionInputError> VerifyInitializedModuleReads(
     const FunctionInput& parent, analysis::InstructionId creation,
-    const FunctionInput& child, analysis::SemanticBudget budget = {});
+    const FunctionInput& child);
 // Phased-parent edge: the child's entry set equals the verified slot set at
 // the parent creation and every premise names that occurrence.
 std::variant<std::uint64_t, FunctionInputError> VerifyInheritedModuleReads(
     const ModuleSlotSet& parent_entry, abc::EntityOffset creator, abc::CodeOffset pc,
-    const ModuleSlotSet& child_entry, std::span<const InputModuleRead> premises,
-    analysis::SemanticBudget budget = {});
+    const ModuleSlotSet& child_entry, std::span<const InputModuleRead> premises);
 enum class InputBindingError : std::uint8_t { kIdentity, kTarget, kMode };
 using InputBindingResult = std::variant<CapturePlan, CaptureFailure, InputBindingError>;
 // The unchanged index and genuine BindCreation result belong to these inputs'
@@ -181,6 +176,6 @@ using InputBindingResult = std::variant<CapturePlan, CaptureFailure, InputBindin
 [[nodiscard]] InputBindingResult BindFunctionInputs(
     const abc::MetadataIndex& index, const FunctionInput& parent,
     analysis::InstructionId site, const analysis::CreationBinding& creation,
-    const FunctionInput& child, analysis::SemanticBudget budget = {});
+    const FunctionInput& child);
 }  // namespace abcd::source
 #endif

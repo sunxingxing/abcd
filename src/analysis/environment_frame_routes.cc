@@ -1,12 +1,13 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
+#include <memory_resource>
 #include "abcd/analysis/environment_frame_routes.h"
 
 #include <limits>
 #include <stdexcept>
 
-#include "abcd/analysis/detail/idf_scratch.h"
 #include "phase_environment.h"
 
 namespace abcd::analysis {
@@ -35,7 +36,7 @@ struct Cut {
   bool caller = false;
 };
 struct Routes {
-  explicit Routes(detail::IdfScratch& memory) : cuts(&memory) {}
+  explicit Routes(std::pmr::memory_resource& memory) : cuts(&memory) {}
   std::pmr::vector<Cut> cuts;
   Route entry;
 };
@@ -50,17 +51,12 @@ bool CanMove(const ExceptionNode& node, const SemanticInstruction& instruction, 
                             : LanguageEffect::kNone);
 }
 Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRouteAnchor> anchors,
-    bool original, detail::IdfScratch& memory, std::uint64_t& work, bool discover = false,
+    bool original, std::pmr::memory_resource& memory, bool discover = false,
     std::span<const ExceptionNodeId> exits = {}, const EnvironmentFrameRouteConditions& conditions = {}) {
-  const auto step = [&](std::uint64_t count = 1) {
-    if (count > work) throw Error::kWorkLimit;
-    work -= count;
-  };
   const auto count = flow.nodes.size();
   if (count == 0) throw Error::kInput;
   if (count >= UINT32_MAX || anchors.size() > count || exits.size() > count - anchors.size())
     throw Error::kResourceLimit;
-  step(count);
   std::pmr::vector<std::optional<Route>> routes(count, {}, &memory);
   std::pmr::vector<std::optional<std::uint32_t>> cuts(count, {}, &memory);
   std::pmr::vector<std::uint8_t> live(count, 0, &memory), left(count, 0, &memory), pops(count, 0, &memory);
@@ -70,12 +66,10 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
   enum class Exclusion : std::uint8_t { kNone, kCommit, kException };
   std::pmr::vector<Exclusion> excluded(&memory);
   if (!blocked_commits.empty() || !nonthrowing.empty()) {
-    step(count);
     excluded.resize(count);
   }
   const auto mark = [&](auto sites, ExceptionPhase phase, Exclusion kind) {
     for (const auto id : sites) {
-      step();
       if (id.value >= count || flow.nodes[id.value].phase != phase ||
           excluded[id.value] != Exclusion::kNone ||
           (kind == Exclusion::kException && !flow.nodes[id.value].exception)) throw Error::kInput;
@@ -115,7 +109,6 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
   result.cuts.resize(anchors.size());
   bool bounded = false, has_exit = false;
   for (std::uint32_t i = 0; i < anchors.size(); ++i) {
-    step();
     const auto id = original ? anchors[i].original : anchors[i].lowered;
     if (id.value >= count || cuts[id.value] || excluded_at(id) == Exclusion::kCommit) throw Error::kInput;
     cuts[id.value] = i;
@@ -129,7 +122,6 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
     has_exit |= anchors[i].position == Position::kExit;
   }
   for (const auto id : exits) {
-    step();
     if (id.value >= count || cuts[id.value] || excluded_at(id) == Exclusion::kCommit) throw Error::kInput;
     cuts[id.value] = static_cast<std::uint32_t>(result.cuts.size());
     result.cuts.push_back(Cut{.node = id, .position = Position::kExit});
@@ -145,7 +137,6 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
     result.cuts.push_back(Cut{.node = id});
   };
   for (std::size_t p = 0; p < reachable.size(); ++p) {
-    step();
     const auto id = reachable[p].value;
     const auto& node = flow.nodes[id];
     if (node.instruction.value >= flow.instructions.size() ||
@@ -178,7 +169,6 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
       }
     }
     for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-      step();
       const auto& arc = node.successors[e];
       if (skip_port({id}, arc)) {
         // A throwing Before is an event, even if its success is impossible.
@@ -194,18 +184,15 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
     }
   }
   for (std::size_t n = 1; n < first.size(); ++n) {
-    step();
     first[n] += first[n - 1];
   }
   incoming.resize(first.back());
   {
     auto insertion = std::pmr::vector<std::size_t>{first, &memory};
     for (const auto id : reachable) {
-      step();
       if (cuts[id.value]) continue;
       const auto& node = flow.nodes[id.value];
       for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-        step();
         incoming[insertion[node.successors[e].target.value]++] = id;
       }
     }
@@ -214,10 +201,8 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
   // an interior branch can be hidden only if all its exits have that route.
   // A cycle with no matched event cannot reach the ready queue.
   for (std::size_t p = 0; p < ready.size(); ++p) {
-    step();
     const auto v = ready[p].value;
     for (auto i = first[v]; i < first[v + 1]; ++i) {
-      step();
       const auto from = incoming[i].value;
       if (routes[from] && routes[from] != routes[v]) {
         if (!discover) throw Error::kCorrespondence;
@@ -242,13 +227,11 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
   }
   if (ready.size() != reachable.size()) throw Error::kCorrespondence;
   for (auto& cut : result.cuts) {
-    step();
     const auto id = cut.node;
     if (!live[id.value]) throw Error::kCorrespondence;
     if (cut.position == Position::kExit) continue;
     const auto& node = flow.nodes[id.value];
     for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-      step();
       const auto& arc = node.successors[e];
       if (skip_port(id, arc)) continue;
       cut.ports[cut.successors++] = {arc.kind, *routes[arc.target.value]};
@@ -277,32 +260,24 @@ bool MatchCut(const Cut& a, const Cut& b, bool inverted, Match match) {
 }
 
 void VerifyEntryReachability(const Routes& routes, std::size_t entry_count,
-    const EnvironmentFrameEntryReachability& query, detail::IdfScratch& memory, std::uint64_t& work) {
+    const EnvironmentFrameEntryReachability& query, std::pmr::memory_resource& memory) {
   if (query.starts.empty()) return;
   if (!query.destination_count || query.destination_count > entry_count) throw Error::kInput;
-  const auto step = [&](std::uint64_t count = 1) {
-    if (count > work) throw Error::kWorkLimit;
-    work -= count;
-  };
   // The paired graphs have already matched. Reverse reachability over their
   // shared event topology checks all starts without another raw phase walk.
   constexpr auto kNoPredecessor = std::numeric_limits<std::size_t>::max();
   struct Predecessor { std::uint32_t source; std::size_t next; };
-  step(routes.cuts.size());
   std::pmr::vector<std::size_t> head(routes.cuts.size(), kNoPredecessor, &memory);
   std::pmr::vector<Predecessor> predecessors(&memory);
   for (std::uint32_t from = 0; from < routes.cuts.size(); ++from) {
-    step();
     const auto& cut = routes.cuts[from];
     for (std::uint8_t e = 0; e < cut.successors; ++e) {
-      step();
       const auto target = cut.ports[e].route.anchor;
       if (!target) continue;
       predecessors.push_back({from, head[*target]});
       head[*target] = predecessors.size() - 1;
     }
   }
-  step(routes.cuts.size());
   std::pmr::vector<std::uint8_t> seen(routes.cuts.size(), 0, &memory);
   std::pmr::vector<std::uint32_t> pending(&memory);
   const auto add = [&](std::uint32_t id) {
@@ -311,16 +286,14 @@ void VerifyEntryReachability(const Routes& routes, std::size_t entry_count,
     pending.push_back(id);
   };
   for (std::uint32_t i = 0; i < query.destination_count; ++i) {
-    step(); add(i);
+    add(i);
   }
   for (std::size_t i = 0; i < pending.size(); ++i) {
-    step();
     for (auto p = head[pending[i]]; p != kNoPredecessor; p = predecessors[p].next) {
-      step(); add(predecessors[p].source);
+      add(predecessors[p].source);
     }
   }
   for (const auto start : query.starts) {
-    step();
     if (start >= entry_count) throw Error::kInput;
     if (!seen[start]) throw Error::kCorrespondence;
   }
@@ -329,21 +302,18 @@ void VerifyEntryReachability(const Routes& routes, std::size_t entry_count,
 
 std::variant<std::uint64_t, EnvironmentFrameError> VerifyEnvironmentFrameRoutes(
     const ExceptionFlow& original, const ExceptionFlow& lowered,
-    std::span<const EnvironmentFrameRouteAnchor> anchors, SemanticBudget budget,
+    std::span<const EnvironmentFrameRouteAnchor> anchors,
     const EnvironmentFrameRouteConditions& conditions) {
   try {
-    detail::IdfScratch memory(budget.bytes);
-    auto work = budget.work;
-    const auto left = IndexRoutes(original, anchors, true, memory, work, false, {}, conditions);
-    const auto right = IndexRoutes(lowered, anchors, false, memory, work, false, {}, conditions);
+    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+    const auto left = IndexRoutes(original, anchors, true, memory, false, {}, conditions);
+    const auto right = IndexRoutes(lowered, anchors, false, memory, false, {}, conditions);
     if (left.entry != right.entry) return Error::kCorrespondence;
     for (std::size_t i = 0; i < anchors.size(); ++i) {
-      if (work == 0) return Error::kWorkLimit;
-      --work;
       if (!MatchCut(left.cuts[i], right.cuts[i], anchors[i].inverted_branch, std::equal_to<Route>{}))
         return Error::kCorrespondence;
     }
-    return budget.work - work;
+    return std::uint64_t{};
   } catch (Error error) {
     return error;
   } catch (const std::bad_alloc&) {
@@ -357,20 +327,16 @@ static std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveRout
     const ExceptionFlow& original, const ExceptionFlow& lowered,
     std::span<const EnvironmentFrameRouteAnchor> boundaries, const EnvironmentFrameEventMatch& match,
     const EnvironmentFrameExitMatch* match_exit, std::span<const ExceptionNodeId> original_exits,
-    std::span<const ExceptionNodeId> lowered_exits, const EnvironmentFrameEntryReachability& reachability,
-    SemanticBudget budget, const EnvironmentFrameRouteConditions& conditions) {
+    std::span<const ExceptionNodeId> lowered_exits, const EnvironmentFrameEntryReachability& reachability, const EnvironmentFrameRouteConditions& conditions) {
   try {
     if (!match) return Error::kInput;
-    auto work = budget.work;
-    detail::IdfScratch memory(budget.bytes);
+    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
     for (const auto& boundary : boundaries) {
-      if (!work) return Error::kWorkLimit;
-      --work;
       if (boundary.position == Position::kEvent || boundary.inverted_branch ||
           (match_exit && boundary.position != Position::kEntry)) return Error::kInput;
     }
-    const auto left = IndexRoutes(original, boundaries, true, memory, work, true, original_exits, conditions);
-    const auto right = IndexRoutes(lowered, boundaries, false, memory, work, true, lowered_exits, conditions);
+    const auto left = IndexRoutes(original, boundaries, true, memory, true, original_exits, conditions);
+    const auto right = IndexRoutes(lowered, boundaries, false, memory, true, lowered_exits, conditions);
     if (left.cuts.size() != right.cuts.size()) return Error::kCorrespondence;
     const auto count = left.cuts.size();
     std::pmr::vector<std::optional<std::uint32_t>> matched(count, {}, &memory);
@@ -396,14 +362,9 @@ static std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveRout
       if (!align({i, 0}, {i, 0})) return Error::kCorrespondence;
     }
     if (!bounded && !align(left.entry, right.entry)) return Error::kCorrespondence;
-    if (count > memory.Available() / sizeof(EnvironmentFrameRouteAnchor)) return Error::kResourceLimit;
     EnvironmentFrameRouteProof proof;
     proof.anchors.reserve(count);
-    if (proof.anchors.capacity() > memory.Available() / sizeof(EnvironmentFrameRouteAnchor))
-      return Error::kResourceLimit;
     for (std::size_t i = 0; i < pending.size(); ++i) {
-      if (!work) return Error::kWorkLimit;
-      --work;
       const auto id = pending[i];
       const auto& a = left.cuts[id];
       const auto& b = right.cuts[*matched[id]];
@@ -421,10 +382,8 @@ static std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveRout
     }
     if (pending.size() != count) return Error::kCorrespondence;
     if (!reachability.starts.empty()) {
-      memory.Retain(proof.anchors.capacity() * sizeof(EnvironmentFrameRouteAnchor));
-      VerifyEntryReachability(left, boundaries.size(), reachability, memory, work);
+      VerifyEntryReachability(left, boundaries.size(), reachability, memory);
     }
-    proof.work = budget.work - work;
     return proof;
   } catch (Error error) {
     return error;
@@ -437,17 +396,15 @@ static std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveRout
 
 std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveEnvironmentFrameRoutes(
     const ExceptionFlow& original, const ExceptionFlow& lowered,
-    std::span<const EnvironmentFrameRouteAnchor> boundaries, const EnvironmentFrameEventMatch& match,
-    SemanticBudget budget, const EnvironmentFrameRouteConditions& conditions) {
-  return ProveRoutes(original, lowered, boundaries, match, nullptr, {}, {}, {}, budget, conditions);
+    std::span<const EnvironmentFrameRouteAnchor> boundaries, const EnvironmentFrameEventMatch& match, const EnvironmentFrameRouteConditions& conditions) {
+  return ProveRoutes(original, lowered, boundaries, match, nullptr, {}, {}, {}, conditions);
 }
 
 std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveEnvironmentFrameRoutes(
     const ExceptionFlow& original, const ExceptionFlow& lowered, const EnvironmentFrameRouteCuts& bounds,
-    const EnvironmentFrameEventMatch& match, const EnvironmentFrameExitMatch& match_exit,
-    SemanticBudget budget, const EnvironmentFrameRouteConditions& conditions) {
+    const EnvironmentFrameEventMatch& match, const EnvironmentFrameExitMatch& match_exit, const EnvironmentFrameRouteConditions& conditions) {
   if (!match_exit) return Error::kInput;
   return ProveRoutes(original, lowered, bounds.entries, match, &match_exit,
-      bounds.original_exits, bounds.lowered_exits, bounds.reachability, budget, conditions);
+      bounds.original_exits, bounds.lowered_exits, bounds.reachability, conditions);
 }
 }  // namespace abcd::analysis

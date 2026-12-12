@@ -83,17 +83,13 @@ MatchCopiedArgumentInvocation(
 enum class StagedMatchError { kWorkLimit, kResourceLimit };
 struct StagedMatches {
   std::vector<StagedNamedInvocation> calls;
-  std::uint64_t work_units = 0;
 };
 using StagedMatchResult = std::variant<StagedMatches, StagedMatchError>;
-// Function-wide spilled calls. Zero-argument immediate calls may occur inside
-// a deferred call's argument evaluation; other overlaps are rejected. Timelines avoid a
-// suffix/prefix walk per call; work is linear in instructions and expanded
-// accesses to the 256 low v8-addressable registers. Scratch and retained
-// matches share the caller's byte budget; work_units charge its method budget.
-// Empty matches mean no complete proof.
+// Function-wide spilled calls. Zero-argument immediate calls may occur inside a deferred call's
+// argument evaluation; other overlaps are rejected. Timelines avoid a suffix/prefix walk per call; work
+// is linear in instructions and expanded accesses to the 256 low v8-addressable registers.  Empty
+// matches mean no complete proof.
 [[nodiscard]] StagedMatchResult MatchStagedNamedInvocations(
-    const abc::MethodBody& body, std::uint64_t frame_size,
-    std::size_t bytes, std::uint64_t work_limit);
+    const abc::MethodBody& body, std::uint64_t frame_size);
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_NAMED_INVOCATION_H_

@@ -236,36 +236,16 @@ bool PhasedClassBinding::Matches(ClassCreator c, analysis::OpId op) const {
          op == point_.operation && c.Point(op) == point_;
 }
 std::variant<PhasedClassSites, analysis::ValueHeritageError>
-BuildPhasedClassSites(const analysis::ValueProgram& graph,
-                      analysis::SemanticBudget budget) {
+BuildPhasedClassSites(const analysis::ValueProgram& graph) {
   using Error = analysis::ValueHeritageError;
-  const auto initial = budget;
   try {
-    auto found = analysis::AnalyzeValueHeritage(graph, budget);
+    auto found = analysis::AnalyzeValueHeritage(graph);
     if (const auto* e = std::get_if<Error>(&found)) return *e;
     PhasedClassSites sites;
     sites.heritage = std::get<analysis::ValueHeritages>(std::move(found));
-    if (sites.heritage.allocated_bytes > budget.bytes)
-      return Error::kResourceLimit;
-    if (sites.heritage.work > budget.work) return Error::kWorkLimit;
-    budget.bytes -= sites.heritage.allocated_bytes;
-    budget.work -= sites.heritage.work;
     const auto n = sites.heritage.classes.size();
-    if (n > budget.bytes / sizeof(PhasedClassSites::Source))
-      return Error::kResourceLimit;
-    budget.bytes -= n * sizeof(PhasedClassSites::Source);
     sites.sources.reserve(n);
-    if (sites.sources.capacity() - n >
-        budget.bytes / sizeof(PhasedClassSites::Source))
-      return Error::kResourceLimit;
-    budget.bytes -=
-        (sites.sources.capacity() - n) * sizeof(PhasedClassSites::Source);
-    const auto step = [&] {
-      if (!budget.work) throw Error::kWorkLimit;
-      --budget.work;
-    };
     for (const auto& site : sites.heritage.classes) {
-      step();
       const auto& op = graph.ops[site.operation.value];
       if (op.origin.value >= graph.origins.size()) return Error::kInput;
       const auto& origin = graph.origins[op.origin.value];
@@ -277,33 +257,23 @@ BuildPhasedClassSites(const analysis::ValueProgram& graph,
     }
     std::sort(sites.sources.begin(), sites.sources.end(),
               [&](const auto& a, const auto& b) {
-                step();
                 return a.pc < b.pc;
               });
     for (std::size_t i = 1; i < n; ++i) {
-      step();
       if (sites.sources[i - 1].pc == sites.sources[i].pc) return Error::kInput;
     }
-    auto calls = FindClassInitializerCalls(graph, budget);
+    auto calls = FindClassInitializerCalls(graph);
     if (const auto* error = std::get_if<ClassInitializerError>(&calls))
       return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
           *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kInput;
     auto& initializers = std::get<ClassInitializerCalls>(calls);
-    if (initializers.allocated_bytes > budget.bytes) return Error::kResourceLimit;
-    if (initializers.work > budget.work) return Error::kWorkLimit;
-    budget.bytes -= initializers.allocated_bytes; budget.work -= initializers.work;
     sites.initializers = std::move(initializers.calls);
-    auto definitions = FindClassDefinitions(graph, budget);
+    auto definitions = FindClassDefinitions(graph);
     if (const auto* error = std::get_if<ClassDefinitionError>(&definitions))
       return *error == ClassDefinitionError::kResourceLimit ? Error::kResourceLimit :
           *error == ClassDefinitionError::kWorkLimit ? Error::kWorkLimit : Error::kInput;
     auto& members = std::get<ClassDefinitionSites>(definitions);
-    if (members.allocated_bytes > budget.bytes) return Error::kResourceLimit;
-    if (members.work > budget.work) return Error::kWorkLimit;
-    budget.bytes -= members.allocated_bytes; budget.work -= members.work;
     sites.definitions = std::move(members.sites);
-    sites.allocated_bytes = initial.bytes - budget.bytes;
-    sites.work = initial.work - budget.work;
     return sites;
   } catch (Error error) {
     return error;

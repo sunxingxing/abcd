@@ -44,12 +44,6 @@ struct ExceptionFlow {
 };
 using ExceptionFlowResult = std::variant<ExceptionFlow, SemanticFailure,
                                          FlowFailure, DispatchFailure>;
-struct ExceptionFlowBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-  // Lifting and edge construction only. Existing normal-flow/dispatch
-  // validation has its own byte admission, not this work counter.
-  std::uint64_t graph_work = kDefaultSemanticWork;
-};
 enum class LexicalAllocationFailures : std::uint8_t { kObservable, kExcluded };
 
 // Before nodes read inputs and execute effects; only Commit nodes define the
@@ -82,7 +76,7 @@ enum class LexicalAllocationFailures : std::uint8_t { kObservable, kExcluded };
 // flow; CompletionPlan and FunctionTree separately route it at native yield.
 [[nodiscard]] ExceptionFlowResult BuildExceptionFlow(
     const abc::MethodBody& body, abc::ProfileId profile,
-    std::uint64_t frame_size, ExceptionFlowBudget budget = {},
+    std::uint64_t frame_size,
     std::span<const AwaitSite> awaits = {},
     const abc::FrameLayout* frame = nullptr,
     std::span<const YieldSite> yields = {},

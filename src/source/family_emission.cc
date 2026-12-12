@@ -13,22 +13,10 @@ namespace abcd::source {
 namespace {
 using Error = FamilyEmitError;
 void Require(bool ok, Error error) { if (!ok) throw FamilyEmitFailure{error}; }
-class EmissionBudget {
- public:
-  explicit EmissionBudget(analysis::SemanticBudget budget) : left_(budget) {}
-  void Step(std::uint64_t count = 1) { Require(count <= left_.work, Error::kWorkLimit); left_.work -= count; }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= left_.bytes / width, Error::kResourceLimit); left_.bytes -= count * width;
-  }
-  analysis::SemanticBudget Left() const { return left_; }
- private:
-  analysis::SemanticBudget left_;
-};
-void CheckPositions(const PreparedFamily& family, const PrintedFamilyDraft& printed, EmissionBudget& budget) {
+void CheckPositions(const PreparedFamily& family, const PrintedFamilyDraft& printed) {
   const auto& members = family.Family().members;
   Require(printed.members.size() == members.size() && printed.functions.size() == members.size(), Error::kPositions);
   for (std::size_t i = 0; i < members.size(); ++i) {
-    budget.Step();
     const auto& member = members[i]; const auto& tree = member.tree;
     const auto& positions = printed.members[i]; const auto owner = printed.functions[i];
     const bool module = positions.fragment == FunctionFragment::kModuleBody && i == family.Family().root.value;
@@ -49,7 +37,6 @@ void CheckPositions(const PreparedFamily& family, const PrintedFamilyDraft& prin
         positions.module_binding && member.record && positions.module_binding->record == *member.record,
         Error::kPositions);
     for (const auto& source : member.sources->occurrences) {
-      budget.Step();
       // IDs come from the sealed instruction-source pass, not caller tables.
       std::visit([&](auto target) {
         using T = decltype(target);
@@ -86,17 +73,12 @@ void CheckPositions(const PreparedFamily& family, const PrintedFamilyDraft& prin
 }  // namespace
 std::variant<FamilyEmission, FamilyEmitFailure> FamilyEmission::Write(
     PreparedFamily family, FamilyDestination context, std::ostream& output,
-    GeneratedOffset destination, EmitBudget limit, analysis::SemanticBudget scratch) {
+    GeneratedOffset destination) {
   try {
-    EmissionBudget budget(scratch);
-    budget.Admit(1, sizeof(FamilyEmission));
     const auto count = family.Family().members.size();
-    budget.Admit(count, sizeof(MethodRouteReceipt));
     std::vector<MethodRouteReceipt> receipts;
     receipts.reserve(count);
-    budget.Admit(receipts.capacity() - count, sizeof(MethodRouteReceipt));
     for (std::size_t i = 0; i < count; ++i) {
-      budget.Step();
       auto receipt = family.Receipt({static_cast<std::uint32_t>(i)});
       const auto& tree = family.Family().members[i].tree;
       Require(!ValidateRouteReceipt(receipt) && receipt.route == SourceRoute::kValueTree &&
@@ -105,23 +87,22 @@ std::variant<FamilyEmission, FamilyEmitFailure> FamilyEmission::Write(
           receipt.work_revision == tree.value_revision.value, Error::kReceipt);
       receipts.push_back(std::move(receipt));
     }
-    limit.bytes = std::min(limit.bytes, std::numeric_limits<std::size_t>::max() - destination.byte);
-    auto result = family.PrintDraft(context, output, limit, budget.Left());
+    if (destination.byte == std::numeric_limits<std::size_t>::max())
+      return FamilyEmitFailure{TreePrintFailure{TreePrintError::kOutputLimit}};
+    auto result = family.PrintDraft(context, output);
     if (const auto* failure = std::get_if<FamilyPrepareFailure>(&result)) return FamilyEmitFailure{*failure};
     if (const auto* failure = std::get_if<TreePrintFailure>(&result)) return FamilyEmitFailure{*failure};
     auto positions = std::get<PrintedFamilyDraft>(std::move(result));
-    budget.Admit(positions.allocated_bytes, 1); budget.Step(positions.work);
-    CheckPositions(family, positions, budget);
+    CheckPositions(family, positions);
     for (std::size_t i = 0; i < count; ++i) {
-      budget.Step();
       receipts[i].stage = SourceStage::kPrinted; receipts[i].coverage = Coverage::kComplete;
       Require(!ValidateRouteReceipt(receipts[i]), Error::kReceipt);
       if (positions.members[i].fragment == FunctionFragment::kConditionalExpression)
         positions.members[i].fragment = FunctionFragment::kFunctionExpression;
     }
-    const auto charge = scratch.bytes - budget.Left().bytes;
-    Require(family.AllocatedBytes() <= std::numeric_limits<std::size_t>::max() - charge, Error::kResourceLimit);
-    const auto bytes = family.AllocatedBytes() + charge;
+    std::size_t bytes = 0;
+    if (positions.bytes > std::numeric_limits<std::size_t>::max() - destination.byte)
+      return FamilyEmitFailure{TreePrintFailure{TreePrintError::kOutputLimit}};
     const GeneratedRange range{destination.byte, destination.byte + positions.bytes};
     return FamilyEmission(std::move(family), std::move(positions), std::move(receipts), range, bytes);
   } catch (const FamilyEmitFailure& failure) { return failure;

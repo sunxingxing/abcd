@@ -10,7 +10,6 @@
 #include "abcd/analysis/lexical.h"
 #include "abcd/analysis/module_load.h"
 #include "abcd/analysis/semantic_ir.h"
-#include "idf_scratch.h"
 #include "register_value_rule.h"
 #include "value_propagation.h"
 
@@ -29,43 +28,33 @@ bool SameSlot(ScalarSlot a, ScalarSlot b) {
 
 std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Build(
     const abc::MethodBody& body, const RegisterSsa& ssa,
-    std::uint64_t frame_size, std::span<const EntryValueFact> entries,
-    IdfQuota& quota, IdfBudget budget) {
-  return Analyze(body, ssa, frame_size, entries, {}, quota,
-                 budget);
+    std::uint64_t frame_size, std::span<const EntryValueFact> entries) {
+  return Analyze(body, ssa, frame_size, entries, {});
 }
 
 std::variant<RegisterValueFlow, ValueFlowFailure>
 RegisterValueFlow::BuildWithLanguageLoads(
     const abc::MethodBody& body, const RegisterSsa& ssa,
     std::uint64_t frame_size, std::span<const EntryValueFact> entries,
-    std::span<const LanguageLoadFact> loads, IdfQuota& quota,
-    IdfBudget budget, std::span<const SemanticInstruction> semantics,
+    std::span<const LanguageLoadFact> loads, std::span<const SemanticInstruction> semantics,
     CallResultValues calls, FrameReceiver receiver, ArithmeticSemantics arithmetic, GlobalReadValues globals) {
-  return Analyze(body, ssa, frame_size, entries, loads, quota,
-                 budget, semantics, calls, receiver, arithmetic, globals);
+  return Analyze(body, ssa, frame_size, entries, loads, semantics, calls, receiver, arithmetic, globals);
 }
 
 std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
     const abc::MethodBody& body, const RegisterSsa& ssa,
     std::uint64_t frame_size, std::span<const EntryValueFact> entries,
-    std::span<const LanguageLoadFact> loads, IdfQuota& quota,
-    IdfBudget budget, std::span<const SemanticInstruction> semantics,
+    std::span<const LanguageLoadFact> loads, std::span<const SemanticInstruction> semantics,
     CallResultValues calls, FrameReceiver receiver, ArithmeticSemantics arithmetic, GlobalReadValues globals) {
   using Kind = detail::ValueRuleKind;
   using Error = ValueFlowError;
   try {
-    const auto consumed = quota.Consumed();
-    const auto charge = [&](std::uint64_t units = 1) {
-      if (!quota.Take(units)) throw detail::IdfWorkLimit{};
-    };
     if (!semantics.empty() && semantics.size() != body.instructions.size())
       return ValueFlowFailure{Error::kInvalidSemantics, {}, {}};
     if ((calls != CallResultValues::kUnknown || receiver != FrameReceiver::kUnknown) && semantics.empty() &&
         !body.instructions.empty())
       return ValueFlowFailure{Error::kInvalidSemantics, {}, {}};
     for (std::size_t i = 0; i < semantics.size(); ++i) {
-      charge();
       if (i > UINT32_MAX || semantics[i].pc != body.instructions[i].offset)
         return ValueFlowFailure{Error::kInvalidSemantics, {}, {}};
       const InstructionId id{static_cast<std::uint32_t>(i)};
@@ -77,20 +66,18 @@ std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
                     !SameSlot(*slot, ssa.Values()[write->value].slot)))
         return ValueFlowFailure{Error::kInvalidSemantics, id, {}};
     }
-    detail::IdfScratch memory{budget.bytes};
+    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
     const auto value_count = ssa.Values().size();
     // Keep graph edges as compact as register-only SSA IDs. A graph beyond
     // this representable range cannot fit the engine's process memory bound.
     if (value_count > UINT32_MAX) throw std::bad_alloc{};
     const auto count = value_count;
-    charge(count);
     std::pmr::vector<ValueNode> nodes(count, {}, &memory);
     std::pmr::vector<ValueKinds> facts(count, {}, &memory);
     std::pmr::vector<std::uint8_t> marked(count, 0, &memory);
     std::pmr::vector<std::uint8_t> trusted{&memory};
     if (!loads.empty()) trusted.resize(body.instructions.size());
     for (const auto load : loads) {
-      charge();
       const auto id = load.instruction;
       if (id.value >= body.instructions.size())
         return ValueFlowFailure{Error::kInvalidLoadFact, id, {}};
@@ -118,7 +105,6 @@ std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
     }
     std::pmr::vector<ValueDependency> edges{&memory};
     for (std::size_t i = 0; i < value_count; ++i) {
-      charge();
       const auto& value = ssa.Values()[i];
       const SsaValueId target{static_cast<std::uint32_t>(i)};
       if (std::holds_alternative<MethodEntry>(value.origin)) {
@@ -126,7 +112,6 @@ std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
       } else if (std::holds_alternative<PhiValue>(value.origin)) {
         nodes[i].kind = Kind::kJoin;
         for (const auto& input : ssa.Inputs(target)) {
-          charge();
           if (input.value.value >= value_count ||
               !SameSlot(ssa.Values()[input.value.value].slot, value.slot))
             return ValueFlowFailure{Error::kInvalidSsa, {}, {}};
@@ -164,7 +149,6 @@ std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
             (rule.kind == Kind::kJoin && reads.size() != 1))
           return ValueFlowFailure{Error::kInvalidSsa, instruction, {}};
         for (const auto& read : reads) {
-          charge();
           if (read.value.value >= value_count)
             return ValueFlowFailure{Error::kInvalidSsa, instruction, {}};
           nodes[i].inputs[nodes[i].input_count++] = read.value;
@@ -173,7 +157,6 @@ std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
       }
     }
     for (const auto& entry : entries) {
-      charge();
       const auto id = entry.value.value;
       if (id >= value_count || entry.kinds.IsEmpty() ||
           !std::holds_alternative<MethodEntry>(ssa.Values()[id].origin))
@@ -184,23 +167,15 @@ std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
       facts[id] = entry.kinds;
     }
     RegisterValueFlow result;
-    detail::PropagateValues(nodes, edges, facts, marked, memory, charge, result.work);
-    charge(value_count);
-    if (value_count > memory.Available() / sizeof(ValueKinds))
-      throw std::bad_alloc{};
+    detail::PropagateValues(nodes, edges, facts, marked, memory, result.work);
     if (value_count != 0) {
       result.facts_ = std::make_unique<ValueKinds[]>(value_count);
       std::copy_n(facts.begin(), value_count, result.facts_.get());
     }
     result.count_ = value_count;
-    memory.Observe(result.AllocatedBytes());
-    result.work.peak_bytes = memory.Peak();
-    result.work.units = quota.Consumed() - consumed;
     return result;
   } catch (const ValueFlowFailure& failure) {
     return failure;
-  } catch (const detail::IdfWorkLimit&) {
-    return ValueFlowFailure{Error::kWorkLimit, {}, {}};
   } catch (const std::bad_alloc&) {
     return ValueFlowFailure{Error::kResourceLimit, {}, {}};
   } catch (const std::length_error&) {

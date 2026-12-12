@@ -65,11 +65,9 @@ int main() {
   definitions[0].parent = entry;
   const auto bytes = high.AllocatedBytes();
   Check(std::holds_alternative<EnvironmentIndex>(
-      EnvironmentIndex::Build(definitions, {bytes})));
-  Check(std::get<EnvironmentError>(EnvironmentIndex::Build(
-            definitions, {bytes - 1})) == EnvironmentError::kResourceLimit);
+      EnvironmentIndex::Build(definitions)));
   Check(std::holds_alternative<EnvironmentIndex>(
-      EnvironmentIndex::Build({}, {0})));
+      EnvironmentIndex::Build({})));
   auto moved = std::move(index);
   Check(index.Size() == 0 && index.AllocatedBytes() == 0 &&
         index.Find({0}) == nullptr);

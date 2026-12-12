@@ -62,7 +62,7 @@ class FilePhasedFunction {
   ~FilePhasedFunction();
   [[nodiscard]] static std::variant<FilePhasedFunction, PhasedFileFailure> Read(
       const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
-      const FunctionContext& context, analysis::SemanticBudget budget = {},
+      const FunctionContext& context,
       const PhasedModuleBinding* modules = nullptr, InputCaptureMode mode = InputCaptureMode::kClosed, const ParentModuleInput* parent_modules = nullptr,
       const InheritedModuleInput* inherited = nullptr,
       analysis::EnvironmentCarryMode carry = analysis::EnvironmentCarryMode::kReject,
@@ -73,9 +73,9 @@ class FilePhasedFunction {
       std::span<const analysis::PrivateFieldSite> private_fields = {},
       const ClassPrivateInstallation* private_class = nullptr, const abc::MethodLookup* lookup = nullptr);
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
-      const TreeCensusFailure&, analysis::SemanticBudget);
+      const TreeCensusFailure&);
   std::variant<std::uint64_t, ExceptionControlError> RetryLexicalScope(
-      LexicalScopeDemand, analysis::SemanticBudget);
+      LexicalScopeDemand);
   const abc::MethodBody& Body() const;
   const abc::MethodBody& OriginalBody() const;
   const PhasedCaptureGap* CaptureGap() const;
@@ -91,10 +91,8 @@ class FilePhasedFunction {
   const SendableModuleInitialization* SendableInitialization() const;
   std::variant<std::uint64_t, ModulePrefixError> QualifyCapturePrefixes(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-      const abc::MethodLookup&, const abc::MethodInfo&, const RecordModuleContext*,
-      analysis::SemanticBudget);
-  void QualifyLocalFrameCaptures(const ClassCreator&, analysis::OpId creation,
-      analysis::SemanticBudget);
+      const abc::MethodLookup&, const abc::MethodInfo&, const RecordModuleContext*);
+  void QualifyLocalFrameCaptures(const ClassCreator&, analysis::OpId creation);
   std::span<const CaptureUse> FrameCaptures() const;
   const analysis::GuardedReads& GuardedReads() const;
   const GuardedStores& GuardedWrites() const;
@@ -123,13 +121,12 @@ class FilePhasedFunction {
   std::size_t AllocatedBytes() const;
   // Decoded instruction-byte charge plus phase/local recorded work. Metadata
   // and container parsing retain their existing byte caps, not full work counts.
-  std::uint64_t Work() const;
  private:
   struct Storage;
   explicit FilePhasedFunction(std::unique_ptr<Storage> storage);
   std::unique_ptr<Storage> storage_;
 };
 [[nodiscard]] std::variant<std::uint64_t, FunctionInputError> VerifyInitializedModuleReads(
-    const FunctionInput&, analysis::InstructionId, const FilePhasedFunction&, analysis::SemanticBudget = {});
+    const FunctionInput&, analysis::InstructionId, const FilePhasedFunction&);
 }  // namespace abcd::source
 #endif

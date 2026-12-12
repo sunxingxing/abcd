@@ -48,17 +48,6 @@ void Erase(abc::BodyInstruction& instruction) {
 
 using FieldError = PrivateFieldInitializationError;
 
-class FieldCheck : public TreeCheckBudget {
- public:
-  using TreeCheckBudget::TreeCheckBudget;
-
-  template<class T> void Size(std::vector<T>& values, std::size_t size) { Array(values, size); }
-  template<class T> void Reserve(std::vector<T>& values, std::size_t size) {
-    Admit(size, sizeof(T));
-    values.reserve(size);
-    Admit(values.capacity() - size, sizeof(T));
-  }
-};
 
 template<class T> FieldError FieldFailure(const T& error) {
   if constexpr (requires { error.kind; }) return FieldFailure(error.kind);
@@ -100,7 +89,7 @@ bool SameFieldLiteral(const PrivateFieldLiteral& a, const PrivateFieldLiteral& b
 // transfers can expose this result. Walk the decoded targets without making
 // a CFG copy, once across all calls. A definite write needs no traversal.
 std::optional<Error> CheckInitializerResultUses(const abc::MethodBody& body,
-    std::span<const std::size_t> calls, FieldCheck& check) {
+    std::span<const std::size_t> calls) {
   using Transfer = abc::ControlTransfer;
   const auto& code = body.instructions;
   const auto kill = [](const abc::DecodedInstruction& insn) {
@@ -115,8 +104,8 @@ std::optional<Error> CheckInitializerResultUses(const abc::MethodBody& body,
     if (insn.accumulator_read) throw Error::kAccumulator;
     if (kill(insn)) return;
     if (seen.empty()) {
-      check.Size(seen, code.size());
-      check.Reserve(pending, code.size());
+      seen.resize(code.size());
+      pending.reserve(code.size());
     }
     if (seen[index]) return;
     seen[index] = 1;
@@ -124,11 +113,9 @@ std::optional<Error> CheckInitializerResultUses(const abc::MethodBody& body,
   };
   try {
     for (const auto call : calls) {
-      check.Step();
       add(call + 1);
     }
     for (std::size_t i = 0; i < pending.size(); ++i) {
-      check.Step();
       const auto index = pending[i];
       const auto& instruction = code[index];
       const auto control = abc::GetControlTransfer(instruction.decoded.opcode);
@@ -136,7 +123,7 @@ std::optional<Error> CheckInitializerResultUses(const abc::MethodBody& body,
       if (control == Transfer::kJump || control == Transfer::kBranch) {
         if (!instruction.branch_target) return Error::kReentry;
         const auto target = std::ranges::lower_bound(code, *instruction.branch_target,
-            [&](auto a, auto b) { check.Step(); return a < b; }, &abc::BodyInstruction::offset);
+            [&](auto a, auto b) { return a < b; }, &abc::BodyInstruction::offset);
         if (target == code.end() || target->offset != *instruction.branch_target) return Error::kReentry;
         add(static_cast<std::size_t>(target - code.begin()));
       }
@@ -153,12 +140,11 @@ std::optional<Error> CheckInitializerResultUses(const abc::MethodBody& body,
 std::variant<PrivateFieldInitialization, PrivateFieldInitializationError>
 ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId profile,
     const abc::FrameLayout& frame, const analysis::PrivateNameWindow& names,
-    analysis::CapturedDepth depth, analysis::SemanticBudget budget) {
+    analysis::CapturedDepth depth) {
   using namespace analysis;
   if (!frame.this_value || !names.fields) return FieldError::kInput;
   try {
-    FieldCheck check(budget);
-    auto built = BuildExceptionFlow(body, profile, frame.registers, {budget.bytes, budget.work}, {}, &frame,
+    auto built = BuildExceptionFlow(body, profile, frame.registers, {}, &frame,
         {}, {}, PrivateNameUse::kObserve);
     const auto* flow = std::get_if<ExceptionFlow>(&built);
     if (!flow) {
@@ -167,45 +153,34 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
             reason && *reason == SsaError::kWorkLimit) return FieldError::kWorkLimit;
       return std::visit([](const auto& error) { return FieldFailure(error); }, built);
     }
-    check.Admit(flow->allocated_bytes, 1);
-    check.Step(flow->work_units);
     if (flow->nodes.empty()) return FieldError::kInput;
-    auto environments = EnvironmentFrames::Build(*flow, check.Remaining());
+    auto environments = EnvironmentFrames::Build(*flow);
     const auto* frames = std::get_if<EnvironmentFrames>(&environments);
     if (!frames) return FieldFailure(std::get<EnvironmentFrameError>(environments));
-    check.Admit(frames->AllocatedBytes(), 1);
-    check.Step(frames->Work());
 
-    IdfQuota quota(check.Remaining().work);
-    const auto renamed = ExceptionSsa::Build(*flow, frame.registers, quota, {check.Remaining().bytes});
+    const auto renamed = ExceptionSsa::Build(*flow, frame.registers);
     const auto* ssa = std::get_if<ExceptionSsa>(&renamed);
     if (!ssa) return std::visit([](const auto& error) { return FieldFailure(error); }, renamed);
-    check.Admit(ssa->AllocatedBytes(), 1);
-    check.Step(quota.Consumed());
     const auto operation = [&](ExceptionNodeId site) -> const SemanticInstruction& {
       return flow->instructions[flow->nodes[site.value].instruction.value];
     };
     const auto lookup = std::bit_width(ssa->Values().size()) + 1;
-    const auto identities = detail::IndexRegisterIdentities(*ssa, check, [&](const auto& add) {
+    const auto identities = detail::IndexRegisterIdentities(*ssa, [&](const auto& add) {
       for (const auto& read : ssa->AllReads()) {
-        check.Step();
         const auto& node = flow->nodes[read.instruction.value];
         if (read.ordinal || node.phase != ExceptionPhase::kBefore ||
             !detail::RegisterTransport(operation({read.instruction.value}).operation)) continue;
         for (const auto& edge : std::span(node.successors).first(node.successor_count)) {
-          check.Step();
           if (edge.kind != ExceptionArcKind::kNormal) continue;
-          check.Step(lookup);
           if (const auto write = ssa->Write(edge.target)) add(read.value, *write);
         }
       }
     });
 
     PrivateFieldInitialization result;
-    check.Reserve(result.sites, frames->Observations().size());
+    result.sites.reserve(frames->Observations().size());
     const auto end = std::uint32_t{names.first.value} + names.fields;
     for (const auto& observed : frames->Observations()) {
-      check.Step();
       const auto& instruction = operation(observed.phase);
       const auto* field = PrivateDefinition(instruction.operation);
       if (!field) continue;
@@ -213,7 +188,6 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
           observed.ancestor.depth != depth ||
           !std::holds_alternative<EnvironmentFrameEntry>(frames->Definition(observed.ancestor.frame)))
         return FieldError::kBinding;
-      check.Step(lookup);
       const auto operands = ssa->Reads(observed.phase);
       if (operands.size() != 2 || operands.front().ordinal != 0) return FieldError::kInput;
       const auto root = identities.roots[operands.front().value.value];
@@ -230,17 +204,16 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
     std::vector<std::optional<std::uint32_t>> arrivals;
     std::vector<std::uint8_t> ordered;
     std::vector<ExceptionNodeId> pending;
-    check.Size(arrivals, flow->nodes.size());
-    check.Size(ordered, names.fields);
-    check.Reserve(pending, flow->nodes.size());
-    check.Reserve(result.order, std::min<std::size_t>(names.fields, result.sites.size()));
+    arrivals.resize(flow->nodes.size());
+    ordered.resize(names.fields);
+    pending.reserve(flow->nodes.size());
+    result.order.reserve(std::min<std::size_t>(names.fields, result.sites.size()));
     arrivals.front() = 0;
     pending.push_back({0});
     std::optional<std::uint32_t> returned;
     bool closed = true;
     bool backward_edge = false;
     for (std::size_t i = 0; i < pending.size(); ++i) {
-      check.Step();
       const auto site = pending[i];
       auto prefix = *arrivals[site.value];
       const auto& node = flow->nodes[site.value];
@@ -272,7 +245,6 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
         }
       }
       for (const auto& edge : std::span(node.successors).first(node.successor_count)) {
-        check.Step();
         backward_edge |= edge.target <= site;
         auto& arrival = arrivals[edge.target.value];
         if (arrival) {
@@ -290,20 +262,17 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
     // values at the last writes. Only inert paths plus the field events may
     // disappear. A backward edge may be an acyclic compiler layout.
     if (backward_edge) {
-      const auto cycles = AnalyzeFlowCycles(*flow, check.Remaining());
+      const auto cycles = AnalyzeFlowCycles(*flow);
       const auto* proven = std::get_if<FlowCycles>(&cycles);
       if (!proven || std::ranges::any_of(pending, [&](auto site) { return proven->cyclic[site.value] != 0; }))
         return result;
-      check.Step(proven->work);
     }
     try {
       std::vector<std::optional<PrivateFieldLiteral>> literals;
-      check.Size(literals, names.fields);
+      literals.resize(names.fields);
       for (const auto& observed : frames->Observations()) {
-        check.Step();
         const auto* field = PrivateDefinition(operation(observed.phase).operation);
         if (!field) continue;
-        check.Step(lookup);
         const auto input = ssa->Reads(observed.phase)[1].value;
         const auto root = identities.roots[input.value];
         const auto* def = root ? std::get_if<InstructionValue>(&ssa->Values()[root->value].origin) : nullptr;
@@ -312,9 +281,8 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
         if (!literal || (stored && !SameFieldLiteral(*stored, *literal))) return result;
         stored = *literal;
       }
-      check.Reserve(result.declarations, result.order.size());
+      result.declarations.reserve(result.order.size());
       for (const auto slot : result.order) {
-        check.Step();
         const auto ordinal = static_cast<std::uint16_t>(slot.value - names.first.value);
         result.declarations.push_back({ordinal, *literals[ordinal]});
       }
@@ -332,7 +300,7 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
 }
 
 std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceInitialization(
-    abc::MethodBody& body, analysis::LexicalSlot slot, analysis::SemanticBudget budget) {
+    abc::MethodBody& body, analysis::LexicalSlot slot) {
   auto& code = body.instructions;
   std::vector<std::size_t> calls;  // CALLINIT indices, each preceded by its load.
   std::size_t loads = 0;
@@ -398,8 +366,7 @@ std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceIni
     if (inside(region.offset.value) || inside(region.offset.value + region.length)) return Error::kReentry;
   for (const auto& handler : body.handlers)
     if (inside(handler.offset.value)) return Error::kReentry;
-  FieldCheck check(budget);
-  if (const auto error = CheckInitializerResultUses(body, calls, check)) return *error;
+  if (const auto error = CheckInitializerResultUses(body, calls)) return *error;
   for (const auto call : calls) { Erase(code[call - 1]); Erase(code[call]); }
   return calls.size();
 }
@@ -420,23 +387,21 @@ void VerifyReceiverObservers(const ExceptionFlow& flow, const ExceptionSsa& ssa,
     const CaptureEnvironmentBindings& environments, std::span<std::uint8_t> receiver_frames,
     std::span<const std::optional<std::uint32_t>> field_owners,
     std::span<const std::optional<SsaValueId>> roots, const Producer& producer,
-    const Transport& transport, FieldCheck& check) {
+    const Transport& transport) {
   if (std::ranges::find(receiver_frames, std::uint8_t{1}) == receiver_frames.end()) return;
   for (std::uint32_t i = 0; i < receiver_frames.size(); ++i) {
-    check.Step();
     const auto* definition = environments.environments.Find(EnvironmentId{i});
     if (const auto* parent = std::get_if<EnvironmentId>(&definition->parent))
       receiver_frames[i] |= receiver_frames[parent->value];
   }
   std::vector<std::uint8_t> before_fields, captures_receiver;
   std::vector<ExceptionNodeId> pending;
-  check.Size(before_fields, flow.nodes.size());
-  check.Size(captures_receiver, flow.instructions.size());
-  check.Reserve(pending, flow.nodes.size());
+  before_fields.resize(flow.nodes.size());
+  captures_receiver.resize(flow.instructions.size());
+  pending.reserve(flow.nodes.size());
   before_fields[0] = true;
   pending.push_back({0});
   for (std::size_t i = 0; i < pending.size(); ++i) {
-    check.Step();
     const auto at = pending[i];
     const auto& node = flow.nodes[at.value];
     const auto site = node.instruction.value;
@@ -458,14 +423,12 @@ void VerifyReceiverObservers(const ExceptionFlow& flow, const ExceptionSsa& ssa,
     }
   }
   for (const auto& input : ssa.AllInputs()) {
-    check.Step();
     const auto* phi = std::get_if<PhiValue>(&ssa.Values()[input.phi.value].origin);
     const auto source = producer(input.value);
     if (phi && before_fields[phi->block.value] && source && captures_receiver[*source] &&
         roots[input.phi.value] != roots[input.value.value]) throw Error::kReceiverObservation;
   }
   for (const auto& read : ssa.AllReads()) {
-    check.Step();
     if (!before_fields[read.instruction.value]) continue;
     const auto source = producer(read.value);
     if (source && captures_receiver[*source] && !transport(flow.nodes[read.instruction.value].instruction.value))
@@ -478,7 +441,7 @@ void VerifyFieldOrder(const ExceptionFlow& flow, const ExceptionDispatch& dispat
     std::span<const std::optional<std::uint32_t>> owners, std::size_t field_count,
     std::span<const std::optional<LexicalBinding>> bindings, std::span<const std::uint8_t> guard_source,
     std::span<std::uint8_t> receiver_frames, const Super& super, const Captured& captured,
-    const Input& input, FieldCheck& check) {
+    const Input& input) {
   const auto& code = flow.instructions;
   const auto& nodes = flow.nodes;
   const auto require = [](bool condition, Error error) { if (!condition) throw error; };
@@ -489,21 +452,19 @@ void VerifyFieldOrder(const ExceptionFlow& flow, const ExceptionDispatch& dispat
   std::vector<std::uint8_t> members;
   std::vector<std::uint32_t> incoming, owned;
   std::vector<ExceptionNodeId> region, ready;
-  check.Size(members, nodes.size());
-  check.Size(incoming, nodes.size());
-  check.Size(owned, nodes.size());
-  check.Reserve(region, nodes.size());
-  check.Reserve(ready, nodes.size());
+  members.resize(nodes.size());
+  incoming.resize(nodes.size());
+  owned.resize(nodes.size());
+  region.reserve(nodes.size());
+  ready.reserve(nodes.size());
   const auto arcs = [&](ExceptionNodeId id) { return std::span(nodes[id.value].successors).first(nodes[id.value].successor_count); };
   const auto add = [&](ExceptionNodeId id) {
     if (!members[id.value]) { members[id.value] = true; region.push_back(id); }
   };
   for (std::uint32_t i = 0; i < code.size(); ++i) {
-    check.Step();
     if (super(i)) add(commit(i));
   }
   for (std::size_t i = 0; i < region.size(); ++i) {
-    check.Step();
     const auto id = region[i];
     const auto& node = nodes[id.value];
     if (node.phase == ExceptionPhase::kBefore && owners[node.instruction.value]) continue;
@@ -517,7 +478,6 @@ void VerifyFieldOrder(const ExceptionFlow& flow, const ExceptionDispatch& dispat
     require(continues, Error::kCall);
   }
   for (std::uint32_t i = 0; i < nodes.size(); ++i) {
-    check.Step();
     for (const auto& edge : arcs({i})) ++incoming[edge.target.value];
   }
   struct State {
@@ -526,9 +486,8 @@ void VerifyFieldOrder(const ExceptionFlow& flow, const ExceptionDispatch& dispat
     bool checked = false, bound = false;
   };
   std::vector<State> states;
-  check.Size(states, nodes.size());
+  states.resize(nodes.size());
   for (const auto id : region) {
-    check.Step();
     const auto& node = nodes[id.value];
     const auto site = node.instruction.value;
     if (node.phase == ExceptionPhase::kCommit && super(site)) {
@@ -539,7 +498,6 @@ void VerifyFieldOrder(const ExceptionFlow& flow, const ExceptionDispatch& dispat
   }
   std::size_t proved_calls = 0;
   for (std::size_t i = 0; i < ready.size(); ++i) {
-    check.Step();
     const auto id = ready[i];
     const auto& node = nodes[id.value];
     const auto site = node.instruction.value;
@@ -598,11 +556,10 @@ struct CapturedInitializerEdits {
 // effect order before editing anything.
 CapturedInitializerEdits ProveCapturedDerivedInitializer(
     const abc::MethodBody& body, const abc::FrameLayout& frame, LexicalSlot slot,
-    abc::ProfileId profile, FieldCheck& check) {
+    abc::ProfileId profile) {
   const auto require = [](bool condition, Error error) { if (!condition) throw error; };
-  const auto budget = check.Remaining();
   ExceptionDispatch dispatch;
-  auto observed = BuildCaptureFlow(body, profile, frame.registers, {budget.bytes, budget.work},
+  auto observed = BuildCaptureFlow(body, profile, frame.registers,
       &frame, &dispatch, PrivateNameUse::kObserve);
   const auto* flow = std::get_if<ExceptionFlow>(&observed);
   require(flow != nullptr, std::visit([](const auto& item) {
@@ -610,26 +567,18 @@ CapturedInitializerEdits ProveCapturedDerivedInitializer(
     return failure == FieldError::kResourceLimit ? Error::kResourceLimit :
         failure == FieldError::kWorkLimit ? Error::kWorkLimit : Error::kPrefix;
   }, observed));
-  check.Admit(flow->allocated_bytes, 1);
-  check.Admit(dispatch.spans.capacity(), sizeof(DispatchSpan));
-  check.Step(flow->work_units);
-  const auto capture = AnalyzeCaptureEnvironmentBindings(*flow, {check.Remaining().bytes});
+  const auto capture = AnalyzeCaptureEnvironmentBindings(*flow);
   const auto* environments = std::get_if<CaptureEnvironmentBindings>(&capture);
   require(environments != nullptr, std::holds_alternative<EnvironmentFlowFailure>(capture) &&
       std::get<EnvironmentFlowFailure>(capture).kind == EnvironmentFlowError::kResourceLimit
           ? Error::kResourceLimit : Error::kLoad);
-  check.Admit(environments->allocated_bytes, 1);
-  check.Step(environments->instruction_visits);
-  IdfQuota quota(check.Remaining().work);
-  auto renamed = ExceptionSsa::Build(*flow, frame.registers, quota, {check.Remaining().bytes});
+  auto renamed = ExceptionSsa::Build(*flow, frame.registers);
   const auto* ssa = std::get_if<ExceptionSsa>(&renamed);
   require(ssa != nullptr, std::visit([](const auto& item) {
     const auto failure = FieldFailure(item);
     return failure == FieldError::kResourceLimit ? Error::kResourceLimit :
         failure == FieldError::kWorkLimit ? Error::kWorkLimit : Error::kReceiver;
   }, renamed));
-  check.Admit(ssa->AllocatedBytes(), 1);
-  check.Step(quota.Consumed());
   const auto& code = flow->instructions;
   const auto& nodes = flow->nodes;
   const auto before = [](std::uint32_t site) { return ExceptionNodeId{site * 2}; };
@@ -640,9 +589,8 @@ CapturedInitializerEdits ProveCapturedDerivedInitializer(
         std::holds_alternative<SuperForward>(op);
   };
   std::vector<std::optional<LexicalBinding>> bindings;
-  check.Size(bindings, code.size());
+  bindings.resize(code.size());
   for (const auto& access : environments->bindings) {
-    check.Step();
     require(access.instruction < nodes.size(), Error::kLoad);
     const auto& node = nodes[access.instruction];
     require(node.phase == ExceptionPhase::kBefore, Error::kLoad);
@@ -658,11 +606,9 @@ CapturedInitializerEdits ProveCapturedDerivedInitializer(
         instruction.effects.exceptional == ExceptionalCompletion::kImpossible &&
         detail::RegisterTransport(instruction.operation);
   };
-  const auto scratch = check.ActiveBytes();
   const auto roots = [&] {
-    auto index = detail::IndexRegisterIdentities(*ssa, check, [&](auto edge) {
+    auto index = detail::IndexRegisterIdentities(*ssa, [&](auto edge) {
       for (std::uint32_t i = 0; i < code.size(); ++i) {
-        check.Step();
         if (!transport(i)) continue;
         const auto write = ssa->Write(commit(i));
         const auto reads = ssa->Reads(before(i));
@@ -673,7 +619,6 @@ CapturedInitializerEdits ProveCapturedDerivedInitializer(
     });
     return std::move(index.roots);
   }();
-  check.Release(check.ActiveBytes() - scratch - roots.capacity() * sizeof(roots[0]));
   const auto producer = [&](SsaValueId value) -> std::optional<std::uint32_t> {
     if (!roots[value.value]) return {};
     const auto* root = std::get_if<InstructionValue>(&ssa->Values()[roots[value.value]->value].origin);
@@ -682,7 +627,6 @@ CapturedInitializerEdits ProveCapturedDerivedInitializer(
   };
   const auto input = [&](std::uint32_t site, const ScalarSlot& storage) -> std::optional<std::uint32_t> {
     for (const auto& read : ssa->Reads(before(site))) {
-      check.Step();
       const auto& actual = ssa->Values()[read.value.value].slot;
       if (const auto* expected = std::get_if<abc::RegisterId>(&storage)) {
         const auto* actual_register = std::get_if<abc::RegisterId>(&actual);
@@ -695,12 +639,11 @@ CapturedInitializerEdits ProveCapturedDerivedInitializer(
   auto& [erase, calls] = edits;
   std::vector<std::uint8_t> guard_source;
   std::vector<std::optional<std::uint32_t>> owners;
-  check.Size(erase, code.size());
-  check.Size(guard_source, code.size());
-  check.Size(owners, code.size());
-  check.Reserve(calls, code.size());
+  erase.resize(code.size());
+  guard_source.resize(code.size());
+  owners.resize(code.size());
+  calls.reserve(code.size());
   for (std::uint32_t i = 0; i < code.size(); ++i) {
-    check.Step();
     const auto& operation = code[i].operation;
     if (captured(i)) {
       require(std::holds_alternative<analysis::LexicalLoad>(operation), Error::kDuplicate);
@@ -729,12 +672,10 @@ CapturedInitializerEdits ProveCapturedDerivedInitializer(
   // through pure copies and identity-preserving joins. An old receiver read
   // can only reach its binding guard. Do not hide either through a mixed Phi.
   for (const auto& edge : ssa->AllInputs()) {
-    check.Step();
     if (const auto def = producer(edge.value); def && (captured(*def) || guard_source[*def]))
       require(roots[edge.phi.value] == roots[edge.value.value], Error::kReceiver);
   }
   for (const auto& read : ssa->AllReads()) {
-    check.Step();
     const auto def = producer(read.value);
     if (!def) continue;
     const auto site = nodes[read.instruction.value].instruction.value;
@@ -749,27 +690,22 @@ CapturedInitializerEdits ProveCapturedDerivedInitializer(
   }
 
   std::vector<std::uint8_t> receiver_frames;
-  check.Size(receiver_frames, environments->environments.Size());
-  const auto order_storage = check.ActiveBytes();
+  receiver_frames.resize(environments->environments.Size());
   VerifyFieldOrder(*flow, dispatch, owners, calls.size(), bindings, guard_source,
-      receiver_frames, super, captured, input, check);
-  check.Release(check.ActiveBytes() - order_storage);
-  VerifyReceiverObservers(*flow, *ssa, *environments, receiver_frames, owners, roots, producer, transport, check);
+      receiver_frames, super, captured, input);
+  VerifyReceiverObservers(*flow, *ssa, *environments, receiver_frames, owners, roots, producer, transport);
   return edits;
 }
 
 std::variant<std::size_t, Error> ProjectCapturedDerivedInitializer(
     abc::MethodBody& body, const abc::FrameLayout& frame, LexicalSlot slot,
-    SemanticBudget budget, abc::ProfileId profile) {
+    abc::ProfileId profile) {
   try {
-    FieldCheck check(budget);
-    const auto [erase, calls] = ProveCapturedDerivedInitializer(body, frame, slot, profile, check);
-    check.Release(check.ActiveBytes() - erase.capacity() * sizeof(erase[0]) -
-        calls.capacity() * sizeof(calls[0]));
-    if (const auto error = CheckInitializerResultUses(body, calls, check)) return *error;
+
+    const auto [erase, calls] = ProveCapturedDerivedInitializer(body, frame, slot, profile);
+    if (const auto error = CheckInitializerResultUses(body, calls)) return *error;
     // Erasing the invocation removes its throw edges. Downstream source
     // analysis builds the phase graph from the resulting body.
-    check.Step(erase.size());
     for (std::size_t i = 0; i < erase.size(); ++i) {
       if (erase[i]) Erase(body.instructions[i]);
     }
@@ -788,17 +724,17 @@ std::variant<std::size_t, Error> ProjectCapturedDerivedInitializer(
 
 std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceInitialization(
     abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
-    analysis::SemanticBudget budget, abc::ProfileId profile) {
-  auto result = ProjectDerivedInstanceInitialization(body, slot, budget);
+    abc::ProfileId profile) {
+  auto result = ProjectDerivedInstanceInitialization(body, slot);
   const auto* failure = std::get_if<InstanceInitializationError>(&result);
   if (failure && (*failure == Error::kCall || *failure == Error::kLoad))
-    return ProjectCapturedDerivedInitializer(body, frame, slot, budget, profile);
+    return ProjectCapturedDerivedInitializer(body, frame, slot, profile);
   return result;
 }
 
 std::variant<std::size_t, InstanceInitializationError> ProjectPrivateInstanceInitialization(
     abc::MethodBody& body, const abc::FrameLayout& frame, const PrivateConstructorInitialization& initializer,
-    CallableKind callable, analysis::LexicalSlot slot, analysis::SemanticBudget budget, abc::ProfileId profile) {
+    CallableKind callable, analysis::LexicalSlot slot, abc::ProfileId profile) {
   if (const auto* base = std::get_if<BaseInitializationCall>(&initializer)) {
     if (callable != CallableKind::kBaseConstructor || slot != base->slot ||
         !ApplyBaseInstanceInitialization(body, *base)) return Error::kCall;
@@ -806,13 +742,11 @@ std::variant<std::size_t, InstanceInitializationError> ProjectPrivateInstanceIni
   }
   if (callable != CallableKind::kDerivedConstructor || slot != std::get<DerivedInitializerSlot>(initializer).slot)
     return Error::kCall;
-  return ProjectDerivedInstanceInitialization(body, frame, slot, budget, profile);
+  return ProjectDerivedInstanceInitialization(body, frame, slot, profile);
 }
 static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInitializer(
-    const abc::MethodBody& body, const abc::FrameLayout& frame, std::optional<analysis::LexicalSlot> slot,
-    analysis::SemanticBudget budget, abc::ProfileId profile, BaseInitializationPrefix policy,
-    const analysis::EnvironmentFlow* environment, std::span<const analysis::SemanticInstruction> original,
-    std::uint64_t* work) {
+    const abc::MethodBody& body, const abc::FrameLayout& frame, std::optional<analysis::LexicalSlot> slot, abc::ProfileId profile, BaseInitializationPrefix policy,
+    const analysis::EnvironmentFlow* environment, std::span<const analysis::SemanticInstruction> original) {
   using namespace analysis;
   const bool allow_private_order = policy == BaseInitializationPrefix::kUnobservedReceiver;
   if (!frame.this_value || frame.this_value->value >= frame.registers) return Error::kReceiver;
@@ -832,19 +766,13 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
   };
 
   try {
-    FieldCheck check(budget);
-    struct Work {
-      const FieldCheck& check;
-      std::uint64_t* target;
-      ~Work() { if (target) *target = check.Work(); }
-    } measured{check, work};
     if (code.size() > UINT32_MAX ||
         (environment && (environment->before.size() != code.size() || original.size() != code.size())))
       return Error::kPrefix;
     const auto binding_at = [&](std::size_t instruction) -> const LexicalBinding* {
       if (!environment) return nullptr;
       const auto binding = std::lower_bound(environment->bindings.begin(), environment->bindings.end(), instruction,
-          [&](const BoundLexicalSite& site, auto wanted) { check.Step(); return site.instruction < wanted; });
+          [&](const BoundLexicalSite& site, auto wanted) { return site.instruction < wanted; });
       return binding != environment->bindings.end() && binding->instruction == instruction ? &binding->binding : nullptr;
     };
     const auto retained = [&](std::size_t instruction) {
@@ -855,7 +783,6 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
     std::size_t at = 0;
     std::uint64_t depth = 0, index = 0;
     for (; at+1 < code.size(); ++at) {
-      check.Step();
       if (!LexicalLoad(code[at].decoded, depth, index)) continue;
       if (environment) {
         // Classify only constructor-captured slots. The direct depth-zero
@@ -878,7 +805,7 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
 
     std::vector<RegisterFact> registers;
     if (at) {
-      check.Size(registers, frame.registers);
+      registers.resize(frame.registers);
       registers[frame.this_value->value].all_paths = {ValueKinds::Defined(), Receiver::kEntry};
     }
     using Cell = std::pair<EnvironmentId, LexicalSlot>;
@@ -886,21 +813,20 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
     std::vector<RegisterFact> local_values;
     if (environment) {
       const auto prefix_end = std::lower_bound(environment->bindings.begin(), environment->bindings.end(), at,
-          [&](const BoundLexicalSite& site, auto wanted) { check.Step(); return site.instruction < wanted; });
-      check.Reserve(cells, static_cast<std::size_t>(prefix_end - environment->bindings.begin()));
+          [&](const BoundLexicalSite& site, auto wanted) { return site.instruction < wanted; });
+      cells.reserve(static_cast<std::size_t>(prefix_end - environment->bindings.begin()));
       for (auto site = environment->bindings.begin(); site != prefix_end; ++site) {
-        check.Step();
         if (const auto* frame = std::get_if<EnvironmentId>(&site->binding.environment))
           cells.emplace_back(*frame, site->binding.slot);
       }
       const auto less = [&](const Cell& a, const Cell& b) {
-        check.Step(); return std::pair(a.first.value, a.second.value) < std::pair(b.first.value, b.second.value);
+        return std::pair(a.first.value, a.second.value) < std::pair(b.first.value, b.second.value);
       };
       std::sort(cells.begin(), cells.end(), less);
       cells.erase(std::unique(cells.begin(), cells.end(), [&](const Cell& a, const Cell& b) {
-        check.Step(); return a.first == b.first && a.second == b.second;
+        return a.first == b.first && a.second == b.second;
       }), cells.end());
-      check.Size(local_values, cells.size());
+      local_values.resize(cells.size());
     }
     std::vector<Arrival> arrivals;
     std::optional<Value> accumulator = Value{};
@@ -946,7 +872,7 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
       if (!id) return nullptr;
       const auto found = std::ranges::lower_bound(cells, Cell{*id, binding->slot},
           [&](const Cell& a, const Cell& b) {
-            check.Step(); return std::pair(a.first.value, a.second.value) < std::pair(b.first.value, b.second.value);
+            return std::pair(a.first.value, a.second.value) < std::pair(b.first.value, b.second.value);
           });
       if (found == cells.end() || found->first != *id || found->second != binding->slot) return nullptr;
       return &local_values[found - cells.begin()];
@@ -972,14 +898,12 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
         return false;
       const auto& access = effects.normal_registers;
       for (std::size_t i = 0; i < access.read_count; ++i) {
-        check.Step();
         if (read(std::visit([](auto slot) -> ScalarValue { return slot; }, access.reads[i])).receiver != Receiver::kOther)
           return false;
       }
       if (access.range) {
         const auto [first, count] = *access.range;
         for (std::uint32_t r = first.value; r < first.value + count; ++r) {
-          check.Step();
           if (read(abc::RegisterId{r}).receiver != Receiver::kOther) return false;
         }
       }
@@ -996,7 +920,6 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
     bool needs_private_field_order = false;
     const auto end = code.begin() + at + 1;
     for (std::size_t i = 0; i < at; ++i) {
-      check.Step();
       join(i);
       if (!accumulator) continue;
       std::optional<InstructionLift> lifted;
@@ -1015,11 +938,11 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
         if (!pure) return Error::kPrefix;
         const auto target = jump ? jump->target : branch->target;
         const auto found = std::ranges::lower_bound(code.begin() + i + 1, end, target,
-            [&](auto left, auto right) { check.Step(); return left < right; }, &abc::BodyInstruction::offset);
+            [&](auto left, auto right) { return left < right; }, &abc::BodyInstruction::offset);
         if (found == end || found->offset != target) return Error::kReentry;
         const auto destination = static_cast<std::size_t>(found - code.begin());
         if (destination != i + 1) {
-          if (arrivals.empty()) check.Size(arrivals, at + 1);
+          if (arrivals.empty()) arrivals.resize(at + 1);
           auto& arrival = arrivals[destination];
           merge(arrival.accumulator, *accumulator);
           ++arrival.forward_edges;
@@ -1099,21 +1022,18 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
     }
     const auto call_pc = code[at + 1].offset.value;
     for (std::size_t i = at; i < code.size(); ++i) {
-      check.Step();
       if (code[i].branch_target && code[i].branch_target->value <= call_pc) return Error::kReentry;
       std::uint64_t d = 0, s = 0;
       if (i != at && LexicalLoad(code[i].decoded, d, s) &&
           (environment ? retained(i) : s == slot->value)) return Error::kDuplicate;
     }
     for (const auto& region : body.tries) {
-      check.Step();
       if (region.offset.value <= call_pc) return Error::kReentry;
     }
     for (const auto& handler : body.handlers) {
-      check.Step();
       if (handler.offset.value <= call_pc) return Error::kReentry;
     }
-    if (const auto error = CheckInitializerResultUses(body, std::array{at + 1}, check)) return *error;
+    if (const auto error = CheckInitializerResultUses(body, std::array{at + 1})) return *error;
     return BaseInitializationCall{static_cast<std::uint32_t>(at + 1),
         LexicalDepth{static_cast<std::uint16_t>(depth)}, code[at + 1].offset,
         *slot, needs_private_field_order};
@@ -1127,30 +1047,25 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
 }
 
 std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInstanceInitialization(
-    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
-    analysis::SemanticBudget budget, abc::ProfileId profile, BaseInitializationPrefix policy) {
-  return ProveBaseInitializer(body, frame, slot, budget, profile, policy, nullptr, {}, nullptr);
+    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot, abc::ProfileId profile, BaseInitializationPrefix policy) {
+  return ProveBaseInitializer(body, frame, slot, profile, policy, nullptr, {});
 }
 std::variant<BaseInitializationCall, InstanceInitializationError> ProveCapturedBaseInitializer(
-    const abc::MethodBody& body, const abc::FrameLayout& frame,
-    analysis::SemanticBudget budget, abc::ProfileId profile, BaseInitializationPrefix policy,
-    const analysis::EnvironmentFlow& environment, std::span<const analysis::SemanticInstruction> original,
-    std::uint64_t& work) {
-  return ProveBaseInitializer(body, frame, {}, budget, profile, policy, &environment, original, &work);
+    const abc::MethodBody& body, const abc::FrameLayout& frame, abc::ProfileId profile, BaseInitializationPrefix policy,
+    const analysis::EnvironmentFlow& environment, std::span<const analysis::SemanticInstruction> original) {
+  return ProveBaseInitializer(body, frame, {}, profile, policy, &environment, original);
 }
 std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitialization(
-    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
-    analysis::SemanticBudget budget, abc::ProfileId profile) {
-  const auto proof = ProveBaseInstanceInitialization(body, frame, slot, budget, profile,
+    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot, abc::ProfileId profile) {
+  const auto proof = ProveBaseInstanceInitialization(body, frame, slot, profile,
       BaseInitializationPrefix::kInert);
   if (const auto* call = std::get_if<BaseInitializationCall>(&proof))
     return static_cast<std::size_t>(call->instruction);
   return std::get<InstanceInitializationError>(proof);
 }
 std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitialization(
-    abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
-    analysis::SemanticBudget budget, abc::ProfileId profile) {
-  const auto position = FindBaseInstanceInitialization(body, frame, slot, budget, profile);
+    abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot, abc::ProfileId profile) {
+  const auto position = FindBaseInstanceInitialization(body, frame, slot, profile);
   if (const auto* at = std::get_if<std::size_t>(&position); at && !ApplyBaseInstanceInitialization(body, *at))
     return Error::kCall;
   return position;

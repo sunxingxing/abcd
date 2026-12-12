@@ -40,38 +40,30 @@ struct View {
   std::vector<ControlLink> arcs;
   ControlLoopLayout loops;
 };
-DominatorTree Dominators(const ValueProgram& g, bool reverse, ControlQuota& q,
-                         EdgeDominance* edge_dom = nullptr) {
-  const DominatorBudget budget{q.Remaining().bytes, q.RemainingWork()};
-  auto r = reverse ? BuildValuePostdominators(g, budget) : BuildValueDominators(g, {}, budget);
+DominatorTree Dominators(const ValueProgram& g, bool reverse, EdgeDominance* edge_dom = nullptr) {
+  auto r = reverse ? BuildValuePostdominators(g) : BuildValueDominators(g, {});
   if (const auto* e = std::get_if<DominatorError>(&r)) {
     if (*e == DominatorError::kWorkLimit) throw Error::kWorkLimit;
     if (*e == DominatorError::kResourceLimit) throw Error::kResourceLimit;
     throw Error::kInvalidGraph;
   }
   auto tree = std::get<DominatorTree>(std::move(r));
-  q.Work(tree.work.steps);
-  q.Admit(tree.work.allocated_bytes, 1);
   if (edge_dom) {
     Require(!reverse);
-    auto edges = BuildValueEdgeDominance(g, tree, {},
-                                    {q.Remaining().bytes, q.RemainingWork()});
+    auto edges = BuildValueEdgeDominance(g, tree, {});
     if (const auto* e = std::get_if<DominatorError>(&edges)) {
       if (*e == DominatorError::kWorkLimit) throw Error::kWorkLimit;
       if (*e == DominatorError::kResourceLimit) throw Error::kResourceLimit;
       throw Error::kInvalidGraph;
     }
     *edge_dom = std::get<EdgeDominance>(std::move(edges));
-    q.Work(edge_dom->work);
-    q.Admit(edge_dom->allocated_bytes, 1);
   }
   return tree;
 }
-bool Inert(const ValueProgram& g, std::uint32_t b, ControlQuota& q) {
+bool Inert(const ValueProgram& g, std::uint32_t b) {
   const auto& block = g.blocks[b];
   if (block.edge_count != 1) return false;
   for (std::uint32_t i = 0; i < block.op_count; ++i) {
-    q.Work();
     const auto& o = g.ops[block.first_op.value + i];
     if (o.life == ValueLife::kLive &&
         (o.result || o.use_count || IsEnvironmentState(o.operation) ||
@@ -87,7 +79,7 @@ bool Inert(const ValueProgram& g, std::uint32_t b, ControlQuota& q) {
 // This guides control layout. Expression placement, effects and receiver
 // identity are still checked by the selection and Reference planners.
 void IndexJoinUses(const ValueProgram& graph, const DominatorTree& dom,
-                   std::span<DispatchCorridor> corridors, ControlQuota& quota) {
+                   std::span<DispatchCorridor> corridors) {
   enum class Visit : std::uint8_t { kNew, kActive, kDone };
   struct UseRoute {
     Visit visit{};
@@ -96,8 +88,8 @@ void IndexJoinUses(const ValueProgram& graph, const DominatorTree& dom,
   };
   std::vector<UseRoute> uses;
   std::vector<ValueId> path;
-  quota.Size(uses, graph.values.size());
-  quota.Size(path, graph.values.size());
+  uses.resize(graph.values.size());
+  path.resize(graph.values.size());
   const auto earlier = [&](std::optional<OpId> a, std::optional<OpId> b) {
     if (!a || !b) return a ? a : b;
     const auto& first = graph.ops[a->value];
@@ -110,7 +102,6 @@ void IndexJoinUses(const ValueProgram& graph, const DominatorTree& dom,
   const auto sole = [&](ValueId value) -> const OperandUse* {
     const OperandUse* found = nullptr;
     for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
-      quota.Work();
       const auto& use = graph.uses[at->value];
       if (use.life != ValueLife::kLive) continue;
       if (found) return nullptr;
@@ -119,7 +110,6 @@ void IndexJoinUses(const ValueProgram& graph, const DominatorTree& dom,
     return found;
   };
   for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
-    quota.Work();
     const auto& value = graph.values[i];
     const auto* phi = std::get_if<PhiDefinition>(&value.origin);
     if (value.life != ValueLife::kLive || !phi) continue;
@@ -128,7 +118,6 @@ void IndexJoinUses(const ValueProgram& graph, const DominatorTree& dom,
     std::optional<OpId> read;
     bool predicate = false;
     while (true) {
-      quota.Work();
       auto& state = uses[at.value];
       if (state.visit == Visit::kDone) {
         read = state.read;
@@ -137,7 +126,6 @@ void IndexJoinUses(const ValueProgram& graph, const DominatorTree& dom,
       }
       if (state.visit == Visit::kActive) {
         // A cyclic value chain cannot place a Reference inside one interval.
-        quota.Work(count);
         while (count) uses[path[--count].value] = {Visit::kDone, false, {}};
         break;
       }
@@ -157,7 +145,6 @@ void IndexJoinUses(const ValueProgram& graph, const DominatorTree& dom,
       at = *consumer.result;
     }
     while (count) {
-      quota.Work();
       auto& state = uses[path[--count].value];
       read = earlier(state.read, read);
       state = {Visit::kDone, predicate, read};
@@ -167,52 +154,45 @@ void IndexJoinUses(const ValueProgram& graph, const DominatorTree& dom,
     corridor.pending_read = earlier(corridor.pending_read, uses[i].read);
   }
 }
-View Derive(const ValueProgram& g, const ControlFailure& seed,
-            ControlQuota& q) {
+View Derive(const ValueProgram& g, const ControlFailure& seed) {
   Require(g.phases.empty() && !g.blocks.empty());
   const auto n = static_cast<std::uint32_t>(g.blocks.size());
-  auto ids = AnalyzeValueIdentities(g, q.Remaining());
+  auto ids = AnalyzeValueIdentities(g);
   if (const auto* e = std::get_if<ValueSimplifyError>(&ids)) {
     if (*e == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
     if (*e == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
     throw Error::kInvalidGraph;
   }
   auto identity = std::get<ValueIdentities>(std::move(ids));
-  q.Work(identity.work);
-  q.Admit(identity.allocated_bytes, 1);
   const auto canonical = [&](ValueOperand v) {
     if (auto* p = std::get_if<ValueId>(&v)) *p = identity.canonical[p->value];
     return v;
   };
   EdgeDominance edge_dom;
-  auto dom = Dominators(g, false, q, &edge_dom), post = Dominators(g, true, q);
+  auto dom = Dominators(g, false, &edge_dom), post = Dominators(g, true);
   const auto edge_dominates = [&](EdgeId id, BlockId descendant) {
     const auto& edge = g.edges[id.value];
     const auto& source = g.blocks[edge.source.value];
     return edge_dom.Dominates(dom, {{edge.source.value}, id.value - source.first_edge.value},
                               {edge.target.value}, descendant);
   };
-  auto loop_result = BuildLoopForest(g, q.Remaining());
+  auto loop_result = BuildLoopForest(g);
   if (const auto* e = std::get_if<LoopError>(&loop_result)) {
     if (*e == LoopError::kWorkLimit) throw Error::kWorkLimit;
     if (*e == LoopError::kResourceLimit) throw Error::kResourceLimit;
     throw Error::kCrossEntry;
   }
   auto forest = std::get<LoopForest>(std::move(loop_result));
-  q.Work(forest.work);
-  q.Admit(forest.allocated_bytes, 1);
   // Empty dispatch corridors may carry neither SSA transfers nor lexical
   // activation boundaries. This census is shared by all candidate switches.
   std::vector<std::uint8_t> inert;
   std::vector<DispatchCorridor> corridors;
-  q.Size(inert, n);
-  q.Size(corridors, n);
+  inert.resize(n);
+  corridors.resize(n);
   for (std::uint32_t b = 0; b < n; ++b) {
-    q.Work();
-    inert[b] = Inert(g, b, q);
+    inert[b] = Inert(g, b);
   }
   for (const auto& value : g.values) {
-    q.Work();
     if (value.life != ValueLife::kLive) continue;
     if (const auto* p = std::get_if<PhiDefinition>(&value.origin)) {
       inert[p->block.value] = 0;
@@ -222,18 +202,15 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
       inert[c->block.value] = 0;
   }
   for (const auto& use : g.uses) {
-    q.Work();
     if (use.life == ValueLife::kLive && use.incoming)
       if (const auto* e = std::get_if<EdgeId>(&*use.incoming))
         inert[g.edges[e->value].source.value] = 0;
   }
   for (const auto& edge : g.edges) {
-    q.Work();
     auto& incoming = corridors[edge.target.value].incoming;
     if (incoming < analysis::kMaxNormalSuccessors) ++incoming;
   }
   for (const auto& loop : forest.loops) {
-    q.Work();
     inert[loop.header.value] = 0;
   }
   std::vector<std::optional<Test>> tests;
@@ -241,17 +218,16 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   std::vector<std::uint8_t> state;
   std::vector<std::uint32_t> stack, roots, case_root, case_stamp, queue;
   std::vector<std::optional<std::uint32_t>> test_clause;
-  q.Size(tests, n);
-  q.Size(parents, n);
-  q.Size(state, n);
-  q.Size(stack, n);
-  q.Size(roots, n);
-  q.Size(case_root, n);
-  q.Size(case_stamp, n);
-  q.Size(queue, n);
-  q.Size(test_clause, n);
+  tests.resize(n);
+  parents.resize(n);
+  state.resize(n);
+  stack.resize(n);
+  roots.resize(n);
+  case_root.resize(n);
+  case_stamp.resize(n);
+  queue.resize(n);
+  test_clause.resize(n);
   for (std::uint32_t b = 0; b < n; ++b) {
-    q.Work();
     const auto& block = g.blocks[b];
     if (block.edge_count != 2 || !block.op_count) continue;
     const OpId branch{block.first_op.value + block.op_count - 1};
@@ -285,12 +261,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   // Memoized linear evaluation corridors. Branching case expressions remain
   // ordinary until their expression-region proof can supply a complete view.
   for (std::uint32_t b = 0; b < n; ++b) {
-    q.Work();
     if (state[b]) continue;
     std::size_t size = 0;
     auto at = b;
     while (!state[at]) {
-      q.Work();
       state[at] = 1;
       stack[size++] = at;
       if (tests[at] || g.blocks[at].edge_count != 1) break;
@@ -301,7 +275,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     const auto end = tests[at] ? std::optional{at} :
         state[at] == 2 ? corridors[at].next_test : std::nullopt;
     while (size) {
-      q.Work();
       const auto x = stack[--size];
       auto& corridor = corridors[x];
       corridor.next_test = end;
@@ -328,7 +301,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   };
   for (std::uint32_t b = 0; b < n; ++b)
     if (tests[b]) {
-      q.Work();
       const auto next = corridors[g.edges[tests[b]->miss.value].target.value].next_test;
       if (next && same(*tests[b], *tests[*next]) &&
           edge_dominates(tests[b]->miss, {*next})) {
@@ -341,14 +313,12 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   std::size_t root_count = 0;
   for (std::uint32_t b = 0; b < n; ++b)
     if (tests[b] && !parents[b]) {
-      q.Work();
       const auto next = corridors[g.edges[tests[b]->miss.value].target.value].next_test;
       if (next && same(*tests[b], *tests[*next]) &&
           edge_dominates(tests[b]->miss, {*next}))
         roots[root_count++] = b;
     }
   std::sort(roots.begin(), roots.begin() + root_count, [&](auto a, auto b) {
-    q.Work();
     return dom.nodes[a].begin < dom.nodes[b].begin;
   });
   const auto next_test = [&](const Test& test, ValueId discriminant) -> std::optional<std::uint32_t> {
@@ -373,7 +343,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     if (!arm || *arm == join.value || !dom.Dominates({root}, {*arm})) return false;
     const bool private_match = reaches_join_privately(tests[root]->match);
     for (auto at = root;;) {
-      q.Work();
       const auto& test = *tests[at];
       // Separate private arm corridors can deliver their own Phi operands to
       // the same continuation. Keep those original edges for the ordinary
@@ -395,7 +364,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   bool uses_indexed = false;
   const auto has_selection_use = [&](std::uint32_t root, WorkBlockId join) {
     if (!uses_indexed) {
-      IndexJoinUses(g, dom, corridors, q);
+      IndexJoinUses(g, dom, corridors);
       uses_indexed = true;
     }
     const auto& corridor = corridors[join.value];
@@ -409,15 +378,14 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   };
   View v;
   v.proof.seed = seed;
-  q.Size(v.proof.blocks, n);
-  q.Size(v.proof.regions, n);
-  q.Size(v.proof.clauses, n + 1);
-  q.Size(v.proof.ports, g.edges.size());
+  v.proof.blocks.resize(n);
+  v.proof.regions.resize(n);
+  v.proof.clauses.resize(n + 1);
+  v.proof.ports.resize(g.edges.size());
   std::size_t region_count = 0, clause_count = 0, port_count = 0;
   // A discovery vertex is visited by at most one disjoint region. Nested
   // unrepresented switches keep their ordinary typed ownership refusal.
   for (std::size_t ri = 0; ri < root_count; ++ri) {
-    q.Work();
     const auto root = roots[ri];
     if (v.proof.blocks[root]) continue;
     const auto next = corridors[g.edges[tests[root]->miss.value].target.value].next_test;
@@ -450,7 +418,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
       bool case_entry = false;
       auto test = root;
       while (true) {
-        q.Work();
         case_entry |= g.edges[tests[test]->match.value].target.value ==
                       seed.control.node.source;
         const auto next_test =
@@ -466,7 +433,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
                first = static_cast<std::uint32_t>(clause_count);
     auto at = root;
     while (true) {
-      q.Work();
       Require(tests[at] && !v.proof.blocks[at]);
       const auto& t = *tests[at];
       const bool left = std::get_if<ValueId>(&t.operands[0]) &&
@@ -490,7 +456,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
           end = g.edges[g.blocks[end].first_edge.value].target.value;
         Require(steps <= n);
         while (miss != end) {
-          q.Work();
           Require(!v.proof.blocks[miss]);
           v.proof.blocks[miss] = SwitchBlockOwner{region, {}};
           miss = g.edges[g.blocks[miss].first_edge.value].target.value;
@@ -502,7 +467,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
         break;
       }
       while (miss != *candidate) {
-        q.Work();
         Require(!v.proof.blocks[miss]);
         v.proof.blocks[miss] = SwitchBlockOwner{region, {}};
         miss = g.edges[g.blocks[miss].first_edge.value].target.value;
@@ -513,7 +477,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     Require(count >= 2);
     // Empty labels share an entry. The last label alone owns that body.
     for (std::uint32_t c = first; c < first + count; ++c) {
-      q.Work();
       auto& clause = v.proof.clauses[c];
       if (clause.test && clause.body == exit) {
         clause.body.reset();
@@ -526,7 +489,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
       case_stamp[b] = region + 1;
     }
     for (std::uint32_t c = first; c < first + count; ++c) {
-      q.Work();
       const auto body = v.proof.clauses[c].body;
       if (!body) continue;
       std::size_t read = 0, size = 1;
@@ -534,12 +496,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
       Require(!v.proof.blocks[body->value]);
       v.proof.blocks[body->value] = SwitchBlockOwner{region, c};
       while (read < size) {
-        q.Work();
         const auto b = queue[read++];
         const auto& block = g.blocks[b];
         Require(dom.Dominates({root}, {b}));
         for (std::uint8_t e = 0; e < block.edge_count; ++e) {
-          q.Work();
           const auto target = g.edges[block.first_edge.value + e].target.value;
           if ((exit && target == exit->value) ||
               case_stamp[target] == region + 1)
@@ -575,14 +535,13 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   // Per-entry ownership and all cross-case ports are checked against the
   // ORIGINAL edges. No PC/body ordering or opcode-template permission.
   std::vector<std::optional<std::uint32_t>> entry_clause;
-  q.Size(entry_clause, n);
+  entry_clause.resize(n);
   for (std::uint32_t c = 0; c < clause_count; ++c)
     if (v.proof.clauses[c].body)
       entry_clause[v.proof.clauses[c].body->value] = c;
   std::vector<std::optional<std::uint32_t>> next_clause;
-  q.Size(next_clause, clause_count);
+  next_clause.resize(clause_count);
   for (std::uint32_t e = 0; e < g.edges.size(); ++e) {
-    q.Work();
     const auto& edge = g.edges[e];
     const auto from = v.proof.blocks[edge.source.value],
                to = v.proof.blocks[edge.target.value];
@@ -644,12 +603,11 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   // Default may occur between ordered tests. Its physical place is constrained
   // only by actual fall-through. Otherwise canonical last is equivalent.
   std::vector<std::uint32_t> position, next_body;
-  q.Size(position, clause_count);
-  q.Size(next_body, clause_count + 1);
+  position.resize(clause_count);
+  next_body.resize(clause_count + 1);
   std::vector<SwitchClause> ordered;
-  q.Size(ordered, clause_count);
+  ordered.resize(clause_count);
   for (auto& r : v.proof.regions) {
-    q.Work();
     const auto first = r.first_clause, end = first + r.clause_count;
     std::optional<std::uint32_t> def;
     if (!v.proof.clauses[end - 1].test) def = end - 1;
@@ -659,14 +617,12 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
       if (next_clause[*def]) place = *next_clause[*def];
       for (std::uint32_t c = first; c < end - 1; ++c)
         if (next_clause[c] == def) {
-          q.Work();
           Require(!place || *place == c + 1);
           place = c + 1;
         }
       if (place) insertion = *place;
     }
     for (std::uint32_t c = first; c < end; ++c) {
-      q.Work();
       position[c] = def && c == *def
                         ? insertion
                         : c + (def && c >= insertion && c < *def ? 1U : 0U);
@@ -674,23 +630,19 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     }
     next_body[end] = end;
     for (auto c = end; c-- > first;) {
-      q.Work();
       next_body[c] = ordered[c].body || ordered[c].entry_break ? c : next_body[c + 1];
     }
     for (std::uint32_t c = first; c < end; ++c)
       if (next_clause[c]) {
-        q.Work();
         Require(position[*next_clause[c]] == next_body[position[c] + 1]);
       }
   }
   v.proof.clauses = std::move(ordered);
   for (auto& owner : v.proof.blocks) {
-    q.Work();
     if (owner && owner->clause) owner->clause = position[*owner->clause];
   }
   v.proof.ports.resize(port_count);
   for (auto& port : v.proof.ports) {
-    q.Work();
     port.clause = position[port.clause];
   }
   const auto joins_outer = [&](const SwitchPortEvidence& port) {
@@ -700,18 +652,16 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   };
   std::size_t continuation_count = 0;
   for (const auto& port : v.proof.ports) {
-    q.Work();
     continuation_count += joins_outer(port);
   }
   Require(n <= std::numeric_limits<std::uint32_t>::max() - port_count &&
           continuation_count <= std::numeric_limits<std::uint32_t>::max() - g.edges.size());
-  q.Size(v.nodes, n + port_count);
-  q.Size(v.arcs, g.edges.size() + continuation_count);
+  v.nodes.resize(n + port_count);
+  v.arcs.resize(g.edges.size() + continuation_count);
   const ControlGraphView normal(g);
-  q.Size(v.loops.owners, n + port_count);
+  v.loops.owners.resize(n + port_count);
   v.loops.loops = std::move(forest.loops);
   for (std::uint32_t b = 0; b < n; ++b) {
-    q.Work();
     v.nodes[b] = normal.Node({b});
     auto scope = forest.owners[b];
     if (const auto owner = v.proof.blocks[b]; owner && !owner->clause) {
@@ -727,12 +677,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     v.loops.owners[b] = scope;
   }
   for (std::uint32_t e = 0; e < g.edges.size(); ++e) {
-    q.Work();
     v.arcs[e] = normal.Arc({e});
   }
   auto continuation = static_cast<std::uint32_t>(g.edges.size());
   for (std::uint32_t p = 0; p < port_count; ++p) {
-    q.Work();
     const auto& port = v.proof.ports[p];
     auto& arc = v.arcs[port.edge.value];
     const auto id = n + p;
@@ -757,24 +705,21 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   // Forest entries are selected by reachability once. An already reachable
   // follow is never emitted a second time as an independent root.
   std::vector<std::uint8_t> reached;
-  q.Size(reached, v.nodes.size());
+  reached.resize(v.nodes.size());
   std::vector<std::uint32_t> reach_stack;
-  q.Size(reach_stack, v.nodes.size());
-  q.Size(v.proof.entries, n);
+  reach_stack.resize(v.nodes.size());
+  v.proof.entries.resize(n);
   std::size_t entries = 0;
   const auto enter = [&](std::uint32_t b) {
     if (reached[b]) return;
-    q.Work();
     v.proof.entries[entries++] = {{b}, forest.owners[b]};
     std::size_t size = 1;
     reach_stack[0] = b;
     reached[b] = 1;
     while (size) {
-      q.Work();
       const auto x = reach_stack[--size];
       const auto& node = v.nodes[x];
       for (std::uint8_t e = 0; e < node.arc_count; ++e) {
-        q.Work();
         const auto to = v.arcs[node.first_arc.value + e].target.value;
         if (!reached[to]) {
           reached[to] = 1;
@@ -791,17 +736,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     if (r.follow) enter(r.follow->value);
   }
   for (auto x : reached) {
-    q.Work();
     Require(x);
   }
   v.proof.entries.resize(entries);
-  v.proof.allocated_bytes =
-      sizeof(SwitchRegions) +
-      v.proof.regions.capacity() * sizeof(SwitchRegion) +
-      v.proof.clauses.capacity() * sizeof(SwitchClause) +
-      v.proof.ports.capacity() * sizeof(SwitchPortEvidence) +
-      v.proof.blocks.capacity() * sizeof(std::optional<SwitchBlockOwner>) +
-      v.proof.entries.capacity() * sizeof(ScopedControlEntry);
   return v;
 }
 ControlGraphView Graph(const ValueProgram& g, const View& v) {
@@ -810,20 +747,20 @@ ControlGraphView Graph(const ValueProgram& g, const View& v) {
 }
 }  // namespace
 ControlPlan BuildSwitchControl(const ValueProgram& g,
-                               const ControlFailure& failure, ControlQuota& q) {
+                               const ControlFailure& failure) {
   if (failure.kind != Error::kCrossEntry) throw failure;
   try {
-    auto view = Derive(g, failure, q);
+    auto view = Derive(g, failure);
     ControlPlan plan;
     if (view.loops.loops.empty()) {
       std::vector<ControlId> roots;
-      q.Size(roots, view.proof.entries.size());
+      roots.resize(view.proof.entries.size());
       for (std::size_t i = 0; i < roots.size(); ++i)
         roots[i] = {view.proof.entries[i].node.value};
-      plan = BuildControlSkeleton(Graph(g, view), roots, q);
+      plan = BuildControlSkeleton(Graph(g, view), roots);
     } else
       plan = BuildLoopControl(Graph(g, view), view.proof.entries,
-                              std::move(view.loops), q);
+                              std::move(view.loops));
     for (std::uint32_t p = 0; p < view.proof.ports.size(); ++p) {
       auto& node = plan.nodes[g.blocks.size() + p];
       node.synthetic = SwitchPort{p};
@@ -832,10 +769,6 @@ ControlPlan BuildSwitchControl(const ValueProgram& g,
     // The lexical completion arcs belong only to the control projection.
     plan.edges.resize(g.edges.size());
     plan.view = ControlViewKind::kNormal;
-    q.Admit(1, sizeof(SwitchRegions) +
-                   sizeof(std::shared_ptr<const SwitchRegions>) +
-                   alignof(std::max_align_t));
-    plan.allocated_bytes += view.proof.allocated_bytes;
     plan.switches = std::make_shared<SwitchRegions>(std::move(view.proof));
     return plan;
   } catch (Error e) {
@@ -843,10 +776,9 @@ ControlPlan BuildSwitchControl(const ValueProgram& g,
     throw failure;
   }
 }
-void VerifySwitchControl(const ValueProgram& g, const ControlPlan& p,
-                         ControlQuota& q) {
+void VerifySwitchControl(const ValueProgram& g, const ControlPlan& p) {
   Require(p.switches && p.forwarding.empty() && p.edges.size() == g.edges.size());
-  auto view = Derive(g, p.switches->seed, q);
+  auto view = Derive(g, p.switches->seed);
   const auto& a = *p.switches;
   const auto& b = view.proof;
   Require(a.regions == b.regions && a.clauses == b.clauses &&
@@ -856,9 +788,9 @@ void VerifySwitchControl(const ValueProgram& g, const ControlPlan& p,
     Require(a.entries[i].node == b.entries[i].node &&
             a.entries[i].scope == b.entries[i].scope);
   ControlPlan shadow;
-  q.Size(shadow.nodes, p.nodes.size());
-  q.Size(shadow.edges, view.arcs.size());
-  q.Size(shadow.loops, p.loops.size());
+  shadow.nodes.resize(p.nodes.size());
+  shadow.edges.resize(view.arcs.size());
+  shadow.loops.resize(p.loops.size());
   shadow.view = ControlViewKind::kProjection;
   shadow.revision = p.revision;
   shadow.cfg_revision = p.cfg_revision;
@@ -880,6 +812,6 @@ void VerifySwitchControl(const ValueProgram& g, const ControlPlan& p,
           node.next ? EdgePlacement::kNext : EdgePlacement::kJoin};
     }
   }
-  VerifyControlRegions(Graph(g, view), view.proof.entries, shadow, q);
+  VerifyControlRegions(Graph(g, view), view.proof.entries, shadow);
 }
 }  // namespace abcd::source

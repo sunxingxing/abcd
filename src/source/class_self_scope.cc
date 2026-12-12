@@ -22,8 +22,8 @@ using namespace analysis;
 using Error = ClassSelfInitializationError;
 class Check {
  public:
-  Check(const ClassSelfInitializationInput& input, SemanticBudget budget)
-      : initial(budget), left(budget) {
+  Check(const ClassSelfInitializationInput& input)
+      {
     failure.creator = input.creator.Method();
     failure.creation = input.call.creation;
     failure.location = OperationLocation(input.creator.Graph(),
@@ -36,24 +36,11 @@ class Check {
       throw f;
     }
   }
-  void Step(std::uint64_t n = 1) {
-    Require(n <= left.work, Error::kWorkLimit);
-    left.work -= n;
-  }
-  void Admit(std::size_t n, std::size_t width = 1) {
-    Require(width && n <= left.bytes / width, Error::kResourceLimit);
-    left.bytes -= n * width;
-  }
   template <class T>
   void Reserve(std::vector<T>& v, std::size_t n) {
-    Admit(n, sizeof(T));
     v.reserve(n);
-    Admit(v.capacity() - n, sizeof(T));
   }
-  ClassSelfInitializationCost Cost() const {
-    return {initial.bytes - left.bytes, initial.work - left.work};
-  }
-  SemanticBudget initial, left;
+
   ClassSelfInitializationFailure failure{Error::kCorrespondence};
 };
 using Address = std::tuple<std::uint32_t, std::uint16_t>;
@@ -63,19 +50,16 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   // The raw seal is not a builder flag. Re-derive original storage, guard,
   // descendant and cleanup correspondence before interpreting a single read.
   ClassSelfInstallations installs;
-  auto verified = VerifyClassSelfInitialization(input, raw, q.left, &installs);
+  auto verified = VerifyClassSelfInitialization(input, raw, &installs);
   if (const auto* f = std::get_if<ClassSelfInitializationFailure>(&verified))
     throw *f;
   const auto cost = std::get<ClassSelfInitializationCost>(verified);
-  q.Admit(cost.bytes);
-  q.Step(cost.work);
   q.failure.initializer = raw.initializer;
   q.failure.allocation = raw.allocation;
   q.failure.store = raw.store;
   q.failure.slot = raw.slot;
   ClassSelfScope scope{
       {raw.occurrence, raw.call.creation, raw.allocation, raw.slot}};
-  q.Admit(sizeof(scope));
   q.Reserve(scope.ranges, input.families.size());
   q.Reserve(scope.owners, raw.owners.size());
   q.Reserve(scope.requirements, raw.captures.size());
@@ -83,7 +67,6 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   q.Reserve(scope.cleanup, raw.cleanup.size());
   std::uint64_t first = 0;
   for (std::size_t f = 0; f < input.families.size(); ++f) {
-    q.Step();
     const auto& family = input.families[f].family;
     q.Require(f <= UINT32_MAX && first <= UINT32_MAX &&
                   family.members.size() <= UINT32_MAX - first,
@@ -92,7 +75,6 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
                             static_cast<std::uint32_t>(first),
                             static_cast<std::uint32_t>(family.members.size())});
     for (std::size_t m = 0; m < family.members.size(); ++m) {
-      q.Step();
       const auto& function = family.members[m].function;
       scope.owners.push_back({static_cast<std::uint32_t>(f),
                               static_cast<std::uint32_t>(m), function.Method(),
@@ -101,11 +83,9 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     }
     first += family.members.size();
   }
-  q.Step(scope.owners.size());
   q.Require(scope.owners == raw.owners, Error::kScope);
   const auto owner = [&](std::uint32_t f,
                          std::uint32_t m) -> const ClassSelfFamilyStamp& {
-    q.Step();
     q.Require(f < scope.ranges.size() && m < scope.ranges[f].count,
               Error::kScope);
     return scope.owners[scope.ranges[f].first + m];
@@ -115,24 +95,20 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   // reference is not permission to strengthen any other outer cell.
   std::size_t next = 0;
   for (const auto& stamp : scope.owners) {
-    q.Step();
     const auto& function =
         input.families[stamp.family].family.members[stamp.member].function;
     const auto uses = function.Capture().Input().Captures();
     std::vector<std::pair<Address, CaptureDomain>> domains;
     q.Reserve(domains, uses.size());
     for (const auto& use : uses) {
-      q.Step();
       domains.emplace_back(Key({use.cell.depth, use.cell.slot}), use.domain);
     }
     std::sort(domains.begin(), domains.end(),
               [&](const auto& a, const auto& b) {
-                q.Step();
                 return a.first < b.first;
               });
     std::size_t count = 0;
     for (const auto& item : domains) {
-      q.Step();
       if (count && domains[count - 1].first == item.first)
         domains[count - 1].second =
             JoinCaptureRequirement(domains[count - 1].second, item.second);
@@ -143,12 +119,10 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     while (next < raw.captures.size() &&
            raw.captures[next].family == stamp.family &&
            raw.captures[next].member == stamp.member) {
-      q.Step();
       const auto& capture = raw.captures[next++];
       const auto key = Key(capture.incoming);
       const auto found = std::lower_bound(domains.begin(), domains.end(), key,
                                           [&](const auto& a, auto k) {
-                                            q.Step();
                                             return a.first < k;
                                           });
       // A pure forwarding cell need not have an original instruction access;
@@ -167,18 +141,15 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   std::vector<const ClassSelfRequirement*> requirements;
   q.Reserve(requirements, scope.requirements.size());
   for (const auto& r : scope.requirements) {
-    q.Step();
     requirements.push_back(&r);
   }
   const auto key = [](const ClassSelfRequirement& r) {
     return std::tuple{r.owner.family, r.owner.member, Key(r.incoming)};
   };
   std::sort(requirements.begin(), requirements.end(), [&](auto a, auto b) {
-    q.Step();
     return key(*a) < key(*b);
   });
   for (const auto& read : raw.reads) {
-    q.Step();
     const auto& stamp = owner(read.family, read.member);
     const auto& function =
         input.families[read.family].family.members[read.member].function;
@@ -199,7 +170,6 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     const auto found =
         std::lower_bound(requirements.begin(), requirements.end(), at,
                          [&](const auto* r, auto k) {
-                           q.Step();
                            return key(*r) < k;
                          });
     q.Require(found != requirements.end() && key(**found) == at &&
@@ -210,7 +180,6 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   }
   std::sort(scope.references.begin(), scope.references.end(),
             [&](const auto& a, const auto& b) {
-              q.Step();
               return std::tuple{a.owner.family, a.owner.member, a.read} <
                      std::tuple{b.owner.family, b.owner.member, b.read};
             });
@@ -225,7 +194,7 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   // escape/invocation may precede the inner Commit. Must-reach effect order
   // permits copies and pure block splits, not an opcode adjacency template.
   const bool member_reads = std::any_of(scope.references.begin(), scope.references.end(),
-      [&](const auto& ref) { q.Step(); return ref.owner.family || ref.owner.member; });
+      [&](const auto& ref) { return ref.owner.family || ref.owner.member; });
   if (member_reads) {
     q.Require(raw.call.creation.value < order->after.size() &&
               order->after[raw.call.creation.value] == raw.store, Error::kOrder);
@@ -236,7 +205,6 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   corridor.resize(graph.ops.size());
   std::size_t required = 0;
   const auto include = [&](OpId id) {
-    q.Step();
     q.Require(
         id.value < graph.ops.size() && HasOrderedEffect(graph.ops[id.value]),
         Error::kOrder);
@@ -249,7 +217,6 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   include(raw.call.call);
   std::optional<TreeConstants> constants;
   for (const auto& definition : definitions) {
-    q.Step();
     q.failure.location =
         OperationLocation(graph, definition.definition, raw.creator);
     q.Require(order.Before(graph, raw.store,
@@ -261,18 +228,15 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
               Error::kOrder);
     include(definition.definition);
     for (const auto& method : definition.Methods()) {
-      q.Step();
       if (method.operation) include(*method.operation);
     }
     if (definition.prototype) {
       if (!constants) {
         auto resolved = ResolveTreeConstants(
-            input.file, input.header, input.index, raw.creator, graph, q.left);
+            input.file, input.header, input.index, raw.creator, graph);
         const auto* c = std::get_if<TreeConstants>(&resolved);
         q.Require(c, ClassSelfResource(resolved).value_or(Error::kName));
         constants.emplace(std::get<TreeConstants>(std::move(resolved)));
-        q.Admit(constants->allocated_bytes);
-        q.Step(constants->work);
       }
       const ClassPrototypeRead read{
           *definition.prototype, raw.call.creation, {}};
@@ -285,9 +249,7 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   }
   // The stored instance initializer is installed between the class store and
   // the static initializer; no user code runs in that closure creation.
-  q.Step(2 * (std::bit_width(input.creator.Instances().size()) + 1));
   for (const auto& instance : InstanceInitializersAt(input.creator.Instances(), raw.call.creation)) {
-    q.Step();
     include(instance.method);
     include(instance.store);
   }
@@ -295,19 +257,15 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   // methods. It proves key order and absence of observations. The scope
   // must still place each effect between the self store and initializer.
   for (std::uint32_t i = 0; i < installs.owners.size(); ++i) {
-    q.Step();
     if (installs.OwnsWrite(graph, raw.call.creation, OpId{i}))
       include(OpId{i});
   }
-  auto read_prototypes = FindClassPrototypeReads(graph, q.left);
+  auto read_prototypes = FindClassPrototypeReads(graph);
   const auto* prototypes = std::get_if<ClassPrototypeReads>(&read_prototypes);
   q.Require(
       prototypes,
       ClassSelfResource(read_prototypes).value_or(Error::kCorrespondence));
-  q.Admit(prototypes->allocated_bytes);
-  q.Step(prototypes->work);
   for (const auto& read : prototypes->reads) {
-    q.Step();
     if (read.creation != raw.call.creation) continue;
     const auto& op = graph.ops[read.read.value];
     if (order.Before(graph, raw.call.call, op.block, op.order)) continue;
@@ -315,19 +273,17 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
               Error::kOrder);
     if (!constants) {
       auto resolved = ResolveTreeConstants(
-          input.file, input.header, input.index, raw.creator, graph, q.left);
+          input.file, input.header, input.index, raw.creator, graph);
       q.Require(std::get_if<TreeConstants>(&resolved),
                 ClassSelfResource(resolved).value_or(Error::kName));
       constants.emplace(std::get<TreeConstants>(std::move(resolved)));
-      q.Admit(constants->allocated_bytes);
-      q.Step(constants->work);
     }
     q.Require(HasClassPrototypeKey(read, constants->View(), constants->names,
                                    constants->texts),
               Error::kName);
     q.Require(op.result.has_value(), Error::kCorrespondence);
     q.failure.location = OperationLocation(graph, read.read, raw.creator);
-    const auto uses = VisitCopyObservations(graph, *op.result, q.left,
+    const auto uses = VisitCopyObservations(graph, *op.result,
         [&](UseId id, const OperandUse& use) {
           const auto* consumer = std::get_if<OpId>(&use.owner);
           if (consumer && corridor[consumer->value]) return;
@@ -335,9 +291,7 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
           q.failure.use = id;
           q.Require(false, Error::kOrder);
         });
-    const auto* work = std::get_if<std::uint64_t>(&uses);
-    q.Require(work, ClassSelfResource(uses).value_or(Error::kOrder));
-    q.Step(*work);
+    q.Require(std::holds_alternative<std::monostate>(uses), ClassSelfResource(uses).value_or(Error::kOrder));
     include(read.read);
   }
   // Pinned RuntimeDefineGetterSetterByValue installs descriptors without
@@ -347,7 +301,6 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   auto current = raw.call.call;
   std::size_t seen = 0;
   while (current != raw.store) {
-    q.Step();
     q.Require(current.value < corridor.size() && corridor[current.value],
               Error::kOrder);
     corridor[current.value] = false;
@@ -364,7 +317,6 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   const auto port = [&](ClassSelfPortKind kind, OpId op,
                         std::optional<UseId> use = {},
                         std::optional<ValueId> value = {}) {
-    q.Step();
     q.Require(op.value < graph.ops.size(), Error::kCorrespondence);
     scope.ports.push_back({kind, op, graph.ops[op.value].origin, use, value});
   };
@@ -384,11 +336,9 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   values[raw.call.receiver.value] = true;
   const auto cell = FindCell(*input.creator.Cells(),
                              AllocatedCell{raw.allocation, raw.slot});
-  q.Step(std::bit_width(input.creator.Cells()->cells.size()) + 1);
   q.Require(cell.has_value(), Error::kStorage);
   const auto& local = input.creator.Cells()->cells[cell->value];
   for (std::uint32_t a = 0; a < local.count; ++a) {
-    q.Step();
     const auto& access = input.creator.Cells()->accesses[local.first + a];
     if (access.kind != CellAccessKind::kLoad) continue;
     const auto& op = graph.ops[access.operation.value];
@@ -405,7 +355,6 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   q.Reserve(copies, graph.ops.size());
   copies.resize(graph.ops.size());
   for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-    q.Step();
     const auto& op = graph.ops[i];
     if (op.life != ValueLife::kLive || !op.result ||
         !std::holds_alternative<ValueCopy>(op.operation) || !op.use_count)
@@ -416,7 +365,6 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     copies[i] = true;
   }
   for (std::uint32_t u = 0; u < graph.uses.size(); ++u) {
-    q.Step();
     const auto& use = graph.uses[u];
     if (use.life != ValueLife::kLive || use.role != OperandRole::kStoredValue)
       continue;
@@ -438,11 +386,9 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   // certificates keep their original port inventory.
   bool published = false;
   for (const auto& p : scope.ports) {
-    q.Step();
     published |= p.kind == ClassSelfPortKind::kPublicCommit;
   }
   if (!published) for (std::uint32_t u = 0; u < graph.uses.size(); ++u) {
-    q.Step();
     const auto& use = graph.uses[u];
     if (use.life != ValueLife::kLive) continue;
     const auto* value = std::get_if<ValueId>(&use.operand);
@@ -463,7 +409,6 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     port(ClassSelfPortKind::kCompletedClass, *owner, UseId{u}, *value);
   }
   for (const auto& cleanup : raw.cleanup) {
-    q.Step();
     scope.cleanup.push_back(cleanup);
   }
   scope.initializer_exception = raw.initializer_exception;
@@ -485,13 +430,11 @@ const ClassInnerReference* ClassSelfScopeProof::FindReference(
 }
 std::variant<ClassSelfScopeProof, ClassSelfInitializationFailure>
 ClassSelfScopeProof::Build(const ClassSelfInitializationInput& input,
-                           const ClassSelfInitialization& raw,
-                           analysis::SemanticBudget budget) {
-  Check q(input, budget);
+                           const ClassSelfInitialization& raw) {
+  Check q(input);
   try {
     ClassSelfScopeProof result;
     result.evidence_ = Derive(input, raw, q);
-    result.cost_ = q.Cost();
     return result;
   } catch (const ClassSelfInitializationFailure& f) {
     return f;
@@ -506,15 +449,10 @@ ClassSelfScopeProof::Build(const ClassSelfInitializationInput& input,
 std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
 VerifyClassSelfScope(const ClassSelfInitializationInput& input,
                      const ClassSelfInitialization& raw,
-                     const ClassSelfScope& proposed,
-                     analysis::SemanticBudget budget) {
-  Check q(input, budget);
+                     const ClassSelfScope& proposed) {
+  Check q(input);
   try {
     auto fresh = Derive(input, raw, q);
-    q.Step(fresh.ranges.size() + fresh.owners.size() +
-           fresh.requirements.size() + fresh.references.size() +
-           fresh.ports.size() + fresh.cleanup.size() +
-           fresh.installations.size());
     q.Require(fresh.binding == proposed.binding, Error::kStorage);
     q.Require(fresh.ranges == proposed.ranges &&
                   fresh.owners == proposed.owners &&
@@ -526,7 +464,7 @@ VerifyClassSelfScope(const ClassSelfInitializationInput& input,
     q.Require(fresh.cleanup == proposed.cleanup &&
                   fresh.initializer_exception == proposed.initializer_exception,
               Error::kCatchState);
-    return q.Cost();
+    return ClassSelfInitializationCost{};
   } catch (const ClassSelfInitializationFailure& f) {
     return f;
   } catch (const std::bad_alloc&) {

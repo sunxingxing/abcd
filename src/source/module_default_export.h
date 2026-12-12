@@ -21,6 +21,6 @@ struct DefaultExportCheck {
 // an owned body and creation-name evidence; missing evidence is not empty name.
 [[nodiscard]] std::variant<DefaultExportCheck, TreePrintFailure> CheckModuleDefaultExport(
     const FunctionTree& root, const ConstructedFamily* family,
-    ModuleDefaultExport candidate, analysis::SemanticBudget budget = {});
+    ModuleDefaultExport candidate);
 }
 #endif

@@ -4,6 +4,7 @@
 #include "abcd/analysis/exception_captures.h"
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/exception_copy_emission.h"
+#include "../../../src/source/class_key_operands.h"
 #include "../../../src/source/phase_evaluation.h"
 #include "../../../src/source/class_key_operands.h"
 #include "../../../src/analysis/phased_value_import.h"
@@ -129,7 +130,7 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
   const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(3, 1, {}));
   RouteInputIdentity identity; identity.profile = abc::ProfileId::kDynamic1206;
   const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,identity.profile,frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,quota));
+  const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
   const auto environments=Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   std::vector<EntryValueFact> entries;
   for(std::size_t i=0;i<ssa.Values().size();++i) {
@@ -137,19 +138,16 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
     if(std::holds_alternative<MethodEntry>(value.origin)&&reg&&reg->value>=frame.locals)
       entries.push_back({{static_cast<std::uint32_t>(i)},ValueKinds::Language()});
   }
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,value_work,{},
+
+  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,
       PendingExceptionValues::kLanguage,{}, {},CallResultValues::kLanguage));
   const auto proof=Take<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,environments,values));
   const PhasedValueInput input{flow,ssa,environments,values,proof,frame};
   const auto graph=Take<ValueProgram>(ImportPhasedValues(input));
   auto evaluation=Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
   evaluation.exception_stage_domain=ExceptionStageDomain::kUniform;
-  TreeCheckBudget key_budget({});
-  const ClassKeyOperands class_keys(graph, evaluation, key_budget);
-  Take<PhaseEvaluationCost>(BuildPhaseExpressions(graph,evaluation,{},class_keys));
-  TreeCheckBudget emission_budget({});
-  evaluation.exception_emission=BuildExceptionCopyEmission(graph,evaluation,emission_budget);
+  Take<PhaseEvaluationCost>(BuildPhaseExpressions(graph, evaluation, ClassKeyOperands(graph, evaluation)));
+  evaluation.exception_emission=BuildExceptionCopyEmission(graph,evaluation);
   const auto regions=Take<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
   const auto control=Take<ExceptionControl>(BuildExceptionControl(body,graph,input,regions));
   const ExceptionTreeInput exceptions{body,input,regions,control};
@@ -159,9 +157,8 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
   std::vector<ExpressionConstant> constants(graph.ops.size());
   for(std::size_t i=0;i<graph.ops.size();++i)if(const auto* read=std::get_if<ValueNamedRead>(&graph.ops[i].operation))constants[i]=NameId{read->name.value};
   const ExpressionConstants resolved{constants,syntax.names.size(),0};
-  constexpr SemanticBudget allowance{128 * 1024 * 1024};
-  const auto draft=Take<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved,allowance));
-  const auto semantics=Take<TreeSemantics>(VerifyExceptionTreeSemantics(graph,exceptions,evaluation,draft.tree,resolved,allowance));
+  const auto draft=Take<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved));
+  const auto semantics=Take<TreeSemantics>(VerifyExceptionTreeSemantics(graph,exceptions,evaluation,draft.tree,resolved));
   if(single && nested)Check(std::any_of(semantics.flow.copies.begin(),semantics.flow.copies.end(),
       [](const auto& copies){return copies.embedded_stage;}));
   // This fixture constructs the evaluation proof directly to isolate fresh
@@ -223,15 +220,11 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
   } else Check(prefixes==count*(multiple?2U:1U));
   if(count==1)Check(hoisted_count!=0 && foreign_edge_count!=0);
   if(count==1 && (multiple || (!copies && !split && saved==0))) {
-    const auto build=[&](SemanticBudget budget){return BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved,budget);};
-    Take<ExceptionFunctionDraft>(build({allowance.bytes,draft.work}));
-    Check(std::get<FunctionTreeFailure>(build({allowance.bytes,draft.work-1})).kind==FunctionTreeError::kWorkLimit);
-    std::size_t low=0,high=allowance.bytes;
-    while(low+1<high){const auto mid=low+(high-low)/2;if(std::holds_alternative<ExceptionFunctionDraft>(build({mid,allowance.work})))high=mid;else low=mid;}
-    Take<ExceptionFunctionDraft>(build({high,allowance.work}));
-    Check(std::get<FunctionTreeFailure>(build({high-1,allowance.work})).kind==FunctionTreeError::kResourceLimit);
+    const auto build=[&](){return BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved);};
+    Take<ExceptionFunctionDraft>(build());
+    Take<ExceptionFunctionDraft>(build());
   }
-  return draft.work;
+  return draft.tree.operations.size();
 }
 void CheckProtectedEntry(const ExceptionTreeInput& exceptions) {
   const auto& original = exceptions.regions.regions.front();
@@ -251,7 +244,7 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
   const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(3, 1, {}));
   RouteInputIdentity identity; identity.profile = abc::ProfileId::kDynamic1206;
   const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,identity.profile,frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,quota));
+  const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
   const auto environments=Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto captures=Take<ExceptionCaptures>(PlanExceptionCaptures(flow,environments));
   std::vector<EntryValueFact> entries;
@@ -260,13 +253,13 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
     if(std::holds_alternative<MethodEntry>(value.origin)&&reg&&reg->value>=frame.locals)
       entries.push_back({{static_cast<std::uint32_t>(i)},ValueKinds::Language()});
   }
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,value_work,{},
+
+  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,
       PendingExceptionValues::kLanguage,captures.loads, {},CallResultValues::kLanguage));
   const auto proof=Take<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,environments,values));
   const PhasedValueInput input{flow,ssa,environments,values,proof,frame};
   const auto graph=Take<ValueProgram>(ImportPhasedValues(input));
-  const auto evaluation=Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph,{},boolean_prefix?IncomingCells::kConditional:IncomingCells::kReject));
+  const auto evaluation=Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph,boolean_prefix?IncomingCells::kConditional:IncomingCells::kReject));
   const auto regions=Take<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
   const auto control=Take<ExceptionControl>(BuildExceptionControl(body,graph,input,regions));
   const ExceptionTreeInput exceptions{body,input,regions,control};
@@ -274,9 +267,8 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
     CheckProtectedEntry(exceptions);
     return {};
   }
-  TreeCheckBudget legacy_budget({}), projected_budget({});
-  const auto legacy=FindSelectionExpressions(graph,control.skeleton,evaluation,legacy_budget);
-  const auto projected=FindSelectionExpressions(graph,control.skeleton,evaluation,projected_budget,&exceptions);
+  const auto legacy=FindSelectionExpressions(graph,control.skeleton,evaluation);
+  const auto projected=FindSelectionExpressions(graph,control.skeleton,evaluation,&exceptions);
   Check(legacy.size()==projected.size());
   for(std::size_t i=0;i<legacy.size();++i) {
     Check(legacy[i].branch==projected[i].branch && legacy[i].header==projected[i].header &&
@@ -292,10 +284,9 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
   std::vector<ExpressionConstant> constants(graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) if (const auto* r = std::get_if<ValueNamedRead>(&graph.ops[i].operation)) constants[i] = NameId{r->name.value + 1};
   const ExpressionConstants resolved{constants, syntax.names.size(), 0};
-  const auto build = [&](SemanticBudget budget) { return BuildExceptionFunctionDraft(graph, exceptions, evaluation, syntax, resolved, budget); };
-  constexpr SemanticBudget allowance{128 * 1024 * 1024};
-  const auto built = Take<ExceptionFunctionDraft>(build(allowance));
-  const auto verified = Take<TreeSemantics>(VerifyExceptionTreeSemantics(graph, exceptions, evaluation, built.tree, resolved, allowance));
+  const auto build = [&]() { return BuildExceptionFunctionDraft(graph, exceptions, evaluation, syntax, resolved); };
+  const auto built = Take<ExceptionFunctionDraft>(build());
+  const auto verified = Take<TreeSemantics>(VerifyExceptionTreeSemantics(graph, exceptions, evaluation, built.tree, resolved));
   if (check == DecisionCheck::kStorage) {
     Check(std::any_of(verified.flow.conditional_operations.begin(), verified.flow.conditional_operations.end(),
         [](auto operation) { return operation != 0; }));
@@ -320,9 +311,9 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
     const auto& original = *built.flow->original;
     // Recovery accepts an already checked immutable tree; structural/edge
     // mutations must fail TreeFlow before reaching that API, below.
-    Take<SourceVariables>(PrepareSourceVariables(built.tree, {}, &original));
+    Take<SourceVariables>(PrepareSourceVariables(built.tree, &original));
     auto stale = original; ++stale.cfg_revision.value;
-    Check(std::get<TreeStructureError>(PrepareSourceVariables(built.tree, {}, &stale)) == TreeStructureError::kOwnership);
+    Check(std::get<TreeStructureError>(PrepareSourceVariables(built.tree, &stale)) == TreeStructureError::kOwnership);
     unsigned changed = 0;
     for (std::size_t i = 0; i < built.tree.expressions.size(); ++i) if (std::holds_alternative<ConditionalExpr>(built.tree.expressions[i].expression)) {
       auto bad = built.tree; auto& choice = std::get<ConditionalExpr>(bad.expressions[i].expression);
@@ -360,13 +351,7 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
     auto duplicate = built.tree; duplicate.operations.push_back(*retained);
     Check(!std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(graph, exceptions, evaluation, duplicate, resolved)));
   }
-  std::size_t low = 0, high = allowance.bytes;
-  while (low + 1 < high) { const auto mid = low + (high - low) / 2; if (std::holds_alternative<ExceptionFunctionDraft>(build({mid, SemanticBudget{}.work}))) high = mid; else low = mid; }
-  Take<ExceptionFunctionDraft>(build({high, SemanticBudget{}.work}));
-  Check(std::get<FunctionTreeFailure>(build({high - 1, SemanticBudget{}.work})).kind == FunctionTreeError::kResourceLimit);
-  Take<ExceptionFunctionDraft>(build({allowance.bytes, built.work}));
-  Check(std::get<FunctionTreeFailure>(build({allowance.bytes, built.work - 1})).kind == FunctionTreeError::kWorkLimit);
-  return {built.work, high};
+  return {built.tree.operations.size(), built.tree.expressions.size()};
 }
 }
 int main(int argc,char** argv) {

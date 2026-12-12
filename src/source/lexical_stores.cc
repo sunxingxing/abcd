@@ -35,12 +35,11 @@ bool SameOperand(const analysis::ValueOperand& a,
 class StoreCheck {
  public:
   StoreCheck(LexicalStoreInput input, const analysis::ValueProgram& graph, const CellPlan* cells,
-      CaptureTree target, std::span<const std::uint8_t> signature, analysis::SemanticBudget budget,
+      CaptureTree target, std::span<const std::uint8_t> signature,
       std::span<const analysis::OpId> consumed)
       : input_(input), graph_(graph), cells_(cells), target_(target), signature_(signature),
-        consumed_(consumed), initial_(budget), left_(budget) {}
+        consumed_(consumed) {}
   LexicalStores Run() {
-    Admit(1, sizeof(StoreCheck));
     std::visit([&](const auto& input) { Bind(input); }, input_);
     Require(graph_.input.sites.size() == instructions_.size() &&
         (signature_.empty() || signature_.size() == instructions_.size()), Error::kCoverage);
@@ -52,21 +51,20 @@ class StoreCheck {
         cells_->operations.size() == graph_.ops.size(), Error::kOwner);
     std::vector<std::uint8_t> phased_signature;
     if (std::holds_alternative<PhasedStoreInput>(input_) && tree.phased_defaults) {
-      TreeCheckBudget q(left_); VerifyPhasedDefaultSignature(tree, q);
-      Admit(q.Bytes(), 1); Step(q.Work());
-      Array(phased_signature, instructions_.size());
+      VerifyPhasedDefaultSignature(tree);
+      phased_signature.resize(instructions_.size());
       for (const auto& d : tree.phased_defaults->Evidence().defaults)
         for (const auto& commit : d.captures) {
-          Step(); Require(commit.store.value < phased_signature.size() && !phased_signature[commit.store.value], Error::kStore);
+          Require(commit.store.value < phased_signature.size() && !phased_signature[commit.store.value], Error::kStore);
           phased_signature[commit.store.value] = 1;
         }
       for (std::size_t i = 0; i < instructions_.size(); ++i) {
-        Step(); Require(static_cast<bool>(phased_signature[i]) == (!signature_.empty() && static_cast<bool>(signature_[i])), Error::kCoverage);
+        Require(static_cast<bool>(phased_signature[i]) == (!signature_.empty() && static_cast<bool>(signature_[i])), Error::kCoverage);
       }
     }
     std::size_t retained = 0;
     for (std::size_t i = 0; i < instructions_.size(); ++i) {
-      Step(); pc_ = instructions_[i].pc;
+      pc_ = instructions_[i].pc;
       if (!std::holds_alternative<analysis::LexicalStore>(instructions_[i].operation)) continue;
       const bool captured = captured_[i];
       const auto operation = graph_.input.sites[i];
@@ -89,7 +87,6 @@ class StoreCheck {
         Require(i < plan->operations.size() && plan->operations[i] &&
             std::holds_alternative<AllocatedCell>(plan->cells[plan->operations[i]->value].storage), Error::kStore);
         Require(cells_ != nullptr, Error::kStore);
-        Step(1 + std::bit_width(cells_->cells.size()));
         Require(FindCell(*cells_, plan->cells[plan->operations[i]->value].storage).has_value(), Error::kStore);
         ++result_.signature; continue;
       }
@@ -120,7 +117,7 @@ class StoreCheck {
       const auto reads = std::visit([&](const auto& input) { return Reads(input, i); }, input_);
       Require(!reads.empty(), Error::kDomain);
       for (const auto& read : reads) {
-        Step(); Require(read.value.value < domains_.size(), Error::kDomain);
+        Require(read.value.value < domains_.size(), Error::kDomain);
         const auto domain = domains_[read.value.value];
         Require(domain.IsLanguage() || (restore && !domain.IsEmpty() &&
             (domain.WithoutHole().IsEmpty() || domain.WithoutHole().IsLanguage())), Error::kDomain);
@@ -139,7 +136,6 @@ class StoreCheck {
           origin.disposition == analysis::OriginDisposition::kRetained, Error::kStore);
       if (flow.original && flow.original->cells && !flow.original->cells->unobserved_stores.empty()) {
         const auto& omitted = flow.original->cells->unobserved_stores;
-        Step(1 + std::bit_width(omitted.size()));
         if (std::binary_search(omitted.begin(), omitted.end(), *operation)) {
           Require(!captured && !carried && !flow.expressions[operation->value] &&
               !flow.statements[operation->value], Error::kStore);
@@ -148,7 +144,6 @@ class StoreCheck {
           continue;
         }
       }
-      Step(1 + std::bit_width(consumed_.size()));
       if (std::binary_search(consumed_.begin(), consumed_.end(), *operation,
               [](analysis::OpId a, analysis::OpId b) { return a.value < b.value; })) {
         ++retained;
@@ -223,12 +218,10 @@ class StoreCheck {
     pc_.reset();
     std::size_t stores = 0;
     for (const auto& op : graph_.ops) {
-      Step(); stores += op.life == analysis::ValueLife::kLive &&
+      stores += op.life == analysis::ValueLife::kLive &&
           std::holds_alternative<analysis::ValueLexicalStore>(op.operation);
     }
     Require(stores == retained, Error::kStore);
-    result_.allocated_bytes = initial_.bytes - left_.bytes;
-    result_.work = initial_.work - left_.work;
     return result_;
   }
  private:
@@ -277,10 +270,9 @@ class StoreCheck {
                 original->exceptional_exits.size() ==
                     graph_.exceptional_exits.size(),
             Error::kStore);
-    Array(input_allocations_, input_environments_->environments.Size());
-    Array(output_allocations_, states.flow.environments.Size());
+    input_allocations_.resize(input_environments_->environments.Size());
+    output_allocations_.resize(states.flow.environments.Size());
     for (const auto& allocation : input_environments_->allocations) {
-      Step();
       auto site = allocation.instruction;
       if (std::holds_alternative<PhasedStoreInput>(input_)) {
         const auto input = std::get<PhasedStoreInput>(input_);
@@ -298,7 +290,6 @@ class StoreCheck {
           *graph_.input.sites[site];
     }
     for (const auto& allocation : states.flow.allocations) {
-      Step();
       Require(allocation.environment.value < output_allocations_.size() &&
                   allocation.instruction < graph_.ops.size() &&
                   !output_allocations_[allocation.environment.value],
@@ -306,9 +297,8 @@ class StoreCheck {
       output_allocations_[allocation.environment.value] =
           analysis::OpId{allocation.instruction};
     }
-    Array(declarations_, target_.tree.statements.size());
+    declarations_.resize(target_.tree.statements.size());
     for (std::size_t c = 0; c < original->cells->bindings.size(); ++c) {
-      Step();
       const auto& binding = original->cells->bindings[c];
       if (!binding.declaration) continue;
       Require(binding.declaration->value < declarations_.size() &&
@@ -317,17 +307,16 @@ class StoreCheck {
       declarations_[binding.declaration->value] =
           CellId{static_cast<std::uint32_t>(c)};
     }
-    Array(protocol_inputs_, graph_.uses.size());
+    protocol_inputs_.resize(graph_.uses.size());
     const auto protocol_input = [&](analysis::UseId use, ExprId expression) {
-      Step(); Require(use.value < protocol_inputs_.size(), Error::kStore);
+      Require(use.value < protocol_inputs_.size(), Error::kStore);
       auto& slot = protocol_inputs_[use.value];
       Require(!slot || *slot == expression, Error::kStore); slot = expression;
     };
     if (original->iterations) for (const auto& p : original->iterations->inputs) protocol_input(p.use, p.expression);
     for (const auto& p : original->enumeration_inputs) protocol_input(p.use, p.expression);
-    Array(inputs_, graph_.uses.size());
+    inputs_.resize(graph_.uses.size());
     for (const auto& input : original->inputs) {
-      Step();
       if (!input.occurrence) continue;
       Require(input.occurrence->value < inputs_.size(), Error::kStore);
       const auto& use = graph_.uses[input.occurrence->value];
@@ -347,7 +336,6 @@ class StoreCheck {
                 Error::kStore);
     }
     for (std::size_t i = 0; i < graph_.phases.size(); ++i) {
-      Step();
       const auto& a = graph_.phases[i];
       const auto& b = original->phases[i];
       Require(a.input == b.input && a.instruction == b.instruction &&
@@ -356,7 +344,6 @@ class StoreCheck {
               Error::kStore);
     }
     for (std::size_t i = 0; i < graph_.exceptional_exits.size(); ++i) {
-      Step();
       const auto& a = graph_.exceptional_exits[i];
       const auto& b = original->exceptional_exits[i];
       Require(a.op == b.op && a.origin == b.origin &&
@@ -408,7 +395,6 @@ class StoreCheck {
                 operation.value < states.flow.before.size() &&
                 states.flow.before[operation.value],
             Error::kStore);
-    Step(2 * std::numeric_limits<std::uint32_t>::digits);
     const auto a = input_environments_->environments.Resolve(
         *input_environments_->before[input_site], raw.address);
     const auto b = states.flow.environments.Resolve(
@@ -531,10 +517,10 @@ class StoreCheck {
     instructions_ = function.Input().instructions;
     domains_ = function.Proof().values.Facts();
     input_environments_ = &function.Proof().environments;
-    Array(captured_, instructions_.size());
+    captured_.resize(instructions_.size());
     std::optional<analysis::InstructionId> previous;
     for (const auto& access : function.CaptureAccesses()) {
-      Step(); Require(access.instruction.value < instructions_.size() &&
+      Require(access.instruction.value < instructions_.size() &&
           (!previous || *previous < access.instruction), Error::kCoverage);
       previous = access.instruction;
       const auto& operation = instructions_[access.instruction.value].operation;
@@ -550,23 +536,22 @@ class StoreCheck {
     input_environments_ = &input.environments;
     Require(domains_.size() == input.ssa.Values().size(), Error::kDomain);
     Require(input_environments_->before.size() == input.flow.nodes.size(), Error::kCoverage);
-    Array(captured_, instructions_.size()); Array(before_, instructions_.size());
+    captured_.resize(instructions_.size()); before_.resize(instructions_.size());
     for (std::size_t i = 0; i < input.flow.nodes.size(); ++i) {
-      Step(); const auto& node = input.flow.nodes[i];
+      const auto& node = input.flow.nodes[i];
       Require(node.instruction.value < instructions_.size(), Error::kCoverage);
       if (node.phase != analysis::ExceptionPhase::kBefore) continue;
       Require(!before_[node.instruction.value], Error::kCoverage);
       before_[node.instruction.value] = analysis::ExceptionNodeId{static_cast<std::uint32_t>(i)};
     }
     for (const auto& binding : input.environments.bindings) {
-      Step(); Require(binding.instruction < input.flow.nodes.size(), Error::kCoverage);
+      Require(binding.instruction < input.flow.nodes.size(), Error::kCoverage);
       const auto& node = input.flow.nodes[binding.instruction];
       Require(node.phase == analysis::ExceptionPhase::kBefore, Error::kCoverage);
       captured_[node.instruction.value] = std::holds_alternative<analysis::CapturedDepth>(binding.binding.environment);
     }
   }
   std::span<const analysis::SsaRead> Reads(NormalStoreInput input, std::size_t site) {
-    Step(kReadBoundSearches * (std::bit_width(input.function.Input().ssa.AllReads().size()) + 1));
     return input.function.Input().ssa.Reads({static_cast<std::uint32_t>(site)});
   }
   std::span<const analysis::SsaRead> Reads(PhasedStoreInput owner, std::size_t site) {
@@ -574,15 +559,7 @@ class StoreCheck {
     Require(before_[site].has_value(), Error::kCoverage);
     // Never use Commit (normal result) or Catch (pending exception) as this
     // store's operand domain. The original Before SSA is the sole authority.
-    Step(kReadBoundSearches * (std::bit_width(input.ssa.AllReads().size()) + 1));
     return input.ssa.Reads(*before_[site]);
-  }
-  void Step(std::uint64_t work = 1) { Require(work <= left_.work, Error::kWorkLimit); left_.work -= work; }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= left_.bytes / width, Error::kResourceLimit); left_.bytes -= count * width;
-  }
-  template<class T> void Array(std::vector<T>& values, std::size_t count) {
-    Admit(count, sizeof(T)); Step(count); values.resize(count); Admit(values.capacity() - count, sizeof(T));
   }
   void Require(bool ok, Error error) const { if (!ok) throw LexicalStoreFailure{error, pc_}; }
   LexicalStoreInput input_;
@@ -591,7 +568,6 @@ class StoreCheck {
   CaptureTree target_;
   std::span<const std::uint8_t> signature_;
   std::span<const analysis::OpId> consumed_;
-  analysis::SemanticBudget initial_, left_;
   std::span<const analysis::SemanticInstruction> instructions_;
   std::span<const analysis::ValueKinds> domains_;
   std::vector<std::uint8_t> captured_;
@@ -609,9 +585,9 @@ class StoreCheck {
 }  // namespace
 std::variant<LexicalStores, LexicalStoreFailure> VerifyLexicalStores(
     LexicalStoreInput input, const analysis::ValueProgram& graph, const CellPlan* cells,
-    CaptureTree target, std::span<const std::uint8_t> signature, analysis::SemanticBudget budget,
+    CaptureTree target, std::span<const std::uint8_t> signature,
     std::span<const analysis::OpId> consumed) {
-  try { return StoreCheck(input, graph, cells, target, signature, budget, consumed).Run();
+  try { return StoreCheck(input, graph, cells, target, signature, consumed).Run();
   } catch (const LexicalStoreFailure& error) { return error;
   } catch (const std::bad_alloc&) { return LexicalStoreFailure{Error::kResourceLimit, {}};
   } catch (const std::length_error&) { return LexicalStoreFailure{Error::kResourceLimit, {}}; }

@@ -73,21 +73,21 @@ std::uint64_t Run(abc::ProfileId profile, unsigned count, Form form, bool print)
     const auto& staged = std::get<LiteralPlan>(without_cells);
     test::Check(!staged.objects.empty() && staged.objects.front().form == LiteralForm::kStatements);
     test::Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, staged)));
-    test::Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, {}, {}, {}, {}, &*evaluation.cells)));
+    test::Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, {}, {}, {}, &*evaluation.cells)));
     test::Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph, *evaluation.literals)));
     auto invalid = *evaluation.cells;
     ++invalid.initialization.revision.value;
-    test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(graph, {}, {}, {}, {}, &invalid)));
-    test::Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph, *evaluation.literals, {}, {}, {}, {}, &invalid)));
+    test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(graph, {}, {}, {}, &invalid)));
+    test::Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph, *evaluation.literals, {}, {}, {}, &invalid)));
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       if (!std::holds_alternative<analysis::ValueLexicalLoad>(graph.ops[i].operation)) continue;
       invalid = *evaluation.cells;
       invalid.initialization.reads[i] = NotCellRead{};
-      test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(graph, {}, {}, {}, {}, &invalid)));
-      test::Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph, *evaluation.literals, {}, {}, {}, {}, &invalid)));
+      test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(graph, {}, {}, {}, &invalid)));
+      test::Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph, *evaluation.literals, {}, {}, {}, &invalid)));
       auto uninitialized = graph;
       uninitialized.values[graph.ops[i].result->value].domain = analysis::ValueKinds::Hole();
-      test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(uninitialized, {}, {}, {}, {}, &*evaluation.cells)));
+      test::Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(uninitialized, {}, {}, {}, &*evaluation.cells)));
     }
   }
   FunctionSyntax syntax; syntax.identity = identity; syntax.method = {300};
@@ -115,7 +115,7 @@ std::uint64_t Run(abc::ProfileId profile, unsigned count, Form form, bool print)
   std::ostringstream output;
   test::Check(!std::get<PrintedFunction>(PrintFunctionTree(tree, output)).incomplete);
   if (print) std::cout << output.str();
-  return evaluation.work + std::get<ConstructedFunction>(built).work + std::get<TreeSemantics>(semantics).work;
+  return evaluation.operations.size();
 }
 }
 int main(int argc, char**) {

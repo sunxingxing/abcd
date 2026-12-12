@@ -75,25 +75,12 @@ int main(int argc,char** argv) {
         const auto* c=std::get_if<analysis::ClassCreation>(&lifted);
         if (!c || c->kind!=abc::ClassKind::kSendable) continue;
         ++classes;
-        const auto read=[&](analysis::SemanticBudget b=analysis::SemanticBudget{}) { return ReadSendableMetadata(*file,header,index,lookup,method.owner_offset,method.offset,instruction.offset,b); };
+        const auto read=[&]() { return ReadSendableMetadata(*file,header,index,lookup,method.owner_offset,method.offset,instruction.offset); };
         const auto original=Take<SendableMetadata>(read());
         Check(original.members.kind==abc::ClassKind::kSendable);
         Check(original.location.pool==c->literal && original.location.literal && original.location.field_types);
         Check(!VerifySendableMetadata(original,*file,header,index,lookup,method.owner_offset,method.offset,instruction.offset));
         JsonPaths(original.location);
-        // Nested decoders also need transient string/boundary storage. Find
-        // the actual admission boundary; retained/cumulative bytes are not a
-        // claim that the nested peak reservation has disappeared.
-        std::size_t low=0, high=original.allocated_bytes*2+4096;
-        Check(std::holds_alternative<SendableMetadata>(read({high,original.work})));
-        while(low+1<high) {
-          const auto mid=low+(high-low)/2;
-          if(std::holds_alternative<SendableMetadata>(read({mid,original.work}))) high=mid;
-          else low=mid;
-        }
-        Check(std::holds_alternative<SendableMetadata>(read({high,original.work})));
-        Check(std::get<SendableFailure>(read({high-1,original.work})).kind==SendableError::kResourceLimit);
-        Check(std::get<SendableFailure>(read({high,original.work-1})).kind==SendableError::kWorkLimit);
         Check(std::get<SendableFailure>(ReadSendableMetadata(*file,header,index,lookup,{0},method.offset,instruction.offset)).kind==SendableError::kOwner);
         Check(std::get<SendableFailure>(ReadSendableMetadata(*file,header,index,lookup,method.owner_offset,method.offset,{instruction.offset.value+1})).kind==SendableError::kCreation);
         auto wrong_pool=index;
@@ -134,5 +121,5 @@ int main(int argc,char** argv) {
     }
   }
   Check(classes==(argc==2?1u:2u));
-  std::cout << "metadata: original occurrence/pool/owner, independent mutations, exact budgets, both JSON paths; publication remains gated\n";
+  std::cout << "metadata: original occurrence/pool/owner, independent mutations, both JSON paths; publication remains gated\n";
 }

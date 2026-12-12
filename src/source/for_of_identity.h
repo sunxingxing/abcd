@@ -64,20 +64,17 @@ struct ForOfIdentityIndex {
 // supplied close summary; this entry point never seals a source region.
 [[nodiscard]] std::variant<ForOfIdentityIndex, ForOfIdentityFailure> IndexOriginalForOfValues(
     const analysis::ValueProgram&, const analysis::PhasedValueInput&,
-    const IteratorKeys&, const IteratorProtocolScan&, const CloseCompletionSummary&,
-    analysis::SemanticBudget = {});
+    const IteratorKeys&, const IteratorProtocolScan&, const CloseCompletionSummary&);
 // Requires the original input and sealed close ownership, not scan candidates.
 // Shared SCC identities and exceptional dominance; bounded indexed work. No
 // symbols, temporary planning, control mutation or source publication occurs.
 [[nodiscard]] std::variant<ForOfIdentityIndex, ForOfIdentityFailure> IndexForOfIdentities(
     const abc::MethodBody&, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&, const ExceptionControl&,
-    const VerifiedProtocolRegionOwnership&, SourceContract,
-    analysis::SemanticBudget = {});
+    const VerifiedProtocolRegionOwnership&, SourceContract);
 [[nodiscard]] std::variant<std::uint64_t, ForOfIdentityFailure> VerifyForOfIdentityIndex(
     const abc::MethodBody&, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&, const ExceptionControl&,
-    const VerifiedProtocolRegionOwnership&, SourceContract, const ForOfIdentityIndex&,
-    analysis::SemanticBudget = {});
+    const VerifiedProtocolRegionOwnership&, SourceContract, const ForOfIdentityIndex&);
 }  // namespace abcd::source
 #endif

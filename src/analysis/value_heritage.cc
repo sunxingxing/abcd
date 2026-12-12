@@ -11,25 +11,18 @@ void Require(bool value, Error error = Error::kInput) { if (!value) throw error;
 enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
 }
 std::variant<ValueHeritages, ValueHeritageError> AnalyzeValueHeritage(
-    const ValueProgram& graph, SemanticBudget budget) {
-  const auto initial = budget;
+    const ValueProgram& graph) {
   try {
-    const auto step = [&] {
-      Require(budget.work != 0, Error::kWorkLimit); --budget.work;
-    };
     const auto array = [&]<class T>(std::vector<T>& values, std::size_t count) {
-      Require(count <= budget.bytes / sizeof(T), Error::kResourceLimit);
-      budget.bytes -= count * sizeof(T); values.resize(count);
-      Require(values.capacity() - count <= budget.bytes / sizeof(T), Error::kResourceLimit);
-      budget.bytes -= (values.capacity() - count) * sizeof(T);
+      values.resize(count);
     };
     std::size_t count = 0;
     for (const auto& op : graph.ops) {
-      step(); count += op.life == ValueLife::kLive && std::holds_alternative<ValueClassCreation>(op.operation);
+      count += op.life == ValueLife::kLive && std::holds_alternative<ValueClassCreation>(op.operation);
     }
     ValueHeritages result{graph.revision, {}};
     array(result.classes, count);
-    if (count == 0) { result.work = initial.work - budget.work; return result; }
+    if (count == 0) { return result; }
     Require(graph.values.size() <= UINT32_MAX && graph.ops.size() <= UINT32_MAX, Error::kResourceLimit);
     std::vector<HeritageKind> facts;
     std::vector<Visit> visited;
@@ -44,7 +37,7 @@ std::variant<ValueHeritages, ValueHeritageError> AnalyzeValueHeritage(
       auto current = start;
       HeritageKind kind = HeritageKind::kUnknown;
       while (true) {
-        step(); Require(current.value < graph.values.size());
+        Require(current.value < graph.values.size());
         const auto& value = graph.values[current.value];
         Require(value.life == ValueLife::kLive);
         if (visited[current.value] == Visit::kDone) { kind = facts[current.value]; break; }
@@ -65,13 +58,13 @@ std::variant<ValueHeritages, ValueHeritageError> AnalyzeValueHeritage(
         kind = literal(operand); break;
       }
       while (length) {
-        step(); const auto id = path[--length]; facts[id.value] = kind; visited[id.value] = Visit::kDone;
+        const auto id = path[--length]; facts[id.value] = kind; visited[id.value] = Visit::kDone;
       }
       return kind;
     };
     std::size_t next = 0;
     for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-      step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive || !std::holds_alternative<ValueClassCreation>(op.operation)) continue;
       Require(op.result && op.use_count == 1 && op.first_use.value < graph.uses.size());
       const auto& use = graph.uses[op.first_use.value];
@@ -80,8 +73,6 @@ std::variant<ValueHeritages, ValueHeritageError> AnalyzeValueHeritage(
       const auto* value = std::get_if<ValueId>(&use.operand);
       result.classes[next++] = {{i}, op.first_use, value ? resolve(*value) : literal(use.operand)};
     }
-    result.allocated_bytes = initial.bytes - budget.bytes;
-    result.work = initial.work - budget.work;
     return result;
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }

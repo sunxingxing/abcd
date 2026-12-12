@@ -25,13 +25,8 @@ std::variant<ArgumentInputCheck, SemanticProofFailure> VerifyArgumentInputs(
     const abc::MethodBody& body, const SemanticMethod& method,
     std::uint64_t frame_size, std::uint32_t first_abi_register,
     const ArgumentFrameFact* arguments,
-    std::span<const std::optional<EnvironmentRef>> before, SemanticBudget budget) {
+    std::span<const std::optional<EnvironmentRef>> before) {
   ArgumentInputCheck checked;
-  const auto charge = [&](std::uint64_t count = 1) {
-    if (count > budget.work - checked.work) return false;
-    checked.work += count;
-    return true;
-  };
   using Error = SemanticProofError;
   if (body.instructions.size() != method.instructions.size() || before.size() != body.instructions.size())
     return SemanticProofFailure{Error::kSsaMismatch, {}};
@@ -42,7 +37,6 @@ std::variant<ArgumentInputCheck, SemanticProofFailure> VerifyArgumentInputs(
   for (std::size_t i = 0; i < body.instructions.size(); ++i) {
     const auto& site = body.instructions[i];
     const auto fail = [&](Error error) { return SemanticProofFailure{error, site.offset}; };
-    if (!charge()) return fail(Error::kResourceLimit);
     const bool encoded = site.decoded.opcode == abc::Opcode::kGETUNMAPPEDARGS;
     const auto& instruction = method.instructions[i];
     const auto* snapshot = std::get_if<ArgumentSnapshot>(&instruction.operation);
@@ -71,7 +65,6 @@ std::variant<ArgumentInputCheck, SemanticProofFailure> VerifyArgumentInputs(
       return fail(Error::kSsaMismatch);
     const InstructionId id{static_cast<std::uint32_t>(i)};
     while (cursor < reads.size() && reads[cursor].instruction < id) {
-      if (!charge()) return fail(Error::kResourceLimit);
       ++cursor;
     }
     if (!before[i]) {
@@ -81,7 +74,6 @@ std::variant<ArgumentInputCheck, SemanticProofFailure> VerifyArgumentInputs(
     }
     std::uint32_t ordinal = 0;
     while (cursor < reads.size() && reads[cursor].instruction == id) {
-      if (!charge()) return fail(Error::kResourceLimit);
       const auto& read = reads[cursor++];
       const auto slot = window->At(ordinal);
       if (!slot || read.ordinal != ordinal || read.value.value >= values.size())
@@ -91,7 +83,6 @@ std::variant<ArgumentInputCheck, SemanticProofFailure> VerifyArgumentInputs(
       ++ordinal;
     }
     if (ordinal != window->Count()) return fail(Error::kSsaMismatch);
-    if (!charge(std::bit_width(values.size()) + 1)) return fail(Error::kResourceLimit);
     const auto result = method.ssa.Write(id);
     if (!result || result->value >= values.size()) return fail(Error::kSsaMismatch);
     const auto& value = values[result->value];

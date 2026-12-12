@@ -32,10 +32,9 @@ std::optional<CoroutineLayout> RewriteStateCopies(const abc::MethodBody&,
 // Apply the shared rejection-path and continuation-edge proof. The caller
 // still verifies the resulting full await protocol and publication boundary.
 std::optional<CoroutineLayout> NormalizeAwaitBranches(const abc::MethodBody&,
-    abc::ProfileId, std::uint32_t registers, std::size_t bytes);
+    abc::ProfileId, std::uint32_t registers);
 // Candidate frame moves for the common await reader. Selection never proves
 // erasure; the original topology must prove their input and destination equal.
-std::vector<std::uint8_t> SelectAwaitCopies(const abc::MethodBody&, std::uint32_t registers,
-    std::size_t bytes, std::span<const std::uint8_t> removed = {});
+std::vector<std::uint8_t> SelectAwaitCopies(const abc::MethodBody&, std::uint32_t registers, std::span<const std::uint8_t> removed = {});
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_COROUTINE_LAYOUT_H_

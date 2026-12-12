@@ -1,23 +1,20 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "iterator_continuation.h"
 
 #include <algorithm>
 #include <stdexcept>
 
-#include "../analysis/idf_scratch.h"
 
 namespace abcd::source {
 namespace {
 using namespace analysis;
 using Error = ForOfPlacementError;
-struct Quota {
-  detail::IdfScratch memory;
-  std::uint64_t initial, left;
+struct PlacementChecks {
+  std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
   ForOfPlacementFailure failure{Error::kInput};
-  explicit Quota(SemanticBudget b)
-      : memory(b.bytes), initial(b.work), left(b.work) {}
   [[noreturn]] void Fail(Error e) {
     failure.kind = e;
     throw failure;
@@ -25,19 +22,11 @@ struct Quota {
   void Require(bool b, Error e = Error::kCorrespondence) {
     if (!b) Fail(e);
   }
-  void Step(std::uint64_t n = 1) {
-    if (n > left) Fail(Error::kWorkLimit);
-    left -= n;
-  }
-  SemanticBudget Remaining() const { return {memory.Available(), left}; }
   template <class T>
   void Reserve(std::vector<T>& v, std::size_t n) {
-    Require(n <= UINT32_MAX && n <= memory.Available() / sizeof(T),
+    Require(n <= UINT32_MAX,
             Error::kResourceLimit);
-    Step(n);
-    memory.Retain(n * sizeof(T));
     v.reserve(n);
-    memory.Retain((v.capacity() - n) * sizeof(T));
   }
 };
 IteratorProtection Context(std::optional<CatchScope> scope) {
@@ -53,7 +42,7 @@ IteratorContinuationProof Derive(
     const ExceptionPlan& regions,
     const VerifiedProtocolRegionOwnership& ownership,
     const ExceptionControl& legacy, const TreeCensusFailure& activation,
-    Quota& q) {
+    PlacementChecks& q) {
   q.failure.activation = activation;
   q.Require(!legacy.continuations &&
                 activation.kind == TreeCensusError::kOrphanExpression &&
@@ -70,11 +59,9 @@ IteratorContinuationProof Derive(
   std::pmr::vector<std::optional<WorkBlockId>> blocks(input.flow.nodes.size(),
                                                       {}, &q.memory);
   for (std::uint32_t b = 0; b < g.phases.size(); ++b) {
-    q.Step();
     blocks[g.phases[b].input.value] = WorkBlockId{b};
   }
   for (std::uint32_t n = 0; n < legacy.units.size(); ++n) {
-    q.Step();
     if (const auto* phase = std::get_if<PhaseControlUnit>(&legacy.units[n])) {
       q.Require(phase->block.value < g.phases.size());
       const auto original = g.phases[phase->block.value].input;
@@ -89,7 +76,6 @@ IteratorContinuationProof Derive(
   std::pmr::vector<Task> tasks(&q.memory);
   tasks.push_back({legacy.skeleton.entry, {}});
   for (std::size_t i = 0; i < tasks.size(); ++i) {
-    q.Step();
     const auto [id, scope] = tasks[i];
     q.Require(id.value < scopes.size());
     if (seen[id.value]) {
@@ -113,7 +99,7 @@ IteratorContinuationProof Derive(
     }
     if(const auto* logical=std::get_if<IteratorScopeControl>(&node.synthetic)) {
       const auto at=std::lower_bound(legacy.iterator_scopes.begin(),legacy.iterator_scopes.end(),logical->protocol,
-          [&](const auto& a,auto b){q.Step();return a.protocol<b;});
+          [&](const auto& a,auto b){return a.protocol<b;});
       q.Require(at!=legacy.iterator_scopes.end() && at->protocol==logical->protocol);
       add(at->body,scope);
     } else if (const auto* loop = std::get_if<LoopControl>(&node.synthetic)) {
@@ -132,7 +118,6 @@ IteratorContinuationProof Derive(
   std::pmr::vector<std::optional<LoopId>> headers(legacy.units.size(), {},
                                                   &q.memory);
   for (std::uint32_t l = 0; l < legacy.skeleton.loops.size(); ++l) {
-    q.Step();
     const auto h = legacy.skeleton.loops[l].header.value;
     q.Require(h < headers.size() && !headers[h]);
     headers[h] = LoopId{l};
@@ -146,7 +131,6 @@ IteratorContinuationProof Derive(
   std::pmr::vector<std::optional<CloseIterationBoundary>> boundaries(
       ownership.Scan().candidates.size(), {}, &q.memory);
   for (const auto& region : summary.regions) {
-    q.Step();
     q.Require(region.boundary && region.protocol.value < boundaries.size(),
               Error::kInput);
     auto& b = boundaries[region.protocol.value];
@@ -161,7 +145,6 @@ IteratorContinuationProof Derive(
   std::pmr::vector<std::uint8_t> selected(boundaries.size(), 0, &q.memory);
   bool activated = false;
   for (std::uint32_t p = 0; p < boundaries.size(); ++p) {
-    q.Step();
     if (!boundaries[p] || !boundaries[p]->loop_header)
       continue;  // No natural-loop exhaustion corridor in a single-pass scope.
     const auto& b = *boundaries[p];
@@ -187,7 +170,6 @@ IteratorContinuationProof Derive(
         g.blocks[blocks[b.exhausted.source.value]->value];
     for (std::uint32_t n = source_block.first_edge.value;
          n < source_block.first_edge.value + source_block.edge_count; ++n) {
-      q.Step();
       const auto& e = g.edges[n];
       if (g.phases[e.source.value].input == b.exhausted.source &&
           e.successor == b.exhausted.successor) {
@@ -206,9 +188,7 @@ IteratorContinuationProof Derive(
   std::size_t coverage_count = 0;
   for (const auto& r : summary.regions)
     if (selected[r.protocol.value]) {
-      q.Step();
       for (const auto& range : r.boundary->protected_ranges) {
-        q.Step();
         if (range.role == ProtectedRangeRole::kLoopBody) {
           q.Require(range.ordinary.size() <= UINT32_MAX - coverage_count,
                     Error::kResourceLimit);
@@ -223,36 +203,30 @@ IteratorContinuationProof Derive(
       for (const auto& range : r.boundary->protected_ranges)
         if (range.role == ProtectedRangeRole::kLoopBody)
           for (const auto node : range.ordinary) {
-            q.Step();
             out.coverage.push_back({r.protocol, node});
           }
   std::sort(out.coverage.begin(), out.coverage.end(),
             [&](const auto& a, const auto& b) {
-              q.Step();
               return a < b;
             });
   out.coverage.erase(std::unique(out.coverage.begin(), out.coverage.end()),
                      out.coverage.end());
   for (const auto& e : summary.entries) {
-    q.Step();
     if (selected[e.protocol.value])
       out.cuts.push_back({e.protocol, e.source, e.pending});
   }
   q.Reserve(out.contexts, regions.layout.scopes.size());
   for (const auto scope : regions.layout.scopes) {
-    q.Step();
     out.contexts.push_back(Context(scope));
   }
   q.Reserve(out.parents, regions.layout.regions.size());
   q.Reserve(out.dispatch, regions.layout.regions.size());
   for (const auto& r : regions.layout.regions) {
-    q.Step();
     out.parents.push_back(Context(r.parent));
     out.dispatch.push_back(r.outer_dispatch);
   }
   q.Reserve(out.copies, g.uses.size());
   for (std::uint32_t u = 0; u < g.uses.size(); ++u) {
-    q.Step();
     const auto& use = g.uses[u];
     if (use.life != ValueLife::kLive || !use.incoming) continue;
     const auto* edge = std::get_if<EdgeId>(&*use.incoming);
@@ -265,15 +239,6 @@ IteratorContinuationProof Derive(
                           original_edge.target,
                           g.phases[original_edge.source.value].phase});
   }
-  out.allocated_bytes =
-      out.continuations.capacity() * sizeof(IteratorContinuation) +
-      out.cuts.capacity() * sizeof(IteratorBodyCut) +
-      out.coverage.capacity() * sizeof(IteratorContinuationCoverage) +
-      (out.contexts.capacity() + out.parents.capacity()) *
-          sizeof(IteratorProtection) +
-      out.copies.capacity() * sizeof(IteratorCopyPlacement) +
-      out.dispatch.capacity() * sizeof(out.dispatch[0]);
-  out.work = q.initial - q.left;
   return out;
 }
 }  // namespace
@@ -284,20 +249,15 @@ ProveIteratorContinuations(const abc::MethodBody& body,
                            const ExceptionPlan& regions,
                            const VerifiedProtocolRegionOwnership& owner,
                            const ExceptionControl& legacy,
-                           const TreeCensusFailure& activation,
-                           analysis::SemanticBudget budget) {
+                           const TreeCensusFailure& activation) {
   try {
-    Quota q(budget);
-    q.memory.Retain(sizeof(IteratorContinuationProof));
-    q.Step();
+    PlacementChecks q;
     q.failure.activation = activation;
-    auto checked = VerifyExceptionControl(body, g, input, regions, legacy,
-                                          q.Remaining(), &owner);
+    auto checked = VerifyExceptionControl(body, g, input, regions, legacy, &owner);
     if (const auto* e = std::get_if<ExceptionControlError>(&checked))
       q.Fail(*e == ExceptionControlError::kResourceLimit ? Error::kResourceLimit
              : *e == ExceptionControlError::kWorkLimit   ? Error::kWorkLimit
                                                          : Error::kInput);
-    q.Step(std::get<std::uint64_t>(checked));
     return Derive(g, input, regions, owner, legacy, activation, q);
   } catch (const ForOfPlacementFailure& f) {
     return f;
@@ -311,14 +271,12 @@ std::variant<std::uint64_t, ForOfPlacementFailure> VerifyIteratorContinuations(
     const abc::MethodBody& body, const analysis::ValueProgram& g,
     const analysis::PhasedValueInput& input, const ExceptionPlan& regions,
     const VerifiedProtocolRegionOwnership& owner,
-    const IteratorContinuationProof& proof, analysis::SemanticBudget budget) {
+    const IteratorContinuationProof& proof) {
   try {
-    Quota q(budget);
-    q.memory.Retain(sizeof(IteratorContinuationProof));
-    q.Step();
+    PlacementChecks q;
     q.failure.activation = proof.activation;
     auto old =
-        BuildExceptionControl(body, g, input, regions, q.Remaining(), &owner,{},proof.single_pass);
+        BuildExceptionControl(body, g, input, regions, &owner,{},proof.single_pass);
     const auto* legacy = std::get_if<ExceptionControl>(&old);
     if (!legacy) {
       const auto error = std::visit(
@@ -337,14 +295,8 @@ std::variant<std::uint64_t, ForOfPlacementFailure> VerifyIteratorContinuations(
              : error == ExceptionControlError::kWorkLimit ? Error::kWorkLimit
                                                           : Error::kInput);
     }
-    q.Step(legacy->work);
-    q.memory.Retain(legacy->allocated_bytes);
     auto expected =
         Derive(g, input, regions, owner, *legacy, proof.activation, q);
-    q.Step(expected.continuations.size() + expected.cuts.size() +
-           expected.coverage.size() + expected.contexts.size() +
-           expected.parents.size() + expected.dispatch.size() +
-           expected.copies.size());
     q.Require(proof.single_pass==expected.single_pass);
     q.Require(proof.revision == expected.revision &&
               proof.cfg_revision == expected.cfg_revision);
@@ -357,7 +309,7 @@ std::variant<std::uint64_t, ForOfPlacementFailure> VerifyIteratorContinuations(
                   proof.dispatch == expected.dispatch,
               Error::kProtection);
     q.Require(proof.copies == expected.copies, Error::kCopyPlacement);
-    return q.initial - q.left;
+    return std::uint64_t{};
   } catch (const ForOfPlacementFailure& f) {
     return f;
   } catch (const std::bad_alloc&) {
@@ -368,13 +320,12 @@ std::variant<std::uint64_t, ForOfPlacementFailure> VerifyIteratorContinuations(
 }
 std::vector<LoopExitConstraint> IteratorContinuationConstraints(
     const analysis::ValueProgram& g, const ExceptionControl& control,
-    const IteratorContinuationProof& proof, ControlQuota& q) {
+    const IteratorContinuationProof& proof) {
   std::vector<LoopExitConstraint> result;
-  q.Size(result, proof.continuations.size());
+  result.resize(proof.continuations.size());
   std::vector<std::optional<ControlNodeId>> raw;
-  q.Size(raw, g.phases.size());
+  raw.resize(g.phases.size());
   for (std::uint32_t n = 0; n < control.units.size(); ++n) {
-    q.Work();
     if (const auto* phase = std::get_if<PhaseControlUnit>(&control.units[n])) {
       const auto original = g.phases[phase->block.value].input;
       if (original.value >= raw.size()) throw ControlError::kInvalidGraph;
@@ -382,7 +333,6 @@ std::vector<LoopExitConstraint> IteratorContinuationConstraints(
     }
   }
   for (std::size_t i = 0; i < result.size(); ++i) {
-    q.Work();
     const auto& c = proof.continuations[i];
     if (c.header.value >= raw.size() ||
         c.exhausted.source.value >= raw.size() || !raw[c.header.value] ||

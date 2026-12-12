@@ -18,7 +18,6 @@ void Check(bool condition) {
   if (!condition) std::abort();
 }
 abcd::abc::StringResult Read(std::vector<std::uint8_t> payload,
-                             std::size_t budget = 1024,
                              bool check_changed = false) {
   using namespace abcd::abc;
   std::vector<std::uint8_t> bytes(kDynamicHeaderSize);
@@ -36,22 +35,20 @@ abcd::abc::StringResult Read(std::vector<std::uint8_t> payload,
   header.layout = DynamicLayout{};
   header.file_size = bytes.size();
   const auto& file = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened);
-  auto result = ReadStringEntity(file, header, {kDynamicHeaderSize}, {budget});
+  auto result = ReadStringEntity(file, header, {kDynamicHeaderSize});
   {
     MetadataReadWindow window(file);
-    Check(ReadStringEntity(file, header, {kDynamicHeaderSize}, {budget}) == result);
-    Check(ReadStringEntity(file, header, {kDynamicHeaderSize}, {budget}) == result);
+    Check(ReadStringEntity(file, header, {kDynamicHeaderSize}) == result);
+    Check(ReadStringEntity(file, header, {kDynamicHeaderSize}) == result);
   }
   auto frozen = abcd::corpus::AbcFile::Open(path);
   auto& snapshot = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(frozen);
   Check(!snapshot.PrepareSnapshot(bytes.size()));
-  Check(ReadStringEntity(snapshot, header, {kDynamicHeaderSize}, {budget}) == result);
+  Check(ReadStringEntity(snapshot, header, {kDynamicHeaderSize}) == result);
   if (const auto* decoded = std::get_if<std::u16string>(&result)) {
     const auto raw = ReadEncodedStringEntity(snapshot, header, {kDynamicHeaderSize});
     const auto& view = std::get<EncodedStringView>(raw);
     Check(view.utf16_length == decoded->size());
-    Check(std::get<MetadataError>(ReadStringEntity(snapshot, header, {kDynamicHeaderSize}, {0})) ==
-          MetadataError::kResourceLimit);
     const auto second = ReadEncodedStringEntity(snapshot, header, {kDynamicHeaderSize});
     Check(view.text.data() == std::get<EncodedStringView>(second).text.data());
   }
@@ -74,7 +71,7 @@ abcd::abc::StringResult Read(std::vector<std::uint8_t> payload,
   if (check_changed) {
     header.profile = ProfileId::kDynamic1206;
     MetadataReadWindow window(file);
-    Check(ReadStringEntity(file, header, {kDynamicHeaderSize}, {budget}) == result);
+    Check(ReadStringEntity(file, header, {kDynamicHeaderSize}) == result);
     const char replacement = 'z';
     Check(pwrite(fd, &replacement, 1, kDynamicHeaderSize + 1) == 1);
     const timespec changed[]{ {0, UTIME_OMIT}, {1, 0} };
@@ -95,7 +92,7 @@ int main() {
   using namespace abcd::abc;
   Check(std::get<std::u16string>(Read({1, 0})).empty());
   Check(std::get<std::u16string>(Read({7, 'a', 'b', 'c', 0})) == u"abc");
-  Check(std::get<std::u16string>(Read({3, 'a', 0}, 1024, true)) == u"a");
+  Check(std::get<std::u16string>(Read({3, 'a', 0}, true)) == u"a");
   const auto units = kMetadataWindowBytes;
   const auto tag = 2 * units + 1;
   std::vector<std::uint8_t> spanning{static_cast<std::uint8_t>((tag & 0x7f) | 0x80),
@@ -128,15 +125,11 @@ int main() {
     Check(std::get<MetadataError>(Read(payload)) == MetadataError::kBadString);
   }
   Check(std::get<MetadataError>(Read({2, 'a'})) == MetadataError::kTruncated);
-  Check(std::get<MetadataError>(Read({7, 'a', 'b', 'c', 0}, 0)) ==
-        MetadataError::kResourceLimit);
   std::vector<std::uint8_t> longer{0x91, 0x03};  // 200 UTF-16 ASCII units.
   longer.insert(longer.end(), 200, 'x');
   longer.push_back(0);
-  Check(std::get<std::u16string>(Read(longer, 4096)) ==
+  Check(std::get<std::u16string>(Read(longer)) ==
         std::u16string(200, u'x'));
-  Check(std::get<MetadataError>(Read(longer, 200)) ==
-        MetadataError::kResourceLimit);
   for (const std::uint32_t length : {201U, 1024U, 8192U}) {
     std::vector<std::uint8_t> payload;
     std::uint32_t prefix = (length << 1) | 1;
@@ -147,7 +140,7 @@ int main() {
     } while (prefix);
     payload.insert(payload.end(), length, 'x');
     payload.push_back(0);
-    Check(std::get<std::u16string>(Read(payload, 128 * 1024)) ==
+    Check(std::get<std::u16string>(Read(payload)) ==
           std::u16string(length, u'x'));
   }
 }

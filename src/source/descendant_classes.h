@@ -26,30 +26,27 @@ struct PreparedRecordFamily {
 // Ordinary script and module roots consume the same direct creation requests.
 // Keep their occurrence order for the independent capture diagnostics.
 [[nodiscard]] std::variant<std::vector<DeferredCellInitialization>, FamilyTreeError>
-CollectRecordEntryDeferredCells(const FileFamily*, const CreatorClasses&,
-                                analysis::SemanticBudget);
+CollectRecordEntryDeferredCells(const FileFamily*, const CreatorClasses&);
 [[nodiscard]] std::variant<PreparedRecordFamily, FamilyTreeFailure, CreatorClassFailure> PrepareRecordFamilyTrees(
-    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, FileFamily&,
-    analysis::SemanticBudget, const abc::MethodLookup&, const GlobalScope*,
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, FileFamily&, const abc::MethodLookup&, const GlobalScope*,
     CreatorClassInput* = nullptr, CreatorClasses* = nullptr);
 [[nodiscard]] std::variant<ConstructedFamily, FamilyTreeFailure> BuildRecordFamilyTrees(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, FileFamily,
-    FamilyMember entry, DescendantClasses&, analysis::SemanticBudget,
+    FamilyMember entry, DescendantClasses&,
     const RecordModuleContext*, ModuleOwnerId, const abc::MethodLookup*, const GlobalScope*);
 [[nodiscard]] std::variant<DescendantClasses, FamilyTreeFailure> PrepareDescendantClasses(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const FileFamily&, bool entry, const GlobalScope*,
-    RecoveryMode, std::vector<FamilyCellDemand>&, analysis::SemanticBudget = {});
+    RecoveryMode, std::vector<FamilyCellDemand>&);
 [[nodiscard]] std::variant<CreatorClassCost, FamilyTreeFailure> BindDescendantClasses(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-    const abc::MethodLookup&, const FileFamily&, DescendantClasses&,
-    analysis::SemanticBudget);
+    const abc::MethodLookup&, const FileFamily&, DescendantClasses&);
 [[nodiscard]] std::variant<CreatorClassCost, FamilyTreeFailure> FinishDescendantClasses(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const FileFamily&, FamilyId, CreatorClasses&,
-    const GlobalScope*, const CaptureTree&, RecoveryMode, analysis::SemanticBudget = {});
+    const GlobalScope*, const CaptureTree&, RecoveryMode);
 [[nodiscard]] std::variant<CreatorClassCost, FamilyTreeFailure> PrepareClassSelfMemberNames(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-    const abc::MethodLookup&, ClassSelfDeferred&, const GlobalScope*, analysis::SemanticBudget);
+    const abc::MethodLookup&, ClassSelfDeferred&, const GlobalScope*);
 }
 #endif

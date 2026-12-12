@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "array_pattern_close.h"
 
 #include <algorithm>
@@ -9,7 +10,6 @@
 #include <set>
 
 #include "abcd/abc/string_entity.h"
-#include "abcd/analysis/detail/idf_scratch.h"
 #include "abcd/analysis/semantic_ir.h"
 #include "method_timing.h"
 
@@ -104,9 +104,9 @@ class CloseReplay {
  public:
   CloseReplay(const abc::MethodBody& body, const abc::FrameLayout& frame,
       const GeneratorNames& names, const ExceptionDispatch& dispatch,
-      ArrayCloseInput input, std::size_t bytes, bool rest = false)
+      ArrayCloseInput input, bool rest = false)
       : body_(body), frame_(frame), names_(names), dispatch_(dispatch), input_(input), rest_(rest),
-        memory_(bytes), slots_(&memory_), visited_(&memory_),
+        slots_(&memory_), visited_(&memory_),
         writes_(&memory_), changed_(&memory_), normal_writes_(&memory_),
         regions_(&memory_), names_cache_(&memory_), exit_differences_(&memory_), restores_(&memory_) {}
 
@@ -117,7 +117,6 @@ class CloseReplay {
         input_.done.value < frame_.locals && input_.closed.value < frame_.locals);
     Require(std::is_sorted(input_.exhausted_on_throw.begin(), input_.exhausted_on_throw.end()));
     for (const auto reg : input_.exhausted_on_throw) {
-      MethodTiming::Poll();
       Require(reg != input_.closed && reg.value < frame_.locals);
     }
     enclosing_ = dispatch_.Find(body_.instructions[input_.begin].offset);
@@ -145,10 +144,6 @@ class CloseReplay {
     if (!numbers_.empty()) {
       Require(same_numbers_ && (!detached || numeric_sites_.back() < *continuation_jump_));
     }
-    memory_.Observe(regions_.size() * sizeof(std::size_t) +
-        (changed_.size() + normal_writes_.size()) * sizeof(abc::RegisterId) +
-        exit_differences_.size() * sizeof(ArrayCloseExitDifference) + restores_.size() * sizeof(ArrayCloseRestore) +
-        numeric_sites_.size() * sizeof(std::size_t) + numbers_.size() * sizeof(abc::RegisterId));
     ArrayCloseProof proof{fold_end, detached ? continuation_jump_ : std::nullopt};
     proof.regions.assign(regions_.begin(), regions_.end());
     proof.removed_writes.assign(changed_.begin(), changed_.end());
@@ -159,7 +154,6 @@ class CloseReplay {
       proof.numbers.instructions.assign(numeric_sites_.begin(), numeric_sites_.end());
       proof.numbers.outputs.reserve(numbers_.size());
       for (const auto& [slot, value] : numbers_) {
-        MethodTiming::Poll();
         proof.numbers.outputs.push_back(slot);
       }
     }
@@ -279,13 +273,11 @@ class CloseReplay {
     // output disqualifies the projection, even on the exhausted path itself.
     if (normal && same_numbers_) {
       for (const auto& [slot, expected] : numbers_) {
-        MethodTiming::Poll();
         if (Read(slot) != expected) { same_numbers_ = false; break; }
       }
     }
     const auto& incoming = (write_failure_ || route_ == Route::kStepError) ? input_.abrupt_incoming : input_.normal_aliases;
     for (const auto reg : writes_) {
-      MethodTiming::Poll();
       const auto before = Initial(reg, route_), after = Read(reg);
       if (before == after) continue;
       // A saved outer value can have been established several steps ago.
@@ -328,7 +320,7 @@ class CloseReplay {
         read.name, abc::PoolEntityKind::kString);
     const auto* reference = std::get_if<abc::PoolReference>(&resolved);
     if (!reference) throw std::get<abc::MetadataError>(resolved);
-    const auto text = abc::ReadStringEntity(names_.file, names_.header, reference->offset, {memory_.Available()});
+    const auto text = abc::ReadStringEntity(names_.file, names_.header, reference->offset);
     const auto* name = std::get_if<std::u16string>(&text);
     if (!name) throw std::get<abc::MetadataError>(text);
     Require(*name == u"return");
@@ -346,7 +338,6 @@ class CloseReplay {
     const auto accumulator = acc_;
     acc_ = {Kind::kUnknown};
     for (auto i = *end_; i != arrival;) {
-      MethodTiming::Poll();
       Require(i >= *end_ && i < arrival && visited_.insert(i).second);
       const auto lifted = LiftSemanticInstruction(body_.instructions[i], names_.header.profile, frame_.registers, &frame_);
       const auto* instruction = std::get_if<SemanticInstruction>(&lifted);
@@ -370,11 +361,9 @@ class CloseReplay {
     }
     if (acc_ != accumulator) accumulator_exits_.insert(arrival);
     for (const auto& [reg, value] : original) {
-      MethodTiming::Poll();
       if (Read(reg) != value) exit_differences_.push_back({arrival, reg});
     }
     for (const auto& [reg, value] : slots_) {
-      MethodTiming::Poll();
       if (!original.contains(reg) && Initial(reg, route_) != value)
         exit_differences_.push_back({arrival, reg});
     }
@@ -390,7 +379,6 @@ class CloseReplay {
     visited_.clear();
     acc_ = {abrupt ? Kind::kStepError : Kind::kUnknown};
     for (auto i = abrupt ? input_.abrupt : input_.begin;;) {
-      MethodTiming::Poll();
       Require(i < body_.instructions.size());
       if (!end_ && i > input_.abrupt) end_ = i;
       if (end_ && i >= *end_) {
@@ -484,7 +472,6 @@ class CloseReplay {
     pending.insert(pending.end(), accumulator_exits_.begin(), accumulator_exits_.end());
     visited_.clear();
     while (!pending.empty()) {
-      MethodTiming::Poll();
       const auto i = pending.back();
       pending.pop_back();
       Require(i < body_.instructions.size());
@@ -512,7 +499,6 @@ class CloseReplay {
     auto span = std::lower_bound(dispatch_.spans.begin(), dispatch_.spans.end(), begin,
         [](const auto& item, auto pc) { return item.end <= pc; });
     for (; span != dispatch_.spans.end() && span->begin < end; ++span) {
-      MethodTiming::Poll();
       const auto target = span->target;
       const auto handler = Site(target.handler_pc);
       if (handler < input_.begin || handler >= fold_end) continue;
@@ -532,7 +518,7 @@ class CloseReplay {
   ArrayCloseInput input_;
   bool rest_;
   const ArrayWriteFailureView* write_failure_ = nullptr;
-  detail::IdfScratch memory_;
+  std::pmr::memory_resource& memory_ = *std::pmr::new_delete_resource();
   std::pmr::map<abc::RegisterId, Value> slots_;
   std::pmr::set<std::size_t> visited_;
   std::pmr::set<abc::RegisterId> writes_, changed_, normal_writes_;
@@ -558,21 +544,21 @@ class CloseReplay {
 
 std::optional<ArrayCloseProof> ProveArrayPatternClose(const abc::MethodBody& body,
     const abc::FrameLayout& frame, const GeneratorNames& names,
-    const analysis::ExceptionDispatch& dispatch, ArrayCloseInput input, std::size_t bytes) {
+    const analysis::ExceptionDispatch& dispatch, ArrayCloseInput input) {
   try {
-    return CloseReplay(body, frame, names, dispatch, input, bytes).Prove();
+    return CloseReplay(body, frame, names, dispatch, input).Prove();
   } catch (const Unproved&) {
     return {};
   }
 }
 std::optional<ArrayCloseProof> ProveArrayPatternRestClose(const abc::MethodBody& body,
     const abc::FrameLayout& frame, const GeneratorNames& names,
-    const analysis::ExceptionDispatch& dispatch, ArrayCloseInput input, std::size_t bytes) {
+    const analysis::ExceptionDispatch& dispatch, ArrayCloseInput input) {
   try {
     // A store handled by the step handler shares the proved StepError state.
     // Only a store that leaves the iterator active needs a separate arm.
     Require(!input.exhausted_write_failure);
-    return CloseReplay(body, frame, names, dispatch, input, bytes, true).Prove();
+    return CloseReplay(body, frame, names, dispatch, input, true).Prove();
   } catch (const Unproved&) { return {}; }
 }
 

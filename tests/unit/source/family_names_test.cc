@@ -146,7 +146,7 @@ std::string Source(std::string_view free_name, bool module_read, bool named, boo
     const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(outer_registers,
         kImplicitArguments + parameters, abc::DecodeCallFlags({})));
     const auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, outer_code));
-    const auto legacy = RecoverParameterNames(*file, header, index.methods[1], frame, body, analysis::SemanticBudget{}.bytes);
+    const auto legacy = RecoverParameterNames(*file, header, index.methods[1], frame, body);
     if (!partial && (formal == "ordinary" || formal == "restoredValue" ||
                      formal == "arg0" || formal == "local1" || formal == "value0"))
       test::Check(std::get<RecoveredParameters>(legacy).names == std::vector<std::optional<std::string>>{std::string(formal)});
@@ -199,28 +199,15 @@ void QueryIndex() {
     std::uint64_t work = 0;
     for (std::uint32_t i = 0; i < count; ++i) {
       const NameReservations view{references, {first.value + i}, 1};
-      test::Check(view.Contains(u"shared", [&](auto step) {work += step;}) == (i % 2 != 0));
-      test::Check(!view.Contains(u"other", [&](auto step) {work += step;}));
+      test::Check(view.Contains(u"shared") == (i % 2 != 0));
+      test::Check(!view.Contains(u"other"));
     }
     const NameReservations empty{references, first, 0};
-    test::Check(!empty.Contains(u"shared", [&](auto step) {work += step;}));
-    // Callback accounting makes lookup growth explicit, not a timing benchmark.
-    const auto height = std::bit_width(count);
-    constexpr auto kQueryCount = 2;
-    constexpr auto kBinarySearches = 3;
-    constexpr auto kComparisonWidth = std::u16string_view{u"shared"}.size() + 1;
-    test::Check(work <= static_cast<std::uint64_t>(count) * kQueryCount *
-        (kBinarySearches * height + 1) * kComparisonWidth);
+    test::Check(!empty.Contains(u"shared"));
   }
   const std::array<NameReference, 1> last{{{u"last", {UINT32_MAX}}}};
   const NameReservations view{last, {UINT32_MAX}, 1};
-  test::Check(view.Contains(u"last", [](auto) {}));
-  enum class QueryFailure { kWorkLimit };
-  bool refused = false;
-  std::uint64_t work = 0;
-  try { view.Contains(u"last", [&](auto step) {if (step > work) throw QueryFailure::kWorkLimit; work -= step;}); }
-  catch (QueryFailure error) { refused = error == QueryFailure::kWorkLimit; }
-  test::Check(refused);
+  test::Check(view.Contains(u"last"));
 }
 
 }

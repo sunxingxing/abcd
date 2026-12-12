@@ -13,7 +13,7 @@ namespace abcd::source {
 // evaluations. Nothing here claims, moves, or removes the conversion events.
 [[nodiscard]] std::variant<std::vector<ClassKeyEvaluation>, MemberDefinitionError>
 ProveClassKeyEvaluations(const analysis::ValueProgram&, std::span<const MemberDefinitionSite>,
-    std::span<const analysis::ValueId> canonical, const EffectOrder&, analysis::SemanticBudget&);
+    std::span<const analysis::ValueId> canonical, const EffectOrder&);
 }
 
 #endif

@@ -694,10 +694,9 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   const auto instructions = std::move(*collected);
   Check(!collected->Matches(file, header, index));
   const auto sites = std::get<analysis::ClassMethodSites>(
-      analysis::ClassMethodSites::Build(file, header, index, lookup, {}, &instructions));
+      analysis::ClassMethodSites::Build(file, header, index, lookup, &instructions));
   const auto functions = std::get<analysis::FunctionCreationSites>(
-      analysis::FunctionCreationSites::Build(file, header, index, lookup, {}, &instructions));
-  Check(sites.Work() < direct_classes.Work() && functions.Work() < direct_functions.Work());
+      analysis::FunctionCreationSites::Build(file, header, index, lookup, &instructions));
   Check(functions.Size() == direct_functions.Size());
   for (std::uint32_t i = 0; i < index.methods.size(); ++i) {
     Check(direct_functions.InstructionCount({i}) == 0);
@@ -716,8 +715,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   const auto other_header = header;
   Check(!instructions.Matches(file, other_header, index));
   const auto replayed = std::get<analysis::FunctionCreationSites>(
-      analysis::FunctionCreationSites::Build(file, other_header, index, lookup, {}, &instructions));
-  Check(replayed.Work() == direct_functions.Work());
+      analysis::FunctionCreationSites::Build(file, other_header, index, lookup, &instructions));
   Check(replayed.InstructionCount({0}) == 0);
   const auto range = sites.Find({kMember});
   Check(range.count == 1 && sites.Find({kConstructor}).count == 0);
@@ -796,10 +794,10 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     const FunctionContext owner{std::get<ClassTreeContext>(ClassTreeContext::Resolve(
         file, header, index, lookup, roles, sites, range.first, identity))};
     auto input = ReadFunctionFamily(file, header, index, lookup, roles, functions,
-        owner.Position(), identity, {}, nullptr, &owner, {}, FamilyClassMode::kReject, nullptr, {37});
+        owner.Position(), identity, nullptr, &owner, {}, FamilyClassMode::kReject, nullptr, {37});
     Check(std::holds_alternative<FileFamily>(input));
     auto built = BuildFileFamilyTrees(file, header, index, std::get<FileFamily>(std::move(input)),
-        owner, {}, nullptr, {}, &lookup);
+        owner, nullptr, {}, &lookup);
     Check(std::holds_alternative<ConstructedFamily>(built));
     const auto& family = std::get<ConstructedFamily>(built);
     Check(family.members.size() == 1 && family.members[0].tree.recovery_issues.empty() &&
@@ -829,7 +827,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       const FunctionContext wrong_owner{std::get<ClassTreeContext>(ClassTreeContext::Resolve(
           file, header, changed, lookup, roles, sites, range.first, identity))};
       const auto wrong_body = ReadFunctionFamily(file, header, changed, lookup, roles, functions,
-          wrong_owner.Position(), identity, {}, nullptr, &wrong_owner);
+          wrong_owner.Position(), identity, nullptr, &wrong_owner);
       const auto& failure = std::get<FamilyFileFailure>(wrong_body);
       const auto& protocol = std::get<GeneratorCompletionFailure>(std::get<PhasedFileFailure>(failure.cause));
       Check(protocol.kind == FunctionEmitError::kKind && protocol.cause == GeneratorCompletionCheck::kPrelude &&
@@ -1032,13 +1030,13 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       Check(built.members[0].abi && built.members[0].sources && built.writes && built.writes->primitive_objects == (array_buffer ? 0U : 1U) &&
           built.writes->primitive_arrays == (array_buffer ? 1U : 0U));
       auto inputs = std::get<FileFamily>(ReadFunctionFamily(file, header, index, lookup, roles,
-          functions, owner.Position(), identity, {}, nullptr, &owner));
+          functions, owner.Position(), identity, nullptr, &owner));
       const auto& phase = *inputs.members[0].function.Phase();
       const auto& graph = phase.Phases().Graph();
       const auto unreachable = graph.input.sites[phase.Body().instructions.size() - 2];
       Check(!unreachable || graph.ops[unreachable->value].life == analysis::ValueLife::kRemoved);
       Check(phase.Children().size() == 1);
-      Check(std::holds_alternative<FamilyWrites>(VerifyFamilyWrites(index, inputs, built, {}, &lookup)));
+      Check(std::holds_alternative<FamilyWrites>(VerifyFamilyWrites(index, inputs, built, &lookup)));
       if (!array_buffer) {
         // Isolate the write-domain census from source publication: an empty
         // accessor seed has no capture, while a METHOD still owes a child edge.
@@ -1083,7 +1081,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       Check(std::get<EvaluationFailure>(analyzed).kind == failure.kind);
       Check(failure.evaluation.location.method == owner.Target());
       auto refused = VerifiedFunction::PrepareClass(file, header, index, lookup, roles, sites,
-          range.first, identity, {});
+          range.first, identity);
       const auto& prepare_failure = std::get<FunctionPrepareFailure>(refused);
       Check(prepare_failure.kind == FunctionPrepareError::kEvaluation);
       Check(prepare_failure.evaluation && prepare_failure.evaluation->kind == failure.kind);
@@ -1114,12 +1112,12 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
           file, header, module_context, other_identity, {1}));
       GlobalScope foreign_scope{}; foreign_scope.module_enclosure = &other_enclosure;
       const auto foreign_result = VerifiedFunction::PrepareClass(file, header, module_index, lookup,
-          roles, sites, range.first, identity, {}, &foreign_scope);
+          roles, sites, range.first, identity, &foreign_scope);
       const auto& foreign_failure = std::get<FunctionPrepareFailure>(foreign_result);
       Check(foreign_failure.kind == FunctionPrepareError::kContext && foreign_failure.values &&
           !ValidateRouteReceipt(*foreign_failure.values));
       auto published = VerifiedFunction::PrepareClass(file, header, module_index, lookup, roles, sites,
-          range.first, identity, {}, &module_scope);
+          range.first, identity, &module_scope);
       Check(std::holds_alternative<VerifiedFunction>(published));
       const auto& verified = std::get<VerifiedFunction>(published);
       Check(verified.Flow().value_revision == verified.Tree().value_revision);
@@ -1129,17 +1127,17 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       Check(std::get<TreePrintFailure>(PrintFunctionTree(verified, denied)) == TreePrintError::kUnsupportedContext);
       GlobalScope names_only{};
       names_only.import_bindings = enclosure.Names(); names_only.import_names = enclosure.SortedNames();
-      Check(std::get<TreePrintFailure>(PrintFunctionTree(verified, denied, {}, {}, &names_only)) ==
+      Check(std::get<TreePrintFailure>(PrintFunctionTree(verified, denied, &names_only)) ==
           TreePrintError::kUnsupportedContext);
       GlobalScope shadowed = module_scope; shadowed.class_binding = "run";
-      Check(std::get<TreePrintFailure>(PrintFunctionTree(verified, denied, {}, {}, &shadowed)) ==
+      Check(std::get<TreePrintFailure>(PrintFunctionTree(verified, denied, &shadowed)) ==
           TreePrintError::kUnsupportedContext);
       Check(std::get<FunctionPrepareFailure>(VerifiedFunction::PrepareClass(file, header, module_index,
-          lookup, roles, sites, range.first, identity, {}, &shadowed)).kind == FunctionPrepareError::kContext);
+          lookup, roles, sites, range.first, identity, &shadowed)).kind == FunctionPrepareError::kContext);
       Check(denied.str().empty());
       std::ostringstream output, imports;
       Check(std::holds_alternative<std::size_t>(enclosure.WriteImports(file, header, imports)));
-      auto emitted = FunctionEmission::Write(std::get<VerifiedFunction>(std::move(published)), output, {}, {}, {}, &module_scope);
+      auto emitted = FunctionEmission::Write(std::get<VerifiedFunction>(std::move(published)), output, {}, &module_scope);
       Check(std::holds_alternative<FunctionEmission>(emitted));
       const auto& emission = std::get<FunctionEmission>(emitted);
       test::CheckPhasedFamilyEmission(file, header, module_index, lookup, roles, functions,
@@ -1153,16 +1151,12 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
             {"positions", nlohmann::json::parse(mapping.str())}}.dump() << '\n';
       }
       const PhasedModuleBinding binding{file, header, module_index, module_context, {1}};
-      const auto bound = PhasedMethod::Build(owner, decoded, {}, &binding);
+      const auto bound = PhasedMethod::Build(owner, decoded, &binding);
       Check(std::holds_alternative<PhasedMethod>(bound));
       const auto& method = std::get<PhasedMethod>(bound);
       Check(method.Modules() && method.Modules()->names == std::vector<std::u16string>{u"run"});
       Check(method.Evaluation().modules.size() == 1 &&
           method.Evaluation().modules[0].target == ModuleSymbol{ModuleOwnerId{1}, SymbolId{0}});
-      Check(std::holds_alternative<PhasedMethod>(PhasedMethod::Build(owner, decoded,
-          {analysis::SemanticBudget{}.bytes, method.Work()}, &binding)));
-      Check(std::get<PhasedMethodError>(PhasedMethod::Build(owner, decoded,
-          {analysis::SemanticBudget{}.bytes, method.Work() - 1}, &binding)) == PhasedMethodError::kWorkLimit);
       auto syntax = std::get<ResolvedSyntax>(ResolveFunctionSyntax(
           file, header, module_index, owner, decoded, method.Graph(), {1}));
       const auto first_name = static_cast<std::uint32_t>(syntax.syntax.names.size());
@@ -1175,15 +1169,15 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       Check(std::holds_alternative<std::uint64_t>(VerifyModuleAliasTree(
           *method.Modules(), method.Evaluation(), tree.tree)));
       const auto owned_module = std::get<FilePhasedFunction>(FilePhasedFunction::Read(
-          file, header, module_index, owner, {}, &binding));
+          file, header, module_index, owner, &binding));
       Check(owned_module.Phases().Modules() && owned_module.Record() == module_context.record() &&
           owned_module.Phases().Modules()->owner == ModuleOwnerId{1});
-      const auto mixed_snapshot = FilePhasedFunction::Read(file, header, index, owner, {}, &binding);
+      const auto mixed_snapshot = FilePhasedFunction::Read(file, header, index, owner, &binding);
       Check(std::get<PhasedFileError>(std::get<PhasedFileFailure>(mixed_snapshot)) == PhasedFileError::kIdentity);
       auto wrong_index = module_index;
       ++wrong_index.methods[owner.Position().value].owner_offset.value;
       const PhasedModuleBinding wrong_binding{file, header, wrong_index, module_context, {1}};
-      Check(std::get<PhasedMethodError>(PhasedMethod::Build(owner, decoded, {}, &wrong_binding)) ==
+      Check(std::get<PhasedMethodError>(PhasedMethod::Build(owner, decoded, &wrong_binding)) ==
           PhasedMethodError::kModules);
       Check(unlink(path) == 0);
       return;
@@ -1191,20 +1185,12 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     Check(std::holds_alternative<PhasedMethod>(analyzed));
     test::CheckPhasedFile(file, header, index, owner);
     auto staged = std::get<PhasedBody>(PhasedBody::Build(owner, decoded));
-    const auto staged_work = staged.Work();
     const auto child_sites = std::get<analysis::FunctionCreationSites>(
         analysis::FunctionCreationSites::Build(file, header, index, lookup));
     const auto children = std::get<PhasedCreations>(BindPhasedCreations(file, header, index,
         lookup, roles, child_sites, staged, decoded));
     Check(children.sites.empty());
     Check(staged.Identity() == identity && staged.Target() == owner.Target());
-    Check(std::holds_alternative<PhasedCreations>(BindPhasedCreations(file, header, index,
-        lookup, roles, child_sites, staged, decoded, {analysis::SemanticBudget{}.bytes, children.work})));
-    Check(std::get<PhasedCreationError>(std::get<PhasedCreationFailure>(BindPhasedCreations(file,
-        header, index, lookup, roles, child_sites, staged, decoded,
-        {analysis::SemanticBudget{}.bytes, children.work - 1})).cause) == PhasedCreationError::kWorkLimit);
-    Check(std::get<PhasedCreationError>(std::get<PhasedCreationFailure>(BindPhasedCreations(file,
-        header, index, lookup, roles, child_sites, staged, decoded, {0})).cause) == PhasedCreationError::kResourceLimit);
     auto wrong_header = header; ++wrong_header.file_size;
     Check(std::get<PhasedCreationError>(std::get<PhasedCreationFailure>(BindPhasedCreations(file,
         wrong_header, index, lookup, roles, child_sites, staged, decoded)).cause) == PhasedCreationError::kIdentity);
@@ -1222,17 +1208,8 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
         staged_view.input, staged_view.regions, staged_view.control)));
     auto evaluated = std::get<PhasedMethod>(PhasedMethod::Evaluate(std::move(relocated)));
     Check(&evaluated.Graph() == graph_address);
-    Check(evaluated.Work() > staged_work);
-    Check(std::holds_alternative<PhasedBody>(PhasedBody::Build(owner, decoded,
-        {analysis::SemanticBudget{}.bytes, staged_work})));
-    Check(std::get<PhasedMethodError>(PhasedBody::Build(owner, decoded,
-        {analysis::SemanticBudget{}.bytes, staged_work - 1})) == PhasedMethodError::kWorkLimit);
-    Check(std::get<PhasedMethodError>(PhasedMethod::Evaluate(
-        std::get<PhasedBody>(PhasedBody::Build(owner, decoded)), {0})) == PhasedMethodError::kResourceLimit);
-    Check(std::get<PhasedMethodError>(PhasedMethod::Evaluate(
-        std::get<PhasedBody>(PhasedBody::Build(owner, decoded)),
-        {analysis::SemanticBudget{}.bytes, staged_work})) == PhasedMethodError::kWorkLimit);
     const auto moved = std::get<PhasedMethod>(std::move(analyzed));
+    Check(evaluated.Graph().ops.size() == moved.Graph().ops.size());
     if (exception == ExceptionShape::kLiveCopies) {
       constexpr std::size_t kParameterCopies = 3;
       for (std::size_t i = 0; i < kParameterCopies; ++i)
@@ -1241,12 +1218,6 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     const auto view = moved.TreeInput(decoded);
     Check(std::holds_alternative<std::uint64_t>(VerifyExceptionControl(decoded, moved.Graph(),
         view.input, view.regions, view.control)));
-    Check(std::get<PhasedMethodError>(PhasedMethod::Build(owner, decoded, {0})) ==
-        PhasedMethodError::kResourceLimit);
-    Check(std::holds_alternative<PhasedMethod>(PhasedMethod::Build(owner, decoded,
-        {analysis::SemanticBudget{}.bytes, moved.Work()})));
-    Check(std::get<PhasedMethodError>(PhasedMethod::Build(owner, decoded,
-        {analysis::SemanticBudget{}.bytes, moved.Work() - 1})) == PhasedMethodError::kWorkLimit);
     auto old_contract = identity; old_contract.contract = SourceContract::kLanguageSourceV5;
     const FunctionContext old_owner{std::get<ClassTreeContext>(ClassTreeContext::Resolve(
         file, header, index, lookup, roles, sites, range.first, old_contract))};
@@ -1299,14 +1270,11 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       auto flow = emission.Function()
                       .Flow();  // Includes independently checked original
                                 // operand/Commit correspondence.
-      const auto verify = [&](analysis::SemanticBudget budget = {}) {
-        return VerifyLexicalStores(PhasedStoreInput{phase, decoded}, phase.Graph(), phase.Cells(), {tree, flow}, {}, budget);
+      const auto verify = [&]() {
+        return VerifyLexicalStores(PhasedStoreInput{phase, decoded}, phase.Graph(), phase.Cells(), {tree, flow}, {});
       };
       const auto stores = std::get<LexicalStores>(verify());
       Check(stores.stores == 2 && !stores.captured && !stores.signature); // Normal and catch writes.
-      Check(std::holds_alternative<LexicalStores>(verify({stores.allocated_bytes, stores.work})));
-      Check(std::get<LexicalStoreFailure>(verify({stores.allocated_bytes, stores.work - 1})).kind == LexicalStoreError::kWorkLimit);
-      Check(std::get<LexicalStoreFailure>(verify({stores.allocated_bytes - 1, stores.work})).kind == LexicalStoreError::kResourceLimit);
       for (std::size_t i = 0; i < phase.Graph().ops.size(); ++i) {
         if (!std::holds_alternative<analysis::ValueLexicalStore>(phase.Graph().ops[i].operation)) continue;
         auto& assignment = std::get<AssignmentExpr>(tree.expressions[flow.expressions[i]->value].expression);
@@ -1395,7 +1363,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     const GlobalScope scope{}; // Complete enclosure of this synthetic fixture.
     const auto denied = VerifiedFunction::PrepareClass(file, header, index, lookup, roles, sites, range.first, identity);
     Check(std::get<FunctionPrepareFailure>(denied).kind == FunctionPrepareError::kContext);
-    auto ready = VerifiedFunction::PrepareClass(file, header, index, lookup, roles, sites, range.first, identity, {}, &scope);
+    auto ready = VerifiedFunction::PrepareClass(file, header, index, lookup, roles, sites, range.first, identity, &scope);
     Check(std::holds_alternative<VerifiedFunction>(ready));
     const auto& function = std::get<VerifiedFunction>(ready);
     std::ostringstream output;
@@ -1403,11 +1371,11 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     Check(output.view().empty());
     auto shadow = scope;
     shadow.class_binding = "run";
-    Check(std::get<TreePrintFailure>(PrintFunctionTree(function, output, {}, {}, &shadow)) == TreePrintError::kUnsupportedContext);
+    Check(std::get<TreePrintFailure>(PrintFunctionTree(function, output, &shadow)) == TreePrintError::kUnsupportedContext);
     Check(output.view().empty());
-    Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(function, output, {}, {}, &scope)));
+    Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(function, output, &scope)));
     Check(output.view().find("return typeof (0, run);") != std::string_view::npos);
-    auto rejected = VerifiedFunction::PrepareClass(file, header, index, lookup, roles, sites, range.first, identity, {}, &shadow);
+    auto rejected = VerifiedFunction::PrepareClass(file, header, index, lookup, roles, sites, range.first, identity, &shadow);
     Check(std::get<FunctionPrepareFailure>(rejected).kind == FunctionPrepareError::kContext);
     auto family = PreparedFamily::PrepareClass(file, header, index, lookup, roles, functions,
         sites, range.first, identity, {Strictness::kStrict, &scope, FunctionFragment::kClassMember});
@@ -1508,9 +1476,6 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     Check(range.begin < range.end && range.end <= printed.bytes);
   for (const auto offset : printed.anchors) Check(offset <= printed.bytes);
   std::ostringstream denied;
-  Check(std::get<TreePrintFailure>(PrintFunctionTree(function, denied, {0})) == TreePrintError::kOutputLimit);
-  Check(denied.view().empty());
-  Check(std::get<TreePrintFailure>(PrintFunctionTree(function, denied, {}, {0, 0})) == TreePrintError::kWorkLimit);
   std::ostringstream broken;
   broken.setstate(std::ios::badbit);
   Check(std::get<TreePrintFailure>(PrintFunctionTree(function, broken)) == TreePrintError::kWrite);
@@ -1553,8 +1518,9 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   Check(std::get<TreePrintFailure>(WriteClassMethod(shape, fresh(), denied,
       GeneratedOffset{std::numeric_limits<std::size_t>::max()})) == TreePrintError::kOutputLimit);
   Check(denied.view().empty());
-  auto limited = VerifiedFunction::PrepareClass(file, header, index, lookup, roles, sites, range.first, identity, {0, 0});
-  Check(std::get<FunctionPrepareFailure>(limited).kind == FunctionPrepareError::kResourceLimit);
+  const auto invalid_site = VerifiedFunction::PrepareClass(file, header, index, lookup, roles, sites,
+      analysis::ClassSiteId{std::numeric_limits<std::uint32_t>::max()}, identity);
+  Check(std::get<FunctionPrepareFailure>(invalid_site).kind == FunctionPrepareError::kContext);
   if (defaults) { Check(unlink(path) == 0); return; }
   index.methods[2].code->arguments = 5;
   context = ClassTreeContext::Resolve(file, header, index, lookup, roles, sites, range.first, identity);

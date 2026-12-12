@@ -112,19 +112,13 @@ void ScopedReads(bool print) {
   if (print) std::cout << '[';
   bool first = true;
   for (const auto read : {FreeRead::kGlobal, FreeRead::kRealm, FreeRead::kSymbol, FreeRead::kSnapshot}) {
-    std::uint64_t previous = 0;
     for (const std::size_t count : {0U, 1U, 200U, 201U, 402U, 804U}) {
       for (const bool read_first : {false, true}) {
         auto tree = ScopedTree(read, count, read_first);
         const auto checked = VerifyTreeGlobals(tree, &scope);
         Check(std::holds_alternative<TreeGlobals>(checked));
-        if (!read_first) {
-          const auto work = std::get<TreeGlobals>(checked).work;
-          if (count > 201) Check(work < 3 * previous);
-          previous = work;
-        }
         std::ostringstream output;
-        const auto printed = PrintFunctionTree(tree, output, {}, {}, &scope);
+        const auto printed = PrintFunctionTree(tree, output, &scope);
         Check(std::holds_alternative<PrintedFunction>(printed));
         const auto& ranges = std::get<PrintedFunction>(printed);
         Check(ranges.expressions[0].begin < ranges.expressions[0].end);
@@ -185,13 +179,13 @@ void Contexts() {
   Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
   Check(std::holds_alternative<TreeGlobals>(VerifyTreeGlobals(tree, &empty)));
   std::ostringstream output;
-  Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, {}, {}, &empty)));
+  Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, &empty)));
   Check(output.str().find("return eval;") != std::string::npos);
   auto call_tree = tree;
   call_tree.expressions.push_back({CallExpr{{0}, {0, 0}, CallReference::kValue}, {0}});
   call_tree.statements[1].statement = ReturnStmt{ExprId{1}};
   std::ostringstream call_output;
-  Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(call_tree, call_output, {}, {}, &empty)));
+  Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(call_tree, call_output, &empty)));
   Check(call_output.str().find("return (0, eval)();") != std::string::npos);
   const std::array<std::string_view, 1> eval_binding{"eval"};
   scope = {}; scope.enclosing_bindings = eval_binding; shadowed(scope);
@@ -209,13 +203,6 @@ void Contexts() {
   std::get<GlobalNameExpr>(tree.expressions[0].expression).name = {99};
   Check(std::get<TreeGlobalError>(VerifyTreeGlobals(tree, &empty)) == TreeGlobalError::kName);
   tree = Tree();
-  abcd::analysis::SemanticBudget budget;
-  budget.work = std::get<TreeGlobals>(checked).work;
-  Check(std::holds_alternative<TreeGlobals>(VerifyTreeGlobals(tree, &empty, budget)));
-  --budget.work;
-  Check(std::get<TreeGlobalError>(VerifyTreeGlobals(tree, &empty, budget)) == TreeGlobalError::kWorkLimit);
-  budget = {}; budget.bytes = 0;
-  Check(std::get<TreeGlobalError>(VerifyTreeGlobals(tree, &empty, budget)) == TreeGlobalError::kResourceLimit);
   tree.expressions.clear();
   Check(std::holds_alternative<TreeGlobals>(VerifyTreeGlobals(tree, nullptr)));
 }
@@ -230,7 +217,7 @@ void StrictGlobalNameAssignment() {
   Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
   Check(std::holds_alternative<TreeGlobals>(VerifyTreeGlobals(tree, &empty)));
   std::ostringstream output;
-  Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, {}, {}, &empty)));
+  Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, &empty)));
   Check(output.str().find("SubscriberManager = params;") != std::string::npos);
 
   const std::array<std::string_view, 1> imports{"SubscriberManager"};
@@ -273,22 +260,15 @@ void IndexedBindings() {
     Wide(tree, count);
     const auto checked = VerifyTreeGlobals(tree, &scope);
     Check(std::holds_alternative<TreeGlobals>(checked));
-    // Loose n log n bound including compared characters, not elapsed-time data.
-    constexpr std::uint64_t kWorkPerBindingLogBound = 256;
-    Check(std::get<TreeGlobals>(checked).work <= kWorkPerBindingLogBound * count * std::bit_width(count));
     auto realm_tree = tree;
     realm_tree.identity.contract = SourceContract::kLanguageSourceV5;
     for (auto& node : realm_tree.expressions) node.expression = RealmObjectExpr{};
     const auto realm_checked = VerifyTreeGlobals(realm_tree, &scope);
     Check(std::holds_alternative<TreeGlobals>(realm_checked));
-    Check(std::get<TreeGlobals>(realm_checked).work <=
-        kWorkPerBindingLogBound * count * std::bit_width(count));
     const HostSymbolBinding intrinsic{u"$symbol"}; scope.symbol_binding = &intrinsic;
     for (auto& node : realm_tree.expressions) node.expression = SymbolConstructorExpr{};
     const auto symbol_checked = VerifyTreeGlobals(realm_tree, &scope);
     Check(std::holds_alternative<TreeGlobals>(symbol_checked));
-    Check(std::get<TreeGlobals>(symbol_checked).work <=
-        kWorkPerBindingLogBound * count * std::bit_width(count));
     names.back() = "SubscriberManager";
     Check(std::get<TreeGlobalError>(VerifyTreeGlobals(tree, &scope)) == TreeGlobalError::kShadowed);
   }
@@ -329,11 +309,7 @@ void SymbolContexts() {
     Check(std::get<TreeGlobalError>(VerifyTreeGlobals(tree, &scope)) == TreeGlobalError::kShadowed);
     scope.realm_binding = nullptr;
     Check(std::holds_alternative<TreeGlobals>(VerifyTreeGlobals(tree, &scope)));
-    const auto valid = std::get<TreeGlobals>(VerifyTreeGlobals(tree, &scope));
-    abcd::analysis::SemanticBudget budget; budget.work = valid.work;
-    Check(std::holds_alternative<TreeGlobals>(VerifyTreeGlobals(tree, &scope, budget)));
-    --budget.work;
-    Check(std::get<TreeGlobalError>(VerifyTreeGlobals(tree, &scope, budget)) == TreeGlobalError::kWorkLimit);
+    Check(std::holds_alternative<TreeGlobals>(VerifyTreeGlobals(tree, &scope)));
     tree.names[1] = u"$symbol";
     Check(std::get<TreeGlobalError>(VerifyTreeGlobals(tree, &scope)) == TreeGlobalError::kShadowed);
     tree.names[1] = u"params";

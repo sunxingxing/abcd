@@ -25,15 +25,15 @@ void PhasedCommit(IteratorMode mode) {
   abc::CatchHandler handler; handler.offset={10}; handler.length=6;
   body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0,3,{}));
-  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body,kProfile,3,{}, {},&frame));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow,3,quota));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body,kProfile,3, {},&frame));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow,3));
   std::vector<EntryValueFact> entries;
   for (std::size_t i=0;i<ssa.Values().size();++i)
     if (std::holds_alternative<MethodEntry>(ssa.Values()[i].origin))
       entries.push_back({{static_cast<std::uint32_t>(i)},ValueKinds::Language()});
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,quota,{},PendingExceptionValues::kLanguage,{}, {},CallResultValues::kLanguage));
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,PendingExceptionValues::kLanguage,{}, {},CallResultValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values));
   const PhasedValueInput input{flow,ssa,env,values,proof,frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
@@ -75,7 +75,7 @@ void CopiesAndBlocks() {
                                 0x60,slot,0x61,3,0xfe,0x05,3,0x64});
     const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(0,4,{}));
     const auto method=std::get<SemanticMethod>(BuildSemanticMethod(body,kProfile,4));
-    const auto proof=std::get<SemanticProof>(VerifySemanticSource(body,method,4,0,{},
+    const auto proof=std::get<SemanticProof>(VerifySemanticSource(body,method,4,0,
         CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage));
     const auto graph=std::get<ValueProgram>(ImportNormalValues(body,method,proof,frame));
     Check(!VerifyImportedValues(graph,method,proof,frame));
@@ -89,7 +89,7 @@ void CopiesAndBlocks() {
     Check(VerifyImportedValues(bad,method,proof,frame).has_value());
   }
 }
-void ScaleAndBudget() {
+void Scale() {
   for (const unsigned n : {200U,201U,400U,800U}) {
     std::vector<std::uint8_t> bytes;
     for (unsigned i=0;i<n;++i) bytes.insert(bytes.end(),{0x60,1,0x67,0,0x61,0,0xfe,0x05,0});
@@ -97,21 +97,9 @@ void ScaleAndBudget() {
     const auto body=test::Body(bytes);
     const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(0,3,{}));
     const auto method=std::get<SemanticMethod>(BuildSemanticMethod(body,kProfile,3));
-    const auto proof=std::get<SemanticProof>(VerifySemanticSource(body,method,3,0,{}, CapturedValues::kReject,{}, ClosureWrites::kUnknown,{},CallResultValues::kLanguage));
+    const auto proof=std::get<SemanticProof>(VerifySemanticSource(body,method,3,0, CapturedValues::kReject,{}, ClosureWrites::kUnknown,{},CallResultValues::kLanguage));
     const auto graph=std::get<ValueProgram>(ImportNormalValues(body,method,proof,frame));
     Check(!VerifyImportedValues(graph,method,proof,frame));
-    std::size_t low=0,high=SemanticBudget{}.bytes;
-    while (low<high) {
-      const auto mid=low+(high-low)/2;
-      const auto result=ImportNormalValues(body,method,proof,frame,{mid,kDefaultSemanticWork});
-      if (const auto* error=std::get_if<ValueImportFailure>(&result)) {
-        Check(error->kind==ValueImportError::kResourceLimit); low=mid+1;
-      } else high=mid;
-    }
-    Check(low!=0);
-    Check(std::holds_alternative<ValueProgram>(ImportNormalValues(body,method,proof,frame,{low,kDefaultSemanticWork})));
-    Check(std::get<ValueImportFailure>(ImportNormalValues(body,method,proof,frame,{low-1,kDefaultSemanticWork})).kind==ValueImportError::kResourceLimit);
-    Check(std::get<ValueImportFailure>(ImportNormalValues(body,method,proof,frame,{SemanticBudget{}.bytes,0})).kind==ValueImportError::kWorkLimit);
   }
 }
 }
@@ -119,7 +107,7 @@ int main() {
   PhasedCommit(IteratorMode::kAsync);
   PhasedCommit(IteratorMode::kSync);
   CopiesAndBlocks();
-  ScaleAndBudget();
+  Scale();
   constexpr auto profile = abc::ProfileId::kDynamic1206;
   const auto bytes = [](abc::Opcode opcode) { return static_cast<std::uint8_t>(opcode); };
   const auto narrow = test::Body({bytes(abc::Opcode::kGETITERATOR_IMM8), 0, 0x64});

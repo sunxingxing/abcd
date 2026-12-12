@@ -89,8 +89,7 @@ enum class DefinitionReceiver : std::uint8_t { kClass, kObject };
 // and source evaluation order are separate from method/home discovery.
 // Nonempty discovery can transfer its checked order for this same graph.
 [[nodiscard]] std::variant<MemberDefinitionSites, MemberDefinitionError>
-FindMemberDefinitions(const analysis::ValueProgram&, DefinitionReceiver,
-                      analysis::SemanticBudget = {}, EffectOrder* retained_order = nullptr);
+FindMemberDefinitions(const analysis::ValueProgram&, DefinitionReceiver, EffectOrder* retained_order = nullptr);
 struct MemberDefinitionProjection {
   struct DataDefinition {
     analysis::OpId allocation, definition;
@@ -122,7 +121,6 @@ struct MemberDefinitionProjection {
 [[nodiscard]] std::variant<MemberDefinitionProjection, MemberDefinitionError>
 ProjectObjectDefinitions(const analysis::ValueProgram&,
                          std::span<const MemberDefinitionSite>,
-                         analysis::SemanticBudget = {},
                          std::span<const analysis::GuardedRead> = {});
 }  // namespace abcd::source
 #endif

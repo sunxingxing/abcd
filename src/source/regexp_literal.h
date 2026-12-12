@@ -24,9 +24,8 @@ struct RegExpLiteralPlan {
 // Conservative ECMA Pattern grammar validation; never execute a regexp or
 // turn an unproved runtime SyntaxError into a module's early SyntaxError.
 std::variant<RegExpLiteralPlan, RegExpLiteralError> BuildRegExpLiteral(
-    std::u16string_view, analysis::RegExpFlags, analysis::SemanticBudget = {});
+    std::u16string_view, analysis::RegExpFlags);
 bool VerifyRegExpLiteral(std::u16string_view, analysis::RegExpFlags,
-                         const RegExpLiteralPlan&,
-                         analysis::SemanticBudget = {});
+                         const RegExpLiteralPlan&);
 }  // namespace abcd::source
 #endif

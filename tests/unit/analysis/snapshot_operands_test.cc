@@ -14,16 +14,14 @@ int main() {
   for (const std::uint32_t count : {0u, 1u, 200u, 201u, 65536u}) {
     const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(
         2, count + 3, {true, true, true, true}));
-    auto budget = SemanticBudget{};
-    budget.work = UINT64_MAX;
     const auto built = BuildSemanticMethod(body, abc::ProfileId::kDynamic1206,
-        frame.registers, budget, {}, &frame);
+        frame.registers, {}, &frame);
     const auto& method = std::get<SemanticMethod>(built);
     auto instruction = method.instructions[0];
     const auto described = OperandView::Build(instruction);
     test::Check(std::holds_alternative<OperandView>(described));
     const auto& view = std::get<OperandView>(described);
-    test::Check(view.Count() == count && view.Work() == 1);
+    test::Check(view.Count() == count);
     test::Check(view.Write() && std::holds_alternative<Accumulator>(*view.Write()));
     const auto reads = method.ssa.Reads({0});
     test::Check(reads.size() == view.Count());
@@ -38,13 +36,6 @@ int main() {
           std::get<abc::RegisterId>(method.ssa.Values()[reads[i].value.value].slot));
     }
     test::Check(!view.At(count) && !view.At(UINT32_MAX));
-    test::Check(std::holds_alternative<OperandView>(
-        OperandView::Build(instruction, {sizeof(OperandView), view.Work()})));
-    test::Check(std::get<OperandViewError>(OperandView::Build(
-        instruction, {sizeof(OperandView) - 1, view.Work()})) ==
-        OperandViewError::kResourceLimit);
-    test::Check(std::get<OperandViewError>(OperandView::Build(
-        instruction, {sizeof(OperandView), 0})) == OperandViewError::kWorkLimit);
     const auto valid = instruction;
     const auto rejected = [&] {
       test::Check(std::get<OperandViewError>(OperandView::Build(instruction)) ==
@@ -78,8 +69,8 @@ int main() {
   const auto instruction = std::get<SemanticInstruction>(LiftSemanticInstruction(
       body.instructions[0], abc::ProfileId::kDynamic1206, frame.registers, &frame));
   const auto plan = std::get<OperandView>(OperandView::Build(
-      instruction, {sizeof(OperandView), 1}));
-  test::Check(plan.Count() == kRuntimeCountMax && plan.Work() == 1);
+      instruction));
+  test::Check(plan.Count() == kRuntimeCountMax);
   test::Check(plan.At(kRuntimeCountMax - 1)->read_ordinal == kRuntimeCountMax - 1);
   test::Check(!plan.At(kRuntimeCountMax));
 }

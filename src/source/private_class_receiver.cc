@@ -9,35 +9,26 @@
 #include <stdexcept>
 namespace abcd::source {
 std::variant<PrivateClassReceiverProof, PrivateClassReceiverError>
-BuildPrivateClassReceiver(const analysis::ValueProgram& graph,
-                          analysis::SemanticBudget budget) {
+BuildPrivateClassReceiver(const analysis::ValueProgram& graph) {
   using namespace analysis;
   using Error = PrivateClassReceiverError;
-  const auto initial = budget;
   try {
     const auto require = [](bool ok, Error e) { if (!ok) throw e; };
-    const auto step = [&](std::size_t n = 1) {
-      require(n <= budget.work, Error::kWorkLimit); budget.work -= n;
-    };
-    const auto admit = [&](std::size_t n, std::size_t w) {
-      require(n <= budget.bytes / w, Error::kResourceLimit); budget.bytes -= n * w;
-    };
     require(graph.phases.empty() && !graph.arguments && graph.ops.size() <= UINT32_MAX, Error::kInput);
-    admit(1, sizeof(PrivateClassReceiverProof));
-    auto ordered = BuildEffectOrder(graph, budget);
+    auto ordered = BuildEffectOrder(graph);
     if (const auto* e = std::get_if<ValueAvailabilityError>(&ordered)) {
       require(false, *e == ValueAvailabilityError::kResourceLimit ? Error::kResourceLimit :
           *e == ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit : Error::kInput);
     }
     const auto& order = std::get<EffectOrder>(ordered);
-    admit(order.allocated_bytes, 1); step(order.work);
-    auto indexed = AnalyzeValueIdentities(graph, budget);
+
+    auto indexed = AnalyzeValueIdentities(graph);
     if (const auto* e = std::get_if<ValueSimplifyError>(&indexed)) {
       require(false, *e == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
           *e == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kInput);
     }
     const auto& ids = std::get<ValueIdentities>(indexed);
-    admit(ids.allocated_bytes, 1); step(ids.work);
+
     const auto receiver = [&](const ValueOperand& operand) {
       const auto* id = std::get_if<ValueId>(&operand);
       return id && IsReceiverOperand(graph, ValueOperand{ids.canonical[id->value]});
@@ -47,17 +38,13 @@ BuildPrivateClassReceiver(const analysis::ValueProgram& graph,
     result.evidence.control = graph.cfg_revision;
     const auto reserve = [&](auto& vector, std::size_t count) {
       using T = typename std::decay_t<decltype(vector)>::value_type;
-      admit(count, sizeof(T)); vector.reserve(count);
-      admit(vector.capacity() - count, sizeof(T));
+      vector.reserve(count);
     };
     reserve(result.evidence.effects, graph.ops.size());
     reserve(result.evidence.fields, graph.ops.size());
     reserve(result.evidence.exceptions, graph.exceptional_exits.size());
-    admit(graph.ops.size(), sizeof(std::uint8_t));
     std::vector<std::uint8_t> exits(graph.ops.size());
-    admit(exits.capacity() - exits.size(), sizeof(std::uint8_t));
     for (const auto& exit : graph.exceptional_exits) {
-      step();
       require(exit.op.value < graph.ops.size() && !exits[exit.op.value] &&
           !exit.handler, Error::kInput);
       const auto& op = graph.ops[exit.op.value];
@@ -70,7 +57,7 @@ BuildPrivateClassReceiver(const analysis::ValueProgram& graph,
     std::size_t effects = 0;
     bool returned = false;
     for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-      step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive) continue;
       require(bool(exits[i]) == (op.exceptional != ExceptionalCompletion::kImpossible), Error::kInput);
       effects += HasOrderedEffect(op);
@@ -94,7 +81,6 @@ BuildPrivateClassReceiver(const analysis::ValueProgram& graph,
       }
     }
     for (const auto& use : graph.uses) {
-      step();
       if (use.life != ValueLife::kLive || !receiver(use.operand)) continue;
       if (const auto* phi = std::get_if<ValueId>(&use.owner)) {
         require(receiver(ValueOperand{*phi}), Error::kObservation);
@@ -111,7 +97,7 @@ BuildPrivateClassReceiver(const analysis::ValueProgram& graph,
     // form one must-reach chain. No branch can skip, replay or reorder an event.
     std::optional<OpId> next = order->first, previous;
     while (next) {
-      step(); const auto id = *next;
+      const auto id = *next;
       require(result.evidence.effects.size() < effects, Error::kOrder);
       const auto& op = graph.ops[id.value];
       require(HasOrderedEffect(op) && order->before[id.value] ==
@@ -125,8 +111,6 @@ BuildPrivateClassReceiver(const analysis::ValueProgram& graph,
     }
     require(returned && !result.evidence.fields.empty() &&
         result.evidence.effects.size() == effects, Error::kOrder);
-    result.allocated_bytes = initial.bytes - budget.bytes;
-    result.work = initial.work - budget.work;
     return result;
   } catch (Error e) { return e; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
@@ -134,9 +118,8 @@ BuildPrivateClassReceiver(const analysis::ValueProgram& graph,
 }
 std::variant<PrivateClassReceiverProof, PrivateClassReceiverError>
 VerifyPrivateClassReceiver(const analysis::ValueProgram& graph,
-                          const PrivateClassReceiver& evidence,
-                          analysis::SemanticBudget budget) {
-  auto result = BuildPrivateClassReceiver(graph, budget);
+                          const PrivateClassReceiver& evidence) {
+  auto result = BuildPrivateClassReceiver(graph);
   if (const auto* proof = std::get_if<PrivateClassReceiverProof>(&result);
       proof && proof->evidence != evidence) return PrivateClassReceiverError::kInput;
   return result;

@@ -20,9 +20,6 @@ struct MethodRoleFailure {
                abc::LiteralFailure, abc::MethodTargetError>
       error;
 };
-struct MethodRoleBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
 // Whole-file, immutable index of constructor uses and method-bearing literal
 // tags referenced by decoded methods, including object/array/class buffers.
 // kOrdinary/kGenerator each exclude competing template and constructor/JIT roles,
@@ -41,8 +38,7 @@ class MethodRoleIndex {
   MethodRoleIndex& operator=(MethodRoleIndex&&) noexcept = default;
   [[nodiscard]] static std::variant<MethodRoleIndex, MethodRoleFailure> Build(
       const corpus::AbcFile& file, const abc::Header& header,
-      const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-      MethodRoleBudget budget = {}, const CreationSiteInstructions* instructions = nullptr);
+      const abc::MetadataIndex& index, const abc::MethodLookup& lookup, const CreationSiteInstructions* instructions = nullptr);
   [[nodiscard]] std::optional<MethodRole> At(
       abc::MethodPosition position) const {
     if (!roles_ || position.value >= count_) return {};

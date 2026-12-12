@@ -34,13 +34,11 @@ enum class ModuleInitializationError { kInput, kWorkLimit, kResourceLimit };
 // entry-block/sequence/layout admission.
 [[nodiscard]] std::variant<ModuleInitialization, ModuleInitializationError>
 BuildModuleInitialization(std::span<const ModuleStateSite>, const NormalFlow&,
-                          const ModuleSlotSet& entry,
-                          SemanticBudget budget = {});
+                          const ModuleSlotSet& entry);
 // Original instruction owner adapter; normal flow only. Full semantic input
 // verification discharges all candidate-store obligations before publication.
 [[nodiscard]] std::variant<ModuleInitialization, ModuleInitializationError>
-BuildModuleInitialization(const SemanticMethod&, const ModuleSlotSet& entry,
-                          SemanticBudget budget = {});
+BuildModuleInitialization(const SemanticMethod&, const ModuleSlotSet& entry);
 // Exception-aware owner adapter for the method that owns the record's own
 // bindings (the module entry). One site per ExceptionFlow node: a store takes
 // effect at its Commit node and a local load snapshots at its Before node.
@@ -50,12 +48,12 @@ BuildModuleInitialization(const SemanticMethod&, const ModuleSlotSet& entry,
 // a load immediately followed by its own HoleGuard keeps the guard-pair
 // proof; store operands remain independently verified Language.
 [[nodiscard]] std::variant<std::vector<LanguageLoadFact>, ModuleInitializationError>
-ProveEntryModuleLoads(const ExceptionFlow& flow, SemanticBudget budget = {});
+ProveEntryModuleLoads(const ExceptionFlow& flow);
 // Module slots initialized on every path (normal and exceptional arcs) before
 // each creation's Before node, starting from the creator's own entry set.
 // Sorted by flow instruction. Candidates only: store operands are verified
 // Language by the owner's module writes. O(N) nodes plus the solver's cost.
 [[nodiscard]] std::variant<ModuleInitialization, ModuleInitializationError>
-ExceptionCreationModuleStates(const ExceptionFlow& flow, const ModuleSlotSet& entry, SemanticBudget budget = {});
+ExceptionCreationModuleStates(const ExceptionFlow& flow, const ModuleSlotSet& entry);
 }  // namespace abcd::analysis
 #endif

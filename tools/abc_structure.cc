@@ -64,7 +64,6 @@ enum class ExportError {
   kRoles,
   kRead,
   kArguments,  // Appended: preserve existing diagnostic values.
-  kProcessMemory,
 };
 enum class SourceStatus : unsigned {
   kWritten = 0,
@@ -171,13 +170,13 @@ struct MethodPerformanceReport {
       if (value) return *value;
       return nullptr;
     };
+    std::uint64_t method_wall_ns = 0;
     for (const auto& event : samples) {
+      if (event.phase == source::MethodPhase::kMethod) method_wall_ns += event.wall_ns;
       nlohmann::json row = {{"phase", PhaseName(event.phase)},
         {"caller", event.caller ? nlohmann::json(PhaseName(*event.caller)) : nlohmann::json(nullptr)},
         {"wall_ns", event.wall_ns}, {"exclusive_wall_ns", event.exclusive_wall_ns},
-        {"cpu_ns", optional(event.cpu_ns)}, {"exclusive_cpu_ns", optional(event.exclusive_cpu_ns)},
-        {"accounted_peak_bytes", optional(event.scratch_peak)}, {"retained_bytes", optional(event.retained_bytes)},
-        {"charged_work", optional(event.work)}};
+        {"cpu_ns", optional(event.cpu_ns)}, {"exclusive_cpu_ns", optional(event.exclusive_cpu_ns)}};
       if (const auto& input = event.input) {
         row["verification"] = event.verification;
         row["input"] = {{"flow", flows.try_emplace(input->flow, flows.size()).first->second},
@@ -197,7 +196,7 @@ struct MethodPerformanceReport {
     tools::WriteExportDiagnostic({{"method_performance", method.value}, {"record", record.value},
         {"source_status", outcome}, {"sha256", Hex(identity.file_hash)},
         {"profile", static_cast<unsigned>(identity.profile)}, {"contract", static_cast<unsigned>(identity.contract)},
-        {"workers", workers}, {"dropped", dropped}, {"samples", rows}});
+        {"workers", workers}, {"method_wall_ns", method_wall_ns}, {"dropped", dropped}, {"samples", rows}});
   }
 };
 struct PhaseTotals {
@@ -336,9 +335,6 @@ RecordAdmission ClassifyRecordAdmission(const abc::MetadataIndex& index,
 }
 
 bool CanOverlapStaggeredRecord() {
-  // Keep at least half the shared RSS ceiling as headroom before starting
-  // a second large preparation. The high-water mark stops additional overlap
-  // for the rest of the export once that headroom has been used.
   const auto peak = PeakResidentBytes();
   return peak && *peak < tools::kProcessMemoryBytes / 2;
 }
@@ -390,15 +386,22 @@ int Export(const std::filesystem::path& input,
   // recovery result; the batch layer does not fabricate route refusals.
   auto identity = source::MakeRouteInputIdentity(*hash, *header);
   identity.contract = contract;
-  // Position maps and a selected method trace require live recovery. The
-  // aggregate summary measures the actual export, including cache hits.
-  // Host bindings and bundle overrides require their own cache recipe.
-  const auto source_cache = emit_source && format != ResultFormat::kLegacyJson && !debug_artifacts &&
-      !performance_method && !host && std::holds_alternative<std::monostate>(bundle_descriptor)
-      ? tools::RecordSourceCache::Open(hash->sha256) : std::nullopt;
-  const auto indexed = abc::BuildMetadataIndex(file, *header, {});
+  const auto indexed = abc::BuildMetadataIndex(file, *header);
   const auto* index = std::get_if<abc::MetadataIndex>(&indexed);
   if (!index) return Fail(ExportError::kIndex);
+  struct SelectedRecord {
+    std::size_t index;
+    RecordAdmission admission = RecordAdmission::kOrdinary;
+  };
+  std::vector<SelectedRecord> selected;
+  for (std::size_t i = shard.index; i < index->records.size();) {
+    if (shard.entities.empty() || std::binary_search(shard.entities.begin(), shard.entities.end(),
+                                                     index->records[i].offset.value))
+      selected.push_back({i});
+    if (index->records.size() - i <= shard.count) break;
+    i += shard.count;
+  }
+  const bool default_descriptor = std::holds_alternative<std::monostate>(bundle_descriptor);
   const auto looked_up = abc::MethodLookup::Build(index->methods);
   const auto* lookup = std::get_if<abc::MethodLookup>(&looked_up);
   if (!lookup) return Fail(ExportError::kIndex);
@@ -413,16 +416,10 @@ int Export(const std::filesystem::path& input,
   if (!packaging) return Fail(ExportError::kPackaging);
   const auto bundle_entry = (emit_source || debug_artifacts) && *packaging == abc::FilePackaging::kBundle ?
       std::optional{source::BundleSourceEntry::Find(*index)} : std::nullopt;
-  // Process-level faults are observed out of band, never inferred from how a
-  // stage folded its typed error (S3): a sticky real allocation failure, a
-  // sticky input read failure, or an input change. They are rechecked around
-  // every record and whole-file index, including early-ending branches.
   const auto process_failed = [&](std::uint32_t entity) -> std::optional<int> {
+#if !defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
     PollProcessMemory(std::chrono::steady_clock::now());
-    if (tools::AllocationFailureObserved()) {
-      tools::WriteExportDiagnostic({{"allocation_failure", true}, {"entity", entity}});
-      return Fail(ExportError::kRecord, entity);
-    }
+#endif
     if (file.ReadFailed()) return Fail(ExportError::kRead, entity);
     if (file.CheckUnchanged()) return Fail(ExportError::kChanged, entity);
     return std::nullopt;
@@ -437,7 +434,7 @@ int Export(const std::filesystem::path& input,
       const bool infer = emit_source && std::holds_alternative<std::monostate>(bundle_descriptor);
       if (infer) bundle_descriptor = abc::ConditionalBundleModule{};
       bundle_context = source::ReadRecordModuleContext(file, *header, *index, *record, *packaging,
-          {}, &*bundle_entry, bundle_descriptor);
+          &*bundle_entry, bundle_descriptor);
       const auto* ready = std::get_if<source::RecordModuleContext>(&*bundle_context);
       conditional_module = infer && ready && ready->ForOwner(file, *bundle_owner);
     }
@@ -463,20 +460,69 @@ int Export(const std::filesystem::path& input,
   std::optional<analysis::MethodRoleIndex> roles;
   std::optional<analysis::FunctionCreationSites> functions;
   std::optional<analysis::ClassMethodSites> classes;
-  if (emit_source && !file_failure) {
+  const auto cache_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
+  const auto source_cache = emit_source && !file_failure && !selected.empty() && !conditional_module &&
+      format != ResultFormat::kLegacyJson && !debug_artifacts && !performance_method && !host && default_descriptor
+      ? tools::RecordSourceCache::Open(hash->sha256) : std::nullopt;
+  const auto cache_open_ns = source_cache && performance_summary ? ElapsedNs(cache_start) : 0;
+  const auto read_context = [&](const abc::RecordInfo& record) {
+    return source::ReadRecordModuleContext(file, *header, *index, record, *packaging,
+        bundle_entry ? &*bundle_entry : nullptr);
+  };
+  const auto probe_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
+  std::vector<std::optional<tools::CachedRecordSource>> prefetched;
+  std::optional<std::size_t> cache_miss;
+  constexpr auto kProbeLimit = tools::kQueuedSourceBytes / tools::RecordSourceCache::kMaxSourceBytes;
+  const bool probe_cache = source_cache && selected.size() <= kProbeLimit;
+  std::size_t prefetched_bytes = 0;
+  bool verified_hit = false;
+  if (probe_cache) {
+    prefetched.reserve(selected.size());
+    for (const auto& selection : selected) {
+      const auto& record = index->records[selection.index];
+      if (bundle_context && bundle_owner != record.offset) {
+        prefetched.emplace_back();
+      } else if (!record.method_count && !bundle_context) {
+        abc::MetadataReadWindow metadata(file);
+        const auto context = read_context(record);
+        const auto* ready = std::get_if<source::RecordModuleContext>(&context);
+        if (!ready || ready->ForOwner(file, record.offset)) break;
+        const auto* attributes = ready->Attributes(file, record.offset);
+        if (!attributes || attributes->common_js.value_or(false)) break;
+        prefetched.emplace_back();
+      } else {
+        auto cached = source_cache->Load(record.offset);
+        if (!cached) {
+          cache_miss = prefetched.size();
+          break;
+        }
+        verified_hit = true;
+        prefetched_bytes += cached->text.size();
+        prefetched.push_back(std::move(cached));
+      }
+    }
+    if (const auto code = process_failed(0)) return *code;
+  }
+  const bool cache_complete = verified_hit && prefetched.size() == selected.size();
+  const auto probe_ns = performance_summary && probe_cache ? ElapsedNs(probe_start) : 0;
+  const bool build_indexes = emit_source && !file_failure && !selected.empty() && !cache_complete;
+  const auto index_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
+  std::int64_t census_ns = 0;
+  if (build_indexes) {
     // Discover roles, functions and classes in one instruction traversal.
     // The consumers own target/literal checks and fall back to their existing
     // scans when a complete census could not be retained.
     const auto scanned = analysis::CreationSiteInstructions::Collect(file, *header, *index);
+    if (performance_summary) census_ns = ElapsedNs(index_start);
     const auto* instructions = scanned ? &*scanned : nullptr;
-    auto built = analysis::MethodRoleIndex::Build(file, *header, *index, *lookup, {}, instructions);
+    auto built = analysis::MethodRoleIndex::Build(file, *header, *index, *lookup, instructions);
     if (auto* ready = std::get_if<analysis::MethodRoleIndex>(&built)) {
       roles.emplace(std::move(*ready));
     } else if (const auto code = index_failure(std::get<analysis::MethodRoleFailure>(built).error)) {
       return *code;
     }
     if (!file_failure) {
-      auto indexed_functions = analysis::FunctionCreationSites::Build(file, *header, *index, *lookup, {}, instructions);
+      auto indexed_functions = analysis::FunctionCreationSites::Build(file, *header, *index, *lookup, instructions);
       if (auto* ready = std::get_if<analysis::FunctionCreationSites>(&indexed_functions)) {
         functions = std::move(*ready);
       } else if (const auto code = index_failure(std::get<analysis::FunctionSiteFailure>(indexed_functions).error)) {
@@ -484,7 +530,7 @@ int Export(const std::filesystem::path& input,
       }
     }
     if (!file_failure) {
-      auto indexed_classes = analysis::ClassMethodSites::Build(file, *header, *index, *lookup, {}, instructions);
+      auto indexed_classes = analysis::ClassMethodSites::Build(file, *header, *index, *lookup, instructions);
       if (auto* ready = std::get_if<analysis::ClassMethodSites>(&indexed_classes)) {
         classes = std::move(*ready);
       } else if (const auto code = index_failure(std::get<analysis::ClassSiteFailure>(indexed_classes).error)) {
@@ -492,6 +538,7 @@ int Export(const std::filesystem::path& input,
       }
     }
   }
+  const auto source_index_ns = performance_summary && build_indexes ? ElapsedNs(index_start) : 0;
   // Source paths are planned per record: a record with unusable identity
   // evidence, an encoding limit or a case-folded collision gets its own typed
   // failure; allocation failure is file-wide (S3).
@@ -545,22 +592,10 @@ int Export(const std::filesystem::path& input,
   const auto setup_ns = ElapsedNs(started);
   PhaseTotals phases;
   std::size_t source_bytes = 0;
-  struct SelectedRecord {
-    std::size_t index;
-    RecordAdmission admission = RecordAdmission::kOrdinary;
-  };
-  std::vector<SelectedRecord> selected;
-  for (std::size_t i = shard.index; i < index->records.size();) {
-    if (shard.entities.empty() || std::binary_search(shard.entities.begin(), shard.entities.end(),
-                                                     index->records[i].offset.value))
-      selected.push_back({i});
-    if (index->records.size() - i <= shard.count) break;
-    i += shard.count;
-  }
   const auto workers = static_cast<unsigned>(std::min<std::size_t>(requested_workers, selected.size()));
   std::vector<std::size_t> staggered;
-  if (workers > 1 && emit_source && !file_failure && !source_paths.empty()) {
-    for (std::size_t ordinal = 0; ordinal < selected.size(); ++ordinal) {
+  if (workers > 1 && build_indexes && !file_failure && !source_paths.empty()) {
+    for (std::size_t ordinal = prefetched.size(); ordinal < selected.size(); ++ordinal) {
       auto& selection = selected[ordinal];
       const auto& record = index->records[selection.index];
       if (!std::holds_alternative<structure::RecordPath>(source_paths[selection.index]) ||
@@ -575,17 +610,17 @@ int Export(const std::filesystem::path& input,
     if (!emit_source || file_failure || source_paths.empty() ||
         !std::holds_alternative<structure::RecordPath>(source_paths[i])) return std::monostate{};
     if (bundle_context && bundle_owner != record.offset) return std::monostate{};
-    if (source_cache && !conditional_module) {
-      if (auto cached = source_cache->Load(record.offset)) {
+    if (source_cache && ordinal != cache_miss) {
+      if (ordinal < prefetched.size() && !prefetched[ordinal]) return std::monostate{};
+      if (auto cached = ordinal < prefetched.size() ? std::move(prefetched[ordinal])
+                                                   : source_cache->Load(record.offset)) {
         source::PrintedSource printed;
         printed.text = source::SourceText(std::move(cached->text));
         return RecoveredProgram{cached->language, std::move(printed), {}, nullptr, true};
       }
     }
     abc::MetadataReadWindow metadata(file);
-    const auto local = bundle_context ? std::nullopt : std::optional{
-        source::ReadRecordModuleContext(file, *header, *index, record, *packaging, {},
-            bundle_entry ? &*bundle_entry : nullptr)};
+    const auto local = bundle_context ? std::nullopt : std::optional{read_context(record)};
     const auto& context = bundle_context ? *bundle_context : *local;
     if (const auto* failure = std::get_if<source::RecordModuleFailure>(&context)) return *failure;
     const auto& ready = std::get<source::RecordModuleContext>(context);
@@ -619,7 +654,7 @@ int Export(const std::filesystem::path& input,
                                            : source::RecordPositionOutput::kOmit;
     const auto recovering = performance_summary ? ExportClock::now() : ExportClock::time_point{};
     auto result = source::BuildRecordSource(file, *header, *index, *lookup, record, ready, *roles, identity,
-        functions ? &*functions : nullptr, classes ? &*classes : nullptr, nullptr, tools::ReportSlowMethod,
+        functions ? &*functions : nullptr, classes ? &*classes : nullptr, tools::ReportSlowMethod,
         host, source::RecordSourceMode::kVerified, positions);
     const auto recovery_ns = performance_summary ? ElapsedNs(recovering) : 0;
     session.reset();
@@ -642,15 +677,16 @@ int Export(const std::filesystem::path& input,
     return RecoveredProgram{language, std::move(result), std::move(performance), std::move(record_phases),
                             false, recovery_ns};
   };
-  auto charge = [&](const PreparedRecord& prepared) -> std::size_t {
+  auto charge = [&](const PreparedRecord& prepared) -> tools::RecordCharge {
     const auto* program = std::get_if<RecoveredProgram>(&prepared);
-    if (!program) return 0;
+    if (!program) return {};
     const auto* printed = std::get_if<source::PrintedSource>(&program->result);
+    const auto capacity = printed ? printed->text.AllocatedBytes() : 0;
     // Diagnostic maps, refusal evidence and traces transfer directly at their
     // turn. Their nested allocations never enter speculative read-ahead.
     if (debug_artifacts || !printed || !program->performance.samples.empty())
-      return tools::kQueuedSourceBytes + 1;
-    return printed->text.AllocatedBytes();
+      return {tools::kQueuedSourceBytes + 1, capacity};
+    return {capacity, capacity};
   };
   structure::RecordCounts totals;
   std::size_t written = 0, incomplete = 0, approximate = 0, structural_only = 0;
@@ -666,7 +702,11 @@ int Export(const std::filesystem::path& input,
     const auto record_index = selected[ordinal].index;
     const auto& record = index->records[record_index];
     if (const auto code = process_failed(record.offset.value)) return *code;
-    nlohmann::json record_manifest{{"entity", record.offset.value}};
+    const auto* program = std::get_if<RecoveredProgram>(&prepared);
+    const bool describe = debug_artifacts || !program ||
+        !std::holds_alternative<source::PrintedSource>(program->result);
+    nlohmann::json record_manifest;
+    if (describe) record_manifest["entity"] = record.offset.value;
     bool wrote_source = false;
     if (debug_artifacts) {
       const auto planned = structure::PlanRecordPath(record);
@@ -749,10 +789,12 @@ int Export(const std::filesystem::path& input,
       record_manifest["declarations"] = declaration_path;
     }
     if (emit_source) {
-      record_manifest["source_complete"] = false;
-      record_manifest["executable"] = false;
-      record_manifest["source_route"] =
-          std::string(source::SourceRouteName(source::SourceRoute::kValueTree));
+      if (describe) {
+        record_manifest["source_complete"] = false;
+        record_manifest["executable"] = false;
+        record_manifest["source_route"] =
+            std::string(source::SourceRouteName(source::SourceRoute::kValueTree));
+      }
       const auto* source_record_path =
           source_paths.empty() ? nullptr : std::get_if<structure::RecordPath>(&source_paths[record_index]);
       if (!source_record_path) {
@@ -775,14 +817,15 @@ int Export(const std::filesystem::path& input,
       }
       const auto source_stem = std::filesystem::path(debug_artifacts ? "sources" : "") / source_record_path->stem;
       auto source_path = source_stem.string() + ".mjs";
-      record_manifest["planned_source"] = source_path;
-      record_manifest["source_path_origin"] =
-          static_cast<unsigned>(source_record_path->origin);
+      if (describe) {
+        record_manifest["planned_source"] = source_path;
+        record_manifest["source_path_origin"] = static_cast<unsigned>(source_record_path->origin);
+      }
       if (file_failure) {
         record_manifest["source_status"] =
             static_cast<unsigned>(SourceStatus::kProgram);
         tools::DescribeRecordFailure(*file_failure, record_manifest);
-      } else if (const auto* program = std::get_if<RecoveredProgram>(&prepared)) {
+      } else if (program) {
         const auto& built = program->result;
         if (program->phases) phases.Merge(*program->phases);
         if (performance_summary) {
@@ -795,24 +838,22 @@ int Export(const std::filesystem::path& input,
           case SourceLanguage::kModule: break;
           case SourceLanguage::kCommonJs:
             source_path = source_stem.string() + ".cjs";
-            record_manifest["source_language"] = "javascript-commonjs";
+            if (describe) record_manifest["source_language"] = "javascript-commonjs";
             break;
           case SourceLanguage::kScript:
             source_path = source_stem.string() + ".js";
-            record_manifest["source_language"] = "javascript-script";
+            if (describe) record_manifest["source_language"] = "javascript-script";
             break;
           case SourceLanguage::kArkTs:
             source_path = source_stem.string() + ".ets";
-            record_manifest["source_language"] = "arkts";
+            if (describe) record_manifest["source_language"] = "arkts";
             break;
         }
-        record_manifest["planned_source"] = source_path;
+        if (describe) record_manifest["planned_source"] = source_path;
         if (performance_record == record.offset)
           program->performance.Write(identity, record.offset, *performance_method, built, workers);
-        // Out-of-band process faults stop the export; folded error codes
-        // and budgets do not.
-        const bool process_fault = tools::AllocationFailureObserved() ||
-                                   file.ReadFailed() || file.CheckUnchanged().has_value();
+        // Out-of-band process faults stop the export.
+        const bool process_fault = file.ReadFailed() || file.CheckUnchanged().has_value();
         if (tools::RecordFailureIsFatal(built, process_fault)) {
           // Typed diagnostic for the fatal record failure (S2).
           nlohmann::json failure;
@@ -821,8 +862,6 @@ int Export(const std::filesystem::path& input,
                                       {"entity", record.offset.value}});
           return Fail(ExportError::kRecord, record.offset.value);
         }
-        record_manifest["source_complete"] = false;
-        record_manifest["executable"] = false;
         if (const auto* artifact = std::get_if<source::PrintedSource>(&built)) {
           if (debug_artifacts) tools::DescribeRecordFailure(built, record_manifest);
           std::filesystem::create_directories(
@@ -833,7 +872,7 @@ int Export(const std::filesystem::path& input,
           if (conditional_module) {
             source_file << kBundleModuleNote;
             source_bytes += kBundleModuleNote.size();
-            record_manifest["bundle_descriptor_required"] = true;
+            if (debug_artifacts) record_manifest["bundle_descriptor_required"] = true;
           }
           source_file.close();
           if (!source_file) return Fail(ExportError::kOutput, record.offset.value);
@@ -847,13 +886,13 @@ int Export(const std::filesystem::path& input,
             ++written;
             if (program->from_cache) ++record_cache_hits;
           }
-          record_manifest["source_status"] = static_cast<unsigned>(status);
-          record_manifest["source_complete"] = status == SourceStatus::kWritten;
-          if (artifact->approximate) record_manifest["source_approximate"] = true;
-          const auto* key = status == SourceStatus::kWritten ? "source" :
-              status == SourceStatus::kApproximate ? "approximate_source" : "incomplete_source";
-          record_manifest[key] = source_path;
           if (debug_artifacts) {
+            record_manifest["source_status"] = static_cast<unsigned>(status);
+            record_manifest["source_complete"] = status == SourceStatus::kWritten;
+            if (artifact->approximate) record_manifest["source_approximate"] = true;
+            const auto* key = status == SourceStatus::kWritten ? "source" :
+                status == SourceStatus::kApproximate ? "approximate_source" : "incomplete_source";
+            record_manifest[key] = source_path;
             const auto map_stem = std::filesystem::path("positions") / source_record_path->stem;
             if (!WritePositionMaps(output, map_stem, record.offset, *artifact, record_manifest))
               return Fail(ExportError::kOutput, record.offset.value);
@@ -894,9 +933,11 @@ int Export(const std::filesystem::path& input,
   tools::RecordPipelineMetrics pipeline;
   const auto write_order = debug_artifacts && !reorder ? tools::RecordWriteOrder::kInput
                                            : tools::RecordWriteOrder::kCompletion;
+  const auto pipeline_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
   if (const auto status = tools::ExportRecords(selected.size(), workers,
           prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order,
           staggered, CanOverlapStaggeredRecord)) return status;
+  const auto pipeline_ns = performance_summary ? ElapsedNs(pipeline_start) : 0;
   if (const auto code = process_failed(0)) return *code;
   const auto skipped = selected.size() - written - incomplete - approximate;
   const auto without_source = skipped - structural_only;
@@ -934,20 +975,27 @@ int Export(const std::filesystem::path& input,
       if (!record.recovery_ns) break;
       timings.push_back({{"entity", record.entity.value}, {"source_stem", record.source_stem},
           {"methods", record.methods}, {"admission", AdmissionName(record.admission)},
-          {"recovery_wall_ns", record.recovery_ns}, {"admission_wait_ns", 0}});
+          {"recovery_wall_ns", record.recovery_ns}, {"admission_wait_ns", nullptr}});
     }
     report_fields["performance"] = {{"sha256", Hex(hash->sha256)},
         {"workers", workers}, {"setup_wall_ns", setup_ns}, {"export_wall_ns", ElapsedNs(started)},
+        {"cache_open_wall_ns", cache_open_ns}, {"source_index_wall_ns", source_index_ns},
+        {"cache_probe_wall_ns", probe_ns}, {"source_index_builds", build_indexes ? 1 : 0},
+        {"census_wall_ns", census_ns},
+        {"cache_prefetched_bytes", prefetched_bytes},
+        {"pipeline_wall_ns", pipeline_ns},
         {"record_cache_enabled", source_cache.has_value()},
         {"source_bytes", source_bytes}, {"phases", phases.Report()}, {"slow_records", std::move(timings)},
         {"staggered_records", staggered.size()},
         {"peak_staggered_workers", pipeline.peak_staggered_workers},
+        {"peak_staggered_handoffs", pipeline.peak_staggered_handoffs},
         {"staggered_prepare_wall_ns", pipeline.staggered_prepare_wall_ns},
         {"worker_dispatch_wait_ns", pipeline.worker_dispatch_wait_ns},
         {"worker_window_wait_ns", pipeline.worker_window_wait_ns},
         {"worker_output_wait_ns", pipeline.worker_output_wait_ns},
         {"writer_input_wait_ns", pipeline.writer_input_wait_ns}, {"writer_work_ns", pipeline.writer_work_ns},
-        {"peak_output_bytes", pipeline.peak_output_bytes}};
+        {"peak_output_bytes", pipeline.peak_output_bytes},
+        {"peak_prepared_source_capacity_bytes", pipeline.peak_prepared_source_capacity}};
   }
   tools::ReportProcessMemory(report_fields, limit);
   const auto report = report_fields.dump();
@@ -1269,20 +1317,14 @@ int Run(std::span<const std::string_view> args) {
     tools::ReportLimitFailure(std::cerr, limit);
     return EXIT_FAILURE;
   }
-  try {
-    if (inspect) return Inspect(*input, format, limit);
-    const auto workers = requested_workers.value_or(std::clamp(std::thread::hardware_concurrency(),
-                                                               1u, tools::kMaxRecordWorkers));
-    const auto host = iterator_binding_names ? std::optional{iterator_binding_names->Bindings()}
-                                             : std::nullopt;
-    return Export(*input, *output, mode, source::kSourceContract, limit, debug_artifacts, std::move(shard),
-        performance_method, workers, performance_summary, bundle_descriptor, host ? &*host : nullptr,
-        format, require_complete);
-  } catch (const abcd::ProcessMemoryFailure& error) {
-    tools::WriteExportDiagnostic({{"process_memory_bytes", error.peak.value_or(0)},
-                                  {"limit_bytes", tools::kProcessMemoryBytes}});
-    return Fail(ExportError::kProcessMemory);
-  }
+  if (inspect) return Inspect(*input, format, limit);
+  const auto workers = requested_workers.value_or(std::clamp(std::thread::hardware_concurrency(),
+                                                             1u, tools::kMaxRecordWorkers));
+  const auto host = iterator_binding_names ? std::optional{iterator_binding_names->Bindings()}
+                                           : std::nullopt;
+  return Export(*input, *output, mode, source::kSourceContract, limit, debug_artifacts, std::move(shard),
+      performance_method, workers, performance_summary, bundle_descriptor, host ? &*host : nullptr,
+      format, require_complete);
 }
 }  // namespace
 

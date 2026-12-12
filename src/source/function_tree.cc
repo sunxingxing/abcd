@@ -50,11 +50,11 @@ namespace abcd::source {
 class FunctionTreeEvaluationCheck {
  public:
   static std::variant<std::uint64_t, EvaluationFailure> Verify(const analysis::ValueProgram& graph,
-      const EvaluationPlan& plan, analysis::SemanticBudget budget, ForOfEvaluationInput& input) {
+      const EvaluationPlan& plan, ForOfEvaluationInput& input) {
     input.tree_graph_ = nullptr;
     input.tree_evaluation_ = nullptr;
     input.tree_iteration_ = nullptr;
-    auto checked = VerifyPhasedEvaluationPlan(graph, plan, budget, &input);
+    auto checked = VerifyPhasedEvaluationPlan(graph, plan, &input);
     if (std::holds_alternative<std::uint64_t>(checked)) {
       // The plan and its original graph stay immutable during expression and
       // statement assembly. Consumers still prove their own placements.
@@ -99,7 +99,7 @@ class TreeBuilder {
  public:
   TreeBuilder(const analysis::ValueProgram& graph, const ControlPlan& control,
               const EvaluationPlan& evaluation, FunctionSyntax syntax,
-              ExpressionConstants constants, analysis::SemanticBudget budget,
+              ExpressionConstants constants,
               const IncomingCaptureTree* incoming,
               const ExceptionTreeInput* exceptions = nullptr,
               RecoveryMode recovery = RecoveryMode::kCompleteOnly,
@@ -114,9 +114,6 @@ class TreeBuilder {
         initial_names_(syntax_.names.size()), initial_texts_(syntax_.texts.size()),
         initial_captures_(syntax_.captures.size()),
         constants_(constants),
-        budget_(budget),
-        bytes_(budget.bytes),
-        work_(budget.work),
         purpose_(purpose),
         incoming_(incoming),
         exceptions_(exceptions),
@@ -132,7 +129,6 @@ class TreeBuilder {
     if (tree_.concurrent) syntax_.concurrent = std::move(tree_.concurrent);
     return std::move(syntax_);
   }
-  analysis::SemanticBudget Cost() const { return {budget_.bytes-bytes_,budget_.work-work_}; }
   ExceptionFunctionDraft Build() {
     const ScopedExceptionLayout catch_layout(graph_, exceptions_ ? &exceptions_->regions.layout : nullptr);
     std::optional<ScopedExceptionControlCheck> control_check;
@@ -144,7 +140,6 @@ class TreeBuilder {
                   class_input_->name.value < syntax_.names.size(),
               Error::kCapture);
       for (const auto& r : class_input_->scope.requirements) {
-        Step();
         if (r.owner.family == class_input_->family &&
             r.owner.member == class_input_->member &&
             r.kind == ClassSelfRequirementKind::kOuter)
@@ -156,35 +151,33 @@ class TreeBuilder {
       WitnessScope witness(*this,TreeObligation::kForOfCorrespondence,At(acquisition));
       Require(exceptions_ && exceptions_->for_of,Error::kControl);
       checked_exceptions_.emplace(*exceptions_);
-      const auto checked = FunctionTreeEvaluationCheck::Verify(graph_, evaluation_, {bytes_, work_}, *checked_exceptions_->for_of);
+      const auto checked = FunctionTreeEvaluationCheck::Verify(graph_, evaluation_, *checked_exceptions_->for_of);
       if(const auto* error=std::get_if<EvaluationFailure>(&checked)) {
         if(error->kind==EvaluationError::kResourceLimit)throw Error::kResourceLimit;
         if(error->kind==EvaluationError::kWorkLimit)throw Error::kWorkLimit;
         Fail(Error::kSemantics,*error,TreeObligation::kForOfCorrespondence);
       }
-      Step(std::get<std::uint64_t>(checked));
       exceptions_ = &*checked_exceptions_;
-      auto view=BuildForOfEmissionView(graph_,*exceptions_->for_of,*evaluation_.for_of,{bytes_,work_},&evaluation_);
+      auto view=BuildForOfEmissionView(graph_,*exceptions_->for_of,*evaluation_.for_of,&evaluation_);
       if(const auto* f=std::get_if<ForOfIterationFailure>(&view)) {
         if(f->kind==ForOfIterationError::kResourceLimit)throw Error::kResourceLimit;
         if(f->kind==ForOfIterationError::kWorkLimit)throw Error::kWorkLimit;
         Fail(Error::kControl,ForOfEvaluationFailure(graph_,*f,evaluation_.for_of->completion_ports.get()),TreeObligation::kForOfCorrespondence);
       }
-      iteration_=std::get<ForOfEmissionView>(std::move(view));Admit(iteration_->allocated_bytes,1);Step(iteration_->work);
+      iteration_=std::get<ForOfEmissionView>(std::move(view));
     }
     if (evaluation_.for_in) {
-      const auto checked = exceptions_ ? VerifyPhasedEvaluationPlan(graph_, evaluation_, {bytes_, work_},
+      const auto checked = exceptions_ ? VerifyPhasedEvaluationPlan(graph_, evaluation_,
           exceptions_->for_of ? &*exceptions_->for_of : nullptr) :
-          VerifyEvaluationPlan(graph_, evaluation_, {bytes_, work_});
+          VerifyEvaluationPlan(graph_, evaluation_);
       if (const auto* error = std::get_if<EvaluationFailure>(&checked)) {
         if (error->kind == EvaluationError::kResourceLimit) throw Error::kResourceLimit;
         if (error->kind == EvaluationError::kWorkLimit) throw Error::kWorkLimit;
         Fail(Error::kSemantics, *error, TreeObligation::kForInCorrespondence);
       }
-      Step(std::get<std::uint64_t>(checked));
       Require(exceptions_, Error::kControl);
       auto projected = BuildForInEmissionView(graph_, exceptions_->regions, exceptions_->control,
-          *evaluation_.for_in, *evaluation_.for_in_events, {bytes_, work_},
+          *evaluation_.for_in, *evaluation_.for_in_events,
           iteration_ ? &iteration_->forwarding : nullptr, &evaluation_);
       if (const auto* error = std::get_if<ForInFailure>(&projected)) {
         if (error->kind == ForInError::kResourceLimit) throw Error::kResourceLimit;
@@ -194,8 +187,7 @@ class TreeBuilder {
         Fail(Error::kControl, ForInEvaluationFailure(graph_, *error), TreeObligation::kForInCorrespondence);
       }
       enumeration_ = std::get<ForInEmissionView>(std::move(projected));
-      Admit(enumeration_->RetainedBytes(), 1); Step(enumeration_->work);
-      const auto copies = VerifyForInCopyState(graph_, evaluation_, *enumeration_, {bytes_, work_});
+      const auto copies = VerifyForInCopyState(graph_, evaluation_, *enumeration_);
       if (const auto* error = std::get_if<ForInFailure>(&copies)) {
         if (error->kind == ForInError::kResourceLimit) throw Error::kResourceLimit;
         if (error->kind == ForInError::kWorkLimit) throw Error::kWorkLimit;
@@ -203,7 +195,6 @@ class TreeBuilder {
             At(error->operation.value_or(error->acquisition.value_or(evaluation_.for_in->loops.front().acquisition))));
         Fail(Error::kControl, ForInEvaluationFailure(graph_, *error), TreeObligation::kForInCorrespondence);
       }
-      Step(std::get<std::uint64_t>(copies));
     }
     if (exceptions_ && evaluation_.cells) CheckCellLifetimes();
     Require(syntax_.parameters.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
@@ -213,60 +204,47 @@ class TreeBuilder {
       Require(constants_.number_type_text->value < syntax_.texts.size() &&
               syntax_.texts[constants_.number_type_text->value] == u"number", Error::kName);
     }
-    Admit(1, sizeof(TreeBuilder));
-    Admit(syntax_.parameters.capacity(), sizeof(ParameterSyntax));
-    Admit(syntax_.captures.capacity(), sizeof(CaptureSyntax));
-    Admit(syntax_.modules.capacity(), sizeof(ModuleSyntax));
     // The directive moves into the tree with its request and async evidence.
-    if (syntax_.concurrent) Admit(syntax_.concurrent->AllocatedBytes(), 1);
-    Admit(syntax_.names.capacity(), sizeof(std::u16string));
-    Admit(syntax_.texts.capacity(), sizeof(std::u16string));
-    for (const auto& name : syntax_.names) { Step(); AdmitText(name); }
-    for (const auto& text : syntax_.texts) { Step(); AdmitText(text); }
     CaptureNames();
     if (exceptions_) {
       const auto checked = VerifyExceptionControl(exceptions_->body, graph_, exceptions_->input,
-          exceptions_->regions, exceptions_->control, {bytes_, work_}, exceptions_->for_of?&exceptions_->for_of->ownership:nullptr);
+          exceptions_->regions, exceptions_->control, exceptions_->for_of?&exceptions_->for_of->ownership:nullptr);
       if (const auto* error = std::get_if<ExceptionControlError>(&checked)) {
         if (*error == ExceptionControlError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == ExceptionControlError::kWorkLimit) throw Error::kWorkLimit;
         Fail(Error::kControl, *error, TreeObligation::kControlVerification);
       }
-      Step(std::get<std::uint64_t>(checked));
     } else {
-      const auto control = VerifyControlPlan(graph_, control_, {bytes_, work_});
+      const auto control = VerifyControlPlan(graph_, control_);
       if (const auto* error = std::get_if<ControlError>(&control)) {
         if (*error == ControlError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == ControlError::kWorkLimit) throw Error::kWorkLimit;
         Fail(Error::kControl, *error, TreeObligation::kControlVerification);
       }
-      Step(std::get<std::uint64_t>(control));
     }
     if (evaluation_.phis) {
-      TreeCheckBudget logical_budget({bytes_, work_});
       try {
-        logicals_ = FindSelectionExpressions(graph_, control_, evaluation_, logical_budget, exceptions_);
+        logicals_ = FindSelectionExpressions(graph_, control_, evaluation_, exceptions_);
         if (!logicals_.empty()) {
-          logical_budget.Array(logical_branches_, graph_.ops.size());
+          logical_branches_.resize(graph_.ops.size());
           Grow(selection_paths_, control_.nodes.size());
-          logical_budget.Array(original_prefixes_, graph_.ops.size());
+          original_prefixes_.resize(graph_.ops.size());
           for (std::size_t i = 0; i < logicals_.size(); ++i) {
             logical_branches_[logicals_[i].branch.value] = i;
             if (logicals_[i].original_prefix) for (const auto prefix : *logicals_[i].original_prefix) {
-              logical_budget.Step(); Require(!original_prefixes_[prefix.value], Error::kOwnership); original_prefixes_[prefix.value] = 1;
+              Require(!original_prefixes_[prefix.value], Error::kOwnership); original_prefixes_[prefix.value] = 1;
             }
             for (const auto& prefix : logicals_[i].original_condition_prefixes) {
-              logical_budget.Step(); Require(!original_prefixes_[prefix.operation.value], Error::kOwnership); original_prefixes_[prefix.operation.value] = 1;
+              Require(!original_prefixes_[prefix.operation.value], Error::kOwnership); original_prefixes_[prefix.operation.value] = 1;
             }
             for (const auto effect : logicals_[i].arm_effects) {
-              logical_budget.Step(); Require(!original_prefixes_[effect.value], Error::kOwnership); original_prefixes_[effect.value] = 1;
+              Require(!original_prefixes_[effect.value], Error::kOwnership); original_prefixes_[effect.value] = 1;
             }
           }
         }
-        if (iteration_) iteration_->BindSelectionGuards(graph_, evaluation_, logicals_, logical_budget);
+        if (iteration_) iteration_->BindSelectionGuards(graph_, evaluation_, logicals_);
       } catch (EvaluationError error) {
         // Phase corridors use the evaluation quota inside the selection proof.
-        // Preserve its resource class at this tree boundary, including exact budgets.
         if (error == EvaluationError::kWorkLimit) throw Error::kWorkLimit;
         if (error == EvaluationError::kResourceLimit) throw Error::kResourceLimit;
         Fail(Error::kSemantics, EvaluationFailure{error}, TreeObligation::kSemantics);
@@ -275,18 +253,18 @@ class TreeBuilder {
         if (error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
         Fail(Error::kStructure, error, TreeObligation::kExpressionOwnership);
       }
-      Admit(logical_budget.ActiveBytes(), 1); Step(logical_budget.Work());
+
     }
     OrientBranches();
     std::vector<ModuleSymbol> modules;
     Grow(modules, syntax_.modules.size());
-    for (const auto& alias : syntax_.modules) { Step(); modules.push_back(alias.target); }
+    for (const auto& alias : syntax_.modules) { modules.push_back(alias.target); }
     const auto build_forest = exceptions_ ? BuildPhasedExpressionForest : BuildExpressionForest;
     std::variant<ExpressionForest, ExpressionFailure> expressions;
     if (exceptions_ && exceptions_->result_stages) {
       auto staged = BuildResultStagedExpressionForest(graph_, evaluation_, exceptions_->result_stages->stages, exceptions_->result_stages->entry,
         static_cast<std::uint32_t>(syntax_.parameters.size()), syntax_.owner,
-        constants_, {bytes_, work_}, modules,
+        constants_, modules,
         (incoming_ && !incoming_->cells.targets.empty()) || exceptions_ || !syntax_.captures.empty()
             ? RecoveryMode::kCompleteOnly : recovery_, syntax_.names, logicals_, branch_polarity_, syntax_.callable, kSourceArithmetic, syntax_.parameter_form, enumeration_ ? &*enumeration_ : nullptr, exceptions_ && exceptions_->for_of?&*exceptions_->for_of:nullptr, iteration_?&*iteration_:nullptr);
       if (const auto* failure = std::get_if<ExpressionFailure>(&staged)) expressions = *failure;
@@ -294,7 +272,7 @@ class TreeBuilder {
     } else {
       expressions = build_forest(graph_, evaluation_,
         static_cast<std::uint32_t>(syntax_.parameters.size()), syntax_.owner,
-        constants_, {bytes_, work_}, modules,
+        constants_, modules,
         (incoming_ && !incoming_->cells.targets.empty()) || exceptions_ || !syntax_.captures.empty()
             ? RecoveryMode::kCompleteOnly : recovery_, syntax_.names, logicals_, branch_polarity_, syntax_.callable, kSourceArithmetic, syntax_.parameter_form, enumeration_ ? &*enumeration_ : nullptr, exceptions_ && exceptions_->for_of?&*exceptions_->for_of:nullptr, iteration_?&*iteration_:nullptr);
     }
@@ -307,14 +285,9 @@ class TreeBuilder {
       throw failure;
     }
     forest_ = std::get<ExpressionForest>(std::move(expressions));
-    Admit(forest_.allocated_bytes, 1);
-    bytes_ += forest_.released_bytes;
-    Step(forest_.work);
     ReleaseStorage(modules);
     if (graph_.arguments && NativeArguments(syntax_.identity.contract) && syntax_.strictness == Strictness::kStrict) {
-      TreeCheckBudget checked({bytes_,work_});
-      const auto result = ProveNativeArguments(graph_, syntax_.callable, checked,
-          evaluation_.cells ? &evaluation_.cells->cells : nullptr);
+      const auto result = ProveNativeArguments(graph_, syntax_.callable, evaluation_.cells ? &evaluation_.cells->cells : nullptr);
       if (const auto* proof = std::get_if<NativeArgumentsProof>(&result)) {
         if (const auto expression = forest_.operations[proof->snapshot.value]) {
           auto* snapshot = std::get_if<ArgumentSnapshotExpr>(&forest_.expressions[expression->value].expression);
@@ -322,7 +295,7 @@ class TreeBuilder {
           snapshot->form = ArgumentSnapshotForm::kNativeEntry;
         }
       }
-      Admit(checked.Bytes(), 1); Step(checked.Work());
+
     }
     tree_.identity = syntax_.identity;
     tree_.method = syntax_.method;
@@ -343,9 +316,7 @@ class TreeBuilder {
       tree_.derived_protocol.emplace();
       const auto copy = [&](auto& to, const auto& from) {
         using T = typename std::decay_t<decltype(to)>::value_type;
-        Admit(from.size(), sizeof(T));
         to.assign(from.begin(), from.end());
-        Admit(to.capacity() - to.size(), sizeof(T));
       };
       copy(tree_.derived_protocol->calls, constants_.derived_protocol->calls);
       copy(tree_.derived_protocol->returns,
@@ -362,10 +333,9 @@ class TreeBuilder {
     if (!constants_.receiver_guards.empty()) {
       if (exceptions_ && tree_.callable == CallableKind::kDerivedConstructor)
         Require(constants_.phased_derived, Error::kOwnership);
-      Admit(constants_.receiver_guards.size(), sizeof(analysis::OpId));
       tree_.receiver_guards.assign(constants_.receiver_guards.begin(), constants_.receiver_guards.end());
       for (std::size_t i = 0; i < tree_.receiver_guards.size(); ++i) {
-        Step(1); const auto id = tree_.receiver_guards[i];
+        const auto id = tree_.receiver_guards[i];
         Require((i == 0 || tree_.receiver_guards[i - 1] < id) && id.value < graph_.ops.size() &&
             std::holds_alternative<analysis::ValueSuperCheck>(graph_.ops[id.value].operation), Error::kOwnership);
         // A non-constructor may consume only a proven initialized captured
@@ -374,7 +344,6 @@ class TreeBuilder {
             std::get<analysis::ValueSuperCheck>(graph_.ops[id.value].operation).kind ==
                 analysis::SuperCheckKind::kRequireInitialized, Error::kOwnership);
       }
-      Admit(tree_.receiver_guards.capacity() - tree_.receiver_guards.size(), sizeof(analysis::OpId));
     }
     tree_.script_record = syntax_.script_record;
     tree_.strictness = syntax_.strictness;
@@ -386,7 +355,6 @@ class TreeBuilder {
     tree_.expressions = std::move(forest_.expressions);
     if (IsArrowCallable(tree_.callable)) {
       for (const auto& node : tree_.expressions) {
-        Step();
         if (std::holds_alternative<ArgumentSnapshotExpr>(node.expression))
           tree_.invocation = InvocationForm::kArrowMethod;
       }
@@ -416,8 +384,8 @@ class TreeBuilder {
       Grow(switch_entries_,graph_.blocks.size());switch_entries_.resize(graph_.blocks.size());
       Grow(switch_tests_,graph_.blocks.size());switch_tests_.resize(graph_.blocks.size());
       Grow(switch_statements_,control_.switches->regions.size());switch_statements_.resize(control_.switches->regions.size());
-      for(std::uint32_t r=0;r<control_.switches->regions.size();++r){Step();switch_entries_[control_.switches->regions[r].entry.value]=r;}
-      for(std::uint32_t c=0;c<control_.switches->clauses.size();++c){Step();if(control_.switches->clauses[c].test)switch_tests_[control_.switches->clauses[c].test->block.value]=c;}
+      for(std::uint32_t r=0;r<control_.switches->regions.size();++r){switch_entries_[control_.switches->regions[r].entry.value]=r;}
+      for(std::uint32_t c=0;c<control_.switches->clauses.size();++c){if(control_.switches->clauses[c].test)switch_tests_[control_.switches->clauses[c].test->block.value]=c;}
     }
     if(control_.forward_regions) {
       Grow(regions_,control_.forward_regions->regions.size());regions_.resize(control_.forward_regions->regions.size());
@@ -433,7 +401,6 @@ class TreeBuilder {
     const auto root = Block(kBodyScope, root_origin);
     tree_.body = drafts_[root].statement;
     for (std::size_t i = forest_.bindings.SourceParameterCount(); i < tree_.symbols.size(); ++i) {
-      Step();
       if (tree_.symbols[i].kind == BindingKind::kLocal ||
           tree_.symbols[i].kind == BindingKind::kCapture ||
           tree_.symbols[i].kind == BindingKind::kClassInner ||
@@ -455,18 +422,15 @@ class TreeBuilder {
     // Formal defaults execute before the body. MethodEntry copies execute once
     // after private declarations, outside all loops and before original ops.
     for (const auto expression : forest_.invocation_saves) {
-      Step();
       Append(root, Statement(ExpressionStmt{expression}, tree_.expressions[expression.value].origin));
     }
     if (entry_range_) EmitCopies(*entry_range_, root);
     PushSyntax(tasks_, {control_.entry, root});
     while (!tasks_.empty()) {
-      Step();
       const auto task = tasks_.back();
       tasks_.pop_back();
       std::optional<ControlId> next = task.control;
       while (next && next != task.stop) {
-        Step();
         const auto& region = control_.nodes[next->value];
         const auto following = enumeration_ && enumeration_->continuations[next->value] ?
             enumeration_->continuations[next->value]->next : region.next;
@@ -537,13 +501,13 @@ class TreeBuilder {
       Require(!task.stop || next == task.stop, Error::kControl);
     }
     if (enumeration_) for (std::uint32_t o = 0; o < graph_.ops.size(); ++o) {
-      Step(); if (enumeration_->forwarded_operations[o] && graph_.ops[o].life == analysis::ValueLife::kLive) {
+      if (enumeration_->forwarded_operations[o] && graph_.ops[o].life == analysis::ValueLife::kLive) {
         const auto l = *enumeration_->forwarded_operations[o];
         Require(enumeration_statements_[l].has_value(), Error::kControl);
         tree_.operations.push_back({{o}, *enumeration_statements_[l]});
       }
     }
-    if(iteration_)for(std::uint32_t o=0;o<graph_.ops.size();++o){Step();if(ForOfOperation(evaluation_,{o}) && !iteration_recorded_[o]) {
+    if(iteration_)for(std::uint32_t o=0;o<graph_.ops.size();++o){if(ForOfOperation(evaluation_,{o}) && !iteration_recorded_[o]) {
       const auto l=evaluation_.for_of->operations[o]->protocol.value;
       Require(IterationStatement(l).has_value(),Error::kControl);
       tree_.operations.push_back({{o},*IterationStatement(l)});iteration_recorded_[o]=1;
@@ -554,8 +518,7 @@ class TreeBuilder {
     if (class_input_) {
       Require(!iteration_ || !iteration_->retained_close_count, Error::kControl);
       return {std::move(tree_),
-              budget_.bytes - bytes_,
-              budget_.work - work_,
+              0, 0,
               {},
               std::move(forest_.bindings),
               std::move(forest_.operations)};
@@ -582,10 +545,8 @@ class TreeBuilder {
     if(iteration_) {
       CompactTreeStorage();
       auto assembly = AssemblyFacts(true);
-      released_bytes_ = budget_.bytes - bytes_;
       TreeLocation location;
-      auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_,
-          {bytes_, work_}, TreeControlCheck::kReuseInBuild, &location, nullptr, nullptr, &assembly);
+      auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_, TreeControlCheck::kReuseInBuild, &location, nullptr, nullptr, &assembly);
       iteration_.reset();
       enumeration_.reset();
       if(const auto* e=std::get_if<TreeFlowError>(&checked)) {
@@ -594,8 +555,7 @@ class TreeBuilder {
         WitnessScope witness(*this,TreeObligation::kFlow,location);Fail(Error::kSemantics,*e,TreeObligation::kFlow);
       }
       flow_=std::get<TreeFlow>(std::move(checked));
-      Admit(flow_->allocated_bytes,1);Step(flow_->work);
-      released_bytes_+=flow_->released_bytes;
+
       return FinishFunction();
     }
     if (enumeration_) {
@@ -604,7 +564,7 @@ class TreeBuilder {
       return FinishFunction();
     }
     if (forest_.recovery_stop) {
-      const auto checked = VerifyTreeStructure(tree_, {bytes_, work_});
+      const auto checked = VerifyTreeStructure(tree_);
       if (const auto* error = std::get_if<TreeStructureError>(&checked)) {
         if (*error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == TreeStructureError::kWorkLimit) throw Error::kWorkLimit;
@@ -621,10 +581,6 @@ class TreeBuilder {
   TreeAssemblyFacts AssemblyFacts(bool transfer_protocols = false, const CompletionPlan* completions = nullptr) {
     auto* iteration = transfer_protocols && iteration_ ? &*iteration_ : nullptr;
     auto* enumeration = transfer_protocols && enumeration_ ? &*enumeration_ : nullptr;
-    // The verifier admits the existing reservations before its own checks.
-    // Transfer them once assembly has finished using the exact same views.
-    if (iteration) bytes_ += iteration->allocated_bytes;
-    if (enumeration) bytes_ += enumeration->RetainedBytes();
     return TreeAssemblyFacts{graph_, control_, evaluation_, exceptions_, logicals_, iteration, enumeration, completions};
   }
   void CompactTreeStorage() {
@@ -634,20 +590,15 @@ class TreeBuilder {
     const auto compact_arena = [&]<class T>(std::vector<T>& items, bool exact = false) {
       const auto used = items.size();
       const auto reserved = items.capacity();
-      if (used == reserved || (!exact && used >= reserved - used) || used > bytes_ / sizeof(T)) return;
-      Step(used);
-      auto released = reserved;
+      if (used == reserved || (!exact && used >= reserved - used)) return;
       {
         std::vector<T> compact;
         Grow(compact, used);
         if (compact.capacity() < reserved) {
           compact.assign(std::make_move_iterator(items.begin()), std::make_move_iterator(items.end()));
           items.swap(compact);
-        } else {
-          released = compact.capacity();
         }
       }
-      bytes_ += released * sizeof(T);
     };
     compact_arena(tree_.expressions, true);
     compact_arena(tree_.statements, true);
@@ -660,8 +611,8 @@ class TreeBuilder {
     compact_arena(tree_.arguments);
   }
   ExceptionFunctionDraft FinishFunction() {
-    return {std::move(tree_), budget_.bytes - bytes_, budget_.work - work_,
-            std::move(flow_), {}, {}, released_bytes_};
+    return {std::move(tree_), 0, 0,
+            std::move(flow_), {}, {}, 0};
   }
   // A scoped witness prevents nested emission from leaking a stale PC/owner.
   // It is fixed-size stack state; no indexing or admission decisions change.
@@ -719,9 +670,7 @@ class TreeBuilder {
   }
   mutable TreeFailureEvidence witness_{TreeObligation::kPlacement, {}};
   bool HasYieldCleanup() {
-    const auto check_work = 1 + std::bit_width(evaluation_.for_of ? evaluation_.for_of->yield_returns.size() : 0);
     for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
-      Step(check_work);
       if (NeedsYieldCleanup(graph_, evaluation_, {i})) return true;
     }
     return false;
@@ -730,7 +679,7 @@ class TreeBuilder {
     WitnessScope witness(*this, TreeObligation::kCompletion, {});
     if (!exceptions_) return false;
     auto result = BuildCompletionPlan(graph_, exceptions_->regions, exceptions_->control,
-        evaluation_, {bytes_, work_});
+        evaluation_);
     if (const auto* error = std::get_if<CompletionError>(&result)) {
       if (*error == CompletionError::kWorkLimit) throw Error::kWorkLimit;
       if (*error == CompletionError::kResourceLimit) throw Error::kResourceLimit;
@@ -738,16 +687,12 @@ class TreeBuilder {
     }
     const auto& plan = std::get<CompletionPlan>(result);
     if (plan.finalizers.empty() && plan.yield_returns.empty() && plan.retained_returns.empty()) return false;
-    const auto retained_plan = plan.RetainedReturnBytes();
-    Admit(retained_plan, 1);
     // The checked iterator view is returned by TreeFlow. Enumeration keeps
     // its original view for final verification because the intermediate flow
     // does not return that view.
-    if (iteration_) bytes_ += iteration_->allocated_bytes;
     auto assembly = TreeAssemblyFacts{graph_, control_, evaluation_, exceptions_, logicals_,
         iteration_ ? &*iteration_ : nullptr, nullptr, nullptr};
-    auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_,
-        {bytes_, work_}, TreeControlCheck::kReuseInBuild, nullptr, nullptr, nullptr, &assembly);
+    auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_, TreeControlCheck::kReuseInBuild, nullptr, nullptr, nullptr, &assembly);
     iteration_.reset();
     auto* flow = std::get_if<TreeFlow>(&checked);
     if (!flow) {
@@ -756,23 +701,18 @@ class TreeBuilder {
       if (error == TreeFlowError::kResourceLimit) throw Error::kResourceLimit;
       Fail(Error::kSemantics, error, TreeObligation::kFlow);
     }
-    Step(flow->work); Admit(flow->allocated_bytes, 1);
-    TreeCheckBudget recovery({bytes_, work_});
-    try { RecoverFinalizers(graph_, evaluation_, plan, *flow, tree_, recovery);
+
+    try { RecoverFinalizers(graph_, evaluation_, plan, *flow, tree_);
     } catch (TreeFlowError error) { Fail(Error::kSemantics, error, TreeObligation::kFlow);
     } catch (TreeStructureError error) {
       throw error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
     }
-    Step(recovery.Work()); Admit(recovery.Bytes(), 1);
+
     if (flow->for_of) {
       // The AST edit leaves the graph, protocol plan and original edges in
       // place. Lend the same checked iterator view to inverse verification.
-      const auto retained = flow->for_of->view.allocated_bytes;
-      Require(retained <= flow->allocated_bytes, Error::kControl);
-      const auto released = flow->allocated_bytes - retained;
       iteration_.emplace(std::move(flow->for_of->view));
-      checked = TreeFlowError::kControl;  // Release the old flow before crediting it.
-      bytes_ += released;
+      checked = TreeFlowError::kControl;
     }
     // Completion projection introduces block exits and can move existing loop
     // transfers. Reassign labels from actual syntax ancestry before verification.
@@ -782,15 +722,13 @@ class TreeBuilder {
     if (retained) {
       CheckSemantics(&plan);
       // This certificate is destroyed before the draft is handed off.
-      released_bytes_ -= retained_plan;
     }
     result = CompletionError::kInput;
-    bytes_ += retained_plan;
     return retained;
   }
   void LabelTree() {
     const auto capacity = tree_.labels.capacity();
-    const auto labels = AssignTreeLabels(tree_, {bytes_, work_});
+    const auto labels = AssignTreeLabels(tree_);
     if (const auto* error = std::get_if<TreeStructureError>(&labels)) {
       if (*error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == TreeStructureError::kWorkLimit) throw Error::kWorkLimit;
@@ -798,8 +736,6 @@ class TreeBuilder {
     }
     // The label pass already admitted its traversal. Only growth of the
     // syntax-owned label column outlives it.
-    Admit(tree_.labels.capacity() - capacity, sizeof(StmtId));
-    Step(std::get<TreeStorage>(labels).work);
   }
   void CheckCellLifetimes() {
     WitnessScope witness(*this, TreeObligation::kBindings, {});
@@ -807,7 +743,7 @@ class TreeBuilder {
     const auto& states = *evaluation_.cells->environments;
     std::optional<CellScopeEscape> escape;
     const auto lifetimes = BuildPhasedCellLifetimes(graph_, states, evaluation_.cells->cells,
-        *exceptions_, {bytes_, work_}, evaluation_.for_of ? &*evaluation_.for_of : nullptr,
+        *exceptions_, evaluation_.for_of ? &*evaluation_.for_of : nullptr,
         iteration_ ? &*iteration_ : nullptr, evaluation_.cells->deferred, &escape);
     if (const auto* error = std::get_if<CellLifetimeError>(&lifetimes)) {
       if (*error == CellLifetimeError::kResourceLimit) throw Error::kResourceLimit;
@@ -816,7 +752,6 @@ class TreeBuilder {
         FunctionTreeFailure failure{Error::kBinding};
         failure.method = syntax_.method;
         if (const auto* capture = std::get_if<DeferredCaptureScopeEscape>(&*escape)) {
-          Step(capture->work);
           failure.tree = TreeFailureEvidence{TreeObligation::kDeferredDeclaration,
               At(capture->creation), At(capture->declaration)};
         } else {
@@ -830,50 +765,34 @@ class TreeBuilder {
       Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);
     }
     const auto& scopes = std::get<CellLifetimes>(lifetimes);
-    Admit(scopes.allocated_bytes, 1); Step(scopes.work);
+
     const auto& plan = *evaluation_.cells;
     if (std::any_of(plan.cells.renewals.begin(), plan.cells.renewals.end(), [](const auto& row) {
           return std::holds_alternative<CarriedCellBinding>(row.binding);
         })) {
       auto scheduled = BuildCarriedLifetimes(graph_, states, plan.cells, scopes,
-          *exceptions_, {bytes_, work_}, plan.identities.canonical);
+          *exceptions_, plan.identities.canonical);
       if (const auto* error = std::get_if<CarryPlacementFailure>(&scheduled)) {
         if (error->kind == CarryPlacementError::kResourceLimit) throw Error::kResourceLimit;
         if (error->kind == CarryPlacementError::kWorkLimit) throw Error::kWorkLimit;
         Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);
       }
       carried_.emplace(std::get<CarriedLifetimes>(std::move(scheduled)));
-      Admit(carried_->allocated_bytes, 1); Step(carried_->work);
+
     }
     // This candidate never authorizes hoisting. Tree semantics independently
     // checks allocation origins, declaration placement and actual use scopes.
   }
-  void Step(std::uint64_t count = 1) {
-    MethodTiming::Poll();
-    Require(count <= work_, Error::kWorkLimit); work_ -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= bytes_ / width, Error::kResourceLimit); bytes_ -= count * width;
-  }
-  void AdmitText(const std::u16string& text) {
-    Admit(text.capacity(), sizeof(char16_t)); Admit(1, sizeof(char16_t));
-  }
   template <class T> void Grow(std::vector<T>& values, std::size_t count) {
     if (count <= values.capacity()) return;
-    // Reserve may temporarily retain the old allocation as well as the new.
-    // Conservatively keep that old allocation charged for the rest of this pass.
-    Admit(count, sizeof(T));
     values.reserve(count);
-    Admit(values.capacity() - count, sizeof(T));
   }
   template<class T> void PushSyntax(std::vector<T>& items, std::type_identity_t<T> value) {
-    Require(GrowSyntax(items, 1, bytes_), Error::kResourceLimit);
+    Require(GrowSyntax(items, 1), Error::kResourceLimit);
     items.push_back(std::move(value));
   }
   template<class T, class... Rest> void ReleaseStorage(std::vector<T>& items, Rest&... remaining) {
-    const auto bytes = items.capacity() * sizeof(T);
     std::vector<T>{}.swap(items);
-    bytes_ += bytes;
     (ReleaseStorage(remaining), ...);
   }
   void ReleaseAssemblyStorage() {
@@ -940,7 +859,6 @@ class TreeBuilder {
     const auto synthetic = control_.nodes.size() - original_controls;
     const auto carried_bindings = carried_ ? carried_->loop_cells.size() : 0;
     for (const auto& stage : forest_.throws) {
-      Step();
       const auto property = forest_.initializers[stage.root.value];
       if (!property) {
         const bool composed = InlineLiteralStage(stage);
@@ -983,30 +901,26 @@ class TreeBuilder {
     Grow(name_order_, forest_.bindings.SourceParameterCount());
     Grow(reserved_names_, constants_.name_count);
     Grow(loops_, control_.loops.size());
-    Step(control_.loops.size());
     loops_.resize(control_.loops.size());
     if (exceptions_) {
       Grow(catch_symbols_, graph_.blocks.size()); catch_symbols_.resize(graph_.blocks.size());
       Grow(catch_ranges_, graph_.blocks.size()); catch_ranges_.resize(graph_.blocks.size());
       Grow(throw_ranges_, graph_.ops.size()); throw_ranges_.resize(graph_.ops.size());
-      Step(2 * graph_.blocks.size() + graph_.ops.size());
       for (std::size_t i = 0; i < forest_.catches.size(); ++i) {
-        Step(); const auto block = forest_.catches[i].block.value;
+        const auto block = forest_.catches[i].block.value;
         Require(block < catch_ranges_.size() && !catch_ranges_[block], Error::kControl);
         catch_ranges_[block] = i;
       }
       for (std::size_t i = 0; i < forest_.throws.size(); ++i) {
-        Step(); const auto op = forest_.throws[i].placement.operation.value;
+        const auto op = forest_.throws[i].placement.operation.value;
         Require(op < throw_ranges_.size() && !throw_ranges_[op], Error::kControl);
         throw_ranges_[op] = i;
       }
     }
     if (!forest_.edges.empty()) {
       Grow(edge_ranges_, graph_.edges.size());
-      Step(graph_.edges.size());
       edge_ranges_.resize(graph_.edges.size());
       for (std::size_t i = 0; i < forest_.edges.size(); ++i) {
-        Step();
         const auto* incoming = std::get_if<analysis::EdgeId>(&forest_.edges[i].incoming);
         if (!incoming) {
           Require(!entry_range_, Error::kControl);
@@ -1023,12 +937,11 @@ class TreeBuilder {
     // Includes incoming aliases and textual global references. A generated
     // local must not capture either merely because its preferred name matches.
     for (std::size_t i = 0; i < constants_.name_count; ++i) {
-      Step(); reserved_names_.push_back(NameId{static_cast<std::uint32_t>(i)});
+      reserved_names_.push_back(NameId{static_cast<std::uint32_t>(i)});
     }
     std::sort(reserved_names_.begin(), reserved_names_.end(), [&](NameId a, NameId b) {
       const auto& left = tree_.names[a.value];
       const auto& right = tree_.names[b.value];
-      Step(std::min(left.size(), right.size()) + 1);
       return left < right;
     });
   }
@@ -1036,26 +949,24 @@ class TreeBuilder {
     if (class_input_ && tree_.names[class_input_->name.value] == text)
       return true;
     if (constants_.sendable_class_scope) {
-      Step(std::min(text.size(), constants_.sendable_class_name.size()) + 1);
       if (text == constants_.sendable_class_name) return true;
     }
-    return constants_.name_reservations && constants_.name_reservations->Contains(text, [&](std::uint64_t count) { Step(count); });
+    return constants_.name_reservations && constants_.name_reservations->Contains(text);
   }
   bool UniqueReservedName(NameId candidate) {
     const auto& text = tree_.names[candidate.value];
     if (EnclosingName(text)) return false;
     const auto first = std::lower_bound(reserved_names_.begin(), reserved_names_.end(), text,
-        [&](NameId id, std::u16string_view name) { Step(std::min(tree_.names[id.value].size(), name.size()) + 1); return tree_.names[id.value] < name; });
+        [&](NameId id, std::u16string_view name) { return tree_.names[id.value] < name; });
     if (first == reserved_names_.end() || *first != candidate) return false;
     const auto next = first + 1;
-    Step(text.size());
     return next == reserved_names_.end() || tree_.names[next->value] != text;
   }
   std::optional<NameId> LocalName(const AllocatedCell& cell) {
     const auto key = std::pair{cell.allocation.value, cell.slot.value};
     const auto found = std::lower_bound(syntax_.locals.begin(), syntax_.locals.end(), key,
         [&](const LocalNameSyntax& name, auto target) {
-          Step(); return std::pair{name.allocation.value, name.slot.value} < target;
+          return std::pair{name.allocation.value, name.slot.value} < target;
         });
     if (found == syntax_.locals.end() || found->allocation != cell.allocation || found->slot.value != cell.slot.value)
       return {};
@@ -1064,11 +975,9 @@ class TreeBuilder {
     const auto& text = tree_.names[found->name.value];
     const auto parameter = std::lower_bound(name_order_.begin(), name_order_.end(), text,
         [&](NameId id, std::u16string_view name) {
-          Step(std::min(tree_.names[id.value].size(), name.size()) + 1);
           return tree_.names[id.value] < name;
         });
     if (parameter != name_order_.end()) {
-      Step(std::min(tree_.names[parameter->value].size(), text.size()) + 1);
       if (tree_.names[parameter->value] == text) return {};
     }
     return UniqueReservedName(found->name) ? std::optional{found->name} : std::nullopt;
@@ -1078,12 +987,10 @@ class TreeBuilder {
     const auto found = std::lower_bound(reserved_names_.begin(), reserved_names_.end(), text,
         [&](NameId id, std::u16string_view candidate) {
           const auto& name = tree_.names[id.value];
-          Step(std::min(name.size(), candidate.size()) + 1);
           return name < candidate;
         });
     if (found == reserved_names_.end()) return false;
     const auto& name = tree_.names[found->value];
-    Step(std::min(name.size(), text.size()) + 1);
     return name == text;
   }
   std::u16string CandidateName(std::u16string_view prefix, std::size_t index) {
@@ -1092,11 +999,8 @@ class TreeBuilder {
     const auto converted = std::to_chars(digits.data(), digits.data() + digits.size(), index);
     Require(converted.ec == std::errc{}, Error::kName);
     const std::string_view suffix{digits.data(), static_cast<std::size_t>(converted.ptr - digits.data())};
-    Step(prefix.size() + suffix.size());
     std::u16string text;
-    Admit(prefix.size() + suffix.size() + 1, sizeof(char16_t));
     text.reserve(prefix.size() + suffix.size());
-    Admit(text.capacity() - prefix.size() - suffix.size(), sizeof(char16_t));
     text.append(prefix);
     for (const auto ch : suffix) text.push_back(static_cast<char16_t>(ch));
     return text;
@@ -1108,7 +1012,6 @@ class TreeBuilder {
     // counter across the function, so retries total at most reserved names +
     // generated symbols, not a fresh linear search for every declaration.
     while (ReservedName(text)) {
-      Step();
       Require(next_binding_name_ != std::numeric_limits<std::size_t>::max(), Error::kResourceLimit);
       text = CandidateName(u"binding", next_binding_name_++);
     }
@@ -1118,24 +1021,21 @@ class TreeBuilder {
   }
   bool CanNameSelf(NameId candidate) {
     const auto& name = tree_.names[candidate.value];
-    Step(name.size());
     if (!AllowsNamedSelf(tree_.callable) ||
         !IsSourceIdentifier(std::u16string_view{name})) return false;
     const auto conflicts = [&](NameId other) {
       Require(other.value < tree_.names.size(), Error::kName);
       const auto& text = tree_.names[other.value];
-      Step(std::min(name.size(), text.size()) + 1);
       return name == text;
     };
     for (const auto& parameter : syntax_.parameters) {
-      Step(); if (parameter.name && conflicts(*parameter.name)) return false;
+      if (parameter.name && conflicts(*parameter.name)) return false;
     }
-    for (const auto& capture : syntax_.captures) { Step(); if (conflicts(capture.name)) return false; }
-    for (const auto& module : syntax_.modules) { Step(); if (conflicts(module.name)) return false; }
+    for (const auto& capture : syntax_.captures) { if (conflicts(capture.name)) return false; }
+    for (const auto& module : syntax_.modules) { if (conflicts(module.name)) return false; }
     // Check once per owner, not once per frame read. A private binding also
     // avoids introducing a source-name environment around descendant functions.
     for (const auto& node : tree_.expressions) {
-      Step();
       if (std::holds_alternative<FunctionExpr>(node.expression)) return false;
       if (std::holds_alternative<RealmObjectExpr>(node.expression)) return false;
       if (std::holds_alternative<SymbolConstructorExpr>(node.expression)) return false;
@@ -1147,9 +1047,8 @@ class TreeBuilder {
   void Bindings() {
     WitnessScope witness(*this, TreeObligation::kBindings, {});
     for (std::size_t i = 0; i < syntax_.locals.size(); ++i) {
-      Step(); const auto& hint = syntax_.locals[i];
+      const auto& hint = syntax_.locals[i];
       Require(hint.allocation.value < graph_.ops.size() && hint.name.value < constants_.name_count, Error::kName);
-      Step(tree_.names[hint.name.value].size());
       const auto* allocation = std::get_if<analysis::ValueEnvironmentPush>(&graph_.ops[hint.allocation.value].operation);
       Require(allocation && allocation->scope && hint.slot.value < allocation->slots &&
           IsSourceIdentifier(std::u16string_view{tree_.names[hint.name.value]}), Error::kName);
@@ -1189,7 +1088,6 @@ class TreeBuilder {
       tree_.scopes[kParameterScope.value].parent = self_scope;
     }
     for (std::size_t i = 0; i < forest_.bindings.SourceParameterCount(); ++i) {
-      Step();
       const ParameterSyntax rest{{}, NameEvidence::kSynthesized, true};
       const auto& input = syntax_.parameter_form == ParameterForm::kInvocationRest ? rest : syntax_.parameters[i];
       NameId name;
@@ -1197,7 +1095,6 @@ class TreeBuilder {
       if (input.name) {
         Require(input.name->value < constants_.name_count, Error::kName);
         const auto& text = tree_.names[input.name->value];
-        Step(text.size());
         Require(input.evidence != NameEvidence::kSynthesized && IsSourceIdentifier(std::u16string_view{text}), Error::kName);
         if (EnclosingName(text)) {
           name = SyntheticName(u"arg", i); evidence = NameEvidence::kSynthesized;
@@ -1215,7 +1112,6 @@ class TreeBuilder {
     const auto less = [&](NameId left, NameId right) {
       const auto& a = tree_.names[left.value];
       const auto& b = tree_.names[right.value];
-      Step(std::min(a.size(), b.size()) + 1);
       return a < b;
     };
     std::sort(name_order_.begin(), name_order_.end(), less);
@@ -1230,7 +1126,6 @@ class TreeBuilder {
     };
     std::size_t next_capture = 0;
     for (std::size_t i = forest_.bindings.SourceParameterCount(); i < forest_.bindings.symbols.size(); ++i) {
-      Step();
       const auto& binding = forest_.bindings.symbols[i];
       if (const auto* caught = std::get_if<CatchParameterBinding>(&binding)) {
         Require(exceptions_ && caught->block.value < catch_symbols_.size() &&
@@ -1259,7 +1154,6 @@ class TreeBuilder {
             const auto found = std::lower_bound(
                 requirements.begin(), requirements.end(), key,
                 [&](const auto& r, auto k) {
-                  Step();
                   return std::tuple{r.owner.family, r.owner.member,
                                     r.incoming.depth.value,
                                     r.incoming.slot.value} < k;
@@ -1341,7 +1235,6 @@ class TreeBuilder {
     }
     Require(next_capture == syntax_.captures.size(), Error::kBinding);
     for (const auto& alias : syntax_.modules) {
-      Step();
       Require(tree_.module_scope && alias.name.value < constants_.name_count, Error::kBinding);
       DeclarationKind declaration;
       switch (alias.access) {
@@ -1356,10 +1249,9 @@ class TreeBuilder {
       tree_.modules.push_back({symbol, alias.target, alias.access, alias.local});
     }
     if (constants_.sendable_class_scope) {
-      TreeCheckBudget q({bytes_, work_});
-      constants_.sendable_class_scope->DeclareSendable(tree_, constants_.sendable_class_name, q);
+      constants_.sendable_class_scope->DeclareSendable(tree_, constants_.sendable_class_name);
       tree_.class_scope = constants_.sendable_class_scope;
-      Admit(q.Bytes(), 1); Step(q.Work());
+
     }
     if (syntax_.signature_uses_self && !forest_.bindings.self) {
       // The residual forest has already assigned the module/class symbol IDs.
@@ -1373,7 +1265,6 @@ class TreeBuilder {
     // operation, so this never chooses one arm's source location for both.
     std::optional<ControlId> cursor = control_.entry;
     while (cursor) {
-      Step();
       const auto& node = control_.nodes[cursor->value];
       if (exceptions_ && std::holds_alternative<std::monostate>(node.synthetic)) {
         const auto& unit = exceptions_->control.units[cursor->value];
@@ -1394,7 +1285,6 @@ class TreeBuilder {
       Require(std::holds_alternative<std::monostate>(node.synthetic), Error::kOrigin);
       const auto& range = graph_.blocks[SourceBlock(node).value];
       for (std::uint32_t i = 0; i < range.op_count; ++i) {
-        Step();
         const auto& op = graph_.ops[range.first_op.value + i];
         if (op.life != analysis::ValueLife::kLive ||
             evaluation_.operations[range.first_op.value + i].kind == EvaluationKind::kElidedPure || evaluation_.operations[range.first_op.value + i].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[range.first_op.value + i].kind == EvaluationKind::kCellUpdate ||
@@ -1408,7 +1298,6 @@ class TreeBuilder {
     throw Error::kOrigin;
   }
   StmtId Statement(TreeStatement statement, TreeOriginId origin) {
-    Step();
     const StmtId id{static_cast<std::uint32_t>(tree_.statements.size())};
     PushSyntax(tree_.statements, {std::move(statement), origin});
     return id;
@@ -1447,7 +1336,6 @@ class TreeBuilder {
         forest_.edges[*edge_ranges_[edge.value]].count != 0;
   }
   void EmitEdge(analysis::EdgeId edge, std::size_t draft, bool on_exhaustion = false) {
-    Step();
     if (iteration_ && !on_exhaustion &&
         iteration_->exit_copies.Placement(edge) == ForOfCopyPlacement::kOnExhaustion) return;
     if (edge_ranges_.empty() || !edge_ranges_[edge.value]) return;
@@ -1456,7 +1344,6 @@ class TreeBuilder {
   void EmitCopies(std::size_t range_id, std::size_t draft) {
     const auto& range = forest_.edges[range_id];
     for (std::uint32_t i = 0; i < range.count; ++i) {
-      Step();
       const auto expression = forest_.edge_assignments[range.first + i];
       Append(draft, Statement(ExpressionStmt{expression}, tree_.expressions[expression.value].origin));
     }
@@ -1510,7 +1397,6 @@ class TreeBuilder {
       std::uint32_t first = 0, std::optional<std::uint32_t> stop = {}) {
     const auto& block = graph_.blocks[SourceBlock(region).value];
     for (std::uint32_t j = first; j < stop.value_or(block.op_count); ++j) {
-      Step();
       const analysis::OpId id{block.first_op.value + j};
       WitnessScope witness(*this, TreeObligation::kExpressionOwnership, At(id));
       witness_.actual_owner = TreeLocation{}; witness_.actual_owner->statement = drafts_[draft].statement;
@@ -1646,7 +1532,7 @@ class TreeBuilder {
     if (!stop && !region.arms) {
       std::uint8_t normal = 0;
       for (std::uint8_t e = 0; e < block.edge_count; ++e) {
-        Step(); const analysis::EdgeId edge{block.first_edge.value + e};
+        const analysis::EdgeId edge{block.first_edge.value + e};
         if (exceptions_ && graph_.edges[edge.value].kind == analysis::FlowEdgeKind::kException) continue;
         Require(++normal == 1, Error::kControl);
         EmitEdge(edge, draft);
@@ -1677,7 +1563,7 @@ class TreeBuilder {
   void EmitDecisionBlock(const ControlNode& linear, std::size_t draft, analysis::OpId root) {
     const auto& path = DecisionBlock(linear);
     for (std::uint32_t i = 0; i < path.op_count; ++i) {
-      Step(); const analysis::OpId id{path.first_op.value + i};
+      const analysis::OpId id{path.first_op.value + i};
       WitnessScope witness(*this, TreeObligation::kExpressionOwnership, At(id));
       witness_.decision_entry = At(root);
       witness_.placement = evaluation_.operations[id.value].kind;
@@ -1699,7 +1585,7 @@ class TreeBuilder {
         if (throw_ranges_[id.value] && (embedded_stage_entries_.empty() || !embedded_stage_entries_[id.value])) {
           const auto& range = forest_.throws[*throw_ranges_[id.value]];
           for (std::uint32_t j = 0; j < range.count; ++j) {
-            Step(); PushSyntax(decision_roots_, forest_.throw_assignments[range.first + j]);
+            PushSyntax(decision_roots_, forest_.throw_assignments[range.first + j]);
           }
         }
         if (std::holds_alternative<analysis::ValueBranch>(op.operation)) {
@@ -1780,19 +1666,19 @@ class TreeBuilder {
       Grow(selected, size); selected.resize(size);
       Grow(expanded, size); expanded.resize(size);
       Grow(pending, size);
-      const auto admit = [&](ExprId id) { Step(); Require(id.value < size, Error::kOwnership);
+      const auto admit = [&](ExprId id) { Require(id.value < size, Error::kOwnership);
         if (selected[id.value] == Selection::kOutside) {
           selected[id.value] = Selection::kSelected;
           pending.push_back(id);
         } };
       for (const auto& region : logicals_) {
-        Step(); if (const auto expression = forest_.operations[region.branch.value]; expression && !expanded[expression->value]) {
+        if (const auto expression = forest_.operations[region.branch.value]; expression && !expanded[expression->value]) {
           expanded[expression->value] = 1;
           VisitExpressionChildren(tree_, tree_.expressions[expression->value].expression, admit);
         }
       }
       for (std::size_t i = 0; i < pending.size(); ++i) {
-        Step(); const auto expression = pending[i]; if (expanded[expression.value]) continue;
+        const auto expression = pending[i]; if (expanded[expression.value]) continue;
         expanded[expression.value] = 1;
         VisitExpressionChildren(tree_, tree_.expressions[expression.value].expression, admit);
       }
@@ -1806,14 +1692,12 @@ class TreeBuilder {
       Grow(composed, size); composed.resize(size);
       Grow(pending, size);
       const auto admit = [&](ExprId id) {
-        Step();
         Require(id.value < size, Error::kOwnership);
         if (composed[id.value]) return;
         composed[id.value] = 1;
         pending.push_back(id);
       };
       for (const auto& stage : forest_.throws) {
-        Step(1 + std::bit_width(evaluation_.phase_compositions.size()));
         if (stage.placement.operation == stage.root ||
             !std::binary_search(evaluation_.phase_compositions.begin(), evaluation_.phase_compositions.end(), stage.root))
           continue;
@@ -1833,13 +1717,13 @@ class TreeBuilder {
       Grow(field_operands, size); field_operands.resize(size);
       Grow(pending, size);
       const auto admit = [&](ExprId id) {
-        Step(); Require(id.value < size, Error::kOwnership);
+        Require(id.value < size, Error::kOwnership);
         if (field_operands[id.value]) return;
         field_operands[id.value] = 1;
         pending.push_back(id);
       };
       for (const auto property : forest_.initializers) {
-        Step(); if (!property) continue;
+        if (!property) continue;
         const auto& field = tree_.properties[property->value];
         if (field.computed_key) admit(*field.computed_key);
         admit(field.value);
@@ -1852,7 +1736,6 @@ class TreeBuilder {
     std::vector<const PhaseSelectionOperand*> selection_stages;
     std::size_t trailing_nodes = 0;
     for (const auto& selected : evaluation_.phase_selections) {
-      Step();
       if (!selected.StagedCall()) continue;
       if (selection_stages.empty()) {
         Grow(selection_stages, graph_.ops.size()); selection_stages.resize(graph_.ops.size());
@@ -1880,14 +1763,14 @@ class TreeBuilder {
     Require(added <= std::numeric_limits<std::uint32_t>::max() - size, Error::kResourceLimit);
     // Keep the concrete staged operands address-stable while appending
     // their assignments and sequence links below.
-    Require(GrowSyntax(tree_.expressions, added, bytes_), Error::kResourceLimit);
+    Require(GrowSyntax(tree_.expressions, added), Error::kResourceLimit);
     std::vector<ExprId> field_prefixes;
     std::vector<std::size_t> field_tails;
     if (field_snapshots_) Grow(field_prefixes, field_prefixes_);
     // The forest publishes only writes that require syntax. The exception
     // proof independently retains native-consumed and result-saved coverage.
     for (std::size_t index = 0; index < forest_.throws.size(); ++index) {
-      Step(); const auto& range = forest_.throws[index];
+      const auto& range = forest_.throws[index];
       const auto entry = range.placement.operation;
       const auto operation = range.root;
       const auto root = forest_.operations[operation.value];
@@ -1908,7 +1791,7 @@ class TreeBuilder {
           operand = &tree_.arguments[call->arguments.first + (tail->input->value - first)];
         } else {
           VisitExpressionChildren(tree_, syntax, [&](ExprId& child) {
-            Step(); operand = &child;
+            operand = &child;
           });
         }
         Require(operand && *operand == condition, Error::kOwnership);
@@ -1917,11 +1800,9 @@ class TreeBuilder {
         const TreeOriginId origin{graph_.ops[operation.value].origin.value};
         auto result = AddExpression(SymbolExpr{*symbol}, origin);
         for (auto i = range.count; i != 0; --i) {
-          Step();
           result = AddExpression(SequenceExpr{forest_.throw_assignments[range.first + i - 1], result}, origin);
         }
         for (auto i = tail->trailing.size(); i != 0; --i) {
-          Step();
           const auto id = tail->trailing[i - 1];
           Require(forest_.operations[id.value].has_value(), Error::kOwnership);
           const auto root = RootExpression(id, *forest_.operations[id.value]);
@@ -1968,7 +1849,7 @@ class TreeBuilder {
       auto expression = field_entry ? *field_entry : base.value_or(*root);
       const ExprId last{static_cast<std::uint32_t>(tree_.expressions.size())};
       for (auto i = range.count; i != 0; --i) {
-        Step(); const ExprId next{static_cast<std::uint32_t>(tree_.expressions.size())};
+        const ExprId next{static_cast<std::uint32_t>(tree_.expressions.size())};
         PushSyntax(tree_.expressions, {SequenceExpr{forest_.throw_assignments[range.first + i - 1], expression},
             TreeOriginId{graph_.ops[operation.value].origin.value}}); expression = next;
       }
@@ -1989,14 +1870,13 @@ class TreeBuilder {
       embedded_stage_entries_[entry.value] = 1;
     }
     for (std::size_t i = 0; i < replacements.size(); ++i) {
-      Step(); VisitExpressionChildren(tree_, tree_.expressions[i].expression, [&](ExprId& child) {
-        Step(); if (child.value < size && replacements[child.value]) child = *replacements[child.value];
+      VisitExpressionChildren(tree_, tree_.expressions[i].expression, [&](ExprId& child) {
+        if (child.value < size && replacements[child.value]) child = *replacements[child.value];
       });
     }
     // A comma before the member would turn the callee Reference into a
     // value. The base starts the same evaluation and preserves the receiver.
     for (const auto& stage : member_stages) {
-      Step();
       auto& member = std::get<MemberExpr>(tree_.expressions[stage.member.value].expression);
       std::get<SequenceExpr>(tree_.expressions[stage.last.value].expression).right = member.base;
       member.base = stage.first;
@@ -2014,7 +1894,7 @@ class TreeBuilder {
     if (!prefixes.empty()) {
       Grow(contains, tree_.expressions.size()); contains.resize(tree_.expressions.size());
     }
-    for (const auto prefix : prefixes) { Step(); contains[prefix.value] = Save::kPresent; }
+    for (const auto prefix : prefixes) { contains[prefix.value] = Save::kPresent; }
     std::vector<ExprId> work;
     const auto has_save = [&](ExprId root) {
       auto push = [&](ExprId id) {
@@ -2023,12 +1903,12 @@ class TreeBuilder {
       };
       push(root);
       while (!work.empty()) {
-        Step(); const auto expression = work.back();
+        const auto expression = work.back();
         auto& state = contains[expression.value];
         if (state == Save::kUnseen) {
           state = Save::kVisiting;
           VisitExpressionChildren(tree_, tree_.expressions[expression.value].expression, [&](ExprId child) {
-            Step(); Require(contains[child.value] != Save::kVisiting, Error::kOwnership);
+            Require(contains[child.value] != Save::kVisiting, Error::kOwnership);
             if (contains[child.value] == Save::kUnseen) push(child);
           });
           continue;
@@ -2036,7 +1916,7 @@ class TreeBuilder {
         if (state == Save::kVisiting) {
           state = Save::kAbsent;
           VisitExpressionChildren(tree_, tree_.expressions[expression.value].expression, [&](ExprId child) {
-            Step(); if (contains[child.value] == Save::kPresent) state = Save::kPresent;
+            if (contains[child.value] == Save::kPresent) state = Save::kPresent;
           });
         }
         work.pop_back();
@@ -2048,7 +1928,6 @@ class TreeBuilder {
     const auto selected_tails = tails.size();
     std::size_t next_selected = 0;
     for (std::size_t i = 0; i < stages; ++i) {
-      Step();
       if (next_selected < selected_tails && tails[next_selected] == i) {
         ++next_selected;
         continue;
@@ -2068,7 +1947,7 @@ class TreeBuilder {
       if (!prefixes.empty() && has_save(tree_.properties[property->value].value)) tails.push_back(i);
     }
     for (const auto index : tails) {
-      Step(); const auto& range = forest_.throws[index];
+      const auto& range = forest_.throws[index];
       const auto operation = range.root;
       const auto origin = TreeOriginId{graph_.ops[operation.value].origin.value};
       const auto property = *forest_.initializers[operation.value];
@@ -2079,7 +1958,6 @@ class TreeBuilder {
           NameEvidence::kSynthesized, TemporaryReason::kFieldSnapshot});
       auto result = AddExpression(SymbolExpr{symbol}, origin);
       for (auto i = range.count; i != 0; --i) {
-        Step();
         result = AddExpression(SequenceExpr{forest_.throw_assignments[range.first + i - 1], result}, origin);
       }
       const auto saved = AddExpression(AssignmentExpr{SymbolTarget{symbol}, field.value}, origin);
@@ -2090,7 +1968,7 @@ class TreeBuilder {
   void EmitAssignments(const std::vector<ExprId>& roots, std::uint32_t first,
                        std::uint32_t count, std::size_t draft) {
     for (std::uint32_t i = 0; i < count; ++i) {
-      Step(); const auto expression = roots[first + i];
+      const auto expression = roots[first + i];
       Append(draft, Statement(ExpressionStmt{expression}, tree_.expressions[expression.value].origin));
     }
   }
@@ -2170,18 +2048,16 @@ class TreeBuilder {
   }
   void OrientBranches() {
     WitnessScope witness(*this, TreeObligation::kDecisionPrefix, {});
-    Grow(branch_polarity_, graph_.ops.size()); branch_polarity_.resize(graph_.ops.size()); Step(graph_.ops.size());
+    Grow(branch_polarity_, graph_.ops.size()); branch_polarity_.resize(graph_.ops.size());
     std::vector<std::uint8_t> copied;
-    Grow(copied, graph_.edges.size()); copied.resize(graph_.edges.size()); Step(graph_.edges.size());
+    Grow(copied, graph_.edges.size()); copied.resize(graph_.edges.size());
     if (evaluation_.phis) for (const auto& bundle : evaluation_.phis->bundles) {
-      Step();
       if (const auto* edge = std::get_if<analysis::EdgeId>(&bundle.incoming)) {
         RequireDecision(edge->value < copied.size(), DecisionPrefixError::kCopyIndex);
         if (!bundle.schedule.steps.empty()) copied[edge->value] = 1;
       }
     }
     for (const auto& node : control_.nodes) {
-      Step();
       if(control_.switches && std::holds_alternative<std::monostate>(node.synthetic) && node.block.value<control_.switches->blocks.size()) {
         const auto owner=control_.switches->blocks[node.block.value];
         if(owner && !owner->clause)continue;
@@ -2204,16 +2080,16 @@ class TreeBuilder {
       }
     }
     for (const auto& region : logicals_) {
-      Step(); if (!region.HasSharedInputs()) continue;
+      if (!region.HasSharedInputs()) continue;
       // The selection owns the scalar predicates even when ordinary control
       // represents them as nested arms ending at the common join.
       for (const auto& condition : region.conditions) {
-        Step(); branch_polarity_[condition.branch.value] = condition.shared_on_taken
+        branch_polarity_[condition.branch.value] = condition.shared_on_taken
             ? BranchPolarity::kTaken : BranchPolarity::kFallthrough;
       }
     }
     if(control_.switches)for(const auto& clause:control_.switches->clauses)if(clause.test) {
-      Step();const auto& test=*clause.test;
+      const auto& test=*clause.test;
       branch_polarity_[test.branch.value]=test.match==graph_.blocks[test.block.value].first_edge?BranchPolarity::kTaken:BranchPolarity::kFallthrough;
     }
     ReleaseStorage(copied);
@@ -2242,7 +2118,7 @@ class TreeBuilder {
         if (writes(iteration_steps) || writes(enumeration_steps)) return true;
       }
       if (!part->decision) return false;
-      Step(); auto next = part->decision->evaluate;
+      auto next = part->decision->evaluate;
       const auto predicate = part->decision->predicate.value_or(next);
       if (part->decision->declaration) return true;
       if (exceptions_ && part->decision->prefix == DecisionPrefix::kLinear && !has_array_pattern) {
@@ -2261,7 +2137,6 @@ class TreeBuilder {
             // publish any one of those private operations.
             const auto& block = DecisionBlock(node);
             for (std::uint32_t i = 0; i < block.op_count; ++i) {
-              Step();
               const auto operation = block.first_op.value + i;
               const auto expression = forest_.operations[operation];
               if (evaluation_.operations[operation].kind == EvaluationKind::kRoot && expression &&
@@ -2281,7 +2156,7 @@ class TreeBuilder {
         if (selected && evaluation_.operations[selected->branch.value].kind == EvaluationKind::kRoot)
           return true;
         for (std::uint32_t i = 0; i < block.op_count; ++i) {
-          Step(); const auto id = block.first_op.value + i;
+          const auto id = block.first_op.value + i;
           if (graph_.ops[id].life == analysis::ValueLife::kLive &&
               (evaluation_.operations[id].kind == EvaluationKind::kRoot ||
                evaluation_.operations[id].kind == EvaluationKind::kEnvironment) &&
@@ -2319,7 +2194,6 @@ class TreeBuilder {
     auto branch = op;
     bool selected_taken = root.arms->taken.has_value();
     for (;;) {
-      Step();
       WitnessScope predicate_witness(*this, TreeObligation::kDecisionPrefix, At(branch));
       const auto& block = DecisionBlock(*part);
       const TreeOriginId here{graph_.ops[branch.value].origin.value};
@@ -2345,7 +2219,6 @@ class TreeBuilder {
       auto next = part->decision->evaluate;
       const auto predicate = part->decision->predicate.value_or(next);
       while (next != predicate) {
-        Step();
         const auto& linear = control_.nodes[next.value];
         if (DecisionStatementRegion(control_, next, part->decision->prefix, exceptions_,
             [&](const ControlNode& node) { return DecisionSelection(node); })) {
@@ -2386,7 +2259,7 @@ class TreeBuilder {
     if (!edge_ranges_.empty() && edge_ranges_[edge.value]) {
       const auto& range = forest_.edges[*edge_ranges_[edge.value]];
       for (std::size_t i = range.count; i; --i) {
-        Step(); const ExprId next{static_cast<std::uint32_t>(tree_.expressions.size())};
+        const ExprId next{static_cast<std::uint32_t>(tree_.expressions.size())};
         PushSyntax(tree_.expressions, {SequenceExpr{forest_.edge_assignments[range.first + i - 1], expression}, origin});
         expression = next;
       }
@@ -2409,7 +2282,7 @@ class TreeBuilder {
     const auto* part = &node;
     bool selected_taken = node.arms->taken.has_value();
     while (true) {
-      Step(); WitnessScope predicate_witness(*this, TreeObligation::kDecisionPrefix, At(*part));
+      WitnessScope predicate_witness(*this, TreeObligation::kDecisionPrefix, At(*part));
       const auto& block = DecisionBlock(*part);
       const auto branch = DecisionPredicate(*part);
       witness_.location = At(branch);
@@ -2425,9 +2298,9 @@ class TreeBuilder {
       }
       auto condition = *forest_.operations[branch.value];
       condition = DecisionEdges(block, condition, selected_taken, TreeOriginId{graph_.ops[branch.value].origin.value});
-      Require(GrowSyntax(tree_.expressions, decision_roots_.size(), bytes_), Error::kResourceLimit);
+      Require(GrowSyntax(tree_.expressions, decision_roots_.size()), Error::kResourceLimit);
       for (auto i = decision_roots_.size(); i != 0; --i) {
-        Step(); const auto prefix = decision_roots_[i - 1];
+        const auto prefix = decision_roots_[i - 1];
         const ExprId combined{static_cast<std::uint32_t>(tree_.expressions.size())};
         PushSyntax(tree_.expressions, {SequenceExpr{prefix, condition}, TreeOriginId{graph_.ops[branch.value].origin.value}});
         condition = combined;
@@ -2438,11 +2311,11 @@ class TreeBuilder {
       auto next = decision.evaluate;
       const auto predicate = decision.predicate.value_or(next);
       while (next != predicate) {
-        Step(); const auto& linear = control_.nodes[next.value];
+        const auto& linear = control_.nodes[next.value];
         const auto& path = DecisionBlock(linear);
         RequireDecisionContinuation(linear);
         for (std::uint8_t e = 0; !DecisionSelection(linear) && e < path.edge_count; ++e) {
-          Step(); const analysis::EdgeId edge{path.first_edge.value + e};
+          const analysis::EdgeId edge{path.first_edge.value + e};
           if (graph_.edges[edge.value].kind != analysis::FlowEdgeKind::kException)
             RequireNoCopies(edge);
         }
@@ -2462,9 +2335,9 @@ class TreeBuilder {
       part = &control_.nodes[predicate.value];
     }
     auto condition = decision_path_.back().condition;
-    Require(GrowSyntax(tree_.expressions, decision_path_.size() - 1, bytes_), Error::kResourceLimit);
+    Require(GrowSyntax(tree_.expressions, decision_path_.size() - 1), Error::kResourceLimit);
     for (std::size_t i = decision_path_.size() - 1; i != 0; --i) {
-      Step(); const auto left = decision_path_[i - 1];
+      const auto left = decision_path_[i - 1];
       const ExprId combined{static_cast<std::uint32_t>(tree_.expressions.size())};
       PushSyntax(tree_.expressions, {LogicalExpr{TreeLogical::kOr, left.condition, condition},
           TreeOriginId{graph_.ops[left.branch.value].origin.value}});
@@ -2503,7 +2376,7 @@ class TreeBuilder {
         Require(!HasCopies(arm.entry), Error::kOwnership);
         auto edge = arm.entry;
         while (at) {
-          Step(); const auto& part = control_.nodes[at->value];
+          const auto& part = control_.nodes[at->value];
           const auto block = SourceBlock(part);
           const auto& row = graph_.blocks[block.value];
           Require(!part.arms && !part.decision && graph_.edges[edge.value].target == block &&
@@ -2520,9 +2393,9 @@ class TreeBuilder {
       const auto& logical = logicals_[*logical_branches_[op.value]];
       if (logical.parent || logical.prefix_parent) { tree_.operations.push_back({op, *expression}); return; }
       const auto schedule = [&](const SelectionRegion& selection) {
-        for (const auto part : selection.condition_blocks) { Step(); EmitBlock(control_.nodes[part.value], draft, true); }
+        for (const auto part : selection.condition_blocks) { EmitBlock(control_.nodes[part.value], draft, true); }
         for (const auto part : selection.prefix_regions) {
-          Step(); const auto branch = DecisionPredicate(control_.nodes[part.value]);
+          const auto branch = DecisionPredicate(control_.nodes[part.value]);
           Require(logical_branches_[branch.value].has_value(), Error::kOwnership);
           const auto& prefix = logicals_[*logical_branches_[branch.value]];
           Require(prefix.prefix_parent == selection.branch &&
@@ -2534,7 +2407,7 @@ class TreeBuilder {
       };
       schedule(logical);
       while (!selection_paths_.empty()) {
-        Step(); const auto path = selection_paths_.back(); selection_paths_.pop_back();
+        const auto path = selection_paths_.back(); selection_paths_.pop_back();
         if (!path.control) { EmitBlock(ControlNode{path.terminal, {}, {}, {}}, draft); continue; }
         const auto& part = control_.nodes[path.control->value];
         EmitBlock(part, draft);
@@ -2603,7 +2476,6 @@ class TreeBuilder {
     std::optional<analysis::EdgeId> default_exit;
     auto at = region.entry;
     while (true) {
-      Step();
       Require(proof.blocks[at.value] &&
                   proof.blocks[at.value]->region == index &&
                   !proof.blocks[at.value]->clause,
@@ -2611,7 +2483,6 @@ class TreeBuilder {
       const auto& source = graph_.blocks[at.value];
       if (at != region.entry)
         for (std::uint32_t o = 0; o < source.op_count; ++o) {
-          Step();
           const auto id = source.first_op.value + o;
           const auto& op = graph_.ops[id];
           Require(
@@ -2646,7 +2517,6 @@ class TreeBuilder {
     bool predicate_cases = false;
     for (std::uint32_t c = region.first_clause;
          c < region.first_clause + region.clause_count; ++c) {
-      Step();
       const auto& clause = proof.clauses[c];
       const auto here =
           clause.test
@@ -2769,12 +2639,10 @@ class TreeBuilder {
     // search avoids rescanning every cell for each environment operation.
     auto cell = std::lower_bound(cells.begin(), cells.end(), allocation,
         [&](const Cell& item, analysis::OpId site) {
-          Step();
           const auto* local = std::get_if<AllocatedCell>(&item.storage);
           return local && local->allocation < site;
         });
     for (; cell != cells.end(); ++cell) {
-      Step();
       const auto* local = std::get_if<AllocatedCell>(&cell->storage);
       if (!local || local->allocation != allocation) break;
       const auto index = static_cast<std::size_t>(cell - cells.begin());
@@ -2786,7 +2654,6 @@ class TreeBuilder {
       const auto& deferred = evaluation_.cells->deferred;
       if (index < deferred.size() && deferred[index]) {
         if (deferred_drafts_.empty()) {
-          Admit(deferred.size(), sizeof(std::optional<std::size_t>));
           deferred_drafts_.resize(deferred.size());
         }
         Require(!deferred_drafts_[index], Error::kBinding);
@@ -2796,7 +2663,6 @@ class TreeBuilder {
       Append(draft, Statement(DeclarationStmt{symbol, {}}, origin));
     }
     if (carried_) for (const auto cell : carried_->SeedCells(allocation)) {
-      Step();
       const auto reset = EmitCarriedSeed(*carry_pending_[cell.value], origin,
           [&](TreeExpression expr, TreeOriginId where) {
             return AddExpression(std::move(expr), where);
@@ -2809,7 +2675,6 @@ class TreeBuilder {
     Grow(carry_pending_, carried_->cells.size());
     carry_pending_.resize(carried_->cells.size());
     for (const auto& slot : carried_->cells) {
-      Step();
       if (!slot) continue;
       const auto symbol = SymbolId{static_cast<std::uint32_t>(tree_.symbols.size())};
       carry_pending_[slot->cell.value] = symbol;
@@ -2821,7 +2686,6 @@ class TreeBuilder {
   void EmitCarriedDeclarations(LoopId loop, std::size_t draft, TreeOriginId origin) {
     if (!carried_) return;
     for (const auto cell : carried_->LoopCells(loop)) {
-      Step();
       const auto current = forest_.bindings.cells[cell.value];
       tree_.symbols[current.value].scope = drafts_[draft].scope;
       const auto initialized = EmitCarriedDeclaration(current, *carry_pending_[cell.value],
@@ -2835,7 +2699,6 @@ class TreeBuilder {
     if (!carried_) return;
     std::size_t reads = 0, writes = 0;
     for (const auto& access : carried_->operations) {
-      Step();
       if (!access) continue;
       reads += access->kind == CarriedAccessKind::kLoad;
       writes += access->kind == CarriedAccessKind::kStore;
@@ -2845,12 +2708,11 @@ class TreeBuilder {
         tree_.expressions.size() <= kMaxId - reads &&
         writes <= (kMaxId - reads - tree_.expressions.size()) / 2, Error::kResourceLimit);
     // The rewrite keeps each source node borrowed through its append.
-    Require(GrowSyntax(tree_.expressions, reads + 2 * writes, bytes_), Error::kResourceLimit);
+    Require(GrowSyntax(tree_.expressions, reads + 2 * writes), Error::kResourceLimit);
     Grow(tree_.properties, tree_.properties.capacity() + writes);
     Grow(tree_.names, tree_.names.capacity() + 1);
     const NameId key{static_cast<std::uint32_t>(tree_.names.size())};
     tree_.names.emplace_back(u"0");
-    AdmitText(tree_.names.back());
     const auto emit = [&](TreeExpression expr, TreeOriginId origin) {
       return AddExpression(std::move(expr), origin);
     };
@@ -2860,7 +2722,7 @@ class TreeBuilder {
       return id;
     };
     for (std::size_t i = 0; i < carried_->operations.size(); ++i) {
-      Step(); const auto& access = carried_->operations[i];
+      const auto& access = carried_->operations[i];
       if (!access) continue;
       const auto cell = access->cell.value;
       const auto symbol = forest_.bindings.cells[cell];
@@ -2948,7 +2810,6 @@ class TreeBuilder {
     }
     const auto outer = target;
     for (auto r = end; r > first;) {
-      Step();
       const auto inner = break_drafts_[--r];
       Append(target, drafts_[inner].statement);
       target = inner;
@@ -2956,7 +2817,6 @@ class TreeBuilder {
     Append(target, *IterationStatement(i));
     EmitEdge(iteration_->loops[i].exhausted, target);
     for (const auto& step : exits.Exhaustion(i)) {
-      Step();
       if (const auto* edge = std::get_if<analysis::EdgeId>(&step)) {
         EmitEdge(*edge, target, true);
       } else {
@@ -2972,7 +2832,6 @@ class TreeBuilder {
     // continuation. A labelled break reaches its program after native close.
     const auto loop = *IterationStatement(i);
     for (auto r = first; r < end; ++r) {
-      Step();
       const auto origin = tree_.statements[loop.value].origin;
       if (r == first || !exits.routes[r - 1].resume)
         Append(target, Statement(BreakStmt{drafts_[outer].statement}, origin));
@@ -3023,7 +2882,6 @@ class TreeBuilder {
         parent_scope = scope;
       }
       for (auto r = end; r > first;) {
-        Step();
         const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
         PushSyntax(tree_.scopes, {ScopeKind::kBlock, parent_scope});
         break_drafts_[--r] = Block(scope, origin);
@@ -3117,7 +2975,6 @@ class TreeBuilder {
     Require(control_.forward_regions != nullptr,Error::kControl);
     if(const auto* wrapper=std::get_if<RegionControl>(&node.synthetic); !exceptions_ && wrapper &&
         control_.forward_regions->regions[wrapper->scope.value].prefix && !forward_prefixes_[node.block.value]) {
-      Step(graph_.blocks[node.block.value].op_count);
       const auto count=ForwardPrefixLength(graph_,node.block);forward_prefixes_[node.block.value]=count;
       EmitBlock(control_.nodes[node.block.value],draft,false,0,count);
     }
@@ -3219,13 +3076,11 @@ class TreeBuilder {
   void Flatten() {
     Grow(tree_.children, links_.size());
     for (const auto& draft : drafts_) {
-      Step();
       auto& block = std::get<BlockStmt>(tree_.statements[draft.statement.value].statement);
       block.first_child = static_cast<std::uint32_t>(tree_.children.size());
       block.child_count = draft.count;
       auto child = draft.first;
       while (child) {
-        Step();
         PushSyntax(tree_.children, links_[*child].statement);
         child = links_[*child].next;
       }
@@ -3233,10 +3088,9 @@ class TreeBuilder {
   }
   void CheckIterationRecovery() {
     if (iteration_check_ == InitialIterationCheck::kAfterDescendantClasses) return;
-    auto verified = CheckInitialIterationRecovery(graph_, evaluation_, tree_, *flow_->original, {bytes_, work_});
+    auto verified = CheckInitialIterationRecovery(graph_, evaluation_, tree_, *flow_->original);
     if (const auto* failure = std::get_if<FunctionTreeFailure>(&verified)) throw *failure;
     // Initial recovery checks its own peak and retains no projection graph.
-    Step(std::get<TreeStorage>(verified).work);
   }
 
   void CheckSemantics(const CompletionPlan* completions = nullptr) {
@@ -3245,13 +3099,10 @@ class TreeBuilder {
     // Verification borrows the completed syntax. Only the flow contributes
     // to the remaining legacy accounting after assembly.
     auto assembly = AssemblyFacts(true, completions);
-    released_bytes_ = budget_.bytes - bytes_;
     TreeSemanticFailure semantic_failure;
     auto checked = exceptions_
-        ? VerifyExceptionTreeSemantics(graph_, *exceptions_, evaluation_, tree_, constants_,
-              {bytes_, work_}, TreeControlCheck::kReuseInBuild, &semantic_failure, &assembly, admitted_environments_)
-        : VerifyTreeSemantics(graph_, control_, evaluation_, tree_, constants_,
-              {bytes_, work_}, &semantic_failure, TreeControlCheck::kReuseInBuild, &assembly, admitted_environments_);
+        ? VerifyExceptionTreeSemantics(graph_, *exceptions_, evaluation_, tree_, constants_, TreeControlCheck::kReuseInBuild, &semantic_failure, &assembly, admitted_environments_)
+        : VerifyTreeSemantics(graph_, control_, evaluation_, tree_, constants_, &semantic_failure, TreeControlCheck::kReuseInBuild, &assembly, admitted_environments_);
     iteration_.reset();
     enumeration_.reset();
     auto* semantics = std::get_if<TreeSemantics>(&checked);
@@ -3261,18 +3112,11 @@ class TreeBuilder {
       if (error == TreeSemanticError::kResourceLimit) throw Error::kResourceLimit;
       witness_.location = semantic_failure.location;
       witness_.census = semantic_failure.census;
-      if (semantic_failure.census) {
-        Admit(semantic_failure.census->allocated_bytes, 1);
-        Step(semantic_failure.census->work);
-      }
       Fail(Error::kSemantics, semantic_failure, TreeObligation::kSemantics);
     }
-    Admit(semantics->allocated_bytes, 1);
-    Step(semantics->work);
     CheckCaptures(semantics->flow);
     // Verification's peak was checked while its scratch was live. The
     // protocol projection and caller now coexist only with the retained flow.
-    bytes_ += semantics->flow.released_bytes;
     flow_ = std::move(semantics->flow);
   }
 
@@ -3285,7 +3129,7 @@ class TreeBuilder {
         graph_.cfg_revision == cells.child_cfg, Error::kCapture);
     Require(syntax_.names.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
     auto bound = BindCaptureAliases(cells, incoming_->parent, syntax_.owner,
-        {static_cast<std::uint32_t>(syntax_.names.size())}, {bytes_, work_},
+        {static_cast<std::uint32_t>(syntax_.names.size())},
         incoming_->class_anchor ? &*incoming_->class_anchor : nullptr);
     const auto* error = std::get_if<CaptureTreeError>(&bound);
     if (error) {
@@ -3294,9 +3138,9 @@ class TreeBuilder {
       Fail(Error::kCapture, std::monostate{}, TreeObligation::kCapture);
     }
     auto aliases = std::get<CaptureAliases>(std::move(bound));
-    Admit(aliases.allocated_bytes, 1); Step(aliases.work);
+
     Grow(syntax_.names, syntax_.names.size() + aliases.names.size());
-    for (auto& name : aliases.names) { Step(); syntax_.names.push_back(std::move(name)); }
+    for (auto& name : aliases.names) { syntax_.names.push_back(std::move(name)); }
     syntax_.captures = std::move(aliases.aliases);
     constants_.name_count = syntax_.names.size();
   }
@@ -3305,22 +3149,19 @@ class TreeBuilder {
     if (!incoming_) return;
     if (incoming_->class_inner && !tree_.class_scope) {
       try {
-        TreeCheckBudget q({bytes_,work_});
         incoming_->class_inner->Project(tree_,graph_,
                                        evaluation_.cells ? &evaluation_.cells->cells : nullptr,
-                                       flow,incoming_->class_name,q);
+                                       flow,incoming_->class_name);
         if (tree_.class_inner) {
           tree_.class_scope=incoming_->class_inner;
-          VerifyClassInnerScope(tree_,q);
+          VerifyClassInnerScope(tree_);
           TreeSemanticFailure detail;
           // Class capture projection changes the tree. Build() has already
           // checked the original control for this graph.
           auto assembly = AssemblyFacts();
           auto checked = exceptions_
-              ? VerifyExceptionTreeSemantics(graph_, *exceptions_, evaluation_, tree_, constants_,
-                    q.Remaining(), TreeControlCheck::kReuseInBuild, &detail, &assembly, admitted_environments_)
-              : VerifyTreeSemantics(graph_, control_, evaluation_, tree_, constants_,
-                    q.Remaining(), &detail, TreeControlCheck::kReuseInBuild, &assembly, admitted_environments_);
+              ? VerifyExceptionTreeSemantics(graph_, *exceptions_, evaluation_, tree_, constants_, TreeControlCheck::kReuseInBuild, &detail, &assembly, admitted_environments_)
+              : VerifyTreeSemantics(graph_, control_, evaluation_, tree_, constants_, &detail, TreeControlCheck::kReuseInBuild, &assembly, admitted_environments_);
           if (const auto* error=std::get_if<TreeSemanticError>(&checked)) {
             if (*error==TreeSemanticError::kResourceLimit) throw Error::kResourceLimit;
             if (*error==TreeSemanticError::kWorkLimit) throw Error::kWorkLimit;
@@ -3328,10 +3169,9 @@ class TreeBuilder {
             Fail(Error::kSemantics,detail,TreeObligation::kSemantics);
           }
           auto verified=std::get<TreeSemantics>(std::move(checked));
-          q.Admit(verified.allocated_bytes,1);q.Step(verified.work);
           flow=std::move(verified.flow);
         }
-        Admit(q.Bytes(),1);Step(q.Work());
+
       } catch (TreeStructureError error) {
         if (error==TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
         if (error==TreeStructureError::kWorkLimit) throw Error::kWorkLimit;
@@ -3340,14 +3180,13 @@ class TreeBuilder {
     }
     // Consume the same correspondence just checked for operands and origins.
     // Neither the tree nor evaluation input changes between these consumers.
-    const auto verified = VerifyCaptureTree(incoming_->cells, incoming_->parent, {tree_, flow}, {bytes_, work_},
+    const auto verified = VerifyCaptureTree(incoming_->cells, incoming_->parent, {tree_, flow},
         incoming_->class_anchor ? &*incoming_->class_anchor : nullptr);
     if (const auto* error = std::get_if<CaptureTreeError>(&verified)) {
       if (*error == CaptureTreeError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == CaptureTreeError::kWorkLimit) throw Error::kWorkLimit;
       Fail(Error::kCapture, std::monostate{}, TreeObligation::kCapture);
     }
-    Step(std::get<std::uint64_t>(verified));
   }
 
   const analysis::ValueProgram& graph_;
@@ -3365,10 +3204,7 @@ class TreeBuilder {
   FunctionSyntax syntax_;
   std::size_t initial_names_, initial_texts_, initial_captures_;
   ExpressionConstants constants_;
-  analysis::SemanticBudget budget_;
-  std::size_t bytes_;
-  std::size_t released_bytes_ = 0;
-  std::uint64_t work_;
+
   ExpressionForest forest_;
   FunctionTree tree_;
   std::optional<TreeFlow> flow_;
@@ -3417,11 +3253,11 @@ class TreeBuilder {
 
 std::variant<TreeStorage, FunctionTreeFailure> CheckInitialIterationRecovery(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, const FunctionTree& tree,
-    const OriginalFlow& original, analysis::SemanticBudget budget) {
+    const OriginalFlow& original) {
   const bool for_of = original.iterations.has_value();
   if (!for_of && original.enumerations.empty()) return TreeStorage{};
-  auto checked = for_of ? VerifyInitialForOfRecovery(tree, original, budget)
-                        : VerifyInitialForInRecovery(tree, original, budget);
+  auto checked = for_of ? VerifyInitialForOfRecovery(tree, original)
+                        : VerifyInitialForInRecovery(tree, original);
   if (const auto* storage = std::get_if<TreeStorage>(&checked)) return *storage;
   const auto error = std::get<TreeStructureError>(checked);
   if (error == TreeStructureError::kResourceLimit) return Error::kResourceLimit;
@@ -3440,20 +3276,19 @@ std::variant<TreeStorage, FunctionTreeFailure> CheckInitialIterationRecovery(
 std::variant<ConstructedFunction, FunctionTreeFailure> BuildFunctionTree(
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, FunctionSyntax syntax,
-    ExpressionConstants constants, analysis::SemanticBudget budget,
+    ExpressionConstants constants,
     const IncomingCaptureTree* incoming, RecoveryMode recovery) {
-  return BuildFunctionTree(graph, control, evaluation, std::move(syntax), constants,
-      budget, incoming, recovery, nullptr);
+  return BuildFunctionTree(graph, control, evaluation, std::move(syntax), constants, incoming, recovery, nullptr);
 }
 std::variant<ConstructedFunction, FunctionTreeFailure> BuildFunctionTree(
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, FunctionSyntax syntax,
-    ExpressionConstants constants, analysis::SemanticBudget budget,
+    ExpressionConstants constants,
     const IncomingCaptureTree* incoming, RecoveryMode recovery,
     const analysis::ValueEnvironments* admitted_environments) {
   const MethodPerformanceScope performance(MethodPhase::kTree);
   try {
-    auto draft = TreeBuilder(graph, control, evaluation, std::move(syntax), constants, budget, incoming,
+    auto draft = TreeBuilder(graph, control, evaluation, std::move(syntax), constants, incoming,
                        nullptr, recovery, TreeBuildPurpose::kFunction, nullptr, admitted_environments).Build();
     return ConstructedFunction{std::move(draft.tree), draft.allocated_bytes, draft.work,
                                std::move(draft.flow), draft.released_bytes};
@@ -3468,12 +3303,11 @@ BuildClassInitializerTreeDraft(const analysis::ValueProgram& graph,
                                const EvaluationPlan& evaluation,
                                FunctionSyntax syntax,
                                ExpressionConstants constants,
-                               const ClassInitializerTreeInput& input,
-                               analysis::SemanticBudget budget) {
+                               const ClassInitializerTreeInput& input) {
   try {
-    const auto initial = budget;
+
     auto verified = VerifyClassSelfScope(input.original, input.initialization,
-                                         input.scope, budget);
+                                         input.scope);
     if (const auto* failure =
             std::get_if<ClassSelfInitializationFailure>(&verified)) {
       if (failure->kind == ClassSelfInitializationError::kResourceLimit)
@@ -3482,11 +3316,6 @@ BuildClassInitializerTreeDraft(const analysis::ValueProgram& graph,
         return Error::kWorkLimit;
       return Error::kCapture;
     }
-    const auto cost = std::get<ClassSelfInitializationCost>(verified);
-    if (cost.bytes > budget.bytes) return Error::kResourceLimit;
-    if (cost.work > budget.work) return Error::kWorkLimit;
-    budget.bytes -= cost.bytes;
-    budget.work -= cost.work;
     if (input.family >= input.original.families.size()) return Error::kCapture;
     const auto& family = input.original.families[input.family].family;
     if (input.member >= family.members.size() ||
@@ -3502,16 +3331,15 @@ BuildClassInitializerTreeDraft(const analysis::ValueProgram& graph,
       exceptions.emplace(WithResultStages(original, evaluation));
     }
     auto built =
-        TreeBuilder(graph, control, evaluation, std::move(syntax), constants,
-                    budget, nullptr, exceptions ? &*exceptions : nullptr, RecoveryMode::kCompleteOnly,
+        TreeBuilder(graph, control, evaluation, std::move(syntax), constants, nullptr, exceptions ? &*exceptions : nullptr, RecoveryMode::kCompleteOnly,
                     TreeBuildPurpose::kClassInitializerDraft, &input)
             .Build();
     if (!built.class_bindings) return Error::kBinding;
     return ClassInitializerTreeDraft{
         std::move(built.tree), std::move(*built.class_bindings),
         std::move(built.class_expressions),
-        built.allocated_bytes + initial.bytes - budget.bytes,
-        built.work + initial.work - budget.work};
+        0,
+        0};
   } catch (Error e) {
     return e;
   } catch (const FunctionTreeFailure& f) {
@@ -3525,27 +3353,25 @@ BuildClassInitializerTreeDraft(const analysis::ValueProgram& graph,
 std::variant<ExceptionFunctionDraft, FunctionTreeFailure> BuildExceptionFunctionDraft(
     const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
     const EvaluationPlan& evaluation, FunctionSyntax syntax,
-    ExpressionConstants constants, analysis::SemanticBudget budget,
+    ExpressionConstants constants,
     const IncomingCaptureTree* incoming, FunctionSyntax* failed_syntax) {
-  return BuildExceptionFunctionDraft(graph, exceptions, evaluation, std::move(syntax), constants,
-      budget, incoming, failed_syntax, nullptr);
+  return BuildExceptionFunctionDraft(graph, exceptions, evaluation, std::move(syntax), constants, incoming, failed_syntax, nullptr);
 }
 std::variant<ExceptionFunctionDraft, FunctionTreeFailure> BuildExceptionFunctionDraft(
     const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
     const EvaluationPlan& evaluation, FunctionSyntax syntax,
-    ExpressionConstants constants, analysis::SemanticBudget budget,
+    ExpressionConstants constants,
     const IncomingCaptureTree* incoming, FunctionSyntax* failed_syntax,
     const analysis::ValueEnvironments* admitted_environments, InitialIterationCheck iteration_check) {
   const MethodPerformanceScope performance(MethodPhase::kTree);
   const auto staged = WithResultStages(exceptions, evaluation);
   TreeBuilder builder(graph, staged.control.skeleton, evaluation,
-      std::move(syntax), constants, budget, incoming, &staged, RecoveryMode::kCompleteOnly,
+      std::move(syntax), constants, incoming, &staged, RecoveryMode::kCompleteOnly,
       TreeBuildPurpose::kFunction, nullptr, admitted_environments, iteration_check);
   try {
     return builder.Build();
   } catch (Error error) { return error;
   } catch (FunctionTreeFailure failure) {
-    const auto cost = builder.Cost(); failure.allocated_bytes = cost.bytes; failure.work = cost.work;
     if (failed_syntax && (failure.cell_scope_escape ||
         (failure.tree && failure.tree->census && failure.tree->census->kind == TreeCensusError::kOrphanExpression)))
       *failed_syntax = builder.ReleaseFailedSyntax();
@@ -3555,12 +3381,11 @@ std::variant<ExceptionFunctionDraft, FunctionTreeFailure> BuildExceptionFunction
 }
 std::variant<ForInTreeDraft, FunctionTreeFailure> BuildForInTreeDraft(
     const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
-    const EvaluationPlan& evaluation, FunctionSyntax syntax, ExpressionConstants constants,
-    analysis::SemanticBudget budget) {
+    const EvaluationPlan& evaluation, FunctionSyntax syntax, ExpressionConstants constants) {
   if (!evaluation.for_in) return Error::kControl;
   try {
     auto built = TreeBuilder(graph, exceptions.control.skeleton, evaluation,
-        std::move(syntax), constants, budget, nullptr, &exceptions).Build();
+        std::move(syntax), constants, nullptr, &exceptions).Build();
     return ForInTreeDraft{std::move(built.tree), built.allocated_bytes, built.work, std::move(*built.flow)};
   } catch (Error error) { return error;
   } catch (const FunctionTreeFailure& failure) { return failure;
@@ -3569,10 +3394,10 @@ std::variant<ForInTreeDraft, FunctionTreeFailure> BuildForInTreeDraft(
 }
 std::variant<ForOfTreeDraft,FunctionTreeFailure> BuildForOfTreeDraft(
     const analysis::ValueProgram& graph,const ExceptionTreeInput& exceptions,
-    const EvaluationPlan& evaluation,FunctionSyntax syntax,ExpressionConstants constants,analysis::SemanticBudget budget) {
+    const EvaluationPlan& evaluation,FunctionSyntax syntax,ExpressionConstants constants) {
   if(!evaluation.for_of)return Error::kControl;
   try {
-    auto built=TreeBuilder(graph,exceptions.control.skeleton,evaluation,std::move(syntax),constants,budget,nullptr,&exceptions,RecoveryMode::kCompleteOnly,TreeBuildPurpose::kForOfDraft).Build();
+    auto built=TreeBuilder(graph,exceptions.control.skeleton,evaluation,std::move(syntax),constants,nullptr,&exceptions,RecoveryMode::kCompleteOnly,TreeBuildPurpose::kForOfDraft).Build();
     return ForOfTreeDraft{std::move(built.tree),built.allocated_bytes,built.work,std::move(*built.flow)};
   } catch(Error e){return e;}catch(const FunctionTreeFailure& f){return f;}
   catch(const std::bad_alloc&){return Error::kResourceLimit;}catch(const std::length_error&){return Error::kResourceLimit;}

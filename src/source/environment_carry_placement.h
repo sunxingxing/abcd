@@ -84,16 +84,14 @@ struct CarryWorkingTransport {
 [[nodiscard]] std::variant<CarryLoopPlacement, CarryPlacementFailure>
 ProveCarryLoopPlacement(const analysis::EnvironmentRenewalEvidence& renewal,
                         analysis::EnvironmentId family,
-                        analysis::ExceptionNodeId header,
-                        analysis::SemanticBudget budget = {});
+                        analysis::ExceptionNodeId header);
 
 // Bind a freshly verified placement to unchanged phased input. This
 // construction-time query retains the exact original SSA/store use. The
 // independent post-tree check below replays the raw certificate.
 [[nodiscard]] std::variant<CarryWorkingTransport, CarryPlacementFailure>
 BindCarryWorkingTransport(const analysis::ValueProgram& graph,
-                         const CarryLoopPlacement& placement,
-                         analysis::SemanticBudget budget = {});
+                         const CarryLoopPlacement& placement);
 // Original allocation/snapshot/restore Commit -> retained working operation
 // and exact Commit block. Caller checks that the raw phase has the needed
 // semantic role. Never interprets a PC or an ID from a different graph.
@@ -104,11 +102,9 @@ CarriedWorkingOperation(const analysis::ValueProgram&, analysis::ExceptionNodeId
 // flow checks its LoopOrigin. Replay raw placement once for all slots.
 [[nodiscard]] std::variant<CarryWorkingTransport, CarryPlacementFailure>
 BindCarryLoopTransport(const FunctionTree& tree, const OriginalFlow& original,
-                       StmtId loop, const CarryLoopPlacement& placement,
-                       analysis::SemanticBudget budget = {});
+                       StmtId loop, const CarryLoopPlacement& placement);
 [[nodiscard]] std::variant<std::uint64_t, CarryPlacementFailure>
 VerifyCarryLoopPlacement(const FunctionTree& tree, const OriginalFlow& original,
-                         StmtId loop, const CarryLoopPlacement& placement,
-                         analysis::SemanticBudget budget = {});
+                         StmtId loop, const CarryLoopPlacement& placement);
 }  // namespace abcd::source
 #endif

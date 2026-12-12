@@ -15,14 +15,6 @@ using namespace abcd::source;
 constexpr std::uint8_t kPush = 0x09, kLoad = 0x60, kStore = 0x3d,
     kPop = 0x69, kFunction = 0x33, kReturnUndefined = 0x65, kSlotOne = 0x10;
 constexpr FunctionOwnerId kParent{0};
-SemanticBudget TreeBudget() {
-  SemanticBudget budget;
-  // Several independent graph/tree verifiers run in each construction. This
-  // bounded fixture allowance is not a production work-limit change.
-  constexpr std::uint64_t kFixtureWork = kDefaultSemanticWork;
-  budget.work = kFixtureWork;
-  return budget;
-}
 struct Fixture {
   explicit Fixture(const std::vector<std::uint8_t>& code, bool capture) {
     const auto body = test::Body(code);
@@ -47,8 +39,8 @@ struct Fixture {
       functions.push_back(std::move(function));
     }
     graph = std::move(values.graph);
-    control = std::get<ControlPlan>(BuildControlPlan(graph, TreeBudget()));
-    evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, TreeBudget(), IncomingCells::kReject, functions));
+    control = std::get<ControlPlan>(BuildControlPlan(graph));
+    evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject, functions));
     constants.resize(graph.ops.size());
     FunctionSyntax syntax{};
     syntax.identity = identity; syntax.method = {200}; syntax.owner = kParent;
@@ -56,12 +48,12 @@ struct Fixture {
     syntax.parameters.resize(frame.parameters);
     syntax.texts = {u"number"};
     tree = std::get<ConstructedFunction>(BuildFunctionTree(graph, control, evaluation,
-        std::move(syntax), {constants, 0, 1, TextId{0}}, TreeBudget())).tree;
-    flow = std::get<TreeFlow>(VerifyTreeFlow(graph, control, evaluation, tree, TreeBudget()));
+        std::move(syntax), {constants, 0, 1, TextId{0}})).tree;
+    flow = std::get<TreeFlow>(VerifyTreeFlow(graph, control, evaluation, tree));
   }
   bool Valid(const FunctionTree& candidate) const {
     return std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation,
-        candidate, {constants, 0, 1, TextId{0}}, TreeBudget()));
+        candidate, {constants, 0, 1, TextId{0}}));
   }
   ValueProgram graph;
   ControlPlan control;
@@ -90,15 +82,15 @@ void Creations(std::uint32_t count) {
     test::Check(fixture.tree.expressions[expression.value].origin.value == fixture.graph.ops[op].origin.value);
   }
   if (count == 0) return;
-  test::Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(fixture.graph, TreeBudget())));
+  test::Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(fixture.graph)));
   test::Check(fixture.evaluation.cells->initialization.closure_writes == ClosureWrites::kLanguage);
   auto plan = fixture.evaluation; plan.functions.clear();
-  test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan, TreeBudget())));
+  test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan)));
   plan = fixture.evaluation;
   auto unknown_writes = std::make_shared<CellEvaluation>(*plan.cells);
   unknown_writes->initialization.closure_writes = ClosureWrites::kUnknown;
   plan.cells = std::move(unknown_writes);
-  test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan, TreeBudget())));
+  test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan)));
   const auto first = *fixture.flow.expressions[fixture.evaluation.functions[0].creation.value];
   auto changed = fixture.tree;
   std::get<FunctionExpr>(changed.expressions[first.value].expression).child = kParent;
@@ -132,7 +124,7 @@ void SharedValue() {
   auto plan = fixture.evaluation;
   plan.operations[operation] = {EvaluationKind::kInline,
       fixture.graph.values[fixture.graph.ops[operation].result->value].first_use, {}};
-  test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan, TreeBudget())));
+  test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan)));
 }
 void CreationScopes() {
   constexpr std::uint8_t kJumpNonzero = 0x51;
@@ -146,7 +138,7 @@ void CreationScopes() {
   test::Check(branches.tree.symbols[first.value].scope != branches.tree.symbols[second.value].scope);
   auto changed = branches.tree;
   changed.closure_captures[0] = second;
-  test::Check(std::get<TreeStructureError>(VerifyTreeStructure(changed, TreeBudget())) == TreeStructureError::kScope);
+  test::Check(std::get<TreeStructureError>(VerifyTreeStructure(changed)) == TreeStructureError::kScope);
   // Branch at PC 14 returns to allocation PC 0. The source cell declaration
   // and creation must both remain inside the loop's per-iteration scope.
   constexpr std::int8_t kBackedgeDelta = -14;

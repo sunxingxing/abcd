@@ -20,9 +20,8 @@ void Link(RecoveryFlow& f,FlowPoint from,FlowPoint to) {
 void IterationReadDemand(unsigned count) {
   enum class Read { kOrdinary, kForIn, kForOf };
   for (const auto protocol : {Read::kOrdinary, Read::kForIn, Read::kForOf}) {
-    TreeCheckBudget indexing({});
     OriginalFlow original;
-    if (protocol == Read::kForOf) original.iterations.Emplace(indexing);
+    if (protocol == Read::kForOf) original.iterations.Emplace();
     RecoveryFlow flow{};
     flow.original = &original;
     flow.terminal = {count};
@@ -55,7 +54,7 @@ void IterationReadDemand(unsigned count) {
       if (i % 2 == 0 && protocol == Read::kForOf)
         original.iterations->inputs.push_back({{}, {i}, expression});
     }
-    IndexOriginalEvaluationDemand(flow, indexing);
+    IndexOriginalEvaluationDemand(flow);
     const auto statements = std::get<FlowStatements>(AnalyzeFlowStatements(flow));
     Check(statements.observations[0].Inert() == (protocol == Read::kOrdinary));
     for (unsigned i = 0; i < count; ++i) {
@@ -100,8 +99,7 @@ int main() {
           case 5:f.original_exceptions.push_back(FlowExcludedResourceFailure{});break;
         }
       }
-      TreeCheckBudget index({});
-      IndexOriginalEvaluationDemand(f,index);
+      IndexOriginalEvaluationDemand(f);
       Check(f.original_evaluation_demand.empty()==(kind==5));
       for(auto value:f.original_evaluation_demand)Check(value);
       const auto demand=std::get<FlowDemand>(AnalyzeFlowDemand(f));
@@ -116,12 +114,9 @@ int main() {
       }
       const auto elisions=std::get<DefinitionElisions>(PlanDefinitionElisions(f,demand));
       Check(elisions.statements.size()==(kind==5?count:0));
-      Check(std::holds_alternative<FlowDemand>(AnalyzeFlowDemand(f,{demand.allocated_bytes,demand.work})));
-      Check(std::get<TreeStructureError>(AnalyzeFlowDemand(f,{demand.allocated_bytes,demand.work-1}))==TreeStructureError::kWorkLimit);
-      Check(std::get<TreeStructureError>(AnalyzeFlowDemand(f,{demand.allocated_bytes-1,demand.work}))==TreeStructureError::kResourceLimit);
-      if(kind==0){if(count==400||count==800)Check(demand.work<3*previous);previous=demand.work;}
+
       f.original_exception_evaluations.clear();
-      TreeCheckBudget cleared({});IndexOriginalEvaluationDemand(f,cleared);
+      IndexOriginalEvaluationDemand(f);
       const auto without_occurrences=std::get<FlowDemand>(AnalyzeFlowDemand(f));
       for(auto value:without_occurrences.retained)Check(!value);
     }

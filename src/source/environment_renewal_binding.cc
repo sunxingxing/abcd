@@ -10,11 +10,10 @@
 #include "environment_carry_placement.h"
 #include "original_flow.h"
 namespace abcd::source {
-void VerifyRenewalInput(const analysis::ValueProgram& graph,
-                        TreeCheckBudget& budget) {
+void VerifyRenewalInput(const analysis::ValueProgram& graph) {
   if (!graph.environment_renewal) return;
   const auto checked = analysis::VerifyEnvironmentRenewalEvidence(
-      *graph.environment_renewal, budget.Remaining());
+      *graph.environment_renewal);
   if (const auto* failure =
           std::get_if<analysis::EnvironmentRenewalFailure>(&checked))
     throw failure->kind == analysis::EnvironmentRenewalError::kResourceLimit
@@ -22,13 +21,10 @@ void VerifyRenewalInput(const analysis::ValueProgram& graph,
     : failure->kind == analysis::EnvironmentRenewalError::kWorkLimit
         ? TreeStructureError::kWorkLimit
         : TreeStructureError::kOwnership;
-  budget.Step(std::get<std::uint64_t>(checked));
 }
-void VerifyRenewalTopologyInput(const analysis::ValueProgram& graph,
-                                TreeCheckBudget& budget) {
+void VerifyRenewalTopologyInput(const analysis::ValueProgram& graph) {
   const auto& owner = graph.environment_renewal;
-  if (!owner || !owner->CarriedTopology()) return VerifyRenewalInput(graph, budget);
-  budget.Step();
+  if (!owner || !owner->CarriedTopology()) return VerifyRenewalInput(graph);
   RequireTree(owner->flow && owner->ssa && !owner->proof.carries.empty() &&
                   !graph.phases.empty() &&
                   graph.input.sites.size() == owner->flow->instructions.size(),
@@ -89,8 +85,7 @@ namespace abcd::source {
 namespace {
 using BindingError = TreeStructureError;
 void VerifyCarriedRenewal(const FunctionTree& tree, const OriginalFlow& original,
-                         const analysis::EnvironmentRenewalEvidence& owner,
-                         TreeCheckBudget& budget) {
+                         const analysis::EnvironmentRenewalEvidence& owner) {
   using namespace analysis;
   constexpr auto kInvalid = BindingError::kOwnership;
   RequireTree(tree.identity == original.identity && tree.method == original.method &&
@@ -108,13 +103,12 @@ void VerifyCarriedRenewal(const FunctionTree& tree, const OriginalFlow& original
   std::vector<const OriginalCarriedSlot*> slots;
   std::vector<std::optional<CellId>> carried;
   std::vector<std::uint8_t> pending;
-  budget.Array(slots, bindings.size());
-  budget.Array(carried, proof.carries.size());
-  budget.Array(pending, tree.symbols.size());
+  slots.resize(bindings.size());
+  carried.resize(proof.carries.size());
+  pending.resize(tree.symbols.size());
   const auto find = [&](const LexicalBinding& storage) -> std::optional<std::size_t> {
     const auto* family = std::get_if<EnvironmentId>(&storage.environment);
     if (!family) return {};
-    budget.Step(1 + std::bit_width(proof.carries.size()));
     const auto searched = Key{*family, storage.slot.value};
     const auto it = std::lower_bound(proof.carries.begin(), proof.carries.end(), searched,
         [&](const EnvironmentCarry& row, Key value) { return key(row) < value; });
@@ -122,7 +116,6 @@ void VerifyCarriedRenewal(const FunctionTree& tree, const OriginalFlow& original
     return static_cast<std::size_t>(it - proof.carries.begin());
   };
   for (const auto& slot : original.carried_slots) {
-    budget.Step();
     RequireTree(slot.cell.value < bindings.size() && !slots[slot.cell.value] &&
         slot.pending.value < pending.size() && !pending[slot.pending.value], kInvalid);
     const auto& binding = bindings[slot.cell.value];
@@ -140,15 +133,13 @@ void VerifyCarriedRenewal(const FunctionTree& tree, const OriginalFlow& original
   std::vector<std::uint8_t> replacements;
   std::vector<std::uint32_t> expected_seeds;
   std::vector<std::optional<EnvironmentId>> initial_families;
-  budget.Array(replacements, proof.allocations.size());
-  budget.Array(expected_seeds, proof.families.size());
-  budget.Array(initial_families, flow.instructions.size());
+  replacements.resize(proof.allocations.size());
+  expected_seeds.resize(proof.families.size());
+  initial_families.resize(flow.instructions.size());
   for (const auto& event : proof.events) {
-    budget.Step();
     replacements[event.new_environment.value] = 1;
   }
   for (const auto& allocation : proof.allocations) {
-    budget.Step();
     const auto environment = allocation.environment;
     if (replacements[environment.value]) continue;
     const auto family = proof.families[environment.value];
@@ -166,11 +157,10 @@ void VerifyCarriedRenewal(const FunctionTree& tree, const OriginalFlow& original
   };
   std::vector<std::uint32_t> actual_seeds;
   std::vector<std::pair<CellId, InputSiteId>> seen;
-  budget.Array(actual_seeds, bindings.size());
-  budget.Array(seen, original.carried_seeds.size());
+  actual_seeds.resize(bindings.size());
+  seen.resize(original.carried_seeds.size());
   std::size_t n = 0;
   for (const auto& seed : original.carried_seeds) {
-    budget.Step();
     RequireTree(seed.cell.value < slots.size() && slots[seed.cell.value], kInvalid);
     const auto& slot = *slots[seed.cell.value];
     const auto site = site_of(seed.allocation.value);
@@ -182,22 +172,20 @@ void VerifyCarriedRenewal(const FunctionTree& tree, const OriginalFlow& original
     seen[n++] = {seed.cell, site};
   }
   std::sort(seen.begin(), seen.end(), [&](const auto& a, const auto& b) {
-    budget.Step(); return a < b;
+    return a < b;
   });
   for (std::size_t i = 1; i < seen.size(); ++i) {
-    budget.Step(); RequireTree(seen[i - 1] < seen[i], kInvalid);
+    RequireTree(seen[i - 1] < seen[i], kInvalid);
   }
   for (std::size_t i = 0; i < carried.size(); ++i) {
-    budget.Step();
     RequireTree(carried[i] && actual_seeds[carried[i]->value] != 0 &&
         actual_seeds[carried[i]->value] == expected_seeds[proof.carries[i].family.value], kInvalid);
   }
   // Rebind each working lexical occurrence against immutable original roles.
   // No restore can masquerade as a write to the closure's retired generation.
   std::vector<std::uint8_t> matched;
-  budget.Array(matched, original.operations.size());
+  matched.resize(original.operations.size());
   for (const auto& bound : original.environments->flow.bindings) {
-    budget.Step();
     const auto cell = find(bound.binding);
     if (!cell) continue;
     const auto i = bound.instruction;
@@ -223,7 +211,6 @@ void VerifyCarriedRenewal(const FunctionTree& tree, const OriginalFlow& original
     matched[i] = 1;
   }
   for (std::size_t i = 0; i < matched.size(); ++i) {
-    budget.Step();
     const auto& entry = original.carried_accesses[i];
     if (!entry) continue;
     RequireTree(entry->cell.value < slots.size(), kInvalid);
@@ -240,16 +227,15 @@ void VerifyCarriedRenewal(const FunctionTree& tree, const OriginalFlow& original
 }  // namespace
 
 void VerifyRenewalBindings(const FunctionTree& tree,
-                           const OriginalFlow& original,
-                           TreeCheckBudget& budget) {
+                           const OriginalFlow& original) {
   if (!original.environment_renewal) return;
   const auto& owner = *original.environment_renewal;
   if (owner.CarriedTopology()) {
-    VerifyCarriedRenewal(tree, original, owner, budget);
+    VerifyCarriedRenewal(tree, original, owner);
   } else {
     RequireTree(original.carried_slots.empty() && original.carried_seeds.empty(), BindingError::kOwnership);
     const auto checked =
-      analysis::VerifyEnvironmentRenewalEvidence(owner, budget.Remaining());
+      analysis::VerifyEnvironmentRenewalEvidence(owner);
     if (const auto* failure =
             std::get_if<analysis::EnvironmentRenewalFailure>(&checked))
       throw failure->kind == analysis::EnvironmentRenewalError::kResourceLimit
@@ -257,14 +243,12 @@ void VerifyRenewalBindings(const FunctionTree& tree,
       : failure->kind == analysis::EnvironmentRenewalError::kWorkLimit
           ? TreeStructureError::kWorkLimit
           : TreeStructureError::kOwnership;
-    budget.Step(std::get<std::uint64_t>(checked));
   }
   RequireTree(original.cells.has_value(), TreeStructureError::kOwnership);
   if (owner.proof.resets.empty()) return;
   std::vector<std::uint32_t> loop_depth;
-  budget.Array(loop_depth, tree.scopes.size());
+  loop_depth.resize(tree.scopes.size());
   for (const auto& statement : tree.statements) {
-    budget.Step();
     std::optional<StmtId> body;
     if (const auto* l = std::get_if<LoopStmt>(&statement.statement))
       body = l->body;
@@ -280,14 +264,13 @@ void VerifyRenewalBindings(const FunctionTree& tree,
     }
   }
   std::vector<std::uint32_t> heads, next, pending;
-  budget.Array(heads, tree.scopes.size());
-  budget.Array(next, tree.scopes.size());
-  budget.Array(pending, tree.scopes.size());
+  heads.resize(tree.scopes.size());
+  next.resize(tree.scopes.size());
+  pending.resize(tree.scopes.size());
   std::fill(heads.begin(), heads.end(), UINT32_MAX);
   std::fill(next.begin(), next.end(), UINT32_MAX);
   std::size_t count = 0;
   for (std::uint32_t s = 0; s < tree.scopes.size(); ++s) {
-    budget.Step();
     if (const auto parent = tree.scopes[s].parent) {
       RequireTree(parent->value < tree.scopes.size(),
                   TreeStructureError::kOwnership);
@@ -299,7 +282,6 @@ void VerifyRenewalBindings(const FunctionTree& tree,
   for (std::size_t cursor = 0; cursor < count; ++cursor) {
     const auto s = pending[cursor];
     for (auto child = heads[s]; child != UINT32_MAX; child = next[child]) {
-      budget.Step();
       RequireTree(count < pending.size(), TreeStructureError::kOwnership);
       loop_depth[child] += loop_depth[s];
       pending[count++] = child;
@@ -308,9 +290,7 @@ void VerifyRenewalBindings(const FunctionTree& tree,
   RequireTree(count == tree.scopes.size(), TreeStructureError::kOwnership);
   using Key = std::tuple<std::uint32_t, std::uint16_t, std::uint32_t>;
   std::vector<Key> cells;
-  budget.Admit(original.cells->bindings.size(), sizeof(Key));
   cells.reserve(original.cells->bindings.size());
-  budget.Admit(cells.capacity() - original.cells->bindings.size(), sizeof(Key));
   for (std::uint32_t c = 0; c < original.cells->bindings.size(); ++c) {
     const auto& b = original.cells->bindings[c];
     if (const auto* e =
@@ -318,11 +298,9 @@ void VerifyRenewalBindings(const FunctionTree& tree,
       cells.emplace_back(e->value, b.storage.slot.value, c);
   }
   std::sort(cells.begin(), cells.end(), [&](auto a, auto b) {
-    budget.Step();
     return a < b;
   });
   for (const auto& reset : owner.proof.resets) {
-    budget.Step(1 + std::bit_width(cells.size()));
     const auto it = std::lower_bound(cells.begin(), cells.end(),
                                      Key{reset.family.value, reset.slot, 0});
     RequireTree(it != cells.end() && std::get<0>(*it) == reset.family.value &&

@@ -39,12 +39,12 @@ struct CellEvaluation {
 // and original capture requirements remain separate obligations.
 // Returns the work spent, or nothing when any entry fails these checks.
 [[nodiscard]] std::optional<std::uint64_t> MarkDeferredCells(const analysis::ValueProgram& graph,
-    CellEvaluation& cells, std::span<const DeferredCellInitialization> deferred, analysis::SemanticBudget budget,
+    CellEvaluation& cells, std::span<const DeferredCellInitialization> deferred,
     std::optional<std::size_t>* rejected = nullptr, CellEvaluationError* failure = nullptr);
 // Recheck entries and rebuild cross-block dominance once: O((V+E) log V),
 // plus indexed cell accesses. Scratch is charged while the table is alive.
 [[nodiscard]] std::optional<std::uint64_t> VerifyDeferredCells(const analysis::ValueProgram& graph,
-    const CellEvaluation& cells, analysis::SemanticBudget budget, CellEvaluationError* failure = nullptr);
+    const CellEvaluation& cells, CellEvaluationError* failure = nullptr);
 [[nodiscard]] bool IsInitializedCellGuard(const analysis::ValueProgram&, const CellEvaluation&, analysis::OpId);
 [[nodiscard]] std::optional<analysis::ValueId> InitializedCellGuardInput(const analysis::ValueProgram&, const CellEvaluation&, analysis::OpId);
 [[nodiscard]] bool IsEnvironmentState(const analysis::ValueOperation& operation);
@@ -54,49 +54,47 @@ struct CellEvaluation {
 // mode permits observed VM environment identities. A Language writes premise
 // is explicit and must be discharged by complete child validation.
 [[nodiscard]] std::variant<CellEvaluation, CellEvaluationError> BuildCellEvaluation(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
+    const analysis::ValueProgram& graph,
     IncomingCells incoming = IncomingCells::kReject,
     analysis::ClosureWrites writes = analysis::ClosureWrites::kUnknown,
     std::span<const CellDemand> demands = {},
     std::span<const IncomingCell> entry_demands = {}, EvaluationInputSite* failure = nullptr,
     std::span<const CellStorage> binding_demands = {});
 [[nodiscard]] std::variant<std::uint64_t, CellEvaluationError> VerifyCellEvaluation(
-    const analysis::ValueProgram& graph, const CellEvaluation& plan, analysis::SemanticBudget budget = {}, EvaluationInputSite* failure = nullptr);
+    const analysis::ValueProgram& graph, const CellEvaluation& plan, EvaluationInputSite* failure = nullptr);
 // Phase-aware storage and completed-store witnesses, not source lifetimes.
 // Keep publication closed until exception scopes/capture ownership are proved.
 [[nodiscard]] std::variant<CellEvaluation, CellEvaluationError> BuildPhasedCellEvaluation(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
+    const analysis::ValueProgram& graph,
     IncomingCells incoming = IncomingCells::kReject,
     analysis::ClosureWrites writes = analysis::ClosureWrites::kUnknown,
     std::span<const CellDemand> demands = {}, EvaluationInputSite* failure = nullptr,
     std::span<const IncomingCell> entry_demands = {});
 [[nodiscard]] std::variant<std::uint64_t, CellEvaluationError> VerifyPhasedCellEvaluation(
-    const analysis::ValueProgram& graph, const CellEvaluation& plan, analysis::SemanticBudget budget = {}, EvaluationInputSite* failure = nullptr);
+    const analysis::ValueProgram& graph, const CellEvaluation& plan, EvaluationInputSite* failure = nullptr);
 
 // Lend the identity equations checked by the cell verifier to another
 // consumer in the same verification. The graph and cell plan stay immutable.
 class VerifiedCellEvaluation {
  public:
   [[nodiscard]] static std::variant<VerifiedCellEvaluation, CellEvaluationError> Check(
-      const analysis::ValueProgram&, const CellEvaluation&, analysis::SemanticBudget,
+      const analysis::ValueProgram&, const CellEvaluation&,
       EvaluationInputSite* = nullptr);
   [[nodiscard]] const analysis::ValueIdentities* Identities(
       const analysis::ValueProgram& graph, const CellEvaluation& plan) const {
     return graph_ == &graph && plan_ == &plan && graph.revision == revision_ &&
         graph.cfg_revision == cfg_revision_ ? &plan.identities : nullptr;
   }
-  [[nodiscard]] std::uint64_t Work() const { return work_; }
 
  private:
   VerifiedCellEvaluation(const analysis::ValueProgram& graph, const CellEvaluation& plan,
       std::uint64_t work)
       : graph_(&graph), plan_(&plan), revision_(graph.revision),
-        cfg_revision_(graph.cfg_revision), work_(work) {}
+        cfg_revision_(graph.cfg_revision) {}
   const analysis::ValueProgram* graph_;
   const CellEvaluation* plan_;
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_revision_;
-  std::uint64_t work_;
 };
 }  // namespace abcd::source
 #endif

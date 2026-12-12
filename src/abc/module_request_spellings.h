@@ -27,7 +27,7 @@ inline std::vector<bool> ShortenableRequests(const corpus::AbcFile& file, const 
   bool any = false;
   for (std::size_t i = 0; i < requests.size(); ++i) {
     auto& name = names[i];
-    auto decoded = ReadStringEntity(file, header, requests[i], {});
+    auto decoded = ReadStringEntity(file, header, requests[i]);
     auto* raw = std::get_if<std::u16string>(&decoded);
     if (!raw) return {};
     name.raw = std::move(*raw);

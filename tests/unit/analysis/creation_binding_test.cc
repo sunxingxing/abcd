@@ -180,26 +180,19 @@ int main() {
   auto target_snapshot = std::get<MethodCaptures>(MethodCaptures::Build(
       file, header, metadata, lookup, {fingerprint.sha256, header.profile, {1}},
       target_body, std::move(target_flow)));
-  const auto capture_only = [&](MethodCaptureBudget budget) {
+  const auto capture_only = [&]() {
     auto incoming = std::get<EnvironmentFlow>(
         AnalyzeEnvironments(target_body, target_graph, 1));
     return MethodCaptures::Build(file, header, metadata, lookup,
                                  {fingerprint.sha256, header.profile, {1}},
-                                 target_body, std::move(incoming), budget);
+                                 target_body, std::move(incoming));
   };
-  Check(target_snapshot.PeakBytes() > target_snapshot.AllocatedBytes());
-  Check(std::holds_alternative<MethodCaptures>(
-      capture_only({target_snapshot.PeakBytes()})));
-  Check(std::get<CaptureSummaryError>(std::get<MethodCaptureFailure>(
-            capture_only({target_snapshot.PeakBytes() - 1}))) ==
-        CaptureSummaryError::kResourceLimit);
-  const auto snapshot = [&](MethodCaptureBudget budget =
-                                MethodCaptureBudget{}) {
+  const auto snapshot = [&]() {
     auto incoming =
         std::get<EnvironmentFlow>(AnalyzeEnvironments(body, graph, 1));
     return MethodCaptures::Build(file, header, metadata, lookup,
                                  {fingerprint.sha256, header.profile, {0}},
-                                 body, std::move(incoming), budget);
+                                 body, std::move(incoming));
   };
   auto caller_snapshot = std::get<MethodCaptures>(snapshot());
   Check(caller_snapshot.Creations().size() == 3);
@@ -218,11 +211,6 @@ int main() {
   Check(std::get<MethodCaptureError>(
             caller_snapshot.Resolve({2}, target_snapshot, {{0}, {1}})) ==
         MethodCaptureError::kCaptureMissing);
-  Check(std::holds_alternative<MethodCaptures>(
-      snapshot({caller_snapshot.PeakBytes()})));
-  Check(std::get<MethodCaptureError>(std::get<MethodCaptureFailure>(
-            snapshot({caller_snapshot.PeakBytes() - 1}))) ==
-        MethodCaptureError::kResourceLimit);
   auto moved_snapshot = std::move(caller_snapshot);
   Check(caller_snapshot.Creations().empty());
   Check(std::get<MethodCaptureError>(

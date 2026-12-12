@@ -13,6 +13,6 @@ namespace abcd::analysis {
 // are separately required to preserve that domain. No value forwarding.
 std::variant<std::uint64_t, SemanticProofFailure> ProveCyclicLocalInitialization(
     const SemanticMethod&, LocalAccessPlan&, std::span<const std::optional<InstructionId>> allocations,
-    SemanticBudget, ClosureWrites);
+    ClosureWrites);
 }
 #endif

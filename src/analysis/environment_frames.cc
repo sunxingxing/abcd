@@ -39,16 +39,6 @@ Error FrameError(const T& error) {
   return Error::kInput;
 }
 
-bool ReserveBytes(std::size_t& bytes, std::size_t count, std::size_t width) {
-  if (count > bytes / width) return false;
-  bytes -= count * width;
-  return true;
-}
-bool TakeWork(std::uint64_t& work, std::uint64_t count = 1) {
-  if (count > work) return false;
-  work -= count;
-  return true;
-}
 }  // namespace
 
 std::optional<EnvironmentFrameId> EnvironmentFrames::Before(ExceptionNodeId phase) const {
@@ -77,28 +67,16 @@ std::size_t EnvironmentFrames::AllocatedBytes() const {
 }
 
 std::variant<EnvironmentFrames, EnvironmentFrameError> EnvironmentFrames::Build(
-    const ExceptionFlow& flow, SemanticBudget budget) {
+    const ExceptionFlow& flow) {
   try {
     EnvironmentFrames frames;
-    auto work = budget.work;
     {
-      IdfQuota ssa_work{work};
-      auto lifted = ExceptionSsa::BuildRegisters(flow, 1, FrameRegisters, ssa_work, {budget.bytes});
-      work -= ssa_work.Consumed();
+      auto lifted = ExceptionSsa::BuildRegisters(flow, 1, FrameRegisters);
       const auto* ssa = std::get_if<RegisterSsa>(&lifted);
       if (!ssa) return std::visit([](const auto& error) { return FrameError(error); }, lifted);
       const auto values = ssa->Values();
       if (values.size() > UINT32_MAX || ssa->AllInputs().size() > UINT32_MAX)
         return Error::kResourceLimit;
-      auto bytes = budget.bytes;
-      if (!ReserveBytes(bytes, ssa->AllocatedBytes(), 1) ||
-          !ReserveBytes(bytes, flow.nodes.size(), sizeof(Phase)) ||
-          !ReserveBytes(bytes, values.size(), sizeof(EnvironmentFrameDefinition)) ||
-          !ReserveBytes(bytes, ssa->AllInputs().size(), sizeof(EnvironmentFrameInput)))
-        return Error::kResourceLimit;
-      if (!TakeWork(work, flow.nodes.size()) || !TakeWork(work, values.size()) ||
-          !TakeWork(work, ssa->AllReads().size()) || !TakeWork(work, ssa->AllInputs().size()))
-        return Error::kWorkLimit;
       frames.phases_.resize(flow.nodes.size());
       frames.definitions_.resize(values.size());
       frames.inputs_.reserve(ssa->AllInputs().size());
@@ -136,15 +114,11 @@ std::variant<EnvironmentFrames, EnvironmentFrameError> EnvironmentFrames::Build(
         frames.inputs_.push_back({incoming, {input.value.value}});
         ++phi.input_count;
       }
-      if (frames.AllocatedBytes() > budget.bytes - ssa->AllocatedBytes())
-        return Error::kResourceLimit;
     }
-    const auto observed = frames.BuildObservations(flow, {budget.bytes, work});
+    const auto observed = frames.BuildObservations(flow);
     if (const auto* failure = std::get_if<Error>(&observed)) return *failure;
-    work -= std::get<std::uint64_t>(observed);
-    const auto verified = frames.Verify(flow, {budget.bytes, work});
+    const auto verified = frames.Verify(flow);
     if (const auto* failure = std::get_if<Error>(&verified)) return *failure;
-    frames.work_ = budget.work - work + std::get<std::uint64_t>(verified);
     return frames;
   } catch (const std::bad_alloc&) {
     return Error::kResourceLimit;
@@ -154,27 +128,18 @@ std::variant<EnvironmentFrames, EnvironmentFrameError> EnvironmentFrames::Build(
 }
 
 std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::Verify(
-    const ExceptionFlow& flow, SemanticBudget budget) const {
+    const ExceptionFlow& flow) const {
   const auto count = flow.nodes.size();
   if (!count || phases_.size() != count || !phases_[0].before) return Error::kCorrespondence;
-  auto bytes = budget.bytes;
-  if (!ReserveBytes(bytes, AllocatedBytes(), 1) ||
-      !ReserveBytes(bytes, count, sizeof(ExceptionNodeId) + 2 * sizeof(std::uint8_t)))
-    return Error::kResourceLimit;
-  auto work = budget.work;
   try {
-    if (!TakeWork(work, count)) return Error::kWorkLimit;
     std::vector<ExceptionNodeId> queue;
     queue.reserve(count);
     std::vector<std::uint8_t> seen(count), phi_edges(count);
-    if (queue.capacity() > count || seen.capacity() > count || phi_edges.capacity() > count)
-      return Error::kResourceLimit;
     queue.push_back({0});
     seen[0] = true;
     State entry;
     bool entry_phi_input = false;
     for (std::uint32_t v = 0; v < definitions_.size(); ++v) {
-      if (!TakeWork(work)) return Error::kWorkLimit;
       const EnvironmentFrameId id{v};
       const auto& definition = definitions_[v];
       if (std::holds_alternative<EnvironmentFrameEntry>(definition)) {
@@ -183,7 +148,6 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::Verify(
       } else if (const auto* phi = std::get_if<EnvironmentFramePhi>(&definition)) {
         if (Before(phi->phase) != id || phi->input_count == 0) return Error::kCorrespondence;
         for (const auto& input : Inputs(id)) {
-          if (!TakeWork(work)) return Error::kWorkLimit;
           if (const auto* edge = std::get_if<EnvironmentFrameEdge>(&input.edge)) {
             if (edge->source.value >= count || After(edge->source) != input.value)
               return Error::kCorrespondence;
@@ -206,7 +170,6 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::Verify(
     }
     if (!entry || (!entry_phi_input && Before({0}) != entry)) return Error::kCorrespondence;
     for (std::size_t i = 0; i < queue.size(); ++i) {
-      if (!TakeWork(work)) return Error::kWorkLimit;
       const auto phase = queue[i];
       const auto& node = flow.nodes[phase.value];
       if (node.instruction.value >= flow.instructions.size() || node.successor_count > node.successors.size())
@@ -233,7 +196,6 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::Verify(
         }
       }
       for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-        if (!TakeWork(work)) return Error::kWorkLimit;
         const auto& arc = node.successors[e];
         if (arc.target.value >= count) return Error::kInput;
         const bool exceptional = arc.kind == ExceptionArcKind::kException;
@@ -254,7 +216,6 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::Verify(
     }
     std::size_t observation = 0;
     for (std::uint32_t n = 0; n < count; ++n) {
-      if (!TakeWork(work)) return Error::kWorkLimit;
       if (bool(seen[n]) != Before({n}).has_value() || bool(seen[n]) != After({n}).has_value())
         return Error::kCorrespondence;
       if (!seen[n] || flow.nodes[n].phase != ExceptionPhase::kBefore) continue;
@@ -265,7 +226,7 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::Verify(
       ++observation;
     }
     if (observation != observations_.size()) return Error::kCorrespondence;
-    return budget.work - work;
+    return std::uint64_t{};
   } catch (const std::bad_alloc&) {
     return Error::kResourceLimit;
   } catch (const std::length_error&) {

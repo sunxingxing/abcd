@@ -25,15 +25,15 @@ void Region(abc::MethodBody& b,unsigned start,unsigned size,unsigned handler,uns
 }
 template<class F> void With(const abc::MethodBody& body,F check) {
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(0,1,{}));
-  const auto built=BuildExceptionFlow(body,abc::ProfileId::kDynamic1301,frame.registers,{}, {},&frame);
+  const auto built=BuildExceptionFlow(body,abc::ProfileId::kDynamic1301,frame.registers, {},&frame);
   test::Check(std::holds_alternative<ExceptionFlow>(built));const auto& flow=std::get<ExceptionFlow>(built);
-  IdfQuota quota{kDefaultSemanticWork};const auto renamed=ExceptionSsa::Build(flow,frame.registers,quota);
+  const auto renamed=ExceptionSsa::Build(flow,frame.registers);
   const auto& ssa=std::get<ExceptionSsa>(renamed);std::vector<EntryValueFact> entries;
   for(std::uint32_t i=0;i<ssa.Values().size();++i)
     if(std::holds_alternative<MethodEntry>(ssa.Values()[i].origin)&&std::holds_alternative<abc::RegisterId>(ssa.Values()[i].slot))
       entries.push_back({{i},ValueKinds::Language()});
   const auto bound=AnalyzeExceptionEnvironments(flow);const auto& env=std::get<EnvironmentFlow>(bound);
-  IdfQuota vquota{kDefaultSemanticWork};const auto propagated=ExceptionValueFlow::Build(flow,ssa,entries,vquota);
+  const auto propagated=ExceptionValueFlow::Build(flow,ssa,entries);
   const auto& values=std::get<ExceptionValueFlow>(propagated);
   const auto checked=VerifyExceptionInputs(flow,ssa,env,values);const auto& proof=std::get<ExceptionInputProof>(checked);
   const PhasedValueInput input{flow,ssa,env,values,proof,frame};const auto imported=ImportPhasedValues(input);
@@ -54,13 +54,8 @@ void Inactive(unsigned count,bool tree) {
     test::Check(control.units.size()==graph.blocks.size() && control.units.capacity()==graph.blocks.size());
     auto bad_control=control;bad_control.regions[0].emplace();test::Check(std::holds_alternative<ExceptionControlError>(VerifyExceptionControl(body,graph,input,plan,bad_control)));
     const auto work=std::get<std::uint64_t>(VerifyExceptionPlan(body,graph,input,plan));
-    test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionPlan(body,graph,input,plan,{SemanticBudget{}.bytes,work})));
-    test::Check(std::get<ExceptionPlanError>(VerifyExceptionPlan(body,graph,input,plan,{SemanticBudget{}.bytes,work-1}))==ExceptionPlanError::kWorkLimit);
-    std::size_t low=0,high=SemanticBudget{}.bytes;
-    while(low<high){const auto mid=low+(high-low)/2;const auto v=BuildExceptionPlan(body,graph,input,{mid});if(std::holds_alternative<ExceptionPlan>(v))high=mid;else {test::Check(std::get<ExceptionPlanError>(v)==ExceptionPlanError::kResourceLimit);low=mid+1;}}
-    test::Check(std::holds_alternative<ExceptionPlan>(BuildExceptionPlan(body,graph,input,{low})));
-    test::Check(std::get<ExceptionPlanError>(BuildExceptionPlan(body,graph,input,{low-1}))==ExceptionPlanError::kResourceLimit);
-    std::cout<<count<<" regions bytes="<<low<<" work="<<work<<'\n';
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionPlan(body,graph,input,plan)));
+    test::Check(std::holds_alternative<ExceptionPlan>(BuildExceptionPlan(body,graph,input)));
     if(!tree)return;
     const auto evaluation=std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));FunctionSyntax syntax{};syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;syntax.parameters.resize(1);
     const std::vector<ExpressionConstant> constants(graph.ops.size());const ExceptionTreeInput context{body,input,plan,control};
@@ -69,9 +64,9 @@ void Inactive(unsigned count,bool tree) {
     test::Check(std::holds_alternative<TreeSemantics>(semantics));
     // Retained original evidence is independently checked again by recovery.
     const auto verified=VerifyExceptionTreeFlow(graph,context,evaluation,draft.tree);
-    test::Check(std::holds_alternative<TreeFlow>(verified));auto flow=std::get<TreeFlow>(verified);TreeCheckBudget budget({});
-    auto original=RetainOriginalFlow(graph,draft.tree,flow,budget);VerifyInactiveOriginalRegions(*original,budget);
-    const auto rejects=[&]{TreeCheckBudget fresh({});bool refused=false;try{VerifyInactiveOriginalRegions(*original,fresh);}catch(TreeStructureError e){refused=e==TreeStructureError::kOwnership;}test::Check(refused);};
+    test::Check(std::holds_alternative<TreeFlow>(verified));auto flow=std::get<TreeFlow>(verified);
+    auto original=RetainOriginalFlow(graph,draft.tree,flow);VerifyInactiveOriginalRegions(*original);
+    const auto rejects=[&]{bool refused=false;try{VerifyInactiveOriginalRegions(*original);}catch(TreeStructureError e){refused=e==TreeStructureError::kOwnership;}test::Check(refused);};
     ++original->inactive_regions[0].nonthrowing;rejects();--original->inactive_regions[0].nonthrowing;
     original->inactive_regions.clear();rejects();
   });
@@ -157,13 +152,11 @@ void SharedCatchEntry(bool inferred, bool two_live) {
     for (const auto& region : plan->layout.regions)
       original.exception_regions.push_back({region.body, region.handler});
     original.inactive_regions.push_back(*omitted);
-    TreeCheckBudget budget({});
-    VerifyInactiveOriginalRegions(original, budget);
+    VerifyInactiveOriginalRegions(original);
     original.inactive_regions[0].shared_handler = TryId{0};
-    TreeCheckBudget replay({});
     bool rejected = false;
     try {
-      VerifyInactiveOriginalRegions(original, replay);
+      VerifyInactiveOriginalRegions(original);
     } catch (TreeStructureError error) {
       rejected = error == TreeStructureError::kOwnership;
     }
@@ -182,7 +175,7 @@ void Fixture(const char* path) {
     const auto body=std::get<abc::MethodBody>(abc::DecodeMethodBody(*file,header.profile,*method.code));
     if(body.tries.empty())continue;
     const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(method.code->registers,method.code->arguments,{}));
-    const auto built_flow=BuildExceptionFlow(body,header.profile,frame.registers,{}, {},&frame);
+    const auto built_flow=BuildExceptionFlow(body,header.profile,frame.registers, {},&frame);
     if(!std::holds_alternative<ExceptionFlow>(built_flow))std::cerr<<"fixture flow "<<method.name<<" variant "<<built_flow.index()<<std::endl;
     const auto flow=std::get<ExceptionFlow>(built_flow);
     const auto built_regions=BuildExceptionRegions(body,flow);

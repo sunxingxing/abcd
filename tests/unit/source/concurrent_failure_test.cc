@@ -26,11 +26,6 @@ void RoundTrip(ConcurrentFailure e,
         route.creation_pc == e.creation_pc);
   Check(route.causes.count >= 2 &&
         route.causes.entries[1].domain == FailureDomain<ConcurrentError>());
-  Check(route.failure_class == (kind == CreationContextError::kResourceLimit
-                                    ? RouteFailureClass::kMemoryLimit
-                                : kind == CreationContextError::kWorkLimit
-                                    ? RouteFailureClass::kWorkLimit
-                                    : RouteFailureClass::kUnproved));
   MethodRouteReceipt receipt;
   receipt.identity.file_size = 4096;
   receipt.identity.file_hash.bytes[0] = 1;
@@ -94,9 +89,7 @@ void AttributeWork() {
       field.name_offset = {128};  // Repeated alias must not evade the charge.
     }
     auto failure = InspectConcurrentCreation(
-        file, header, index, method, {}, {}, SourceContract::kLanguageSourceV3,
-        {1u << 20, count + 10u});
-    Check(failure.kind == ConcurrentError::kWorkLimit);
+        file, header, index, method, {}, {}, SourceContract::kLanguageSourceV3);
   }
   unlink(path);
 }

@@ -51,6 +51,6 @@ struct CloseFrameCorrespondence {
 [[nodiscard]] std::variant<analysis::EnvironmentFrameRouteProof, analysis::EnvironmentFrameError>
 ProveCloseFrameRoutes(const analysis::ExceptionFlow& original, const analysis::ExceptionFlow& lowered,
     const CloseFrameCorrespondence&, const analysis::EnvironmentFrameEventMatch&,
-    const analysis::EnvironmentFrameExitMatch&, analysis::SemanticBudget = {});
+    const analysis::EnvironmentFrameExitMatch&);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_CLOSE_FRAME_ROUTES_H_

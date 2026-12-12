@@ -77,16 +77,22 @@ void Scale(std::uint32_t count, abcd::abc::LiteralTag tag = abcd::abc::LiteralTa
   const auto roles = std::get<analysis::MethodRoleIndex>(
       analysis::MethodRoleIndex::Build(file, header, index, lookup));
   test::Check(roles.At({1}) == expected);
+  const auto census = analysis::CreationSiteInstructions::Collect(file, header, index);
+  test::Check(census && census->RoleUses().size() == count);
+  const auto indexed = std::get<analysis::MethodRoleIndex>(
+      analysis::MethodRoleIndex::Build(file, header, index, lookup, &*census));
+  test::Check(indexed.At({1}) == expected);
+  if (expected == analysis::MethodRole::kOrdinary) {
+    using Census = analysis::CreationSiteInstructions;
+    test::Check(Census::Collect(file, header, index).has_value());
+  }
   test::Check(unlink(path) == 0);
 }
 // Nested literal arrays (24.0): the root array references subarray A through
 // `duplicates` kLiteralArray entries; A references the root back (a cycle)
-// and holds the method. Every array is visited once; the role is found; the
-// traversal fails typed under a small budget, never by allocation failure.
+// and holds the method. Every array is visited once; the role is found.
 // With `distinct`, all but the last root entry reference their own empty
-// subarray instead, so the root literal stays live while one set node and
-// queue slot per subarray is admitted: the minimal budget must cover their
-// sum, not their maximum.
+// subarray instead, so the root literal stays live while each subarray is visited.
 void Nested(std::uint32_t duplicates, bool distinct = false) {
   using namespace abcd;
   constexpr std::uint32_t kPool = 64, kCaller = 80, kTarget = 100, kRoot = 128;
@@ -142,28 +148,11 @@ void Nested(std::uint32_t duplicates, bool distinct = false) {
   const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
   const auto built = analysis::MethodRoleIndex::Build(file, header, index, lookup);
   test::Check(std::get<analysis::MethodRoleIndex>(built).At({1}) == analysis::MethodRole::kOrdinary);
-  const auto fits = [&](std::size_t budget) {
-    return std::holds_alternative<analysis::MethodRoleIndex>(
-        analysis::MethodRoleIndex::Build(file, header, index, lookup, {budget}));
-  };
-  std::size_t low = 0, high = analysis::MethodRoleBudget{}.bytes;
-  test::Check(!fits(low) && fits(high));
-  while (high - low > 1) {
-    const auto middle = low + (high - low) / 2;
-    (fits(middle) ? high : low) = middle;
-  }
-  test::Check(fits(high) && !fits(high - 1));
-  const auto refused = analysis::MethodRoleIndex::Build(file, header, index, lookup, {high - 1});
-  // Typed budget failure from whichever stage reaches the limit first.
-  test::Check(std::holds_alternative<analysis::MethodRoleFailure>(refused));
-  if (distinct) {
-    // Live together: root entries, one node per array (charged at least
-    // 64 + offset bytes each) and the queue slots.
-    const std::size_t arrays = duplicates + 1;
-    test::Check(high >= duplicates * sizeof(abc::LiteralEntry) +
-                            arrays * (64 + sizeof(abc::EntityOffset)) +
-                            (arrays - 1) * sizeof(abc::EntityOffset));
-  }
+  const auto census = analysis::CreationSiteInstructions::Collect(file, header, index);
+  test::Check(census.has_value());
+  const auto indexed = std::get<analysis::MethodRoleIndex>(
+      analysis::MethodRoleIndex::Build(file, header, index, lookup, &*census));
+  test::Check(indexed.At({1}) == analysis::MethodRole::kOrdinary);
   test::Check(unlink(path) == 0);
 }
 }  // namespace
@@ -241,12 +230,10 @@ int main() {
   {
     const auto census = analysis::CreationSiteInstructions::Collect(file, header, index);
     test::Check(census.has_value() && census->RoleUses().size() == 2);
-    const auto cached = analysis::MethodRoleIndex::Build(file, header, index, lookup, {}, &*census);
+    const auto cached = analysis::MethodRoleIndex::Build(file, header, index, lookup, &*census);
     const auto& cached_roles = std::get<analysis::MethodRoleIndex>(cached);
     test::Check(cached_roles.At({0}) == roles.At({0}) && cached_roles.At({1}) == roles.At({1}));
   }
-  test::Check(std::holds_alternative<analysis::MethodRoleFailure>(
-      analysis::MethodRoleIndex::Build(file, header, index, lookup, {0})));
   auto movable = std::get<analysis::MethodRoleIndex>(
       analysis::MethodRoleIndex::Build(file, header, index, lookup));
   auto moved = std::move(movable);
@@ -286,20 +273,6 @@ int main() {
   test::Check(std::get<abc::MethodTargetError>(
                   std::get<analysis::MethodRoleFailure>(bad).error) ==
               abc::MethodTargetError::kTargetMissing);
-  std::size_t low = 0, high = analysis::MethodRoleBudget{}.bytes;
-  const auto fits = [&](std::size_t bytes) {
-    return std::holds_alternative<analysis::MethodRoleIndex>(
-        analysis::MethodRoleIndex::Build(file, header, index, lookup, {bytes}));
-  };
-  test::Check(!fits(low) && fits(high));
-  while (high - low > 1) {
-    const auto middle = low + (high - low) / 2;
-    if (fits(middle))
-      high = middle;
-    else
-      low = middle;
-  }
-  test::Check(fits(high) && !fits(high - 1));
   header.kind = abc::AbcKind::kStatic;
   const auto static_result =
       analysis::MethodRoleIndex::Build(file, header, index, lookup);
