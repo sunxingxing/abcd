@@ -59,6 +59,10 @@ bool DiscardedArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
 // Admits an unowned source assignment as an effect with no result obligation.
 bool ArgumentWriteEffect(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId);
 bool LinearArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
+// A locally completed literal is kept out of the ordinary effect-prefix
+// index. Its actual argument may still save it with the entire construction.
+std::optional<analysis::OpId> ArgumentLiteralSave(const analysis::ValueProgram&,
+    const EvaluationPlan&, analysis::UseId argument, TreeCheckBudget&);
 // A completed assignment can consume its saved RHS after other argument prefixes.
 std::optional<analysis::OpId> ArgumentAssignmentSave(const analysis::ValueProgram&,
     const EvaluationPlan&, analysis::UseId argument);

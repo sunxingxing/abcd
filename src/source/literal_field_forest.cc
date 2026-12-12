@@ -1028,6 +1028,20 @@ std::optional<UseId> FirstReceiverArgumentUse(const ValueProgram& graph, const E
   })) return {};
   return first;
 }
+std::optional<OpId> ArgumentLiteralSave(const ValueProgram& graph, const EvaluationPlan& plan,
+    UseId argument, TreeCheckBudget& budget) {
+  if (!plan.literals) return {};
+  const auto producer = EvaluationProducer(graph, plan, argument);
+  if (!producer) return {};
+  const auto& placement = plan.operations[producer->value];
+  if (!placement.temporary || !NormalExpressionRoot(graph.ops[producer->value], placement)) return {};
+  const auto& objects = plan.literals->objects;
+  const auto literal = std::lower_bound(objects.begin(), objects.end(), *producer,
+      [&](const auto& object, OpId id) { budget.Step(); return object.allocation < id; });
+  return literal != objects.end() && literal->allocation == *producer &&
+      literal->form == LiteralForm::kExpression && !NestedLiteralUse(plan, *producer)
+      ? producer : std::nullopt;
+}
 std::optional<OpId> ArgumentAssignmentSave(const ValueProgram& graph, const EvaluationPlan& plan,
     UseId argument) {
   if (argument.value >= plan.assignment_values.size() || !plan.assignment_values[argument.value]) return {};
@@ -1056,6 +1070,11 @@ bool ArgumentSnapshotReadsFollow(const ValueProgram& graph, const EvaluationPlan
   };
   if (FirstEagerCallArgument(graph.ops[call.value], argument)) return true;
   return VisitSnapshotReads(graph, plan, *graph.ops[save.value].result, budget, [&](UseId use, OpId owner) {
+    const auto& occurrence = graph.uses[use.value];
+    if (IsPrivateMemberReceiverUse(EvaluationMemberOwners(plan), owner, save, occurrence.role) ||
+        (occurrence.role == OperandRole::kBase &&
+         plan.operations[owner.value].kind == EvaluationKind::kInitializer &&
+         IsLiteralDefinition(graph.ops[owner.value].operation))) return true;
     if (owner == call) return at_argument(use);
     if (plan.argument_prefixes.Owns(owner)) return at_argument(*plan.argument_prefixes.owners[owner.value]);
     const auto& placed = plan.operations[owner.value];
