@@ -10,6 +10,7 @@
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/tree_labels.h"
 #include "../../../src/source/recovery_flow.h"
+#include "../../../src/source/flow_dominance.h"
 #include "../../../src/source/for_of_emission.h"
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/tree_constants.h"
@@ -646,7 +647,10 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     {
       auto candidate = recovered;
       TreeCheckBudget check({});
-      VerifyForOfRecovery(draft.tree, candidate, check);
+      {
+        FlowDominanceCache topology(candidate, check);
+        VerifyForOfRecovery(draft.tree, candidate, check, topology);
+      }
       test::Check(check.ActiveBytes() == 0 && check.Bytes() != 0 && check.Work() != 0);
     }
     const auto statement=sem.flow.original->iterations->statements[0];
@@ -670,7 +674,8 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
       immutable.symbols[target.value].declaration = DeclarationKind::kConst;
       refined = recovered;
       TreeCheckBudget check({});
-      VerifyForOfRecovery(immutable, refined, check);
+      FlowDominanceCache topology(refined, check);
+      VerifyForOfRecovery(immutable, refined, check, topology);
       const auto write = refined.iterations[statement.value]->write;
       test::Check(!refined.events[write.value].NonThrowingIterationBinding());
       Take<FlowRefinement>(RefineRecoveryFlowEffects(refined, immutable, effects, normal),
@@ -682,7 +687,14 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     test::Check(std::holds_alternative<TreeStructureError>(recover(wrong_alias)));
     auto bad_flow=recovered;
     for(auto& edge:bad_flow.edges)if(edge.from==bad_flow.iterations[statement.value]->done && edge.completion==FlowCompletion::kTaken){edge.to=bad_flow.iterations[statement.value]->write;break;}
-    const auto reject_flow=[&](RecoveryFlow& proposal){try{TreeCheckBudget budget({});VerifyForOfRecovery(draft.tree,proposal,budget);test::Check(false);}catch(TreeStructureError error){test::Check(error==TreeStructureError::kOwnership);}};
+    const auto reject_flow = [&](RecoveryFlow& proposal) {
+      try {
+        TreeCheckBudget budget({});
+        FlowDominanceCache topology(proposal, budget);
+        VerifyForOfRecovery(draft.tree, proposal, budget, topology);
+        test::Check(false);
+      } catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
+    };
     reject_flow(bad_flow);
     bad_flow=recovered;const auto close_index=bad_flow.iterations[statement.value]->throw_close;
     bad_flow.iteration_closes[close_index].outcomes[static_cast<std::size_t>(CloseOutcomeKind::kGetterThrow)-1].payload=FlowCloseErrorPayload{bad_flow.iteration_closes[close_index].read};

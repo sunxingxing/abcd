@@ -936,16 +936,60 @@ class CloseTransferIndex {
  public:
   CloseTransferIndex(const ExceptionControl& control, Quota& quota)
       : control_(control), quota_(quota), targets_(&quota.memory), path_(&quota.memory) {}
-  std::optional<WorkBlockId> EntryPhase(std::optional<WorkBlockId> target) const {
+  std::optional<WorkBlockId> EntryPhase(std::optional<WorkBlockId> target,
+      bool include_exit_port = false) const {
     if (!target || target->value >= control_.units.size()) return {};
     const auto& unit = control_.units[target->value];
     if (const auto* phase = std::get_if<PhaseControlUnit>(&unit)) return phase->block;
+    if (const auto* port = std::get_if<TryExitUnit>(&unit); include_exit_port && port) return port->target;
     if (const auto* attempt = std::get_if<TryControlUnit>(&unit);
         attempt && attempt->region.value < control_.regions.size()) {
       const auto& region = control_.regions[attempt->region.value];
       if (region && region->wrapper.value == target->value) return region->entry_phase;
     }
     return {};
+  }
+  bool PlacesSuccessor(ControlId close, const ProtocolCloseSuccessor& successor,
+      EdgePlacement placement) const {
+    const auto& edges = control_.skeleton.edges;
+    if (successor.arc.value >= edges.size() || successor.arc.value >= control_.arcs.size() ||
+        control_.arcs[successor.arc.value].edge) return false;
+    const auto& edge = edges[successor.arc.value];
+    return edge.edge.value == successor.arc.value && edge.owner == close && edge.placement == placement;
+  }
+  bool BindLabel(const ValueProgram& graph, const ProtocolCloseUnit& unit, ControlId id,
+      bool iterator_exit, ForOfEmissionClose& close) const {
+    const auto& plan = control_.skeleton;
+    const auto next = plan.nodes[id.value].next;
+    quota_.Require(!next || next->value < plan.nodes.size());
+    const auto* label = next ? std::get_if<RegionTransfer>(&plan.nodes[next->value].synthetic) : nullptr;
+    if (!label) return false;
+    const auto& forward = plan.forward_regions;
+    quota_.Require(forward && label->scope.value < forward->regions.size());
+    const auto target = forward->regions[label->scope.value].target;
+    const auto* arc = std::get_if<EdgeId>(&label->source);
+    const bool projected = arc && unit.successor && arc->value == unit.successor->arc.value &&
+        target && target->value == unit.successor->target.value &&
+        PlacesSuccessor(id, *unit.successor, EdgePlacement::kNext);
+    const auto* terminal = std::get_if<WorkBlockId>(&label->source);
+    // The control projection owns the lexical landing of a branch. Its
+    // iterator-exit port may precede the raw copy destination.
+    const auto landing = EntryPhase(target, projected);
+    quota_.Require(landing && landing->value < graph.phases.size() &&
+        (projected || (terminal && terminal->value == id.value)) &&
+        ((projected && iterator_exit) || close.pending.target == CompletionTarget{graph.phases[landing->value].input}));
+    close.transfer = next;
+    close.label_resume = ForOfLabelResume{label->scope, *landing, projected && iterator_exit};
+    return true;
+  }
+  bool IsLocalJoin(ControlId close, const ProtocolCloseUnit& unit, const ForOfEmissionLoop& loop) const {
+    if (!loop.loop || !unit.successor || !PlacesSuccessor(close, *unit.successor, EdgePlacement::kJoin))
+      return false;
+    const auto exit = control_.skeleton.loops[loop.loop->value].exit;
+    // A checked try-exit port preserves its parent's continuation. Its
+    // control ID can differ from the loop exit while entering the same phase.
+    const auto landing = EntryPhase(WorkBlockId{unit.successor->target.value}, true);
+    return landing && landing == EntryPhase(exit, true);
   }
   std::optional<ControlId> Find(const ForOfEmissionView& view,
       ControlId close, const ForOfEmissionClose& entry) {
@@ -1279,22 +1323,19 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
       if (last != entry.protocol) return {};
       return Transfer{close, {}};
     }
-    const auto& syntax = control.skeleton.nodes[transfer->value].synthetic;
-    if (const auto* label = std::get_if<RegionTransfer>(&syntax)) {
-      // Resume the original label after the last native close and its
-      // copies. Both the pending completion and the representative outcome
-      // must land at that label's verified target.
-      const auto& forward = control.skeleton.forward_regions;
-      const auto* original = std::get_if<WorkBlockId>(&label->source);
-      if (!forward || !original || original->value != close.value ||
-          label->scope.value >= forward->regions.size()) return {};
-      const auto target = forward->regions[label->scope.value].target;
-      const auto phase = close_transfers.EntryPhase(target);
-      if (!phase || entry.pending.target != CompletionTarget{graph.phases[phase->value].input} ||
-          (copies && graph.edges[copies->value].target != *phase))
-        return {};
-      return Transfer{*transfer, label->scope};
+    if (entry.label_resume) {
+      const auto& label = *entry.label_resume;
+      if (label.iterator_exit) {
+        // The raw outcome bypasses the exhaustion corridor. Emit its copies
+        // after the native close and continue at the iterator's own exit.
+        if (last != entry.protocol || (copies && entry.pending.target !=
+            CompletionTarget{graph.phases[graph.edges[copies->value].target.value].input})) return {};
+        return Transfer{*transfer, {}};
+      }
+      if (copies && graph.edges[copies->value].target != label.landing) return {};
+      return Transfer{*transfer, label.scope};
     }
+    const auto& syntax = control.skeleton.nodes[transfer->value].synthetic;
     const auto* jump = std::get_if<LoopTransfer>(&syntax);
     if (!jump) return {};
     const auto& loop = control.skeleton.loops[jump->loop.value];
@@ -1920,23 +1961,13 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     close.requires_finalizer = unit->continuation == CloseContinuationPlacement::kRequiresFinalizer;
     out.retained_close_count += close.requires_finalizer;
     const bool breaking = unit->pending.kind == PendingCompletionKind::kBreak;
+    const bool iterator_exit = breaking && unit->pending.target ==
+        CompletionTarget{source.ownership.Summary().iterations[unit->protocol.value].exit};
+    if (breaking && close_transfers.BindLabel(g, *unit, {n}, iterator_exit, close)) continue;
+    const auto single_pass = breaking && out.single_pass && out.single_pass->scopes[unit->protocol.value];
+    if (single_pass && close_transfers.Find(out, {n}, close) == ControlId{n}) close.transfer = ControlId{n};
     if (unit->pending.kind == PendingCompletionKind::kContinue ||
-        (breaking && unit->pending.target != CompletionTarget{source.ownership.Summary().iterations[unit->protocol.value].exit})) {
-      const auto next = control.skeleton.nodes[n].next;
-      q.Require(!next || next->value < control.skeleton.nodes.size());
-      const auto* label = next ? std::get_if<RegionTransfer>(&control.skeleton.nodes[next->value].synthetic) : nullptr;
-      if (label && breaking) {
-        // The checked forward projection moves a retained close exit to a
-        // label. The source and landing must still be the exact close port.
-        const auto* original = std::get_if<WorkBlockId>(&label->source);
-        const auto& forward = control.skeleton.forward_regions;
-        q.Require(original && original->value == n && forward && label->scope.value < forward->regions.size());
-        const auto target = forward->regions[label->scope.value].target;
-        const auto phase = close_transfers.EntryPhase(target);
-        q.Require(phase && unit->pending.target == CompletionTarget{g.phases[phase->value].input});
-        close.transfer = next;
-        continue;
-      }
+        (breaking && !iterator_exit)) {
       if (const auto transfer = close_transfers.Find(out,{n},close); transfer && transfer->value != n) {
         const auto& jump=std::get<LoopTransfer>(control.skeleton.nodes[transfer->value].synthetic);
         const auto& target = control.skeleton.loops[jump.loop.value];
@@ -1953,7 +1984,10 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     }
     if (out.loops[unit->protocol.value].lowering == ForOfLowering::kArkInlineClose &&
         (unit->pending.kind==PendingCompletionKind::kBreak || unit->pending.kind==PendingCompletionKind::kContinue)) {
-      close.transfer=close_transfers.Find(out,ControlId{n},close);
+      if (!close.transfer) close.transfer = close_transfers.Find(out, ControlId{n}, close);
+      if (!close.transfer && iterator_exit && !close.requires_finalizer &&
+          close_transfers.IsLocalJoin({n}, *unit, out.loops[unit->protocol.value]))
+        close.transfer = ControlId{n};
       q.Require(close.transfer || close.requires_finalizer);
     }
 

@@ -36,6 +36,12 @@ struct ForOfLoopResume {
   LoopId loop;
   bool operator==(const ForOfLoopResume&) const = default;
 };
+struct ForOfLabelResume {
+  ForwardScopeId scope;
+  analysis::WorkBlockId landing;
+  bool iterator_exit;
+  bool operator==(const ForOfLabelResume&) const = default;
+};
 struct ForOfEmissionClose {
   IteratorProtocolId protocol;
   analysis::CompletionEdge entry;
@@ -49,6 +55,7 @@ struct ForOfEmissionClose {
   // A terminal jump to an enclosing loop outside this iterator protocol.
   // Its verified transfer remains relevant with no staged exit copies.
   std::optional<ForOfLoopResume> enclosing_transfer;
+  std::optional<ForOfLabelResume> label_resume;
   // The qualified entry preserves a Return without executing this close.
   bool closed_return = false;
   bool requires_finalizer = false;

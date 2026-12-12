@@ -2681,15 +2681,12 @@ class TreeBuilder {
         const auto value=*forest_.for_of_exits[id.value];const auto origin=tree_.expressions[value.value].origin;
         Append(draft,Statement(close->pending.kind==analysis::PendingCompletionKind::kReturn?TreeStatement{ReturnStmt{value}}:TreeStatement{ThrowStmt{value}},origin));
       }
-      if(close->pending.kind==analysis::PendingCompletionKind::kBreak && iteration_->single_pass && iteration_->single_pass->scopes[close->protocol.value]) {
-        const auto& scope=*iteration_->single_pass->scopes[close->protocol.value];
-        if(const auto* target=std::get_if<analysis::ExceptionNodeId>(&close->pending.target);target && (*target==scope.exit||*target==scope.continuation)) {
-          Require(IterationStatement(close->protocol.value).has_value(),Error::kControl);
-          const TreeOriginId origin{static_cast<std::uint32_t>(tree_.origins.size())};
-          Require(tree_.origins.size()<tree_.origins.capacity(),Error::kResourceLimit);
-          tree_.origins.emplace_back(EdgeOrigin{iteration_->closes[id.value]->edge});
-          Append(draft,Statement(BreakStmt{IterationBreakTarget(close->protocol.value,id)},origin));
-        }
+      if (iteration_->closes[id.value]->transfer == id) {
+        Require(close->pending.kind == analysis::PendingCompletionKind::kBreak, Error::kControl);
+        const TreeOriginId origin{static_cast<std::uint32_t>(tree_.origins.size())};
+        Require(tree_.origins.size() < tree_.origins.capacity(), Error::kResourceLimit);
+        tree_.origins.emplace_back(EdgeOrigin{iteration_->closes[id.value]->edge});
+        Append(draft, Statement(BreakStmt{IterationBreakTarget(close->protocol.value, id)}, origin));
       }
       return;
     }
@@ -3083,7 +3080,7 @@ class TreeBuilder {
     Require(regions_[transfer.scope.value].has_value(),Error::kControl);
     // EmitBlock/Arm already emitted the exact source edge's assignments. This
     // statement only leaves the lexical region; it must not repeat those copies.
-    const auto source = RegionTransferOrigin(control_, transfer, exceptions_, iteration_ ? &*iteration_ : nullptr);
+    const auto source = RegionTransferOrigin(control_, id, transfer, exceptions_, iteration_ ? &*iteration_ : nullptr);
     Require(source.has_value(), Error::kOrigin);
     tree_.origins.push_back(*source);
     const auto route = iteration_ ? iteration_->exit_copies.Transfer(id) : std::nullopt;

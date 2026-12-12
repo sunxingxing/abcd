@@ -70,12 +70,19 @@ inline std::optional<analysis::WorkBlockId> ExceptionNodeBlock(const ExceptionTr
 }
 // A forward label owns a lexical transfer. The projected arc's phi copies
 // remain on the original edge, and a terminal try port keeps its try identity.
-inline std::optional<TreeOrigin> RegionTransferOrigin(const ControlPlan& plan,
+inline std::optional<TreeOrigin> RegionTransferOrigin(const ControlPlan& plan, ControlId id,
     const RegionTransfer& transfer, const ExceptionTreeInput* exceptions,
     const ForOfEmissionView* iteration) {
-  if (const auto* edge = std::get_if<analysis::EdgeId>(&transfer.source))
-    return exceptions ? ExceptionArcOrigin(*exceptions, {edge->value})
-                      : std::optional<TreeOrigin>{EdgeOrigin{*edge}};
+  if (const auto* edge = std::get_if<analysis::EdgeId>(&transfer.source)) {
+    if (!exceptions) return EdgeOrigin{*edge};
+    if (const auto origin = ExceptionArcOrigin(*exceptions, {edge->value})) return origin;
+    if (iteration && edge->value < plan.edges.size()) {
+      const auto owner = plan.edges[edge->value].owner;
+      if (const auto* action = iteration->closes[owner.value]; action && action->transfer == id)
+        return EdgeOrigin{action->edge};
+    }
+    return {};
+  }
   if (const auto* terminal = std::get_if<analysis::WorkBlockId>(&transfer.source)) {
     if (!exceptions) return BlockExitOrigin{*terminal};
     if (terminal->value >= exceptions->control.units.size()) return {};

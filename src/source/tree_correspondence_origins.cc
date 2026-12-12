@@ -80,15 +80,19 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
          std::holds_alternative<EdgeOrigin>(tree.origins[origin.value])), Error::kOrigin);
     visited[origin.value] = 1;
   }
-  if(original.iterations && original.iterations->view.single_pass) {
-    const auto& native=*original.iterations;
-    for(std::size_t n=0;n<native.closes.size();++n){budget.Step();if(!native.closes[n])continue;
+  if (original.iterations) {
+    const auto& native = *original.iterations;
+    for (std::uint32_t n = 0; n < native.closes.size(); ++n) {
+      budget.Step();
+      const auto* action = native.view.closes[n];
       // A jump routed through a try exit already claimed its control origin.
-      if(native.view.closes[n] && native.view.closes[n]->transfer &&
-          native.view.closes[n]->transfer->value!=n)continue;
-      const auto statement=*native.closes[n];if(!std::holds_alternative<BreakStmt>(tree.statements[statement.value].statement))continue;
-      const auto origin=tree.statements[statement.value].origin;const auto* edge=std::get_if<EdgeOrigin>(&tree.origins[origin.value]);
-      RequireMeaning(n<native.view.closes.size() && native.view.closes[n] && edge && edge->edge==native.view.closes[n]->edge && !visited[origin.value],Error::kOrigin);visited[origin.value]=1;
+      if (!action || action->transfer != ControlId{n}) continue;
+      RequireMeaning(native.closes[n].has_value(), Error::kOrigin);
+      const auto& statement = tree.statements[native.closes[n]->value];
+      const auto* edge = std::get_if<EdgeOrigin>(&tree.origins[statement.origin.value]);
+      RequireMeaning(std::holds_alternative<BreakStmt>(statement.statement) && edge && edge->edge == action->edge &&
+          !visited[statement.origin.value], Error::kOrigin);
+      visited[statement.origin.value] = 1;
     }
   }
   for (std::size_t i = 0; i < flow.tries.size(); ++i) {

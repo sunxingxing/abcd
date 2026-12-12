@@ -452,16 +452,15 @@ class FlowCheck {
               iteration_payloads_.push_back({*completion.payload, *value, witness});
               flow_.for_of->closes[cursor->value]=statement;
             }
-            if(close->pending.kind==analysis::PendingCompletionKind::kBreak && iteration_->single_pass && iteration_->single_pass->scopes[close->protocol.value]) {
-              const auto& scope=*iteration_->single_pass->scopes[close->protocol.value];
-              if(const auto* target=std::get_if<analysis::ExceptionNodeId>(&close->pending.target);target && (*target==scope.exit||*target==scope.continuation)) {
-                Require(child<block.child_count,Error::kSequence);const auto statement=sequences_.Child(block.first_child+child++);
-                const auto* jump=std::get_if<BreakStmt>(&tree_.statements[statement.value].statement);
-                const auto* origin=std::get_if<EdgeOrigin>(&tree_.origins[tree_.statements[statement.value].origin.value]);
-                Require(jump && jump->target==IterationBreakTarget(close->protocol.value,*cursor) &&
-                    origin && origin->edge==iteration_->closes[cursor->value]->edge,Error::kPlacement);
-                flow_.for_of->closes[cursor->value]=statement;
-              }
+            if (iteration_->closes[cursor->value]->transfer == cursor) {
+              Require(close->pending.kind == analysis::PendingCompletionKind::kBreak, Error::kPlacement);
+              Require(child < block.child_count, Error::kSequence);
+              const auto statement = sequences_.Child(block.first_child + child++);
+              const auto* jump = std::get_if<BreakStmt>(&tree_.statements[statement.value].statement);
+              const auto* origin = std::get_if<EdgeOrigin>(&tree_.origins[tree_.statements[statement.value].origin.value]);
+              Require(jump && jump->target == IterationBreakTarget(close->protocol.value, *cursor) &&
+                  origin && origin->edge == iteration_->closes[cursor->value]->edge, Error::kPlacement);
+              flow_.for_of->closes[cursor->value] = statement;
             }
             cursor=node.next;continue;
           }
@@ -2802,7 +2801,7 @@ class FlowCheck {
     const auto route = iteration_ ? iteration_->exit_copies.Transfer(id) : std::nullopt;
     const auto target = route ? std::optional{flow_.for_of->break_scopes[*route]} : regions_[transfer.scope.value];
     Require(jump && target && jump->target == *target, Error::kControl);
-    const auto expected = RegionTransferOrigin(control_, transfer, exceptions_, iteration_ ? &*iteration_ : nullptr);
+    const auto expected = RegionTransferOrigin(control_, id, transfer, exceptions_, iteration_ ? &*iteration_ : nullptr);
     Require(expected.has_value(), Error::kPlacement);
     if(const auto* edge=std::get_if<EdgeOrigin>(&*expected)) {
       const auto* source=std::get_if<EdgeOrigin>(&origin);Require(source && source->edge==edge->edge,Error::kPlacement);

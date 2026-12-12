@@ -22,6 +22,37 @@ using namespace abcd::analysis;
 using namespace abcd::source;
 // Pinned dynamic ISA: throw pref_none uses the throw prefix and subopcode zero.
 constexpr std::uint8_t kThrowPrefix = 0xfe, kThrowCode = 0x00;
+void CloseLabelOrigin(const ExceptionTreeInput& original) {
+  for (const bool reverse : {false, true}) {
+    const ControlId close{reverse ? 1U : 0U}, other{reverse ? 0U : 1U}, jump{2}, unrelated{3};
+    const EdgeId projected{0}, entry{2};
+    const RegionTransfer label{{0}, projected};
+    ExceptionControl control;
+    control.units.resize(2);
+    control.units[close.value] = ProtocolCloseUnit{};
+    control.skeleton.edges = {{projected, close, EdgePlacement::kNext}};
+    control.arcs.resize(1);
+    const ExceptionTreeInput input{original.body, original.input, original.regions, control};
+    ForOfEmissionView iteration;
+    iteration.closes = ForOfEmissionCloses(2, std::vector<std::uint32_t>(2),
+        std::vector<ForOfEmissionClose>(1));
+    ForOfEmissionClose action{};
+    action.edge = entry;
+    action.transfer = jump;
+    test::Check(iteration.closes.Place(close, 0, std::move(action)));
+    const auto origin = [&](ControlId id) {
+      return RegionTransferOrigin(control.skeleton, id, label, &input, &iteration);
+    };
+    auto proved = origin(jump);
+    test::Check(proved && std::get<EdgeOrigin>(*proved).edge == entry);
+    test::Check(!origin(unrelated));
+    control.skeleton.edges[0].owner = other;
+    test::Check(!origin(jump));
+    control.arcs[0].edge = projected;
+    proved = origin(jump);
+    test::Check(proved && std::get<EdgeOrigin>(*proved).edge == projected);
+  }
+}
 void Control(const abc::MethodBody& body, const ValueProgram& graph,
              const PhasedValueInput& input, const ExceptionPlan& regions) {
   const auto built = BuildExceptionControl(body, graph, input, regions);
@@ -33,6 +64,7 @@ void Control(const abc::MethodBody& body, const ValueProgram& graph,
   test::Check(control.units.size() <= control.skeleton.nodes.size());
   test::Check(control.arcs.size() == control.skeleton.edges.size());
   const ExceptionTreeInput tree_input{body, input, regions, control};
+  CloseLabelOrigin(tree_input);
   for (std::size_t r = 0; r < control.regions.size(); ++r) {
     const auto& region = *control.regions[r];
     test::Check(std::get<TryControlUnit>(control.units[region.wrapper.value]).region == TryId{static_cast<std::uint32_t>(r)});
@@ -40,7 +72,7 @@ void Control(const abc::MethodBody& body, const ValueProgram& graph,
         regions.regions[r].binding->block);
     // A labelled terminal may follow the normal completion of a whole try
     // wrapper. The terminal belongs to that try, with no additional VM edge.
-    const auto terminal = RegionTransferOrigin(control.skeleton,
+    const auto terminal = RegionTransferOrigin(control.skeleton, region.wrapper,
         RegionTransfer{{}, WorkBlockId{region.wrapper.value}}, &tree_input, nullptr);
     const auto* origin = terminal ? std::get_if<TryOrigin>(&*terminal) : nullptr;
     test::Check(origin && origin->region == TryId{static_cast<std::uint32_t>(r)});
