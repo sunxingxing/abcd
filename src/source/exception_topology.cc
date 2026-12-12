@@ -90,7 +90,7 @@ class Projection {
       // A normal try-exit port is not a source return. Preserve terminal kind
       // across projection so early-exit structuring cannot skip wrapper.next.
       projected.termination = BlockTermination(graph_, original);
-      ProjectLexicalStore(graph_, {b}, projected);
+      ProjectPhasePrefix(graph_, {b}, projected);
       const auto operation = graph_.phases[b].operation;
       // Return/throw may already be emitted in Before; its empty Commit is
       // still the end of that abrupt corridor, unlike an ordinary exit port.
@@ -504,12 +504,19 @@ class Projection {
   std::uint32_t edge_count_ = 0;
 };
 }  // namespace
-void ProjectLexicalStore(const ValueProgram& graph, WorkBlockId block, ControlVertex& vertex) {
+void ProjectPhasePrefix(const ValueProgram& graph, WorkBlockId block, ControlVertex& vertex) {
   const auto& phase = graph.phases[block.value];
   if (!phase.operation) return;
   const auto& operation = graph.ops[phase.operation->value];
-  if (operation.block != block || operation.life != ValueLife::kLive ||
-      !std::holds_alternative<ValueLexicalStore>(operation.operation)) return;
+  if (operation.block != block || operation.life != ValueLife::kLive) return;
+  if (const auto* yield = std::get_if<ValueYield>(&operation.operation);
+      yield && yield->origin.return_route) {
+    // Completion recovery needs a statement at the suspension site so a
+    // pending RETURN can run its cleanup without executing the NEXT prefix.
+    vertex.prefix = ControlPrefixPlacement::kExcluded;
+    return;
+  }
+  if (!std::holds_alternative<ValueLexicalStore>(operation.operation)) return;
   vertex.lexical_store = true;
   if (!graph.environment_renewal) return;
   const auto& initializers = graph.environment_renewal->proof.initializers;

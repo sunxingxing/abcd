@@ -3,6 +3,7 @@
 
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/exception_topology.h"
+#include "../../../src/source/forward_control.h"
 #include "../../../src/source/completion_plan.h"
 #include "../../../src/source/cell_lifetime.h"
 #include "../../../src/source/hole_protocol.h"
@@ -47,6 +48,63 @@ void Emit(const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t loc
     bool expect_finalizer = false, std::optional<ExpectedCompletion> expected_completions = {},
     CompositionStage stage = CompositionStage::kSource, std::size_t finalizer_count = 1,
     std::span<const AwaitSite> awaits = {}, bool reject_decision = false, std::uint64_t* draft_work = nullptr);
+
+void YieldReturnDecisionBoundary() {
+  // One arm skips the yield and shares the resumed NEXT destination. The
+  // other destination is the RETURN cleanup, reached only after suspension.
+  constexpr ControlNodeId entry{0}, suspend{1}, dispatch{2}, next{3}, cleanup{4}, copy{5};
+  constexpr std::array roots{entry};
+  for (const bool split : {false, true}) for (const bool pending_return : {false, true}) {
+    ValueProgram graph;
+    graph.phases.resize(cleanup.value + 1);
+    YieldRegion region{};
+    if (pending_return) region.return_route.emplace();
+    graph.ops.resize(1);
+    graph.ops[0].block = {suspend.value};
+    graph.ops[0].operation = ValueYield{region};
+    graph.phases[suspend.value].operation = OpId{0};
+
+    std::array<ControlVertex, copy.value + 1> nodes{};
+    std::vector<ControlLink> arcs;
+    const auto link = [&](ControlNodeId from, ControlNodeId to, FlowEdgeKind kind) {
+      auto& node = nodes[from.value];
+      arcs.push_back({from, to, kind, node.arc_count++});
+    };
+    const auto start = [&](ControlNodeId from) {
+      nodes[from.value].first_arc = {static_cast<std::uint32_t>(arcs.size())};
+    };
+    start(entry);
+    link(entry, next, FlowEdgeKind::kTaken);
+    link(entry, suspend, FlowEdgeKind::kFallthrough);
+    start(suspend);
+    link(suspend, split ? copy : dispatch, FlowEdgeKind::kFallthrough);
+    start(dispatch);
+    link(dispatch, next, FlowEdgeKind::kTaken);
+    link(dispatch, cleanup, FlowEdgeKind::kFallthrough);
+    start(next);
+    start(cleanup);
+    start(copy);
+    if (split) link(copy, dispatch, FlowEdgeKind::kFallthrough);
+    nodes[next.value].termination = nodes[cleanup.value].termination = ControlTermination::kAbrupt;
+    ProjectPhasePrefix(graph, {suspend.value}, nodes[suspend.value]);
+
+    const auto view = [&] {
+      return ControlGraphView{ControlProjection{{}, {}, std::span(nodes).first(cleanup.value + 1 + split), arcs}};
+    };
+    ControlQuota quota({});
+    constexpr std::array entries{ControlId{entry.value}};
+    try {
+      const auto plan = BuildControlSkeleton(view(), entries, quota);
+      test::Check(plan.nodes[entry.value].decision.has_value() == !pending_return);
+      VerifyControlSkeleton(view(), entries, plan, quota);
+    } catch (const ControlFailure& failure) {
+      test::Check(pending_return && failure.kind == ControlError::kCrossEntry);
+      const auto plan = BuildForwardControlView(view(), roots, quota);
+      test::Check(!plan.nodes[entry.value].decision && !plan.nodes[dispatch.value].decision);
+      VerifyForwardControlView(view(), roots, plan, quota);
+    }
+  }
+}
 
 void ClosedTailInheritance() {
   enum class Boundary { kClosed, kUnqualifiedArrival, kOuterHandler };
@@ -1737,6 +1795,7 @@ int main(int argc, char** argv) {
   if (!emit) {
     SharedTryLoopExits();
     ClosedTailInheritance();
+    YieldReturnDecisionBoundary();
   }
   if (emit) std::cout << "export const functions = [\n";
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
