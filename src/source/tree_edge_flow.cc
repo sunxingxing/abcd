@@ -641,6 +641,13 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
     // its leading saves. Check the original edges before publishing the
     // unstaged value for the independent operand and snapshot checks.
     if (const auto field = flow_.Initializer(operation)) {
+      const auto& property = tree_.properties[field->value];
+      if (entry != operation && property.computed_key && prefix(*property.computed_key)) {
+        Require(property.kind == ObjectPropertyKind::kData &&
+            property.name_setting == analysis::PropertyNameSetting::kNone, TreeFlowError::kPlacement);
+        consume_prefix(*property.computed_key);
+        return true;
+      }
       // Match the leading save by its original edge before looking for an
       // RHS save followed by staging. A prefix can start with several copies
       // of this same edge, including when the field is its own entry.
@@ -652,7 +659,6 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
       const auto* sequence = std::get_if<SequenceExpr>(&syntax.expression);
       if (entry == operation && after_operands && sequence && prefix(sequence->right) &&
           syntax.origin.value == graph_.ops[operation.value].origin.value) {
-        const auto& property = tree_.properties[field->value];
         const auto& save = tree_.expressions[sequence->left.value];
         const auto* assignment = std::get_if<AssignmentExpr>(&save.expression);
         const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;

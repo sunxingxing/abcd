@@ -898,11 +898,6 @@ class TreeBuilder {
     return property.kind == ObjectPropertyKind::kData &&
         property.name_setting == analysis::PropertyNameSetting::kNone;
   }
-  bool FieldStagePrefix(PropertyId id) const {
-    // A computed key has its own evaluation corridor. The RHS alone cannot
-    // host a save whose entry is in that key's evaluation.
-    return PlainFieldValue(id) && !tree_.properties[id.value].computed_key;
-  }
   bool LocalCloseStage(const ThrowExpressions& stage) const {
     const auto entry = stage.placement.operation;
     if (!iteration_ || stage.root != entry || entry.value >= iteration_->close_stages.before.size()) return false;
@@ -960,7 +955,7 @@ class TreeBuilder {
           ++field_snapshots_;
           has_close_field_tails_ |= LocalCloseStage(stage);
         }
-      } else field_prefixes_ += FieldStagePrefix(*property);
+      } else field_prefixes_ += PlainFieldValue(*property);
     }
     if (!field_prefixes_ && !has_close_field_tails_ && logicals_.empty()) field_snapshots_ = 0;
     Require(forest_.bindings.symbols.size() <= kMaxId &&
@@ -1949,7 +1944,7 @@ class TreeBuilder {
           continue;
         }
       }
-      const auto property = entry != operation && field && FieldStagePrefix(*field) ? field : std::nullopt;
+      const auto property = entry != operation && field && PlainFieldValue(*field) ? field : std::nullopt;
       const bool local_operand = root && InlineCloseStage(range) &&
           (evaluation_.operations[operation.value].kind == EvaluationKind::kNestedLiteral ||
            (!field_operands.empty() && field_operands[root->value]));
@@ -1962,18 +1957,23 @@ class TreeBuilder {
         selected[root->value] = Selection::kStaged;
       }
       const auto base = reference_base(operation, *root);
-      auto expression = base.value_or(*root);
+      ExprId* field_entry = nullptr;
+      if (property) {
+        auto& field = tree_.properties[property->value];
+        Require(field.value == root, Error::kOwnership);
+        // Evaluating the key expression precedes the value even when the
+        // VM defers key coercion. The shared save protects both operands.
+        field_entry = field.computed_key ? &*field.computed_key : &field.value;
+      }
+      auto expression = field_entry ? *field_entry : base.value_or(*root);
       const ExprId last{static_cast<std::uint32_t>(tree_.expressions.size())};
       for (auto i = range.count; i != 0; --i) {
         Step(); const ExprId next{static_cast<std::uint32_t>(tree_.expressions.size())};
         PushSyntax(tree_.expressions, {SequenceExpr{forest_.throw_assignments[range.first + i - 1], expression},
             TreeOriginId{graph_.ops[operation.value].origin.value}}); expression = next;
       }
-      if (property) {
-        // The whole initializer may execute in an earlier allocation root.
-        // Retain the save at its actual field value, before that value's effects.
-        Require(tree_.properties[property->value].value == root, Error::kOwnership);
-        tree_.properties[property->value].value = expression;
+      if (field_entry) {
+        *field_entry = expression;
         if (field_snapshots_) field_prefixes.push_back(expression);
       } else if (base) {
         if (member_stages.empty()) Grow(member_stages, forest_.throws.size());

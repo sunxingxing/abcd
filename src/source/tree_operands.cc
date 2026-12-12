@@ -1881,19 +1881,26 @@ class OperandCheck {
   ExprId StageRoot(analysis::OpId operation, analysis::EdgeId edge, bool after_operands) const {
     const auto root = *flow_.expressions[operation.value];
     if (after_operands || flow_.staged_values.empty()) return root;
+    const auto owns_prefix = [&](ExprId id) {
+      const auto& prefix = tree_.expressions[id.value];
+      if (prefix.origin.value != graph_.ops[operation.value].origin.value) return false;
+      const auto* sequence = std::get_if<SequenceExpr>(&prefix.expression);
+      if (!sequence) return false;
+      const auto* origin = std::get_if<EdgeOrigin>(&tree_.origins[tree_.expressions[sequence->left.value].origin.value]);
+      return origin && origin->edge == edge;
+    };
+    if (const auto initializer = flow_.Initializer(operation)) {
+      const auto key = tree_.properties[initializer->value].computed_key;
+      if (key && flow_.staged_values[key->value] && owns_prefix(*key)) return *flow_.staged_values[key->value];
+    }
     const auto* member = std::get_if<MemberExpr>(&tree_.expressions[root.value].expression);
     if (!member) return root;
     const auto body = flow_.staged_values[member->base.value];
     if (!body) return root;
-    const auto& prefix = tree_.expressions[member->base.value];
-    if (prefix.origin.value != graph_.ops[operation.value].origin.value) return root;
-    const auto* sequence = std::get_if<SequenceExpr>(&prefix.expression);
-    if (!sequence) return root;
-    const auto* origin = std::get_if<EdgeOrigin>(&tree_.origins[tree_.expressions[sequence->left.value].origin.value]);
     // EmbeddedStages has already matched and stripped the copy sequence.
     // A member Reference starts before its wrapped base. This edge's save
     // precedes the checked base body and the original property lookup.
-    return origin && origin->edge == edge ? *body : root;
+    return owns_prefix(member->base) ? *body : root;
   }
   void CopyInputs() {
     if (!evaluation_.phis) return;

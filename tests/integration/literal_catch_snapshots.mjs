@@ -52,6 +52,28 @@ export function update(row, service, caught) {
     } catch (error) { caught(error); }
   };
 }`;
+const computedKeyStages = [
+  {name: 'computed-conditional', value: 'choose ? left.value : right.value',
+    tail: '[Fields.second.name]: right.value', waits: false},
+  {name: 'computed-logical', value: 'left.value || right.value',
+    tail: 'tail: right.value', waits: false},
+  {name: 'computed-after-await', value: 'choose ? left.value : right.value',
+    tail: '[Fields.second.name]: right.value', waits: true},
+];
+const computedKeyStageSource = ({value, tail, waits}) => `
+import {Fields} from './fields.mjs';
+export ${waits ? 'async ' : ''}function run(prior, left, right, service, choose) {
+  let state;
+  try {
+    ${waits ? 'await ' : ''}service(prior);
+    state = {};
+    const output = {[Fields.first.name]: ${value}, ${tail}};
+    state = prior;
+    return service(output);
+  } catch (error) {
+    return {state, error};
+  }
+}`;
 const objectSnapshotsSource = `
 export function flat(input) {
   let state = 0;
@@ -310,6 +332,35 @@ async function observeImportedKeys({source, fields}, fault, name) {
   assert.ok(error === undefined || error === marker);
   return {events, saved, caught: error === marker};
 }
+async function observeComputedKeyStage({source, fields}, fault, choose) {
+  const events = [];
+  const error = new Error('stage failure');
+  const prior = {previous: true};
+  const mark = (event, value) => {
+    events.push(event);
+    if (event === fault) throw error;
+    return value;
+  };
+  for (const key of ['first', 'second']) {
+    Object.defineProperty(fields, key, {
+      configurable: true, get() {
+        return mark(key, {get name() { return mark(`${key}.name`, key); }});
+      },
+    });
+  }
+  const left = {get value() { return mark('left', choose ? 3 : 0); }};
+  const right = {get value() { return mark('right', 5); }};
+  const service = value => mark(value === prior ? 'before' : 'after', value);
+  const result = await source.run(prior, left, right, service, choose);
+  if (events.includes(fault)) {
+    assert.equal(result.error, error);
+    if (fault === 'before') assert.equal(result.state, undefined);
+    else if (fault === 'after') assert.equal(result.state, prior);
+    else assert.deepEqual(result.state, {});
+    return {events, caught: true};
+  }
+  return {events, result};
+}
 function decompile(name, text, api, optimize) {
   const input = join(directory, `${name}.js`);
   const output = join(directory, `${name}-api${api}-O${optimize}`);
@@ -334,6 +385,7 @@ try {
   ];
   const importedKeysOracle = await loadImportedKeys(join(directory, 'keys-oracle.mjs'), importedKeysSource);
   let comparisons = 0, spreadComparisons = 0, objectComparisons = 0, prunedComparisons = 0;
+  let computedKeyComparisons = 0;
   for (const api of [12, 18]) for (const optimize of [0, 2]) {
     const importedKeys = decompile('imported-keys', importedKeysSource, api, optimize);
     assert.ok(importedKeys.row?.source_complete, JSON.stringify(importedKeys.row));
@@ -344,6 +396,24 @@ try {
       for (const name of [null, 'present']) assert.deepEqual(
         await observeImportedKeys(importedActual, fault, name),
         await observeImportedKeys(importedKeysOracle, fault, name));
+    }
+    for (const fixture of computedKeyStages) {
+      const text = computedKeyStageSource(fixture);
+      const {row, output} = decompile(fixture.name, text, api, optimize);
+      assert.ok(row?.source_complete, JSON.stringify(row));
+      const oracle = await loadImportedKeys(
+        join(directory, `${fixture.name}-oracle-${api}-${optimize}.mjs`), text);
+      const recovered = join(output, row.source);
+      const actual = await loadImportedKeys(join(dirname(recovered), 'stage-recovered.mjs'),
+        readFileSync(recovered, 'utf8'));
+      for (const choose of [false, true]) {
+        for (const fault of [undefined, 'before', 'first', 'first.name', 'left', 'right', 'second',
+          'second.name', 'after']) {
+          assert.deepEqual(await observeComputedKeyStage(actual, fault, choose),
+            await observeComputedKeyStage(oracle, fault, choose), `${fixture.name} API${api} O${optimize} ${fault}`);
+          ++computedKeyComparisons;
+        }
+      }
     }
     const computed = decompile('computed-catch', computedSource, api, optimize);
     assert.ok(computed.row);
@@ -445,6 +515,7 @@ try {
   console.log(`${comparisons} native literal catch comparisons and four crossing snapshot checks`);
   console.log(`${spreadComparisons} native spread catch comparisons`);
   console.log(`${objectComparisons} staged object catch comparisons`);
+  console.log(`${computedKeyComparisons} computed key catch comparisons`);
   console.log(`${prunedComparisons} catch comparisons with unreachable stage boundaries`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
