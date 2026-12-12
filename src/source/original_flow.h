@@ -465,6 +465,7 @@ struct OriginalFlow {
   // receiver at this exact original occurrence. Sorted by property expression.
   std::vector<OriginalSuperReceiver> super_receivers;
   bool requires_ark_super_keys = false;
+  bool requires_ark_generator = false;
   std::shared_ptr<const OriginalTemplates> templates;
   std::vector<ObjectRestSurface> object_rests;
   std::vector<OriginalMemberUpdate> member_updates;

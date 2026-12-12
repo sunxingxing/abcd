@@ -44,6 +44,7 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   result->environment_renewal = graph.environment_renewal;
   result->identity=tree.identity;result->method=tree.method;
   result->value_revision=graph.revision;result->cfg_revision=graph.cfg_revision;
+  result->requires_ark_generator = flow.requires_ark_generator;
   result->statements=tree.statements.size();result->bindings=tree.symbols.size();
   auto& scratch = *std::pmr::new_delete_resource();
   const auto copy=[&](auto& target,const auto& input) {

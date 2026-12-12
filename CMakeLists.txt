@@ -4176,6 +4176,13 @@ if(BUILD_TESTING)
           "${suspension_references}/runtime_core/common_interfaces")
         target_link_libraries(ark_previewer_oracle PRIVATE "${suspension_runtime}/libark_jsruntime.dylib")
         set_target_properties(ark_previewer_oracle PROPERTIES BUILD_RPATH "${suspension_runtime}")
+        if(EXISTS "${suspension_sdk}/toolchains/ark_disasm")
+          add_test(NAME generator_destination_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_destination.mjs
+            $<TARGET_FILE:abc_structure> "${suspension_compiler}" "${suspension_sdk}/toolchains/ark_disasm"
+            $<TARGET_FILE:ark_previewer_oracle> ${CMAKE_CURRENT_BINARY_DIR})
+          set_tests_properties(generator_destination_source_test PROPERTIES TIMEOUT 60)
+        endif()
       endif()
       foreach(suspension_case IN ITEMS await await_catch generator generator_finally async_generator_finally)
         foreach(optimization IN ITEMS 0 2)
