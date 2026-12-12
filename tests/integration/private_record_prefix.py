@@ -513,6 +513,115 @@ console.log(JSON.stringify([
             assert json.loads(observed) == [17, True, False, 29, "TypeError"], (path, observed)
 
 
+def check_private_iteration(work):
+    original = work / "private_iteration.mjs"
+    original.write_text("""export class Counter {
+  #value = 7;
+  current() { return this.#value; }
+  before(iterable, receiver) {
+    const value = receiver.#value;
+    for (const item of iterable) { if (item) return value; }
+    return 0;
+  }
+  read(iterable, receiver) {
+    for (const item of iterable) { if (item) return receiver.#value; }
+    return 0;
+  }
+  after(iterable, receiver) {
+    for (const item of iterable) { if (item) break; }
+    return receiver.#value;
+  }
+  write(iterable, receiver) {
+    for (const item of iterable) { if (item) { receiver.#value = item; break; } }
+    return receiver.#value;
+  }
+  has(iterable) {
+    for (const item of iterable) { if (#value in item) return true; }
+    return false;
+  }
+  async resume(iterable, receiver, gate) {
+    for (const item of iterable) { if (await gate(item)) return receiver.#value; }
+    return 0;
+  }
+}
+""", encoding="utf-8")
+    runner = """import {pathToFileURL} from 'node:url';
+const {Counter} = await import(pathToFileURL(process.argv[1]));
+const traces = [];
+for (const method of ['before', 'read', 'after', 'write', 'has', 'resume']) {
+  const modes = ['normal', 'exhausted', 'getter', 'call', 'primitive', 'unguarded', 'body-and-close'];
+  if (method === 'resume') modes.push('rejected');
+  for (const mode of modes) {
+    const value = new Counter();
+    const events = [];
+    const closeError = {};
+    const rejection = {};
+    const unguarded = mode === 'unguarded' || mode === 'body-and-close';
+    const first = method === 'has' ? {} : 0;
+    const second = method === 'has' ? (unguarded ? 1 : value) : 29;
+    let step = 0;
+    const iterable = {
+      [Symbol.iterator]() {
+        events.push('acquire');
+        return {
+          next() {
+            events.push('next');
+            if (step === 0) { ++step; return {value:first, done:false}; }
+            if (step++ === 1 && mode !== 'exhausted') return {value:second, done:false};
+            return {done:true};
+          },
+          get return() {
+            events.push('get return');
+            if (mode === 'getter') throw closeError;
+            return () => {
+              events.push('call return');
+              if (mode === 'call' || mode === 'body-and-close') throw closeError;
+              return mode === 'primitive' ? 0 : {};
+            };
+          },
+        };
+      },
+    };
+    try {
+      const result = await value[method](iterable, unguarded ? {} : value, async item => {
+        events.push('await');
+        if (mode === 'rejected') throw rejection;
+        return item;
+      });
+      traces.push([method, mode, events, result, value.current()]);
+    } catch (error) {
+      const kind = error === closeError ? 'close error' : error === rejection ? 'await error' : error.name;
+      traces.push([method, mode, events, kind, value.current()]);
+    }
+  }
+}
+console.log(JSON.stringify(traces));
+"""
+    def observe(path):
+        return json.loads(subprocess.check_output(
+            ["node", "--input-type=module", "-e", runner, str(path)], text=True, timeout=20))
+
+    expected = observe(original)
+    for level in (0, 2):
+        abc = work / f"private-iteration-{level}.abc"
+        output = work / f"private-iteration-{level}"
+        subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                        f"--opt-level={level}", "--record-name=private_iteration",
+                        f"--output={abc}", str(original)], check=True, timeout=30)
+        subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                       check=True, capture_output=True, timeout=30)
+        manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+        record, = [row for row in manifest["records"] if row["source_status"] != 2]
+        assert record["source_complete"], record.get("source_failure")
+        # These fixtures use the JavaScript subset of ArkTS. Node needs the
+        # module extension to load the emitted text with no other changes.
+        restored = work / f"private-iteration-restored-{level}.mjs"
+        restored.write_bytes((output / record["source"]).read_bytes())
+        for reference, candidate in zip(expected, observe(restored), strict=True):
+            assert candidate == reference, (level, reference, candidate)
+    print(f"Private fields and iterator close: {2 * len(expected)} behavior comparisons passed")
+
+
 def check_private_constructor_defaults(work):
     cases = {
         "earlier_default": ("probe.fallback", "-7", True),
@@ -926,6 +1035,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     check_entry_installations(work)
     check_native_private_fields(work)
     check_private_member_family(work)
+    check_private_iteration(work)
     check_private_constructor_defaults(work)
     check_private_reference_arguments(work)
     check_captured_private_constructor(work)

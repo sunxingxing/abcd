@@ -23,6 +23,8 @@ struct Fixture {
   explicit Fixture(abc::MethodBody b, bool capture = false) : body(std::move(b)),
       flow(std::get<ExceptionFlow>(capture ? BuildCaptureFlow(body,kProfile,kFrame,{}) :
           BuildExceptionFlow(body,kProfile,kFrame))), ssa(Build(flow)) {}
+  Fixture(abc::MethodBody b, ExceptionFlow f)
+      : body(std::move(b)), flow(std::move(f)), ssa(Build(flow)) {}
   static ExceptionSsa Build(const ExceptionFlow& flow) {
     IdfQuota quota{kDefaultSemanticWork};
     return std::get<ExceptionSsa>(ExceptionSsa::Build(flow,kFrame,quota));
@@ -40,6 +42,69 @@ struct Fixture {
   }
   SsaValueId Read(unsigned pc, unsigned ordinal=0) const { return ssa.Reads(Node(pc,ExceptionPhase::kBefore))[ordinal].value; }
 };
+void PrivateEffectReplay() {
+  using abc::Opcode;
+  struct Property {
+    Opcode opcode;
+    PrivateFieldAction action;
+  };
+  for (const auto [opcode, action] : {
+      Property{Opcode::kLDPRIVATEPROPERTY_IMM8_IMM16_IMM16, PrivateFieldAction::kRead},
+      Property{Opcode::kSTPRIVATEPROPERTY_IMM8_IMM16_IMM16_V8, PrivateFieldAction::kWrite},
+      Property{Opcode::kTESTIN_IMM8_IMM16_IMM16, PrivateFieldAction::kHas}}) {
+    const auto op = [](Opcode code) { return static_cast<std::uint8_t>(code); };
+    std::vector<std::uint8_t> bytes{op(Opcode::kLDA_V8), 0};
+    const auto access = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(opcode), 0, 0, 0, 1, 0});
+    if (action == PrivateFieldAction::kWrite) bytes.push_back(0);
+    const auto tail = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kNOP), op(Opcode::kRETURNUNDEFINED)});
+    const auto caught = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kTHROW_PREF_NONE), 0});
+    auto body = test::Body(bytes);
+    body.tries.push_back({{access}, tail - access, 0, 1});
+    body.handlers.push_back({{}, {caught}, 2});
+    const std::array fields{PrivateFieldSite{{access}, {{0}, {1}}, {{}, {}, 0}, action}};
+    auto flow = BuildExceptionFlow(body, kProfile, kFrame, {}, {}, nullptr, {}, {},
+        PrivateNameUse::kRejectUnproved, nullptr, fields);
+    Check(std::holds_alternative<ExceptionFlow>(flow));
+    const Fixture f(std::move(body), std::get<ExceptionFlow>(std::move(flow)));
+    const auto before = f.Node(access, ExceptionPhase::kBefore);
+    const auto& exception = f.flow.nodes[before.value].exception;
+    Check(exception && exception->target && exception->target->handler_pc == abc::CodeOffset{caught});
+    const CompletionExit returned = CompletionCallerExit{f.Node(tail + 1, ExceptionPhase::kCommit)};
+    const CompletionExit rethrown = CompletionCallerExit{f.Node(caught, ExceptionPhase::kBefore)};
+    const std::array exits{returned, rethrown};
+    const std::array after{CompletionEntry{f.Edge(access, tail), {PendingCompletionKind::kNormal,
+        {}, f.Node(tail, ExceptionPhase::kBefore)}}};
+    for (const auto replay : {CompletionReplay::kAwaits, CompletionReplay::kAllProtocols}) {
+      const CompletionRelationBudget budget{{}, std::numeric_limits<std::size_t>::max(), replay};
+      const auto result = AnalyzeCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa,
+          after, exits, budget);
+      if (const auto* error = std::get_if<CompletionRelationFailure>(&result))
+        std::cerr << "private completion replay " << unsigned(error->kind) << '\n';
+      Check(std::holds_alternative<CompletionRelation>(result));
+      const auto& relation = std::get<CompletionRelation>(result);
+      Check(relation.leaving.size() == 1 && relation.leaving.front().exit == returned);
+      Check(std::holds_alternative<CompletionRelationCost>(VerifyCompletionRelation(f.body,
+          kProfile, kFrame, f.flow, f.ssa, after, exits, relation, budget)));
+
+      // The selected catch must still receive the private operation's throw.
+      const std::array through{CompletionEntry{f.Edge(0, access), after.front().pending}};
+      const auto crossing = AnalyzeCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa,
+          through, exits, budget);
+      const auto& routes = std::get<CompletionRelation>(crossing).leaving;
+      Check(routes.size() == 2 && std::ranges::any_of(routes, [&](const auto& route) {
+        return route.exit == rethrown && route.pending.kind == PendingCompletionKind::kThrow &&
+            route.pending.payload == CompletionPayload{CompletionExceptionValue{before}};
+      }));
+      const std::array only_return{returned};
+      const auto refusal = AnalyzeCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa,
+          through, only_return, budget);
+      Check(std::get<CompletionRelationFailure>(refusal).kind == CompletionRelationError::kExit);
+    }
+  }
+}
 void CapturedClosePrefix() {
   using abc::Opcode;
   const auto op = [](Opcode code) { return static_cast<std::uint8_t>(code); };
@@ -846,5 +911,5 @@ void Scale() {
   }
 }
 }
-int main(){CapturedClosePrefix();CapturedCloseAwait();CapturedReturnForwarding();Correlation();RefinedCompletions();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
+int main(){PrivateEffectReplay();CapturedClosePrefix();CapturedCloseAwait();CapturedReturnForwarding();Correlation();RefinedCompletions();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
 

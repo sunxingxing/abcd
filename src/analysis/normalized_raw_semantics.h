@@ -17,7 +17,7 @@ class NormalizedRawSemantics final : public RawEventSemantics {
       std::span<const AwaitSite> awaits,const abc::FrameLayout* layout=nullptr,
       std::span<const YieldSite> yields={}, std::span<const PatternSite> patterns={},
       std::span<const SemanticInstruction> refinements={})
-      : lifter_(profile,frame,awaits,layout,yields,patterns), refinements_(refinements),
+      : lifter_(profile,frame,awaits,layout,yields,patterns,PrivateNameUse::kObserve), refinements_(refinements),
         check_refinements_(!refinements.empty()) {}
   InstructionLift Lift(const abc::BodyInstruction& site) override {
     auto lifted = lifter_.Lift(site);
@@ -127,14 +127,16 @@ inline void BuildCorrespondingRawEvents(RawEventGraph& raw, abc::ProfileId profi
     return;
   }
   const bool all = replay == CompletionReplay::kAllProtocols;
-  const bool normalized = all || !flow.awaits.empty();
   const auto refinements = flow.has_exception_refinements
       ? std::span<const SemanticInstruction>{flow.instructions} : std::span<const SemanticInstruction>{};
+  // The raw relation needs the encoded private operation's reads, write and
+  // throw edge even when it lies outside the query. The source flow binds its
+  // identity separately and preserves those effects when it does so.
   NormalizedRawSemantics semantics(profile, frame, flow.awaits,
-      normalized && flow.frame ? &*flow.frame : nullptr,
+      flow.frame ? &*flow.frame : nullptr,
       all ? std::span<const YieldSite>{flow.yields} : std::span<const YieldSite>{},
       all ? std::span<const PatternSite>{flow.patterns} : std::span<const PatternSite>{}, refinements);
-  raw.Connect(dispatch, profile, frame, nullptr, normalized || !refinements.empty() ? &semantics : nullptr);
+  raw.Connect(dispatch, profile, frame, nullptr, &semantics);
 }
 }
 #endif
