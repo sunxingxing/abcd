@@ -20,7 +20,7 @@ inline analysis::ExceptionNodeId OriginalNode(const analysis::ExceptionFlow& flo
 
 // Method-local cache keyed by original SSA value ID, shared by candidate
 // delegates. Raw input may have no single integer mode.
-enum class DelegateModeFact : std::uint8_t { kUnseen, kUnproved, kReturn, kThrow, kNext };
+enum class DelegateModeFact : std::uint8_t { kUnseen, kUnproved, kReturn, kThrow, kNext, kTrue, kFalse };
 
 // A source cleanup consumes an original return edge and its pending value.
 // The absent-method arm may still owe the final await of that value.
@@ -36,6 +36,8 @@ struct DelegateReturnPort {
   // Original uses proved to carry this edge's payload. The surrounding
   // completion owner still has to check which exits and effects they own.
   std::vector<Use> transported;
+  // Exact original slots holding the private generator at this physical edge.
+  std::vector<analysis::ScalarSlot> state;
 };
 struct DelegateOpenReturns {
   abc::CodeOffset continuation;
@@ -47,6 +49,23 @@ struct DelegateOpenReturns {
 // exception edges and erased definitions.
 using DelegateProofResult = std::variant<GeneratorDelegate, DelegateOpenReturns,
     FunctionEmitError, abc::MetadataError>;
+
+struct DelegateReturnTail {
+  abc::CodeOffset settlement, completion;
+  std::vector<abc::CodeOffset> members;
+  // Require original forwarding to the async wrapper separately. A tail
+  // can throw back into the surrounding iterator's already-closed handler.
+  std::vector<analysis::CompletionExit> rejections;
+};
+
+// Continue a checked async delegate after one independently proved cleanup exit.
+// This covers the pending value's optional final await and its settlement.
+// Alternate entries, cleanup ownership and erased uses are separate checks.
+[[nodiscard]] std::variant<DelegateReturnTail, FunctionEmitError> ProveDelegateReturnTail(
+    const abc::MethodBody&, std::size_t begin, std::size_t end, abc::RegisterId state,
+    const abc::FrameLayout&, const GeneratorNames&, const analysis::ExceptionFlow&,
+    const analysis::ExceptionDispatch&, const analysis::ExceptionSsa&, std::span<DelegateModeFact>,
+    const DelegateReturnPort&, analysis::CompletionEdge preserving_exit, std::size_t bytes);
 
 // Checks the delegation protocol over the original semantic
 // operations and transfers. Register allocation and placement of copy-only

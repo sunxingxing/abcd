@@ -71,7 +71,8 @@ struct Path {
       : at(other.at), acc(other.acc), registers(other.registers, memory),
         visited(other.visited, memory), writes(other.writes, memory),
         mode(other.mode), done(other.done), track_entry(other.track_entry),
-        acc_written(other.acc_written), previous(other.previous), arrival(other.arrival) {}
+        acc_written(other.acc_written), previous(other.previous), arrival(other.arrival),
+        original_reads(other.original_reads), trace_tail(other.trace_tail) {}
   std::size_t at;
   Value acc = Value::kUnknown;
   std::pmr::map<RegisterId, Value> registers;
@@ -83,6 +84,12 @@ struct Path {
   bool acc_written = false;
   std::optional<std::size_t> previous;
   std::optional<ExceptionArcKind> arrival;
+  struct OriginalRead {
+    SsaValueId value;
+    Value meaning;
+  };
+  std::span<const OriginalRead> original_reads;
+  bool trace_tail = false;
 };
 
 class DelegateFlow {
@@ -95,9 +102,11 @@ class DelegateFlow {
       : body_(body), begin_(begin), limit_(limit), state_(state), frame_(frame),
         names_(names), flow_(flow), dispatch_(dispatch), ssa_(ssa),
         constants_(constants), execution_(execution), memory_(bytes), visited_(&memory_),
-        initial_prefix_(&memory_), entry_reads_(&memory_), names_cache_(&memory_) {}
+        initial_prefix_(&memory_), entry_reads_(&memory_), names_cache_(&memory_),
+        tail_rejections_(&memory_) {}
 
   DelegateProofResult Prove();
+  DelegateReturnTail ProveTail(const DelegateReturnPort&, CompletionEdge);
 
  private:
   const abc::BodyInstruction& Site(std::size_t at) const {
@@ -109,6 +118,7 @@ class DelegateFlow {
   void Visit(Path&);
   Value Read(Path&, const ScalarSlot&);
   Value Read(Path&, const ScalarValue&);
+  Value ReadOriginal(const Path&, const ScalarSlot&);
   Value OriginalConstant(std::size_t at, RegisterId);
   void Write(Path&, const ScalarSlot&, Value);
   void NextEffect(Path&, WalkTo = WalkTo::kEffect);
@@ -117,6 +127,7 @@ class DelegateFlow {
   void Invoke(Path&, Value callee, std::optional<Value> payload, Value result, bool close = false);
   void Guard(Path&, Value);
   void Return(Path&, Value, bool without_method = false);
+  std::size_t FinishReturn(Path&, Value);
   void OpenReturn(const Path&, Value, bool without_method, bool pending_await);
   void ProveReturnTransport(DelegateReturnPort&, std::size_t end);
   void Throw(Path&, bool missing, Value reason = Value::kException, bool closing = false);
@@ -127,7 +138,7 @@ class DelegateFlow {
   void Resume(Path&, Mode = Mode::kNext, bool rejected_return = false);
   void Await(Path&, Value operand, Value result, std::optional<Value> rejection, bool closing);
   void AwaitWithThrow(Path&, Value operand, Value result, bool closing = false);
-  void Settle(Path&, Value payload, bool done);
+  std::size_t Settle(Path&, Value payload, bool done);
   void Iterate(Path&, Value payload, bool present = true);
   void MissingThrow(Path&, Close);
   Name PropertyName(abc::PoolIndex);
@@ -146,6 +157,7 @@ class DelegateFlow {
   std::pmr::set<std::size_t> visited_, initial_prefix_;
   std::pmr::set<RegisterId> entry_reads_;
   std::pmr::map<abc::PoolIndex, Name> names_cache_;
+  std::pmr::set<CompletionExit> tail_rejections_;
   bool reads_entry_accumulator_ = false;
   std::optional<std::size_t> suspend_, resume_, resume_mode_, result_store_, mode_store_;
   std::optional<std::size_t> feedback_, loop_, continuation_, reject_;
@@ -193,6 +205,8 @@ Value DelegateFlow::OriginalConstant(std::size_t at, RegisterId reg) {
       case DelegateModeFact::kReturn: return Value::kReturnMode;
       case DelegateModeFact::kThrow: return Value::kThrowMode;
       case DelegateModeFact::kNext: return Value::kNextMode;
+      case DelegateModeFact::kTrue: return Value::kTrue;
+      case DelegateModeFact::kFalse: return Value::kFalse;
       case DelegateModeFact::kUnseen:
       case DelegateModeFact::kUnproved: return Value::kUnknown;
     }
@@ -213,13 +227,18 @@ Value DelegateFlow::OriginalConstant(std::size_t at, RegisterId reg) {
     if (id != *root && constants_[id.value] != DelegateModeFact::kUnseen) {
       literal = known(constants_[id.value]);
     } else if (const auto* def = std::get_if<InstructionValue>(&values[id.value].origin)) {
-      const auto site = flow_.nodes[def->instruction.value].instruction.value;
-      // The original SSA can prove a mode literal, even if the optimizer
-      // loaded it outside the protocol and transported it through the loop.
+      const auto& definition = flow_.nodes[def->instruction.value];
+      if (definition.phase != ExceptionPhase::kCommit) return Value::kUnknown;
+      const auto site = definition.instruction.value;
+      // Optimized code can load a mode or settlement flag outside the tail
+      // and preserve it through the original copies and phi inputs.
       const auto* assignment = std::get_if<ScalarAssignment>(&flow_.instructions[site].operation);
       const auto* value = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
       if (const auto* integer = value ? std::get_if<IntegerLiteral>(value) : nullptr) {
         literal = ModeValue(integer->value);
+      } else if (const auto* special = value ? std::get_if<SpecialValue>(value) : nullptr) {
+        if (*special == SpecialValue::kTrue || *special == SpecialValue::kFalse)
+          literal = Bool(*special == SpecialValue::kTrue);
       } else {
         std::optional<SsaValueId> source;
         if (const auto* r = value ? std::get_if<RegisterId>(value) : nullptr) source = read(site, *r);
@@ -238,26 +257,51 @@ Value DelegateFlow::OriginalConstant(std::size_t at, RegisterId reg) {
       return Value::kUnknown;
     result = literal;
   }
-  if (result != Value::kUnknown) {
-    const auto fact = result == Value::kReturnMode ? DelegateModeFact::kReturn :
-        result == Value::kThrowMode ? DelegateModeFact::kThrow : DelegateModeFact::kNext;
+  const auto fact = [&] {
+    switch (result) {
+      case Value::kReturnMode: return DelegateModeFact::kReturn;
+      case Value::kThrowMode: return DelegateModeFact::kThrow;
+      case Value::kNextMode: return DelegateModeFact::kNext;
+      case Value::kTrue: return DelegateModeFact::kTrue;
+      case Value::kFalse: return DelegateModeFact::kFalse;
+      default: return DelegateModeFact::kUnproved;
+    }
+  }();
+  if (fact != DelegateModeFact::kUnproved)
     for (auto value : seen) constants_[value.value] = fact;
-  }
   return result;
+}
+
+Value DelegateFlow::ReadOriginal(const Path& path, const ScalarSlot& slot) {
+  if (path.original_reads.empty()) return Value::kUnknown;
+  const auto* reg = std::get_if<RegisterId>(&slot);
+  const auto node = OriginalNode(flow_, path.at, ExceptionPhase::kBefore);
+  for (const auto& use : ssa_.Reads(node)) {
+    const auto& actual = ssa_.Values()[use.value.value].slot;
+    const auto* actual_reg = std::get_if<RegisterId>(&actual);
+    const auto matches = reg ? actual_reg && *reg == *actual_reg : !actual_reg;
+    if (!matches) continue;
+    const auto read = std::ranges::lower_bound(path.original_reads, use.value, {}, &Path::OriginalRead::value);
+    if (read != path.original_reads.end() && read->value == use.value) return read->meaning;
+  }
+  return Value::kUnknown;
 }
 
 Value DelegateFlow::Read(Path& path, const ScalarSlot& slot) {
   const auto* reg = std::get_if<RegisterId>(&slot);
   if (!reg) {
     if (path.track_entry && !path.acc_written) reads_entry_accumulator_ = true;
-    return path.acc;
+    return path.acc == Value::kUnknown ? ReadOriginal(path, slot) : path.acc;
   }
   if (path.track_entry && !path.writes.contains(*reg)) entry_reads_.insert(*reg);
   const auto value = path.registers.find(*reg);
-  if (value != path.registers.end()) return value->second;
+  if (value != path.registers.end() && value->second != Value::kUnknown) return value->second;
+  if (const auto original = ReadOriginal(path, slot); original != Value::kUnknown) return original;
+  if (value != path.registers.end()) return Value::kUnknown;
   // Prove the reaching value at this read. The allocator can reuse the
   // constant's slot on a terminal path without affecting this definition.
-  return OriginalConstant(path.at, *reg);
+  const auto constant = OriginalConstant(path.at, *reg);
+  return path.trace_tail || IsMode(constant) ? constant : Value::kUnknown;
 }
 
 Value DelegateFlow::Read(Path& path, const ScalarValue& value) {
@@ -402,7 +446,19 @@ Name DelegateFlow::PropertyName(abc::PoolIndex index) {
 void DelegateFlow::ObserveEffect(Path& path, bool closing) {
   Visit(path);
   const auto target = dispatch_.Find(Site(path.at).offset);
-  if (closing) {
+  if (path.trace_tail) {
+    const auto before = OriginalNode(flow_, path.at, ExceptionPhase::kBefore);
+    const auto& node = flow_.nodes[before.value];
+    Require(!closing && node.exception && node.exception->target == target);
+    if (!target) {
+      tail_rejections_.insert(CompletionCallerExit{before});
+    } else {
+      const auto arcs = std::span(node.successors).first(node.successor_count);
+      const auto thrown = std::ranges::find(arcs, ExceptionArcKind::kException, &ExceptionArc::kind);
+      Require(thrown != arcs.end());
+      tail_rejections_.insert(CompletionEdge{before, static_cast<std::uint8_t>(thrown - arcs.begin())});
+    }
+  } else if (closing) {
     Require(target && target != dispatch_.Find(Site(begin_).offset));
     Require(!close_ || *close_ == *target);
     close_ = target;
@@ -462,17 +518,24 @@ void DelegateFlow::OpenReturn(const Path& path, Value value, bool without_method
     edge = CompletionEdge{source, i};
   }
   Require(edge.has_value());
-  const auto count = std::ranges::count_if(path.registers, [&](const auto& binding) {
-    return binding.second == value;
-  }) + (path.acc == value);
-  if (static_cast<std::size_t>(count) > memory_.Available() / sizeof(ScalarSlot))
+  const auto count = [&](Value wanted) {
+    return static_cast<std::size_t>(std::ranges::count_if(path.registers, [&](const auto& binding) {
+      return binding.second == wanted;
+    })) + (path.acc == wanted);
+  };
+  const auto payload = count(value), state = count(Value::kState);
+  if (payload + state > memory_.Available() / sizeof(ScalarSlot))
     throw Error::kResourceLimit;
   port = DelegateReturnPort{*edge, Site(path.at).offset, {}, pending_await};
-  port->payload.reserve(count);
-  memory_.Retain(port->payload.capacity() * sizeof(ScalarSlot));
+  port->payload.reserve(payload);
+  port->state.reserve(state);
+  memory_.Retain((port->payload.capacity() + port->state.capacity()) * sizeof(ScalarSlot));
   if (path.acc == value) port->payload.emplace_back(Accumulator{});
-  for (const auto& [slot, binding] : path.registers)
+  if (path.acc == Value::kState) port->state.emplace_back(Accumulator{});
+  for (const auto& [slot, binding] : path.registers) {
     if (binding == value) port->payload.emplace_back(slot);
+    if (binding == Value::kState) port->state.emplace_back(slot);
+  }
 }
 
 void DelegateFlow::ProveReturnTransport(DelegateReturnPort& port, std::size_t end) {
@@ -530,10 +593,15 @@ void DelegateFlow::Return(Path& path, Value value, bool without_method) {
     Settle(path, value, true);
     value = Value::kSettlement;
   }
+  (void)FinishReturn(path, value);
+}
+
+std::size_t DelegateFlow::FinishReturn(Path& path, Value value) {
   NextEffect(path);
   Visit(path);
   const auto* ret = std::get_if<ReturnOperation>(&flow_.instructions[path.at].operation);
   Require(ret && Read(path, ret->value) == value);
+  return path.at;
 }
 
 void DelegateFlow::Throw(Path& path, bool missing, Value reason, bool closing) {
@@ -581,7 +649,7 @@ void DelegateFlow::Await(Path& path, Value operand, Value result, std::optional<
     const auto* op = std::get_if<CoroutineTransfer>(&value);
     Require(op && op->kind == kind && Read(path, op->state) == Value::kState &&
         Read(path, op->value) == input);
-    if (observes_exception) ObserveEffect(path, closing);
+    if (observes_exception || path.trace_tail) ObserveEffect(path, closing);
     else Visit(path);
     ++path.at;
   };
@@ -604,7 +672,7 @@ void DelegateFlow::AwaitWithThrow(Path& path, Value operand, Value result, bool 
   Await(path, operand, result, {}, closing);
 }
 
-void DelegateFlow::Settle(Path& path, Value payload, bool done) {
+std::size_t DelegateFlow::Settle(Path& path, Value payload, bool done) {
   using abc::Opcode;
   NextEffect(path);
   const auto& set = Site(path.at).decoded;
@@ -625,7 +693,7 @@ void DelegateFlow::Settle(Path& path, Value payload, bool done) {
     suspend_ = path.at;
   }
   Write(path, Accumulator{}, done ? Value::kSettlement : Value::kUnknown);
-  ++path.at;
+  return path.at++;
 }
 
 void DelegateFlow::Resume(Path& path, Mode request, bool rejected_return) {
@@ -727,6 +795,64 @@ void DelegateFlow::MissingThrow(Path& path, Close close) {
   Throw(path, true);
 }
 
+DelegateReturnTail DelegateFlow::ProveTail(const DelegateReturnPort& port, CompletionEdge exit) {
+  Require(Asynchronous() && !port.transported.empty() && !port.state.empty() &&
+      exit.source.value < flow_.nodes.size());
+  const auto& from = flow_.nodes[exit.source.value];
+  Require(from.phase == ExceptionPhase::kCommit && exit.successor < from.successor_count);
+  const auto& edge = from.successors[exit.successor];
+  Require(edge.kind != ExceptionArcKind::kException);
+  const auto& entry = flow_.nodes[edge.target.value];
+  Require(entry.phase == ExceptionPhase::kBefore);
+  Site(entry.instruction.value);
+
+  std::pmr::vector<RegisterTransportRead> state_reads(&memory_);
+  for (auto i = begin_; i < limit_; ++i) {
+    MethodTiming::Poll();
+    const auto& code = body_.instructions[i].decoded;
+    std::optional<ScalarSlot> state;
+    const auto lifted = LiftCoroutineInstruction(code, frame_.registers);
+    if (const auto* transfer = std::get_if<CoroutineTransfer>(&lifted)) state = transfer->state;
+    else if (const auto* read = std::get_if<CoroutineRead>(&lifted)) state = read->state;
+    else if (const auto settle = GeneratorResolve(code, frame_.registers)) state = settle->state;
+    else if (code.opcode == abc::Opcode::kSETGENERATORSTATE_IMM8) state = Accumulator{};
+    if (state) state_reads.push_back({OriginalNode(flow_, i, ExceptionPhase::kBefore), *state});
+  }
+  std::pmr::vector<Path::OriginalRead> original(&memory_);
+  {
+    const auto states = ProveRegisterValueTransport(body_, frame_, flow_, ssa_, port.edge,
+        port.state, begin_, limit_, state_reads, memory_.Available());
+    const auto bytes = states.capacity() * sizeof(states.front());
+    memory_.Retain(bytes);
+    for (const auto state : states) if (state) original.push_back({*state, Value::kState});
+    memory_.Release(bytes);
+  }
+  for (const auto& value : port.transported) original.push_back({value.value, Value::kPayload});
+  std::ranges::sort(original, {}, &Path::OriginalRead::value);
+  Require(std::adjacent_find(original.begin(), original.end(), [](const auto& a, const auto& b) {
+    return a.value == b.value && a.meaning != b.meaning;
+  }) == original.end());
+
+  Path tail(entry.instruction.value, &memory_);
+  tail.original_reads = original;
+  tail.trace_tail = true;
+  const auto payload = port.pending_await ? Value::kAwaitedValue : Value::kPayload;
+  if (port.pending_await) AwaitWithThrow(tail, Value::kPayload, payload);
+  const auto settlement = Settle(tail, payload, true);
+  const auto completion = FinishReturn(tail, Value::kSettlement);
+  // Resolve suspends the saved frame. Its terminal caller return may not
+  // enter normal source continuation or forward a different value.
+  if (visited_.size() > memory_.Available() / sizeof(Offset)) throw Error::kResourceLimit;
+  DelegateReturnTail proof{Site(settlement).offset, Site(completion).offset};
+  proof.members.reserve(visited_.size());
+  memory_.Retain(proof.members.capacity() * sizeof(Offset));
+  for (auto i : visited_) proof.members.push_back(Site(i).offset);
+  if (tail_rejections_.size() > memory_.Available() / sizeof(CompletionExit)) throw Error::kResourceLimit;
+  proof.rejections.assign(tail_rejections_.begin(), tail_rejections_.end());
+  memory_.Retain(proof.rejections.capacity() * sizeof(CompletionExit));
+  return proof;
+}
+
 DelegateProofResult DelegateFlow::Prove() {
   Path initial(begin_, &memory_);
   Start(initial);
@@ -816,6 +942,25 @@ DelegateProofResult DelegateFlow::Prove() {
   return GeneratorDelegate{origin, begin_, *continuation_, region.offset, close_end, caught.offset, catch_end};
 }
 }  // namespace
+
+std::variant<DelegateReturnTail, FunctionEmitError> ProveDelegateReturnTail(
+    const abc::MethodBody& body, std::size_t begin, std::size_t end, abc::RegisterId state,
+    const abc::FrameLayout& frame, const GeneratorNames& names, const ExceptionFlow& flow,
+    const ExceptionDispatch& dispatch, const ExceptionSsa& ssa, std::span<DelegateModeFact> constants,
+    const DelegateReturnPort& port, CompletionEdge exit, std::size_t bytes) {
+  try {
+    if (begin >= end || end > body.instructions.size() || constants.size() != ssa.Values().size())
+      return Error::kKind;
+    return DelegateFlow(body, begin, end, state, frame, names, flow, dispatch, ssa,
+        constants, bytes, YieldExecution::kAsynchronous).ProveTail(port, exit);
+  } catch (Error error) {
+    return error;
+  } catch (const std::bad_alloc&) {
+    return Error::kResourceLimit;
+  } catch (const std::length_error&) {
+    return Error::kResourceLimit;
+  }
+}
 
 DelegateProofResult ProveGeneratorDelegateFlow(const abc::MethodBody& body, std::size_t begin,
     std::size_t limit, RegisterId state, const abc::FrameLayout& frame, const GeneratorNames& names,
