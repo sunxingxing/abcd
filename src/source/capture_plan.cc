@@ -47,12 +47,15 @@ std::variant<std::uint64_t, CaptureFailure> VerifyCapturePlan(
     if (query > work) return CaptureError::kWorkLimit;
     work -= query;
     std::optional<analysis::InstructionId> deferred;
-    const auto resolved = scopes.Rebase(site, uses[i].cell, uses[i].domain, &deferred);
+    auto storage = CaptureStorageForm::kNative;
+    auto* storage_proof = uses[i].domain == analysis::CaptureDomain::kGuarded ||
+        uses[i].read_guard == CaptureReadGuard::kNamedTdz ? &storage : nullptr;
+    const auto resolved = scopes.Rebase(site, uses[i].cell, uses[i].domain, &deferred, storage_proof);
     const auto* cell = std::get_if<CaptureCell>(&resolved);
     if (!cell) return CaptureFailure{CaptureError::kScope, std::get<ScopeError>(resolved),
         {static_cast<std::uint32_t>(i), uses[i].cell, uses[i].domain, uses[i].source}};
     if (uses[i].domain != plan.bindings[i].domain || !SameCell(*cell, plan.bindings[i].cell) ||
-        deferred != plan.bindings[i].deferred)
+        deferred != plan.bindings[i].deferred || storage != plan.bindings[i].storage)
       return CaptureError::kBinding;
   }
   return budget.work - work;
@@ -83,11 +86,14 @@ std::variant<CapturePlan, CaptureFailure> BuildCapturePlan(
       if (query > work) return CaptureError::kWorkLimit;
       work -= query;
       std::optional<analysis::InstructionId> deferred;
-      const auto resolved = scopes.Rebase(site, use.cell, use.domain, &deferred);
+      auto storage = CaptureStorageForm::kNative;
+      auto* storage_proof = use.domain == analysis::CaptureDomain::kGuarded ||
+          use.read_guard == CaptureReadGuard::kNamedTdz ? &storage : nullptr;
+      const auto resolved = scopes.Rebase(site, use.cell, use.domain, &deferred, storage_proof);
       const auto* cell = std::get_if<CaptureCell>(&resolved);
       if (!cell) return CaptureFailure{CaptureError::kScope, std::get<ScopeError>(resolved),
           {static_cast<std::uint32_t>(i), use.cell, use.domain, use.source}};
-      plan.bindings.push_back({*cell, use.domain, deferred});
+      plan.bindings.push_back({*cell, use.domain, deferred, storage});
     }
     const auto checked = VerifyCapturePlan(scopes, site, creation, uses, plan, {bytes, work});
     if (const auto* error = std::get_if<CaptureFailure>(&checked)) return *error;

@@ -22,7 +22,8 @@ bool Before(const ExceptionScopeFacts& facts, analysis::InstructionId site) {
 std::uint64_t ExceptionScopeFacts::QueryWork() const {
   constexpr auto kChecks = std::numeric_limits<std::uint32_t>::digits;
   return 2 * kChecks + std::bit_width(locals.plan.cells.size()) +
-      std::bit_width(locals.capture_scopes.size()) + std::bit_width(locals.deferred_initializations.size());
+      std::bit_width(locals.capture_scopes.size()) + std::bit_width(locals.deferred_initializations.size()) +
+      std::bit_width(locals.guarded_activations.size());
 }
 bool ExceptionScopeFacts::Matches(analysis::InstructionId site,
     const analysis::CreationBinding& creation) const {
@@ -42,8 +43,9 @@ bool ExceptionScopeFacts::Matches(analysis::InstructionId site, const ClassCaptu
 }
 std::variant<CaptureCell, ScopeError> ExceptionScopeFacts::Rebase(
     analysis::InstructionId site, analysis::CapturedSlot capture, analysis::CaptureDomain domain,
-    std::optional<analysis::InstructionId>* deferred) const {
+    std::optional<analysis::InstructionId>* deferred, CaptureStorageForm* storage) const {
   if (deferred) deferred->reset();
+  if (storage) *storage = CaptureStorageForm::kNative;
   using Error = ScopeError;
   switch (domain) {
     case analysis::CaptureDomain::kLanguage:
@@ -99,7 +101,16 @@ std::variant<CaptureCell, ScopeError> ExceptionScopeFacts::Rebase(
     const bool guarded = domain == analysis::CaptureDomain::kGuarded ||
         (domain == analysis::CaptureDomain::kSourceAccess && source_tdz);
     if (deferred && guarded && activation) *deferred = found->store;
-    else if (!unobserved(plan.unexposed_initializations)) return Error::kInitialization;
+    else if (!unobserved(plan.unexposed_initializations)) {
+      if (!storage || !guarded ||
+          locals.writes != analysis::ClosureWrites::kLanguage) return Error::kInitialization;
+      const auto& candidates = locals.guarded_activations;
+      const auto slot = std::lower_bound(candidates.begin(), candidates.end(), id,
+          [](const auto& candidate, auto cell) { return candidate.cell.value < cell; });
+      if (slot == candidates.end() || slot->cell.value != id || entry < slot->begin ||
+          entry >= slot->end) return Error::kInitialization;
+      *storage = CaptureStorageForm::kGuardedSlot;
+    }
   }
   // Completed Language stores do not imply a TDZ guard, immutability or a
   // frozen value. Keep Defined obligations closed until phase guard evidence.

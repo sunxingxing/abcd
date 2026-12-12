@@ -40,6 +40,7 @@ using CaptureSite = std::variant<analysis::CreationBinding, ClassCaptureSite>;
       operation->cache_slot == creation.creation.cache_slot;
 }
 using CaptureCell = std::variant<analysis::LocalCell, analysis::CapturedSlot>;
+enum class CaptureStorageForm : std::uint8_t { kNative, kGuardedSlot };
 enum class ScopeError : std::uint8_t {
   kSite, kEnvironment, kCell, kInitialization, kWrites, kDomain, kSlotRange
 };
@@ -101,7 +102,8 @@ struct ExceptionScopeFacts {
   bool source_tdz = false;
   [[nodiscard]] std::variant<CaptureCell, ScopeError> Rebase(
       analysis::InstructionId site, analysis::CapturedSlot capture, analysis::CaptureDomain domain,
-      std::optional<analysis::InstructionId>* deferred = nullptr) const;
+      std::optional<analysis::InstructionId>* deferred = nullptr,
+      CaptureStorageForm* storage = nullptr) const;
   [[nodiscard]] bool Matches(analysis::InstructionId site, const analysis::CreationBinding& creation) const;
   [[nodiscard]] bool Matches(analysis::InstructionId site, const ClassCaptureSite& creation) const;
   [[nodiscard]] std::uint64_t QueryWork() const;
@@ -119,7 +121,8 @@ class ScopeFacts {
   explicit ScopeFacts(ExceptionScopeFacts input) : input_(input) {}
   [[nodiscard]] std::variant<CaptureCell, ScopeError> Rebase(
       analysis::InstructionId site, analysis::CapturedSlot capture, analysis::CaptureDomain domain,
-      std::optional<analysis::InstructionId>* deferred = nullptr) const;
+      std::optional<analysis::InstructionId>* deferred = nullptr,
+      CaptureStorageForm* storage = nullptr) const;
   [[nodiscard]] bool Matches(analysis::InstructionId site, const CaptureSite& creation) const;
   [[nodiscard]] std::uint64_t QueryWork() const;
   [[nodiscard]] analysis::ClosureWrites Writes() const;

@@ -32,10 +32,13 @@ class Index {
     budget_.Array(result_.bindings, tree_.symbols.size());
     budget_.Array(result_.statements, tree_.statements.size());
     budget_.Array(result_.opaque_values, original_.values.size());
+    if (!original_.guarded_local_slots.empty())
+      budget_.Array(guarded_locals_, original_.cells->bindings.size());
   }
 
   CarriedRecoveryIndex Run() {
     for (const auto& slot : original_.carried_slots) Slot(slot);
+    for (const auto cell : original_.guarded_local_slots) LocalSlot(cell);
     for (const auto& seed : original_.carried_seeds) Seed(seed);
     for (std::uint32_t i = 0; i < original_.carried_accesses.size(); ++i) {
       budget_.Step();
@@ -118,6 +121,26 @@ class Index {
     Mark(statement.expression, Kind::kSeed);
     result_.statements[seed.statement.value] = 1;
   }
+  void LocalSlot(CellId id) {
+    budget_.Step();
+    const auto& cell = Cell(id);
+    Require(cell.activation && cell.activation->marker && cell.declaration &&
+        cell.declaration->value < tree_.statements.size() && !slots_[id.value] &&
+        !guarded_locals_[id.value] && cell.binding.value < states_.size() &&
+        std::holds_alternative<EnvironmentId>(cell.storage.environment));
+    const auto& statement = tree_.statements[cell.declaration->value];
+    const auto* declaration = std::get_if<DeclarationStmt>(&statement.statement);
+    const auto& allocation = Raw(cell.activation->operation);
+    const auto& symbol = tree_.symbols[cell.binding.value];
+    Require(declaration && !declaration->initializer && declaration->symbol == cell.binding &&
+        statement.origin.value == allocation.origin.value && symbol.kind == BindingKind::kLocal &&
+        symbol.declaration == DeclarationKind::kLet && symbol.scope == cell.scope);
+    guarded_locals_[id.value] = 1;
+    states_[cell.binding.value] = 1;
+    result_.bindings[cell.binding.value] = 1;
+    result_.statements[cell.declaration->value] = 1;
+    declarations_[cell.declaration->value] = 1;
+  }
   void CheckReference(OpId op, const OriginalCarriedAccess& access, CellAccessKind kind,
                       ExprId expression) {
     const auto& ref = original_.cells->references[op.value];
@@ -131,7 +154,8 @@ class Index {
       Require(slot && slot->pending == access.binding);
     } else {
       Require(cell.binding == access.binding &&
-          (slots_[access.cell.value] || std::holds_alternative<CapturedDepth>(cell.storage.environment)));
+          (slots_[access.cell.value] || (!guarded_locals_.empty() && guarded_locals_[access.cell.value]) ||
+              std::holds_alternative<CapturedDepth>(cell.storage.environment)));
       states_[access.binding.value] = 1;
       result_.bindings[access.binding.value] = 1;
     }
@@ -302,7 +326,7 @@ class Index {
   TreeCheckBudget& budget_;
   CarriedRecoveryIndex result_;
   std::vector<const OriginalCarriedSlot*> slots_;
-  std::vector<std::uint8_t> states_, pending_, declarations_;
+  std::vector<std::uint8_t> states_, pending_, declarations_, guarded_locals_;
 };
 }  // namespace
 

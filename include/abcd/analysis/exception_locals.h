@@ -24,6 +24,17 @@ struct ExceptionDeferredInitialization {
   std::uint32_t begin;
   std::uint32_t end;
 };
+// Several original stores have no common initializing Commit. The allocation
+// nevertheless owns all the stores and every capture inside this interval.
+// The consumer must retain one state for that activation and check each read.
+struct ExceptionCaptureActivation {
+  LocalCellId cell;
+  std::uint32_t begin;
+  std::uint32_t end;
+  bool operator==(const ExceptionCaptureActivation& other) const {
+    return cell.value == other.cell.value && begin == other.begin && end == other.end;
+  }
+};
 struct ExceptionSendableStoreScope {
   InstructionId store;
   std::uint32_t begin, end;
@@ -40,6 +51,7 @@ struct ExceptionLocals {
   std::vector<ExceptionCaptureScope> capture_scopes;
   std::vector<std::uint32_t> capture_entries;  // Indexed by phase node.
   std::vector<ExceptionDeferredInitialization> deferred_initializations;
+  std::vector<ExceptionCaptureActivation> guarded_activations;
   // Successful store subtrees from the same exception dominators as ordinary
   // captures. The module owner separately proves head, slot and stored value.
   std::vector<ExceptionSendableStoreScope> sendable_stores;
@@ -51,7 +63,8 @@ struct ExceptionLocals {
            capture_scopes.capacity() * sizeof(ExceptionCaptureScope) +
            capture_entries.capacity() * sizeof(std::uint32_t) +
            sendable_stores.capacity() * sizeof(ExceptionSendableStoreScope) +
-           deferred_initializations.capacity() * sizeof(ExceptionDeferredInitialization);
+           deferred_initializations.capacity() * sizeof(ExceptionDeferredInitialization) +
+           guarded_activations.capacity() * sizeof(ExceptionCaptureActivation);
   }
 };
 enum class ExceptionLocalError : std::uint8_t {

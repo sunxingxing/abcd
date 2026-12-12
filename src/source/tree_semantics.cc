@@ -27,7 +27,7 @@ namespace abcd::source {
 namespace {
 void RetainCarriedBindings(const EvaluationPlan& evaluation, TreeFlow& flow,
                            OriginalFlow& original, TreeCheckBudget& budget) {
-  if (flow.carried_declarations.empty()) return;
+  if (flow.carried_declarations.empty() && flow.guarded_local_slots.empty()) return;
   RequireTree(original.cells && flow.carried_accesses.size() == original.operations.size() &&
       original.carried_accesses.size() == original.operations.size(), TreeStructureError::kOwnership);
   for (std::size_t i = 0; i < flow.carried_accesses.size(); ++i) {
@@ -70,6 +70,7 @@ void RetainCarriedBindings(const EvaluationPlan& evaluation, TreeFlow& flow,
   // Retain only after independent syntax, placement and operand checks.
   original.carried_slots = std::move(flow.carried_declarations);
   original.carried_seeds = std::move(flow.carried_seeds);
+  original.guarded_local_slots = std::move(flow.guarded_local_slots);
 }
 
 std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(

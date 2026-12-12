@@ -1689,11 +1689,26 @@ class FlowCheck {
       const auto& incoming = *incoming_carriers_;
       Require(tree_.identity.contract == SourceContract::kLanguageSourceV10 && evaluation_.cells &&
           incoming.owner == tree_.owner && incoming.revision == graph_.revision &&
-          incoming.cfg_revision == graph_.cfg_revision && !incoming.cells.empty() &&
+          incoming.cfg_revision == graph_.cfg_revision &&
+          (!incoming.cells.empty() || !incoming.local_slots.empty()) &&
           incoming.cells.size() == incoming.captures.size() &&
           incoming.value_key.value < tree_.names.size() && tree_.names[incoming.value_key.value] == u"0",
           Error::kPlacement);
       budget_.Array(flow_.carried_accesses, graph_.ops.size());
+      const auto& plan = evaluation_.cells->cells;
+      budget_.Array(flow_.guarded_local_slots, incoming.local_slots.size());
+      std::optional<CellId> previous;
+      std::size_t next_slot = 0;
+      for (const auto cell : incoming.local_slots) {
+        budget_.Step();
+        Require(cell.value < plan.cells.size() && std::holds_alternative<AllocatedCell>(plan.cells[cell.value].storage) &&
+            (!previous || *previous < cell) &&
+            (cell.value >= evaluation_.cells->deferred.size() || !evaluation_.cells->deferred[cell.value]) &&
+            (!carried_ || !carried_->cells[cell.value]), Error::kPlacement);
+        previous = cell;
+        flow_.guarded_local_slots[next_slot++] = cell;
+        IndexWrappedAccesses(cell, plan.cells[cell.value]);
+      }
     }
     std::optional<SymbolId> inner;
     if (tree_.class_scope) {
@@ -1771,14 +1786,14 @@ class FlowCheck {
           Require(checked.cell == cell && checked.target == alias.target &&
               checked.target.owner != tree_.owner && checked.origin.binding.owner != tree_.owner,
               Error::kPlacement);
-          IncomingCarriedAccesses(cell, cells[i]);
+          IndexWrappedAccesses(cell, cells[i]);
         }
       }
     }
     Require(next == tree_.captures.size() &&
         (!incoming_carriers_ || next_carried == incoming_carriers_->cells.size()), Error::kPlacement);
   }
-  void IncomingCarriedAccesses(CellId cell, const Cell& range) {
+  void IndexWrappedAccesses(CellId cell, const Cell& range) {
     const auto& plan = evaluation_.cells->cells;
     Require(range.first <= plan.accesses.size() && range.count <= plan.accesses.size() - range.first,
         Error::kPlacement);

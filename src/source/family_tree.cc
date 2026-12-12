@@ -419,6 +419,40 @@ class FamilyTrees {
       class_captures(i, [&](const CaptureCells& captures) {
         for (const auto& cell : captures.deferred) defer(i, cell);
       });
+    std::vector<std::vector<CellId>> guarded_slots;
+    const auto gather_guarded = [&](std::size_t parent, const CaptureCells& capture) {
+      Step(1);
+      if (capture.guarded_slots.empty()) return;
+      Require(IsModuleFamilyDestination(family.destination) && parent < family.members.size() &&
+          family.members[parent].function.Phase(), FamilyTreeError::kContext);
+      if (guarded_slots.empty()) {
+        Reserve(guarded_slots, family.members.size());
+        guarded_slots.resize(family.members.size());
+      }
+      auto& slots = guarded_slots[parent];
+      Require(capture.guarded_slots.size() <= slots.max_size() - slots.size(), FamilyTreeError::kResourceLimit);
+      const auto total = slots.size() + capture.guarded_slots.size();
+      if (total > slots.capacity()) {
+        const auto capacity = slots.capacity();
+        const auto doubled = capacity <= slots.max_size() / 2 ? capacity * 2 : slots.max_size();
+        Reserve(slots, std::max(total, doubled));
+        left_.bytes += capacity * sizeof(CellId);
+      }
+      Step(capture.guarded_slots.size());
+      slots.insert(slots.end(), capture.guarded_slots.begin(), capture.guarded_slots.end());
+    };
+    for (const auto& member : family.members)
+      if (member.incoming) gather_guarded(member.incoming->parent.value, member.incoming->cells);
+    for (std::size_t i = 0; i < family.members.size(); ++i)
+      class_captures(i, [&](const CaptureCells& capture) { gather_guarded(i, capture); });
+    for (auto& slots : guarded_slots) {
+      Step(1);
+      std::sort(slots.begin(), slots.end(), [&](auto a, auto b) { Step(1); return a < b; });
+      slots.erase(std::unique(slots.begin(), slots.end(), [&](auto a, auto b) {
+        Step(1); return a == b;
+      }), slots.end());
+    }
+    Require(!entry || guarded_slots.empty() || guarded_slots.front().empty(), FamilyTreeError::kContext);
     std::vector<std::vector<std::uint8_t>> tdz;
     Reserve(tdz, family.members.size()); tdz.resize(family.members.size());
     for (std::size_t i = 0; i < family.members.size(); ++i) {
@@ -747,6 +781,8 @@ class FamilyTrees {
       }
       std::vector<CarriedCapture> source_carried;
       std::vector<CellId> carried_cells;
+      const auto local_slots = guarded_slots.empty() ? std::span<const CellId>{}
+          : std::span<const CellId>{guarded_slots[i]};
       std::optional<NameId> carried_value_key;
       if (incoming && !incoming->carried.empty()) {
         for (const auto& capture : incoming->carried) {
@@ -761,23 +797,22 @@ class FamilyTrees {
           source_carried.push_back(capture);
           carried_cells.push_back(capture.cell);
         }
-        if (!carried_cells.empty()) {
-          // PhysicalCarrier requires an enclosing module's complete binding
-          // proof. This key is an intrinsic array index, not metadata.
-          auto& names = syntax.syntax.names;
-          const auto found = std::find_if(names.begin(), names.end(), [&](const auto& name) {
-            Step(1); return name == u"0";
-          });
-          Require(names.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
-          carried_value_key = NameId{static_cast<std::uint32_t>(found - names.begin())};
-          if (found == names.end()) {
-            if (names.size() == names.capacity()) {
-              Reserve(names, names.size() + 1);
-              Step(names.size());
-            }
-            const auto& key = names.emplace_back(u"0");
-            Admit(key.capacity() + 1, sizeof(char16_t));
+      }
+      if (!carried_cells.empty() || !local_slots.empty()) {
+        // The wrapper owns this fixed array index.
+        auto& names = syntax.syntax.names;
+        const auto found = std::find_if(names.begin(), names.end(), [&](const auto& name) {
+          Step(1); return name == u"0";
+        });
+        Require(names.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
+        carried_value_key = NameId{static_cast<std::uint32_t>(found - names.begin())};
+        if (found == names.end()) {
+          if (names.size() == names.capacity()) {
+            Reserve(names, names.size() + 1);
+            Step(names.size());
           }
+          const auto& key = names.emplace_back(u"0");
+          Admit(key.capacity() + 1, sizeof(char16_t));
         }
       }
       std::vector<analysis::GuardedRead> guarded;
@@ -1006,7 +1041,7 @@ class FamilyTrees {
       constants.destination = family.destination;
       if (carried_value_key) constants.carried_cells.emplace(CarriedExpressionCells{
           family.Owner(member_), graph.revision, graph.cfg_revision,
-          carried_cells, *carried_value_key, source_carried});
+          carried_cells, *carried_value_key, source_carried, local_slots});
       const NameReservations reserved{references_, family.Owner(member_), subtree_end_[i] - i,
           class_plans.ambient_names ? std::span<const std::u16string>{*class_plans.ambient_names}
                                     : std::span<const std::u16string>{}};
@@ -1946,6 +1981,19 @@ class FamilyTrees {
       return true;
     }
     const auto& original = parent.flow.original;
+    if (capture.origin.lifetime == CaptureSlotLifetime::kAllocated) {
+      Require(original && original->cells && target->cell == capture.origin.cell &&
+          target->cell.value < original->cells->bindings.size(), FamilyTreeError::kContext);
+      Step(1 + std::bit_width(original->guarded_local_slots.size()));
+      const auto& binding = original->cells->bindings[target->cell.value];
+      const auto* environment = std::get_if<analysis::EnvironmentId>(&binding.storage.environment);
+      Require(std::ranges::binary_search(original->guarded_local_slots, target->cell) &&
+          environment && *environment == capture.origin.family && binding.storage.slot.value == capture.origin.slot.value &&
+          binding.binding == capture.target.symbol && binding.activation && binding.activation->marker &&
+          symbol.kind == BindingKind::kLocal && symbol.declaration == DeclarationKind::kLet,
+          FamilyTreeError::kContext);
+      return true;
+    }
     if (!original || original->carried_slots.empty()) return false;
     const auto checked = std::lower_bound(original->carried_slots.begin(), original->carried_slots.end(),
         target->cell, [&](const auto& row, CellId cell) { Step(1); return row.cell < cell; });

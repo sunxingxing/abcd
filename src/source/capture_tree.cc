@@ -206,6 +206,13 @@ std::variant<std::uint64_t, CaptureTreeError> VerifyDeferredCaptureTree(
 }
 
 namespace {
+bool HasGuardedSlot(CaptureTree parent, CellId cell, TreeCheckBudget& check) {
+  const auto* original = parent.flow.original.get();
+  if (!original) return false;
+  check.Step(1 + std::bit_width(original->guarded_local_slots.size()));
+  return std::ranges::binary_search(original->guarded_local_slots, cell);
+}
+
 const OriginalCells& CarriedCellBindings(CaptureTree function) {
   const auto& flow = function.flow.original;
   Require(flow && flow->identity == function.tree.identity &&
@@ -228,9 +235,13 @@ std::variant<CarriedCaptures, CaptureTreeError> ProjectCarriedCaptures(
   const auto* renewal = original ? original->environment_renewal.get() : nullptr;
   const auto carries = renewal ? std::span<const analysis::EnvironmentCarry>(renewal->proof.carries)
                                : std::span<const analysis::EnvironmentCarry>{};
-  if (cells.targets.empty() || (carries.empty() && parent.carried.empty())) return CarriedCaptures{};
+  if (cells.targets.empty()) return CarriedCaptures{};
 
   TreeCheckBudget check(budget);
+  for (const auto cell : cells.guarded_slots) Require(HasGuardedSlot(parent, cell, check), Error::kTarget);
+  if (carries.empty() && parent.carried.empty() &&
+      (!original || original->guarded_local_slots.empty()))
+    return CarriedCaptures{{}, check.Bytes(), check.Work()};
   check.Step();
   const auto& tree = parent.tree;
   Require(tree.owner != child && tree.identity == cells.identity &&
@@ -267,6 +278,12 @@ std::variant<CarriedCaptures, CaptureTreeError> ProjectCarriedCaptures(
         Require(syntax.kind == BindingKind::kLocal && !syntax.temporary &&
             syntax.scope == binding.scope, Error::kTarget);
         origin = CarriedCellOrigin{immediate, target->cell, *family, binding.storage.slot};
+      } else if (HasGuardedSlot(parent, target->cell, check)) {
+        Require(syntax.kind == BindingKind::kLocal && !syntax.temporary &&
+            syntax.scope == binding.scope && binding.activation && binding.activation->marker,
+            Error::kTarget);
+        origin = CarriedCellOrigin{immediate, target->cell, *family, binding.storage.slot,
+            CaptureSlotLifetime::kAllocated};
       }
     } else if (forwarded) {
       Require(syntax.kind == BindingKind::kCapture && !syntax.temporary &&
@@ -325,6 +342,11 @@ std::variant<TreeStorage, CaptureTreeError> VerifyCarriedCaptures(
     const auto cell = cells.targets[i].child;
     if (expected_row.cell != cell) continue;
     Require(expected_row == child.carried[row], Error::kTarget);
+    if (expected_row.origin.lifetime == CaptureSlotLifetime::kAllocated) {
+      check.Step(1 + std::bit_width(child.source_carried.size()));
+      const auto source = std::ranges::lower_bound(child.source_carried, cell, {}, &CarriedCapture::cell);
+      Require(source != child.source_carried.end() && *source == expected_row, Error::kTarget);
+    }
     const auto symbol = CellSymbol(child, cell);
     const auto& alias = child.tree.captures[i];
     Require(cell.value < bindings.size() && bindings[cell.value].binding == symbol &&

@@ -23,7 +23,8 @@ struct Input {
   InstructionId creation;
   ExceptionNodeId before;
 };
-Input Make(unsigned width, bool copies, bool reset = false, bool extra = false, bool repeat = false) {
+Input Make(unsigned width, bool copies, bool reset = false, bool extra = false,
+           bool repeat = false, bool handler_store = false) {
   std::vector<std::uint8_t> code;
   const auto op = [&](abc::Opcode x) { const auto n = static_cast<unsigned>(x);
     code.push_back(n & 255); if (n > 255) code.push_back(n >> 8); };
@@ -49,10 +50,13 @@ Input Make(unsigned width, bool copies, bool reset = false, bool extra = false, 
   }
   op(abc::Opcode::kRETURNUNDEFINED);
   const auto handler = static_cast<std::uint32_t>(code.size());
+  if (handler_store) {
+    op(abc::Opcode::kLDTRUE); op(abc::Opcode::kSTLEXVAR_IMM4_IMM4); code.push_back(0);
+  }
   op(abc::Opcode::kRETURNUNDEFINED);
   auto body = test::Body(code);
   body.tries.push_back({{start}, end - start, 0, 1});
-  body.handlers.push_back({{}, {handler}, 1});
+  body.handlers.push_back({{}, {handler}, static_cast<std::uint32_t>(code.size() - handler)});
   auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 3));
   auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
@@ -61,6 +65,42 @@ Input Make(unsigned width, bool copies, bool reset = false, bool extra = false, 
       return {std::move(body), std::move(flow), std::move(env), node.instruction, {static_cast<std::uint32_t>(i)}};
   }
   throw std::runtime_error("missing creation");
+}
+void GuardedSlots(unsigned width, bool copies) {
+  const auto input = Make(width, copies, false, false, false, true);
+  const auto& flow = input.flow;
+  const auto& environment = input.environments;
+  const auto writes = ClosureWrites::kLanguage;
+  auto locals = std::get<ExceptionLocals>(ProveExceptionLocals(flow, environment, {}, {}, writes));
+  test::Check(locals.deferred_initializations.empty() && locals.guarded_activations.size() == 1);
+  test::Check(locals.plan.stores.size() == 2);
+  const auto checked = VerifyExceptionDeferredInitializations(flow, environment, locals, {}, {}, writes);
+  test::Check(std::holds_alternative<std::uint64_t>(checked));
+  const auto& operation = std::get<FunctionCreation>(flow.instructions[input.creation.value].operation);
+  const CreationBinding creation{flow.instructions[input.creation.value].pc, operation, {{0}, {}},
+      OrdinaryCapture{*environment.before[input.before.value]}};
+  auto use = std::array{CaptureUse{{{0}, {0}}, CaptureDomain::kGuarded}};
+  const ScopeFacts scope(ExceptionScopeFacts{flow, environment, locals, input.before, true});
+  auto plan = std::get<CapturePlan>(BuildCapturePlan(scope, input.creation, creation, use));
+  test::Check(!plan.bindings.front().deferred &&
+      plan.bindings.front().storage == CaptureStorageForm::kGuardedSlot);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyCapturePlan(scope, input.creation, creation, use, plan)));
+  plan.bindings.front().storage = CaptureStorageForm::kNative;
+  test::Check(std::get<CaptureFailure>(VerifyCapturePlan(scope, input.creation, creation, use, plan)) ==
+      CaptureError::kBinding);
+  for (const auto domain : {CaptureDomain::kLanguage, CaptureDomain::kDefined, CaptureDomain::kSourceAccess}) {
+    use.front().domain = domain;
+    test::Check(std::get<CaptureFailure>(BuildCapturePlan(scope, input.creation, creation, use)) ==
+        CaptureError::kScope);
+  }
+  use.front().read_guard = CaptureReadGuard::kNamedTdz;
+  const auto explicit_plan = std::get<CapturePlan>(BuildCapturePlan(scope, input.creation, creation, use));
+  test::Check(explicit_plan.bindings.front().storage == CaptureStorageForm::kGuardedSlot);
+  locals.guarded_activations.front().cell.value++;
+  test::Check(std::get<ExceptionLocalFailure>(VerifyExceptionDeferredInitializations(
+      flow, environment, locals, {}, {}, writes)).kind == ExceptionLocalError::kInvalidEnvironment);
+  const auto open = std::get<ExceptionLocals>(ProveExceptionLocals(flow, environment));
+  test::Check(open.guarded_activations.empty());
 }
 void Run(unsigned width, bool copies) {
   auto input = Make(width, copies);
@@ -288,6 +328,7 @@ void CarriedDeclarations() {
 int main() {
   CarriedDeclarations();
   for (auto n : {1U, 200U, 201U, 400U, 800U}) { Run(n, false); Run(n, true); Native(n, false); Native(n, true); }
+  GuardedSlots(1, false); GuardedSlots(201, true);
   Native(1, false, true); Native(1, true, true);
   auto reset = Make(1, false, true);
   const auto locals = std::get<ExceptionLocals>(ProveExceptionLocals(reset.flow, reset.environments, {}, {}, ClosureWrites::kLanguage));
