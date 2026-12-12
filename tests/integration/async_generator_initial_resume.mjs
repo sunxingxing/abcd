@@ -442,13 +442,20 @@ async function checkPendingReturnCopies() {
   }
 }
 
-async function checkIteratorInReturnCleanup() {
-  const label = 'await-cleanup-iterator-O2', input = join(root, `${label}.js`);
+async function checkIteratorInReturnCleanup(localCount) {
+  const label = `await-cleanup-iterator-${localCount}-O2`, input = join(root, `${label}.js`);
   const output = join(root, label), abc = `${output}.abc`;
+  const locals = Array.from({length: localCount}, (_, i) => `value${i}`);
+  const initialization = locals.map((name, i) => `const ${name} = hooks.value(${i});`).join('\n');
+  const args = locals.join(', ');
   writeFileSync(input, `export async function* run(hooks) {
+    ${initialization}
     try { yield hooks.first(); }
-    finally { for await (const item of hooks.items()) { if (hooks.select(item)) break; } }
-    hooks.after();
+    finally {
+      for await (const item of hooks.items(${args})) { if (hooks.select(item)) break; }
+      ${locals.length ? `hooks.cleaned(${args});` : ''}
+    }
+    hooks.after(${args});
   }`);
   execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
     '--target-api-version=18', '--opt-level=2', `--output=${abc}`, input]);
@@ -456,6 +463,7 @@ async function checkIteratorInReturnCleanup() {
   assert.ok(published?.source_complete, JSON.stringify(published?.source_failure));
   const {run} = await import(pathToFileURL(join(output, published.source)));
   const item = {}, payload = {};
+  const values = locals.map(() => ({}));
   const events = [];
   let closeStarted, releaseClose;
   const started = new Promise(resolve => { closeStarted = resolve; });
@@ -465,9 +473,19 @@ async function checkIteratorInReturnCleanup() {
     return() { events.push('close'); closeStarted(); return waiting; },
   };
   const generator = run({
+    value: index => values[index],
     first: () => item,
-    items: () => ({[Symbol.asyncIterator]() { events.push('open'); return iterator; }}),
+    items(...arguments_) {
+      assert.deepEqual(arguments_, values);
+      assert.ok(arguments_.every((value, index) => value === values[index]));
+      return {[Symbol.asyncIterator]() { events.push('open'); return iterator; }};
+    },
     select(value) { assert.equal(value, item); events.push('select'); return true; },
+    cleaned(...arguments_) {
+      assert.equal(arguments_.length, values.length);
+      assert.ok(arguments_.every((value, index) => value === values[index]));
+      events.push('cleaned');
+    },
     after() { assert.fail('pending return must exit after asynchronous iterator close'); },
   });
   assert.deepEqual(await generator.next(), {value: item, done: false});
@@ -480,6 +498,7 @@ async function checkIteratorInReturnCleanup() {
   releaseClose({done: true});
   assert.deepEqual(await returning, {value: payload, done: true});
   assert.deepEqual(await next, {value: undefined, done: true});
+  assert.deepEqual(events, ['open', 'next', 'select', 'close', ...(localCount ? ['cleaned'] : [])]);
 }
 
 function rejectBareExitChanges(input, label, assembly) {
@@ -788,7 +807,7 @@ try {
   await checkProtectedFinallyCompletion();
   await checkAwaitedReturnCleanup();
   await checkPendingReturnCopies();
-  await checkIteratorInReturnCleanup();
+  for (const localCount of [0, 2, 10, 19, 33]) await checkIteratorInReturnCleanup(localCount);
   await checkProtectedAwaitEndpoint();
   console.log('four protected await traces and two rejected external branch targets');
   await checkSharedYieldContinuation();
