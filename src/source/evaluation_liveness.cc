@@ -22,8 +22,9 @@ std::optional<analysis::ValueOperand> PhiInputDemand(const analysis::ValueProgra
   const auto& use = graph.uses[id.value];
   const auto* target = std::get_if<ValueId>(&use.owner);
   if (!target || !plan.phis) return use.operand;
-  const auto projection = plan.for_of && plan.for_of->uses[id.value].protocol ? PhiCopyUse::kForOfProtocol :
-      plan.for_in && plan.for_in->uses[id.value] ? PhiCopyUse::kForInProtocol : PhiCopyUse::kRetained;
+  const auto for_of = plan.for_of ? std::span<const ForOfUseDisposition>{plan.for_of->uses}
+                               : std::span<const ForOfUseDisposition>{};
+  const auto projection = ProtocolPhiUse(id, for_of, plan.for_in && plan.for_in->uses[id.value]);
   if (projection != PhiCopyUse::kRetained) {
     const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
     if (!edge || graph.edges[edge->value].kind != FlowEdgeKind::kException ||

@@ -77,10 +77,12 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
       budget.Step();
       const auto& use = graph.uses[i];
       if (!PhiInput(use)) continue;
-      if(!for_of.empty() && for_of[i].protocol)result.for_of_inputs.push_back({static_cast<std::uint32_t>(i)});
-      else if (for_in && for_in->uses[i]) result.for_in_inputs.push_back({static_cast<std::uint32_t>(i)});
+      const analysis::UseId input{static_cast<std::uint32_t>(i)};
+      const auto projection = ProtocolPhiUse(input, for_of, for_in && for_in->uses[i]);
+      if (projection == PhiCopyUse::kForOfProtocol) result.for_of_inputs.push_back(input);
+      else if (projection == PhiCopyUse::kForInProtocol) result.for_in_inputs.push_back(input);
       else CheckPhiDomain(graph, use, domain);
-      result.inputs.push_back({static_cast<std::uint32_t>(i)});
+      result.inputs.push_back(input);
     }
     std::sort(result.inputs.begin(), result.inputs.end(), [&](auto a, auto b) {
       budget.Step();
@@ -113,9 +115,11 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
       effective.clear(); std::optional<analysis::UseId> expression_input;
       for (auto i=first;i<end;++i) {
         budget.Step();
-        if(!for_of.empty() && for_of[result.inputs[i].value].protocol){result.projection[i]=PhiCopyUse::kForOfProtocol;continue;}
-        if (for_in && for_in->uses[result.inputs[i].value]) {
-          result.projection[i] = PhiCopyUse::kForInProtocol; continue;
+        const auto input = result.inputs[i];
+        const auto projection = ProtocolPhiUse(input, for_of, for_in && for_in->uses[input.value]);
+        if (projection != PhiCopyUse::kRetained) {
+          result.projection[i] = projection;
+          continue;
         }
         if (result.IdentityRoot(result.copies[i].destination)) {
           result.projection[i] = PhiCopyUse::kIdentity; continue;
