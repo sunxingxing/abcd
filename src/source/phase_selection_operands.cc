@@ -4343,11 +4343,34 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
     }
     assign(plan.operations[op.value], placement);
   };
+  const auto place_reference_operands = [&](std::span<const PhaseArgumentOperand> arguments,
+                                            std::span<const PhaseCallReference> ancestors) {
+    for (const auto& operand : arguments) {
+      budget.Step();
+      const auto id = operand.producer.value;
+      Require(!plan.phase_references[id] && !plan.phase_prefixes[id]);
+      assign(plan.phase_references[id], operand.argument);
+      place(operand.producer, {EvaluationKind::kInline, operand.argument, {}});
+    }
+    for (const auto& ancestor : ancestors) {
+      budget.Step(); Require(!plan.phase_references[ancestor.callee.value] ||
+          plan.phase_references[ancestor.callee.value] == graph.ops[ancestor.call.value].first_use);
+      const auto input = graph.ops[ancestor.call.value].first_use;
+      assign(plan.phase_references[ancestor.callee.value], input);
+      place(ancestor.callee, {EvaluationKind::kInline, input, {}});
+    }
+  };
   auto existing = plan.phase_selections.begin();
   for (std::size_t i = 0; i < operands.size(); ++i) {
     budget.Step(); const auto& selected = operands[i];
     Require(!i || operands[i - 1].branch < selected.branch);
     if (existing != plan.phase_selections.end() && existing->branch == selected.branch) {
+      // Replay may extend the Reference interval without placing this
+      // selection's original operand or prefix a second time.
+      Require(existing->operands.size() <= selected.operands.size() &&
+          existing->ancestors.size() <= selected.ancestors.size());
+      place_reference_operands(std::span(selected.operands).subspan(existing->operands.size()),
+          std::span(selected.ancestors).subspan(existing->ancestors.size()));
       ++existing;
       continue;
     }
@@ -4363,20 +4386,7 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
       assign(plan.phase_references[callee], input);
       place(reference->callee, {EvaluationKind::kInline, input, {}});
     }
-    for (const auto& operand : selected.operands) {
-      budget.Step();
-      const auto id = operand.producer.value;
-      Require(!plan.phase_references[id] && !plan.phase_prefixes[id]);
-      assign(plan.phase_references[id], operand.argument);
-      place(operand.producer, {EvaluationKind::kInline, operand.argument, {}});
-    }
-    for (const auto& ancestor : selected.ancestors) {
-      budget.Step(); Require(!plan.phase_references[ancestor.callee.value] ||
-          plan.phase_references[ancestor.callee.value] == graph.ops[ancestor.call.value].first_use);
-      const auto input = graph.ops[ancestor.call.value].first_use;
-      assign(plan.phase_references[ancestor.callee.value], input);
-      place(ancestor.callee, {EvaluationKind::kInline, input, {}});
-    }
+    place_reference_operands(selected.operands, selected.ancestors);
     for (const auto prefix : selected.prefix) {
       budget.Step(); Require(!plan.phase_prefixes[prefix.value] && plan.operations[prefix.value].kind == EvaluationKind::kRoot);
       assign(plan.phase_prefixes[prefix.value], selected.branch);
@@ -4956,7 +4966,8 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
   };
   const auto borrows = [&](const PhaseSelectionOperand& row) {
     return borrowed(row.branch) || std::ranges::any_of(row.prefix, borrowed) ||
-        std::ranges::any_of(row.operands, [&](const auto& operand) { return borrowed(operand.producer); });
+        std::ranges::any_of(row.operands, [&](const auto& operand) { return borrowed(operand.producer); }) ||
+        std::ranges::any_of(row.ancestors, [&](const auto& ancestor) { return borrowed(ancestor.call); });
   };
   std::vector<PhaseSelectionOperand> operands;
   SavedSelectionExposure discovered;
@@ -5061,18 +5072,28 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
   const auto retains_selection = [&](const PhaseSelectionOperand& old, const PhaseSelectionOperand& row) {
     if (old == row) return true;
     if (std::tie(old.owner, old.branch, old.value, old.input, old.transport, old.execution,
-                 old.prefix_dispatch, old.ancestors, old.operands, old.saved, old.transport_origin,
+                 old.prefix_dispatch, old.saved, old.transport_origin,
                  old.composed_join, old.copy_arms, old.separate_stages, old.staged_ancestors, old.trailing) !=
         std::tie(row.owner, row.branch, row.value, row.input, row.transport, row.execution,
-                 row.prefix_dispatch, row.ancestors, row.operands, row.saved, row.transport_origin,
+                 row.prefix_dispatch, row.saved, row.transport_origin,
                  row.composed_join, row.copy_arms, row.separate_stages, row.staged_ancestors, row.trailing)) return false;
+    // A saved call can complete an earlier argument of an enclosing
+    // Reference. Keep the existing selection and append its newly proved
+    // ancestors and their operands in the same order as discovery.
+    const auto keeps = [&](const auto& before, const auto& after) {
+      budget.Step(before.size());
+      return before.size() <= after.size() &&
+          std::ranges::equal(before, std::span(after).first(before.size()));
+    };
+    if (!keeps(old.ancestors, row.ancestors) || !keeps(old.operands, row.operands)) return false;
     // The fresh selection replay must preserve the original order of all
     // roots except the ones already verified inside the saved expression.
     auto prefix = old.prefix | std::views::filter([&](OpId id) { return !absorbed(id); });
     auto conditions = old.condition_prefixes | std::views::filter(
         [&](const ConditionPrefix& entry) { return !absorbed(entry.operation); });
     if (!std::ranges::equal(prefix, row.prefix) || !std::ranges::equal(conditions, row.condition_prefixes)) return false;
-    uses_saved_root = true;
+    uses_saved_root |= old.prefix.size() != row.prefix.size() ||
+        old.condition_prefixes.size() != row.condition_prefixes.size();
     return true;
   };
   auto retained = operands.capacity() * sizeof(PhaseSelectionOperand);
