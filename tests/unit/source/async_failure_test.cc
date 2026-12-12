@@ -287,8 +287,9 @@ enum class RejectionRoute {
   kPrivate, kBackward, kSharedWithNormal, kLocalCatch, kWrongValue, kLoop,
   kDifferentCatch, kLiveAccumulator,
 };
-void DetachedAwaitRejections(std::size_t count, std::size_t forwarders,
-                             RejectionRoute route) {
+enum class AwaitDispatch { kEqualFalse, kEqualTrue, kNotEqualFalse, kNotEqualTrue };
+void DetachedAwaitRejections(std::size_t count, std::size_t forwarders, RejectionRoute route,
+                             AwaitDispatch dispatch = AwaitDispatch::kEqualFalse) {
   using Op = abc::Opcode;
   const auto op = [](Op value) { return static_cast<std::uint8_t>(value); };
   constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
@@ -311,6 +312,9 @@ void DetachedAwaitRejections(std::size_t count, std::size_t forwarders,
   std::vector<abc::CodeOffset> normal_destinations;
   std::vector<std::uint32_t> branches;
   std::optional<std::uint32_t> normal_jump;
+  const bool negated = dispatch == AwaitDispatch::kNotEqualFalse || dispatch == AwaitDispatch::kNotEqualTrue;
+  const bool on_true = dispatch == AwaitDispatch::kEqualTrue || dispatch == AwaitDispatch::kNotEqualTrue;
+  const bool reject_taken = negated != on_true;
   for (std::size_t i = 0; i < count; ++i) {
     sites.push_back({pc()});
     code.insert(code.end(), {
@@ -318,11 +322,11 @@ void DetachedAwaitRejections(std::size_t count, std::size_t forwarders,
         op(Op::kLDA_V8), 0, op(Op::kRESUMEGENERATOR), op(Op::kSTA_V8), 1,
         op(Op::kLDA_V8), 0, op(Op::kGETRESUMEMODE), op(Op::kSTA_V8), 2,
         op(Op::kLDAI_IMM32), static_cast<std::uint8_t>(CoroutineResumeMode::kThrow), 0, 0, 0,
-        op(Op::kEQ_IMM8_V8), 0, 2});
-    const auto normal = jump(Op::kJEQZ_IMM32);
-    branches.push_back(jump(Op::kJMP_IMM32));
+        op(negated ? Op::kNOTEQ_IMM8_V8 : Op::kEQ_IMM8_V8), 0, 2});
+    const auto condition = jump(on_true ? Op::kJNEZ_IMM32 : Op::kJEQZ_IMM32);
+    branches.push_back(reject_taken ? condition : jump(Op::kJMP_IMM32));
     normal_destinations.push_back({pc()});
-    patch(normal, pc());
+    if (!reject_taken) patch(condition, pc());
     if (route == RejectionRoute::kLiveAccumulator)
       code.insert(code.end(), {op(Op::kSTA_V8), 4});
     code.insert(code.end(), {op(Op::kLDA_V8), 1});
@@ -817,6 +821,17 @@ int main() {
   for (const auto route : {RejectionRoute::kWrongValue, RejectionRoute::kLoop,
                            RejectionRoute::kDifferentCatch, RejectionRoute::kLiveAccumulator})
     DetachedAwaitRejections(1, 2, route);
+  for (const auto dispatch : {AwaitDispatch::kEqualTrue, AwaitDispatch::kNotEqualFalse,
+                              AwaitDispatch::kNotEqualTrue}) {
+    DetachedAwaitRejections(3, 2, RejectionRoute::kBackward, dispatch);
+    DetachedAwaitRejections(2, 0, RejectionRoute::kSharedWithNormal, dispatch);
+    DetachedAwaitRejections(1, 1, RejectionRoute::kLocalCatch, dispatch);
+    for (const auto route : {RejectionRoute::kWrongValue, RejectionRoute::kDifferentCatch,
+                             RejectionRoute::kLiveAccumulator})
+      DetachedAwaitRejections(1, 2, route, dispatch);
+  }
+  for (const auto count : {200U, 201U, 402U})
+    DetachedAwaitRejections(count, count, RejectionRoute::kPrivate, AwaitDispatch::kNotEqualFalse);
   RegisterCopiesAtCatch();
   AwaitModeAcrossRawGeneratorEffects();
   AsyncYieldCatchPaths();

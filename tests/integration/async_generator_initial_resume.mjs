@@ -355,6 +355,25 @@ async function checkAwaitedReturnCleanup() {
       execFileSync(disassemble, ['--verbose', abc, assembly]);
       const lines = readFileSync(assembly, 'utf8').split('\n');
       const awaits = lines.flatMap((line, at) => /^\s*asyncfunctionawaituncaught\s/.test(line) ? [at] : []);
+      const compare = lines.findIndex((line, at) => at > awaits[0] && /^\s*eq\s/.test(line));
+      assert.ok(compare > awaits[0] && compare < awaits[1]);
+      assert.match(lines[compare + 1], /^\s*jeqz\s/);
+      const alternate = readFileSync(abc);
+      const condition = offset(lines[compare]), branch = offset(lines[compare + 1]);
+      assert.equal(alternate[condition], 0x0f); // EQ Imm8/V8.
+      const opposite = new Map([[0x4f, 0x51], [0x50, 0x9b], [0x9a, 0x9c]]);
+      assert.ok(opposite.has(alternate[branch]));
+      alternate[condition] = 0x10; // NOTEQ, with the complementary Boolean branch.
+      alternate[branch] = opposite.get(alternate[branch]);
+      const inline = `${output}-inline-reversed`;
+      writePatched(alternate, `${inline}.abc`);
+      const observed = record(`${inline}.abc`, inline);
+      assert.ok(observed.source_complete, JSON.stringify(observed.source_failure));
+      const recovered = (await import(pathToFileURL(join(inline, observed.source)))).run;
+      for (const action of ['next', 'throw', 'return', 'reject-return'])
+        for (const fault of [undefined, 'first'])
+          assert.deepEqual(await yieldTrace(recovered, action, fault), await yieldTrace(original, action, fault));
+
       const mode = lines.findIndex((line, at) => at > awaits[1] && /^\s*getresumemode\s/.test(line));
       const resume = lines.findIndex((line, at) => at > awaits[1] && /^\s*resumegenerator\s/.test(line));
       const property = lines.findIndex((line, at) => at > mode && /\bldobjbyname\b.*"before"/.test(line));

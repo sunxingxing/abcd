@@ -162,6 +162,8 @@ struct Matched {
   // Set when the THROW constant is read from a register. The caller must
   // prove that register holds exactly that integer on every normal path.
   std::optional<abc::RegisterId> throw_mode;
+  bool reject_taken;
+  bool negated_comparison;
 };
 std::optional<Matched> MatchDispatch(std::span<const abc::BodyInstruction> sites,
                                      std::uint64_t frame_size) {
@@ -200,21 +202,26 @@ std::optional<Matched> MatchDispatch(std::span<const abc::BodyInstruction> sites
   const auto* constant = value ? std::get_if<abc::RegisterId>(value) : nullptr;
   const auto* binary = std::get_if<BinaryExpression>(&equal->expression);
   if ((!constant && (!integer || integer->value != kThrowResumeMode)) || !binary ||
-      binary->op != BinaryOperator::kEqual ||
+      (binary->op != BinaryOperator::kEqual && binary->op != BinaryOperator::kNotEqual) ||
       !std::holds_alternative<Accumulator>(binary->right))
     return std::nullopt;
   const auto* compared_mode = std::get_if<abc::RegisterId>(&binary->left);
   if (!compared_mode || *compared_mode != *mode) return std::nullopt;
   const auto condition = LiftBranchCondition(sites[kBranch].decoded);
   const auto* predicate = std::get_if<UnaryExpression>(&condition);
-  if (!predicate || predicate->op != UnaryOperator::kFalseOrZero ||
+  if (!predicate || (predicate->op != UnaryOperator::kFalseOrZero &&
+                     predicate->op != UnaryOperator::kTrueOrNonzeroNumber) ||
       !sites[kBranch].branch_target)
     return std::nullopt;
   AwaitRegion region{sites[kAwait].offset, sites[kSuspend].offset,
                      sites[kResume].offset, sites[kSaveResult].offset,
                      sites[kReadMode].offset, sites[kSaveMode].offset,
                      sites[kBranch].offset, {}, {}, *state, *result, *mode};
-  return Matched{region, constant ? std::optional{*constant} : std::nullopt};
+  // These branches are complementary on the comparison's Boolean result.
+  const bool negated = binary->op == BinaryOperator::kNotEqual;
+  const bool on_true = predicate->op == UnaryOperator::kTrueOrNonzeroNumber;
+  return Matched{region, constant ? std::optional{*constant} : std::nullopt,
+      negated != on_true, negated};
 }
 
 bool RejectsWith(std::span<const abc::BodyInstruction> sites,
@@ -228,7 +235,8 @@ std::optional<Matched> Match(std::span<const abc::BodyInstruction> sites,
                              std::uint64_t frame_size) {
   if (sites.size() < kStepCount) return std::nullopt;
   auto matched = MatchDispatch(sites, frame_size);
-  if (!matched || sites[kBranch].branch_target != sites[kContinue].offset ||
+  if (!matched || matched->reject_taken || matched->negated_comparison ||
+      sites[kBranch].branch_target != sites[kContinue].offset ||
       !RejectsWith(sites.subspan(kLoadRejected), frame_size, matched->region.result))
     return std::nullopt;
   auto& region = matched->region;
@@ -431,17 +439,20 @@ class RejectionPaths {
       if (const auto i = Index(handler.offset); i != missing_) ++endings_[i];
     auto edit = edits.begin();
     for (std::size_t i = 0; i != missing_; ++i) {
-      const bool replaced = edit != edits.end() && edit->branch == i;
-      Successors(i, replaced && edit->rejection_load.has_value(),
-          [&](auto target) { ++endings_[target]; });
-      if (replaced) ++edit;
+      if (edit != edits.end() && edit->branch == i) {
+        if (const auto normal = Index(edit->continuation); normal != missing_) ++endings_[normal];
+        if (!edit->rejection_load) ++endings_[i + 1];
+        ++edit;
+      } else {
+        Successors(i, [&](auto target) { ++endings_[target]; });
+      }
     }
     for (std::size_t i = 0; i != missing_; ++i)
       if (selected_[i] && !endings_[i]) pending_.push_back(i);
     while (!pending_.empty()) {
       const auto i = pending_.back();
       pending_.pop_back();
-      Successors(i, false, [&](auto target) {
+      Successors(i, [&](auto target) {
         if (--endings_[target] == 0 && selected_[target]) pending_.push_back(target);
       });
     }
@@ -452,13 +463,13 @@ class RejectionPaths {
 
  private:
   template <class Edge>
-  void Successors(std::size_t i, bool replaced_fallthrough, const Edge& edge) const {
+  void Successors(std::size_t i, const Edge& edge) const {
     const auto& site = body_.instructions[i];
     if (site.branch_target)
       if (const auto target = Index(*site.branch_target); target != missing_) edge(target);
     using Transfer = abc::ControlTransfer;
     const auto transfer = abc::GetControlTransfer(site.decoded.opcode);
-    if (i + 1 < missing_ && !replaced_fallthrough &&
+    if (i + 1 < missing_ &&
         (transfer == Transfer::kBranch || transfer == Transfer::kFallthrough ||
          transfer == Transfer::kSuspend))
       edge(i + 1);
@@ -490,22 +501,28 @@ AwaitBranchLayout FindAwaitBranchLayout(const abc::MethodBody& body, abc::Profil
     const auto matched = MatchDispatch(sites.subspan(i), frame_size);
     if (!matched) continue;
     const auto branch = i + kBranch;
-    const auto normal = *sites[branch].branch_target;
     const auto fallthrough = i + kLoadRejected;
-    if (RejectsWith(sites.subspan(fallthrough), frame_size, matched->region.result)) {
+    const auto taken = *sites[branch].branch_target;
+    const auto normal = matched->reject_taken ? sites[fallthrough].offset : taken;
+    const auto compare = matched->negated_comparison ? std::optional{i + kCompareMode} : std::nullopt;
+    if (!matched->reject_taken && RejectsWith(sites.subspan(fallthrough), frame_size, matched->region.result)) {
       const auto end = sites[i + kContinue].offset;
-      if (normal < sites[i].offset || normal > end)
-        add({branch, i + kThrow, i + kThrow, {}});
+      const bool needs_bridge = normal < sites[i].offset || normal > end;
+      if (compare || needs_bridge)
+        add({branch, needs_bridge ? std::optional{i + kThrow} : std::nullopt,
+            i + kThrow, {}, normal, compare});
       i += kContinue - 1;
       continue;
     }
-    if (abc::GetControlTransfer(sites[fallthrough].decoded.opcode) != abc::ControlTransfer::kJump)
+    if (!matched->reject_taken &&
+        abc::GetControlTransfer(sites[fallthrough].decoded.opcode) != abc::ControlTransfer::kJump)
       continue;
     if (!paths) {
       paths.emplace(body, available());
       bytes -= paths->RetainedBytes();
     }
-    const auto load = paths->Resolve(fallthrough);
+    const auto reject_entry = matched->reject_taken ? paths->Index(taken) : fallthrough;
+    const auto load = paths->Resolve(reject_entry);
     if (load == sites.size() ||
         !RejectsWith(sites.subspan(load), frame_size, matched->region.result))
       continue;
@@ -524,8 +541,8 @@ AwaitBranchLayout FindAwaitBranchLayout(const abc::MethodBody& body, abc::Profil
     if (catch_target != dispatch->Find(sites[branch].offset) ||
         catch_target != dispatch->Find(sites[load + 1].offset))
       continue;
-    add({branch, branch, load + 1, load});
-    paths->Select(fallthrough, load);
+    add({branch, branch, load + 1, load, normal, compare});
+    paths->Select(reject_entry, load);
     i = branch;
   }
   if (paths && std::ranges::any_of(layout.edits, [](const auto& edit) { return edit.rejection_load.has_value(); }))

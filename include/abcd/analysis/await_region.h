@@ -55,14 +55,16 @@ struct AwaitRegionFailure {
 };
 using AwaitRegions = std::variant<std::vector<AwaitRegion>, AwaitRegionFailure>;
 
-// A resume dispatch that needs an explicit continuation edge after its throw.
-// Indices refer to the original body. An out-of-line rejection is copied from
-// its proved load and throw. FindAwaitRegions verifies the normalized protocol.
+// A resume dispatch and its original normal destination. An edit may keep
+// an adjacent rethrow in place. Out-of-line rejections are copied from the
+// proved load and throw before the normal continuation bridge.
 struct AwaitBranchEdit {
   std::size_t branch;
-  std::size_t insert_after;
+  std::optional<std::size_t> insert_after;
   std::size_t reject;
   std::optional<std::size_t> rejection_load;
+  abc::CodeOffset continuation;
+  std::optional<std::size_t> equality_compare;
 };
 struct AwaitBranchLayout {
   std::vector<AwaitBranchEdit> edits;

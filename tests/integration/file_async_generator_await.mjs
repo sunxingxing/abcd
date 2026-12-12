@@ -7,8 +7,8 @@ import {execFileSync} from 'node:child_process';
 
 const fixtures = execFileSync(process.argv[2], ['--async-generator-await-json'],
   {encoding: 'utf8', timeout: 60_000, maxBuffer: 16_000_000}).trim().split('\n').map(JSON.parse);
-assert.equal(fixtures.length, 125);
-assert.equal(fixtures.filter(fixture => fixture.rejected).length, 20);
+assert.equal(fixtures.length, 163);
+assert.equal(fixtures.filter(fixture => fixture.rejected).length, 22);
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
