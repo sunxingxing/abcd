@@ -271,7 +271,11 @@ struct PhaseSelectionOperand {
   bool operator==(const PhaseSelectionOperand&) const = default;
 };
 enum class GuardedReadRole : std::uint8_t { kRead, kGuard };
-struct GuardedReadPeer { analysis::OpId operation; GuardedReadRole role; };
+struct GuardedReadPeer {
+  analysis::OpId operation;
+  GuardedReadRole role;
+  analysis::GuardedValueUse value_use = analysis::GuardedValueUse::kObserved;
+};
 // An unmet member reference composed over an independently verified eager
 // interval. An empty branch list denotes a linear staged literal interval.
 // Selection branches retain their original phi and edge identities.

@@ -196,7 +196,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         while (found < evidence.reads.size() && evidence.reads[found].read < pair.read) { step(); ++found; }
         Require(found < evidence.reads.size() && evidence.reads[found] == pair &&
             GuardedPeer(plan, pair.read) == pair.guard && GuardedPeer(plan, pair.guard) == pair.read &&
-            GuardedInput(plan, pair.read) && plan.guarded_peers[pair.guard.value]->role == GuardedReadRole::kGuard, Error::kOwnership);
+            GuardedInput(plan, pair.read) && plan.guarded_peers[pair.guard.value]->role == GuardedReadRole::kGuard &&
+            plan.guarded_peers[pair.read.value]->value_use == pair.use &&
+            plan.guarded_peers[pair.guard.value]->value_use == pair.use, Error::kOwnership);
         if (const auto* read = std::get_if<analysis::SendableLoad>(&graph.ops[pair.read.value].operation)) {
           Require(read->address.depth.value == 0, Error::kOwnership);
         } else {
@@ -667,7 +669,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           const auto& root = graph.ops[prefix.value];
           const auto& placement = plan.operations[prefix.value];
           const bool owned = range.logical_reference ? DiscardedArgumentEffect(root, placement) :
-              linear_entry ? LinearArgumentEffect(root, placement) : NormalDiscardedExpression(root, placement);
+              linear_entry ? LinearArgumentEffect(root, placement) : NormalDiscardedExpression(root, placement) ||
+                  (flow == EvaluationFlow::kPhased && DiscardedCheckedRead(plan, prefix));
           const bool saved_prefix = !owned && !range.logical_reference &&
               position + 1 < prefixes.size() && ArgumentPrefixSnapshot(graph, plan, prefixes[position + 1],
                 [&](analysis::OpId save) { return save == prefix; }, sequence_budget) &&

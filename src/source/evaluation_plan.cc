@@ -286,8 +286,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       for (const auto& pair : guarded) {
         step(); Require(pair.read != pair.guard && pair.read.value < graph.ops.size() && pair.guard.value < graph.ops.size() &&
             !plan.guarded_peers[pair.read.value] && !plan.guarded_peers[pair.guard.value], Error::kOwnership);
-        plan.guarded_peers[pair.read.value] = GuardedReadPeer{pair.guard, GuardedReadRole::kRead};
-        plan.guarded_peers[pair.guard.value] = GuardedReadPeer{pair.read, GuardedReadRole::kGuard};
+        plan.guarded_peers[pair.read.value] = GuardedReadPeer{pair.guard, GuardedReadRole::kRead, pair.use};
+        plan.guarded_peers[pair.guard.value] = GuardedReadPeer{pair.read, GuardedReadRole::kGuard, pair.use};
       }
     }
     if (derived) {

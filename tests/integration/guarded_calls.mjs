@@ -140,4 +140,54 @@ console.log(JSON.stringify(seen));
     writeFileSync(file,adapt(text));
     assert.equal(selected(file),expected);
   }
+  const prefixRunner = join(dir, 'prefix-run.mjs');
+  writeFileSync(prefixRunner, `
+import assert from 'node:assert/strict';
+const {start} = await import(process.argv[2]);
+const results = [];
+for (const mode of ['normal', 'getter', 'step', 'call']) {
+  const trace = [];
+  const receiver = {get accept() {
+    trace.push('getter');
+    if (mode === 'getter') throw new RangeError();
+    return function(value) {
+      trace.push(this === receiver ? 'receiver' : 'wrong receiver');
+      if (mode === 'call') throw new SyntaxError();
+      return value;
+    };
+  }};
+  const marker = {};
+  globalThis.step = () => {
+    trace.push('step');
+    if (mode === 'step') throw new URIError();
+    return marker;
+  };
+  let early;
+  const use = start(callback => { early = callback(receiver); }, undefined);
+  assert.equal(early?.constructor?.name, mode === 'getter' ? 'RangeError' : 'ReferenceError');
+  assert.deepEqual(trace, ['getter']);
+  trace.length = 0;
+  const late = use(receiver);
+  results.push([mode, late === marker ? 'marker' : late?.constructor?.name, trace]);
+}
+console.log(JSON.stringify(results));
+`);
+  const prefixOriginal = join(dir, 'argument-prefix-oracle.mjs');
+  copyFileSync(join(fixtures, 'argument-prefix.js'), prefixOriginal);
+  const prefixResult = file => {
+    const result = spawnSync(process.execPath, [prefixRunner, file], {encoding:'utf8'});
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  const prefixExpected = prefixResult(prefixOriginal);
+  for (const level of ['O0', 'O2']) {
+    const output = join(dir, 'argument-prefix-' + level);
+    const exported = spawnSync(structure, [
+      join(fixtures, `argument-prefix-${level}.abc`), output, '--value-source',
+    ], {encoding:'utf8'});
+    assert.equal(exported.status, 0, exported.stderr);
+    const record = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
+    assert.ok(record?.source_complete, JSON.stringify(record));
+    assert.equal(prefixResult(join(output, record.source)), prefixExpected, level);
+  }
 } finally {rmSync(dir,{recursive:true,force:true});}

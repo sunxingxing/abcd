@@ -46,5 +46,10 @@ inline bool EvaluationMayThrow(const analysis::ValueProgram& graph, const Evalua
   return graph.ops[EvaluationThrowSite(plan, operation).value].exceptional !=
       analysis::ExceptionalCompletion::kImpossible;
 }
+inline bool DiscardedCheckedRead(const EvaluationPlan& plan, analysis::OpId read) {
+  return GuardedInput(plan, read) &&
+      plan.guarded_peers[read.value]->value_use == analysis::GuardedValueUse::kCheckOnly &&
+      CheckedReadPlacement(plan, read) == CheckedReadOwner::kRoot;
+}
 }  // namespace abcd::source
 #endif
