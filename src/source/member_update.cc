@@ -463,6 +463,12 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   }
   std::size_t kept = 0;
   for (auto& mutation : out.updates) {
+    budget.Step();
+    // An enclosing call evaluates its member Reference before evaluating
+    // arguments. A previously completed mutation can supply a saved value,
+    // but folding that mutation into an argument would move Get and Set.
+    const auto& read = g.ops[mutation.read.value];
+    if (!order.Before(g, mutation.callee, read.block, read.order)) continue;
     std::array<OpId, kMemberInputs + kMemberPorts> chain{};
     std::size_t count = 0;
     for (const auto& input : mutation.inputs)

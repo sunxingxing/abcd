@@ -130,5 +130,80 @@ try {
         assert.deepEqual(await observe(recovered, mode), expected, `${name} ${mode}`);
       }
     }
+
+    const observeUpdate = (run, flag, detail, failure) => {
+      const trace = [];
+      const token = {};
+      const event = (step, ...data) => {
+        trace.push([step, ...data]);
+        if (step === failure) throw token;
+      };
+      let count = 5;
+      const receiver = {};
+      const invoke = label => function (...args) {
+        event('call', label, this === receiver, args);
+        return args;
+      };
+      Object.defineProperty(receiver, 'consume', {configurable: true, get() {
+        event('callee');
+        return invoke('initial');
+      }});
+      const target = {
+        get count() { event('get', this === target); return count; },
+        set count(value) {
+          event('set', this === target, value);
+          count = value;
+          Object.defineProperty(receiver, 'consume', {value: invoke('replacement')});
+        },
+        key() { event('key'); return 'count'; },
+        rhs() { event('rhs'); return 2; },
+        effect() { event('effect'); },
+        left() { event('left'); return 'left'; },
+        right() { event('right'); return 'right'; },
+      };
+      try { return {trace, value: run(receiver, target, flag, detail), count}; }
+      catch (error) { return {trace, error: error === token ? failure : error.name, count}; }
+    };
+    const argumentCases = {
+      early_prefix: ['const saved = ++target.count; if (flag) target.effect();', 'saved'],
+      early_postfix: ['const saved = target.count++; if (flag) target.effect();', 'saved'],
+      early_compound: ['const saved = target.count += target.rhs(); if (flag) target.effect();', 'saved'],
+      early_computed: ['const saved = ++target[target.key()]; if (flag) target.effect();', 'saved'],
+      early_branchless: ['const saved = ++target.count;', 'saved'],
+      argument_prefix: ['if (flag) target.effect();', '++target.count'],
+      argument_conditional: ['', 'flag ? ++target.count : 0'],
+    };
+    let comparisons = 0;
+    for (const [test, [prefix, argument]] of Object.entries(argumentCases)) {
+      const text = `export function run(receiver, target, flag, detail) {
+        ${prefix}
+        return receiver.consume(${argument}, detail ? target.left() : target.right());
+      }`;
+      const original = await import('data:text/javascript,' + encodeURIComponent(text));
+      const input = join(directory, test + '.js');
+      writeFileSync(input, text);
+      for (const api of [18, 24]) for (const opt of [0, 2]) {
+        const name = `${test}-api${api}-o${opt}`;
+        const abc = join(directory, name + '.abc');
+        const compiled = spawnSync(compiler, ['--module', '--merge-abc', '--extension=js',
+          `--target-api-version=${api}`, `--opt-level=${opt}`, `--output=${abc}`, input], {encoding:'utf8'});
+        assert.equal(compiled.status, 0, compiled.stderr);
+        const out = join(directory, name);
+        const generated = spawnSync(structure, [abc, out, '--value-source', '--debug-artifacts', '--workers', '8'],
+          {encoding:'utf8'});
+        assert.equal(generated.status, 0, generated.stderr);
+        const result = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(row => row.source_status !== 2);
+        assert.equal(result.source_status, 0, JSON.stringify(result));
+        const recovered = await import('data:text/javascript,' + encodeURIComponent(readFileSync(join(out, result.source), 'utf8')));
+        for (const flag of [false, true]) for (const detail of [false, true]) {
+          for (const event of ['none', 'get', 'set', 'key', 'rhs', 'callee', 'effect', 'left', 'right', 'call']) {
+            assert.deepEqual(observeUpdate(recovered.run, flag, detail, event),
+              observeUpdate(original.run, flag, detail, event), `${name}/${flag}/${detail}/${event}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+    console.log(`member update order: ${comparisons} source behavior comparisons`);
   }
 } finally {rmSync(directory,{recursive:true,force:true});}
