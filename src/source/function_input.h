@@ -97,7 +97,7 @@ class FunctionInput {
   std::uint64_t ModuleInitializationWork() const {
     return std::bit_width(module_creations_.size()) + 1;
   }
-  // All unpreserved callable/class/buffer sites, not just DEFINEFUNC.
+  // All reachable unpreserved callable/class/buffer sites.
   // Complete transitive child validation must discharge these separately.
   std::span<const analysis::InstructionId> Children() const { return proof_.locals.capture_barriers; }
   std::size_t AllocatedBytes() const { return allocated_bytes_; }

@@ -556,17 +556,11 @@ class WriteCheck {
     for (const auto site : source.input.Children()) Consume(owner, site);
   }
   void Barriers(PhasedFamilyInput source, std::size_t owner) {
-    // ExceptionLocals may return early for zero local cells; its normal-plan
-    // capture_barriers is NOT a phase census. Inspect all original instructions,
-    // including class/buffer creations, even if working IR has removed them.
-    const auto instructions = source.function.TreeInput(source.body).input.flow.instructions;
-    for (std::size_t i = 0; i < instructions.size(); ++i) {
-      Step(); const auto& op = instructions[i].operation;
-      if (std::holds_alternative<analysis::FunctionCreation>(op) ||
-          std::holds_alternative<analysis::ClassCreation>(op) ||
-          std::holds_alternative<analysis::BufferedObjectCreation>(op) ||
-          std::holds_alternative<analysis::BufferedArrayCreation>(op))
-        Consume(owner, {static_cast<std::uint32_t>(i)});
+    // Recheck coverage on the same immutable reachability as family discovery.
+    const auto& graph = source.function.Graph();
+    for (std::uint32_t i = 0; i < graph.input.sites.size(); ++i) {
+      Step();
+      if (IsPhasedCreationBarrier(graph, {i})) Consume(owner, {i});
     }
   }
   void CarriedRenewalInput(const TreeFlow& flow, const analysis::ValueProgram& graph) const {

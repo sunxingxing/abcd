@@ -3,6 +3,7 @@
 
 #include "array_pattern_normalize.h"
 #include "phased_function_file.h"
+#include "phased_creations.h"
 #include "class_self_order.h"
 #include "class_creator.h"
 #include "abcd/analysis/module_initialization.h"
@@ -814,17 +815,10 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     if (!locals.deferred_initializations.empty())
       step(Take<std::uint64_t>(analysis::VerifyExceptionDeferredInitializations(input.flow,
           input.environments, locals, left, {}, analysis::ClosureWrites::kLanguage, sendable_scopes)));
-    const auto captures = [](const analysis::SemanticOperation& op) {
-      return std::holds_alternative<analysis::FunctionCreation>(op) ||
-          std::holds_alternative<analysis::ClassCreation>(op) ||
-          std::holds_alternative<analysis::BufferedObjectCreation>(op) ||
-          std::holds_alternative<analysis::BufferedArrayCreation>(op);
-    };
     std::size_t count = 0;
     bool module_stores = false;
     for (std::size_t i = 0; i < input.flow.instructions.size(); ++i) {
-      step(1); count += phases.Graph().ops[i].life == analysis::ValueLife::kLive &&
-          captures(input.flow.instructions[i].operation);
+      step(1); count += IsPhasedCreationBarrier(graph, {static_cast<std::uint32_t>(i)});
       module_stores |= std::holds_alternative<analysis::ModuleStore>(input.flow.instructions[i].operation);
     }
     std::vector<analysis::InstructionId> children;
@@ -832,8 +826,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     admit(children.capacity() - count, sizeof(analysis::InstructionId));
     for (std::size_t i = 0; i < input.flow.instructions.size(); ++i) {
       step(1);
-      if (phases.Graph().ops[i].life == analysis::ValueLife::kLive &&
-          captures(input.flow.instructions[i].operation)) children.push_back({static_cast<std::uint32_t>(i)});
+      const analysis::InstructionId site{static_cast<std::uint32_t>(i)};
+      if (IsPhasedCreationBarrier(graph, site)) children.push_back(site);
     }
     // Exception bindings name Before nodes, not instruction IDs. Record both
     // reads and writes in original instruction order for the common binder.

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "phased_creations.h"
+#include "function_object.h"
 
 #include <bit>
 #include <new>
@@ -9,6 +10,15 @@
 #include <type_traits>
 
 namespace abcd::source {
+bool IsPhasedCreationBarrier(const analysis::ValueProgram& graph, analysis::InstructionId site) {
+  const auto operation = graph.input.sites[site.value];
+  if (!operation) return false;
+  const auto& op = graph.ops[operation->value];
+  if (op.life != analysis::ValueLife::kLive) return false;
+  const auto* array = std::get_if<analysis::ValueArrayAllocation>(&op.operation);
+  return CapturesEnvironment(op.operation) || (array && array->literal.has_value());
+}
+
 std::variant<PhasedCreations, PhasedCreationFailure> BindPhasedCreations(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,

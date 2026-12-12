@@ -8,6 +8,10 @@
 #include "abcd/analysis/creation_binding.h"
 
 namespace abcd::source {
+// Query the immutable imported graph. Later placement cannot discharge an
+// allocation or a child binding by removing an operation from its own view.
+[[nodiscard]] bool IsPhasedCreationBarrier(const analysis::ValueProgram&, analysis::InstructionId);
+
 // Value identity survives moving the resolved child context into its owner.
 // Rebinding must use this original site, not a residual graph ordinal.
 struct PhasedCreationSite {
