@@ -395,6 +395,7 @@ class Initializers {
           plan_.frame_resets_return = std::move(placement->reset_return);
           plan_.frame_transfers_before = std::move(placement->transfer_before);
           plan_.frame_transfers_return = std::move(placement->transfer_return);
+          plan_.frame_resets_after = std::move(placement->reset_after);
         }
       }
     }

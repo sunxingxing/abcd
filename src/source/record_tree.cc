@@ -1247,7 +1247,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     for (std::size_t cursor = 0; cursor < print_owners.size(); ++cursor) {
       const auto& tree = *print_owners[cursor].tree;
       if (tree.conditional_binding_join) {
-        source.conditional_bindings.push_back({tree.conditional_binding_join, tree.close_frame_entry_access});
+        const auto& selection = tree.close_frame_selection;
+        const auto& binding = selection && selection->ordinary_fallback ?
+            selection->ordinary_fallback : tree.conditional_binding_join;
+        source.conditional_bindings.push_back({binding, tree.close_frame_entry_access});
       }
       for (const auto& issue : tree.recovery_issues) {
         if (issue.frame_slot_range) source.capture_slot_gaps.push_back(*issue.frame_slot_range);
