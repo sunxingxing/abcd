@@ -247,6 +247,49 @@ try {
     }
   }
 
+  const sparseSignatureTrace = async path => {
+    const {make} = await import(pathToFileURL(path));
+    assert.equal(make.length, 1);
+    const result = [];
+    for (const args of [[], [undefined], [undefined, false], [() => 'provided', true],
+      [() => 'provided', null, 'label'], [null, true]]) {
+      const trace = [];
+      try {
+        const deferred = make(trace, ...args);
+        const before = [...trace];
+        result.push({before, result: deferred(), trace});
+      } catch (error) {
+        result.push({error: error.constructor.name, trace});
+      }
+    }
+    return result;
+  };
+  for (const [name, tail, body] of [
+    ['required-after-default', 'enabled',
+      'const state = enabled ? 1 : 0; return () => [tag, callback(), enabled, state];'],
+    ['required-between-defaults', "enabled, label = 'tail'",
+      'const state = enabled ? 1 : 0; return () => [tag, callback(), enabled, label, state];'],
+    ['required-undefined-value', 'enabled',
+      'const missing = enabled === undefined; return () => [tag, callback(), enabled, missing];'],
+    ['required-undefined-branch', 'enabled',
+      "if (enabled === undefined) tag.push('missing'); return () => [tag, callback(), enabled];"],
+    ['required-overwritten-before-read', 'enabled',
+      'enabled = false; return () => [tag, callback(), enabled];'],
+  ]) {
+    const text = `export function make(tag, callback = () => 'fallback', ${tail}) { ${body} }`;
+    const input = join(dir, name + '.mjs');
+    writeFileSync(input, text);
+    const expected = await sparseSignatureTrace(input);
+    for (const optimization of [0, 2]) {
+      const out = join(dir, `${name}-o${optimization}`);
+      const compiled = out + '.abc';
+      run(compile, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${optimization}`, '--output=' + compiled, input]);
+      const recovered = exported(compiled, out, ['--workers', '8']);
+      assert.deepEqual(await sparseSignatureTrace(recovered.path), expected, `${name}/O${optimization}`);
+    }
+  }
+
   console.log('cell_parameter_defaults_cli_test: both contracts, Node behavior, TDZ mutations, engine-output recompile/ABI/cell/guard round-trip');
   console.log(`${foldedCases} folded default behavior comparisons`);
 } finally {rmSync(dir,{recursive:true,force:true});}
