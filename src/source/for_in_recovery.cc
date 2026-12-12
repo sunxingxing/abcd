@@ -64,7 +64,8 @@ void RawEvent(const OriginalFlow& raw, const ForInEvent& event,
 }
 // Recomputed on every proposal. OriginalFlow is the immutable checked input;
 // no source expression stands in for the enumerator or exhausted next-result.
-void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheckBudget& budget) {
+void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheckBudget& budget,
+    std::span<const std::optional<FlowPoint>> enumeration_continuations) {
   if (!flow.original || flow.original->enumerations.empty()) return;
   const auto& raw = *flow.original;
   Need(raw.enumeration_operations.size() == raw.operations.size() && raw.enumeration_values.size() == raw.values.size() &&
@@ -188,6 +189,10 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     if(exit.kind==LoopTransferKind::kContinue) {
       const auto* jump=std::get_if<ContinueStmt>(&node.statement);Need(jump&&jump->target==original.statement);
       target = p.next_before;
+      if (exit.statement.value < enumeration_continuations.size() && enumeration_continuations[exit.statement.value]) {
+        Need(enumeration_continuations[exit.statement.value] == target);
+        continue;
+      }
     } else {
       const auto* jump=std::get_if<BreakStmt>(&node.statement);
       Need(jump && jump->target == original.exhaustion_scope.value_or(original.statement));

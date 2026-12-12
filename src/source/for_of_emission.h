@@ -31,6 +31,11 @@ struct ForOfEmissionLoop {
 // ports, never transparent handler forwarding or permission to erase effects.
 struct ForOfUndefined { bool operator==(const ForOfUndefined&) const = default; };
 using ForOfExitPayload=std::variant<analysis::ValueId,ForOfUndefined>;
+struct ForOfLoopResume {
+  LoopTransferKind kind;
+  LoopId loop;
+  bool operator==(const ForOfLoopResume&) const = default;
+};
 struct ForOfEmissionClose {
   IteratorProtocolId protocol;
   analysis::CompletionEdge entry;
@@ -41,9 +46,9 @@ struct ForOfEmissionClose {
   // Verified projected jump for an inline Ark close, even when its syntax
   // origin is a try wrapper and no exit copies are needed.
   std::optional<ControlId> transfer;
-  // A terminal break through an ordinary enclosing loop. Its verified
-  // transfer remains relevant when there are no staged exit copies.
-  std::optional<LoopId> enclosing_break;
+  // A terminal jump to an enclosing loop outside this iterator protocol.
+  // Its verified transfer remains relevant with no staged exit copies.
+  std::optional<ForOfLoopResume> enclosing_transfer;
   // The qualified entry preserves a Return without executing this close.
   bool closed_return = false;
   bool requires_finalizer = false;
@@ -153,11 +158,6 @@ struct ForOfCloseStages {
 };
 enum class ForOfCopyPlacement : std::uint8_t {
   kOriginal, kAfterClose, kEquivalentExit, kUnreachable, kCloseSnapshot, kOnExhaustion, kStepSnapshot
-};
-struct ForOfLoopResume {
-  LoopTransferKind kind;
-  LoopId loop;
-  bool operator==(const ForOfLoopResume&) const = default;
 };
 using ForOfResume = std::variant<ForOfLoopResume, ForwardScopeId>;
 struct ForOfTransferCopies {

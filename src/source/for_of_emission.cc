@@ -1919,12 +1919,13 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     close.closed_return = closed_return;
     close.requires_finalizer = unit->continuation == CloseContinuationPlacement::kRequiresFinalizer;
     out.retained_close_count += close.requires_finalizer;
-    if (unit->pending.kind==PendingCompletionKind::kBreak &&
-        unit->pending.target!=CompletionTarget{source.ownership.Summary().iterations[unit->protocol.value].exit}) {
+    const bool breaking = unit->pending.kind == PendingCompletionKind::kBreak;
+    if (unit->pending.kind == PendingCompletionKind::kContinue ||
+        (breaking && unit->pending.target != CompletionTarget{source.ownership.Summary().iterations[unit->protocol.value].exit})) {
       const auto next = control.skeleton.nodes[n].next;
       q.Require(!next || next->value < control.skeleton.nodes.size());
       const auto* label = next ? std::get_if<RegionTransfer>(&control.skeleton.nodes[next->value].synthetic) : nullptr;
-      if (label) {
+      if (label && breaking) {
         // The checked forward projection moves a retained close exit to a
         // label. The source and landing must still be the exact close port.
         const auto* original = std::get_if<WorkBlockId>(&label->source);
@@ -1938,12 +1939,14 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
       }
       if (const auto transfer = close_transfers.Find(out,{n},close); transfer && transfer->value != n) {
         const auto& jump=std::get<LoopTransfer>(control.skeleton.nodes[transfer->value].synthetic);
-        const auto destination=control.skeleton.loops[jump.loop.value].exit;
-        if (jump.kind==LoopTransferKind::kBreak && !out.wrappers[jump.loop.value]) {
+        const auto& target = control.skeleton.loops[jump.loop.value];
+        const auto destination = breaking ? target.exit : std::optional{target.header};
+        const auto kind = breaking ? LoopTransferKind::kBreak : LoopTransferKind::kContinue;
+        if (jump.kind == kind && !out.wrappers[jump.loop.value]) {
           const auto phase = close_transfers.EntryPhase(destination);
           if (phase && unit->pending.target==CompletionTarget{g.phases[phase->value].input}) {
             close.transfer=transfer;
-            close.enclosing_break=jump.loop;
+            close.enclosing_transfer = ForOfLoopResume{jump.kind, jump.loop};
           }
         }
       }

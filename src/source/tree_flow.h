@@ -92,7 +92,7 @@ struct ForOfTreeFlow {
   // reaches the expanded cleanup. No physical close is synthesized here.
   std::vector<RetainedCloseSite> retained_close_sites;
   std::vector<OriginalRetainedCloseReturn> retained_returns;
-  std::vector<OriginalEnclosingBreak> enclosing_breaks;
+  std::vector<OriginalEnclosingTransfer> enclosing_transfers;
   std::vector<std::optional<EnumerationControl>> controls;
   // The enclosing block bypassed by abrupt breaks when exhaustion owns copies.
   std::vector<std::optional<StmtId>> exhaustion_scopes;

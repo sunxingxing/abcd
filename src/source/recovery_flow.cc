@@ -525,18 +525,21 @@ class FlowBuilder {
     // enumeration consumer. The original actions already include its ports.
     std::vector<FlowCloseFailureArrival> close_arrivals;
     {
-      std::vector<std::optional<FlowPoint>> relay_targets;
+      std::vector<std::optional<FlowPoint>> relay_targets, enumeration_continuations;
       if (result.original && result.original->iterations) {
         if (const auto& ports = result.original->iterations->view.completion_ports) {
           budget_.Step(ports->relay_gates.size());
           relay_targets.resize(ports->relay_gates.size());
         }
+        if (!result.original->enumeration_exits.empty() && !result.original->iterations->enclosing_transfers.empty())
+          budget_.Array(enumeration_continuations, tree_.statements.size());
       }
       auto* snapshots = result.original && !result.original->exception_stages.empty() ? &close_arrivals : nullptr;
-      VerifyForOfRecovery(tree_,result,budget_,statement_actions_,relay_targets,snapshots);
+      VerifyForOfRecovery(tree_,result,budget_,statement_actions_,relay_targets,snapshots,repeats_,enumeration_continuations);
       VerifyProtocolForwardingRecovery(tree_,result,budget_,relay_targets);
+      VerifyForInRecovery(tree_, result, budget_, enumeration_continuations);
+      budget_.Release(enumeration_continuations.capacity() * sizeof(std::optional<FlowPoint>));
     }
-    VerifyForInRecovery(tree_, result, budget_);
     IndexOriginalEvaluationDemand(result,budget_);
     FlowDominanceCache topology(result, budget_);
     result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_, &tree_, &projection_, &topology,
