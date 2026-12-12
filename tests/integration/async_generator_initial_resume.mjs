@@ -798,8 +798,69 @@ async function checkIteratorReturnPayload() {
   }
 }
 
+function threadIteratorResume(input, assembly, output) {
+  const lines = readFileSync(assembly, 'utf8').split('\n');
+  const branchIndex = lines.findIndex((line, i) => /^\s*jeqz try_end_label_\d+\s/.test(line) &&
+    /^\s*throw\s/.test(lines[i + 6] ?? ''));
+  assert.ok(branchIndex > 8);
+  const label = lines[branchIndex].match(/\btry_end_label_\d+/)[0];
+  const exit = lines.indexOf(`${label}:`);
+  const jump = lines[exit + 1].match(/^\s*jmp (\w+)\s/);
+  assert.ok(jump);
+  const loop = lines.indexOf(`${jump[1]}:`);
+  assert.ok(loop >= 0 && loop < branchIndex);
+  const landing = offset(lines[loop + 1]);
+  const branch = offset(lines[branchIndex]);
+  const copies = lines.slice(branchIndex - 4, branchIndex).map(line => line.match(/^\s*mov v(\d+), v(\d+)\s/));
+  assert.ok(copies.every(Boolean));
+  const prefix = lines.slice(branchIndex - 10, branchIndex - 4);
+  assert.ok(copies.every(copy => prefix.some(line => line.startsWith(copy[0]))));
+  const start = offset(lines[branchIndex - 4]);
+  assert.equal(branch - start, 8);
+  const bytes = readFileSync(input);
+  assert.deepEqual([...bytes.subarray(start, branch + 2).filter((_, i) => i % 2 === 0)],
+    [0x44, 0x44, 0x44, 0x44, 0x4f]); // Four MOV V4/V4 and JEQZ IMM8.
+  const [, destination, source] = copies[0].map(Number);
+  // Elide the second redundant copy and use the wide encoding of the
+  // first. The same-sized interval now accommodates a direct backedge.
+  const code = Buffer.from([0x45, destination, source,
+    bytes[start + 4], bytes[start + 5], bytes[start + 6], bytes[start + 7], 0x50, 0, 0]);
+  code.writeInt16LE(landing - (start + 7), 8); // JEQZ IMM16 displacement is relative to its opcode.
+  bytes.set(code, start);
+  writePatched(bytes, output);
+}
+
+async function checkThreadedIteratorResume() {
+  for (const asyncIterator of [false, true]) {
+    const label = `yield-threaded-iterator-${asyncIterator ? 'async' : 'sync'}`;
+    const code = `export async function* run(items, hooks, select) {
+      for ${asyncIterator ? 'await ' : ''}(const item of items) { if (select) yield item; }
+    }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    const input = join(root, `${label}.js`), abc = join(root, `${label}.abc`);
+    const assembly = `${abc}.asm`, edited = `${abc}.threaded.abc`, output = join(root, label);
+    writeFileSync(input, code);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      '--opt-level=2', `--output=${abc}`, input]);
+    execFileSync(disassemble, ['--verbose', abc, assembly]);
+    threadIteratorResume(abc, assembly, edited);
+    const published = record(edited, output);
+    assert.ok(published?.source_complete, `${label} ${JSON.stringify(published?.source_failure)}`);
+    const source = readFileSync(join(output, published.source), 'utf8');
+    const {run} = await import('data:text/javascript,' + encodeURIComponent(source));
+    for (const select of [false, true])
+      for (const action of ['next', 'throw', 'return', 'reject'])
+        for (const fault of [undefined, 'missing', 'getter', 'call', 'primitive', 'reject']) {
+          const args = [asyncIterator, select, action, fault];
+          assert.deepEqual(await observeIteratorResume(run, ...args), await observeIteratorResume(original, ...args),
+            `${label} ${select} ${action} ${fault}`);
+        }
+  }
+}
+
 let comparisons = 0;
 try {
+  await checkThreadedIteratorResume();
   await checkIteratorReturnPayload();
   for (const [name, body] of Object.entries(sources)) {
     const code = `export async function* run(work) { ${body} }`;
