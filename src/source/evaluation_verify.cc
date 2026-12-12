@@ -698,7 +698,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     // VerifyLogicalValues already replayed these exact selection operands and
     // literal field forests. Keep its current language-effect cache entry.
     const auto& checked_emission = pending_emission ? rebuilt_emission : plan.exception_emission;
-    const auto expressions = VerifyPhaseExpressionForest(graph, plan, {bytes, work}, CheckedPhaseProjection{checked_emission});
+    const auto expressions = VerifyPhaseExpressionForest(graph, plan, {bytes, work},
+        CheckedPhaseProjection{checked_emission}, class_keys);
     if (const auto* error = std::get_if<EvaluationFailure>(&expressions)) return *error;
     const auto& phase_cost = std::get<PhaseEvaluationCost>(expressions);
     step(phase_cost.work);
@@ -883,7 +884,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       const auto* class_key = class_keys.Conversion(id);
       if (class_key)
         Require(placement.kind == EvaluationKind::kInline && placement.consumer == class_key->key &&
-            !placement.temporary && !pinned[i] && sequence.Before(id, class_key->creation), Error::kOwnership);
+            !placement.temporary && !pinned[i] &&
+            (flow == EvaluationFlow::kPhased || sequence.Before(id, class_key->creation)), Error::kOwnership);
       if (!IsReceiverField(graph, op, plan.aliases) && (!IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, {static_cast<std::uint32_t>(i)}) || placement.kind == EvaluationKind::kInitializer) && IsLiteralDefinition(op.operation)) {
         // Fresh LiteralPlan proved these definitions unobservable until complete.
         // They execute in object syntax, not as ordinary ordered heap writes;

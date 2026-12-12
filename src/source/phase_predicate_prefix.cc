@@ -62,6 +62,15 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
         argument_inputs[i] = placement.consumer;
     }
   }
+  for (const auto& key : plan.class_projection.key_evaluations) {
+    budget.Step();
+    const auto placement = BeforeLogicalFusion(graph, plan, key.conversion.value);
+    if (placement.kind != EvaluationKind::kInline || placement.consumer != key.key) continue;
+    Require(parents[key.conversion.value] == key.definition);
+    // Preserve the original use for value verification. The source class
+    // expression owns the throw and its preceding value computations.
+    parents[key.conversion.value] = key.creation;
+  }
   if (include_literals && plan.literals) for (const auto& object : plan.literals->objects) {
     budget.Step();
     if (object.form != LiteralForm::kExpression &&

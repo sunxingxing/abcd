@@ -10,7 +10,7 @@ ClassKeyOperands::ClassKeyOperands(const analysis::ValueProgram& graph, const Ev
     TreeCheckBudget& budget, ClassKeyDiagnostics diagnostics) {
   using namespace analysis;
   keys_ = plan.class_projection.key_evaluations;
-  if (keys_.empty() || plan.flow != EvaluationFlow::kNormal) return;
+  if (keys_.empty()) return;
   budget.Array(ranges_, graph.ops.size());
   budget.Array(conversions_, graph.ops.size());
   budget.Array(placements_, graph.ops.size());
