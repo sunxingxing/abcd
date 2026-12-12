@@ -43,4 +43,69 @@ try{
  }
  recordNodeEvidence({abc:join(fixtures,'stores.abc'),output,original,producer:import.meta.url,cases:count,engine:structure});
  console.log(`guarded_stores: ${count} Node scenarios; 3 observed mutations; native-TDZ equivalent control`);
+
+ const argumentOracle = join(dir, 'argument-store-oracle.mjs');
+ copyFileSync(join(fixtures, 'argument-store.js'), argumentOracle);
+ const argumentRunner = join(dir, 'argument-store-run.mjs');
+ writeFileSync(argumentRunner, `
+ import assert from 'node:assert/strict';
+ const {setup} = await import(process.argv[2]);
+ const results = [];
+ for (const mode of ['normal', 'getter', 'rhs', 'call', 'rewrite']) {
+   const trace = [];
+   const marker = {};
+   const get = () => {
+     trace.push('lookup');
+     if (mode === 'getter') throw new RangeError();
+     return function(tag, value) {
+       trace.push([tag, this === receiver, value === marker]);
+       if (mode === 'call') throw new SyntaxError();
+       return value;
+     };
+   };
+   const receiver = {};
+   const installGetter = () => Object.defineProperty(receiver, 'accept', {get, configurable:true});
+   installGetter();
+   globalThis.prepare = input => {
+     trace.push(['rhs', input === receiver]);
+     if (mode === 'rhs') throw new URIError();
+     if (mode === 'rewrite') {
+       Object.defineProperty(receiver, 'accept', {
+         value: () => { trace.push('replacement'); return null; },
+         configurable:true,
+       });
+     }
+     return marker;
+   };
+   let early, read;
+   const apply = setup(receiver, (callback, observe) => {
+     read = observe;
+     early = callback(receiver);
+   });
+   const expected = mode === 'getter' ? 'RangeError' : mode === 'rhs' ? 'URIError' : 'ReferenceError';
+   assert.equal(early?.constructor?.name, expected);
+   assert.deepEqual(trace, mode === 'getter' ? ['lookup'] : ['lookup', ['rhs', true]]);
+   trace.length = 0;
+   installGetter();
+   const late = apply(receiver);
+   const stored = read();
+   results.push([mode, late === marker ? 'marker' : late?.constructor?.name, stored === marker, trace]);
+ }
+ console.log(JSON.stringify(results));
+ `);
+ const argumentResult = file => {
+   const result = run(process.execPath, [argumentRunner, file]);
+   assert.equal(result.status, 0, result.stderr);
+   return result.stdout;
+ };
+ const expectedArgument = argumentResult(argumentOracle);
+ for (const level of ['O0', 'O2']) {
+   const out = join(dir, 'argument-' + level);
+   const abc = join(fixtures, `argument-store-${level}.abc`);
+   const recovery = run(structure, [abc, out, '--value-source']);
+   assert.equal(recovery.status, 0, recovery.stderr);
+   const record = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
+   assert.ok(record?.source_complete, JSON.stringify(record));
+   assert.equal(argumentResult(join(out, record.source)), expectedArgument, level);
+ }
 }finally{rmSync(dir,{recursive:true,force:true});}

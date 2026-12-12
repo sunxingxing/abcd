@@ -302,14 +302,17 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
       budget.Step(); const UseId use{op.first_use.value + ordinal - 1};
       own_operand(use);
       if (!base || !callee || !EagerCallArgument(op, graph.uses[use.value])) continue;
+      const auto rhs_save = ArgumentAssignmentSave(graph, plan, use);
+      const auto ends_before_prefix = [&](OpId save) {
+        return intervals[save.value].count && intervals[save.value].end == expected;
+      };
       std::optional<OpId> later;
       while (expected) {
         budget.Step();
         auto proposed = *base + expected < discarded.size() ? discarded[*base + expected] : std::nullopt;
         if (!proposed && later) {
-          proposed = ArgumentPrefixSnapshot(graph, plan, *later, [&](OpId save) {
-            return intervals[save.value].count && intervals[save.value].end == expected;
-          }, budget);
+          proposed = ArgumentPrefixSnapshot(graph, plan, *later, ends_before_prefix, budget);
+          if (!proposed && rhs_save && ends_before_prefix(*rhs_save)) proposed = *rhs_save;
           if (proposed) {
             TreeCheckBudget uses(budget.Remaining());
             if (!ArgumentSnapshotReadsFollow(graph, plan, *proposed, use, uses)) proposed.reset();

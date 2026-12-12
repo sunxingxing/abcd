@@ -57,6 +57,9 @@ bool NormalExpressionRoot(const analysis::ValueOp&, const OpEvaluation&);
 bool NormalDiscardedExpression(const analysis::ValueOp&, const OpEvaluation&);
 bool DiscardedArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
 bool LinearArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
+// A completed assignment can consume its saved RHS after other argument prefixes.
+std::optional<analysis::OpId> ArgumentAssignmentSave(const analysis::ValueProgram&,
+    const EvaluationPlan&, analysis::UseId argument);
 // A later argument cannot own a save whose value any earlier argument needs.
 bool ArgumentSnapshotReadsFollow(const analysis::ValueProgram&, const EvaluationPlan&,
     analysis::OpId save, analysis::UseId argument, TreeCheckBudget&);
