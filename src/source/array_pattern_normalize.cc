@@ -1018,6 +1018,92 @@ class PatternParser {
     bool next_step, prefer_replay;
     std::optional<RestPrelude> rest;
   };
+  struct PropertyBinding {
+    std::size_t begin, end;
+    std::set<abc::RegisterId> inputs, outputs;
+    std::vector<std::size_t> reads;
+  };
+  std::optional<PropertyBinding> PropertyBindingAt(std::size_t begin, std::size_t limit) {
+    enum class Value { kElement, kProperty };
+    PropertyBinding binding{begin, begin};
+    std::map<abc::RegisterId, Value> slots;
+    auto acc = Value::kElement;
+    const auto read = [&](abc::RegisterId reg) {
+      const auto found = slots.find(reg);
+      if (found != slots.end()) return found->second;
+      // The enclosing Step must independently prove every incoming read.
+      binding.inputs.insert(reg);
+      return Value::kElement;
+    };
+    for (; binding.end < limit; ++binding.end) {
+      const auto& site = body_.instructions[binding.end];
+      if (ProtectedStepAt(site.offset)) break;
+      const auto lifted = analysis::LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
+      const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
+      if (!instruction || abc::GetControlTransfer(site.decoded.opcode) != abc::ControlTransfer::kFallthrough) return {};
+      const auto& op = instruction->operation;
+      if (const auto* property = std::get_if<analysis::NamedRead>(&op)) {
+        if (property->lookup != analysis::PropertyLookup::kObject ||
+            (property->receiver ? read(*property->receiver) : acc) != Value::kElement ||
+            Dispatch().Find(site.offset) != Target(outer_)) return {};
+        binding.reads.push_back(binding.end);
+        acc = Value::kProperty;
+      } else if (const auto* store = std::get_if<analysis::LexicalStore>(&op)) {
+        if (!std::holds_alternative<analysis::Accumulator>(store->value) || acc != Value::kProperty ||
+            instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return {};
+      } else if (const auto* copy = std::get_if<analysis::ScalarAssignment>(&op)) {
+        const auto* operand = std::get_if<analysis::ScalarValue>(&copy->expression);
+        if (!operand || copy->completion != analysis::CompletionEffect::kNormal ||
+            instruction->effects.normal != analysis::LanguageEffect::kNone ||
+            instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return {};
+        const auto* reg = std::get_if<abc::RegisterId>(operand);
+        if (!reg && !std::holds_alternative<analysis::Accumulator>(*operand)) return {};
+        const auto value = reg ? read(*reg) : acc;
+        if (const auto* dest = std::get_if<abc::RegisterId>(&copy->destination)) {
+          if (dest->value >= frame_.registers || *dest == iterator() || *dest == done_ || *dest == closed_) return {};
+          if (dest->value >= frame_.locals && (dest->value < frame_.first_parameter.value || value != Value::kProperty)) return {};
+          binding.outputs.insert(*dest);
+          slots.insert_or_assign(*dest, value);
+        } else acc = value;
+      } else if (!std::holds_alternative<analysis::NoOperation>(op)) return {};
+    }
+    if (binding.reads.empty() || (binding.end != limit && binding.outputs.contains(method_))) return {};
+    return binding;
+  }
+  void KeepPropertyBinding(PatternMatch& match, const PropertyBinding& binding,
+      const ArrayStepProof& proof) {
+    Require(proof.accumulator_value && !proof.fallback);
+    // Trace required receiver slots through the already verified transfers.
+    // Only their final definitions must themselves be published results.
+    auto required = binding.inputs;
+    std::pmr::set<abc::RegisterId> dependencies(&replay_->memory);
+    std::vector<std::size_t> transports;
+    for (const auto& copy : std::views::reverse(proof.result_copies)) {
+      const bool requested = required.erase(copy.target) != 0;
+      const bool used = dependencies.erase(copy.target) != 0;
+      if (!requested && !used) continue;
+      Require(!requested || !copy.temporary);
+      transports.push_back(copy.instruction);
+      if (copy.source) dependencies.insert(*copy.source);
+    }
+    if (proof.binding) {
+      const auto root = BindingOperand(body_.instructions[*proof.binding]);
+      const bool requested = required.erase(root) != 0;
+      const bool used = dependencies.erase(root) != 0;
+      if (requested || used) transports.push_back(*proof.binding);
+    }
+    Require(required.empty() && dependencies.empty());
+    const auto retained = [&](abc::RegisterId reg) {
+      match.normal_writes.erase(reg);
+      saved_literals_.erase(reg);
+      retained_writes_.insert(reg);
+    };
+    for (const auto reg : binding.inputs) retained(reg);
+    std::ranges::sort(transports);
+    for (const auto at : transports) Keep(match, at);
+    for (auto at = binding.begin; at < binding.end; ++at) Keep(match, at);
+    for (const auto reg : binding.outputs) retained(reg);
+  }
   std::optional<StepContinuation> ExtendedStepContinuation(std::size_t from, std::size_t limit) {
     // This is boundary discovery only. Replay follows the original edges
     // and must prove all normal and exceptional routes to the chosen limit.
@@ -1041,6 +1127,9 @@ class PatternParser {
           return {};
         }
       }
+      if (const auto* read = std::get_if<analysis::NamedRead>(&instruction->operation);
+          read && read->lookup == analysis::PropertyLookup::kObject)
+        return StepContinuation{i, false, true, {}};
       if (instruction->effects.normal != analysis::LanguageEffect::kNone ||
           instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return {};
       branched |= std::holds_alternative<analysis::BranchOperation>(instruction->operation);
@@ -1194,11 +1283,22 @@ class PatternParser {
     const auto& dispatch = Dispatch();
     const auto aliases = ReplayAliases(std::cref(match.normal_writes));
     const auto initialized = match.steps.size() == 1 ? initialized_undefined_ : std::nullopt;
+    std::optional<PropertyBinding> property_binding;
     const auto replay = [&](std::size_t boundary, bool another_step) {
       const bool nested = replay_->bindings.contains(boundary);
-      const bool needs_next = another_step || (nested ?
-          BindingResume(replay_->bindings.at(boundary).end, context_end) < context_end :
-          boundary < context_end && boundary + 1 < context_end);
+      property_binding.reset();
+      if (!another_step && !nested && boundary < context_end) {
+        const auto lifted = analysis::LiftSemanticInstruction(body_.instructions[boundary],
+            names_.header.profile, frame_.registers, &frame_);
+        const auto* operation = std::get_if<analysis::SemanticInstruction>(&lifted);
+        if (operation && std::holds_alternative<analysis::NamedRead>(operation->operation))
+          property_binding = PropertyBindingAt(boundary, context_end);
+      }
+      auto resume = boundary;
+      if (property_binding) resume = property_binding->end;
+      else if (nested) resume = BindingResume(replay_->bindings.at(boundary).end, context_end);
+      else if (boundary < context_end) ++resume;
+      const bool needs_next = another_step || resume < context_end;
       std::array<abc::RegisterId, 2> inputs{};
       std::size_t count = 0;
       if (!another_step && boundary < context_end) {
@@ -1214,7 +1314,7 @@ class PatternParser {
       }
       return ProveArrayPatternStep(body_, frame_, names_, dispatch,
           {next_, boundary, Target(region), Target(outer_), iterator(), method_, done_, closed_,
-              needs_next, aliases, initialized, std::span(inputs).first(count), target_done_, nested,
+              needs_next, aliases, initialized, std::span(inputs).first(count), target_done_, nested || property_binding.has_value(),
               [&](auto slot, auto origin) {
                 return !aliases.Invalidated(slot) && !aliases.Invalidated(origin) &&
                     replay_->Flow(body_, frame_, names_.header.profile).SameEntryValue(begin_, slot, origin);
@@ -1270,8 +1370,7 @@ class PatternParser {
       binding_sites_.push_back(end);
       // A throw can occur after any child binding. Only facts still true
       // after those retained stores are usable by the parent handler.
-      if (const auto child = replay_->bindings.find(end); child != replay_->bindings.end()) {
-        const auto& outputs = child->second.outputs;
+      const auto invalidate = [&](const auto& outputs) {
         const auto changed = [&](auto reg) { return outputs.contains(reg); };
         for (auto* facts : {&*proof->active_write_failure, &*proof->exhausted_write_failure}) {
           std::erase_if(facts->done_slots, changed);
@@ -1280,11 +1379,23 @@ class PatternParser {
             return changed(alias.slot) || changed(alias.origin);
           });
         }
+      };
+      if (const auto child = replay_->bindings.find(end); child != replay_->bindings.end())
+        invalidate(child->second.outputs);
+      if (property_binding) {
+        binding_sites_.insert(binding_sites_.end(), std::next(property_binding->reads.begin()), property_binding->reads.end());
+        invalidate(property_binding->outputs);
       }
       std::ranges::set_intersection(proof->active_write_failure->done_slots,
           proof->exhausted_write_failure->done_slots, std::back_inserter(target_done_));
       RecordWriteFailure(active_write_failure_, std::move(*proof->active_write_failure));
       RecordWriteFailure(exhausted_write_failure_, std::move(*proof->exhausted_write_failure));
+    }
+    if (property_binding) {
+      KeepPropertyBinding(match, *property_binding, *proof);
+      match.regions.push_back(region.index);
+      next_ = property_binding->end;
+      return;
     }
     if (!next_step && !rest_prelude_ && end != context_end) {
       Require(proof->accumulator_value &&
