@@ -105,6 +105,17 @@ export function caughtData(probe, fallback) {
     return fallback(error);
   }
 }
+export function selectedFields(select, left, right, fallback) {
+  try {
+    return {
+      data: select ? left.data : right.data,
+      detail: select ? right.detail : left.detail,
+      get value() { return this.data; }
+    };
+  } catch (error) {
+    return fallback(error);
+  }
+}
 `;
 const scriptSource = `
 "use strict";
@@ -237,9 +248,50 @@ function verifyFields(interleavedFields, overwrittenAccessor, caughtData) {
   assert.equal(caughtData(() => { throw sentinel; }, error => error), sentinel);
 }
 
+function verifySelectedFields(selectFields) {
+  for (const select of [false, true]) {
+    const path = select ? ["left.data", "right.detail"] : ["right.data", "left.detail"];
+    for (const fault of [undefined, ...path]) {
+      const trace = [];
+      const error = new Error("field operand");
+      const values = { data: {}, detail: {} };
+      const input = side => new Proxy(values, {
+        get(target, key) {
+          const step = `${side}.${key}`;
+          trace.push(step);
+          if (step === fault) throw error;
+          return target[key];
+        }
+      });
+      const result = selectFields(select, input("left"), input("right"), thrown => {
+        assert.equal(thrown, error);
+        trace.push("catch");
+        return error;
+      });
+      if (fault) {
+        assert.equal(result, error);
+        assert.deepEqual(trace, [...path.slice(0, path.indexOf(fault) + 1), "catch"]);
+      } else {
+        assert.deepEqual(Object.keys(result), ["data", "detail", "value"]);
+        assert.equal(result.data, values.data);
+        assert.equal(result.detail, values.detail);
+        const { get, set, enumerable, configurable } = Object.getOwnPropertyDescriptor(result, "value");
+        assert.equal(get.name, "get value");
+        assert.equal(set, undefined);
+        assert.equal(enumerable, true);
+        assert.equal(configurable, true);
+        assert.equal(result.value, values.data);
+        assert.equal(Reflect.apply(get, { data: values.detail }, []), values.detail);
+        assert.deepEqual(trace, path);
+      }
+    }
+  }
+}
+
 function verifyModule({ box, initialized, replacement, mixed, inlineMixed, conditionalMixed,
-  caughtMixed, caughtPair, defaultedBox, interleavedFields, overwrittenAccessor, caughtData }) {
+  caughtMixed, caughtPair, defaultedBox, interleavedFields, overwrittenAccessor, caughtData, selectedFields }) {
   verifyFields(interleavedFields, overwrittenAccessor, caughtData);
+  verifySelectedFields(selectedFields);
   verifyCaught(caughtMixed, caughtPair);
   assert.equal(initialized, 12);
   const value = descriptors(box, true);

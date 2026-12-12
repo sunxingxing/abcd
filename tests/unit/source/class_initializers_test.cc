@@ -595,6 +595,81 @@ void MixedMembers() {
   }
 }
 
+enum class ObjectFieldFlow { kDirect, kCopies, kExtraEffect, kEarlyEscape };
+std::uint64_t ObjectFieldSelections(unsigned count, ObjectFieldFlow flow) {
+  constexpr std::uint8_t kHome = 0, kKey = 1, kGetter = 2, kSetter = 3, kValue = 4;
+  constexpr std::uint8_t kLocals = 5, kCondition = 5, kLeft = 6, kRight = 7;
+  std::vector<std::uint8_t> bytes;
+  const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
+  const auto word = [&](std::uint16_t value) { bytes.push_back(value); bytes.push_back(value >> 8); };
+  const auto save = [&](std::uint8_t reg) { op(abc::Opcode::kSTA_V8); bytes.push_back(reg); };
+  const auto load = [&](std::uint8_t reg) { op(abc::Opcode::kLDA_V8); bytes.push_back(reg); };
+  const auto branch = [&](abc::Opcode code) {
+    const auto start = bytes.size();
+    op(code); bytes.push_back(0);
+    return start;
+  };
+  const auto land = [&](std::size_t start) {
+    test::Check(bytes.size() - start <= 127);
+    bytes[start + 1] = bytes.size() - start;
+  };
+  const auto read = [&](std::uint8_t reg) {
+    load(reg);
+    op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); bytes.push_back(0); word(13);
+    if (flow == ObjectFieldFlow::kCopies) {
+      save(kValue);
+      land(branch(abc::Opcode::kJMP_IMM8));
+      load(kValue);
+    }
+  };
+  op(abc::Opcode::kCREATEEMPTYOBJECT); save(kHome);
+  for (unsigned i = 0; i < count; ++i) {
+    load(kCondition);
+    const auto other = branch(abc::Opcode::kJEQZ_IMM8);
+    if (flow == ObjectFieldFlow::kEarlyEscape) {
+      load(kHome); op(abc::Opcode::kSTMODULEVAR_IMM8); bytes.push_back(0);
+    }
+    if (flow == ObjectFieldFlow::kExtraEffect) op(abc::Opcode::kDEBUGGER);
+    read(kLeft);
+    const auto merge = branch(abc::Opcode::kJMP_IMM8);
+    land(other); read(kRight); land(merge);
+    op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8); bytes.push_back(0); word(16 + i); bytes.push_back(kHome);
+  }
+  op(abc::Opcode::kLDA_STR_ID16); word(15); save(kKey);
+  load(kHome); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8);
+  bytes.push_back(0); word(11); bytes.push_back(0); save(kGetter);
+  op(abc::Opcode::kLDUNDEFINED); save(kSetter);
+  op(abc::Opcode::kLDFALSE);
+  op(abc::Opcode::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8);
+  bytes.insert(bytes.end(), {kHome, kKey, kGetter, kSetter});
+  load(kHome); op(abc::Opcode::kRETURN);
+  constexpr auto kParameters = 3U;
+  const auto body = test::Body(bytes);
+  const auto method = std::get<SemanticMethod>(
+      BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, kLocals + kParameters));
+  const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, kLocals, kParameters));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(kLocals, kParameters, {}));
+  auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
+  test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
+  const auto sites = std::get<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kObject));
+  test::Check(sites.sites.size() == 1);
+  const auto projected = ProjectObjectDefinitions(graph, sites.sites);
+  if (flow == ObjectFieldFlow::kExtraEffect || flow == ObjectFieldFlow::kEarlyEscape) {
+    test::Check(std::get<MemberDefinitionError>(projected) == MemberDefinitionError::kFlow);
+    return 0;
+  }
+  const auto& members = std::get<MemberDefinitionProjection>(projected);
+  test::Check(members.data_definitions.size() == count);
+  for (const auto& field : members.data_definitions) {
+    test::Check(field.allocation == sites.sites[0].creation);
+    test::Check(!members.owners[field.definition.value]);
+  }
+  for (std::size_t i = 0; i < graph.ops.size(); ++i)
+    if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation))
+      test::Check(!members.owners[i]);
+  return members.work;
+}
+
 void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool setter, AccessorCase kind = AccessorCase::kValid, bool ordinary = false, StaticTail tail = StaticTail::kNone, bool object = false, bool buffered = false, std::uint64_t* evaluation_work = nullptr) {
   std::vector<std::uint8_t> bytes;
   const bool converted_pair = kind == AccessorCase::kConvertedPair;
@@ -1234,6 +1309,15 @@ int main(int argc, char** argv) {
   }
   if (argc == 2 && std::string_view(argv[1]) == "--object-definitions") {
     MixedMembers();
+    ObjectFieldSelections(1, ObjectFieldFlow::kDirect);
+    ObjectFieldSelections(1, ObjectFieldFlow::kExtraEffect);
+    ObjectFieldSelections(1, ObjectFieldFlow::kEarlyEscape);
+    auto field_work = ObjectFieldSelections(200, ObjectFieldFlow::kCopies);
+    for (const auto count : {201U, 402U, 804U}) {
+      const auto work = ObjectFieldSelections(count, ObjectFieldFlow::kCopies);
+      test::Check(work < 3 * field_work);
+      field_work = work;
+    }
     for (const bool buffered : {false, true})
       for (const auto kind : {AccessorCase::kPureDiamond, AccessorCase::kPureLoop,
           AccessorCase::kConditionalInstall, AccessorCase::kRepeatedInstall,
