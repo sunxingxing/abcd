@@ -26,6 +26,16 @@
 #include "register_copy_facts.h"
 
 namespace abcd::source {
+bool IsCoroutineFunctionAllocation(const analysis::SemanticInstruction& instruction) {
+  using analysis::LanguageEffect;
+  constexpr auto reads = LanguageEffect::kHeapRead | LanguageEffect::kModuleRead |
+      LanguageEffect::kAllocation | LanguageEffect::kEnvironmentRead;
+  const auto* creation = std::get_if<analysis::FunctionCreation>(&instruction.operation);
+  return creation && creation->kind == analysis::CreationKind::kFunction &&
+      creation->home_object == analysis::HomeObjectInput::kCurrentFunction &&
+      (static_cast<std::uint16_t>(instruction.effects.normal) & ~static_cast<std::uint16_t>(reads)) == 0 &&
+      (static_cast<std::uint16_t>(instruction.effects.before_throw) & ~static_cast<std::uint16_t>(reads)) == 0;
+}
 namespace {
 // allocate_shared's implementation-owned control block is charged before its
 // actual allocation, rather than guessing its size from the standard library.
@@ -218,14 +228,7 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
     // runs no user code and its only throw is allocation failure, which the
     // same excluded-resource contract as the NEWLEXENV prelude covers; its
     // reads are of the method/module/environment being closed over.
-    constexpr auto kCreationReads = analysis::LanguageEffect::kHeapRead | analysis::LanguageEffect::kModuleRead |
-        analysis::LanguageEffect::kAllocation | analysis::LanguageEffect::kEnvironmentRead;
-    const auto* creation = instruction ? std::get_if<analysis::FunctionCreation>(&instruction->operation) : nullptr;
-    const bool hoisted = creation && creation->kind == analysis::CreationKind::kFunction &&
-        creation->home_object == analysis::HomeObjectInput::kCurrentFunction &&
-        allocation_only &&
-        (static_cast<std::uint16_t>(instruction->effects.normal) & ~static_cast<std::uint16_t>(kCreationReads)) == 0 &&
-        (static_cast<std::uint16_t>(instruction->effects.before_throw) & ~static_cast<std::uint16_t>(kCreationReads)) == 0 &&
+    const bool hoisted = instruction && allocation_only && IsCoroutineFunctionAllocation(*instruction) &&
         control == abc::ControlTransfer::kFallthrough;
     if (hoisted) { ++enter; continue; }
     // GETUNMAPPEDARGS likewise: Ark snapshots the actual argument slots before

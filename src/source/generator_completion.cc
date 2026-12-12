@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "generator_completion.h"
+#include "abcd/abc/method_target.h"
 #include "abcd/abc/profile_capabilities.h"
 
 #include <algorithm>
@@ -1266,6 +1267,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     std::optional<std::size_t> environment_site;
     std::optional<analysis::PushEnvironment> deferred_environment;
     std::optional<analysis::LexicalSlot> highest_private_slot;
+    bool allocates_functions = false;
     // Native generators cannot defer observable parameter work into the body.
     // An ordinary method can keep it at invocation: selection and source
     // projection use Prepare's original PC as the phase boundary. Both forms
@@ -1293,7 +1295,20 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
             semantic->effects.before_throw == analysis::LanguageEffect::kNone &&
             semantic->effects.exceptional == analysis::ExceptionalCompletion::kImpossible;
         Require(inert || native_formals);
-        formal_projection |= !inert;
+        bool private_function = false;
+        if (!inert && !formal_projection && names && names->lookup && IsCoroutineFunctionAllocation(*semantic)) {
+          const auto& creation = std::get<analysis::FunctionCreation>(semantic->operation);
+          auto target = abc::ResolveMethodTarget(names->file, names->header, names->index,
+              *names->lookup, names->method, creation.method);
+          if (const auto* error = std::get_if<abc::MetadataError>(&target)) return *error;
+          const auto* resolved = std::get_if<abc::MethodTarget>(&target);
+          private_function = resolved && !resolved->attributes.sendable;
+        }
+        // Keep private hoisted closures in the normalized body. Until first
+        // resume, an entirely private prelude only holds them in frame slots;
+        // an observable operation anywhere in it still requires native formals.
+        allocates_functions |= private_function;
+        formal_projection |= !inert && !private_function;
       }
       const auto transfer = abc::GetControlTransfer(code[enter].decoded.opcode);
       Require(transfer && (*transfer == abc::ControlTransfer::kFallthrough ||
@@ -1363,7 +1378,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       for (std::size_t i = enter; i < code.size(); ++i)
         if (code[i].branch_target) Require(*code[i].branch_target >= code[enter].offset);
       for (const auto& handler : body.handlers) Require(handler.offset >= code[enter].offset);
-      if (ordinary || formal_projection)
+      if (ordinary || formal_projection || allocates_functions)
         for (std::size_t i = 0; i + 1 < body.tries.size(); ++i)
           Require(body.tries[i].offset >= code[enter].offset);
     }

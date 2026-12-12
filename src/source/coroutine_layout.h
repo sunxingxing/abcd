@@ -10,8 +10,14 @@
 
 #include "abcd/abc/method_body.h"
 
+namespace abcd::analysis { struct SemanticInstruction; }
+
 namespace abcd::source {
 struct AsyncStateCopies;
+// Pinned DEFINEFUNC reads the current home, module and environment and
+// allocates a function without executing it. The caller checks target
+// attributes, resource policy and what can observe the created function.
+bool IsCoroutineFunctionAllocation(const analysis::SemanticInstruction&);
 struct CoroutineLayout {
   abc::MethodBody body;
   std::vector<abc::CodeOffset> original;
