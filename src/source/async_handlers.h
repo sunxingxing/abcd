@@ -27,8 +27,17 @@ bool HasAsyncCompletionCatch(const abc::MethodBody& body,
 // removed_copies (sorted original PCs) are protocol-only promise copies; a
 // boundary at one moves to the following original instruction.
 std::optional<FunctionEmitError> RebaseAsyncHandlers(
-    const abc::MethodBody& original, std::span<const abc::CodeOffset> origins,
+    std::span<const abc::BodyInstruction> instructions, std::span<const abc::TryRegion> tries,
+    std::span<const abc::CatchHandler> handlers, std::span<const abc::CodeOffset> origins,
     abc::MethodBody& source, std::size_t bytes, AsyncCompletionEvidence* evidence = nullptr,
     std::span<const abc::CodeOffset> removed_copies = {});
+
+inline std::optional<FunctionEmitError> RebaseAsyncHandlers(
+    const abc::MethodBody& original, std::span<const abc::CodeOffset> origins,
+    abc::MethodBody& source, std::size_t bytes, AsyncCompletionEvidence* evidence = nullptr,
+    std::span<const abc::CodeOffset> removed_copies = {}) {
+  return RebaseAsyncHandlers(original.instructions, original.tries, original.handlers,
+      origins, source, bytes, evidence, removed_copies);
+}
 }  // namespace abcd::source
 #endif

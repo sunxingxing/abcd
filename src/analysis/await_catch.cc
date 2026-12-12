@@ -366,9 +366,9 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
         // rejected throw ends the owned raw corridor.
         const auto* cleanup = region && region->return_route ? &*region->return_route : nullptr;
         folded_protocol |= region &&
-            (region->execution == YieldExecution::kAsynchronous ? site->offset <= region->reject &&
-                (!cleanup || site->offset < cleanup->cleanup || site->offset >= cleanup->payload) :
-             region->form == YieldForm::kDelegate && site->offset < region->continuation);
+            (region->form == YieldForm::kDelegate ? site->offset < region->continuation :
+             region->execution == YieldExecution::kAsynchronous && site->offset <= region->reject &&
+                (!cleanup || site->offset < cleanup->cleanup || site->offset >= cleanup->payload));
       }
       // Exact YieldStar/Iterator.Close, async yield and shared awaits prove
       // private reads reached from their own definitions. Their internal
@@ -589,7 +589,8 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputsWithOrigin
         (std::holds_alternative<YieldPrivateRegisterRange>(*origin.private_registers) ||
          std::holds_alternative<DelegateErasedDefinitions>(*origin.private_registers));
     if (asynchronous != settlement.has_value() ||
-        (delegate ? asynchronous || !has_delegate_registers || origin.awaited_rejections.has_value() :
+        (delegate ? !has_delegate_registers || origin.awaited_rejections.has_value() ||
+                        (asynchronous && !std::holds_alternative<DelegateErasedDefinitions>(*origin.private_registers)) :
           asynchronous ? !origin.private_registers || !origin.awaited_rejections :
                          origin.private_registers.has_value()))
       return AwaitCatchFailure{AwaitCatchError::kRegion, origin.create};

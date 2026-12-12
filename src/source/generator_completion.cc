@@ -601,9 +601,67 @@ void VerifyBareAsyncExits(const abc::MethodBody& body, const analysis::Exception
   }
 }
 
+// Each folded interval owns its transfers and commits. Catch and normal
+// entries use the original topology, including VM-only internal handlers.
+void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::ExceptionFlow& original,
+    const analysis::ExceptionSsa& ssa, std::span<const GeneratorDelegate> delegates,
+    abc::RegisterId state, std::optional<analysis::SsaValueId> state_definition,
+    std::span<std::uint8_t> visited, std::uint8_t erased,
+    GeneratorCompletionFailure& failure) {
+  using namespace analysis;
+  const auto values = ssa.Values();
+  const auto node = [&](std::size_t site, ExceptionPhase phase) {
+    return OriginalNode(original, site, phase);
+  };
+  if (std::ranges::any_of(delegates, [](const auto& item) {
+        return std::holds_alternative<DelegateErasedDefinitions>(*item.origin.private_registers);
+      })) {
+    const auto entry = [&](abc::CodeOffset target) -> const GeneratorDelegate* {
+      const auto after = std::upper_bound(delegates.begin(), delegates.end(), target,
+          [](auto pc, const auto& item) { return pc < item.origin.create; });
+      if (after == delegates.begin()) return nullptr;
+      const auto& item = *std::prev(after);
+      return item.origin.create < target && target < item.origin.continuation ? &item : nullptr;
+    };
+    const auto check_entry = [&](std::size_t site, abc::CodeOffset target) {
+      if (const auto* owner = entry(target); owner && (site < owner->begin || site >= owner->end)) {
+        failure = {Error::kKind, Check::kProjection, body.instructions[site].offset};
+        throw Error::kKind;
+      }
+    };
+    for (std::size_t site = 0; site < body.instructions.size(); ++site) {
+      MethodTiming::Poll();
+      if (const auto target = body.instructions[site].branch_target) check_entry(site, *target);
+      const auto& before = original.nodes[node(site, ExceptionPhase::kBefore).value];
+      if (before.exception && before.exception->target) check_entry(site, before.exception->target->handler_pc);
+    }
+  }
+  const auto projected_delegate = [](const auto& delegate) {
+    return std::holds_alternative<DelegateErasedDefinitions>(*delegate.origin.private_registers);
+  };
+  for (const auto& delegate : delegates) {
+    const bool project = projected_delegate(delegate);
+    for (auto i = delegate.begin; i < delegate.end; ++i) {
+      failure = {Error::kKind, Check::kStateDefinition, body.instructions[i].offset};
+      for (const auto& use : ssa.Reads(node(i, ExceptionPhase::kBefore))) {
+        const auto* slot = std::get_if<abc::RegisterId>(&values[use.value.value].slot);
+        if (slot && *slot == state) Require(use.value == state_definition);
+      }
+      if (!project) continue;
+      if (const auto id = ssa.Write(node(i, ExceptionPhase::kCommit))) {
+        // Native yield supplies the same completed value in acc. Every
+        // other definition removed by delegation has to be unobservable.
+        if (i + 1 == delegate.end && std::holds_alternative<Accumulator>(values[id->value].slot)) continue;
+        visited[id->value] |= erased;
+      }
+    }
+  }
+}
+
 void VerifyAsyncResumeModes(const abc::MethodBody& body, const analysis::ExceptionFlow& original,
     const analysis::ExceptionSsa& ssa, std::span<const AsyncYieldChecks> checks,
-    std::span<const AsyncCleanup> cleanups,
+    std::span<const AsyncCleanup> cleanups, std::span<const GeneratorDelegate> delegates,
+    std::size_t state_store, abc::RegisterId state,
     std::span<const std::uint8_t> retained, std::span<const ProtocolPart> protocol,
     std::span<const std::uint8_t> transport,
     std::size_t bytes, GeneratorCompletionFailure& failure) {
@@ -616,6 +674,9 @@ void VerifyAsyncResumeModes(const abc::MethodBody& body, const analysis::Excepti
   if (visited.capacity() > bytes ||
       pending.capacity() > (bytes - visited.capacity()) / sizeof(SsaValueId)) throw Error::kResourceLimit;
   enum Fact : std::uint8_t { kReturn = 1, kThrow = 2, kErased = 4, kRetained = 8 };
+  MarkDelegateDefinitions(body, original, ssa, delegates, state,
+      ssa.Write(OriginalNode(original, state_store, ExceptionPhase::kCommit)),
+      visited, kErased, failure);
   const auto erase = [&](std::size_t begin, std::size_t end) {
     for (auto i = begin; i < end; ++i) {
       failure = {Error::kKind, Check::kErasedDefinition, body.instructions[i].offset};
@@ -808,47 +869,11 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
       for (const auto& incoming : ssa->Inputs(id)) queue(incoming.value, kCleanupRead);
     }
   }
-  if (std::ranges::any_of(delegates, [](const auto& item) {
-        return std::holds_alternative<DelegateErasedDefinitions>(*item.origin.private_registers);
-      })) {
-    const auto entry = [&](abc::CodeOffset target) -> const GeneratorDelegate* {
-      const auto after = std::upper_bound(delegates.begin(), delegates.end(), target,
-          [](auto pc, const auto& item) { return pc < item.origin.create; });
-      if (after == delegates.begin()) return nullptr;
-      const auto& item = *std::prev(after);
-      return item.origin.create < target && target < item.origin.continuation ? &item : nullptr;
-    };
-    const auto check_entry = [&](std::size_t site, abc::CodeOffset target) {
-      if (const auto* owner = entry(target); owner && (site < owner->begin || site >= owner->end)) {
-        failure = {Error::kKind, Check::kProjection, body.instructions[site].offset};
-        throw Error::kKind;
-      }
-    };
-    for (std::size_t site = 0; site < body.instructions.size(); ++site) {
-      MethodTiming::Poll();
-      if (const auto target = body.instructions[site].branch_target) check_entry(site, *target);
-      const auto& before = original.nodes[node(site, ExceptionPhase::kBefore).value];
-      if (before.exception && before.exception->target) check_entry(site, before.exception->target->handler_pc);
-    }
-  }
+  MarkDelegateDefinitions(body, original, *ssa, delegates, state, state_definition,
+      visited, kErased | kErasedCopyCandidate, failure);
   const auto projected_delegate = [](const auto& delegate) {
     return std::holds_alternative<DelegateErasedDefinitions>(*delegate.origin.private_registers);
   };
-  for (const auto& delegate : delegates) {
-    const bool erased = projected_delegate(delegate);
-    for (auto i = delegate.begin; i < delegate.end; ++i) {
-      failure = {Error::kKind, Check::kStateDefinition, body.instructions[i].offset};
-      const auto actual = read(i, state);
-      Require(!actual || actual == state_definition);
-      if (!erased) continue;
-      if (const auto id = ssa->Write(node(i, ExceptionPhase::kCommit))) {
-        // Native yield supplies the same completed value in acc. Every
-        // other definition removed by delegation has to be unobservable.
-        if (i + 1 == delegate.end && std::holds_alternative<Accumulator>(values[id->value].slot)) continue;
-        visited[id->value] |= kErased | kErasedCopyCandidate;
-      }
-    }
-  }
   std::optional<std::vector<std::uint8_t>> redundant_copies;
   const auto preserve = [&](SsaValueId value, std::size_t site) {
     if (in_entry_setup(site)) {
@@ -1409,10 +1434,114 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     std::vector<analysis::AwaitRegion> await_regions;
     std::vector<AsyncYieldChecks> async_mode_tests;
     std::vector<AsyncCleanup> async_cleanups;
+    std::optional<analysis::ExceptionFlow> original_flow;
+    analysis::ExceptionDispatch original_dispatch;
+    std::size_t original_bytes = 0;
+    std::optional<analysis::NormalFlow> original_normal;
+    const auto original = [&]() -> const analysis::ExceptionFlow& {
+      if (!original_flow) {
+        const auto available = bytes;
+        original_flow.emplace(ReadOriginalFlow(body, frame, profile, bytes, failure, &original_dispatch,
+            original_normal ? &*original_normal : nullptr));
+        storage(original_flow->allocated_bytes, 1);
+        storage(original_dispatch.spans.capacity(), sizeof(analysis::DispatchSpan));
+        if (original_normal) storage(original_normal->blocks.capacity(), sizeof(analysis::FlowBlock));
+        original_bytes = available - bytes;
+      }
+      return *original_flow;
+    };
+    std::optional<analysis::ExceptionSsa> async_registers;
+    const auto async_ssa = [&]() -> const analysis::ExceptionSsa& {
+      if (!async_registers) {
+        const auto& graph = original();
+        failure = {Error::kKind, Check::kOriginalRegisters, code[enter].offset};
+        async_registers.emplace(ReadOriginalRegisters(graph, frame, bytes));
+        storage(async_registers->AllocatedBytes(), 1);
+      }
+      return *async_registers;
+    };
+    std::optional<analysis::ExceptionSsa> delegate_registers;
+    std::size_t delegate_register_bytes = 0;
+    std::vector<DelegateModeFact> delegate_constants;
+    bool tried_delegate_registers = false;
+    const auto original_delegate_registers = [&]() -> const analysis::ExceptionSsa* {
+      if (!tried_delegate_registers) {
+        tried_delegate_registers = true;
+        try {
+          const analysis::ExceptionSsa* ssa;
+          if (asynchronous) {
+            ssa = &async_ssa();
+          } else {
+            original_normal.emplace();
+            const auto& graph = original();
+            delegate_registers.emplace(ReadOriginalRegisters(graph, frame, bytes));
+            delegate_register_bytes = delegate_registers->AllocatedBytes();
+            storage(delegate_register_bytes, 1);
+            ssa = &*delegate_registers;
+          }
+          const auto count = ssa->Values().size();
+          if (count > bytes / sizeof(DelegateModeFact)) throw Error::kResourceLimit;
+          delegate_constants.resize(count);
+          storage(delegate_constants.capacity(), sizeof(DelegateModeFact));
+        } catch (Error error) {
+          if (error != Error::kKind) throw;
+        }
+      }
+      const auto& registers = asynchronous ? async_registers : delegate_registers;
+      return registers ? &*registers : nullptr;
+    };
+    const auto acquisition = [&](std::size_t i) {
+      if (asynchronous) return Op(code[i], Opcode::kGETASYNCITERATOR_IMM8);
+      return Op(code[i], Opcode::kGETITERATOR_IMM8) || Op(code[i], Opcode::kGETITERATOR_IMM16);
+    };
+    // A delegate acquires one iterator. The next acquisition
+    // bounds the proof interval, so unsuccessful candidates cannot each
+    // traverse a shared suffix of the method.
+    auto next_acquire = first;
+    auto next_suspend = first;
+    const auto limit = [&](std::size_t from) {
+      next_acquire = std::max(next_acquire, from);
+      while (next_acquire < handler && !acquisition(next_acquire)) {
+        MethodTiming::Poll();
+        ++next_acquire;
+      }
+      next_suspend = std::max(next_suspend, from);
+      while (next_suspend < next_acquire && !Op(code[next_suspend], Opcode::kSUSPENDGENERATOR_V8)) {
+        MethodTiming::Poll();
+        ++next_suspend;
+      }
+      return next_acquire;
+    };
+    if (names) for (std::size_t i = first; i < handler; ++i) {
+      if (!acquisition(i)) continue;
+      auto parsed = asynchronous ? DelegateProofResult{Error::kKind} :
+          ParseGeneratorDelegate(body, i, state, frame, *names, bytes);
+      if (const auto* error = std::get_if<Error>(&parsed); error && *error == Error::kKind) {
+        const auto end = limit(i + 1);
+        if (const auto* ssa = next_suspend < end ? original_delegate_registers() : nullptr) {
+          parsed = ProveGeneratorDelegateFlow(body, i, end, state, frame, *names,
+              *original_flow, original_dispatch, *ssa, delegate_constants, bytes,
+              asynchronous ? analysis::YieldExecution::kAsynchronous : analysis::YieldExecution::kSynchronous);
+        }
+      }
+      if (const auto* error = std::get_if<abc::MetadataError>(&parsed)) return *error;
+      if (const auto* error = std::get_if<Error>(&parsed)) {
+        if (*error == Error::kResourceLimit) throw *error;
+        continue;
+      }
+      auto delegate = std::get<GeneratorDelegate>(std::move(parsed));
+      Require(delegate.end < handler);
+      std::fill(interior.begin() + i + 1, interior.begin() + delegate.end, 1);
+      std::fill(retained.begin() + i + 1, retained.begin() + delegate.end, 0);
+      std::fill(protocol.begin() + i, protocol.begin() + delegate.end, ProtocolPart::kResume);
+      delegates.push_back(std::move(delegate)); i = delegates.back().end - 1;
+    }
+    bytes += delegate_constants.capacity() * sizeof(DelegateModeFact);
+    std::vector<DelegateModeFact>().swap(delegate_constants);
     if (asynchronous) {
       const auto implicit_exit = explicit_exit.value_or(handler - kAsyncExitSize);
       auto found = analysis::FindAwaitRegions(body, profile, frame.registers, bytes,
-          explicit_exit ? std::optional{code[*explicit_exit].offset} : std::nullopt);
+          explicit_exit ? std::optional{code[*explicit_exit].offset} : std::nullopt, interior);
       if (const auto* error = std::get_if<analysis::AwaitRegionFailure>(&found)) {
         const auto check = error->kind == analysis::AwaitRegionError::kUnsupportedShape
             ? Check::kAwaitLayout : Check::kProjection;
@@ -1568,100 +1697,6 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     // pinned OH7 FunctionBuilder::HandleCompletion; nested cleanup routes stay
     // unsupported. Thus each instruction belongs to at most one cleanup and
     // one handshake: O(I + Y log I), no repeated nested-slice graph walks.
-    std::optional<analysis::ExceptionFlow> original_flow;
-    analysis::ExceptionDispatch original_dispatch;
-    std::size_t original_bytes = 0;
-    std::optional<analysis::NormalFlow> original_normal;
-    const auto original = [&]() -> const analysis::ExceptionFlow& {
-      if (!original_flow) {
-        const auto available = bytes;
-        original_flow.emplace(ReadOriginalFlow(body, frame, profile, bytes, failure, &original_dispatch,
-            original_normal ? &*original_normal : nullptr));
-        storage(original_flow->allocated_bytes, 1);
-        storage(original_dispatch.spans.capacity(), sizeof(analysis::DispatchSpan));
-        if (original_normal) storage(original_normal->blocks.capacity(), sizeof(analysis::FlowBlock));
-        original_bytes = available - bytes;
-      }
-      return *original_flow;
-    };
-    std::optional<analysis::ExceptionSsa> async_registers;
-    const auto async_ssa = [&]() -> const analysis::ExceptionSsa& {
-      if (!async_registers) {
-        const auto& graph = original();
-        failure = {Error::kKind, Check::kOriginalRegisters, code[enter].offset};
-        async_registers.emplace(ReadOriginalRegisters(graph, frame, bytes));
-        storage(async_registers->AllocatedBytes(), 1);
-      }
-      return *async_registers;
-    };
-    std::optional<analysis::ExceptionSsa> delegate_registers;
-    std::size_t delegate_register_bytes = 0;
-    std::vector<DelegateModeFact> delegate_constants;
-    bool tried_delegate_registers = false;
-    const auto original_delegate_registers = [&]() {
-      if (!tried_delegate_registers) {
-        tried_delegate_registers = true;
-        original_normal.emplace();
-        try {
-          const auto& graph = original();
-          delegate_registers.emplace(ReadOriginalRegisters(graph, frame, bytes));
-          delegate_register_bytes = delegate_registers->AllocatedBytes();
-          storage(delegate_register_bytes, 1);
-          const auto count = delegate_registers->Values().size();
-          if (count > bytes / sizeof(DelegateModeFact)) throw Error::kResourceLimit;
-          delegate_constants.resize(count);
-          storage(delegate_constants.capacity(), sizeof(DelegateModeFact));
-        } catch (Error error) {
-          if (error != Error::kKind) throw;
-        }
-      }
-      return delegate_registers.has_value();
-    };
-    const auto acquisition = [&](std::size_t i) {
-      return Op(code[i], Opcode::kGETITERATOR_IMM8) || Op(code[i], Opcode::kGETITERATOR_IMM16);
-    };
-    // A synchronous delegate acquires one iterator. The next acquisition
-    // bounds the proof interval, so unsuccessful candidates cannot each
-    // traverse a shared suffix of the method.
-    auto next_acquire = first;
-    auto next_suspend = first;
-    const auto limit = [&](std::size_t from) {
-      next_acquire = std::max(next_acquire, from);
-      while (next_acquire < handler && !acquisition(next_acquire)) {
-        MethodTiming::Poll();
-        ++next_acquire;
-      }
-      next_suspend = std::max(next_suspend, from);
-      while (next_suspend < next_acquire && !Op(code[next_suspend], Opcode::kSUSPENDGENERATOR_V8)) {
-        MethodTiming::Poll();
-        ++next_suspend;
-      }
-      return next_acquire;
-    };
-    if (names && !asynchronous) for (std::size_t i = first; i < handler; ++i) {
-      if (!acquisition(i)) continue;
-      auto parsed = ParseGeneratorDelegate(body, i, state, frame, *names, bytes);
-      if (const auto* error = std::get_if<Error>(&parsed); error && *error == Error::kKind) {
-        const auto end = limit(i + 1);
-        if (next_suspend < end && original_delegate_registers()) {
-          parsed = ProveGeneratorDelegateFlow(body, i, end, state, frame, *names,
-              *original_flow, original_dispatch, *delegate_registers, delegate_constants, bytes);
-        }
-      }
-      if (const auto* error = std::get_if<abc::MetadataError>(&parsed)) return *error;
-      if (const auto* error = std::get_if<Error>(&parsed)) {
-        if (*error == Error::kResourceLimit) throw *error;
-        continue;
-      }
-      auto delegate = std::get<GeneratorDelegate>(std::move(parsed));
-      Require(delegate.end < handler);
-      std::fill(interior.begin() + i + 1, interior.begin() + delegate.end, 1);
-      std::fill(retained.begin() + i + 1, retained.begin() + delegate.end, 0);
-      std::fill(protocol.begin() + i, protocol.begin() + delegate.end, ProtocolPart::kResume);
-      delegates.push_back(std::move(delegate)); i = delegates.back().end - 1;
-    }
-    bytes += delegate_constants.capacity() * sizeof(DelegateModeFact);
-    std::vector<DelegateModeFact>().swap(delegate_constants);
     std::size_t cleanup_end = 0;
     if (!asynchronous) for (std::size_t i = first; i + kCreateYieldResult < handler; ++i) {
       const auto& create = code[i + kCreateYieldResult];
@@ -1874,10 +1909,14 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         Require(await_continuation(found->offset));
       };
       for (std::size_t t = 0; t + 1 < body.tries.size(); ++t) {
+        if (std::ranges::binary_search(delegates, body.tries[t].offset, {}, &GeneratorDelegate::close_begin))
+          continue;
         boundary(body.tries[t].offset.value, false);
         boundary(std::uint64_t(body.tries[t].offset.value) + body.tries[t].length, true);
       }
       for (std::size_t h = 0; h + 1 < body.handlers.size(); ++h) {
+        if (std::ranges::binary_search(delegates, body.handlers[h].offset, {}, &GeneratorDelegate::close_catch))
+          continue;
         boundary(body.handlers[h].offset.value, false);
         boundary(std::uint64_t(body.handlers[h].offset.value) + body.handlers[h].length, true);
       }
@@ -2014,14 +2053,15 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         original_bytes -= normal_bytes;
         bytes += normal_bytes;
       }
-      if (!async_mode_tests.empty() || !bare_exits.empty() || !async_cleanups.empty()) {
+      if (asynchronous && (!async_mode_tests.empty() || !bare_exits.empty() || !async_cleanups.empty() ||
+                           !delegates.empty() || async_registers)) {
         const auto& graph = original();
         const auto& ssa = async_ssa();
         if (!bare_exits.empty())
           VerifyBareAsyncExits(body, graph, ssa, enter + 1, bare_exits, failure);
-        if (!async_mode_tests.empty() || !async_cleanups.empty())
-          VerifyAsyncResumeModes(body, graph, ssa, async_mode_tests, async_cleanups, retained, protocol,
-              pending_transport, bytes, failure);
+        if (!async_mode_tests.empty() || !async_cleanups.empty() || !delegates.empty())
+          VerifyAsyncResumeModes(body, graph, ssa, async_mode_tests, async_cleanups, delegates,
+              enter + 1, state, retained, protocol, pending_transport, bytes, failure);
         const auto register_bytes = ssa.AllocatedBytes();
         async_registers.reset();
         bytes += register_bytes;
@@ -2068,10 +2108,12 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           return analysis::ProveAwaitCatchInputsWithOriginalGraph(body, await_regions, profile, frame.registers,
               code[handler].offset, {*original_flow, original_dispatch, retained, interior, bare_exits}, {bytes}, *implicit_exit);
         };
-        auto proof = bare_exits.empty() ? analysis::ProveAwaitCatchInputs(body, await_regions, profile, frame.registers,
-            code[handler].offset, {bytes}, implicit_exit) : with_original_awaits();
+        const bool use_original = !bare_exits.empty() || !delegates.empty();
+        auto proof = use_original ? with_original_awaits() :
+            analysis::ProveAwaitCatchInputs(body, await_regions, profile, frame.registers,
+                code[handler].offset, {bytes}, implicit_exit);
         if (const auto* error = std::get_if<analysis::AwaitCatchFailure>(&proof);
-            bare_exits.empty() && error && error->observation && error->observation->prefix == analysis::CatchInputPrefix::kUnprovedPaths) {
+            !use_original && error && error->observation && error->observation->prefix == analysis::CatchInputPrefix::kUnprovedPaths) {
           proof = with_original_awaits();
         }
         if (std::holds_alternative<analysis::AwaitCatchFailure>(proof)) return proof;
@@ -2107,16 +2149,18 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       throw error->kind == analysis::AwaitCatchError::kResourceLimit ? Error::kResourceLimit : Error::kKind;
     }
     failure = {Error::kKind, Check::kProjection, {}};
-    abc::MethodBody handler_body;
-    const abc::MethodBody* handler_input = &body;
+    std::vector<abc::TryRegion> filtered_tries;
+    std::vector<abc::CatchHandler> filtered_handlers;
+    auto tries = std::span(body.tries);
+    auto handlers = std::span(body.handlers);
     if (!delegates.empty()) {
       // Native yield* owns only the exact Iterator.Close catch. Every other
       // user handler remains; its boundaries cannot bisect a folded protocol.
       std::vector<std::uint8_t> internal(body.handlers.size());
       storage(internal.capacity(), sizeof(std::uint8_t));
-      handler_body.tries.reserve(body.tries.size()); handler_body.handlers.reserve(body.handlers.size());
-      storage(handler_body.tries.capacity(), sizeof(abc::TryRegion));
-      storage(handler_body.handlers.capacity(), sizeof(abc::CatchHandler));
+      filtered_tries.reserve(body.tries.size()); filtered_handlers.reserve(body.handlers.size());
+      storage(filtered_tries.capacity(), sizeof(abc::TryRegion));
+      storage(filtered_handlers.capacity(), sizeof(abc::CatchHandler));
       for (const auto& region : body.tries) {
         const auto found = std::lower_bound(delegates.begin(), delegates.end(), region.offset,
             [](const auto& delegate, auto pc) { return delegate.close_begin < pc; });
@@ -2135,20 +2179,19 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       storage(removed.capacity(), sizeof(std::uint32_t));
       for (std::size_t i = 0; i < body.handlers.size(); ++i) {
         removed[i + 1] = removed[i] + internal[i];
-        if (!internal[i]) handler_body.handlers.push_back(body.handlers[i]);
+        if (!internal[i]) filtered_handlers.push_back(body.handlers[i]);
       }
       for (const auto& original : body.tries) {
         if (original.handler_count == 1 && internal[original.first_handler]) continue;
         Require(removed[original.first_handler] == removed[original.first_handler + original.handler_count]);
         auto region = original; region.first_handler -= removed[region.first_handler];
-        handler_body.tries.push_back(region);
+        filtered_tries.push_back(region);
       }
-      handler_body.instructions = body.instructions;
-      storage(handler_body.instructions.capacity(), sizeof(abc::BodyInstruction));
-      handler_input = &handler_body;
+      tries = filtered_tries;
+      handlers = filtered_handlers;
     }
-    for (std::size_t i = 0; i + 1 < handler_input->handlers.size(); ++i) {
-      const auto target = handler_input->handlers[i].offset;
+    for (std::size_t i = 0; i + 1 < handlers.size(); ++i) {
+      const auto target = handlers[i].offset;
       failure.pc = target;
       const auto site = std::lower_bound(code.begin(), code.end(), target,
           [](const auto& instruction, auto offset) { return instruction.offset < offset; });
@@ -2218,7 +2261,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       site.decoded.branch_delta = delta; site.branch_target = destination;
     }
     AsyncCompletionEvidence diagnostic;
-    if (const auto error = RebaseAsyncHandlers(*handler_input, result.source_pcs, result.body, bytes, &diagnostic)) {
+    if (const auto error = RebaseAsyncHandlers(code, tries, handlers,
+        result.source_pcs, result.body, bytes, &diagnostic)) {
       failure = {*error, Check::kHandlerRebase, diagnostic.location.pc};
       return failure;
     }

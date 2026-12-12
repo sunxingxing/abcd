@@ -32,6 +32,8 @@ enum class Value : std::uint8_t {
   kUnknown, kState, kIterator, kNext, kThrow, kReturn, kClose, kPayload,
   kResumeMode, kResult, kCloseResult, kDone, kValue, kException, kHole,
   kUndefined, kTrue, kFalse, kReturnMode, kThrowMode, kNextMode,
+  kAwaitableResult, kAwaitableClose, kAwaitedValue, kUnawaitedReturn,
+  kAwaitSuspension, kAwaitRejection, kSettlement,
 };
 enum class Name { kNext, kThrow, kReturn, kDone, kValue };
 enum class Close { kAbsent, kPresent, kLookupThrows, kCallThrows };
@@ -49,16 +51,23 @@ bool IsMode(Value value) {
 Value Bool(bool value) { return value ? Value::kTrue : Value::kFalse; }
 
 struct Path {
-  Path(std::size_t at, std::pmr::memory_resource* memory) : at(at), registers(memory) {}
+  Path(std::size_t at, std::pmr::memory_resource* memory)
+      : at(at), registers(memory), visited(memory), writes(memory) {}
   Path(const Path& other, std::pmr::memory_resource* memory)
-      : at(other.at), acc(other.acc), registers(other.registers, memory) {}
+      : at(other.at), acc(other.acc), registers(other.registers, memory),
+        visited(other.visited, memory), writes(other.writes, memory),
+        mode(other.mode), done(other.done), track_entry(other.track_entry),
+        acc_written(other.acc_written), previous(other.previous) {}
   std::size_t at;
   Value acc = Value::kUnknown;
   std::pmr::map<RegisterId, Value> registers;
+  std::pmr::set<std::size_t> visited;
+  std::pmr::set<RegisterId> writes;
   Mode mode = Mode::kNext;
   bool done = false;
   bool track_entry = false;
   bool acc_written = false;
+  std::optional<std::size_t> previous;
 };
 
 class DelegateFlow {
@@ -66,11 +75,12 @@ class DelegateFlow {
   DelegateFlow(const abc::MethodBody& body, std::size_t begin, std::size_t limit,
       RegisterId state, const abc::FrameLayout& frame, const GeneratorNames& names,
       const ExceptionFlow& flow, const ExceptionDispatch& dispatch,
-      const ExceptionSsa& ssa, std::span<DelegateModeFact> constants, std::size_t bytes)
+      const ExceptionSsa& ssa, std::span<DelegateModeFact> constants, std::size_t bytes,
+      YieldExecution execution)
       : body_(body), begin_(begin), limit_(limit), state_(state), frame_(frame),
         names_(names), flow_(flow), dispatch_(dispatch), ssa_(ssa),
-        constants_(constants), memory_(bytes), visited_(&memory_), external_(&memory_),
-        entry_reads_(&memory_), run_writes_(&memory_), writes_(&memory_), names_cache_(&memory_) {}
+        constants_(constants), execution_(execution), memory_(bytes), visited_(&memory_),
+        initial_prefix_(&memory_), entry_reads_(&memory_), names_cache_(&memory_) {}
 
   GeneratorDelegate Prove();
 
@@ -80,7 +90,8 @@ class DelegateFlow {
     return body_.instructions[at];
   }
   std::size_t At(Offset target) const;
-  void Visit(std::size_t at);
+  bool Asynchronous() const { return execution_ == YieldExecution::kAsynchronous; }
+  void Visit(Path&);
   Value Read(Path&, const ScalarSlot&);
   Value Read(Path&, const ScalarValue&);
   Value OriginalConstant(std::size_t at, RegisterId);
@@ -91,11 +102,15 @@ class DelegateFlow {
   void Invoke(Path&, Value callee, std::optional<Value> payload, Value result, bool close = false);
   void Guard(Path&, Value);
   void Return(Path&, Value);
-  void Throw(Path&, bool missing);
-  void ObserveEffect(std::size_t, bool close);
+  void Throw(Path&, bool missing, Value reason = Value::kException, bool closing = false);
+  void ObserveEffect(Path&, bool close);
   void EnterCatch(Path&);
   void Start(Path&);
-  void Resume(Path&);
+  void ReadResume(Path&, CoroutineReadKind, Value);
+  void Resume(Path&, Mode = Mode::kNext, bool rejected_return = false);
+  void Await(Path&, Value operand, Value result, std::optional<Value> rejection, bool closing);
+  void AwaitWithThrow(Path&, Value operand, Value result, bool closing = false);
+  void Settle(Path&, Value payload, bool done);
   void Iterate(Path&, Value payload, bool present = true);
   void MissingThrow(Path&, Close);
   Name PropertyName(abc::PoolIndex);
@@ -109,11 +124,11 @@ class DelegateFlow {
   const ExceptionDispatch& dispatch_;
   const ExceptionSsa& ssa_;
   std::span<DelegateModeFact> constants_;
+  YieldExecution execution_;
   detail::IdfScratch memory_;
-  std::pmr::map<std::size_t, unsigned> visited_;
-  std::pmr::set<RegisterId> external_, entry_reads_, run_writes_, writes_;
+  std::pmr::set<std::size_t> visited_, initial_prefix_;
+  std::pmr::set<RegisterId> entry_reads_;
   std::pmr::map<abc::PoolIndex, Name> names_cache_;
-  unsigned run_ = 0;
   bool reads_entry_accumulator_ = false;
   std::optional<std::size_t> suspend_, resume_, resume_mode_, result_store_, mode_store_;
   std::optional<std::size_t> feedback_, loop_, continuation_, reject_;
@@ -130,12 +145,11 @@ std::size_t DelegateFlow::At(Offset target) const {
   return static_cast<std::size_t>(at - body_.instructions.begin());
 }
 
-void DelegateFlow::Visit(std::size_t at) {
+void DelegateFlow::Visit(Path& path) {
   MethodTiming::Poll();
-  Site(at);
-  auto& run = visited_[at];
-  Require(run != run_);
-  run = run_;
+  Site(path.at);
+  Require(path.visited.insert(path.at).second);
+  visited_.insert(path.at);
 }
 
 Value DelegateFlow::OriginalConstant(std::size_t at, RegisterId reg) {
@@ -218,12 +232,12 @@ Value DelegateFlow::Read(Path& path, const ScalarSlot& slot) {
     if (path.track_entry && !path.acc_written) reads_entry_accumulator_ = true;
     return path.acc;
   }
-  if (path.track_entry && !run_writes_.contains(*reg)) entry_reads_.insert(*reg);
+  if (path.track_entry && !path.writes.contains(*reg)) entry_reads_.insert(*reg);
   const auto value = path.registers.find(*reg);
   if (value != path.registers.end()) return value->second;
-  const auto constant = OriginalConstant(path.at, *reg);
-  if (constant != Value::kUnknown) external_.insert(*reg);
-  return constant;
+  // Prove the reaching value at this read. The allocator can reuse the
+  // constant's slot on a terminal path without affecting this definition.
+  return OriginalConstant(path.at, *reg);
 }
 
 Value DelegateFlow::Read(Path& path, const ScalarValue& value) {
@@ -241,8 +255,7 @@ Value DelegateFlow::Read(Path& path, const ScalarValue& value) {
 void DelegateFlow::Write(Path& path, const ScalarSlot& dest, Value value) {
   if (const auto* reg = std::get_if<RegisterId>(&dest)) {
     Require(reg->value < frame_.locals && *reg != state_);
-    writes_.insert(*reg);
-    if (path.track_entry) run_writes_.insert(*reg);
+    if (path.track_entry) path.writes.insert(*reg);
     path.registers.insert_or_assign(*reg, value);
     if (value == Value::kPayload && resume_ && path.at > *resume_ && !result_store_) {
       result_store_ = path.at;
@@ -264,9 +277,11 @@ bool DelegateFlow::Compare(Path& path, const BinaryExpression& binary) {
     return value == Value::kResumeMode ? ModeValue(static_cast<std::int32_t>(path.mode)) : value;
   };
   left = mode(left); right = mode(right);
-  if (binary.op == BinaryOperator::kStrictEqual || binary.op == BinaryOperator::kStrictNotEqual) {
-    Require(IsMode(left) && IsMode(right));
-    return (left == right) == (binary.op == BinaryOperator::kStrictEqual);
+  if (IsMode(left) && IsMode(right)) {
+    Require(binary.op == BinaryOperator::kEqual || binary.op == BinaryOperator::kNotEqual ||
+            binary.op == BinaryOperator::kStrictEqual || binary.op == BinaryOperator::kStrictNotEqual);
+    return (left == right) ==
+        (binary.op == BinaryOperator::kEqual || binary.op == BinaryOperator::kStrictEqual);
   }
   const auto other = [&](Value value) { return left == value ? right : left; };
   if (binary.op == BinaryOperator::kEqual) {
@@ -285,12 +300,19 @@ bool DelegateFlow::Compare(Path& path, const BinaryExpression& binary) {
 void DelegateFlow::NextEffect(Path& path, bool stop_at_feedback) {
   while (true) {
     const auto at = path.at;
+    if (Asynchronous() && stop_at_feedback &&
+        (loop_ ? *loop_ == at : initial_prefix_.contains(at))) {
+      loop_ = at;
+      if (!feedback_) feedback_ = path.previous;
+      return;
+    }
+    path.previous = at;
     const auto& site = Site(at);
     const auto& op = flow_.instructions[at].operation;
     if (const auto* jump = std::get_if<JumpOperation>(&op)) {
-      Visit(at);
+      Visit(path);
       path.at = At(jump->target);
-      if (stop_at_feedback && path.at < at) {
+      if (stop_at_feedback && !Asynchronous() && path.at < at) {
         Require(!feedback_ || (*feedback_ == at && *loop_ == path.at));
         feedback_ = at; loop_ = path.at;
         return;
@@ -298,7 +320,7 @@ void DelegateFlow::NextEffect(Path& path, bool stop_at_feedback) {
       continue;
     }
     if (const auto* branch = std::get_if<BranchOperation>(&op)) {
-      Visit(at);
+      Visit(path);
       const auto value = Read(path, branch->predicate.input);
       Require(value == Value::kTrue || value == Value::kFalse);
       const auto predicate = branch->predicate.op;
@@ -317,16 +339,17 @@ void DelegateFlow::NextEffect(Path& path, bool stop_at_feedback) {
       } else if (const auto* unary = std::get_if<UnaryExpression>(&scalar->expression)) {
         Require(unary->op == UnaryOperator::kToBoolean || unary->op == UnaryOperator::kLogicalNot);
         const auto input = Read(path, unary->input);
-        Require(input == Value::kTrue || input == Value::kFalse || input == Value::kDone);
+        Require(input == Value::kTrue || input == Value::kFalse || input == Value::kDone ||
+                input == Value::kUndefined);
         const auto truth = input == Value::kDone ? path.done : input == Value::kTrue;
         value = Bool(truth == (unary->op == UnaryOperator::kToBoolean));
       } else return;
-      Visit(at);
+      Visit(path);
       Write(path, scalar->destination, value);
     } else if (std::holds_alternative<LoadHole>(op)) {
-      Visit(at); Write(path, Accumulator{}, Value::kHole);
+      Visit(path); Write(path, Accumulator{}, Value::kHole);
     } else if (site.decoded.opcode == abc::Opcode::kNOP) {
-      Visit(at);
+      Visit(path);
     } else return;
     ++path.at;
   }
@@ -350,9 +373,9 @@ Name DelegateFlow::PropertyName(abc::PoolIndex index) {
   return match->second;
 }
 
-void DelegateFlow::ObserveEffect(std::size_t at, bool closing) {
-  Visit(at);
-  const auto target = dispatch_.Find(Site(at).offset);
+void DelegateFlow::ObserveEffect(Path& path, bool closing) {
+  Visit(path);
+  const auto target = dispatch_.Find(Site(path.at).offset);
   if (closing) {
     Require(target && target != dispatch_.Find(Site(begin_).offset));
     Require(!close_ || *close_ == *target);
@@ -368,7 +391,7 @@ void DelegateFlow::Property(Path& path, Value receiver, Name name, Value result,
   Require(read && read->lookup == PropertyLookup::kObject && PropertyName(read->name) == name);
   const auto slot = read->receiver ? ScalarSlot{*read->receiver} : ScalarSlot{Accumulator{}};
   Require(Read(path, slot) == receiver);
-  ObserveEffect(path.at, closing);
+  ObserveEffect(path, closing);
   Write(path, Accumulator{}, result);
   ++path.at;
 }
@@ -382,7 +405,8 @@ void DelegateFlow::Invoke(Path& path, Value callee, std::optional<Value> payload
     const auto argument = call->At(0);
     Require(argument && Read(path, ScalarSlot{*argument}) == *payload);
   }
-  ObserveEffect(path.at, closing);
+  if (Asynchronous() && initial_prefix_.empty()) initial_prefix_ = path.visited;
+  ObserveEffect(path, closing);
   iterator_ = call->receiver;
   Write(path, Accumulator{}, result);
   ++path.at;
@@ -392,23 +416,27 @@ void DelegateFlow::Guard(Path& path, Value value) {
   NextEffect(path);
   const auto* guard = std::get_if<ObjectCheck>(&flow_.instructions[path.at].operation);
   Require(guard && Read(path, ScalarSlot{guard->value}) == value);
-  ObserveEffect(path.at, false);
+  ObserveEffect(path, false);
   ++path.at;
 }
 
 void DelegateFlow::Return(Path& path, Value value) {
+  if (Asynchronous()) {
+    Settle(path, value, true);
+    value = Value::kSettlement;
+  }
   NextEffect(path);
-  Visit(path.at);
+  Visit(path);
   const auto* ret = std::get_if<ReturnOperation>(&flow_.instructions[path.at].operation);
   Require(ret && Read(path, ret->value) == value);
 }
 
-void DelegateFlow::Throw(Path& path, bool missing) {
+void DelegateFlow::Throw(Path& path, bool missing, Value reason, bool closing) {
   NextEffect(path);
   const auto* op = std::get_if<ThrowOperation>(&flow_.instructions[path.at].operation);
   Require(op && (missing ? Site(path.at).decoded.opcode == abc::Opcode::kTHROW_NOTEXISTS_PREF_NONE
-      : op->kind == ThrowKind::kValue && Read(path, op->value) == Value::kException));
-  ObserveEffect(path.at, false);
+      : op->kind == ThrowKind::kValue && Read(path, op->value) == reason));
+  ObserveEffect(path, closing);
   if (missing) {
     Require(!reject_ || *reject_ == path.at);
     reject_ = path.at;
@@ -422,28 +450,84 @@ void DelegateFlow::EnterCatch(Path& path) {
 }
 
 void DelegateFlow::Start(Path& path) {
-  ++run_;
-  Visit(path.at);
+  Visit(path);
   const auto* acquire = std::get_if<AcquireIterator>(&flow_.instructions[path.at].operation);
-  Require(acquire && acquire->mode == IteratorMode::kSync);
+  Require(acquire && acquire->mode == (Asynchronous() ? IteratorMode::kAsync : IteratorMode::kSync));
   path.registers.emplace(state_, Value::kState);
   path.acc = Value::kIterator;
   ++path.at;
   Property(path, Value::kIterator, Name::kNext, Value::kNext);
 }
 
-void DelegateFlow::Resume(Path& path) {
-  const auto read = [&](CoroutineReadKind kind, Value output, std::optional<std::size_t>& site) {
+void DelegateFlow::ReadResume(Path& path, CoroutineReadKind kind, Value output) {
+  NextEffect(path);
+  Visit(path);
+  const auto value = LiftCoroutineInstruction(Site(path.at).decoded, frame_.registers);
+  const auto* op = std::get_if<CoroutineRead>(&value);
+  Require(op && op->kind == kind && Read(path, op->state) == Value::kState);
+  Write(path, Accumulator{}, output);
+  ++path.at;
+}
+
+void DelegateFlow::Await(Path& path, Value operand, Value result, std::optional<Value> rejection, bool closing) {
+  const auto transfer = [&](CoroutineTransferKind kind, Value input, bool observes_exception) {
     NextEffect(path);
-    Visit(path.at);
     const auto value = LiftCoroutineInstruction(Site(path.at).decoded, frame_.registers);
-    const auto* op = std::get_if<CoroutineRead>(&value);
-    Require(op && op->kind == kind && Read(path, op->state) == Value::kState);
-    Require(!site || *site == path.at);
-    site = path.at;
-    Write(path, Accumulator{}, output);
+    const auto* op = std::get_if<CoroutineTransfer>(&value);
+    Require(op && op->kind == kind && Read(path, op->state) == Value::kState &&
+        Read(path, op->value) == input);
+    if (observes_exception) ObserveEffect(path, closing);
+    else Visit(path);
     ++path.at;
   };
+  transfer(CoroutineTransferKind::kAwait, operand, true);
+  Write(path, Accumulator{}, Value::kAwaitSuspension);
+  transfer(CoroutineTransferKind::kSuspend, Value::kAwaitSuspension, false);
+  Write(path, Accumulator{}, Value::kUnknown);
+  ReadResume(path, CoroutineReadKind::kResumeValue, rejection.value_or(result));
+  ReadResume(path, CoroutineReadKind::kResumeMode, rejection ? Value::kThrowMode : Value::kNextMode);
+}
+
+void DelegateFlow::AwaitWithThrow(Path& path, Value operand, Value result, bool closing) {
+  Path rejected(path, &memory_);
+  Await(rejected, operand, result, Value::kAwaitRejection, closing);
+  Throw(rejected, false, Value::kAwaitRejection, closing);
+  if (closing) {
+    EnterCatch(rejected);
+    Throw(rejected, false);
+  }
+  Await(path, operand, result, {}, closing);
+}
+
+void DelegateFlow::Settle(Path& path, Value payload, bool done) {
+  using abc::Opcode;
+  NextEffect(path);
+  const auto& set = Site(path.at).decoded;
+  const auto expected = done ? GeneratorState::kCompleted : GeneratorState::kSuspendedYield;
+  Require(set.opcode == Opcode::kSETGENERATORSTATE_IMM8 && set.operand_count == 1 &&
+      set.operands[0].raw_bits == static_cast<std::uint8_t>(expected) &&
+      Read(path, ScalarSlot{Accumulator{}}) == Value::kState);
+  Visit(path);
+  ++path.at;
+  NextEffect(path);
+  const auto& settle = Site(path.at).decoded;
+  Require(settle.opcode == Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8 && settle.operand_count == 3);
+  const auto operand = [&](std::size_t i) {
+    Require(settle.operands[i].kind == abc::OperandKind::kRegister &&
+        settle.operands[i].raw_bits < frame_.registers);
+    return Read(path, ScalarSlot{RegisterId{static_cast<std::uint32_t>(settle.operands[i].raw_bits)}});
+  };
+  Require(operand(0) == Value::kState && operand(1) == payload && operand(2) == Bool(done));
+  ObserveEffect(path, false);
+  if (!done) {
+    Require(!suspend_ || *suspend_ == path.at);
+    suspend_ = path.at;
+  }
+  Write(path, Accumulator{}, done ? Value::kSettlement : Value::kUnknown);
+  ++path.at;
+}
+
+void DelegateFlow::Resume(Path& path, Mode request, bool rejected_return) {
   // A new request has fresh method lookups, payload, and result. Retire
   // those observations before checking the feedback edge. Cached NEXT and
   // the iterator itself retain their identities across requests.
@@ -451,14 +535,28 @@ void DelegateFlow::Resume(Path& path) {
     return value == Value::kThrow || value == Value::kReturn || value == Value::kClose ||
         value == Value::kPayload || value == Value::kResumeMode || value == Value::kResult ||
         value == Value::kCloseResult || value == Value::kDone || value == Value::kValue ||
-        value == Value::kException;
+        value == Value::kException || value == Value::kAwaitableResult || value == Value::kAwaitableClose ||
+        value == Value::kAwaitedValue || value == Value::kAwaitRejection || value == Value::kAwaitSuspension;
   };
   for (auto& [slot, value] : path.registers) {
     if (previous_request(value)) value = Value::kUnknown;
   }
   Write(path, Accumulator{}, Value::kUnknown);
-  read(CoroutineReadKind::kResumeValue, Value::kPayload, resume_);
-  read(CoroutineReadKind::kResumeMode, Value::kResumeMode, resume_mode_);
+  path.mode = request;
+  const bool assimilate = Asynchronous() && request == Mode::kReturn;
+  NextEffect(path);
+  Require(!resume_ || *resume_ == path.at);
+  resume_ = path.at;
+  ReadResume(path, CoroutineReadKind::kResumeValue, assimilate ? Value::kUnawaitedReturn : Value::kPayload);
+  NextEffect(path);
+  Require(!resume_mode_ || *resume_mode_ == path.at);
+  resume_mode_ = path.at;
+  ReadResume(path, CoroutineReadKind::kResumeMode, Value::kResumeMode);
+  if (assimilate) {
+    Await(path, Value::kUnawaitedReturn, Value::kPayload,
+        rejected_return ? std::optional{Value::kPayload} : std::nullopt, false);
+    if (rejected_return) path.mode = Mode::kThrow;
+  }
   NextEffect(path, true);
   Require(loop_ && path.at == *loop_ && result_store_ && mode_store_);
 }
@@ -472,11 +570,13 @@ void DelegateFlow::Iterate(Path& path, Value payload, bool present) {
         present ? callee : Value::kUndefined);
     if (!present) {
       Require(!throwing);
+      if (Asynchronous()) AwaitWithThrow(path, payload, payload);
       Return(path, payload);
       return;
     }
   }
-  Invoke(path, callee, payload, Value::kResult);
+  Invoke(path, callee, payload, Asynchronous() ? Value::kAwaitableResult : Value::kResult);
+  if (Asynchronous()) AwaitWithThrow(path, Value::kAwaitableResult, Value::kResult);
   Guard(path, Value::kResult);
   Property(path, Value::kResult, Name::kDone, Value::kDone);
   if (path.done) {
@@ -488,8 +588,14 @@ void DelegateFlow::Iterate(Path& path, Value payload, bool present) {
     }
     return;
   }
+  if (Asynchronous()) {
+    Property(path, Value::kResult, Name::kValue, Value::kValue);
+    AwaitWithThrow(path, Value::kValue, Value::kAwaitedValue);
+    Settle(path, Value::kAwaitedValue, false);
+    return;
+  }
   NextEffect(path);
-  Visit(path.at);
+  Visit(path);
   const auto value = LiftCoroutineInstruction(Site(path.at).decoded, frame_.registers);
   const auto* op = std::get_if<CoroutineTransfer>(&value);
   Require(op && op->kind == CoroutineTransferKind::kSuspend && Read(path, op->state) == Value::kState &&
@@ -508,12 +614,14 @@ void DelegateFlow::MissingThrow(Path& path, Close close) {
     return;
   }
   if (close != Close::kAbsent) {
-    Invoke(path, Value::kClose, std::nullopt, Value::kCloseResult, true);
+    Invoke(path, Value::kClose, std::nullopt,
+        Asynchronous() ? Value::kAwaitableClose : Value::kCloseResult, true);
     if (close == Close::kCallThrows) {
       EnterCatch(path);
       Throw(path, false);
       return;
     }
+    if (Asynchronous()) AwaitWithThrow(path, Value::kAwaitableClose, Value::kCloseResult, true);
     Guard(path, Value::kCloseResult);
   }
   Throw(path, true);
@@ -529,23 +637,32 @@ GeneratorDelegate DelegateFlow::Prove() {
   Start(completed);
   Iterate(completed, Value::kUndefined);
 
-  std::array<Path, 3> feedback{Path(initial, &memory_), Path(initial, &memory_), Path(initial, &memory_)};
+  initial.visited.clear();
+  initial.writes.clear();
+  std::pmr::vector<Path> feedback(&memory_);
   const auto run = [&](Mode mode, bool done) {
-    ++run_;
-    run_writes_.clear();
     Path path(initial, &memory_);
     path.track_entry = true;
+    path.acc_written = false;
     path.mode = mode;
     path.done = done;
     return path;
   };
-  for (std::size_t i = 0; i < kModes.size(); ++i) {
-    auto suspended = run(kModes[i], false);
+  for (auto mode : kModes) {
+    auto suspended = run(mode, false);
     Iterate(suspended, Value::kPayload);
     suspended.track_entry = false;
-    Resume(suspended);
-    feedback[i] = std::move(suspended);
-    auto normal = run(kModes[i], true);
+    const auto repeat = [&](Path path, Mode request, bool rejected_return = false) {
+      Resume(path, request, rejected_return);
+      path.visited.clear();
+      path.writes.clear();
+      feedback.push_back(std::move(path));
+    };
+    if (Asynchronous()) {
+      for (auto request : kModes) repeat(Path(suspended, &memory_), request);
+      repeat(std::move(suspended), Mode::kReturn, true);
+    } else repeat(std::move(suspended), Mode::kNext);
+    auto normal = run(mode, true);
     Iterate(normal, Value::kPayload);
   }
   auto no_return = run(Mode::kReturn, false);
@@ -554,20 +671,23 @@ GeneratorDelegate DelegateFlow::Prove() {
     auto path = run(Mode::kThrow, false);
     MissingThrow(path, close);
   }
-  Require(!std::ranges::any_of(external_, [&](auto reg) { return writes_.contains(reg); }));
   for (auto reg : entry_reads_) {
     const auto value = [](const Path& frame, RegisterId reg) {
       const auto found = frame.registers.find(reg);
       return found == frame.registers.end() ? Value::kUnknown : found->second;
     };
-    for (const auto& path : feedback) Require(value(initial, reg) == value(path, reg));
+    for (const auto& path : feedback) {
+      const auto source = value(initial, reg), carried = value(path, reg);
+      Require(source == carried || (source == Value::kResumeMode &&
+          carried == ModeValue(static_cast<std::int32_t>(path.mode))));
+    }
   }
   if (reads_entry_accumulator_)
     for (const auto& path : feedback) Require(path.acc == initial.acc);
 
   Require(suspend_ && close_ && continuation_ && *continuation_ <= limit_ &&
       *continuation_ < body_.instructions.size() && reject_ &&
-      visited_.size() == *continuation_ - begin_ && visited_.rbegin()->first < *continuation_);
+      feedback_ && visited_.size() == *continuation_ - begin_ && *visited_.rbegin() < *continuation_);
   const auto continuation_pc = body_.instructions[*continuation_].offset;
   // The existing projection removes this half-open interval. Every interior
   // instruction must be accounted for by one of the protocol outcomes.
@@ -583,6 +703,7 @@ GeneratorDelegate DelegateFlow::Prove() {
       Site(*resume_mode_).offset, Site(*mode_store_).offset, continuation_pc, state_, iterator_,
       result_, mode_, Site(*feedback_).offset, Site(*reject_).offset};
   origin.form = YieldForm::kDelegate;
+  origin.execution = execution_;
   origin.private_registers = DelegateErasedDefinitions{};
   return {origin, begin_, *continuation_, region.offset, close_end, caught.offset, catch_end};
 }
@@ -591,9 +712,9 @@ GeneratorDelegate DelegateFlow::Prove() {
 DelegateProofResult ProveGeneratorDelegateFlow(const abc::MethodBody& body, std::size_t begin,
     std::size_t limit, RegisterId state, const abc::FrameLayout& frame, const GeneratorNames& names,
     const ExceptionFlow& flow, const ExceptionDispatch& dispatch, const ExceptionSsa& ssa,
-    std::span<DelegateModeFact> constants, std::size_t bytes) {
+    std::span<DelegateModeFact> constants, std::size_t bytes, YieldExecution execution) {
   try {
-    return DelegateFlow(body, begin, limit, state, frame, names, flow, dispatch, ssa, constants, bytes).Prove();
+    return DelegateFlow(body, begin, limit, state, frame, names, flow, dispatch, ssa, constants, bytes, execution).Prove();
   } catch (Error error) {
     return error;
   } catch (abc::MetadataError error) {
