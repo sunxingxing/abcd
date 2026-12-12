@@ -40,8 +40,10 @@ struct DelegateReturnPort {
   std::vector<analysis::ScalarSlot> state;
 };
 struct DelegateOpenReturns {
-  abc::CodeOffset continuation;
+  GeneratorDelegate delegate;
   std::optional<DelegateReturnPort> without_method, completed_method;
+  // Original instruction indices reached by the inner protocol proof.
+  std::vector<std::size_t> members;
 };
 
 // An open return grants no authority to project the delegate. Its cleanup

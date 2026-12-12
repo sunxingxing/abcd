@@ -70,6 +70,12 @@ struct RegisterTransportRead {
   analysis::ExceptionNodeId before;
   analysis::ScalarSlot slot;
 };
+// Each answer identifies the unique iterator acquisition carried by the
+// read through scalar copies and phis on all original incoming edges.
+[[nodiscard]] std::vector<std::optional<abc::CodeOffset>> ProveIteratorAcquisitions(
+    const abc::MethodBody&, const abc::FrameLayout&, const analysis::ExceptionFlow&,
+    const analysis::ExceptionSsa&, std::span<const RegisterTransportRead>, std::size_t bytes);
+
 // Query the same pure-copy and phi relation after crossing one original edge.
 // The caller proves which slots carry the value on that edge. The half-open
 // instruction range limits this query, and grants no ownership of a later

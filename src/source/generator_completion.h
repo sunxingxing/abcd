@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_GENERATOR_COMPLETION_H_
 
 #include "abcd/analysis/yield_region.h"
+#include "abcd/analysis/catch_payload_domain.h"
 #include "generator_delegate.h"
 #include "abcd/source/async_completion.h"
 #include "abcd/source/generator_failure.h"
@@ -61,6 +62,7 @@ struct GeneratorBody {
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, ResourceFailureScope resources, std::size_t bytes, const GeneratorNames* names = nullptr,
     GeneratorExecution execution = GeneratorExecution::kSynchronous,
-    GeneratorEntry entry = GeneratorEntry::kNative);
+    GeneratorEntry entry = GeneratorEntry::kNative,
+    analysis::ExternalExceptionPolicy exceptions = analysis::ExternalExceptionPolicy::kPinnedRuntime);
 }  // namespace abcd::source
 #endif

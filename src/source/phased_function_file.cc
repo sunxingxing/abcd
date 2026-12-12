@@ -337,7 +337,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       auto normalization = NormalizeGenerator(body, frame, header.profile,
           kSourceResourceFailures, left.bytes, &names,
           context.Callable() == CallableKind::kAsyncGenerator ? GeneratorExecution::kAsynchronous : GeneratorExecution::kSynchronous,
-          raw_generator ? GeneratorEntry::kOrdinaryMethod : GeneratorEntry::kNativeFormals);
+          raw_generator ? GeneratorEntry::kOrdinaryMethod : GeneratorEntry::kNativeFormals,
+          ExternalExceptionNoHole(context.Identity().contract));
       if (const auto* error = std::get_if<GeneratorCompletionFailure>(&normalization)) {
         // Preserve the existing typed omission for raw protocols whose entry
         // or continuation has not been proved. Resource failures stay errors.

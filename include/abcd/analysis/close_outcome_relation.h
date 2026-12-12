@@ -38,6 +38,9 @@ struct CapturedReturnTail {
   std::span<const CompletionExit> rejections;
   const AwaitRegion* awaited_value = nullptr;
   abc::CodeOffset completion, rejection_handler;
+  // The close operation can itself fail before the return tail. Replay
+  // classifies these original cuts and follows the same forwarding corridor.
+  std::span<const CompletionEdge> close_failures;
 };
 struct CloseOutcomeQuery {
   ExceptionNodeId read, call; // Original Before identities, not source expressions.
@@ -84,7 +87,7 @@ struct CloseEventFact {
 };
 struct CloseForwardedRejection {
   std::uint32_t entry;
-  CompletionEdge preserving_exit;
+  CompletionEdge close_exit;
   CompletionExit raised, forwarded;
   CompletionPayload exception;
   auto operator<=>(const CloseForwardedRejection&) const = default;
@@ -96,8 +99,8 @@ struct CloseOutcomeRelation {
   std::vector<CatchPayloadFact> catch_payloads;
   std::vector<CloseEventFact> events;
   std::vector<CloseForwardedRejection> forwarded;
-  // Original phases reached after a preserving exit, through the certified
-  // tail and its forwarding corridor. Unrelated entries must still be excluded.
+  // Original phases reached through the certified tail or a rejection
+  // forwarding corridor. Unrelated entries must still be excluded.
   std::vector<ExceptionNodeId> return_members;
   std::size_t peak_bytes = 0, states = 0;
   std::uint64_t work = 0;

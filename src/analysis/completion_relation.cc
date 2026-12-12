@@ -73,7 +73,7 @@ struct OutcomeTrace {
   auto operator<=>(const OutcomeTrace&) const = default;
 };
 struct CapturedReturnTrace : OutcomeTrace {
-  std::optional<CompletionEdge> preserving_exit;
+  std::optional<CompletionEdge> close_exit;
   std::optional<CompletionExit> raised;
   CompletionPayload exception;
   std::uint32_t steps = 0;
@@ -573,7 +573,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
     const auto& tail = *query_.captured_return;
     if (tail.preserving_exits.empty() || tail.members.empty() || tail.rejections.empty() ||
         !std::ranges::is_sorted(tail.preserving_exits) || !std::ranges::is_sorted(tail.members) ||
-        !std::ranges::is_sorted(tail.rejections))
+        !std::ranges::is_sorted(tail.rejections) || !std::ranges::is_sorted(tail.close_failures))
       Fail(CompletionRelationError::kInput);
     for (const auto& edge : tail.preserving_exits) {
       arena_.Step();
@@ -587,6 +587,11 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
       arena_.Step();
       (void)Edge(exit);
       if (!IsException(exit)) Fail(CompletionRelationError::kExit);
+    }
+    for (const auto& edge : tail.close_failures) {
+      arena_.Step();
+      (void)Edge(edge);
+      if (!IsException(edge) || !exits_.contains(edge)) Fail(CompletionRelationError::kExit, edge.source);
     }
     return_completion_ = BeforePc(body, tail.completion);
     const auto handler = BeforePc(body, tail.rejection_handler);
@@ -609,7 +614,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
     const auto* awaited = captured_await_ && state.trace.stage == OutcomeStage::kAwaiting
         ? &*captured_await_ : nullptr;
     if constexpr (ReplayReturn) {
-      if (state.trace.preserving_exit)
+      if (state.trace.close_exit)
         awaited = !state.trace.raised && return_await_ ? &*return_await_ : nullptr;
     }
     if (!awaited) return false;
@@ -644,7 +649,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
       const auto& op=instruction.operation;
       bool in_return = false, forwarding = false;
       if constexpr (ReplayReturn) {
-        in_return = state.trace.preserving_exit.has_value();
+        in_return = state.trace.close_exit.has_value();
         forwarding = state.trace.raised.has_value();
         if (in_return) {
           return_members_.insert(node);
@@ -800,8 +805,16 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
                     (outcome.kind != CloseOutcomeKind::kSuccessObject &&
                      outcome.kind != CloseOutcomeKind::kMissingOrNullish && !outcome.BypassesGuard()))
                   Fail(CompletionRelationError::kExit, node);
-                next_state.trace.preserving_exit = *edge;
+                next_state.trace.close_exit = *edge;
                 Arrive(next_state, i);
+              } else if (edge && std::ranges::binary_search(query_.captured_return->close_failures, *edge)) {
+                if (pending.kind != PendingCompletionKind::kThrow || pending.payload != outcome.exception ||
+                    outcome.gap != CloseOutcomeGap::kNone)
+                  Fail(CompletionRelationError::kExit, node);
+                next_state.trace.close_exit = *edge;
+                next_state.trace.raised = exit;
+                next_state.trace.exception = pending.payload;
+                FollowReturnEdge(next_state, i, exit, node);
               }
             }
           }
@@ -828,7 +841,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
       if (!edge) Fail(CompletionRelationError::kExit, node);
       const auto target = flow_.nodes[edge->source.value].successors[edge->successor].target;
       if (target == return_handler_) {
-        forwarded_.insert({state.entry, *state.trace.preserving_exit, *state.trace.raised, exit, exception});
+        forwarded_.insert({state.entry, *state.trace.close_exit, *state.trace.raised, exit, exception});
         return;
       }
     } else if (std::holds_alternative<CompletionCallerExit>(exit)) {

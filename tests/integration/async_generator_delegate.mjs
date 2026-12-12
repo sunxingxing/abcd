@@ -196,6 +196,8 @@ try {
       assert.ok(absent.copies > 0 && completed.copies > 0);
       assert.equal(absent.pending_await, true);
       assert.equal(completed.pending_await, false);
+      const asyncIteration = label === 'for-await';
+      assert.equal(routes[0].close_and_return, asyncIteration, `${label}/O${opt}`);
       for (const [role, other] of [['without_method', 'completed_method'], ['completed_method', 'without_method']]) {
         const changed = abc.replace(/\.abc$/, `-${role}-foreign-payload.abc`);
         changePendingReturn(abc, changed, routes[0][role]);
@@ -203,7 +205,8 @@ try {
         assert.ok(refused, `${label}/O${opt}/${role}`);
         assert.deepEqual(refused[role].uses, []);
         assert.deepEqual(refused[other].uses, routes[0][other].uses);
-        if (label === 'for-await') {
+        assert.equal(refused.close_and_return, false);
+        if (asyncIteration) {
           const tail = routes[0][role].tail;
           assert.ok(tail, `${label}/O${opt}/${role} ${JSON.stringify(routes[0][role])}`);
           assert.equal(tail.rejections, role === 'without_method' ? 4 : 1);
@@ -212,6 +215,7 @@ try {
             changeReturnTail(abc, changed, tail, changeFlag);
             const [refusedTail] = inspectReturns(changed);
             assert.ok(refusedTail, `${label}/O${opt}/${role}/${name}`);
+            assert.equal(refusedTail.close_and_return, false);
             assert.equal(refusedTail[role].tail, null);
             assert.deepEqual(refusedTail[other].tail, routes[0][other].tail);
           }

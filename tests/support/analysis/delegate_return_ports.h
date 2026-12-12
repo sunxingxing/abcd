@@ -12,6 +12,7 @@
 #include "abcd/abc/call_type.h"
 #include "abcd/abc/method_attributes.h"
 #include "../../../src/analysis/capture_flow.h"
+#include "../../../src/source/generator_delegate_cleanup.h"
 #include "../../../src/source/generator_delegate_flow.h"
 #include "ssa_fixture.h"
 
@@ -82,7 +83,7 @@ inline void PrintDelegateReturnPorts(const char* path) {
             while (entry > static_cast<std::size_t>(begin - sites.begin()) &&
                    sites[entry].decoded.opcode != Opcode::kSETGENERATORSTATE_IMM8) --entry;
           }
-          const auto finish = std::ranges::lower_bound(sites, open->continuation, {},
+          const auto finish = std::ranges::lower_bound(sites, open->delegate.origin.continuation, {},
               &abc::BodyInstruction::offset);
           const auto target = source::OriginalNode(flow, entry, ExceptionPhase::kBefore);
           for (std::uint32_t n = 0; n < flow.nodes.size() && tail.is_null(); ++n) {
@@ -105,8 +106,11 @@ inline void PrintDelegateReturnPorts(const char* path) {
         return {{"entry", found->entry.value}, {"copies", found->payload.size()},
             {"pending_await", found->pending_await}, {"uses", uses}, {"tail", tail}};
       };
+      const auto cleanup = source::ProveDelegateCleanup(body, frame, names, flow, dispatch, ssa, constants,
+          *open, body.handlers.back().offset, ExternalExceptionPolicy::kNoHoleV1, SemanticBudget{}.bytes);
       results.push_back({{"without_method", port(open->without_method)},
-          {"completed_method", port(open->completed_method)}});
+          {"completed_method", port(open->completed_method)},
+          {"close_and_return", std::holds_alternative<source::DelegateCleanup>(cleanup)}});
     }
   }
   std::cout << results.dump() << '\n';

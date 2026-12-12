@@ -262,13 +262,16 @@ void CapturedReturnForwarding() {
   const auto pref = [](Opcode code) { return static_cast<std::uint8_t>(static_cast<std::uint16_t>(code) >> 8); };
   constexpr auto throw_value = Opcode::kTHROW_PREF_NONE, check = Opcode::kTHROW_IFNOTOBJECT_PREF_V8;
   enum class Variant { kForward, kClosedFalse, kUnprovedClosed, kReplaceException, kCycle };
-  struct Case { Variant variant; unsigned copies; bool late_await = false; };
-  for (const auto [variant, copies, late_await] : {Case{Variant::kForward, 0}, Case{Variant::kForward, 0, true},
+  struct Case { Variant variant; unsigned copies; bool late_await = false, forward_close = false; };
+  for (const auto [variant, copies, late_await, forward_close] : {Case{Variant::kForward, 0}, Case{Variant::kForward, 0, true},
       Case{Variant::kForward, 200},
       Case{Variant::kForward, 201}, Case{Variant::kForward, 402}, Case{Variant::kClosedFalse, 0},
-      Case{Variant::kUnprovedClosed, 0}, Case{Variant::kReplaceException, 0}, Case{Variant::kCycle, 0}}) {
+      Case{Variant::kUnprovedClosed, 0}, Case{Variant::kReplaceException, 0}, Case{Variant::kCycle, 0},
+      Case{Variant::kForward, 201, true, true}, Case{Variant::kReplaceException, 0, true, true}}) {
     const auto closed = variant != Variant::kClosedFalse;
-    std::vector<std::uint8_t> bytes{op(Opcode::kNOP), op(Opcode::kLDA_V8), 5};
+    std::vector<std::uint8_t> bytes{op(Opcode::kNOP)};
+    if (forward_close) bytes.insert(bytes.end(), {op(Opcode::kLDTRUE), op(Opcode::kSTA_V8), 6});
+    bytes.insert(bytes.end(), {op(Opcode::kLDA_V8), 5});
     const auto read = static_cast<std::uint32_t>(bytes.size());
     bytes.insert(bytes.end(), {op(Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0});
     const auto call = static_cast<std::uint32_t>(bytes.size());
@@ -318,7 +321,8 @@ void CapturedReturnForwarding() {
     const auto wrapper = static_cast<std::uint32_t>(bytes.size());
     bytes.push_back(op(Opcode::kRETURNUNDEFINED));
     auto body = test::Body(bytes);
-    body.tries = {abc::TryRegion{{tail}, caught - tail, 0, 1},
+    const auto protected_start = forward_close ? read : tail;
+    body.tries = {abc::TryRegion{{protected_start}, caught - protected_start, 0, 1},
                   abc::TryRegion{{caught}, wrapper - caught, 1, 1}};
     body.handlers = {abc::CatchHandler{{}, {caught}, wrapper - caught},
                      abc::CatchHandler{{}, {wrapper}, 1}};
@@ -353,15 +357,27 @@ void CapturedReturnForwarding() {
             pc == await.reject ? CompletionPayload{*resume_value} : CompletionPayload{CompletionExceptionValue{edge.source}}});
       }
     }
+    std::vector<CompletionEdge> close_failures;
+    std::vector<CompletionExit> exits{preserving[0]};
+    for (const auto pc : {read, call, object_check}) {
+      if (forward_close) {
+        const auto edge = exception_edge(pc);
+        close_failures.push_back(edge);
+        exits.push_back(edge);
+        expected.push_back({0, edge, edge, forwarded, CompletionExceptionValue{edge.source}});
+      } else {
+        exits.push_back(CompletionCallerExit{f.Node(pc, ExceptionPhase::kBefore)});
+      }
+    }
+    if (comparison) {
+      if (forward_close) exits.push_back(exception_edge(*comparison));
+      else exits.push_back(CompletionCallerExit{f.Node(*comparison, ExceptionPhase::kBefore)});
+    }
     std::ranges::sort(rejections);
     std::ranges::sort(expected);
     const CapturedReturnTail certified{preserving, members, rejections,
-        awaits.empty() ? nullptr : &awaits.front(), {returned}, {wrapper}};
-    std::vector<CompletionExit> exits{preserving[0]};
-    for (const auto pc : {read, call, object_check})
-      exits.push_back(CompletionCallerExit{f.Node(pc, ExceptionPhase::kBefore)});
-    if (comparison) exits.push_back(CompletionCallerExit{f.Node(*comparison, ExceptionPhase::kBefore)});
-    const PendingCompletion pending{PendingCompletionKind::kReturn, f.Read(1), CompletionCaller{}};
+        awaits.empty() ? nullptr : &awaits.front(), {returned}, {wrapper}, close_failures};
+    const PendingCompletion pending{PendingCompletionKind::kReturn, f.Read(read - 2), CompletionCaller{}};
     const std::array entries{CompletionEntry{f.Edge(0, 1), pending}};
     const CloseOutcomeQuery query{f.Node(read, ExceptionPhase::kBefore), f.Node(call, ExceptionPhase::kBefore),
         ExternalExceptionPolicy::kPinnedRuntime, {}, {}, nullptr, &certified};
