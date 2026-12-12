@@ -121,6 +121,67 @@ async function observePhiCall(run, select, fault) {
   }
 }
 
+async function observeArrayCallSuffix(run, absent, fault, replace) {
+  const events = [];
+  const failure = Object.freeze({});
+  const selected = Object.freeze({});
+  const mark = (name, value) => {
+    events.push(name);
+    if (fault === name) throw failure;
+    return value;
+  };
+  const receiver = {
+    get first() { return mark('first', 4); },
+    get last() { return mark('last', 8); },
+    get send() {
+      return mark('send lookup', function (...args) {
+        assert.equal(this, receiver);
+        assert.equal(args[1], selected);
+        return mark('send', {
+          [Symbol.iterator]() {
+            mark('iterator');
+            let index = 0;
+            return {next() {
+              const at = index++;
+              mark('next');
+              return { get done() { return mark('done', at >= args.length); },
+                get value() { return mark('value', args[at]); } };
+            }};
+          },
+        });
+      });
+    },
+  };
+  const input = {
+    get item() { return mark('item', absent ? null : selected); },
+    left() { assert.equal(this, input); return mark('left', selected); },
+    right() { assert.equal(this, input); return mark('right', selected); },
+  };
+  const state = {
+    key() { assert.equal(this, state); return mark('key', 'other'); },
+    get other() {
+      if (replace) Object.defineProperty(receiver, 'send', {
+        value() { assert.fail('callee was evaluated again after the arguments'); },
+      });
+      return mark('other lookup', function (argument) {
+        assert.equal(this, state);
+        assert.equal(argument, input);
+        return mark('other call', 7);
+      });
+    },
+    fallback() { assert.equal(this, state); return mark('fallback', selected); },
+  };
+  const normalize = value => value === selected ? 'selected' : value;
+  try {
+    const result = await run(receiver, input, state, absent, () => mark('await', 1));
+    if (result === failure) return {events, error: 'caught'};
+    return {events, result: result.map(normalize)};
+  } catch (error) {
+    assert.equal(error, failure);
+    return {events, error: 'propagated'};
+  }
+}
+
 async function decompile(source, name, level, api = 12) {
   const label = `${name}-${api}-O${level}`;
   const abc = join(directory, `${label}.abc`);
@@ -924,6 +985,32 @@ try {
       }
     }
   }
+  const callSuffixes = [
+    ['protectedCallSuffix', '', `try {
+      return [...out.send(out.first, absent ? input.left() : input.right(), state.other(input), out.last)];
+    } catch (error) { return error; }`],
+    ['resumedCallSuffix', 'async ', `await start();
+      return [...out.send(out.first, input.item ?? state.fallback(), state[state.key()](input), out.last)];`],
+  ];
+  let suffixComparisons = 0;
+  for (const [name, modifier, body] of callSuffixes) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export ${modifier}function run(out, input, state, absent, start) { ${body} }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, api);
+      for (const absent of [false, true]) for (const replace of [false, true]) {
+        for (const fault of [null, 'await', 'send lookup', 'first', 'item', 'left', 'right',
+          'fallback', 'key', 'other lookup', 'other call', 'last', 'send', 'iterator', 'next', 'done', 'value']) {
+          assert.deepEqual(await observeArrayCallSuffix(emitted, absent, fault, replace),
+            await observeArrayCallSuffix(original, absent, fault, replace),
+            `${name}-${api}-O${level}: ${absent} / ${fault} / ${replace}`);
+          ++suffixComparisons;
+        }
+      }
+    }
+  }
+  console.log(`${suffixComparisons} spread call suffix behavior comparisons`);
   for (const count of [200, 201, 400, 800]) {
     const name = `chainedSeries${count}`;
     const source = join(directory, `${name}.mjs`);
