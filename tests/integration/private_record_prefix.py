@@ -1084,6 +1084,77 @@ console.log(JSON.stringify(trace));
         assert not record["source_complete"], record
 
 
+def check_captured_initializer_slot(work):
+    variants = {
+        "capture": "globalThis.observe(left, right);",
+        "reordered": "globalThis.observe(right, left);",
+        "conditional": "if (first) globalThis.observe(left); else globalThis.observe(right);",
+        "single": "globalThis.observe(left);",
+    }
+    template = """export function create(Parent, left, right) {
+  class Gauge extends Parent {
+    #value = globalThis.allocate();
+    constructor(first) {
+      super(first);
+      OBSERVE
+    }
+    read() { return this.#value; }
+  }
+  return Gauge;
+}
+"""
+    runner = """import {pathToFileURL} from 'node:url';
+const {create} = await import(pathToFileURL(process.argv[1]));
+const trace = [];
+const fault = {};
+let raises;
+function record(step, value) {
+  trace.push([step, value]);
+  if (step === raises) throw fault;
+}
+globalThis.allocate = () => { record('field', 13); return 13; };
+globalThis.observe = (...values) => record('observe', values);
+class Parent {
+  constructor(first) {
+    record('super', first);
+    return {alternate: true};
+  }
+}
+const Gauge = create(Parent, 'left', 'right');
+for (const first of [false, true]) {
+  for (raises of ['', 'super', 'field', 'observe']) {
+    try {
+      const object = new Gauge(first);
+      trace.push([object.alternate, Gauge.prototype.read.call(object)]);
+    } catch (error) {
+      if (error !== fault) throw error;
+      trace.push(['caught', raises]);
+    }
+  }
+}
+console.log(JSON.stringify(trace));
+"""
+    for name, observe in variants.items():
+        original = work / f"captured-initializer-slot-{name}.mjs"
+        original.write_text(template.replace("OBSERVE", observe), encoding="utf-8")
+        expected = subprocess.check_output(["node", "--input-type=module", "-e", runner, original], timeout=20)
+        for level in (0, 2):
+            out = original.with_name(f"{original.stem}-O{level}")
+            abc = out.with_suffix(".abc")
+            subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                            f"--opt-level={level}", f"--output={abc}", original],
+                           check=True, capture_output=True, timeout=30)
+            subprocess.run([exporter, abc, out, "--debug-artifacts", "--workers", "8"],
+                           check=True, capture_output=True, timeout=30)
+            records = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["records"]
+            record, = (row for row in records if row["source_status"] != 2)
+            assert record["source_complete"] and record["source_language"] == "arkts", record
+            recovered = out.with_suffix(".mjs")
+            recovered.write_bytes((out / record["source"]).read_bytes())
+            actual = subprocess.check_output(["node", "--input-type=module", "-e", runner, recovered], timeout=20)
+            assert actual == expected, (name, level)
+
+
 def check_reused_private_templates(work):
     disassembler = "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
     access = "receiver === undefined ? this.#data : receiver.#data"
@@ -1185,6 +1256,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     check_derived_private_constructor(work)
     check_private_static_home(work)
     check_nested_private_creator(work)
+    check_captured_initializer_slot(work)
     check_reused_private_templates(work)
     for name, source in sources.items():
         original = work / f"{name}.mjs"

@@ -103,6 +103,26 @@ void InstanceInitializerResultUses() {
   test::Check(initializer->decoded.opcode == Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8);
   test::Check(std::get<std::size_t>(ProjectPrivateInstanceInitialization(
       same, frame, captured, CallableKind::kDerivedConstructor, {3}, profile)) == 1);
+
+  for (const std::uint8_t outer_depth : {1, 2}) {
+    auto outer = constructor({byte(Op::kLDLEXVAR_IMM8_IMM8), outer_depth, 3,
+        byte(Op::kSTA_V8), 1, byte(Op::kLDA_V8), 1, byte(Op::kRETURN)}, true);
+    test::Check(std::get<InstanceInitializationError>(ProjectDerivedInstanceInitialization(outer, {3})) ==
+        InstanceInitializationError::kDuplicate);
+    test::Check(std::get<std::size_t>(ProjectPrivateInstanceInitialization(
+        outer, frame, captured, CallableKind::kDerivedConstructor, {3}, profile)) == 1);
+    const auto load = std::ranges::find(outer.instructions, Op::kLDLEXVAR_IMM8_IMM8,
+        [](const auto& site) { return site.decoded.opcode; });
+    test::Check(load != outer.instructions.end() && load->decoded.operands[0].raw_bits == outer_depth &&
+        load->decoded.operands[1].raw_bits == 3);
+  }
+  auto observed_slot = constructor({byte(Op::kLDLEXVAR_IMM8_IMM8), 0, 3, byte(Op::kRETURN)}, true);
+  test::Check(std::get<InstanceInitializationError>(ProjectPrivateInstanceInitialization(
+      observed_slot, frame, captured, CallableKind::kDerivedConstructor, {3}, profile)) ==
+      InstanceInitializationError::kDuplicate);
+  test::Check(std::ranges::count_if(observed_slot.instructions, [](const auto& site) {
+    return site.decoded.opcode == Op::kLDLEXVAR_IMM8_IMM8;
+  }) == 2);
 }
 
 void CapturedDerivedInitializerOwnership() {
