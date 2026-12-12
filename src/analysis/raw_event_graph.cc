@@ -111,7 +111,10 @@ void RawEventGraph::Connect(const ExceptionDispatch& dispatch, abc::ProfileId pr
       case abc::ControlTransfer::kThrow: break;
       case abc::ControlTransfer::kSuspend:
         if (!extension || !extension->Resume(i)) before.unknown = true;
-        else { next(); Add(commit, Exit(i)); }
+        else {
+          next();
+          if (extension->SuspensionIsExit()) Add(commit, Exit(i));
+        }
         break;
     }
   }

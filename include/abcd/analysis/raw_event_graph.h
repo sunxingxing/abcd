@@ -67,6 +67,9 @@ class RawEventExtension {
   virtual ~RawEventExtension() = default;
   virtual std::optional<RawEventExtensionEffect> Effect(std::size_t instruction) const = 0;
   virtual bool Resume(std::size_t instruction) const = 0;
+  // Frame-local replay follows the saved frame without exporting the
+  // temporary suspension result as a terminal function completion.
+  virtual bool SuspensionIsExit() const { return true; }
 };
 // Optional semantic owner for an already-normalized body. The raw graph stays
 // protocol-independent: the owner must certify its normalization and original

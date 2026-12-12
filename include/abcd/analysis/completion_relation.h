@@ -78,7 +78,12 @@ struct CompletionRelationFailure {
   std::optional<CompletionEdge> edge;
   std::optional<SsaValueId> value;
 };
-enum class CompletionReplay : std::uint8_t { kAwaits, kAllProtocols };
+enum class CompletionReplay : std::uint8_t {
+  kAwaits, kAllProtocols,
+  // Match the physical edges of an unchanged BuildCaptureFlow. A query may
+  // stop before a raw coroutine event. Crossing one still requires a proof.
+  kCapture
+};
 struct CompletionRelationBudget {
   SemanticBudget resources;
   std::size_t states = std::numeric_limits<std::size_t>::max();

@@ -29,7 +29,7 @@ CloseBoundaryGraph::CloseBoundaryGraph(const abc::MethodBody& body, abc::Profile
           {}, {}, {}, {}, {}, {}, gap};
   };
   Require(body.instructions.size() == flow.instructions.size());
-  analysis::detail::BuildCorrespondingRawEvents(raw_, profile, frame, flow, replay);
+  analysis::detail::BuildCorrespondingRawEvents(raw_, profile, frame, flow, replay, body);
   flow_raw_.resize(flow.nodes.size());
   reachable_.resize(raw_.Nodes().size());raw_flow_.resize(raw_.Nodes().size());
   for(std::uint32_t n=0;n<flow.nodes.size();++n) {

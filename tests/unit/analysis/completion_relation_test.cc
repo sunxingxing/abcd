@@ -3,6 +3,7 @@
 
 #include "abcd/analysis/completion_relation.h"
 #include "abcd/analysis/exception_value_flow.h"
+#include "../../../src/analysis/capture_flow.h"
 #include "../../../src/analysis/completion_relation_inputs.h"
 #include "../../../src/analysis/numeric_completion.h"
 #include "../../support/analysis/ssa_fixture.h"
@@ -19,8 +20,9 @@ struct Fixture {
   abc::MethodBody body;
   ExceptionFlow flow;
   ExceptionSsa ssa;
-  explicit Fixture(abc::MethodBody b) : body(std::move(b)),
-      flow(std::get<ExceptionFlow>(BuildExceptionFlow(body,kProfile,kFrame))), ssa(Build(flow)) {}
+  explicit Fixture(abc::MethodBody b, bool capture = false) : body(std::move(b)),
+      flow(std::get<ExceptionFlow>(capture ? BuildCaptureFlow(body,kProfile,kFrame,{}) :
+          BuildExceptionFlow(body,kProfile,kFrame))), ssa(Build(flow)) {}
   static ExceptionSsa Build(const ExceptionFlow& flow) {
     IdfQuota quota{kDefaultSemanticWork};
     return std::get<ExceptionSsa>(ExceptionSsa::Build(flow,kFrame,quota));
@@ -38,6 +40,91 @@ struct Fixture {
   }
   SsaValueId Read(unsigned pc, unsigned ordinal=0) const { return ssa.Reads(Node(pc,ExceptionPhase::kBefore))[ordinal].value; }
 };
+void CapturedClosePrefix() {
+  using abc::Opcode;
+  const auto op = [](Opcode code) { return static_cast<std::uint8_t>(code); };
+  struct Case { unsigned copies; bool register_callee = false; };
+  for (const auto [copies, register_callee] : {Case{0}, Case{1}, Case{200}, Case{201}, Case{402}, Case{1, true}}) {
+    const auto receiver = static_cast<std::uint8_t>(register_callee ? 4 : 0);
+    std::vector<std::uint8_t> bytes{op(Opcode::kNOP), op(Opcode::kLDA_V8), receiver};
+    const auto read = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0});
+    for (unsigned i = 0; i < copies; ++i)
+      bytes.insert(bytes.end(), {op(Opcode::kSTA_V8), 3, op(Opcode::kLDA_V8), 3});
+    if (register_callee) bytes.insert(bytes.end(), {op(Opcode::kLDA_V8), 2});
+    const auto call = static_cast<std::uint32_t>(bytes.size());
+    if (register_callee) {
+      constexpr auto range = Opcode::kDEPRECATED_CALLTHISRANGE_PREF_IMM16_V8;
+      const auto subopcode = static_cast<std::uint8_t>(static_cast<std::uint16_t>(range) >> 8);
+      bytes.insert(bytes.end(), {op(range), subopcode, 1, 0, 3});
+    } else bytes.insert(bytes.end(), {op(Opcode::kCALLTHIS0_IMM8_V8), 0, receiver});
+    const auto wait = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8), 1,
+        op(Opcode::kSUSPENDGENERATOR_V8), 1, op(Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8), 1, 0, 2,
+        op(Opcode::kRETURNUNDEFINED)});
+    const auto catch_pc = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kTHROW_PREF_NONE), 0});
+    auto body = test::Body(bytes);
+    body.tries = {abc::TryRegion{{read}, wait - read, 0, 1}};
+    body.handlers = {abc::CatchHandler{{}, {catch_pc}, 2}};
+    const Fixture f(std::move(body), true);
+    const std::array entries{CompletionEntry{f.Edge(0, 1),
+        {PendingCompletionKind::kReturn, f.Read(1), CompletionCaller{}}}};
+    const CompletionExit suspended = f.Edge(call, wait);
+    const CompletionExit rethrown = CompletionCallerExit{f.Node(catch_pc, ExceptionPhase::kBefore)};
+    const std::array cuts{suspended, rethrown};
+    const CloseOutcomeQuery query{f.Node(read, ExceptionPhase::kBefore), f.Node(call, ExceptionPhase::kBefore)};
+    const CompletionRelationBudget budget{{}, std::numeric_limits<std::size_t>::max(),
+        CompletionReplay::kCapture};
+    const auto old = AnalyzeCloseOutcomeRelation(f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, cuts);
+    Check(std::get<CompletionRelationFailure>(old).kind == CompletionRelationError::kInput);
+    const CompletionRelationInputs inputs(f.body, kProfile, kFrame, f.flow, f.ssa,
+        budget.replay, query.exceptions, {});
+    const auto result = AnalyzeCloseOutcomeRelation(f.body, kProfile, kFrame, f.flow, f.ssa, query,
+        entries, cuts, budget, &inputs);
+    const auto& relation = std::get<CloseOutcomeRelation>(result);
+    Check(relation.leaving.size() == 3);
+    for (const auto& row : relation.leaving) {
+      if (row.exit == suspended) {
+        Check(row.pending == entries[0].pending);
+        Check(row.outcome.gap == CloseOutcomeGap::kNotObserved);
+        continue;
+      }
+      Check(row.exit == rethrown && row.pending.kind == PendingCompletionKind::kThrow);
+      const auto origin = row.outcome.kind == CloseOutcomeKind::kGetterThrow ? query.read : query.call;
+      Check(row.outcome.kind == CloseOutcomeKind::kGetterThrow ||
+            row.outcome.kind == CloseOutcomeKind::kCallThrow);
+      Check(row.pending.payload == CompletionPayload{CompletionExceptionValue{origin}});
+    }
+    Check(std::holds_alternative<CompletionRelationCost>(VerifyCloseOutcomeRelation(
+        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, cuts, relation, budget, &inputs)));
+    // Removing the cut does not silently traverse a raw suspension.
+    const std::array overrun{rethrown};
+    const auto refused = AnalyzeCloseOutcomeRelation(f.body, kProfile, kFrame, f.flow, f.ssa, query,
+        entries, overrun, budget, &inputs);
+    const auto& failure = std::get<CompletionRelationFailure>(refused);
+    Check(failure.kind == CompletionRelationError::kUnknownEffect &&
+          failure.node == f.Node(wait, ExceptionPhase::kBefore));
+    if (copies == 1 && !register_callee) {
+      auto changed = f.body;
+      const auto invoke = std::ranges::find(changed.instructions, abc::CodeOffset{call},
+          &abc::BodyInstruction::offset);
+      Check(invoke != changed.instructions.end() && invoke != changed.instructions.begin());
+      auto& load = std::prev(invoke)->decoded;
+      Check(load.opcode == Opcode::kLDA_V8);
+      load.operands[0].raw_bits = 2;
+      const Fixture wrong(std::move(changed), true);
+      auto wrong_entries = entries;
+      wrong_entries[0].pending.payload = wrong.Read(1);
+      const auto counterexample = std::get<CloseOutcomeRelation>(AnalyzeCloseOutcomeRelation(
+          wrong.body, kProfile, kFrame, wrong.flow, wrong.ssa, query, wrong_entries, cuts, budget));
+      Check(std::ranges::count_if(counterexample.leaving, [&](const auto& row) {
+        return row.outcome.gap == CloseOutcomeGap::kUnprovedResult &&
+            row.outcome.event == query.call;
+      }) == 2);
+    }
+  }
+}
 CompletionRelation Run(const Fixture& f, std::span<const CompletionEntry> entries,
     std::span<const CompletionExit> exits, CompletionRelationBudget budget={}) {
   auto result=AnalyzeCompletionRelation(f.body,kProfile,kFrame,f.flow,f.ssa,entries,exits,budget);
@@ -463,5 +550,5 @@ void Scale() {
   }
 }
 }
-int main(){Correlation();RefinedCompletions();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
+int main(){CapturedClosePrefix();Correlation();RefinedCompletions();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
 
