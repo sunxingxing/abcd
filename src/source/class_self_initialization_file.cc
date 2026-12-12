@@ -253,16 +253,10 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
                 recovery.location = OperationLocation(function.Graph(), edge.owner, function.Method());
               }
               result.recovery = recovery;
-              // A retained class is available after StaticInitialize even
-              // when a different value (e.g. a method result) is exported. The
-              // creator's joint recovery must still consume every such port.
-              bool completed = false;
-              for (const auto& port : prepared.ports) {
-                step(1);
-                completed |= port.kind == ClassSelfPortKind::kCompletedClass;
-              }
+              // Even if the creator discards the class value, joint recovery
+              // must place its static initializer and preserve its effects.
               result.scope_view = scope;
-              const bool retain = (scope.public_commits || completed) && !parent.Self(call.creation);
+              const bool retain = !parent.Self(call.creation);
               if (retain) {
                 auto& self = normal ? normal->class_self : phased->ClassSelf();
                 require(call.creation.value < graph.ops.size(), Error::kOccurrence);

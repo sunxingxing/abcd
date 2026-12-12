@@ -107,6 +107,73 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
                 assert not result["log"] and result["value"]["own"]
         print(name, "published, node --check, 4 engine-output differentials", flush=True)
 
+    # Static initialization retains its effects even when the creator never
+    # reads the class value. Capture receiver identity before the field commits.
+    result_runner = r'''
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+const [file, mode, outcome] = process.argv.slice(1);
+const fail = outcome === 'throw';
+const fault = {};
+const trace = [];
+let captured;
+globalThis.capture = (read, receiver) => {
+  assert.equal(read(), receiver);
+  assert.equal(Object.hasOwn(receiver, 'count'), false);
+  trace.push('capture');
+  captured = read;
+  if (fail) throw fault;
+  return 7;
+};
+globalThis.after = () => trace.push('after');
+const load = () => import(pathToFileURL(file));
+if (mode === 'conditional') {
+  const {run} = await load();
+  run(false);
+  assert.deepEqual(trace.splice(0), ['after']);
+  if (fail) assert.throws(() => run(true), error => error === fault);
+  else run(true);
+} else if (fail) await assert.rejects(load(), error => error === fault);
+else {
+  const result = await load();
+  if (mode === 'retain') assert.equal(result.saved, captured());
+  else assert.deepEqual(Object.keys(result), []);
+}
+assert.equal(captured().name, 'C');
+assert.deepEqual(trace, fail ? ['capture'] : ['capture', 'after']);
+assert.equal(Object.hasOwn(captured(), 'count'), !fail);
+if (!fail) assert.equal(captured().count, 7);
+'''
+    expression = "class C { static count = globalThis.capture(() => C, this); }"
+    class_results = {
+        "discard": f"({expression}); globalThis.after();",
+        "conditional": f"export function run(enabled) {{ if (enabled) ({expression}); globalThis.after(); }}",
+        "retain": f"export const saved = {expression}; globalThis.after();",
+    }
+    for mode, source in class_results.items():
+        original = Path(scratch) / f"class_result_{mode}.mjs"
+        original.write_text(source)
+        js = original.with_suffix(".js")
+        js.write_text(source)
+        for api in (18, 24):
+            for level in (0, 2):
+                name = f"{js.stem}_api{api}_o{level}"
+                abc = Path(scratch) / f"{name}.abc"
+                subprocess.run([compiler, "--module", "--merge-abc", "--extension=js",
+                                f"--target-api-version={api}", f"--opt-level={level}",
+                                f"--record-name={name}", f"--output={abc}", js], check=True)
+                destination = abc.with_suffix("")
+                subprocess.run([engine, abc, destination, "--workers", "8", "--debug-artifacts"],
+                               check=True, capture_output=True)
+                manifest = json.loads((destination / "manifest.json").read_text())
+                record, = [entry for entry in manifest["records"] if entry["source_status"] in (0, 3)]
+                assert record["source_complete"], (name, record.get("source_failure"))
+                for result in (original, destination / record["source"]):
+                    for outcome in ("normal", "throw"):
+                        subprocess.run(["node", "--input-type=module", "-e", result_runner,
+                                        result, mode, outcome], check=True)
+                print(name, "verified class identity, static field order and thrown value", flush=True)
+
     # Both source forms create an accessor object inside a class-self family.
     # The seed carries no function, while the installed getter has a real edge.
     accessor_fields = {
