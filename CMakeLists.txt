@@ -4734,7 +4734,8 @@ if(BUILD_TESTING)
             $<TARGET_FILE:abc_structure>
             "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
             "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
-            $<TARGET_FILE_DIR:abc_structure>)
+            $<TARGET_FILE_DIR:abc_structure>
+            $<TARGET_FILE:loop_closure_file_test>)
           add_test(NAME conditional_computed_literal_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/conditional_computed_literal.mjs
             $<TARGET_FILE:abc_structure>
