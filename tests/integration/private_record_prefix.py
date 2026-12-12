@@ -941,6 +941,64 @@ console.log(JSON.stringify(results));
             assert actual == expected, (name, level)
 
 
+def check_private_static_home(work):
+    variants = {
+        "named": "get value() { return this.#value; } static action(x) { return this === Counter ? x + 1 : 0; }",
+        "computed": "get value() { return this.#value; } static [key](x) { return this === Counter ? x + 1 : 0; }",
+        "accessor": "get value() { return this.#value; } static get [key]() { return this === Counter ? 21 : 0; }",
+        "prototype": "static [key](x) { return this === Counter ? x + 1 : 0; } get value() { return this.#value; }",
+    }
+    runner = """import {pathToFileURL} from 'node:url';
+const trace = [];
+const stop = {};
+let fail = false;
+const key = process.argv[2] === 'named' ? 'action' : Symbol('action');
+globalThis.memberKey = () => { trace.push('key'); return key; };
+globalThis.initialize = () => {
+  trace.push('initialize');
+  if (fail) throw stop;
+  return 7;
+};
+const {Counter} = await import(pathToFileURL(process.argv[1]));
+const own = new Counter();
+const getter = Object.getOwnPropertyDescriptor(Counter.prototype, 'value').get;
+trace.push(own.value);
+try { getter.call({}); } catch (error) { trace.push(error.name); }
+const staticMember = Object.getOwnPropertyDescriptor(Counter, key);
+if (staticMember.get) trace.push(staticMember.get.call(Counter), staticMember.get.call({}));
+else trace.push(staticMember.value.call(Counter, 20), staticMember.value.call({}, 20));
+fail = true;
+try { new Counter(); } catch (error) { trace.push(error === stop); }
+console.log(JSON.stringify(trace));
+"""
+    for name, members in variants.items():
+        original = work / f"derived-static-home-{name}.mjs"
+        original.write_text(f"""class Parent {{}}
+const key = globalThis.memberKey();
+export class Counter extends Parent {{
+  #value = globalThis.initialize();
+  {members}
+}}
+""", encoding="utf-8")
+        for level in (0, 2):
+            out = original.with_name(f"{original.stem}-O{level}")
+            abc = out.with_suffix(".abc")
+            subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                            f"--opt-level={level}", f"--output={abc}", original],
+                           check=True, capture_output=True, timeout=30)
+            subprocess.run([exporter, abc, out, "--debug-artifacts", "--workers", "8"],
+                           check=True, capture_output=True, timeout=30)
+            records = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["records"]
+            record, = (row for row in records if row["source_status"] != 2)
+            assert record["source_complete"] and record["source_language"] == "arkts", record
+            recovered = out.with_suffix(".mjs")
+            recovered.write_bytes((out / record["source"]).read_bytes())
+            for source in (original, recovered):
+                trace = json.loads(subprocess.check_output(
+                    ["node", "--input-type=module", "-e", runner, source, name], timeout=20))
+                assert trace == ["key", "initialize", 7, "TypeError", 21, 0, "initialize", True], (name, level, trace)
+
+
 def check_reused_private_templates(work):
     disassembler = "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
     access = "receiver === undefined ? this.#data : receiver.#data"
@@ -1040,6 +1098,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     check_private_reference_arguments(work)
     check_captured_private_constructor(work)
     check_derived_private_constructor(work)
+    check_private_static_home(work)
     check_reused_private_templates(work)
     for name, source in sources.items():
         original = work / f"{name}.mjs"

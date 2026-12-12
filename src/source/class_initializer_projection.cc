@@ -478,7 +478,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     std::optional<OpId> last_instance;
     for (const auto& instance : instances) {
       require(!last_instance || *last_instance < instance.method); last_instance = instance.method;
-      require(instance.creation.value < graph.ops.size() && instance.prototype.value < graph.ops.size() &&
+      require(instance.creation.value < graph.ops.size() &&
           instance.method.value < graph.ops.size() && instance.store.value < graph.ops.size());
       const auto& creation = graph.ops[instance.creation.value];
       require(std::holds_alternative<ValueClassCreation>(creation.operation) && creation.result, Error::kInput);
@@ -489,11 +489,17 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
         result.owners[id.value] = instance.creation;
         if (HasOrderedEffect(op)) effects[id.value] = instance.creation;
       };
-      const auto& read = graph.ops[instance.prototype.value];
-      require(read.result.has_value());
-      const auto first = graph.values[read.result->value].first_use;
-      if (first && !graph.uses[first->value].next && graph.uses[first->value].owner == decltype(graph.uses[first->value].owner){instance.method}) {
-        if (!result.owners[instance.prototype.value]) { project(instance.prototype); result.prototypes.push_back(instance.prototype); }
+      if (const auto prototype = instance.prototype) {
+        require(prototype->value < graph.ops.size());
+        const auto& read = graph.ops[prototype->value];
+        require(read.result.has_value());
+        const auto first = graph.values[read.result->value].first_use;
+        if (first && !graph.uses[first->value].next &&
+            graph.uses[first->value].owner == decltype(graph.uses[first->value].owner){instance.method} &&
+            !result.owners[prototype->value]) {
+          project(*prototype);
+          result.prototypes.push_back(*prototype);
+        }
       }
       project(instance.method); project(instance.store);
       for (auto use = graph.values[creation.result->value].first_use; use; use = graph.uses[use->value].next) {
