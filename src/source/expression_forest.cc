@@ -166,6 +166,7 @@ class ForestBuilder {
       }
       result_emitter_.emplace(*result_index_, forest_, checked);
       Admit(checked.Bytes(), 1); Step(checked.Work());
+      ReservePostfixValues();
     }
     Require(forest_.bindings.symbols.size() <= std::numeric_limits<std::uint32_t>::max() &&
         modules_.size() <= std::numeric_limits<std::uint32_t>::max() - forest_.bindings.symbols.size(), Error::kResourceLimit);
@@ -610,7 +611,8 @@ class ForestBuilder {
             Lower({static_cast<std::uint32_t>(i)}, op, operands, origin, constants_.operations[i]);
         };
         lower();
-        StageResult(operation);
+        if (evaluation_.operations[i].kind != EvaluationKind::kPostfixUpdate) StageResult(operation);
+        StagePostfixResult(operation);
       } catch (Error error) {
         if (error != Error::kUnsupportedOperation) throw;
         if (!partial) {
@@ -690,22 +692,61 @@ class ForestBuilder {
     forest_.released_bytes = nested_scratch + StorageBytes(predicates, selected_edges,
         logical_joins, array_sizes, deferred, objects_, object_sites_, module_order_,
         selection_indices_, selection_bundles_, selection_tasks_, selection_built_,
-        result_references_);
+        result_references_, postfix_values_);
     forest_.work = budget_.work - work_;
     return std::move(forest_);
   }
 
  private:
+  void ReservePostfixValues() {
+    const auto& index = *result_index_;
+    for (std::size_t i = index.invocation.count; i < index.writes.size(); ++i) {
+      Step();
+      const auto update = *index.writes[i].producer;
+      if (evaluation_.operations[update.value].kind != EvaluationKind::kPostfixUpdate ||
+          index.producers[update.value].first != i) continue;
+      const auto source = PostfixSource(graph_, evaluation_, update);
+      Require(source && PostfixUpdateOf(graph_, evaluation_, *source) == update, Error::kOwnership);
+      if (postfix_values_.empty()) {
+        Reserve(postfix_values_, graph_.ops.size());
+        postfix_values_.resize(graph_.ops.size());
+      }
+      Require(GrowSyntax(forest_.bindings.symbols, 1, bytes_), Error::kResourceLimit);
+      postfix_values_[source->value] = SymbolId{static_cast<std::uint32_t>(forest_.bindings.symbols.size())};
+      forest_.bindings.symbols.emplace_back(PostfixValueBinding{});
+    }
+  }
+  void StagePostfixResult(analysis::OpId source) {
+    if (postfix_values_.empty() || !postfix_values_[source.value]) return;
+    const auto update = *PostfixUpdateOf(graph_, evaluation_, source);
+    Require(forest_.operations[source.value] && forest_.bindings.updates[source.value], Error::kUnavailableValue);
+    const auto previous = *postfix_values_[source.value];
+    const TreeOriginId source_origin{graph_.ops[source.value].origin.value};
+    const TreeOriginId update_origin{graph_.ops[update.value].origin.value};
+    // The native postfix action changes its scratch on success and returns
+    // the converted old value. Save that old value once, publish the new
+    // result from scratch, then return the old value to the original use.
+    const auto keep = Add(AssignmentExpr{SymbolTarget{previous}, *forest_.operations[source.value]}, source_origin);
+    const auto updated = Add(SymbolExpr{*forest_.bindings.updates[source.value]}, update_origin);
+    const auto save = SaveResult(update, updated);
+    const auto old = Add(SymbolExpr{previous}, source_origin);
+    const auto tail = Add(SequenceExpr{save, old}, source_origin);
+    forest_.operations[source.value] = Add(SequenceExpr{keep, tail}, source_origin);
+  }
   void StageResult(analysis::OpId operation) {
     if (!result_index_ || !result_index_->producers[operation.value].count) return;
     Require(forest_.operations[operation.value].has_value(), Error::kUnavailableValue);
+    forest_.operations[operation.value] = SaveResult(operation, *forest_.operations[operation.value]);
+  }
+  ExprId SaveResult(analysis::OpId operation, ExprId value) {
     Require(GrowSyntax(forest_.expressions, result_index_->producers[operation.value].count, bytes_),
         Error::kResourceLimit);
     TreeCheckBudget checked({bytes_, work_});
-    forest_.operations[operation.value] = result_emitter_->Emit(operation,
-        *forest_.operations[operation.value], TreeOriginId{graph_.ops[operation.value].origin.value},
+    const auto installed = result_emitter_->Emit(operation,
+        value, TreeOriginId{graph_.ops[operation.value].origin.value},
         result_references_[operation.value] ? ResultStageUse::kReference : ResultStageUse::kValue, checked);
     Admit(checked.Bytes(), 1); Step(checked.Work());
+    return installed;
   }
   void LogicalTree(const SelectionRegion& root) {
     const auto root_index = static_cast<std::size_t>(&root - logicals_.data());
@@ -2122,6 +2163,7 @@ class ForestBuilder {
   std::vector<ExprId>* result_assignments_ = nullptr;
   std::optional<ExceptionResultStageIndex> result_index_;
   std::optional<ResultStageExpressions> result_emitter_;
+  std::vector<std::optional<SymbolId>> postfix_values_;
   std::vector<std::uint8_t> result_references_;
   const ForOfEvaluationInput* iteration_input_;
   const ForOfEmissionView* iteration_view_;

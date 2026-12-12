@@ -1316,6 +1316,8 @@ class TreeBuilder {
         const auto* unary = std::get_if<analysis::ValueUnary>(&graph_.ops[update->producer.value].operation);
         Require(unary, Error::kBinding);
         reason = TemporaryReason::kNumericUpdate; prefix = u"update";
+      } else if (std::holds_alternative<PostfixValueBinding>(binding)) {
+        reason = TemporaryReason::kPostfixValue; prefix = u"previous";
       } else Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);
       tree_.symbols.push_back({kBodyScope, SyntheticName(prefix, i),
           BindingKind::kCompilerTemporary, tree_.hole == SymbolId{static_cast<std::uint32_t>(i)} ? DeclarationKind::kConst : DeclarationKind::kLet,

@@ -78,6 +78,9 @@ struct LiteralProjectionRetry {
     native_after_retention = false;
   }
 };
+std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
+    const analysis::ValueProgram&, EvaluationPlan, analysis::SemanticBudget,
+    const ForOfEvaluationInput*, const analysis::ExceptionRegions*);
 std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const analysis::ValueProgram& graph, std::span<const DeferredCellInitialization> declarations,
     std::span<const MemberDefinitionSite> object_definitions,
@@ -1510,8 +1513,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         return EvaluationFailure{Error::kOwnership, witness.Get()};
       }
     }
-    // A proposed postfix whose old value did not become an inline operand is
-    // unplaceable; report all of them so one rebuild can drop exactly those.
+    // A proposed postfix must deliver its old value to the original operand.
+    // Keep unplaced candidates until result saves have had a chance to prove
+    // an expression crossing different exception snapshots.
     if (postfix_marked && *postfix_marked && postfix_unplaced) {
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         step(); const analysis::OpId id{static_cast<std::uint32_t>(i)};
@@ -1521,11 +1525,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         } else if (const auto cell = CellPostfixAt(graph, plan, id);
             cell && plan.operations[cell->update.value].kind == EvaluationKind::kCellUpdate &&
             plan.operations[i].kind != EvaluationKind::kInline) postfix_unplaced->push_back(cell->update);
-      }
-      if (!postfix_unplaced->empty()) {
-        witness.At(plan, postfix_unplaced->front(), EvaluationObligation::kPlan);
-        witness.Edit().placement = plan.operations[postfix_unplaced->front().value].kind;
-        return EvaluationFailure{Error::kOwnership, witness.Get()};
       }
     }
     if (flow == EvaluationFlow::kNormal && plan.literals) {
@@ -1693,6 +1692,27 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           route.independent_prefixes.capacity()) * sizeof(analysis::OpId);
     }
     Require(plan.allocated_bytes <= budget.bytes, Error::kResourceLimit);
+    if (postfix_unplaced && !postfix_unplaced->empty()) {
+      if (flow == EvaluationFlow::kPhased && plan.exceptions && !plan.exceptions->slots.empty()) {
+        plan.work = budget.work - work;
+        const auto allowance = analysis::SemanticBudget{
+            plan.allocated_bytes + std::min(bytes, budget.bytes - plan.allocated_bytes), budget.work};
+        auto finalized = FinishResultSavedEvaluation(graph, std::move(plan), allowance, for_of, exception_regions);
+        if (const auto* error = std::get_if<EvaluationFailure>(&finalized)) return *error;
+        plan = std::get<EvaluationPlan>(std::move(finalized));
+        work = budget.work - plan.work;
+        if (plan.result_saved) {
+          // The finalizer independently verified every remaining postfix
+          // and adopted a complete schedule. Do not replay it a second time.
+          postfix_unplaced->clear();
+          measured = true;
+          return plan;
+        }
+      }
+      witness.At(plan, postfix_unplaced->front(), EvaluationObligation::kPlan);
+      witness.Edit().placement = plan.operations[postfix_unplaced->front().value].kind;
+      return EvaluationFailure{Error::kOwnership, witness.Get()};
+    }
     const auto checked = VerifyEvaluationForFlow(
         graph, plan, {budget.bytes - plan.allocated_bytes, work}, flow, for_of, exception_regions);
     if (const auto* error = std::get_if<EvaluationFailure>(&checked)) return *error;
@@ -1922,6 +1942,7 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
     const ForOfEvaluationInput* for_of, const analysis::ExceptionRegions* exception_regions) {
   if (plan.work > allowance.work) return Error::kWorkLimit;
   if (plan.allocated_bytes > allowance.bytes) return Error::kResourceLimit;
+  if (plan.result_saved) return plan;
   const auto base_bytes = plan.allocated_bytes;
   const auto pending_reference = [&](auto step) {
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {

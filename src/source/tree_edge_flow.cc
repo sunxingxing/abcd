@@ -129,6 +129,42 @@ void TreeEdgeFlow::IndexResults() {
   const auto& index = *flow_.result_stages;
   budget_.Array(flow_.result_assignments, index.writes.size());
   budget_.Array(flow_.staged_values, tree_.expressions.size());
+  const auto update_at = [&](std::size_t i) -> std::optional<analysis::OpId> {
+    budget_.Step();
+    const auto update = *index.writes[i].producer;
+    if (evaluation_.operations[update.value].kind != EvaluationKind::kPostfixUpdate ||
+        index.producers[update.value].first != i) return {};
+    return update;
+  };
+  std::size_t postfix_count = 0;
+  for (std::size_t i = index.invocation.count; i < index.writes.size(); ++i)
+    postfix_count += update_at(i).has_value();
+  budget_.Array(flow_.postfix_values, postfix_count);
+  std::size_t postfix = 0;
+  if (postfix_count) for (std::size_t i = index.invocation.count; i < index.writes.size(); ++i) {
+    const auto update = update_at(i);
+    if (!update) continue;
+    const auto source = PostfixSource(graph_, evaluation_, *update);
+    Require(source && PostfixUpdateOf(graph_, evaluation_, *source) == update &&
+        flow_.expressions[source->value] && !flow_.expressions[update->value], TreeFlowError::kPlacement);
+    const auto expression = *flow_.expressions[source->value];
+    const auto origin = TreeOriginId{graph_.ops[source->value].origin.value};
+    const auto& node = tree_.expressions[expression.value];
+    const auto* sequence = std::get_if<SequenceExpr>(&node.expression);
+    Require(sequence && node.origin == origin, TreeFlowError::kSnapshot);
+    const auto& before = tree_.expressions[sequence->left.value];
+    const auto* save = std::get_if<AssignmentExpr>(&before.expression);
+    const auto* target = save ? std::get_if<SymbolTarget>(&save->target) : nullptr;
+    const auto& after = tree_.expressions[sequence->right.value];
+    const auto* tail = std::get_if<SequenceExpr>(&after.expression);
+    Require(target && tail && before.origin == origin && after.origin == origin, TreeFlowError::kSnapshot);
+    const auto& returned = tree_.expressions[tail->right.value];
+    const auto* read = std::get_if<SymbolExpr>(&returned.expression);
+    Require(read && read->symbol == target->symbol && returned.origin == origin, TreeFlowError::kSnapshot);
+    flow_.postfix_values[postfix++] = {*source, *update, expression, sequence->left, tail->right, target->symbol};
+    flow_.expressions[source->value] = save->value;
+    flow_.expressions[update->value] = tail->left;
+  }
   for (std::size_t p = 0; p < index.producers.size(); ++p) {
     budget_.Step(); const auto range = index.producers[p]; if (!range.count) continue;
     Require(flow_.expressions[p].has_value(), TreeFlowError::kPlacement);
@@ -151,6 +187,19 @@ void TreeEdgeFlow::IndexResults() {
     for (std::size_t j = 0; j < range.count; ++j) {
       budget_.Step(); flow_.staged_values[flow_.result_assignments[range.first + j].value] = value;
     }
+  }
+  for (const auto& site : flow_.postfix_values) {
+    budget_.Step();
+    const auto old = *flow_.expressions[site.source.value];
+    const auto next = *flow_.expressions[site.update.value];
+    const auto& node = tree_.expressions[next.value];
+    const auto* read = std::get_if<SymbolExpr>(&node.expression);
+    const auto* sequence = std::get_if<SequenceExpr>(&tree_.expressions[old.value].expression);
+    const auto* action = sequence ? std::get_if<UpdateExpr>(&tree_.expressions[sequence->right.value].expression) : nullptr;
+    Require(action && read && read->symbol == action->symbol &&
+        node.origin.value == graph_.ops[site.update.value].origin.value &&
+        !flow_.staged_values[site.expression.value], TreeFlowError::kSnapshot);
+    flow_.staged_values[site.expression.value] = old;
   }
 }
 void TreeEdgeFlow::BindResults() {
