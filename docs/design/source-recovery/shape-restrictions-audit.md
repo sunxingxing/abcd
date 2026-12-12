@@ -1854,6 +1854,28 @@ array expression. A call with a sole argument use can still have an intervening
 member read. If the consumer interval cannot absorb the construction, the same
 proof ends at the final definition and preserves the later member read.
 
+## Trailing array elisions and spread cursor gaps (2026-12-13)
+
+The pinned Ark interpreter's `STOWNBYNAME` fast path invokes the internal
+array length accessor. `JSArray::LengthSetter` extends vacant indices without
+writing elements. `RuntimeStArraySpread` also retains its starting length
+when it consumes no values. The array planner resolves `length` from the
+original pool and handles both operations in the private array cursor proof.
+Every indexed commit and length extension still has its original ordered
+event. The proof checks identity, the first external observation and catch
+state before withdrawing private cursor operands.
+
+Gaps use numeric counts in the plan and tree. Their storage is proportional
+to the operations, with output charged at each emitted group of commas.
+Verification independently compares the original cursor equations with the
+number of holes before and after present elements. The same proof handles
+register copies, split blocks and independently compiled sparse literals.
+Truncation is outside this source representation, and an intermediate
+extension relative to an unbounded spread still needs an overflow proof.
+Sparse arrays cannot be flattened into argument carriers because those
+reads can observe holes through the prototype. Tests check sparse property
+descriptors, present `undefined` values and iterator or operand exceptions.
+
 When the existing delayed array plan owns the final definition, the independent
 logical replay checks the exact inline RHS owned by that definition. Earlier
 elements still require an available retained value in that plan. This preserves

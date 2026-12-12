@@ -1489,15 +1489,15 @@ class ForestBuilder {
       const TreeOriginId site{graph_.ops[step.operation.value].origin.value};
       const auto value = Use(*step.value, site);
       const auto element = step.kind == ArrayStepKind::kSpread
-          ? Add(ArrayElement{ArraySpreadElement{value}}, site)
-          : Add(ArrayElement{ArrayValueElement{value}}, site);
+          ? Add(ArrayElement{ArraySpreadElement{value}, step.elisions_before}, site)
+          : Add(ArrayElement{ArrayValueElement{value}, step.elisions_before}, site);
       forest_.operations[step.operation.value] = element; elements.push_back(element);
     }
     const ArgumentRange range{static_cast<std::uint32_t>(forest_.arguments.size()),
         static_cast<std::uint32_t>(elements.size())};
     Require(elements.size() <= forest_.arguments.capacity() - forest_.arguments.size(), Error::kResourceLimit);
     forest_.arguments.insert(forest_.arguments.end(), elements.begin(), elements.end());
-    return Add(ArrayExpr{range, array.buffered}, origin);
+    return Add(ArrayExpr{range, array.buffered, array.trailing_elisions}, origin);
   }
   ExprId Call(const analysis::ValueOp& op, const CallBinding& binding, TreeOriginId origin) {
     const bool member = std::holds_alternative<MemberCall>(binding);

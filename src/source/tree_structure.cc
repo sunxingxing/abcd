@@ -676,7 +676,8 @@ class StructureCheck {
         RequireTree(IsSourceContract(tree_.identity.contract), Error::kUnsupportedSyntax);
         RequireTree(expression.elements.first <= tree_.arguments.size() &&
             expression.elements.count <= tree_.arguments.size() - expression.elements.first &&
-            expression.buffered <= expression.elements.count, Error::kRange);
+            expression.buffered <= expression.elements.count &&
+            expression.trailing_elisions <= UINT32_MAX - expression.elements.count, Error::kRange);
       } else if constexpr (std::is_same_v<T, ArrayElement>) {
         RequireTree(array_elements_[id.value] == ArrayRole::kElement, Error::kOwnership);
       } else if constexpr (std::is_same_v<T, ObjectExpr>) {
@@ -846,6 +847,8 @@ class StructureCheck {
         const auto slot=rest->keys.first+k;RequireTree(!arguments_[slot],Error::kOwnership);arguments_[slot]=1;return tree_.arguments[slot];
       }
       if (const auto* array = std::get_if<ArrayExpr>(&syntax)) {
+        const bool carrier = array_elements_[expression->value] == ArrayRole::kArgumentCarrier;
+        RequireTree(!carrier || !array->trailing_elisions, Error::kUnsupportedSyntax);
         if (frame.next_child == array->elements.count) return {};
         const auto slot = array->elements.first + frame.next_child++;
         RequireTree(!arguments_[slot], Error::kOwnership); arguments_[slot] = 1;
@@ -854,12 +857,17 @@ class StructureCheck {
             std::holds_alternative<ArrayElement>(tree_.expressions[child.value].expression), Error::kOwnership);
         RequireTree(array_elements_[child.value] == ArrayRole::kUnowned, Error::kOwnership);
         array_elements_[child.value] = ArrayRole::kElement;
+        const auto& element = std::get<ArrayElement>(tree_.expressions[child.value].expression);
+        RequireTree(element.elisions_before <= UINT32_MAX - array->elements.count -
+            array->trailing_elisions - frame.elisions &&
+            (frame.next_child > array->buffered || !element.elisions_before), Error::kRange);
+        frame.elisions += element.elisions_before;
         // Check each owned element on the single DFS traversal, not by a
         // subtree scan for each enclosing constructor/call. Shared malformed
         // trees are rejected before a second traversal of that element.
-        if (array_elements_[expression->value] == ArrayRole::kArgumentCarrier)
-          RequireTree(!std::holds_alternative<ArrayElision>(
-              std::get<ArrayElement>(tree_.expressions[child.value].expression).element), Error::kUnsupportedSyntax);
+        if (carrier)
+          RequireTree(!element.elisions_before && !std::holds_alternative<ArrayElision>(element.element),
+              Error::kUnsupportedSyntax);
         return child;
       }
       if (const auto* element = std::get_if<ArrayElement>(&syntax)) {

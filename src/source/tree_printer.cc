@@ -260,6 +260,7 @@ struct GuardedArguments {
 struct StagedOptionalArgument { ExprId prefix, argument; };
 struct ArgumentCursor { ArgumentRange range; std::uint32_t index; };
 struct ArrayArgumentCursor { ExprId array; };
+struct ArrayCommas { std::uint64_t count; };
 struct SnapshotCursor { ArgumentRange range; std::uint32_t index; };
 struct ObjectCursor {
   PropertyRange range;
@@ -287,7 +288,7 @@ using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view,
     Statement, EndStatement, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, ArrayPatternFallback, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody, EndStaticField,
-    ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
+    ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, ArrayCommas, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
 struct OwnedAction { std::size_t owner; std::size_t depth; PrintAction action; };
 struct LocatedAnchor { BlockBoundary boundary; AnchorId id; };
 struct OwnerTree { FunctionOwnerId owner; std::size_t member; };
@@ -1939,12 +1940,15 @@ class TreePrinter {
   void Expression(EmptyArrayExpr) { Append("[]"); }
   void Expression(ArrayExpr node) {
     Append("["); Push(std::string_view("]"));
-    if (node.elements.count && std::holds_alternative<ArrayElision>(
-        std::get<ArrayElement>(Tree().expressions[Tree().arguments[node.elements.first + node.elements.count - 1].value].expression).element))
-      Push(std::string_view(","));
+    auto commas = std::uint64_t{node.trailing_elisions};
+    if (node.elements.count && (commas || std::holds_alternative<ArrayElision>(
+        std::get<ArrayElement>(Tree().expressions[Tree().arguments[node.elements.first + node.elements.count - 1].value].expression).element)))
+      ++commas;
+    if (commas) Push(ArrayCommas{commas});
     Push(ArgumentCursor{node.elements, 0});
   }
   void Expression(const ArrayElement& node) {
+    if (node.elisions_before) { Run(ArrayCommas{node.elisions_before}); Append(" "); }
     if (const auto* value = std::get_if<ArrayValueElement>(&node.element)) Push(ExpressionOperand{value->value, {ExpressionGrammar::kAssignmentValue}});
     else if (const auto* spread = std::get_if<ArraySpreadElement>(&node.element)) {
       Append("..."); Push(ExpressionOperand{spread->iterable, {ExpressionGrammar::kAssignmentValue}});
@@ -2558,13 +2562,7 @@ class TreePrinter {
     const PropertyId id{cursor.range.first + cursor.index};
     const auto& property = Tree().properties[id.value];
     if (property.elisions_before) {
-      constexpr std::string_view commas = ",,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,";
-      std::size_t remaining = property.elisions_before;
-      while (remaining) {
-        const auto count = std::min(remaining, commas.size());
-        Append(commas.substr(0, count));
-        remaining -= count;
-      }
+      Run(ArrayCommas{property.elisions_before});
       Append(" ");
     }
     Result().properties[id.value].begin = written_;
@@ -2681,6 +2679,14 @@ class TreePrinter {
     Push(ArgumentCursor{cursor.range, cursor.index + 1});
     Push(ExpressionOperand{Tree().arguments[cursor.range.first + cursor.index], {ExpressionGrammar::kAssignmentValue}});
   }
+  void Run(ArrayCommas action) {
+    constexpr std::string_view commas = ",,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,";
+    while (action.count) {
+      const auto count = std::min<std::uint64_t>(action.count, commas.size());
+      Append(commas.substr(0, count));
+      action.count -= count;
+    }
+  }
   void Run(ArrayArgumentCursor cursor) {
     // A checked private array is an argument carrier, never a spread iterable.
     // Keep its origin span and each property's span while omitting only the
@@ -2690,6 +2696,7 @@ class TreePrinter {
     const auto& syntax = Tree().expressions[cursor.array.value].expression;
     if (std::holds_alternative<EmptyArrayExpr>(syntax)) return;
     if (const auto* elements = std::get_if<ArrayExpr>(&syntax)) {
+      if (elements->trailing_elisions) throw Error::kUnsupportedContext;
       Push(ArgumentCursor{elements->elements, 0}); return;
     }
     const auto* array = std::get_if<ObjectExpr>(&syntax);

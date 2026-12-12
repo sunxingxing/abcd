@@ -89,6 +89,7 @@ bool IsArrayCursorInput(const analysis::ValueProgram& graph,
   const auto& operation = graph.ops[owner->value].operation;
   return (use.role == OperandRole::kIndex && std::holds_alternative<ValueArraySpread>(operation)) ||
          (use.role == OperandRole::kKey && std::holds_alternative<ValueComputedOwnWrite>(operation)) ||
+         (use.role == OperandRole::kStoredValue && std::holds_alternative<ValueOwnWrite>(operation)) ||
          (use.role == OperandRole::kInput && std::holds_alternative<ValueUnary>(operation));
 }
 namespace {

@@ -22,18 +22,21 @@ struct ArrayCursor {
   std::uint64_t offset = 0;
   bool operator==(const ArrayCursor&) const = default;
 };
-enum class ArrayStepKind : std::uint8_t { kElement, kSpread, kLength, kAdvance };
+enum class ArrayStepKind : std::uint8_t { kElement, kSpread, kLength, kAdvance, kExtend };
 struct ArrayInitializationStep {
   analysis::OpId operation;
   ArrayStepKind kind;
   ArrayCursor before, after;
   std::optional<analysis::UseId> value;
+  std::uint32_t elisions_before = 0;
   bool operator==(const ArrayInitializationStep&) const = default;
 };
 // Shared constant-index own-definition equation. Callers separately prove the
 // allocation identity, private activation, operand order and catch state.
+enum class ArrayIndexPlacement : std::uint8_t { kConsecutive, kElisions };
 [[nodiscard]] std::variant<ArrayInitializationStep, ArrayInitializationError>
-IndexedArrayElement(const analysis::ValueProgram&, analysis::OpId, ArrayCursor);
+IndexedArrayElement(const analysis::ValueProgram&, analysis::OpId, ArrayCursor,
+    ArrayIndexPlacement = ArrayIndexPlacement::kConsecutive);
 // Original value occurrence of a construction event. Array ownership and
 // cursor correspondence must be established before using it as a syntax edge.
 [[nodiscard]] std::optional<analysis::UseId> ArrayInitializationOperand(
@@ -50,13 +53,19 @@ struct ArrayInitialization {
   bool composed = false;
   std::uint32_t selected_inputs = 0;
   std::uint32_t first_selection = 0;
+  std::uint32_t trailing_elisions = 0;
   bool operator==(const ArrayInitialization&) const = default;
 };
+enum class ArrayLengthAccess : std::uint8_t { kNone, kRead, kWrite };
 struct ArrayInitializationMetadata {
   std::vector<std::optional<std::uint32_t>> buffers;
-  std::vector<std::uint8_t> length_reads;
+  std::vector<ArrayLengthAccess> lengths;
   bool operator==(const ArrayInitializationMetadata&) const = default;
 };
+// Classify only original length accesses. The caller must separately prove
+// the receiver identity and the array's private construction interval.
+[[nodiscard]] ArrayLengthAccess ArrayLengthOperation(const analysis::ValueOp&,
+    const ExpressionConstant&, std::span<const std::u16string> names);
 // Dense constant-prefix length of each buffered array literal (OpId-indexed),
 // decoded from the regional pool exactly as array initialization does.
 [[nodiscard]] std::variant<std::vector<std::optional<std::uint32_t>>, ArrayInitializationError>

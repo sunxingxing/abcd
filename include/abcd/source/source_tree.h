@@ -311,8 +311,15 @@ struct EmptyArrayExpr {};
 struct ArrayValueElement { ExprId value; };
 struct ArraySpreadElement { ExprId iterable; };
 struct ArrayElision {};
-struct ArrayElement { std::variant<ArrayValueElement, ArraySpreadElement, ArrayElision> element; };
-struct ArrayExpr { ArgumentRange elements; std::uint32_t buffered = 0; };
+struct ArrayElement {
+  std::variant<ArrayValueElement, ArraySpreadElement, ArrayElision> element;
+  std::uint32_t elisions_before = 0;
+};
+struct ArrayExpr {
+  ArgumentRange elements;
+  std::uint32_t buffered = 0;
+  std::uint32_t trailing_elisions = 0;
+};
 struct EmptyObjectExpr {};
 struct PropertyRange { std::uint32_t first; std::uint32_t count; };
 enum class AggregateKind : std::uint8_t { kObject, kArray };
