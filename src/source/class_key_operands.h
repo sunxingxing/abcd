@@ -20,8 +20,7 @@ constexpr bool CanEmitClassKeyTiming(ClassKeyTiming timing, FamilySourceDestinat
 // expression scheduler still proves the entire preceding effect interval.
 class ClassKeyOperands {
  public:
-  ClassKeyOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&,
-                   ClassKeyDiagnostics = ClassKeyDiagnostics::kOmit);
+  ClassKeyOperands(const analysis::ValueProgram&, const EvaluationPlan&, ClassKeyDiagnostics = ClassKeyDiagnostics::kOmit);
   std::span<const ClassKeyEvaluation> ForClass(analysis::OpId id) const {
     if (ranges_.empty()) return {};
     const auto range = ranges_[id.value];
@@ -37,7 +36,7 @@ class ClassKeyOperands {
     return !placements_.empty() && placements_[id.value].ark_timing ?
         ClassKeyTiming::kArk : ClassKeyTiming::kPortable;
   }
-  const ClassKeyPlacement* Refusal(analysis::OpId, FamilySourceDestination, std::uint64_t work) const;
+  const ClassKeyPlacement* Refusal(analysis::OpId, FamilySourceDestination) const;
  private:
   struct Range { std::size_t first = 0, count = 0; };
   std::span<const ClassKeyEvaluation> keys_;

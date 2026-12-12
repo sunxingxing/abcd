@@ -49,25 +49,6 @@ std::optional<Copy> RegisterCopy(const abc::BodyInstruction& site, std::uint32_t
   return RegisterCopy(std::get_if<ScalarAssignment>(&lifted), registers);
 }
 
-class Storage {
- public:
-  explicit Storage(std::size_t bytes) : bytes_(bytes) {}
-  bool Admit(std::size_t count, std::size_t width) {
-    if (count > bytes_ / width) return false;
-    bytes_ -= count * width;
-    return true;
-  }
-  template <class T> bool Reserve(std::vector<T>& out, std::size_t count) {
-    if (!Admit(count, sizeof(T))) return false;
-    out.reserve(count);
-    return Admit(out.capacity() - count, sizeof(T));
-  }
-  std::size_t Remaining() const { return bytes_; }
-
- private:
-  std::size_t bytes_;
-};
-
 struct Transfer {
   Slot write = kUntracked;
   Slot copy = kUntracked;
@@ -92,13 +73,11 @@ struct MeetSlot {
 class RegisterCopies {
  public:
   RegisterCopies(std::uint32_t slots, const NormalFlow& flow, std::span<const Transfer> transfers,
-                 Slot accumulator, Storage& storage)
+                 Slot accumulator)
       : slots_(slots), flow_(flow), transfers_(transfers), accumulator_(accumulator) {
     const auto blocks = flow.blocks.size();
-    if (slots == 0 || blocks > storage.Remaining() / sizeof(Slot) / slots ||
-        !storage.Reserve(entries_, blocks * slots) || !storage.Reserve(row_, slots) ||
-        !storage.Reserve(meet_, slots) || !storage.Reserve(states_, blocks) ||
-        !storage.Reserve(pending_, blocks)) return;
+    if (slots == 0 || blocks > entries_.max_size() / slots) return;
+    pending_.reserve(blocks);
     entries_.resize(blocks * slots);
     row_.resize(slots); meet_.resize(slots); states_.resize(blocks);
     ready_ = true;
@@ -114,7 +93,6 @@ class RegisterCopies {
       UseEntry(id);
       const auto& block = flow_.blocks[id.value];
       for (auto i = block.first_instruction; i < block.first_instruction + block.instruction_count; ++i) {
-        MethodTiming::Poll();
         const auto& transfer = transfers_[i];
         if (transfer.handler) {
           // An unknown effect cannot establish an equality on the throwing edge.
@@ -135,7 +113,6 @@ class RegisterCopies {
       UseEntry(BlockId{b});
       const auto& block = flow_.blocks[b];
       for (auto i = block.first_instruction; i < block.first_instruction + block.instruction_count; ++i) {
-        MethodTiming::Poll();
         const auto& transfer = transfers_[i];
         if (selected[i] && transfer.copy != kUntracked)
           redundant[i] = row_[transfer.write] == row_[transfer.copy];
@@ -199,7 +176,6 @@ class AsyncStateEffects final : public RawEventExtension, public RawEventSemanti
       : body_(body), profile_(profile), frame_(frame) {}
 
   InstructionLift Lift(const abc::BodyInstruction& site) override {
-    MethodTiming::Poll();
     return LiftSemanticInstruction(site, profile_, frame_.registers, &frame_);
   }
   bool Complete() const override { return true; }
@@ -253,8 +229,8 @@ constexpr InstructionId Commit(std::size_t i) {
 
 std::optional<RegisterSsa> AsyncStateSsa(const abc::MethodBody& body, abc::ProfileId profile,
                                          const abc::FrameLayout& frame,
-                                         std::span<std::uint8_t> unreachable, std::size_t bytes) {
-  RawEventArena arena({bytes});
+                                         std::span<std::uint8_t> unreachable) {
+  RawEventArena arena;
   RawEventGraph graph(body, arena);
   const auto dispatch = graph.Select(profile);
   graph.Allocate();
@@ -269,7 +245,6 @@ std::optional<RegisterSsa> AsyncStateSsa(const abc::MethodBody& body, abc::Profi
     reached[0] = 1;
     pending.push_back(0);
     while (!pending.empty()) {
-      MethodTiming::Poll();
       const auto at = pending.back();
       pending.pop_back();
       const auto& node = nodes[at];
@@ -282,15 +257,12 @@ std::optional<RegisterSsa> AsyncStateSsa(const abc::MethodBody& body, abc::Profi
       }
     }
     for (std::size_t i = 0; i < unreachable.size(); ++i) {
-      MethodTiming::Poll();
       unreachable[i] = !reached[Before(i).value];
     }
   }
   // The raw graph already owns every phase effect and successor ordinal.
   // Its catch and resume entries keep their different accumulator effects.
-  IdfQuota work{arena.RemainingWork()};
-  auto built = RegisterSsa::BuildRawEvents(graph, frame.registers, work, {arena.Available()});
-  MethodTiming::Checkpoint();
+  auto built = RegisterSsa::BuildRawEvents(graph, frame.registers);
   if (auto* ssa = std::get_if<RegisterSsa>(&built)) return std::move(*ssa);
   const auto exhausted = std::visit([](const auto& error) {
     using T = std::decay_t<decltype(error)>;
@@ -330,7 +302,6 @@ std::pmr::vector<Fact> CopyOrigins(const abc::MethodBody& body, std::uint32_t re
     edges.push_back({output, next});
   };
   for (const auto& input : ssa.AllInputs()) {
-    MethodTiming::Poll();
     if constexpr (std::is_same_v<SelectPhi, std::nullptr_t>) {
       link(input.value, input.phi.value);
     } else {
@@ -341,7 +312,6 @@ std::pmr::vector<Fact> CopyOrigins(const abc::MethodBody& body, std::uint32_t re
     }
   }
   for (std::uint32_t v = 0; v < values.size(); ++v) {
-    MethodTiming::Poll();
     const auto& value = values[v];
     if (const auto root = seed(SsaValueId{v})) {
       origins[v] = join(*root, origins[v]);
@@ -364,11 +334,9 @@ std::pmr::vector<Fact> CopyOrigins(const abc::MethodBody& body, std::uint32_t re
     pending.push_back(v);
   }
   while (!pending.empty()) {
-    MethodTiming::Poll();
     const auto v = pending.back();
     pending.pop_back();
     for (auto e = heads[v]; e != kNoEdge; e = edges[e].next) {
-      MethodTiming::Poll();
       const auto to = edges[e].to;
       const auto merged = join(origins[v], origins[to]);
       if (merged == origins[to]) continue;
@@ -397,14 +365,13 @@ TransportOrigin JoinTransport(TransportOrigin input, TransportOrigin current) {
 namespace {
 template<class CopyAt, class TransferAt>
 std::vector<std::uint8_t> RedundantCopies(const NormalFlow& flow, std::uint32_t registers,
-    std::span<const std::uint8_t> selected, Storage& storage, CopyAt copy_at,
+    std::span<const std::uint8_t> selected, CopyAt copy_at,
     TransferAt transfer_at, std::span<const std::uint8_t> preserved = {}) {
   const auto size = selected.size();
-  if (size >= UINT32_MAX || size > storage.Remaining() / (2 * sizeof(Slot))) return {};
+  if (size >= UINT32_MAX || size > std::vector<Slot>{}.max_size() / 2) return {};
   std::vector<Slot> slots;
-  if (!storage.Reserve(slots, 2 * size)) return {};
+  slots.reserve(2 * size);
   for (std::size_t i = 0; i < size; ++i) {
-    MethodTiming::Poll();
     if (const auto copy = copy_at(i)) {
       slots.push_back(copy->destination);
       slots.push_back(copy->source);
@@ -419,9 +386,9 @@ std::vector<std::uint8_t> RedundantCopies(const NormalFlow& flow, std::uint32_t 
   };
   std::vector<Transfer> transfers;
   std::vector<std::uint8_t> redundant;
-  if (!storage.Reserve(transfers, size) || !storage.Reserve(redundant, size)) return {};
+  transfers.reserve(size);
+  redundant.reserve(size);
   for (std::size_t i = 0; i < size; ++i) {
-    MethodTiming::Poll();
     Transfer transfer;
     transfer.may_be_omitted = !preserved.empty() && !preserved[i];
     if (const auto copy = copy_at(i)) {
@@ -440,7 +407,7 @@ std::vector<std::uint8_t> RedundantCopies(const NormalFlow& flow, std::uint32_t 
     transfers.push_back(transfer);
   }
   redundant.resize(size);
-  RegisterCopies copies(static_cast<std::uint32_t>(slots.size()), flow, transfers, dense(registers), storage);
+  RegisterCopies copies(static_cast<std::uint32_t>(slots.size()), flow, transfers, dense(registers));
   if (!copies.Prove(selected, redundant)) return {};
   return redundant;
 }
@@ -448,11 +415,10 @@ template <class Ssa, class ReadBefore, class PhaseSite, class Unreachable, class
 std::optional<AsyncStateCopies> StateCopyFacts(const abc::MethodBody& body,
     const abc::FrameLayout& frame, std::size_t enter, abc::RegisterId state,
     const Ssa& ssa, std::optional<SsaValueId> seed, std::optional<SsaValueId> store,
-    ReadBefore read_before, PhaseSite phase_site, Unreachable unreachable, RegistersAt registers_at,
-    std::size_t bytes) {
+    ReadBefore read_before, PhaseSite phase_site, Unreachable unreachable, RegistersAt registers_at) {
   if (!seed || !store) return {};
   const auto size = body.instructions.size();
-  RawEventArena arena({bytes});
+  RawEventArena arena;
   const auto origins = CopyOrigins(body, frame.registers, ssa, Origin::kOrdinary,
       [&](SsaValueId value) -> std::optional<Origin> {
         if (value == *seed) return Origin::kAsync;
@@ -461,10 +427,8 @@ std::optional<AsyncStateCopies> StateCopyFacts(const abc::MethodBody& body,
   if (origins[store->value] != Origin::kAsync) return {};
 
   AsyncStateCopies result;
-  if (size > arena.Available() / 2) throw std::bad_alloc{};
   result.removed.resize(size);
   result.operands.resize(size);
-  arena.Retain(result.removed.capacity() + result.operands.capacity());
 
   // A pivot must be a local reserved for the async state throughout the
   // method. A physical register may carry ordinary values at other sites;
@@ -473,7 +437,6 @@ std::optional<AsyncStateCopies> StateCopyFacts(const abc::MethodBody& body,
   std::pmr::map<abc::RegisterId, Candidate> candidates(arena.Resource());
   const auto values = ssa.Values();
   for (std::size_t v = 0; v < values.size(); ++v) {
-    MethodTiming::Poll();
     const auto& value = values[v];
     const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
     const auto* definition = std::get_if<InstructionValue>(&value.origin);
@@ -500,7 +463,6 @@ std::optional<AsyncStateCopies> StateCopyFacts(const abc::MethodBody& body,
     }
   };
   for (const auto& read : ssa.AllReads()) {
-    MethodTiming::Poll();
     const auto at = phase_site(read.instruction, ExceptionPhase::kBefore);
     if (!at) return {};
     const auto i = *at;
@@ -537,13 +499,11 @@ std::optional<AsyncStateCopies> StateCopyFacts(const abc::MethodBody& body,
   // resume/mode reads. A state load used solely to feed removed stores has
   // no remaining consumers; phi edges preserve demand on each origin.
   while (!pending.empty()) {
-    MethodTiming::Poll();
     const auto id = pending.back();
     pending.pop_back();
     for (const auto& input : ssa.Inputs(id)) demand(input.value);
   }
   for (std::size_t v = 0; v < values.size(); ++v) {
-    MethodTiming::Poll();
     if (v == seed->value || demanded[v] || origins[v] != Origin::kAsync ||
         !std::holds_alternative<Accumulator>(values[v].slot)) continue;
     const auto* definition = std::get_if<InstructionValue>(&values[v].origin);
@@ -567,7 +527,6 @@ std::optional<AsyncStateCopies> StateCopyFacts(const abc::MethodBody& body,
   // Reuse the original Before/Commit/Catch/Resume reachability for this
   // decision. Normal entries, selected throws and resumes all count.
   for (std::size_t i = 0; i < size; ++i) {
-    MethodTiming::Poll();
     if (!unreachable(i)) continue;
     const auto copy = RegisterCopy(body.instructions[i], frame.registers);
     if (copy && (copy->source == result.state.value || copy->destination == result.state.value))
@@ -585,16 +544,14 @@ bool Exhausted(const RawEventFailure& failure) {
 
 std::vector<std::uint8_t> ProveRedundantRegisterCopies(
     const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t registers,
-    std::span<const std::uint8_t> selected, std::size_t bytes) {
-  if (body.instructions.size() != selected.size() || selected.size() >= UINT32_MAX ||
-      selected.size() > bytes / (2 * sizeof(Slot))) return {};
-  Storage storage(bytes);
-  const auto normal = BuildNormalFlow(body, {storage.Remaining()});
+    std::span<const std::uint8_t> selected) {
+  if (body.instructions.size() != selected.size() || selected.size() >= UINT32_MAX) return {};
+  const auto normal = BuildNormalFlow(body);
   const auto* flow = std::get_if<NormalFlow>(&normal);
-  if (!flow || !storage.Admit(flow->blocks.capacity(), sizeof(FlowBlock))) return {};
-  const auto dispatched = BuildExceptionDispatch(body, profile, {storage.Remaining()});
+  if (!flow) return {};
+  const auto dispatched = BuildExceptionDispatch(body, profile);
   const auto* dispatch = std::get_if<ExceptionDispatch>(&dispatched);
-  if (!dispatch || !storage.Admit(dispatch->spans.capacity(), sizeof(DispatchSpan))) return {};
+  if (!dispatch) return {};
   const auto copy_at = [&](std::size_t i) { return RegisterCopy(body.instructions[i], registers); };
   const auto transfer_at = [&](std::size_t i) {
     const auto& site = body.instructions[i];
@@ -609,18 +566,17 @@ std::vector<std::uint8_t> ProveRedundantRegisterCopies(
     }
     return std::pair{effect ? std::optional{*effect} : std::nullopt, target};
   };
-  return RedundantCopies(*flow, registers, selected, storage, copy_at, transfer_at);
+  return RedundantCopies(*flow, registers, selected, copy_at, transfer_at);
 }
 
 std::vector<std::uint8_t> ProveRedundantRegisterCopies(
     const NormalFlow& normal, const ExceptionFlow& flow, std::uint32_t registers,
-    std::span<const std::uint8_t> selected, std::size_t bytes,
+    std::span<const std::uint8_t> selected,
     std::span<const std::uint8_t> preserved) {
   if (flow.instructions.size() != selected.size() || selected.size() > flow.nodes.size() / 2 ||
       (!preserved.empty() && preserved.size() != selected.size()) ||
       normal.blocks.empty() || std::size_t(normal.blocks.back().first_instruction) +
           normal.blocks.back().instruction_count != selected.size()) return {};
-  Storage storage(bytes);
   const auto copy_at = [&](std::size_t i) {
     return RegisterCopy(std::get_if<ScalarAssignment>(&flow.instructions[i].operation), registers);
   };
@@ -631,24 +587,22 @@ std::vector<std::uint8_t> ProveRedundantRegisterCopies(
     return std::pair{std::optional{flow.instructions[i].effects.normal_registers},
                      edge ? edge->target : std::nullopt};
   };
-  return RedundantCopies(normal, registers, selected, storage, copy_at, transfer_at, preserved);
+  return RedundantCopies(normal, registers, selected, copy_at, transfer_at, preserved);
 }
 
 std::optional<AsyncStateCopies> ProveAsyncStateCopies(
     const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame,
-    std::size_t enter, abc::RegisterId state, std::size_t bytes) {
+    std::size_t enter, abc::RegisterId state) {
   if (!abc::HasPinnedRuntimeSemantics(profile) ||
       enter >= body.instructions.size() || body.instructions.size() - enter <= 1)
     return {};
   try {
     const auto size = body.instructions.size();
-    Storage storage(bytes);
     std::vector<std::uint8_t> unreachable;
-    if (!storage.Reserve(unreachable, size)) throw std::bad_alloc{};
+    unreachable.reserve(size);
     unreachable.resize(size);
-    const auto ssa = AsyncStateSsa(body, profile, frame, unreachable, storage.Remaining());
+    const auto ssa = AsyncStateSsa(body, profile, frame, unreachable);
     if (!ssa) return {};
-    if (!storage.Admit(ssa->AllocatedBytes(), 1)) throw std::bad_alloc{};
     const auto registers_at = [&](std::size_t i) -> std::optional<RegisterEffect> {
       const auto lifted = LiftRegisterEffect(body.instructions[i].decoded, frame.registers);
       const auto* effect = std::get_if<RegisterEffect>(&lifted);
@@ -664,7 +618,7 @@ std::optional<AsyncStateCopies> ProveAsyncStateCopies(
         ssa->Write(Commit(enter)), ssa->Write(Commit(enter + 1)),
         [&](std::size_t i) { return ssa->Reads(Before(i)); }, phase_site,
         [&](std::size_t i) { return unreachable[i] != 0; },
-        registers_at, storage.Remaining());
+        registers_at);
     if (proof) proof->unreachable = std::move(unreachable);
     return proof;
   } catch (const RawEventFailure& error) {
@@ -675,8 +629,7 @@ std::optional<AsyncStateCopies> ProveAsyncStateCopies(
 
 std::optional<AsyncStateCopies> ProveAsyncStateCopies(
     const abc::MethodBody& body, const abc::FrameLayout& frame, std::size_t enter,
-    abc::RegisterId state, const ExceptionFlow& flow, const ExceptionSsa& ssa,
-    std::size_t bytes) {
+    abc::RegisterId state, const ExceptionFlow& flow, const ExceptionSsa& ssa) {
   if (enter >= body.instructions.size() || body.instructions.size() - enter <= 1 ||
       flow.instructions.size() != body.instructions.size()) return {};
   const auto read = [&](std::size_t i) { return ssa.Reads({static_cast<std::uint32_t>(2 * i)}); };
@@ -694,7 +647,7 @@ std::optional<AsyncStateCopies> ProveAsyncStateCopies(
     // A real register copy always has a read and a commit in reachable SSA.
     // Only such copies consult this test, so no second reachability walk is needed.
     return StateCopyFacts(body, frame, enter, state, ssa, write(enter), write(enter + 1), read, phase_site,
-        [&](std::size_t i) { return read(i).empty() && !write(i); }, registers_at, bytes);
+        [&](std::size_t i) { return read(i).empty() && !write(i); }, registers_at);
   } catch (const RawEventFailure& error) {
     if (Exhausted(error)) throw std::bad_alloc{};
     return {};
@@ -704,7 +657,7 @@ std::optional<AsyncStateCopies> ProveAsyncStateCopies(
 std::variant<std::vector<std::uint8_t>, RegisterTransportFailure>
 ProveRegisterValueTransport(const abc::MethodBody& body, const abc::FrameLayout& frame,
     const ExceptionFlow& flow, const ExceptionSsa& ssa,
-    std::span<const RegisterValueTransport> routes, std::size_t bytes) {
+    std::span<const RegisterValueTransport> routes) {
   const auto read = [&](std::size_t i) { return ssa.Reads({static_cast<std::uint32_t>(2 * i)}); };
   const auto write = [&](std::size_t i) { return ssa.Write({static_cast<std::uint32_t>(2 * i + 1)}); };
   const auto phase_site = [&](InstructionId site, ExceptionPhase phase) -> std::optional<std::size_t> {
@@ -713,11 +666,10 @@ ProveRegisterValueTransport(const abc::MethodBody& body, const abc::FrameLayout&
     if (node.phase != phase || node.instruction.value >= flow.instructions.size()) return {};
     return node.instruction.value;
   };
-  RawEventArena arena({bytes});
+  RawEventArena arena;
   std::pmr::vector<SsaValueId> seeds(arena.Resource());
   seeds.reserve(routes.size());
   for (const auto& route : routes) {
-    MethodTiming::Poll();
     const auto root = write(route.definition);
     if (!root) return RegisterTransportFailure{body.instructions[route.definition].offset};
     seeds.push_back(*root);
@@ -732,11 +684,8 @@ ProveRegisterValueTransport(const abc::MethodBody& body, const abc::FrameLayout&
         ++next_seed;
         return TransportOrigin{kSeed, value};
       }, JoinTransport, read, phase_site, arena);
-  if (body.instructions.size() > arena.Available()) throw std::bad_alloc{};
   std::vector<std::uint8_t> copies(body.instructions.size());
-  arena.Retain(copies.capacity());
   for (const auto& route : routes) {
-    MethodTiming::Poll();
     const TransportOrigin pending{kSeed, *write(route.definition)};
     const auto uses = read(route.consumer);
     if (!uses.empty()) {
@@ -751,7 +700,6 @@ ProveRegisterValueTransport(const abc::MethodBody& body, const abc::FrameLayout&
     // The only instruction definitions that inherit a seed are normal
     // scalar copies. Phis merge all original edges, including catches.
     for (auto i = route.first; i < route.end; ++i) {
-      MethodTiming::Poll();
       if (const auto value = write(i); value && origins[value->value] == pending)
         copies[i] = 1;
     }
@@ -761,7 +709,7 @@ ProveRegisterValueTransport(const abc::MethodBody& body, const abc::FrameLayout&
 
 std::vector<std::optional<abc::CodeOffset>> ProveIteratorAcquisitions(
     const abc::MethodBody& body, const abc::FrameLayout& frame, const ExceptionFlow& flow,
-    const ExceptionSsa& ssa, std::span<const RegisterTransportRead> reads, std::size_t bytes) {
+    const ExceptionSsa& ssa, std::span<const RegisterTransportRead> reads) {
   const auto phase_site = [&](InstructionId site, ExceptionPhase phase) -> std::optional<std::size_t> {
     if (site.value >= flow.nodes.size()) return {};
     const auto& node = flow.nodes[site.value];
@@ -772,7 +720,7 @@ std::vector<std::optional<abc::CodeOffset>> ProveIteratorAcquisitions(
     constexpr std::size_t phases_per_instruction = 2;
     return ssa.Reads({static_cast<std::uint32_t>(phases_per_instruction * i)});
   };
-  RawEventArena arena({bytes});
+  RawEventArena arena;
   using enum TransportOrigin::Kind;
   const auto values = ssa.Values();
   const auto origins = CopyOrigins(body, frame.registers, ssa, TransportOrigin{kOther},
@@ -783,10 +731,8 @@ std::vector<std::optional<abc::CodeOffset>> ProveIteratorAcquisitions(
           return TransportOrigin{kSeed, id};
         return {};
       }, JoinTransport, read, phase_site, arena);
-  if (reads.size() > arena.Available() / sizeof(std::optional<abc::CodeOffset>)) throw std::bad_alloc{};
   std::vector<std::optional<abc::CodeOffset>> result(reads.size());
   for (std::size_t i = 0; i < reads.size(); ++i) {
-    MethodTiming::Poll();
     const auto uses = ssa.Reads(reads[i].before);
     const auto use = std::ranges::find_if(uses, [&](const auto& item) {
       return FrameSlot(values[item.value.value].slot, frame.registers) == FrameSlot(reads[i].slot, frame.registers);
@@ -800,7 +746,7 @@ std::vector<std::optional<abc::CodeOffset>> ProveIteratorAcquisitions(
 }
 
 std::vector<GeneratorOrigin> ProveGeneratorOrigins(const abc::MethodBody& body, const abc::FrameLayout& frame,
-    const ExceptionFlow& flow, const ExceptionSsa& ssa, std::size_t creation, std::size_t bytes) {
+    const ExceptionFlow& flow, const ExceptionSsa& ssa, std::size_t creation) {
   const auto phase_site = [&](InstructionId site, ExceptionPhase phase) -> std::optional<std::size_t> {
     if (site.value >= flow.nodes.size()) return {};
     const auto& node = flow.nodes[site.value];
@@ -809,7 +755,7 @@ std::vector<GeneratorOrigin> ProveGeneratorOrigins(const abc::MethodBody& body, 
   };
   constexpr std::size_t kPhases = 2; // Original CaptureFlow Before/Commit pair.
   const auto read = [&](std::size_t i) { return ssa.Reads({static_cast<std::uint32_t>(kPhases * i)}); };
-  RawEventArena arena({bytes});
+  RawEventArena arena;
   using enum GeneratorOriginKind;
   const auto values = ssa.Values();
   const auto origins = CopyOrigins(body, frame.registers, ssa, GeneratorOrigin{kUnknown},
@@ -833,7 +779,6 @@ std::vector<GeneratorOrigin> ProveGeneratorOrigins(const abc::MethodBody& body, 
         if (incoming.kind == kUnseen || incoming == known) return known;
         return GeneratorOrigin{kUnknown};
       }, read, phase_site, arena);
-  if (origins.size() > arena.Available() / sizeof(GeneratorOrigin)) throw std::bad_alloc{};
   return {origins.begin(), origins.end()};
 }
 
@@ -841,11 +786,9 @@ std::vector<std::optional<SsaValueId>> ProveRegisterValueTransport(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     const ExceptionFlow& flow, const ExceptionSsa& ssa, CompletionEdge entry,
     std::span<const ScalarSlot> carriers, std::size_t first, std::size_t end,
-    std::span<const RegisterTransportRead> queries, std::size_t bytes) {
-  RawEventArena arena({bytes});
-  if (queries.size() > arena.Available() / sizeof(std::optional<SsaValueId>)) throw std::bad_alloc{};
+    std::span<const RegisterTransportRead> queries) {
+  RawEventArena arena;
   std::vector<std::optional<SsaValueId>> result(queries.size());
-  arena.Retain(result.capacity() * sizeof(result.front()));
   if (first >= end || end > body.instructions.size() || entry.source.value >= flow.nodes.size())
     return result;
   const auto& source = flow.nodes[entry.source.value];
@@ -867,7 +810,6 @@ std::vector<std::optional<SsaValueId>> ProveRegisterValueTransport(
     std::pmr::vector<ExceptionNodeId> pending({begin}, memory);
     reached[begin.value] = 1;
     for (std::size_t i = 0; i < pending.size(); ++i) {
-      MethodTiming::Poll();
       const auto& from = flow.nodes[pending[i].value];
       for (const auto& arc : std::span(from.successors).first(from.successor_count)) {
         if (!contains(arc.target) || reached[arc.target.value]) continue;
@@ -910,7 +852,6 @@ std::vector<std::optional<SsaValueId>> ProveRegisterValueTransport(
         return {reached[edge->source.value] != 0, initial ? std::optional{at_entry(input.phi)} : std::nullopt};
       });
   for (std::size_t i = 0; i < queries.size(); ++i) {
-    MethodTiming::Poll();
     const auto& query = queries[i];
     if (!contains(query.before) || !reached[query.before.value] ||
         flow.nodes[query.before.value].phase != ExceptionPhase::kBefore) continue;

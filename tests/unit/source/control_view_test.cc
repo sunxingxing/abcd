@@ -39,9 +39,9 @@ void DisjointLoopEntries() {
   Check(forest.loops[forest.owners[0]->value].header == ControlNodeId{0});
   Check(forest.loops[forest.owners[3]->value].header == ControlNodeId{3});
   Check(!forest.backedges[0] && !forest.backedges[1] && forest.backedges[2] && forest.backedges[3]);
-  ControlQuota quota{{}};
-  const auto plan = BuildLoopControl(view, entries, quota);
-  VerifyControlRegions(view, entries, plan, quota);
+
+  const auto plan = BuildLoopControl(view, entries);
+  VerifyControlRegions(view, entries, plan);
   Check(plan.view == ControlViewKind::kProjection && plan.loops.size() == 2);
   Check(plan.edges.size() == arcs.size());
   for (const auto& loop : plan.loops) {
@@ -74,11 +74,11 @@ void ProjectedSkeleton() {
   const std::array<ControlLink, 1> arcs{{{{0}, {1}, analysis::FlowEdgeKind::kTaken, 0}}};
   const ControlGraphView view{ControlProjection{{7}, {9}, nodes, arcs}};
   const std::array<ControlId, 1> entries{{{0}}};
-  ControlQuota quota{{}};
-  const auto plan = BuildControlSkeleton(view, entries, quota);
+
+  const auto plan = BuildControlSkeleton(view, entries);
   Check(plan.view == ControlViewKind::kProjection);
   Check(plan.nodes.size() == 2 && plan.nodes[0].next == ControlId{1});
-  VerifyControlSkeleton(view, entries, plan, quota);
+  VerifyControlSkeleton(view, entries, plan);
   analysis::ValueProgram normal;
   normal.revision = {7}; normal.cfg_revision = {9};
   normal.blocks = {{{0}, 0, {0}, 1}, {{0}, 0, {1}, 0}};
@@ -88,7 +88,7 @@ void ProjectedSkeleton() {
   auto stale = plan;
   stale.revision = {8};
   bool rejected = false;
-  try { VerifyControlSkeleton(view, entries, stale, quota); }
+  try { VerifyControlSkeleton(view, entries, stale); }
   catch (ControlError error) { rejected = error == ControlError::kRevision; }
   Check(rejected);
 }
@@ -111,31 +111,28 @@ void ProjectedDecisions() {
       else add(b == shared ? join : b + 1);
     }
     const ControlGraphView view{ControlProjection{{7}, {9}, nodes, arcs}};
-    const ControlId root{0}; ControlQuota quota{{}};
-    const auto plan = BuildControlSkeleton(view, {&root, 1}, quota);
+    const ControlId root{0};
+    const auto plan = BuildControlSkeleton(view, {&root, 1});
     Check(plan.nodes[0].decision && plan.nodes[0].decision->evaluate == ControlId{1} &&
         plan.nodes[0].decision->predicate == ControlId{predicate});
-    VerifyControlSkeleton(view, {&root, 1}, plan, quota);
-    const auto work = analysis::kDefaultSemanticWork - quota.RemainingWork();
+    VerifyControlSkeleton(view, {&root, 1}, plan);
     const auto polarity = static_cast<unsigned>(outer_taken) * 2 + static_cast<unsigned>(inner_taken);
-    if (length == 201) work_201[polarity] = work;
-    if (length == 400) Check(work_201[polarity] && work < work_201[polarity] * 3);
     auto changed = plan;
     changed.nodes[1].next = ControlId{shared};
     bool rejected = false;
-    try { VerifyControlSkeleton(view, {&root, 1}, changed, quota); }
+    try { VerifyControlSkeleton(view, {&root, 1}, changed); }
     catch (ControlError) { rejected = true; }
     Check(rejected);
     changed = plan; changed.nodes[0].decision->predicate = ControlId{shared};
     rejected = false;
-    try { VerifyControlSkeleton(view, {&root, 1}, changed, quota); }
+    try { VerifyControlSkeleton(view, {&root, 1}, changed); }
     catch (ControlError) { rejected = true; }
     Check(rejected);
     // An extra semantic root cannot be absorbed as conditional evaluation,
     // even with a single original predecessor.
     const std::array roots{root, ControlId{length}};
     rejected = false;
-    try { const auto invalid = BuildControlSkeleton(view, roots, quota); }
+    try { const auto invalid = BuildControlSkeleton(view, roots); }
     catch (ControlError) { rejected = true; }
     catch (const ControlFailure& failure) {
       rejected = failure.kind == ControlError::kCrossEntry &&

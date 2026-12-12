@@ -50,26 +50,6 @@ bool Boundary(const abc::MethodBody& body, std::uint32_t pc,
   return it != body.instructions.end() && it->offset.value == pc;
 }
 
-bool FitsBudget(std::size_t regions, std::size_t bytes) {
-  constexpr std::size_t kPerRegion =
-      2 * sizeof(Event) + sizeof(std::uint32_t) + 2 * sizeof(DispatchSpan);
-  return regions <= bytes / kPerRegion;
-}
-
-template <typename T>
-bool ReserveCharged(std::vector<T>* values, std::size_t count,
-                    std::size_t* charged, std::size_t limit) {
-  if (count > (limit - *charged) / sizeof(T)) {
-    return false;
-  }
-  values->reserve(count);
-  if (values->capacity() > (limit - *charged) / sizeof(T)) {
-    return false;
-  }
-  *charged += values->capacity() * sizeof(T);
-  return true;
-}
-
 }  // namespace
 
 std::optional<DispatchTarget> ExceptionDispatch::Find(
@@ -88,8 +68,7 @@ std::optional<DispatchTarget> ExceptionDispatch::Find(
 }
 
 DispatchResult BuildExceptionDispatch(const abc::MethodBody& body,
-                                      abc::ProfileId profile,
-                                      DispatchBudget budget) {
+                                      abc::ProfileId profile) {
   if (!Supported(profile)) {
     return DispatchFailure{DispatchError::kUnsupportedProfile, {0}};
   }
@@ -138,21 +117,17 @@ DispatchResult BuildExceptionDispatch(const abc::MethodBody& body,
       return DispatchFailure{DispatchError::kInvalidBoundary, handler.offset};
     }
   }
-  if (!FitsBudget(eligible, budget.bytes)) {
-    return DispatchFailure{DispatchError::kResourceLimit, {0}};
-  }
 
   try {
     std::vector<Event> events;
     std::vector<std::uint32_t> active;
     ExceptionDispatch dispatch;
-    std::size_t charged = 0;
-    if (!ReserveCharged(&events, 2 * eligible, &charged, budget.bytes) ||
-        !ReserveCharged(&active, eligible, &charged, budget.bytes) ||
-        !ReserveCharged(&dispatch.spans, 2 * eligible, &charged,
-                        budget.bytes)) {
+    if (eligible > events.max_size() / 2 || eligible > active.max_size() ||
+        eligible > dispatch.spans.max_size() / 2)
       return DispatchFailure{DispatchError::kResourceLimit, {0}};
-    }
+    events.reserve(2 * eligible);
+    active.reserve(eligible);
+    dispatch.spans.reserve(2 * eligible);
     for (std::uint32_t region = 0; region < body.tries.size(); ++region) {
       const auto& trial = body.tries[region];
       if (trial.length == 0 || trial.handler_count == 0) {

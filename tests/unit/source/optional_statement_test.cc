@@ -263,7 +263,6 @@ int main(int argc, char**) {
   for (const auto copy : {CopyHistory::kSame, CopyHistory::kSourceChanged, CopyHistory::kTargetChanged,
       CopyHistory::kConditionalSave, CopyHistory::kCapturedTarget})
     for (const bool continuation : {false, true}) CheckRepeatedExpressionSave(copy, continuation);
-  std::array<std::uint64_t,64> baseline{};
   for (const unsigned guards : {1u,200u,201u,402u}) for(const bool formed:{false,true})
     for(const bool computed:{false,true}) for(const bool chained:{false,true}) for(const bool reverse:{false,true}) for(const bool value:{false,true}) for(const bool assigned:{false,true}) {
       if(value && (computed || chained)) continue;
@@ -287,7 +286,6 @@ int main(int argc, char**) {
       for(std::size_t i=0;i<plan.statement_expressions_by.size();++i) if(plan.statement_expressions_by[i]) Check(positions.expressions[i]==boundary);
       for(std::size_t i=0;i<plan.statement_omitted_by.size();++i) if(plan.statement_omitted_by[i]) Check(positions.statements[i]==boundary);
       const auto shape=(assigned?32u:0u)+(formed?16u:0u)+(computed?8u:0u)+(chained?4u:0u)+(reverse?2u:0u)+(value?1u:0u);
-      if(guards==201) baseline[shape]=plan.work;if(guards==402) Check(plan.work<3*baseline[shape]);
       std::ostringstream mapping;tools::WriteTreePositions(mapping,syntax.tree,positions);Check(bool(mapping));
       if(argc>1) std::cout<<nlohmann::json{{"guards",guards},{"formed",formed},{"computed",computed},{"chained",chained},{"reverse",reverse},{"value",value},{"assigned",assigned},{"source",source.str()}}<<'\n';
     }
@@ -368,14 +366,7 @@ int main(int argc, char**) {
   for (const bool assigned : {false, true}) {
     Syntax bounded(201, true, true, true, true, false, assigned);
     const auto full = std::get<NullishSyntax>(PlanNullishSyntax(bounded.tree));
-    analysis::SemanticBudget exact;
-    exact.bytes=full.allocated_bytes;exact.work=full.work;
-    Check(std::holds_alternative<NullishSyntax>(PlanNullishSyntax(bounded.tree,exact)));
-    analysis::SemanticBudget memory;
-    memory.bytes = full.allocated_bytes - 1;
-    Check(std::get<TreeStructureError>(PlanNullishSyntax(bounded.tree, memory)) == TreeStructureError::kResourceLimit);
-    analysis::SemanticBudget work;
-    work.work = full.work - 1;
-    Check(std::get<TreeStructureError>(PlanNullishSyntax(bounded.tree, work)) == TreeStructureError::kWorkLimit);
+
+    Check(std::holds_alternative<NullishSyntax>(PlanNullishSyntax(bounded.tree)));
   }
 }

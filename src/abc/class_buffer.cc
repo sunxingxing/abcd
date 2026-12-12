@@ -53,11 +53,11 @@ std::variant<ClassMethod, ClassBufferError> DecodeMethod(
 }
 }  // namespace
 std::variant<ClassBuffer, ClassBufferError> DecodeClassBuffer(
-    const LiteralArray& literals, ClassBufferBudget budget) {
-  return DecodeClassLiteral(literals, ClassKind::kOrdinary, budget);
+    const LiteralArray& literals) {
+  return DecodeClassLiteral(literals, ClassKind::kOrdinary);
 }
 std::variant<ClassBuffer, ClassBufferError> DecodeClassLiteral(
-    const LiteralArray& literals, ClassKind kind, ClassBufferBudget budget) {
+    const LiteralArray& literals, ClassKind kind) {
   if (kind != ClassKind::kOrdinary && kind != ClassKind::kSendable) return ClassBufferError::kShape;
   auto entries = std::span<const LiteralEntry>(literals.entries);
   std::optional<EntityOffset> field_types;
@@ -86,11 +86,7 @@ std::variant<ClassBuffer, ClassBufferError> DecodeClassLiteral(
     // entry. Upper-bound reserve avoids reallocations and quadratic growth.
     constexpr std::size_t kPairEntries = 2;
     const auto capacity = (entries.size() - 1) / kPairEntries;
-    if (capacity > budget.bytes / sizeof(ClassProperty))
-      return ClassBufferError::kResourceLimit;
     result.properties.reserve(capacity);
-    if (result.properties.capacity() > budget.bytes / sizeof(ClassProperty))
-      return ClassBufferError::kResourceLimit;
     const auto end = entries.size() - 1;
     for (std::size_t i = 0; i < end;) {
       const auto& key = entries[i++];
@@ -123,7 +119,7 @@ std::variant<ClassBuffer, ClassBufferError> DecodeClassLiteral(
   }
 }
 std::variant<PrivateClassBuffer, ClassBufferError> DecodePrivateClassBuffer(
-    const LiteralArray& literals, ClassBufferBudget budget) {
+    const LiteralArray& literals) {
   const auto& entries = literals.entries;
   if (entries.empty()) return PrivateClassBuffer{};
   if (entries.back().tag != LiteralTag::kInteger) return ClassBufferError::kShape;
@@ -137,9 +133,7 @@ std::variant<PrivateClassBuffer, ClassBufferError> DecodePrivateClassBuffer(
   try {
     PrivateClassBuffer result;
     result.instance_methods = static_cast<std::uint32_t>(instance->value);
-    if (count > budget.bytes / sizeof(ClassMethod)) return ClassBufferError::kResourceLimit;
     result.methods.reserve(count);
-    if (result.methods.capacity() > budget.bytes / sizeof(ClassMethod)) return ClassBufferError::kResourceLimit;
     for (std::size_t i = 0; i < end; i += kTemplateEntries) {
       const auto kind = MethodKind(entries[i].tag);
       if (!kind) return ClassBufferError::kValue;

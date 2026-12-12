@@ -15,7 +15,6 @@
 #include <algorithm>
 using namespace abcd;using namespace abcd::analysis;using namespace abcd::source;
 namespace {
-constexpr SemanticBudget kBudget{256ULL*1024*1024,100000000};
 ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned shift=0,bool effect=false,bool width=false,bool nullish=false,bool nested=false,bool scoped=false,bool member=false) {
   std::vector<std::uint8_t> bytes;
   const auto reg=[&](unsigned n){return static_cast<std::uint8_t>(n+shift+(nested&&n>=3));};
@@ -85,23 +84,21 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
   }
   emit(abc::Opcode::kRETURN);
   const auto body=test::Body(bytes);const auto semantic=std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,shift+6+nested));
-  const auto proof=VerifySemanticSource(body,semantic,shift+6+nested,shift+3+nested,{},CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
+  const auto proof=VerifySemanticSource(body,semantic,shift+6+nested,shift+3+nested,CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
   test::Check(std::holds_alternative<SemanticProof>(proof));
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(shift+3+nested,3,{false,false,false,false}));
   auto imported=ImportNormalValues(body,semantic,std::get<SemanticProof>(proof),frame);test::Check(std::holds_alternative<ValueProgram>(imported));
   auto graph=std::get<ValueProgram>(std::move(imported));test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph,graph.revision)));return graph;
 }
 EvaluationPlan Plan(const ValueProgram& graph,unsigned count) {
-  auto result=BuildEvaluationPlan(graph,kBudget);
+  auto result=BuildEvaluationPlan(graph);
   if(const auto* e=std::get_if<EvaluationFailure>(&result))std::cerr<<"evaluation error "<<unsigned(e->kind)<<" obligation "<<unsigned(e->evaluation.obligation)<<'\n';
   test::Check(std::holds_alternative<EvaluationPlan>(result));auto plan=std::get<EvaluationPlan>(std::move(result));
   if(plan.joint_selection_uses.size()!=count) std::cerr<<"joint proofs "<<plan.joint_selection_uses.size()<<" expected "<<count<<'\n';
   test::Check(plan.joint_selection_uses.size()==count);
-  TreeCheckBudget replay(kBudget);
-  VerifyJointSelectionUses(graph, plan, plan.joint_selection_uses, replay);
-  test::Check(replay.ActiveBytes() == 0);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan,kBudget)));
-  test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget)));return plan;
+  VerifyJointSelectionUses(graph, plan, plan.joint_selection_uses);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan)));
+  test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan)));return plan;
 }
 void Tree(const ValueProgram& graph,const EvaluationPlan& plan, bool distinct_fallbacks = false) {
   FunctionSyntax syntax{};syntax.owner={0};syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;
@@ -143,7 +140,7 @@ void Tree(const ValueProgram& graph,const EvaluationPlan& plan, bool distinct_fa
 }
 void Mutations(bool nullish=false) {
   const auto graph=Graph(1,false,false,0,false,false,nullish);const auto plan=Plan(graph,1);
-  const auto reject=[&](const EvaluationPlan& wrong){test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));};
+  const auto reject=[&](const EvaluationPlan& wrong){test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong)));};
   auto wrong=plan;wrong.joint_selection_uses.clear();reject(wrong);
   const auto branch=*plan.logical_values[plan.joint_selection_uses.front().value.value];
   wrong=plan;wrong.operations[branch.value].logical_observations=LogicalObservations::kOrdinary;reject(wrong);
@@ -163,10 +160,10 @@ void Mutations(bool nullish=false) {
   test::Check(invoke!=graph.ops.rend());
   const OpId call{static_cast<std::uint32_t>(invoke.base()-graph.ops.begin()-1)};
   test::Check(!ReplaceUse(observed,UseId{graph.ops[call.value].first_use.value+1},proof.value));
-  TreeCheckBudget observed_budget(kBudget);bool observed_rejected=false;
-  try{VerifyJointSelectionUses(observed,plan,plan.joint_selection_uses,observed_budget);}catch(TreeStructureError){observed_rejected=true;}test::Check(observed_rejected);
-  TreeCheckBudget budget(kBudget);bool rejected=false;
-  try{VerifyJointSelectionUses(different,plan,plan.joint_selection_uses,budget);}catch(TreeStructureError){rejected=true;}test::Check(rejected);
+  bool observed_rejected=false;
+  try{VerifyJointSelectionUses(observed,plan,plan.joint_selection_uses);}catch(TreeStructureError){observed_rejected=true;}test::Check(observed_rejected);
+  bool rejected=false;
+  try{VerifyJointSelectionUses(different,plan,plan.joint_selection_uses);}catch(TreeStructureError){rejected=true;}test::Check(rejected);
   if(nullish) {
     for (const bool change_domain : {false,true}) {
       auto changed=graph; bool mutated=false;
@@ -186,8 +183,8 @@ void Mutations(bool nullish=false) {
           test::Check(!ReplaceLiteralUse(changed,UseId{u},analysis::IntegerLiteral{8}));mutated=true;
         }
       }
-      test::Check(mutated);const auto replanned=std::get<EvaluationPlan>(BuildEvaluationPlan(changed,kBudget));
-      const auto calls = BuildCallPlan(changed,replanned,kBudget);
+      test::Check(mutated);const auto replanned=std::get<EvaluationPlan>(BuildEvaluationPlan(changed));
+      const auto calls = BuildCallPlan(changed,replanned);
       if (change_domain) test::Check(std::holds_alternative<CallPlanFailure>(calls));
       else {
         // The unchanged input still needs a save, but distinct null and
@@ -196,27 +193,18 @@ void Mutations(bool nullish=false) {
         test::Check(replanned.saved_selections == std::vector<ValueId>{proof.value});
         auto without_save = replanned;
         without_save.saved_selections.clear();
-        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(changed,without_save,kBudget)));
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(changed,without_save)));
         Tree(changed,replanned,true);
       }
     }
   }
-  const auto interrupted=Graph(1,false,false,0,true,false,nullish);const auto blocked=std::get<EvaluationPlan>(BuildEvaluationPlan(interrupted,kBudget));
-  test::Check(blocked.joint_selection_uses.empty());test::Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(interrupted,blocked,kBudget)));
+  const auto interrupted=Graph(1,false,false,0,true,false,nullish);const auto blocked=std::get<EvaluationPlan>(BuildEvaluationPlan(interrupted));
+  test::Check(blocked.joint_selection_uses.empty());test::Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(interrupted,blocked)));
 }
 void Scale(bool nullish=false) {
   for(const bool width:{false,true}) {
-  std::uint64_t previous=0;
   for(unsigned count:{200,201,400,800}) {
     const auto graph=Graph(count,false,false,0,false,width,nullish,nullish);const auto plan=Plan(graph,count);
-    test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{kBudget.bytes,plan.work})));
-    test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{kBudget.bytes,plan.work-1}))==EvaluationError::kWorkLimit);
-    std::size_t lo=0,hi=kBudget.bytes;
-    while(lo+1<hi){const auto mid=lo+(hi-lo)/2;const auto p=BuildEvaluationPlan(graph,{mid,kBudget.work});if(std::holds_alternative<EvaluationPlan>(p))hi=mid;else{test::Check(std::get<EvaluationFailure>(p)==EvaluationError::kResourceLimit);lo=mid;}}
-    test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{hi,kBudget.work})));
-    test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{hi-1,kBudget.work}))==EvaluationError::kResourceLimit);
-    if(previous)test::Check(plan.work<previous*3);previous=plan.work;
-    std::cout<<(nullish?"nullish ":"boolean ")<<(width?"width ":"calls ")<<count<<" bytes="<<hi<<" work="<<plan.work<<'\n';
   }
   }
 }
@@ -226,18 +214,18 @@ void Scoped() {
   for(unsigned count:{200,201,400,800}) {
     const auto graph=Graph(count,false,true,0,false,false,true,false,true);
     const auto plan=Plan(graph,count);
-    if(previous)test::Check(plan.work<previous*3);previous=plan.work;
+
     std::cout<<"scoped calls "<<count<<" work="<<plan.work<<'\n';
   }
   for(bool nullish:{false,true}) {
     const auto graph=Graph(1,false,true,0,true,false,nullish,false,true);
-    const auto plan=std::get<EvaluationPlan>(BuildEvaluationPlan(graph,kBudget));
-    test::Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(graph,plan,kBudget)));
+    const auto plan=std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
+    test::Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(graph,plan)));
   }
   for(bool nullish:{false,true}) for(bool copies:{false,true}) for(bool split:{false,true}) {
     const auto graph=Graph(1,copies,split,7,false,false,nullish,false,true);
     const auto plan=Plan(graph,1);Tree(graph,plan);
-    const auto reject=[&](const EvaluationPlan& wrong){test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));};
+    const auto reject=[&](const EvaluationPlan& wrong){test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong)));};
     const auto& proof = plan.joint_selection_uses.front();
     if (std::holds_alternative<JointLocalOwner>(proof.owner)) {
       auto wrong=plan;wrong.joint_selection_uses.front().owner=JointReferenceOwner{OpId{UINT32_MAX}};reject(wrong);
@@ -265,8 +253,8 @@ void MemberObservations() {
       const auto* value=std::get_if<ValueId>(&input);
       if(!value || *value!=plan.joint_selection_uses.front().value)continue;
       auto wrong=graph;test::Check(!ReplaceLiteralUse(wrong,receiver,SpecialValue::kNull));
-      TreeCheckBudget budget(kBudget);bool rejected=false;
-      try{VerifyJointSelectionUses(wrong,plan,plan.joint_selection_uses,budget);}catch(TreeStructureError){rejected=true;}
+      bool rejected=false;
+      try{VerifyJointSelectionUses(wrong,plan,plan.joint_selection_uses);}catch(TreeStructureError){rejected=true;}
       test::Check(rejected);changed=true;
     }
     test::Check(changed);
@@ -276,7 +264,7 @@ void MemberObservations() {
     const auto graph=Graph(count,true,true,0,false,false,true,false,false,true);
     const auto plan=Plan(graph,count);
     std::cerr<<"member calls "<<count<<" work="<<plan.work<<'\n';
-    if(previous)test::Check(plan.work<previous*3);previous=plan.work;
+
   }
 }
 

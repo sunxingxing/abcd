@@ -159,11 +159,11 @@ int main(int argc, char** argv) {
     }
     const auto flow_owner =
         std::make_shared<ExceptionFlow>(Take<ExceptionFlow>(BuildExceptionFlow(
-            body, header.profile, frame.registers, {}, {}, &frame)));
+            body, header.profile, frame.registers, {}, &frame)));
     const auto& flow = *flow_owner;
-    IdfQuota work{kDefaultSemanticWork};
+
     const auto ssa_owner = std::make_shared<ExceptionSsa>(
-        Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work)));
+        Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers)));
     const auto& ssa = *ssa_owner;
     std::vector<EntryValueFact> entries;
     for (std::uint32_t v = 0; v < ssa.Values().size(); ++v)
@@ -174,7 +174,7 @@ int main(int argc, char** argv) {
           entries.push_back({{v}, ValueKinds::Language()});
     const auto env = Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
     auto locals = Take<ExceptionLocals>(
-        ProveExceptionLocals(flow, env, {}, {}, ClosureWrites::kLanguage));
+        ProveExceptionLocals(flow, env, {}, ClosureWrites::kLanguage));
     const auto captures =
         Take<ExceptionCaptures>(PlanExceptionCaptures(flow, env));
     const auto modules =
@@ -183,12 +183,12 @@ int main(int argc, char** argv) {
     loads.insert(loads.end(), captures.loads.begin(), captures.loads.end());
     loads.insert(loads.end(), modules.loads.begin(), modules.loads.end());
     const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(
-        flow, ssa, entries, work, {}, PendingExceptionValues::kLanguage, loads,
+        flow, ssa, entries, PendingExceptionValues::kLanguage, loads,
         {}, CallResultValues::kLanguage, FrameReceiver::kUnknown,
         kSourceArithmetic, ExceptionThrowRefinement::kGuardedCatchPayload,
         GlobalReadValues::kUnknown, flow_owner, ssa_owner));
     const auto proof = Take<ExceptionInputProof>(
-        VerifyExceptionInputs(flow, ssa, env, values, kDefaultSemanticWork,
+        VerifyExceptionInputs(flow, ssa, env, values,
                               nullptr, ExceptionInputDomain::kHoleTransport));
     const PhasedValueInput input{flow, ssa, env, values, proof, frame};
     const auto graph = Take<ValueProgram>(ImportPhasedValues(input));
@@ -199,7 +199,7 @@ int main(int argc, char** argv) {
     const auto scan = Take<IteratorProtocolScan>(
         ScanIteratorProtocols(graph, input, plan, keys));
     const auto refused = Take<ExceptionControlRegionFailure>(
-        BuildExceptionControl(body, graph, input, plan, {}, nullptr, {}, {}, TryExitMode::kSingleContinuation));
+        BuildExceptionControl(body, graph, input, plan, nullptr, {}, {}, TryExitMode::kSingleContinuation));
     Check(refused.kind == ExceptionControlError::kMultipleExits);
     auto derived = DeriveCompletionPorts(body, header.profile, graph, input,
                                          plan, keys, scan, refused);
@@ -226,14 +226,13 @@ int main(int argc, char** argv) {
               << " bytes=" << ports.allocated_bytes
               << " nodes=" << flow.nodes.size()
               << " qualified=" << ports.qualified.size() << '\n';
-    const auto verify = [&](const CompletionPorts& changed,
-                            SemanticBudget budget = SemanticBudget{}) {
+    const auto verify = [&](const CompletionPorts& changed) {
       return VerifyCompletionPorts(body, header.profile, graph, input, plan,
-                                   keys, scan, changed, budget);
+                                   keys, scan, changed);
     };
     Take<std::uint64_t>(verify(ports));
     auto composed = Take<CloseCompletionSummary>(AnalyzeCloseCompletion(
-        body, header.profile, graph, input, plan, keys, scan, {},
+        body, header.profile, graph, input, plan, keys, scan,
         kSourceContract, std::make_shared<CompletionPorts>(ports)));
     for (const auto& r : composed.regions)
       if (r.boundary && r.boundary->missing) {
@@ -251,9 +250,9 @@ int main(int argc, char** argv) {
         VerifyProtocolRegionOwnership(body, header.profile, graph, input, plan,
                                       keys, scan, std::move(composed)));
     auto controlled = Take<ExceptionControl>(
-        BuildExceptionControl(body, graph, input, plan, {}, &owner));
+        BuildExceptionControl(body, graph, input, plan, &owner));
     Take<std::uint64_t>(VerifyExceptionControl(body, graph, input, plan,
-                                               controlled, {}, &owner));
+                                               controlled, &owner));
     for (std::uint32_t t = 0; t < plan.regions.size(); ++t) {
       bool compiler = false;
       for (const auto& region : scan.regions)
@@ -292,10 +291,9 @@ int main(int argc, char** argv) {
     auto scopes = Take<SinglePassScopes>(std::move(proof_result));
     Take<std::uint64_t>(VerifySinglePassScopes(body, graph, input, plan,
                                                controlled, owner, scopes));
-    const auto check_scope = [&](const SinglePassScopes& candidate,
-                                 SemanticBudget budget = SemanticBudget{}) {
+    const auto check_scope = [&](const SinglePassScopes& candidate) {
       return VerifySinglePassScopes(body, graph, input, plan, controlled, owner,
-                                    candidate, budget);
+                                    candidate);
     };
     const auto protocol = legacy.scope->protocol.value;
     auto wrong = scopes;
@@ -333,12 +331,6 @@ int main(int argc, char** argv) {
                                                             plan, controlled,
                                                             owner, activation))
               .kind == SinglePassError::kActivation);
-    Check(std::get<SinglePassFailure>(
-              check_scope(scopes, {0, kDefaultSemanticWork}))
-              .kind == SinglePassError::kResourceLimit);
-    Check(std::get<SinglePassFailure>(
-              check_scope(scopes, {SemanticBudget{}.bytes, 0}))
-              .kind == SinglePassError::kWorkLimit);
     auto priority = ports;
     const auto nonthrow = std::find_if(
         priority.exits.begin(), priority.exits.end(), [](const auto& e) {
@@ -350,9 +342,9 @@ int main(int argc, char** argv) {
         body, header.profile, graph, input, plan, keys, scan, priority)));
     const auto shared = std::make_shared<const SinglePassScopes>(scopes);
     auto placed = Take<ExceptionControl>(BuildExceptionControl(
-        body, graph, input, plan, {}, &owner, {}, shared));
+        body, graph, input, plan, &owner, {}, shared));
     Take<std::uint64_t>(
-        VerifyExceptionControl(body, graph, input, plan, placed, {}, &owner));
+        VerifyExceptionControl(body, graph, input, plan, placed, &owner));
     Check(placed.skeleton.loops.size() == controlled.skeleton.loops.size());
     const ForOfEvaluationInput selected{body,   input, plan,
                                         placed, owner, kSourceContract};
@@ -361,7 +353,7 @@ int main(int argc, char** argv) {
     auto view = Take<ForOfEmissionView>(
         BuildForOfEmissionView(graph, selected, evaluated));
     auto evaluation = Take<EvaluationPlan>(BuildPhasedEvaluationPlan(
-        graph, {}, IncomingCells::kConditional, {}, {}, {}, {},
+        graph, IncomingCells::kConditional, {}, {}, {}, {},
         ClosureWrites::kLanguage, {}, {}, &selected));
     auto constants = Take<TreeConstants>(
         ResolveTreeConstants(*file, header, index, method.offset, graph));
@@ -432,10 +424,9 @@ int main(int argc, char** argv) {
          runtime.events[static_cast<std::size_t>(ForOfEventKind::kNextCall)]
              .before,
          FlowCompletion::kNormal});
-    TreeCheckBudget trial({});
     bool refused_repeat = false;
     try {
-      VerifySinglePassRecovery(original_flow, native, recovery, trial);
+      VerifySinglePassRecovery(original_flow, native, recovery);
     } catch (TreeStructureError) {
       refused_repeat = true;
     }

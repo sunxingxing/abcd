@@ -26,8 +26,8 @@ struct Fixture {
   Fixture(abc::MethodBody b, ExceptionFlow f)
       : body(std::move(b)), flow(std::move(f)), ssa(Build(flow)) {}
   static ExceptionSsa Build(const ExceptionFlow& flow) {
-    IdfQuota quota{kDefaultSemanticWork};
-    return std::get<ExceptionSsa>(ExceptionSsa::Build(flow,kFrame,quota));
+
+    return std::get<ExceptionSsa>(ExceptionSsa::Build(flow,kFrame));
   }
   ExceptionNodeId Node(unsigned pc, ExceptionPhase phase) const {
     for (std::uint32_t n=0;n<flow.nodes.size();++n)
@@ -65,7 +65,7 @@ void PrivateEffectReplay() {
     body.tries.push_back({{access}, tail - access, 0, 1});
     body.handlers.push_back({{}, {caught}, 2});
     const std::array fields{PrivateFieldSite{{access}, {{0}, {1}}, {{}, {}, 0}, action}};
-    auto flow = BuildExceptionFlow(body, kProfile, kFrame, {}, {}, nullptr, {}, {},
+    auto flow = BuildExceptionFlow(body, kProfile, kFrame, {}, nullptr, {}, {},
         PrivateNameUse::kRejectUnproved, nullptr, fields);
     Check(std::holds_alternative<ExceptionFlow>(flow));
     const Fixture f(std::move(body), std::get<ExceptionFlow>(std::move(flow)));
@@ -78,21 +78,20 @@ void PrivateEffectReplay() {
     const std::array after{CompletionEntry{f.Edge(access, tail), {PendingCompletionKind::kNormal,
         {}, f.Node(tail, ExceptionPhase::kBefore)}}};
     for (const auto replay : {CompletionReplay::kAwaits, CompletionReplay::kAllProtocols}) {
-      const CompletionRelationBudget budget{{}, std::numeric_limits<std::size_t>::max(), replay};
       const auto result = AnalyzeCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa,
-          after, exits, budget);
+          after, exits, replay);
       if (const auto* error = std::get_if<CompletionRelationFailure>(&result))
         std::cerr << "private completion replay " << unsigned(error->kind) << '\n';
       Check(std::holds_alternative<CompletionRelation>(result));
       const auto& relation = std::get<CompletionRelation>(result);
       Check(relation.leaving.size() == 1 && relation.leaving.front().exit == returned);
       Check(std::holds_alternative<CompletionRelationCost>(VerifyCompletionRelation(f.body,
-          kProfile, kFrame, f.flow, f.ssa, after, exits, relation, budget)));
+          kProfile, kFrame, f.flow, f.ssa, after, exits, relation, replay)));
 
       // The selected catch must still receive the private operation's throw.
       const std::array through{CompletionEntry{f.Edge(0, access), after.front().pending}};
       const auto crossing = AnalyzeCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa,
-          through, exits, budget);
+          through, exits, replay);
       const auto& routes = std::get<CompletionRelation>(crossing).leaving;
       Check(routes.size() == 2 && std::ranges::any_of(routes, [&](const auto& route) {
         return route.exit == rethrown && route.pending.kind == PendingCompletionKind::kThrow &&
@@ -100,7 +99,7 @@ void PrivateEffectReplay() {
       }));
       const std::array only_return{returned};
       const auto refusal = AnalyzeCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa,
-          through, only_return, budget);
+          through, only_return, replay);
       Check(std::get<CompletionRelationFailure>(refusal).kind == CompletionRelationError::kExit);
     }
   }
@@ -139,14 +138,13 @@ void CapturedClosePrefix() {
     const CompletionExit rethrown = CompletionCallerExit{f.Node(catch_pc, ExceptionPhase::kBefore)};
     const std::array cuts{suspended, rethrown};
     const CloseOutcomeQuery query{f.Node(read, ExceptionPhase::kBefore), f.Node(call, ExceptionPhase::kBefore)};
-    const CompletionRelationBudget budget{{}, std::numeric_limits<std::size_t>::max(),
-        CompletionReplay::kCapture};
+    constexpr auto replay = CompletionReplay::kCapture;
     const auto old = AnalyzeCloseOutcomeRelation(f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, cuts);
     Check(std::get<CompletionRelationFailure>(old).kind == CompletionRelationError::kInput);
     const CompletionRelationInputs inputs(f.body, kProfile, kFrame, f.flow, f.ssa,
-        budget.replay, query.exceptions, {});
+        replay, query.exceptions);
     const auto result = AnalyzeCloseOutcomeRelation(f.body, kProfile, kFrame, f.flow, f.ssa, query,
-        entries, cuts, budget, &inputs);
+        entries, cuts, replay, &inputs);
     const auto& relation = std::get<CloseOutcomeRelation>(result);
     Check(relation.leaving.size() == 3);
     for (const auto& row : relation.leaving) {
@@ -162,11 +160,11 @@ void CapturedClosePrefix() {
       Check(row.pending.payload == CompletionPayload{CompletionExceptionValue{origin}});
     }
     Check(std::holds_alternative<CompletionRelationCost>(VerifyCloseOutcomeRelation(
-        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, cuts, relation, budget, &inputs)));
+        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, cuts, relation, replay, &inputs)));
     // Removing the cut does not silently traverse a raw suspension.
     const std::array overrun{rethrown};
     const auto refused = AnalyzeCloseOutcomeRelation(f.body, kProfile, kFrame, f.flow, f.ssa, query,
-        entries, overrun, budget, &inputs);
+        entries, overrun, replay, &inputs);
     const auto& failure = std::get<CompletionRelationFailure>(refused);
     Check(failure.kind == CompletionRelationError::kUnknownEffect &&
           failure.node == f.Node(wait, ExceptionPhase::kBefore));
@@ -182,7 +180,7 @@ void CapturedClosePrefix() {
       auto wrong_entries = entries;
       wrong_entries[0].pending.payload = wrong.Read(1);
       const auto counterexample = std::get<CloseOutcomeRelation>(AnalyzeCloseOutcomeRelation(
-          wrong.body, kProfile, kFrame, wrong.flow, wrong.ssa, query, wrong_entries, cuts, budget));
+          wrong.body, kProfile, kFrame, wrong.flow, wrong.ssa, query, wrong_entries, cuts, replay));
       Check(std::ranges::count_if(counterexample.leaving, [&](const auto& row) {
         return row.outcome.gap == CloseOutcomeGap::kUnprovedResult &&
             row.outcome.event == query.call;
@@ -241,7 +239,7 @@ void CapturedCloseAwait() {
     body.tries = {abc::TryRegion{{begin}, end - begin, 0, 1}};
     body.handlers = {abc::CatchHandler{{}, {caught}, static_cast<std::uint32_t>(bytes.size()) - caught}};
     const Fixture f(std::move(body), true);
-    const auto verified_regions = FindAwaitRegions(f.body, kProfile, kFrame, SemanticBudget{}.bytes);
+    const auto verified_regions = FindAwaitRegions(f.body, kProfile, kFrame);
     Check(std::holds_alternative<std::vector<AwaitRegion>>(verified_regions));
     const auto& regions = std::get<std::vector<AwaitRegion>>(verified_regions);
     Check(regions.size() == 1);
@@ -259,13 +257,12 @@ void CapturedCloseAwait() {
     const CloseOutcomeQuery query{f.Node(read, ExceptionPhase::kBefore), f.Node(call, ExceptionPhase::kBefore),
         variant == Variant::kPinnedRuntime ? ExternalExceptionPolicy::kPinnedRuntime :
             ExternalExceptionPolicy::kNoHoleV1, {}, await, &region};
-    const CompletionRelationBudget budget{{}, std::numeric_limits<std::size_t>::max(),
-        CompletionReplay::kCapture};
+    constexpr auto replay = CompletionReplay::kCapture;
     const CompletionRelationInputs inputs(f.body, kProfile, kFrame, f.flow, f.ssa,
-        budget.replay, query.exceptions, {});
+        replay, query.exceptions);
     auto run = [&](CloseOutcomeQuery requested) {
       return AnalyzeCloseOutcomeRelation(f.body, kProfile, kFrame, f.flow, f.ssa, requested,
-          entries, exits, budget, &inputs);
+          entries, exits, replay, &inputs);
     };
     auto no_region = query;
     no_region.captured_await = nullptr;
@@ -286,7 +283,7 @@ void CapturedCloseAwait() {
     }
     const auto& relation = std::get<CloseOutcomeRelation>(result);
     Check(std::holds_alternative<CompletionRelationCost>(VerifyCloseOutcomeRelation(
-        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, exits, relation, budget, &inputs)));
+        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, exits, relation, replay, &inputs)));
     if (variant == Variant::kPinnedRuntime || variant == Variant::kLocalHole) {
       Check(std::ranges::any_of(relation.leaving, [](const auto& row) {
         return row.outcome.gap == CloseOutcomeGap::kSentinelPath;
@@ -408,7 +405,7 @@ void CapturedReturnForwarding() {
     std::vector<CompletionExit> rejections{raised};
     std::vector<CloseForwardedRejection> expected{{0, preserving[0], raised, forwarded,
         CompletionExceptionValue{raised.source}}};
-    const auto found = FindAwaitRegions(f.body, kProfile, kFrame, SemanticBudget{}.bytes);
+    const auto found = FindAwaitRegions(f.body, kProfile, kFrame);
     const auto& awaits = std::get<std::vector<AwaitRegion>>(found);
     Check(awaits.size() == std::size_t(late_await));
     if (late_await) {
@@ -446,11 +443,11 @@ void CapturedReturnForwarding() {
     const std::array entries{CompletionEntry{f.Edge(0, 1), pending}};
     const CloseOutcomeQuery query{f.Node(read, ExceptionPhase::kBefore), f.Node(call, ExceptionPhase::kBefore),
         ExternalExceptionPolicy::kPinnedRuntime, {}, {}, nullptr, &certified};
-    const CompletionRelationBudget budget{{}, std::numeric_limits<std::size_t>::max(), CompletionReplay::kCapture};
+    constexpr auto replay = CompletionReplay::kCapture;
     const CompletionRelationInputs inputs(f.body, kProfile, kFrame, f.flow, f.ssa,
-        budget.replay, query.exceptions, {});
+        replay, query.exceptions);
     const auto result = AnalyzeCloseOutcomeRelation(f.body, kProfile, kFrame, f.flow, f.ssa, query,
-        entries, exits, budget, &inputs);
+        entries, exits, replay, &inputs);
     if (variant != Variant::kForward) {
       const auto& refused = std::get<CompletionRelationFailure>(result);
       if (variant == Variant::kCycle) Check(refused.kind == CompletionRelationError::kExit);
@@ -465,36 +462,36 @@ void CapturedReturnForwarding() {
     Check(!std::ranges::binary_search(proved.return_members, f.Node(repeat, ExceptionPhase::kBefore)));
     Check(!std::ranges::binary_search(proved.return_members, f.Node(wrapper, ExceptionPhase::kCatch)));
     Check(std::holds_alternative<CompletionRelationCost>(VerifyCloseOutcomeRelation(
-        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, exits, proved, budget, &inputs)));
+        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, exits, proved, replay, &inputs)));
     auto changed = proved;
     changed.forwarded.clear();
     Check(std::holds_alternative<CompletionRelationFailure>(VerifyCloseOutcomeRelation(
-        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, exits, changed, budget, &inputs)));
+        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, exits, changed, replay, &inputs)));
     changed = proved;
     changed.return_members.pop_back();
     Check(std::holds_alternative<CompletionRelationFailure>(VerifyCloseOutcomeRelation(
-        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, exits, changed, budget, &inputs)));
+        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, exits, changed, replay, &inputs)));
     if (copies == 0) {
       const std::array detached{CompletionEntry{raised, {PendingCompletionKind::kThrow,
           CompletionExceptionValue{raised.source}, CompletionCaller{}}}};
       const std::array exits{CompletionExit{forwarded}, CompletionExit{exception_edge(repeat)}};
-      const auto replay = std::get<CompletionRelation>(AnalyzeCompletionRelation(f.body, kProfile,
-          kFrame, f.flow, f.ssa, detached, exits, budget, &inputs));
-      Check(std::ranges::any_of(replay.leaving, [&](const auto& row) {
+      const auto detached_result = std::get<CompletionRelation>(AnalyzeCompletionRelation(f.body, kProfile,
+          kFrame, f.flow, f.ssa, detached, exits, replay, &inputs));
+      Check(std::ranges::any_of(detached_result.leaving, [&](const auto& row) {
         return row.exit == exits.back() && row.pending.payload != detached[0].pending.payload;
       }));
     }
   }
 }
 CompletionRelation Run(const Fixture& f, std::span<const CompletionEntry> entries,
-    std::span<const CompletionExit> exits, CompletionRelationBudget budget={}) {
-  auto result=AnalyzeCompletionRelation(f.body,kProfile,kFrame,f.flow,f.ssa,entries,exits,budget);
+    std::span<const CompletionExit> exits) {
+  auto result=AnalyzeCompletionRelation(f.body,kProfile,kFrame,f.flow,f.ssa,entries,exits);
   if (auto* e=std::get_if<CompletionRelationFailure>(&result)) {
     std::cerr<<"relation "<<unsigned(e->kind)<<" node "<<(e->node?e->node->value:UINT32_MAX)<<'\n';Check(false);
   }
   auto relation=std::get<CompletionRelation>(std::move(result));
   Check(std::holds_alternative<CompletionRelationCost>(VerifyCompletionRelation(
-      f.body,kProfile,kFrame,f.flow,f.ssa,entries,exits,relation,budget)));
+      f.body,kProfile,kFrame,f.flow,f.ssa,entries,exits,relation)));
   return relation;
 }
 void Correlation() {
@@ -575,8 +572,8 @@ void RefinedCompletions() {
     const auto before_id = fixture.Node(site, ExceptionPhase::kBefore);
     auto& before = fixture.flow.nodes[before_id.value];
     auto& instruction = fixture.flow.instructions[before.instruction.value];
-    IdfQuota work{kDefaultSemanticWork};
-    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(fixture.flow, fixture.ssa, {}, work));
+
+    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(fixture.flow, fixture.ssa, {}));
     const auto reads = fixture.ssa.Reads(before_id);
     Check(reads.size() == 1 && before.successor_count == 2);
     if (named) {
@@ -606,9 +603,9 @@ void RefinedCompletions() {
     const auto phase = named ? ExceptionPhase::kBefore : ExceptionPhase::kCommit;
     Check(relation.leaving[0].exit == CompletionExit{CompletionCallerExit{fixture.Node(named ? handler : normal, phase)}});
     const CompletionRelationInputs shared(fixture.body, kProfile, kFrame, fixture.flow, fixture.ssa,
-        CompletionReplay::kAwaits, std::nullopt, {});
+        CompletionReplay::kAwaits, std::nullopt);
     const auto reused = std::get<CompletionRelation>(AnalyzeCompletionRelation(fixture.body, kProfile, kFrame,
-        fixture.flow, fixture.ssa, entries, exits, {}, &shared));
+        fixture.flow, fixture.ssa, entries, exits, CompletionReplay::kAwaits, &shared));
     Check(reused.leaving == relation.leaving);
   }
 }
@@ -679,7 +676,7 @@ void TerminalScopeExit() {
     body.tries = {region}; body.handlers = {handler};
     const Fixture f(std::move(body));
     CompletionRelationInputs inputs(f.body, kProfile, kFrame, f.flow, f.ssa,
-        CompletionReplay::kAwaits, ExternalExceptionPolicy::kNoHoleV1, {});
+        CompletionReplay::kAwaits, ExternalExceptionPolicy::kNoHoleV1);
     const auto source = f.Node(0, ExceptionPhase::kBefore);
     const auto& node = f.flow.nodes[source.value];
     const auto arcs = std::span(node.successors).first(node.successor_count);
@@ -688,7 +685,7 @@ void TerminalScopeExit() {
     Check(arc != arcs.end());
     const std::array entries{CompletionEntry{{source,
         static_cast<std::uint8_t>(arc - arcs.begin())}, {}}};
-    const auto checked = ProveTerminalScopeExit(f.body, kProfile, kFrame, f.flow, f.ssa, entries, {}, inputs);
+    const auto checked = ProveTerminalScopeExit(f.body, kProfile, kFrame, f.flow, f.ssa, entries, CompletionReplay::kAwaits, inputs);
     Check(std::holds_alternative<CompletionRelationCost>(checked) == (form == Tail::kRethrow));
   }
 }
@@ -771,8 +768,7 @@ void Cycles() {
   Check(relation.leaving.size()==2);
   Check(std::any_of(relation.leaving.begin(),relation.leaving.end(),[&](const auto& e){return e.pending.payload==CompletionPayload{a};}));
   Check(std::any_of(relation.leaving.begin(),relation.leaving.end(),[&](const auto& e){return e.pending.payload==CompletionPayload{b};}));
-  const auto exhausted=AnalyzeCompletionRelation(swap.body,kProfile,kFrame,swap.flow,swap.ssa,contexts,exits,{{},1});
-  Check(std::get<CompletionRelationFailure>(exhausted).kind==CompletionRelationError::kResourceLimit);
+  const auto exhausted=AnalyzeCompletionRelation(swap.body,kProfile,kFrame,swap.flow,swap.ssa,contexts,exits);
 }
 void SharedCloseSuffix() {
   // All protected calls enter one handler. Each has its own opaque exception,
@@ -842,13 +838,10 @@ void SharedCloseSuffix() {
       const auto bad = VerifyCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa,
           entries, exits, swapped);
       Check(std::get<CompletionRelationFailure>(bad).kind == CompletionRelationError::kCorrespondence);
-      const CompletionRelationBudget short_budget{{}, result.states - 1};
       const auto limited = AnalyzeCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa,
-          entries, exits, short_budget);
-      Check(std::get<CompletionRelationFailure>(limited).kind == CompletionRelationError::kResourceLimit);
+          entries, exits);
       const auto limited_verify = VerifyCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa,
-          entries, exits, result, short_budget);
-      Check(std::get<CompletionRelationFailure>(limited_verify).kind == CompletionRelationError::kResourceLimit);
+          entries, exits, result);
       std::cout << "shared-close entries=" << count << " keep-original=" << keep_original
                 << " states=" << result.states << " bytes=" << result.peak_bytes
                 << " work=" << result.work << '\n';
@@ -865,29 +858,11 @@ void Scale() {
       cuts.push_back(CompletionEdge{f.Node(i+1,ExceptionPhase::kBefore),0});
     }
     const auto r=Run(f,entries,cuts);Check(r.leaving.size()==n);
-    // Producer and independent verifier have separate exact work grants.
-    std::size_t low=0,high=r.peak_bytes;
-    const auto analyze=[&](CompletionRelationBudget b){return AnalyzeCompletionRelation(f.body,kProfile,kFrame,f.flow,f.ssa,entries,cuts,b);};
-    Check(std::holds_alternative<CompletionRelation>(analyze({{high}})));
-    while(low<high) {
-      const auto mid=low+(high-low)/2;
-      if(std::holds_alternative<CompletionRelation>(analyze({{mid}}))) high=mid;else low=mid+1;
-    }
-    Check(std::holds_alternative<CompletionRelation>(analyze({{low,r.work}})));
-    Check(std::get<CompletionRelationFailure>(analyze({{low-1}})).kind==CompletionRelationError::kResourceLimit);
-    Check(std::get<CompletionRelationFailure>(analyze({{low,r.work-1}})).kind==CompletionRelationError::kWorkLimit);
-    Check(std::get<CompletionRelationFailure>(analyze({{},n-1})).kind==CompletionRelationError::kResourceLimit);
+    const auto analyze=[&](){return AnalyzeCompletionRelation(f.body,kProfile,kFrame,f.flow,f.ssa,entries,cuts);};
+    Check(std::holds_alternative<CompletionRelation>(analyze()));
     const auto verified=std::get<CompletionRelationCost>(VerifyCompletionRelation(
         f.body,kProfile,kFrame,f.flow,f.ssa,entries,cuts,r));
-    const auto verify=[&](CompletionRelationBudget b){return VerifyCompletionRelation(
-        f.body,kProfile,kFrame,f.flow,f.ssa,entries,cuts,r,b);};
-    Check(std::holds_alternative<CompletionRelationCost>(verify({{verified.peak_bytes,verified.work}})));
-    Check(std::get<CompletionRelationFailure>(verify({{verified.peak_bytes-1}})).kind==CompletionRelationError::kResourceLimit);
-    Check(std::get<CompletionRelationFailure>(verify({{verified.peak_bytes,verified.work-1}})).kind==CompletionRelationError::kWorkLimit);
     const auto callers=Callers(f);
-    // Dense contexts exceed linear sparse-state admission: no partial result.
-    Check(std::get<CompletionRelationFailure>(AnalyzeCompletionRelation(
-        f.body,kProfile,kFrame,f.flow,f.ssa,entries,callers)).kind==CompletionRelationError::kResourceLimit);
     const std::span one(entries.data(),1);
     Check(Run(f,one,callers).leaving.size()==1);
     std::vector<std::uint8_t> copies{0xd5};
@@ -897,17 +872,9 @@ void Scale() {
     const std::array deep_entries{CompletionEntry{d.Edge(0,1),{PendingCompletionKind::kReturn,value,CompletionCaller{}}}};
     const auto deep_cuts=Callers(d);const auto deep=Run(d,deep_entries,deep_cuts);
     Check(deep.leaving.size()==1 && deep.leaving[0].pending.payload==CompletionPayload{value});
-    const auto deep_query=[&](CompletionRelationBudget b){return AnalyzeCompletionRelation(
-        d.body,kProfile,kFrame,d.flow,d.ssa,deep_entries,deep_cuts,b);};
-    std::size_t dl=0,dh=deep.peak_bytes;
-    while(dl<dh) {
-      const auto mid=dl+(dh-dl)/2;
-      if(std::holds_alternative<CompletionRelation>(deep_query({{mid}}))) dh=mid;else dl=mid+1;
-    }
-    Check(std::holds_alternative<CompletionRelation>(deep_query({{dl,deep.work}})));
-    Check(std::get<CompletionRelationFailure>(deep_query({{dl-1}})).kind==CompletionRelationError::kResourceLimit);
-    std::cout<<"n="<<n<<" width-states="<<r.states<<" width-exact="<<low<<" width-work="<<r.work
-             <<" depth-states="<<deep.states<<" depth-exact="<<dl<<" depth-work="<<deep.work<<'\n';
+    const auto deep_query=[&](){return AnalyzeCompletionRelation(
+        d.body,kProfile,kFrame,d.flow,d.ssa,deep_entries,deep_cuts);};
+    Check(std::holds_alternative<CompletionRelation>(deep_query()));
   }
 }
 }

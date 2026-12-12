@@ -60,12 +60,17 @@ void Run(std::string_view name, bool element) {
     for (std::uint32_t i = 0; i < count; ++i)
       Check(std::get<NameId>(constants.operations[i]) == NameId{0});
     Check(std::get<TextId>(constants.operations.back()) == TextId{0});
-    analysis::SemanticBudget budget;
-    budget.work = constants.work - 1;
-    Check(std::get<TreeConstantError>(ResolveTreeConstants(file, header, index, {kMethod}, graph, budget)) ==
-          TreeConstantError::kWorkLimit);
-    ++budget.work;
-    Check(std::holds_alternative<TreeConstants>(ResolveTreeConstants(file, header, index, {kMethod}, graph, budget)));
+    if (name.starts_with("shared")) {
+      analysis::ValueOp guard{};
+      guard.operation = analysis::ValueGuard{abc::PoolIndex{1}};
+      graph.ops.push_back(guard);
+      const analysis::OpId requested[]{{count + 1}};
+      const auto mixed = std::get<TreeConstants>(
+          ResolveTreeConstants(file, header, index, {kMethod}, graph, {}, requested));
+      const auto& named = *std::get<std::shared_ptr<const NamedTdzConstant>>(mixed.operations.back());
+      Check(mixed.names == constants.names && mixed.texts == constants.texts);
+      Check(named.name == std::get<TextId>(mixed.operations[count]) && *named.spelling == mixed.texts[0]);
+    }
   }
   // Signature-only constants share the same pool/entity deduplication, but
   // cannot overwrite live operations or claim elided-pure origins.
@@ -74,25 +79,26 @@ void Run(std::string_view name, bool element) {
   removed.life = analysis::ValueLife::kRemoved; removed.origin = {0};
   residual.ops.push_back(removed); residual.origins.push_back({{0},{0},{}});
   const SignatureConstant requested[]{{{0},{1}}};
-  const auto resolved = std::get<TreeConstants>(ResolveTreeConstants(file,header,index,{kMethod},residual,{},requested));
+  const auto resolved = std::get<TreeConstants>(ResolveTreeConstants(file,header,index,{kMethod},residual,requested));
   Check(resolved.names.empty() && resolved.texts.size() == 1 &&
       resolved.texts[0] == std::u16string(name.begin(),name.end()));
   Check(std::get<TextId>(resolved.operations[0]) == TextId{0});
   const SignatureConstant outside_pool[]{{{0},{kAliasSlots}}};
   Check(std::holds_alternative<abc::MetadataError>(ResolveTreeConstants(
-      file,header,index,{kMethod},residual,{},outside_pool)));
+      file,header,index,{kMethod},residual,outside_pool)));
   const SignatureConstant duplicate[]{{{0},{0}},{{0},{1}}};
-  Check(std::get<TreeConstantError>(ResolveTreeConstants(file,header,index,{kMethod},residual,{},duplicate)) == TreeConstantError::kSignatureLiteral);
+  Check(std::get<TreeConstantError>(ResolveTreeConstants(file,header,index,{kMethod},residual,duplicate)) == TreeConstantError::kSignatureLiteral);
   residual.ops[0].life = analysis::ValueLife::kLive;
-  Check(std::get<TreeConstantError>(ResolveTreeConstants(file,header,index,{kMethod},residual,{},requested)) == TreeConstantError::kSignatureLiteral);
+  Check(std::get<TreeConstantError>(ResolveTreeConstants(file,header,index,{kMethod},residual,requested)) == TreeConstantError::kSignatureLiteral);
   residual.ops[0].life = analysis::ValueLife::kRemoved;
   residual.origins[0].disposition = analysis::OriginDisposition::kElidedPure;
-  Check(std::get<TreeConstantError>(ResolveTreeConstants(file,header,index,{kMethod},residual,{},requested)) == TreeConstantError::kSignatureLiteral);
+  Check(std::get<TreeConstantError>(ResolveTreeConstants(file,header,index,{kMethod},residual,requested)) == TreeConstantError::kSignatureLiteral);
   Check(unlink(path) == 0);
 }
 }  // namespace
 int main() {
   Run("pathStack", false);
+  Run("sharedLongIdentifierForMemberLiteralAndGuard", false);
   Run("0", true);
   Run("01", false);
 }

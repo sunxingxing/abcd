@@ -37,13 +37,13 @@ using ParameterNameResult =
 // complete original set at its separate text boundary.
 [[nodiscard]] ParameterOffsetResult MapParameterDebugNames(
     const abc::FrameLayout& frame, const abc::MethodBody& body,
-    const abc::DebugScopes& scopes, abc::ProfileId profile, std::size_t bytes,
+    const abc::DebugScopes& scopes, abc::ProfileId profile,
     ParameterNameDomain domain = ParameterNameDomain::kLegacyWriter);
 [[nodiscard]] ParameterNameResult RecoverParameterNames(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MethodInfo& method, const abc::FrameLayout& frame,
-    const abc::MethodBody& body, std::size_t bytes,
-    abc::StringBudget strings = {}, std::string_view self_binding = {},
+    const abc::MethodBody& body,
+    std::string_view self_binding = {},
     ParameterNameDomain domain = ParameterNameDomain::kLegacyWriter);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_PARAMETER_NAMES_H_

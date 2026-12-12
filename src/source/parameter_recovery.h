@@ -12,17 +12,14 @@ struct ParameterFlowBoundary {
 // A formal can start with an argument test, an invocation allocation, or its
 // binding commit. All default checks use the same invocation boundaries.
 std::vector<ParameterFlowBoundary> IndexParameterFlow(
-    const FunctionTree&, const RecoveryFlow&, TreeCheckBudget&);
-void VerifyParameterEntry(const RecoveryFlow&, FlowPoint argument, TreeCheckBudget&);
+    const FunctionTree&, const RecoveryFlow&);
+void VerifyParameterEntry(const RecoveryFlow&, FlowPoint argument);
 std::variant<DefaultSignatureProof, DefaultSignatureError> RetainParameterDefaults(
-    const DefaultBody&, const FunctionTree&, TreeFlow&, const DefaultSignatureContext&,
-    analysis::SemanticBudget);
-void BuildParameterExpressionPorts(const FunctionTree&, RecoveryFlow&,
-                                   TreeCheckBudget&);
-void VerifyParameterExpressionFlow(const FunctionTree&, const RecoveryFlow&,
-                                   TreeCheckBudget&);
+    const DefaultBody&, const FunctionTree&, TreeFlow&, const DefaultSignatureContext&);
+void BuildParameterExpressionPorts(const FunctionTree&, RecoveryFlow&);
+void VerifyParameterExpressionFlow(const FunctionTree&, const RecoveryFlow&);
 // Recompute immutable input and actual signature before every recovery trial.
-void VerifyParameterDefaultInput(const FunctionTree&, const OriginalParameterDefaults&, TreeCheckBudget&);
-void VerifyParameterDefaultFlow(const FunctionTree&, const RecoveryFlow&, TreeCheckBudget&);
+void VerifyParameterDefaultInput(const FunctionTree&, const OriginalParameterDefaults&);
+void VerifyParameterDefaultFlow(const FunctionTree&, const RecoveryFlow&);
 }
 #endif

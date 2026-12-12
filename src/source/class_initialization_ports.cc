@@ -37,12 +37,11 @@ ClassInitializationPortKind Kind(ClassSelfPortKind kind,
   throw Error::kOwnership;
 }
 void Arc(const RecoveryFlow& flow, FlowPoint from, FlowPoint to,
-         FlowCompletion completion, TreeCheckBudget& q) {
+         FlowCompletion completion) {
   Need(from.value < flow.events.size() && to.value < flow.events.size());
   bool seen = false;
   for (auto e = flow.events[from.value].outgoing; e;
        e = flow.edges[*e].outgoing) {
-    q.Step();
     Need(*e < flow.edges.size());
     const auto& edge = flow.edges[*e];
     if (edge.completion == completion) {
@@ -84,9 +83,7 @@ void VerifyClassBindingWrite(const RecoveryFlow& flow,
 }  // namespace
 void VerifyClassInitializationCache(const RecoveryFlow& flow,
                                     const OriginalClassInitializationPort& port,
-                                    const FlowOriginalAction& action,
-                                    TreeCheckBudget& q) {
-  q.Step();
+                                    const FlowOriginalAction& action) {
   Need(port.kind == ClassInitializationPortKind::kClassInnerInitialize &&
        action.before.value < flow.events.size());
   const auto definition_id = flow.events[action.before.value].definition;
@@ -99,18 +96,16 @@ void VerifyClassInitializationCache(const RecoveryFlow& flow,
 }
 void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
                                     const FunctionTree& tree,
-                                    OriginalFlow& original,
-                                    TreeCheckBudget& q) {
+                                    OriginalFlow& original) {
   using namespace analysis;
   std::size_t count = 0;
   for (const auto& e : tree.expressions) {
-    q.Step();
     if (const auto* c = std::get_if<ClassExpr>(&e.expression);
         c && c->definition && c->definition->class_self)
       ++count;
   }
   if (!count) return;
-  const auto ordered = BuildEffectOrder(graph, q.Remaining());
+  const auto ordered = BuildEffectOrder(graph);
   if (const auto* error = std::get_if<ValueAvailabilityError>(&ordered)) {
     if (*error == ValueAvailabilityError::kResourceLimit)
       throw Error::kResourceLimit;
@@ -118,20 +113,15 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
     throw Error::kOwnership;
   }
   const auto& order = std::get<EffectOrder>(ordered);
-  q.Admit(order.allocated_bytes, 1);
-  q.Step(order.work);
-  q.Array(original.class_initializations, count);
+  original.class_initializations.resize(count);
   std::size_t next = 0;
   struct Publication {
     SymbolId binding;
     OpId creation, commit;
   };
   std::vector<Publication> publications;
-  q.Admit(graph.ops.size(), sizeof(Publication));
   publications.reserve(graph.ops.size());
-  q.Admit(publications.capacity() - graph.ops.size(), sizeof(Publication));
   for (std::uint32_t e = 0; e < tree.expressions.size(); ++e) {
-    q.Step();
     const auto* c = std::get_if<ClassExpr>(&tree.expressions[e].expression);
     if (!c || !c->definition || !c->definition->class_self) continue;
     const auto& init = Class(tree, {e});
@@ -152,7 +142,7 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
          fields.Tree().class_inner->name.value < fields.Tree().names.size() &&
          c->definition->name ==
              fields.Tree().names[fields.Tree().class_inner->name.value]);
-    VerifyClassInnerScope(c->definition->initializer->Tree(), q);
+    VerifyClassInnerScope(c->definition->initializer->Tree());
     // The raw class allocation succeeds before static initialization. Its
     // intrinsic action cannot borrow the later whole-ClassExpr completion.
     Need(scope.binding.creation.value < original.operations.size());
@@ -161,11 +151,10 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
     auto& record = original.class_initializations[next++];
     record.expression = {e};
     record.certificate = init.certificate;
-    q.Array(record.ports, scope.ports.size());
+    record.ports.resize(scope.ports.size());
     std::size_t size = 0, inner = 0, before = 0, commit = 0;
     std::optional<OpId> internal, call;
     for (const auto& port : scope.ports) {
-      q.Step();
       if (port.kind == ClassSelfPortKind::kClassAvailable) continue;
       Need(port.operation.value < graph.ops.size() &&
            port.operation.value < original.operations.size());
@@ -230,7 +219,6 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
     if (init.exception) {
       bool cleanup = false;
       for (const auto& route : init.cleanup) {
-        q.Step();
         cleanup |= route.handler == init.exception->handler;
       }
       Need(cleanup);
@@ -238,7 +226,6 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
     for (const auto& p : record.ports)
       if (p.kind == ClassInitializationPortKind::kPublicPublish ||
           p.kind == ClassInitializationPortKind::kCompletedClass) {
-        q.Step();
         const auto& op = graph.ops[p.operation.value];
         Need(order.Before(graph, *call, op.block, op.order));
       }
@@ -247,11 +234,9 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
   // has already bound these physical reads/writes to their real source units.
   std::sort(publications.begin(), publications.end(),
             [&](const auto& a, const auto& b) {
-              q.Step();
               return a.binding < b.binding;
             });
   for (std::size_t o = 0; o < graph.ops.size(); ++o) {
-    q.Step();
     std::optional<SymbolId> binding;
     if (original.cells && o < original.cells->references.size())
       if (const auto& read = original.cells->references[o];
@@ -270,7 +255,6 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
     if (!binding) continue;
     const auto at = std::lower_bound(publications.begin(), publications.end(),
                                      *binding, [&](const auto& p, SymbolId b) {
-                                       q.Step();
                                        return p.binding < b;
                                      });
     if (at == publications.end() || at->binding != *binding) continue;
@@ -283,19 +267,18 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
 }
 void VerifyClassInitializationRecovery(const FunctionTree& tree,
                                        const RecoveryFlow& flow,
-                                       TreeCheckBudget& q, FlowDominanceCache* topology) {
+                                       FlowDominanceCache* topology) {
   if (flow.class_initializations.empty()) {
     Need(!flow.original || flow.original->class_initializations.empty());
     return;
   }
   Need(flow.original && flow.original->class_initializations.size() ==
                             flow.class_initializations.size());
-  FlowDominanceCache local(flow, q);
-  const auto& order = (topology ? *topology : local).For(flow, q);
+  FlowDominanceCache local(flow);
+  const auto& order = (topology ? *topology : local).For(flow);
   std::vector<std::optional<std::size_t>> source;
-  q.Array(source, tree.expressions.size());
+  source.resize(tree.expressions.size());
   for (std::size_t n = 0; n < flow.class_initializations.size(); ++n) {
-    q.Step();
     const auto& c = flow.class_initializations[n];
     Need(c.expression.value < source.size() && !source[c.expression.value]);
     source[c.expression.value] = n;
@@ -306,7 +289,7 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
     bool verified = false;
   };
   std::vector<std::optional<WriteOwner>> write_owners;
-  q.Array(write_owners, flow.original->operations.size());
+  write_owners.resize(flow.original->operations.size());
   std::size_t pending_publications = 0;
   // One occurrence index across all classes/projections. Operand verification
   // supplies original SSA identity; the current flow supplies the actual read
@@ -318,21 +301,18 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
   bool continuation = false;
   for (const auto& raw : flow.original->class_initializations)
     for (const auto& port : raw.ports) {
-      q.Step();
       continuation |= port.kind == ClassInitializationPortKind::kCompletedClass;
     }
   std::vector<CompletedInput> inputs;
   if (continuation) {
-    q.Array(inputs, flow.original->uses.size());
+    inputs.resize(flow.original->uses.size());
     for (const auto& raw : flow.original->class_initializations)
       for (const auto& port : raw.ports) {
-        q.Step();
         if (port.kind != ClassInitializationPortKind::kCompletedClass) continue;
         Need(port.use && port.use->value < inputs.size());
         inputs[port.use->value].requested = true;
       }
     for (const auto& input : flow.original->inputs) {
-      q.Step();
       if (!input.occurrence) continue;
       Need(input.occurrence->value < inputs.size());
       auto& at = inputs[input.occurrence->value];
@@ -342,7 +322,6 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
     }
   }
   for (const auto& raw : flow.original->class_initializations) {
-    q.Step();
     Need(raw.expression.value < source.size() && source[raw.expression.value]);
     const auto& c = flow.class_initializations[*source[raw.expression.value]];
     const auto& klass = Class(tree, raw.expression);
@@ -356,7 +335,6 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
          klass.exception == scope.initializer_exception);
     std::size_t expected = 0;
     for (const auto& port : scope.ports) {
-      q.Step();
       if (port.kind == ClassSelfPortKind::kClassAvailable) continue;
       Need(port.operation.value < flow.original->operations.size());
       Need(expected < raw.ports.size() &&
@@ -372,13 +350,12 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
          allocation->normal == c.inner &&
          flow.original->operations[scope.binding.creation.value].completion ==
              OriginalCompletionBoundary::kIntrinsicAction);
-    Arc(flow, c.allocation, c.inner, FlowCompletion::kNormal, q);
-    Arc(flow, c.inner, c.before, FlowCompletion::kNormal, q);
-    Arc(flow, c.before, c.commit, FlowCompletion::kNormal, q);
-    Arc(flow, c.before, c.exceptions.thrown, FlowCompletion::kThrow, q);
+    Arc(flow, c.allocation, c.inner, FlowCompletion::kNormal);
+    Arc(flow, c.inner, c.before, FlowCompletion::kNormal);
+    Arc(flow, c.before, c.commit, FlowCompletion::kNormal);
+    Arc(flow, c.before, c.exceptions.thrown, FlowCompletion::kThrow);
     std::size_t inner = 0, before = 0, commit = 0;
     for (const auto& port : raw.ports) {
-      q.Step();
       Need(port.operation.value < flow.original->operations.size());
       const auto& op = flow.original->operations[port.operation.value];
       Need(op.origin == port.origin);
@@ -423,7 +400,7 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
                order.Dominates(c.commit, flow.expressions[expression.value]));
           if (op.exceptional == analysis::ExceptionalCompletion::kMayThrow)
             Arc(flow, action.before, action.exceptions.thrown,
-                FlowCompletion::kThrow, q);
+                FlowCompletion::kThrow);
           break;
         }
         case ClassInitializationPortKind::kPublicPublish: {
@@ -445,7 +422,6 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
   // to the port even when the write's evaluation and definition are separate
   // events. Private caches may disappear; each public store must still exist.
   for (std::size_t i = 0; i < flow.definitions.size(); ++i) {
-    q.Step();
     const auto& definition = flow.definitions[i];
     if (!definition.original) continue;
     const auto* saved =
@@ -466,7 +442,7 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
       --pending_publications;
     } else {
       VerifyClassInitializationCache(flow, *owner.port,
-                                     {definition.point, definition.point, {}}, q);
+                                     {definition.point, definition.point, {}});
     }
   }
   Need(pending_publications == 0);

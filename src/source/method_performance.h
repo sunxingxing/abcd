@@ -37,8 +37,6 @@ struct MethodPerformanceSample {
   bool verification = false;
   std::uint64_t wall_ns = 0, exclusive_wall_ns = 0;
   std::optional<std::uint64_t> cpu_ns, exclusive_cpu_ns;
-  std::optional<std::size_t> scratch_peak, retained_bytes;
-  std::optional<std::uint64_t> work;
 };
 class MethodPerformanceScope;
 class MethodPerformanceFrame;
@@ -110,9 +108,6 @@ class MethodPerformanceScope {
   explicit operator bool() const { return session_ != nullptr; }
   void Analysis(MethodAnalysisInput input, bool verification) {
     if (sample_) { sample_->input = input; sample_->verification = verification; }
-  }
-  void Measure(std::optional<std::size_t> peak, std::optional<std::size_t> retained, std::uint64_t work) {
-    if (sample_) { sample_->scratch_peak = peak; sample_->retained_bytes = retained; sample_->work = work; }
   }
 
  private:

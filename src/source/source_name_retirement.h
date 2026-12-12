@@ -25,7 +25,6 @@ struct SourceNameRetirement {
 // it neither deletes definitions nor mutates the recovery plan.
 [[nodiscard]] std::variant<SourceNameRetirement,TreeStructureError> AnalyzeSourceNameRetirement(
     const RecoveryFlow&,std::span<const SourceRetirement>,
-    std::span<const SourceRetirementQuery>,std::span<const SourceRetentionDemand>,
-    analysis::SemanticBudget = {});
+    std::span<const SourceRetirementQuery>,std::span<const SourceRetentionDemand>);
 }
 #endif

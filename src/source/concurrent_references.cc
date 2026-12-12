@@ -6,35 +6,29 @@
 
 namespace abcd::source {
 ConcurrentReferenceProof::ConcurrentReferenceProof(abc::EntityOffset method, ModuleOwnerId owner,
-    std::span<const abc::ModuleRequestId> original, std::span<const abc::ModuleRequestId> bindings,
-    TreeCheckBudget& budget)
+    std::span<const abc::ModuleRequestId> original, std::span<const abc::ModuleRequestId> bindings)
     : method_(method), owner_(owner), bindings_(bindings) {
   // OH7 MethodLiteral::GetConcurrentRequestedModules decodes the annotation
   // into a set. ModuleEvaluation visits the original module request table in
   // index order and selects by membership. Occurrence order and multiplicity
   // in the method annotation do not affect which module runs first.
-  budget.Array(requests_, original.size());
+  requests_.resize(original.size());
   for (std::size_t i = 0; i < original.size(); ++i) {
-    budget.Step();
     requests_[i] = {original[i], static_cast<std::uint32_t>(i)};
   }
   std::sort(requests_.begin(), requests_.end(), [&](const auto& a, const auto& b) {
-    budget.Step();
     return a.request != b.request ? a.request < b.request : a.element < b.element;
   });
   const auto unique = std::unique(requests_.begin(), requests_.end(), [&](const auto& a, const auto& b) {
-    budget.Step();
     return a.request == b.request;
   });
   requests_.erase(unique, requests_.end());
 }
 
-std::optional<ConcurrentFailure> ConcurrentReferenceProof::Observe(ModuleSymbol symbol, TreeCheckBudget& budget) {
-  budget.Step();
+std::optional<ConcurrentFailure> ConcurrentReferenceProof::Observe(ModuleSymbol symbol) {
   if (symbol.owner != owner_ || symbol.symbol.value >= bindings_.size()) return Failure();
   const auto request = bindings_[symbol.symbol.value];
   const auto found = std::lower_bound(requests_.begin(), requests_.end(), request, [&](const auto& use, auto key) {
-    budget.Step();
     return use.request < key;
   });
   if (found == requests_.end() || found->request != request) {
@@ -46,10 +40,9 @@ std::optional<ConcurrentFailure> ConcurrentReferenceProof::Observe(ModuleSymbol 
   return {};
 }
 
-std::optional<ConcurrentFailure> ConcurrentReferenceProof::Finish(TreeCheckBudget& budget) const {
+std::optional<ConcurrentFailure> ConcurrentReferenceProof::Finish() const {
   const RequestUse* first_missing = nullptr;
   for (const auto& request : requests_) {
-    budget.Step();
     if (!request.observed && (!first_missing || request.element < first_missing->element))
       first_missing = &request;
   }

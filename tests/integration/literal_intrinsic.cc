@@ -101,7 +101,7 @@ std::uint64_t Run(std::uint32_t count, bool print, bool copies = false, bool bar
   const auto body = test::Body(bytes);
   const auto owner = Owner(bytes);
   const auto& frame = owner.Frame(); const auto identity = owner.Identity();
-  const auto prepared = FunctionInput::Build(identity, {kTarget}, {kRecord}, body, frame, InputCaptureMode::kClosed, {}, &owner);
+  const auto prepared = FunctionInput::Build(identity, {kTarget}, {kRecord}, body, frame, InputCaptureMode::kClosed, &owner);
   test::Check(std::holds_alternative<FunctionInput>(prepared));
   const auto& input = std::get<FunctionInput>(prepared);
   const auto imported = BuildFunctionValues(input, body, frame);
@@ -163,7 +163,7 @@ std::uint64_t Run(std::uint32_t count, bool print, bool copies = false, bool bar
     const auto& failure = std::get<FunctionTreeFailure>(built);
     test::Check(failure == FunctionTreeError::kExpression);
     test::Check(std::holds_alternative<ExpressionFailure>(failure.cause));
-    return plan.work;
+    return plan.operations.size();
   }
   test::Check(std::holds_alternative<ConstructedFunction>(built));
   const auto& tree = std::get<ConstructedFunction>(built).tree;
@@ -174,7 +174,7 @@ std::uint64_t Run(std::uint32_t count, bool print, bool copies = false, bool bar
   std::ostringstream output;
   test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
   if (print) std::cout << output.str();
-  return plan.work;
+  return plan.operations.size();
 }
 }  // namespace
 int main(int argc, char** argv) {

@@ -54,23 +54,20 @@ VerifyDeferredClassSelf(const corpus::AbcFile&, const abc::Header&,
                         const abc::MetadataIndex&, const abc::MethodLookup&,
                         const analysis::MethodRoleIndex&,
                         const analysis::ClassMethodSites&, ClassCreator,
-                        const ClassSelfDeferred&,
-                        analysis::SemanticBudget = {});
+                        const ClassSelfDeferred&);
 std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
 VerifyClassSelfEnclosure(const corpus::AbcFile&, const abc::Header&,
                          const abc::MetadataIndex&, const abc::MethodLookup&,
                          const analysis::MethodRoleIndex&,
                          const analysis::ClassMethodSites&, ClassCreator,
                          const ClassSelfDeferred&, const ClassTree&,
-                         FunctionOwnerId, CaptureTree, const CaptureStorage*,
-                         analysis::SemanticBudget = {});
+                         FunctionOwnerId, CaptureTree, const CaptureStorage*);
 // Still returns a typed gate if joint initialization/recovery is unproved.
 ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::ClassMethodSites&, ClassCreator, ClassSelfDeferred&,
-    ClassTree&, FunctionOwnerId, CaptureTree, const CaptureStorage*,
-    analysis::SemanticBudget = {}, const ModuleEnclosure* = nullptr,
+    ClassTree&, FunctionOwnerId, CaptureTree, const CaptureStorage*, const ModuleEnclosure* = nullptr,
     const GlobalScope* = nullptr, std::optional<FunctionOwnerId> member_start = {});
 }  // namespace abcd::source
 #endif

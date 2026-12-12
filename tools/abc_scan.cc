@@ -67,7 +67,7 @@ int main(int argc, char** argv) {
   try {
     return Run(argc, argv);
   } catch (const std::bad_alloc&) {
-    std::cerr << "process memory budget exhausted\n";
+    std::cerr << "process memory exhausted\n";
   } catch (const std::exception& error) {
     std::cerr << "scan failed: " << error.what() << '\n';
   }

@@ -5,7 +5,6 @@
 #define ABCD_SOURCE_JOINT_SELECTION_USE_H_
 #include "abcd/analysis/value_ir.h"
 namespace abcd::source {
-class TreeCheckBudget;
 struct EvaluationPlan;
 struct ControlPlan;
 struct SelectionRegion;
@@ -28,11 +27,10 @@ struct JointSelectionUse {
   bool operator==(const JointSelectionUse&) const = default;
 };
 std::vector<JointSelectionUse> FindJointSelectionUses(const analysis::ValueProgram&,
-    const EvaluationPlan&, const ControlPlan&, TreeCheckBudget&,
-    std::span<const SelectionRegion> discovered = {});
+    const EvaluationPlan&, const ControlPlan&, std::span<const SelectionRegion> discovered = {});
 // Replays the original observations. Logical interval verification separately
 // reconstructs the published owner; discovery anchors do not enter replay.
 void VerifyJointSelectionUses(const analysis::ValueProgram&, const EvaluationPlan&,
-    std::span<const JointSelectionUse>, TreeCheckBudget&);
+    std::span<const JointSelectionUse>);
 }
 #endif

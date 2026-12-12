@@ -22,6 +22,6 @@ struct ObjectInstallationPorts {
 // This is operand provenance, not proof of effect/exception relocation.
 [[nodiscard]] ObjectInstallationPorts IndexObjectInstallationPorts(
     const analysis::ValueProgram&, const EvaluationPlan&, const FunctionTree&,
-    const TreeFlow&, TreeCheckBudget&);
+    const TreeFlow&);
 }  // namespace abcd::source
 #endif

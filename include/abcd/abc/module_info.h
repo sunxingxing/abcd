@@ -59,18 +59,14 @@ struct ModuleFailure {
   ModuleError kind;
   EntityOffset offset;
 };
-struct ModuleBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
 using ModuleResult = std::variant<ModuleInfo, ModuleFailure>;
 
 // Direct module entity, not an ordinary tagged literal array. Preserves file
 // order; validates reference ranges but leaves string payloads lazy. O(entries)
-// time/storage, all vector capacities charged to the additional caller budget.
+// time and storage.
 [[nodiscard]] ModuleResult ReadModuleInfo(const corpus::AbcFile& file,
                                           const Header& header,
                                           EntityOffset offset,
-                                          ModuleBudget budget = {},
                                           std::optional<EntityOffset> phases = {});
 
 }  // namespace abcd::abc

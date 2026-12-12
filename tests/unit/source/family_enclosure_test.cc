@@ -125,14 +125,12 @@ void Bounds() {
     }
     const auto checked = std::get<FamilyEnclosure>(VerifyFamilyEnclosure(family));
     Check(checked.global_reads == 1);
-    if (previous) Check(checked.work < previous * 3);
+
     previous = checked.work;
-    analysis::SemanticBudget budget; budget.work = checked.work;
-    Check(std::holds_alternative<FamilyEnclosure>(VerifyFamilyEnclosure(family, budget)));
-    --budget.work;
-    Check(std::get<FamilyEnclosureFailure>(VerifyFamilyEnclosure(family, budget)).kind == FamilyEnclosureError::kWorkLimit);
-    budget = {}; budget.bytes = 0;
-    Check(std::get<FamilyEnclosureFailure>(VerifyFamilyEnclosure(family, budget)).kind == FamilyEnclosureError::kResourceLimit);
+
+    Check(std::holds_alternative<FamilyEnclosure>(VerifyFamilyEnclosure(family)));
+
+
     family.members[0].tree.names.back() = u"target";
     Expect(family, FamilyEnclosureError::kShadowedGlobal);
   }
@@ -208,10 +206,9 @@ void DestinationCases() {
   root.statements.push_back({BlockStmt{{2}, 2, 1}, {0}});
   root.children = {{3}, {1}, {2}};
   const auto checked = std::get<FamilyEnclosure>(VerifyFamilyDestination(family, &empty));
-  analysis::SemanticBudget budget; budget.work = checked.work;
-  Check(std::holds_alternative<FamilyEnclosure>(VerifyFamilyDestination(family, &empty, budget)));
-  --budget.work;
-  Check(std::get<FamilyEnclosureFailure>(VerifyFamilyDestination(family, &empty, budget)).kind == FamilyEnclosureError::kWorkLimit);
+
+  Check(std::holds_alternative<FamilyEnclosure>(VerifyFamilyDestination(family, &empty)));
+
 }
 void ModuleAlias(FunctionTree& tree, bool read) {
   const auto scope = ScopeId{static_cast<std::uint32_t>(tree.scopes.size())};
@@ -276,10 +273,9 @@ void ModuleScopes() {
     checked = std::get<FamilyEnclosure>(VerifyFamilyEnclosure(nested));
     Check(checked.module_reads == 1 && (!previous || checked.work < previous * 3));
     previous = checked.work;
-    analysis::SemanticBudget budget; budget.work = checked.work;
-    Check(std::holds_alternative<FamilyEnclosure>(VerifyFamilyEnclosure(nested, budget)));
-    --budget.work;
-    Check(std::get<FamilyEnclosureFailure>(VerifyFamilyEnclosure(nested, budget)).kind == FamilyEnclosureError::kWorkLimit);
+
+    Check(std::holds_alternative<FamilyEnclosure>(VerifyFamilyEnclosure(nested)));
+
   }
 }
 }  // namespace

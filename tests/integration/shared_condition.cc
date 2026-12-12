@@ -96,7 +96,7 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool last_positiv
   test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
   if (print) std::cout << nlohmann::json{{"count", count}, {"positive", last_positive},
       {"abrupt", abrupt}, {"extraRoot", extra_root}, {"source", output.str()}}.dump() << '\n';
-  return control.work + evaluation.work + std::get<ConstructedFunction>(built).work;
+  return evaluation.operations.size();
 }
 }
 int main(int argc, char** argv) {

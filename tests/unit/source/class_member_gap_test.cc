@@ -122,7 +122,7 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
   const auto creator = std::get<FileFunction>(ReadFunctionValues(*file, header, index, {0}, identity, InputCaptureMode::kClosed));
   const auto creation = creator.values.classes.classes.front().operation;
   const auto definitions = defined ? std::span<const ClassDefinitionSite>(creator.values.definitions.sites) : std::span<const ClassDefinitionSite>{};
-  auto complete = BuildClassTree(*file, header, index, lookup, roles, functions, classes, creator, creation, identity, nullptr, {}, nullptr, definitions);
+  auto complete = BuildClassTree(*file, header, index, lookup, roles, functions, classes, creator, creation, identity, nullptr, nullptr, definitions);
   test::Check(std::holds_alternative<ClassTreeFailure>(complete));
   const auto& refusal = std::get<FamilyPrepareFailure>(std::get<ClassTreeFailure>(complete));
   const auto& failed_family = std::get<FamilyFileFailure>(refusal.cause);
@@ -131,21 +131,19 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
   test::Check(failed_family.parent == (nested ? std::optional<abc::EntityOffset>{{depth == 1 ? kRejected : failed_method - kMethodStride}} : std::nullopt));
   if (caught) {
     const auto& failed = std::get<PhasedInputFailure>(std::get<PhasedFileFailure>(failed_family.cause));
-    test::Check(failed.cause.kind == ExceptionInputError::kInternalValue && failed.cause.pc.value == 9 &&
-        failed.cause.work_units != 0 && failed.work != 0 && failed.allocated_bytes != 0);
+    test::Check(failed.cause.kind == ExceptionInputError::kInternalValue && failed.cause.pc.value == 9);
   } else {
     const auto& failed = std::get<SemanticProofFailure>(
         std::get<FunctionInputFailure>(std::get<FunctionFileFailure>(failed_family.cause)).cause);
-    test::Check(failed.kind == SemanticProofError::kInternalValue && failed.pc.value == 6 &&
-        failed.work_units != 0 && failed.allocated_bytes != 0);
+    test::Check(failed.kind == SemanticProofError::kInternalValue && failed.pc.value == 6);
   }
   auto partial = BuildClassTree(*file, header, index, lookup, roles, functions, classes, creator, creation, identity,
-      nullptr, {}, nullptr, definitions, RecoveryMode::kAllowPartial);
+      nullptr, nullptr, definitions, RecoveryMode::kAllowPartial);
   {
     test::Check(std::holds_alternative<ClassTree>(partial));
     auto& tree = std::get<ClassTree>(partial);
     test::Check(!tree.BodiesPrepared() && tree.DraftPrepared());
-    test::Check(!std::get<ClassParentScope>(CheckClassParentScope(tree)).independent);
+    test::Check(!IsClassParentIndependent(tree));
     if (defined) {
       test::Check(tree.members.empty() && tree.definitions.size() == count);
     } else {
@@ -171,12 +169,6 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
     const auto member_summary = name != "body" ? "\"b*/\\u000a\"; length 1" :
         defined ? "static \"body\"; length 1" : "\"body\"; length 1";
     test::Check(output.str().find(member_summary) != std::string::npos);
-    const auto memory_limited = BuildClassTree(*file, header, index, lookup, roles, functions, classes, creator, creation,
-        identity, nullptr, {tree.allocated_bytes - 1}, nullptr, definitions, RecoveryMode::kAllowPartial);
-    test::Check(std::holds_alternative<ClassTreeFailure>(memory_limited));
-    const auto work_limited = BuildClassTree(*file, header, index, lookup, roles, functions, classes, creator, creation,
-        identity, nullptr, {analysis::SemanticBudget{}.bytes, tree.work - 1}, nullptr, definitions, RecoveryMode::kAllowPartial);
-    test::Check(std::holds_alternative<ClassTreeFailure>(work_limited));
     // Final parent semantics must still check every original definition even
     // when its complete member family is absent from the draft.
     auto constants = std::get<TreeConstants>(ResolveTreeConstants(*file, header, index, creator.input.Method(), creator.values.graph));
@@ -187,7 +179,7 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
     syntax.names = constants.names; syntax.texts = constants.texts;
     const auto& graph = creator.values.graph;
     const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-    const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, {}, IncomingCells::kReject,
+    const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject,
         {}, {}, {}, {}, analysis::ClosureWrites::kLanguage, definitions));
     const auto built = std::get<ConstructedFunction>(BuildFunctionTree(graph, control, evaluation,
         std::move(syntax), constants.View()));

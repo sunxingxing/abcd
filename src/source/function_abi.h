@@ -43,8 +43,7 @@ struct ConstructedAbi {
 // caller just verified. Elided operations and aliases do not read the frame.
 [[nodiscard]] std::variant<ConstructedAbi, FunctionAbiError> BuildFunctionAbi(
     const analysis::ValueProgram& graph, const FunctionTree& tree,
-    const abc::FrameLayout& frame, std::uint32_t length,
-    analysis::SemanticBudget budget = {}, const RestAbiInput* rest = nullptr,
+    const abc::FrameLayout& frame, std::uint32_t length, const RestAbiInput* rest = nullptr,
     const EvaluationPlan* verified_normal = nullptr,
     std::span<const analysis::OpId> lexical_receiver_checks = {});
 // Same census with a freshly checked phased source projection. Elisions/aliases
@@ -52,8 +51,7 @@ struct ConstructedAbi {
 // Phi/catch inputs are retained, not inferred from generated names or text.
 [[nodiscard]] std::variant<ConstructedAbi, FunctionAbiError> BuildPhasedFunctionAbi(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, const FunctionTree& tree,
-    const abc::FrameLayout& frame, std::uint32_t length,
-    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* = nullptr, const RestAbiInput* rest = nullptr,
+    const abc::FrameLayout& frame, std::uint32_t length, const ForOfEvaluationInput* = nullptr, const RestAbiInput* rest = nullptr,
     std::span<const analysis::OpId> lexical_receiver_checks = {});
 }  // namespace abcd::source
 #endif

@@ -187,7 +187,7 @@ int main(int argc, char** argv) {
   identity.profile = header.profile; identity.abc_version = header.version; identity.file_size = header.file_size;
   const source::HostOperationBindings host{.construct_apply{u"arkConstructApply"}};
   auto result = source::BuildRecordSource(file, header, index, lookup, record, context, roles,
-      identity, nullptr, nullptr, nullptr, nullptr, hosted ? &host : nullptr);
+      identity, nullptr, nullptr, nullptr, hosted ? &host : nullptr);
   if (const auto* error = std::get_if<source::RecordProgramFailure>(&result)) {
     if (mode == "conditional-first" || mode == "branch-before-root")
       Check(error->kind == source::RecordProgramError::kInitializer);

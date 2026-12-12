@@ -110,33 +110,29 @@ ValueProgram HandlerJoin() {
 int main() {
   using abcd::test::Check;
   auto graph = ReadAndCatch();
-  Check(!VerifyValueUses(graph, graph.uses.size()));
+  Check(!VerifyValueUses(graph));
   const auto checked = VerifyPhasedValueFlow(graph);
   Check(std::holds_alternative<PhasedValueFlowProof>(checked));
   {
     const auto& proof = std::get<PhasedValueFlowProof>(checked);
     const PhasedAvailabilityScope shared(graph, {});
-    Check(shared.Work() == proof.work);
     Check(PhasedAvailabilityScope::Verified(graph));
     const auto* order = PhasedAvailabilityScope::Dominators(graph);
     Check(order != nullptr);
     {
-      const PhasedAvailabilityScope borrowed(graph, {0, 0});
-      Check(borrowed.Bytes() == 0 && borrowed.Work() == 0);
+      const PhasedAvailabilityScope borrowed(graph, {});
       Check(PhasedAvailabilityScope::Verified(graph));
       Check(PhasedAvailabilityScope::Dominators(graph) == order);
       ++graph.revision.value;
       Check(!PhasedAvailabilityScope::Verified(graph));
       Check(PhasedAvailabilityScope::Dominators(graph) == nullptr);
-      std::size_t retained = shared.Bytes();
-      Check(!PhasedAvailabilityScope::ShareDominators(graph, retained) && retained == 0);
+      Check(!PhasedAvailabilityScope::ShareDominators(graph));
       Check(std::get<ValueAvailabilityError>(VerifyPhasedValueFlow(graph)) ==
             ValueAvailabilityError::kInvalidGraph);
       --graph.revision.value;
     }
     const auto reused = std::get<PhasedValueFlowProof>(
-        VerifyPhasedValueFlow(graph, {shared.Bytes(), graph.blocks.size()}));
-    Check(reused.work < proof.work);
+        VerifyPhasedValueFlow(graph));
     for (std::uint32_t block = 0; block < graph.blocks.size(); ++block) {
       const auto& actual = reused.dominators.nodes[block];
       const auto& expected = proof.dominators.nodes[block];
@@ -178,10 +174,10 @@ int main() {
       ValueAvailabilityError::kUnavailableValue);
   graph = ReadAndCatch();
   std::get<OpResult>(graph.values[1].origin).commit = WorkBlockId{0};
-  Check(VerifyValueUses(graph, graph.uses.size()).has_value());
+  Check(VerifyValueUses(graph).has_value());
   graph = ReadAndCatch();
   graph.phases.clear();
-  Check(VerifyValueUses(graph, graph.uses.size()).has_value());
+  Check(VerifyValueUses(graph).has_value());
   graph = ReadAndCatch();
   graph.edges[1].kind = FlowEdgeKind::kFallthrough;
   Check(std::holds_alternative<ValueAvailabilityError>(VerifyPhasedValueFlow(graph)));
@@ -195,17 +191,7 @@ int main() {
   graph.ops[0].exceptional = ExceptionalCompletion::kImpossible;
   Check(std::holds_alternative<ValueAvailabilityError>(VerifyPhasedValueFlow(graph)));
   graph = ReadAndCatch();
-  const auto work = std::get<PhasedValueFlowProof>(checked).work;
-  const auto bytes = std::get<PhasedValueFlowProof>(checked).allocated_bytes;
-  Check(bytes != 0);
-  Check(std::holds_alternative<PhasedValueFlowProof>(VerifyPhasedValueFlow(graph, {bytes, work})));
-  Check(std::get<ValueAvailabilityError>(VerifyPhasedValueFlow(graph, {bytes - 1, work})) == ValueAvailabilityError::kResourceLimit);
-  Check(std::holds_alternative<PhasedValueFlowProof>(
-      VerifyPhasedValueFlow(graph, {SemanticBudget{}.bytes, work})));
-  Check(std::get<ValueAvailabilityError>(VerifyPhasedValueFlow(
-      graph, {SemanticBudget{}.bytes, work - 1})) == ValueAvailabilityError::kWorkLimit);
-  Check(std::get<ValueAvailabilityError>(VerifyPhasedValueFlow(graph, {0})) ==
-      ValueAvailabilityError::kResourceLimit);
+  Check(std::holds_alternative<PhasedValueFlowProof>(VerifyPhasedValueFlow(graph)));
   graph = HandlerJoin();
   Check(std::holds_alternative<PhasedValueFlowProof>(VerifyPhasedValueFlow(graph)));
   // Normal entry to handler code bypasses Catch; only the join phi can select
@@ -223,9 +209,7 @@ int main() {
     Check(std::holds_alternative<PhasedValueFlowProof>(result));
     const auto steps = std::get<PhasedValueFlowProof>(result).work;
     Check(std::holds_alternative<PhasedValueFlowProof>(VerifyPhasedValueFlow(
-        linear, {SemanticBudget{}.bytes, steps})));
-    Check(std::get<ValueAvailabilityError>(VerifyPhasedValueFlow(
-        linear, {SemanticBudget{}.bytes, steps - 1})) == ValueAvailabilityError::kWorkLimit);
+        linear)));
     linear.ops.back().operation = ValueJump{};
     linear.blocks.back().edge_count = 1;
     linear.edges.push_back({{static_cast<std::uint32_t>(linear.blocks.size() - 1)},

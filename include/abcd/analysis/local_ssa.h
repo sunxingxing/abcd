@@ -60,14 +60,12 @@ struct LocalSsa {
 [[nodiscard]] std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
     const abc::MethodBody& body, const NormalFlow& graph,
     const RegisterSsa& registers, std::uint64_t frame_size,
-    abc::ProfileId profile, IdfBudget budget,
-    std::uint64_t work, std::span<const CapturePreservation> preserved = {});
+    abc::ProfileId profile, std::span<const CapturePreservation> preserved = {});
 // Borrow the typed instructions and environment bindings already verified for
 // this unchanged body. In particular, frame-dependent operations are not
 // lifted again without their owning frame.
 [[nodiscard]] std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
     const abc::MethodBody&, const SemanticMethod&, const EnvironmentFlow&,
-    std::uint64_t frame_size, IdfBudget, std::uint64_t work,
-    std::span<const CapturePreservation> preserved = {});
+    std::uint64_t frame_size, std::span<const CapturePreservation> preserved = {});
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_LOCAL_SSA_H_

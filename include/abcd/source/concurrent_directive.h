@@ -24,7 +24,6 @@ class ConcurrentDirective {
   std::span<const abc::ModuleRequestId> Bindings() const { return bindings_; }
   std::size_t AllocatedBytes() const;
   const ConcurrentAsyncEvidence* Async() const { return async_.get(); }
-  std::uint64_t Work() const { return work_; }
   bool operator==(const ConcurrentDirective&) const = default;
  private:
   ConcurrentDirective(abc::EntityOffset method, CallableKind callable,
@@ -32,21 +31,20 @@ class ConcurrentDirective {
       : method_(method), callable_(callable), revision_(revision), cfg_revision_(cfg_revision) {}
   std::shared_ptr<const ConcurrentAsyncEvidence> async_;
   RouteInputIdentity identity_;
-  std::uint64_t work_=0;
   abc::EntityOffset record_;std::vector<abc::ModuleRequestId> requests_,bindings_;
   abc::EntityOffset method_;
   CallableKind callable_;
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_revision_;
   friend std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
-      const FunctionContext&,const analysis::ValueProgram&,analysis::SemanticBudget,const abc::MethodBody*,
+      const FunctionContext&,const analysis::ValueProgram&,const abc::MethodBody*,
       const FilePhasedFunction*);
 };
 [[nodiscard]] std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
-    const FunctionContext&,const analysis::ValueProgram&,analysis::SemanticBudget = {},
+    const FunctionContext&,const analysis::ValueProgram&,
     const abc::MethodBody* = nullptr);
 [[nodiscard]] std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
-    const FunctionContext&,const analysis::ValueProgram&,analysis::SemanticBudget,
+    const FunctionContext&,const analysis::ValueProgram&,
     const abc::MethodBody*,const FilePhasedFunction*);
 }
 #endif

@@ -21,8 +21,6 @@ struct ModuleBindingNames {
   std::vector<std::u16string> locals; // Original adjacent-name VM slot order.
   std::vector<NameEvidence> evidence;
   std::vector<std::size_t> rows; // local-export row -> local VM slot.
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class ModuleBindingNameError : std::uint8_t { kName, kResourceLimit, kWorkLimit };
 using ModuleBindingNameFailure = std::variant<ModuleBindingNameError, abc::MetadataError>;
@@ -32,7 +30,6 @@ using ModuleBindingNameFailure = std::variant<ModuleBindingNameError, abc::Metad
 // disjoint aliases. Renaming a named slot preserves its declaration form. Guards
 // still compare original wire names before this adapter is consulted.
 [[nodiscard]] std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingNames(
-    const corpus::AbcFile& file, const abc::Header& header, const abc::ModuleInfo& module,
-    analysis::SemanticBudget budget = {});
+    const corpus::AbcFile& file, const abc::Header& header, const abc::ModuleInfo& module);
 }  // namespace abcd::source
 #endif

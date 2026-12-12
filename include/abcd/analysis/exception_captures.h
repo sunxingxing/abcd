@@ -24,7 +24,6 @@ enum class ExceptionCaptureError : std::uint8_t { kInvalidEnvironment, kResource
 // Reads use original instruction IDs; load premises use reachable Commit IDs.
 // O(I+N+L) time and bounded O(I+L) space for instructions, nodes and bindings.
 std::variant<ExceptionCaptures, ExceptionCaptureError> PlanExceptionCaptures(
-    const ExceptionFlow& flow, const EnvironmentFlow& environments,
-    SemanticBudget budget = {});
+    const ExceptionFlow& flow, const EnvironmentFlow& environments);
 }  // namespace abcd::analysis
 #endif

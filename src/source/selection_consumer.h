@@ -36,11 +36,11 @@ struct SelectionConsumer {
 struct SelectionCorridors {
   std::vector<std::optional<analysis::WorkBlockId>> previous, corridor, tails;
   std::vector<std::size_t> position;
-  SelectionCorridors(const analysis::ValueProgram&,TreeCheckBudget&);
+  SelectionCorridors(const analysis::ValueProgram&);
   bool Follows(analysis::WorkBlockId start,analysis::WorkBlockId end) const;
 };
 SelectionConsumer FindSelectionConsumer(const analysis::ValueProgram&, const SelectionRegion&,
-    TreeCheckBudget&, const SelectionRegion* logical_left = nullptr, const SelectionCorridors* = nullptr,
+    const SelectionRegion* logical_left = nullptr, const SelectionCorridors* = nullptr,
     const EvaluationPlan* = nullptr, const ReferenceArguments* = nullptr);
 }
 #endif

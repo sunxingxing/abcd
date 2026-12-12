@@ -48,22 +48,18 @@ struct FunctionTreeFailure {
       std::optional<abc::EntityOffset> target = {}) : kind(value), cause(expression), method(target) {}
   bool operator==(FunctionTreeError value) const { return kind == value; }
 };
-// Builds syntax checked against IR/control/evaluation and resolved constants.
-// Caller establishes callable/strictness from creation evidence; construction
-// does not certify those facts or authorize publishing.
-// Existing graph/plans/constants are caller-owned budget; syntax and all
-// construction-owned output/scratch share this call's byte/work allowance.
-// An incoming creation derives capture aliases from the actual checked parent
-// tree and verifies the resulting child relationship. Caller-supplied captures
-// must be empty in this mode. This does not close transitive family premises.
-// AllowPartial currently retains closed expression roots before an unsupported
-// lowering in one normal straight-line region without cells/phis/children.
-// The suffix becomes an explicit gap; malformed inputs remain errors. Other
-// topologies retain complete-only behavior, never a guessed linearization.
+// Builds syntax checked against IR/control/evaluation and resolved constants. Caller establishes
+// callable/strictness from creation evidence; construction does not certify those facts or authorize
+// publishing.  An incoming creation derives capture aliases from the actual checked parent tree and
+// verifies the resulting child relationship. Caller-supplied captures must be empty in this mode. This
+// does not close transitive family premises. AllowPartial currently retains closed expression roots
+// before an unsupported lowering in one normal straight-line region without cells/phis/children. The
+// suffix becomes an explicit gap; malformed inputs remain errors. Other topologies retain complete-only
+// behavior, never a guessed linearization.
 [[nodiscard]] std::variant<ConstructedFunction, FunctionTreeFailure>
 BuildFunctionTree(const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, FunctionSyntax syntax,
-    ExpressionConstants constants, analysis::SemanticBudget budget = {},
+    ExpressionConstants constants,
     const IncomingCaptureTree* incoming = nullptr,
     RecoveryMode recovery = RecoveryMode::kCompleteOnly);
 struct ClassInitializerTreeInput {
@@ -87,7 +83,6 @@ std::variant<ClassInitializerTreeDraft, FunctionTreeFailure>
 BuildClassInitializerTreeDraft(const analysis::ValueProgram&,
                                const ControlPlan&, const EvaluationPlan&,
                                FunctionSyntax, ExpressionConstants,
-                               const ClassInitializerTreeInput&,
-                               analysis::SemanticBudget = {});
+                               const ClassInitializerTreeInput&);
 }  // namespace abcd::source
 #endif

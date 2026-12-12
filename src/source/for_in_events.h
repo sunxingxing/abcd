@@ -37,7 +37,7 @@ struct ForInEvents {
   std::uint64_t work = 0;
 };
 [[nodiscard]] std::variant<ForInEvents, ForInFailure> BuildForInEvents(
-    const analysis::ValueProgram&, const ForInPlan&, analysis::SemanticBudget = {});
+    const analysis::ValueProgram&, const ForInPlan&);
 // Input must satisfy the same verified-input prerequisites as ForInPlan.
 // This is protocol evidence only: it does not authorize a source binding,
 // handler removal or tree admission. A tree adapter must separately bind the
@@ -45,7 +45,6 @@ struct ForInEvents {
 // Rechecks immutable phase identities, result definitions, exception exits and
 // original successor edges; never equates a next result with its key commit.
 [[nodiscard]] std::variant<std::uint64_t, ForInFailure> VerifyForInEvents(
-    const analysis::ValueProgram&, const ForInPlan&, const ForInEvents&,
-    analysis::SemanticBudget = {});
+    const analysis::ValueProgram&, const ForInPlan&, const ForInEvents&);
 } // namespace abcd::source
 #endif

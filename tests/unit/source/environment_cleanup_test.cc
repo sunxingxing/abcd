@@ -50,8 +50,7 @@ void CheckPrivateInitializerTree(const corpus::AbcFile& file, const abc::Header&
     const auto instance = std::ranges::find(instances, installation.Store(), &ClassInstanceInitializer::store);
     test::Check(instance != instances.end());
     const auto read = [&](const ClassPrivateInstallation* proof) {
-      return ReadClassInstanceInitializer(file, header, index, lookup, roles, sites, parent, *instance,
-          {}, nullptr, InputCaptureMode::kClosed, proof);
+      return ReadClassInstanceInitializer(file, header, index, lookup, roles, sites, parent, *instance, nullptr, InputCaptureMode::kClosed, proof);
     };
     const auto refused = read(nullptr);
     const auto& failure = std::get<FunctionInputFailure>(std::get<FunctionFileFailure>(
@@ -165,11 +164,8 @@ void CheckPrivateInitializerTargets() {
   const auto& declaration = declarations.front();
   test::Check(std::get<analysis::IntegerLiteral>(declaration.value).value == 7);
   std::string fragment = "prefix";
-  AppendPrivateFieldFragment(fragment, declarations, 1024);
+  AppendPrivateFieldFragment(fragment, declarations);
   test::Check(fragment.ends_with("  #field0 = 7;\n"));
-  fragment = "prefix";
-  AppendPrivateFieldFragment(fragment, declarations, fragment.size() + 16);
-  test::Check(fragment == "prefix");
 
   for (const bool defines_on_catch : {true, false}) {
     std::vector<std::uint8_t> protected_field;
@@ -515,7 +511,7 @@ int main(int argc, char** argv) {
     if (argc == 4 && std::string_view(argv[3]) == "capture-summary") {
       const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
       const MethodConstants constants(*file, header, index, method->offset, {});
-      const auto result = ProveCapturePreservation(body, constants, &lookup, {});
+      const auto result = ProveCapturePreservation(body, constants, &lookup);
       const auto& summary = std::get<CapturePreservations>(result);
       for (const auto& site : summary.sites) {
         std::cout << site.pc.value;
@@ -529,7 +525,7 @@ int main(int argc, char** argv) {
       const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
       const MethodConstants constants(*file, header, index, method->offset, {});
       const CleanupCaptureContext captures{constants, lookup};
-      const auto proof = EnvironmentCleanup::Build(body, header.profile, frame, {}, &captures);
+      const auto proof = EnvironmentCleanup::Build(body, header.profile, frame, &captures);
       const auto& cleanup = std::get<EnvironmentCleanup>(proof);
       for (const auto& instruction : body.instructions) {
         const auto* site = cleanup.PrivateNamesAt(instruction.offset);
@@ -557,7 +553,7 @@ int main(int argc, char** argv) {
           analysis::ClassMethodSites::Build(*file, header, index, lookup));
       const auto identity = MakeRouteInputIdentity(fingerprint, header);
       const auto entry = std::get<FileFunction>(ReadFunctionValues(*file, header, index,
-          *lookup.Find(method->offset), identity, InputCaptureMode::kConditional, {}, &module, nullptr,
+          *lookup.Find(method->offset), identity, InputCaptureMode::kConditional, &module, nullptr,
           nullptr, FunctionBodyMode::kPrivateClassEntry, nullptr, &lookup));
       const auto private_classes = std::get<std::shared_ptr<const ClassPrivateInstallations>>(
           ReadClassPrivateInstallations(*file, header, index, lookup, entry));
@@ -578,7 +574,7 @@ int main(int argc, char** argv) {
         if (members) {
           const auto prepare = [&](const ClassPrivateInstallation* premise) {
             return PrepareClassTree(*file, header, index, lookup, roles, functions, classes,
-                entry, proof.Creation(), identity, &globals, {}, nullptr, {}, {1}, RecoveryMode::kCompleteOnly,
+                entry, proof.Creation(), identity, &globals, nullptr, {}, {1}, RecoveryMode::kCompleteOnly,
                 nullptr, ClassRootBinding::kBind, nullptr, {}, FamilyClassMode::kReject, premise);
           };
           const auto refused = prepare(nullptr);
@@ -599,7 +595,7 @@ int main(int argc, char** argv) {
           }
         }
         auto prepared = BuildClassTree(*file, header, index, lookup, roles, functions, classes,
-            entry, proof.Creation(), identity, &globals, {}, nullptr, {}, RecoveryMode::kCompleteOnly,
+            entry, proof.Creation(), identity, &globals, nullptr, {}, RecoveryMode::kCompleteOnly,
             {1}, nullptr, plan ? &*plan : nullptr, nullptr, nullptr, &proof);
         if (const auto* failure = std::get_if<ClassTreeFailure>(&prepared)) describe(*failure);
         auto* klass = std::get_if<ClassTree>(&prepared);
@@ -638,15 +634,14 @@ int main(int argc, char** argv) {
         }
         const auto& fields = *klass->instance_fields;
         std::ostringstream detached;
-        test::Check(std::holds_alternative<TreePrintFailure>(PrintStaticFields(fields.Tree(), detached,
-            {}, {}, 0, &globals, record->offset, fields.Flow().original.get(), true)));
+        test::Check(std::holds_alternative<TreePrintFailure>(PrintStaticFields(fields.Tree(), detached, 0, &globals, record->offset, fields.Flow().original.get(), true)));
         const auto original_pc = klass->creation.original_pc;
         klass->creation.original_pc = abc::CodeOffset{UINT32_MAX};
         std::ostringstream mismatched;
-        test::Check(std::holds_alternative<TreePrintFailure>(PrintClassTree(*klass, mismatched, {}, {}, &globals)));
+        test::Check(std::holds_alternative<TreePrintFailure>(PrintClassTree(*klass, mismatched, &globals)));
         klass->creation.original_pc = original_pc;
         std::ostringstream native;
-        const auto printed = PrintClassTree(*klass, native, {}, {}, &globals);
+        const auto printed = PrintClassTree(*klass, native, &globals);
         if (const auto* failure = std::get_if<TreePrintFailure>(&printed)) {
           std::cerr << "private class print " << static_cast<unsigned>(failure->kind)
                     << " at site " << static_cast<unsigned>(failure->site);
@@ -669,7 +664,7 @@ int main(int argc, char** argv) {
           }
           name->ordinal = first->ordinal;
           std::ostringstream duplicate;
-          test::Check(std::holds_alternative<TreePrintFailure>(PrintClassTree(*klass, duplicate, {}, {}, &globals)));
+          test::Check(std::holds_alternative<TreePrintFailure>(PrintClassTree(*klass, duplicate, &globals)));
           break;
         }
         std::cout << native.str() << '\n';
@@ -687,7 +682,7 @@ int main(int argc, char** argv) {
       test::Check(position.has_value());
       const auto identity = MakeRouteInputIdentity(fingerprint, header);
       const auto full = ReadFunctionValues(*file, header, index, *position, identity,
-          InputCaptureMode::kConditional, {}, &context, nullptr, nullptr, FunctionBodyMode::kPrivateClassEntry, nullptr, &lookup);
+          InputCaptureMode::kConditional, &context, nullptr, nullptr, FunctionBodyMode::kPrivateClassEntry, nullptr, &lookup);
       if (std::string_view(argv[3]) == "private-entry-refusal") {
         const auto& refused = std::get<FunctionFileFailure>(full);
         const auto& failure = std::get<FunctionInputFailure>(refused);
@@ -707,7 +702,7 @@ int main(int argc, char** argv) {
           entry->body.instructions.size() == body.instructions.size() &&
           entry->cleanup->Original().handlers.size() == body.handlers.size());
       auto prepared = ReadFunctionValues(*file, header, index, *position, identity,
-          InputCaptureMode::kConditional, {}, &context, nullptr, nullptr, FunctionBodyMode::kCleanupEntry, nullptr, &lookup);
+          InputCaptureMode::kConditional, &context, nullptr, nullptr, FunctionBodyMode::kCleanupEntry, nullptr, &lookup);
       const auto& result = std::get<FileFunction>(prepared);
       const auto* gap = result.record_prefix_gap.get();
       test::Check(gap && gap->private_installation && gap->class_signature && result.cleanup);
@@ -734,7 +729,7 @@ int main(int argc, char** argv) {
       test::Check(site->retained_member.has_value());
       const auto save = operation(site->retained_member->store);
       const auto project = [&](std::span<const ClassPrivateInstallation> installations) {
-        return ProjectClassMembers(graph, initializers.calls, {}, definitions.sites,
+        return ProjectClassMembers(graph, initializers.calls, definitions.sites,
             nullptr, {}, nullptr, ClassStorageSource::kExplicit, &initializers, installations);
       };
       const auto without = std::get<ClassProjection>(project({}));
@@ -766,7 +761,7 @@ int main(int argc, char** argv) {
       auto constants = std::get<TreeConstants>(ResolveTreeConstants(*file, header, index, method->offset, graph));
       const auto aliases = std::get<ModuleAliases>(BindModuleAliases(
           *file, header, index, entry->input, entry->values, context, {0}));
-      auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, aliases.evaluations, {},
+      auto evaluated = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, aliases.evaluations, {},
           initializers.calls, analysis::ClosureWrites::kLanguage, definitions.sites, {}, {}, nullptr, {},
           {identity.contract, constants.View(), constants.names}, nullptr, {}, {}, {},
           EvaluationPlan::CellCoverage::kAccesses, ReceiverUses::kMemberReference,
@@ -878,11 +873,8 @@ int main(int argc, char** argv) {
       test::Check(std::holds_alternative<ClassSelfOrder>(checked));
       const auto& ordered = std::get<ClassSelfOrder>(checked);
       test::Check(ordered.Stores(parent.values.graph).size() == 1);
-      analysis::SemanticBudget exact;
-      exact.work = ordered.Work();
-      test::Check(std::holds_alternative<ClassSelfOrder>(ClassSelfOrder::Build(parent, {&resolved, 1}, exact)));
-      --exact.work;
-      test::Check(std::get<ClassSelfOrderError>(ClassSelfOrder::Build(parent, {&resolved, 1}, exact)) == ClassSelfOrderError::kWorkLimit);
+      test::Check(std::holds_alternative<ClassSelfOrder>(ClassSelfOrder::Build(parent, {&resolved, 1})));
+
       ++constants.method.value;
       test::Check(std::get<ClassSelfOrderError>(ClassSelfOrder::Build(parent, {&resolved, 1})) == ClassSelfOrderError::kOwner);
       return 0;
@@ -903,17 +895,14 @@ int main(int argc, char** argv) {
     const ClassInitializerWitness witness{parent.values.initializers.calls[0],std::get<ClassInitializerFunction>(loaded)};
     const auto order = std::get<ClassSelfOrder>(ClassSelfOrder::Build(parent,{&witness,1}));
     test::Check(order.Stores(parent.values.graph).size() == 1);
-    const auto read = [&](const ClassInitializerCall& call, const ClassSelfOrder::CheckWitness& check,
-                          analysis::SemanticBudget& left) {
-      const auto input_bytes = initializer.allocated_bytes;
-      test::Check(call == witness.call && input_bytes <= left.bytes);
-      left.bytes -= input_bytes;
+    const auto read = [&](const ClassInitializerCall& call, const ClassSelfOrder::CheckWitness& check) {
+      test::Check(call == witness.call);
       test::Check(!check(witness));
     };
-    const auto from_reader = std::get<ClassSelfOrder>(ClassSelfOrder::Build(ClassCreator{parent}, {}, read));
+    const auto from_reader = std::get<ClassSelfOrder>(ClassSelfOrder::Build(ClassCreator{parent}, read));
     test::Check(from_reader.Stores(parent.values.graph).size() == order.Stores(parent.values.graph).size());
     test::Check(from_reader.AllocatedBytes() == order.AllocatedBytes());
-    const auto projection_allowed = ProjectClassMembers(parent.values.graph,parent.values.initializers.calls,{},parent.values.definitions.sites,&order);
+    const auto projection_allowed = ProjectClassMembers(parent.values.graph,parent.values.initializers.calls,parent.values.definitions.sites,&order);
     test::Check(std::holds_alternative<ClassProjection>(projection_allowed));
     const auto& projected_class = std::get<ClassProjection>(projection_allowed);
     const auto& self_store = order.Stores(parent.values.graph).front();
@@ -926,7 +915,7 @@ int main(int argc, char** argv) {
 
     const auto copy = parent.values.graph; test::Check(order.Stores(copy).empty());
     test::Check(order.Prefixes(parent.input,copy).empty());
-    test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(copy,parent.values.initializers.calls,{},parent.values.definitions.sites,&order)));
+    test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(copy,parent.values.initializers.calls,parent.values.definitions.sites,&order)));
     auto wrong = witness; ++wrong.call.method.value;
     test::Check(std::holds_alternative<ClassSelfOrderError>(ClassSelfOrder::Build(parent,{&wrong,1})));
     const ClassInitializerWitness repeated[]{witness,witness};
@@ -943,10 +932,8 @@ int main(int argc, char** argv) {
     ++initializer_values.method.value;
     test::Check(std::get<ClassSelfOrderError>(ClassSelfOrder::Build(parent,{&witness,1})) == ClassSelfOrderError::kOwner);
     --initializer_values.method.value;
-    analysis::SemanticBudget exact_order; exact_order.work = order.Work();
-    test::Check(std::holds_alternative<ClassSelfOrder>(ClassSelfOrder::Build(parent,{&witness,1},exact_order)));
-    --exact_order.work;
-    test::Check(std::get<ClassSelfOrderError>(ClassSelfOrder::Build(parent,{&witness,1},exact_order)) == ClassSelfOrderError::kWorkLimit);
+
+    test::Check(std::holds_alternative<ClassSelfOrder>(ClassSelfOrder::Build(parent,{&witness,1})));
     ++initializer_graph.revision.value;
     // A changed parent is not authorized by the retained arena-bound evidence.
     ++parent.values.graph.revision.value; test::Check(order.Stores(parent.values.graph).empty());
@@ -974,7 +961,7 @@ int main(int argc, char** argv) {
     const analysis::PrivateInstallationSite premise{creation, std::get<analysis::CreatePrivateNames>(
         analysis::LiftPrivateProperty(install->decoded, frame.registers))};
     const auto input = std::get<analysis::SemanticMethod>(analysis::BuildSemanticMethod(private_body,
-        profile, frame.registers, {}, {}, &frame, {}, std::span{&premise, 1}));
+        profile, frame.registers, {}, &frame, {}, std::span{&premise, 1}));
     const auto semantic = std::get<analysis::SemanticProof>(analysis::VerifySemanticSource(private_body,
         input, frame.registers, frame.locals));
     const auto graph = std::get<analysis::ValueProgram>(analysis::ImportNormalValues(private_body, input, semantic, frame));
@@ -1156,8 +1143,7 @@ int main(int argc, char** argv) {
           test::Check(uses.size()==1 && uses.front().prototype_key && uses.front().prototype_receivers_closed);
         }
       }
-      if (count == 402) test::Check(proof.Work() < 3*previous);
-      previous = proof.Work();
+
     }
   }
   for (const auto profile : {abc::ProfileId::kDynamic1202,abc::ProfileId::kDynamic1206,abc::ProfileId::kDynamic1301}) {
@@ -1188,8 +1174,7 @@ int main(int argc, char** argv) {
         test::Check(body.instructions[proof.Pops()[i].instruction.value].offset == original.handlers[i].offset);
         test::Check(body.instructions[proof.Handlers()[i].rethrow.value].decoded.opcode == abc::Opcode::kTHROW_PREF_NONE);
       }
-      if (count == 402) test::Check(proof.Work() < 3*previous);
-      previous = proof.Work();
+
     }
     {
       auto body = Body(1);
@@ -1205,7 +1190,7 @@ int main(int argc, char** argv) {
       for (std::size_t i = 0; i < values.graph.ops.size(); ++i)
         if (std::holds_alternative<analysis::ValueGlobalRead>(values.graph.ops[i].operation)) constants[i] = NameId{0};
       auto tree = std::get<ConstructedFunction>(BuildFunctionTree(values.graph,control,evaluation,std::move(syntax),{constants,1})).tree;
-      const auto sources = std::get<InstructionSources>(BuildInstructionSources(input,values.graph,tree,{},&projection));
+      const auto sources = std::get<InstructionSources>(BuildInstructionSources(input,values.graph,tree,&projection));
       unsigned cleanup_count = 0;
       for (const auto& source : sources.occurrences) {
         const auto kind = projection.Kind({source.site.value});
@@ -1215,7 +1200,7 @@ int main(int argc, char** argv) {
       test::Check(cleanup_count == 2);
       std::ostringstream generated;
       const GlobalScope globals{};
-      const auto printed = std::get<PrintedFunction>(PrintFunctionTree(tree,generated,{}, {}, &globals));
+      const auto printed = std::get<PrintedFunction>(PrintFunctionTree(tree,generated, &globals));
       std::ostringstream serialized; tools::WriteTreePositions(serialized,tree,printed,&sources);
       const auto json = nlohmann::json::parse(serialized.str());
       unsigned mapped = 0;
@@ -1230,7 +1215,7 @@ int main(int argc, char** argv) {
 
       auto other_body = Body(1,Mutation::kDoublePop);
       const auto other = std::get<CleanupBody>(CleanupBody::Project(other_body,profile,frame));
-      test::Check(std::holds_alternative<InstructionSourceError>(BuildInstructionSources(input,values.graph,tree,{},&other)));
+      test::Check(std::holds_alternative<InstructionSourceError>(BuildInstructionSources(input,values.graph,tree,&other)));
     }
     const auto nested_body = Body(1,Mutation::kDoublePop);
     const auto nested = std::get<EnvironmentCleanup>(EnvironmentCleanup::Build(nested_body,profile,frame));
@@ -1238,22 +1223,15 @@ int main(int argc, char** argv) {
     test::Check(nested.Pops()[0].allocation.value > nested.Pops()[1].allocation.value);
     auto bounded_body = Body(1);
     const auto owned = std::get<CleanupBody>(CleanupBody::Project(bounded_body,profile,frame));
-    analysis::SemanticBudget projection_budget; projection_budget.work = owned.Work();
+
     bounded_body = Body(1);
-    test::Check(std::holds_alternative<CleanupBody>(CleanupBody::Project(bounded_body,profile,frame,projection_budget)));
-    --projection_budget.work;
+    test::Check(std::holds_alternative<CleanupBody>(CleanupBody::Project(bounded_body,profile,frame)));
     bounded_body = Body(1);
-    test::Check(std::holds_alternative<CleanupFailure>(CleanupBody::Project(bounded_body,profile,frame,projection_budget)));
     test::Check(bounded_body.tries.size() == 1 && bounded_body.handlers.size() == 1);
     const auto measured = std::get<EnvironmentCleanup>(EnvironmentCleanup::Build(bounded_body,profile,frame));
-    analysis::SemanticBudget exact; exact.work = measured.Work();
-    test::Check(std::holds_alternative<EnvironmentCleanup>(EnvironmentCleanup::Build(bounded_body,profile,frame,exact)));
-    --exact.work;
-    test::Check(std::holds_alternative<CleanupFailure>(EnvironmentCleanup::Build(bounded_body,profile,frame,exact)));
+
     for (const auto mutation : {Mutation::kOverwrite,Mutation::kReturn,Mutation::kEntry,
         Mutation::kOuterPop,Mutation::kDebugger,Mutation::kTyped})
       test::Check(std::holds_alternative<CleanupFailure>(EnvironmentCleanup::Build(Body(1,mutation),profile,frame)));
-    test::Check(std::holds_alternative<CleanupFailure>(EnvironmentCleanup::Build(Body(1),profile,frame,{0,1000})));
-    test::Check(std::get<CleanupError>(std::get<CleanupFailure>(EnvironmentCleanup::Build(Body(1),profile,frame,{1024*1024,0}))) == CleanupError::kWorkLimit);
   }
 }

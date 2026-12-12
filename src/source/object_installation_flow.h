@@ -8,12 +8,11 @@ namespace abcd::source {
 // Resolve every retained property to its current native action. A missing or
 // rewritten member withdraws the whole group's exception-context agreement.
 // This does not merge actions or establish a raw Before/Commit correspondence.
-void ResolveObjectInstallationActions(const FunctionTree&, RecoveryFlow&,
-                                      TreeCheckBudget&);
+void ResolveObjectInstallationActions(const FunctionTree&, RecoveryFlow&);
 // Structural candidate ports for the original installation. Source publication
 // must additionally pass VerifyObjectInstallationActions after common effect
 // refinement; initial conservative throw edges are not completion evidence.
-void ProjectObjectInstallationActions(const FunctionTree&, RecoveryFlow&, TreeCheckBudget&);
-void VerifyObjectInstallationActions(const FunctionTree&, const RecoveryFlow&, TreeCheckBudget&);
+void ProjectObjectInstallationActions(const FunctionTree&, RecoveryFlow&);
+void VerifyObjectInstallationActions(const FunctionTree&, const RecoveryFlow&);
 }  // namespace abcd::source
 #endif

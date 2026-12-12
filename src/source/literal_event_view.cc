@@ -14,7 +14,7 @@ void Require(bool condition, LiteralEventError error) {
 // One parent edge per original operand/definition. Memoized root resolution
 // rejects cycles without rescanning a nested initializer for each ancestor.
 LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
-    TreeCheckBudget& budget, const EvaluationPlan* evaluation = nullptr) {
+    const EvaluationPlan* evaluation = nullptr) {
   Require(plan.revision == graph.revision &&
       plan.cfg_revision == graph.cfg_revision, LiteralEventError::kRevision);
   LiteralEventView result{graph.revision, graph.cfg_revision, {}};
@@ -22,19 +22,18 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
   std::vector<std::optional<LiteralEventRole>> roles;
   std::vector<std::uint8_t> state;
   std::vector<OpId> stack;
-  budget.Array(result.events, graph.ops.size());
-  budget.Array(parents, graph.ops.size());
-  budget.Array(roots, graph.ops.size());
-  budget.Array(roles, graph.ops.size());
-  budget.Array(state, graph.ops.size());
-  budget.Array(stack, graph.ops.size());
+  result.events.resize(graph.ops.size());
+  parents.resize(graph.ops.size());
+  roots.resize(graph.ops.size());
+  roles.resize(graph.ops.size());
+  state.resize(graph.ops.size());
+  stack.resize(graph.ops.size());
   const auto valid = [&](OpId id) {
     Require(id.value < graph.ops.size() &&
         graph.ops[id.value].life == ValueLife::kLive,
         LiteralEventError::kCoverage);
   };
   for (const auto& object : plan.objects) {
-    budget.Step();
     if (object.form != LiteralForm::kExpression && !ArrayOwnsStagedObject(plan, object)) continue;
     valid(object.allocation);
     Require(!roles[object.allocation.value], LiteralEventError::kOwnership);
@@ -43,7 +42,6 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
         object.count <= plan.definitions.size() - object.first,
         LiteralEventError::kCoverage);
     for (std::size_t i = 0; i < object.count; ++i) {
-      budget.Step();
       const auto definition = plan.definitions[object.first + i];
       valid(definition);
       Require(!roles[definition.value] && !parents[definition.value],
@@ -57,13 +55,12 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     Require(arrays->revision == graph.revision && arrays->cfg_revision == graph.cfg_revision,
         LiteralEventError::kRevision);
     for (const auto& array : arrays->arrays) {
-      budget.Step(); valid(array.allocation);
+      valid(array.allocation);
       Require(!roles[array.allocation.value], LiteralEventError::kOwnership);
       roles[array.allocation.value] = LiteralEventRole::kAllocation;
       Require(array.first <= arrays->steps.size() && array.count <= arrays->steps.size() - array.first,
           LiteralEventError::kCoverage);
       for (std::size_t i = 0; i < array.count; ++i) {
-        budget.Step();
         const auto step = arrays->steps[array.first + i].operation;
         valid(step);
         Require(!roles[step.value] && !parents[step.value], LiteralEventError::kOwnership);
@@ -73,7 +70,6 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     }
     Require(arrays->guards.empty() || arrays->guards.size() == graph.ops.size(), LiteralEventError::kCoverage);
     for (std::size_t i = 0; i < arrays->guards.size(); ++i) {
-      budget.Step();
       if (const auto guard = arrays->guards[i]) {
         valid(*guard);
         Require(!roles[guard->value] && !parents[guard->value], LiteralEventError::kOwnership);
@@ -86,7 +82,6 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
   Require((plan.nested.empty() || plan.nested.size() == graph.ops.size()) &&
       (array_nested.empty() || array_nested.size() == graph.ops.size()), LiteralEventError::kCoverage);
   for (std::size_t i = 0; i < std::max(plan.nested.size(), array_nested.size()); ++i) {
-    budget.Step();
     const auto field_use = plan.nested.empty() ? std::nullopt : plan.nested[i];
     const auto array_use = array_nested.empty() ? std::nullopt : array_nested[i];
     // An enclosing array can replay a field operand with the same original
@@ -104,7 +99,6 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     if (!roles[i]) roles[i] = LiteralEventRole::kOperand;
   }
   const auto attach_guard = [&](OpId read, OpId guard) {
-    budget.Step();
     Require(read.value < roles.size(), LiteralEventError::kCorrespondence);
     if (!roles[read.value]) return;
     valid(read); valid(guard);
@@ -122,7 +116,6 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     Require(!evaluation->cells || evaluation->operations.size() == graph.ops.size(),
         LiteralEventError::kCorrespondence);
     for (const auto& module : evaluation->modules) {
-      budget.Step();
       if (module.pair.guard) attach_guard(module.pair.read, *module.pair.guard);
     }
     for (const auto& read : evaluation->guarded_reads) attach_guard(read.read, read.guard);
@@ -130,11 +123,9 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
   const auto member_owners = evaluation ? std::span(evaluation->member_owners) :
       std::span<const std::optional<OpId>>{};
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step();
     if (state[i]) continue;
     std::size_t depth = 0, at = i;
     while (!state[at]) {
-      budget.Step();
       const OpId id{static_cast<std::uint32_t>(at)};
       // A projected member is part of its allocation's original effect
       // interval. Resolve it in the same parent walk as ordinary fields.
@@ -168,14 +159,12 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     Require(!parents[at] || state[at] == 2, LiteralEventError::kOwnership);
     const auto root = roots[at];
     while (depth) {
-      budget.Step();
       const auto id = stack[--depth];
       roots[id.value] = root;
       state[id.value] = 2;
     }
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step();
     if (!roots[i]) continue;
     Require(roles[i].has_value(), LiteralEventError::kOwnership);
     const auto& op = graph.ops[i];
@@ -194,7 +183,6 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
   // Definitions often have no SSA result; their Commit is a phase identity,
   // not an invented result value. Retain it independently of OpResult.
   for (std::size_t b = 0; b < graph.phases.size(); ++b) {
-    budget.Step();
     const auto& phase = graph.phases[b];
     if (phase.phase != ExceptionPhase::kCommit || !phase.operation) continue;
     Require(phase.operation->value < result.events.size(), LiteralEventError::kCoverage);
@@ -205,7 +193,6 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     event->commit = commit;
   }
   for (std::size_t i = 0; i < graph.exceptional_exits.size(); ++i) {
-    budget.Step();
     const auto& exit = graph.exceptional_exits[i];
     Require(exit.op.value < graph.ops.size(), LiteralEventError::kCoverage);
     auto& event = result.events[exit.op.value];
@@ -215,7 +202,6 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     event->exception_exit = i;
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step();
     if (!result.events[i]) continue;
     Require(result.events[i]->exception_exit.has_value() ==
         (graph.ops[i].exceptional == ExceptionalCompletion::kMayThrow),
@@ -225,22 +211,21 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
 }
 }  // namespace
 LiteralEventView BuildLiteralEventView(const analysis::ValueProgram& graph,
-    const LiteralPlan& plan, TreeCheckBudget& budget) {
-  return Derive(graph, plan, budget);
+    const LiteralPlan& plan) {
+  return Derive(graph, plan);
 }
 LiteralEventView BuildLiteralEventView(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+    const EvaluationPlan& plan) {
   Require(plan.literals.has_value(), LiteralEventError::kCoverage);
-  return Derive(graph, *plan.literals, budget, &plan);
+  return Derive(graph, *plan.literals, &plan);
 }
 void VerifyLiteralEventView(const analysis::ValueProgram& graph,
-    const LiteralPlan& plan, const LiteralEventView& view, TreeCheckBudget& budget) {
+    const LiteralPlan& plan, const LiteralEventView& view) {
   Require(view.revision == graph.revision && view.cfg_revision == graph.cfg_revision,
       LiteralEventError::kRevision);
-  const auto expected = Derive(graph, plan, budget);
+  const auto expected = Derive(graph, plan);
   Require(view.events.size() == expected.events.size(), LiteralEventError::kCoverage);
   for (std::size_t i = 0; i < expected.events.size(); ++i) {
-    budget.Step();
     Require(view.events[i] == expected.events[i], LiteralEventError::kCorrespondence);
   }
 }

@@ -40,11 +40,9 @@ void Captures(std::uint32_t count) {
   if (count == 0) return;
   const auto checked = VerifyFunctionCaptures(input, values.graph, *values.environments);
   test::Check(std::holds_alternative<std::uint64_t>(checked));
-  SemanticBudget exact; exact.work = std::get<std::uint64_t>(checked);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyFunctionCaptures(input, values.graph, *values.environments, exact)));
-  --exact.work;
-  test::Check(std::get<FunctionCaptureError>(VerifyFunctionCaptures(input, values.graph,
-      *values.environments, exact)) == FunctionCaptureError::kWorkLimit);
+
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyFunctionCaptures(input, values.graph, *values.environments)));
+
   const auto cells = std::get<CellPlan>(BuildCellPlan(values.graph, *values.environments));
   test::Check(cells.cells.size() == 1 && cells.accesses.size() == 2 * count &&
       std::holds_alternative<IncomingCell>(cells.cells[0].storage));
@@ -86,11 +84,6 @@ void ClosedRoute() {
   test::Check(std::holds_alternative<FunctionValues>(BuildFunctionValues(conditional, captured, Frame())));
   const auto refused = BuildValueStage(Identity(), kMethod, kRecord, captured, Frame());
   test::Check(!refused.graph && refused.receipt.failure->reason == ValueRouteError::kInputStage);
-  SemanticBudget empty; empty.bytes = 0;
-  const auto failure = std::get<FunctionValueFailure>(BuildFunctionValues(input, body, Frame(), empty));
-  test::Check(failure.stage == SourceStage::kInputVerified && !failure.revision &&
-      failure.cause.failure_class == RouteFailureClass::kMemoryLimit &&
-      failure.cause.reason == ValueRouteError::kImportStage);
 }
 }  // namespace
 int main() {

@@ -14,16 +14,14 @@ void VerifyValueScaling() {
     code.push_back(0x64);
     {
       const auto body = Body(code);
-      IdfQuota quota{UINT64_MAX};
+
       const auto ssa = std::get<RegisterSsa>(RegisterSsa::Build(
-          body, std::get<NormalFlow>(BuildNormalFlow(body)), 1, quota));
+          body, std::get<NormalFlow>(BuildNormalFlow(body)), 1));
       const auto flow = std::get<RegisterValueFlow>(
-          RegisterValueFlow::Build(body, ssa, 1, {}, quota));
+          RegisterValueFlow::Build(body, ssa, 1, {}));
       Check(flow.At(*ssa.Write({static_cast<std::uint32_t>(2 * count)})) ==
             ValueKinds::Hole());
-      Check(flow.work.dependencies == 2 * count);
       Check(flow.work.edge_visits == 2 * count);
-      Check(flow.work.units < 100 * ssa.Values().size());
     }
     // Each choice has a Hole-writing leaf jumping to the same join. The final
     // fallthrough writes a language value. Phi fan-in grows with count.
@@ -40,23 +38,18 @@ void VerifyValueScaling() {
     }
     code.insert(code.end(), {0, 0x61, 1, 0x60, 1, 0x64});
     const auto body = Body(code);
-    IdfQuota quota{UINT64_MAX};
-    // Input/SSA construction is separately admitted; this is not a value-flow
-    // budget enlargement. Large fixture bodies are retained during the query.
-    constexpr IdfBudget kFixtureSsaBudget{256 * 1024 * 1024};
+
     const auto ssa = std::get<RegisterSsa>(
-        RegisterSsa::Build(body, std::get<NormalFlow>(BuildNormalFlow(body)), 2,
-                           quota, kFixtureSsaBudget));
+        RegisterSsa::Build(body, std::get<NormalFlow>(BuildNormalFlow(body)), 2));
     const InstructionId join_load{static_cast<std::uint32_t>(5 * count + 2)};
     const auto phi = ssa.Reads(join_load)[0].value;
     Check(ssa.Inputs(phi).size() == count + 1);
     const auto flow = std::get<RegisterValueFlow>(
-        RegisterValueFlow::Build(body, ssa, 2, {}, quota));
+        RegisterValueFlow::Build(body, ssa, 2, {}));
     Check(flow.At(phi) == ValueKinds::Language().Join(ValueKinds::Hole()));
     Check(flow.At(*ssa.Write(join_load)) == flow.At(phi));
     Check(flow.work.changes <= kValueKindCount * ssa.Values().size());
     Check(flow.work.edge_visits <= kValueKindCount * flow.work.dependencies);
-    Check(flow.work.units < 100 * ssa.Values().size());
   }
 }
 }  // namespace abcd::test

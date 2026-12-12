@@ -41,10 +41,6 @@ struct DebugScopeFailure {
   EntityOffset offset;
   std::variant<MetadataError, DebugScopeError> error;
 };
-struct DebugScopeBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-  std::size_t events = 1024 * 1024;
-};
 using DebugScopeResult = std::variant<DebugScopes, DebugScopeFailure>;
 // Debug ranges are encoded evidence, not source let/const declarations. Only
 // explicit END_LOCAL proves an endpoint. Signed registers retain wire meaning.
@@ -52,7 +48,6 @@ using DebugScopeResult = std::variant<DebugScopes, DebugScopeFailure>;
 [[nodiscard]] DebugScopeResult ReadDebugScopes(const corpus::AbcFile& file,
                                                const Header& header,
                                                const DebugInfo& debug,
-                                               std::uint32_t code_bytes,
-                                               DebugScopeBudget budget = {});
+                                               std::uint32_t code_bytes);
 }  // namespace abcd::abc
 #endif

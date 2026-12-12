@@ -41,7 +41,6 @@ class YieldReader {
     Require(i > first);
     --i;
     while (i > first && std::ranges::binary_search(redundant_, sites_[i].offset)) {
-      MethodTiming::Poll();
       --i;
     }
     return i;
@@ -82,7 +81,6 @@ class YieldReader {
   void PrepareSettlement(abc::RegisterId state, abc::RegisterId payload, std::size_t limit) {
     using namespace analysis;
     while (Index() < limit) {
-      MethodTiming::Poll();
       const auto i = Index();
       const auto next = Skip(i + 1);
       if (sites_[i].decoded.opcode == Opcode::kLDA_V8 &&
@@ -101,7 +99,6 @@ class YieldReader {
  private:
   std::size_t Skip(std::size_t i) const {
     while (i < sites_.size() && std::ranges::binary_search(redundant_, sites_[i].offset)) {
-      MethodTiming::Poll();
       ++i;
     }
     return i;

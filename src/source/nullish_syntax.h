@@ -97,6 +97,6 @@ struct NullishSyntax {
 // Resolve arbitrary arena order with bounded worklists, never a
 // fixed guard count, branch layout or per-candidate subtree replay.
 [[nodiscard]] std::variant<NullishSyntax, TreeStructureError>
-PlanNullishSyntax(const FunctionTree& tree, analysis::SemanticBudget budget = {});
+PlanNullishSyntax(const FunctionTree& tree);
 }
 #endif

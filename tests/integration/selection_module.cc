@@ -150,7 +150,7 @@ void Run(unsigned count, bool direct, bool print, bool barrier = false,
   for (const auto& pair : values.modules.pairs)
     modules.push_back({pair, std::get<ValueModuleRead>(graph.ops[pair.read.value].operation), {{7}, {0}}});
   test::Check(modules.size() == count);
-  const auto planned = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, modules);
+  const auto planned = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, modules);
   test::Check(std::holds_alternative<EvaluationPlan>(planned));
   const auto& evaluation = std::get<EvaluationPlan>(planned);
   const auto calls = BuildCallPlan(graph, evaluation);
@@ -306,8 +306,8 @@ std::uint64_t RunPhased(unsigned count, bool direct, bool print, Selection selec
       Body(count, direct, effect_barrier, selection, true, truth_depth, truth);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout((prefix == CallPrefix::kMemberWrappedNullish || prefix == CallPrefix::kMemberBarrierNullish) ? 3 + depth : 3, call_selection ? ((prefix == CallPrefix::kWrappedNullish || prefix == CallPrefix::kEscapingNullish || prefix == CallPrefix::kMemberWrappedNullish || prefix == CallPrefix::kMemberBarrierNullish) ? 3 : 2) : 1, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
     const auto& value = ssa.Values()[i];
@@ -317,11 +317,10 @@ std::uint64_t RunPhased(unsigned count, bool direct, bool print, Selection selec
   }
   const auto modules = std::get<ExceptionModules>(ProveExceptionModules(flow, ssa));
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
+
   // Use the same language-valued ordinary-call contract as the production
   // source route; receiver calls already carry their independent fixed domain.
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage, modules.loads, {}, kSourceCallResults));
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, modules.loads, {}, kSourceCallResults));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
@@ -330,7 +329,7 @@ std::uint64_t RunPhased(unsigned count, bool direct, bool print, Selection selec
   for (const auto& pair : guards.pairs)
     bindings.push_back({pair, std::get<ValueModuleRead>(graph.ops[pair.read.value].operation), {{7}, {0}}});
   const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(
-      graph, {}, IncomingCells::kReject, {}, bindings));
+      graph, IncomingCells::kReject, {}, bindings));
   if (effect_barrier) {
     test::Check(evaluation.phase_selections.empty());
     test::Check(std::get<CallPlanFailure>(BuildPhasedCallPlan(graph, evaluation)) == CallPlanError::kReference);
@@ -374,7 +373,7 @@ std::uint64_t RunPhased(unsigned count, bool direct, bool print, Selection selec
     test::Check(evaluation.phase_selections.size() == count);
     auto forged = evaluation; forged.phase_selections.clear();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
-    if (count == 1) test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, forged, {})));
+    if (count == 1) test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, forged)));
     forged = evaluation; forged.phase_transports.clear();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
     forged = evaluation; forged.phase_prefixes.clear();

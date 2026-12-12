@@ -43,7 +43,7 @@ void CheckHostedLiteral(const char* path) {
   const auto identity = source::MakeRouteInputIdentity(hash, header);
   const auto build = [&](const source::HostOperationBindings* host) {
     const auto result = source::BuildRecordSource(*file, header, index, lookup, *record, module,
-        roles, identity, &functions, nullptr, nullptr, nullptr, host);
+        roles, identity, &functions, nullptr, nullptr, host);
     const auto* text = std::get_if<source::PrintedSource>(&result);
     Check(text && !text->incomplete && !text->host_operations);
     return std::string(text->text.View());
@@ -224,7 +224,7 @@ int main(int argc, char** argv) {
     identity.abc_version = current_header.version;
     identity.file_size = current_header.file_size;
     return source::BuildRecordSource(file, current_header, current_index, lookup, record,
-        context, roles, identity, &functions, nullptr, nullptr, nullptr, host);
+        context, roles, identity, &functions, nullptr, nullptr, host);
   };
   const auto printed = [](const source::RecordSourceResult& result) {
     if (!std::holds_alternative<source::PrintedSource>(result)) {

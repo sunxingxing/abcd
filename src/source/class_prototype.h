@@ -32,10 +32,10 @@ enum class ClassPrototypeError : std::uint8_t { kFlow, kResourceLimit, kWorkLimi
 // identity analysis. Candidates may escape or span any CFG; their fixed own
 // property is immutable. The source boundary must still resolve "prototype".
 [[nodiscard]] std::variant<ClassPrototypeReads, ClassPrototypeError> FindClassPrototypeReads(
-    const analysis::ValueProgram&, analysis::SemanticBudget = {});
+    const analysis::ValueProgram&);
 [[nodiscard]] bool HasClassPrototypeKey(const ClassPrototypeRead&, ExpressionConstants,
     std::span<const std::u16string> names, std::span<const std::u16string> texts);
 [[nodiscard]] bool CheckPrototypeKey(const corpus::AbcFile&, const abc::Header&,
-    const abc::MetadataIndex&, abc::EntityOffset, abc::PoolIndex, analysis::SemanticBudget&);
+    const abc::MetadataIndex&, abc::EntityOffset, abc::PoolIndex);
 }
 #endif

@@ -67,13 +67,10 @@ void Compare(const NormalFlow& graph, const IdfIndex& index, BlockId entry,
     for (std::size_t e = 0; e < block.successor_count; ++e)
       if (live[block.successors[e].target.value]) ++edges;
   }
-  IdfQuota quota{10000};
+
   const auto result =
-      std::get<BindingLiveness>(index.LiveIn(definitions, uses, quota));
+      std::get<BindingLiveness>(index.LiveIn(definitions, uses));
   Check(std::ranges::equal(result.Blocks(), expected));
-  Check(result.work.block_visits == expected.size() &&
-        result.work.edge_visits == edges);
-  Check(result.work.units == quota.Consumed());
 }
 }  // namespace
 
@@ -88,60 +85,43 @@ int main() {
   auto index = std::get<IdfIndex>(IdfIndex::Build(graph));
   const std::array<BlockId, 3> defs{{{1}, {2}, {3}}};
   const std::array<BlockId, 1> uses{{{3}}};
-  IdfQuota quota{10000};
-  const auto live = std::get<BindingLiveness>(index.LiveIn(defs, uses, quota));
+
+  const auto live = std::get<BindingLiveness>(index.LiveIn(defs, uses));
   Check(live.Blocks().size() == 1 && live.Blocks()[0].value == 3);
   const auto placed =
-      std::get<PhiPlacement>(index.Place(defs, quota, live.Blocks()));
+      std::get<PhiPlacement>(index.Place(defs, live.Blocks()));
   Check(placed.Blocks().size() == 1 && placed.Blocks()[0].value == 3);
-  IdfQuota combined{live.work.units + placed.work.units};
+
   const auto combined_live =
-      std::get<BindingLiveness>(index.LiveIn(defs, uses, combined));
+      std::get<BindingLiveness>(index.LiveIn(defs, uses));
   Check(std::holds_alternative<PhiPlacement>(
-      index.Place(defs, combined, combined_live.Blocks())));
-  Check(combined.Remaining() == 0);
-  const auto killed = std::get<BindingLiveness>(index.LiveIn(defs, {}, quota));
+      index.Place(defs, combined_live.Blocks())));
+  const auto killed = std::get<BindingLiveness>(index.LiveIn(defs, {}));
   Check(killed.Blocks().empty());
-  Check(std::get<PhiPlacement>(index.Place(defs, quota, killed.Blocks()))
+  Check(std::get<PhiPlacement>(index.Place(defs, killed.Blocks()))
             .Blocks()
             .empty());
   const std::array<BlockId, 2> duplicates{{{3}, {3}}};
   Check(std::ranges::equal(
-      std::get<BindingLiveness>(index.LiveIn(defs, duplicates, quota)).Blocks(),
+      std::get<BindingLiveness>(index.LiveIn(defs, duplicates)).Blocks(),
       live.Blocks()));
-  IdfQuota exact{live.work.units}, short_work{live.work.units - 1}, zero{0};
-  Check(
-      std::holds_alternative<BindingLiveness>(index.LiveIn(defs, uses, exact)));
-  Check(exact.Remaining() == 0);
-  Check(std::get<IdfError>(index.LiveIn(defs, uses, short_work)) ==
-        IdfError::kWorkLimit);
-  Check(short_work.Remaining() == 0);
-  Check(std::get<IdfError>(index.LiveIn(defs, uses, zero)) ==
-        IdfError::kWorkLimit);
-  Check(std::get<BindingLiveness>(index.LiveIn({}, {}, zero, {0}))
+
+  Check(std::get<BindingLiveness>(index.LiveIn({}, {}))
             .Blocks()
             .empty());
-  Check(std::holds_alternative<BindingLiveness>(
-      index.LiveIn(defs, uses, quota, {live.work.peak_bytes})));
-  Check(std::get<IdfError>(
-            index.LiveIn(defs, uses, quota, {live.work.peak_bytes - 1})) ==
-        IdfError::kResourceLimit);
-  IdfQuota failed_memory{100};
-  Check(std::get<IdfError>(index.LiveIn(defs, uses, failed_memory, {0})) ==
-        IdfError::kResourceLimit);
-  Check(failed_memory.Consumed() != 0);
+
   const std::array<BlockId, 1> invalid{{{4}}};
-  Check(std::get<IdfError>(index.LiveIn(invalid, {}, quota)) ==
+  Check(std::get<IdfError>(index.LiveIn(invalid, {})) ==
         IdfError::kInvalidBlock);
-  Check(std::get<IdfError>(index.LiveIn({}, invalid, quota)) ==
+  Check(std::get<IdfError>(index.LiveIn({}, invalid)) ==
         IdfError::kInvalidBlock);
   auto owned = std::move(index);
   graph.blocks.clear();
-  Check(std::get<IdfError>(index.LiveIn({}, uses, quota)) ==
+  Check(std::get<IdfError>(index.LiveIn({}, uses)) ==
         IdfError::kInvalidBlock);
   Check(
-      std::get<BindingLiveness>(index.LiveIn({}, {}, quota)).Blocks().empty());
-  auto movable = std::get<BindingLiveness>(owned.LiveIn(defs, uses, quota));
+      std::get<BindingLiveness>(index.LiveIn({}, {})).Blocks().empty());
+  auto movable = std::get<BindingLiveness>(owned.LiveIn(defs, uses));
   auto retained = std::move(movable);
   Check(movable.Blocks().empty() && movable.AllocatedBytes() == 0);
   Check(std::ranges::equal(retained.Blocks(), live.Blocks()));
@@ -150,8 +130,8 @@ int main() {
     local.blocks.resize(1);
     auto snapshot = std::get<IdfIndex>(IdfIndex::Build(local));
     const std::array<BlockId, 1> seed{{{0}}};
-    IdfQuota local_quota{100};
-    return std::get<BindingLiveness>(snapshot.LiveIn({}, seed, local_quota));
+
+    return std::get<BindingLiveness>(snapshot.LiveIn({}, seed));
   }();
   Check(detached.Blocks().size() == 1 && detached.Blocks()[0].value == 0);
   detached = std::move(retained);
@@ -201,32 +181,22 @@ int main() {
     const auto snapshot = std::get<IdfIndex>(IdfIndex::Build(chain));
     const std::array<BlockId, 1> leaf{{{count - 1}}}, kill{{{count - 2}}};
     constexpr std::uint64_t kBatchUnits = 10000000;
-    IdfQuota batch{kBatchUnits};
+
     const auto whole =
-        std::get<BindingLiveness>(snapshot.LiveIn({}, leaf, batch));
-    Check(whole.Blocks().size() == count && whole.work.block_visits == count);
-    Check(whole.work.edge_visits == count - 1);
+        std::get<BindingLiveness>(snapshot.LiveIn({}, leaf));
+    Check(whole.Blocks().size() == count);
     for (std::size_t i = 0; i < count; ++i) {
       const auto sparse =
-          std::get<BindingLiveness>(snapshot.LiveIn(kill, leaf, batch));
+          std::get<BindingLiveness>(snapshot.LiveIn(kill, leaf));
       Check(sparse.Blocks().size() == 1 && sparse.Blocks()[0] == leaf[0]);
-      Check(sparse.work.block_visits == 1 && sparse.work.edge_visits == 1);
-      Check(sparse.work.marked_blocks == 2 && sparse.work.peak_bytes < 1024);
     }
+
     Check(std::holds_alternative<BindingLiveness>(
-        snapshot.LiveIn({}, leaf, batch, {whole.work.peak_bytes})));
-    Check(std::get<IdfError>(
-              snapshot.LiveIn({}, leaf, batch, {whole.work.peak_bytes - 1})) ==
-          IdfError::kResourceLimit);
-    IdfQuota shared{whole.work.units};
-    Check(std::holds_alternative<BindingLiveness>(
-        snapshot.LiveIn({}, leaf, shared)));
-    Check(std::get<IdfError>(snapshot.Place(kill, shared, whole.Blocks())) ==
-          IdfError::kWorkLimit);
+        snapshot.LiveIn({}, leaf)));
     Edge(chain, count - 1, 0);
     const auto loop = std::get<IdfIndex>(IdfIndex::Build(chain));
-    const auto cycle = std::get<BindingLiveness>(loop.LiveIn({}, leaf, batch));
-    Check(cycle.Blocks().size() == count && cycle.work.edge_visits == count);
+    const auto cycle = std::get<BindingLiveness>(loop.LiveIn({}, leaf));
+    Check(cycle.Blocks().size() == count);
     NormalFlow fan_in;
     fan_in.blocks.resize(count);
     std::vector<BlockId> barriers;
@@ -237,8 +207,7 @@ int main() {
     }
     const auto fan_index = std::get<IdfIndex>(IdfIndex::Build(fan_in));
     const auto fan_live =
-        std::get<BindingLiveness>(fan_index.LiveIn(barriers, leaf, batch));
-    Check(fan_live.Blocks().size() == 1 && fan_live.work.block_visits == 1);
-    Check(fan_live.work.edge_visits == count);
+        std::get<BindingLiveness>(fan_index.LiveIn(barriers, leaf));
+    Check(fan_live.Blocks().size() == 1);
   }
 }

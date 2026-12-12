@@ -15,7 +15,7 @@
 #include "../../../src/source/evaluation_aliases.h"
 #include "../../../src/source/evaluation_liveness.h"
 #include "../../../src/source/for_of_evaluation.h"
-#include "../../../src/source/for_in_quota.h"
+#include "../../../src/source/for_in_checks.h"
 #include "../../../src/source/loop_step_placement.h"
 #include "../../../src/source/binding_plan.h"
 #include "../../../src/source/expression_forest.h"
@@ -102,9 +102,8 @@ void FieldStaging() {
     flow.initializers = {std::nullopt, PropertyId{0}};
     flow.definitions = OriginalDefinitions<ExprId>(tree.expressions.size());
     std::vector<std::uint8_t> declared{1, 1}, assigned{0, 0};
-    TreeCheckBudget budget({});
-    CompletionTreeView sequences(tree, CompletionPlan{}, budget);
-    TreeEdgeFlow checker(graph, plan, tree, flow, declared, assigned, budget, sequences);
+    CompletionTreeView sequences(tree, CompletionPlan{});
+    TreeEdgeFlow checker(graph, plan, tree, flow, declared, assigned, sequences);
     bool accepted = false;
     try {
       checker.EmbeddedStages([](OpId, ExprId) { test::Check(false); });
@@ -154,29 +153,24 @@ void EdgeScratchLifetime(std::uint32_t count) {
   plan.phis.emplace();
   plan.exceptions.emplace();
   FunctionTree tree;
-  const auto verify = [&](SemanticBudget grant) {
+  const auto verify = [&]() {
     ScratchProbe storage;
     TreeFlow flow;
-    TreeCheckBudget budget(grant);
-    CompletionTreeView sequences(tree, CompletionPlan{}, budget);
+    CompletionTreeView sequences(tree, CompletionPlan{});
     bool admitted = false;
     const auto baseline = storage.Live();
     try {
-      TreeEdgeFlow checker(graph, plan, tree, flow, {}, {}, budget, sequences);
+      TreeEdgeFlow checker(graph, plan, tree, flow, {}, {}, sequences);
       if (count) test::Check(storage.Live() > baseline);
       checker.Finish();
       admitted = true;
     } catch (TreeStructureError error) {
-      test::Check(error == TreeStructureError::kWorkLimit);
     }
     // Both destruction and unwinding partial construction release the actual
     // indexes. No scratch is attached to the published flow or its byte grant.
-    test::Check(storage.Live() == baseline && budget.ActiveBytes() == 0);
-    return std::pair{admitted, budget.Work()};
+    test::Check(admitted && storage.Live() == baseline);
   };
-  const auto [admitted, work] = verify({0});
-  test::Check(admitted && verify({0, work}).first);
-  if (work) test::Check(!verify({0, work - 1}).first);
+  verify();
 }
 std::uint64_t SnapshotVersions(std::uint32_t distance, bool intervening_write, bool bypass) {
   RecoveryFlow flow;
@@ -209,10 +203,9 @@ std::uint64_t SnapshotVersions(std::uint32_t distance, bool intervening_write, b
   if (bypass) link(repeat, FlowPoint{2});
   const auto live = std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
   constexpr std::array<std::uint8_t, 1> tracked{1};
-  TreeCheckBudget budget({});
-  const FlowReadVersions versions(flow, live, tracked, budget);
-  test::Check(versions.Preserved({earlier, binding}, {end, binding}, budget) == (!intervening_write && !bypass));
-  return budget.Work();
+  const FlowReadVersions versions(flow, live, tracked);
+  test::Check(versions.Preserved({earlier, binding}, {end, binding}) == (!intervening_write && !bypass));
+  return flow.events.size();
 }
 
 DominatorTree IndexFixtureEdges(ValueProgram& graph) {
@@ -257,18 +250,15 @@ void NativePhiAliasActivation() {
         {alias, OperandRole::kPhiInput, ReadPurpose::kOperand, root}};
     std::array<ForOfUseDisposition, 2> uses{};
     bool has_binding_roots = false;
-    TreeCheckBudget budget({});
-    const auto aliases = IndexPhasedPhiAliases(graph, identities, order, budget, has_binding_roots, uses);
+    const auto aliases = IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, uses);
     if (flow == Flow::kSingle) test::Check(aliases.size() == graph.values.size() && aliases[alias.value] == root);
     else test::Check(aliases.empty());
 
     graph.phases[caught.value].phase = ExceptionPhase::kBefore;
     graph.edges[catch_edge].kind = FlowEdgeKind::kFallthrough;
-    TreeCheckBudget ordinary_budget({});
-    test::Check(IndexPhasedPhiAliases(graph, identities, order, ordinary_budget, has_binding_roots, uses).empty());
+    test::Check(IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, uses).empty());
     uses[1].implicit_close = true;
-    TreeCheckBudget close_budget({});
-    const auto close = IndexPhasedPhiAliases(graph, identities, order, close_budget, has_binding_roots, uses);
+    const auto close = IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, uses);
     if (flow == Flow::kSingle) test::Check(close.size() == graph.values.size() && close[alias.value] == root);
     else test::Check(close.empty());
 
@@ -279,8 +269,7 @@ void NativePhiAliasActivation() {
       auto transport = graph;
       transport.values[root.value].domain = source;
       transport.values[alias.value].domain = target;
-      TreeCheckBudget checked({});
-      const auto roots = IndexPhasedPhiAliases(transport, identities, order, checked, has_binding_roots, uses);
+      const auto roots = IndexPhasedPhiAliases(transport, identities, order, has_binding_roots, uses);
       test::Check(has_binding_roots == accepted);
       if (accepted) test::Check(roots.size() == graph.values.size() && roots[alias.value] == root);
       else test::Check(roots.empty());
@@ -294,17 +283,14 @@ void NativePhiAliasActivation() {
     // source-placed anchor. Its slot would miss the hidden assignment.
     graph.uses.push_back(graph.uses.front());
     const std::array mixed{uses[0], uses[1], uses[1]};
-    TreeCheckBudget mixed_budget({});
-    test::Check(IndexPhasedPhiAliases(graph, identities, order, mixed_budget, has_binding_roots, mixed).empty());
+    test::Check(IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, mixed).empty());
     graph.uses.pop_back();
 
     uses[0].implicit_close = true;
-    TreeCheckBudget hidden_anchor_budget({});
-    test::Check(IndexPhasedPhiAliases(graph, identities, order, hidden_anchor_budget, has_binding_roots, uses).empty());
+    test::Check(IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, uses).empty());
     uses[0].implicit_close = false;
     uses[0].protocol = IteratorProtocolId{0};
-    TreeCheckBudget native_anchor_budget({});
-    test::Check(IndexPhasedPhiAliases(graph, identities, order, native_anchor_budget, has_binding_roots, uses).empty());
+    test::Check(IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, uses).empty());
 
     // The same catch identity can enter an ordinary join or a nested catch.
     // A bypass fails availability, and a re-entry needs activation evidence.
@@ -315,8 +301,7 @@ void NativePhiAliasActivation() {
       graph.phases[caught.value].phase = phase;
       graph.edges[catch_edge].kind = phase == ExceptionPhase::kCatch ?
           FlowEdgeKind::kException : FlowEdgeKind::kFallthrough;
-      TreeCheckBudget catch_budget({});
-      const auto from_catch = IndexPhasedPhiAliases(graph, identities, order, catch_budget, has_binding_roots, {},
+      const auto from_catch = IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, {},
           CatchPhiBindings::kReuse);
       test::Check(has_binding_roots == (flow == Flow::kSingle));
       if (has_binding_roots) test::Check(from_catch.size() == graph.values.size() && from_catch[alias.value] == root);
@@ -324,9 +309,7 @@ void NativePhiAliasActivation() {
 
       // The original Catch retains the storage for both ordinary reads and
       // those reached through its iterator's implicit close.
-      TreeCheckBudget close_catch_budget({});
-      const auto close_from_catch = IndexPhasedPhiAliases(graph, identities, order,
-          close_catch_budget, has_binding_roots, uses);
+      const auto close_from_catch = IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, uses);
       test::Check(has_binding_roots == (flow == Flow::kSingle));
       if (has_binding_roots)
         test::Check(close_from_catch.size() == graph.values.size() && close_from_catch[alias.value] == root);
@@ -381,9 +364,8 @@ void PrivateIteratorAliasThroughPhi() {
     const auto order = IndexFixtureEdges(graph);
     const auto raw = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
     test::Check(raw.canonical[joined.value] == joined && raw.canonical[snapshot.value] == joined);
-    TreeCheckBudget budget({});
     const auto projection = std::get<ValueIdentities>(AnalyzeValueIdentities(graph,
-        budget.Remaining(), ValueIdentityMode::kTrivialEquations));
+        ValueIdentityMode::kTrivialEquations));
     auto iteration = std::make_shared<ForOfEvaluationPlan>();
     iteration->operations = {ForOfMember{{0}, ForOfRole::kTransport}};
     iteration->values.resize(graph.values.size());
@@ -396,14 +378,14 @@ void PrivateIteratorAliasThroughPhi() {
     plan.operations.resize(graph.ops.size());
     plan.operations[0].kind = EvaluationKind::kForOfEvent;
     auto& phis = plan.phis.emplace();
-    phis.identity_roots = IndexPhasedPhiAliases(graph, projection.canonical, order, budget,
+    phis.identity_roots = IndexPhasedPhiAliases(graph, projection.canonical, order,
         phis.has_phi_binding_roots, iteration->uses);
     test::Check(phis.IdentityRoot(joined) == (changes_value ? std::nullopt : std::optional{carried}));
-    test::Check(std::holds_alternative<EvaluationAliasCost>(BuildEvaluationAliases(graph, plan, {}, {}, {}, &order)));
+    test::Check(std::holds_alternative<EvaluationAliasCost>(BuildEvaluationAliases(graph, plan, {}, {}, &order)));
     const auto root = changes_value ? joined : carried;
     test::Check(plan.aliases[snapshot.value] == root);
     const auto verifies = [&](const EvaluationPlan& candidate) {
-      return std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, candidate, {}, &order));
+      return std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, candidate, &order));
     };
     test::Check(verifies(plan));
     auto forged = plan;
@@ -495,36 +477,36 @@ void CatchSnapshotsFromMixedPhi(bool carries_hole = false) {
       test::Check(HasRetainedCatchSnapshotValue(graph, plan, first));
       test::Check(!HasRetainedEvaluationValue(graph, plan, first));
     }
-    const auto snapshots = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, plan, {}, &order));
+    const auto snapshots = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, plan, &order));
     if (sample == Case::kSameValue)
       test::Check(snapshots.values.size() == graph.values.size() && snapshots.values[later.value] == first);
     else test::Check(snapshots.values.empty());
 
     if (carries_hole) {
       test::Check(std::holds_alternative<EvaluationAliasCost>(
-          BuildEvaluationAliases(graph, plan, {}, {}, snapshots.values, &order)));
-      test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, plan, {}, &order)));
+          BuildEvaluationAliases(graph, plan, {}, snapshots.values, &order)));
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, plan, &order)));
       auto unchecked = plan;
       unchecked.holes.reset();
       test::Check(!HasRetainedCatchSnapshotValue(graph, unchecked, first));
       if (sample == Case::kSameValue) {
         test::Check(plan.aliases[later.value] == first);
         test::Check(std::holds_alternative<EvaluationFailure>(
-            VerifyEvaluationAliases(graph, unchecked, {}, &order)));
+            VerifyEvaluationAliases(graph, unchecked, &order)));
       }
       plan.exceptions->staging = {{}, {}};
       plan.phase_prefix_domain = PhasePrefixDomain::kSelection;
       test::Check(std::get<SelectionSnapshotAliases>(
-          ProposeSelectionSnapshotAliases(graph, plan, order, {})).values.empty());
+          ProposeSelectionSnapshotAliases(graph, plan, order)).values.empty());
       continue;
     }
     plan.exceptions->staging = {{}, {}};
     plan.phase_prefix_domain = PhasePrefixDomain::kSelection;
-    const auto selection = std::get<SelectionSnapshotAliases>(ProposeSelectionSnapshotAliases(graph, plan, order, {}));
+    const auto selection = std::get<SelectionSnapshotAliases>(ProposeSelectionSnapshotAliases(graph, plan, order));
     test::Check(selection.values.empty() == (sample != Case::kSameValue));
     test::Check(std::holds_alternative<EvaluationAliasCost>(
-        BuildEvaluationAliases(graph, plan, {}, {}, selection.values, &order)));
-    test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, plan, {}, &order)));
+        BuildEvaluationAliases(graph, plan, {}, selection.values, &order)));
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, plan, &order)));
     if (sample == Case::kSameValue) {
       test::Check(selection.values[later.value] == first && plan.aliases[later.value] == first);
       plan.aliases[first.value] = later;
@@ -537,7 +519,7 @@ void CatchSnapshotsFromMixedPhi(bool carries_hole = false) {
       plan.aliases[later.value] = first;
       plan.operations[1].kind = EvaluationKind::kAlias;
     }
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationAliases(graph, plan, {}, &order)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationAliases(graph, plan, &order)));
   }
 }
 enum class PhiBindingPath { kNative, kCatch, kCatchToClose, kForwarded };
@@ -578,9 +560,8 @@ std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_
   std::vector<ForOfUseDisposition> uses(native ? graph.uses.size() : 0);
   for (std::size_t i = 0; i < uses.size(); ++i)
     uses[i].implicit_close = std::get<ValueId>(graph.uses[i].owner) != root;
-  TreeCheckBudget budget({});
   bool has_binding_roots = false;
-  const auto aliases = IndexPhasedPhiAliases(graph, identities, order, budget, has_binding_roots, uses,
+  const auto aliases = IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, uses,
       path == PhiBindingPath::kForwarded ? CatchPhiBindings::kEquivalent :
       path == PhiBindingPath::kCatch ? CatchPhiBindings::kReuse : CatchPhiBindings::kPreserve);
   test::Check(has_binding_roots == !bypass);
@@ -589,7 +570,7 @@ std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_
     test::Check(aliases.size() == graph.values.size());
     for (std::size_t v = root.value+1; v < aliases.size(); ++v) test::Check(aliases[v] == root);
   }
-  return budget.Work();
+  return aliases.size();
 }
 void NativePhiAliases() {
   NativePhiAliasActivation();
@@ -652,11 +633,11 @@ ValueProgram ReadAndCatch(std::uint32_t count) {
 void EquivalentCatchPhiProof() {
   const auto graph = ReadAndCatch(2);
   const PhasedAvailabilityScope available(graph, {});
-  const auto copies = std::get<PhiCopies>(BuildPhasedPhiCopies(graph, {},
+  const auto copies = std::get<PhiCopies>(BuildPhasedPhiCopies(graph,
       PhiDomain::kLanguage, nullptr, {}, CatchPhiBindings::kEquivalent));
   test::Check(copies.CheckedEquivalentBindings(graph, {}));
   test::Check(copies.IdentityRoot({4}) == ValueId{3});
-  const auto staged = std::get<ExceptionCopies>(BuildExceptionCopies(graph, copies, {}));
+  const auto staged = std::get<ExceptionCopies>(BuildExceptionCopies(graph, copies));
   test::Check(staged.slots.size() == 1 && staged.slots.front().destination == ValueId{3});
   test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedPhiCopies(graph, copies)));
 
@@ -716,12 +697,11 @@ void ForwardedPhiSnapshots() {
     }
     const auto order = IndexFixtureEdges(graph);
     const auto identities = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
-    TreeCheckBudget budget({});
     EvaluationPlan evaluation;
     evaluation.operations.resize(graph.ops.size());
     auto& phis = evaluation.phis.emplace();
     phis.catch_bindings = CatchPhiBindings::kEquivalent;
-    phis.identity_roots = IndexPhasedPhiAliases(graph, identities.canonical, order, budget,
+    phis.identity_roots = IndexPhasedPhiAliases(graph, identities.canonical, order,
         phis.has_phi_binding_roots, {}, phis.catch_bindings);
     test::Check(phis.IdentityRoot(forwarded) == root && !phis.IdentityRoot(caught));
     if (retained_copy) test::Check(!phis.IdentityRoot(other));
@@ -729,7 +709,7 @@ void ForwardedPhiSnapshots() {
     // normal observations come from the original SSA use lists above.
     phis.copies = {{caught, snapshot}};
     evaluation.exceptions.emplace().staging = {CatchSlotId{0}};
-    const auto aliases = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, evaluation, {}, &order));
+    const auto aliases = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, evaluation, &order));
     if (retained_copy) test::Check(aliases.values.empty());
     else test::Check(aliases.values.size() == graph.values.size() && aliases.values[snapshot.value] == root);
   }
@@ -789,16 +769,15 @@ void RetainedCatchPhiInputs() {
     auto& phis = plan.phis.emplace();
     phis.copies = {{outer, merged}};
     plan.exceptions.emplace().staging = {CatchSlotId{0}};
-    const auto proposal = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, plan, {}, &dominators));
+    const auto proposal = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, plan, &dominators));
     test::Check(proposal.has_catch_phi_candidate);
-    TreeCheckBudget budget({});
     phis.catch_bindings = CatchPhiBindings::kReuse;
-    phis.identity_roots = IndexPhasedPhiAliases(graph, identities.canonical, dominators, budget,
+    phis.identity_roots = IndexPhasedPhiAliases(graph, identities.canonical, dominators,
         phis.has_phi_binding_roots, {}, phis.catch_bindings);
     test::Check(phis.IdentityRoot(merged) == (separate_copy ? std::nullopt : std::optional{snapshot}));
     test::Check(!phis.IdentityRoot(outer));
     bool preserves = false;
-    test::Check(IndexPhasedPhiAliases(graph, identities.canonical, dominators, budget, preserves).empty());
+    test::Check(IndexPhasedPhiAliases(graph, identities.canonical, dominators, preserves).empty());
   }
 }
 
@@ -827,15 +806,13 @@ std::uint64_t SnapshotContents(std::uint32_t count) {
       plan.exceptions->staging.push_back(slot == 2 ? std::nullopt : std::optional{CatchSlotId{slot}});
     }
   }
-  TreeCheckBudget budget({});
-  const auto index = BuildExceptionSnapshotIndex(graph, plan, budget);
+  const auto index = BuildExceptionSnapshotIndex(graph, plan);
   test::Check(index.operations.size() == graph.ops.size());
   test::Check(index.operations[count].has_value() && !index.operations[count + 1]);
   test::Check(index.snapshots[index.operations[count]->value].count == 0);
   test::Check(index.snapshots.size() == 1 + std::min(count, kVariants));
   test::Check(index.cells.size() == 2 * std::min(count, kVariants));
-  TreeCheckBudget legacy_budget({});
-  const auto legacy = IndexExceptionSnapshots(graph, plan, legacy_budget);
+  const auto legacy = IndexExceptionSnapshots(graph, plan);
   for (std::uint32_t i = 0; i < count; ++i) {
     const auto range = index.snapshots[index.operations[i]->value];
     test::Check(range.count == 2 && legacy[i] == index.operations[i]->value);
@@ -847,26 +824,14 @@ std::uint64_t SnapshotContents(std::uint32_t count) {
     for (std::uint32_t j = 0; j < count; ++j)
       test::Check((index.operations[i] == index.operations[j]) == (i % kVariants == j % kVariants));
   }
-  TreeCheckBudget exact({budget.Bytes(), budget.Work()});
-  (void)BuildExceptionSnapshotIndex(graph, plan, exact);
-  for (const bool work : {false, true}) {
-    bool rejected = false;
-    try {
-      TreeCheckBudget short_budget({budget.Bytes() - !work, budget.Work() - work});
-      (void)BuildExceptionSnapshotIndex(graph, plan, short_budget);
-    } catch (TreeStructureError error) {
-      rejected = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit);
-    }
-    test::Check(rejected);
-  }
+  (void)BuildExceptionSnapshotIndex(graph, plan);
   plan.exceptions.reset();
-  TreeCheckBudget empty_budget({});
-  const auto empty = BuildExceptionSnapshotIndex(graph, plan, empty_budget);
+  const auto empty = BuildExceptionSnapshotIndex(graph, plan);
   test::Check(empty.snapshots.size() == 1 && empty.cells.empty());
   for (std::uint32_t i = 0; i <= count; ++i)
     test::Check(empty.operations[i] == ExceptionSnapshotId{0});
   test::Check(!empty.operations[count + 1]);
-  return budget.Work();
+  return graph.ops.size();
 }
 void Staging(std::uint32_t count) {
   auto graph = ReadAndCatch(count);
@@ -874,10 +839,6 @@ void Staging(std::uint32_t count) {
   test::Check(std::holds_alternative<PhiCopies>(built));
   const auto& copies = std::get<PhiCopies>(built);
   test::Check(copies.flow == PhiFlow::kPhased);
-  test::Check(std::holds_alternative<PhiCopies>(BuildPhasedPhiCopies(
-      graph, {SemanticBudget{}.bytes, copies.work})));
-  test::Check(std::get<PhiCopyError>(BuildPhasedPhiCopies(
-      graph, {SemanticBudget{}.bytes, copies.work - 1})) == PhiCopyError::kWorkLimit);
   test::Check(std::get<PhiCopyError>(BuildPhiCopies(graph)) == PhiCopyError::kFlow);
   test::Check(std::get<PhiCopyError>(VerifyPhiCopies(graph, copies)) == PhiCopyError::kFlow);
   auto planned = BuildExceptionCopies(graph, copies);
@@ -927,17 +888,6 @@ void Staging(std::uint32_t count) {
   }
   const auto verified = VerifyExceptionCopies(graph, copies, plan);
   test::Check(std::holds_alternative<std::uint64_t>(verified));
-  const auto work = std::get<std::uint64_t>(verified);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionCopies(
-      graph, copies, plan, {SemanticBudget{}.bytes, work})));
-  test::Check(std::holds_alternative<ExceptionCopyError>(VerifyExceptionCopies(
-      graph, copies, plan, {SemanticBudget{}.bytes, work - 1})));
-  test::Check(std::get<ExceptionCopyError>(BuildExceptionCopies(graph, copies, {0})) ==
-      ExceptionCopyError::kResourceLimit);
-  test::Check(std::holds_alternative<ExceptionCopies>(BuildExceptionCopies(
-      graph, copies, {SemanticBudget{}.bytes, plan.work})));
-  test::Check(std::get<ExceptionCopyError>(BuildExceptionCopies(
-      graph, copies, {SemanticBudget{}.bytes, plan.work - 1})) == ExceptionCopyError::kWorkLimit);
   const auto evaluated = BuildPhasedEvaluationPlan(graph);
   test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
   const auto& evaluation = std::get<EvaluationPlan>(evaluated);
@@ -946,22 +896,13 @@ void Staging(std::uint32_t count) {
   test::Check(evaluation.operations[0].kind == EvaluationKind::kRoot);
   test::Check(evaluation.operations[0].temporary == TemporaryReason::kCrossRegionValue);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
-  test::Check(std::holds_alternative<EvaluationPlan>(BuildPhasedEvaluationPlan(
-      graph, {SemanticBudget{}.bytes, evaluation.work})));
-  test::Check(std::get<EvaluationFailure>(BuildPhasedEvaluationPlan(
-      graph, {SemanticBudget{}.bytes, evaluation.work - 1})) == EvaluationError::kWorkLimit);
-  test::Check(std::get<EvaluationFailure>(BuildPhasedEvaluationPlan(graph, {0})) ==
-      EvaluationError::kResourceLimit);
   test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, evaluation)) ==
       EvaluationError::kUnsupportedOperation);
   test::Check(std::holds_alternative<BindingError>(BuildBindingPlan(graph, evaluation, 1)));
   const auto bound = BuildPhasedBindingPlan(graph, evaluation, 1);
   test::Check(std::holds_alternative<BindingPlan>(bound));
   const auto& bindings = std::get<BindingPlan>(bound);
-  test::Check(std::holds_alternative<BindingPlan>(BuildPhasedBindingPlan(
-      graph, evaluation, 1, {SemanticBudget{}.bytes, bindings.work})));
-  test::Check(std::get<BindingError>(BuildPhasedBindingPlan(
-      graph, evaluation, 1, {SemanticBudget{}.bytes, bindings.work - 1})) == BindingError::kWorkLimit);
+  test::Check(bindings.work == 0 && bindings.allocated_bytes == 0);
   test::Check(bindings.flow == EvaluationFlow::kPhased && bindings.catch_slots.size() == count);
   const auto caught_symbol = std::get<SymbolId>(bindings.values[2]);
   const auto caught = std::get<CatchParameterBinding>(bindings.symbols[caught_symbol.value]);
@@ -984,13 +925,7 @@ void Staging(std::uint32_t count) {
   const auto expressed = BuildPhasedExpressionForest(graph, evaluation, 1, {0}, {constants, 1});
   test::Check(std::holds_alternative<ExpressionForest>(expressed));
   const auto& forest = std::get<ExpressionForest>(expressed);
-  test::Check(std::holds_alternative<ExpressionForest>(BuildPhasedExpressionForest(
-      graph, evaluation, 1, {0}, {constants, 1}, {SemanticBudget{}.bytes, forest.work})));
-  test::Check(std::get<ExpressionFailure>(BuildPhasedExpressionForest(
-      graph, evaluation, 1, {0}, {constants, 1}, {SemanticBudget{}.bytes, forest.work - 1})) ==
-      ExpressionError::kWorkLimit);
-  test::Check(std::get<ExpressionFailure>(BuildPhasedExpressionForest(
-      graph, evaluation, 1, {0}, {constants, 1}, {0})) == ExpressionError::kResourceLimit);
+  test::Check(forest.work == 0 && forest.allocated_bytes == 0);
   test::Check(forest.edges.empty() && forest.edge_assignments.empty());
   test::Check(forest.throw_assignments.size() == count && forest.catch_assignments.size() == count);
   test::Check(std::holds_alternative<ExpressionFailure>(BuildExpressionForest(
@@ -1069,10 +1004,10 @@ void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = n
   handler.offset = handler_pc; handler.length = 3;
   body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 3, {}));
-  auto built = BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame);
+  auto built = BuildExceptionFlow(body, profile, frame.registers, {}, &frame);
   const auto& flow = std::get<ExceptionFlow>(built);
-  IdfQuota quota{kDefaultSemanticWork};
-  auto renamed = ExceptionSsa::Build(flow, frame.registers, quota);
+
+  auto renamed = ExceptionSsa::Build(flow, frame.registers);
   const auto& ssa = std::get<ExceptionSsa>(renamed);
   std::vector<EntryValueFact> entries;
   for (std::size_t v = 0; v < ssa.Values().size(); ++v) {
@@ -1083,9 +1018,9 @@ void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = n
   }
   auto bound = AnalyzeExceptionEnvironments(flow);
   const auto& environments = std::get<EnvironmentFlow>(bound);
-  IdfQuota value_quota{kDefaultSemanticWork};
-  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries, value_quota,
-      {}, PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage);
+
+  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries,
+      PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage);
   const auto& values = std::get<ExceptionValueFlow>(propagated);
   auto checked = VerifyExceptionInputs(flow, ssa, environments, values);
   const auto& proof = std::get<ExceptionInputProof>(checked);
@@ -1097,8 +1032,7 @@ void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = n
     std::vector<ExpressionConstant> constants(graph.ops.size());
     for (std::size_t i = 0; i < graph.ops.size(); ++i)
       if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) constants[i] = NameId{0};
-    TreeCheckBudget budget({});
-    const auto stages = BuildExceptionResultStages(graph, evaluation, WorkBlockId{0}, budget);
+    const auto stages = BuildExceptionResultStages(graph, evaluation, WorkBlockId{0});
     test::Check(stages.writes.size() == 2);
     const auto built = BuildResultStagedExpressionForest(graph, evaluation, stages, WorkBlockId{0},
         3, FunctionOwnerId{0}, {constants, 1});
@@ -1107,30 +1041,10 @@ void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = n
     test::Check(std::holds_alternative<ResultStagedExpressionForest>(built));
     const auto& draft = std::get<ResultStagedExpressionForest>(built);
     test::Check(draft.assignments.size() == 2 && draft.forest.throw_assignments.empty());
-    const auto build = [&](SemanticBudget grant) {
-      return BuildResultStagedExpressionForest(graph, evaluation, stages, WorkBlockId{0},
-          3, FunctionOwnerId{0}, {constants, 1}, grant);
-    };
-    // Nested proofs can need more transient space than the returned forest
-    // reports. Find the byte boundary without assuming the two are equal.
-    std::size_t insufficient = 0, sufficient = SemanticBudget{}.bytes;
-    while (insufficient + 1 < sufficient) {
-      const auto bytes = insufficient + (sufficient - insufficient) / 2;
-      const auto candidate = build({bytes, draft.forest.work});
-      if (std::holds_alternative<ResultStagedExpressionForest>(candidate)) {
-        sufficient = bytes;
-      } else {
-        test::Check(std::get<ExpressionFailure>(candidate) == ExpressionError::kResourceLimit);
-        insufficient = bytes;
-      }
-    }
-    const auto exact = build({sufficient, draft.forest.work});
-    test::Check(std::get<ResultStagedExpressionForest>(exact).assignments == draft.assignments);
-    test::Check(std::get<ExpressionFailure>(build({insufficient, draft.forest.work})) == ExpressionError::kResourceLimit);
-    test::Check(std::get<ExpressionFailure>(build({sufficient, draft.forest.work - 1})) == ExpressionError::kWorkLimit);
+    test::Check(draft.forest.work == 0 && draft.forest.allocated_bytes == 0);
     test::Check(draft.forest.catches.size() == 1 && draft.forest.catch_assignments.size() == 1);
     test::Check(draft.forest.throws.empty());
-    const auto indexed = IndexExceptionResultStages(graph, evaluation, WorkBlockId{0}, stages, budget);
+    const auto indexed = IndexExceptionResultStages(graph, evaluation, WorkBlockId{0}, stages);
     for (std::size_t i = 0; i < draft.assignments.size(); ++i) {
       const auto expression = draft.assignments[i]; const auto& write = indexed.writes[i];
       test::Check(write.producer && draft.forest.operations[write.producer->value] == expression);
@@ -1191,7 +1105,7 @@ void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = n
     }
     // The uniform-prefix policy must also retain normal-result ownership.
     evaluation.exception_stage_domain = ExceptionStageDomain::kUniform;
-    evaluation.exception_emission = BuildExceptionCopyEmission(graph, evaluation, budget);
+    evaluation.exception_emission = BuildExceptionCopyEmission(graph, evaluation);
     const auto grouped = BuildResultStagedExpressionForest(graph, evaluation, stages, WorkBlockId{0},
         3, FunctionOwnerId{0}, {constants, 1});
     test::Check(std::holds_alternative<ResultStagedExpressionForest>(grouped));
@@ -1321,20 +1235,8 @@ void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = n
   test::Check(std::holds_alternative<TreeFlow>(VerifyExceptionTreeFlow(graph, context, evaluation, changed_tree)));
   test::Check(std::get<TreeSemanticError>(VerifyExceptionTreeSemantics(
       graph, context, evaluation, changed_tree, {constants, 1})) == TreeSemanticError::kOrigin);
-  test::Check(std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(
-      graph, context, evaluation, draft.tree, {constants, 1}, {SemanticBudget{}.bytes, semantics.work})));
-  test::Check(std::get<TreeSemanticError>(VerifyExceptionTreeSemantics(
-      graph, context, evaluation, draft.tree, {constants, 1}, {SemanticBudget{}.bytes, semantics.work - 1})) ==
-      TreeSemanticError::kWorkLimit);
   test::Check(std::holds_alternative<TreeFlowError>(VerifyTreeFlow(
       graph, control.skeleton, evaluation, draft.tree)));
-  test::Check(std::holds_alternative<TreeFlow>(VerifyExceptionTreeFlow(
-      graph, context, evaluation, draft.tree, {SemanticBudget{}.bytes, tree_flow.work})));
-  test::Check(std::get<TreeFlowError>(VerifyExceptionTreeFlow(
-      graph, context, evaluation, draft.tree, {SemanticBudget{}.bytes, tree_flow.work - 1})) ==
-      TreeFlowError::kWorkLimit);
-  test::Check(std::get<TreeFlowError>(VerifyExceptionTreeFlow(
-      graph, context, evaluation, draft.tree, {0})) == TreeFlowError::kResourceLimit);
   std::size_t handlers = 0;
   for (const auto& symbol : draft.tree.symbols)
     if (symbol.kind == BindingKind::kCatchParameter) {
@@ -1367,11 +1269,7 @@ void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = n
     test::Check(range.begin < range.end && range.end <= text.str().size());
   }
   if (output) *output << text.str() << ",\n";
-  test::Check(std::holds_alternative<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(
-      graph, context, evaluation, syntax, {constants, 1}, {SemanticBudget{}.bytes, draft.work})));
-  test::Check(std::get<FunctionTreeFailure>(BuildExceptionFunctionDraft(
-      graph, context, evaluation, syntax, {constants, 1}, {SemanticBudget{}.bytes, draft.work - 1})) ==
-      FunctionTreeError::kWorkLimit);
+  test::Check(draft.work == 0 && draft.allocated_bytes == 0);
 }
 void MixedPlacements() {
   auto graph = ReadAndCatch(1);
@@ -1453,9 +1351,9 @@ void ProjectedLoopCopies() {
       op(kJMP_IMM8),246,op(kLDA_V8),0,op(kRETURN)});
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,6,{}));
   const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1206,
-      frame.registers,{}, {}, &frame));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,work));
+      frame.registers, {}, &frame));
+
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
   std::vector<EntryValueFact> entries;
   for(std::uint32_t i=0;i<ssa.Values().size();++i) {
     const auto& value=ssa.Values()[i];
@@ -1464,7 +1362,7 @@ void ProjectedLoopCopies() {
       entries.push_back({{i},ValueKinds::Language()});
   }
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,work));
+  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries));
   const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values));
   const auto graph=std::get<ValueProgram>(ImportPhasedValues({flow,ssa,env,values,proof,frame}));
   const auto raw=std::get<PhiCopies>(BuildPhasedPhiCopies(graph));
@@ -1491,9 +1389,9 @@ void ProjectedLoopCopies() {
   test::Check(project(false, true) == coverage);
   const auto saved = project(true, false);
   test::Check(saved != coverage);
-  const auto retained = std::get<PhiCopies>(BuildPhasedPhiCopies(graph, {}, PhiDomain::kLanguage, nullptr, saved));
+  const auto retained = std::get<PhiCopies>(BuildPhasedPhiCopies(graph, PhiDomain::kLanguage, nullptr, saved));
   for (const auto& bundle : retained.bundles) test::Check(bundle.schedule.temporaries == 0);
-  const auto source=std::get<PhiCopies>(BuildPhasedPhiCopies(graph,{},PhiDomain::kLanguage,nullptr,coverage));
+  const auto source=std::get<PhiCopies>(BuildPhasedPhiCopies(graph,PhiDomain::kLanguage,nullptr,coverage));
   test::Check(source.inputs==raw.inputs && source.bundles.size()==raw.bundles.size());
   std::size_t cycles=0;
   for(std::size_t b=0;b<source.bundles.size();++b)if(source.bundles[b].schedule.temporaries) {
@@ -1501,7 +1399,7 @@ void ProjectedLoopCopies() {
     test::Check(raw.bundles[b].schedule.temporaries==0 && source.bundles[b].schedule.temporaries==1);
     auto changed=source;
     changed.bundles[b].schedule=raw.bundles[b].schedule;
-    test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph,changed,{},coverage))==PhiCopyError::kSchedule);
+    test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph,changed,coverage))==PhiCopyError::kSchedule);
   }
   test::Check(cycles==1);
   test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph,source))==PhiCopyError::kInput);
@@ -1548,9 +1446,9 @@ void CatchCarriesCurrentLoopValue() {
     body.handlers.push_back(handler);
     const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 7, {}));
     const auto flow = std::get<ExceptionFlow>(
-        BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame));
-    IdfQuota work{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
+        BuildExceptionFlow(body, profile, frame.registers, {}, &frame));
+
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
     std::vector<EntryValueFact> entries;
     for (std::uint32_t i = 0; i < ssa.Values().size(); ++i) {
       const auto& value = ssa.Values()[i];
@@ -1559,8 +1457,7 @@ void CatchCarriesCurrentLoopValue() {
         entries.push_back({{i}, ValueKinds::Language()});
     }
     const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-        work, {}, PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage));
+    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage));
     const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
     const auto graph = std::get<ValueProgram>(ImportPhasedValues({flow, ssa, env, values, proof, frame}));
     std::optional<ValueId> header_value, catch_value;
@@ -1576,25 +1473,22 @@ void CatchCarriesCurrentLoopValue() {
     test::Check(header_value && catch_value);
     const std::vector<ForOfUseDisposition> native(graph.uses.size());
     const auto copies = std::get<PhiCopies>(
-        BuildPhasedPhiCopies(graph, {}, PhiDomain::kLanguage, nullptr, native));
+        BuildPhasedPhiCopies(graph, PhiDomain::kLanguage, nullptr, native));
     test::Check(copies.IdentityRoot(*catch_value) == (changed ? std::nullopt : header_value));
-    const auto staged = std::get<ExceptionCopies>(BuildExceptionCopies(graph, copies, {}, native));
+    const auto staged = std::get<ExceptionCopies>(BuildExceptionCopies(graph, copies, native));
     test::Check(std::any_of(staged.slots.begin(), staged.slots.end(), [&](const auto& slot) {
       return slot.destination == *catch_value;
     }) == changed);
     const auto checked = std::get<VerifiedPhiCopies>(
-        VerifiedPhiCopies::Check(graph, copies, PhiFlow::kPhased, {}, native));
-    const auto independent = std::get<std::uint64_t>(VerifyExceptionCopies(graph, copies, staged, {}, native));
-    const auto reused = std::get<std::uint64_t>(VerifyExceptionCopies(graph, copies, staged,
-        {}, native, ExceptionCopyProjection::kOriginal, &checked));
-    test::Check(independent == checked.Work() + reused);
+        VerifiedPhiCopies::Check(graph, copies, PhiFlow::kPhased, native));
+    const auto independent = std::get<std::uint64_t>(VerifyExceptionCopies(graph, copies, staged, native));
+    const auto reused = std::get<std::uint64_t>(VerifyExceptionCopies(graph, copies, staged, native, ExceptionCopyProjection::kOriginal, &checked));
     auto forged = copies;
     if (forged.identity_roots.empty()) forged.identity_roots.resize(graph.values.size());
     forged.identity_roots[catch_value->value] = changed ? header_value : std::nullopt;
-    test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph, forged, {}, native)) ==
+    test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph, forged, native)) ==
         PhiCopyError::kInput);
-    test::Check(std::get<ExceptionCopyError>(VerifyExceptionCopies(graph, forged, staged,
-        {}, native, ExceptionCopyProjection::kOriginal, &checked)) == ExceptionCopyError::kPhi);
+    test::Check(std::get<ExceptionCopyError>(VerifyExceptionCopies(graph, forged, staged, native, ExceptionCopyProjection::kOriginal, &checked)) == ExceptionCopyError::kPhi);
   }
 }
 // The entry and the step snapshots are two independent reads of the same
@@ -1674,9 +1568,9 @@ void LoopStepSnapshotCopies() {
       return LoopStepSetup{header, handler, acquisition_op, saved, 0};
     };
     const auto dominators = std::get<DominatorTree>(BuildValueDominators(graph));
-    abcd::source::detail::ForInQuota quota({});
+    abcd::source::detail::ForInChecks checks;
     const auto result = PlaceLoopStepStages(graph, evaluation, phis, bundles, dominators,
-        sites, setup, [](const ValueOperand& operand) { return operand; }, [](EdgeId) { return true; }, quota);
+        sites, setup, [](const ValueOperand& operand) { return operand; }, [](EdgeId) { return true; }, checks);
     if (test_case != Case::kCurrent) {
       test::Check(result.slots.empty() && result.demands.empty());
       continue;

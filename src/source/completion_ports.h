@@ -204,7 +204,6 @@ class VerifiedCompletionPorts {
   const std::shared_ptr<const CompletionPorts>& Ports() const { return ports_; }
   const CloseEntries& OriginalEntries() const { return entries_; }
   std::span<const OriginalCloseOutcome> OriginalOutcomes() const { return outcomes_; }
-  std::uint64_t Work() const { return work_; }
   std::size_t AllocatedBytes() const { return bytes_; }
   bool Matches(const CompletionPorts&, const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
       const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&, const IteratorProtocolScan&,
@@ -216,7 +215,7 @@ class VerifiedCompletionPorts {
   static std::variant<VerifiedCompletionPorts, CompletionPortFailure> Build(
       const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
       const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
-      const IteratorProtocolScan&, const ExceptionControlRegionFailure&, analysis::SemanticBudget, SourceContract);
+      const IteratorProtocolScan&, const ExceptionControlRegionFailure&, SourceContract);
   VerifiedCompletionPorts(std::shared_ptr<const CompletionPorts>, CloseEntries, std::vector<OriginalCloseOutcome>,
       const abc::MethodBody&, abc::ProfileId,
       const analysis::ValueProgram&, const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
@@ -232,7 +231,6 @@ class VerifiedCompletionPorts {
   const IteratorProtocolCandidate* candidates_;
   const IteratorRegionCandidate* regions_;
   std::size_t bytes_;
-  std::uint64_t work_;
 };
 // Legacy-first caller supplies the actual typed refusal. Rebuilds all local
 // close facts; a diagnostic ownership flag is never used as admission.
@@ -240,13 +238,11 @@ std::optional<CompletionPortError> CompletionPortLimit(const CompletionPortFailu
 std::variant<CompletionPorts, CompletionPortFailure> DeriveCompletionPorts(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
-    const IteratorProtocolScan&, const ExceptionControlRegionFailure&,
-    analysis::SemanticBudget = {}, SourceContract = kSourceContract);
+    const IteratorProtocolScan&, const ExceptionControlRegionFailure&, SourceContract = kSourceContract);
 std::variant<std::uint64_t, CompletionPortFailure> VerifyCompletionPorts(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
-    const IteratorProtocolScan&, const CompletionPorts&,
-    analysis::SemanticBudget = {}, SourceContract = kSourceContract);
+    const IteratorProtocolScan&, const CompletionPorts&, SourceContract = kSourceContract);
 bool CompletionPortOwns(const CompletionPorts&,analysis::ExceptionNodeId,IteratorProtocolId);
 }  // namespace abcd::source
 #endif

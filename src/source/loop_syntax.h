@@ -5,7 +5,6 @@
 #define ABCD_SOURCE_LOOP_SYNTAX_H_
 #include "tree_structure.h"
 namespace abcd::source {
-class TreeCheckBudget;
 struct NullishSyntax;
 // A statement prefix expressible as ordered effects and a Boolean normal
 // completion and one typed transfer owner (break or continue).
@@ -55,14 +54,12 @@ struct LoopSyntax {
 // A shared write census selects condition-read bindings written inside the loop;
 // prior definitions/intervening effects retain source order and exact ownership.
 [[nodiscard]] std::variant<LoopSyntax, TreeStructureError>
-PlanLoopSyntax(const FunctionTree& tree, analysis::SemanticBudget budget = {}, const NullishSyntax* nullish = nullptr);
+PlanLoopSyntax(const FunctionTree& tree, const NullishSyntax* nullish = nullptr);
 // Internal continuation ownership and carried-binding dependency projection.
 // Moves an ordered program, never an opcode or a numeric-update pattern.
-void PlanLoopTransitions(const FunctionTree&, LoopSyntax&, TreeCheckBudget&,
-    std::span<const std::uint8_t> bound);
+void PlanLoopTransitions(const FunctionTree&, LoopSyntax&, std::span<const std::uint8_t> bound);
 // Entry expressions retain their ordered occurrences and scope/handler owner.
 // Transparent blocks can separate roots from the loop; no same-block premise.
-void PlanLoopInitializers(const FunctionTree&, LoopSyntax&, TreeCheckBudget&,
-    std::span<const std::uint8_t> bound);
+void PlanLoopInitializers(const FunctionTree&, LoopSyntax&, std::span<const std::uint8_t> bound);
 }
 #endif

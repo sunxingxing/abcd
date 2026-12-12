@@ -11,22 +11,14 @@
 #include <stdexcept>
 namespace abcd::source {
 static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMemberDefinitions(
-    const analysis::ValueProgram& graph, DefinitionReceiver receiver, analysis::SemanticBudget budget,
+    const analysis::ValueProgram& graph, DefinitionReceiver receiver,
     const ClassInitializerCalls* checked_initializers, EffectOrder* retained_order) {
   using namespace analysis;
   using Error = ClassDefinitionError;
-  const auto initial = budget;
   try {
     const auto require = [](bool ok, Error error = Error::kInput) { if (!ok) throw error; };
-    const auto step = [&](std::size_t count = 1) {
-      require(count <= budget.work, Error::kWorkLimit); budget.work -= count;
-    };
-    const auto admit = [&](std::size_t count, std::size_t width) {
-      require(count <= budget.bytes / width, Error::kResourceLimit); budget.bytes -= count * width;
-    };
-    step(graph.ops.size()); step(graph.values.size()); step(graph.uses.size());
-    admit(graph.uses.size(), sizeof(std::uint8_t));
-    require(!VerifyValueUses(graph, graph.uses.size()));
+
+    require(!VerifyValueUses(graph));
     // es2abc may leave a member function in acc as a stored instance
     // initializer's home object: that one extra use is not an escape.
     std::vector<OpId> instance_methods;
@@ -35,18 +27,18 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
       if (checked_initializers) {
         require(checked_initializers->Matches(graph));
       } else {
-        auto found = FindClassInitializerCalls(graph, budget);
+        auto found = FindClassInitializerCalls(graph);
         if (const auto* error = std::get_if<ClassInitializerError>(&found))
           return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
               *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kFlow;
         owned.emplace(std::get<ClassInitializerCalls>(std::move(found)));
-        admit(owned->allocated_bytes, 1); step(owned->work);
+
         checked_initializers = &*owned;
       }
       const auto& instances = checked_initializers->instances;
-      admit(instances.size(), sizeof(OpId)); instance_methods.reserve(instances.size());
-      for (const auto& instance : instances) { step(); instance_methods.push_back(instance.method); }
-      std::sort(instance_methods.begin(), instance_methods.end(), [&](OpId a, OpId b) { step(); return a < b; });
+      instance_methods.reserve(instances.size());
+      for (const auto& instance : instances) { instance_methods.push_back(instance.method); }
+      std::sort(instance_methods.begin(), instance_methods.end(), [&](OpId a, OpId b) { return a < b; });
     }
     const auto input = [&](OpId id, std::uint32_t ordinal, OperandRole role, ReadPurpose purpose = ReadPurpose::kOperand) -> const ValueOperand& {
       require(id.value < graph.ops.size()); const auto& op = graph.ops[id.value];
@@ -60,8 +52,7 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
       const auto* value = std::get_if<ValueId>(&operand);
       if (!value) return {};
       require(value->value < graph.values.size());
-      std::uint64_t hops = 0;
-      const auto root = CopyRoot(graph, *value, hops); step(hops);
+      const auto root = CopyRoot(graph, *value);
       const auto* result = std::get_if<OpResult>(&graph.values[root.value].origin);
       if (!result) return {};
       require(result->op.value < graph.ops.size() && graph.ops[result->op.value].life == ValueLife::kLive);
@@ -84,14 +75,16 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
                    (receiver == DefinitionReceiver::kObject && own->kind == OwnWriteKind::kDefineField))) ||
           computed_method(op));
     };
-    CallerExits exits(graph);
     std::size_t count = 0;
-    for (const auto& op : graph.ops) { step(); count += definition(op); }
+    for (const auto& op : graph.ops) count += definition(op);
     ClassDefinitionSites result{graph.revision};
-    admit(count, sizeof(ClassDefinitionSite)); result.sites.reserve(count);
-    admit(result.sites.capacity() - count, sizeof(ClassDefinitionSite));
+    if (!count && !retained_order) {
+      return result;
+    }
+    CallerExits exits(graph);
+    result.sites.reserve(count);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       if (!definition(op)) continue;
       const bool accessor = std::holds_alternative<ValueDefineAccessor>(op.operation);
       const bool computed = computed_method(op);
@@ -148,13 +141,13 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
       std::optional<OpId> methods[2]; bool valid = true;
       bool needs_local_handler = false;
       const auto can_project_exit = [&](OpId event) {
-        if (graph.phases.empty() || exits(event, budget)) return true;
+        if (graph.phases.empty() || exits(event)) return true;
         if (receiver != DefinitionReceiver::kObject) return false;
         needs_local_handler = true;
         return true;
       };
       for (std::uint32_t n = 0; n < (accessor ? 2U : 1U); ++n) {
-        step(); const auto ordinal = accessor ? 2 + n : computed ? 2U : 1U;
+        const auto ordinal = accessor ? 2 + n : computed ? 2U : 1U;
         const auto& value = input(id, ordinal, accessor ? (n ? OperandRole::kSetter : OperandRole::kGetter) : OperandRole::kStoredValue);
         if (accessor) {
           // A phased graph materializes the literal through a pure copy.
@@ -178,15 +171,14 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
         // graphs) are no use; their own uses count.
         std::size_t defining = 0;
         std::vector<ValueId> aliases{*method.result};
-        admit(1, sizeof(ValueId));
         for (std::size_t next = 0; next < aliases.size() && defining < 2; ++next)
         for (auto use = graph.values[aliases[next].value].first_use; use; use = graph.uses[use->value].next) {
-          step(); const auto& occurrence = graph.uses[use->value];
+          const auto& occurrence = graph.uses[use->value];
           const auto* consumer = std::get_if<OpId>(&occurrence.owner);
           if (use->value == op.first_use.value + ordinal) { ++defining; continue; }
           if (consumer && !graph.phases.empty() && std::holds_alternative<ValueCopy>(graph.ops[consumer->value].operation) &&
               CanErasePureOp(graph.ops[consumer->value]) && graph.ops[consumer->value].result) {
-            admit(1, sizeof(ValueId)); aliases.push_back(*graph.ops[consumer->value].result); continue;
+            aliases.push_back(*graph.ops[consumer->value].result); continue;
           }
           if (!consumer || occurrence.role != OperandRole::kHomeObject ||
               !std::binary_search(instance_methods.begin(), instance_methods.end(), *consumer)) { defining = 2; break; }
@@ -200,10 +192,10 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
       if (needs_local_handler) {
         // The descriptor will execute as part of the allocation expression.
         // Match each original local port before proposing that projection.
-        const auto* handler = exits.LocalHandler(*owner, budget);
+        const auto* handler = exits.LocalHandler(*owner);
         if (!handler) continue;
         const auto matches = [&](OpId event) {
-          const auto* actual = exits.LocalHandler(event, budget);
+          const auto* actual = exits.LocalHandler(event);
           return actual && *actual == *handler;
         };
         if (!matches(id) || (methods[0] && !matches(*methods[0])) ||
@@ -217,18 +209,17 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
       result.sites.push_back(site);
     }
     if (!result.sites.empty() || retained_order) {
-      auto built = BuildEffectOrder(graph, budget);
+      auto built = BuildEffectOrder(graph);
       if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
         if (*error == ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
         if (*error == ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
         return Error::kFlow;
       }
       auto& order = std::get<EffectOrder>(built);
-      admit(order.allocated_bytes, 1); step(order.work);
-      for (auto& site : result.sites) { step(); site.order = {order->position[site.definition.value]}; }
+
+      for (auto& site : result.sites) { site.order = {order->position[site.definition.value]}; }
       if (retained_order) *retained_order = std::move(order);
     }
-    result.allocated_bytes = initial.bytes - budget.bytes; result.work = initial.work - budget.work;
     return result;
   } catch (const ForInFailure& failure) {
     return failure.kind == ForInError::kResourceLimit ? Error::kResourceLimit :
@@ -238,14 +229,14 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions(
-    const analysis::ValueProgram& graph, DefinitionReceiver receiver, analysis::SemanticBudget budget,
+    const analysis::ValueProgram& graph, DefinitionReceiver receiver,
     EffectOrder* retained_order) {
-  return DiscoverMemberDefinitions(graph, receiver, budget, nullptr, retained_order);
+  return DiscoverMemberDefinitions(graph, receiver, nullptr, retained_order);
 }
 std::variant<ClassDefinitionSites, ClassDefinitionError> FindClassDefinitions(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
+    const analysis::ValueProgram& graph,
     const ClassInitializerCalls* checked_initializers, EffectOrder* retained_order) {
-  return DiscoverMemberDefinitions(graph, DefinitionReceiver::kClass, budget, checked_initializers, retained_order);
+  return DiscoverMemberDefinitions(graph, DefinitionReceiver::kClass, checked_initializers, retained_order);
 }
 
 }

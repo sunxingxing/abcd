@@ -72,8 +72,6 @@ struct ClassSelfClassDraft {
   ClassInitializerTreeDraft initializer;
   ClassSelfOrder order;
   EvaluationPlan evaluation;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 struct ClassSelfOuterBinding {
   IncomingCell storage;
@@ -84,14 +82,12 @@ std::variant<ClassSelfClassDraft, ClassSelfInitializationFailure>
 BuildClassSelfClassDraft(const ClassSelfInitializationInput&,
                          const ClassSelfInitialization&, const ClassSelfScope&,
                          ClassTree&, FileFunction* creator,
-                         analysis::SemanticBudget = {},
                          const RecordModuleContext* = nullptr);
-std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
+std::variant<std::monostate, ClassSelfInitializationFailure>
 VerifyClassSelfClassDraft(const ClassSelfInitializationInput&,
                           const ClassSelfInitialization&, const ClassSelfScope&,
                           const ClassTree&, const EvaluationPlan&,
                           const ClassInitializerTreeDraft&,
-                          analysis::SemanticBudget = {},
                           std::span<const ClassSelfOuterBinding> = {},
                           std::optional<FunctionOwnerId> = {});
 // Original input failure at a real root or descendant creation occurrence.
@@ -233,11 +229,9 @@ struct ClassTree {
   [[nodiscard]] bool DraftPrepared() const;
 };
 enum class ClassTreeError : std::uint8_t { kCreation, kMember, kName, kResourceLimit, kWorkLimit };
-struct ClassParentScope { bool independent; std::uint64_t work; };
 // Diagnostic summary only. Phased emission requires the actual creator's
 // capture binding and enclosure proof even when this summary is independent.
-[[nodiscard]] std::variant<ClassParentScope, ClassTreeError> CheckClassParentScope(
-    const ClassTree&, std::uint64_t work = analysis::kDefaultSemanticWork);
+[[nodiscard]] bool IsClassParentIndependent(const ClassTree&);
 using ClassTreeFailure = std::variant<SendableFailure, ClassTreeError, ClassContextFailure, FamilyPrepareFailure,
     abc::MetadataError, abc::LiteralFailure, abc::ClassBufferError, ClassInitializerReadFailure,
     SyntaxResolutionFailure, EvaluationFailure, ControlError, ControlFailure, FunctionTreeFailure, ModuleAliasFailure, ModuleAliasTreeError, ArrayInitializationError, CaptureCellFailure>;
@@ -247,7 +241,7 @@ using ClassTreeFailure = std::variant<SendableFailure, ClassTreeError, ClassCont
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::ClassMethodSites&, ClassCreator, analysis::OpId,
-    RouteInputIdentity, analysis::SemanticBudget = {},
+    RouteInputIdentity,
     const ClassInitializerCall* = nullptr,
     std::span<const ClassDefinitionSite> = {},
     const ClassProjection* shared_projection = nullptr);
@@ -277,8 +271,7 @@ enum class StaticFieldInput { kAutomatic, kFamily };
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::FunctionCreationSites&, const analysis::ClassMethodSites&,
-    ClassCreator, analysis::OpId, RouteInputIdentity, const GlobalScope*,
-    analysis::SemanticBudget, const ClassInitializerCall*,
+    ClassCreator, analysis::OpId, RouteInputIdentity, const GlobalScope*, const ClassInitializerCall*,
     std::span<const ClassDefinitionSite>, FunctionOwnerId, RecoveryMode,
     const CaptureStorage* creator_storage = nullptr,
     ClassRootBinding root_binding = ClassRootBinding::kBind,
@@ -298,7 +291,7 @@ enum class StaticFieldInput { kAutomatic, kFamily };
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::FunctionCreationSites&, const analysis::ClassMethodSites&,
     ClassCreator creator, analysis::OpId creation, RouteInputIdentity,
-    const GlobalScope* globals = nullptr, analysis::SemanticBudget budget = {},
+    const GlobalScope* globals = nullptr,
     const ClassInitializerCall* initializer = nullptr,
     std::span<const ClassDefinitionSite> definitions = {},
     RecoveryMode recovery = RecoveryMode::kCompleteOnly,
@@ -326,7 +319,7 @@ struct PrintedClassTree {
 };
 // The caller supplies the unchanged built tree and discards partial output on failure.
 [[nodiscard]] std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClassTree(
-    const ClassTree&, std::ostream&, EmitBudget = {}, analysis::SemanticBudget = {},
+    const ClassTree&, std::ostream&,
     const GlobalScope* globals = nullptr, std::size_t indent = 0);
 }
 #endif

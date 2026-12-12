@@ -1,12 +1,12 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "value_operand_correspondence.h"
 
 #include <array>
 #include <stdexcept>
 
-#include "idf_scratch.h"
 #include "value_edits.h"
 #include "value_flow.h"
 
@@ -82,18 +82,15 @@ using SelectedValue = std::variant<ValueOperand, PairedPendingException>;
 class JoinInputs {
  public:
   JoinInputs(const ValueOperandLayout& layout, std::pmr::memory_resource* memory,
-             std::span<const ValueJoinPair> joins, bool original, auto step)
+             std::span<const ValueJoinPair> joins, bool original)
       : layout_(layout), labels_(memory), head_(memory), next_(memory), catch_head_(memory),
         catch_next_(memory), forwarded_(memory), cases_(memory), joins_(memory) {
     if (joins.empty()) return;
     const auto& graph = layout_.graph;
-    step(graph.blocks.size());
     joins_.resize(graph.blocks.size());
-    step(graph.edges.size());
     labels_.resize(graph.edges.size());
     bool catches = false;
     for (const auto& join : joins) {
-      step(1);
       const auto block = original ? join.original : join.lowered;
       const auto cases = original ? join.original_cases : join.lowered_cases;
       if (block.value >= joins_.size() || joins_[block.value] || !join.case_count || join.case_count > cases.size())
@@ -101,7 +98,6 @@ class JoinInputs {
       joins_[block.value] = &join;
       catches |= IsCatch(block);
       for (const auto& row : cases) {
-        step(1);
         if (row.index >= join.case_count) throw Error::kInput;
         if (row.edge && (row.edge->value >= graph.edges.size() || graph.edges[row.edge->value].target != block))
           throw Error::kInput;
@@ -114,12 +110,9 @@ class JoinInputs {
         label = Label{row.index, row.paired_pending_exception};
       }
     }
-    step(graph.values.size());
     head_.resize(graph.values.size());
-    step(graph.uses.size());
     next_.resize(graph.uses.size());
     for (std::size_t u = 0; u < graph.uses.size(); ++u) {
-      step(1);
       const auto& use = graph.uses[u];
       const auto* value = std::get_if<ValueId>(&use.owner);
       if (!value || use.life != ValueLife::kLive) continue;
@@ -130,18 +123,15 @@ class JoinInputs {
       head_[value->value] = u;
     }
     if (catches) {
-      step(graph.blocks.size());
       catch_head_.resize(graph.blocks.size());
-      step(graph.edges.size());
       catch_next_.resize(graph.edges.size());
       for (std::size_t i = 0; i < graph.edges.size(); ++i) {
-        step(1);
         const auto target = graph.edges[i].target;
         if (!IsCatch(target)) continue;
         catch_next_[i] = catch_head_[target.value];
         catch_head_[target.value] = i;
       }
-      IndexForwarding(memory, step);
+      IndexForwarding(memory);
     }
   }
 
@@ -156,11 +146,9 @@ class JoinInputs {
     return normal;
   }
 
-  std::span<const std::optional<SelectedValue>> SelectPhi(ValueId phi, std::uint32_t count, auto step) {
-    step(count);
+  std::span<const std::optional<SelectedValue>> SelectPhi(ValueId phi, std::uint32_t count) {
     cases_.assign(count, std::nullopt);
     for (auto i = head_[phi.value]; i; i = next_[*i]) {
-      step(1);
       const auto& use = layout_.graph.uses[*i];
       if (!use.incoming) throw Error::kInput;
       const auto* edge = std::get_if<EdgeId>(&*use.incoming);
@@ -170,12 +158,10 @@ class JoinInputs {
     return cases_;
   }
 
-  std::span<const std::optional<SelectedValue>> SelectCatch(WorkBlockId block, std::uint32_t count, auto step) {
+  std::span<const std::optional<SelectedValue>> SelectCatch(WorkBlockId block, std::uint32_t count) {
     if (!IsCatch(block) || block.value >= catch_head_.size()) throw Error::kInput;
-    step(count);
     cases_.assign(count, std::nullopt);
     for (auto i = catch_head_[block.value]; i; i = catch_next_[*i]) {
-      step(1);
       const auto label = labels_[*i];
       if (const auto thrown = ThrownOperand(*i)) {
         if (label && label->paired_pending_exception) throw Error::kInput;
@@ -218,14 +204,11 @@ class JoinInputs {
     return uses.front().operand;
   }
 
-  void IndexForwarding(std::pmr::memory_resource* memory, auto step) {
-    step(catch_head_.size());
+  void IndexForwarding(std::pmr::memory_resource* memory) {
     forwarded_.resize(catch_head_.size());
     for (std::size_t b = 0; b < catch_head_.size(); ++b) {
-      step(1);
       auto& value = forwarded_[b];
       for (auto i = catch_head_[b]; i; i = catch_next_[*i]) {
-        step(1);
         const auto thrown = ThrownOperand(*i);
         if (!thrown) { value.reset(); break; }
         const auto candidate = Normalize(layout_, *thrown);
@@ -237,16 +220,13 @@ class JoinInputs {
     // already caught by an outer source scope. Collapse that payload alias
     // once along its explicit-throw dependencies; dispatch stays unchanged.
     enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
-    step(forwarded_.size());
     std::pmr::vector<Visit> visits(forwarded_.size(), Visit::kUnseen, memory);
     std::pmr::vector<std::size_t> chain(memory);
     for (std::size_t i = 0; i < forwarded_.size(); ++i) {
-      step(1);
       if (!forwarded_[i] || visits[i] != Visit::kUnseen) continue;
       auto site = i;
       std::optional<ValueOperand> terminal;
       for (;;) {
-        step(1);
         if (visits[site] == Visit::kActive) { terminal.reset(); break; }
         terminal = forwarded_[site];
         if (visits[site] == Visit::kDone) break;
@@ -257,7 +237,6 @@ class JoinInputs {
         site = next->value;
       }
       for (const auto member : chain) {
-        step(1);
         forwarded_[member] = terminal;
         visits[member] = Visit::kDone;
       }
@@ -351,15 +330,14 @@ class BooleanPhi {
   BooleanPhi(const ValueOperandLayout& layout, std::pmr::memory_resource* memory)
       : layout_(layout), entries_(memory), heads_(memory), next_(memory), visited_(memory), path_(memory) {}
 
-  std::optional<Decision> Describe(ValueId id, WorkBlockId block, auto step) {
+  std::optional<Decision> Describe(ValueId id, WorkBlockId block) {
     const auto& graph = layout_.graph;
     if (graph.phases.size() != graph.blocks.size() || block.value >= graph.blocks.size()) return {};
-    Index(step);
+    Index();
     std::optional<WorkBlockId> branch;
     std::array<std::optional<bool>, 2> result{};
     std::size_t count = 0;
     for (auto i = heads_[id.value]; i; i = next_[*i]) {
-      step(1);
       const auto& use = graph.uses[*i];
       const auto* incoming = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
       if (!incoming || incoming->value >= graph.edges.size() || graph.edges[incoming->value].target != block ||
@@ -369,7 +347,7 @@ class BooleanPhi {
       const auto input = Normalize(layout_, use.operand);
       const auto* literal = std::get_if<SpecialValue>(&input);
       if (!literal || (*literal != SpecialValue::kTrue && *literal != SpecialValue::kFalse)) return {};
-      const auto frontier = Frontier(*incoming, step);
+      const auto frontier = Frontier(*incoming);
       if (!frontier) return {};
       const auto& edge = graph.edges[frontier->value];
       if (edge.source == block || (branch && *branch != edge.source)) return {};
@@ -395,13 +373,9 @@ class BooleanPhi {
     bool indexed = false;
   };
 
-  void Index(auto step) {
+  void Index() {
     if (!entries_.empty()) return;
     const auto& graph = layout_.graph;
-    step(graph.blocks.size());
-    step(graph.edges.size());
-    step(graph.uses.size());
-    step(graph.values.size());
     entries_.resize(graph.blocks.size());
     visited_.resize(graph.edges.size());
     heads_.resize(graph.values.size());
@@ -433,12 +407,11 @@ class BooleanPhi {
     return op.life == ValueLife::kLive && Pure(op) ? &op : nullptr;
   }
 
-  std::optional<EdgeId> Frontier(EdgeId incoming, auto step) {
+  std::optional<EdgeId> Frontier(EdgeId incoming) {
     const auto& graph = layout_.graph;
     std::optional<EdgeId> result;
     path_.clear();
     for (auto id = incoming;;) {
-      step(1);
       const auto& edge = graph.edges[id.value];
       if (edge.kind != FlowEdgeKind::kTaken && edge.kind != FlowEdgeKind::kFallthrough) break;
       const auto* operation = Operation(edge.source);
@@ -460,7 +433,6 @@ class BooleanPhi {
       id = entry.incoming;
     }
     for (auto block : path_) {
-      step(1);
       entries_[block.value].frontier = result;
     }
     return result;
@@ -479,10 +451,10 @@ class TruthInputs {
       bool original, std::pmr::memory_resource* memory)
       : layout_(layout), sources_(sources), original_(original), phis_(layout, memory), cached_(memory), path_(memory) {}
 
-  Decision Describe(UnaryOperator predicate, ValueOperand operand, auto step) {
+  Decision Describe(UnaryOperator predicate, ValueOperand operand) {
     const auto initial = Test(predicate, Normalize(layout_, operand));
     if (initial.test != UnaryOperator::kToBoolean) return initial;
-    auto result = Resolve(initial.input, step);
+    auto result = Resolve(initial.input);
     result.inverted ^= initial.inverted;
     return result;
   }
@@ -500,23 +472,20 @@ class TruthInputs {
     return {operand, predicate};
   }
 
-  Decision Resolve(ValueOperand operand, auto step) {
+  Decision Resolve(ValueOperand operand) {
     using U = UnaryOperator;
     path_.clear();
     Decision result{operand, U::kToBoolean};
     while (result.test == U::kToBoolean) {
       const auto* value = std::get_if<ValueId>(&result.input);
       if (!value) break;
-      step(1);
       const auto* phi = std::get_if<PhiDefinition>(&Definition(layout_, *value).origin);
       const auto* op = Producer(layout_, *value);
       const auto* unary = op ? std::get_if<ValueUnary>(&op->operation) : nullptr;
       if (!phi && (!unary || !Pure(*op) || (unary->op != U::kLogicalNot && unary->op != U::kToBoolean))) break;
       if (cached_.empty()) {
-        step(layout_.identities.size());
         cached_.resize(layout_.identities.size());
         for (const auto& source : sources_) {
-          step(1);
           const auto input = Normalize(layout_, original_ ? source.original : source.lowered);
           if (const auto* id = std::get_if<ValueId>(&input)) cached_[id->value].source = true;
         }
@@ -530,7 +499,7 @@ class TruthInputs {
       if (row.active) throw Error::kInput;
       std::optional<Decision> next;
       if (phi) {
-        next = phis_.Describe(*value, phi->block, step);
+        next = phis_.Describe(*value, phi->block);
       } else {
         const auto uses = Operands(layout_, *op);
         if (uses.size() != 1) throw Error::kInput;
@@ -548,7 +517,6 @@ class TruthInputs {
     // Compress common Boolean chains once, even when their results feed
     // several decisions. Effectful producers remain ordinary SSA operands.
     for (auto it = path_.rbegin(); it != path_.rend(); ++it) {
-      step(1);
       result.inverted ^= it->inverted;
       auto& row = cached_[it->value.value];
       row.decision = result;
@@ -574,26 +542,18 @@ class TruthInputs {
 
 std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyValueOperandCorrespondence(
     const ValueOperandLayout& original, const ValueOperandLayout& lowered,
-    std::span<const ValueOperandPair> operands, std::span<const ValueSourcePair> sources,
-    SemanticBudget budget, std::span<const ValueJoinPair> joins) {
+    std::span<const ValueOperandPair> operands, std::span<const ValueSourcePair> sources, std::span<const ValueJoinPair> joins) {
   std::optional<ValueOperandPair> at;
   try {
     if (original.identities.size() != original.graph.values.size() ||
         lowered.identities.size() != lowered.graph.values.size()) throw Error::kInput;
-    auto quota = budget.work;
-    const auto step = [&](std::uint64_t count = 1) {
-      if (count > quota) throw Error::kWorkLimit;
-      quota -= count;
-    };
-    detail::IdfScratch memory(budget.bytes);
-    JoinInputs left_inputs(original, &memory, joins, true, step);
-    JoinInputs right_inputs(lowered, &memory, joins, false, step);
-    step(original.identities.size());
+    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+    JoinInputs left_inputs(original, &memory, joins, true);
+    JoinInputs right_inputs(lowered, &memory, joins, false);
     // One peer per original identity prevents a repeated or cyclic value
     // equation from expanding the product of the two operand graphs.
     std::pmr::vector<std::optional<ValueId>> paired(original.identities.size(), {}, &memory);
     for (const auto& source : sources) {
-      step();
       const auto a = left_inputs.Resolve(source.original);
       const auto b = right_inputs.Resolve(source.lowered);
       const auto* left = std::get_if<ValueId>(&a);
@@ -608,7 +568,6 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyValueOperan
     }
     std::pmr::vector<ValueOperandPair> pending(&memory);
     const auto compare = [&](const ValueOperandPair& item) {
-      step();
       at = item;
       const auto a = left_inputs.Resolve(at->original);
       const auto b = right_inputs.Resolve(at->lowered);
@@ -634,13 +593,12 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyValueOperan
         const auto other_block = phi ? right_phi->block : right_catch->block;
         const auto* join = left_inputs.Pair(block);
         if (!join || right_inputs.Pair(other_block) != join) throw Error::kUnpairedSource;
-        const auto xs = phi ? left_inputs.SelectPhi(*left, join->case_count, step)
-                            : left_inputs.SelectCatch(block, join->case_count, step);
-        const auto ys = phi ? right_inputs.SelectPhi(*right, join->case_count, step)
-                            : right_inputs.SelectCatch(other_block, join->case_count, step);
+        const auto xs = phi ? left_inputs.SelectPhi(*left, join->case_count)
+                            : left_inputs.SelectCatch(block, join->case_count);
+        const auto ys = phi ? right_inputs.SelectPhi(*right, join->case_count)
+                            : right_inputs.SelectCatch(other_block, join->case_count);
         peer = *right;
         for (std::uint32_t k = 0; k < join->case_count; ++k) {
-          step();
           if (!xs[k] || !ys[k]) throw Error::kUnpairedSource;
           if (xs[k]->index() != ys[k]->index()) throw Error::kValue;
           if (const auto* operand = std::get_if<ValueOperand>(&*xs[k]))
@@ -659,14 +617,13 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyValueOperan
       if (xs.size() != ys.size()) throw Error::kValue;
       peer = *right;
       for (std::size_t k = 0; k < xs.size(); ++k) {
-        step();
         if (xs[k].role != ys[k].role || xs[k].purpose != ys[k].purpose) throw Error::kValue;
         pending.push_back({xs[k].operand, ys[k].operand});
       }
     };
     for (const auto& root : operands) compare(root);
     for (std::size_t i = 0; i < pending.size(); ++i) compare(pending[i]);
-    return budget.work - quota;
+    return std::uint64_t{};
   } catch (Error error) { return ValueOperandCorrespondenceFailure{error, at}; }
     catch (const std::bad_alloc&) { return ValueOperandCorrespondenceFailure{Error::kResourceLimit, at}; }
     catch (const std::length_error&) { return ValueOperandCorrespondenceFailure{Error::kResourceLimit, at}; }
@@ -674,21 +631,14 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyValueOperan
 
 std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyFrameRouteOperands(
     const ValueOperandLayout& original, const ValueOperandLayout& lowered,
-    std::span<const EnvironmentFrameRouteAnchor> anchors, std::span<const ValueSourcePair> sources,
-    SemanticBudget budget, std::span<const ValueJoinPair> joins) {
+    std::span<const EnvironmentFrameRouteAnchor> anchors, std::span<const ValueSourcePair> sources, std::span<const ValueJoinPair> joins) {
   try {
-    auto quota = budget.work;
-    const auto step = [&](std::uint64_t count = 1) {
-      if (count > quota) throw Error::kWorkLimit;
-      quota -= count;
-    };
     if (original.identities.size() != original.graph.values.size() ||
         lowered.identities.size() != lowered.graph.values.size()) throw Error::kInput;
-    detail::IdfScratch memory(budget.bytes);
+    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
     std::pmr::vector<ValueOperandPair> operands(&memory);
     TruthInputs left_truth(original, sources, true, &memory), right_truth(lowered, sources, false, &memory);
     for (const auto& anchor : anchors) {
-      step();
       if (anchor.position == EnvironmentFrameRoutePosition::kExit) continue;
       const auto* left = Event(original, anchor.original);
       const auto* right = Event(lowered, anchor.lowered);
@@ -703,8 +653,8 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyFrameRouteO
         if (!left_branch || !right_branch || !Pure(*left) || !Pure(*right) || a.size() != 1 ||
             a.front().role != OperandRole::kCondition || b.front().role != OperandRole::kCondition ||
             a.front().purpose != b.front().purpose) throw Error::kValue;
-        const auto x = left_truth.Describe(left_branch->predicate, a.front().operand, step);
-        const auto y = right_truth.Describe(right_branch->predicate, b.front().operand, step);
+        const auto x = left_truth.Describe(left_branch->predicate, a.front().operand);
+        const auto y = right_truth.Describe(right_branch->predicate, b.front().operand);
         if (x.test != y.test && left_branch->predicate == right_branch->predicate && !anchor.inverted_branch) {
           // Phase-derived Boolean facts may be more precise on one side.
           // Two identical VM tests also agree on equal unprojected inputs.
@@ -724,13 +674,11 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyFrameRouteO
         continue;
       }
       for (std::size_t n = 0; n < a.size(); ++n) {
-        step();
         if (a[n].role != b[n].role || a[n].purpose != b[n].purpose) throw Error::kValue;
         operands.push_back({a[n].operand, b[n].operand});
       }
     }
-    auto result = VerifyValueOperandCorrespondence(original, lowered, operands, sources, {memory.Available(), quota}, joins);
-    if (auto* work = std::get_if<std::uint64_t>(&result)) *work += budget.work - quota;
+    auto result = VerifyValueOperandCorrespondence(original, lowered, operands, sources, joins);
     return result;
   } catch (Error error) { return ValueOperandCorrespondenceFailure{error, {}}; }
     catch (const std::bad_alloc&) { return ValueOperandCorrespondenceFailure{Error::kResourceLimit, {}}; }

@@ -23,8 +23,7 @@ HeritageError Error(ScalarError error) {
 }
 }  // namespace
 std::variant<std::vector<ClassHeritage>, HeritageError> ProveClassHeritage(
-    const abc::MethodBody& body, std::uint32_t registers,
-    HeritageBudget budget) {
+    const abc::MethodBody& body, std::uint32_t registers) {
   std::size_t edges = body.handlers.size(), sites = 0;
   for (const auto& instruction : body.instructions) {
     if (instruction.branch_target) ++edges;
@@ -37,15 +36,6 @@ std::variant<std::vector<ClassHeritage>, HeritageError> ProveClassHeritage(
                CreationError::kUnsupportedOpcode)
       return HeritageError::kMalformedInstruction;
   }
-  auto remaining = budget.bytes;
-  const auto admit = [&](std::size_t count, std::size_t size) {
-    if (count > remaining / size) return false;
-    remaining -= count * size;
-    return true;
-  };
-  if (!admit(registers, sizeof(Fact)) || !admit(edges, sizeof(std::uint32_t)) ||
-      !admit(sites, sizeof(ClassHeritage)))
-    return HeritageError::kResourceLimit;
   try {
     std::vector<Fact> facts(registers);
     std::vector<std::uint32_t> targets;

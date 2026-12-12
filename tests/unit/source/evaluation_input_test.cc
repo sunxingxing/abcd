@@ -48,7 +48,7 @@ ValueProgram Graph(unsigned count, bool copy = false, bool split = false, unsign
 }
 void Located(const ValueProgram& graph) {
   EvaluationInputSite site;
-  const auto literal = BuildLiteralPlan(graph,{}, {}, {}, {}, nullptr, &site);
+  const auto literal = BuildLiteralPlan(graph, {}, {}, {}, nullptr, &site);
   Check(std::get<LiteralError>(literal) == LiteralError::kDefinition);
   Check(site.check == EvaluationInputCheck::kLiteralOrder && site.operation);
   Check(std::holds_alternative<ValueIndexedWrite>(
@@ -63,7 +63,7 @@ void Located(const ValueProgram& graph) {
   Check(std::holds_alternative<LiteralPlan>(certificate));
   const auto& forged = std::get<LiteralPlan>(certificate);
   EvaluationInputSite independently_located;
-  const auto verified=VerifyLiteralPlan(graph,forged,{}, {}, {}, {},nullptr,&independently_located);
+  const auto verified=VerifyLiteralPlan(graph,forged, {}, {}, {},nullptr,&independently_located);
   Check(std::get<LiteralError>(verified)==LiteralError::kDefinition);
   Check(independently_located==site);
   const auto built = BuildEvaluationPlan(graph);
@@ -73,22 +73,6 @@ void Located(const ValueProgram& graph) {
   Check(f.evaluation.plan_cause == EvaluationPlanCause{LiteralError::kDefinition});
   Check(f.evaluation.location == OperationLocation(graph,*site.operation));
   Check(ParseEvaluationFailure(EvaluationFailureJson(f.evaluation)) == f.evaluation);
-}
-std::uint64_t Boundary(const ValueProgram& graph, bool bytes) {
-  std::uint64_t low=0, high=1;
-  const auto run = [&](std::uint64_t bound) {
-    SemanticBudget budget;
-    if (bytes) budget.bytes=bound; else budget.work=bound;
-    EvaluationInputSite site;
-    const auto result=BuildLiteralPlan(graph,budget,{}, {}, {}, nullptr,&site);
-    Check(std::holds_alternative<LiteralError>(result));
-    const auto error=std::get<LiteralError>(result);
-    Check(error == LiteralError::kDefinition || error == (bytes ? LiteralError::kResourceLimit : LiteralError::kWorkLimit));
-    return error == LiteralError::kDefinition;
-  };
-  while (!run(high)) high*=2;
-  while (high-low>1) { const auto mid=low+(high-low)/2; if(run(mid))high=mid;else low=mid; }
-  Check(run(high) && !run(high-1)); return high;
 }
 void MissingShape() {
   ValueProgram graph;
@@ -127,12 +111,8 @@ int main() {
   static_assert(std::is_trivially_copyable_v<EvaluationFailure>);
   WitnessLifetime(); MissingShape();
   for (bool copy : {false,true}) for (bool split : {false,true}) for (unsigned shift : {0U,7U}) Located(Graph(1,copy,split,shift));
-  std::uint64_t previous_bytes=0, previous_work=0;
   for (unsigned count : {200U,201U,400U,800U}) {
     const auto graph=Graph(count); Located(graph);
-    const auto bytes=Boundary(graph,true), work=Boundary(graph,false);
-    if(previous_bytes) { Check(bytes<=previous_bytes*3); Check(work<=previous_work*3); }
-    previous_bytes=bytes; previous_work=work;
   }
   EvaluationEvidence naming; naming.plan_cause=LiteralError::kNameSettingProof;
   Check(ParseEvaluationFailure(EvaluationFailureJson(naming))==naming);

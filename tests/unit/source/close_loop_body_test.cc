@@ -78,7 +78,7 @@ void Case(unsigned padding,Change change) {
   for(std::uint8_t e=0;e<flow.nodes[before_call.value].successor_count;++e)if(flow.nodes[before_call.value].successors[e].kind==ExceptionArcKind::kException)
     close.entries.push_back({{{before_call,e},{PendingCompletionKind::kThrow,CompletionExceptionValue{before_call},CompletionCaller{}}},before_call,catcher});
   if(change==Change::kMissingEntry)close.entries.clear();
-  const auto run=[&](SemanticBudget budget={},bool reverse=false){return ProveCloseLoopBody(flow,plan,close,{owned},budget,reverse);};
+  const auto run=[&](bool reverse=false){return ProveCloseLoopBody(flow,plan,close,{owned},reverse);};
   const auto result=run();Check(std::holds_alternative<CloseProtectedRange>(result));
   const auto& proof=std::get<CloseProtectedRange>(result);
   if(change==Change::kNone || (reentry && change!=Change::kReentryEffect)) {
@@ -90,9 +90,6 @@ void Case(unsigned padding,Change change) {
       Check(std::binary_search(proof.ordinary.begin(),proof.ordinary.end(),back_edge));
       Check(std::binary_search(proof.transport.begin(),proof.transport.end(),node(unprotected_pc,ExceptionPhase::kBefore)));
     }
-    Check(std::holds_alternative<CloseProtectedRange>(run({proof.peak_bytes,proof.work})));
-    Check(std::get<CloseCompletionFailure>(run({proof.peak_bytes-1,proof.work})).kind==CloseCompletionError::kResourceLimit);
-    Check(std::get<CloseCompletionFailure>(run({proof.peak_bytes,proof.work-1})).kind==CloseCompletionError::kWorkLimit);
     std::cout<<padding<<" bytes="<<proof.peak_bytes<<" work="<<proof.work<<'\n';
   } else {
     Check(proof.missing.has_value());
@@ -113,9 +110,9 @@ void Case(unsigned padding,Change change) {
   }
   const auto dom=std::get<DominatorTree>(BuildDominators({offsets,edges}));
   const CloseBodyIndex index{&flow,before,commit,&dom};
-  const auto borrowed=std::get<CloseProtectedRange>(ProveCloseLoopBody(flow,plan,close,{owned},{},false,&index));
+  const auto borrowed=std::get<CloseProtectedRange>(ProveCloseLoopBody(flow,plan,close,{owned},false,&index));
   Check(proof.ordinary==borrowed.ordinary && proof.transport==borrowed.transport && proof.dispatch==borrowed.dispatch && proof.exits==borrowed.exits && proof.missing==borrowed.missing);
-  const auto reversed=std::get<CloseProtectedRange>(run({},true));
+  const auto reversed=std::get<CloseProtectedRange>(run(true));
   Check(proof.ordinary==reversed.ordinary && proof.transport==reversed.transport && proof.dispatch==reversed.dispatch && proof.exits==reversed.exits && proof.missing==reversed.missing);
 }
 }

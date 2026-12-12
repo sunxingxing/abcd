@@ -4,7 +4,6 @@
 #ifndef ABCD_SOURCE_LIVE_BINDINGS_H_
 #define ABCD_SOURCE_LIVE_BINDINGS_H_
 
-#include "abcd/analysis/detail/idf_scratch.h"
 #include "flow_liveness.h"
 #include "recovery_scratch.h"
 
@@ -21,9 +20,8 @@ namespace abcd::source {
 // domains and graphs without a binding table.
 class LiveBindings {
  public:
-  LiveBindings(TreeCheckBudget& budget,
-               std::size_t points, std::optional<std::size_t> bindings)
-      : budget_(budget), points_(points), bindings_(bindings), row_words_(IndexedWords(points, bindings)),
+  LiveBindings(std::size_t points, std::optional<std::size_t> bindings)
+      : points_(points), bindings_(bindings), row_words_(IndexedWords(points, bindings)),
         wide_words_(row_words_ ? 0 : WideWords(points, bindings)) {}
   LiveBindings(const LiveBindings&) = delete;
   LiveBindings& operator=(const LiveBindings&) = delete;
@@ -45,7 +43,6 @@ class LiveBindings {
         VisitSlab(slab, visit);
     } else if (!rows_.empty()) {
       for (std::size_t i = 0; i < points_; ++i) {
-        budget_.Step(row_words_);
         for (std::uint32_t word = 0; word < row_words_; ++word)
           Emit({FlowPoint{static_cast<std::uint32_t>(i)}, word}, rows_[i * row_words_ + word], visit);
       }
@@ -55,23 +52,20 @@ class LiveBindings {
   }
   void Publish(std::vector<LiveBinding>& output) {
     if (slabs_.empty()) {
-      budget_.Array(output, size_);
+      output.resize(size_);
       std::size_t i = 0;
       ForEach([&](LiveBinding fact) { output[i++] = fact; });
     } else {
       // Populate the output in order and release each consumed slab. Reserve
       // only capacity here so an untouched output page stays uncommitted.
-      budget_.Admit(size_, sizeof(LiveBinding));
-      budget_.Step(size_);
       output.clear();
       output.reserve(size_);
-      budget_.Admit(output.capacity() - size_, sizeof(LiveBinding));
       PublishSlabs([&](LiveBinding fact) { output.push_back(fact); });
     }
     Clear();
   }
   void Publish(LiveBindingFacts& output) {
-    output.Prepare(size_, points_, bindings_, budget_);
+    output.Prepare(size_, points_, bindings_);
     auto append = [&](LiveBinding fact) { output.push_back(fact); };
     if (slabs_.empty()) ForEach(append);
     else PublishSlabs(append);
@@ -104,8 +98,7 @@ class LiveBindings {
   };
   using SparseWords = std::pmr::map<Word, std::uint64_t, WordLess>;
   struct Slab {
-    analysis::detail::IdfScratch pages{std::numeric_limits<std::size_t>::max()};
-    std::pmr::monotonic_buffer_resource storage{&pages};
+    std::pmr::monotonic_buffer_resource storage;
     std::optional<SparseWords> sparse;
     std::vector<std::uint64_t> dense;
   };
@@ -133,7 +126,6 @@ class LiveBindings {
     const auto first = slab * kPointsPerSlab;
     const auto count = SlabSize(slab);
     for (std::size_t i = 0; i < count; ++i) {
-      budget_.Step(wide_words_);
       for (std::uint32_t word = 0; word < wide_words_; ++word)
         Emit({FlowPoint{static_cast<std::uint32_t>(first + i)}, word},
             data->dense[i * wide_words_ + word], visit);
@@ -162,11 +154,10 @@ class LiveBindings {
     const auto dense_words = SlabSize(slab_id) * wide_words_;
     // Replace sparse storage only for this range. A promotion never holds
     // both sparse and dense storage for the entire method at once.
-    if (!inserted || slab->pages.Live() < dense_words * sizeof(std::uint64_t))
+    if (!inserted || slab->sparse->size() <= dense_words / (sizeof(SparseWords::value_type) / sizeof(std::uint64_t)))
       return entry->second;
     slab->dense.resize(dense_words);
     for (const auto& [key, bits] : *slab->sparse) {
-      budget_.Step();
       slab->dense[offset(key)] = bits;
     }
     slab->sparse.reset();
@@ -185,15 +176,12 @@ class LiveBindings {
       rows_.resize(points_ * row_words_);
     }
     if (row_words_) {
-      budget_.Step();
       return rows_[word.point.value * row_words_ + word.index];
     }
-    budget_.Step();
     if (wide_words_) return WideBits(word);
     if (!words_) words_.emplace(&word_storage_);
     return words_->try_emplace(word, 0).first->second;
   }
-  TreeCheckBudget& budget_;
   std::size_t points_;
   std::optional<std::size_t> bindings_;
   std::vector<std::uint64_t> rows_;

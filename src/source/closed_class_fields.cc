@@ -12,48 +12,34 @@
 
 namespace abcd::source {
 std::variant<ClosedClassFields, ClosedClassFieldError> ClosedClassFields::Build(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
-    ClosedClassFieldCost* attempted) {
+    const analysis::ValueProgram& graph) {
   using namespace analysis;
   using Error = ClosedClassFieldError;
-  const auto initial = budget;
-  struct Attempt {
-    analysis::SemanticBudget initial;
-    const analysis::SemanticBudget& left;
-    ClosedClassFieldCost* output;
-    ~Attempt() {
-      if (output) *output = {initial.bytes - left.bytes, initial.work - left.work};
-    }
-  } attempt{initial, budget, attempted};
   try {
     const auto require = [](bool condition, Error error = Error::kUnsupported) { if (!condition) throw error; };
-    const auto step = [&](std::uint64_t count = 1) { require(count <= budget.work,Error::kWorkLimit); budget.work -= count; };
-    const auto admit = [&](std::size_t count, std::size_t width) { require(count <= budget.bytes/width,Error::kResourceLimit); budget.bytes -= count*width; };
-    const auto checked = BuildEffectOrder(graph,budget);
+    const auto checked = BuildEffectOrder(graph);
     if (const auto* error = std::get_if<ValueAvailabilityError>(&checked)) {
       if (*error == ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
       if (*error == ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
       return Error::kFlow;
     }
     const auto& order = std::get<EffectOrder>(checked);
-    step(order.work); admit(order.allocated_bytes,1);
+
     require(graph.phases.empty() && !graph.arguments);
-    const auto closed = ClosedValues::Build(graph,budget);
+    const auto closed = ClosedValues::Build(graph);
     if (const auto* error = std::get_if<ClosedValueError>(&closed))
       return *error == ClosedValueError::kResourceLimit ? Error::kResourceLimit :
           *error == ClosedValueError::kWorkLimit ? Error::kWorkLimit : Error::kFlow;
     const auto& values = std::get<ClosedValues>(closed);
-    step(values.Work()); admit(values.AllocatedBytes(),1);
+
     enum class FieldState : std::uint8_t { kAbsent, kPending, kConsumed };
     std::vector<FieldState> fields;
-    admit(graph.ops.size(),sizeof(FieldState)); step(graph.ops.size()); fields.resize(graph.ops.size());
-    admit(fields.capacity()-fields.size(),sizeof(FieldState));
+    fields.resize(graph.ops.size());
     ClosedClassFields result;
-    admit(1,sizeof(result)); admit(graph.ops.size(),sizeof(OpId)); result.fields_.reserve(graph.ops.size());
-    admit(result.fields_.capacity()-graph.ops.size(),sizeof(OpId));
+    result.fields_.reserve(graph.ops.size());
     bool returned = false; std::size_t field_count = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive) continue;
       if (const auto* field = std::get_if<ValueOwnWrite>(&op.operation)) {
         require(field->kind == OwnWriteKind::kDefineField);
@@ -82,7 +68,7 @@ std::variant<ClosedClassFields, ClosedClassFieldError> ClosedClassFields::Build(
         const auto shape = DescribeEvaluation(op.operation);
         require(shape && shape->control == ControlEvaluation::kNormal && shape->Count() == op.use_count);
         for (std::uint32_t u = 0; u < op.use_count; ++u) {
-          step(); require(!CheckEvaluationUse(graph,graph.uses[op.first_use.value+u],*shape,u));
+          require(!CheckEvaluationUse(graph,graph.uses[op.first_use.value+u],*shape,u));
         }
       }
     }
@@ -93,7 +79,7 @@ std::variant<ClosedClassFields, ClosedClassFieldError> ClosedClassFields::Build(
     std::optional<OpId> next = order->first;
     std::optional<OpId> previous;
     while (next) {
-      step(); const auto id = *next;
+      const auto id = *next;
       require(id.value < fields.size() && fields[id.value] == FieldState::kPending);
       require(order->before[id.value] == (previous ? EffectPredecessor{*previous} : EffectPredecessor{EntryEffect{}}));
       if (previous) require(order.Before(graph,*previous,graph.ops[id.value].block,graph.ops[id.value].order));
@@ -104,7 +90,7 @@ std::variant<ClosedClassFields, ClosedClassFieldError> ClosedClassFields::Build(
     require(result.fields_.size() == field_count);
     result.revision_ = graph.revision; result.cfg_revision_ = graph.cfg_revision;
     result.bytes_ = sizeof(result)+result.fields_.capacity()*sizeof(OpId);
-    result.work_ = initial.work-budget.work; return result;
+    return result;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

@@ -18,6 +18,6 @@ struct ImplicitConstructorProof {
 // Multiple branch-local forwarding sites are allowed; every normal path must
 // forward exactly once and terminate with that receiver. Other effects reject.
 [[nodiscard]] std::variant<ImplicitConstructorProof, DerivedProjectionError>
-ProveImplicitConstructor(const FileFunction&, analysis::SemanticBudget = {});
+ProveImplicitConstructor(const FileFunction&);
 }
 #endif

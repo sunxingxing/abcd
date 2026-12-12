@@ -29,18 +29,17 @@ class CloseEntryProjection {
  public:
   using Phases = std::span<const std::optional<ControlId>>;
   CloseEntryProjection(const ExceptionFlow& flow, const std::vector<bool>& members,
-      Phases retained, ControlQuota& quota)
-      : flow_(flow), members_(members), retained_(retained), quota_(quota) {}
+      Phases retained)
+      : flow_(flow), members_(members), retained_(retained) {}
 
   std::optional<ControlId> Entry(ExceptionNodeId start, InstructionRange protection) {
     if (states_.empty()) {
-      quota_.Size(states_, flow_.nodes.size());
-      quota_.Size(stack_, flow_.nodes.size());
+      states_.resize(flow_.nodes.size());
+      stack_.resize(flow_.nodes.size());
     }
     std::size_t pending = 0;
     Offer(start, pending);
     while (pending) {
-      quota_.Work();
       auto& visit = stack_[pending - 1];
       const auto& node = flow_.nodes[visit.node.value];
       if (visit.next < node.successor_count) {
@@ -72,7 +71,6 @@ class CloseEntryProjection {
   };
 
   void Offer(ExceptionNodeId id, std::size_t& pending) {
-    quota_.Work();
     Require(id.value < states_.size());
     auto& state = states_[id.value];
     if (state.seen) return;
@@ -89,7 +87,6 @@ class CloseEntryProjection {
     const auto& node = flow_.nodes[id.value];
     std::optional<Prefix> prefix;
     for (std::uint8_t next = 0; next < node.successor_count; ++next) {
-      quota_.Work();
       const auto& edge = node.successors[next];
       if (edge.kind == ExceptionArcKind::kException) return;
       const auto& tail = states_[edge.target.value].prefix;
@@ -106,14 +103,12 @@ class CloseEntryProjection {
   const ExceptionFlow& flow_;
   const std::vector<bool>& members_;
   Phases retained_;
-  ControlQuota& quota_;
   std::vector<State> states_;
   std::vector<Visit> stack_;
 };
 
 ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPlan& plan,
-    const PhasedValueInput& input, const VerifiedProtocolRegionOwnership& ownership, ControlQuota& q,
-    std::shared_ptr<const IteratorContinuationProof> continuations) {
+    const PhasedValueInput& input, const VerifiedProtocolRegionOwnership& ownership, std::shared_ptr<const IteratorContinuationProof> continuations) {
   const auto& summary=ownership.Summary();
   Require(summary.revision==g.revision && summary.cfg_revision==g.cfg_revision);
   ExceptionTopology t;
@@ -122,57 +117,54 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
   std::vector<std::uint8_t> iterator_boundaries;
   std::vector<std::optional<ControlId>> raw, phase;
   std::vector<EntryIndex> entries;
-  q.Size(members,input.flow.nodes.size()); q.Size(raw,input.flow.nodes.size());
-  q.Size(phase,g.blocks.size());q.Size(entries,summary.entries.size());
+  members.resize(input.flow.nodes.size()); raw.resize(input.flow.nodes.size());
+  phase.resize(g.blocks.size());entries.resize(summary.entries.size());
   const auto& candidates = ownership.Scan().candidates;
   Require(candidates.size() == summary.iterations.size());
   for (std::size_t i = 0; i < summary.iterations.size(); ++i) {
-    q.Work(); const auto& iteration = summary.iterations[i];
+    const auto& iteration = summary.iterations[i];
     if (iteration.loop_header) continue;
-    if (iterator_boundaries.empty()) q.Size(iterator_boundaries, input.flow.nodes.size());
+    if (iterator_boundaries.empty()) iterator_boundaries.resize(input.flow.nodes.size());
     // A single-pass iterator has no loop wrapper in this projection yet.
     // Keep its original entry and done test out of surrounding short-circuit
     // decisions so its success path will belong to the later native scope.
     for (const auto site : {candidates[i].acquisition.before, iteration.advance, iteration.exhausted.source}) {
-      q.Work(); Require(site.value < iterator_boundaries.size());
+      Require(site.value < iterator_boundaries.size());
       iterator_boundaries[site.value] = 1;
     }
   }
-  q.Size(t.mapping.regions,plan.regions.size());q.Size(t.mapping.region_roles,plan.regions.size());
+  t.mapping.regions.resize(plan.regions.size());t.mapping.region_roles.resize(plan.regions.size());
   for(std::size_t i=0;i<plan.regions.size();++i) {
-    q.Work();t.mapping.region_roles[i]=plan.layout.regions[i].inactive?
+    t.mapping.region_roles[i]=plan.layout.regions[i].inactive?
         ExceptionRegionRole::kInactive:ExceptionRegionRole::kOrdinaryTry;
   }
   std::size_t ports=0;
   for(const auto& region:summary.regions) {
-    q.Work();Require(region.boundary && region.outcomes && region.protocol.value<summary.iterations.size());
+    Require(region.boundary && region.outcomes && region.protocol.value<summary.iterations.size());
     Require(region.boundary->ports.size()<=UINT32_MAX-ports);
     ports+=region.boundary->ports.size();
-    for(const auto& member:region.members) {q.Work();Require(member.node.value<members.size());members[member.node.value]=true;}
+    for(const auto& member:region.members) {Require(member.node.value<members.size());members[member.node.value]=true;}
     for(const auto id:region.boundary->regions) {
-      q.Work();Require(id.value<t.mapping.region_roles.size());
+      Require(id.value<t.mapping.region_roles.size());
       t.mapping.region_roles[id.value]=ExceptionRegionRole::kProtocolOwned;
     }
   }
   const auto& forwarding=ownership.Forwarding();
   if(!forwarding.regions.empty()) {
-    std::vector<std::uint8_t> owned,retained,entered,close;q.Size(owned,plan.regions.size());q.Size(retained,plan.regions.size());q.Size(entered,plan.regions.size());q.Size(close,g.blocks.size());
-    for(std::size_t r=0;r<owned.size();++r){q.Work();owned[r]=entered[r]=t.mapping.region_roles[r]==ExceptionRegionRole::kProtocolOwned;}
-    for(std::size_t b=0;b<close.size();++b){q.Work();close[b]=members[g.phases[b].input.value];}
-    for(const auto& region:summary.regions)for(const auto id:region.boundary->enclosures){q.Work();owned[id.value]=true;retained[id.value]=true;}
+    std::vector<std::uint8_t> owned,retained,entered,close;owned.resize(plan.regions.size());retained.resize(plan.regions.size());entered.resize(plan.regions.size());close.resize(g.blocks.size());
+    for(std::size_t r=0;r<owned.size();++r){owned[r]=entered[r]=t.mapping.region_roles[r]==ExceptionRegionRole::kProtocolOwned;}
+    for(std::size_t b=0;b<close.size();++b){close[b]=members[g.phases[b].input.value];}
+    for(const auto& region:summary.regions)for(const auto id:region.boundary->enclosures){owned[id.value]=true;retained[id.value]=true;}
     std::vector<TryId> bodies;
-    {std::size_t count=0;for(const auto& r:summary.regions){q.Work();for(const auto& range:r.boundary->protected_ranges)count+=range.role==ProtectedRangeRole::kLoopBody;}
-     q.Size(bodies,count);count=0;for(const auto& r:summary.regions)for(const auto& range:r.boundary->protected_ranges)if(range.role==ProtectedRangeRole::kLoopBody)bodies[count++]=range.region;}
-    const auto verified=AnalyzeProtocolForwarding(g,plan,input.flow.nodes,owned,close,q.Remaining(),retained,entered,bodies,&summary);
+    {std::size_t count=0;for(const auto& r:summary.regions){for(const auto& range:r.boundary->protected_ranges)count+=range.role==ProtectedRangeRole::kLoopBody;}
+     bodies.resize(count);count=0;for(const auto& r:summary.regions)for(const auto& range:r.boundary->protected_ranges)if(range.role==ProtectedRangeRole::kLoopBody)bodies[count++]=range.region;}
+    const auto verified=AnalyzeProtocolForwarding(g,plan,input.flow.nodes,owned,close,retained,entered,bodies,&summary);
     if(const auto* f=std::get_if<ForInFailure>(&verified))throw f->kind==ForInError::kResourceLimit?ExceptionControlError::kResourceLimit:f->kind==ForInError::kWorkLimit?ExceptionControlError::kWorkLimit:ExceptionControlError::kStructure;
-    const auto& actual=std::get<ProtocolForwarding>(verified);q.Admit(actual.allocated_bytes,1);q.Work(actual.work);
-    q.Work(actual.regions.size()+actual.blocks.size()+actual.operations.size()+actual.exits.size()+
-        actual.close_enclosures.size()+actual.closed_dispatches.size());
+    const auto& actual=std::get<ProtocolForwarding>(verified);
     Require(actual==forwarding);
   }
   bool has_forwarding = false;
   for (std::size_t r = 0; r < forwarding.regions.size(); ++r) {
-    q.Work();
     if (!forwarding.regions[r]) continue;
     Require(t.mapping.region_roles[r] == ExceptionRegionRole::kOrdinaryTry);
     t.mapping.region_roles[r] = ExceptionRegionRole::kForwardedTry;
@@ -181,16 +173,14 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
   if (has_forwarding) {
     // The universal forwarding proof owns these erased handlers. Resolve a
     // chain once in parent order for both construction and tree verification.
-    q.Size(t.mapping.forwarded_enclosures, plan.layout.regions.size());
+    t.mapping.forwarded_enclosures.resize(plan.layout.regions.size());
     for (const auto region : plan.layout.source_order) {
-      q.Work();
       if (t.mapping.region_roles[region.value] == ExceptionRegionRole::kForwardedTry)
         t.mapping.forwarded_enclosures[region.value] = t.mapping.ForwardedScope(plan.layout.regions[region.value].parent);
     }
   }
   if (plan.layout.requires_forwarding) {
     for (std::size_t r = 0; r < plan.layout.regions.size(); ++r) {
-      q.Work();
       const auto& layout = plan.layout.regions[r];
       if (!layout.forwarding_tail) continue;
       // The projected range is only valid if this catch disappears. The
@@ -204,13 +194,13 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
   // Retain ordinary enclosures around sealed statements. Only independently
   // proved transparent routes are erased; effectful user catches stay ordinary.
   bool compose_enclosures=false;
-  for(const auto role:t.mapping.region_roles) {q.Work();compose_enclosures|=role==ExceptionRegionRole::kOrdinaryTry;}
+  for(const auto role:t.mapping.region_roles) {compose_enclosures|=role==ExceptionRegionRole::kOrdinaryTry;}
   Require(g.blocks.size()<=UINT32_MAX-summary.entries.size());
-  q.Size(t.mapping.units,g.blocks.size()+summary.entries.size());
-  q.Size(t.mapping.protocol_ports,ports);
+  t.mapping.units.resize(g.blocks.size()+summary.entries.size());
+  t.mapping.protocol_ports.resize(ports);
   std::size_t count=0;
   for(std::uint32_t b=0;b<g.blocks.size();++b) {
-    q.Work();const auto& site=g.phases[b];Require(site.input.value<members.size());
+    const auto& site=g.phases[b];Require(site.input.value<members.size());
     if(members[site.input.value] || (!forwarding.blocks.empty() && forwarding.blocks[b]) || site.reachability==PhaseReachability::kUnreachable)continue;
     const ControlId id{static_cast<std::uint32_t>(count++)};
     Require(!raw[site.input.value]);raw[site.input.value]=id;phase[b]=id;
@@ -218,9 +208,8 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
   }
   std::vector<std::optional<ControlId>> protected_entries;
   {
-    CloseEntryProjection projection(input.flow, members, raw, q);
+    CloseEntryProjection projection(input.flow, members, raw);
     for (const auto region : plan.layout.source_order) {
-      q.Work();
       if (t.mapping.region_roles[region.value] != ExceptionRegionRole::kOrdinaryTry) continue;
       const auto body = plan.regions[region.value].body;
       if (phase[body.value]) continue;
@@ -228,7 +217,7 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
       Require(members[start.value]);
       const auto entry = projection.Entry(start, plan.layout.regions[region.value].body);
       Require(entry.has_value());
-      if (protected_entries.empty()) q.Size(protected_entries, plan.regions.size());
+      if (protected_entries.empty()) protected_entries.resize(plan.regions.size());
       protected_entries[region.value] = entry;
     }
   }
@@ -237,18 +226,18 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
   std::vector<CloseOutcomeLeaving> ordered_ports;
   std::optional<OpId> previous_read;
   for(std::uint32_t i=0;i<summary.entries.size();++i) {
-    q.Work();const auto& entry=summary.entries[i];
+    const auto& entry=summary.entries[i];
     const auto region=std::lower_bound(summary.regions.begin(),summary.regions.end(),entry.read,
-        [&](const auto& a,OpId read){q.Work();return a.read<read;});
+        [&](const auto& a,OpId read){return a.read<read;});
     // Regions are original OpId ordered by the certificate producer.
     Require(region!=summary.regions.end() && region->read==entry.read && region->protocol==entry.protocol);
     // Relation entry numbers are local to each return-read occurrence.
     if(!summary.completion_ports && previous_read!=entry.read) {
       // Each port table is indexed once, never scanned once per close entry.
       // Retain the conservative previous allocation charge across resize.
-      q.Size(ordered_ports,region->boundary->ports.size());
+      ordered_ports.resize(region->boundary->ports.size());
       std::copy(region->boundary->ports.begin(),region->boundary->ports.end(),ordered_ports.begin());
-      std::sort(ordered_ports.begin(),ordered_ports.end(),[&](const auto& a,const auto& b){q.Work();return a.entry<b.entry;});
+      std::sort(ordered_ports.begin(),ordered_ports.end(),[&](const auto& a,const auto& b){return a.entry<b.entry;});
       previous_read=entry.read;local=0;
     } else if(!summary.completion_ports) ++local;
     // An entry whose source is already inside a proved close is an implicit
@@ -260,14 +249,14 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
     Require(!region->boundary->regions.empty());
     unit.first_port=static_cast<std::uint32_t>(port);
     const auto append=[&](const CloseOutcomeLeaving& outcome) {
-      q.Work();Require(port<t.mapping.protocol_ports.size());
+      Require(port<t.mapping.protocol_ports.size());
       t.mapping.protocol_ports[port++]=outcome;++unit.port_count;
     };
     if(const auto& proof=summary.completion_ports) {
       // Only transitions from the qualified action belong to this unit.
       // Raw bypasses and continuation-only activations remain in the proof.
       const auto found=std::lower_bound(proof->entries.begin(),proof->entries.end(),entry.source,
-          [&](const auto& a,auto edge){q.Work();return a.original.edge<edge;});
+          [&](const auto& a,auto edge){return a.original.edge<edge;});
       Require(found!=proof->entries.end() && found->original.edge==entry.source &&
           found->read==entry.read && found->protocol==entry.protocol && found->original.pending==entry.pending);
       const auto index=static_cast<std::uint32_t>(found-proof->entries.begin());
@@ -302,7 +291,7 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
       }
     } else {
       auto p=std::lower_bound(ordered_ports.begin(),ordered_ports.end(),local,
-          [&](const auto& a,std::uint32_t b){q.Work();return a.entry<b;});
+          [&](const auto& a,std::uint32_t b){return a.entry<b;});
       for(;p!=ordered_ports.end() && p->entry==local;++p) append(*p);
     }
     Require(unit.port_count!=0);
@@ -314,23 +303,22 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
   // by the entry table. Inputs remain borrowed under their owner's live grant.
   Require(summary.completion_ports || port==ports);t.mapping.protocol_ports.resize(port);
   t.mapping.units.resize(count);entries.resize(entry_count);
-  q.Size(t.blocks,count);q.Size(t.owners,count);q.Size(t.entries,count);
-  std::sort(entries.begin(),entries.end(),[&](const auto& a,const auto& b){q.Work();return a<b;});
+  t.blocks.resize(count);t.owners.resize(count);t.entries.resize(count);
+  std::sort(entries.begin(),entries.end(),[&](const auto& a,const auto& b){return a<b;});
   for(std::size_t i=0;i<entries.size();++i) {
-    q.Work();
     const auto& entry=entries[i];
     Require(!i || entries[i-1].edge!=entry.edge);
     if(entry.retained_continuation)t.blocks[entry.unit].completion=ControlCompletion::kAfterClose;
   }
-  q.Size(t.edges,g.edges.size()+summary.entries.size());q.Size(t.mapping.arcs,t.edges.size());
-  std::vector<std::uint32_t> incoming;q.Size(incoming,count);
+  t.edges.resize(g.edges.size()+summary.entries.size());t.mapping.arcs.resize(t.edges.size());
+  std::vector<std::uint32_t> incoming;incoming.resize(count);
   std::size_t edge_count=0;
   const auto add=[&](ControlId from,ControlId to,FlowEdgeKind kind,std::optional<EdgeId> origin) {
     auto& b=t.blocks[from.value];Require(b.arc_count<kMaxNormalSuccessors && edge_count<t.edges.size());
     t.edges[edge_count]={{from.value},{to.value},kind,b.arc_count++};t.mapping.arcs[edge_count++]={origin};++incoming[to.value];
   };
   for(std::uint32_t n=0;n<count;++n) {
-    q.Work();auto& node=t.blocks[n];node.first_arc={static_cast<std::uint32_t>(edge_count)};
+    auto& node=t.blocks[n];node.first_arc={static_cast<std::uint32_t>(edge_count)};
     if(const auto* block=std::get_if<PhaseControlUnit>(&t.mapping.units[n])) {
       node.termination=BlockTermination(g,g.blocks[block->block.value]);
       ProjectPhasePrefix(g, block->block, node);
@@ -341,11 +329,11 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
       if(op && (std::holds_alternative<ValueReturn>(g.ops[op->value].operation) ||
           std::holds_alternative<ValueThrow>(g.ops[op->value].operation)))node.termination=ControlTermination::kAbrupt;
       for(std::uint8_t e=0;e<b.edge_count;++e) {
-        q.Work();const EdgeId id{b.first_edge.value+e};const auto& original=g.edges[id.value];
+        const EdgeId id{b.first_edge.value+e};const auto& original=g.edges[id.value];
         if(std::holds_alternative<RaiseTransfer>(plan.transfers[id.value]))continue;
         const CompletionEdge source{g.phases[original.source.value].input,original.successor};
         const auto found=std::lower_bound(entries.begin(),entries.end(),EntryIndex{source,0},
-            [&](const auto& a,const auto& b){q.Work();return a<b;});
+            [&](const auto& a,const auto& b){return a<b;});
         if(found!=entries.end() && found->edge==source)add({n},{found->unit},original.kind,id);
         else {Require(phase[original.target.value].has_value());add({n},*phase[original.target.value],original.kind,id);}
       }
@@ -387,13 +375,12 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
   std::size_t roots=0;Require(!phase.empty() && phase[0]);
   t.entries[roots++]=*phase[0];
   for(std::uint32_t n=0;n<count;++n) {
-    q.Work();if(incoming[n]==0 && n!=phase[0]->value)t.entries[roots++]={n};
+    if(incoming[n]==0 && n!=phase[0]->value)t.entries[roots++]={n};
   }
   t.entries.resize(roots);
   auto& iterator_entries = t.loops.iterator_entries;
   std::size_t iterator_count = 0;
   for (std::size_t i = 0; i < candidates.size(); ++i) {
-    q.Work();
     const auto header = summary.iterations[i].loop_header;
     if (!header) continue;
     const auto acquisition = candidates[i].acquisition.before;
@@ -404,24 +391,23 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
     if (!entry) continue;
     t.blocks[entry->value].acquires_iterator = true;
     if (const auto loop = raw[header->value]) {
-      if (iterator_count == 0) q.Size(iterator_entries, candidates.size());
+      if (iterator_count == 0) iterator_entries.resize(candidates.size());
       iterator_entries[iterator_count++] = {{entry->value}, {loop->value}};
     }
   }
   if (!iterator_entries.empty()) {
     iterator_entries.resize(iterator_count);
     std::ranges::sort(iterator_entries, [&](ControlNodeId a, ControlNodeId b) {
-      q.Work(); return a < b;
+      return a < b;
     }, &IteratorLoopEntry::acquisition);
   }
   if (!t.mapping.continuations) {
     // The verified protocol already identifies normal exhaustion. Retain
     // that actual arc when assigning loop exits, including a direct edge to
     // the next loop. Ordinary try composition preserves these phase IDs.
-    q.Size(t.loop_exit_constraints, summary.iterations.size());
+    t.loop_exit_constraints.resize(summary.iterations.size());
     std::size_t cuts = 0;
     for (const auto& iteration : summary.iterations) {
-      q.Work();
       if (!iteration.loop_header) continue;
       Require(iteration.loop_header->value < raw.size() && iteration.exhausted.source.value < raw.size());
       const auto header = raw[iteration.loop_header->value];
@@ -429,7 +415,6 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
       Require(header && source);
       const auto& node = t.blocks[source->value];
       for (std::uint8_t i = 0; i < node.arc_count; ++i) {
-        q.Work();
         const auto arc = node.first_arc.value + i;
         const auto original = t.mapping.arcs[arc].edge;
         if (!original || g.edges[original->value].successor != iteration.exhausted.successor) continue;
@@ -441,9 +426,8 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
   }
   return {std::move(t), compose_enclosures, std::move(protected_entries)};
 }
-void KeepCloseSuccessors(ExceptionTopology& topology, ControlQuota& quota) {
+void KeepCloseSuccessors(ExceptionTopology& topology) {
   for (std::uint32_t i = 0; i < topology.mapping.units.size(); ++i) {
-    quota.Work();
     auto* close = std::get_if<ProtocolCloseUnit>(&topology.mapping.units[i]);
     if (!close || topology.blocks[i].arc_count == 0) continue;
     const auto& block = topology.blocks[i];
@@ -456,25 +440,18 @@ void KeepCloseSuccessors(ExceptionTopology& topology, ControlQuota& quota) {
 }
 }  // namespace
 ExceptionTopology ProjectProtocolControl(const ValueProgram& graph, const ExceptionPlan& regions,
-    const PhasedValueInput& input, const VerifiedProtocolRegionOwnership& owner, ControlQuota& quota,
-    std::shared_ptr<const IteratorContinuationProof> continuations, std::size_t* peak_bytes) {
-  const auto grant = quota.Remaining();
-  ControlQuota projection(grant);
-  auto base = BuildProtocolTopology(graph, regions, input, owner, projection, std::move(continuations));
-  quota.Work(quota.RemainingWork() - projection.RemainingWork());
+    const PhasedValueInput& input, const VerifiedProtocolRegionOwnership& owner, std::shared_ptr<const IteratorContinuationProof> continuations) {
+  auto base = BuildProtocolTopology(graph, regions, input, owner, std::move(continuations));
   // The phase/edge indexes already died. The enclosure extends this owned
   // topology and admits any old/new reserve overlap.
   if (base.compose_enclosures) {
     auto topology = ComposeOrdinaryEnclosures(std::move(base.topology), regions, graph,
-        owner.Summary().iterations, quota, peak_bytes, owner.Summary().completion_ports.get(),
+        owner.Summary().iterations, owner.Summary().completion_ports.get(),
         owner.Forwarding(), std::move(base.protected_entries));
-    KeepCloseSuccessors(topology, quota);
-    if (peak_bytes) *peak_bytes = std::max(*peak_bytes, grant.bytes - projection.Remaining().bytes);
+    KeepCloseSuccessors(topology);
     return topology;
   }
-  quota.Admit(ControlTopologyBytes(base.topology, quota), 1);
-  KeepCloseSuccessors(base.topology, quota);
-  if (peak_bytes) *peak_bytes = grant.bytes - projection.Remaining().bytes;
+  KeepCloseSuccessors(base.topology);
   return std::move(base.topology);
 }
 }  // namespace abcd::source

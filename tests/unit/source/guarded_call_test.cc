@@ -26,12 +26,8 @@ void CarriedArgument(const ValueProgram& graph, const EvaluationPlan& plan,
   const std::u16string names[]{u"capture", u"method", u"0"};
   const CellId cells[]{*plan.cells->cells.operations[pair.read.value]};
   ExpressionConstants resolved{constants, std::size(names), 1};
-  const auto build = [&] { return BuildPhasedExpressionForest(graph, plan, 0, owner, resolved,
-      {}, {}, RecoveryMode::kCompleteOnly, names); };
+  const auto build = [&] { return BuildPhasedExpressionForest(graph, plan, 0, owner, resolved, {}, RecoveryMode::kCompleteOnly, names); };
   const auto ordinary_forest = std::get<ExpressionForest>(build());
-  test::Check(ordinary_forest.released_bytes >=
-      graph.ops.size() * sizeof(std::optional<std::size_t>));
-  test::Check(ordinary_forest.released_bytes < ordinary_forest.allocated_bytes);
   test::Check(std::holds_alternative<SymbolExpr>(
       ordinary_forest.expressions[ordinary_forest.operations[pair.read.value]->value].expression));
   resolved.carried_cells = CarriedExpressionCells{owner, graph.revision, graph.cfg_revision, cells, {2}};
@@ -112,8 +108,8 @@ auto Run(std::size_t count, bool copies = false, bool split = false,
   return test::WithGuardedGraph(count, copies, split, false, [&](auto& graph, const auto& body, const auto& input) {
     const auto reads = std::get<GuardedReads>(ProveGuardedReads(graph));
     test::Check(reads.reads.size() == count);
-    const auto build = [&](SemanticBudget budget = {}) {
-      return BuildPhasedEvaluationPlan(graph, budget, IncomingCells::kConditional,
+    const auto build = [&]() {
+      return BuildPhasedEvaluationPlan(graph, IncomingCells::kConditional,
           {}, {}, {}, {}, ClosureWrites::kLanguage, {}, reads.reads);
     };
     const auto built = build();
@@ -152,8 +148,7 @@ auto Run(std::size_t count, bool copies = false, bool split = false,
       try {
         // Root classification precedes the coverage allocation. Giving both
         // proof domains the same mark fails even without allocation space.
-        TreeCheckBudget no_storage({0});
-        (void)VerifyPhaseCompositions(graph, changed, no_storage, nullptr);
+        (void)VerifyPhaseCompositions(graph, changed, nullptr);
       } catch (EvaluationError error) { ambiguous = error == EvaluationError::kOrder; }
       test::Check(ambiguous);
     }
@@ -188,21 +183,13 @@ auto Run(std::size_t count, bool copies = false, bool split = false,
       changed_tree.expressions[expr.value].expression = TreeLiteral{UndefinedLiteral{}};
       test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(graph, exceptions, plan, changed_tree, {constants, 2})));
     }
-    test::Check(std::holds_alternative<EvaluationPlan>(build({SemanticBudget{}.bytes, plan.work})));
-    test::Check(std::get<EvaluationFailure>(build({SemanticBudget{}.bytes, plan.work - 1})) == EvaluationError::kWorkLimit);
-    std::size_t low = 0, high = SemanticBudget{}.bytes;
-    while (low + 1 < high) {
-      const auto mid = low + (high - low) / 2;
-      if (std::holds_alternative<EvaluationPlan>(build({mid, SemanticBudget{}.work}))) high = mid; else low = mid;
-    }
-    test::Check(std::get<EvaluationFailure>(build({high - 1, SemanticBudget{}.work})) == EvaluationError::kResourceLimit);
-    return std::pair{plan.work, high};
+    return std::pair{plan.operations.size(), graph.edges.size()};
   }, false, true, variant);
 }
 void Negative(test::GuardedCallCase variant, bool pure_wrapper = false) {
   test::WithGuardedGraph(1, false, false, false, [&](auto& graph, const auto&, const auto&) {
     const auto reads = std::get<GuardedReads>(ProveGuardedReads(graph));
-    const auto built = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kConditional,
+    const auto built = BuildPhasedEvaluationPlan(graph, IncomingCells::kConditional,
         {}, {}, {}, {}, ClosureWrites::kLanguage, {}, reads.reads);
     test::Check(std::holds_alternative<EvaluationPlan>(built));
     const auto& plan = std::get<EvaluationPlan>(built);
@@ -210,8 +197,8 @@ void Negative(test::GuardedCallCase variant, bool pure_wrapper = false) {
       test::Check(plan.checked_compositions.empty());
       test::Check(plan.operations[reads.reads.front().read.value].kind == EvaluationKind::kRoot);
       test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, plan)));
-      auto unchanged = plan; TreeCheckBudget budget(SemanticBudget{});
-      ComposeCheckedCalls(graph, unchanged, budget);
+      auto unchanged = plan;
+      ComposeCheckedCalls(graph, unchanged);
       test::Check(unchanged.checked_compositions.empty() && unchanged.checked_failures.empty());
       for (std::size_t i = 0; i < plan.operations.size(); ++i) {
         test::Check(unchanged.operations[i].kind == plan.operations[i].kind &&
@@ -243,13 +230,10 @@ void Negative(test::GuardedCallCase variant, bool pure_wrapper = false) {
       const auto& detail = std::get<CallPlanFailure>(result);
       test::Check(detail.reference && detail.reference->checked && detail.reference->checked->kind == GuardedCallError::kCatchState);
       auto replayed = plan;
-      TreeCheckBudget budget(SemanticBudget{});
-      ComposeCheckedCalls(graph, replayed, budget);
+      ComposeCheckedCalls(graph, replayed);
       test::Check(replayed.checked_compositions.empty() && !replayed.checked_failures.empty());
       // Rejected checked-call candidates still publish their failure sites,
       // but the phased indexes used to find those sites have been destroyed.
-      test::Check(budget.ActiveBytes() >= replayed.checked_failures.capacity() * sizeof(GuardedCallFailure));
-      test::Check(budget.ActiveBytes() < budget.Bytes());
     }
     auto changed = plan;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {

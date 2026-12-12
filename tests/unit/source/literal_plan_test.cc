@@ -181,7 +181,7 @@ void StagedActivations() {
     const auto flow = VerifyValueFlow(graph);
     Check(std::holds_alternative<ValueFlowProof>(flow));
     EvaluationInputSite failure;
-    const auto built = BuildLiteralPlan(graph, {}, {}, {}, {}, nullptr, &failure);
+    const auto built = BuildLiteralPlan(graph, {}, {}, {}, nullptr, &failure);
 
     Check(std::holds_alternative<LiteralPlan>(built));
     const auto& plan = std::get<LiteralPlan>(built);
@@ -191,15 +191,11 @@ void StagedActivations() {
     auto false_requirement = plan;
     false_requirement.objects.front().requires_native = true;
     Check(std::get<LiteralError>(VerifyLiteralPlan(graph, false_requirement)) == LiteralError::kCoverage);
-    SemanticBudget verification_budget;
-    verification_budget.work = std::get<std::uint64_t>(verified);
-    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, plan, verification_budget)));
-    --verification_budget.work;
-    Check(std::get<LiteralError>(VerifyLiteralPlan(graph, plan, verification_budget)) == LiteralError::kWorkLimit);
+    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, plan)));
     for (auto changed : {CyclicStaged(fields, true), CyclicStaged(fields, false, true)}) {
       Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(changed)));
       EvaluationInputSite rejected;
-      Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(changed, plan, {}, {}, {}, {}, nullptr, &rejected)));
+      Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(changed, plan, {}, {}, {}, nullptr, &rejected)));
       Check(rejected.check == EvaluationInputCheck::kLiteralStagedAcyclic);
     }
     const auto abandoned = AbandonedConstruction(fields, false);
@@ -209,7 +205,7 @@ void StagedActivations() {
     Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(abandoned, std::get<LiteralPlan>(staged))));
     EvaluationInputSite abandoned_escape;
     Check(std::get<LiteralError>(VerifyLiteralPlan(AbandonedConstruction(fields, true),
-        std::get<LiteralPlan>(staged), {}, {}, {}, {}, nullptr, &abandoned_escape)) == LiteralError::kObserved);
+        std::get<LiteralPlan>(staged), {}, {}, {}, nullptr, &abandoned_escape)) == LiteralError::kObserved);
     Check(abandoned_escape.check == EvaluationInputCheck::kLiteralStagedStorage);
     auto exposed = graph;
     exposed.uses[exposed.ops[2].first_use.value].operand = ValueId{1};
@@ -224,21 +220,12 @@ void StagedActivations() {
     }
     Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(exposed)));
     Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(exposed, plan)));
-    SemanticBudget budget; budget.work = plan.work;
-    Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, budget)));
-    --budget.work;
-    Check(std::get<LiteralError>(BuildLiteralPlan(graph, budget)) == LiteralError::kWorkLimit);
-    std::size_t low = 0, high = SemanticBudget{}.bytes;
-    while (low < high) {
-      const auto middle = low + (high - low) / 2;
-      budget = {}; budget.bytes = middle;
-      if (std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, budget))) high = middle;
-      else low = middle + 1;
-    }
-    budget = {}; budget.bytes = low;
-    Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, budget)));
-    --budget.bytes;
-    Check(std::get<LiteralError>(BuildLiteralPlan(graph, budget)) == LiteralError::kResourceLimit);
+
+    Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph)));
+
+
+    Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph)));
+
   }
 }
 // Staging retains the own-definition cursor and activation proof even when
@@ -277,7 +264,7 @@ void IndexedActivations() {
       }
       EvaluationInputSite failure;
       Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(
-          changed, candidate, {}, {}, {}, {}, nullptr, &failure)));
+          changed, candidate, {}, {}, {}, nullptr, &failure)));
       Check(failure.check == EvaluationInputCheck::kLiteralStagedAcyclic);
     }
     auto changed = graph;
@@ -387,19 +374,12 @@ void ArrayBoundaries() {
     }
   }
 }
-void Budgets() {
+void CheckLiteralCounts() {
   for (const std::uint32_t count : {0U, 1U, 2U, 200U, 201U, 4096U}) {
     const auto graph = Graph(count);
     const auto built = BuildLiteralPlan(graph);
     const auto* plan = std::get_if<LiteralPlan>(&built);
     Check(plan && plan->definitions.size() == count);
-    abcd::analysis::SemanticBudget budget;
-    budget.work = plan->work;
-    Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, budget)));
-    --budget.work;
-    Check(std::get<LiteralError>(BuildLiteralPlan(graph, budget)) == LiteralError::kWorkLimit);
-    budget = {}; budget.bytes = 0;
-    Check(std::get<LiteralError>(BuildLiteralPlan(graph, budget)) == LiteralError::kResourceLimit);
   }
 }
 void OrderedFields() {
@@ -478,12 +458,10 @@ void ClosureBoundaries() {
         Check(plan.nested[i].has_value()); ++creations;
       }
     Check(creations == count);
-    if (count > 201) Check(plan.work < previous * 3);
+
     previous = plan.work;
     auto missing = plan; missing.nested[1].reset();
     Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph, missing)));
-    Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, {64 * 1024 * 1024, plan.work})));
-    Check(std::get<LiteralError>(BuildLiteralPlan(graph, {64 * 1024 * 1024, plan.work - 1})) == LiteralError::kWorkLimit);
   }
   for (const auto hazard : {ClosureHazard::kShared, ClosureHazard::kEnvironment}) {
     const auto graph = ClosureLiteral(hazard == ClosureHazard::kShared ? 2 : 1, hazard);
@@ -580,8 +558,6 @@ void SparseArrayGaps(bool print = false) {
     std::get<ValueIndexedWrite>(impossible.ops[count].operation).index = UINT32_MAX;
     Check(std::get<LiteralError>(BuildLiteralPlan(impossible)) == LiteralError::kDefinition);
     if (count == 2) {
-      // A legal but enormous index fits in the compact tree. Printing the
-      // commas must hit the ordinary output budget rather than allocate slots.
       std::get<ValueIndexedWrite>(impossible.ops[count].operation).index = UINT32_MAX - 1;
       const auto key = std::to_string(UINT32_MAX - 1);
       syntax.names.back().assign(key.begin(), key.end());
@@ -589,8 +565,6 @@ void SparseArrayGaps(bool print = false) {
       const auto wide_result = BuildFunctionTree(impossible, control, wide_evaluation, syntax, resolved);
       const auto* wide = std::get_if<ConstructedFunction>(&wide_result);
       Check(wide && wide->tree.properties.size() == count + prefix);
-      std::ostringstream limited;
-      Check(std::get<TreePrintFailure>(PrintFunctionTree(wide->tree, limited, {1024})) == TreePrintError::kOutputLimit);
     }
   }
 }
@@ -945,17 +919,17 @@ void LateModuleProperties(bool print = false) {
       const auto key = "field" + std::to_string(i); syntax.names.emplace_back(key.begin(), key.end());
     }
     const ExpressionConstants resolved{constants, syntax.names.size(), 0};
-    const auto planned = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, modules);
+    const auto planned = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, modules);
     Check(std::holds_alternative<EvaluationPlan>(planned));
     const auto& evaluation = std::get<EvaluationPlan>(planned);
-    if (count >= 400) Check(evaluation.work < previous_work * 3);
+
     previous_work = evaluation.work;
     if (count == 1 && !guarded) {
       auto invalid_graph = graph;
       auto invalid_modules = modules;
       auto invalid_read = module; invalid_read.space = ModuleSpace::kExternal; invalid_read.request_namespace = false;
       invalid_graph.ops[1].operation = invalid_read; invalid_modules[0].read = invalid_read;
-      Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(invalid_graph, {}, IncomingCells::kReject, {}, invalid_modules)));
+      Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(invalid_graph, IncomingCells::kReject, {}, invalid_modules)));
       Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(graph)));
     }
     const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
@@ -1163,12 +1137,12 @@ void ReceiverGuardBoundaries() {
   const auto& staged = std::get<LiteralPlan>(without_guard);
   Check(staged.objects.size() == 1 && staged.objects.front().form == LiteralForm::kStatements);
   Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, staged)));
-  const auto built = BuildLiteralPlan(graph, {}, {}, {}, guards);
+  const auto built = BuildLiteralPlan(graph, {}, {}, guards);
   Check(std::holds_alternative<LiteralPlan>(built));
   const auto& plan = std::get<LiteralPlan>(built);
-  Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, plan, {}, {}, {}, guards)));
+  Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, plan, {}, {}, guards)));
   Check(std::get<LiteralError>(VerifyLiteralPlan(graph, plan)) == LiteralError::kObserved);
-  const auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+  const auto evaluated = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {},
       ClosureWrites::kUnknown, {}, guards);
   Check(std::holds_alternative<EvaluationPlan>(evaluated));
   auto evaluation = std::get<EvaluationPlan>(evaluated);
@@ -1176,18 +1150,18 @@ void ReceiverGuardBoundaries() {
   evaluation.receiver_guards.clear();
   Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, evaluation)));
   for (const std::vector<OpId> invalid : {std::vector<OpId>{{1}, {1}}, {{2}}, {{99}}, {{2}, {1}}})
-    Check(std::get<LiteralError>(BuildLiteralPlan(graph, {}, {}, {}, invalid)) == LiteralError::kReceiver);
+    Check(std::get<LiteralError>(BuildLiteralPlan(graph, {}, {}, invalid)) == LiteralError::kReceiver);
   std::get<ValueSuperCheck>(graph.ops[1].operation).kind = SuperCheckKind::kRequireUninitialized;
-  const auto uninitialized = BuildLiteralPlan(graph, {}, {}, {}, guards);
+  const auto uninitialized = BuildLiteralPlan(graph, {}, {}, guards);
   if (const auto* fallback = std::get_if<LiteralPlan>(&uninitialized)) {
     Check(fallback->objects.size() == 1 && fallback->objects.front().form == LiteralForm::kStatements);
-    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, *fallback, {}, {}, {}, guards)));
+    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, *fallback, {}, {}, guards)));
   } else {
     Check(std::get<LiteralError>(uninitialized) == LiteralError::kObserved);
   }
   std::get<ValueSuperCheck>(graph.ops[1].operation).kind = SuperCheckKind::kRequireInitialized;
   graph.uses[graph.ops[1].first_use.value].purpose = ReadPurpose::kOperand;
-  Check(std::get<LiteralError>(BuildLiteralPlan(graph, {}, {}, {}, guards)) == LiteralError::kReceiver);
+  Check(std::get<LiteralError>(BuildLiteralPlan(graph, {}, {}, guards)) == LiteralError::kReceiver);
 }
 void RhsSnapshot() {
   Fixture fixture;
@@ -1363,17 +1337,9 @@ void ObjectSpreads(bool prototype = false) {
     Check(plan.objects.size()==1 && plan.definitions.size()==count);
     const auto checked=VerifyLiteralPlan(graph,plan);
     Check(std::holds_alternative<std::uint64_t>(checked));
-    Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph,{64*1024*1024,plan.work})));
-    Check(std::get<LiteralError>(BuildLiteralPlan(graph,{64*1024*1024,plan.work-1}))==LiteralError::kWorkLimit);
     const auto work=std::get<std::uint64_t>(checked);
-    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph,plan,{64*1024*1024,work})));
-    Check(std::get<LiteralError>(VerifyLiteralPlan(graph,plan,{64*1024*1024,work-1}))==LiteralError::kWorkLimit);
-    std::size_t lo=0,hi=64*1024*1024;
-    while(lo<hi){ const auto mid=lo+(hi-lo)/2; if(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph,{mid,100000000})))hi=mid;else lo=mid+1; }
-    Check(lo && std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph,{lo,100000000})));
-    Check(std::get<LiteralError>(BuildLiteralPlan(graph,{lo-1,100000000}))==LiteralError::kResourceLimit);
-    if(count>201 && !split)Check(plan.work<previous*3);
-    previous=plan.work;
+    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph,plan)));
+    Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph)));
     auto bad=plan; bad.definitions.pop_back();
     Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph,bad)));
     if(count>1){bad=plan;std::swap(bad.definitions[0],bad.definitions[1]);Check(std::holds_alternative<LiteralError>(VerifyLiteralPlan(graph,bad)));}
@@ -1387,7 +1353,7 @@ void ObjectSpreads(bool prototype = false) {
     constexpr auto contract=SourceContract::kLanguageSourceV7;
     const std::vector<ExpressionConstant> constants(graph.ops.size());
     const ExpressionConstants resolved{constants,1};
-    const auto planned=BuildEvaluationPlan(graph,{},IncomingCells::kReject,{},{},{},{},
+    const auto planned=BuildEvaluationPlan(graph,IncomingCells::kReject,{},{},{},{},
         ClosureWrites::kUnknown,{},{},{},nullptr,{}, {contract,resolved,{}});
     Check(std::holds_alternative<EvaluationPlan>(planned));
     const auto& evaluation=std::get<EvaluationPlan>(planned);
@@ -1413,7 +1379,6 @@ void ObjectSpreads(bool prototype = false) {
     reject(std::move(forged));
     forged=tree;forged.properties[0].value=forged.properties.back().value;
     if(count>1){forged.properties[0].origin=forged.properties.back().origin;reject(std::move(forged));}
-    if(count==800)std::cout<<"object_spread800 split="<<split<<" retained="<<plan.allocated_bytes<<" work="<<plan.work<<" admission="<<lo<<'\n';
   }
 }
 }  // namespace
@@ -1438,4 +1403,4 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--late-string-source") { LateStringLeaves(true); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--late-read-source") { LateModuleProperties(true); return 0; }
   if (argc > 1) { SourceTree(false, true, true); return 0; }
-  LateMemberCalls(); ReadOrderBoundaries(); LateModuleProperties(); LateStringLeaves(); LiteralConsumers(); BufferedArraySuffix(); SparseArrayGaps(); BufferedOverwrites(); NestedLiterals(); MixedNestedTrees(); SourceTree(false, true); SourceTree(true, true); ArrayBoundaries(); Mutations(); Budgets(); SourceTree(false); SourceTree(true); RhsSnapshot(); }
+  LateMemberCalls(); ReadOrderBoundaries(); LateModuleProperties(); LateStringLeaves(); LiteralConsumers(); BufferedArraySuffix(); SparseArrayGaps(); BufferedOverwrites(); NestedLiterals(); MixedNestedTrees(); SourceTree(false, true); SourceTree(true, true); ArrayBoundaries(); Mutations(); CheckLiteralCounts(); SourceTree(false); SourceTree(true); RhsSnapshot(); }

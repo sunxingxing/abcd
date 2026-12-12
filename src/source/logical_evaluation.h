@@ -58,45 +58,38 @@ enum class SelectionRoots : std::uint8_t {
 };
 enum class PredicateCopies : std::uint8_t { kRetained, kTransparent };
 std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::ValueProgram&,
-    const EvaluationPlan&, TreeCheckBudget&, PredicateCopies = PredicateCopies::kRetained,
+    const EvaluationPlan&, PredicateCopies = PredicateCopies::kRetained,
     SelectionRoots = SelectionRoots::kPurePredicate,
     std::span<const std::optional<analysis::OpId>> module_peers = {});
 // Original live occurrences indexed by their checked SSA alias root.
 struct CanonicalUses {
   std::vector<std::optional<analysis::UseId>> heads, next;
-  CanonicalUses(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
+  CanonicalUses(const analysis::ValueProgram&, const EvaluationPlan&);
 };
 // Candidate eager ancestry through inline values and uniquely observed saved
 // results. Optional output indexes sole canonical observations. The
 // consuming proof still checks interval ownership, exception and effects.
 std::vector<analysis::OpId> ScopedExpressionRoots(const analysis::ValueProgram&,
-    const EvaluationPlan&, TreeCheckBudget&,
-    std::span<std::optional<analysis::UseId>> observations = {}, const CanonicalUses* = nullptr);
+    const EvaluationPlan&, std::span<std::optional<analysis::UseId>> observations = {}, const CanonicalUses* = nullptr);
 // Eager expressions can assign their retained private slot at the earliest
 // eligible use. Current interval proofs are local; reference/RHS and repeated
 // input boundaries retain snapshots. No consumer opcode or predicate shape gate.
-void BuildPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    std::span<const EvaluationUses>, const ClassKeyOperands* = nullptr);
+void BuildPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, std::span<const EvaluationUses>, const ClassKeyOperands* = nullptr);
 void RestoreSnapshotEvaluations(const analysis::ValueProgram&, EvaluationPlan&,
-    std::span<const analysis::OpId>, TreeCheckBudget&, const ClassKeyOperands*);
+    std::span<const analysis::OpId>, const ClassKeyOperands*);
 // Phased `o.cb?.(v)`: the read is a corridor predicate snapshot whose uses are
 // the guard's null/undefined tests and this call's callee (through moves).
 bool PhasedGuardedCallee(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId property, analysis::OpId call);
-void CommitPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&, const ClassKeyOperands* = nullptr);
-void RetainProjectedSnapshotInputs(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    const ClassKeyOperands&, std::span<const SelectionRegion>, std::span<const SelectionRegion> completed = {});
-void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&,
-    std::span<const EvaluationUses>, const ClassKeyOperands* = nullptr, std::span<const SelectionRegion> = {});
+void CommitPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, const ClassKeyOperands* = nullptr);
+void RetainProjectedSnapshotInputs(const analysis::ValueProgram&, EvaluationPlan&, const ClassKeyOperands&, std::span<const SelectionRegion>, std::span<const SelectionRegion> completed = {});
+void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPlan&, std::span<const EvaluationUses>, const ClassKeyOperands* = nullptr, std::span<const SelectionRegion> = {});
 // The builder starts from a freshly constructed local forest. Its backwards
 // choices are checked by independent forward interval equations; the original
 // local forest, conditional arms and all incoming copies remain checked too.
-void BuildLogicalValues(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    std::span<const std::optional<analysis::OpId>> module_peers, const ClassKeyOperands&, const ClosedPureOperands&);
-void BuildRetainedLiteralCommits(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    std::span<const EvaluationUses>, const analysis::DominatorTree* = nullptr,
+void BuildLogicalValues(const analysis::ValueProgram&, EvaluationPlan&, std::span<const std::optional<analysis::OpId>> module_peers, const ClassKeyOperands&, const ClosedPureOperands&);
+void BuildRetainedLiteralCommits(const analysis::ValueProgram&, EvaluationPlan&, std::span<const EvaluationUses>, const analysis::DominatorTree* = nullptr,
     const ClassKeyOperands* = nullptr);
-void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
-    const ClassKeyOperands* = nullptr, const analysis::DominatorTree* = nullptr,
+void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPlan& plan, const ClassKeyOperands* = nullptr, const analysis::DominatorTree* = nullptr,
     std::span<const EvaluationUses> = {});
 struct StagedArgumentDemand {
   analysis::OpId allocation, last;
@@ -106,15 +99,13 @@ struct InitialPhaseSelections {
   std::vector<std::uint32_t> member_arguments;
   std::vector<StagedArgumentDemand> staged_arguments;
 };
-// Reuse the value roots already found by reference discovery while proving
-// staged literals. A demand identifies an earlier operand blocked on a
-// still-unpublished construction.
-// Publication refusals return after all work has been charged to the caller's
-// budget. Discovery errors still propagate with their original resource class.
+// Reuse the value roots already found by reference discovery while proving staged literals. A demand
+// identifies an earlier operand blocked on a still-unpublished construction.  Discovery errors still
+// propagate with their original resource class.
 std::variant<InitialPhaseSelections, EvaluationError> BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&,
-    TreeCheckBudget&, bool& guarded_argument, std::span<const analysis::OpId> repeated_immediates = {});
+    bool& guarded_argument, std::span<const analysis::OpId> repeated_immediates = {});
 std::vector<analysis::OpId> ProposeRepeatedArgumentImmediates(const analysis::ValueProgram&, const EvaluationPlan&,
-    analysis::OpId call, TreeCheckBudget&);
+    analysis::OpId call);
 struct StagedPhiArm {
   analysis::OpId allocation;
   analysis::UseId input;
@@ -122,17 +113,13 @@ struct StagedPhiArm {
 };
 // Replay sealed selections after a change of expression ownership. Discovery
 // can publish additional complete selections with the same scope proof.
-bool RefreshPhaseSelectionExecutions(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    bool discover_completed_arms = false);
-bool RefreshPhaseSelectionExecutions(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    bool discover_completed_arms, std::span<const StagedPhiArm> required_arms);
-bool RefreshPhaseSelectionExecutions(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    bool discover_completed_arms, std::span<const StagedPhiArm> required_arms,
+bool RefreshPhaseSelectionExecutions(const analysis::ValueProgram&, EvaluationPlan&, bool discover_completed_arms = false);
+bool RefreshPhaseSelectionExecutions(const analysis::ValueProgram&, EvaluationPlan&, bool discover_completed_arms, std::span<const StagedPhiArm> required_arms);
+bool RefreshPhaseSelectionExecutions(const analysis::ValueProgram&, EvaluationPlan&, bool discover_completed_arms, std::span<const StagedPhiArm> required_arms,
     std::span<const PhaseCallReference> required_references,
     std::span<const PhaseArgumentOperand> earlier_arguments = {});
-void BuildComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
-bool AdoptComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    std::span<std::optional<analysis::WorkBlockId>> joins, std::span<const analysis::OpId> suffix_calls,
+void BuildComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&);
+bool AdoptComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, std::span<std::optional<analysis::WorkBlockId>> joins, std::span<const analysis::OpId> suffix_calls,
     std::span<const analysis::OpId> earlier_operands);
 // Tentatively attach verified result compositions to selection prefixes. On a
 // failed full evaluation replay, the original composition remains unmodified.
@@ -141,26 +128,22 @@ struct SavedSelectionExposure {
   bool reference = false;
   bool literal_fields = false;
 };
-bool TryResultSavedSelections(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    const ForOfEvaluationInput*, const analysis::ExceptionRegions*, SavedSelectionReplay,
+bool TryResultSavedSelections(const analysis::ValueProgram&, EvaluationPlan&, const ForOfEvaluationInput*, const analysis::ExceptionRegions*, SavedSelectionReplay,
     SavedSelectionExposure&);
 // Compose enclosing calls made available by the just-published selections.
-bool ExtendResultSavedSelections(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    const ForOfEvaluationInput*, const analysis::ExceptionRegions*, SavedSelectionExposure);
+bool ExtendResultSavedSelections(const analysis::ValueProgram&, EvaluationPlan&, const ForOfEvaluationInput*, const analysis::ExceptionRegions*, SavedSelectionExposure);
 // Extend an unresolved phased plan without replacing any sealed selection,
 // phi schedule, or snapshot correspondence.
 enum class RetainedArmStage : std::uint8_t { kAny, kIndependent };
 // Deferred identifies a covered Reference that can be retried after the
 // original routes. Its speculative placements have been discarded.
 enum class RetainedArmTrial : std::uint8_t { kRefused, kDeferred, kPublished };
-RetainedArmTrial TryRetainedCopyArms(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    analysis::OpId missing_call, const ForOfEvaluationInput*, const analysis::ExceptionRegions*,
+RetainedArmTrial TryRetainedCopyArms(const analysis::ValueProgram&, EvaluationPlan&, analysis::OpId missing_call, const ForOfEvaluationInput*, const analysis::ExceptionRegions*,
     RetainedArmStage = RetainedArmStage::kAny);
-void VerifyPhaseSelectionOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
-void BuildPhasedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
-void BuildInitialStagedOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    const InitialPhaseSelections&);
-void VerifyPhasedObjectOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
+void VerifyPhaseSelectionOperands(const analysis::ValueProgram&, const EvaluationPlan&);
+void BuildPhasedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&);
+void BuildInitialStagedOperands(const analysis::ValueProgram&, EvaluationPlan&, const InitialPhaseSelections&);
+void VerifyPhasedObjectOperands(const analysis::ValueProgram&, const EvaluationPlan&);
 // An inline, already selected construction at an original staged definition
 // is checked by the aggregate effect/catch proof, including across blocks.
 bool PhasedLiteralOperand(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId);
@@ -170,8 +153,7 @@ const PhaseSelectionOperand* FindPhaseSelectionOperand(const analysis::ValueProg
 // Candidates for original-site phi assignments. Source control must bind the
 // whole family before owning any prefixes; the AST independently checks scope.
 std::vector<PhaseSelectionOperand> FindPhaseSelectionBindings(const analysis::ValueProgram&,
-    const EvaluationPlan&, std::span<const SelectionRegion>, TreeCheckBudget&,
-    std::span<const analysis::OpId> literal_roots = {});
+    const EvaluationPlan&, std::span<const SelectionRegion>, std::span<const analysis::OpId> literal_roots = {});
 // Only after fresh evaluation verification, which checks the contracted
 // diamond's effect intervals and its exclusively owned incoming values.
 bool CrossLogicalInline(const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::OpId producer);

@@ -95,8 +95,8 @@ void Case(unsigned padding,Change change,bool relocated_tail=false) {
     body=test::Body(extra);first_pc=2;last_pc=6;
   }
   const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,kProfile,kFrame));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,kFrame,work));
+
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,kFrame));
   const auto node=[&](unsigned pc,ExceptionPhase phase) {
     for(std::uint32_t n=0;n<flow.nodes.size();++n)if(flow.nodes[n].phase==phase && flow.instructions[flow.nodes[n].instruction.value].pc.value==pc)return ExceptionNodeId{n};
     Check(false);return ExceptionNodeId{};
@@ -148,7 +148,7 @@ void Case(unsigned padding,Change change,bool relocated_tail=false) {
     }
   }
   const CloseBodyIndex index{&flow,{},{},nullptr,{},{}};
-  const auto run=[&](SemanticBudget budget={},bool reverse=false){return ProveCloseBoundary(body,kProfile,flow,kFrame,plan,scan,close,region,budget,reverse,wrapped?&index:nullptr);};
+  const auto run=[&](bool reverse=false){return ProveCloseBoundary(body,kProfile,flow,kFrame,plan,scan,close,region,reverse,wrapped?&index:nullptr);};
   const auto result=run();
   if(change==Change::kDropExit){Check(std::holds_alternative<CloseCompletionFailure>(result));return;}
   Check(std::holds_alternative<CloseBoundaryProof>(result));
@@ -160,10 +160,9 @@ void Case(unsigned padding,Change change,bool relocated_tail=false) {
     if(proof.missing)Check(proof.missing->ownership_gap==CloseOwnershipGap::kUserTry);
     else {
       Check(proof.region_coverage==CloseProofState::kVerified && proof.private_state==CloseProofState::kVerified);
-      Check(std::holds_alternative<CloseBoundaryProof>(run({proof.peak_bytes,proof.work})));
       std::cout<<"wrapper-tail "<<padding<<" bytes="<<proof.peak_bytes<<" work="<<proof.work<<'\n';
     }
-    Check(proof.missing==std::get<CloseBoundaryProof>(run({},true)).missing);
+    Check(proof.missing==std::get<CloseBoundaryProof>(run(true)).missing);
     return;
   }
   if(change==Change::kLiveCopyChain || change==Change::kLiveOut || change==Change::kAccLiveOut || change==Change::kUserTryObservation || change==Change::kExternalEntry) {
@@ -181,14 +180,11 @@ void Case(unsigned padding,Change change,bool relocated_tail=false) {
           proof.forwarding_enclosures.empty() && proof.protected_ranges.empty());
     Check(proof.region_coverage==CloseProofState::kVerified);
   }
-  const auto reversed=std::get<CloseBoundaryProof>(run({},true));
+  const auto reversed=std::get<CloseBoundaryProof>(run(true));
   Check(proof.ports==reversed.ports && proof.unreachable_entries==reversed.unreachable_entries && proof.private_slots==reversed.private_slots && proof.missing==reversed.missing);
   Check(proof.private_slots==std::vector<ClosePrivateSlot>{{},{abc::RegisterId{0}}});
   Check(!proof.ports.empty());
   if(change==Change::kNone) {
-    Check(std::holds_alternative<CloseBoundaryProof>(run({proof.peak_bytes,proof.work})));
-    Check(std::get<CloseCompletionFailure>(run({proof.peak_bytes-1,proof.work})).kind==CloseCompletionError::kResourceLimit);
-    Check(std::get<CloseCompletionFailure>(run({proof.peak_bytes,proof.work-1})).kind==CloseCompletionError::kWorkLimit);
     std::cout<<padding<<" bytes="<<proof.peak_bytes<<" work="<<proof.work<<'\n';
   }
 }
@@ -203,7 +199,7 @@ void MissingExceptionEdge() {
     Check(node.successor_count==2);--node.successor_count;changed=true;
   }
   Check(changed);
-  const auto result=ProveCloseBoundary(body,kProfile,flow,kFrame,{}, {}, {}, {}, {},false);
+  const auto result=ProveCloseBoundary(body,kProfile,flow,kFrame,{}, {}, {}, {},false);
   Check(std::get<CloseCompletionFailure>(result).kind==CloseCompletionError::kCorrespondence);
 }
 enum class ForwardingHandler { kSame, kSplit, kReplace, kEffect };
@@ -254,11 +250,11 @@ void ForwardingProtection(ForwardingHandler kind, unsigned copies, bool enclosin
 
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 3, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, kProfile, frame.registers));
-  IdfQuota quota(kDefaultSemanticWork);
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-      flow, ssa, {}, quota, {}, PendingExceptionValues::kLanguage));
+      flow, ssa, {}, PendingExceptionValues::kLanguage));
   const auto checked = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, checked, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
@@ -302,7 +298,7 @@ void ForwardingProtection(ForwardingHandler kind, unsigned copies, bool enclosin
   const CloseBodyIndex index{&flow, {}, {}, nullptr, {}, {}, nullptr,
       CompletionReplay::kAwaits, {}, &forwarding, identities.canonical};
   const auto result = ProveCloseBoundary(
-      body, kProfile, flow, frame.registers, plan, {}, close, region, {}, false, &index);
+      body, kProfile, flow, frame.registers, plan, {}, close, region, false, &index);
   const auto& proof = std::get<CloseBoundaryProof>(result);
   Check(proof.ports.size() == 1 && proof.ports.front().exit == CompletionExit{exit});
   // An outer ordinary handler still owns its protection independently. The

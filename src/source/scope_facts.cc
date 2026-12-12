@@ -10,15 +10,6 @@
 #include <tuple>
 
 namespace abcd::source {
-std::uint64_t NormalScopeFacts::QueryWork() const {
-  // Indexed cell/store/guard queries, a block lookup for the
-  // cross-block activation certificate, and fixed-width environment ancestry.
-  constexpr auto kChecks = std::numeric_limits<std::uint32_t>::digits;
-  return 2 * kChecks + std::bit_width(locals_.cells.size()) +
-      3 * std::bit_width(locals_.stores.size()) + 3 * std::bit_width(method_.flow.blocks.size()) +
-      2 * std::bit_width(locals_.initializations.size()) +
-      std::bit_width(locals_.capture_barriers.size()) + std::bit_width(defined_.guards.size());
-}
 bool NormalScopeFacts::Matches(analysis::InstructionId site,
     const analysis::CreationBinding& creation) const {
   const auto* ordinary = std::get_if<analysis::OrdinaryCapture>(&creation.capture);
@@ -189,9 +180,6 @@ std::variant<CaptureCell, ScopeError> NormalScopeFacts::Rebase(
         (guard_block == block && guard.instruction >= creation)) return Error::kDomain;
   }
   return CaptureCell{cell};
-}
-std::uint64_t ScopeFacts::QueryWork() const {
-  return std::visit([](const auto& input) { return input.QueryWork(); }, input_);
 }
 analysis::ClosureWrites ScopeFacts::Writes() const {
   return std::visit([](const auto& input) { return input.Writes(); }, input_);

@@ -39,13 +39,10 @@ ExceptionModules Prove(bool caught, std::uint8_t handler_register, std::uint32_t
   }
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 0, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
-  test::Check(ssa.Work().units == quota.Consumed());
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   if (transfers) {
-    IdfQuota replay{ssa.Work().units};
-    test::Check(std::holds_alternative<ExceptionSsa>(
-        ExceptionSsa::Build(flow, frame.registers, replay, {ssa.Work().peak_bytes})));
+
   }
   const auto proved = ProveExceptionModules(flow, ssa);
   test::Check(std::holds_alternative<ExceptionModules>(proved));
@@ -89,12 +86,12 @@ void GuardedClassSlot() {
     const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 0, {}));
     const auto flow = std::get<ExceptionFlow>(
         BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
-    IdfQuota quota{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
     const bool proven = passage == Passage::kDirect || passage == Passage::kSpill || unused;
     const SendableSlotInputs inputs{passage == Passage::kUnprovedSlot ? 0 : 1, {}};
     const auto facts = std::get<ExceptionModules>(
-        ProveExceptionModules(flow, ssa, {}, {}, ModuleReadPolicy::kExact, inputs));
+        ProveExceptionModules(flow, ssa, {}, ModuleReadPolicy::kExact, inputs));
     test::Check(facts.guarded_sendable_slots.size() == static_cast<std::size_t>(proven));
     if (proven) {
       test::Check(facts.guarded_sendable_slots.front().load == InstructionId{0});
@@ -106,11 +103,11 @@ void GuardedClassSlot() {
     } else if (passage != Passage::kUnprovedSlot) {
       test::Check(facts.loads.front().proof == ExceptionLoadProof::kSendableClassSlot);
     }
-    IdfQuota value_work{kDefaultSemanticWork};
+
     const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-        flow, ssa, {}, value_work, {}, PendingExceptionValues::kLanguage, facts.loads));
+        flow, ssa, {}, PendingExceptionValues::kLanguage, facts.loads));
     const auto environment = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-    const auto checked = VerifyExceptionInputs(flow, ssa, environment, values, kDefaultSemanticWork,
+    const auto checked = VerifyExceptionInputs(flow, ssa, environment, values,
         nullptr, ExceptionInputDomain::kHoleTransport);
     test::Check(std::holds_alternative<ExceptionInputProof>(checked) == proven);
   }
@@ -127,23 +124,23 @@ void InitializedSendableSlot() {
         bytes.push_back(kReturn);
         const auto flow = std::get<ExceptionFlow>(
             BuildExceptionFlow(test::Body(bytes), abc::ProfileId::kDynamic1301, 1));
-        IdfQuota quota{kDefaultSemanticWork};
-        const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 1, quota));
+
+        const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 1));
         const auto environment = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
         const std::array slots{kInitialized};
         const std::array duplicate{kInitialized, kInitialized};
         test::Check(std::get<ExceptionModuleError>(ProveExceptionModules(
-            flow, ssa, {}, {}, ModuleReadPolicy::kExact, {{}, {}, duplicate})) == ExceptionModuleError::kInvalidPremise);
+            flow, ssa, {}, ModuleReadPolicy::kExact, {{}, {}, duplicate})) == ExceptionModuleError::kInvalidPremise);
         for (const bool premise : {false, true}) {
           const SendableSlotInputs inputs{{}, {}, premise ? std::span<const LexicalSlot>{slots} : std::span<const LexicalSlot>{}};
           const bool proved = premise && depth == 0 && slot == kInitialized.value;
           const auto facts = std::get<ExceptionModules>(
-              ProveExceptionModules(flow, ssa, {}, {}, ModuleReadPolicy::kExact, inputs));
+              ProveExceptionModules(flow, ssa, {}, ModuleReadPolicy::kExact, inputs));
           test::Check(facts.loads.size() == static_cast<std::size_t>(proved));
           if (proved) test::Check(facts.loads.front().proof == ExceptionLoadProof::kInitializedSendableSlot);
-          IdfQuota value_work{kDefaultSemanticWork};
+
           const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-              flow, ssa, {}, value_work, {}, PendingExceptionValues::kLanguage, facts.loads));
+              flow, ssa, {}, PendingExceptionValues::kLanguage, facts.loads));
           test::Check(std::holds_alternative<ExceptionInputProof>(VerifyExceptionInputs(
               flow, ssa, environment, values)) == proved);
         }

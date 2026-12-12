@@ -26,10 +26,6 @@ struct RecordModuleFailure {
   std::variant<RecordModuleError, abc::AttributeFailure, abc::ModuleFailure>
       reason;
 };
-struct RecordModuleBudget {
-  abc::StringBudget names;
-  abc::ModuleBudget module;
-};
 
 // The default Bundle entry is selected once per file. Translators use the
 // bare entry name across local records, so conflicting entries cannot safely
@@ -95,7 +91,7 @@ class RecordModuleContext {
   friend std::variant<RecordModuleContext, RecordModuleFailure>
   ReadRecordModuleContext(const corpus::AbcFile&, const abc::Header&,
                           const abc::MetadataIndex&, const abc::RecordInfo&,
-                          abc::FilePackaging, RecordModuleBudget,
+                          abc::FilePackaging,
                           const BundleSourceEntry*, abc::BundleDescriptor);
   RecordModuleContext(const corpus::AbcFile& file, abc::EntityOffset record,
                       std::shared_ptr<const abc::ModuleInfo> module, bool ordinary_synchronous = false,
@@ -116,7 +112,7 @@ using RecordModuleResult =
 [[nodiscard]] RecordModuleResult ReadRecordModuleContext(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::RecordInfo& record,
-    abc::FilePackaging packaging, RecordModuleBudget budget = {},
+    abc::FilePackaging packaging,
     const BundleSourceEntry* bundle_entry = nullptr,
     abc::BundleDescriptor descriptor = {});
 

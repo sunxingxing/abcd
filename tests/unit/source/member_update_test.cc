@@ -98,16 +98,16 @@ auto Graph(unsigned count, bool postfix, bool computed, bool copies, bool split,
       std::get<abc::FrameLayout>(abc::BuildFrameLayout(6, 0, {}));
   const auto flow = std::get<ExceptionFlow>(
       BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};
+
   const auto ssa =
-      std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+      std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   const auto environments =
       std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto captures =
       std::get<ExceptionCaptures>(PlanExceptionCaptures(flow, environments));
-  IdfQuota work{kDefaultSemanticWork};
+
   const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-      flow, ssa, {}, work, {}, PendingExceptionValues::kLanguage,
+      flow, ssa, {}, PendingExceptionValues::kLanguage,
       captures.loads, {}, CallResultValues::kLanguage, FrameReceiver::kUnknown,
       ArithmeticSemantics::kSourceNumeric));
   auto checked = VerifyExceptionInputs(flow, ssa, environments, values);
@@ -155,11 +155,7 @@ void CallResultFanout(unsigned count) {
   EvaluationPlan pending{};
   pending.operations.resize(graph.ops.size(),
       {EvaluationKind::kRoot, {}, TemporaryReason::kCrossRegionValue});
-  TreeCheckBudget budget({0, graph.ops.size() + graph.uses.size()});
-  Check(DiscoverMemberUpdates(graph, pending, budget).updates.empty());
-  Check(budget.Bytes() == 0);
-  std::cout << "call-fanout " << count << " bytes=" << budget.Bytes()
-            << " work=" << budget.Work() << '\n';
+  Check(DiscoverMemberUpdates(graph, pending).updates.empty());
 }
 void Run(unsigned count, bool postfix = false, bool computed = false,
          bool copies = false, bool split = false, bool rename = false, bool nested = false) {
@@ -180,53 +176,11 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
         }
         Check(
             std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, plan)));
-        TreeCheckBudget budget({});
-        VerifyMemberUpdates(graph, plan, budget);
-        const SemanticBudget exact{budget.Bytes(), budget.Work()};
-        for (const auto limit :
-             {exact, SemanticBudget{exact.bytes - 1, exact.work},
-              SemanticBudget{exact.bytes, exact.work - 1}}) {
-          bool pass = false;
-          try {
-            TreeCheckBudget b(limit);
-            VerifyMemberUpdates(graph, plan, b);
-            pass = true;
-          } catch (TreeStructureError e) {
-            Check(e == TreeStructureError::kResourceLimit ||
-                  e == TreeStructureError::kWorkLimit);
-          } catch (EvaluationError e) {
-            Check(e == EvaluationError::kResourceLimit || e == EvaluationError::kWorkLimit);
-          }
-          Check(pass ==
-                (limit.bytes == exact.bytes && limit.work == exact.work));
-        }
-        std::cout << count << " " << exact.bytes << " " << exact.work << "\n";
+        VerifyMemberUpdates(graph, plan);
         auto rebuilt = plan;
         Check(rebuilt.member_updates == plan.member_updates);
-        TreeCheckBudget rebuilding({});
-        BuildMemberUpdates(graph, rebuilt, rebuilding);
+        BuildMemberUpdates(graph, rebuilt);
         Check(MemberUpdates(rebuilt).updates == MemberUpdates(plan).updates);
-        const SemanticBudget rebuild_cost{rebuilding.Bytes(), rebuilding.Work()};
-        for (const auto limit : {rebuild_cost,
-             SemanticBudget{rebuild_cost.bytes - 1, rebuild_cost.work},
-             SemanticBudget{rebuild_cost.bytes, rebuild_cost.work - 1}}) {
-          auto trial = plan;
-          bool passed = false;
-          try {
-            TreeCheckBudget low(limit);
-            BuildMemberUpdates(graph, trial, low);
-            passed = true;
-          } catch (TreeStructureError error) {
-            Check(error == TreeStructureError::kResourceLimit ||
-                  error == TreeStructureError::kWorkLimit);
-          } catch (EvaluationError error) {
-            Check(error == EvaluationError::kResourceLimit || error == EvaluationError::kWorkLimit);
-          }
-          Check(passed == (limit.bytes == rebuild_cost.bytes &&
-                           limit.work == rebuild_cost.work));
-        }
-        std::cout << "build " << count << " bytes=" << rebuild_cost.bytes
-                  << " work=" << rebuild_cost.work << '\n';
         // An unmet member reference without a matching Get/Set pair owns no
         // per-value index or certificate allocation, including in large families.
         auto no_pair = graph;
@@ -240,32 +194,15 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
           for (const auto& update : MemberUpdates(plan).updates)
             pending.operations[update.callee.value] = {
                 EvaluationKind::kRoot, {}, TemporaryReason::kCrossRegionValue};
-          TreeCheckBudget empty({0, kDefaultSemanticWork});
-          Check(DiscoverMemberUpdates(no_pair, pending, empty).updates.empty());
-          Check(empty.Bytes() == 0 && empty.Work() > graph.ops.size());
-          TreeCheckBudget exact_empty({0, empty.Work()});
-          Check(DiscoverMemberUpdates(no_pair, pending, exact_empty).updates.empty());
-          if (empty.Work()) {
-            bool exhausted = false;
-            try {
-              TreeCheckBudget low({0, empty.Work() - 1});
-              (void)DiscoverMemberUpdates(no_pair, pending, low);
-            } catch (TreeStructureError e) {
-              exhausted = e == TreeStructureError::kWorkLimit;
-            }
-            Check(exhausted);
-          }
-          std::cout << "no-pair " << count << " bytes=" << empty.Bytes()
-                    << " work=" << empty.Work() << '\n';
+          Check(DiscoverMemberUpdates(no_pair, pending).updates.empty());
         }
         auto changed = plan;
         auto mutation = std::make_shared<MemberUpdatePlan>(MemberUpdates(plan));
         changed.member_updates = mutation;
         const auto rejected = [&] {
-          TreeCheckBudget b({});
           bool fail = false;
           try {
-            VerifyMemberUpdates(graph, changed, b);
+            VerifyMemberUpdates(graph, changed);
           } catch (MemberUpdateError) {
             fail = true;
           }
@@ -305,14 +242,14 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
             auto corridor = plan;
             corridor.phase_compositions.clear();
             Check(std::holds_alternative<PhaseEvaluationCost>(
-                VerifyPhaseExpressionForest(graph, corridor, {})));
+                VerifyPhaseExpressionForest(graph, corridor)));
             Check(plan.literal_fields.objects.empty() && plan.literal_fields.members.empty());
             auto malformed_fields = plan;
             malformed_fields.literal_fields.members.emplace_back();
             Check(std::get<EvaluationFailure>(
-                VerifyPhaseExpressions(graph, malformed_fields, {})) == EvaluationError::kOwnership);
+                VerifyPhaseExpressions(graph, malformed_fields)) == EvaluationError::kOwnership);
             Check(std::get<EvaluationFailure>(
-                VerifyPhaseExpressionForest(graph, malformed_fields, {})) == EvaluationError::kOwnership);
+                VerifyPhaseExpressionForest(graph, malformed_fields)) == EvaluationError::kOwnership);
             Check(std::get<EvaluationFailure>(
                 VerifyPhasedEvaluationPlan(graph, malformed_fields)) == EvaluationError::kOwnership);
             Check(!certificate.inputs.empty());
@@ -320,7 +257,7 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
             corridor.operations[first.producer.value].consumer =
                 graph.ops[certificate.write.value].first_use;
             Check(std::holds_alternative<EvaluationFailure>(
-                VerifyPhaseExpressionForest(graph, corridor, {})));
+                VerifyPhaseExpressionForest(graph, corridor)));
           }
           if (nested) {
             changed = plan;
@@ -334,10 +271,9 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
             rejected();
           }
           const auto rawRejected = [&](const auto& raw) {
-            TreeCheckBudget b({});
             bool fail = false;
             try {
-              VerifyMemberUpdates(raw, plan, b);
+              VerifyMemberUpdates(raw, plan);
             } catch (MemberUpdateError) {
               fail = true;
             }
@@ -399,7 +335,7 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
                                            {constants, 3, 1})));
           const auto& original = *draft.flow->original;
           const auto prepared = std::get<SourceVariables>(
-              PrepareSourceVariables(draft.tree, {}, &original));
+              PrepareSourceVariables(draft.tree, &original));
           const auto& bindings = prepared.bindings;
           std::vector<FlowValueEquation> equations(
               draft.tree.expressions.size());

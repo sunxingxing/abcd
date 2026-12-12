@@ -19,7 +19,6 @@ struct FlowNextAnchors {
 // the common flow refinement owner. Anchor classification remains the caller's
 // semantic obligation. No block layout or adjacency restrictions are imposed.
 [[nodiscard]] std::variant<FlowNextAnchors, TreeStructureError>
-AnalyzeFlowNextAnchors(const RecoveryFlow&, std::span<const ExecutionAnchor>,
-                       analysis::SemanticBudget = {});
+AnalyzeFlowNextAnchors(const RecoveryFlow&, std::span<const ExecutionAnchor>);
 }  // namespace abcd::source
 #endif

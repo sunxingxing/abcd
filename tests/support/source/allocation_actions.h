@@ -64,9 +64,7 @@ inline void CheckAllocationActions(const source::FunctionTree& tree,const source
       AllocationCheck(FindOriginalPhase(flow,*value->commit,ExceptionPhase::kCommit,OpId{i})==action->normal);
     }
   }
-  AllocationCheck(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes,flow.work})));
-  AllocationCheck(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes-1,flow.work}))==TreeStructureError::kResourceLimit);
-  AllocationCheck(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes,flow.work-1}))==TreeStructureError::kWorkLimit);
+  AllocationCheck(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection)));
   if(!replacement)return;
   auto missing=original;
   for(auto& operation:missing.operations)if(operation.intrinsic_expression==replacement)

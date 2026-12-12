@@ -135,44 +135,16 @@ FunctionTree SequenceRhs() {
   return tree;
 }
 
-void PrintBudget(const FunctionTree& tree) {
-  const auto print=[&](analysis::SemanticBudget budget) {
-    std::ostringstream output;return PrintFunctionTree(tree,output,{},budget);
+void PrintVerifyScale(const FunctionTree& tree) {
+  const auto print=[&]() {
+    std::ostringstream output;return PrintFunctionTree(tree,output);
   };
-  const analysis::SemanticBudget enough{};
-  const auto baseline=print(enough);Check(std::holds_alternative<PrintedFunction>(baseline));
-  const auto work=std::get<PrintedFunction>(baseline).work;
-  Check(std::holds_alternative<PrintedFunction>(print({enough.bytes,work})));
-  Check(std::get<TreePrintFailure>(print({enough.bytes,work-1})).kind==TreePrintError::kWorkLimit);
-  std::size_t low=0,high=enough.bytes;
-  while(low<high) {
-    const auto mid=low+(high-low)/2;const auto result=print({mid,enough.work});
-    if(std::holds_alternative<PrintedFunction>(result))high=mid;
-    else {Check(std::get<TreePrintFailure>(result).kind==TreePrintError::kResourceLimit);low=mid+1;}
-  }
-  Check(low>0&&std::holds_alternative<PrintedFunction>(print({low,enough.work})));
-  Check(std::get<TreePrintFailure>(print({low-1,enough.work})).kind==TreePrintError::kResourceLimit);
+  const auto baseline=print();Check(std::holds_alternative<PrintedFunction>(baseline));
 }
 
-void Budget(unsigned count) {
+void VerifyScale(unsigned count) {
   const auto tree = Tree(count);
-  const analysis::SemanticBudget enough{};
-  // Test oracle only: locate the exact admitted boundary, including owned
-  // syntax and verification scratch. No protocol/recovery admission.
-  std::size_t low = 0, high = enough.bytes;
-  while (low < high) {
-    const auto mid = low + (high - low) / 2;
-    const auto trial = VerifyTreeStructure(tree, {mid, enough.work});
-    if (std::holds_alternative<TreeStructure>(trial)) high = mid;
-    else { Check(std::get<TreeStructureError>(trial) == TreeStructureError::kResourceLimit); low = mid + 1; }
-  }
-  Check(low > 0);
-  Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree, {low, enough.work})));
-  Check(std::get<TreeStructureError>(VerifyTreeStructure(tree, {low - 1, enough.work})) == TreeStructureError::kResourceLimit);
-  std::cout << "tree scale " << count << " work " << std::get<TreeStructure>(VerifyTreeStructure(tree)).work << " byte_boundary " << low << '\n';
-  Check(std::get<TreeStructure>(VerifyTreeStructure(tree)).work > 0);
-  Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree, {enough.bytes, std::get<TreeStructure>(VerifyTreeStructure(tree)).work})));
-  Check(std::get<TreeStructureError>(VerifyTreeStructure(tree, {enough.bytes, std::get<TreeStructure>(VerifyTreeStructure(tree)).work - 1})) == TreeStructureError::kWorkLimit);
+  Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
 }
 void EntryOperands() {
   auto tree = Tree();
@@ -219,7 +191,7 @@ int main(int argc,char** argv) {
   invalid=tree;
   for(auto& statement:invalid.statements)if(auto* jump=std::get_if<ContinueStmt>(&statement.statement))jump->target=tree.body;
   Check(std::get<TreeStructureError>(VerifyTreeStructure(invalid))==TreeStructureError::kTarget);
-  for(unsigned count:{200U,201U,400U,800U}) { Budget(count); Nested(count); PrintBudget(Tree(count)); }
+  for(unsigned count:{200U,201U,400U,800U}) { VerifyScale(count); Nested(count); PrintVerifyScale(Tree(count)); }
   for(bool stop:{false,true}) {
     const auto current=Tree(1,stop);std::ostringstream text;
     const auto result=PrintFunctionTree(current,text);
@@ -227,8 +199,6 @@ int main(int argc,char** argv) {
     Check(std::holds_alternative<PrintedFunction>(result));
     Check(text.str().find(" of ")!=std::string::npos);
     Check(text.str().find("for (let ")==std::string::npos);
-    const auto repeated=PrintFunctionTree(current,std::cout,{0});
-    Check(std::get<TreePrintFailure>(repeated).kind==TreePrintError::kOutputLimit);
     if(argc>1) {std::ofstream output(std::string(argv[1])+(stop?"-break.mjs":"-continue.mjs"));output<<"export default "<<text.str()<<";\n";}
   }
   for(bool stop:{false,true}) {

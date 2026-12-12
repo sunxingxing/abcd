@@ -117,13 +117,13 @@ int main() {
       source::ValueRouteError::kContextStage, {}}}, unlocated);
   Check(!unlocated["source_failure"].contains("pc"));
   // A record-level failure carries its typed error and pc, never route fields.
-  nlohmann::json budget;
+  nlohmann::json allocation_failure;
   tools::DescribeRecordFailure(source::RecordProgramFailure{
-      source::RecordProgramError::kResourceLimit, abc::CodeOffset{7}}, budget);
-  Check(budget["source_failure_domain"] == "record_program");
-  Check(budget["source_error"] == static_cast<unsigned>(source::RecordProgramError::kResourceLimit));
-  Check(budget["source_pc"] == 7 && !budget.contains("source_failure"));
-  Check(budget["source_causes"].empty() && budget["source_causes_truncated"] == false);
+      source::RecordProgramError::kResourceLimit, abc::CodeOffset{7}}, allocation_failure);
+  Check(allocation_failure["source_failure_domain"] == "record_program");
+  Check(allocation_failure["source_error"] == static_cast<unsigned>(source::RecordProgramError::kResourceLimit));
+  Check(allocation_failure["source_pc"] == 7 && !allocation_failure.contains("source_failure"));
+  Check(allocation_failure["source_causes"].empty() && allocation_failure["source_causes_truncated"] == false);
   source::RecordProgramFailure located{source::RecordProgramError::kValue, abc::CodeOffset{73}};
   located.method=abc::EntityOffset{91}; located.working_pc=abc::CodeOffset{31};
   located.call_reference=chained.call_reference;
@@ -142,16 +142,29 @@ int main() {
   nlohmann::json printed = nlohmann::json::object();
   tools::DescribeRecordFailure(source::PrintedSource{}, printed);
   Check(printed.empty());
-  // Fatality is decided out of band: an observed process fault (allocation,
-  // input read, input change) is fatal for every outcome, including recovered
-  // success. Without one only an entry allocation failure stops the export;
-  // folded codes (kRead from malformed names, kWrite from invalid literals),
-  // budgets and other typed failures are per record.
+  {
+    std::stringstream diagnostics;
+    auto* previous = std::cerr.rdbuf(diagnostics.rdbuf());
+    tools::ReportSlowMethod({42}, std::chrono::milliseconds(2000));
+    tools::ReportSlowMethod({42}, std::chrono::milliseconds(2001));
+    std::cerr.rdbuf(previous);
+#if defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
+    Check(diagnostics.str().empty());
+#else
+    for (const auto elapsed : {2000, 2001}) {
+      nlohmann::json warning;
+      diagnostics >> warning;
+      Check(warning.at("warning") == "slow_method" && warning.at("method") == 42);
+      Check(warning.at("elapsed_ms") == elapsed && warning.at("baseline_ms") == 2000);
+      Check(warning.at("baseline_exceeded") == (elapsed > 2000));
+    }
+#endif
+  }
   const auto fatal = [](source::RecordProgramError kind, bool process_fault) {
     return tools::RecordFailureIsFatal(source::RecordProgramFailure{kind, {}}, process_fault);
   };
   using Error = source::RecordProgramError;
-  for (const auto kind : {Error::kRecordBudget, Error::kOutputLimit, Error::kEntry,
+  for (const auto kind : {Error::kOutputLimit, Error::kEntry,
                           Error::kResourceLimit, Error::kExport, Error::kFileIndex,
                           Error::kSourcePath, Error::kRead, Error::kWrite, Error::kFileChanged}) {
     Check(!fatal(kind, false));

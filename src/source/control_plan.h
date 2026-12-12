@@ -148,13 +148,11 @@ inline ControlError ControlResultError(const ControlResult& result) {
 // Acyclic shared suffixes can use labelled forward regions. Irreducible loops
 // and unsupported loop exits remain typed refusals, never duplicated subgraphs.
 [[nodiscard]] ControlResult BuildControlPlan(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {});
-[[nodiscard]] ControlResult BuildControlPlan(const analysis::ValueProgram& graph,
-    analysis::SemanticBudget budget, std::span<const ControlScopeDemand> scopes);
+    const analysis::ValueProgram& graph);
+[[nodiscard]] ControlResult BuildControlPlan(const analysis::ValueProgram& graph, std::span<const ControlScopeDemand> scopes);
 // Independent original-edge/region ownership check. Forward loop plans replay
 // their original-edge projection before checking the supplied layout.
 [[nodiscard]] std::variant<std::uint64_t, ControlError> VerifyControlPlan(
-    const analysis::ValueProgram& graph, const ControlPlan& plan,
-    analysis::SemanticBudget budget = {});
+    const analysis::ValueProgram& graph, const ControlPlan& plan);
 }  // namespace abcd::source
 #endif

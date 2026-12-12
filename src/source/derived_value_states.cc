@@ -28,36 +28,29 @@ State Literal(const ValueOperand& value) {
   return special && *special == SpecialValue::kUndefined ? State::kUndefined : State::kOther;
 }
 }
-void SolveDerivedValueStates(std::span<State> states, std::span<const DerivedValueEdge> edges,
-                             TreeCheckBudget& budget) {
+void SolveDerivedValueStates(std::span<State> states, std::span<const DerivedValueEdge> edges) {
   const auto count = states.size();
   std::vector<std::size_t> begin, targets, cursor, pending;
-  budget.Array(begin, count + 1);
+  begin.resize(count + 1);
   for (const auto& edge : edges) {
-    budget.Step();
     Require(edge.source < count && edge.target < count, Error::kOrigin);
     ++begin[edge.source + 1];
   }
-  for (std::size_t i = 1; i < begin.size(); ++i) { budget.Step(); begin[i] += begin[i - 1]; }
-  budget.Array(targets, edges.size());
-  budget.Array(cursor, count);
-  for (std::size_t i = 0; i < count; ++i) { budget.Step(); cursor[i] = begin[i]; }
-  for (const auto& edge : edges) { budget.Step(); targets[cursor[edge.source]++] = edge.target; }
+  for (std::size_t i = 1; i < begin.size(); ++i) { begin[i] += begin[i - 1]; }
+  targets.resize(edges.size());
+  cursor.resize(count);
+  for (std::size_t i = 0; i < count; ++i) { cursor[i] = begin[i]; }
+  for (const auto& edge : edges) { targets[cursor[edge.source]++] = edge.target; }
   // Each origin can change from bottom to a concrete origin and then to other.
   constexpr auto kTransitions = std::size_t{2};
   Require(count <= std::numeric_limits<std::size_t>::max() / kTransitions, Error::kResourceLimit);
-  budget.Admit(count * kTransitions, sizeof(std::size_t));
   pending.reserve(count * kTransitions);
-  budget.Admit(pending.capacity() - count * kTransitions, sizeof(std::size_t));
   for (std::size_t i = 0; i < count; ++i) {
-    budget.Step();
     if (states[i] != State::kBottom) pending.push_back(i);
   }
   for (std::size_t head = 0; head < pending.size(); ++head) {
-    budget.Step();
     const auto source = pending[head];
     for (auto i = begin[source]; i < begin[source + 1]; ++i) {
-      budget.Step();
       auto& target = states[targets[i]];
       const auto joined = Join(target, states[source]);
       if (joined == target) continue;
@@ -68,12 +61,11 @@ void SolveDerivedValueStates(std::span<State> states, std::span<const DerivedVal
   }
 }
 std::variant<std::optional<LocalSsa>, Error> PrepareDerivedLocals(
-    const FileFunction& function, std::span<const CapturePreservation> preserved,
-    SemanticBudget budget) {
+    const FileFunction& function, std::span<const CapturePreservation> preserved) {
   const auto& environments = function.input.Proof().environments;
   if (environments.bindings.empty()) return std::optional<LocalSsa>{};
   auto built = BuildLocalSsa(function.body, function.input.Input(), environments,
-      function.frame.registers, {budget.bytes}, budget.work, preserved);
+      function.frame.registers, preserved);
   if (auto* locals = std::get_if<LocalSsa>(&built))
     return std::optional<LocalSsa>{std::move(*locals)};
   if (std::get<LocalSsaError>(built) == LocalSsaError::kResourceLimit)
@@ -85,23 +77,15 @@ std::variant<std::optional<LocalSsa>, Error> PrepareDerivedLocals(
 
 std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
     const FileFunction& function, std::span<const OpId> calls,
-    std::span<const CapturePreservation> preserved, SemanticBudget budget,
+    std::span<const CapturePreservation> preserved,
     std::optional<LocalSsa>* prepared) {
-  const auto initial = budget;
   try {
-    const auto step = [&](std::size_t count = 1) {
-      Require(count <= budget.work, Error::kWorkLimit); budget.work -= count;
-    };
-    const auto admit = [&](std::size_t count, std::size_t width) {
-      Require(count <= budget.bytes / width, Error::kResourceLimit); budget.bytes -= count * width;
-    };
     const auto size = [&]<class T>(std::vector<T>& values, std::size_t count) {
-      admit(count, sizeof(T)); values.resize(count);
-      admit(values.capacity() - count, sizeof(T)); step(count);
+      values.resize(count);
+
     };
     const auto reserve = [&]<class T>(std::vector<T>& values, std::size_t count) {
-      admit(count, sizeof(T)); values.reserve(count);
-      admit(values.capacity() - count, sizeof(T));
+      values.reserve(count);
     };
     const auto& graph = function.values.graph;
     const auto& input = function.input.Input();
@@ -110,22 +94,20 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
       Require(call.value < graph.ops.size(), Error::kOrigin);
     // Local SSA describes original stores, but supplied working operands may
     // have changed. Reject unavailable feedback before solving origin cycles.
-    const auto available = VerifyValueFlow(graph, budget);
+    const auto available = VerifyValueFlow(graph);
     if (const auto* error = std::get_if<ValueAvailabilityError>(&available)) {
       if (*error == ValueAvailabilityError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == ValueAvailabilityError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kOperand;
     }
-    step(std::get<ValueFlowProof>(available).work); // Availability scratch is released here.
+    // Availability scratch is released here.
 
     std::optional<LocalSsa> owned;
     if (!prepared) {
-      auto built = PrepareDerivedLocals(function, preserved, budget);
+      auto built = PrepareDerivedLocals(function, preserved);
       if (const auto* error = std::get_if<Error>(&built)) throw *error;
       owned = std::get<std::optional<LocalSsa>>(std::move(built));
       if (owned) {
-        admit(owned->AllocatedBytes(), 1);
-        step(owned->work_units);
       }
     }
     auto& locals = prepared ? *prepared : owned;
@@ -142,7 +124,7 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
     if (locals) {
       size(reads, input.instructions.size());
       for (const auto& read : locals->values.AllReads()) {
-        step(); Require(read.instruction.value < reads.size() && read.ordinal == 0 &&
+        Require(read.instruction.value < reads.size() && read.ordinal == 0 &&
             read.value.value < cells && !reads[read.instruction.value], Error::kOrigin);
         reads[read.instruction.value] = read.value;
       }
@@ -172,7 +154,7 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
       } else states[target.value] = Join(states[target.value], Literal(operand));
     };
     for (std::size_t i = 0; i < values; ++i) {
-      step(); const auto& value = graph.values[i]; const StateId target{i};
+      const auto& value = graph.values[i]; const StateId target{i};
       if (value.life != ValueLife::kLive) { states[i] = State::kOther; continue; }
       if (const auto* entry = std::get_if<EntryDefinition>(&value.origin)) {
         states[i] = std::holds_alternative<ReceiverEntry>(*entry) ? State::kUndefined :
@@ -217,7 +199,7 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
       states[i] = State::kOther;
     }
     for (std::size_t i = 0; i < cells; ++i) {
-      step(); const auto& value = locals->values.Values()[i]; const StateId target{values + i};
+      const auto& value = locals->values.Values()[i]; const StateId target{values + i};
       if (std::holds_alternative<PhiValue>(value.origin)) continue;
       const auto* store_site = std::get_if<InstructionValue>(&value.origin);
       if (!store_site) { states[target.value] = State::kOther; continue; }
@@ -234,24 +216,21 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
       edge(use.operand, target);
     }
     for (const auto& use : graph.uses) {
-      step(); if (use.life != ValueLife::kLive) continue;
+      if (use.life != ValueLife::kLive) continue;
       const auto* target = std::get_if<ValueId>(&use.owner);
       if (!target || !std::holds_alternative<PhiDefinition>(graph.values[target->value].origin)) continue;
       Require(use.role == OperandRole::kPhiInput, Error::kOperand);
       edge(use.operand, StateId{target->value});
     }
     if (locals) for (const auto& input_edge : locals->values.AllInputs()) {
-      step(); Require(input_edge.phi.value < cells && input_edge.value.value < cells &&
+      Require(input_edge.phi.value < cells && input_edge.value.value < cells &&
           std::holds_alternative<PhiValue>(locals->values.Values()[input_edge.phi.value].origin), Error::kOrigin);
       Require(edges.size() < edges.capacity(), Error::kResourceLimit);
       edges.push_back({values + input_edge.value.value, values + input_edge.phi.value});
     }
-    TreeCheckBudget equations(budget);
-    SolveDerivedValueStates(states, edges, equations);
-    step(equations.Work());
-    admit(equations.Bytes(), 1);
+    SolveDerivedValueStates(states, edges);
     states.resize(values);
-    return DerivedValueStates{std::move(states), initial.bytes - budget.bytes, initial.work - budget.work,
+    return DerivedValueStates{std::move(states), {}, {},
         locals && !locals->unpreserved_capture,
         locals ? std::move(locals->capture_writes) : std::vector<LocalCaptureWrite>{},
         locals ? std::move(locals->site_order) :
@@ -265,9 +244,8 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
 }
 std::variant<DerivedValueStates, DerivedProjectionError>
 BuildDerivedValueStates(const FileFunction& function, OpId call,
-                        std::span<const CapturePreservation> preserved,
-                        SemanticBudget budget) {
+                        std::span<const CapturePreservation> preserved) {
   return BuildDerivedValueStates(function, std::span<const OpId>(&call, 1),
-                                 preserved, budget);
+                                 preserved);
 }
 }

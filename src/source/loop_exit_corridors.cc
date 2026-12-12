@@ -23,8 +23,7 @@ struct ExitEntries {
 }  // namespace
 void ExtendLoopExitCorridors(ControlGraphView graph,
                              std::span<const ControlNodeId> entries,
-                             ControlLoopLayout& loops, ControlQuota& quota,
-                             std::span<const LoopExitConstraint> constraints,
+                             ControlLoopLayout& loops, std::span<const LoopExitConstraint> constraints,
                              std::span<const std::optional<EnclosingLoopExit>> enclosing_exits,
                              std::vector<std::optional<LoopId>>* narrower_owners,
                              std::optional<ControlNodeId> required_loop) {
@@ -53,26 +52,25 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   std::vector<std::optional<LoopId>> children, sibling;
   std::vector<Interval> intervals;
   std::vector<Visit> visits;
-  quota.Size(incoming, graph.NodeCount());
-  quota.Size(remaining, graph.NodeCount());
-  quota.Size(candidate, graph.NodeCount());
-  quota.Size(mixed, graph.NodeCount());
-  quota.Size(root, graph.NodeCount());
-  quota.Size(abrupt, graph.NodeCount());
-  quota.Size(preserving, graph.NodeCount());
-  quota.Size(predecessor, graph.NodeCount());
-  quota.Size(terminals, graph.NodeCount());
-  quota.Size(exits, loops.loops.size());
-  quota.Size(pending, graph.ArcCount() * 2);
+  incoming.resize(graph.NodeCount());
+  remaining.resize(graph.NodeCount());
+  candidate.resize(graph.NodeCount());
+  mixed.resize(graph.NodeCount());
+  root.resize(graph.NodeCount());
+  abrupt.resize(graph.NodeCount());
+  preserving.resize(graph.NodeCount());
+  predecessor.resize(graph.NodeCount());
+  terminals.resize(graph.NodeCount());
+  exits.resize(loops.loops.size());
+  pending.resize(graph.ArcCount() * 2);
   const auto loop_count = loops.loops.size();
-  quota.Size(seeds, loop_count);
-  quota.Size(next, graph.ArcCount());
-  quota.Size(children, loop_count + 1);
-  quota.Size(sibling, loop_count);
-  quota.Size(intervals, loop_count);
-  quota.Size(visits, loop_count * 2);
+  seeds.resize(loop_count);
+  next.resize(graph.ArcCount());
+  children.resize(loop_count + 1);
+  sibling.resize(loop_count);
+  intervals.resize(loop_count);
+  visits.resize(loop_count * 2);
   for (std::uint32_t i = 0; i < loop_count; ++i) {
-    quota.Work();
     const auto parent = loops.loops[i].parent;
     if (parent && (parent->value <= i || parent->value >= loop_count))
       throw ControlError::kInvalidGraph;
@@ -85,7 +83,6 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
        root_loop = sibling[root_loop->value])
     visits[size++] = {*root_loop, false};
   while (size) {
-    quota.Work();
     const auto visit = visits[--size];
     auto& interval = intervals[visit.loop.value];
     if (visit.leave) {
@@ -122,19 +119,18 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     return owner;
   };
   for (const auto entry : entries) {
-    quota.Work();
     root[entry.value] = true;
   }
   std::vector<std::optional<ControlArcId>> forced;
   std::vector<std::optional<std::size_t>> constrained_sources;
   std::vector<std::optional<LoopId>> headers;
   if (!constraints.empty()) {
-    quota.Size(forced, loop_count); quota.Size(constrained_sources, graph.NodeCount());
-    quota.Size(headers, graph.NodeCount());
-    for (std::uint32_t l = 0; l < loop_count; ++l) { quota.Work(); headers[loops.loops[l].header.value] = LoopId{l}; }
+    forced.resize(loop_count); constrained_sources.resize(graph.NodeCount());
+    headers.resize(graph.NodeCount());
+    for (std::uint32_t l = 0; l < loop_count; ++l) { headers[loops.loops[l].header.value] = LoopId{l}; }
   }
   for (std::size_t c = 0; c < constraints.size(); ++c) {
-    quota.Work(); const auto& cut = constraints[c];
+    const auto& cut = constraints[c];
     if (cut.source.value >= graph.NodeCount() || cut.header.value >= headers.size() ||
         !headers[cut.header.value] || constrained_sources[cut.source.value]) throw ControlError::kInvalidGraph;
     constrained_sources[cut.source.value] = c;
@@ -142,7 +138,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   const auto acquires_child = [&](LoopId loop, ControlNodeId target) {
     const auto& entries = loops.iterator_entries;
     const auto entry = std::ranges::lower_bound(entries, target, [&](ControlNodeId a, ControlNodeId b) {
-      quota.Work(); return a < b;
+      return a < b;
     }, &IteratorLoopEntry::acquisition);
     if (entry == entries.end() || entry->acquisition != target ||
         (std::next(entry) != entries.end() && std::next(entry)->acquisition == target)) return false;
@@ -154,7 +150,6 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   std::size_t count = 0;
   const bool projected = graph.Kind() == ControlViewKind::kProjection;
   for (std::uint32_t e = 0; e < graph.ArcCount(); ++e) {
-    quota.Work();
     const ControlArcId id{e};
     const auto edge = graph.Arc(id);
     ++incoming[edge.target.value];
@@ -184,13 +179,12 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     }
   }
   for (const auto& cut : constraints) {
-    quota.Work(); if (!forced[headers[cut.header.value]->value]) throw ControlError::kLoopExits;
+    if (!forced[headers[cut.header.value]->value]) throw ControlError::kLoopExits;
   }
   // Summarize private linear terminal arms once, backwards. A shared join,
   // root, branch, or normal region port stops the summary. No per-loop walks.
   std::size_t terminal_count = 0;
   for (std::uint32_t b = 0; b < graph.NodeCount(); ++b) {
-    quota.Work();
     const auto& node = graph.Node({b});
     if (!root[b] && incoming[b] == 1 && node.arc_count == 0 &&
         node.termination == ControlTermination::kAbrupt) {
@@ -200,7 +194,6 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     }
   }
   for (std::size_t first = 0; first < terminal_count; ++first) {
-    quota.Work();
     const auto parent = predecessor[terminals[first].value];
     if (!parent || root[parent->value] || incoming[parent->value] != 1 ||
         abrupt[parent->value] || graph.Node(*parent).arc_count != 1) continue;
@@ -212,7 +205,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   // arrived from one owner. External roots/edges and mixed owners cannot be
   // swallowed. Each admitted node queues its adjacency once, including diamonds.
   for (std::size_t b = 0; b < incoming.size(); ++b) {
-    quota.Work(); remaining[b] = incoming[b];
+    remaining[b] = incoming[b];
   }
   const auto private_step = [&](ControlNodeId block) {
     if (incoming[block.value] != 1 || root[block.value] || preserving[block.value]) return false;
@@ -221,15 +214,13 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   };
   std::vector<std::optional<ControlNodeId>> corridor_joins;
   const auto index_corridor_joins = [&] {
-    quota.Size(corridor_joins, graph.NodeCount());
+    corridor_joins.resize(graph.NodeCount());
     for (std::uint32_t e = 0; e < graph.ArcCount(); ++e) {
-      quota.Work();
       const auto edge = graph.Arc({e});
       if (incoming[edge.target.value] < 2) continue;
       // Walk disjoint chains backwards from their first multi-entry node.
       for (auto block = std::optional{edge.source}; block && private_step(*block);
            block = predecessor[block->value]) {
-        quota.Work();
         corridor_joins[block->value] = edge.target;
       }
     }
@@ -239,9 +230,9 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   // than one current exit. Tag destinations by loop instead of rescanning its
   // exiting paths; newly admitted nodes still queue each adjacency once.
   std::vector<std::optional<LoopId>> exit_destinations;
-  if (!enclosing_exits.empty()) quota.Size(exit_destinations, graph.NodeCount());
+  if (!enclosing_exits.empty()) exit_destinations.resize(graph.NodeCount());
   std::vector<ExitEntries> exit_entries;
-  if (!enclosing_exits.empty()) quota.Size(exit_entries, graph.NodeCount());
+  if (!enclosing_exits.empty()) exit_entries.resize(graph.NodeCount());
   bool has_narrower_owner = false;
   // An independent entry or a normal exit port must stay in the enclosing
   // scope. In particular a try-exit port resumes at the wrapper's successor.
@@ -253,7 +244,6 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   // Child-before-parent prevents an outer pass from claiming a corridor first
   // and then replaying it once per nested loop. Each node changes owner once.
   for (std::uint32_t l = 0; l < loop_count; ++l) {
-    quota.Work();
     const LoopId loop{l};
     const auto begin = count;
     // Retain one whole normal continuation before considering private abrupt
@@ -268,7 +258,6 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     bool needs_continuation = false;
     bool competing_shared_destinations = false;
     for (auto seed = seeds[l]; seed; seed = next[seed->value]) {
-      quota.Work();
       if (!forced.empty() && forced[l] && seed != forced[l]) continue;
       const auto edge = graph.Arc(*seed);
       if (!exit_entries.empty()) {
@@ -347,7 +336,6 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       // exits agree. Every absorbed prefix must still pass the same complete
       // incoming-edge census; a foreign entry keeps its original owner.
       if (derive_follow && destinations < 2) break;
-      quota.Work();
       const auto id = pending[first];
       const auto edge = graph.Arc(id);
       const auto owner = exit_scope(id, edge.source);
@@ -394,7 +382,6 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         // need separate proof of any intervening cleanup or protected scope.
         // The terminal index bounds this to nodes adopted by their only edge.
         for (auto part = target;;) {
-          quota.Work();
           if (!abrupt[part.value] || preserving[part.value] || !adoptable(*origin, loops.owners[part.value]))
             throw ControlError::kLoopExits;
           loops.owners[part.value] = origin;
@@ -426,7 +413,6 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     std::optional<ControlNodeId> other;
     bool single = true;
     const auto visit = [&](ControlArcId id) {
-      quota.Work();
       const auto edge = graph.Arc(id);
       if (exit_scope(id, edge.source) != loop || !leaves_scope(loop, loops.owners[edge.target.value]) ||
           edge.target == retained) return;
@@ -442,7 +428,6 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     };
     auto stop = retained;
     while (corridor_joins[stop.value] == other && adoptable(loop, loops.owners[stop.value])) {
-      quota.Work();
       stop = advance(stop);
     }
     // A later seed entering the inspected prefix must have its source on the
@@ -450,7 +435,6 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     // boundary that blocked this claim blocks that ancestor too. Owners only
     // move deeper, so consume each inspected prefix once even on failed claims.
     for (auto block = retained; block != stop; block = advance(block)) {
-      quota.Work();
       corridor_joins[block.value].reset();
       if (stop == *other) loops.owners[block.value] = loop;
     }
@@ -459,7 +443,6 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     // Hand off the census storage itself. A candidate is actionable only
     // when all its original predecessors agreed and the wider pass owns it.
     for (std::size_t b = 0; b < candidate.size(); ++b) {
-      quota.Work();
       const auto owner = candidate[b];
       const auto narrower = exit_entries[b].source;
       candidate[b] = owner && remaining[b] == 0 && loops.owners[b] == owner &&

@@ -8,6 +8,7 @@
 #include "abcd/analysis/exception_regions.h"
 #include "analysis/ssa_fixture.h"
 
+#include <algorithm>
 #include <iostream>
 
 using namespace abcd;
@@ -30,9 +31,9 @@ void Region(abc::MethodBody& body, unsigned start, unsigned size, unsigned handl
 auto InferRegions(const abc::MethodBody& body, abc::ProfileId profile,
                   CatchRegionLayout layout = CatchRegionLayout::kLexical) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 1, {}));
-  const auto built = BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame);
+  const auto built = BuildExceptionFlow(body, profile, frame.registers, {}, &frame);
   test::Check(std::holds_alternative<ExceptionFlow>(built));
-  return BuildExceptionRegions(body, std::get<ExceptionFlow>(built), {}, layout);
+  return BuildExceptionRegions(body, std::get<ExceptionFlow>(built), layout);
 }
 ExceptionRegions Regions(const abc::MethodBody& body) {
   const auto regions = InferRegions(body, abc::ProfileId::kDynamic1301);
@@ -287,7 +288,7 @@ std::uint64_t SharedExceptionalFollow(std::size_t copies, bool reverse_groups) {
     test::Check(region.parent && region.parent->region == TryId{outer});
     test::Check(!actual.scopes[actual.regions[outer].handler.end.value]);
   }
-  return actual.work_units;
+  return actual.scopes.size();
 }
 void ThreeExceptionalArrivals() {
   // Each handler can leave normally for the same effect, while another raise
@@ -452,7 +453,7 @@ std::uint64_t OutlinedHandlerCopies(abc::ProfileId profile, bool split, bool eff
       test::Check(failure && (failure->kind == CatchRegionError::kNormalEntry ||
                               failure->kind == CatchRegionError::kCrossingScopes));
     }
-    return layout->work_units;
+    return layout->scopes.size();
   }
   auto recorded = inferred;
   recorded.handlers[0].length = kCatchSize;
@@ -460,7 +461,7 @@ std::uint64_t OutlinedHandlerCopies(abc::ProfileId profile, bool split, bool eff
   const auto expected = InferRegions(recorded, profile);
   test::Check(std::holds_alternative<ExceptionRegions>(expected));
   Same(*layout, std::get<ExceptionRegions>(expected));
-  return layout->work_units;
+  return layout->scopes.size();
 }
 }  // namespace
 

@@ -101,11 +101,6 @@ void Diagnostic() {
   Check(f.internal_value->observer.value==1 && std::get<InstructionValue>(*f.internal_value->producer).instruction.value==0);
   InternalValueEvidence missing{InternalValueReason::kMissingFact,SsaValueId{0},{0},0,MethodEntry{},{}};
   Check(ParseInternalValue(nlohmann::json::parse(InternalValueJson(missing).dump())).has_value());
-  const auto limited=std::get<SemanticProofFailure>(VerifySemanticSource(body,method,3,0,{0,0}));
-  Check(limited.kind==SemanticProofError::kResourceLimit && !limited.internal_value);
-  const auto resource=FamilyRouteFailure(FamilyPrepareFailure{FamilyFileFailure{FunctionFileFailure{
-      FunctionInputFailure{limited}}}});
-  Check(resource.failure_class==RouteFailureClass::kMemoryLimit);
   const auto guarded=test::Body({0x3c,0,0xfe,0x09,0,0,W(abc::Opcode::kRETURN)});
   const auto guarded_method=std::get<SemanticMethod>(BuildSemanticMethod(guarded,abc::ProfileId::kDynamic1206,3));
   const auto rejected=std::get<SemanticProofFailure>(VerifySemanticSource(guarded,guarded_method,3,0));
@@ -183,8 +178,8 @@ void EntryAccumulatorCopies() {
   };
   const auto phased = [&](const abc::MethodBody& body, bool prove_modules = false) {
     const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, registers));
-    IdfQuota quota{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, registers, quota));
+
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, registers));
     const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
     std::vector<EntryValueFact> entries;
     for (std::uint32_t i = 0; i < ssa.Values().size(); ++i) {
@@ -196,8 +191,8 @@ void EntryAccumulatorCopies() {
     const auto modules = prove_modules ? std::get<ExceptionModules>(ProveExceptionModules(flow, ssa)) :
         ExceptionModules{};
     const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-        flow, ssa, entries, quota, {}, PendingExceptionValues::kLanguage, modules.loads));
-    return VerifyExceptionInputs(flow, ssa, environments, values, kDefaultSemanticWork,
+        flow, ssa, entries, PendingExceptionValues::kLanguage, modules.loads));
+    return VerifyExceptionInputs(flow, ssa, environments, values,
         nullptr, ExceptionInputDomain::kHoleTransport);
   };
   for (const auto split : {false, true}) {
@@ -284,7 +279,7 @@ void Cyclic(std::size_t n,unsigned variant) {
   const auto body=Loop(n,variant);
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(0,3,{}));
   const auto method=std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,3));
-  const auto prove=[&](SemanticBudget budget=SemanticBudget{}) {return VerifySemanticSource(body,method,3,0,budget);};
+  const auto prove=[&]() {return VerifySemanticSource(body,method,3,0);};
   const auto proof=std::get<SemanticProof>(prove());
   Check(!proof.locals.initializations.empty());
   const auto graph=std::get<ValueProgram>(ImportNormalValues(body,method,proof,frame));
@@ -296,15 +291,7 @@ void Cyclic(std::size_t n,unsigned variant) {
   auto bad=facts;
   for(auto& fact:bad.reads)if(auto* store=std::get_if<StoredInitialization>(&fact)){store->store=OpId{0};break;}
   Check(std::holds_alternative<CellInitializationError>(VerifyCellInitializations(graph,environments,cells,ClosureWrites::kUnknown,bad)));
-  std::size_t lo=0,hi=64*1024*1024;
-  while(lo<hi){const auto mid=lo+(hi-lo)/2;if(std::holds_alternative<SemanticProof>(prove({mid,kDefaultSemanticWork})))hi=mid;else lo=mid+1;}
-  Check(std::holds_alternative<SemanticProof>(prove({lo,kDefaultSemanticWork})));
-  Check(std::get<SemanticProofFailure>(prove({lo-1,kDefaultSemanticWork})).kind==SemanticProofError::kResourceLimit);
-  std::uint64_t low=0,high=kDefaultSemanticWork;
-  while(low<high){const auto mid=low+(high-low)/2;if(std::holds_alternative<SemanticProof>(prove({64*1024*1024,mid})))high=mid;else low=mid+1;}
-  Check(std::holds_alternative<SemanticProof>(prove({64*1024*1024,low})));
-  Check(std::get<SemanticProofFailure>(prove({64*1024*1024,low-1})).kind==SemanticProofError::kResourceLimit);
-  std::cout<<n<<' '<<variant<<" bytes="<<lo<<" work="<<low<<'\n';
+  Check(std::holds_alternative<SemanticProof>(prove()));
 }
 }
 int main(){
@@ -317,7 +304,7 @@ int main(){
   const auto captured_method=std::get<SemanticMethod>(BuildSemanticMethod(captured,abc::ProfileId::kDynamic1206,3));
   const auto capture_failure=std::get<SemanticProofFailure>(VerifySemanticSource(captured,captured_method,3,0));
   Check(capture_failure.internal_value && capture_failure.internal_value->reason==InternalValueReason::kCellPreservation);
-  Check(std::holds_alternative<SemanticProof>(VerifySemanticSource(captured,captured_method,3,0,{},
+  Check(std::holds_alternative<SemanticProof>(VerifySemanticSource(captured,captured_method,3,0,
       CapturedValues::kReject,{},ClosureWrites::kLanguage)));
   // A literal Hole reset is still an illegal store input, including after a
   // successful allocation/store/read dominance proof. Never bless all writes

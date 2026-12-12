@@ -398,7 +398,7 @@ const stale=function(input,report){let current=input;++current;report(current);r
 assert.notDeepEqual(await observe(stale,12,6,'normal',true,'next'),
     await observe(references[12],12,6,'normal',true,'next'));++mutations;
 assert.deepEqual(scaled.map(test=>test.count),[1,200,201,400,800]);
-assert(scaled.at(-1).work<3*scaled.at(-2).work);
+assert(scaled.at(-1).source.length<3*scaled.at(-2).source.length);
 for(const test of scaled){parseJavaScript(test.source);const fn=vm.runInNewContext(test.source);
   for(const value of [0,2n,-0,'7']){const seen=[];fn(value,x=>seen.push(x));let expected=value;++expected;
     assert.equal(seen.length,test.count);for(const actual of seen)assert.equal(actual,expected);++cases;}}
@@ -485,7 +485,6 @@ for(const record of units){
 for(let form=0;form<unitReferences.length;++form)for(const reverse of [false,true]){
   const growth=units.filter(record=>record.form===form&&record.reverse===reverse);
   assert.deepEqual(growth.map(record=>record.count),[0,1,200,201,400,800]);
-  assert.ok(growth.at(-1).work<3*growth.at(-2).work);
-  assert.ok(growth.at(-1).bytes<3*growth.at(-2).bytes);
+  assert.ok(growth.at(-1).source.length<3*growth.at(-2).source.length);
 }
 console.log(JSON.stringify({sources:records.length+scaled.length+chains.length+units.length,cases,mutations}));

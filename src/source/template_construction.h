@@ -35,9 +35,9 @@ struct TemplateConstructions {
 [[nodiscard]] bool IsTemplateObject(const analysis::ValueOp&);
 [[nodiscard]] TemplateConstructions BuildTemplateConstructions(
     const analysis::ValueProgram&, std::span<const analysis::ValueId> aliases,
-    SourceContract, TreeCheckBudget&);
+    SourceContract);
 [[nodiscard]] bool VerifyTemplateConstructions(
     const analysis::ValueProgram&, std::span<const analysis::ValueId>,
-    SourceContract, const TemplateConstructions&, TreeCheckBudget&);
+    SourceContract, const TemplateConstructions&);
 }  // namespace abcd::source
 #endif

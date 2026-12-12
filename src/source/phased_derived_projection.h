@@ -25,7 +25,7 @@ struct ReceiverCapture {
 class PhasedDerivedProjection {
  public:
   [[nodiscard]] static std::variant<PhasedDerivedProjection, DerivedProjectionError> Prove(
-      const FilePhasedFunction&, const FunctionContext&, analysis::SemanticBudget,
+      const FilePhasedFunction&, const FunctionContext&,
       const DerivedCaptureInput* = nullptr, const CellPlan* = nullptr,
       std::span<const FunctionBinding> children = {});
 
@@ -48,7 +48,6 @@ class PhasedDerivedProjection {
         (native_ ? native_->AllocatedBytes() : 0) +
         property_receivers_.capacity() * sizeof(analysis::UseId);
   }
-  std::uint64_t Work() const { return work_; }
 
  private:
   PhasedDerivedProjection(const FilePhasedFunction& owner, DerivedProjection projection,
@@ -59,8 +58,7 @@ class PhasedDerivedProjection {
         calls_(std::move(projection.calls)), guards_(std::move(projection.guards)),
         native_(std::move(projection.native)),
         captures_(std::move(captures)),
-        property_receivers_(std::move(property_receivers)),
-        work_(projection.work) {}
+        property_receivers_(std::move(property_receivers)) {}
   const FilePhasedFunction* owner_;
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_;
@@ -69,7 +67,6 @@ class PhasedDerivedProjection {
   std::optional<DerivedNativeProtocol> native_;
   std::vector<ReceiverCapture> captures_;
   std::vector<analysis::UseId> property_receivers_;
-  std::uint64_t work_;
 };
 }  // namespace abcd::source
 #endif

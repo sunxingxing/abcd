@@ -544,24 +544,14 @@ std::optional<StagedNamedInvocation> MatchStagedNamedInvocation(
 }
 
 StagedMatchResult MatchStagedNamedInvocations(
-    const abc::MethodBody& body, std::uint64_t frame_size,
-    std::size_t bytes, std::uint64_t work_limit) {
+    const abc::MethodBody& body, std::uint64_t frame_size) {
   using abc::OperandAccess;
   using abc::RegisterAccesses;
   constexpr std::size_t kTrackedRegisters = UINT8_MAX + std::size_t{1};
-  constexpr std::size_t kCandidateBytes =
-      sizeof(StagedNamedInvocation) + sizeof(std::uint8_t);
   enum class ReadsSinceWrite : std::uint8_t { kNone, kOne, kMany };
   StagedMatches result;
   auto& matches = result.calls;
-  std::uint64_t work = 0;
-  const auto charge = [&](std::uint64_t units = 1) {
-    if (units > work_limit - work) return false;
-    work += units;
-    return true;
-  };
   const auto done = [&]() -> StagedMatchResult {
-    result.work_units = work;
     return std::move(result);
   };
   const auto& instructions = body.instructions;
@@ -569,7 +559,6 @@ StagedMatchResult MatchStagedNamedInvocations(
     return done();
   std::size_t receiver_calls = 0;
   for (std::size_t i = 0; i < instructions.size(); ++i) {
-    if (!charge()) return StagedMatchError::kWorkLimit;
     const auto transfer =
         abc::GetControlTransfer(instructions[i].decoded.opcode);
     if (!transfer || instructions[i].branch_target ||
@@ -582,8 +571,6 @@ StagedMatchResult MatchStagedNamedInvocations(
         LiftReceiverCall(instructions[i].decoded, frame_size));
   }
   if (receiver_calls == 0) return done();
-  if (receiver_calls > bytes / kCandidateBytes)
-    return StagedMatchError::kResourceLimit;
   try {
     matches.reserve(receiver_calls);
     std::array<std::optional<std::size_t>, kTrackedRegisters> last_write{};
@@ -591,26 +578,20 @@ StagedMatchResult MatchStagedNamedInvocations(
     const auto visit = [&](const RegisterAccesses& accesses,
                            const auto& action) {
       for (std::size_t window = 0; window < accesses.count; ++window) {
-        if (!charge()) return false;
         const auto& access = accesses.windows[window];
         if (access.first.value >= kTrackedRegisters) continue;
         const auto end = std::min<std::uint64_t>(
             static_cast<std::uint64_t>(access.first.value) + access.count,
             kTrackedRegisters);
         for (std::uint32_t reg = access.first.value; reg < end; ++reg) {
-          if (!charge()) return false;
           action(reg, access.access);
         }
       }
-      return true;
     };
     for (std::size_t i = 0; i < instructions.size(); ++i) {
-      if (!charge()) return StagedMatchError::kWorkLimit;
       const auto called = LiftReceiverCall(instructions[i].decoded, frame_size);
       const auto* invoke = std::get_if<ReceiverCall>(&called);
       if (invoke && i > 0 && std::holds_alternative<Accumulator>(invoke->callee)) {
-        if (!charge(1 + invoke->Count()))
-          return StagedMatchError::kWorkLimit;
         const auto loaded =
             LiftScalarInstruction(instructions[i - 1].decoded, frame_size);
         const auto* load = std::get_if<ScalarAssignment>(&loaded);
@@ -656,7 +637,7 @@ StagedMatchResult MatchStagedNamedInvocations(
         matches.clear();
         return done();
       }
-      if (!visit(*known, [&](std::uint32_t reg, OperandAccess access) {
+      visit(*known, [&](std::uint32_t reg, OperandAccess access) {
         if (access != OperandAccess::kWrite)
           reads[reg] = reads[reg] == ReadsSinceWrite::kNone
                            ? ReadsSinceWrite::kOne
@@ -667,7 +648,7 @@ StagedMatchResult MatchStagedNamedInvocations(
                            ? ReadsSinceWrite::kMany
                            : ReadsSinceWrite::kNone;
         }
-      })) return StagedMatchError::kWorkLimit;
+      });
     }
     if (matches.empty()) return done();
     std::vector<std::uint8_t> live(matches.size(), 1);
@@ -675,7 +656,6 @@ StagedMatchResult MatchStagedNamedInvocations(
     std::array<std::optional<std::size_t>, kTrackedRegisters> next_write{};
     std::size_t candidate = matches.size();
     for (std::size_t i = instructions.size(); i-- > 0;) {
-      if (!charge()) return StagedMatchError::kWorkLimit;
       if (candidate != 0 && matches[candidate - 1].call == i) {
         const auto reg = matches[candidate - 1].callee.value;
         if (next_read[reg] &&
@@ -690,12 +670,11 @@ StagedMatchResult MatchStagedNamedInvocations(
         matches.clear();
         return done();
       }
-      if (!visit(*known, [&](std::uint32_t reg, OperandAccess access) {
+      visit(*known, [&](std::uint32_t reg, OperandAccess access) {
         if (access != OperandAccess::kWrite) next_read[reg] = i;
         if (access != OperandAccess::kRead) next_write[reg] = i;
-      })) return StagedMatchError::kWorkLimit;
+      });
     }
-    if (!charge(matches.size())) return StagedMatchError::kWorkLimit;
     std::size_t retained = 0;
     for (std::size_t i = 0; i < matches.size(); ++i)
       if (live[i]) matches[retained++] = matches[i];

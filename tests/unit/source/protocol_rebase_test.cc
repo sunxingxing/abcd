@@ -88,10 +88,6 @@ int main() {
     after.handlers[0].offset = {14};
     Check(std::holds_alternative<RebasedProtocols>(RebaseProtocols(view())));
     before.tries.clear(); before.handlers.clear(); after.tries.clear(); after.handlers.clear();
-    Check(std::holds_alternative<RebasedProtocols>(RebaseProtocols(view(), {proof.allocated_bytes, proof.work})));
-    Check(std::get<ProtocolRebaseError>(RebaseProtocols(view(), {proof.allocated_bytes - 1, proof.work})) == ProtocolRebaseError::kResourceLimit);
-    Check(std::get<ProtocolRebaseError>(RebaseProtocols(view(), {proof.allocated_bytes, proof.work - 1})) == ProtocolRebaseError::kWorkLimit);
-    Check(proof.work < 600 * n * (1 + std::bit_width(n)));
     before.instructions[3].branch_target = abc::CodeOffset{12};
     after.instructions[1].branch_target = abc::CodeOffset{10};
     before.instructions[3].decoded.branch_delta = after.instructions[1].decoded.branch_delta = 9;

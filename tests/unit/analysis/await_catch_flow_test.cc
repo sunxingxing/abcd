@@ -32,17 +32,17 @@ Fixture Make(std::span<const std::uint8_t> handler, unsigned padding = 0, unsign
   abc::TryRegion outer;outer.offset={3};outer.length=completion.value-3;outer.first_handler=1;outer.handler_count=1;
   abc::CatchHandler end;end.offset=completion;end.length=5;
   body.tries={user,outer};body.handlers={h,end};
-  const auto found=FindAwaitRegions(body,kProfile,kFrame,SemanticBudget{}.bytes);
+  const auto found=FindAwaitRegions(body,kProfile,kFrame);
   test::Check(std::holds_alternative<std::vector<AwaitRegion>>(found));
   return {std::move(body),std::get<std::vector<AwaitRegion>>(found),caught,completion};
 }
-AwaitCatchFlowProof Run(const Fixture& f, SemanticBudget budget={}) {
+AwaitCatchFlowProof Run(const Fixture& f) {
   auto selected=BuildExceptionDispatch(f.body,kProfile);
   if(auto* d=std::get_if<DispatchFailure>(&selected))std::cerr<<"dispatch "<<static_cast<unsigned>(d->kind)<<" @"<<d->offset.value<<'\n';
-  auto result=ProveAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,budget);
+  auto result=ProveAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion);
   if(auto* e=std::get_if<CatchFlowFailure>(&result)) {std::cerr<<"flow failure "<<static_cast<unsigned>(e->kind)<<'\n';test::Check(false);}
   auto proof=std::get<AwaitCatchFlowProof>(std::move(result));
-  test::Check(std::holds_alternative<CatchFlowCost>(VerifyAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,proof,budget)));
+  test::Check(std::holds_alternative<CatchFlowCost>(VerifyAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,proof)));
   return proof;
 }
 void Reject(const Fixture& f,const AwaitCatchFlowProof& proof) {
@@ -121,7 +121,7 @@ void Dense() {
         else if(operand.raw_bits==2)operand.raw_bits=2*r+2;
       }
   }
-  auto found=FindAwaitRegions(f.body,kProfile,kFrame,SemanticBudget{}.bytes);
+  auto found=FindAwaitRegions(f.body,kProfile,kFrame);
   test::Check(std::holds_alternative<std::vector<AwaitRegion>>(found));
   f.regions=std::get<std::vector<AwaitRegion>>(std::move(found));
   const auto result=ProveAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion);
@@ -134,21 +134,10 @@ void Scale() {
   for(unsigned n:{200U,201U,400U,800U}) {
     auto f=Make(handler,n);auto proof=Run(f);
     test::Check(proof.states.size()<=8*f.body.instructions.size()*4);
-    std::size_t lo=0,hi=SemanticBudget{}.bytes;
-    while(lo<hi){auto mid=lo+(hi-lo)/2;
-      if(std::holds_alternative<AwaitCatchFlowProof>(ProveAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,{mid})))hi=mid;else lo=mid+1;}
-    test::Check(lo>0);test::Check(std::holds_alternative<AwaitCatchFlowProof>(ProveAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,{lo})));
-    const auto limited=std::get<CatchFlowFailure>(ProveAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,{lo-1}));
-    test::Check(limited.kind==CatchFlowError::kResourceLimit);
-    std::size_t vlo=0,vhi=SemanticBudget{}.bytes;
-    while(vlo<vhi){auto mid=vlo+(vhi-vlo)/2;
-      if(std::holds_alternative<CatchFlowCost>(VerifyAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,proof,{mid})))vhi=mid;else vlo=mid+1;}
-    test::Check(vlo>0&&std::holds_alternative<CatchFlowCost>(VerifyAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,proof,{vlo})));
-    test::Check(std::get<CatchFlowFailure>(VerifyAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,proof,{vlo-1})).kind==CatchFlowError::kResourceLimit);
+    test::Check(std::holds_alternative<AwaitCatchFlowProof>(ProveAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion)));
+    test::Check(std::holds_alternative<CatchFlowCost>(VerifyAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,proof)));
     auto many=Make(handler,0,n);const auto shared=Run(many);test::Check(shared.queries.size()==2*n);
-    auto work=SemanticBudget{};work.work=1;
-    test::Check(std::get<CatchFlowFailure>(ProveAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,work)).kind==CatchFlowError::kWorkLimit);
-    std::cout<<"catch flow n="<<n<<" states="<<proof.states.size()<<" work="<<proof.work<<" exact bytes="<<lo<<" verify bytes="<<vlo<<" shared-query work="<<shared.work<<'\n';
+
   }
 }
 }

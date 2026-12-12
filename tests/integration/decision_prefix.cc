@@ -111,7 +111,7 @@ std::uint64_t Run(abc::ProfileId profile, unsigned count, bool print, bool arm =
     const auto* error = std::get_if<FunctionTreeFailure>(&built);
     test::Check(error && (*error == FunctionTreeError::kExpression || *error == FunctionTreeError::kControl ||
         *error == FunctionTreeError::kOwnership));
-    return evaluation.work;
+    return evaluation.operations.size();
   }
   test::Check(std::holds_alternative<ConstructedFunction>(built));
   const auto& tree = std::get<ConstructedFunction>(built).tree;
@@ -140,7 +140,7 @@ std::uint64_t Run(abc::ProfileId profile, unsigned count, bool print, bool arm =
   std::ostringstream output;
   test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
   if (print) std::cout << output.str();
-  return evaluation.work;
+  return evaluation.operations.size();
 }
 }
 int main(int argc, char** argv) {

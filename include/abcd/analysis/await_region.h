@@ -76,7 +76,7 @@ struct AwaitBranchLayout {
 };
 [[nodiscard]] AwaitBranchLayout FindAwaitBranchLayout(
     const abc::MethodBody& body, abc::ProfileId profile,
-    std::uint64_t frame_size, std::size_t bytes);
+    std::uint64_t frame_size);
 
 // Requires DecodeMethodBody output. Establishes local await/resume pairing,
 // rejection rethrow and single entry, not ownership of the private async
@@ -85,14 +85,12 @@ struct AwaitBranchLayout {
 // O(I + (B + T + H) log(A + 1)), O(A) storage within bytes.
 [[nodiscard]] AwaitRegions FindAwaitRegions(const abc::MethodBody& body,
                                             abc::ProfileId profile,
-                                            std::uint64_t frame_size,
-                                            std::size_t bytes);
+                                            std::uint64_t frame_size);
 // Generators can separately prove one terminal settlement and exclude
 // instructions inside verified native delegation before finding source awaits.
 [[nodiscard]] AwaitRegions FindAwaitRegions(const abc::MethodBody& body,
                                             abc::ProfileId profile,
                                             std::uint64_t frame_size,
-                                            std::size_t bytes,
                                             std::optional<abc::CodeOffset> terminal_settlement,
                                             std::span<const std::uint8_t> delegated = {});
 }  // namespace abcd::analysis

@@ -16,6 +16,6 @@ using ObservedParameters = std::vector<std::optional<std::uint32_t>>;
 // Copy/phi agreement establishes entry identity, not source storage ownership.
 [[nodiscard]] std::variant<ObservedParameters, ParameterNameError> ObserveParameters(
     const abc::FrameLayout&, const abc::MethodBody&, abc::ProfileId,
-    std::span<const ParameterObservation>, std::size_t bytes);
+    std::span<const ParameterObservation>);
 }
 #endif

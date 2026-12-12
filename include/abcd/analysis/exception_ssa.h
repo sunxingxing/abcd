@@ -16,8 +16,7 @@ class ExceptionSsa {
   // Catch definitions are not yet a Language-value or environment-state proof.
   [[nodiscard]] static std::variant<ExceptionSsa, RegisterUseFailure, IdfError,
                                     DominatorError, SsaError>
-  Build(const ExceptionFlow& flow, std::uint64_t frame_size,
-        IdfQuota& quota, IdfBudget budget = {});
+  Build(const ExceptionFlow& flow, std::uint64_t frame_size);
   [[nodiscard]] std::span<const SsaRead> Reads(ExceptionNodeId node) const {
     return registers_.Reads(InstructionId{node.value});
   }
@@ -32,7 +31,6 @@ class ExceptionSsa {
   [[nodiscard]] std::span<const PhiInput> Inputs(SsaValueId phi) const {
     return registers_.Inputs(phi);
   }
-  [[nodiscard]] const SsaWork& Work() const { return registers_.work; }
   // For a local named guard, every use of a register carrying the
   // accumulator snapshot must be another transfer or follow guard success.
   [[nodiscard]] bool HiddenGuardCopies(InstructionId load, InstructionId guard) const;
@@ -44,9 +42,9 @@ class ExceptionSsa {
   using PhaseRegisters = std::optional<RegisterEffect> (*)(const SemanticInstruction&, ExceptionPhase);
   // State owners share the original phased topology and edge ordinals.
   static std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
-  BuildRegisters(const ExceptionFlow&, std::uint64_t slots, PhaseRegisters, IdfQuota&, IdfBudget,
+  BuildRegisters(const ExceptionFlow&, std::uint64_t slots, PhaseRegisters,
                  DominatorTree* = nullptr);
-  void IndexGuardCopies(const ExceptionFlow&, const DominatorTree&, IdfQuota&, IdfBudget);
+  void IndexGuardCopies(const ExceptionFlow&, const DominatorTree&);
   explicit ExceptionSsa(RegisterSsa registers) : registers_(std::move(registers)) {}
   RegisterSsa registers_;
   std::vector<std::pair<InstructionId, InstructionId>> hidden_;

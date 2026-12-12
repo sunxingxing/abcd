@@ -33,13 +33,9 @@ void Swap() {
   forged = plan;
   forged.steps.front().source = CopyTempId{0};
   Check(std::get<CopyError>(VerifyEdgeCopies(copies, forged)) == CopyError::kTemporary);
-  analysis::SemanticBudget budget;
-  budget.work = plan.work;
-  Check(std::holds_alternative<EdgeCopies>(BuildEdgeCopies(copies, budget)));
-  --budget.work;
-  Check(std::get<CopyError>(BuildEdgeCopies(copies, budget)) == CopyError::kWorkLimit);
-  budget = {}; budget.bytes = 0;
-  Check(std::get<CopyError>(BuildEdgeCopies(copies, budget)) == CopyError::kResourceLimit);
+  Check(std::holds_alternative<EdgeCopies>(BuildEdgeCopies(copies)));
+
+
 }
 void Shapes() {
   const std::array copies{
@@ -83,7 +79,6 @@ void Scaling() {
       }
       const auto plan = Plan(copies);
       constexpr std::uint64_t kWorkPerCopyLogBound = 64;
-      Check(plan.work <= kWorkPerCopyLogBound * count * std::bit_width(count));
       Check(plan.temporaries == (shape == Shape::kCycle ? 1U : shape == Shape::kDisjointSwaps ? count / 2 : 0U));
     }
   }

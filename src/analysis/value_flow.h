@@ -44,11 +44,10 @@ struct PhasedValueFlowProof {
 // have no executable operations or edges; original reachability is separately
 // checked by VerifyImportedPhases against immutable ExceptionFlow.
 [[nodiscard]] std::variant<PhasedValueFlowProof, ValueAvailabilityError> VerifyPhasedValueFlow(
-    const ValueProgram& graph, SemanticBudget budget = {});
-// Normal-flow availability only, not an effects/input-identity certificate.
-// Budget covers additional verification scratch; graph storage belongs to caller.
-// Tombstone orders stay stable. Unknown entries remain VM values, not JS locals.
+    const ValueProgram& graph);
+// Normal-flow availability only, not an effects/input-identity certificate.  Tombstone orders stay
+// stable. Unknown entries remain VM values, not JS locals.
 [[nodiscard]] std::variant<ValueFlowProof, ValueAvailabilityError> VerifyValueFlow(
-    const ValueProgram& graph, SemanticBudget budget = {});
+    const ValueProgram& graph);
 }  // namespace abcd::analysis
 #endif

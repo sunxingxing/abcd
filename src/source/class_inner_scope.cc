@@ -19,28 +19,22 @@ namespace abcd::source {
 std::variant<std::shared_ptr<const ClassInnerScopeProof>,
              ClassSelfInitializationFailure>
 ClassInnerScopeProof::Build(const ClassSelfInitializationInput& input,
-                            const ClassSelfInitialization& raw,
-                            analysis::SemanticBudget budget) {
+                            const ClassSelfInitialization& raw) {
   using Error = ClassSelfInitializationError;
   ClassSelfInitializationFailure failure{Error::kCorrespondence};
   failure.creator = raw.creator;
   failure.initializer = raw.initializer;
   try {
-    auto built = ClassSelfScopeProof::Build(input, raw, budget);
+    auto built = ClassSelfScopeProof::Build(input, raw);
     if (const auto* error = std::get_if<ClassSelfInitializationFailure>(&built))
       return *error;
     auto proof = std::get<ClassSelfScopeProof>(std::move(built));
-    TreeCheckBudget q(budget);
-    q.Admit(proof.Cost().bytes, 1);
-    q.Step(proof.Cost().work);
     const auto checked =
-        VerifyClassSelfScope(input, raw, proof.Evidence(), q.Remaining());
+        VerifyClassSelfScope(input, raw, proof.Evidence());
     if (const auto* error =
             std::get_if<ClassSelfInitializationFailure>(&checked))
       return *error;
     const auto cost = std::get<ClassSelfInitializationCost>(checked);
-    q.Admit(cost.bytes, 1);
-    q.Step(cost.work);
     ClassInnerScopeProof result(std::move(proof));
     result.identity_ = raw.identity;
     result.creator_ = raw.creator;
@@ -52,10 +46,9 @@ ClassInnerScopeProof::Build(const ClassSelfInitializationInput& input,
     const auto& graph =
         input.families.front().family.members.front().function.Graph();
     result.site_count_ = graph.input.sites.size();
-    q.Array(result.reads_, result.Scope().references.size());
+    result.reads_.resize(result.Scope().references.size());
     std::size_t n = 0;
     for (const auto& ref : result.Scope().references) {
-      q.Step();
       if (ref.owner.family || ref.owner.member) continue;
       RequireTree(ref.read.value < graph.ops.size() &&
                       ref.guard.value < graph.ops.size(),
@@ -65,9 +58,7 @@ ClassInnerScopeProof::Build(const ClassSelfInitializationInput& input,
           analysis::InputSiteId{graph.origins[graph.ops[ref.guard.value].origin.value].site.value}};
     }
     result.reads_.resize(n);
-    auto sealed = std::allocate_shared<ClassInnerScopeProof>(
-        RecoveryAllocator<ClassInnerScopeProof>{q}, std::move(result));
-    sealed->cost_ = {q.Bytes(), q.Work()};
+    auto sealed = std::make_shared<ClassInnerScopeProof>(std::move(result));
     return std::shared_ptr<const ClassInnerScopeProof>(std::move(sealed));
   } catch (TreeStructureError e) {
     failure.kind = e == TreeStructureError::kWorkLimit ? Error::kWorkLimit
@@ -107,18 +98,16 @@ bool ClassInnerScopeProof::Inherits(const FunctionTree& parent, const TreeSymbol
          source.kind == BindingKind::kClassInner && source.scope == parent.class_inner->scope &&
          source.name == parent.class_inner->name;
 }
-bool ClassInnerScopeProof::NeedsSelfBinding(TreeCheckBudget& q) const {
+bool ClassInnerScopeProof::NeedsSelfBinding() const {
   if (Sendable()) return !reads_.empty();
   const auto owner = std::pair{owner_.family, owner_.member};
   const auto& requirements = Scope().requirements;
   auto required = std::lower_bound(requirements.begin(), requirements.end(), owner,
       [&](const auto& r, auto key) {
-        q.Step();
         return std::pair{r.owner.family, r.owner.member} < key;
       });
   while (required != requirements.end() &&
          std::pair{required->owner.family, required->owner.member} == owner) {
-    q.Step();
     if (required->kind == ClassSelfRequirementKind::kClassInner) return true;
     ++required;
   }
@@ -127,8 +116,7 @@ bool ClassInnerScopeProof::NeedsSelfBinding(TreeCheckBudget& q) const {
 std::variant<std::shared_ptr<const ClassInnerScopeProof>, TreeStructureError>
 ClassInnerScopeProof::Select(std::shared_ptr<const ClassInnerScopeProof> root,
     std::uint32_t family, std::uint32_t member,
-    const analysis::ValueProgram& graph, TreeCheckBudget& q,
-    const EvaluationPlan* evaluation, const DefaultBody* defaults) {
+    const analysis::ValueProgram& graph, const EvaluationPlan* evaluation, const DefaultBody* defaults) {
   const auto need = [](bool ok) { RequireTree(ok, TreeStructureError::kBinding); };
   try {
     need(root && !root->Sendable());
@@ -139,7 +127,7 @@ ClassInnerScopeProof::Select(std::shared_ptr<const ClassInnerScopeProof> root,
     const auto& scope = root->Scope();
     const auto key = std::pair{family, member};
     const auto at = std::lower_bound(scope.owners.begin(), scope.owners.end(), key,
-        [&](const auto& owner, auto k) { q.Step(); return std::pair{owner.family, owner.member} < k; });
+        [&](const auto& owner, auto k) { return std::pair{owner.family, owner.member} < k; });
     need(at != scope.owners.end() && std::pair{at->family, at->member} == key &&
          at->revision == graph.revision && at->control_revision == graph.cfg_revision);
     ClassInnerScopeProof view(root);
@@ -150,20 +138,18 @@ ClassInnerScopeProof::Select(std::shared_ptr<const ClassInnerScopeProof> root,
     view.owner_ = *at;
     view.site_count_ = graph.input.sites.size();
     auto first = std::lower_bound(scope.references.begin(), scope.references.end(), key,
-        [&](const auto& ref, auto k) { q.Step(); return std::pair{ref.owner.family, ref.owner.member} < k; });
+        [&](const auto& ref, auto k) { return std::pair{ref.owner.family, ref.owner.member} < k; });
     auto last = first;
-    while (last != scope.references.end() && std::pair{last->owner.family, last->owner.member} == key) { q.Step(); ++last; }
-    q.Array(view.reads_, static_cast<std::size_t>(last - first));
+    while (last != scope.references.end() && std::pair{last->owner.family, last->owner.member} == key) { ++last; }
+    view.reads_.resize(static_cast<std::size_t>(last - first));
     std::vector<const analysis::ValueExceptionalExit*> exits;
-    q.Array(exits, graph.ops.size());
+    exits.resize(graph.ops.size());
     for (const auto& exit : graph.exceptional_exits) {
-      q.Step();
       need(exit.op.value < exits.size() && !exits[exit.op.value]);
       exits[exit.op.value] = &exit;
     }
     std::size_t n = 0;
     for (auto ref = first; ref != last; ++ref) {
-      q.Step();
       need(ref->owner == *at && ref->read.value < graph.ops.size() && ref->guard.value < graph.ops.size());
       const auto& read = graph.ops[ref->read.value];
       const auto& guard = graph.ops[ref->guard.value];
@@ -202,10 +188,9 @@ ClassInnerScopeProof::Select(std::shared_ptr<const ClassInnerScopeProof> root,
       need(input && input->graph && defaults->Graph().revision == graph.revision &&
            defaults->Graph().cfg_revision == graph.cfg_revision);
       const auto& original = *input->graph;
-      q.Array(view.signature_reads_, defaults->SignatureCaptures().size());
+      view.signature_reads_.resize(defaults->SignatureCaptures().size());
       std::size_t count = 0;
       for (const auto& capture : defaults->SignatureCaptures()) {
-        q.Step(std::bit_width(scope.requirements.size()) + 1);
         if (!view.SelfStorage(capture.storage)) continue;
         const auto site = capture.site.value;
         need(site < graph.input.sites.size() && !graph.input.sites[site] &&
@@ -220,8 +205,7 @@ ClassInnerScopeProof::Select(std::shared_ptr<const ClassInnerScopeProof> root,
       }
       view.signature_reads_.resize(count);
     }
-    auto sealed = std::allocate_shared<ClassInnerScopeProof>(
-        RecoveryAllocator<ClassInnerScopeProof>{q}, std::move(view));
+    auto sealed = std::make_shared<ClassInnerScopeProof>(std::move(view));
     return std::shared_ptr<const ClassInnerScopeProof>(std::move(sealed));
   } catch (TreeStructureError error) { return error;
   } catch (const std::bad_alloc&) { return TreeStructureError::kResourceLimit;
@@ -229,7 +213,7 @@ ClassInnerScopeProof::Select(std::shared_ptr<const ClassInnerScopeProof> root,
 }
 std::variant<std::shared_ptr<const ClassInnerScopeProof>, TreeStructureError>
 ClassInnerScopeProof::SelectSendable(SendableClassBinding binding, const FamilyFunction& function,
-    analysis::CapturedDepth entry, TreeCheckBudget& q) {
+    analysis::CapturedDepth entry) {
   using namespace analysis;
   const auto need = [](bool ok) { RequireTree(ok, TreeStructureError::kBinding); };
   try {
@@ -238,7 +222,6 @@ ClassInnerScopeProof::SelectSendable(SendableClassBinding binding, const FamilyF
     const auto read = [](const ValueOp& op) {
       return op.life == ValueLife::kLive && std::holds_alternative<SendableClassLoad>(op.operation);
     };
-    q.Step(graph.ops.size());
     const auto count = std::ranges::count_if(graph.ops, read);
     if (!count) return std::shared_ptr<const ClassInnerScopeProof>{};
     const auto& env = phased ? phased->Phases().TreeInput(function.Body()).input.environments :
@@ -250,10 +233,9 @@ ClassInnerScopeProof::SelectSendable(SendableClassBinding binding, const FamilyF
     view.creator_ = binding.creator;
     view.owner_ = {0, 0, function.Method(), graph.revision, graph.cfg_revision};
     view.site_count_ = graph.input.sites.size();
-    q.Array(view.reads_, static_cast<std::size_t>(count));
+    view.reads_.resize(static_cast<std::size_t>(count));
     std::size_t next = 0;
     for (const auto& op : graph.ops) {
-      q.Step();
       if (!read(op)) continue;
       need(op.origin.value < graph.origins.size());
       const auto site = graph.origins[op.origin.value].site;
@@ -267,15 +249,12 @@ ClassInnerScopeProof::SelectSendable(SendableClassBinding binding, const FamilyF
       need(at < env.before.size());
       const auto& head = env.before[at];
       need(head.has_value());
-      q.Step(std::numeric_limits<std::uint32_t>::digits);
       const auto selected = env.environments.Ancestor(*head, std::get<SendableClassLoad>(op.operation).depth);
       const auto* ancestor = std::get_if<EnvironmentRef>(&selected);
       need(ancestor && *ancestor == EnvironmentRef{entry});
       view.reads_[next++].read = site;
     }
-    auto sealed = std::allocate_shared<ClassInnerScopeProof>(
-        RecoveryAllocator<ClassInnerScopeProof>{q}, std::move(view));
-    sealed->cost_ = {q.Bytes(), q.Work()};
+    auto sealed = std::make_shared<ClassInnerScopeProof>(std::move(view));
     return std::shared_ptr<const ClassInnerScopeProof>(std::move(sealed));
   } catch (TreeStructureError error) { return error; }
   catch (const std::bad_alloc&) { return TreeStructureError::kResourceLimit; }
@@ -283,20 +262,15 @@ ClassInnerScopeProof::SelectSendable(SendableClassBinding binding, const FamilyF
 }
 namespace {
 template<class T>
-void ReserveClassBindingEntry(std::vector<T>& values, TreeCheckBudget& q) {
+void ReserveClassBindingEntry(std::vector<T>& values) {
   const auto size = values.size() + 1;
-  q.Admit(size, sizeof(T));
   values.reserve(size);
-  q.Admit(values.capacity() - size, sizeof(T));
 }
-void InstallClassScope(FunctionTree& tree, ClassNameBinding binding, std::u16string_view name,
-    TreeCheckBudget& q) {
-  ReserveClassBindingEntry(tree.names, q);
-  q.Admit(name.size() + 1, sizeof(char16_t));
+void InstallClassScope(FunctionTree& tree, ClassNameBinding binding, std::u16string_view name) {
+  ReserveClassBindingEntry(tree.names);
   const auto name_id = NameId{static_cast<std::uint32_t>(tree.names.size())};
   tree.names.emplace_back(name);
-  q.Admit(tree.names.back().capacity() - name.size(), sizeof(char16_t));
-  ReserveClassBindingEntry(tree.scopes, q);
+  ReserveClassBindingEntry(tree.scopes);
   const auto scope = ScopeId{static_cast<std::uint32_t>(tree.scopes.size())};
   const auto enclosed = tree.self ? tree.symbols[tree.self->value].scope : tree.parameter_scope;
   tree.scopes.push_back({ScopeKind::kClassInner, tree.scopes[enclosed.value].parent});
@@ -304,19 +278,17 @@ void InstallClassScope(FunctionTree& tree, ClassNameBinding binding, std::u16str
   tree.class_inner = FunctionTree::ClassScope{binding, scope, name_id};
 }
 }  // namespace
-void ClassInnerScopeProof::DeclareSendable(FunctionTree& tree, std::u16string_view name,
-    TreeCheckBudget& q) const {
-  q.Step(name.size());
+void ClassInnerScopeProof::DeclareSendable(FunctionTree& tree, std::u16string_view name) const {
   RequireTree(Sendable() && !tree.class_inner && !tree.class_scope &&
       IsSourceIdentifier(name), TreeStructureError::kBinding);
-  InstallClassScope(tree, Binding(), name, q);
-  ReserveClassBindingEntry(tree.symbols, q);
+  InstallClassScope(tree, Binding(), name);
+  ReserveClassBindingEntry(tree.symbols);
   tree.symbols.push_back({tree.class_inner->scope, tree.class_inner->name, BindingKind::kClassInner,
                           DeclarationKind::kConst, NameEvidence::kMetadata, {}});
 }
 void ClassInnerScopeProof::Project(FunctionTree& tree,
     const analysis::ValueProgram& graph, const CellPlan* cells,
-    const TreeFlow& flow, std::u16string_view name, TreeCheckBudget& q) const {
+    const TreeFlow& flow, std::u16string_view name) const {
   const auto need = [](bool ok) { RequireTree(ok, TreeStructureError::kBinding); };
   need(!Sendable() && tree.method == owner_.method && tree.identity == identity_ &&
        graph.revision == owner_.revision && graph.cfg_revision == owner_.control_revision &&
@@ -326,34 +298,30 @@ void ClassInnerScopeProof::Project(FunctionTree& tree,
   std::optional<SymbolId> binding;
   if (cells) {
     for (std::uint32_t c = 0; c < cells->cells.size(); ++c) {
-      q.Step();
       const auto& cell = cells->cells[c];
       const auto* address = std::get_if<IncomingCell>(&cell.storage);
       if (!address) continue;
-      q.Step(std::bit_width(Scope().requirements.size()) + 1);
       if (!SelfStorage(*address)) continue;
       need(!binding && c < flow.cells.size() && flow.cells[c]);
       binding = *flow.cells[c];
       for (std::uint32_t a = 0; a < cell.count; ++a) {
-        q.Step();
         need(cells->accesses[cell.first + a].kind == CellAccessKind::kLoad);
       }
     }
   }
   // A family member can use the enclosure without capturing its class name.
-  need(NeedsSelfBinding(q) == binding.has_value());
+  need(NeedsSelfBinding() == binding.has_value());
   if (!binding) return;
   need(binding->value < tree.symbols.size() &&
        tree.symbols[binding->value].kind == BindingKind::kCapture);
-  InstallClassScope(tree, Binding(), name, q);
+  InstallClassScope(tree, Binding(), name);
   auto& symbol = tree.symbols[binding->value];
   symbol.kind = BindingKind::kClassInner;
   symbol.scope = tree.class_inner->scope;
   symbol.name = tree.class_inner->name;
   symbol.declaration = DeclarationKind::kConst;
 }
-void ClassInnerScopeProof::Verify(const FunctionTree& tree,
-                                  TreeCheckBudget& q) const {
+void ClassInnerScopeProof::Verify(const FunctionTree& tree) const {
   const auto need = [](bool ok) {
     RequireTree(ok, TreeStructureError::kBinding);
   };
@@ -364,7 +332,6 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
        tree.class_inner->binding == Binding());
   std::size_t bindings = 0;
   for (const auto& symbol : tree.symbols) {
-    q.Step();
     if (symbol.kind == BindingKind::kClassInner) {
       ++bindings;
       need(symbol.scope == tree.class_inner->scope &&
@@ -374,23 +341,22 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
   }
   // The initializer can carry the seal for its family without consuming the
   // class cell itself. Only a certified storage requirement has a symbol.
-  need(bindings == static_cast<std::size_t>(NeedsSelfBinding(q)));
+  need(bindings == static_cast<std::size_t>(NeedsSelfBinding()));
   struct Origin {
     std::optional<std::size_t> read;
     bool load = false, guard = false, mixed = false;
   };
   std::vector<Origin> sites, origins;
-  q.Array(sites, site_count_);
-  q.Array(origins, tree.origins.size());
+  sites.resize(site_count_);
+  origins.resize(tree.origins.size());
   std::vector<std::uint32_t> seen;
   RequireTree(signature_reads_.size() <= std::numeric_limits<std::size_t>::max() - reads_.size(),
               TreeStructureError::kResourceLimit);
-  q.Array(seen, reads_.size() + signature_reads_.size());
+  seen.resize(reads_.size() + signature_reads_.size());
   bool has_elided = false;
   for (std::size_t r = 0; r < reads_.size(); ++r) {
     has_elided |= reads_[r].elided.has_value();
     const auto add = [&](analysis::InputSiteId site, bool guard) {
-      q.Step();
       need(site.value < sites.size() &&
            (!sites[site.value].read || sites[site.value].read == r));
       sites[site.value].read = r;
@@ -401,12 +367,11 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
     if (reads_[r].guard) add(*reads_[r].guard, true);
   }
   for (std::size_t i = 0; i < signature_reads_.size(); ++i) {
-    q.Step(); const auto site = signature_reads_[i].site.value;
+    const auto site = signature_reads_[i].site.value;
     need(site < sites.size() && !sites[site].read);
     sites[site] = {reads_.size() + i, true, false, false};
   }
   for (std::size_t i = 0; i < tree.origins.size(); ++i) {
-    q.Step();
     const auto& origin = tree.origins[i];
     if (const auto* s = std::get_if<OriginalSite>(&origin)) {
       if (s->site.value < sites.size()) origins[i] = sites[s->site.value];
@@ -415,7 +380,6 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
            c->part_count <= tree.origin_parts.size() - c->first_part);
       for (std::size_t p = c->first_part; p < c->first_part + c->part_count;
            ++p) {
-        q.Step();
         const auto part = tree.origin_parts[p];
         need(part.value < i);
         const auto& x = origins[part.value];
@@ -432,7 +396,6 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
     }
   }
   for (std::uint32_t i = 0; i < tree.expressions.size(); ++i) {
-    q.Step();
     const auto& expression = tree.expressions[i];
     if (const auto* value = std::get_if<SymbolExpr>(&expression.expression)) {
       need(value->symbol.value < tree.symbols.size());
@@ -466,9 +429,8 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
   }
   std::vector<std::optional<analysis::OpId>> anchored;
   if (has_elided) {
-    q.Array(anchored, site_count_);
+    anchored.resize(site_count_);
     for (const auto& placement : tree.operations) {
-      q.Step();
       const auto* id = std::get_if<AnchorId>(&placement.node);
       if (!id) continue;
       need(id->value < tree.anchors.size());
@@ -484,7 +446,6 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
     }
   }
   for (std::size_t i = 0; i < reads_.size(); ++i) {
-    q.Step();
     const auto& ref = reads_[i];
     if (ref.elided)
       need(ref.guard && seen[i] == 0 && anchored[ref.read.value] == ref.elided->first &&
@@ -492,13 +453,13 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
     else need(seen[i] == 1);
   }
   for (const auto count : std::span(seen).subspan(reads_.size())) {
-    q.Step(); need(count == static_cast<std::uint32_t>(bool(tree.parameter_expressions)));
+    need(count == static_cast<std::uint32_t>(bool(tree.parameter_expressions)));
   }
 }
-void VerifyClassInnerScope(const FunctionTree& tree, TreeCheckBudget& q) {
+void VerifyClassInnerScope(const FunctionTree& tree) {
   if (tree.class_inner) {
     RequireTree(bool(tree.class_scope), TreeStructureError::kBinding);
-    tree.class_scope->Verify(tree, q);
+    tree.class_scope->Verify(tree);
   } else
     RequireTree(!tree.class_scope, TreeStructureError::kBinding);
 }

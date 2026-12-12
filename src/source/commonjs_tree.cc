@@ -42,7 +42,6 @@ bool ObservesLoaderFrame(const analysis::ValueProgram& graph) {
   // the VM entry. Its receiver and function object may differ. Check live
   // explicit uses and implicit frame reads, independent of register layout.
   for (const auto& use : graph.uses) {
-    MethodTiming::Checkpoint();
     if (use.life != analysis::ValueLife::kLive) continue;
     const auto* value = std::get_if<analysis::ValueId>(&use.operand);
     if (!value) continue;
@@ -53,7 +52,6 @@ bool ObservesLoaderFrame(const analysis::ValueProgram& graph) {
       return true;
   }
   return std::any_of(graph.ops.begin(), graph.ops.end(), [](const auto& op) {
-    MethodTiming::Checkpoint();
     return op.life == analysis::ValueLife::kLive &&
            (std::holds_alternative<analysis::ValueFrameThis>(op.operation) ||
             std::holds_alternative<analysis::ValueThisProperty>(op.operation) ||
@@ -79,8 +77,7 @@ RecordSourceResult BuildCommonJsTree(
   };
   try {
     if (!functions) return fail(Error::kFunction);
-    const auto call = abc::ReadCallType(file, header, index, method.annotations,
-                                       {});
+    const auto call = abc::ReadCallType(file, header, index, method.annotations);
     if (const auto* error = std::get_if<abc::MetadataError>(&call)) {
       auto failure = fail(*error == abc::MetadataError::kResourceLimit
                               ? Error::kResourceLimit : Error::kRead);
@@ -97,7 +94,7 @@ RecordSourceResult BuildCommonJsTree(
     auto globals = RecordHostScope(host);
     globals.enclosing_bindings = kHostBindings;
     auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions,
-        entry, identity, {}, &context, &root, owner,
+        entry, identity, &context, &root, owner,
         FamilyClassMode::kRetainDescendants, nullptr, {}, nullptr, classes, nullptr,
         ClassRootBinding::kBind, FamilySourceDestination::kUnspecified, SelectIteratorSurface(&globals));
     if (const auto* error = std::get_if<FamilyFileFailure>(&read))
@@ -110,12 +107,12 @@ RecordSourceResult BuildCommonJsTree(
       timing.Finish();
     }
     auto built = BuildFileFamilyTrees(file, header, index, std::move(family),
-        root, {}, &context, owner, &lookup,
+        root, &context, owner, &lookup,
         RecoveryMode::kCompleteOnly, nullptr, &globals);
     if (const auto* error = std::get_if<FamilyTreeFailure>(&built))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     auto& tree = std::get<ConstructedFamily>(built);
-    auto destination = VerifyFamilyDestination(tree, &globals, {});
+    auto destination = VerifyFamilyDestination(tree, &globals);
     if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     // This publication consumes source text. Variable recovery still needs
@@ -127,7 +124,7 @@ RecordSourceResult BuildCommonJsTree(
     }
     std::ostringstream output;
     output << kPrefix;
-    auto result = PrintFamilyDraft(tree, output, {}, {}, &globals, FamilyPositionRetention::kWhilePrinting);
+    auto result = PrintFamilyDraft(tree, output, &globals, FamilyPositionRetention::kWhilePrinting);
     if (const auto* error = std::get_if<TreePrintFailure>(&result)) throw *error;
     const auto& printed = std::get<PrintedFamilyDraft>(result);
     PrintedSource source;

@@ -69,12 +69,11 @@ struct IteratorScanFailure {
 // O((V+U+E) log(V+U+1)); shared SCC identity analysis, no per-loop graph walks.
 [[nodiscard]] std::variant<IteratorProtocolScan, IteratorScanFailure> ScanIteratorProtocols(
     const analysis::ValueProgram&, const analysis::PhasedControlInput&,
-    const ExceptionPlan&, const IteratorKeys&, analysis::SemanticBudget = {});
+    const ExceptionPlan&, const IteratorKeys&);
 // Independent field/occurrence checks against original phase/SSA/dispatch.
 // This verifies candidate facts only, and cannot mint a region-ownership token.
 [[nodiscard]] std::variant<std::uint64_t, IteratorScanFailure> VerifyIteratorCandidates(
     const analysis::ValueProgram&, const analysis::PhasedControlInput&,
-    const ExceptionPlan&, const IteratorKeys&, const IteratorProtocolScan&,
-    analysis::SemanticBudget = {});
+    const ExceptionPlan&, const IteratorKeys&, const IteratorProtocolScan&);
 }  // namespace abcd::source
 #endif

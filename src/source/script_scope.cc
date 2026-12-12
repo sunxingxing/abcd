@@ -35,24 +35,11 @@ bool ScriptDeclaration::operator==(const ScriptDeclaration& other) const {
 
 namespace {
 using E = ScriptScopeError;
-struct Ledger {
-  analysis::SemanticBudget left;
-  std::uint64_t work = 0;
-  void Step() {
-    if (!left.work--) throw E::kWorkLimit;
-    ++work;
-  }
-  void Admit(std::size_t n, std::size_t size) {
-    if (n > left.bytes / size) throw E::kResourceLimit;
-    left.bytes -= n * size;
-  }
-};
 // Entry hoisting is a private instantiation prefix. Function values may only
 // be consumed by their one global commit. No observable expression is moved.
 ScriptScope Derive(const analysis::ValueProgram& graph,
                    const TreeConstants& constants, abc::EntityOffset record,
-                   abc::EntityOffset entry, SourceContract contract,
-                   Ledger& budget) {
+                   abc::EntityOffset entry, SourceContract contract) {
   if (!GlobalScripts(contract)) throw E::kContract;
   if (constants.method != entry || constants.value_revision != graph.revision ||
       constants.cfg_revision != graph.cfg_revision)
@@ -60,18 +47,12 @@ ScriptScope Derive(const analysis::ValueProgram& graph,
   ScriptScope scope{record, entry, graph.revision, graph.cfg_revision};
   std::size_t count = 0;
   for (const auto& op : graph.ops) {
-    budget.Step();
     count += op.life == analysis::ValueLife::kLive &&
              std::holds_alternative<analysis::ValueGlobalWrite>(op.operation);
   }
-  budget.Admit(count, sizeof(ScriptDeclaration));
   scope.declarations.reserve(count);
-  budget.Admit(scope.declarations.capacity() - count,
-               sizeof(ScriptDeclaration));
-  budget.Admit(graph.values.size(), sizeof(std::uint32_t));
   std::vector<std::uint32_t> uses(graph.values.size());
   for (const auto& use : graph.uses) {
-    budget.Step();
     if (use.life == analysis::ValueLife::kLive)
       if (const auto* value = std::get_if<analysis::ValueId>(&use.operand)) {
         if (value->value >= uses.size()) throw E::kCorrespondence;
@@ -80,11 +61,8 @@ ScriptScope Derive(const analysis::ValueProgram& graph,
   }
   // Index the original first store per global name. A later initializer of
   // an already hoisted var is an assignment, never a second declaration.
-  budget.Admit(count, sizeof(analysis::OpId));
   std::vector<analysis::OpId> stores;
   stores.reserve(count);
-  budget.Admit(stores.capacity() - count, sizeof(analysis::OpId));
-  budget.Admit(graph.ops.size(), sizeof(std::uint8_t));
   std::vector<std::uint8_t> first(graph.ops.size());
   const auto name_at = [&](analysis::OpId id) -> std::u16string_view {
     if (id.value >= constants.operations.size()) throw E::kCorrespondence;
@@ -93,26 +71,21 @@ ScriptScope Derive(const analysis::ValueProgram& graph,
     return constants.names[name->value];
   };
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step();
     if (graph.ops[i].life == analysis::ValueLife::kLive &&
         std::holds_alternative<analysis::ValueGlobalWrite>(
             graph.ops[i].operation))
       stores.push_back({static_cast<std::uint32_t>(i)});
   }
   std::sort(stores.begin(), stores.end(), [&](auto a, auto b) {
-    budget.Step();
     const auto x = name_at(a), y = name_at(b);
     return x == y ? a < b : x < y;
   });
   for (std::size_t i = 0; i < stores.size(); ++i) {
-    budget.Step();
     if (!i || name_at(stores[i - 1]) != name_at(stores[i]))
       first[stores[i].value] = 1;
   }
-  budget.Admit(graph.ops.size(), sizeof(std::uint8_t));
   std::vector<std::uint8_t> instantiation(graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step();
     const auto& op = graph.ops[i];
     if (op.life != analysis::ValueLife::kLive) {
       instantiation[i] = 1;
@@ -187,7 +160,6 @@ ScriptScope Derive(const analysis::ValueProgram& graph,
         graph.exceptional_exits.begin(), graph.exceptional_exits.end(),
         analysis::OpId{static_cast<std::uint32_t>(i)},
         [&](const auto& item, analysis::OpId id) {
-          budget.Step();
           return item.op < id;
         });
     if (exit != graph.exceptional_exits.end() && exit->op.value == i)
@@ -204,20 +176,14 @@ ScriptScope Derive(const analysis::ValueProgram& graph,
   // One shared may-observation dataflow. No physical block/PC order is a
   // hoisting proof. Each block has only unreachable / clean / observed states,
   // so it is scanned at most twice; every original normal edge participates.
-  budget.Admit(graph.blocks.size(), sizeof(std::uint8_t));
   std::vector<std::uint8_t> state(graph.blocks.size());
-  budget.Admit(graph.ops.size(), sizeof(std::uint8_t));
   std::vector<std::uint8_t> observed(graph.ops.size());
-  budget.Admit(graph.blocks.size(), 2 * sizeof(analysis::WorkBlockId));
   std::vector<analysis::WorkBlockId> queue;
   queue.reserve(graph.blocks.size() * 2);
-  budget.Admit(queue.capacity() - graph.blocks.size() * 2,
-               sizeof(analysis::WorkBlockId));
   if (graph.blocks.empty()) throw E::kEntry;
   state[0] = 1;
   queue.push_back({0});
   for (std::size_t cursor = 0; cursor < queue.size(); ++cursor) {
-    budget.Step();
     const auto id = queue[cursor];
     const auto& block = graph.blocks[id.value];
     bool seen = state[id.value] == 2;
@@ -228,13 +194,11 @@ ScriptScope Derive(const analysis::ValueProgram& graph,
       throw E::kCorrespondence;
     for (std::size_t i = block.first_op.value;
          i < block.first_op.value + block.op_count; ++i) {
-      budget.Step();
       observed[i] |= seen;
       seen |= !instantiation[i];
     }
     for (std::size_t i = block.first_edge.value;
          i < block.first_edge.value + block.edge_count; ++i) {
-      budget.Step();
       const auto target = graph.edges[i].target;
       if (target.value >= state.size()) throw E::kCorrespondence;
       const std::uint8_t next = seen ? 2 : 1;
@@ -245,7 +209,6 @@ ScriptScope Derive(const analysis::ValueProgram& graph,
     }
   }
   for (const auto& declaration : scope.declarations) {
-    budget.Step();
     if ((declaration.kind == GlobalDeclaration::kVar ||
          declaration.kind == GlobalDeclaration::kFunction) &&
         observed[declaration.store.value])
@@ -254,18 +217,13 @@ ScriptScope Derive(const analysis::ValueProgram& graph,
   // Global lexical declarations are owned by script scope and execute once.
   // A repeated declaration or a declaration under control is a different
   // scope/activation obligation, never silently hoisted to this record.
-  budget.Admit(scope.declarations.size(), sizeof(std::size_t));
   std::vector<std::size_t> order;
   order.reserve(scope.declarations.size());
-  budget.Admit(order.capacity() - scope.declarations.size(),
-               sizeof(std::size_t));
   for (std::size_t i = 0; i < scope.declarations.size(); ++i) {
-    budget.Step();
     const auto& declaration = scope.declarations[i];
     order.push_back(i);
   }
   std::sort(order.begin(), order.end(), [&](auto a, auto b) {
-    budget.Step();
     const auto left =
                    std::u16string_view{
                        constants.names[scope.declarations[a].name.value]},
@@ -278,7 +236,6 @@ ScriptScope Derive(const analysis::ValueProgram& graph,
   std::optional<std::u16string_view> previous_name;
   bool declared = false, variable = false;
   for (const auto index : order) {
-    budget.Step();
     const auto& declaration = scope.declarations[index];
     const auto name =
         std::u16string_view{constants.names[declaration.name.value]};
@@ -299,19 +256,14 @@ ScriptScope Derive(const analysis::ValueProgram& graph,
         !variable)
       throw E::kDeclaration;
   }
-  scope.allocated_bytes =
-      scope.declarations.capacity() * sizeof(ScriptDeclaration);
-  scope.work = budget.work;
   return scope;
 }
 }  // namespace
 std::variant<ScriptScope, ScriptScopeError> BuildScriptScope(
     const analysis::ValueProgram& graph, const TreeConstants& constants,
-    abc::EntityOffset record, abc::EntityOffset entry, SourceContract contract,
-    analysis::SemanticBudget budget) {
+    abc::EntityOffset record, abc::EntityOffset entry, SourceContract contract) {
   try {
-    Ledger ledger{budget};
-    return Derive(graph, constants, record, entry, contract, ledger);
+    return Derive(graph, constants, record, entry, contract);
   } catch (E e) {
     return e;
   } catch (const std::bad_alloc&) {
@@ -321,18 +273,17 @@ std::variant<ScriptScope, ScriptScopeError> BuildScriptScope(
 std::variant<std::uint64_t, ScriptScopeError> VerifyScriptScope(
     const analysis::ValueProgram& graph, const TreeConstants& constants,
     const ScriptScope& scope, abc::EntityOffset expected_record,
-    SourceContract contract, analysis::SemanticBudget budget) {
+    SourceContract contract) {
   try {
     if (scope.record != expected_record) return E::kOwner;
-    Ledger ledger{budget};
     auto fresh = Derive(graph, constants, expected_record, constants.method,
-                        contract, ledger);
+                        contract);
     if (fresh.record != scope.record || fresh.entry != scope.entry ||
         fresh.revision != scope.revision ||
         fresh.cfg_revision != scope.cfg_revision ||
         fresh.declarations != scope.declarations)
       return E::kCorrespondence;
-    return ledger.work;
+    return std::uint64_t{};
   } catch (E e) {
     return e;
   } catch (const std::bad_alloc&) {
@@ -343,8 +294,7 @@ std::variant<std::shared_ptr<const ScriptScopeProof>, ScriptScopeError>
 ScriptScopeProof::Verify(const analysis::ValueProgram& graph,
                          const TreeConstants& constants,
                          const ScriptScope& scope, ConstructedFunction& constructed,
-                         std::span<const abc::MethodInfo> methods,
-                         analysis::SemanticBudget budget) {
+                         std::span<const abc::MethodInfo> methods) {
   auto& tree = constructed.tree;
   const auto* flow = constructed.flow ? &*constructed.flow : nullptr;
   const auto* original = flow ? flow->original.get() : nullptr;
@@ -356,15 +306,9 @@ ScriptScopeProof::Verify(const analysis::ValueProgram& graph,
     return E::kCorrespondence;
   const auto checked = VerifyScriptScope(
       graph, constants, scope, tree.script_record.value_or(abc::EntityOffset{}),
-      tree.identity.contract, budget);
+      tree.identity.contract);
   if (const auto* error = std::get_if<E>(&checked)) return *error;
   try {
-    budget.work -= std::get<std::uint64_t>(checked);
-    Ledger ledger{budget};
-    ledger.Admit(1, sizeof(ScriptScopeProof) +
-                        sizeof(std::shared_ptr<const ScriptScopeProof>) +
-                        2 * sizeof(std::size_t));
-    ledger.Admit(scope.declarations.size(), sizeof(ScriptDeclaration));
     std::shared_ptr<ScriptScopeProof> proof(new ScriptScopeProof);
     proof->identity_ = tree.identity;
     proof->revision_ = graph.revision;
@@ -372,35 +316,28 @@ ScriptScopeProof::Verify(const analysis::ValueProgram& graph,
     proof->record_ = scope.record;
     proof->entry_ = scope.entry;
     proof->declarations_ = scope.declarations;
-    ledger.Admit(methods.size(), sizeof(abc::EntityOffset));
     proof->owners_.reserve(methods.size());
     for (const auto& method : methods) {
-      ledger.Step();
       if (method.owner_offset != scope.record) return E::kOwner;
       proof->owners_.push_back(method.offset);
     }
     std::sort(proof->owners_.begin(), proof->owners_.end(),
               [&](auto a, auto b) {
-                ledger.Step();
                 return a < b;
               });
     if (!std::binary_search(proof->owners_.begin(), proof->owners_.end(),
                             scope.entry))
       return E::kEntry;
-    ledger.Admit(scope.declarations.size(), sizeof(std::u16string));
     proof->variables_.reserve(scope.declarations.size());
     for (const auto& declaration : scope.declarations) {
-      ledger.Step();
       if (declaration.kind != GlobalDeclaration::kVar &&
           declaration.kind != GlobalDeclaration::kFunction)
         continue;
       const auto& name = constants.names[declaration.name.value];
-      ledger.Admit(name.size() + 1, 2 * sizeof(char16_t));
       proof->variables_.push_back(name);
     }
     std::sort(proof->variables_.begin(), proof->variables_.end(),
               [&](const auto& a, const auto& b) {
-                ledger.Step();
                 return a < b;
               });
     if (tree.method != scope.entry || tree.value_revision != scope.revision ||
@@ -411,26 +348,22 @@ ScriptScopeProof::Verify(const analysis::ValueProgram& graph,
     // are explicit global references. Only locals and compiler temporaries
     // are candidates for the printer's checks on private block placement.
     for (const auto& symbol : tree.symbols) {
-      ledger.Step();
       if (symbol.scope == tree.parameter_scope ||
           (symbol.scope == tree.body_scope && symbol.kind != BindingKind::kCompilerTemporary &&
            symbol.kind != BindingKind::kLocal))
         return E::kPrivateScope;
     }
-    ledger.Admit(tree.expressions.size(), sizeof(std::uint32_t));
     std::vector<std::uint32_t> statements(tree.expressions.size());
     const auto* body =
         std::get_if<BlockStmt>(&tree.statements[tree.body.value].statement);
     if (!body) return E::kEntry;
     for (std::uint32_t i = 0; i < body->child_count; ++i) {
-      ledger.Step();
       if (const auto* statement = std::get_if<ExpressionStmt>(
               &tree.statements[tree.children[body->first_child + i].value]
                    .statement))
         ++statements[statement->expression.value];
     }
     for (const auto& declaration : scope.declarations) {
-      ledger.Step();
       const auto expression = flow->expressions[declaration.store.value];
       if (!expression || *expression >= ExprId{static_cast<std::uint32_t>(
                                             tree.expressions.size())})
@@ -455,14 +388,13 @@ ScriptScopeProof::Verify(const analysis::ValueProgram& graph,
   }
 }
 ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
-    const BindingInitializers& bindings, TreeCheckBudget& budget) {
+    const BindingInitializers& bindings) {
   using Error = TreeStructureError;
   const auto local = [&](SymbolId symbol) {
     return tree.symbols[symbol.value].scope == tree.body_scope;
   };
   std::size_t local_count = 0;
   for (const auto& symbol : tree.symbols) {
-    budget.Step();
     if (symbol.scope != tree.body_scope) continue;
     RequireTree(symbol.kind == BindingKind::kCompilerTemporary || symbol.kind == BindingKind::kLocal,
                 Error::kScope);
@@ -473,7 +405,6 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
   const auto& root = std::get<BlockStmt>(tree.statements[tree.body.value].statement);
   const auto children = std::span(tree.children).subspan(root.first_child, root.child_count);
   RequireTree(!root.label && bindings.scope_uses.size() == tree.symbols.size(), Error::kScope);
-  const auto before = budget.ActiveBytes();
   {
     enum class PositionKind : std::uint8_t { kStatement, kInitializer, kDeclaration };
     struct Position { std::uint32_t begin; PositionKind kind; };
@@ -483,14 +414,13 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
     std::vector<std::optional<StmtId>> declarations;
     std::vector<StmtId> pending;
     std::vector<End> ends;
-    budget.Array(owner, tree.statements.size());
-    budget.Array(segments, children.size());
-    budget.Array(declarations, tree.symbols.size());
-    budget.Array(pending, tree.statements.size());
-    budget.Array(ends, children.size());
+    owner.resize(tree.statements.size());
+    segments.resize(children.size());
+    declarations.resize(tree.symbols.size());
+    pending.resize(tree.statements.size());
+    ends.resize(children.size());
     std::uint32_t segment = 0;
     for (std::uint32_t i = 0; i < children.size(); ++i) {
-      budget.Step();
       const auto id = children[i];
       const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[id.value].statement);
       const auto* global = statement ? std::get_if<GlobalNameExpr>(&tree.expressions[statement->expression.value].expression) : nullptr;
@@ -507,12 +437,10 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
       std::size_t count = 1;
       pending[0] = id;
       while (count) {
-        budget.Step();
         const auto node = pending[--count];
         RequireTree(!owner[node.value], Error::kOwnership);
         owner[node.value] = i;
         StatementChildren(tree, node, [&](StmtId child) {
-          budget.Step();
           RequireTree(count < pending.size(), Error::kOwnership);
           pending[count++] = child;
         });
@@ -531,14 +459,13 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
       }
     }
     const auto place = [&](StmtId statement, ScriptPrivateBlocks::Placement where) {
-      if (result.placements.empty()) budget.Array(result.placements, tree.statements.size());
+      if (result.placements.empty()) result.placements.resize(tree.statements.size());
       RequireTree(result.At(statement) == ScriptPrivateBlocks::Placement::kOriginal, Error::kScope);
       result.placements[statement.value] = where;
     };
     std::size_t moves = 0, groups = 0;
     bool has_initializer = false;
     for (std::uint32_t i = 0; i < tree.symbols.size(); ++i) {
-      budget.Step();
       if (!local({i})) continue;
       const auto& use = bindings.scope_uses[i];
       const auto declaration = declarations[i];
@@ -564,7 +491,7 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
         RequireTree(temporary && use.declaration == declaration && at < group && children[at] == *declaration,
                     Error::kScope);
         if (result.declarations.empty()) {
-          budget.Array(result.declarations, local_count);
+          result.declarations.resize(local_count);
         }
         result.declarations[moves++] = {group, *declaration};
         place(*declaration, ScriptPrivateBlocks::Placement::kRelocated);
@@ -578,7 +505,6 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
       // A break/continue within an initializer must still target its same
       // original statement. Borrow the ownership census already built above.
       for (std::size_t i = 0; i < tree.statements.size(); ++i) {
-        budget.Step();
         if (!owner[i]) continue;
         const auto position = segments[*owner[i]];
         if (!ends[position.begin].initializer) continue;
@@ -593,13 +519,11 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
     }
     result.declarations.resize(moves);
     std::sort(result.declarations.begin(), result.declarations.end(), [&](const auto& a, const auto& b) {
-      budget.Step();
       return a.block != b.block ? a.block < b.block : owner[a.statement.value] < owner[b.statement.value];
     });
-    budget.Array(result.blocks, groups);
+    result.blocks.resize(groups);
     std::size_t next = 0;
     for (std::uint32_t i = 0; i < ends.size(); ++i) {
-      budget.Step();
       const auto end = ends[i];
       if (!end.index) continue;
       std::optional<ExprId> initializer;
@@ -611,10 +535,6 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
       result.blocks[next++] = {i, end.index, initializer};
     }
   }
-  const auto retained = result.blocks.capacity() * sizeof(ScriptPrivateBlock) +
-      result.declarations.capacity() * sizeof(ScriptPrivateDeclaration) +
-      result.placements.capacity() * sizeof(ScriptPrivateBlocks::Placement);
-  budget.Release(budget.ActiveBytes() - before - retained);
   return result;
 }
 

@@ -28,7 +28,7 @@ inline std::size_t CheckPreservedCompletions(const source::FunctionTree& tree,co
     if(const auto* yielded=std::get_if<YieldExpr>(&node)){suspension.push_back({i});operands.push_back(yielded->operand);}
   }
   if(suspension.empty()&&!supercalls)return 0;
-  const auto variables=std::get<SourceVariables>(PrepareSourceVariables(tree,{},&original));
+  const auto variables=std::get<SourceVariables>(PrepareSourceVariables(tree,&original));
   const auto& plan=variables.bindings;
   LegacyFlowProjection projection{plan.aliases,plan.literals,plan.replacements,plan.omitted,{},{}};
   projection.loops=&variables.loops;

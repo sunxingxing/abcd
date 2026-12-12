@@ -25,7 +25,7 @@ struct CaptureAliases {
 // with VerifyCaptureTree. An unresolved outward target stays unsupported.
 [[nodiscard]] std::variant<CaptureAliases, CaptureTreeError> BindCaptureAliases(
     const CaptureCells& cells, CaptureTree parent, FunctionOwnerId child,
-    NameId first_name = {}, analysis::SemanticBudget budget = {},
+    NameId first_name = {},
     const ClassCaptureAnchor* class_anchor = nullptr);
 }  // namespace abcd::source
 #endif

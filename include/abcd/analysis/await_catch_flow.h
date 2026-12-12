@@ -58,12 +58,12 @@ struct AwaitCatchFlowDiagnostic {
 // never deadness. O((V+E) log V) admitted work, O(V+E) admitted storage.
 [[nodiscard]] std::variant<AwaitCatchFlowProof, CatchFlowFailure> ProveAwaitCatchFlow(
     const abc::MethodBody&, std::span<const AwaitRegion>, abc::ProfileId,
-    std::uint64_t frame_size, abc::CodeOffset completion_handler, SemanticBudget = {});
+    std::uint64_t frame_size, abc::CodeOffset completion_handler);
 // Rebuilds original effects and dispatch; checks the supplied closure, every
 // successor, query root and summary. Does not trust builder coverage/kill flags.
 [[nodiscard]] std::variant<CatchFlowCost, CatchFlowFailure> VerifyAwaitCatchFlow(
     const abc::MethodBody&, std::span<const AwaitRegion>, abc::ProfileId,
     std::uint64_t frame_size, abc::CodeOffset completion_handler,
-    const AwaitCatchFlowProof&, SemanticBudget = {});
+    const AwaitCatchFlowProof&);
 } // namespace abcd::analysis
 #endif

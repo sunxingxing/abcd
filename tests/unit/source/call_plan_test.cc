@@ -91,14 +91,9 @@ void Member(bool wrong_receiver, bool shared_callee) {
   forged = plan;
   ++forged.revision.value;
   Check(std::get<CallPlanFailure>(VerifyCallPlan(fixture.graph, evaluation, forged)) == CallPlanError::kRevision);
-  SemanticBudget budget;
-  budget.work = plan.work;
-  Check(std::holds_alternative<CallPlan>(BuildCallPlan(fixture.graph, evaluation, budget)));
-  --budget.work;
-  Check(std::get<CallPlanFailure>(BuildCallPlan(fixture.graph, evaluation, budget)) == CallPlanError::kWorkLimit);
-  budget = {};
-  budget.bytes = 0;
-  Check(std::get<CallPlanFailure>(BuildCallPlan(fixture.graph, evaluation, budget)) == CallPlanError::kResourceLimit);
+  Check(std::holds_alternative<CallPlan>(BuildCallPlan(fixture.graph, evaluation)));
+
+
 }
 
 void SavedReference(bool reuse) {
@@ -148,18 +143,18 @@ void HostedReceiver(bool read_property, bool matching_receiver, bool reuse_calle
   const auto evaluation = fixture.Evaluation();
   HostOperationSet hosted;
   hosted.Add(HostOperation::kCallReceiver);
-  auto result = BuildCallPlan(fixture.graph, evaluation, {}, nullptr, hosted);
+  auto result = BuildCallPlan(fixture.graph, evaluation, nullptr, hosted);
   const auto& plan = std::get<CallPlan>(result);
   if (read_property && matching_receiver && !reuse_callee) {
     Check(std::holds_alternative<MemberCall>(plan.operations[call.value]));
     return;
   }
   Check(std::holds_alternative<HostedReceiverCall>(plan.operations[call.value]));
-  Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(fixture.graph, evaluation, plan, {}, nullptr, hosted)));
+  Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(fixture.graph, evaluation, plan, nullptr, hosted)));
   Check(std::get<CallPlanFailure>(VerifyCallPlan(fixture.graph, evaluation, plan)) == CallPlanError::kBinding);
   auto forged = plan;
   forged.operations[call.value] = ValueCall{};
-  Check(std::get<CallPlanFailure>(VerifyCallPlan(fixture.graph, evaluation, forged, {}, nullptr, hosted)) ==
+  Check(std::get<CallPlanFailure>(VerifyCallPlan(fixture.graph, evaluation, forged, nullptr, hosted)) ==
       CallPlanError::kBinding);
 }
 void ValueAndConstruction() {

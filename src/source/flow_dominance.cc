@@ -36,21 +36,18 @@ struct FlowAdjacency : FlowSuccessors {
 };
 }
 std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
-    const RecoveryFlow& flow,analysis::SemanticBudget allowance) {
+    const RecoveryFlow& flow) {
   try {
-    TreeCheckBudget budget(allowance);
     constexpr auto limit=std::numeric_limits<std::uint32_t>::max();
     RequireTree(flow.events.size()<limit && flow.edges.size()<limit,TreeStructureError::kResourceLimit);
     // Builder/refiner links point back to earlier arena entries. Ownership,
     // decreasing links, and exact coverage verify both directions without
     // copying adjacency. A graph without these links still uses the existing
     // successor projection and reverse index.
-    analysis::detail::DominatorBuilder builder(FlowAdjacency{{flow}}, {flow.entry.value},
-        {allowance.bytes, allowance.work});
+    analysis::detail::DominatorBuilder builder(FlowAdjacency{{flow}}, {flow.entry.value});
     auto linked = builder.Build();
     if (auto* tree = std::get_if<analysis::DominatorTree>(&linked)) {
-      const auto cost = tree->work;
-      return FlowDominance{std::move(*tree), cost.allocated_bytes, cost.steps, &flow, flow.TopologyStamp()};
+      return FlowDominance{std::move(*tree), {}, {}, &flow, flow.TopologyStamp()};
     }
     const auto link_error = std::get<analysis::DominatorError>(linked);
     if (link_error != analysis::DominatorError::kInvalidEdge) {
@@ -60,10 +57,7 @@ std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
         default: return TreeStructureError::kTarget;
       }
     }
-    budget.Step(builder.Work());
-    const auto remaining=budget.Remaining();
-    auto analyzed=analysis::detail::DominatorBuilder(FlowSuccessors{flow}, {flow.entry.value},
-        {remaining.bytes,remaining.work}).Build();
+    auto analyzed=analysis::detail::DominatorBuilder(FlowSuccessors{flow}, {flow.entry.value}).Build();
     if(const auto* error=std::get_if<analysis::DominatorError>(&analyzed)) {
       switch(*error) {
         case analysis::DominatorError::kEmptyGraph: case analysis::DominatorError::kInvalidEntry:
@@ -73,8 +67,7 @@ std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
       }
     }
     auto tree=std::get<analysis::DominatorTree>(std::move(analyzed));
-    budget.Admit(tree.work.allocated_bytes,1);budget.Step(tree.work.steps);
-    return FlowDominance{std::move(tree),budget.Bytes(),budget.Work(),&flow,flow.TopologyStamp()};
+    return FlowDominance{std::move(tree),std::size_t{},std::uint64_t{},&flow,flow.TopologyStamp()};
   } catch(analysis::DominatorError error) {
     return error == analysis::DominatorError::kWorkLimit ? TreeStructureError::kWorkLimit :
         TreeStructureError::kResourceLimit;
@@ -86,27 +79,22 @@ FlowDominanceCache::~FlowDominanceCache() { Reset(); }
 
 void FlowDominanceCache::Reset() {
   if (!order_) return;
-  const auto bytes = order_->tree.nodes.capacity() * sizeof(analysis::DominatorNode);
   order_.reset();
-  budget_.Release(bytes);
 }
 
-const FlowDominance& FlowDominanceCache::For(const RecoveryFlow& flow, TreeCheckBudget& budget) {
-  RequireTree(&flow == &flow_ && &budget == &budget_, TreeStructureError::kOwnership);
+const FlowDominance& FlowDominanceCache::For(const RecoveryFlow& flow) {
+  RequireTree(&flow == &flow_, TreeStructureError::kOwnership);
   if (order_ && order_->Matches(flow) && entry_ == flow.entry) return *order_;
   Reset();
-  auto built = AnalyzeFlowDominance(flow, budget.Remaining());
+  auto built = AnalyzeFlowDominance(flow);
   if (const auto* error = std::get_if<TreeStructureError>(&built)) throw *error;
   auto order = std::get<FlowDominance>(std::move(built));
-  budget.Admit(order.allocated_bytes, 1);
-  budget.Step(order.work);
-  budget.Release(order.allocated_bytes - order.tree.nodes.capacity() * sizeof(analysis::DominatorNode));
   entry_ = flow.entry;
   return order_.emplace(std::move(order));
 }
 
 bool HasReferenceBypassing(const RecoveryFlow& flow, SymbolId binding,
-    FlowPoint commit, TreeCheckBudget& budget) {
+    FlowPoint commit) {
   const auto size = flow.events.size();
   RequireTree(flow.entry.value < size && commit.value < size, TreeStructureError::kTarget);
   if (flow.entry == commit) return false;
@@ -114,10 +102,8 @@ bool HasReferenceBypassing(const RecoveryFlow& flow, SymbolId binding,
   auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<Visit> visited(&memory);
   std::pmr::vector<FlowPoint> pending(&memory);
-  budget.Step(size);
   visited.resize(size);
   for (const auto& reference : flow.references) {
-    budget.Step();
     if (reference.binding != binding) continue;
     RequireTree(reference.point.value < size, TreeStructureError::kTarget);
     visited[reference.point.value] = Visit::kReference;
@@ -132,11 +118,9 @@ bool HasReferenceBypassing(const RecoveryFlow& flow, SymbolId binding,
   };
   if (reach(flow.entry)) return true;
   while (!pending.empty()) {
-    budget.Step();
     const auto point = pending.back();
     pending.pop_back();
     for (auto edge = flow.events[point.value].outgoing; edge; edge = flow.edges[*edge].outgoing) {
-      budget.Step();
       const auto target = flow.edges[*edge].to;
       RequireTree(target.value < size, TreeStructureError::kTarget);
       if (reach(target)) return true;
@@ -146,7 +130,7 @@ bool HasReferenceBypassing(const RecoveryFlow& flow, SymbolId binding,
 }
 
 FlowReachability FlowReachability::FromDominance(const RecoveryFlow& flow,
-    const FlowDominance& dominance, std::vector<SoleFlowEdge>&& incoming, TreeCheckBudget& budget) {
+    const FlowDominance& dominance, std::vector<SoleFlowEdge>&& incoming) {
   RequireTree(dominance.Matches(flow) && dominance.tree.nodes.size() == flow.events.size() &&
       incoming.size() == flow.events.size(),
               TreeStructureError::kOwnership);
@@ -155,8 +139,7 @@ FlowReachability FlowReachability::FromDominance(const RecoveryFlow& flow,
   result.topology_ = flow.TopologyStamp();
   result.entry_ = flow.entry;
   auto& points = result.adjacency_.points;
-  budget.Array(points, flow.events.size());
-  budget.Step(flow.events.size());
+  points.resize(flow.events.size());
   for (std::size_t i = 0; i < points.size(); ++i)
     points[i] = dominance.tree.nodes[i].begin != 0;
   result.adjacency_.incoming = std::move(incoming);

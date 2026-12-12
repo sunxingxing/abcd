@@ -75,8 +75,8 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t fields, bool caught,
   }
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3, 1, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
     const auto& value = ssa.Values()[i];
@@ -86,9 +86,8 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t fields, bool caught,
   }
   const auto modules = std::get<ExceptionModules>(ProveExceptionModules(flow, ssa));
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage, modules.loads));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, modules.loads));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
@@ -98,7 +97,7 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t fields, bool caught,
     const auto read = std::get<ValueModuleRead>(graph.ops[pair.read.value].operation);
     bindings.push_back({pair, read, {{1}, {read.slot.value}}});
   }
-  const auto built = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, bindings);
+  const auto built = BuildPhasedEvaluationPlan(graph, IncomingCells::kReject, {}, bindings);
   test::Check(std::holds_alternative<EvaluationPlan>(built));
   const auto& evaluation = std::get<EvaluationPlan>(built);
   test::Check(evaluation.literals && evaluation.literals->definitions.size() == fields);
@@ -118,16 +117,14 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t fields, bool caught,
         (initializer && !staged_object));
     test::Check(evaluation.operations[pair.guard->value].kind == EvaluationKind::kModuleGuard);
   }
-  if (!staged_object && fields != 2 && !array) return evaluation.literals->work;
+  if (!staged_object && fields != 2 && !array) return evaluation.operations.size();
   if (!staged_object) {
     const auto& initializer_guard = guards.pairs[snapshot ? 1 : 0];
     const auto index = std::get<ModuleEvaluationIndex>(IndexModuleEvaluations(graph, evaluation.modules));
     const auto checked = std::get<std::uint64_t>(VerifyPhasedLiteralPlan(
-        graph, *evaluation.literals, evaluation, {}, index.peers));
+        graph, *evaluation.literals, evaluation, index.peers));
     test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedLiteralPlan(
-        graph, *evaluation.literals, evaluation, {SemanticBudget{}.bytes, checked}, index.peers)));
-    test::Check(std::get<LiteralError>(VerifyPhasedLiteralPlan(graph, *evaluation.literals,
-        evaluation, {SemanticBudget{}.bytes, checked - 1}, index.peers)) == LiteralError::kWorkLimit);
+        graph, *evaluation.literals, evaluation, index.peers)));
     // A standalone literal call has no authority to invent module pair ownership.
     test::Check(std::holds_alternative<LiteralError>(VerifyPhasedLiteralPlan(
         graph, *evaluation.literals, evaluation)));
@@ -154,11 +151,11 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t fields, bool caught,
       for (auto& exit : rerouted.exceptional_exits)
         if (exit.op == initializer_guard.guard) exit.handler.reset();
       test::Check(std::holds_alternative<EvaluationFailure>(BuildPhasedEvaluationPlan(
-          rerouted, {}, IncomingCells::kReject, {}, bindings)));
+          rerouted, IncomingCells::kReject, {}, bindings)));
       // Independently check the guard itself, without relying on the evaluation
       // verifier's earlier read/guard-dispatch comparison to reject this mutation.
       test::Check(std::get<LiteralError>(VerifyPhasedLiteralPlan(rerouted, *evaluation.literals,
-          evaluation, {}, index.peers)) == LiteralError::kObserved);
+          evaluation, index.peers)) == LiteralError::kObserved);
     }
   }
   const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
@@ -187,11 +184,11 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t fields, bool caught,
     const auto& failure = std::get<FunctionTreeFailure>(constructed);
     test::Check(failure == FunctionTreeError::kExpression &&
         std::holds_alternative<ExpressionFailure>(failure.cause));
-    return evaluation.literals->work;
+    return evaluation.operations.size();
   }
   if (split_dispatch) {
     test::Check(std::get<FunctionTreeFailure>(constructed) == FunctionTreeError::kSemantics);
-    return evaluation.literals->work;
+    return evaluation.operations.size();
   }
   const auto& draft = std::get<ExceptionFunctionDraft>(constructed);
   const auto correspondence = std::get<TreeFlow>(VerifyExceptionTreeFlow(graph, context, evaluation, draft.tree));
@@ -210,7 +207,7 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t fields, bool caught,
   std::ostringstream source;
   test::Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, source)));
   if (output) *output << source.str() << ",\n";
-  return array ? draft.work : evaluation.literals->work;
+  return evaluation.operations.size();
 }
 }  // namespace
 int main(int argc, char** argv) {

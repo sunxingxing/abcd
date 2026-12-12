@@ -10,7 +10,7 @@ class FilePhasedFunction;
 class ClassCreator;
 struct ClassCaptureParent;
 struct CaptureCells;
-class TreeCheckBudget;
+
 struct TreeFlow;
 struct RecoveryFlow;
 struct NullishSyntax;
@@ -47,9 +47,8 @@ struct CloseFrameSelection {
   std::vector<CloseFrameRead> reads;
   std::vector<StmtId> returns;
   std::optional<LiveFrameSelection> live;
-  std::size_t control_block_bytes = 0;
   [[nodiscard]] std::size_t RetainedBytes() const {
-    return sizeof(*this) + control_block_bytes + reads.capacity() * sizeof(CloseFrameRead) +
+    return sizeof(*this) + reads.capacity() * sizeof(CloseFrameRead) +
         returns.capacity() * sizeof(StmtId) + (live ? live->exits.capacity() * sizeof(std::uint32_t) +
             live->reads.capacity() * sizeof(LiveFrameRead) : 0);
   }
@@ -59,7 +58,7 @@ struct FrameMarkerPlacement {
   std::vector<StmtId> statements, reset_before, reset_return, transfer_before, transfer_return;
 };
 [[nodiscard]] std::optional<FrameMarkerPlacement> PlaceFrameMarkers(
-    const FunctionTree&, const RecoveryFlow&, const LiveFrameSelection&, const NullishSyntax&, TreeCheckBudget&);
+    const FunctionTree&, const RecoveryFlow&, const LiveFrameSelection&, const NullishSyntax&);
 [[nodiscard]] bool VerifyTerminalCloseFrame(const ConditionalFrameBinding&,
     const TreeFlow&, analysis::EntryFrameCount);
 // Publish the validated ordinary source tree as an explicit assumption when
@@ -68,6 +67,6 @@ void PublishOrdinaryFrameApproximation(FunctionTree&);
 [[nodiscard]] std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(
     const FilePhasedFunction&, const FunctionTree&, const TreeFlow&, const CellPlan*,
     ClassCreator, const ClassCaptureParent&, analysis::EntryFrameCount, const CaptureCells*,
-    std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget&);
+    std::optional<abc::CodeOffset>& entry_access);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_CLOSE_FRAME_SELECTION_H_

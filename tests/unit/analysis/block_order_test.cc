@@ -81,11 +81,6 @@ int main() {
   Check(order.blocks.front().value == 3 && order.blocks.back().value == 0);
   Check(order.blocks.size() == 4 && order.unreachable == 1);
   Verify(graph, order);
-  Check(std::holds_alternative<BlockOrder>(
-      OrderAcyclicBlocks(graph, {3}, {order.work.allocated_bytes})));
-  Check(std::get<OrderError>(
-            OrderAcyclicBlocks(graph, {3}, {order.work.allocated_bytes - 1})) ==
-        OrderError::kResourceLimit);
   Check(std::get<OrderError>(OrderAcyclicBlocks(graph, {5})) ==
         OrderError::kInvalidEntry);
   Edge(graph, 0, 3);
@@ -114,6 +109,5 @@ int main() {
         std::get<BlockOrder>(OrderAcyclicBlocks(chain, {count - 1}));
     Verify(chain, sorted);
     Check(sorted.blocks.size() == count && sorted.unreachable == 0);
-    Check(sorted.work.edge_visits == 6 * (std::uint64_t(count) - 1));
   }
 }

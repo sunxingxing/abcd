@@ -56,8 +56,7 @@ RecordSourceResult BuildScriptTree(
     globals.script_context = &context;
     globals.family_destination = FamilySourceDestination::kArkTsScript;
     auto read = ReadFunctionFamily(
-        file, header, index, lookup, roles, *functions, entry, identity,
-        {}, &context, nullptr, {record.offset.value},
+        file, header, index, lookup, roles, *functions, entry, identity, &context, nullptr, {record.offset.value},
         FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes, nullptr,
         ClassRootBinding::kBind, globals.family_destination, SelectIteratorSurface(&globals));
     if (const auto* error = std::get_if<FamilyFileFailure>(&read))
@@ -66,11 +65,10 @@ RecordSourceResult BuildScriptTree(
     if (family.members.empty() || family.members.front().function.Phase())
       return fail(E::kBody);
     MethodTiming timing(index.methods[entry.value].offset, family.members.front().function.Elapsed());
-    MethodTiming::Checkpoint();
     auto& function = family.members.front().function.Normal();
     const auto& graph = function.values.graph;
     if (function.frame.parameters) return fail(E::kFrame);
-    auto controlled = BuildControlPlan(graph, {});
+    auto controlled = BuildControlPlan(graph);
     if (const auto* error = std::get_if<ControlError>(&controlled)) {
       auto failure = fail(E::kBody);
       AppendFailureCause(failure.causes, *error);
@@ -80,22 +78,22 @@ RecordSourceResult BuildScriptTree(
     const auto& object_descriptors = family.members.front().object_descriptors;
     auto resolved = ResolveTreeConstants(file, header, index,
                                          index.methods[entry.value].offset,
-                                         graph, {}, {}, {},
+                                         graph, {}, {},
                                          object_descriptors ? &*object_descriptors : nullptr);
     if (!std::holds_alternative<TreeConstants>(resolved)) return fail(E::kRead);
     auto constants = std::get<TreeConstants>(std::move(resolved));
     auto derived = BuildScriptScope(graph, constants, record.offset,
                                     index.methods[entry.value].offset,
-                                    identity.contract, {});
+                                    identity.contract);
     if (const auto* error = std::get_if<ScriptScopeError>(&derived))
       return script_fail(*error);
     auto declarations = std::get<ScriptScope>(std::move(derived));
     auto checked =
         VerifyScriptScope(graph, constants, declarations, record.offset,
-                          identity.contract, {});
+                          identity.contract);
     if (const auto* error = std::get_if<ScriptScopeError>(&checked))
       return script_fail(*error);
-    auto prototypes_result = FindClassPrototypeReads(graph, {});
+    auto prototypes_result = FindClassPrototypeReads(graph);
     if (!std::holds_alternative<ClassPrototypeReads>(prototypes_result))
       return fail(E::kClass);
     auto prototypes =
@@ -120,7 +118,7 @@ RecordSourceResult BuildScriptTree(
     CreatorClasses creator;
     if (!function.values.classes.classes.empty()) {
       if (!classes) return fail(E::kClass);
-      auto discovered = DiscoverCreatorClasses(class_input, {});
+      auto discovered = DiscoverCreatorClasses(class_input);
       if (const auto* error = std::get_if<CreatorClassFailure>(&discovered))
         return class_failure(*error);
       creator = std::get<CreatorClasses>(std::move(discovered));
@@ -129,12 +127,12 @@ RecordSourceResult BuildScriptTree(
       auto prepared = PrepareCreatorClasses(
           class_input, creator, &globals,
           {static_cast<std::uint32_t>(family.members.size())},
-          RecoveryMode::kCompleteOnly, {}, ClassRootBinding::kRequirements);
+          RecoveryMode::kCompleteOnly, ClassRootBinding::kRequirements);
       if (const auto* error = std::get_if<CreatorClassFailure>(&prepared))
         return class_failure(*error);
     }
     timing.Finish();
-    auto prepared = PrepareRecordFamilyTrees(file, header, index, family, {}, lookup,
+    auto prepared = PrepareRecordFamilyTrees(file, header, index, family, lookup,
         &globals, &class_input, creator.tasks.empty() ? nullptr : &creator);
     if (const auto* error = std::get_if<FamilyTreeFailure>(&prepared))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
@@ -146,7 +144,7 @@ RecordSourceResult BuildScriptTree(
                                : std::span<const CellDemand>{};
     // A closure can capture the root cell before its first store. Preserve its
     // declaration and normal commit in the same plan used by module entry.
-    auto requests = CollectRecordEntryDeferredCells(&family, creator, {});
+    auto requests = CollectRecordEntryDeferredCells(&family, creator);
     if (const auto* error = std::get_if<FamilyTreeError>(&requests)) {
       if (*error == FamilyTreeError::kResourceLimit) return script_fail(ScriptScopeError::kResourceLimit);
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{FamilyTreeFailure{FileFamily::kRoot, *error}})};
@@ -154,7 +152,7 @@ RecordSourceResult BuildScriptTree(
     auto deferred = std::get<std::vector<DeferredCellInitialization>>(std::move(requests));
     const auto host_operations = AvailableHostOperations(&globals);
     auto evaluated = BuildEvaluationPlan(
-        graph, {}, IncomingCells::kReject,
+        graph, IncomingCells::kReject,
         family.members.front().children, {}, demands,
         function.values.initializers.calls,
         function.values.classes.classes.empty()
@@ -180,7 +178,7 @@ RecordSourceResult BuildScriptTree(
     view.destination = globals.family_destination;
     auto built =
         BuildFunctionTree(graph, control, evaluation, std::move(syntax),
-                          view, {});
+                          view);
     if (const auto* error = std::get_if<FunctionTreeFailure>(&built))
       return RouteRefusal{FamilyRouteFailure(*error)};
     auto root = std::get<ConstructedFunction>(std::move(built));
@@ -189,8 +187,7 @@ RecordSourceResult BuildScriptTree(
     auto sealed = ScriptScopeProof::Verify(
         graph, constants, declarations, root,
         std::span(index.methods)
-            .subspan(record.first_method, record.method_count),
-        {});
+            .subspan(record.first_method, record.method_count));
     if (const auto* error = std::get_if<ScriptScopeError>(&sealed))
       return script_fail(*error);
     root.tree.script_scope =
@@ -203,7 +200,7 @@ RecordSourceResult BuildScriptTree(
       auto finished = FinishCreatorClasses(
           class_input, creator, &globals,
           {static_cast<std::uint32_t>(family.members.size())}, &parent,
-          RecoveryMode::kCompleteOnly, {});
+          RecoveryMode::kCompleteOnly);
       if (const auto* error = std::get_if<CreatorClassFailure>(&finished))
         return class_failure(*error);
     }
@@ -212,7 +209,7 @@ RecordSourceResult BuildScriptTree(
       // The replacement check will admit its own tree and surviving flow.
       root.flow.reset();
       auto verified = VerifyTreeSemantics(graph, control, evaluation, root.tree,
-                                          view, {});
+                                          view);
       if (const auto* error = std::get_if<TreeSemanticError>(&verified)) {
         auto result = fail(E::kValue);
         AppendFailureCause(result.causes, *error);
@@ -225,15 +222,14 @@ RecordSourceResult BuildScriptTree(
     std::optional<InstructionSources> instruction_sources;
     std::vector<EnvironmentCleanupSite> cleanup_sites;
     if (function.cleanup) {
-      auto sources = BuildInstructionSources(function.input, graph, root.tree,
-          {}, function.cleanup.get());
+      auto sources = BuildInstructionSources(function.input, graph, root.tree, function.cleanup.get());
       if (const auto* error = std::get_if<InstructionSourceError>(&sources)) {
         auto failure = fail(*error == InstructionSourceError::kResourceLimit ? E::kResourceLimit : E::kValue);
         AppendFailureCause(failure.causes, *error);
         return failure;
       }
       instruction_sources = std::get<InstructionSources>(std::move(sources));
-      auto sites = function.cleanup->Sites(kProcessMemoryBytes);
+      auto sites = function.cleanup->Sites();
       if (std::holds_alternative<CleanupError>(sites)) return fail(E::kResourceLimit);
       cleanup_sites = std::get<std::vector<EnvironmentCleanupSite>>(std::move(sites));
     }
@@ -247,16 +243,16 @@ RecordSourceResult BuildScriptTree(
                       record.offset};
     tree_timing.Finish();
     auto assembled = BuildRecordFamilyTrees(
-        file, header, index, std::move(family), std::move(seed), prepared_family.classes, {},
+        file, header, index, std::move(family), std::move(seed), prepared_family.classes,
         &context, {record.offset.value}, &lookup, &globals);
     if (const auto* error = std::get_if<FamilyTreeFailure>(&assembled))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     auto tree = std::get<ConstructedFamily>(std::move(assembled));
-    auto destination = VerifyFamilyDestination(tree, &globals, {});
+    auto destination = VerifyFamilyDestination(tree, &globals);
     if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     std::ostringstream output;
-    auto result = PrintScriptFamilyDraft(tree, output, {}, {}, &globals);
+    auto result = PrintScriptFamilyDraft(tree, output, &globals);
     if (const auto* error = std::get_if<TreePrintFailure>(&result)) throw *error;
     const auto& printed = std::get<PrintedFamilyDraft>(result);
     PrintedSource source;

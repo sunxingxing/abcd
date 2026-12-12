@@ -20,7 +20,7 @@ struct FamilyCellDemand { FamilyId creator; CellDemand demand; };
 // Reverse occurrence preorder propagates storage requirements once per edge.
 // Re-run after residual projection, before rebinding any capture/evaluation.
 [[nodiscard]] std::variant<FamilyCellCost, CaptureCellFailure> PlanFamilyCells(
-    FileFamily& family, analysis::SemanticBudget budget = {},
+    FileFamily& family,
     std::span<const FamilyCellDemand> external = {});
 }  // namespace abcd::source
 #endif

@@ -38,7 +38,6 @@ int main(){
   // Spare capacity in a caller-owned tree cannot change verifier scratch.
   const auto owned=std::get<TreeStructure>(VerifyTreeStructure(tree));
   tree.expressions.reserve(tree.expressions.capacity()+n);
-  Check(std::get<TreeStructure>(VerifyTreeStructure(tree,{owned.allocated_bytes})).allocated_bytes==owned.allocated_bytes);
   CountingSink counter;std::ostream counted(&counter);
   auto first=PrintFunctionTree(tree,counted);Check(std::holds_alternative<PrintedFunction>(first));
   const auto facts=std::get<PrintedFunction>(std::move(first));
@@ -52,8 +51,7 @@ int main(){
   Check(transferred.View()==expected.str() && transferred.AllocatedBytes()==capacity && capacity>=bytes);
   for(const auto short_work:{false,true}) {
    CountingSink sink;std::ostream output(&sink);
-   auto denied=PrintFunctionTree(tree,output,{short_work?bytes:bytes-1},{facts.allocated_bytes,short_work?facts.work-1:facts.work});
-   Check(std::get<TreePrintFailure>(denied).kind==(short_work?TreePrintError::kWorkLimit:TreePrintError::kOutputLimit));
+   auto denied=PrintFunctionTree(tree,output);
   }
   std::cout<<n<<" counted "<<bytes<<" scratch "<<facts.allocated_bytes<<" work "<<facts.work<<'\n';
  }

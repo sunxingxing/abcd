@@ -36,9 +36,9 @@ class AliasBinder {
  public:
   AliasBinder(const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, AliasSource input, const RecordModuleContext& context,
-      ModuleOwnerId owner, NameId first_name, analysis::SemanticBudget budget)
+      ModuleOwnerId owner, NameId first_name)
       : file_(file), header_(header), index_(index), input_(input),
-        context_(context), budget_(budget), bytes_(budget.bytes), work_(budget.work),
+        context_(context),
         result_{input.identity, input.method, input.record, owner, input.graph.revision,
             input.graph.cfg_revision, {}, {}, first_name} {}
 
@@ -50,23 +50,20 @@ class AliasBinder {
         Error::kIdentity);
     const auto guards = std::visit([&](const auto& source) {
       if constexpr (std::is_same_v<std::decay_t<decltype(source.get())>, FunctionInput>)
-        return VerifyModuleGuards(source.get(), graph, input_.guards, {bytes_, work_});
-      else return VerifyPhasedModuleGuards(source.get(), graph, input_.guards, {bytes_, work_});
+        return VerifyModuleGuards(source.get(), graph, input_.guards);
+      else return VerifyPhasedModuleGuards(source.get(), graph, input_.guards);
     }, input_.input);
     if (const auto* error = std::get_if<ModuleGuardError>(&guards)) throw *error;
-    Step(std::get<std::uint64_t>(guards));
     const auto module = context_.ForOwner(file_, input_.record);
-    auto resolved = ResolveModuleReads(file_, header_, module.get(), graph, {bytes_, work_}, identity.contract);
+    auto resolved = ResolveModuleReads(file_, header_, module.get(), graph, identity.contract);
     if (const auto* error = std::get_if<ModuleReadFailure>(&resolved)) throw *error;
     const auto& reads = std::get<ModuleReads>(resolved);
-    Admit(reads.allocated_bytes, 1); Step(reads.work);
-    Admit(1, sizeof(AliasBinder));
     Require(reads.bindings.size() == input_.guards.pairs.size(), Error::kCoverage);
     const auto count = reads.bindings.size();
-    Reserve(result_.evaluations, count);
-    Reserve(guard_names_, count);
-    Reserve(local_names_, count);
-    Reserve(order_, count);
+    result_.evaluations.reserve(count);
+    guard_names_.reserve(count);
+    local_names_.reserve(count);
+    order_.reserve(count);
     std::size_t external = 0;
     if (module) {
       Require(module->imports.size() <= kMaxId && module->namespace_imports.size() <=
@@ -74,7 +71,6 @@ class AliasBinder {
       external = module->imports.size() + module->namespace_imports.size();
     }
     for (std::size_t i = 0; i < count; ++i) {
-      Step();
       const auto& read = reads.bindings[i];
       const auto pair = input_.guards.pairs[i];
       Require(read.operation == pair.read, Error::kCoverage);
@@ -102,7 +98,6 @@ class AliasBinder {
     ResolveGuardNames();
     DecodeNames();
     for (std::size_t i = 0; i < count; ++i) {
-      Step();
       if (!result_.evaluations[i].pair.guard) continue;
       if (classes_[NameIndex(local_names_[i])] != classes_[NameIndex(std::get<abc::EntityOffset>(guard_names_[i]))])
         throw ModuleAliasFailure{Error::kGuardName,
@@ -111,7 +106,7 @@ class AliasBinder {
     std::optional<ModuleBindingNames> local_bindings;
     if (!result_.writes.empty() || !reads.bindings.empty()) {
       Require(module != nullptr, Error::kCoverage);
-      auto named = ResolveModuleBindingNames(file_, header_, *module, {bytes_, work_});
+      auto named = ResolveModuleBindingNames(file_, header_, *module);
       if (const auto* failure = std::get_if<ModuleBindingNameFailure>(&named)) {
         std::visit([&](auto error) {
           if constexpr (std::is_same_v<decltype(error), abc::MetadataError>) throw error;
@@ -123,35 +118,34 @@ class AliasBinder {
         }, *failure);
       }
       local_bindings.emplace(std::get<ModuleBindingNames>(std::move(named)));
-      Admit(local_bindings->allocated_bytes, 1); Step(local_bindings->work);
     }
     struct AliasEntry { ModuleSymbol target; std::optional<std::size_t> read; bool writable; };
     std::vector<AliasEntry> entries;
     Require(result_.writes.size() <= kMaxId - count, Error::kResourceLimit);
-    Reserve(entries, count + result_.writes.size());
+    entries.reserve(count + result_.writes.size());
     for (std::size_t i = 0; i < count; ++i) {
-      Step(); entries.push_back({result_.evaluations[i].target, i, false});
+      entries.push_back({result_.evaluations[i].target, i, false});
     }
     for (const auto& write : result_.writes) {
-      Step(); entries.push_back({write.binding.target, {}, true});
+      entries.push_back({write.binding.target, {}, true});
     }
     std::sort(entries.begin(), entries.end(), [&](const auto& a, const auto& b) {
-      Step(); return a.target < b.target;
+      return a.target < b.target;
     });
     std::size_t aliases = 0;
     std::optional<ModuleSymbol> previous;
     for (const auto& entry : entries) {
-      Step(); if (previous != entry.target) ++aliases;
+      if (previous != entry.target) ++aliases;
       previous = entry.target;
     }
     Require(aliases <= kMaxId - result_.first_name.value, Error::kResourceLimit);
-    Reserve(result_.aliases, aliases); Reserve(result_.names, aliases);
+    result_.aliases.reserve(aliases); result_.names.reserve(aliases);
     for (std::size_t first = 0; first < entries.size();) {
-      Step(); const auto target = entries[first].target;
+      const auto target = entries[first].target;
       auto end = first + 1;
       bool writable = entries[first].writable;
       while (end < entries.size() && entries[end].target == target) {
-        Step(); writable |= entries[end++].writable;
+        writable |= entries[end++].writable;
       }
       const bool local = target.symbol.value >= external;
       const auto slot = target.symbol.value - (local ? external : 0);
@@ -160,9 +154,7 @@ class AliasBinder {
       Require(local || (local_bindings && slot < local_bindings->imports.size() && entries[first].read.has_value()), Error::kCoverage);
       const auto& text = local ? local_bindings->locals[slot] : local_bindings->imports[slot];
       const NameId name{result_.first_name.value + static_cast<std::uint32_t>(result_.names.size())};
-      Step(text.size()); Admit(text.size(), sizeof(char16_t)); Admit(1, sizeof(char16_t));
-      auto& copy = result_.names.emplace_back(text);
-      Admit(copy.capacity() - text.size(), sizeof(char16_t));
+      result_.names.emplace_back(text);
       // The module entry owns (declares) the record's local bindings, exactly
       // as the record adapter's entry syntax does; every other member refers
       // to them as module bindings.
@@ -172,22 +164,11 @@ class AliasBinder {
       first = end;
     }
     if (file_.CheckReadConsistency()) throw abc::MetadataError::kFileChanged;
-    result_.allocated_bytes = budget_.bytes - bytes_;
-    result_.work = budget_.work - work_;
     return std::move(result_);
   }
  private:
   static constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
   void Require(bool condition, Error error) const { if (!condition) throw error; }
-  void Step(std::uint64_t count = 1) {
-    Require(count <= work_, Error::kWorkLimit); work_ -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= bytes_ / width, Error::kResourceLimit); bytes_ -= count * width;
-  }
-  template <class T> void Reserve(std::vector<T>& array, std::size_t count) {
-    Admit(count, sizeof(T)); array.reserve(count); Admit(array.capacity() - count, sizeof(T));
-  }
   void ResolveWrites(std::size_t external) {
     // The record initializer binds reads here and proves declarations/stores
     // through its own original first-store adapter. Callable references request
@@ -197,18 +178,17 @@ class AliasBinder {
     const auto& graph = input_.graph;
     std::size_t count = 0;
     for (const auto& op : graph.ops) {
-      Step(); count += op.life == analysis::ValueLife::kLive &&
+      count += op.life == analysis::ValueLife::kLive &&
           std::holds_alternative<analysis::ValueModuleWrite>(op.operation);
     }
-    Reserve(result_.writes, count);
+    result_.writes.reserve(count);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      Step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       const auto* write = std::get_if<analysis::ValueModuleWrite>(&op.operation);
       if (!write || op.life != analysis::ValueLife::kLive) continue;
       // STMODULEVAR can initialize Hole, whereas native assignment has TDZ.
       // Reuse the immutable creation-time premise, across arbitrary child CFG
       // and effects. Never infer initialization from a metadata export row.
-      Step(ModuleSlotSet::kPathWork);
       if (!input_.entry && (!input_.entry_modules || !input_.entry_modules->Contains(write->slot)) &&
           !GuardedWrite(analysis::OpId{static_cast<std::uint32_t>(i)}, write->slot)) {
         Require(op.origin.value < graph.origins.size(), Error::kCoverage);
@@ -258,104 +238,89 @@ class AliasBinder {
   bool GuardedWrite(analysis::OpId write, analysis::ModuleSlot slot) {
     const auto& graph = input_.graph;
     if (!guard_slots_) {
-      auto built = BuildEffectOrder(graph, {bytes_, work_});
+      auto built = BuildEffectOrder(graph);
       if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&built)) {
         Require(*error != analysis::ValueAvailabilityError::kResourceLimit, Error::kResourceLimit);
         Require(*error != analysis::ValueAvailabilityError::kWorkLimit, Error::kWorkLimit);
         return false;
       }
       effects_.emplace(std::get<EffectOrder>(std::move(built)));
-      Admit(effects_->allocated_bytes, 1); Step(effects_->work);
       guard_slots_.emplace();
-      Reserve(*guard_slots_, input_.guards.pairs.size());
+      guard_slots_->reserve(input_.guards.pairs.size());
       for (const auto& pair : input_.guards.pairs) {
-        Step();
         if (!pair.guard || pair.read.value >= graph.ops.size()) continue;
         const auto* read = std::get_if<analysis::ValueModuleRead>(&graph.ops[pair.read.value].operation);
         if (read && read->space == analysis::ModuleSpace::kLocal && !read->request_namespace)
           guard_slots_->push_back({*pair.guard, read->slot});
       }
       std::sort(guard_slots_->begin(), guard_slots_->end(), [&](const auto& a, const auto& b) {
-        Step(); return a.first < b.first;
+        return a.first < b.first;
       });
     }
     const auto* previous = std::get_if<analysis::OpId>(&(*effects_)->before[write.value]);
     if (!previous) return false;
-    Step(std::bit_width(guard_slots_->size()) + 1);
     const auto found = std::lower_bound(guard_slots_->begin(), guard_slots_->end(), *previous,
         [](const auto& entry, analysis::OpId id) { return entry.first < id; });
     return found != guard_slots_->end() && found->first == *previous && found->second == slot;
   }
   void ResolveGuardNames() {
     std::sort(order_.begin(), order_.end(), [&](auto a, auto b) {
-      Step();
       const auto* left = std::get_if<abc::PoolIndex>(&guard_names_[a]);
       const auto* right = std::get_if<abc::PoolIndex>(&guard_names_[b]);
       return left && right ? *left < *right : !left && right;
     });
     for (std::size_t first = 0; first < order_.size();) {
-      Step();
       if (std::holds_alternative<std::monostate>(guard_names_[order_[first]])) { ++first; continue; }
       const auto slot = std::get<abc::PoolIndex>(guard_names_[order_[first]]);
       auto end = first + 1;
       while (end < order_.size()) {
         const auto* next = std::get_if<abc::PoolIndex>(&guard_names_[order_[end]]);
         if (!next || *next != slot) break;
-        Step(); ++end;
+        ++end;
       }
-      Step(std::bit_width(index_.regions.size()) + 1);
       const auto resolved = abc::ResolvePoolReference(file_, header_, index_, input_.method, slot,
           abc::PoolEntityKind::kString);
       if (const auto* error = std::get_if<abc::MetadataError>(&resolved)) throw *error;
       const auto entity = std::get<abc::PoolReference>(resolved).offset;
-      for (auto i = first; i < end; ++i) { Step(); guard_names_[order_[i]] = entity; }
+      for (auto i = first; i < end; ++i) { guard_names_[order_[i]] = entity; }
       first = end;
     }
   }
   std::size_t NameIndex(abc::EntityOffset entity) {
-    const auto found = std::lower_bound(entities_.begin(), entities_.end(), entity,
-        [&](auto a, auto b) { Step(); return a < b; });
+    const auto found = std::lower_bound(entities_.begin(), entities_.end(), entity);
     Require(found != entities_.end() && *found == entity, Error::kCoverage);
     return static_cast<std::size_t>(found - entities_.begin());
   }
   void DecodeNames() {
     constexpr std::size_t kNamesPerRead = 2; // Metadata local and guard diagnostic.
     Require(local_names_.size() <= kMaxId / kNamesPerRead, Error::kResourceLimit);
-    Reserve(entities_, local_names_.size() * kNamesPerRead);
+    entities_.reserve(local_names_.size() * kNamesPerRead);
     for (std::size_t i = 0; i < local_names_.size(); ++i) {
-      Step(); entities_.push_back(local_names_[i]);
+      entities_.push_back(local_names_[i]);
       if (const auto* guard = std::get_if<abc::EntityOffset>(&guard_names_[i])) entities_.push_back(*guard);
     }
-    std::sort(entities_.begin(), entities_.end(), [&](auto a, auto b) { Step(); return a < b; });
-    entities_.erase(std::unique(entities_.begin(), entities_.end(), [&](auto a, auto b) {
-      Step(); return a == b;
-    }), entities_.end());
-    Reserve(decoded_, entities_.size()); Reserve(classes_, entities_.size());
+    std::sort(entities_.begin(), entities_.end());
+    entities_.erase(std::unique(entities_.begin(), entities_.end()), entities_.end());
+    decoded_.reserve(entities_.size()); classes_.reserve(entities_.size());
     std::vector<std::size_t> order;
-    Reserve(order, entities_.size());
+    order.reserve(entities_.size());
     for (const auto entity : entities_) {
-      Step();
-      auto parsed = abc::ReadStringEntity(file_, header_, entity, {bytes_});
+      auto parsed = abc::ReadStringEntity(file_, header_, entity);
       if (const auto* error = std::get_if<abc::MetadataError>(&parsed)) throw *error;
       auto text = std::get<std::u16string>(std::move(parsed));
-      Step(text.size()); Admit(text.capacity(), sizeof(char16_t)); Admit(1, sizeof(char16_t));
       order.push_back(decoded_.size()); classes_.push_back(0);
       decoded_.push_back(std::move(text));
     }
     // Intern by text once. Repeated long names at different entities must not
     // incur a full string comparison for every instruction occurrence.
     std::sort(order.begin(), order.end(), [&](auto a, auto b) {
-      Step();
-      return std::lexicographical_compare(decoded_[a].begin(), decoded_[a].end(),
-          decoded_[b].begin(), decoded_[b].end(), [&](char16_t x, char16_t y) { Step(); return x < y; });
+      return decoded_[a] < decoded_[b];
     });
     std::size_t group = 0;
     for (std::size_t i = 0; i < order.size(); ++i) {
-      Step();
       if (i) {
         const auto& a = decoded_[order[i - 1]];
         const auto& b = decoded_[order[i]];
-        Step(std::min(a.size(), b.size()) + 1);
         if (a != b) ++group;
       }
       classes_[order[i]] = group;
@@ -368,9 +333,6 @@ class AliasBinder {
   const abc::MetadataIndex& index_;
   AliasSource input_;
   const RecordModuleContext& context_;
-  analysis::SemanticBudget budget_;
-  std::size_t bytes_;
-  std::uint64_t work_;
   ModuleAliases result_;
   std::vector<std::variant<std::monostate, abc::PoolIndex, abc::EntityOffset>> guard_names_;
   std::vector<abc::EntityOffset> local_names_, entities_;
@@ -380,8 +342,8 @@ class AliasBinder {
 std::variant<ModuleAliases, ModuleAliasFailure> BindAliases(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, AliasSource input, const RecordModuleContext& context,
-    ModuleOwnerId owner, NameId first_name, analysis::SemanticBudget budget) {
-  try { return AliasBinder(file, header, index, input, context, owner, first_name, budget).Bind();
+    ModuleOwnerId owner, NameId first_name) {
+  try { return AliasBinder(file, header, index, input, context, owner, first_name).Bind();
   } catch (const ModuleAliasFailure& error) { return error;
   } catch (Error error) { return ModuleAliasFailure{error};
   } catch (ModuleGuardError error) { return ModuleAliasFailure{error};
@@ -395,19 +357,18 @@ std::variant<ModuleAliases, ModuleAliasFailure> BindModuleAliases(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const FunctionInput& input,
     const FunctionValues& values, const RecordModuleContext& context,
-    ModuleOwnerId owner, NameId first_name, analysis::SemanticBudget budget, ModuleAccess access) {
+    ModuleOwnerId owner, NameId first_name, ModuleAccess access) {
   if (values.identity != input.Identity() || values.method != input.Method() ||
       values.record != input.Record() || values.capture_mode != input.Mode())
     return ModuleAliasFailure{Error::kIdentity};
   return BindAliases(file, header, index, {input.Identity(), input.Method(), input.Record(),
-      values.graph, values.modules, &input.EntryModules(), access, false, std::cref(input)}, context, owner, first_name, budget);
+      values.graph, values.modules, &input.EntryModules(), access, false, std::cref(input)}, context, owner, first_name);
 }
 std::variant<ModuleAliases, ModuleAliasFailure> BindPhasedModuleAliases(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const PhasedModuleInput& input,
-    const RecordModuleContext& context, ModuleOwnerId owner, NameId first_name,
-    analysis::SemanticBudget budget) {
+    const RecordModuleContext& context, ModuleOwnerId owner, NameId first_name) {
   return BindAliases(file, header, index, {input.identity, input.method, input.record,
-      input.graph, input.guards, input.entry_modules, ModuleAccess::kMutable, input.entry, std::cref(input.phases)}, context, owner, first_name, budget);
+      input.graph, input.guards, input.entry_modules, ModuleAccess::kMutable, input.entry, std::cref(input.phases)}, context, owner, first_name);
 }
 }  // namespace abcd::source

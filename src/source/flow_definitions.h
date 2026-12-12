@@ -30,7 +30,7 @@ struct FlowReadCoverage {
 // the potentially dense read/definition relation. A live entry value prevents
 // coverage, as does any competing live definition (including undefined init).
 [[nodiscard]] std::variant<FlowReadCoverage,TreeStructureError> AnalyzeFlowReadCoverage(
-    const RecoveryFlow&,const FlowLiveness&,analysis::SemanticBudget = {});
+    const RecoveryFlow&,const FlowLiveness&);
 // Forward reaching definitions, pruned by the shared incoming liveness facts.
 // Definitions commit only on their graph point; throwing paths cannot acquire
 // a later successful write. No syntax, spelling or source layout is inspected.
@@ -40,10 +40,9 @@ struct FlowReadCoverage {
 // Extra queries must also seed liveness; returned facts include them before
 // same-point writes. They prove possible definitions, not lifetime/initialization.
 [[nodiscard]] std::variant<FlowDefinitions,TreeStructureError> AnalyzeFlowDefinitions(
-    const RecoveryFlow&,const FlowLiveness&,analysis::SemanticBudget = {},
+    const RecoveryFlow&,const FlowLiveness&,
     std::span<const LiveBinding> queries = {});
 [[nodiscard]] std::variant<FlowDefinitions,TreeStructureError> AnalyzeFlowDefinitions(
-    const RecoveryFlow&, const FlowLiveness&, const FlowDefinitionIndex&,
-    analysis::SemanticBudget = {}, std::span<const LiveBinding> queries = {});
+    const RecoveryFlow&, const FlowLiveness&, const FlowDefinitionIndex&, std::span<const LiveBinding> queries = {});
 }
 #endif

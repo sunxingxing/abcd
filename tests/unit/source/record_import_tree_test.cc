@@ -434,7 +434,7 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
   if (contract) identity.contract = *contract;
   if (inspect_prefix) {
     const auto loaded = source::ReadFunctionValues(*file,header,index,{0},identity,
-        source::InputCaptureMode::kConditional,{},&context);
+        source::InputCaptureMode::kConditional,&context);
     Check(std::holds_alternative<source::FileFunction>(loaded));
     const auto& locals = std::get<source::FileFunction>(loaded).input.Proof().locals;
     Check(std::none_of(locals.unexposed_initializations.begin(),locals.unexposed_initializations.end(),
@@ -443,7 +443,7 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
         [](const auto& value) { return value.has_value(); });
     Check(count == (mode != FixtureCase::kReentrantCapture && !capture_split ? 1 : 0));
     const auto& function = std::get<source::FileFunction>(loaded);
-    const auto proof = source::ModuleCapturePrefix::Build(*file,header,index,lookup,index.methods[0],context,function.input,{});
+    const auto proof = source::ModuleCapturePrefix::Build(*file,header,index,lookup,index.methods[0],context,function.input);
     Check(std::holds_alternative<std::optional<source::ModuleCapturePrefix>>(proof));
     const auto& prefix = std::get<std::optional<source::ModuleCapturePrefix>>(proof);
     const auto has_proof = prefix && std::any_of(prefix->For(function.input).begin(),prefix->For(function.input).end(),
@@ -451,18 +451,12 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     const bool allowed = sendable != SendablePrefixEffect::kParentStore && sendable != SendablePrefixEffect::kOutsideSlot;
     Check(has_proof == (allowed && !capture_split && (mode == FixtureCase::kPublishedCapture || mode == FixtureCase::kPublishedCaptureV1)));
     if (has_proof) {
-      const auto other = source::ReadFunctionValues(*file,header,index,{0},identity,source::InputCaptureMode::kConditional,{},&context);
+      const auto other = source::ReadFunctionValues(*file,header,index,{0},identity,source::InputCaptureMode::kConditional,&context);
       Check(prefix->For(std::get<source::FileFunction>(other).input).empty());
-      analysis::SemanticBudget limited; limited.work = 0;
-      Check(std::get<source::ModulePrefixError>(source::ModuleCapturePrefix::Build(
-          *file,header,index,lookup,index.methods[0],context,function.input,limited)) == source::ModulePrefixError::kWorkLimit);
+
       if (sendable != SendablePrefixEffect::kNone) {
-        limited.work = prefix->Work();
         Check(std::holds_alternative<std::optional<source::ModuleCapturePrefix>>(source::ModuleCapturePrefix::Build(
-            *file, header, index, lookup, index.methods[0], context, function.input, limited)));
-        --limited.work;
-        Check(std::get<source::ModulePrefixError>(source::ModuleCapturePrefix::Build(
-            *file, header, index, lookup, index.methods[0], context, function.input, limited)) == source::ModulePrefixError::kWorkLimit);
+            *file, header, index, lookup, index.methods[0], context, function.input)));
       }
     }
     // Exercise the same real metadata through the phase owner, including an
@@ -471,7 +465,7 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     const source::FunctionContext phase_owner{source::EntryTreeContext{
         phase_identity, {0}, entry.offset, function.frame}};
     const source::PhasedModuleBinding phase_modules{*file, header, index, context, {}};
-    auto phase_read = source::FilePhasedFunction::Read(*file, header, index, phase_owner, {},
+    auto phase_read = source::FilePhasedFunction::Read(*file, header, index, phase_owner,
         &phase_modules, source::InputCaptureMode::kConditional);
     if (mode == FixtureCase::kPublishedBadSlot || sendable == SendablePrefixEffect::kOutsideSlot) {
       Check(std::holds_alternative<source::PhasedFileFailure>(phase_read));
@@ -480,7 +474,7 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     Check(std::holds_alternative<source::FilePhasedFunction>(phase_read));
     const auto& phase = std::get<source::FilePhasedFunction>(phase_read);
     const auto phase_proof = source::BuildPhasedCapturePrefixes(*file, header, index, lookup,
-        index.methods[0], &context, phase, {});
+        index.methods[0], &context, phase);
     Check(std::holds_alternative<source::PhasedCapturePrefixes>(phase_proof));
     const auto& captured = std::get<source::PhasedCapturePrefixes>(phase_proof);
     const bool initialized = private_entry && sendable == SendablePrefixEffect::kLocalStore;
@@ -499,28 +493,22 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
       // Without qualification this module write could expose the closure
       // before its private slot is initialized.
       const auto private_only = source::BuildPhasedCapturePrefixes(*file, header, index, lookup,
-          index.methods[0], nullptr, phase, {});
+          index.methods[0], nullptr, phase);
       const auto& private_prefixes = std::get<source::PhasedCapturePrefixes>(private_only).initializations;
       Check(std::none_of(private_prefixes.begin(), private_prefixes.end(),
           [](const auto& prefix) { return prefix.has_value(); }));
-      analysis::SemanticBudget exact; exact.work = captured.work;
+
       Check(std::holds_alternative<source::PhasedCapturePrefixes>(source::BuildPhasedCapturePrefixes(
-          *file, header, index, lookup, index.methods[0], &context, phase, exact)));
-      --exact.work;
-      Check(std::get<source::ModulePrefixError>(source::BuildPhasedCapturePrefixes(
-          *file, header, index, lookup, index.methods[0], &context, phase, exact)) == source::ModulePrefixError::kWorkLimit);
-      analysis::SemanticBudget empty; empty.bytes = 0;
-      Check(std::holds_alternative<source::ModulePrefixError>(source::BuildPhasedCapturePrefixes(
-          *file, header, index, lookup, index.methods[0], &context, phase, empty)));
+          *file, header, index, lookup, index.methods[0], &context, phase)));
       auto wrong = index.methods[0]; wrong.offset.value += 1;
       const auto absent = source::BuildPhasedCapturePrefixes(*file, header, index, lookup,
-          wrong, &context, phase, {});
+          wrong, &context, phase);
       Check(std::get<source::PhasedCapturePrefixes>(absent).initializations.empty());
       wrong = index.methods[0];
       constexpr unsigned kFunctionKindShift = 8;
       wrong.access_flags = static_cast<std::uint32_t>(abc::FunctionKind::kConcurrent) << kFunctionKindShift;
       Check(std::get<source::PhasedCapturePrefixes>(source::BuildPhasedCapturePrefixes(
-          *file, header, index, lookup, wrong, &context, phase, {})).initializations.empty());
+          *file, header, index, lookup, wrong, &context, phase)).initializations.empty());
       if (capture_padding) std::cout << "phase capture instructions=" << capture_padding
           << " split=" << capture_split << " work=" << captured.work << " bytes=" << captured.bytes << '\n';
     }
@@ -528,7 +516,7 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
   }
   if (module_writer) {
     auto discovered = source::ReadFunctionFamily(*file, header, index, lookup, roles, creations,
-        {0}, identity, {}, &context);
+        {0}, identity, &context);
     Check(std::holds_alternative<source::FileFamily>(discovered));
     auto& family_input = std::get<source::FileFamily>(discovered);
     Check(family_input.members.size() == 2);
@@ -542,9 +530,9 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     } else {
       Check(!writer_catch);
       auto& input = child.Normal();
-      const auto bind = [&](const source::FunctionValues& values, analysis::SemanticBudget budget = {}) {
+      const auto bind = [&](const source::FunctionValues& values) {
         return source::BindModuleAliases(*file, header, index, input.input, values, context,
-            {kRecord}, {}, budget, source::ModuleAccess::kMutable);
+            {kRecord}, {}, source::ModuleAccess::kMutable);
       };
       auto bound = bind(input.values);
       if (mode == FixtureCase::kModuleWriterEarly) {
@@ -564,10 +552,6 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
         Check(std::get<source::ModuleAliasError>(std::get<source::ModuleAliasFailure>(bind(input.values)).cause) ==
             source::ModuleAliasError::kCoverage);
         operation.slot = write.binding.slot;
-        analysis::SemanticBudget limited; limited.work = bindings.work;
-        Check(std::holds_alternative<source::ModuleAliases>(bind(input.values, limited)));
-        --limited.work;
-        Check(std::holds_alternative<source::ModuleAliasFailure>(bind(input.values, limited)));
       }
     }
   }
@@ -633,12 +617,12 @@ void CheckSendableFunctionFamily(const char* input) {
   const auto roles = std::get<analysis::MethodRoleIndex>(analysis::MethodRoleIndex::Build(*file, header, index, lookup));
   const auto sites = std::get<analysis::FunctionCreationSites>(analysis::FunctionCreationSites::Build(*file, header, index, lookup));
   const auto classes = std::get<analysis::ClassMethodSites>(analysis::ClassMethodSites::Build(*file, header, index, lookup));
-  const auto call = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, entry->annotations, {}));
+  const auto call = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, entry->annotations));
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(
       entry->code->registers, entry->code->arguments, abc::DecodeCallFlags(call.value)));
   const source::FunctionContext root{source::EntryTreeContext{identity, pos, entry->offset, frame}};
   const auto read = source::ReadFunctionFamily(*file, header, index, lookup, roles, sites,
-      pos, identity, {}, &modules, &root, {record->offset.value}, source::FamilyClassMode::kRetainRoot,
+      pos, identity, &modules, &root, {record->offset.value}, source::FamilyClassMode::kRetainRoot,
       nullptr, {}, {}, &classes, nullptr, source::ClassRootBinding::kBind, source::FamilySourceDestination::kArkTsModule);
   Check(std::holds_alternative<source::FileFamily>(read));
   const auto& family = std::get<source::FileFamily>(read);

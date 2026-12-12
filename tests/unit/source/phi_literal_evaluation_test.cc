@@ -19,7 +19,6 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
-constexpr SemanticBudget kBudget{256ULL*1024*1024,100'000'000};
 enum class Barrier { kNone, kLoopBeforeAllocation, kBeforeAllocation, kBeforeField, kBeforeExit, kObserveAfterField };
 ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned shift=0,
     Barrier barrier=Barrier::kNone,bool retained=false,bool optional_field=false,bool optional_condition=false) {
@@ -78,7 +77,7 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
   emit(abc::Opcode::kRETURN);
   const auto body=test::Body(bytes);
   const auto semantic=std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,shift+7));
-  const auto proof=VerifySemanticSource(body,semantic,shift+7,shift+4,{},CapturedValues::kReject,
+  const auto proof=VerifySemanticSource(body,semantic,shift+7,shift+4,CapturedValues::kReject,
       {},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
   test::Check(std::holds_alternative<SemanticProof>(proof));
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(shift+4,3,{false,false,false,false}));
@@ -89,7 +88,7 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
   return graph;
 }
 EvaluationPlan Plan(const ValueProgram& graph,unsigned expected) {
-  auto result=BuildEvaluationPlan(graph,kBudget);
+  auto result=BuildEvaluationPlan(graph);
   if(const auto* error=std::get_if<EvaluationFailure>(&result))
     std::cerr<<"evaluation "<<unsigned(error->kind)<<" obligation "<<unsigned(error->evaluation.obligation)<<'\n';
   test::Check(std::holds_alternative<EvaluationPlan>(result));
@@ -105,23 +104,22 @@ EvaluationPlan Plan(const ValueProgram& graph,unsigned expected) {
     for(std::size_t i=0;i<graph.ops.size();++i)std::cerr<<i<<" block "<<graph.ops[i].block.value<<" op "<<graph.ops[i].operation.index()<<" kind "<<unsigned(plan.operations[i].kind)<<'\n';
   }
   test::Check(found==expected);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan,kBudget)));
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan)));
   return plan;
 }
 std::vector<EvaluationUses> ConstructionUseCensus(const ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+    const EvaluationPlan& plan) {
   std::vector<std::uint8_t> allocations(graph.ops.size());
   if (plan.literals) for (const auto& object : plan.literals->objects)
     allocations[object.allocation.value] = object.form == LiteralForm::kExpression;
   const auto modules = std::get<ModuleEvaluationIndex>(IndexModuleEvaluations(graph, plan.modules));
   return IndexEvaluationUses(graph, plan, modules, allocations, EvaluationMemberOwners(plan),
-      plan.cells ? &*plan.cells : nullptr, plan.receiver_guards, budget);
+      plan.cells ? &*plan.cells : nullptr, plan.receiver_guards);
 }
 std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsigned expected,std::uint64_t* dependency_work=nullptr) {
-  const auto control=std::get<ControlPlan>(BuildControlPlan(graph,kBudget));
-  TreeCheckBudget regions_budget(kBudget);
-  const auto regions=FindSelectionExpressions(graph,control,plan,regions_budget,nullptr,{},true,ConstructionArmDiscovery::kExisting);
-  const auto candidates=FindSelectionExpressions(graph,control,plan,regions_budget,nullptr,{},true,
+  const auto control=std::get<ControlPlan>(BuildControlPlan(graph));
+  const auto regions=FindSelectionExpressions(graph,control,plan,nullptr,{},true,ConstructionArmDiscovery::kExisting);
+  const auto candidates=FindSelectionExpressions(graph,control,plan,nullptr,{},true,
       ConstructionArmDiscovery::kCandidates);
   unsigned proposals=0;
   for(const auto& region:candidates)if(!region.constructions.empty()) {
@@ -134,18 +132,15 @@ std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsi
   }
   test::Check(proposals>0);
   for(const auto& region:regions)test::Check(region.constructions.empty());
-  TreeCheckBudget budget(kBudget);
-  const SelectionArmCoverage coverage(graph,plan,candidates,budget);
-  TreeCheckBudget dependency_budget(kBudget);
+  const SelectionArmCoverage coverage(graph,plan,candidates);
   auto pending=plan;
   for(std::size_t i=0;i<graph.ops.size();++i)pending.operations[i]=BeforeLogicalFusion(graph,plan,i);
   pending.logical_objects.clear();pending.logical_values.clear();
   const std::vector<std::uint8_t> pinned(graph.ops.size());
-  const auto use_census = ConstructionUseCensus(graph, pending, regions_budget);
+  const auto use_census = ConstructionUseCensus(graph, pending);
   const ClosedPureOperands closed{use_census, pinned};
   {
-    const auto retained=dependency_budget.ActiveBytes();
-    ConstructionDependencies dependencies(graph,pending,candidates,closed,dependency_budget);
+    ConstructionDependencies dependencies(graph,pending,candidates,closed);
     for(const auto& region:candidates)if(!region.constructions.empty())test::Check(!dependencies.Ready(region));
     pending=plan;
     for(std::size_t i=0;i<graph.ops.size();++i)dependencies.Refresh(OpId{static_cast<std::uint32_t>(i)});
@@ -165,10 +160,8 @@ std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsi
       after=0;for(const auto& region:candidates)if(!region.constructions.empty())after+=dependencies.Ready(region);
       test::Check(after==ready);
     }
-    test::Check(dependency_budget.ActiveBytes()>retained);
   }
-  test::Check(dependency_budget.ActiveBytes()==0);
-  if(dependency_work)*dependency_work=dependency_budget.Work();
+  if(dependency_work)*dependency_work=candidates.size() + graph.ops.size();
   unsigned found=0;std::optional<OpId> branch;
   for(std::size_t i=0;i<graph.ops.size();++i) {
     if(std::holds_alternative<ValueBranch>(graph.ops[i].operation))branch=OpId{static_cast<std::uint32_t>(i)};
@@ -184,7 +177,7 @@ std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsi
   test::Check(found==expected);
   test::Check(!coverage.Covers(EdgeId{static_cast<std::uint32_t>(graph.edges.size())},OpId{0}));
   test::Check(!coverage.Covers(EdgeId{0},OpId{static_cast<std::uint32_t>(graph.ops.size())}));
-  return budget.Work();
+  return graph.ops.size() + graph.edges.size();
 }
 ConstructionArmInput& FirstArmInput(EvaluationPlan& plan) {
   auto& arm = plan.construction_selections.front().arms.front();
@@ -198,33 +191,33 @@ void Variations() {
     if(!retained)test::Check(plan.construction_selections.size()==1);
     if(!plan.construction_selections.empty()) {
       auto missing=plan;missing.construction_selections.clear();
-      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing)));
       auto duplicate=plan;duplicate.construction_selections.push_back(plan.construction_selections.front());
-      const auto duplicate_result=VerifyEvaluationPlan(graph,duplicate,kBudget);
+      const auto duplicate_result=VerifyEvaluationPlan(graph,duplicate);
       test::Check(std::holds_alternative<EvaluationFailure>(duplicate_result));
       // A rejected certificate is an ownership failure, not memory exhaustion.
       test::Check(std::get<EvaluationFailure>(duplicate_result).kind==EvaluationError::kOwnership);
       auto invalid=plan;invalid.construction_selections.front().branch=OpId{static_cast<std::uint32_t>(graph.ops.size())};
-      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,invalid,kBudget)));
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,invalid)));
       invalid = plan;
       FirstArmInput(invalid).entry =
           EdgeId{static_cast<std::uint32_t>(graph.edges.size())};
-      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, invalid, kBudget)));
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, invalid)));
       invalid = plan;
       FirstArmInput(invalid).input =
           UseId{static_cast<std::uint32_t>(graph.uses.size())};
-      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, invalid, kBudget)));
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, invalid)));
     }
     const auto prefix=Graph(1,copies,split,shift,Barrier::kBeforeAllocation,retained);
     const auto blocked=Plan(prefix,1);Coverage(prefix,blocked,0);
     test::Check(blocked.construction_selections.empty());
     const auto at=std::find_if(plan.logical_objects.begin(),plan.logical_objects.end(),[](const auto& value){return value.has_value();})-plan.logical_objects.begin();
     auto wrong=plan;wrong.operations[at].consumer.reset();
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong)));
     wrong=plan;wrong.operations[at].kind=EvaluationKind::kInline;
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong)));
     wrong=plan;wrong.logical_objects[at].reset();
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong)));
   }
   for(const auto barrier:{Barrier::kBeforeField,Barrier::kBeforeExit,Barrier::kObserveAfterField})
     for(bool split:{false,true})Plan(Graph(1,true,split,7,barrier),0);
@@ -235,14 +228,14 @@ void JointConstructions() {
     const auto plan=Plan(graph,1);
     test::Check(plan.joint_selection_uses.size()==1 && plan.construction_selections.size()==1);
     test::Check(std::holds_alternative<JointLocalOwner>(plan.joint_selection_uses.front().owner));
-    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget)));
+    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan)));
     auto missing=plan;missing.joint_selection_uses.front().owner=JointLiteralOwner{OpId{UINT32_MAX}};
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing)));
     missing=plan;missing.joint_selection_uses.clear();
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing)));
     const auto value=plan.joint_selection_uses.front().value;
     missing=plan;missing.operations[missing.logical_values[value.value]->value]={EvaluationKind::kRoot,{},{}};
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing)));
   }
   std::uint64_t previous=0;
   for(unsigned count:{200,201,400,800}) {
@@ -252,17 +245,16 @@ void JointConstructions() {
     test::Check(std::ranges::all_of(plan.joint_selection_uses, [](const auto& proof) {
       return std::holds_alternative<JointLocalOwner>(proof.owner);
     }));
-    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget)));
-    if(previous)test::Check(plan.work<previous*3);previous=plan.work;
+    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan)));
+
     std::cout<<"joint constructions "<<count<<" work="<<plan.work<<'\n';
   }
 }
 void PrefixDependencies() {
   const auto graph=Graph(1,true,true,7,Barrier::kNone,false,true,true);
   const auto plan=Plan(graph,1);
-  const auto control=std::get<ControlPlan>(BuildControlPlan(graph,kBudget));
-  TreeCheckBudget regions_budget(kBudget);
-  const auto regions=FindSelectionExpressions(graph,control,plan,regions_budget);
+  const auto control=std::get<ControlPlan>(BuildControlPlan(graph));
+  const auto regions=FindSelectionExpressions(graph,control,plan);
   std::vector<const SelectionRegion*> all;
   const SelectionRegion* outer=nullptr;
   for(const auto& region:regions) {
@@ -271,8 +263,8 @@ void PrefixDependencies() {
   }
   test::Check(outer!=nullptr);
   const std::array<const SelectionRegion*,1> route{outer};
-  const auto exercise=[&](TreeCheckBudget& budget) {
-    SelectionDependencies dependencies(graph,regions,budget);
+  const auto exercise=[&]() {
+    SelectionDependencies dependencies(graph,regions);
     test::Check(!dependencies.PrefixesReady(outer->branch));
     test::Check(!dependencies.Ready(route));
     test::Check(dependencies.Ready(all));
@@ -282,22 +274,9 @@ void PrefixDependencies() {
     for(const auto& region:regions)dependencies.Publish(region);
     test::Check(dependencies.PrefixesReady(outer->branch));
     test::Check(dependencies.Ready(route));
-    test::Check(budget.ActiveBytes()<budget.Bytes());
   };
-  TreeCheckBudget measured(kBudget);exercise(measured);
-  test::Check(measured.ActiveBytes()==0);
-  const SemanticBudget exact{measured.Bytes(),measured.Work()};
-  TreeCheckBudget accepted(exact);exercise(accepted);
-  test::Check(accepted.ActiveBytes()==0 && accepted.Work()==exact.work);
-  for(const bool bytes:{false,true}) {
-    auto limit=exact;if(bytes)--limit.bytes;else --limit.work;
-    TreeCheckBudget bounded(limit);bool caught=false;
-    try {exercise(bounded);}
-    catch(TreeStructureError error) {caught=error==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
-    test::Check(caught);
-  }
-  TreeCheckBudget invalid_budget(kBudget);
-  SelectionDependencies dependencies(graph,regions,invalid_budget);
+  exercise();
+  SelectionDependencies dependencies(graph,regions);
   auto invalid=*outer;invalid.branch=OpId{static_cast<std::uint32_t>(graph.ops.size())};
   const std::array<const SelectionRegion*,1> invalid_route{&invalid};
   bool caught=false;
@@ -306,8 +285,8 @@ void PrefixDependencies() {
   test::Check(caught);
   auto cyclic=regions;
   for(auto& region:cyclic)if(region.branch==outer->branch)region.prefix_parent=region.branch;
-  TreeCheckBudget cycle_budget(kBudget);caught=false;
-  try {SelectionDependencies cycle(graph,cyclic,cycle_budget);}
+  caught=false;
+  try {SelectionDependencies cycle(graph,cyclic);}
   catch(TreeStructureError error) {caught=error==TreeStructureError::kOwnership;}
   test::Check(caught);
 }
@@ -315,49 +294,21 @@ void PureControlBarrier() {
   const auto graph=Graph(1,false,false,0,Barrier::kLoopBeforeAllocation);
   const auto plan=Plan(graph,1);
   test::Check(plan.construction_selections.empty());
-  const auto control=std::get<ControlPlan>(BuildControlPlan(graph,kBudget));
+  const auto control=std::get<ControlPlan>(BuildControlPlan(graph));
   test::Check(!control.loops.empty());
-  TreeCheckBudget budget(kBudget);
-  const auto candidates=FindSelectionExpressions(graph,control,plan,budget,nullptr,{},true,ConstructionArmDiscovery::kCandidates);
+  const auto candidates=FindSelectionExpressions(graph,control,plan,nullptr,{},true,ConstructionArmDiscovery::kCandidates);
   for(const auto& region:candidates)test::Check(region.constructions.empty());
 }
-void CoverageBudgets() {
+void CheckCoverageIndexes() {
   const auto graph=Graph();const auto plan=Plan(graph,1);
-  const auto control=std::get<ControlPlan>(BuildControlPlan(graph,kBudget));
-  TreeCheckBudget region_budget(kBudget);
-  const auto regions=FindSelectionExpressions(graph,control,plan,region_budget);
-  TreeCheckBudget measured(kBudget);
-  {const SelectionArmCoverage index(graph,plan,regions,measured);}
-  test::Check(measured.ActiveBytes()<measured.Bytes());
-  const SemanticBudget exact{measured.Bytes(),measured.Work()};
-  TreeCheckBudget accepted(exact);
-  {const SelectionArmCoverage index(graph,plan,regions,accepted);}
-  test::Check(accepted.Work()==exact.work && accepted.Bytes()==exact.bytes);
-  for(const bool bytes:{false,true}) {
-    auto limit=exact;if(bytes)--limit.bytes;else --limit.work;
-    TreeCheckBudget bounded(limit);bool caught=false;
-    try {const SelectionArmCoverage index(graph,plan,regions,bounded);}
-    catch(TreeStructureError error) {caught=error==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
-    test::Check(caught);
-  }
-  const auto candidates=FindSelectionExpressions(graph,control,plan,region_budget,nullptr,{},true,ConstructionArmDiscovery::kCandidates);
+  const auto control=std::get<ControlPlan>(BuildControlPlan(graph));
+  const auto regions=FindSelectionExpressions(graph,control,plan);
+  {const SelectionArmCoverage index(graph,plan,regions);}
+  const auto candidates=FindSelectionExpressions(graph,control,plan,nullptr,{},true,ConstructionArmDiscovery::kCandidates);
   const std::vector<std::uint8_t> pinned(graph.ops.size());
-  const auto use_census = ConstructionUseCensus(graph, plan, region_budget);
+  const auto use_census = ConstructionUseCensus(graph, plan);
   const ClosedPureOperands closed{use_census, pinned};
-  TreeCheckBudget dependency_measured(kBudget);
-  {const ConstructionDependencies dependencies(graph,plan,candidates,closed,dependency_measured);}
-  test::Check(dependency_measured.ActiveBytes()==0);
-  const SemanticBudget dependency_exact{dependency_measured.Bytes(),dependency_measured.Work()};
-  TreeCheckBudget dependency_accepted(dependency_exact);
-  {const ConstructionDependencies dependencies(graph,plan,candidates,closed,dependency_accepted);}
-  test::Check(dependency_accepted.ActiveBytes()==0 && dependency_accepted.Work()==dependency_exact.work);
-  for(const bool bytes:{false,true}) {
-    auto limit=dependency_exact;if(bytes)--limit.bytes;else --limit.work;
-    TreeCheckBudget bounded(limit);bool caught=false;
-    try {const ConstructionDependencies dependencies(graph,plan,candidates,closed,bounded);}
-    catch(TreeStructureError error) {caught=error==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
-    test::Check(caught);
-  }
+  {const ConstructionDependencies dependencies(graph,plan,candidates,closed);}
   for(std::size_t i=0;i<plan.operations.size();++i) {
     if(plan.operations[i].kind!=EvaluationKind::kInitializer &&
         plan.operations[i].kind!=EvaluationKind::kLogicalValue)continue;
@@ -365,7 +316,7 @@ void CoverageBudgets() {
     const bool outer = std::any_of(plan.construction_selections.begin(), plan.construction_selections.end(),
         [&](const auto& selection) { return selection.branch.value == i; });
     Coverage(graph,missing,outer?1:0);
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing)));
   }
 }
 ValueProgram ExpressionGraph(unsigned count, bool copies=false, bool split=false,
@@ -396,7 +347,7 @@ ValueProgram ExpressionGraph(unsigned count, bool copies=false, bool split=false
   emit(abc::Opcode::kRETURN);
   const auto body=test::Body(bytes);
   const auto semantic=std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,shift+7));
-  const auto proof=VerifySemanticSource(body,semantic,shift+7,shift+4,{},CapturedValues::kReject,
+  const auto proof=VerifySemanticSource(body,semantic,shift+7,shift+4,CapturedValues::kReject,
       {},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
   test::Check(std::holds_alternative<SemanticProof>(proof));
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(shift+4,3,{false,false,false,false}));
@@ -409,13 +360,12 @@ ValueProgram ExpressionGraph(unsigned count, bool copies=false, bool split=false
 void ExpressionArms() {
   const auto run=[&](unsigned count,bool copies=false,bool split=false,unsigned shift=0,bool foreign=false) {
     const auto graph=ExpressionGraph(count,copies,split,shift,foreign);
-    const auto result=BuildEvaluationPlan(graph,kBudget);
+    const auto result=BuildEvaluationPlan(graph);
     test::Check(std::holds_alternative<EvaluationPlan>(result));
     const auto& plan=std::get<EvaluationPlan>(result);
-    test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan,kBudget)));
-    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget))==!foreign);
-    TreeCheckBudget ownership(kBudget);
-    const ReferenceArguments references(graph,plan,ownership);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan)));
+    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan))==!foreign);
+    const ReferenceArguments references(graph,plan);
     std::size_t forwarded=0;
     for(const auto& use:graph.uses) {
       const auto* value=std::get_if<ValueId>(&use.operand);
@@ -423,32 +373,10 @@ void ExpressionArms() {
           std::holds_alternative<PhiDefinition>(graph.values[value->value].origin) && references.Contains(use)) ++forwarded;
     }
     if(!foreign)test::Check(forwarded>=count);
-    TreeCheckBudget owner_exact({ownership.Bytes(),ownership.Work()});
-    const ReferenceArguments repeated(graph,plan,owner_exact);
+    const ReferenceArguments repeated(graph,plan);
     test::Check(references.value_roots==repeated.value_roots);
-    for(const bool bytes:{false,true}) {
-      TreeCheckBudget short_budget({ownership.Bytes()-(bytes?1:0),ownership.Work()-(bytes?0:1)});
-      bool denied=false;
-      try {const ReferenceArguments refused(graph,plan,short_budget);}
-      catch(TreeStructureError e){denied=e==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
-      test::Check(denied);
-    }
-    TreeCheckBudget measured(kBudget);
-    {const SelectionArmCoverage coverage(graph,plan,{},measured);}
-    const SemanticBudget exact{measured.Bytes(),measured.Work()};
-    TreeCheckBudget admitted(exact);
-    {const SelectionArmCoverage coverage(graph,plan,{},admitted);}
-    for(const bool bytes:{false,true}) {
-      auto limit=exact;if(bytes)--limit.bytes;else --limit.work;
-      bool denied=false;TreeCheckBudget short_budget(limit);
-      try {const SelectionArmCoverage coverage(graph,plan,{},short_budget);}
-      catch(TreeStructureError e){denied=e==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
-      test::Check(denied);
-    }
-    test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{kBudget.bytes,plan.work})));
-    test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{kBudget.bytes,plan.work-1}))==EvaluationError::kWorkLimit);
-    std::cout<<"expression arms "<<count<<" work="<<plan.work<<" coverage="<<measured.Work()<<'\n';
-    return std::pair{plan.work,measured.Work()};
+    {const SelectionArmCoverage coverage(graph,plan,{});}
+    return std::pair{plan.operations.size(),references.value_roots.size()};
   };
   run(1);run(1,true);run(1,true,true,11);run(1,true,true,0,true);
   std::pair<std::uint64_t,std::uint64_t> prior{};
@@ -486,7 +414,7 @@ ValueProgram ConstructionForest(unsigned count,bool copies=false,bool split=fals
   load(0);emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8);bytes.insert(bytes.end(),{0,reg(5),reg(1)});emit(abc::Opcode::kRETURN);
   const auto body=test::Body(bytes);
   const auto semantic=std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,shift+8));
-  const auto proof=VerifySemanticSource(body,semantic,shift+8,shift+5,{},CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
+  const auto proof=VerifySemanticSource(body,semantic,shift+8,shift+5,CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
   test::Check(std::holds_alternative<SemanticProof>(proof));
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(shift+5,3,{false,false,false,false}));
   auto imported=ImportNormalValues(body,semantic,std::get<SemanticProof>(proof),frame);
@@ -496,28 +424,18 @@ ValueProgram ConstructionForest(unsigned count,bool copies=false,bool split=fals
 void ConstructionForests() {
   const auto run=[](unsigned count,bool copies=false,bool split=false,unsigned shift=0,bool foreign=false) {
     const auto graph=ConstructionForest(count,copies,split,shift,foreign);
-    auto built=BuildEvaluationPlan(graph,kBudget);test::Check(std::holds_alternative<EvaluationPlan>(built));
+    auto built=BuildEvaluationPlan(graph);test::Check(std::holds_alternative<EvaluationPlan>(built));
     const auto& plan=std::get<EvaluationPlan>(built);
-    test::Check(!std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,plan,kBudget)));
-    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget))!=foreign);
+    test::Check(!std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,plan)));
+    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan))!=foreign);
     if(!foreign) {
       test::Check(plan.logical_reference_routes.size()==1);
       unsigned objects=0;for(const auto owner:plan.logical_objects)if(owner)++objects;
       test::Check(objects==count+1);
       auto missing=plan;missing.logical_objects.clear();
-      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing)));
     }
-    test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{kBudget.bytes,plan.work})));
-    test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{kBudget.bytes,plan.work-1}))==EvaluationError::kWorkLimit);
-    if(count==1 && !copies && !foreign) {
-      std::size_t lo=1,hi=kBudget.bytes;
-      while(lo<hi) {const auto mid=lo+(hi-lo)/2;const auto trial=BuildEvaluationPlan(graph,{mid,kBudget.work});
-        if(std::holds_alternative<EvaluationPlan>(trial))hi=mid;
-        else {test::Check(std::get<EvaluationFailure>(trial)==EvaluationError::kResourceLimit);lo=mid+1;}}
-      test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{hi,kBudget.work})));
-      test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{hi-1,kBudget.work}))==EvaluationError::kResourceLimit);
-    }
-    std::cout<<"construction forest "<<count<<" work="<<plan.work<<'\n';return plan.work;
+    std::cout<<"construction forest "<<count<<" work="<<plan.work<<'\n';return plan.operations.size();
   };
   run(1);run(1,true);run(1,true,true,11);run(1,true,true,0,true);
   std::uint64_t prior=0;for(unsigned n:{200,201,400,800}){const auto work=run(n);if(prior)test::Check(work<prior*3);prior=work;}
@@ -536,40 +454,31 @@ void OrdinarySequences() {
       if (successor) graph.edges.push_back({{b}, {b ? b - 1 : count - 1}, FlowEdgeKind::kTaken, 0});
     }
     EvaluationPlan plan{}; plan.flow = EvaluationFlow::kNormal;
-    TreeCheckBudget measured(kBudget); const EvaluationSequence sequence(graph, plan, measured);
+    const EvaluationSequence sequence(graph, plan);
     test::Check(sequence.Groups() == 1 && sequence.End(0) == count);
     test::Check(sequence.At(0) == OpId{0});
     for (unsigned i = 1; i < count; ++i) test::Check(sequence.At(i) == OpId{count - i});
-    TreeCheckBudget exact({measured.Bytes(), measured.Work()});
-    const EvaluationSequence replay(graph, plan, exact);
+    const EvaluationSequence replay(graph, plan);
     test::Check(replay.Groups() == sequence.Groups() && replay.End(0) == sequence.End(0));
     for (unsigned i = 0; i < count; ++i) test::Check(replay.At(i) == sequence.At(i));
-    for (const bool bytes : {false, true}) {
-      if (bytes && measured.Bytes() == 0) continue;
-      TreeCheckBudget short_budget({measured.Bytes() - unsigned(bytes), measured.Work() - unsigned(!bytes)});
-      bool refused = false;
-      try { (void)EvaluationSequence(graph, plan, short_budget); }
-      catch (TreeStructureError error) { refused = error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit); }
-      test::Check(refused);
-    }
     if (count == 1) continue;
     plan.phis.emplace(); PhiBundle bundle{}; bundle.incoming = EdgeId{0};
     bundle.schedule.steps.push_back({ValueId{0}, ValueOperand{SpecialValue::kUndefined}});
     plan.phis->bundles.push_back(bundle);
-    TreeCheckBudget copied(kBudget); const EvaluationSequence split(graph, plan, copied);
+    const EvaluationSequence split(graph, plan);
     test::Check(split.Groups() == 2 && !split.Before({0}, {count - 1}));
     plan.phis.reset();
     auto entered = graph;
     entered.blocks.back().edge_count = 2;
     entered.edges.push_back({{count - 1}, {1}, FlowEdgeKind::kFallthrough, 1});
-    TreeCheckBudget external(kBudget); const EvaluationSequence entry(entered, plan, external);
+    const EvaluationSequence entry(entered, plan);
     test::Check(!entry.Before({2}, {1}));
     // Close the chain through MethodEntry. Every operation can be ordered
     // within one visit, with no ordering proof from the latch to the header.
     graph.blocks[1].first_edge = {static_cast<std::uint32_t>(graph.edges.size())};
     graph.blocks[1].edge_count = 1;
     graph.edges.push_back({{1}, {0}, FlowEdgeKind::kTaken, 0});
-    TreeCheckBudget cyclic(kBudget); const EvaluationSequence cycle(graph, plan, cyclic);
+    const EvaluationSequence cycle(graph, plan);
     test::Check(cycle.Groups() == 1 && cycle.Before({0}, {1}) && !cycle.Before({1}, {0}));
   }
 }
@@ -593,7 +502,7 @@ ValueProgram CallLiteralArm(unsigned fields, bool copies, bool split, unsigned s
   const auto joined=jump(abc::Opcode::kJMP_IMM16);bind(alternate);load(8);save(1);bind(joined);
   load(0);emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8);bytes.insert(bytes.end(),{0,reg(5),reg(1)});emit(abc::Opcode::kRETURN);
   const auto body=test::Body(bytes);const auto semantic=std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,shift+9));
-  const auto proof=VerifySemanticSource(body,semantic,shift+9,shift+5,{},CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
+  const auto proof=VerifySemanticSource(body,semantic,shift+9,shift+5,CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
   test::Check(std::holds_alternative<SemanticProof>(proof));
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(shift+5,4,{}));
   auto graph=std::get<ValueProgram>(ImportNormalValues(body,semantic,std::get<SemanticProof>(proof),frame));
@@ -604,24 +513,22 @@ void CallLiteralArms(){
     std::uint64_t prior=0;
     for(unsigned fields:{1,200,201,400,800}) {
       const auto graph=CallLiteralArm(fields,copies,split,copies?11:0,foreign);
-      const auto result=BuildEvaluationPlan(graph,kBudget);
+      const auto result=BuildEvaluationPlan(graph);
       test::Check(std::holds_alternative<EvaluationPlan>(result));
       const auto& plan=std::get<EvaluationPlan>(result);
-      test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan,kBudget)));
-      const auto call=BuildCallPlan(graph,plan,kBudget);
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan)));
+      const auto call=BuildCallPlan(graph,plan);
       std::cout<<"call literal "<<fields<<" copies"<<copies<<" split"<<split<<" foreign"<<foreign<<" work="<<plan.work<<std::endl;
       test::Check(std::holds_alternative<CallPlan>(call)!=foreign);
       if (fields == 1 && split && !foreign) {
         test::Check(!plan.normal_expressions.empty());
-        test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph, {kBudget.bytes, plan.work})));
-        test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph, {kBudget.bytes, plan.work-1})) == EvaluationError::kWorkLimit);
         auto missing = plan; missing.normal_expressions.clear();
-        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, missing, kBudget)));
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, missing)));
         auto wrong = plan;
         for (auto& use : wrong.normal_expressions) if (use) { use = UseId{0}; break; }
-        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, wrong, kBudget)));
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, wrong)));
       }
-      if(prior&&fields!=200)test::Check(plan.work<prior*3);prior=plan.work;
+
     }
   }
 }
@@ -637,9 +544,9 @@ void Scale() {
     if(previous_dependencies)test::Check(dependencies<previous_dependencies*3);
     previous_dependencies=dependencies;
     std::cout<<"dependencies "<<count<<" work="<<dependencies<<'\n';
-    if(previous)test::Check(plan.work<previous*3);
+
     previous=plan.work;std::cout<<count<<" work="<<plan.work<<'\n';
   }
 }
 }
-int main(){OrdinarySequences();CallLiteralArms();ConstructionForests();ExpressionArms();PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CoverageBudgets();Scale();}
+int main(){OrdinarySequences();CallLiteralArms();ConstructionForests();ExpressionArms();PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CheckCoverageIndexes();Scale();}

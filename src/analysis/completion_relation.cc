@@ -17,15 +17,13 @@
 namespace abcd::analysis {
 namespace {
 DominatorTree BuildEntryDominance(const ExceptionFlow& flow, RawEventArena& arena) {
-  auto built = BuildExceptionDominators(flow, {}, {arena.Available(), arena.RemainingWork()});
+  auto built = BuildExceptionDominators(flow, {});
   if (const auto* error = std::get_if<DominatorError>(&built)) {
     if (*error == DominatorError::kResourceLimit) throw RawEventFailure{RawEventError::kResourceLimit};
     if (*error == DominatorError::kWorkLimit) throw RawEventFailure{RawEventError::kWorkLimit};
     throw RawEventFailure{RawEventError::kCorrespondence};
   }
   auto& tree = std::get<DominatorTree>(built);
-  arena.Observe(tree.work.allocated_bytes);
-  arena.Step(tree.work.steps);
   return std::move(tree);
 }
 }  // namespace
@@ -34,10 +32,6 @@ namespace {
 using Value = detail::CompletionValue;
 using Constant = detail::CompletionConstant;
 constexpr auto kPhases = RawEventGraph::kPhases;
-// Resource admission only: relational contexts can be dense. Admitted sparse
-// states remain linear in graph/SSA/boundary input; exhaustion proves nothing.
-constexpr std::size_t kStatesPerInput = 8;
-constexpr std::uint64_t kWorkPerInput = 4096;
 [[noreturn]] void Fail(CompletionRelationError kind,
     std::optional<ExceptionNodeId> node={}, std::optional<SsaValueId> value={}) {
   throw CompletionRelationFailure{kind,{},node,{},value};
@@ -165,7 +159,7 @@ struct CompletionRelationInputs::Index {
     phi_count_.resize(flow.nodes.size());
     fallback_.resize(ssa.Values().size());
     for(std::uint32_t n=0;n<flow.nodes.size();++n) {
-      arena_.Step();const auto& node=flow.nodes[n];
+      const auto& node=flow.nodes[n];
       if(node.instruction.value>=flow.instructions.size() || node.successor_count>node.successors.size())
         Fail(CompletionRelationError::kInput,ExceptionNodeId{n});
       const auto r=node.instruction.value*kPhases+PhaseOffset(node.phase);
@@ -175,13 +169,13 @@ struct CompletionRelationInputs::Index {
       raw_to_flow_[r]=ExceptionNodeId{n};flow_to_raw_[n]=r;
     }
     for(std::uint32_t r=0;r<nodes.size();++r) {
-      arena_.Step();const auto& node=nodes[r];
+      const auto& node=nodes[r];
       if(node.phase==RawEventPhase::kCallerExit || (node.phase==RawEventPhase::kCatch && !raw_to_flow_[r])) continue;
       if(!raw_to_flow_[r]) Fail(CompletionRelationError::kInput);
       const auto id=*raw_to_flow_[r];const auto& original=flow.nodes[id.value];
       std::array<bool,kMaxNormalSuccessors> matched{};
       for(std::uint8_t j=0;j<node.count;++j) {
-        arena_.Step(); const auto target=node.next[j];
+        const auto target=node.next[j];
         if(nodes[target].phase==RawEventPhase::kCallerExit) {
           const auto& op=flow.instructions[original.instruction.value].operation;
           if(!((original.phase==ExceptionPhase::kBefore && original.exception && !original.exception->target) ||
@@ -191,7 +185,7 @@ struct CompletionRelationInputs::Index {
         }
         bool found=false;
         for(std::uint8_t e=0;e<original.successor_count;++e) {
-          arena_.Step();const auto& edge=original.successors[e];
+          const auto& edge=original.successors[e];
           if(edge.target.value>=flow_to_raw_.size()) Fail(CompletionRelationError::kInput,id);
           if(!matched[e] && flow_to_raw_[edge.target.value]==target) {
             matched[e]=true;outgoing_[r][j]=CompletionEdge{id,e};found=true;break;
@@ -212,7 +206,6 @@ struct CompletionRelationInputs::Index {
     const auto reads=ssa_.Reads(*before);
     if(effects.read_count>effects.reads.size()) Fail(CompletionRelationError::kInput,*before);
     for(std::size_t i=0;i<effects.read_count;++i) {
-      arena_.Step();
       const bool same=slot.index()==effects.reads[i].index() &&
           (std::holds_alternative<Accumulator>(slot) || std::get<abc::RegisterId>(slot)==std::get<abc::RegisterId>(effects.reads[i]));
       if(same) {
@@ -226,7 +219,7 @@ struct CompletionRelationInputs::Index {
   void IndexValues(RawEventArena& arena_) {
     std::pmr::vector<std::optional<SsaValueId>> input(ssa_.Values().size(),{},arena_.Resource());
     for(std::uint32_t v=0;v<ssa_.Values().size();++v) {
-      arena_.Step();fallback_[v].payload=SsaValueId{v};
+      fallback_[v].payload=SsaValueId{v};
       if(const auto* phi=std::get_if<PhiValue>(&ssa_.Values()[v].origin)) {
         if(phi->block.value>=phi_count_.size()) Fail(CompletionRelationError::kInput);
         ++phi_count_[phi->block.value];
@@ -256,13 +249,13 @@ struct CompletionRelationInputs::Index {
     for(std::uint32_t v=0;v<input.size();++v) {
       auto next=v;
       while(color[next]==0) {
-        arena_.Step();color[next]=1;stack.push_back(next);
+        color[next]=1;stack.push_back(next);
         if(!input[next]) break;
         next=input[next]->value;
       }
       if(input[stack.empty()?v:stack.back()] && color[next]==1) Fail(CompletionRelationError::kInput);
       while(!stack.empty()) {
-        arena_.Step();const auto id=stack.back();stack.pop_back();
+        const auto id=stack.back();stack.pop_back();
         if(input[id]) {
           const auto& source=fallback_[input[id]->value];
           const auto& origin=std::get<InstructionValue>(ssa_.Values()[id].origin);
@@ -281,7 +274,7 @@ struct CompletionRelationInputs::Index {
     }
     phi_index_.reserve(ssa_.AllInputs().size());
     for(const auto& arm:ssa_.AllInputs()) {
-      arena_.Step();if(arm.phi.value>=ssa_.Values().size() || arm.value.value>=ssa_.Values().size())
+      if(arm.phi.value>=ssa_.Values().size() || arm.value.value>=ssa_.Values().size())
         Fail(CompletionRelationError::kInput);
       const auto* phi=std::get_if<PhiValue>(&ssa_.Values()[arm.phi.value].origin);
       if(!phi || phi->block.value>=flow_.nodes.size()) Fail(CompletionRelationError::kPhi,{},arm.phi);
@@ -293,13 +286,11 @@ struct CompletionRelationInputs::Index {
     // Inputs are immutable after indexing. Keep the exact physical-edge keys
     // in one sorted array for both worklist orders, with no per-arm allocation.
     const auto less = [&arena_](const PhiArm& a, const PhiArm& b) {
-      arena_.Step();
       return a.key < b.key;
     };
     std::sort(phi_index_.begin(), phi_index_.end(), less);
     const auto duplicate = std::adjacent_find(phi_index_.begin(), phi_index_.end(),
         [&arena_](const PhiArm& a, const PhiArm& b) {
-          arena_.Step();
           return a.key == b.key;
         });
     if (duplicate != phi_index_.end()) Fail(CompletionRelationError::kPhi, {}, duplicate->key.phi);
@@ -317,16 +308,13 @@ struct CompletionRelationInputs::Index {
 CompletionRelationInputs::CompletionRelationInputs(const abc::MethodBody& body,
     abc::ProfileId profile, std::uint64_t frame, const ExceptionFlow& flow,
     const ExceptionSsa& ssa, CompletionReplay replay,
-    std::optional<ExternalExceptionPolicy> policy,
-    SemanticBudget budget)
+    std::optional<ExternalExceptionPolicy> policy)
     : body_(body), profile_(profile), frame_(frame), flow_(flow), ssa_(ssa),
-      replay_(replay), policy_(policy), grant_(budget.bytes),
-      arena_(budget), raw_(body, arena_), catches_(arena_.Resource()) {
+      replay_(replay), policy_(policy),
+      raw_(body, arena_), catches_(arena_.Resource()) {
   detail::BuildCorrespondingRawEvents(raw_, profile, frame, flow, replay, body);
   if (policy) catches_ = DeriveCatchPayloadDomains(flow, ssa, *policy, arena_);
   entry_dominance_ = BuildEntryDominance(flow, arena_);
-  arena_.Retain(entry_dominance_.nodes.capacity() * sizeof(DominatorNode));
-  arena_.Retain(sizeof(Index));
   index_ = std::make_unique<Index>(body, flow, ssa, raw_.Nodes(), arena_);
 }
 CompletionRelationInputs::~CompletionRelationInputs() = default;
@@ -351,9 +339,9 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
   Relation(const abc::MethodBody& body,abc::ProfileId profile,std::uint64_t frame,
       const ExceptionFlow& flow,const ExceptionSsa& ssa,
       std::span<const CompletionEntry> entries,std::span<const CompletionExit> exits,
-      CompletionRelationBudget budget,CloseOutcomeQuery query={},
+      CompletionReplay replay,CloseOutcomeQuery query={},
       const CompletionRelationInputs* shared = nullptr)
-      : flow_(flow),ssa_(ssa),entries_(entries),arena_(budget.resources),raw_(body,arena_),
+      : flow_(flow),ssa_(ssa),entries_(entries),raw_(body,arena_),
         values_(std::in_place,arena_,ssa.Values().size()),
         exits_(detail::CompletionLess<CompletionExit>{&arena_},arena_.Resource()),
         seen_(detail::CompletionLess<State>{&arena_},arena_.Resource()),
@@ -366,30 +354,24 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
     for(const auto size:{body.instructions.size(),flow.nodes.size(),ssa.Values().size(),
         ssa.AllInputs().size(),entries.size(),exits.size()})
       if(size>UINT32_MAX) Fail(CompletionRelationError::kResourceLimit);
-    const auto input=std::uint64_t(body.instructions.size())*kPhases+flow.nodes.size()+
-        ssa.Values().size()+ssa.AllInputs().size()+entries.size()+exits.size()+1;
-    if(input>UINT32_MAX/kStatesPerInput || entries.size()>UINT32_MAX) Fail(CompletionRelationError::kResourceLimit);
-    limit_=std::min(budget.states,static_cast<std::size_t>(input)*kStatesPerInput);
-    work_limit_=std::min(budget.resources.work,kWorkPerInput*input*(1+std::bit_width(input)));
-    arena_.LimitWork(work_limit_);
     if (shared) {
       const auto policy = Outcomes ? std::optional{query.exceptions} : std::nullopt;
-      if (!shared->Matches(body, profile, frame, flow, ssa, budget.replay, policy))
+      if (!shared->Matches(body, profile, frame, flow, ssa, replay, policy))
         Fail(CompletionRelationError::kInput);
       nodes_ = shared->Nodes();
       index_ = &shared->Indexed();
     } else {
-      detail::BuildCorrespondingRawEvents(raw_, profile, frame, flow, budget.replay, body);
+      detail::BuildCorrespondingRawEvents(raw_, profile, frame, flow, replay, body);
       nodes_ = raw_.Nodes();
       owned_index_.emplace(body, flow, ssa, nodes_, arena_);
       index_ = &*owned_index_;
     }
     for(const auto& exit:exits) {
-      arena_.Step();(void)Edge(exit);
+      (void)Edge(exit);
       if(!exits_.insert(exit).second) Fail(CompletionRelationError::kExit);
     }
     for(const auto& e:entries_) {
-      arena_.Step();(void)Edge(CompletionExit{e.edge});CheckPending(e.pending);
+      (void)Edge(CompletionExit{e.edge});CheckPending(e.pending);
       if(e.binding && e.binding->value>=ssa_.Values().size()) Fail(CompletionRelationError::kPayload,{},e.binding);
     }
     AvailableEntries(shared ? &shared->EntryDominance() : nullptr);
@@ -406,7 +388,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
           !std::holds_alternative<ReceiverCall>(flow_.instructions[call.instruction.value].operation))
         Fail(CompletionRelationError::kInput);
       if (query_.captured_await) {
-        if (budget.replay != CompletionReplay::kCapture || !query_.await)
+        if (replay != CompletionReplay::kCapture || !query_.await)
           Fail(CompletionRelationError::kInput, query_.await);
         captured_await_ = BindCapturedAwait(body, frame, *query_.captured_await, *query_.await);
       } else if (query_.await) {
@@ -417,7 +399,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
           Fail(CompletionRelationError::kInput, query_.await);
       }
       if constexpr (ReplayReturn) {
-        if (budget.replay != CompletionReplay::kCapture) Fail(CompletionRelationError::kInput);
+        if (replay != CompletionReplay::kCapture) Fail(CompletionRelationError::kInput);
         BindCapturedReturn(body, frame);
       }
       if (const auto bypass = query_.guard_bypass) {
@@ -438,35 +420,35 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
     if constexpr(Outcomes) {
       if(expected.forwarded.size()!=supplied.forwarded.size())Fail(CompletionRelationError::kCorrespondence);
       for (std::size_t i = 0; i < expected.forwarded.size(); ++i) {
-        arena_.Step();
+
         if (expected.forwarded[i] != supplied.forwarded[i]) Fail(CompletionRelationError::kCorrespondence);
       }
       if (expected.return_members.size() != supplied.return_members.size())
         Fail(CompletionRelationError::kCorrespondence);
       for (std::size_t i = 0; i < expected.return_members.size(); ++i) {
-        arena_.Step();
+
         if (expected.return_members[i] != supplied.return_members[i]) Fail(CompletionRelationError::kCorrespondence);
       }
       if(expected.events.size()!=supplied.events.size())Fail(CompletionRelationError::kCorrespondence);
       for(std::size_t i=0;i<expected.events.size();++i) {
-        arena_.Step();if(expected.events[i]!=supplied.events[i])Fail(CompletionRelationError::kCorrespondence);
+        if(expected.events[i]!=supplied.events[i])Fail(CompletionRelationError::kCorrespondence);
       }
       if(expected.catch_payloads.size()!=supplied.catch_payloads.size())Fail(CompletionRelationError::kCorrespondence);
       for(std::size_t i=0;i<expected.catch_payloads.size();++i) {
-        arena_.Step();if(expected.catch_payloads[i]!=supplied.catch_payloads[i])Fail(CompletionRelationError::kCorrespondence);
+        if(expected.catch_payloads[i]!=supplied.catch_payloads[i])Fail(CompletionRelationError::kCorrespondence);
       }
       if(expected.comparisons.size()!=supplied.comparisons.size())Fail(CompletionRelationError::kCorrespondence);
       for(std::size_t i=0;i<expected.comparisons.size();++i) {
-        arena_.Step();if(expected.comparisons[i]!=supplied.comparisons[i])Fail(CompletionRelationError::kCorrespondence);
+        if(expected.comparisons[i]!=supplied.comparisons[i])Fail(CompletionRelationError::kCorrespondence);
       }
     }
     for(std::size_t i=0;i<expected.arrivals.size();++i) {
-      arena_.Step();if(expected.arrivals[i]!=supplied.arrivals[i]) Fail(CompletionRelationError::kCorrespondence);
+      if(expected.arrivals[i]!=supplied.arrivals[i]) Fail(CompletionRelationError::kCorrespondence);
     }
     for(std::size_t i=0;i<expected.leaving.size();++i) {
-      arena_.Step();if(expected.leaving[i]!=supplied.leaving[i]) Fail(CompletionRelationError::kCorrespondence);
+      if(expected.leaving[i]!=supplied.leaving[i]) Fail(CompletionRelationError::kCorrespondence);
     }
-    return {arena_.Peak(),state_count_,arena_.Work()};
+    return {{},state_count_,{}};
   }
   Result Run(bool reverse) {
     try { return RunImpl(reverse); }
@@ -481,7 +463,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
     // states and dynamic SSA environments before solving the next entry.
     for (std::uint32_t ordinal = 0; ordinal < entries_.size(); ++ordinal) {
       const auto e = reverse ? static_cast<std::uint32_t>(entries_.size() - 1) - ordinal : ordinal;
-      arena_.Step();current_=e;
+      current_=e;
       auto root=std::uint32_t{0};const auto& entry=entries_[e];
       if(const auto* id=std::get_if<SsaValueId>(&entry.pending.payload)) {
         auto v=index_->fallback_[id->value];const auto canonical=std::get_if<SsaValueId>(&v.payload);
@@ -505,7 +487,6 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
       Arrive(initial,arc.second);
       VisitQueue(reverse);
       if (ordinal + 1 == entries_.size()) continue;
-      arena_.Step(seen_.size());
       seen_.clear();
       values_->Clear();
     }
@@ -523,7 +504,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
       Reserve(result.catch_payloads,catch_payloads_.size());
       result.catch_payloads.assign(catch_payloads_.begin(),catch_payloads_.end());
       Reserve(result.events,events_.size());
-      for(const auto& [node,fact]:events_){arena_.Step();result.events.push_back(fact);}
+      for(const auto& [node,fact]:events_){result.events.push_back(fact);}
       if constexpr (ReplayReturn) {
         Reserve(result.forwarded, forwarded_.size());
         result.forwarded.assign(forwarded_.begin(), forwarded_.end());
@@ -531,7 +512,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
         result.return_members.assign(return_members_.begin(), return_members_.end());
       }
     }
-    result.peak_bytes=arena_.Peak();result.states=state_count_;result.work=arena_.Work();
+    result.states=state_count_;
     return result;
   }
  private:
@@ -576,7 +557,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
         !std::ranges::is_sorted(tail.rejections) || !std::ranges::is_sorted(tail.close_failures))
       Fail(CompletionRelationError::kInput);
     for (const auto& edge : tail.preserving_exits) {
-      arena_.Step();
+
       (void)Edge(edge);
       const auto target = flow_.nodes[edge.source.value].successors[edge.successor].target;
       if (IsException(edge) || !exits_.contains(edge) ||
@@ -584,12 +565,12 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
         Fail(CompletionRelationError::kEntry, edge.source);
     }
     for (const auto& exit : tail.rejections) {
-      arena_.Step();
+
       (void)Edge(exit);
       if (!IsException(exit)) Fail(CompletionRelationError::kExit);
     }
     for (const auto& edge : tail.close_failures) {
-      arena_.Step();
+
       (void)Edge(edge);
       if (!IsException(edge) || !exits_.contains(edge)) Fail(CompletionRelationError::kExit, edge.source);
     }
@@ -625,7 +606,6 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
 
   void VisitQueue(bool reverse) {
     while (!queue_.empty()) {
-      arena_.Step();
       auto state = *(reverse ? queue_.back() : queue_.front());
       if (reverse) queue_.pop_back(); else queue_.pop_front();
       current_ = state.entry;
@@ -725,7 +705,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
       }
       const auto& raw_node=nodes_[state.node];
       for(std::uint8_t i=0;i<raw_node.count;++i) {
-        arena_.Step();const auto exit=*index_->outgoing_[state.node][i];
+        const auto exit=*index_->outgoing_[state.node][i];
         // A3d is a standalone refinement only. Keep the immutable raw graph and
         // A2 specialization intact; this witness discharges this ONE path's edge.
         if constexpr(Outcomes)if(comparison && IsException(exit))continue;
@@ -856,8 +836,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
     return thrown && thrown->kind == ThrowKind::kValue;
   }
   template<class T> void Reserve(std::vector<T>& out,std::size_t size) {
-    if(size>arena_.Available()/sizeof(T)) Fail(CompletionRelationError::kResourceLimit);
-    arena_.Retain(size*sizeof(T));out.reserve(size);
+    out.reserve(size);
     if(out.capacity()!=size) Fail(CompletionRelationError::kResourceLimit);
   }
   void AvailableEntries(const DominatorTree* shared) {
@@ -868,7 +847,6 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
     DominatorTree owned;
     if (!shared) {
       owned = BuildEntryDominance(flow_, arena_);
-      arena_.Retain(owned.nodes.capacity() * sizeof(DominatorNode));
     }
     const auto& tree = shared ? *shared : owned;
     const auto available=[&](SsaValueId value,ExceptionNodeId source) {
@@ -880,7 +858,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
         Fail(CompletionRelationError::kPayload,source,value);
     };
     for(std::uint32_t i=0;i<entries_.size();++i) {
-      arena_.Step();const auto& entry=entries_[i];
+      const auto& entry=entries_[i];
       try {
         if(const auto* value=std::get_if<SsaValueId>(&entry.pending.payload)) available(*value,entry.edge.source);
         if(entry.binding) available(*entry.binding,entry.edge.source);
@@ -909,7 +887,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
     if(source.value>=index_->flow_to_raw_.size()) Fail(CompletionRelationError::kInput,source);
     const auto r=index_->flow_to_raw_[source.value];
     for(std::uint8_t j=0;j<nodes_[r].count;++j) {
-      arena_.Step();if(index_->outgoing_[r][j] && *index_->outgoing_[r][j]==exit) return {r,j};
+      if(index_->outgoing_[r][j] && *index_->outgoing_[r][j]==exit) return {r,j};
     }
     Fail(CompletionRelationError::kInput,source);
   }
@@ -917,7 +895,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
     return index_->Read(instruction, slot, arena_);
   }
   Value Get(SsaValueId v,std::uint32_t root) {
-    arena_.Step();if(v.value>=index_->fallback_.size()) Fail(CompletionRelationError::kPayload,{},v);
+    if(v.value>=index_->fallback_.size()) Fail(CompletionRelationError::kPayload,{},v);
     if(auto value=values_->Get(root,v)) return *value;
     const auto fallback=index_->fallback_[v.value];
     if(const auto* base=std::get_if<SsaValueId>(&fallback.payload))
@@ -1337,13 +1315,11 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
       const PhiKey first{target.value, from.value, edge->successor, {0}};
       const auto begin = std::lower_bound(index_->phi_index_.begin(), index_->phi_index_.end(), first,
           [this](const PhiArm& arm, const PhiKey& key) {
-            arena_.Step();
             return arm.key < key;
           });
       std::uint32_t covered = 0;
       for (auto at = begin; at != index_->phi_index_.end() && at->key.node == first.node &&
            at->key.source == first.source && at->key.successor == first.successor; ++at) {
-        arena_.Step();
         ++covered;
         root = values_->Set(root, at->key.phi, Get(at->value, state.environment));
       }
@@ -1356,7 +1332,6 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
       if constexpr(Outcomes) {
         const auto fact=std::lower_bound(catch_payloads_.begin(),catch_payloads_.end(),target,
             [](const CatchPayloadFact& f,ExceptionNodeId n){return f.entry<n;});
-        arena_.Step();
         // The catch-wide fact covers any arrival here. A certified raw await
         // replay also retains a fact for THIS selected exception value, even
         // when another source keeps the catch-wide domain conservative.
@@ -1369,7 +1344,6 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
     State next{index_->flow_to_raw_[target.value],state.entry,root,state.trace};
     const auto position = seen_.lower_bound(next);
     if (position != seen_.end() && *position == next) return;
-    if (state_count_ >= limit_) Fail(CompletionRelationError::kResourceLimit,target);
     ++state_count_;
     const auto added = seen_.emplace_hint(position, next);
     queue_.push_back(&*added);
@@ -1397,8 +1371,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
   std::pmr::set<CloseForwardedRejection, detail::CompletionLess<CloseForwardedRejection>> forwarded_;
   std::pmr::set<ExceptionNodeId, detail::CompletionLess<ExceptionNodeId>> return_members_;
   [[no_unique_address]] std::conditional_t<Terminal, CompletionPayload, NoOutcome> terminal_payload_;
-  std::size_t limit_=0, state_count_=0;
-  std::uint64_t work_limit_=0;
+  std::size_t state_count_=0;
   std::optional<std::uint32_t> current_;
 };
 CompletionRelationFailure RawFailure(const RawEventFailure& f) {
@@ -1412,15 +1385,15 @@ CompletionRelationFailure RawFailure(const RawEventFailure& f) {
 std::variant<CompletionRelation,CompletionRelationFailure> AnalyzeCompletionRelation(
     const abc::MethodBody& body,abc::ProfileId profile,std::uint64_t frame,
     const ExceptionFlow& flow,const ExceptionSsa& ssa,std::span<const CompletionEntry> entries,
-    std::span<const CompletionExit> exits,CompletionRelationBudget budget) {
-  return AnalyzeCompletionRelation(body, profile, frame, flow, ssa, entries, exits, budget, nullptr);
+    std::span<const CompletionExit> exits,CompletionReplay replay) {
+  return AnalyzeCompletionRelation(body, profile, frame, flow, ssa, entries, exits, replay, nullptr);
 }
 std::variant<CompletionRelation,CompletionRelationFailure> AnalyzeCompletionRelation(
     const abc::MethodBody& body,abc::ProfileId profile,std::uint64_t frame,
     const ExceptionFlow& flow,const ExceptionSsa& ssa,std::span<const CompletionEntry> entries,
-    std::span<const CompletionExit> exits,CompletionRelationBudget budget,
+    std::span<const CompletionExit> exits,CompletionReplay replay,
     const CompletionRelationInputs* shared) {
-  try {return Relation<false>(body,profile,frame,flow,ssa,entries,exits,budget,{},shared).Run(false);}
+  try {return Relation<false>(body,profile,frame,flow,ssa,entries,exits,replay,{},shared).Run(false);}
   catch(const CompletionRelationFailure& f){return f;}
   catch(const RawEventFailure& f){return RawFailure(f);}
   catch(const std::bad_alloc&){return CompletionRelationFailure{CompletionRelationError::kResourceLimit};}
@@ -1429,9 +1402,9 @@ std::variant<CompletionRelation,CompletionRelationFailure> AnalyzeCompletionRela
 std::variant<CompletionRelationCost,CompletionRelationFailure> VerifyCompletionRelation(
     const abc::MethodBody& body,abc::ProfileId profile,std::uint64_t frame,
     const ExceptionFlow& flow,const ExceptionSsa& ssa,std::span<const CompletionEntry> entries,
-    std::span<const CompletionExit> exits,const CompletionRelation& relation,CompletionRelationBudget budget) {
+    std::span<const CompletionExit> exits,const CompletionRelation& relation,CompletionReplay replay) {
   try {
-    return Relation<false>(body,profile,frame,flow,ssa,entries,exits,budget).Verify(relation);
+    return Relation<false>(body,profile,frame,flow,ssa,entries,exits,replay).Verify(relation);
   } catch(const CompletionRelationFailure& f){return f;}
   catch(const RawEventFailure& f){return RawFailure(f);}
   catch(const std::bad_alloc&){return CompletionRelationFailure{CompletionRelationError::kResourceLimit};}
@@ -1440,11 +1413,11 @@ std::variant<CompletionRelationCost,CompletionRelationFailure> VerifyCompletionR
 std::variant<CompletionRelationCost, CompletionRelationFailure> ProveTerminalScopeExit(
     const abc::MethodBody& body, abc::ProfileId profile, std::uint64_t frame,
     const ExceptionFlow& flow, const ExceptionSsa& ssa, std::span<const CompletionEntry> entries,
-    CompletionRelationBudget budget, const CompletionRelationInputs& inputs) {
+    CompletionReplay replay, const CompletionRelationInputs& inputs) {
   try {
     if (entries.empty()) Fail(CompletionRelationError::kEntry);
     const auto result = Relation<false, true>(body, profile, frame, flow, ssa,
-        entries, {}, budget, {}, &inputs).Run(false);
+        entries, {}, replay, {}, &inputs).Run(false);
     return CompletionRelationCost{result.peak_bytes, result.states, result.work};
   } catch (const CompletionRelationFailure& f) { return f; }
   catch (const RawEventFailure& f) { return RawFailure(f); }
@@ -1454,12 +1427,12 @@ std::variant<CompletionRelationCost, CompletionRelationFailure> ProveTerminalSco
 std::variant<CloseOutcomeRelation,CompletionRelationFailure> AnalyzeCloseOutcomeRelation(
     const abc::MethodBody& body,abc::ProfileId profile,std::uint64_t frame,const ExceptionFlow& flow,
     const ExceptionSsa& ssa,CloseOutcomeQuery query,std::span<const CompletionEntry> entries,
-    std::span<const CompletionExit> exits,CompletionRelationBudget budget,
+    std::span<const CompletionExit> exits,CompletionReplay replay,
     const CompletionRelationInputs* inputs) {
   try {
     if (query.captured_return)
-      return Relation<true, false, true>(body,profile,frame,flow,ssa,entries,exits,budget,query,inputs).Run(false);
-    return Relation<true>(body,profile,frame,flow,ssa,entries,exits,budget,query,inputs).Run(false);
+      return Relation<true, false, true>(body,profile,frame,flow,ssa,entries,exits,replay,query,inputs).Run(false);
+    return Relation<true>(body,profile,frame,flow,ssa,entries,exits,replay,query,inputs).Run(false);
   }
   catch(const CompletionRelationFailure& f){return f;}
   catch(const RawEventFailure& f){return RawFailure(f);}
@@ -1470,11 +1443,11 @@ std::variant<CompletionRelationCost,CompletionRelationFailure> VerifyCloseOutcom
     const abc::MethodBody& body,abc::ProfileId profile,std::uint64_t frame,const ExceptionFlow& flow,
     const ExceptionSsa& ssa,CloseOutcomeQuery query,std::span<const CompletionEntry> entries,
     std::span<const CompletionExit> exits,const CloseOutcomeRelation& relation,
-    CompletionRelationBudget budget, const CompletionRelationInputs* inputs) {
+    CompletionReplay replay, const CompletionRelationInputs* inputs) {
   try {
     if (query.captured_return)
-      return Relation<true, false, true>(body,profile,frame,flow,ssa,entries,exits,budget,query,inputs).Verify(relation);
-    return Relation<true>(body,profile,frame,flow,ssa,entries,exits,budget,query,inputs).Verify(relation);
+      return Relation<true, false, true>(body,profile,frame,flow,ssa,entries,exits,replay,query,inputs).Verify(relation);
+    return Relation<true>(body,profile,frame,flow,ssa,entries,exits,replay,query,inputs).Verify(relation);
   }
   catch(const CompletionRelationFailure& f){return f;}
   catch(const RawEventFailure& f){return RawFailure(f);}

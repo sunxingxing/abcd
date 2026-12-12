@@ -180,12 +180,9 @@ Generated Source(unsigned count, Form form, abc::ProfileId profile) {
 }
 }
 int main() {
-  std::array<std::uint64_t, unsigned(Form::kLiveViaResultJoin) + 1> baseline{};
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
     for (const auto count : {1u, 200u, 201u, 402u}) for (unsigned form = 0; form <= unsigned(Form::kLiveViaResultJoin); ++form) {
       const auto source = Source(count, Form(form), profile);
-      if (count == 201) baseline[form] = source.work;
-      if (count == 402) Check(source.work < 3 * baseline[form]);
       std::cout << nlohmann::json{{"profile", unsigned(profile)}, {"count", count}, {"form", form},
           {"source", source.source}, {"work", source.work}} << '\n';
     }

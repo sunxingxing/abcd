@@ -21,17 +21,15 @@ std::optional<StmtId> Next(const FunctionTree& tree, Frame& frame) {
   });
 }
 }  // namespace
-std::variant<TreeStorage, TreeStructureError> AssignTreeLabels(FunctionTree& tree, analysis::SemanticBudget budget) {
+std::variant<TreeStorage, TreeStructureError> AssignTreeLabels(FunctionTree& tree) {
   using Error = TreeStructureError;
   try {
-    TreeCheckBudget quota(budget);
     RequireTree(tree.statements.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
     std::vector<Visit> visited; std::vector<Frame> stack;
-    quota.Array(visited, tree.statements.size()); quota.Array(stack, tree.statements.size());
+    visited.resize(tree.statements.size()); stack.resize(tree.statements.size());
     std::size_t targets = 0;
     tree.labels.clear();
     for (auto& node : tree.statements) {
-      quota.Step();
       std::visit([&](auto& statement) {
         using T = std::decay_t<decltype(statement)>;
         if constexpr (std::is_same_v<T, LoopStmt> || std::is_same_v<T, ForInStmt> || std::is_same_v<T, ForOfStmt> || std::is_same_v<T, BlockStmt> || std::is_same_v<T, SwitchStmt>) { ++targets; statement.label.reset(); }
@@ -39,14 +37,12 @@ std::variant<TreeStorage, TreeStructureError> AssignTreeLabels(FunctionTree& tre
       }, node.statement);
     }
     if (targets > tree.labels.capacity()) {
-      quota.Admit(targets, sizeof(StmtId));
       tree.labels.reserve(targets);
-      quota.Admit(tree.labels.capacity() - targets, sizeof(StmtId));
     }
     RequireTree(tree.body.value < visited.size(), Error::kRange);
     std::size_t depth = 1; stack[0] = {tree.body, {}};
     while (depth) {
-      quota.Step(); auto& frame = stack[depth - 1];
+      auto& frame = stack[depth - 1];
       RequireTree(frame.statement.value < visited.size(), Error::kRange);
       auto& node = tree.statements[frame.statement.value].statement;
       if (!frame.entered) {
@@ -80,8 +76,8 @@ std::variant<TreeStorage, TreeStructureError> AssignTreeLabels(FunctionTree& tre
         stack[depth++] = {*child, frame.loop,0,false,frame.breakable};
       } else { visited[frame.statement.value] = Visit::kDone; --depth; }
     }
-    for (const auto state : visited) { quota.Step(); RequireTree(state == Visit::kDone, Error::kOwnership); }
-    return TreeStorage{quota.Bytes(), quota.Work()};
+    for (const auto state : visited) { RequireTree(state == Visit::kDone, Error::kOwnership); }
+    return TreeStorage{};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

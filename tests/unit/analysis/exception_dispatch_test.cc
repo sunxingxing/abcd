@@ -58,9 +58,8 @@ analysis::ExceptionDispatch Build(const abc::MethodBody& body) {
 }
 
 void ExpectFailure(const abc::MethodBody& body, analysis::DispatchError error,
-                   abc::ProfileId profile = abc::ProfileId::kDynamic1206,
-                   analysis::DispatchBudget budget = {}) {
-  auto result = BuildExceptionDispatch(body, profile, budget);
+                   abc::ProfileId profile = abc::ProfileId::kDynamic1206) {
+  auto result = BuildExceptionDispatch(body, profile);
   Check(std::holds_alternative<analysis::DispatchFailure>(result));
   Check(std::get<analysis::DispatchFailure>(result).kind == error);
 }
@@ -116,8 +115,6 @@ void InvalidCases() {
   ExpectFailure(body, DispatchError::kUnsupportedProfile,
                 abc::ProfileId::kUnknown);
   Add(body, 1, 2);
-  ExpectFailure(body, DispatchError::kResourceLimit,
-                abc::ProfileId::kDynamic1206, {0});
   body.instructions[1].offset.value = 2;
   ExpectFailure(body, DispatchError::kMalformedBody);
   body = Body(4);

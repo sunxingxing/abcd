@@ -84,8 +84,7 @@ class ClassSelfScopeProof {
   ClassSelfScopeProof(ClassSelfScopeProof&&) noexcept = default;
   ClassSelfScopeProof& operator=(ClassSelfScopeProof&&) noexcept = default;
   static std::variant<ClassSelfScopeProof, ClassSelfInitializationFailure>
-  Build(const ClassSelfInitializationInput&, const ClassSelfInitialization&,
-        analysis::SemanticBudget = {});
+  Build(const ClassSelfInitializationInput&, const ClassSelfInitialization&);
   const ClassSelfScope& Evidence() const { return evidence_; }
   const ClassSelfInitializationCost& Cost() const { return cost_; }
   // Unlisted owners and stale revisions retain the ordinary internal-value
@@ -100,7 +99,6 @@ class ClassSelfScopeProof {
 };
 std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
 VerifyClassSelfScope(const ClassSelfInitializationInput&,
-                     const ClassSelfInitialization&, const ClassSelfScope&,
-                     analysis::SemanticBudget = {});
+                     const ClassSelfInitialization&, const ClassSelfScope&);
 }  // namespace abcd::source
 #endif

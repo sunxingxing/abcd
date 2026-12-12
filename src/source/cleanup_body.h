@@ -16,27 +16,25 @@ class CleanupBody {
   CleanupBody(CleanupBody&&) noexcept = default;
   CleanupBody& operator=(CleanupBody&&) noexcept = default;
   static std::variant<CleanupBody, CleanupFailure> Project(abc::MethodBody&,
-      abc::ProfileId, const abc::FrameLayout&, analysis::SemanticBudget = {},
+      abc::ProfileId, const abc::FrameLayout&,
       const CleanupCaptureContext* = nullptr);
   [[nodiscard]] std::variant<std::vector<EnvironmentCleanupSite>, CleanupError> Sites(
-      std::size_t remaining_bytes, std::optional<abc::CodeOffset> before = {}) const;
+      std::optional<abc::CodeOffset> before = {}) const;
   const abc::MethodBody& Original() const { return original_; }
   const EnvironmentCleanup& Proof() const { return proof_; }
   std::optional<CleanupInstructionKind> Kind(analysis::InstructionId id) const {
     return id.value < kinds_.size() ? kinds_[id.value] : std::nullopt;
   }
   std::size_t AllocatedBytes() const { return bytes_; }
-  std::uint64_t Work() const { return work_; }
  private:
   CleanupBody(abc::MethodBody original, EnvironmentCleanup proof,
       std::vector<std::optional<CleanupInstructionKind>> kinds, std::size_t bytes, std::uint64_t work)
       : original_(std::move(original)), proof_(std::move(proof)),
-        kinds_(std::move(kinds)), bytes_(bytes), work_(work) {}
+        kinds_(std::move(kinds)), bytes_(bytes) {}
   abc::MethodBody original_;
   EnvironmentCleanup proof_;
   std::vector<std::optional<CleanupInstructionKind>> kinds_;
   std::size_t bytes_;
-  std::uint64_t work_;
 };
 }  // namespace abcd::source
 #endif

@@ -26,29 +26,27 @@ struct FlowDominance {
 // CSR adjacency feeds the existing LT implementation directly. Arbitrary
 // fanout needs no synthetic events and never becomes a recovery admission.
 [[nodiscard]] std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
-    const RecoveryFlow&,analysis::SemanticBudget = {});
-// One proof for the verifiers of the same flow. This cache is scoped to a
-// single budget and releases its retained tree when those verifiers finish.
+    const RecoveryFlow&);
+// One proof for the verifiers of the same flow.
 class FlowDominanceCache {
  public:
-  FlowDominanceCache(const RecoveryFlow& flow, TreeCheckBudget& budget)
-      : flow_(flow), budget_(budget) {}
+  FlowDominanceCache(const RecoveryFlow& flow)
+      : flow_(flow) {}
   ~FlowDominanceCache();
   FlowDominanceCache(const FlowDominanceCache&) = delete;
   FlowDominanceCache& operator=(const FlowDominanceCache&) = delete;
-  [[nodiscard]] const FlowDominance& For(const RecoveryFlow&, TreeCheckBudget&);
+  [[nodiscard]] const FlowDominance& For(const RecoveryFlow&);
 
  private:
   void Reset();
   const RecoveryFlow& flow_;
-  TreeCheckBudget& budget_;
   FlowPoint entry_{};
   std::optional<FlowDominance> order_;
 };
 // For one completion proof, reachability with the commit removed is
 // equivalent to a reachable reference that the commit fails to dominate.
 [[nodiscard]] bool HasReferenceBypassing(const RecoveryFlow&, SymbolId,
-    FlowPoint commit, TreeCheckBudget&);
+    FlowPoint commit);
 // A one-time handoff between analyses of the same conservative graph.
 // Parallel physical edges count separately. The graph has fewer edges than
 // UINT32_MAX, leaving two sentinels in each adjacency slot.
@@ -75,7 +73,7 @@ class FlowReachability {
   FlowReachability(FlowReachability&&) noexcept = default;
   FlowReachability& operator=(FlowReachability&&) noexcept = default;
   [[nodiscard]] static FlowReachability FromDominance(
-      const RecoveryFlow&, const FlowDominance&, std::vector<SoleFlowEdge>&&, TreeCheckBudget&);
+      const RecoveryFlow&, const FlowDominance&, std::vector<SoleFlowEdge>&&);
   [[nodiscard]] std::size_t Bytes() const {
     return adjacency_.points.capacity() * sizeof(std::uint8_t) +
         adjacency_.incoming.capacity() * sizeof(SoleFlowEdge);
@@ -105,8 +103,6 @@ struct FlowInitializationProgram {
   std::vector<FlowInitializationClause> clauses;
   std::vector<FlowInitializationInput> observations;
   FlowReachability reachability;
-  std::size_t retained_bytes=0,allocated_bytes=0;
-  std::uint64_t work=0;
 };
 // Placement queries only need declaration anchors and conservative dominance.
 struct FlowInitializationOrder {
@@ -134,21 +130,19 @@ struct FlowInitializations : FlowInitializationOrder {
   }
 };
 [[nodiscard]] std::variant<FlowInitializations,TreeStructureError> AnalyzeFlowInitializations(
-    const RecoveryFlow&,analysis::SemanticBudget = {});
+    const RecoveryFlow&);
 [[nodiscard]] std::variant<FlowInitializations,TreeStructureError> AnalyzeFlowInitializations(
-    const RecoveryFlow&,std::span<const LiveBinding> queries,analysis::SemanticBudget = {});
+    const RecoveryFlow&,std::span<const LiveBinding> queries);
 [[nodiscard]] std::variant<FlowInitializationOrder,TreeStructureError> AnalyzeFlowInitializationOrder(
-    const RecoveryFlow&,analysis::SemanticBudget = {});
-// The caller already admitted the live order and paid for its construction.
-// Returned accounting covers only the additional proof computation.
+    const RecoveryFlow&);
 [[nodiscard]] std::variant<FlowInitializations,TreeStructureError> AnalyzeFlowInitializations(
-    const RecoveryFlow&,std::span<const LiveBinding> queries,FlowInitializationOrder&&,analysis::SemanticBudget);
+    const RecoveryFlow&,std::span<const LiveBinding> queries,FlowInitializationOrder&&);
 // Exact requests on the unchanged flow used for placement. Reuse the order
 // and resolve queries at certified initialization cuts before requesting
 // block-entry equations. Only the supplied occurrences are published.
 [[nodiscard]] std::variant<FlowInitializations,TreeStructureError> AnalyzeFlowInitializationQueries(
-    const RecoveryFlow&,std::span<const LiveBinding>,FlowInitializationOrder&&,analysis::SemanticBudget);
+    const RecoveryFlow&,std::span<const LiveBinding>,FlowInitializationOrder&&);
 [[nodiscard]] std::variant<FlowInitializationProgram,TreeStructureError> BuildFlowInitializationProgram(
-    const RecoveryFlow&,analysis::SemanticBudget = {});
+    const RecoveryFlow&);
 }
 #endif

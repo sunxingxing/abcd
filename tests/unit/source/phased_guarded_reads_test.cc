@@ -19,8 +19,8 @@ auto Run(std::size_t count, bool copies = false, bool split = false, bool reorde
   return test::WithGuardedGraph(count, copies, split, false, [&](auto& graph, const auto& body, const auto& input) {
     const auto raw = std::get<GuardedReads>(ProveGuardedReads(graph));
     test::Check(raw.reads.size() == count);
-    const auto build = [&](SemanticBudget budget = {}) {
-      return BuildPhasedEvaluationPlan(graph, budget, IncomingCells::kConditional, {}, {}, {}, {}, ClosureWrites::kLanguage, {}, raw.reads);
+    const auto build = [&]() {
+      return BuildPhasedEvaluationPlan(graph, IncomingCells::kConditional, {}, {}, {}, {}, ClosureWrites::kLanguage, {}, raw.reads);
     };
     const auto built = build(); test::Check(std::holds_alternative<EvaluationPlan>(built));
     const auto& plan = std::get<EvaluationPlan>(built);
@@ -64,19 +64,7 @@ auto Run(std::size_t count, bool copies = false, bool split = false, bool reorde
       changed = plan; changed.phase_compositions.push_back(pair.read);
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
     }
-    // Actual returned work admits the pass; one fewer unit refuses. Byte
-    // boundary is found by a slow test-only oracle, never production retries.
-    test::Check(std::holds_alternative<EvaluationPlan>(build({SemanticBudget{}.bytes, plan.work})));
-    test::Check(std::get<EvaluationFailure>(build({SemanticBudget{}.bytes, plan.work - 1})) == EvaluationError::kWorkLimit);
-    std::size_t low = 0, high = SemanticBudget{}.bytes;
-    while (low + 1 < high) {
-      const auto mid = low + (high - low) / 2;
-      if (std::holds_alternative<EvaluationPlan>(build({mid, SemanticBudget{}.work}))) high = mid;
-      else low = mid;
-    }
-    test::Check(std::holds_alternative<EvaluationPlan>(build({high, SemanticBudget{}.work})));
-    test::Check(std::get<EvaluationFailure>(build({high - 1, SemanticBudget{}.work})) == EvaluationError::kResourceLimit);
-    return std::pair{plan.work, high};
+    return std::pair{plan.operations.size(), graph.edges.size()};
   }, reordered);
 }
 
@@ -118,12 +106,12 @@ void GuardedLiteral(LiteralUse use, bool transport, bool print) {
   body.tries.push_back(region); body.handlers.push_back(caught);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3, 0, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto captures = std::get<ExceptionCaptures>(PlanExceptionCaptures(flow, environments));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, value_work, {},
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {},
       PendingExceptionValues::kLanguage, captures.loads, {}, CallResultValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values));
   const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
@@ -142,7 +130,7 @@ void GuardedLiteral(LiteralUse use, bool transport, bool print) {
   syntax.names = {u"capture",u"field",u"0"};
   syntax.captures.push_back({CellId{0}, {{1}, {0}}, {0}});
   const ExpressionConstants resolved{constants, syntax.names.size()};
-  const auto built = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kConditional, {}, {}, {}, {},
+  const auto built = BuildPhasedEvaluationPlan(graph, IncomingCells::kConditional, {}, {}, {}, {},
       ClosureWrites::kLanguage, {kSourceContract,resolved,syntax.names}, raw.reads);
   if (const auto* error = std::get_if<EvaluationFailure>(&built)) {
     std::cerr << "literal " << static_cast<unsigned>(use) << " transport " << transport
@@ -226,15 +214,14 @@ void GuardedSnapshot(GuardedSnapshotCase variant) {
     const auto checked = std::get<GuardedReads>(ProveGuardedReads(graph));
     test::Check(checked.reads.size() == 1);
     const auto& pair = checked.reads.front();
-    auto evaluated = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kConditional,
+    auto evaluated = BuildPhasedEvaluationPlan(graph, IncomingCells::kConditional,
         {}, {}, {}, {}, ClosureWrites::kLanguage, {}, checked.reads);
     test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
     auto& plan = std::get<EvaluationPlan>(evaluated);
     plan.phase_prefix_domain = PhasePrefixDomain::kSelection;
     plan.exception_stage_domain = ExceptionStageDomain::kUniform;
-    TreeCheckBudget budget({});
     try {
-      plan.exception_emission = BuildExceptionCopyEmission(graph, plan, budget);
+      plan.exception_emission = BuildExceptionCopyEmission(graph, plan);
       test::Check(variant != GuardedSnapshotCase::kLateInput);
     } catch (EvaluationError error) {
       test::Check(variant == GuardedSnapshotCase::kLateInput && error == EvaluationError::kCatchState);
@@ -254,14 +241,12 @@ void GuardedSnapshot(GuardedSnapshotCase variant) {
       test::Check(source != original &&
           std::holds_alternative<PhiDefinition>(graph.values[source.value].origin));
     }
-    TreeCheckBudget verify({});
-    VerifyExceptionCopyEmission(graph, plan, verify);
+    VerifyExceptionCopyEmission(graph, plan);
     if (variant == GuardedSnapshotCase::kCopy) {
       auto forged = plan;
       forged.exception_emission.assignments[group.first].source = SpecialValue::kUndefined;
       try {
-        TreeCheckBudget checking({});
-        VerifyExceptionCopyEmission(graph, forged, checking);
+        VerifyExceptionCopyEmission(graph, forged);
         test::Check(false);
       } catch (EvaluationError error) {
         test::Check(error == EvaluationError::kCatchState);

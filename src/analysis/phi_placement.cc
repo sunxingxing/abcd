@@ -19,8 +19,7 @@ std::size_t IdfIndex::AllocatedBytes() const {
 }
 
 std::variant<IdfIndex, IdfError> IdfIndex::Build(const NormalFlow& graph,
-                                               BlockId entry,
-                                               IdfBudget budget) {
+                                               BlockId entry) {
   for (const auto& block : graph.blocks) {
     if (block.successor_count > block.successors.size())
       return IdfError::kInvalidEdge;
@@ -39,15 +38,14 @@ std::variant<IdfIndex, IdfError> IdfIndex::Build(const NormalFlow& graph,
       }
     }
   }
-  return Build(detail::RegisterFlow{graph}, entry, budget, nullptr);
+  return Build(detail::RegisterFlow{graph}, entry, nullptr);
 }
 std::variant<IdfIndex, IdfError> IdfIndex::Build(const detail::RegisterFlow& graph,
                                                BlockId entry,
-                                               IdfBudget budget,
                                                DominatorTree* shared_tree) {
   // Standalone builds check the edge kinds above. Register SSA has already
   // checked the same immutable topology while indexing its def/use sites.
-  auto built = graph.Dominators(entry, budget);
+  auto built = graph.Dominators(entry);
   if (const auto* error = std::get_if<DominatorError>(&built)) {
     switch (*error) {
       case DominatorError::kEmptyGraph:
@@ -63,24 +61,12 @@ std::variant<IdfIndex, IdfError> IdfIndex::Build(const detail::RegisterFlow& gra
     }
   }
   auto& tree = std::get<DominatorTree>(built);
-  const auto retained = tree.nodes.capacity() * sizeof(DominatorNode);
   const auto count = graph.Size();
   std::size_t edges = 0;
   for (std::size_t i = 0; i < count; ++i)
     if (tree.nodes[i].begin != 0) edges += graph.Count(i);
-  constexpr auto kSnapshotBytes = sizeof(Node) + sizeof(BlockId);
-  if (retained > budget.bytes ||
-      count > (budget.bytes - retained) / kSnapshotBytes)
-    return IdfError::kResourceLimit;
-  const auto snapshot_bytes = count * kSnapshotBytes;
-  if (edges > (budget.bytes - retained - snapshot_bytes) / sizeof(BlockId))
-    return IdfError::kResourceLimit;
-  const auto pred_bytes = edges * sizeof(BlockId);
   const auto leaves = std::bit_ceil(count);
-  constexpr auto kTreeBytesPerLeaf = 2 * sizeof(std::uint32_t);
-  if (leaves > (budget.bytes - retained - snapshot_bytes - pred_bytes) /
-                   kTreeBytesPerLeaf)
-    return IdfError::kResourceLimit;
+  if (leaves > std::numeric_limits<std::size_t>::max() / 2) return IdfError::kResourceLimit;
   try {
     IdfIndex index;
     index.count_ = count;
@@ -91,8 +77,6 @@ std::variant<IdfIndex, IdfError> IdfIndex::Build(const detail::RegisterFlow& gra
     index.min_depth_ = std::make_unique<std::uint32_t[]>(2 * leaves);
     if (edges != 0) index.predecessors_ = std::make_unique<BlockId[]>(edges);
     std::fill_n(index.min_depth_.get(), 2 * leaves, kNoDepth);
-    index.peak_bytes_ =
-        std::max(tree.work.allocated_bytes, retained + index.AllocatedBytes());
     std::size_t reachable = 0;
     for (std::size_t i = 0; i < count; ++i) {
       auto& node = index.nodes_[i];

@@ -20,8 +20,7 @@ struct ObjectPropertyOrder {
 // still needs graph effect, capture, scope and exception correspondence. This
 // result cannot authorize publication or fabricate a getter/setter body.
 [[nodiscard]] std::variant<ObjectPropertyOrder, ObjectDescriptorError>
-OrderObjectProperties(const ObjectDescriptorState&,
-                      analysis::SemanticBudget = {});
+OrderObjectProperties(const ObjectDescriptorState&);
 // Independent replay: all concrete occurrences exactly once, unchanged per-key
 // event order, first-key order and final descriptors. Accepts equivalent orders
 // across private keys, rather than enforcing the builder's specific layout.
@@ -31,7 +30,6 @@ struct ObjectPropertyOrderCheck {
 };
 [[nodiscard]] std::variant<ObjectPropertyOrderCheck, ObjectDescriptorError>
 VerifyObjectPropertyOrder(const ObjectDescriptorState&,
-                          std::span<const ObjectDescriptorEventId>,
-                          analysis::SemanticBudget = {});
+                          std::span<const ObjectDescriptorEventId>);
 }  // namespace abcd::source
 #endif

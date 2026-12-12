@@ -24,17 +24,17 @@ struct FlowMotion {
 // not resolve, so may-reach is never mistaken for must-execute. O(N+E) time and
 // O(N) space; only execution order is proved, not handler/activation equivalence.
 [[nodiscard]] std::variant<FlowMotion,TreeStructureError> AnalyzeFlowMotion(
-    const RecoveryFlow&,analysis::SemanticBudget = {});
+    const RecoveryFlow&);
 // Current recovery consumes the same revision's invocation reachability.
 // The standalone overload constructs its own facts for legacy callers only.
 [[nodiscard]] std::variant<FlowMotion,TreeStructureError> AnalyzeFlowMotion(
-    const RecoveryFlow&,const FlowLiveness&,analysis::SemanticBudget = {});
+    const RecoveryFlow&,const FlowLiveness&);
 // Execution-count queries only: supplied boundaries, invocation entry and
 // terminal sinks anchor the universal equations. Reads/effects still execute
 // on the unchanged full-completion graph. Counts apply to invocation-reachable
 // boundaries; this grants no effect-motion proof.
 [[nodiscard]] std::variant<FlowMotion,TreeStructureError> AnalyzeFlowBoundaryMotion(
-    const RecoveryFlow&,std::span<const FlowPoint>,analysis::SemanticBudget = {});
+    const RecoveryFlow&,std::span<const FlowPoint>);
 
 struct FlowSnapshotOperand {
   StmtId initializer;
@@ -47,6 +47,6 @@ struct FlowSnapshotOperand {
 // The caller proves the private definitions, read coverage, and lexical names.
 // Visits is shared across disjoint group checks so total work is linear.
 [[nodiscard]] bool ProveSnapshotOperandOrder(const RecoveryFlow&,
-    std::span<const FlowSnapshotOperand>, std::span<std::uint8_t> visits, TreeCheckBudget&);
+    std::span<const FlowSnapshotOperand>, std::span<std::uint8_t> visits);
 }
 #endif

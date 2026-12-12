@@ -19,13 +19,13 @@ void Case(std::vector<std::uint8_t> bytes,bool pinned,bool premise,unsigned padd
   body.tries.push_back({{padding},handler-padding,0,1});
   body.handlers.push_back({{}, {handler},3});
   const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,kProfile,8));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,8,quota));
+
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,8));
   if(require_phi)Check(std::any_of(ssa.Values().begin(),ssa.Values().end(),[](const auto& v){return std::holds_alternative<PhiValue>(v.origin);}));
   for(auto policy:{ExternalExceptionPolicy::kPinnedRuntime,ExternalExceptionPolicy::kNoHoleV1}) {
     const bool expect=policy==ExternalExceptionPolicy::kPinnedRuntime?pinned:premise;
-    const auto run=[&](SemanticBudget budget) {
-      RawEventArena arena(budget);
+    const auto run=[&]() {
+      RawEventArena arena;
       const auto facts=DeriveCatchPayloadDomains(flow,ssa,policy,arena);
       Check(facts.size()==1 && facts[0].sources>0);
       Check((facts[0].domain==CatchPayloadDomain::kNonHole)==expect);
@@ -43,16 +43,10 @@ void Case(std::vector<std::uint8_t> bytes,bool pinned,bool premise,unsigned padd
         catch(const RawEventFailure& f){refused=f.kind==RawEventError::kCorrespondence;}
         Check(refused);
       }
-      return std::pair{arena.Peak(),arena.Work()};
+      return facts[0].sources;
     };
-    const auto [peak,work]=run({});
-    Check(run({peak,work})==std::pair{peak,work});
-    bool bytes_failed=false,work_failed=false;
-    try{(void)run({peak-1,work});}catch(const std::bad_alloc&){bytes_failed=true;}
-    catch(const RawEventFailure& f){bytes_failed=f.kind==RawEventError::kResourceLimit;}
-    try{(void)run({peak,work-1});}catch(const RawEventFailure& f){work_failed=f.kind==RawEventError::kWorkLimit;}
-    Check(bytes_failed && work_failed);
-    if(padding)std::cout<<"padding="<<padding<<" bytes="<<peak<<" work="<<work<<'\n';
+    const auto sources=run();
+    Check(run()==sources);
   }
 }
 void Nested(bool local_hole) {
@@ -64,8 +58,8 @@ void Nested(bool local_hole) {
   body.tries={{{0},protected_size,0,1},{{first+4},2,1,1}};
   body.handlers={{{},{first},7},{{},{first+7},3}};
   const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,kProfile,8));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,8,quota));
+
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,8));
   for(auto policy:{ExternalExceptionPolicy::kPinnedRuntime,ExternalExceptionPolicy::kNoHoleV1}) {
     RawEventArena arena({});const auto facts=DeriveCatchPayloadDomains(flow,ssa,policy,arena);
     Check(facts.size()==2);

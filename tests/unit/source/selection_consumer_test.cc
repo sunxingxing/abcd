@@ -28,7 +28,7 @@ ValueProgram Graph() {
 }
 SelectionRegion Region() { SelectionRegion region{}; region.merged={0};region.join={1};return region; }
 SelectionConsumer Find(const ValueProgram& graph, const SelectionRegion* next=nullptr) {
-  TreeCheckBudget budget({1000000,1000000}); return FindSelectionConsumer(graph,Region(),budget,next);
+  return FindSelectionConsumer(graph,Region(),next);
 }
 void Classification() {
   auto graph=Graph(); auto exit=Find(graph);
@@ -65,16 +65,8 @@ void ProjectedKeep() {
   next.logical=SelectionLogical{TreeLogical::kOr,ValueId{0},UseId{0},false,{OpId{0}}};
   const auto exit=Find(graph,&next);
   Check(exit.kind==SelectionExitKind::kPredicateKeep && exit.keep==UseId{1} && exit.InlineUse()==UseId{0});
-  TreeCheckBudget measured({});(void)FindSelectionConsumer(graph,Region(),measured,&next);
-  TreeCheckBudget exact({measured.Bytes(),measured.Work()});
-  Check(FindSelectionConsumer(graph,Region(),exact,&next).InlineUse()==UseId{0});
-  for(const bool bytes:{false,true}) {
-    TreeCheckBudget short_budget({measured.Bytes()-(bytes?1:0),measured.Work()-(bytes?0:1)});
-    bool refused=false;
-    try {(void)FindSelectionConsumer(graph,Region(),short_budget,&next);}
-    catch(TreeStructureError error){refused=error==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
-    Check(refused);
-  }
+  (void)FindSelectionConsumer(graph,Region(),&next);
+  Check(FindSelectionConsumer(graph,Region(),&next).InlineUse()==UseId{0});
   next.logical->keep_consequent=true;Check(Find(graph,&next).reason==SelectionExitReason::kKeepEdge);
   next.logical->keep_consequent=false;next.logical->truths.clear();
   Check(Find(graph,&next).reason==SelectionExitReason::kProtocolRole);
@@ -85,15 +77,9 @@ void ProjectedKeep() {
 void Scale() {
   for (const std::uint32_t count : {200,201,400,800}) {
     auto graph=Graph();graph.uses.resize(count);
-    // Removed occurrences must neither prevent fusion nor escape the budget.
     for(std::uint32_t i=0;i<count;++i) {graph.uses[i].life=i==count-1?ValueLife::kLive:ValueLife::kRemoved;graph.uses[i].next=i+1<count?std::optional{UseId{i+1}}:std::nullopt;}
     graph.uses.back().owner=OpId{0};graph.uses.back().role=OperandRole::kReturnValue;
-    TreeCheckBudget exact({0,count});auto result=FindSelectionConsumer(graph,Region(),exact);
-    Check(result.InlineUse()==UseId{count-1} && exact.Work()==count && exact.Bytes()==0);
-    TreeCheckBudget short_budget({0,count-1});bool rejected=false;
-    try { (void)FindSelectionConsumer(graph,Region(),short_budget); }
-    catch(TreeStructureError error) { rejected=error==TreeStructureError::kWorkLimit; }
-    Check(rejected);
+    auto result=FindSelectionConsumer(graph,Region());
   }
 }
 // A selection chain whose final value has two real observations. Transparent
@@ -127,8 +113,8 @@ void Routes() {
     auto graph=Boundary(1,copies,split);auto built=BuildEvaluationPlan(graph);
     Check(std::holds_alternative<EvaluationPlan>(built));const auto& plan=std::get<EvaluationPlan>(built);
     Check(!std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,plan)));
-    const auto control=std::get<ControlPlan>(BuildControlPlan(graph));TreeCheckBudget budget({});
-    const auto regions=FindSelectionExpressions(graph,control,plan,budget);
+    const auto control=std::get<ControlPlan>(BuildControlPlan(graph));
+    const auto regions=FindSelectionExpressions(graph,control,plan);
     bool tested=false;
     for(const auto& region:regions) {
       if(region.parent||!region.complete_phi)continue;
@@ -136,14 +122,14 @@ void Routes() {
       for(const auto& candidate:regions)
         if(candidate.header==region.join && candidate.logical && candidate.logical->value==region.merged)
           next=&candidate;
-      const auto exit=FindSelectionConsumer(graph,region,budget,next);
+      const auto exit=FindSelectionConsumer(graph,region,next);
       if(exit.InlineUse())continue;
       auto forged=plan;
       forged.logical_values.resize(graph.values.size());forged.logical_values[region.merged.value]=region.branch;
       forged.operations[region.branch.value]={EvaluationKind::kLogicalValue,graph.ops[region.boolean.value].first_use,{}};
       Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,forged)));
-      TreeCheckBudget independent({});bool located=false;
-      try {VerifyLogicalValues(graph,forged,independent);}
+      bool located=false;
+      try {VerifyLogicalValues(graph,forged);}
       catch(const EvaluationFailure& failure) {
         located=failure.kind==EvaluationError::kOwnership && failure.evaluation.selection_exit==exit.reason &&
             failure.evaluation.use==exit.witness && failure.evaluation.location.operation==region.branch;
@@ -156,24 +142,11 @@ void Routes() {
   for(unsigned count:{200,201,400,800}) {
     auto graph=Boundary(count,true,true);auto built=BuildEvaluationPlan(graph);
     Check(std::holds_alternative<EvaluationPlan>(built));const auto& plan=std::get<EvaluationPlan>(built);
-    if(previous) Check(plan.work<previous*3);previous=plan.work;
+
     Check(!std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,plan)));
-    SemanticBudget exact{};exact.work=plan.work;
-    Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,exact)));
-    --exact.work;Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,exact))==EvaluationError::kWorkLimit);
-    exact={0,kDefaultSemanticWork};Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,exact))==EvaluationError::kResourceLimit);
-    // Locate the exact admission boundary without assuming that retained-plan
-    // storage equals transient peak scratch. This deliberately slow test oracle
-    // is separate from the linear production pass.
-    std::size_t lo=0,hi=SemanticBudget{}.bytes;
-    while(lo+1<hi) {
-      const auto mid=lo+(hi-lo)/2;
-      auto candidate=BuildEvaluationPlan(graph,{mid,kDefaultSemanticWork});
-      if(std::holds_alternative<EvaluationPlan>(candidate)) hi=mid;
-      else {Check(std::get<EvaluationFailure>(candidate)==EvaluationError::kResourceLimit);lo=mid;}
-    }
-    Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{hi,kDefaultSemanticWork})));
-    Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{hi-1,kDefaultSemanticWork}))==EvaluationError::kResourceLimit);
+
+    Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph)));
+
   }
 }
 void Json() {

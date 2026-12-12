@@ -21,12 +21,11 @@ struct LiteralFieldCandidates {
 // A private-construction/call census, NOT relocation permission. In particular
 // it supplies the real throwing execution scope for pure definition consumers.
 LiteralFieldCandidates IndexLiteralFieldCandidates(
-    const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
+    const analysis::ValueProgram&, const EvaluationPlan&);
 // Returns whether the plan had a candidate but could not publish a forest.
-bool BuildLiteralFieldForests(const analysis::ValueProgram&, EvaluationPlan&,
-                             TreeCheckBudget&);
+bool BuildLiteralFieldForests(const analysis::ValueProgram&, EvaluationPlan&);
 void VerifyLiteralFieldForests(const analysis::ValueProgram&,
-                               const EvaluationPlan&, TreeCheckBudget&);
+                               const EvaluationPlan&);
 // A saved expression can absorb former field prefixes within its verified
 // interval. Replace only their ordered rows and reverse lookup, retaining
 // the original field membership until the caller's independent replay ends.
@@ -36,7 +35,7 @@ class SavedLiteralFieldPrefixes {
   SavedLiteralFieldPrefixes(const SavedLiteralFieldPrefixes&) = delete;
   SavedLiteralFieldPrefixes& operator=(const SavedLiteralFieldPrefixes&) = delete;
   ~SavedLiteralFieldPrefixes();
-  void Absorb(const EvaluationPlan&, TreeCheckBudget&);
+  void Absorb(const EvaluationPlan&);
   std::size_t RetainedBytes() const { return retained_bytes_; }
   std::size_t ReplacedBytes() const { return replaced_bytes_; }
   void Accept() { accepted_ = true; }
@@ -62,23 +61,22 @@ bool LinearArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
 // A locally completed literal is kept out of the ordinary effect-prefix
 // index. Its actual argument may still save it with the entire construction.
 std::optional<analysis::OpId> ArgumentLiteralSave(const analysis::ValueProgram&,
-    const EvaluationPlan&, analysis::UseId argument, TreeCheckBudget&);
+    const EvaluationPlan&, analysis::UseId argument);
 // A completed assignment can consume its saved RHS after other argument prefixes.
 std::optional<analysis::OpId> ArgumentAssignmentSave(const analysis::ValueProgram&,
     const EvaluationPlan&, analysis::UseId argument);
 // A later argument cannot own a save whose value any earlier argument needs.
 bool ArgumentSnapshotReadsFollow(const analysis::ValueProgram&, const EvaluationPlan&,
-    analysis::OpId save, analysis::UseId argument, TreeCheckBudget&);
+    analysis::OpId save, analysis::UseId argument);
 // A discarded or saved prefix may read a snapshot prepared immediately
 // before it in the original effect sequence. This query establishes only
 // their value dependency. The caller proves the interval and catch behavior.
-template<class Match, class Budget>
+template<class Match>
 std::optional<analysis::OpId> ArgumentPrefixSnapshot(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, analysis::OpId consumer, Match match, Budget& budget) {
+    const EvaluationPlan& plan, analysis::OpId consumer, Match match) {
   if (consumer.value >= graph.ops.size()) return {};
   const auto& parent = graph.ops[consumer.value];
   for (std::uint32_t i = 0; i < parent.use_count; ++i) {
-    budget.Step();
     const analysis::UseId use{parent.first_use.value + i};
     const auto producer = EvaluationProducer(graph, plan, use);
     if (producer && plan.operations[producer->value].temporary &&
@@ -95,9 +93,9 @@ std::optional<analysis::OpId> ReceiverArgumentLoad(const analysis::ValueProgram&
 // links of this private value so earlier operands cannot see an uninitialized
 // source temporary. Canonical alias copies are visited once, without an index.
 std::optional<analysis::UseId> FirstReceiverArgumentUse(const analysis::ValueProgram&,
-    const EvaluationPlan&, analysis::OpId load, analysis::OpId check, TreeCheckBudget&);
+    const EvaluationPlan&, analysis::OpId load, analysis::OpId check);
 bool ReceiverArgumentPrefix(const analysis::ValueProgram&, const EvaluationPlan&,
-    std::span<const analysis::OpId>, std::size_t index, analysis::UseId, TreeCheckBudget&);
+    std::span<const analysis::OpId>, std::size_t index, analysis::UseId);
 inline bool EagerCallArgument(const analysis::ValueOp& operation, const analysis::OperandUse& use) {
   const auto* invoke = std::get_if<analysis::ValueInvoke>(&operation.operation);
   return invoke && invoke->form == analysis::CallArgumentForm::kRegisters &&
@@ -108,8 +106,8 @@ inline bool FirstEagerCallArgument(const analysis::ValueOp& operation, analysis:
   return argument.value - operation.first_use.value == operation.use_count - invoke.arguments;
 }
 bool NormalLiteralPrefixField(const analysis::ValueOp&);
-void IndexLiteralFieldSelections(LiteralFields&, TreeCheckBudget&);
-void VerifyLiteralFieldSelectionIndex(const LiteralFields&, TreeCheckBudget&);
+void IndexLiteralFieldSelections(LiteralFields&);
+void VerifyLiteralFieldSelectionIndex(const LiteralFields&);
 inline std::span<const LiteralFieldSelection> LiteralSelectionsForField(const EvaluationPlan& plan, analysis::OpId field) {
   const auto& rows = plan.literal_fields.selections;
   const auto range = std::ranges::equal_range(rows, field, {}, &LiteralFieldSelection::field);
@@ -130,7 +128,7 @@ struct NormalLiteralReplay {
 // The ordinary traversal replays the prefix chain against the original
 // event order, with each subtree bounded by its previous field or allocation.
 NormalLiteralReplay IndexNormalLiteralPrefixes(
-    const analysis::ValueProgram&, const EvaluationPlan&, const EvaluationSequence&, TreeCheckBudget&);
+    const analysis::ValueProgram&, const EvaluationPlan&, const EvaluationSequence&);
 inline bool LiteralFieldPrefix(const EvaluationPlan& plan, analysis::OpId id) {
   if (id.value < plan.literal_fields.prefix_fields.size() &&
       plan.literal_fields.prefix_fields[id.value])

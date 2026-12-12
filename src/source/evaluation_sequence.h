@@ -15,18 +15,15 @@ namespace abcd::source {
 // are not permission to fuse: reverse scheduling and an independent forward
 // forest traversal must still account for every ordered event. O(B+E+O+P).
 struct EvaluationSequence {
-  EvaluationSequence(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-                     TreeCheckBudget& budget)
+  EvaluationSequence(const analysis::ValueProgram& graph, const EvaluationPlan& plan)
       : graph_(graph), normal_(plan.flow == EvaluationFlow::kNormal) {
     using namespace analysis;
     std::size_t physical = 0;
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-      budget.Step();
       const auto& block = graph.blocks[b];
       RequireTree(block.first_op.value == physical && block.op_count <= graph.ops.size() - physical,
                   TreeStructureError::kOwnership);
       for (std::size_t n = 0; n < block.op_count; ++n) {
-        budget.Step();
         const auto& op = graph.ops[physical++];
         RequireTree(op.block.value == b && op.order == n, TreeStructureError::kOwnership);
       }
@@ -35,16 +32,14 @@ struct EvaluationSequence {
     // Without joins between execution corridors, physical order and the
     // validated block table already ARE the schedule and coordinate indexes.
     if (!normal_ || graph.blocks.size() <= 1) return;
-    const SelectionCorridors corridors(graph, budget);
-    budget.Step(corridors.previous.size());
+    const SelectionCorridors corridors(graph);
 
     if (std::ranges::none_of(corridors.previous, [](const auto& previous) { return previous.has_value(); }))
       return;
     std::vector<std::uint8_t> copied;
     if (plan.phis) {
-      budget.Array(copied, graph.edges.size());
+      copied.resize(graph.edges.size());
       for (const auto& bundle : plan.phis->bundles) {
-        budget.Step();
         if (const auto* edge = std::get_if<EdgeId>(&bundle.incoming))
           copied[edge->value] = !bundle.schedule.steps.empty();
       }
@@ -52,35 +47,31 @@ struct EvaluationSequence {
     std::vector<std::optional<WorkBlockId>> next;
     std::vector<std::uint8_t> previous, visited;
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-      budget.Step();
       const auto before = corridors.previous[b];
       if (!before || (!copied.empty() && copied[graph.blocks[before->value].first_edge.value])) continue;
       if (next.empty()) {
-        budget.Array(next, graph.blocks.size());
-        budget.Array(previous, graph.blocks.size());
+        next.resize(graph.blocks.size());
+        previous.resize(graph.blocks.size());
       }
       next[before->value] = WorkBlockId{static_cast<std::uint32_t>(b)};
       previous[b] = 1;
     }
     if (next.empty()) return;
     physical_ = false;
-    budget.Array(operations_, graph.ops.size());
-    budget.Array(position_, graph.ops.size());
-    budget.Array(domain_, graph.ops.size());
-    budget.Array(ends_, graph.blocks.size());
-    budget.Array(visited, graph.blocks.size());
+    operations_.resize(graph.ops.size());
+    position_.resize(graph.ops.size());
+    domain_.resize(graph.ops.size());
+    ends_.resize(graph.blocks.size());
+    visited.resize(graph.blocks.size());
     std::size_t count = 0, groups = 0;
     for (std::size_t root = 0; root < graph.blocks.size(); ++root) {
-      budget.Step();
       if (previous[root]) continue;
       auto b = root;
       for (;;) {
-        budget.Step();
         RequireTree(!visited[b], TreeStructureError::kOwnership);
         visited[b] = 1;
         const auto& block = graph.blocks[b];
         for (std::size_t n = 0; n < block.op_count; ++n) {
-          budget.Step();
           const auto op = block.first_op.value + n;
           operations_[count] = OpId{static_cast<std::uint32_t>(op)};
           position_[op] = count++;

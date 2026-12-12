@@ -12,7 +12,7 @@
 namespace abcd::source {
 std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
     const FunctionInput& owner, const abc::MethodBody& body,
-    const abc::FrameLayout& frame, analysis::SemanticBudget budget) {
+    const abc::FrameLayout& frame) {
   const MethodPerformanceScope performance(MethodPhase::kPrepare);
   const auto& input = owner.Input();
   const auto& proof = owner.Proof();
@@ -29,7 +29,7 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
     AppendFailureCause(failure.cause.causes, cause);
     return failure;
   };
-  auto imported = analysis::ImportNormalValues(body, input, proof, frame, budget);
+  auto imported = analysis::ImportNormalValues(body, input, proof, frame);
   auto* graph = std::get_if<analysis::ValueProgram>(&imported);
   if (!graph) {
     const auto& error = std::get<analysis::ValueImportFailure>(imported);
@@ -50,8 +50,7 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
   }
   // Import admitted normal block-map storage and the use/view scratch. The
   // independent consumer needs original block cardinality after compaction.
-  const auto verified = analysis::VerifyImportedValues(*graph, input, proof, frame,
-      {analysis::ImportedValueScratch(graph->uses.size(), input.flow.blocks.size()), budget.work});
+  const auto verified = analysis::VerifyImportedValues(*graph, input, proof, frame);
   if (verified)
     return fail_with(verified->kind == analysis::ValueImportError::kWorkLimit
                          ? RouteFailureClass::kWorkLimit :
@@ -60,7 +59,7 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
                      ValueRouteError::kImportStage, verified->kind, verified->pc);
   stage = SourceStage::kValuesImported;
   revision = graph->revision.value;
-  const auto simplified = analysis::SimplifyValues(*graph, graph->revision, budget);
+  const auto simplified = analysis::SimplifyValues(*graph, graph->revision);
   if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&simplified)) {
     auto kind = RouteFailureClass::kInvariantViolation;
     switch (*error) {
@@ -76,8 +75,6 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
   }
   revision = graph->revision.value;
   bool needs_environments = false;
-  if (graph->ops.size() > budget.work)
-    return fail(RouteFailureClass::kWorkLimit, ValueRouteError::kTransformStage);
   for (const auto& op : graph->ops) {
     if (op.life != analysis::ValueLife::kLive) continue;
     needs_environments |= std::holds_alternative<analysis::ValueLexicalLoad>(op.operation) ||
@@ -90,38 +87,17 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
     // A literal buffer may create methods capturing this environment.
     if (const auto* object = std::get_if<analysis::ValueObjectAllocation>(&op.operation))
       needs_environments |= object->literal.has_value();
+    if (needs_environments) break;
   }
   std::optional<analysis::ValueEnvironments> environments;
   std::optional<CellPlan> cells;
-  auto remaining = budget.bytes;
-  const auto admit = [&](std::size_t count, std::size_t width) {
-    if (count > remaining / width) return false;
-    remaining -= count * width;
-    return true;
-  };
-  // The caller admitted input/proof. Keep the working graph alive alongside
-  // module/environment scratch and results; IDs from original proof tables
-  // must be explicitly rebased onto this working graph.
-  if (!admit(1, sizeof(*graph)) ||
-      !admit(graph->blocks.capacity(), sizeof(analysis::WorkBlock)) ||
-      !admit(graph->edges.capacity(), sizeof(analysis::WorkEdge)) ||
-      !admit(graph->ops.capacity(), sizeof(analysis::ValueOp)) ||
-      !admit(graph->values.capacity(), sizeof(analysis::ValueDefinition)) ||
-      !admit(graph->uses.capacity(), sizeof(analysis::OperandUse)) ||
-      !admit(graph->origins.capacity(), sizeof(analysis::ValueOrigin)) ||
-      !admit(graph->exceptional_exits.capacity(), sizeof(analysis::ValueExceptionalExit)) ||
-      !admit(graph->input.sites.capacity(), sizeof(std::optional<analysis::OpId>)) ||
-      !admit(graph->input.values.capacity(), sizeof(analysis::ValueId)))
-    return fail(RouteFailureClass::kMemoryLimit, ValueRouteError::kTransformStage);
-  auto motion = SinkArrayAllocations(*graph, owner.Identity().contract,
-      {remaining, budget.work - graph->ops.size()});
+  auto motion = SinkArrayAllocations(*graph, owner.Identity().contract);
   if (const auto* error = std::get_if<ArrayMotionError>(&motion))
     return fail(*error == ArrayMotionError::kWorkLimit ? RouteFailureClass::kWorkLimit :
         *error == ArrayMotionError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
         RouteFailureClass::kInvariantViolation, ValueRouteError::kTransformStage);
-  const auto motion_work = std::get<ArrayAllocationMotion>(motion).work;
   revision = graph->revision.value;
-  auto guarded = BuildModuleGuards(owner, *graph, {remaining, budget.work - graph->ops.size() - motion_work});
+  auto guarded = BuildModuleGuards(owner, *graph);
   if (const auto* error = std::get_if<ModuleGuardError>(&guarded)) {
     const auto kind = *error == ModuleGuardError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
         *error == ModuleGuardError::kWorkLimit ? RouteFailureClass::kWorkLimit :
@@ -129,10 +105,7 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
     return fail_with(kind, ValueRouteError::kTransformStage, *error);
   }
   auto modules = std::get<ModuleGuards>(std::move(guarded));
-  if (!admit(modules.allocated_bytes, 1))
-    return fail(RouteFailureClass::kMemoryLimit, ValueRouteError::kTransformStage);
-  auto work = budget.work - graph->ops.size() - motion_work - modules.work;
-  auto heritage = analysis::AnalyzeValueHeritage(*graph, {remaining, work});
+  auto heritage = analysis::AnalyzeValueHeritage(*graph);
   if (const auto* error = std::get_if<analysis::ValueHeritageError>(&heritage)) {
     const auto kind = *error == analysis::ValueHeritageError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
         *error == analysis::ValueHeritageError::kWorkLimit ? RouteFailureClass::kWorkLimit :
@@ -140,40 +113,29 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
     return fail_with(kind, ValueRouteError::kTransformStage, *error);
   }
   auto classes = std::get<analysis::ValueHeritages>(std::move(heritage));
-  if (!admit(classes.allocated_bytes, 1)) return fail(RouteFailureClass::kMemoryLimit, ValueRouteError::kTransformStage);
-  work -= classes.work;
-  auto initializer_calls = FindClassInitializerCalls(*graph, {remaining, work});
+  auto initializer_calls = FindClassInitializerCalls(*graph);
   if (const auto* error = std::get_if<ClassInitializerError>(&initializer_calls)) {
     const auto kind = *error == ClassInitializerError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
         *error == ClassInitializerError::kWorkLimit ? RouteFailureClass::kWorkLimit : RouteFailureClass::kInvariantViolation;
     return fail_with(kind, ValueRouteError::kTransformStage, *error);
   }
   auto initializers = std::get<ClassInitializerCalls>(std::move(initializer_calls));
-  if (!admit(initializers.allocated_bytes, 1)) return fail(RouteFailureClass::kMemoryLimit, ValueRouteError::kTransformStage);
-  work -= initializers.work;
-  auto member_sites = FindClassDefinitions(*graph, {remaining, work}, &initializers);
+  auto member_sites = FindClassDefinitions(*graph, &initializers);
   if (const auto* error = std::get_if<ClassDefinitionError>(&member_sites)) {
     const auto kind = *error == ClassDefinitionError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
         *error == ClassDefinitionError::kWorkLimit ? RouteFailureClass::kWorkLimit : RouteFailureClass::kInvariantViolation;
     return fail_with(kind, ValueRouteError::kTransformStage, *error);
   }
   auto definitions = std::get<ClassDefinitionSites>(std::move(member_sites));
-  if (!admit(definitions.allocated_bytes, 1)) return fail(RouteFailureClass::kMemoryLimit, ValueRouteError::kTransformStage);
-  work -= definitions.work;
   if (needs_environments) {
-    auto built = analysis::BuildValueEnvironments(*graph, {remaining, work});
+    auto built = analysis::BuildValueEnvironments(*graph);
     if (const auto* error = std::get_if<analysis::ValueEnvironmentError>(&built)) {
       const auto kind = *error == analysis::ValueEnvironmentError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
           *error == analysis::ValueEnvironmentError::kWorkLimit ? RouteFailureClass::kWorkLimit : RouteFailureClass::kUnproved;
       return fail_with(kind, ValueRouteError::kTransformStage, *error);
     }
     environments = std::get<analysis::ValueEnvironments>(std::move(built));
-    if (!admit(environments->allocated_bytes, 1))
-      return fail(RouteFailureClass::kMemoryLimit, ValueRouteError::kTransformStage);
-    if (environments->work > work)
-      return fail(RouteFailureClass::kWorkLimit, ValueRouteError::kTransformStage);
-    const auto captures = VerifyFunctionCaptures(owner, *graph, *environments,
-        {remaining, work - environments->work});
+    const auto captures = VerifyFunctionCaptures(owner, *graph, *environments);
     if (const auto* error = std::get_if<FunctionCaptureError>(&captures)) {
       auto kind = RouteFailureClass::kInvariantViolation;
       switch (*error) {
@@ -187,8 +149,7 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
       return fail_with(kind, ValueRouteError::kTransformStage, *error);
     }
     if (owner.Mode() == InputCaptureMode::kConditional) {
-      auto planned = BuildCellPlan(*graph, *environments,
-          {remaining, work - environments->work - std::get<std::uint64_t>(captures)});
+      auto planned = BuildCellPlan(*graph, *environments);
       if (const auto* error = std::get_if<CellError>(&planned)) {
         const auto kind = *error == CellError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
             *error == CellError::kWorkLimit ? RouteFailureClass::kWorkLimit : RouteFailureClass::kInvariantViolation;

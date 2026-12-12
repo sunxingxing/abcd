@@ -27,37 +27,36 @@ struct RegionalPredicate { std::optional<ControlId> id; bool declaration = false
 struct DecisionTail { ControlId predicate, fallback; bool declaration; };
 class ControlBuilder {
  public:
-  ControlBuilder(ControlGraphView graph, std::span<const ControlId> entries, ControlQuota& quota,
-                 std::span<const ControlScopeDemand> scopes = {})
-      : graph_(graph), entries_(entries), quota_(quota), exit_(graph.NodeCount()),
+  ControlBuilder(ControlGraphView graph, std::span<const ControlId> entries, std::span<const ControlScopeDemand> scopes = {})
+      : graph_(graph), entries_(entries), exit_(graph.NodeCount()),
         levels_(std::bit_width(exit_)), scope_demands_(scopes) {}
   ControlPlan Build() {
     Require(exit_ != 0 && exit_ < std::numeric_limits<std::uint32_t>::max(), Error::kInvalidGraph);
-    quota_.Size(indegree_, exit_);
-    quota_.Size(order_, exit_);
-    quota_.Size(parent_, exit_ + 1);
-    quota_.Size(depth_, exit_ + 1);
+    indegree_.resize(exit_);
+    order_.resize(exit_);
+    parent_.resize(exit_ + 1);
+    depth_.resize(exit_ + 1);
     Require(levels_ != 0 && exit_ + 1 <= std::numeric_limits<std::size_t>::max() / levels_,
             Error::kResourceLimit);
-    quota_.Size(up_, (exit_ + 1) * levels_);
-    quota_.Size(owned_, exit_);
-    quota_.Size(owners_, exit_);
-    quota_.Size(private_terminal_, exit_);
-    quota_.Size(straight_terminal_, exit_);
-    quota_.Size(all_abrupt_, exit_); quota_.Size(normal_ports_, exit_);
-    quota_.Size(shared_continuations_, exit_);
-    quota_.Size(shared_terminal_, exit_);
-    quota_.Size(closed_suffix_, exit_);
-    quota_.Size(decisions_, exit_);
-    quota_.Size(decision_tails_, exit_);
-    quota_.Size(tasks_, exit_);
+    up_.resize((exit_ + 1) * levels_);
+    owned_.resize(exit_);
+    owners_.resize(exit_);
+    private_terminal_.resize(exit_);
+    straight_terminal_.resize(exit_);
+    all_abrupt_.resize(exit_); normal_ports_.resize(exit_);
+    shared_continuations_.resize(exit_);
+    shared_terminal_.resize(exit_);
+    closed_suffix_.resize(exit_);
+    decisions_.resize(exit_);
+    decision_tails_.resize(exit_);
+    tasks_.resize(exit_);
     plan_.view = graph_.Kind();
     plan_.revision = graph_.Revision();
     plan_.cfg_revision = graph_.CfgRevision();
     Require(!entries_.empty() && entries_.size() <= exit_, Error::kInvalidGraph);
     plan_.entry = entries_.front();
-    quota_.Size(plan_.nodes, exit_);
-    quota_.Size(plan_.edges, graph_.ArcCount());
+    plan_.nodes.resize(exit_);
+    plan_.edges.resize(graph_.ArcCount());
     Order();
     NormalPostdominators();
     TerminalRegions();
@@ -71,7 +70,7 @@ class ControlBuilder {
     auto conflict = Regions();
     const auto retry = [&] {
       for (std::size_t i = 0; i < exit_; ++i) {
-        quota_.Work(); owned_[i] = 0; decisions_[i].reset();
+        owned_[i] = 0; decisions_[i].reset();
         plan_.nodes[i] = ControlNode{{static_cast<std::uint32_t>(i)}, {}, {}, {}, {}};
       }
       Postdominators(); CompleteFollows(); Decisions();
@@ -80,7 +79,6 @@ class ControlBuilder {
     if (conflict && RefineSharedTerminals(conflict->control.node.node)) conflict = retry();
     if (conflict) {
       for (std::size_t i = 0; i < exit_; ++i) {
-        quota_.Work();
         if (normal_ports_[i] && graph_.Node({static_cast<std::uint32_t>(i)}).arc_count) {
           completion_follows_ = true; break;
         }
@@ -92,20 +90,16 @@ class ControlBuilder {
       }
       if (conflict) throw *conflict;
     }
-    plan_.allocated_bytes = plan_.nodes.capacity() * sizeof(ControlNode) +
-                            plan_.edges.capacity() * sizeof(PlacedEdge);
     return std::move(plan_);
   }
  private:
   void Order() {
     std::size_t next_edge = 0;
     for (std::size_t b = 0; b < exit_; ++b) {
-      quota_.Work();
       const auto& block = graph_.Node({static_cast<std::uint32_t>(b)});
       Require(block.first_arc.value == next_edge && block.arc_count <= analysis::kMaxNormalSuccessors &&
           block.arc_count <= graph_.ArcCount() - next_edge, Error::kInvalidGraph);
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
-        quota_.Work();
         const auto& edge = graph_.Arc({static_cast<std::uint32_t>(next_edge++)});
         Require(edge.source.value == b && edge.successor == e && edge.target.value < exit_ &&
                 (edge.kind == analysis::FlowEdgeKind::kTaken ||
@@ -117,14 +111,11 @@ class ControlBuilder {
     Require(next_edge == graph_.ArcCount(), Error::kInvalidGraph);
     std::size_t count = 0;
     for (std::size_t b = 0; b < exit_; ++b) {
-      quota_.Work();
       if (indegree_[b] == 0) order_[count++] = b;
     }
     for (std::size_t i = 0; i < count; ++i) {
-      quota_.Work();
       const auto& block = graph_.Node({order_[i]});
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
-        quota_.Work();
         const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
         if (--indegree_[target] == 0) order_[count++] = target;
       }
@@ -138,12 +129,10 @@ class ControlBuilder {
     if (depth_[a] < depth_[b]) std::swap(a, b);
     auto distance = depth_[a] - depth_[b];
     for (std::size_t bit = 0; distance; ++bit, distance >>= 1) {
-      quota_.Work();
       if (distance & 1U) a = Ancestor(a, bit);
     }
     if (a == b) return a;
     for (auto bit = levels_; bit != 0; --bit) {
-      quota_.Work();
       if (Ancestor(a, bit - 1) != Ancestor(b, bit - 1)) {
         a = Ancestor(a, bit - 1); b = Ancestor(b, bit - 1);
       }
@@ -160,34 +149,33 @@ class ControlBuilder {
     // the independent ownership verifier checks the final layout.
     std::vector<std::uint32_t> first, cursor, predecessors, dom_parent, meet;
     std::vector<std::uint8_t> roots;
-    quota_.Size(first, exit_ + 1); quota_.Size(cursor, exit_);
-    quota_.Size(predecessors, graph_.ArcCount());
-    quota_.Size(dom_parent, exit_ + 1); quota_.Size(dom_depth_, exit_ + 1);
-    quota_.Size(dom_up_, (exit_ + 1) * levels_); quota_.Size(meet, exit_);
-    quota_.Size(roots, exit_);
+    first.resize(exit_ + 1); cursor.resize(exit_);
+    predecessors.resize(graph_.ArcCount());
+    dom_parent.resize(exit_ + 1); dom_depth_.resize(exit_ + 1);
+    dom_up_.resize((exit_ + 1) * levels_); meet.resize(exit_);
+    roots.resize(exit_);
     for (const auto entry : entries_) {
-      quota_.Work(); Require(entry.value < exit_, Error::kInvalidGraph); roots[entry.value] = 1;
+      Require(entry.value < exit_, Error::kInvalidGraph); roots[entry.value] = 1;
     }
     // Kahn consumed the indegrees. Restore once and build a predecessor CSR.
     for (std::uint32_t e = 0; e < graph_.ArcCount(); ++e) {
-      quota_.Work(); ++indegree_[graph_.Arc({e}).target.value];
+      ++indegree_[graph_.Arc({e}).target.value];
     }
     for (std::size_t i = 0; i < exit_; ++i) {
-      quota_.Work(); first[i + 1] = first[i] + indegree_[i]; cursor[i] = first[i];
+      first[i + 1] = first[i] + indegree_[i]; cursor[i] = first[i];
     }
     for (std::uint32_t e = 0; e < graph_.ArcCount(); ++e) {
-      quota_.Work(); const auto edge = graph_.Arc({e}); predecessors[cursor[edge.target.value]++] = edge.source.value;
+      const auto edge = graph_.Arc({e}); predecessors[cursor[edge.target.value]++] = edge.source.value;
     }
     const auto ancestor = [&](std::uint32_t id, std::size_t level) { return dom_up_[id * levels_ + level]; };
     const auto common = [&](std::uint32_t a, std::uint32_t b) {
       if (dom_depth_[a] < dom_depth_[b]) std::swap(a, b);
       auto distance = dom_depth_[a] - dom_depth_[b];
       for (std::size_t bit = 0; distance; ++bit, distance >>= 1) {
-        quota_.Work(); if (distance & 1U) a = ancestor(a, bit);
+        if (distance & 1U) a = ancestor(a, bit);
       }
       if (a == b) return a;
       for (auto bit = levels_; bit != 0; --bit) {
-        quota_.Work();
         if (ancestor(a, bit - 1) != ancestor(b, bit - 1)) {
           a = ancestor(a, bit - 1); b = ancestor(b, bit - 1);
         }
@@ -196,20 +184,20 @@ class ControlBuilder {
     };
     dom_parent[exit_] = exit_;
     for (std::size_t level = 0; level < levels_; ++level) {
-      quota_.Work(); dom_up_[exit_ * levels_ + level] = exit_;
+      dom_up_[exit_ * levels_ + level] = exit_;
     }
     for (const auto id : order_) {
-      quota_.Work(); auto parent = static_cast<std::uint32_t>(exit_);
+      auto parent = static_cast<std::uint32_t>(exit_);
       if (!roots[id] && first[id] != first[id + 1]) {
         parent = predecessors[first[id]];
         for (auto p = first[id] + 1; p < first[id + 1]; ++p) {
-          quota_.Work(); parent = common(parent, predecessors[p]);
+          parent = common(parent, predecessors[p]);
         }
       }
       dom_parent[id] = parent; dom_depth_[id] = dom_depth_[parent] + 1;
       dom_up_[id * levels_] = parent;
       for (std::size_t level = 1; level < levels_; ++level) {
-        quota_.Work(); dom_up_[id * levels_ + level] = ancestor(ancestor(id, level - 1), level - 1);
+        dom_up_[id * levels_ + level] = ancestor(ancestor(id, level - 1), level - 1);
       }
     }
     const auto extend_scope = [&](std::uint32_t id, std::uint32_t depth) {
@@ -217,17 +205,16 @@ class ControlBuilder {
       if (!required || depth < *required) required = depth;
     };
     if (!scope_demands_.empty()) {
-      quota_.Size(capture_depth_, exit_ + 1);
+      capture_depth_.resize(exit_ + 1);
       for (const auto& demand : scope_demands_) {
-        quota_.Work();
         Require(demand.declaration.value < exit_ && demand.capture.value < exit_, Error::kInvalidGraph);
         extend_scope(demand.declaration.value, dom_depth_[common(demand.declaration.value, demand.capture.value)]);
       }
     }
     std::vector<std::optional<ControlNodeId>> terminal;
-    quota_.Size(terminal, exit_);
+    terminal.resize(exit_);
     for (std::size_t i = exit_; i-- > 0;) {
-      quota_.Work(); const auto id = order_[i]; const auto block = graph_.Node({id});
+      const auto id = order_[i]; const auto block = graph_.Node({id});
       // A dominated suffix must expose a deferred declaration whose capture
       // lies above the suffix. Propagate each demand once in the existing
       // reverse order, then a branch can query either successor directly.
@@ -238,7 +225,6 @@ class ControlBuilder {
       else if (block.arc_count) {
         terminal[id] = terminal[graph_.Arc(block.first_arc).target.value];
         for (std::uint8_t e = 1; e < block.arc_count; ++e) {
-          quota_.Work();
           if (terminal[id] != terminal[graph_.Arc({block.first_arc.value + e}).target.value])
             terminal[id].reset();
         }
@@ -247,7 +233,7 @@ class ControlBuilder {
       all_abrupt_[id] = block.arc_count != 0 || block.termination == ControlTermination::kAbrupt;
       normal_ports_[id] = block.arc_count == 0 && block.termination == ControlTermination::kNormal;
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
-        quota_.Work(); const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
+        const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
         normal_ports_[id] = normal_ports_[id] || normal_ports_[target];
         all_abrupt_[id] = all_abrupt_[id] && all_abrupt_[target]; meet[id] = common(meet[id], meet[target]);
       }
@@ -262,7 +248,6 @@ class ControlBuilder {
           dom_parent[id] < exit_) {
         const auto owner = graph_.Node({dom_parent[id]});
         for (std::uint8_t e = 0; e < owner.arc_count; ++e) {
-          quota_.Work();
           const auto arm = graph_.Arc({owner.first_arc.value + e}).target.value;
           if (TreeCommon(id, arm, post_depth_, post_up_) == id)
             shared_terminal_[id] = 1;
@@ -287,7 +272,6 @@ class ControlBuilder {
   bool RefineSharedTerminals(std::uint32_t continuation) {
     bool found = false;
     for (std::uint32_t id = 0; id < exit_; ++id) {
-      quota_.Work();
       // The disputed continuation must remain ordinary control. A terminal
       // suffix containing it cannot be reclassified as an early abrupt arm.
       // ReachMeet already proves suffix closure under dominance, so one LCA
@@ -309,17 +293,14 @@ class ControlBuilder {
     // The virtual exit is a real additional tree node, not an absent-ID sentinel.
     parent_[exit_] = exit_;
     for (std::size_t level = 0; level < levels_; ++level) {
-      quota_.Work();
       up_[exit_ * levels_ + level] = exit_;
     }
     for (std::size_t i = exit_; i != 0; --i) {
-      quota_.Work();
       const auto id = order_[i - 1];
       const auto& block = graph_.Node({id});
       std::uint32_t join = exit_;
       std::uint8_t continuing = 0;
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
-        quota_.Work();
         const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
         // A refined shared terminal is an early arm only when the sibling arm
         // does not itself fall into it; otherwise it is simply the join.
@@ -334,7 +315,7 @@ class ControlBuilder {
       // still belong to this branch, rather than becoming fake continuations.
       if (continuing == 0 && block.arc_count != 0) {
         for (std::uint8_t e = 0; e < block.arc_count; ++e) {
-          quota_.Work(); const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
+          const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
           join = e == 0 ? target : Common(join, target);
         }
       }
@@ -342,7 +323,6 @@ class ControlBuilder {
       depth_[id] = depth_[join] + 1;
       up_[static_cast<std::size_t>(id) * levels_] = join;
       for (std::size_t level = 1; level < levels_; ++level) {
-        quota_.Work();
         up_[static_cast<std::size_t>(id) * levels_ + level] =
             Ancestor(Ancestor(id, level - 1), level - 1);
       }
@@ -357,7 +337,7 @@ class ControlBuilder {
     // Normal try-exit ports are not abrupt continuations: do not move a port
     // across its enclosing branch using an abrupt-region proof.
     for (std::size_t i = exit_; i-- > 0;) {
-      quota_.Work(); const auto id = order_[i]; const auto block = graph_.Node({id});
+      const auto id = order_[i]; const auto block = graph_.Node({id});
       auto join = parent_[id];
       if (join == exit_ && all_abrupt_[id] && block.arc_count == analysis::kMaxNormalSuccessors) {
         const auto a = graph_.Arc(block.first_arc).target.value;
@@ -373,7 +353,7 @@ class ControlBuilder {
       parent_[id] = join; depth_[id] = depth_[join] + 1;
       up_[static_cast<std::size_t>(id) * levels_] = join;
       for (std::size_t level = 1; level < levels_; ++level) {
-        quota_.Work(); up_[static_cast<std::size_t>(id) * levels_ + level] =
+        up_[static_cast<std::size_t>(id) * levels_ + level] =
             Ancestor(Ancestor(id, level - 1), level - 1);
       }
     }
@@ -382,16 +362,16 @@ class ControlBuilder {
     std::vector<std::optional<ControlId>> first_child, next_child, nearest;
     std::vector<RegionalPredicate> result;
     std::vector<std::optional<ControlArcId>> first_query, next_query;
-    quota_.Size(first_child, exit_ + 1); quota_.Size(next_child, exit_);
-    quota_.Size(nearest, exit_); quota_.Size(result, graph_.ArcCount());
-    quota_.Size(first_query, exit_); quota_.Size(next_query, graph_.ArcCount());
+    first_child.resize(exit_ + 1); next_child.resize(exit_);
+    nearest.resize(exit_); result.resize(graph_.ArcCount());
+    first_query.resize(exit_); next_query.resize(graph_.ArcCount());
     for (std::size_t i = 0; i < exit_; ++i) {
-      quota_.Work(); const ControlId id{static_cast<std::uint32_t>(i)};
+      const ControlId id{static_cast<std::uint32_t>(i)};
       next_child[i] = first_child[parent_[i]]; first_child[parent_[i]] = id;
       const auto node = graph_.Node({id.value});
       if (node.arc_count != analysis::kMaxNormalSuccessors) continue;
       for (std::uint8_t e = 0; e < node.arc_count; ++e) {
-        quota_.Work(); const ControlArcId arc{node.first_arc.value + e};
+        const ControlArcId arc{node.first_arc.value + e};
         const auto evaluate = graph_.Arc(arc).target.value;
         if (indegree_[evaluate] != 1 || roots[evaluate]) continue;
         next_query[arc.value] = first_query[evaluate]; first_query[evaluate] = arc;
@@ -412,13 +392,13 @@ class ControlBuilder {
     // A statement-only unit (try wrapper/exit, protocol close) between the
     // evaluated node and its predicate cannot be a condition prefix: the
     // query keeps no regional predicate and planning stays ordinary.
-    std::vector<std::uint32_t> nearest_level; quota_.Size(nearest_level, exit_);
+    std::vector<std::uint32_t> nearest_level; nearest_level.resize(exit_);
     std::optional<std::uint32_t> statement_level, declaration_level;
-    std::vector<Frame> stack; quota_.Size(stack, exit_ + 1);
+    std::vector<Frame> stack; stack.resize(exit_ + 1);
     std::uint32_t depth = 1;
     stack[0] = {ControlId{static_cast<std::uint32_t>(exit_)}, first_child[exit_]};
     while (depth) {
-      quota_.Work(); auto& frame = stack[depth - 1]; const auto id = frame.node.value;
+      auto& frame = stack[depth - 1]; const auto id = frame.node.value;
       if (!frame.entered) {
         frame.entered = true;
         frame.previous_statement = statement_level;
@@ -429,7 +409,7 @@ class ControlBuilder {
           if (node.prefix == ControlPrefixPlacement::kLinearDeclaration) declaration_level = depth - 1;
           if (node.arc_count == analysis::kMaxNormalSuccessors) {
             for (std::uint8_t e = 0; e < node.arc_count; ++e) {
-              quota_.Work(); const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
+              const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
               frame.previous[e] = nearest[target]; nearest[target] = frame.node;
               frame.previous_level[e] = nearest_level[target]; nearest_level[target] = depth - 1;
             }
@@ -441,11 +421,10 @@ class ControlBuilder {
           bool abrupt = false;
           if (node.arc_count == analysis::kMaxNormalSuccessors)
             for (std::uint8_t e = 0; e < node.arc_count; ++e) {
-              quota_.Work();
               abrupt = abrupt || private_terminal_[graph_.Arc({node.first_arc.value + e}).target.value];
             }
           for (auto query = first_query[id]; query; query = next_query[query->value]) {
-            quota_.Work(); const auto edge = graph_.Arc(*query); const auto source = graph_.Node(edge.source);
+            const auto edge = graph_.Arc(*query); const auto source = graph_.Node(edge.source);
             const auto shared = graph_.Arc({source.first_arc.value + (1U - edge.successor)}).target.value;
             if (!nearest[shared] || (statement_level && *statement_level > nearest_level[shared]) ||
                 (abrupt && nearest[shared]->value != id)) continue;
@@ -466,7 +445,7 @@ class ControlBuilder {
           const auto node = graph_.Node({id});
           if (node.arc_count == analysis::kMaxNormalSuccessors) {
             for (auto e = node.arc_count; e != 0; --e) {
-              quota_.Work(); const auto target = graph_.Arc({node.first_arc.value + e - 1}).target.value;
+              const auto target = graph_.Arc({node.first_arc.value + e - 1}).target.value;
               nearest[target] = frame.previous[e - 1]; nearest_level[target] = frame.previous_level[e - 1];
             }
           }
@@ -484,11 +463,10 @@ class ControlBuilder {
     if (depths[a] < depths[b]) std::swap(a, b);
     auto distance = depths[a] - depths[b];
     for (std::size_t bit = 0; distance; ++bit, distance >>= 1) {
-      quota_.Work(); if (distance & 1U) a = ancestor(a, bit);
+      if (distance & 1U) a = ancestor(a, bit);
     }
     if (a == b) return a;
     for (auto bit = levels_; bit != 0; --bit) {
-      quota_.Work();
       if (ancestor(a, bit - 1) != ancestor(b, bit - 1)) {
         a = ancestor(a, bit - 1); b = ancestor(b, bit - 1);
       }
@@ -500,21 +478,21 @@ class ControlBuilder {
     // and the frozen lexical follow preference. Every sink reaches the virtual
     // exit; no abrupt arm is omitted. A normal/unknown port remains a port,
     // never an invented return. Standard DAG successor-LCA recurrence.
-    quota_.Size(post_depth_, exit_ + 1);
-    quota_.Size(post_up_, (exit_ + 1) * levels_);
+    post_depth_.resize(exit_ + 1);
+    post_up_.resize((exit_ + 1) * levels_);
     for (std::size_t level = 0; level < levels_; ++level) {
-      quota_.Work(); post_up_[exit_ * levels_ + level] = exit_;
+      post_up_[exit_ * levels_ + level] = exit_;
     }
     for (std::size_t i = exit_; i-- > 0;) {
-      quota_.Work(); const auto id = order_[i]; const auto node = graph_.Node({id});
+      const auto id = order_[i]; const auto node = graph_.Node({id});
       auto parent = static_cast<std::uint32_t>(exit_);
       for (std::uint8_t e = 0; e < node.arc_count; ++e) {
-        quota_.Work(); const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
+        const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
         parent = e == 0 ? target : TreeCommon(parent, target, post_depth_, post_up_);
       }
       post_depth_[id] = post_depth_[parent] + 1; post_up_[id * levels_] = parent;
       for (std::size_t level = 1; level < levels_; ++level) {
-        quota_.Work(); post_up_[id * levels_ + level] =
+        post_up_[id * levels_ + level] =
             post_up_[post_up_[id * levels_ + level - 1] * levels_ + level - 1];
       }
     }
@@ -525,14 +503,14 @@ class ControlBuilder {
     // and shared predecessors stop ownership, even in a projected view.
     std::vector<std::optional<ControlId>> predicates;
     std::vector<std::uint8_t> roots;
-    quota_.Size(predicates, exit_); quota_.Size(roots, exit_);
+    predicates.resize(exit_); roots.resize(exit_);
     for (const auto entry : entries_) {
-      quota_.Work(); Require(entry.value < exit_, Error::kInvalidGraph);
+      Require(entry.value < exit_, Error::kInvalidGraph);
       roots[entry.value] = 1;
     }
     const auto regional = RegionalPredicates(roots);
     for (std::size_t i = exit_; i != 0; --i) {
-      quota_.Work(); const auto id = order_[i - 1];
+      const auto id = order_[i - 1];
       const auto& node = graph_.Node({id});
       if (node.arc_count == 1 && IsLinearPrefix(node.prefix)) {
         const auto target = graph_.Arc(node.first_arc).target.value;
@@ -541,7 +519,6 @@ class ControlBuilder {
       if (node.arc_count != analysis::kMaxNormalSuccessors) continue;
       predicates[id] = ControlId{id};
       for (std::uint8_t e = 0; e < node.arc_count; ++e) {
-        quota_.Work();
         const auto evaluate = graph_.Arc({node.first_arc.value + e}).target.value;
         const auto shared = graph_.Arc({node.first_arc.value + (1 - e)}).target.value;
         const auto& candidate = regional[node.first_arc.value + e];
@@ -553,7 +530,6 @@ class ControlBuilder {
           continue;
         const auto& child = graph_.Node({predicate.value});
         for (std::uint8_t c = 0; c < child.arc_count; ++c) {
-          quota_.Work();
           if (graph_.Arc({child.first_arc.value + c}).target.value != shared) continue;
           const auto other = graph_.Arc({child.first_arc.value + (1 - c)}).target.value;
           if (other == shared) continue;
@@ -595,18 +571,18 @@ class ControlBuilder {
     // and the independent verifier still check every original edge and owner.
     // Build once lazily, O((V+E) log V), rather than walk a suffix per decision.
     if (completion_up_.empty()) {
-      quota_.Size(completion_depth_, exit_ + 1);
-      quota_.Size(completion_up_, (exit_ + 1) * levels_);
+      completion_depth_.resize(exit_ + 1);
+      completion_up_.resize((exit_ + 1) * levels_);
       for (std::size_t level = 0; level < levels_; ++level) {
-        quota_.Work(); completion_up_[exit_ * levels_ + level] = exit_;
+        completion_up_[exit_ * levels_ + level] = exit_;
       }
       for (std::size_t i = exit_; i-- > 0;) {
-        quota_.Work(); const auto id = order_[i];
+        const auto id = order_[i];
         if (!normal_ports_[id]) continue;
         const auto node = graph_.Node({id});
         std::optional<std::uint32_t> parent;
         for (std::uint8_t e = 0; e < node.arc_count; ++e) {
-          quota_.Work(); const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
+          const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
           if (normal_ports_[target]) parent = parent ?
               TreeCommon(*parent, target, completion_depth_, completion_up_) : target;
         }
@@ -614,7 +590,7 @@ class ControlBuilder {
         completion_depth_[id] = completion_depth_[next] + 1;
         completion_up_[id * levels_] = next;
         for (std::size_t level = 1; level < levels_; ++level) {
-          quota_.Work(); completion_up_[id * levels_ + level] =
+          completion_up_[id * levels_ + level] =
               completion_up_[completion_up_[id * levels_ + level - 1] * levels_ + level - 1];
         }
       }
@@ -663,7 +639,7 @@ class ControlBuilder {
       // certified independently by VerifyControlRegions before publication.
       auto part = id;
       while (decisions_[part]) {
-        quota_.Work(); const auto& d = *decisions_[part]; const auto b = graph_.Node({part});
+        const auto& d = *decisions_[part]; const auto b = graph_.Node({part});
         if (graph_.Arc({b.first_arc.value + (d.evaluate_on_taken ? 1U : 0U)}).target.value != shared)
           refuse(DecisionContinuationError::kPrefix, part);
         const auto predicate = d.predicate.value_or(d.evaluate).value;
@@ -702,7 +678,6 @@ class ControlBuilder {
     if (capture_depth_.empty() || task.stop != exit_) return {};
     const auto block = graph_.Node({id});
     if (block.arc_count != analysis::kMaxNormalSuccessors) return {};
-    quota_.Work();
     const auto a = graph_.Arc(block.first_arc).target.value;
     const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
     const auto needs_outer_scope = [&](std::uint32_t arm) {
@@ -721,18 +696,15 @@ class ControlBuilder {
   std::optional<ControlFailure> Regions() {
     std::size_t pending = 0;
     for (const auto entry : entries_) {
-      quota_.Work();
       Require(entry.value < exit_, Error::kInvalidGraph);
       tasks_[pending++] = {entry.value, static_cast<std::uint32_t>(exit_)};
     }
     std::size_t covered = 0;
     while (pending != 0) {
-      quota_.Work();
       const auto task = tasks_[--pending];
       auto cursor = task.first;
       auto incoming = task.incoming;
       while (cursor != task.stop && cursor != exit_) {
-        quota_.Work();
         const auto scoped_follow = ScopedFollow(cursor, task);
         const auto decision_join = decisions_[cursor] ? DecisionJoin(cursor, task) : 0;
         // A continuation join equal to the shared target leaves the decision
@@ -762,7 +734,7 @@ class ControlBuilder {
             const auto& first = *decisions_[cursor];
             const auto shared = graph_.Arc({block.first_arc.value + (first.evaluate_on_taken ? 1U : 0U)}).target.value;
             while (true) {
-              quota_.Work(); auto& planned = plan_.nodes[part];
+              auto& planned = plan_.nodes[part];
               const auto& original = graph_.Node({part});
               const bool taken = part == cursor ? !first.evaluate_on_taken :
                   plan_.nodes[part].arms->taken.has_value();
@@ -771,7 +743,7 @@ class ControlBuilder {
               planned.decision = decisions_[part];
               if (planned.decision) planned.decision->join = {join};
               for (std::uint8_t e = 0; e < original.arc_count; ++e) {
-                quota_.Work(); const auto edge = original.first_arc.value + e;
+                const auto edge = original.first_arc.value + e;
                 plan_.edges[edge] = {{edge}, {part}, e == 0 ? EdgePlacement::kTaken : EdgePlacement::kFallthrough};
               }
               if (!planned.decision) {
@@ -794,7 +766,6 @@ class ControlBuilder {
               } else {
                 Require(planned.decision->prefix == DecisionPrefix::kLinear, Error::kInvalidGraph);
                 while (next != predicate) {
-                  quota_.Work();
                   Require(indegree_[next] == 1, Error::kCrossEntry);
                   const auto& linear = graph_.Node({next});
                   Require(linear.arc_count == 1, Error::kInvalidGraph);
@@ -832,7 +803,6 @@ class ControlBuilder {
           }
           ControlArms arms;
           for (std::uint8_t e = 0; e < block.arc_count; ++e) {
-            quota_.Work();
             const auto edge_id = block.first_arc.value + e;
             const auto& edge = graph_.Arc({edge_id});
             const bool taken = edge.kind == analysis::FlowEdgeKind::kTaken;
@@ -865,7 +835,6 @@ class ControlBuilder {
   bool completion_follows_ = false;
   ControlGraphView graph_;
   std::span<const ControlId> entries_;
-  ControlQuota& quota_;
   std::size_t exit_;
   std::size_t levels_;
   std::span<const ControlScopeDemand> scope_demands_;
@@ -886,48 +855,46 @@ class ControlBuilder {
 }  // namespace
 
 ControlPlan BuildControlSkeleton(const analysis::ValueProgram& graph,
-    std::span<const ControlId> entries, ControlQuota& quota) {
+    std::span<const ControlId> entries) {
   Require(graph.phases.empty(), Error::kInvalidGraph);
-  return BuildControlSkeleton(ControlGraphView{graph}, entries, quota);
+  return BuildControlSkeleton(ControlGraphView{graph}, entries);
 }
 ControlPlan BuildControlSkeleton(ControlGraphView graph,
-    std::span<const ControlId> entries, ControlQuota& quota,
-    std::span<const ControlScopeDemand> scopes) {
-  return ControlBuilder(graph, entries, quota, scopes).Build();
+    std::span<const ControlId> entries, std::span<const ControlScopeDemand> scopes) {
+  return ControlBuilder(graph, entries, scopes).Build();
 }
 
 ControlResult BuildControlPlan(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
-  return BuildControlPlan(graph, budget, {});
+    const analysis::ValueProgram& graph) {
+  return BuildControlPlan(graph, {});
 }
 ControlResult BuildControlPlan(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
+    const analysis::ValueProgram& graph,
     std::span<const ControlScopeDemand> scopes) {
   const MethodPerformanceScope performance(MethodPhase::kControl);
   try {
-    ControlQuota quota{budget};
     const ControlId entry{0};
     auto plan = [&] {
       try {
         try {
           Require(graph.phases.empty(), Error::kInvalidGraph);
-          return ControlBuilder(ControlGraphView{graph}, {&entry, 1}, quota, scopes).Build();
+          return ControlBuilder(ControlGraphView{graph}, {&entry, 1}, scopes).Build();
         }
         catch (Error error) {
           if (error != Error::kCycle) throw;
-          return BuildLoopControl(graph, quota, scopes);
+          return BuildLoopControl(graph, scopes);
         }
       } catch (const ControlFailure& failure) {
-        try { return BuildForwardingControl(graph, failure, quota); }
+        try { return BuildForwardingControl(graph, failure); }
         catch (const ControlFailure& remaining) {
-          try { return BuildSwitchControl(graph, remaining, quota); }
+          try { return BuildSwitchControl(graph, remaining); }
           catch (const ControlFailure& last) {
             // Keep successful structured recovery unchanged. A verified normal
             // DAG may retain shared suffixes with lexical forward exits instead
             // of duplicating operations or discarding phi-bearing edges.
             try {
-              try { return BuildForwardControl(graph, quota); }
-              catch(Error error) {if(error!=Error::kCycle)throw;return BuildLoopForwardControl(graph,quota);}
+              try { return BuildForwardControl(graph); }
+              catch(Error error) {if(error!=Error::kCycle)throw;return BuildLoopForwardControl(graph);}
             }
             catch (Error error) {
               if (error == Error::kResourceLimit || error == Error::kWorkLimit) throw;
@@ -937,10 +904,8 @@ ControlResult BuildControlPlan(
         }
       }
     }();
-    const auto checked = VerifyControlPlan(graph, plan, quota.Remaining());
+    const auto checked = VerifyControlPlan(graph, plan);
     if (const auto* error = std::get_if<ControlError>(&checked)) return *error;
-    quota.Work(std::get<std::uint64_t>(checked));
-    plan.work = budget.work - quota.RemainingWork();
     return plan;
   } catch (ControlFailure failure) {
     if (failure.control.decision) MapControlLocations(failure.control, [&](ControlLocation& location) {

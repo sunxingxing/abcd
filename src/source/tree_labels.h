@@ -13,6 +13,6 @@ namespace abcd::source {
 // Allocation peaks include new label storage. Existing output capacity is
 // already owned by the caller, and scratch storage expires before return.
 [[nodiscard]] std::variant<TreeStorage, TreeStructureError> AssignTreeLabels(
-    FunctionTree& tree, analysis::SemanticBudget budget = {});
+    FunctionTree& tree);
 }  // namespace abcd::source
 #endif

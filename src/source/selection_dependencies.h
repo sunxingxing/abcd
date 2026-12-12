@@ -12,7 +12,7 @@ namespace abcd::source {
 // alone. Per-method, single-builder state; original selection identities stay.
 class SelectionDependencies {
  public:
-  SelectionDependencies(const analysis::ValueProgram&, std::span<const SelectionRegion>, TreeCheckBudget&);
+  SelectionDependencies(const analysis::ValueProgram&, std::span<const SelectionRegion>);
   ~SelectionDependencies();
   SelectionDependencies(const SelectionDependencies&) = delete;
   SelectionDependencies& operator=(const SelectionDependencies&) = delete;
@@ -24,7 +24,6 @@ class SelectionDependencies {
  private:
   struct Index;
   std::unique_ptr<Index> index_;
-  TreeCheckBudget& budget_;
   std::size_t bytes_ = 0;
 };
 }

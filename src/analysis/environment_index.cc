@@ -16,10 +16,9 @@ std::variant<EnvironmentRef, EnvironmentError> CapturedAncestor(
 }  // namespace
 
 std::variant<EnvironmentIndex, EnvironmentError> EnvironmentIndex::Build(
-    std::span<const EnvironmentDefinition> definitions,
-    EnvironmentBudget budget) {
+    std::span<const EnvironmentDefinition> definitions) {
   const auto count = definitions.size();
-  if (count > UINT32_MAX || count > budget.bytes / sizeof(Node))
+  if (count > UINT32_MAX)
     return EnvironmentError::kResourceLimit;
   for (std::size_t i = 0; i < count; ++i) {
     if (const auto* parent = std::get_if<EnvironmentId>(&definitions[i].parent))

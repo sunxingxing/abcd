@@ -113,9 +113,6 @@ struct CloseEntries {
   // Indexed by IteratorProtocolId. Iteration events exist independently of
   // whether any close is reachable in that activation.
   std::vector<CloseIterationBoundary> iterations;
-  // Conservative simultaneous scratch bound, not RSS or allocator usage.
-  // Candidate verification currently exposes work but not its scratch peak;
-  // its exclusive grant is observed in full, never silently undercounted.
   std::size_t peak_bytes = 0;
   std::uint64_t work = 0;
   std::vector<MixedIteratorAdvance> mixed_advances;
@@ -131,20 +128,17 @@ struct CloseEntries {
 // its bypass continuation, then runs the raw may relation. This is entry
 // evidence, NOT IteratorClose priority, ownership, or source admission.
 // Unknown guard/sentinel facts remain conservative; no exception is removed.
-// Shared method indexes and sparse query states, with N log N work admission;
-// every buffer/delegated grant is prepaid. Exhaustion refuses the whole query.
 [[nodiscard]] std::variant<CloseEntries, CloseEntryFailure> DeriveCloseEntries(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
-    const IteratorProtocolScan&, analysis::SemanticBudget = {}, analysis::CompletionReplay = analysis::CompletionReplay::kAwaits);
-[[nodiscard]] std::size_t CloseEntryBytes(const CloseEntries&);
+    const IteratorProtocolScan&, analysis::CompletionReplay = analysis::CompletionReplay::kAwaits);
 // Run independent guard/entry discovery in both directions. The two
 // derivations share a raw relation only for the same ordered entry/exit query
 // on the immutable method inputs. No externally supplied relation is used.
 [[nodiscard]] std::variant<CloseEntries, CloseEntryFailure> DeriveCheckedCloseEntries(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
-    const IteratorProtocolScan&, analysis::SemanticBudget, analysis::CompletionReplay);
+    const IteratorProtocolScan&, analysis::CompletionReplay);
 // Rebuilds indexes and derivations from immutable inputs. Producer discovery
 // uses forward dominator stacks; verification discovers guards backwards on
 // dominance ancestors. Neither producer entries nor its relation are used to
@@ -153,6 +147,6 @@ struct CloseEntries {
 [[nodiscard]] std::variant<std::uint64_t, CloseEntryFailure> VerifyCloseEntries(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
-    const IteratorProtocolScan&, const CloseEntries&, analysis::SemanticBudget = {}, analysis::CompletionReplay = analysis::CompletionReplay::kAwaits);
+    const IteratorProtocolScan&, const CloseEntries&, analysis::CompletionReplay = analysis::CompletionReplay::kAwaits);
 }  // namespace abcd::source
 #endif

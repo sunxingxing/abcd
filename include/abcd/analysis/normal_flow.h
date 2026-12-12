@@ -57,18 +57,13 @@ struct FlowFailure {
   abc::CodeOffset offset;
 };
 
-struct FlowBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
 
 using FlowResult = std::variant<NormalFlow, FlowFailure>;
 
 // Owns block/edge storage, not instructions. Exception range boundaries are
 // preserved but exception dispatch edges are NOT part of this normal graph.
 // A resume edge denotes a possible later activation, not immediate execution.
-// Budget covers additional graph/scratch storage; caller retains body budget.
-[[nodiscard]] FlowResult BuildNormalFlow(const abc::MethodBody& body,
-                                         FlowBudget budget = {});
+[[nodiscard]] FlowResult BuildNormalFlow(const abc::MethodBody& body);
 
 }  // namespace abcd::analysis
 

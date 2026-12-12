@@ -15,14 +15,13 @@ void Require(bool value) {
 }  // namespace
 ObjectInstallationPorts IndexObjectInstallationPorts(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    const FunctionTree& tree, const TreeFlow& flow, TreeCheckBudget& budget) {
+    const FunctionTree& tree, const TreeFlow& flow) {
   ObjectInstallationPorts result;
   if (evaluation.object_definitions.empty()) return result;
   Require(flow.expressions.size() == graph.ops.size());
   std::vector<std::optional<PropertyId>> properties;
-  budget.Array(properties, tree.expressions.size());
+  properties.resize(tree.expressions.size());
   for (std::size_t p = 0; p < tree.properties.size(); ++p) {
-    budget.Step();
     const auto& property = tree.properties[p];
     if (property.kind == ObjectPropertyKind::kData) continue;
     Require(property.value.value < properties.size() &&
@@ -33,16 +32,14 @@ ObjectInstallationPorts IndexObjectInstallationPorts(
   std::size_t count = 0;
   for (const auto& site : evaluation.object_definitions)
     for (const auto& member : site.Methods()) {
-      budget.Step();
       count += member.operation.has_value();
     }
-  budget.Array(result.installations, evaluation.object_definitions.size());
-  budget.Array(result.properties, count);
+  result.installations.resize(evaluation.object_definitions.size());
+  result.properties.resize(count);
   std::vector<std::uint8_t> used;
-  budget.Array(used, tree.properties.size());
+  used.resize(tree.properties.size());
   std::size_t next = 0;
   for (std::size_t i = 0; i < evaluation.object_definitions.size(); ++i) {
-    budget.Step();
     const auto& site = evaluation.object_definitions[i];
     Require(site.creation.value < graph.ops.size() &&
             site.definition.value < graph.ops.size() &&
@@ -54,7 +51,6 @@ ObjectInstallationPorts IndexObjectInstallationPorts(
     Require(object && object->kind == AggregateKind::kObject);
     const auto first = next;
     for (const auto& member : site.Methods()) {
-      budget.Step();
       if (!member.operation) continue;
       const auto op = *member.operation;
       Require(op.value < graph.ops.size() && flow.expressions[op.value]);
@@ -93,7 +89,6 @@ ObjectInstallationPorts IndexObjectInstallationPorts(
     Require(next != first);
     std::sort(result.properties.begin() + first,
               result.properties.begin() + next, [&](auto a, auto b) {
-                budget.Step();
                 return a < b;
               });
     result.installations[i] = {site.definition, site.creation,

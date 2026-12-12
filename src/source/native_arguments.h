@@ -21,7 +21,7 @@ struct NativeArgumentsProof {
 // prefix can be accessed without observing the implicit arguments object.
 // The borrowed cell plan must already be verified against this graph.
 std::variant<NativeArgumentsProof,NativeArgumentsError> ProveNativeArguments(
-    const analysis::ValueProgram&, CallableKind, TreeCheckBudget&, const CellPlan* = nullptr);
-void VerifyNativeArgumentsNames(const FunctionTree&,TreeCheckBudget&);
+    const analysis::ValueProgram&, CallableKind, const CellPlan* = nullptr);
+void VerifyNativeArgumentsNames(const FunctionTree&);
 }  // namespace abcd::source
 #endif

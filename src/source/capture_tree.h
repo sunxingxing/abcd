@@ -121,32 +121,28 @@ struct CarriedCaptures {
 // lineage is accepted only from a previously checked parent edge. Local
 // lineage is derived from the parent's actual renewal and binding products.
 [[nodiscard]] std::variant<CarriedCaptures, CaptureTreeError> ProjectCarriedCaptures(
-    const CaptureCells&, CaptureTree parent, FunctionOwnerId child,
-    analysis::SemanticBudget = {}, const ClassCaptureAnchor* = nullptr);
+    const CaptureCells&, CaptureTree parent, FunctionOwnerId child, const ClassCaptureAnchor* = nullptr);
 // Re-derive the handoff and compare the actual child alias and storage. Caller
 // independently checks the raw creation and all resulting reads and writes.
 [[nodiscard]] std::variant<TreeStorage, CaptureTreeError> VerifyCarriedCaptures(
-    const CaptureCells&, CaptureTree parent, CaptureTree child,
-    analysis::SemanticBudget = {}, const ClassCaptureAnchor* = nullptr);
+    const CaptureCells&, CaptureTree parent, CaptureTree child, const ClassCaptureAnchor* = nullptr);
 
 // A checked creator flow, not an allow flag: each requested store must own the
 // real lexical declaration. Does not grant an activation proof to recovery.
 [[nodiscard]] bool HasDeferredDeclaration(CaptureTree, CellId);
 [[nodiscard]] std::variant<std::uint64_t, CaptureTreeError> VerifyDeferredCaptureTree(
-    const CaptureCells&, CaptureTree, analysis::SemanticBudget = {}, std::optional<std::size_t>* rejected = nullptr);
+    const CaptureCells&, CaptureTree, std::optional<std::size_t>* rejected = nullptr);
 [[nodiscard]] std::variant<std::uint64_t, CaptureTreeError> VerifyClassCaptureAnchor(
-    const CaptureCells& cells, CaptureTree parent, const ClassCaptureAnchor& anchor,
-    analysis::SemanticBudget budget = {});
+    const CaptureCells& cells, CaptureTree parent, const ClassCaptureAnchor& anchor);
 [[nodiscard]] std::variant<std::uint64_t, CaptureTreeError> VerifyClassCaptureDestination(
     const CaptureCells&, const FunctionTree& child, ClassCaptureDestination,
-    const FunctionContext& owner, analysis::SemanticBudget budget = {});
+    const FunctionContext& owner);
 // Connects a previously verified CaptureCells proof to actual parent/child
 // syntax. No tree reconstruction or symbol-number agreement is assumed.
 // O(captures + compared UTF-16 units), constant scratch. Caller admits both
 // trees/flows and capture proof. This does not certify callable metadata,
 // strictness, free globals, transitive writes or complete family ownership.
 [[nodiscard]] std::variant<std::uint64_t, CaptureTreeError> VerifyCaptureTree(
-    const CaptureCells& cells, CaptureTree parent, CaptureTree child,
-    analysis::SemanticBudget budget = {}, const ClassCaptureAnchor* class_anchor = nullptr);
+    const CaptureCells& cells, CaptureTree parent, CaptureTree child, const ClassCaptureAnchor* class_anchor = nullptr);
 }  // namespace abcd::source
 #endif

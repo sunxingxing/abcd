@@ -12,9 +12,8 @@ struct SwitchSyntax {
 // Checks source factoring independently: every repeated discriminant is the
 // same private initialized, non-captured binding and no test can write it.
 [[nodiscard]] SwitchSyntax VerifySwitchSyntax(const FunctionTree&,
-                                              const SwitchStmt&,
-                                              TreeCheckBudget&);
-void VerifyAllSwitchSyntax(const FunctionTree&, TreeCheckBudget&);
+                                              const SwitchStmt&);
+void VerifyAllSwitchSyntax(const FunctionTree&);
 [[nodiscard]] const BinaryExpr& SwitchComparison(const FunctionTree&,
                                                  const SwitchCaseStmt&);
 }  // namespace abcd::source

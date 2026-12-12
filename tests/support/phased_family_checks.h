@@ -12,12 +12,11 @@ inline bool CheckPhasedFamilyRefusals(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const source::FunctionContext& context,
-    const source::RecordModuleContext* modules, source::ModuleOwnerId owner,
-    analysis::SemanticBudget budget) {
+    const source::RecordModuleContext* modules, source::ModuleOwnerId owner) {
   using namespace source;
   const auto read = [&](const FunctionContext* root) {
     return ReadFunctionFamily(file, header, index, lookup, roles, sites,
-        context.Position(), context.Identity(), budget, modules, root, owner);
+        context.Position(), context.Identity(), modules, root, owner);
   };
   const auto ownerless = read(nullptr);
   const auto* rejected = std::get_if<FamilyFileFailure>(&ownerless);
@@ -30,8 +29,7 @@ inline bool CheckPhasedFamilyRefusals(const corpus::AbcFile& file,
     if (!family || family->members.size() < 2 || !family->members[1].incoming) return false;
     if (mutation == Mutation::kMissingEdge) family->members[1].incoming.reset();
     if (mutation == Mutation::kWrongFlow) family->members[1].incoming->phase_operation.reset();
-    const auto result = BuildFileFamilyTrees(file, header, index, std::move(*family), context,
-        budget, modules, owner, mutation == Mutation::kMissingLookup ? nullptr : &lookup);
+    const auto result = BuildFileFamilyTrees(file, header, index, std::move(*family), context, modules, owner, mutation == Mutation::kMissingLookup ? nullptr : &lookup);
     const auto* failure = std::get_if<FamilyTreeFailure>(&result);
     if (!failure) return false;
     const auto* error = std::get_if<FamilyTreeError>(&failure->cause);

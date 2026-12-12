@@ -298,9 +298,6 @@ std::uint64_t PhaseScopes(unsigned form,unsigned count,bool reverse,bool native=
     for(const auto binding:copied)for(const auto point:{stages.condition,stages.increment,*stages.entry_allocation,*stages.repeat_allocation})queries.push_back({point,binding});
     const auto initialized=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow,queries));
     initialization_work=initialized.work;
-    test::Check(std::holds_alternative<FlowInitializations>(AnalyzeFlowInitializations(flow,queries,{initialized.allocated_bytes,initialized.work})));
-    test::Check(std::get<TreeStructureError>(AnalyzeFlowInitializations(flow,queries,{initialized.allocated_bytes-1,initialized.work}))==TreeStructureError::kResourceLimit);
-    test::Check(std::get<TreeStructureError>(AnalyzeFlowInitializations(flow,queries,{initialized.allocated_bytes,initialized.work-1}))==TreeStructureError::kWorkLimit);
     for(const auto binding:copied) {
       test::Check(initialized.Completed(binding,stages.condition));test::Check(initialized.Completed(binding,stages.increment));
       for(const auto point:{*stages.entry_allocation,*stages.repeat_allocation})
@@ -351,10 +348,7 @@ std::uint64_t PhaseScopes(unsigned form,unsigned count,bool reverse,bool native=
     test::Check(flow.statement_semantics[condition->body->value]->parent==body_id);
     test::Check(std::count(flow.statement_order.begin(),flow.statement_order.end(),*condition->body)==1);
   }
-  test::Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes,flow.work})));
-  test::Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes-1,flow.work}))==TreeStructureError::kResourceLimit);
-  test::Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes,flow.work-1}))==TreeStructureError::kWorkLimit);
-  return loops.work+flow.work+order.work+initialization_work;
+  return loops.work+(flow.events.size() + flow.edges.size())+order.work+initialization_work;
 }
 
 }
@@ -382,8 +376,7 @@ int main(int argc, char** argv) {
     const auto planned = PlanLoopSyntax(fixture.tree); test::Check(std::holds_alternative<LoopSyntax>(planned));
     const auto& plan = std::get<LoopSyntax>(planned); const bool native = form != 2 && form != 7 && form != 8;
     test::Check(bool(plan.transitions[fixture.loop.value]) == native);
-    if (form < small.size() && !reverse) { if (count == 400) small[form] = plan.work; if (count == 800) large[form] = plan.work; }
-    test::Check(std::get<TreeStructureError>(PlanLoopSyntax(fixture.tree, {0})) == TreeStructureError::kResourceLimit);
+    if (form < small.size() && !reverse) { if (count == 400) small[form] = plan.initializer_owners.size(); if (count == 800) large[form] = plan.initializer_owners.size(); }
     std::ostringstream source; const auto printed = PrintFunctionTree(fixture.tree, source);
     test::Check(std::holds_alternative<PrintedFunction>(printed));
     const auto code = source.str();

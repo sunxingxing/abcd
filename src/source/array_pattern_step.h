@@ -76,7 +76,7 @@ struct ArrayStepProof {
 // The enclosing activation separately owns the exit-liveness and close proof.
 [[nodiscard]] std::optional<ArrayStepProof> ProveArrayPatternStep(
     const abc::MethodBody&, const abc::FrameLayout&, const GeneratorNames&,
-    const analysis::ExceptionDispatch&, ArrayStepInput, std::size_t bytes);
+    const analysis::ExceptionDispatch&, ArrayStepInput);
 
 struct ArrayRestStepInput {
   ArrayStepInput step;
@@ -102,7 +102,7 @@ struct ArrayRestStepProof {
 };
 [[nodiscard]] std::optional<ArrayRestStepProof> ProveArrayPatternRestStep(
     const abc::MethodBody&, const abc::FrameLayout&, const GeneratorNames&,
-    const analysis::ExceptionDispatch&, ArrayRestStepInput, std::size_t bytes);
+    const analysis::ExceptionDispatch&, ArrayRestStepInput);
 
 }  // namespace abcd::source
 #endif

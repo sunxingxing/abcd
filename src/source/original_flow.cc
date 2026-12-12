@@ -10,10 +10,8 @@
 #include <bit>
 #include <type_traits>
 namespace abcd::source {
-void OriginalIteratorStorage::Emplace(TreeCheckBudget& budget) {
+void OriginalIteratorStorage::Emplace() {
   RequireTree(!value_, TreeStructureError::kOwnership);
-  budget.Step();
-  budget.Admit(sizeof(OriginalIterations), 1);
   value_ = std::make_unique<OriginalIterations>();
 }
 
@@ -38,8 +36,8 @@ analysis::ValueKinds Kinds(const OriginalFlow& original,const analysis::ValueOpe
 }
 }
 std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& graph,
-    const FunctionTree& tree,TreeFlow& flow,TreeCheckBudget& budget) {
-  auto result=std::allocate_shared<OriginalFlow>(RecoveryAllocator<OriginalFlow>{budget});
+    const FunctionTree& tree,TreeFlow& flow) {
+  auto result=std::make_shared<OriginalFlow>();
   result->guarded_catches=graph.guarded_catches;
   result->environment_renewal = graph.environment_renewal;
   result->identity=tree.identity;result->method=tree.method;
@@ -48,7 +46,7 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   result->statements=tree.statements.size();result->bindings=tree.symbols.size();
   auto& scratch = *std::pmr::new_delete_resource();
   const auto copy=[&](auto& target,const auto& input) {
-    budget.Array(target,input.size());std::copy(input.begin(),input.end(),target.begin());
+    target.resize(input.size());std::copy(input.begin(),input.end(),target.begin());
   };
   copy(result->values,graph.values);copy(result->uses,graph.uses);
   copy(result->blocks,graph.blocks);copy(result->edges,graph.edges);
@@ -59,13 +57,13 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   copy(result->exceptional_exits,graph.exceptional_exits);copy(result->phases,graph.phases);copy(result->origins,graph.origins);
   bool causes=false;
   for(const auto& exit:graph.exceptional_exits) {
-    budget.Step();RequireTree(exit.op.value<graph.ops.size(),TreeStructureError::kOwnership);
+    RequireTree(exit.op.value<graph.ops.size(),TreeStructureError::kOwnership);
     if(graph.ops[exit.op.value].exception_cause!=analysis::ExceptionCause::kUnclassified){causes=true;break;}
   }
   if(causes) {
-    budget.Array(result->exception_causes,graph.exceptional_exits.size());
+    result->exception_causes.resize(graph.exceptional_exits.size());
     for(std::size_t i=0;i<graph.exceptional_exits.size();++i) {
-      budget.Step();const auto op=graph.exceptional_exits[i].op;
+      const auto op=graph.exceptional_exits[i].op;
       RequireTree(op.value<graph.ops.size(),TreeStructureError::kOwnership);
       result->exception_causes[i]=graph.ops[op.value].exception_cause;
     }
@@ -74,26 +72,23 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   result->notifications=std::move(flow.notifications);
   result->concurrent_async = tree.concurrent && tree.concurrent->Async();
   if (tree.concurrent && !result->concurrent_async) {
-    budget.Array(result->concurrent_operations,graph.ops.size());
-    for(std::size_t i=0;i<graph.ops.size();++i){budget.Step();result->concurrent_operations[i]=graph.ops[i].operation;}
+    result->concurrent_operations.resize(graph.ops.size());
+    for(std::size_t i=0;i<graph.ops.size();++i){result->concurrent_operations[i]=graph.ops[i].operation;}
   }
   copy(result->enumerations,flow.enumerations);
   copy(result->forwarded_operations,flow.forwarded_operations);
   copy(result->forwarded_blocks,flow.forwarded_blocks);
   result->enumeration_steps.plan = std::move(flow.enumeration_steps);
   if(!result->enumerations.empty()) {
-    budget.Step(tree.statements.size());
     std::pmr::vector<std::optional<std::uint32_t>> owners(tree.statements.size(), &scratch);
     for (std::uint32_t i = 0; i < result->enumerations.size(); ++i) {
-      budget.Step(); const auto& loop = result->enumerations[i];
+      const auto& loop = result->enumerations[i];
       owners[loop.statement.value] = i;
       if (loop.exhaustion_scope) owners[loop.exhaustion_scope->value] = i;
     }
-    budget.Admit(flow.control_statements.size(),sizeof(OriginalEnumerationExit));
     result->enumeration_exits.reserve(flow.control_statements.size());
-    budget.Admit(result->enumeration_exits.capacity()-flow.control_statements.size(),sizeof(OriginalEnumerationExit));
     for(std::size_t i=0;i<flow.control_statements.size();++i) {
-      budget.Step(); if(!flow.forwarded_controls.empty()&&flow.forwarded_controls[i])continue;
+      if(!flow.forwarded_controls.empty()&&flow.forwarded_controls[i])continue;
       if(!flow.enumeration_controls.empty()&&flow.enumeration_controls[i])continue;
       const auto statement=flow.control_statements[i]; const auto& node=tree.statements[statement.value];
       if(const auto* jump=std::get_if<ContinueStmt>(&node.statement);jump&&owners[jump->target.value])
@@ -107,31 +102,30 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   result->declarations=OriginalDefinitions<StmtId>(tree.statements.size());
   if(!flow.cell_bindings.empty()) {
     result->cells.emplace();result->cells->bindings=std::move(flow.cell_bindings);
-    budget.Array(result->cells->references,graph.ops.size());
+    result->cells->references.resize(graph.ops.size());
   }
   if(!flow.catch_parameters.empty()) {
     RequireTree(flow.catch_parameters.size()==graph.values.size(),TreeStructureError::kOwnership);
-    budget.Array(result->catches,tree.symbols.size());
-    budget.Step(tree.symbols.size());
+    result->catches.resize(tree.symbols.size());
     std::pmr::vector<std::optional<StmtId>> bodies(tree.symbols.size(), &scratch);
     for(const auto statement:flow.tries) {
-      budget.Step();if(!statement)continue; // Fresh TreeFlow checked each forwarded route independently.
+      if(!statement)continue; // Fresh TreeFlow checked each forwarded route independently.
       const auto& clause=std::get<TryStmt>(tree.statements[statement->value].statement).handler;
       RequireTree(clause&&clause->parameter.value<bodies.size()&&!bodies[clause->parameter.value],TreeStructureError::kOwnership);
       bodies[clause->parameter.value]=clause->body;
     }
     for(std::size_t i=0;i<flow.catch_parameters.size();++i) {
-      budget.Step();const auto binding=flow.catch_parameters[i];if(!binding)continue;
+      const auto binding=flow.catch_parameters[i];if(!binding)continue;
       const auto* caught=std::get_if<analysis::CatchDefinition>(&graph.values[i].origin);
       RequireTree(caught&&binding->value<bodies.size()&&bodies[binding->value]&&!result->catches[binding->value],TreeStructureError::kOwnership);
       result->catches[binding->value]=OriginalCatchBinding{analysis::ValueId{static_cast<std::uint32_t>(i)},caught->block,*bodies[binding->value]};
     }
   }
-  budget.Array(result->operations,graph.ops.size());
-  budget.Array(result->input_ranges,tree.expressions.size());
+  result->operations.resize(graph.ops.size());
+  result->input_ranges.resize(tree.expressions.size());
   RequireTree(flow.expressions.size()==graph.ops.size()&&flow.statements.size()==graph.ops.size(),TreeStructureError::kOwnership);
   for(std::size_t i=0;i<graph.ops.size();++i) {
-    budget.Step();const auto& op=graph.ops[i];
+    const auto& op=graph.ops[i];
     result->operations[i]={op.block,op.first_use,op.use_count,op.result,op.normal,
         op.before_throw,op.exceptional,op.life,op.origin,flow.expressions[i],flow.statements[i]};
     if (result->concurrent_async) result->operations[i].concurrent_async = ConcurrentAsyncKind(op.operation);
@@ -150,30 +144,30 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
 }
 // Check retained original edges and operations for this immutable input.
 // Dead flags alone cannot authorize omission of a handler.
-void VerifyInactiveOriginalRegions(const OriginalFlow& original, TreeCheckBudget& budget) {
+void VerifyInactiveOriginalRegions(const OriginalFlow& original) {
   using namespace analysis;
   if (original.inactive_regions.empty() && original.exception_regions.empty()) return;
   constexpr auto error = TreeStructureError::kOwnership;
   RequireTree(original.phases.size()==original.blocks.size()&&!original.blocks.empty(),error);
   std::vector<std::uint8_t> marks; std::vector<WorkBlockId> pending;
-  budget.Array(marks,original.blocks.size()); budget.Array(pending,original.blocks.size());
+  marks.resize(original.blocks.size()); pending.resize(original.blocks.size());
   std::size_t end=1; pending[0]={0}; marks[0]=1;
   for(std::size_t head=0;head<end;++head) {
-    budget.Step();const auto b=pending[head];const auto& block=original.blocks[b.value];
+    const auto b=pending[head];const auto& block=original.blocks[b.value];
     RequireTree(block.first_edge.value<=original.edges.size()&&block.edge_count<=original.edges.size()-block.first_edge.value,error);
     for(std::size_t e=block.first_edge.value;e<block.first_edge.value+block.edge_count;++e) {
-      budget.Step();const auto& edge=original.edges[e];RequireTree(edge.source==b&&edge.target.value<marks.size(),error);
+      const auto& edge=original.edges[e];RequireTree(edge.source==b&&edge.target.value<marks.size(),error);
       if(!marks[edge.target.value]){marks[edge.target.value]=1;pending[end++]=edge.target;}
     }
   }
   std::size_t count=0;
-  for(const auto& phase:original.phases){budget.Step();count=std::max(count,std::size_t(phase.instruction.value)+1);}
+  for(const auto& phase:original.phases){count=std::max(count,std::size_t(phase.instruction.value)+1);}
   // A phase per instruction bounds allocation even for malformed indices.
   RequireTree(count<=original.phases.size(),error);
   std::vector<std::uint32_t> live,pure,throwing;
-  budget.Array(live,count+1);budget.Array(pure,count+1);budget.Array(throwing,count+1);
+  live.resize(count+1);pure.resize(count+1);throwing.resize(count+1);
   for(std::size_t b=0;b<original.phases.size();++b) {
-    budget.Step();const auto& phase=original.phases[b];
+    const auto& phase=original.phases[b];
     RequireTree(bool(marks[b])==(phase.reachability==PhaseReachability::kReachable),error);
     if(!marks[b])continue;
     const auto i=phase.instruction.value;live[i+1]=1;
@@ -183,22 +177,21 @@ void VerifyInactiveOriginalRegions(const OriginalFlow& original, TreeCheckBudget
     RequireTree(op.block==WorkBlockId{static_cast<std::uint32_t>(b)},error);
     if(op.exceptional==ExceptionalCompletion::kImpossible)pure[i+1]=1;else throwing[i+1]=1;
   }
-  for(std::size_t i=1;i<=count;++i){budget.Step();live[i]+=live[i-1];pure[i]+=pure[i-1];throwing[i]+=throwing[i-1];}
-  std::vector<std::uint32_t> entered;budget.Array(entered,original.exception_regions.size());
+  for(std::size_t i=1;i<=count;++i){live[i]+=live[i-1];pure[i]+=pure[i-1];throwing[i]+=throwing[i-1];}
+  std::vector<std::uint32_t> entered;entered.resize(original.exception_regions.size());
   for(const auto& exit:original.exceptional_exits) {
-    budget.Step();if(!exit.handler)continue;
+    if(!exit.handler)continue;
     const auto r=exit.handler->dispatch.region.value;
     RequireTree(r<entered.size(),error);++entered[r];
   }
   const bool has_shared = std::ranges::any_of(original.inactive_regions, [&](const auto& region) {
-    budget.Step(); return region.shared_handler.has_value();
+    return region.shared_handler.has_value();
   });
   if (has_shared) {
     // The per-phase reachability marks are dead. Reuse their storage for a
     // saturated count of the distinct entered region IDs at each catch PC.
-    budget.Step(count); std::fill_n(marks.begin(), count, 0);
+    std::fill_n(marks.begin(), count, 0);
     for (std::size_t r = 0; r < entered.size(); ++r) {
-      budget.Step();
       if (!entered[r]) continue;
       const auto start = original.exception_regions[r].handler.begin.value;
       RequireTree(start < count, error);
@@ -207,7 +200,7 @@ void VerifyInactiveOriginalRegions(const OriginalFlow& original, TreeCheckBudget
   }
   std::size_t inactive=0;
   for(std::uint32_t id=0;id<original.exception_regions.size();++id) {
-    budget.Step();const auto& region=original.exception_regions[id];
+    const auto& region=original.exception_regions[id];
     const auto a=region.body.begin.value,z=region.body.end.value,h=region.handler.begin.value,t=region.handler.end.value;
     // An empty catch at its join is [h, h), and a zero-length protected range
     // is admitted only as an inactive region (checked below).
@@ -235,7 +228,6 @@ void VerifyInactiveOriginalRegions(const OriginalFlow& original, TreeCheckBudget
 void OriginalInputBuilder::Record(const analysis::ValueOperand& operand,
     const analysis::ValueOperand& resolved,ExprId expression,
     std::optional<analysis::UseId> occurrence) {
-  budget_.Step();
   RequireTree(expression.value < flow_.input_ranges.size(), TreeStructureError::kOwnership);
   if(const auto* value=std::get_if<analysis::ValueId>(&resolved))
     RequireTree(value->value < flow_.values.size(), TreeStructureError::kOwnership);
@@ -256,21 +248,18 @@ void OriginalInputBuilder::Finish() {
   if (!count) return;
   RequireTree(flow_.inputs.empty(), TreeStructureError::kOwnership);
   const auto count_input = [&](const OriginalInput& input) {
-    budget_.Step();
     ++flow_.input_ranges[input.expression.value].count;
   };
   for (const auto& input : first_) count_input(input);
   if (following_) for (const auto& input : *following_) count_input(input);
   std::size_t next = 0;
   for (auto& range : flow_.input_ranges) {
-    budget_.Step();
     range.first = next;
     next += range.count;
     range.count = 0;
   }
-  budget_.Array(flow_.inputs, count);
+  flow_.inputs.resize(count);
   const auto move_input = [&](OriginalInput& input) {
-    budget_.Step();
     auto& range = flow_.input_ranges[input.expression.value];
     flow_.inputs[range.first + range.count++] = std::move(input);
   };

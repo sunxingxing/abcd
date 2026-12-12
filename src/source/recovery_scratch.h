@@ -8,36 +8,18 @@
 #include <memory_resource>
 #include <memory>
 namespace abcd::source {
-// Published syntax uses stable integer IDs. Grow its existing contiguous
-// storage geometrically and admit both buffers during relocation. Return
-// the old buffer's charge only after reserve has destroyed it.
 template<class T>
-bool GrowSyntax(std::vector<T>& items, std::size_t additional, std::size_t& available) {
+bool GrowSyntax(std::vector<T>& items, std::size_t additional) {
   constexpr auto kMax = std::numeric_limits<std::uint32_t>::max();
   if (items.size() > kMax || additional > kMax - items.size()) return false;
   const auto required = items.size() + additional;
   const auto previous = items.capacity();
   if (required <= previous) return true;
-  const auto limit = std::min(std::size_t{kMax}, available / sizeof(T));
+  const auto limit = std::min(std::size_t{kMax}, items.max_size());
   if (required > limit) return false;
   const auto geometric = previous > limit / 2 ? limit : 2 * previous;
   items.reserve(std::max(required, geometric));
-  if (items.capacity() > limit) return false;
-  available -= items.capacity() * sizeof(T);
-  available += previous * sizeof(T);
-  return true;
+  return items.capacity() <= limit;
 }
-
-// Immutable shared owners debit the allocator's actual rebound control block.
-// Admission is borrowed only while constructing; destruction never reads it.
-template<class T> struct RecoveryAllocator {
-  using value_type=T;
-  TreeCheckBudget* admission;
-  explicit RecoveryAllocator(TreeCheckBudget& budget):admission(&budget){}
-  template<class U> RecoveryAllocator(const RecoveryAllocator<U>& other):admission(other.admission){}
-  T* allocate(std::size_t count) {admission->Admit(count,sizeof(T));return std::allocator<T>{}.allocate(count);}
-  void deallocate(T* memory,std::size_t count) noexcept {std::allocator<T>{}.deallocate(memory,count);}
-  template<class U> bool operator==(const RecoveryAllocator<U>&)const noexcept{return true;}
-};
 }
 #endif

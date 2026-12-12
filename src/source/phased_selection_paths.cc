@@ -21,24 +21,23 @@ bool InertSelectionOperation(const ValueOp& op) {
 // Cycles, competing source observations and non-expression effects stay opaque;
 // execution/catch admission remains with the common operand analysis.
 }  // namespace
-std::vector<WorkBlockId> PhaseSelectionPostorder(const ValueProgram& graph, TreeCheckBudget& budget) {
+std::vector<WorkBlockId> PhaseSelectionPostorder(const ValueProgram& graph) {
   RequireTree(graph.blocks.size() <= UINT32_MAX, TreeStructureError::kResourceLimit);
   std::vector<WorkBlockId> order;
-  budget.Array(order, graph.blocks.size());
-  const auto retained = budget.ActiveBytes();
+  order.resize(graph.blocks.size());
   {
     struct Visit { WorkBlockId block; std::uint32_t edge = 0; };
     std::vector<std::uint8_t> seen;
     std::vector<Visit> stack;
-    budget.Array(seen, graph.blocks.size()); budget.Array(stack, graph.blocks.size());
+    seen.resize(graph.blocks.size()); stack.resize(graph.blocks.size());
     std::size_t ordered = 0;
     for (std::size_t start = 0; start < graph.blocks.size(); ++start) {
-      budget.Step(); if (seen[start]) continue;
+      if (seen[start]) continue;
       std::size_t depth = 1;
       stack[0] = {WorkBlockId{static_cast<std::uint32_t>(start)}};
       seen[start] = 1;
       while (depth) {
-        budget.Step(); auto& visit = stack[depth - 1]; const auto& block = graph.blocks[visit.block.value];
+        auto& visit = stack[depth - 1]; const auto& block = graph.blocks[visit.block.value];
         if (visit.edge == block.edge_count) { order[ordered++] = visit.block; --depth; continue; }
         const auto& edge = graph.edges[block.first_edge.value + visit.edge++];
         if (edge.kind == FlowEdgeKind::kException || seen[edge.target.value]) continue;
@@ -47,14 +46,13 @@ std::vector<WorkBlockId> PhaseSelectionPostorder(const ValueProgram& graph, Tree
       }
     }
   }
-  budget.Release(budget.ActiveBytes() - retained);
   return order;
 }
 std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     const EvaluationPlan& plan, std::span<const SelectionRegion> candidates, PhaseSelectionInputs inputs,
     std::span<const std::uint32_t> normal_incoming, std::span<const std::uint8_t> staged,
     std::span<const OpId> roots, std::span<const std::optional<OpId>> prefix_owners,
-    const ReferenceArguments& references, std::vector<WorkBlockId> order, TreeCheckBudget& budget) {
+    const ReferenceArguments& references, std::vector<WorkBlockId> order) {
   RequireTree(staged.size() == graph.ops.size() && roots.size() == graph.ops.size() &&
       prefix_owners.size() == graph.ops.size() && normal_incoming.size() == graph.blocks.size() &&
       inputs.edge_inputs.size() == graph.edges.size() && inputs.edge_copy_counts.size() == graph.edges.size() &&
@@ -83,17 +81,16 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   std::vector<ArgumentUse> argument_uses;
   std::vector<PrefixOwner> attached_prefixes;
   for (const auto& region : candidates) {
-    budget.Step();
     // A prefix attached to another Phi has an existing execution owner.
     // Only a completion of that same decision may replace it.
     if (region.prefix_parent) {
-      if (attached_prefixes.empty()) budget.Array(attached_prefixes, graph.values.size());
+      if (attached_prefixes.empty()) attached_prefixes.resize(graph.values.size());
       auto& prefix = attached_prefixes[region.merged.value];
       prefix.conflicting |= prefix.region != nullptr;
       prefix.region = &region;
     }
   }
-  if (order.empty()) order = PhaseSelectionPostorder(graph, budget);
+  if (order.empty()) order = PhaseSelectionPostorder(graph);
   std::vector<SelectionRegion> regions;
   const auto owned_path = [&](EdgeId edge) -> const PathOwner* {
     const auto target = graph.edges[edge.value].target;
@@ -105,7 +102,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     return std::holds_alternative<std::monostate>(path) ? nullptr : &path;
   };
   const auto save_path = [&](WorkBlockId block, PathOwner path) {
-    if (block_paths.empty()) budget.Array(block_paths, graph.blocks.size());
+    if (block_paths.empty()) block_paths.resize(graph.blocks.size());
     block_paths[block.value] = path;
   };
   const auto read_path = [&](const PathOwner& owner) -> Path {
@@ -130,7 +127,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     const auto* value = std::get_if<ValueId>(&path.operand);
     const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
     for (std::uint32_t i = 0; i < range.op_count; ++i) {
-      budget.Step(); const OpId id{range.first_op.value + i}; const auto& op = graph.ops[id.value];
+      const OpId id{range.first_op.value + i}; const auto& op = graph.ops[id.value];
       if (op.life != ValueLife::kLive) continue;
       if (staged[id.value]) return false;
       const auto kind = BeforeLogicalFusion(graph, plan, id.value).kind;
@@ -153,14 +150,14 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     return true;
   };
   const auto one_argument = [&](ValueId merged) {
-    if (argument_uses.empty()) budget.Array(argument_uses, graph.values.size());
+    if (argument_uses.empty()) argument_uses.resize(graph.values.size());
     auto& argument = argument_uses[merged.value];
     if (argument != ArgumentUse::kUnseen) return argument == ArgumentUse::kOwned;
     argument = ArgumentUse::kRejected;
     const OperandUse* occurrence = nullptr;
     const OperandUse* receiver = nullptr;
     for (auto out = graph.values[merged.value].first_use; out; out = graph.uses[out->value].next) {
-      budget.Step(); const auto& use = graph.uses[out->value];
+      const auto& use = graph.uses[out->value];
       if (use.life != ValueLife::kLive) continue;
       if (plan.phase_prefix_domain == PhasePrefixDomain::kSelection && use.role == OperandRole::kReceiver) {
         // One native Reference has one receiver wire. A distinct invocation
@@ -180,9 +177,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
       const bool replay = merged.value < plan.logical_values.size() &&
           plan.logical_values[merged.value].has_value();
       if (!replay && !references.NeedsMemberArgument(graph, plan, *occurrence)) return false;
-      std::uint64_t steps = 0;
-      const auto same = references.ReceiverTransport(graph, plan, *receiver, &steps);
-      budget.Step(steps);
+      const auto same = references.ReceiverTransport(graph, plan, *receiver, true);
       if (!same) return false;
     }
     const auto* use = occurrence ? occurrence : receiver;
@@ -191,11 +186,11 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     return true;
   };
   for (const auto block_id : order) {
-    budget.Step(); const auto& block = graph.blocks[block_id.value];
+    const auto& block = graph.blocks[block_id.value];
     if (graph.phases[block_id.value].phase == ExceptionPhase::kCatch) continue;
     std::optional<EdgeId> first, second;
     for (std::uint32_t i = 0; i < block.edge_count; ++i) {
-      budget.Step(); const EdgeId edge{block.first_edge.value + i};
+      const EdgeId edge{block.first_edge.value + i};
       if (graph.edges[edge.value].kind == FlowEdgeKind::kException) continue;
       if (!first) first = edge; else if (!second) second = edge; else { first.reset(); break; }
     }
@@ -270,7 +265,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
         region.prefix_parent = attached->prefix_parent;
       }
     }
-    budget.Array(region.conditions, 1); region.conditions[0] = {branch, true};
+    region.conditions.resize(1); region.conditions[0] = {branch, true};
     // There is at most one region per block, and the checked leaf count
     // cannot exceed the original Phi's number of incoming observations.
     const SelectionPath closed{static_cast<std::uint32_t>(regions.size()),
@@ -280,16 +275,14 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     if (regions.size() == regions.capacity()) {
       const auto old = regions.capacity();
       const auto wanted = old ? old + std::min(old, graph.blocks.size() - old) : 1;
-      budget.Admit(wanted, sizeof(SelectionRegion)); regions.reserve(wanted);
-      budget.Admit(regions.capacity() - wanted, sizeof(SelectionRegion));
-      budget.Release(old * sizeof(SelectionRegion));
+      regions.reserve(wanted);
     }
     regions.push_back(std::move(region));
     if (!accepts(block_id, read_path(closed))) { regions.pop_back(); continue; }
     for (const auto* arm : {&*yes, &*no}) {
       if (arm->child) regions[*arm->child].parent = branch;
       else if (arm->incoming) {
-        if (claimed_leaves.empty()) budget.Array(claimed_leaves, graph.edges.size());
+        if (claimed_leaves.empty()) claimed_leaves.resize(graph.edges.size());
         claimed_leaves[arm->incoming->value] = 1;
       }
     }
@@ -298,9 +291,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   // Retention below needs only the discovered regions. End the path search
   // before allocating its replacement branch index, while keeping its peak.
   const auto retire = [&]<class T>(std::vector<T>& column) {
-    const auto bytes = column.capacity() * sizeof(T);
     std::vector<T>{}.swap(column);
-    budget.Release(bytes);
   };
   retire(block_paths);
   retire(claimed_leaves);
@@ -311,23 +302,23 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   // families, retaining partial children solely under their actual parent.
   if (regions.empty()) return regions;
   enum class Retention : std::uint8_t { kPending, kRetained, kCoveredCondition };
-  std::vector<Retention> retention; budget.Array(retention, regions.size());
-  std::vector<std::optional<std::size_t>> branch_indices; budget.Array(branch_indices, graph.ops.size());
-  for (std::size_t i = 0; i < regions.size(); ++i) { budget.Step(); branch_indices[regions[i].branch.value] = i; }
+  std::vector<Retention> retention; retention.resize(regions.size());
+  std::vector<std::optional<std::size_t>> branch_indices; branch_indices.resize(graph.ops.size());
+  for (std::size_t i = 0; i < regions.size(); ++i) { branch_indices[regions[i].branch.value] = i; }
   // Sharing a fallback can let a later test reach every phi edge, even
   // though the proved outer selection has an earlier test that bypasses it.
   // Keep that complete decision and its original evaluation order.
   for (const auto& candidate : candidates) {
-    budget.Step(); if (!candidate.complete_phi) continue;
+    if (!candidate.complete_phi) continue;
     for (const auto& condition : candidate.conditions) {
-      budget.Step(); if (condition.branch == candidate.branch) continue;
+      if (condition.branch == candidate.branch) continue;
       const auto index = branch_indices[condition.branch.value];
       if (index && !regions[*index].parent && regions[*index].merged == candidate.merged)
         retention[*index] = Retention::kCoveredCondition;
     }
   }
   for (std::size_t i = regions.size(); i-- > 0;) {
-    budget.Step(); const auto& region = regions[i];
+    const auto& region = regions[i];
     if (region.parent) retention[i] = retention[*branch_indices[region.parent->value]];
     else if (retention[i] != Retention::kCoveredCondition && region.complete_phi &&
         (std::holds_alternative<SelectionChild>(region.right) ||
@@ -336,7 +327,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   }
   std::size_t count = 0;
   for (std::size_t i = 0; i < regions.size(); ++i) {
-    budget.Step(); if (retention[i] != Retention::kRetained) continue;
+    if (retention[i] != Retention::kRetained) continue;
     if (count != i) regions[count] = std::move(regions[i]);
     ++count;
   }

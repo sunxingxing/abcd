@@ -7,26 +7,26 @@
 namespace abcd::source {
 std::variant<LoopDeclarations,TreeStructureError> PlanLoopDeclarations(
     const LoopSyntax& loops,BindingPlanView projection,
-    std::span<const std::optional<StmtId>> declarations,analysis::SemanticBudget allowance) {
+    std::span<const std::optional<StmtId>> declarations) {
   try {
-    TreeCheckBudget budget(allowance);LoopDeclarations result;
+    LoopDeclarations result;
     const auto omitted=projection.omitted;
     const auto initializers=projection.statements;
     RequireTree(omitted.size()==initializers.size(),TreeStructureError::kOwnership);
     std::size_t loop_count=0;
-    for(const auto& entry:loops.initializers){budget.Step();loop_count+=entry.has_value();}
-    budget.Array(result.starts,loop_count);
-    budget.Array(result.environments,loop_count);
-    budget.Array(result.bindings,loops.initializer_roots.size());
-    budget.Array(result.demoted,loops.initializer_roots.size());
-    budget.Array(result.declarators,loops.initializer_roots.size());
-    budget.Array(result.entries,loops.initializer_roots.size());
+    for(const auto& entry:loops.initializers){loop_count+=entry.has_value();}
+    result.starts.resize(loop_count);
+    result.environments.resize(loop_count);
+    result.bindings.resize(loops.initializer_roots.size());
+    result.demoted.resize(loops.initializer_roots.size());
+    result.declarators.resize(loops.initializer_roots.size());
+    result.entries.resize(loops.initializer_roots.size());
     std::size_t starts=0,demoted=0,declarators=0,entries=0,environments=0,bindings=0;
     for(std::size_t i=0;i<loops.initializers.size();++i) {
-      budget.Step();const auto& entry=loops.initializers[i];if(!entry)continue;
+      const auto& entry=loops.initializers[i];if(!entry)continue;
       auto first=entry->end;bool declaration=false;
       while(first>entry->first) {
-        budget.Step();const auto root=loops.initializer_roots[first-1].statement;
+        const auto root=loops.initializer_roots[first-1].statement;
         if(!initializers[root.value] && !omitted[root.value])break;
         declaration |= !omitted[root.value] && initializers[root.value].has_value();--first;
       }
@@ -35,7 +35,7 @@ std::variant<LoopDeclarations,TreeStructureError> PlanLoopDeclarations(
         result.starts[starts++]={StmtId{static_cast<std::uint32_t>(i)},selected};
       bool allocated=false;
       for(auto at=entry->first;at<entry->end;++at) {
-        budget.Step();const auto root=loops.initializer_roots[at].statement;
+        const auto root=loops.initializer_roots[at].statement;
         result.entries[entries++]={root,selected&&at>=*selected?std::optional{StmtId{static_cast<std::uint32_t>(i)}}:std::nullopt};
         const auto& initializer=initializers[root.value];
         if(at<first) {if(initializer)result.demoted[demoted++]=root;}
@@ -54,7 +54,7 @@ std::variant<LoopDeclarations,TreeStructureError> PlanLoopDeclarations(
     }
     result.starts.resize(starts);result.demoted.resize(demoted);result.declarators.resize(declarators);
     result.entries.resize(entries);result.environments.resize(environments);result.bindings.resize(bindings);
-    result.allocated_bytes=budget.Bytes();result.work=budget.Work();return result;
+    return result;
   }catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}

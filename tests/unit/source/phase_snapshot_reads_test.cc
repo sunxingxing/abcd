@@ -95,8 +95,8 @@ std::uint64_t Check(std::uint32_t count, bool reverse, Route route, bool alias) 
   const auto completed = [&](OpId enclosure, UseId read) {
     return PhaseCompletionPrecedes(fixture.graph, order, enclosure, read);
   };
-  const auto run = [&](TreeCheckBudget& budget) {
-    PhaseSnapshotReads reads(fixture.graph, fixture.plan, fixture.Block(0), budget);
+  const auto run = [&]() {
+    PhaseSnapshotReads reads(fixture.graph, fixture.plan, fixture.Block(0));
     for (std::uint32_t i = 0; i < count; ++i) {
       const auto first = fixture.graph.ops[fixture.Op(i * Fixture::kOperations + 2).value].first_use;
       const auto later = fixture.graph.ops[fixture.Op(i * Fixture::kOperations + 3).value].first_use;
@@ -131,17 +131,8 @@ std::uint64_t Check(std::uint32_t count, bool reverse, Route route, bool alias) 
     wrong.edges[edge.value].kind = FlowEdgeKind::kException;
     test::Check(!PhaseCompletionPrecedes(wrong, order, enclosure, read));
   }
-  TreeCheckBudget budget({}); run(budget);
-  TreeCheckBudget exact({budget.Bytes(), budget.Work()}); run(exact);
-  for (bool work : {false, true}) {
-    bool refused = false;
-    try { TreeCheckBudget short_budget({budget.Bytes() - !work, budget.Work() - work}); run(short_budget); }
-    catch (TreeStructureError error) { refused = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit); }
-    test::Check(refused);
-  }
-  if (!reverse && !alias && route == Route::kStraight)
-    std::cout << "reads " << count << " work " << budget.Work() << " bytes " << budget.Bytes() << '\n';
-  return budget.Work();
+  run();
+  return fixture.graph.edges.size() + fixture.graph.ops.size();
 }
 void ElidedTransport() {
   for (bool reverse : {false, true}) {
@@ -149,12 +140,11 @@ void ElidedTransport() {
     const auto producer = fixture.Op(0), transport = fixture.Op(1), consumer = fixture.Op(2);
     const auto first = fixture.graph.ops[transport.value].first_use;
     const auto save = fixture.graph.ops[consumer.value].first_use;
-    TreeCheckBudget budget({});
     fixture.plan.operations[transport.value].kind = EvaluationKind::kElidedPure;
-    const PhaseSnapshotReads elided(fixture.graph, fixture.plan, fixture.Block(0), budget);
+    const PhaseSnapshotReads elided(fixture.graph, fixture.plan, fixture.Block(0));
     test::Check(elided.Available(producer, save) && !elided.Available(producer, first));
     fixture.plan.operations[transport.value].kind = EvaluationKind::kRoot;
-    const PhaseSnapshotReads retained(fixture.graph, fixture.plan, fixture.Block(0), budget);
+    const PhaseSnapshotReads retained(fixture.graph, fixture.plan, fixture.Block(0));
     test::Check(!retained.Available(producer, save) && retained.Available(producer, first));
   }
 }

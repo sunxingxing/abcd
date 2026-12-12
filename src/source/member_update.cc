@@ -46,7 +46,7 @@ bool MemberCompoundOperator(BinaryOperator op) {
   }
 }
 namespace {
-void Inputs(const ValueProgram& graph, OpId id, TreeCheckBudget& budget) {
+void Inputs(const ValueProgram& graph, OpId id) {
   const auto& op = graph.ops[id.value];
   const auto shape = DescribeEvaluation(op.operation);
   Require(shape && shape->Count() == op.use_count &&
@@ -54,7 +54,6 @@ void Inputs(const ValueProgram& graph, OpId id, TreeCheckBudget& budget) {
               op.use_count <= graph.uses.size() - op.first_use.value,
           MemberUpdateError::kUse);
   for (std::uint32_t ordinal = 0; ordinal < op.use_count; ++ordinal) {
-    budget.Step();
     const auto& use = graph.uses[op.first_use.value + ordinal];
     Require(use.life == ValueLife::kLive &&
                 use.owner == decltype(use.owner){id} &&
@@ -94,7 +93,7 @@ struct ReferenceCandidate {
   bool computed;
 };
 std::optional<ReferenceCandidate> Candidate(const ValueProgram& g,
-    const EvaluationPlan& p, OpId id, TreeCheckBudget& budget) {
+    const EvaluationPlan& p, OpId id) {
   const auto& write = g.ops[id.value];
   if (write.life != ValueLife::kLive) return {};
   const bool named = std::holds_alternative<ValueNamedWrite>(write.operation),
@@ -103,7 +102,7 @@ std::optional<ReferenceCandidate> Candidate(const ValueProgram& g,
   if (!named && !computed) return {};
   if ((named && std::get<ValueNamedWrite>(write.operation).lookup != PropertyLookup::kObject) ||
       (computed && std::get<ValuePropertyWrite>(write.operation).lookup != PropertyLookup::kObject)) return {};
-  Inputs(g, id, budget);
+  Inputs(g, id);
   const UseId stored{write.first_use.value + write.use_count - 1};
   const auto calc = Producer(g, p, stored);
   if (!calc) return {};
@@ -124,14 +123,14 @@ std::optional<ReferenceCandidate> Candidate(const ValueProgram& g,
   // Reject non-arithmetic producers before visiting their operands. One call
   // result can feed many writes; revisiting its argument list per write is
   // quadratic in an otherwise linear-size graph.
-  Inputs(g, *calc, budget);
+  Inputs(g, *calc);
   auto read = Producer(g, p, operation.first_use);
   std::optional<OpId> conversion;
   if (read)
     if (const auto* numeric =
             std::get_if<ValueUnary>(&g.ops[read->value].operation);
         numeric && numeric->op == UnaryOperator::kToNumeric) {
-      Inputs(g, *read, budget);
+      Inputs(g, *read);
       conversion = read;
       read = Producer(g, p, g.ops[read->value].first_use);
     }
@@ -145,7 +144,7 @@ std::optional<ReferenceCandidate> Candidate(const ValueProgram& g,
   } else if (!std::holds_alternative<ValuePropertyRead>(get.operation) ||
              std::get<ValuePropertyRead>(get.operation).lookup != PropertyLookup::kObject)
     return {};
-  Inputs(g, *read, budget);
+  Inputs(g, *read);
   const auto base = get.first_use;
   if (!Same(g, p, base, write.first_use) ||
       (computed &&
@@ -175,12 +174,10 @@ bool MemberUpdateWire(const EvaluationPlan& p, UseId id) {
          MemberUpdates(p).wires[id.value];
 }
 MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
-                                       const EvaluationPlan& p,
-                                       TreeCheckBudget& budget) {
+                                       const EvaluationPlan& p) {
   MemberUpdatePlan out;
   bool needed = !MemberUpdates(p).updates.empty();
   for (std::size_t i = 0; i < g.ops.size() && !needed; ++i) {
-    budget.Step();
     if (const auto property =
             MemberProperty(g, p, OpId{static_cast<std::uint32_t>(i)})) {
       const auto at = BeforeLogicalFusion(g, p, property->value);
@@ -190,17 +187,15 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   if (!needed) return out;
   std::size_t candidates = 0;
   for (std::size_t i = 0; i < g.ops.size(); ++i) {
-    budget.Step();
-    candidates += Candidate(g, p, OpId{static_cast<std::uint32_t>(i)}, budget).has_value();
+    candidates += Candidate(g, p, OpId{static_cast<std::uint32_t>(i)}).has_value();
   }
   if (!candidates) return out;
   // No successful Reference is a seed. The same original disposition is
   // recovered after composition by its separately verified root registration.
   std::vector<std::uint8_t> proposed_calls;
   if (!MemberUpdates(p).updates.empty()) {
-    budget.Array(proposed_calls, g.ops.size());
+    proposed_calls.resize(g.ops.size());
     for (const auto& update : MemberUpdates(p).updates) {
-      budget.Step();
       Require(update.call.value < g.ops.size());
       proposed_calls[update.call.value] = 1;
     }
@@ -208,10 +203,9 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   const bool normal = p.flow == EvaluationFlow::kNormal;
   std::vector<std::optional<OpId>> member_reads;
   std::vector<std::uint8_t> member_calls;
-  budget.Array(member_reads, g.ops.size());
-  budget.Array(member_calls, g.ops.size());
+  member_reads.resize(g.ops.size());
+  member_calls.resize(g.ops.size());
   for (std::size_t i = 0; i < g.ops.size(); ++i) {
-    budget.Step();
     const OpId call{static_cast<std::uint32_t>(i)};
     const auto property = MemberProperty(g, p, call);
     if (!property) continue;
@@ -225,8 +219,8 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   }
   std::vector<std::uint32_t> counts;
   std::vector<std::array<UseId, kReferenceObservations>> observations;
-  budget.Array(counts, g.values.size());
-  budget.Array(observations, g.values.size());
+  counts.resize(g.values.size());
+  observations.resize(g.values.size());
   // The result can reach an actual argument through its eager expression.
   // Retain the exact original result use for the mutation certificate; the
   // member Reference and phase planners verify the intervening operations.
@@ -235,11 +229,10 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     if (const auto* owner = std::get_if<OpId>(&use.owner);
         !normal && owner && member_calls[owner->value] && use.role == OperandRole::kArgument)
       return std::optional{*owner};
-    if (!references) references.emplace(g, p, budget, member_calls);
+    if (!references) references.emplace(g, p, member_calls);
     return references->ArgumentCall(use);
   };
   for (std::size_t u = 0; u < g.uses.size(); ++u) {
-    budget.Step();
     const auto& use = g.uses[u];
     if (use.life != ValueLife::kLive || IsIdentityPhiInput(p, use)) continue;
     const auto* op = std::get_if<OpId>(&use.owner);
@@ -269,12 +262,9 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     if (!call || !member_reads[call->value]) return {};
     return Destination{*call, *member_reads[call->value], use};
   };
-  budget.Admit(candidates, sizeof(MemberUpdate));
   out.updates.reserve(candidates);
-  budget.Admit(out.updates.capacity() - candidates, sizeof(MemberUpdate));
   for (std::size_t w = 0; w < g.ops.size(); ++w) {
-    budget.Step();
-    const auto candidate = Candidate(g, p, OpId{static_cast<std::uint32_t>(w)}, budget);
+    const auto candidate = Candidate(g, p, OpId{static_cast<std::uint32_t>(w)});
     if (!candidate) continue;
     const auto& write = g.ops[w];
     const auto read = std::optional{candidate->read};
@@ -327,13 +317,9 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
         result,
         {},
         {}};
-    budget.Admit(kMemberInputs, sizeof(MemberUpdateInput));
     proof.inputs.reserve(kMemberInputs);
-    budget.Admit(proof.inputs.capacity() - kMemberInputs,
-                 sizeof(MemberUpdateInput));
     for (const auto input : {std::optional{proof.base}, proof.key, proof.rhs})
       if (input) {
-        budget.Step();
         if (const auto producer = Producer(g, p, *input)) {
           const auto value =
               ResolveEvaluationOperand(p, g.uses[input->value].operand);
@@ -350,25 +336,24 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     out.updates.push_back(std::move(proof));
   }
   if (out.updates.empty()) return {};
-  budget.Array(out.results, g.uses.size());
-  budget.Array(out.events, g.ops.size());
-  budget.Array(out.moves, g.ops.size());
-  budget.Array(out.wires, g.uses.size());
-  budget.Array(out.owned, g.ops.size());
+  out.results.resize(g.uses.size());
+  out.events.resize(g.ops.size());
+  out.moves.resize(g.ops.size());
+  out.wires.resize(g.uses.size());
+  out.owned.resize(g.ops.size());
   // One prepaid functional-owner index contracts the existing inline forests.
   // Reference inputs and intrinsic ports cut that forest. The shared effect
   // equations then prove a must-reach chain, not adjacency or block layout.
   std::vector<OpId> parents, roots, stack;
   std::vector<std::uint8_t> color, update_anchors;
   std::vector<ExecutionAnchor> anchors;
-  budget.Array(parents, g.ops.size());
-  budget.Array(roots, g.ops.size());
-  budget.Array(stack, g.ops.size());
-  budget.Array(color, g.ops.size());
-  budget.Array(anchors, g.ops.size());
-  if (normal) budget.Array(update_anchors, g.ops.size());
+  parents.resize(g.ops.size());
+  roots.resize(g.ops.size());
+  stack.resize(g.ops.size());
+  color.resize(g.ops.size());
+  anchors.resize(g.ops.size());
+  if (normal) update_anchors.resize(g.ops.size());
   for (std::size_t i = 0; i < g.ops.size(); ++i) {
-    budget.Step();
     parents[i] = OpId{static_cast<std::uint32_t>(i)};
     if (p.cells) {
       if (const auto value = InitializedCellGuardInput(g, *p.cells, parents[i])) {
@@ -383,7 +368,6 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
         parents[i] = *op;
   }
   for (const auto& module : p.modules) {
-    budget.Step();
     if (module.pair.guard) parents[module.pair.guard->value] = module.pair.read;
   }
   for (const auto& mutation : out.updates) {
@@ -402,18 +386,15 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
       if (mutation.conversion) update_anchors[mutation.conversion->value] = 1;
     }
     for (const auto& input : mutation.inputs) {
-      budget.Step();
       parents[input.producer.value] = input.producer;
       anchors[input.producer.value] = ExecutionAnchor::kRequired;
       if (normal) update_anchors[input.producer.value] = 1;
     }
   }
   for (std::size_t i = 0; i < g.ops.size(); ++i) {
-    budget.Step();
     if (color[i]) continue;
     std::size_t depth = 0, at = i;
     while (!color[at]) {
-      budget.Step();
       color[at] = 1;
       stack[depth++] = {static_cast<std::uint32_t>(at)};
       if (parents[at].value == at) break;
@@ -424,7 +405,6 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
                           ? OpId{static_cast<std::uint32_t>(at)}
                           : roots[at];
     while (depth) {
-      budget.Step();
       const auto id = stack[--depth];
       roots[id.value] = root;
       color[id.value] = 2;
@@ -432,15 +412,14 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   }
   std::vector<OpId> execution;
   if (normal) {
-    budget.Array(execution, g.ops.size());
+    execution.resize(g.ops.size());
     // Group only the mutation's acknowledged operands. A distinct argument
     // effect inside Get..Set would otherwise disappear into the outer call.
     for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
-      budget.Step();
       execution[i] = update_anchors[roots[i].value] ? roots[i] : OpId{i};
     }
   }
-  auto order_result = BuildEffectOrder(g, budget.Remaining(),
+  auto order_result = BuildEffectOrder(g,
                                       normal ? execution : roots, anchors);
   if (const auto* e = std::get_if<ValueAvailabilityError>(&order_result)) {
     if (*e == ValueAvailabilityError::kResourceLimit)
@@ -450,20 +429,16 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     throw MemberUpdateError::kOrder;
   }
   const auto& order = std::get<EffectOrder>(order_result);
-  budget.Admit(order.allocated_bytes, 1);
-  budget.Step(order.work);
   std::vector<std::optional<std::size_t>> exceptions, by_root;
-  budget.Array(exceptions, g.ops.size());
-  budget.Array(by_root, g.ops.size());
+  exceptions.resize(g.ops.size());
+  by_root.resize(g.ops.size());
   for (std::size_t i = 0; i < g.exceptional_exits.size(); ++i) {
-    budget.Step();
     Require(!exceptions[g.exceptional_exits[i].op.value],
             MemberUpdateError::kCatchState);
     exceptions[g.exceptional_exits[i].op.value] = i;
   }
   std::size_t kept = 0;
   for (auto& mutation : out.updates) {
-    budget.Step();
     // An enclosing call evaluates its member Reference before evaluating
     // arguments. A previously completed mutation can supply a saved value,
     // but folding that mutation into an argument would move Get and Set.
@@ -482,20 +457,15 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     chain[count++] = mutation.write;
     bool valid = true;
     for (std::size_t i = 1; i < count; ++i) {
-      budget.Step();
       valid &= order->after[chain[i - 1].value] == chain[i] &&
                order->before[chain[i].value] == EffectPredecessor{chain[i - 1]};
     }
     if (!valid) continue;
     mutation.first = chain[0];
     for (std::size_t i = 0; i < count; ++i) {
-      budget.Step();
       by_root[chain[i].value] = kept;
     }
-    budget.Admit(kMemberPorts, sizeof(MemberUpdatePort));
     mutation.ports.reserve(kMemberPorts);
-    budget.Admit(mutation.ports.capacity() - kMemberPorts,
-                 sizeof(MemberUpdatePort));
     const auto add = [&](OpId id, MemberUpdatePhase phase) {
       MemberUpdatePort port{id,
                             phase,
@@ -520,16 +490,10 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   out.updates.resize(kept);
   if (!kept) return {};
   std::vector<std::uint8_t> bad;
-  budget.Array(bad, kept);
-  const auto before_corridors = budget.ActiveBytes();
+  bad.resize(kept);
   if (p.flow == EvaluationFlow::kPhased) {
-    PhaseBudget phase_budget(budget.Remaining());
-    PhaseCorridors corridors(g, p, phase_budget);
-    phase_budget.AccountStorage(budget);
-    std::uint64_t accounted = phase_budget.Cost().work;
-    budget.Step(accounted);
+    PhaseCorridors corridors(g, p);
     for (std::size_t i = 0; i < g.ops.size(); ++i) {
-      budget.Step();
       if (!by_root[roots[i].value]) continue;
       const auto candidate = *by_root[roots[i].value];
       auto& update = out.updates[candidate];
@@ -545,13 +509,10 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
         if (PhaseCorridors::Event(g.ops[i], p.operations[i]) &&
             corridors.BeforeInSequence(operation, update.first))
           update.first = operation;
-        budget.Step(phase_budget.Cost().work - accounted);
-        accounted = phase_budget.Cost().work;
       }
     }
     if (p.phase_selection_placement != PhaseSelectionPlacement::kStatements)
       for (std::size_t i = 0; i < out.updates.size(); ++i) {
-        budget.Step();
         const auto& update = out.updates[i];
         if (bad[i] || !update.result) continue;
         const auto& result = g.uses[update.result->value];
@@ -563,12 +524,10 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
         }
       }
   }
-  budget.Release(budget.ActiveBytes() - before_corridors);
   std::vector<std::optional<OpId>> root_write;
-  budget.Array(root_write, g.ops.size());
+  root_write.resize(g.ops.size());
   kept = 0;
   for (std::size_t i = 0; i < out.updates.size(); ++i) {
-    budget.Step();
     auto& update = out.updates[i];
     if (bad[i]) continue;
     for (const auto& port : update.ports) {
@@ -593,37 +552,32 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   out.updates.resize(kept);
   if (!kept) return {};
   for (std::size_t i = 0; i < g.ops.size(); ++i) {
-    budget.Step();
     out.owned[i] = root_write[roots[i].value];
   }
   if (normal) {
-    const EvaluationSequence sequence(g, p, budget);
-    const auto indexed = IndexModuleEvaluations(g, p.modules, budget.Remaining());
+    const EvaluationSequence sequence(g, p);
+    const auto indexed = IndexModuleEvaluations(g, p.modules);
     if (const auto* error = std::get_if<EvaluationFailure>(&indexed)) throw *error;
     const auto& modules = std::get<ModuleEvaluationIndex>(indexed);
-    budget.Step(modules.work);
-    budget.Admit(modules.allocated_bytes, 1);
     std::vector<std::uint8_t> allocations;
-    budget.Array(allocations, g.ops.size());
+    allocations.resize(g.ops.size());
     if (p.literals) for (const auto& object : p.literals->objects) {
-      budget.Step();
       allocations[object.allocation.value] = 1;
     }
     const auto visible = IndexEvaluationUses(g, p, modules, allocations,
         EvaluationMemberOwners(p), p.cells ? &*p.cells : nullptr,
-        p.receiver_guards, budget);
-    if (!references) references.emplace(g, p, budget, member_calls);
+        p.receiver_guards);
+    if (!references) references.emplace(g, p, member_calls);
     enum class ReferenceMotion : std::uint8_t { kNone, kConstruction, kActive };
     std::vector<ReferenceMotion> motion;
-    budget.Array(motion, g.ops.size());
-    budget.Array(out.reference_moves, g.ops.size());
+    motion.resize(g.ops.size());
+    out.reference_moves.resize(g.ops.size());
     // The mutation owns Get, conversion and Set. An argument with staged
     // definitions still needs the literal Reference proof to own the
     // allocation, each field and every intervening effect as one interval.
     // Keep the ordinary callee at GetValue until that proof runs. Use the
     // original construction ancestry on replay even if it has since fused.
     if (p.literals) for (const auto& object : p.literals->objects) {
-      budget.Step();
       if (object.form != LiteralForm::kStatements) continue;
       const auto call = references->ArgumentCall(object.allocation);
       if (!call || !member_reads[call->value]) continue;
@@ -632,7 +586,6 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
         motion[call->value] = ReferenceMotion::kConstruction;
     }
     for (const auto& update : out.updates) {
-      budget.Step();
       if (motion[update.call.value] == ReferenceMotion::kConstruction) continue;
       motion[update.call.value] = ReferenceMotion::kActive;
       // A selection between GetValue and Call needs its checked branch
@@ -644,7 +597,6 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     // produced between this callee and invocation participate. The common
     // forward verifier checks their effect order and independent references.
     for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
-      budget.Step();
       const auto [occurrence, multiple] = visible[i];
       if (!occurrence || multiple || out.owned[i]) continue;
       const auto& use = g.uses[occurrence->value];
@@ -667,30 +619,15 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   }
   return out;
 }
-void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p,
-                        TreeCheckBudget& budget) {
-  auto discovered = DiscoverMemberUpdates(g, p, budget);
+void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p) {
+  auto discovered = DiscoverMemberUpdates(g, p);
   p.member_updates.reset();
   if (discovered.updates.empty()) return;
-  const auto before = budget.ActiveBytes();
-  auto owned = std::allocate_shared<MemberUpdatePlan>(
-      RecoveryAllocator<MemberUpdatePlan>{budget}, std::move(discovered));
-  owned->allocated_bytes = budget.ActiveBytes() - before +
-      owned->updates.capacity() * sizeof(MemberUpdate) +
-      (owned->events.capacity() + owned->owned.capacity() + owned->results.capacity()) *
-          sizeof(std::optional<OpId>) +
-      (owned->moves.capacity() + owned->reference_moves.capacity()) *
-          sizeof(std::optional<UseId>) + owned->wires.capacity();
-  for (const auto& update : owned->updates) {
-    budget.Step();
-    owned->allocated_bytes += update.inputs.capacity() * sizeof(MemberUpdateInput) +
-                              update.ports.capacity() * sizeof(MemberUpdatePort);
-  }
+  auto owned = std::make_shared<MemberUpdatePlan>(std::move(discovered));
   p.member_updates = std::move(owned);
   auto& prefixes = p.argument_prefixes;
   bool transferred_prefix = false;
   for (const auto& update : MemberUpdates(p).updates) {
-    budget.Step();
     p.operations[update.read.value] = {
         EvaluationKind::kInline,
         g.ops[update.conversion.value_or(update.calculation).value].first_use,
@@ -720,11 +657,9 @@ void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p,
   if (transferred_prefix) {
     std::size_t next = 0;
     for (auto& range : prefixes.operands) {
-      budget.Step();
       const auto original = range;
       range.first = next;
       for (std::size_t i = original.first; i < original.first + original.count; ++i) {
-        budget.Step();
         const auto root = prefixes.roots[i];
         if (prefixes.Owns(root)) prefixes.roots[next++] = root;
       }
@@ -736,12 +671,10 @@ void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p,
   }
   for (std::size_t i = 0; i < MemberUpdates(p).moves.size(); ++i)
     if (MemberUpdates(p).moves[i]) {
-      budget.Step();
       p.operations[i] = {
           EvaluationKind::kInline, MemberUpdates(p).moves[i], {}};
     }
   for (std::size_t i = 0; i < MemberUpdates(p).reference_moves.size(); ++i) {
-    budget.Step();
     const auto move = MemberUpdates(p).reference_moves[i];
     if (!move) continue;
     // The checked Reference now owns this operand at its original use. Its
@@ -751,13 +684,12 @@ void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p,
     p.operations[i] = {EvaluationKind::kInline, move, {}};
     const auto owner = std::get<OpId>(g.uses[move->value].owner);
     if (g.ops[i].block != g.ops[owner.value].block) {
-      if (p.normal_expressions.empty()) budget.Array(p.normal_expressions, g.ops.size());
+      if (p.normal_expressions.empty()) p.normal_expressions.resize(g.ops.size());
       p.normal_expressions[i] = move;
     }
   }
 }
-void VerifyMemberUpdates(const ValueProgram& g, const EvaluationPlan& p,
-                         TreeCheckBudget& budget) {
+void VerifyMemberUpdates(const ValueProgram& g, const EvaluationPlan& p) {
   if (MemberUpdates(p).updates.empty()) {
     Require(MemberUpdates(p).events.empty() &&
             MemberUpdates(p).results.empty() &&
@@ -766,7 +698,7 @@ void VerifyMemberUpdates(const ValueProgram& g, const EvaluationPlan& p,
             MemberUpdates(p).owned.empty());
     return;
   }
-  const auto expected = DiscoverMemberUpdates(g, p, budget);
+  const auto expected = DiscoverMemberUpdates(g, p);
   Require(expected.updates == MemberUpdates(p).updates &&
           expected.results == MemberUpdates(p).results &&
           expected.events == MemberUpdates(p).events &&
@@ -775,7 +707,6 @@ void VerifyMemberUpdates(const ValueProgram& g, const EvaluationPlan& p,
           expected.wires == MemberUpdates(p).wires &&
           expected.owned == MemberUpdates(p).owned);
   for (const auto& update : expected.updates) {
-    budget.Step();
     Require(p.operations[update.read.value].kind == EvaluationKind::kInline &&
             p.operations[update.read.value].consumer ==
                 g.ops[update.conversion.value_or(update.calculation).value]
@@ -798,7 +729,6 @@ void VerifyMemberUpdates(const ValueProgram& g, const EvaluationPlan& p,
       Require(p.operations[i].kind == EvaluationKind::kInline &&
               p.operations[i].consumer == expected.moves[i]);
   for (std::size_t i = 0; i < expected.reference_moves.size(); ++i) {
-    budget.Step();
     if (expected.reference_moves[i])
       Require(p.operations[i].kind == EvaluationKind::kInline &&
               p.operations[i].consumer == expected.reference_moves[i] &&

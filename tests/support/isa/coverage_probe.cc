@@ -103,10 +103,8 @@ struct RecoveryRecords {
   std::map<std::uint32_t, const Json*> records;
   std::map<std::pair<std::uint32_t,std::uint32_t>, const Json*> method_failures;
   void Read(const char* path, const std::string& digest) {
-    // Production manifest only: reserve 64 MiB for a <=1 MiB JSON document
-    // (DOM/string/node expansion included), separate from index/body budgets.
     constexpr std::size_t kManifestBytes=1024*1024;
-    if (std::filesystem::file_size(path)>kManifestBytes) throw std::length_error("manifest budget");
+    if (std::filesystem::file_size(path)>kManifestBytes) throw std::length_error("manifest exceeds size limit");
     std::ifstream stream(path); stream >> document;
     if (document.at("source_contract") != "language_source_v10") throw std::invalid_argument("manifest contract");
     if (document.at("sha256")!=digest) throw std::invalid_argument("manifest fingerprint");
@@ -160,7 +158,7 @@ int Probe(const char* path, const char* manifest) {
   }
   // One file and one body at a time. Index 128 MiB + body 64 MiB + dispatch
   // 16 MiB are reserved independently; JSON is bounded by one instruction.
-  const auto indexed = abc::BuildMetadataIndex(file, *header, {128 * 1024 * 1024});
+  const auto indexed = abc::BuildMetadataIndex(file, *header);
   const auto* index = std::get_if<abc::MetadataIndex>(&indexed);
   if (!index) { std::cout << Json{{"type","file_failure"},{"domain","MetadataError"},{"value",unsigned(std::get<abc::MetadataError>(indexed))}} << '\n'; return 1; }
   for (const auto& method : index->methods) {
@@ -169,7 +167,7 @@ int Probe(const char* path, const char* manifest) {
     base["recovery"]={{"language_source_v10", records.At(method.owner_offset.value, method.offset.value)}};
     if (!method.code) { base["type"]="method_no_code"; std::cout << base << '\n'; continue; }
     const auto& code = *method.code;
-    const auto decoded = abc::DecodeMethodBody(file, header->profile, code, {64 * 1024 * 1024});
+    const auto decoded = abc::DecodeMethodBody(file, header->profile, code);
     const auto* body = std::get_if<abc::MethodBody>(&decoded);
     if (!body) {
       const auto& f = std::get<abc::BodyFailure>(decoded);
@@ -179,7 +177,7 @@ int Probe(const char* path, const char* manifest) {
       if (f.file_error) base["cause"]["file_error"]=unsigned(*f.file_error);
       std::cout << base << '\n'; continue;
     }
-    const auto call = abc::ReadCallType(file, *header, *index, method.annotations, {1024 * 1024});
+    const auto call = abc::ReadCallType(file, *header, *index, method.annotations);
     std::optional<abc::FrameLayout> frame;
     Json frame_failure = nullptr;
     if (const auto* type = std::get_if<abc::CallType>(&call)) {
@@ -199,7 +197,7 @@ int Probe(const char* path, const char* manifest) {
       if (kind && (kind->kind == abc::FunctionKind::kGenerator || kind->kind == abc::FunctionKind::kAsyncGenerator)) {
         const source::GeneratorNames names{file, *header, *index, method.offset};
         const auto result = source::NormalizeGenerator(*body, *frame, header->profile,
-            source::kSourceResourceFailures, 64 * 1024 * 1024, &names,
+            source::kSourceResourceFailures, &names,
             kind->kind == abc::FunctionKind::kAsyncGenerator ? source::GeneratorExecution::kAsynchronous
                                                              : source::GeneratorExecution::kSynchronous);
         if (const auto* g = std::get_if<source::GeneratorBody>(&result)) {
@@ -209,7 +207,7 @@ int Probe(const char* path, const char* manifest) {
         }
       }
     }
-    const auto dispatched = analysis::BuildExceptionDispatch(*body, header->profile, {16 * 1024 * 1024});
+    const auto dispatched = analysis::BuildExceptionDispatch(*body, header->profile);
     const auto* dispatch = std::get_if<analysis::ExceptionDispatch>(&dispatched);
     for (const auto& site : body->instructions) {
       Json row = base; row["type"]="instruction"; row["pc"]=site.offset.value;

@@ -136,9 +136,7 @@ std::variant<ValueUseTopology, ValueGraphError> CheckValueUseTopology(const Valu
 }  // namespace
 
 std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
-    const ValueProgram& program, std::size_t scratch_bytes) {
-  // Keep the existing caller admission even when a method owns the proof.
-  if (program.uses.size() > scratch_bytes) return ValueGraphError::kResourceLimit;
+    const ValueProgram& program) {
   auto* scope = ScopedValueUseTopology::Match(program);
   if (!scope) return CheckValueUseTopology(program);
   if (scope->checked_) return *scope->checked_;
@@ -148,8 +146,8 @@ std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
 }
 
 std::optional<ValueGraphError> VerifyValueUses(
-    const ValueProgram& program, std::size_t scratch_bytes) {
-  const auto checked = VerifyValueUseTopology(program, scratch_bytes);
+    const ValueProgram& program) {
+  const auto checked = VerifyValueUseTopology(program);
   if (const auto* error = std::get_if<ValueGraphError>(&checked)) return *error;
   return {};
 }

@@ -1,9 +1,9 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "for_of_identity.h"
 #include "completion_ports.h"
-#include "../analysis/idf_scratch.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_phi.h"
 #include "abcd/analysis/dominators.h"
@@ -14,18 +14,14 @@
 namespace abcd::source {
 namespace {
 using namespace analysis;
-struct Quota {
-  analysis::detail::IdfScratch memory;
-  std::uint64_t left, initial;
+struct IdentityChecks {
+  std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
   ForOfIdentityFailure witness{ForOfIdentityError::kCorrespondence};
-  explicit Quota(SemanticBudget b):memory(b.bytes),left(b.work),initial(b.work) {}
-  void Step(std::uint64_t n=1) {if(n>left)Fail(ForOfIdentityError::kWorkLimit);left-=n;}
   [[noreturn]] void Fail(ForOfIdentityError e) {witness.kind=e;throw witness;}
   void Require(bool ok,ForOfIdentityError e=ForOfIdentityError::kCorrespondence) {if(!ok)Fail(e);}
-  SemanticBudget Remaining() const {return {memory.Available(),left};}
   template<class T> void Size(std::vector<T>& v,std::size_t n) {
-    Require(n<=UINT32_MAX && n<=memory.Available()/sizeof(T),ForOfIdentityError::kResourceLimit);
-    Step(n);memory.Retain(n*sizeof(T));v.resize(n);memory.Retain((v.capacity()-n)*sizeof(T));
+    Require(n<=UINT32_MAX,ForOfIdentityError::kResourceLimit);
+    v.resize(n);
   }
 };
 bool StepMethod(ForOfRole role) {
@@ -33,22 +29,22 @@ bool StepMethod(ForOfRole role) {
 }
 class Proof {
  public:
-  Proof(const ValueProgram& graph,const PhasedValueInput& input,Quota& quota)
+  Proof(const ValueProgram& graph,const PhasedValueInput& input,IdentityChecks& quota)
       :g(graph),in(input),q(quota),commits(&q.memory),keys(&q.memory),
        original_ops(&q.memory),instruction_ops(&q.memory),close(&q.memory) {}
   void Index(const IteratorKeys& names,const CloseCompletionSummary& summary) {
     ports=summary.completion_ports.get();
     q.Require(g.phases.size()==g.blocks.size());
     q.Require(names.revision==g.revision && names.cfg_revision==g.cfg_revision);
-    auto canonical=AnalyzeValueIdentities(g,q.Remaining());
+    auto canonical=AnalyzeValueIdentities(g);
     if(const auto* e=std::get_if<ValueSimplifyError>(&canonical))
       q.Fail(*e==ValueSimplifyError::kResourceLimit?ForOfIdentityError::kResourceLimit:
           *e==ValueSimplifyError::kWorkLimit?ForOfIdentityError::kWorkLimit:ForOfIdentityError::kIdentity);
-    ids=std::get<ValueIdentities>(std::move(canonical));q.memory.Retain(ids.allocated_bytes);q.Step(ids.work);
+    ids=std::get<ValueIdentities>(std::move(canonical));
     commits.resize(g.ops.size());keys.resize(g.ops.size());close.resize(g.ops.size());
     original_ops.resize(in.flow.nodes.size());instruction_ops.resize(in.flow.instructions.size());
     for(std::uint32_t o=0;o<g.ops.size();++o) {
-      q.Step();const auto& op=g.ops[o];
+      const auto& op=g.ops[o];
       q.Require(op.block.value<g.phases.size());
       const auto n=g.phases[op.block.value].input;
       q.Require(n.value<original_ops.size());
@@ -56,29 +52,28 @@ class Proof {
         const auto site=g.origins[op.origin.value].site.value;q.Require(site<instruction_ops.size() && !instruction_ops[site]);instruction_ops[site]=OpId{o};}
     }
     for(std::uint32_t b=0;b<g.phases.size();++b) {
-      q.Step();const auto& p=g.phases[b];
+      const auto& p=g.phases[b];
       if(p.phase==ExceptionPhase::kCommit && p.operation){q.Require(p.operation->value<commits.size() && !commits[p.operation->value]);commits[p.operation->value]=WorkBlockId{b};}
     }
-    for(const auto& key:names.uses){q.Step();q.Require(key.operation.value<keys.size() && key.origin<names.origins.size());keys[key.operation.value]=names.origins[key.origin].key;}
+    for(const auto& key:names.uses){q.Require(key.operation.value<keys.size() && key.origin<names.origins.size());keys[key.operation.value]=names.origins[key.origin].key;}
     for(const auto& r:summary.regions)for(const auto& member:r.members) {
-      q.Step();q.Require(member.node.value<original_ops.size());
+      q.Require(member.node.value<original_ops.size());
       if(const auto op=original_ops[member.node.value]) {
         if(close[op->value] && close[op->value]!=r.protocol) {
-          q.Step(2*(1+std::bit_width(ports?ports->members.size():0)));
           q.Require(ports && CompletionPortOwns(*ports,member.node,*close[op->value]) &&
               CompletionPortOwns(*ports,member.node,r.protocol));
           close[op->value]=std::min(*close[op->value],r.protocol);
         } else close[op->value]=r.protocol;
       }
     }
-    auto dominated=BuildValueDominators(g, {}, {q.memory.Available(),q.left});
+    auto dominated=BuildValueDominators(g, {});
     if(const auto* e=std::get_if<DominatorError>(&dominated))q.Fail(*e==DominatorError::kResourceLimit?ForOfIdentityError::kResourceLimit:*e==DominatorError::kWorkLimit?ForOfIdentityError::kWorkLimit:ForOfIdentityError::kCorrespondence);
-    dom=std::get<DominatorTree>(std::move(dominated));q.memory.Retain(dom.work.allocated_bytes);q.Step(dom.work.steps);
+    dom=std::get<DominatorTree>(std::move(dominated));
   }
   ValueId Canon(ValueId v) {q.Require(v.value<ids.canonical.size());return ids.canonical[v.value];}
   std::optional<ValueId> ReadOperand(OpId o,OperandRole role) {
     const auto& op=g.ops[o.value];std::optional<ValueId> result;
-    for(std::uint32_t u=0;u<op.use_count;++u){q.Step();const auto& use=g.uses[op.first_use.value+u];if(use.role!=role)continue;
+    for(std::uint32_t u=0;u<op.use_count;++u){const auto& use=g.uses[op.first_use.value+u];if(use.role!=role)continue;
       q.Require(!result);if(const auto* v=std::get_if<ValueId>(&use.operand))result=*v;
     }return result;
   }
@@ -96,7 +91,7 @@ class Proof {
     return *instruction_ops[instruction.value];
   }
   WorkBlockId Commit(OpId o) {q.witness.operation=o;q.Require(commits[o.value].has_value(),ForOfIdentityError::kExceptionCorrespondence);return *commits[o.value];}
-  bool Dominates(WorkBlockId a,WorkBlockId b) {q.Step();return dom.Dominates({a.value},{b.value});}
+  bool Dominates(WorkBlockId a,WorkBlockId b) {return dom.Dominates({a.value},{b.value});}
   bool Before(OpId a,OpId b) {return Dominates(Commit(a),g.ops[b.value].block);}
   void Mark(ForOfIdentityIndex& plan,OpId o,IteratorProtocolId p,ForOfRole role) {
     auto& m=plan.operations[o.value];q.Require(!m || *m==ForOfMember{p,role},ForOfIdentityError::kIdentity);m=ForOfMember{p,role};
@@ -108,14 +103,14 @@ class Proof {
     std::pmr::vector<std::optional<std::uint32_t>> nexts(g.values.size(),{},&q.memory),results(g.values.size(),{},&q.memory);
     std::pmr::vector<std::optional<OpId>> calls(scan.candidates.size(),{},&q.memory),checks(scan.candidates.size(),{},&q.memory),done(scan.candidates.size(),{},&q.memory);
     for(const auto& c:scan.candidates) {
-      q.Step();q.witness.acquisition=c.acquisition.operation;
+      q.witness.acquisition=c.acquisition.operation;
       q.Require(c.id.value<plan.loops.size() && c.next,ForOfIdentityError::kCachedNext);
       q.Require(Canon(c.iterator)==Result(c.acquisition.operation),ForOfIdentityError::kIdentity);
       q.Require(Operand(*c.next,OperandRole::kBase)==Canon(c.iterator) && Before(c.acquisition.operation,*c.next),ForOfIdentityError::kCachedNext);
       const auto n=Result(*c.next);q.Require(!nexts[n.value],ForOfIdentityError::kIdentity);nexts[n.value]=c.id.value;
     }
     for(const auto& mixed:summary.mixed_advances) {
-      q.Step();const auto p=mixed.protocol.value;
+      const auto p=mixed.protocol.value;
       q.Require(p<calls.size() && !calls[p]);
       const auto& c=scan.candidates[p];
       const auto advance=mixed.call.operation;
@@ -135,7 +130,7 @@ class Proof {
       plan.loops[p].advance_callee=mixed.callee;
     }
     for(std::uint32_t o=0;o<g.ops.size();++o) {
-      q.Step();const auto& op=g.ops[o];if(op.life!=ValueLife::kLive || !std::holds_alternative<ValueInvoke>(op.operation))continue;
+      const auto& op=g.ops[o];if(op.life!=ValueLife::kLive || !std::holds_alternative<ValueInvoke>(op.operation))continue;
       const auto callee=Operand({o},OperandRole::kCallee);if(!callee || !nexts[callee->value])continue;
       const auto p=*nexts[callee->value];const auto& c=scan.candidates[p];q.witness.acquisition=c.acquisition.operation;q.witness.operation=OpId{o};
       q.Require(!calls[p],ForOfIdentityError::kAdvance);q.Require(std::get<ValueInvoke>(op.operation).arguments==0 &&
@@ -143,7 +138,7 @@ class Proof {
       q.Require(Before(*c.next,{o}),ForOfIdentityError::kCachedNext);calls[p]=OpId{o};
     }
     for (const auto& candidate : scan.candidates) {
-      q.Step(); const auto p = candidate.id.value;
+      const auto p = candidate.id.value;
       q.witness.acquisition = candidate.acquisition.operation;
       q.Require(calls[p].has_value(), ForOfIdentityError::kAdvance);
       const auto* acquisition = std::get_if<ValueIteratorAcquire>(&g.ops[candidate.acquisition.operation.value].operation);
@@ -164,7 +159,7 @@ class Proof {
       entry = p;
     }
     for(std::uint32_t o=0;o<g.ops.size();++o) {
-      q.Step();const auto& op=g.ops[o];if(op.life!=ValueLife::kLive)continue;
+      const auto& op=g.ops[o];if(op.life!=ValueLife::kLive)continue;
       if(std::holds_alternative<ValueObjectCheck>(op.operation)) {
         const auto input=Operand({o},OperandRole::kGuardValue);if(input && results[input->value]) {
           const auto p=*results[input->value];q.Require(!checks[p],ForOfIdentityError::kObjectCheck);checks[p]=OpId{o};
@@ -177,9 +172,9 @@ class Proof {
       }
     }
     std::pmr::vector<std::optional<WorkBlockId>> phases(in.flow.nodes.size(),{},&q.memory);
-    for(std::uint32_t b=0;b<g.phases.size();++b){q.Step();const auto n=g.phases[b].input;q.Require(n.value<phases.size() && !phases[n.value]);phases[n.value]=WorkBlockId{b};}
+    for(std::uint32_t b=0;b<g.phases.size();++b){const auto n=g.phases[b].input;q.Require(n.value<phases.size() && !phases[n.value]);phases[n.value]=WorkBlockId{b};}
     for(const auto& c:scan.candidates) {
-      q.Step();const auto p=c.id.value;q.witness.acquisition=c.acquisition.operation;
+      const auto p=c.id.value;q.witness.acquisition=c.acquisition.operation;
       q.Require(calls[p] && checks[p] && done[p],ForOfIdentityError::kObjectCheck);
       const auto& b=iterations[p];
       q.Require(b.value.has_value(),ForOfIdentityError::kValueOrder);
@@ -210,18 +205,18 @@ class Proof {
     }
     if(!summary.mixed_advances.empty()) ClaimMixedMethod(plan,summary);
     // Close facts come from the original phase analysis. Body ops stay absent.
-    for(std::uint32_t o=0;o<close.size();++o){q.Step();if(close[o])Mark(plan,{o},*close[o],ForOfRole::kClose);}
+    for(std::uint32_t o=0;o<close.size();++o){if(close[o])Mark(plan,{o},*close[o],ForOfRole::kClose);}
     for(std::uint32_t v=0;v<g.values.size();++v) {
-      q.Step();const auto& member=plan.values[Canon({v}).value];
+      const auto& member=plan.values[Canon({v}).value];
       if(!member)continue;
       q.Require(!plan.values[v] || plan.values[v]==member,ForOfIdentityError::kIdentity);
       plan.values[v]=member;
     }
-    for(std::uint32_t o=0;o<g.ops.size();++o){q.Step();const auto& op=g.ops[o];if(op.life!=ValueLife::kLive)continue;
+    for(std::uint32_t o=0;o<g.ops.size();++o){const auto& op=g.ops[o];if(op.life!=ValueLife::kLive)continue;
       if(!plan.operations[o] && std::holds_alternative<ValueCopy>(op.operation) && op.result && plan.values[op.result->value])Mark(plan,{o},plan.values[op.result->value]->protocol,ForOfRole::kTransport);
     }
     for(std::uint32_t u=0;u<g.uses.size();++u) {
-      q.Step();const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;
+      const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;
       const auto* value=std::get_if<ValueId>(&use.operand);if(!value || !plan.values[value->value])continue;
       q.witness.use=UseId{u};q.witness.value=*value;const auto member=*plan.values[value->value];
       if(const auto* phi=std::get_if<ValueId>(&use.owner)) {
@@ -234,7 +229,6 @@ class Proof {
         const auto owner=std::get<OpId>(use.owner);q.witness.operation=owner;
         bool supported=plan.operations[owner.value] && plan.operations[owner.value]->protocol==member.protocol;
         if(!supported && ports && plan.operations[owner.value] && plan.operations[owner.value]->role==ForOfRole::kClose) {
-          q.Step(1+std::bit_width(ports->members.size()));
           supported=CompletionPortOwns(*ports,g.phases[g.ops[owner.value].block.value].input,member.protocol);
         }
         // Another close restoring this iterator only transports it. The copy's
@@ -257,18 +251,16 @@ class Proof {
   }
  private:
   void ClaimMixedMethod(ForOfIdentityIndex& plan,const CloseCompletionSummary& summary) {
-    q.Step(2*g.values.size()+g.uses.size()+g.ops.size());
     std::pmr::vector<std::optional<UseId>> first(g.values.size(),{},&q.memory), next(g.uses.size(),{},&q.memory);
     std::pmr::vector<std::optional<IteratorProtocolId>> reads(g.ops.size(),{},&q.memory), seen(g.values.size(),{},&q.memory);
     for(std::uint32_t u=0;u<g.uses.size();++u) {
-      q.Step();const auto& use=g.uses[u];
+      const auto& use=g.uses[u];
       if(use.life!=ValueLife::kLive)continue;
       if(const auto* phi=std::get_if<ValueId>(&use.owner)) {
         next[u]=first[phi->value];first[phi->value]=UseId{u};
       }
     }
     for(const auto& region:summary.regions) {
-      q.Step();
       if(region.boundary && region.boundary->advance_callee) {
         q.Require(region.read.value<reads.size() && region.protocol.value<plan.loops.size());
         const auto& loop=plan.loops[region.protocol.value];
@@ -281,10 +273,10 @@ class Proof {
     }
     std::pmr::vector<ValueId> pending(&q.memory), transports(&q.memory);
     for(const auto& mixed:summary.mixed_advances) {
-      q.Step();const auto protocol=mixed.protocol;
+      const auto protocol=mixed.protocol;
       pending.clear();
       const auto add=[&](ValueId value) {
-        q.Step();auto& assigned=seen[value.value];
+        auto& assigned=seen[value.value];
         q.Require(!assigned || assigned==protocol,ForOfIdentityError::kIdentity);
         if(!assigned){assigned=protocol;pending.push_back(value);}
       };
@@ -293,7 +285,7 @@ class Proof {
       // Only definitions that actually feed the advance are protocol values.
       // The shared use census still rejects an ordinary observation of one.
       for(std::size_t i=0;i<pending.size();++i) {
-        q.Step();const auto value=pending[i];const auto& def=g.values[value.value].origin;
+        const auto value=pending[i];const auto& def=g.values[value.value].origin;
         q.witness.value=value;
         const auto kind=Canon(value)==plan.loops[protocol.value].cached_next
             ? ForOfRole::kCachedNext : ForOfRole::kAdvanceCallee;
@@ -318,16 +310,15 @@ class Proof {
         }
       }
       q.Require(cached && closed,ForOfIdentityError::kIdentity);
-      q.Step(pending.size());
       transports.insert(transports.end(),pending.begin(),pending.end());
     }
     // Register reuse can also carry a method into a close-only join that
     // never reaches the step. Follow those SSA transports to their sinks.
     // This assigns use ownership, not additional roots for the invocation.
     for(std::size_t i=0;i<transports.size();++i) {
-      q.Step();const auto value=transports[i];const auto protocol=plan.values[value.value]->protocol;
+      const auto value=transports[i];const auto protocol=plan.values[value.value]->protocol;
       for(auto u=g.values[value.value].first_use;u;u=g.uses[u->value].next) {
-        q.Step();const auto& use=g.uses[u->value];
+        const auto& use=g.uses[u->value];
         if(use.life!=ValueLife::kLive)continue;
         std::optional<ValueId> output;
         if(const auto* phi=std::get_if<ValueId>(&use.owner))output=*phi;
@@ -344,7 +335,7 @@ class Proof {
       }
     }
   }
-  const ValueProgram& g;const PhasedValueInput& in;Quota& q;
+  const ValueProgram& g;const PhasedValueInput& in;IdentityChecks& q;
   const CompletionPorts* ports=nullptr;
   ValueIdentities ids;DominatorTree dom;
   std::pmr::vector<std::optional<WorkBlockId>> commits;
@@ -353,23 +344,21 @@ class Proof {
   std::pmr::vector<std::optional<IteratorProtocolId>> close;
 };
 ForOfIdentityIndex BuildValueIndex(const ValueProgram& graph,const PhasedValueInput& input,
-    const IteratorKeys& keys,const IteratorProtocolScan& scan,const CloseCompletionSummary& summary,Quota& q) {
+    const IteratorKeys& keys,const IteratorProtocolScan& scan,const CloseCompletionSummary& summary,IdentityChecks& q) {
   q.Require(scan.method==keys.method && summary.method==keys.method &&
       scan.revision==graph.revision && summary.revision==graph.revision &&
       scan.cfg_revision==graph.cfg_revision && summary.cfg_revision==graph.cfg_revision);
   ForOfIdentityIndex result{graph.revision,graph.cfg_revision};
   Proof proof(graph,input,q);proof.Index(keys,summary);proof.Build(result,scan,summary);
-  result.allocated_bytes=result.loops.capacity()*sizeof(ForOfLoop)+
-      (result.operations.capacity()+result.values.capacity()+result.uses.capacity())*sizeof(std::optional<ForOfMember>)+
-      result.canonical.capacity()*sizeof(ValueId);
-  result.peak_bytes=q.memory.Peak();result.work=q.initial-q.left;return result;
+
+    return result;
 }
 }
 std::variant<ForOfIdentityIndex,ForOfIdentityFailure> IndexOriginalForOfValues(const ValueProgram& graph,
     const PhasedValueInput& input,const IteratorKeys& keys,const IteratorProtocolScan& scan,
-    const CloseCompletionSummary& summary,SemanticBudget budget) {
+    const CloseCompletionSummary& summary) {
   try {
-    Quota q(budget);
+    IdentityChecks q;
     return BuildValueIndex(graph,input,keys,scan,summary,q);
   } catch(const ForOfIdentityFailure& f){return f;}
     catch(const std::bad_alloc&){return ForOfIdentityFailure{ForOfIdentityError::kResourceLimit};}
@@ -377,14 +366,13 @@ std::variant<ForOfIdentityIndex,ForOfIdentityFailure> IndexOriginalForOfValues(c
 }
 std::variant<ForOfIdentityIndex,ForOfIdentityFailure> IndexForOfIdentities(const abc::MethodBody& body,const analysis::ValueProgram& graph,
     const analysis::PhasedValueInput& input,const ExceptionPlan& regions,const ExceptionControl& control,
-    const VerifiedProtocolRegionOwnership& ownership,SourceContract contract,analysis::SemanticBudget budget) {
+    const VerifiedProtocolRegionOwnership& ownership,SourceContract contract) {
   try {
-    Quota q(budget);
+    IdentityChecks q;
     if(IterationAcquisition(contract)!=IterationAcquisitionSemantics::kStandardV1)return ForOfIdentityFailure{ForOfIdentityError::kAcquisitionSemantics};
     q.Require(contract==ownership.Contract());
-    auto checked=VerifyExceptionControl(body,graph,input,regions,control,q.Remaining(),&ownership);
+    auto checked=VerifyExceptionControl(body,graph,input,regions,control,&ownership);
     if(const auto* e=std::get_if<ExceptionControlError>(&checked))q.Fail(*e==ExceptionControlError::kResourceLimit?ForOfIdentityError::kResourceLimit:*e==ExceptionControlError::kWorkLimit?ForOfIdentityError::kWorkLimit:ForOfIdentityError::kCorrespondence);
-    q.Step(std::get<std::uint64_t>(checked));
     // Independent ownership verification sealed these phase boundaries against
     // the same original input. Reuse them even for an iteration with no close.
     return BuildValueIndex(graph,input,ownership.Keys(),ownership.Scan(),ownership.Summary(),q);
@@ -394,15 +382,13 @@ std::variant<ForOfIdentityIndex,ForOfIdentityFailure> IndexForOfIdentities(const
 }
 std::variant<std::uint64_t,ForOfIdentityFailure> VerifyForOfIdentityIndex(const abc::MethodBody& body,const analysis::ValueProgram& graph,
     const analysis::PhasedValueInput& input,const ExceptionPlan& regions,const ExceptionControl& control,
-    const VerifiedProtocolRegionOwnership& owner,SourceContract contract,const ForOfIdentityIndex& plan,analysis::SemanticBudget budget) {
-  auto built=IndexForOfIdentities(body,graph,input,regions,control,owner,contract,budget);
+    const VerifiedProtocolRegionOwnership& owner,SourceContract contract,const ForOfIdentityIndex& plan) {
+  auto built=IndexForOfIdentities(body,graph,input,regions,control,owner,contract);
   if(const auto* f=std::get_if<ForOfIdentityFailure>(&built))return *f;
   const auto& expected=std::get<ForOfIdentityIndex>(built);
-  const auto comparisons=std::uint64_t{expected.loops.size()}+expected.operations.size()+expected.values.size()+expected.uses.size()+expected.canonical.size()+1;
-  if(comparisons>budget.work-expected.work)return ForOfIdentityFailure{ForOfIdentityError::kWorkLimit};
   if(plan.revision!=graph.revision || plan.cfg_revision!=graph.cfg_revision || plan.loops!=expected.loops ||
       plan.operations!=expected.operations || plan.values!=expected.values || plan.uses!=expected.uses ||
       plan.canonical!=expected.canonical)return ForOfIdentityFailure{ForOfIdentityError::kCorrespondence};
-  return expected.work+comparisons;
+  return std::uint64_t{};
 }
 }  // namespace abcd::source

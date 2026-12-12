@@ -64,17 +64,11 @@ int main(){
     std::swap(deleted->base,std::get<ComputedKey>(deleted->key).expression);break;
   }
   Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph,control,evaluation,wrong,resolved)));
-  SemanticBudget budget;budget.work=constructed.work;
-  Check(std::holds_alternative<ConstructedFunction>(BuildFunctionTree(graph,control,evaluation,syntax,resolved,budget)));
-  --budget.work;
-  Check(std::get<FunctionTreeFailure>(BuildFunctionTree(graph,control,evaluation,syntax,resolved,budget)).kind==FunctionTreeError::kWorkLimit);
-  std::size_t low=0,high=SemanticBudget{}.bytes;
-  while(low<high){const auto middle=low+(high-low)/2;budget={};budget.bytes=middle;
-    if(std::holds_alternative<ConstructedFunction>(BuildFunctionTree(graph,control,evaluation,syntax,resolved,budget)))high=middle;else low=middle+1;
-  }
-  budget={};budget.bytes=low;
-  Check(std::holds_alternative<ConstructedFunction>(BuildFunctionTree(graph,control,evaluation,syntax,resolved,budget)));
-  --budget.bytes;
-  Check(std::get<FunctionTreeFailure>(BuildFunctionTree(graph,control,evaluation,syntax,resolved,budget)).kind==FunctionTreeError::kResourceLimit);
+
+  Check(std::holds_alternative<ConstructedFunction>(BuildFunctionTree(graph,control,evaluation,syntax,resolved)));
+
+
+  Check(std::holds_alternative<ConstructedFunction>(BuildFunctionTree(graph,control,evaluation,syntax,resolved)));
+
  }
 }

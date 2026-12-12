@@ -14,10 +14,8 @@ namespace {
 class ArrayReader {
  public:
   ArrayReader(const corpus::AbcFile& file, const abc::Header& header,
-              const abc::MetadataIndex& index, abc::EntityOffset method,
-              std::size_t bytes, abc::StringBudget strings)
-      : file_(file), header_(header), index_(index), method_(method),
-        bytes_(bytes), strings_(strings) {}
+              const abc::MetadataIndex& index, abc::EntityOffset method)
+      : file_(file), header_(header), index_(index), method_(method) {}
 
   BufferedArrayResult Read(const analysis::BufferedArrayCreation& creation) {
     const auto reference = abc::ResolvePoolReference(
@@ -27,18 +25,11 @@ class ArrayReader {
     if (const auto* error = std::get_if<abc::MetadataError>(&reference))
       return *error;
     const auto decoded = abc::ReadLiteralArrayView(
-        file_, header_, std::get<abc::PoolReference>(reference).offset,
-        {bytes_});
+        file_, header_, std::get<abc::PoolReference>(reference).offset);
     if (const auto* error = std::get_if<abc::LiteralFailure>(&decoded))
       return *error;
     const auto& entries = std::get<const abc::LiteralArray*>(decoded)->entries;
-    if (!Charge(entries.capacity(), sizeof(abc::LiteralEntry)) ||
-        entries.size() > Remaining() / sizeof(StaticAtom))
-      return BufferedArrayError::kResourceLimit;
     result_.elements.reserve(entries.size());
-    if (!Charge(result_.elements.capacity(), sizeof(StaticAtom)))
-      return BufferedArrayError::kResourceLimit;
-    result_.retained_bytes = result_.elements.capacity() * sizeof(StaticAtom);
     for (const auto& entry : entries) {
       auto atom = Element(entry);
       if (const auto* error = std::get_if<abc::MetadataError>(&atom))
@@ -46,31 +37,18 @@ class ArrayReader {
       if (const auto* error = std::get_if<BufferedArrayError>(&atom))
         return *error;
       result_.elements.push_back(std::get<StaticAtom>(std::move(atom)));
-      if (const auto* text =
-              std::get_if<std::u16string>(&result_.elements.back())) {
-        if (!Charge(text->capacity(), sizeof(char16_t)))
-          return BufferedArrayError::kResourceLimit;
-        result_.retained_bytes += text->capacity() * sizeof(char16_t);
-      }
     }
     return std::move(result_);
   }
 
  private:
-  bool Charge(std::size_t count, std::size_t width) {
-    if (count > Remaining() / width) return false;
-    charged_ += count * width;
-    return true;
-  }
-  std::size_t Remaining() const { return bytes_ - charged_; }
   std::variant<StaticAtom, BufferedArrayError, abc::MetadataError> Element(
       const abc::LiteralEntry& entry) const {
     if (entry.tag == abc::LiteralTag::kString) {
       const auto* offset = std::get_if<abc::EntityOffset>(&entry.value);
       if (!offset) return BufferedArrayError::kValue;
       auto text = abc::ReadStringEntity(
-          file_, header_, *offset,
-          {std::min(strings_.bytes, Remaining())});
+          file_, header_, *offset);
       if (const auto* error = std::get_if<abc::MetadataError>(&text))
         return *error;
       return StaticAtom{std::get<std::u16string>(std::move(text))};
@@ -104,9 +82,6 @@ class ArrayReader {
   const abc::Header& header_;
   const abc::MetadataIndex& index_;
   abc::EntityOffset method_;
-  std::size_t bytes_;
-  abc::StringBudget strings_;
-  std::size_t charged_ = 0;
   BufferedArray result_;
 };
 }  // namespace
@@ -114,10 +89,9 @@ class ArrayReader {
 BufferedArrayResult ReadBufferedArray(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
-    const analysis::BufferedArrayCreation& creation, std::size_t bytes,
-    abc::StringBudget strings) {
+    const analysis::BufferedArrayCreation& creation) {
   try {
-    return ArrayReader(file, header, index, method, bytes, strings)
+    return ArrayReader(file, header, index, method)
         .Read(creation);
   } catch (const std::bad_alloc&) {
     return BufferedArrayError::kResourceLimit;
@@ -128,11 +102,10 @@ BufferedArrayResult ReadBufferedArray(
 BufferedArrayResult ReadBufferedArray(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
-    const abc::DecodedInstruction& instruction, std::size_t bytes,
-    abc::StringBudget strings) {
+    const abc::DecodedInstruction& instruction) {
   const auto lifted = analysis::LiftArrayCreation(instruction);
   const auto* creation = std::get_if<analysis::BufferedArrayCreation>(&lifted);
   if (!creation) return BufferedArrayError::kInstruction;
-  return ReadBufferedArray(file, header, index, method, *creation, bytes, strings);
+  return ReadBufferedArray(file, header, index, method, *creation);
 }
 }  // namespace abcd::source

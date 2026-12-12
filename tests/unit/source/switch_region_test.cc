@@ -129,31 +129,6 @@ void CheckGraph(unsigned count, unsigned width = 2) {
   bad = plan;
   bad.edges.front().owner.value++;
   Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph, bad)));
-  const auto passes = [&](std::size_t bytes, std::uint64_t work) {
-    return std::holds_alternative<ControlPlan>(
-        BuildControlPlan(graph, {bytes, work}));
-  };
-  auto exact = [&](bool memory) {
-    std::uint64_t lo = 0, hi = memory ? analysis::SemanticBudget{}.bytes
-                                      : analysis::SemanticBudget{}.work;
-    while (lo < hi) {
-      const auto m = lo + (hi - lo) / 2;
-      if (passes(memory ? m : analysis::SemanticBudget{}.bytes,
-                 memory ? analysis::SemanticBudget{}.work : m))
-        hi = m;
-      else
-        lo = m + 1;
-    }
-    return lo;
-  };
-  const auto bytes = exact(true), work = exact(false);
-  Check(bytes && work && passes(bytes, work));
-  Check(ControlResultError(BuildControlPlan(graph, {bytes - 1, work})) ==
-        ControlError::kResourceLimit);
-  Check(ControlResultError(BuildControlPlan(graph, {bytes, work - 1})) ==
-        ControlError::kWorkLimit);
-  std::cout << count << " x " << width << " casesets: bytes=" << bytes
-            << " work=" << work << '\n';
 }
 void Tree(unsigned count, unsigned width = 2) {
   const auto graph = Graph(count, false, false, width);
@@ -174,31 +149,6 @@ void Tree(unsigned count, unsigned width = 2) {
       VerifyTreeSemantics(graph, control, plan, built.tree, constants));
   const auto flow =
       Take<TreeFlow>(VerifyTreeFlow(graph, control, plan, built.tree));
-  const auto passes = [&](std::size_t bytes, std::uint64_t work) {
-    return std::holds_alternative<TreeFlow>(
-        VerifyTreeFlow(graph, control, plan, built.tree, {bytes, work}));
-  };
-  auto exact = [&](bool memory) {
-    std::uint64_t lo = 0, hi = memory ? analysis::SemanticBudget{}.bytes
-                                      : analysis::SemanticBudget{}.work;
-    while (lo < hi) {
-      const auto m = lo + (hi - lo) / 2;
-      if (passes(memory ? m : analysis::SemanticBudget{}.bytes,
-                 memory ? analysis::SemanticBudget{}.work : m))
-        hi = m;
-      else
-        lo = m + 1;
-    }
-    return lo;
-  };
-  const auto bytes = exact(true), work = exact(false);
-  Check(bytes && work && passes(bytes, work));
-  Check(std::get<TreeFlowError>(VerifyTreeFlow(graph, control, plan, built.tree,
-                                               {bytes - 1, work})) ==
-        TreeFlowError::kResourceLimit);
-  Check(std::get<TreeFlowError>(VerifyTreeFlow(graph, control, plan, built.tree,
-                                               {bytes, work - 1})) ==
-        TreeFlowError::kWorkLimit);
   std::optional<StmtId> first;
   for (std::uint32_t i = 0; i < built.tree.statements.size(); ++i)
     if (std::holds_alternative<SwitchStmt>(
@@ -223,9 +173,6 @@ void Tree(unsigned count, unsigned width = 2) {
   clause.condition.reset();
   Check(std::holds_alternative<TreeFlowError>(
       VerifyTreeFlow(graph, control, plan, bad)));
-  std::cout << count << " x " << width
-            << " syntax-flow: admitted_bytes=" << bytes
-            << " work=" << work << " retained_check_bytes=" << flow.allocated_bytes << '\n';
 }
 
 void Labels() {

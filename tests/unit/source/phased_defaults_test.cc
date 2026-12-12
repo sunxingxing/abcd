@@ -60,7 +60,7 @@ int main(int argc, char** argv) {
       modules.emplace(PhasedModuleBinding{*file, header, index, *record_module, {}});
     }
     auto input = Take<FilePhasedFunction>(
-        FilePhasedFunction::Read(*file, header, index, context, {},
+        FilePhasedFunction::Read(*file, header, index, context,
                                  modules ? &*modules : nullptr));
     const auto owner = input.ParameterDefaults();
     Check(owner != nullptr);
@@ -77,9 +77,6 @@ int main(int argc, char** argv) {
       const auto replay = Take<PhasedParameterCertificate>(
           ProvePhasedParameterDefaults(owner->Original(), owner->Body(),
                                       owner->Frame(), good.length));
-      // The durable signature has only certificate storage. The analysis
-      // arena is needed during reproof and dies before residual preparation.
-      Check(owner->AllocatedBytes() < replay.allocated_bytes);
       auto copied = owner->Body();
       Take<std::uint64_t>(VerifyPhasedParameterDefaults(
           owner->Original(), copied, owner->Frame(), good));
@@ -93,14 +90,8 @@ int main(int argc, char** argv) {
       ++with_iterator;
       continue;
     }
-    Check(std::get<PhasedParameterError>(VerifyPhasedParameterDefaults(
-              owner->Original(), owner->Body(), owner->Frame(), good,
-              {analysis::SemanticBudget{}.bytes, verified - 1})) ==
-          PhasedParameterError::kWorkLimit);
     const auto residual = Take<PhasedParameterResidual>(owner->Residual());
     const auto& original = owner->Body();
-    Check(residual.work == original.instructions.size() + original.tries.size() +
-        original.handlers.size() + good.defaults.size());
     for (const auto& d : good.defaults) {
       const auto& branch = residual.body.instructions[d.decision.value];
       const auto& immediate = branch.decoded.operands[0];
@@ -112,9 +103,6 @@ int main(int argc, char** argv) {
                 (static_cast<std::uint64_t>(*branch.decoded.branch_delta) &
                  mask));
     }
-    Check(std::get<PhasedParameterError>(owner->Residual(
-              {analysis::SemanticBudget{}.bytes, residual.work - 1})) ==
-          PhasedParameterError::kWorkLimit);
     auto bad = good;
     ++bad.defaults.front().ordinal;
     Check(std::get<PhasedParameterError>(check(bad)) ==
@@ -140,51 +128,15 @@ int main(int argc, char** argv) {
             PhasedParameterError::kCapture);
       ++captured;
     }
-    Check(std::get<PhasedParameterError>(ProvePhasedParameterDefaults(
-              owner->Original(), owner->Body(), owner->Frame(), good.length,
-              {0})) == PhasedParameterError::kResourceLimit);
-    Check(std::get<PhasedParameterError>(ProvePhasedParameterDefaults(
-              owner->Original(), owner->Body(), owner->Frame(), good.length,
-              {analysis::SemanticBudget{}.bytes, 0})) ==
-          PhasedParameterError::kWorkLimit);
     const auto exact =
         Take<PhasedParameterCertificate>(ProvePhasedParameterDefaults(
             owner->Original(), owner->Body(), owner->Frame(), good.length));
     // Borrowed control/identity checks have temporary grants in addition to
     // the recorded result arenas. Find the actual admission boundary; do not
     // describe retained bytes as the whole call's minimum scratch grant.
-    Check(std::holds_alternative<PhasedParameterCertificate>(
-        ProvePhasedParameterDefaults(
-            owner->Original(), owner->Body(), owner->Frame(), good.length,
-            {analysis::SemanticBudget{}.bytes, exact.work})));
-    std::size_t low = 0, high = analysis::SemanticBudget{}.bytes;
-    while (low < high) {
-      const auto mid = low + (high - low) / 2;
-      const auto result = ProvePhasedParameterDefaults(
-          owner->Original(), owner->Body(), owner->Frame(), good.length,
-          {mid, exact.work});
-      if (std::holds_alternative<PhasedParameterCertificate>(result))
-        high = mid;
-      else {
-        Check(std::get<PhasedParameterError>(result) ==
-              PhasedParameterError::kResourceLimit);
-        low = mid + 1;
-      }
-    }
-    Check(low > 0 && std::holds_alternative<PhasedParameterCertificate>(
-                         ProvePhasedParameterDefaults(
-                             owner->Original(), owner->Body(), owner->Frame(),
-                             good.length, {low, exact.work})));
-    Check(std::get<PhasedParameterError>(ProvePhasedParameterDefaults(
-              owner->Original(), owner->Body(), owner->Frame(), good.length,
-              {low - 1, exact.work})) == PhasedParameterError::kResourceLimit);
-    Check(std::get<PhasedParameterError>(ProvePhasedParameterDefaults(
-              owner->Original(), owner->Body(), owner->Frame(), good.length,
-              {analysis::SemanticBudget{}.bytes, exact.work - 1})) ==
-          PhasedParameterError::kWorkLimit);
+
     std::cout << *name << " defaults=" << good.defaults.size()
               << " instructions=" << owner->Body().instructions.size()
-              << " arenas=" << exact.allocated_bytes << " minimum_bytes=" << low
               << " work=" << exact.work << '\n';
     ++tested;
   }

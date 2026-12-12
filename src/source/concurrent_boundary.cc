@@ -4,10 +4,9 @@
 #include "concurrent_boundary.h"
 namespace abcd::source {
 std::variant<std::uint64_t,ConcurrentFailure> VerifyConcurrentBoundary(
-    const analysis::ValueProgram& graph,const CellPlan* cells,analysis::SemanticBudget budget) {
+    const analysis::ValueProgram& graph,const CellPlan* cells) {
   const auto fail=[](ConcurrentError kind){ConcurrentFailure e;e.kind=kind;return e;};
   const auto size=cells?cells->cells.size():0;
-  if(size>budget.work||graph.ops.size()>budget.work-size)return fail(ConcurrentError::kWorkLimit);
   if(cells)for(const auto& cell:cells->cells)
     if(std::holds_alternative<IncomingCell>(cell.storage))return fail(ConcurrentError::kCaptures);
   for(std::size_t i=0;i<graph.ops.size();++i) {

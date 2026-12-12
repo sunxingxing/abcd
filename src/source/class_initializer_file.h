@@ -13,7 +13,6 @@ struct ClassInitializerFunction {
   FunctionContext context;
   FileFunction function;
   std::uint64_t verification_work = 0;
-  std::uint64_t Work() const { return context.Work() + verification_work; }
 };
 struct ClassPrivateFieldScope {
   const EnvironmentCleanup* proof;
@@ -30,12 +29,11 @@ struct ClassPrivateFieldSites {
 // Bind the exact class occurrence to the already indexed template accesses.
 // Ordinary and phased body readers still check their own original instructions.
 [[nodiscard]] std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFieldSites(
-    const FileFunction&, const FunctionContext&, const ClassPrivateInstallation&,
-    analysis::SemanticBudget = {});
+    const FileFunction&, const FunctionContext&, const ClassPrivateInstallation&);
 // Scope is rebased along this actual family creation's ordinary capture
 // chain. Same template bodies at different creation sites stay distinct.
 [[nodiscard]] std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadCapturedPrivateFieldSites(
-    const ClassPrivateFieldScope&, abc::MethodPosition, analysis::SemanticBudget = {});
+    const ClassPrivateFieldScope&, abc::MethodPosition);
 using ClassInitializerReadFailure = std::variant<ClassInitializerError, CreationContextFailure,
     FunctionFileFailure, abc::MetadataError>;
 // Indexed creation sites belong to the original file. Projections can change
@@ -47,14 +45,12 @@ using ClassInitializerReadFailure = std::variant<ClassInitializerError, Creation
 [[nodiscard]] std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInitializerContext(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
-    const analysis::FunctionCreationSites&, const ClassCreator&, const ClassInitializerCall&,
-    analysis::SemanticBudget = {}, const SendableClassStore* = nullptr,
+    const analysis::FunctionCreationSites&, const ClassCreator&, const ClassInitializerCall&, const SendableClassStore* = nullptr,
     const SendableModuleSlots* = nullptr);
 [[nodiscard]] std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceInitializerContext(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
-    const analysis::FunctionCreationSites&, const FileFunction&, const ClassInstanceInitializer&,
-    analysis::SemanticBudget = {}, const ClassPrivateInstallation* = nullptr);
+    const analysis::FunctionCreationSites&, const FileFunction&, const ClassInstanceInitializer&, const ClassPrivateInstallation* = nullptr);
 // Fresh unchanged parent (normal or phased creator) and same-file indexes. Bind the indexed call to the
 // actual DEFINEMETHOD occurrence, then read its body through FunctionInput and
 // FunctionValues with initialized dynamic this. No statement/body substitution.
@@ -62,8 +58,7 @@ using ClassInitializerReadFailure = std::variant<ClassInitializerError, Creation
 [[nodiscard]] std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassInitializerFunction(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
-    const analysis::FunctionCreationSites&, const ClassCreator&, const ClassInitializerCall&,
-    analysis::SemanticBudget = {}, const RecordModuleContext* modules = nullptr,
+    const analysis::FunctionCreationSites&, const ClassCreator&, const ClassInitializerCall&, const RecordModuleContext* modules = nullptr,
     InputCaptureMode mode = InputCaptureMode::kClosed,
     const ClassPrivateInstallation* private_class = nullptr);
 // Stored instance initializer occurrence (class creation, prototype home,
@@ -72,8 +67,7 @@ using ClassInitializerReadFailure = std::variant<ClassInitializerError, Creation
 [[nodiscard]] std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassInstanceInitializer(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
-    const analysis::FunctionCreationSites&, const FileFunction&, const ClassInstanceInitializer&,
-    analysis::SemanticBudget = {}, const RecordModuleContext* modules = nullptr,
+    const analysis::FunctionCreationSites&, const FileFunction&, const ClassInstanceInitializer&, const RecordModuleContext* modules = nullptr,
     InputCaptureMode mode = InputCaptureMode::kClosed,
     const ClassPrivateInstallation* private_class = nullptr);
 }

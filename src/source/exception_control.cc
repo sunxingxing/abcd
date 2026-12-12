@@ -28,8 +28,8 @@ Error Translate(ControlError error) {
   return Error::kStructure;
 }
 void CheckInput(const abc::MethodBody& body, const ValueProgram& graph,
-    const PhasedValueInput& input, const ExceptionPlan& regions, ControlQuota& quota) {
-  const auto checked = VerifyExceptionPlan(body, graph, input, regions, quota.Remaining());
+    const PhasedValueInput& input, const ExceptionPlan& regions) {
+  const auto checked = VerifyExceptionPlan(body, graph, input, regions);
   if (const auto* error = std::get_if<ExceptionPlanError>(&checked)) {
     switch (*error) {
       case ExceptionPlanError::kResourceLimit: throw Error::kResourceLimit;
@@ -39,11 +39,9 @@ void CheckInput(const abc::MethodBody& body, const ValueProgram& graph,
       case ExceptionPlanError::kBinding: case ExceptionPlanError::kTransfer: throw Error::kInput;
     }
   }
-  quota.Work(std::get<std::uint64_t>(checked));
 }
 void CheckProtocolOwnership(const abc::MethodBody& body, const ValueProgram& graph,
-    const PhasedValueInput& input, const ExceptionPlan& regions, const VerifiedProtocolRegionOwnership* protocols,
-    ControlQuota& quota) {
+    const PhasedValueInput& input, const ExceptionPlan& regions, const VerifiedProtocolRegionOwnership* protocols) {
   if (!protocols) return;
   if (protocols->MatchesPrepared(body, graph, input, regions)) {
     MethodPerformanceScope performance(MethodPhase::kCloseReuse);
@@ -57,27 +55,23 @@ void CheckProtocolOwnership(const abc::MethodBody& body, const ValueProgram& gra
     return;
   }
   const auto checked = VerifyCloseCompletion(body, protocols->Profile(), graph, input, regions,
-      protocols->Keys(), protocols->Scan(), protocols->Summary(), quota.Remaining(), protocols->Contract());
+      protocols->Keys(), protocols->Scan(), protocols->Summary(), protocols->Contract());
   if (const auto* failure = std::get_if<CloseCompletionFailure>(&checked))
     throw failure->kind == CloseCompletionError::kResourceLimit ? Error::kResourceLimit :
         failure->kind == CloseCompletionError::kWorkLimit ? Error::kWorkLimit : Error::kStructure;
-  quota.Work(std::get<std::uint64_t>(checked));
 }
-template <typename T> void Compare(const std::vector<T>& expected, const std::vector<T>& actual,
-                                   ControlQuota& quota) {
+template <typename T> void Compare(const std::vector<T>& expected, const std::vector<T>& actual) {
   Require(expected.size() == actual.size(), Error::kStructure);
   for (std::size_t i = 0; i < expected.size(); ++i) {
-    quota.Work(); Require(expected[i] == actual[i], Error::kStructure);
+    Require(expected[i] == actual[i], Error::kStructure);
   }
 }
 // A protected body and its handler are separate forward components. Constrain
 // their enclosing try in the declaration's component, keeping the actual
 // creation sites for CellLifetimes and the independent tree check.
 ForwardCaptureScopeDemand CaptureAnchors(const ExceptionTopology& topology,
-    const ExceptionPlan& plan, ForwardCaptureScopeDemand demand, ControlQuota& quota,
-    std::vector<WorkBlockId>& projected) {
+    const ExceptionPlan& plan, ForwardCaptureScopeDemand demand, std::vector<WorkBlockId>& projected) {
   const auto owner = [&](WorkBlockId block) {
-    quota.Work();
     Require(block.value < topology.mapping.units.size() && block.value < topology.owners.size(),
             Error::kStructure);
     const auto* phase = std::get_if<PhaseControlUnit>(&topology.mapping.units[block.value]);
@@ -95,11 +89,10 @@ ForwardCaptureScopeDemand CaptureAnchors(const ExceptionTopology& topology,
     bool emitted = false;
   };
   std::vector<Anchor> anchors;
-  quota.Size(anchors, topology.mapping.regions.size());
+  anchors.resize(topology.mapping.regions.size());
   // Parents precede children. One pass shares the outermost enclosing
   // wrapper across all captures, even in deeply nested handlers.
   for (const auto id : plan.layout.source_order) {
-    quota.Work();
     Require(id.value < anchors.size(), Error::kStructure);
     const auto& region = topology.mapping.regions[id.value];
     if (!region) continue;
@@ -111,10 +104,9 @@ ForwardCaptureScopeDemand CaptureAnchors(const ExceptionTopology& topology,
       anchors[id.value].enclosing = anchors[parent->value].enclosing;
     }
   }
-  quota.Size(projected, demand.captures.size());
+  projected.resize(demand.captures.size());
   std::size_t count = 0;
   for (const auto capture : demand.captures) {
-    quota.Work();
     const auto region = topology.owners[capture.value];
     if (region == declaration) {
       projected[count++] = capture;
@@ -130,18 +122,17 @@ ForwardCaptureScopeDemand CaptureAnchors(const ExceptionTopology& topology,
   projected.resize(count);
   return {demand.declaration, projected};
 }
-void LoopEntries(ExceptionControl& mapping, const ControlPlan& plan, ControlQuota& quota) {
+void LoopEntries(ExceptionControl& mapping, const ControlPlan& plan) {
   // O(V+R+L): a try arm beginning at a loop header enters its wrapper once;
   // the loop body itself still starts at the original projected node.
   std::vector<std::optional<ControlId>> wrappers;
-  quota.Size(wrappers, mapping.units.size());
+  wrappers.resize(mapping.units.size());
   for (const auto& loop : plan.loops) {
-    quota.Work();
     Require(loop.header.value < wrappers.size(), Error::kStructure);
     wrappers[loop.header.value] = loop.wrapper;
   }
   for (auto& region : mapping.regions) {
-    quota.Work(); if (!region) continue;
+    if (!region) continue;
     if (wrappers[region->body.value]) region->body = *wrappers[region->body.value];
     if (wrappers[region->handler.value]) region->handler = *wrappers[region->handler.value];
   }
@@ -158,15 +149,14 @@ bool IsSourceFreeRoot(const ValueProgram& graph, const ExceptionFlow& flow,
   return source.successors[close->entry.successor].kind == ExceptionArcKind::kException;
 }
 void ForwardEntries(const ValueProgram& graph, const ExceptionFlow& flow, ExceptionTopology& topology,
-    const ControlPlan& plan, ControlQuota& quota) {
+    const ControlPlan& plan) {
   const auto& entries = plan.forward_regions->entries;
   Require(entries.size() >= topology.entries.size(), Error::kStructure);
   std::vector<std::optional<ControlId>> wrappers;
-  quota.Size(wrappers, topology.mapping.units.size());
+  wrappers.resize(topology.mapping.units.size());
   auto& inactive = topology.mapping.inactive_controls;
   std::size_t inactive_count = 0;
   for (std::size_t i = 0; i < topology.entries.size(); ++i) {
-    quota.Work();
     const auto root = topology.entries[i].value;
     Require(root < wrappers.size() && !wrappers[root], Error::kStructure);
     wrappers[root] = entries[i];
@@ -179,126 +169,118 @@ void ForwardEntries(const ValueProgram& graph, const ExceptionFlow& flow, Except
   // The normal layout has shells for separate roots. A proven exception-only
   // close keeps all runtime completions in its native protocol; only the
   // source scaffolding around that unit belongs to this omission list.
-  quota.Size(inactive, inactive_count);
+  inactive.resize(inactive_count);
   std::size_t placed = 0;
   if (inactive_count) for (std::size_t i = 0; i < topology.entries.size(); ++i) {
-    quota.Work(); const auto root = topology.entries[i].value;
+    const auto root = topology.entries[i].value;
     if (!IsSourceFreeRoot(graph, flow, topology.mapping.units[root])) continue;
     inactive[placed++] = entries[i];
     if (const auto terminal = plan.nodes[root].next) inactive[placed++] = *terminal;
   }
   for (auto& region : topology.mapping.regions) {
-    quota.Work();
     if (!region) continue;
     Require(wrappers[region->body.value] && wrappers[region->handler.value], Error::kStructure);
     region->body = *wrappers[region->body.value];
     region->handler = *wrappers[region->handler.value];
   }
 }
-std::vector<ControlNodeId> Roots(const ExceptionTopology& topology, ControlQuota& quota) {
+std::vector<ControlNodeId> Roots(const ExceptionTopology& topology) {
   std::vector<ControlNodeId> roots;
-  quota.Size(roots, topology.entries.size());
+  roots.resize(topology.entries.size());
   for (std::size_t i = 0; i < roots.size(); ++i) {
-    quota.Work();
     roots[i] = {topology.entries[i].value};
   }
   return roots;
 }
 void ProtocolLoopLayout(const ValueProgram& graph, ControlGraphView view,
     ExceptionTopology& topology, std::span<const ControlNodeId> roots,
-    const IteratorContinuationProof* continuations, ControlQuota& quota) {
-  auto discovered = BuildLoopForest(view, roots, quota.Remaining());
+    const IteratorContinuationProof* continuations) {
+  auto discovered = BuildLoopForest(view, roots);
   if (const auto* failure = std::get_if<LoopError>(&discovered)) {
     if (*failure == LoopError::kResourceLimit) throw Error::kResourceLimit;
     if (*failure == LoopError::kWorkLimit) throw Error::kWorkLimit;
     throw Error::kStructure;
   }
   auto forest = std::get<LoopForest>(std::move(discovered));
-  quota.Work(forest.work);
-  quota.Admit(forest.allocated_bytes, 1);
   if (forest.loops.empty()) return;
   topology.loops.loops = std::move(forest.loops);
   topology.loops.owners = std::move(forest.owners);
   if (continuations) topology.loop_exit_constraints = IteratorContinuationConstraints(
-      graph, topology.mapping, *continuations, quota);
-  ExtendLoopExitCorridors(view, roots, topology.loops, quota, topology.loop_exit_constraints);
-  quota.Size(topology.scoped_entries, roots.size());
+      graph, topology.mapping, *continuations);
+  ExtendLoopExitCorridors(view, roots, topology.loops, topology.loop_exit_constraints);
+  topology.scoped_entries.resize(roots.size());
   for (std::size_t i = 0; i < roots.size(); ++i) {
-    quota.Work();
     topology.scoped_entries[i] = {roots[i], {}};
   }
 }
 void CheckProjection(const ValueProgram& graph, const ExceptionFlow& flow, ExceptionTopology& topology,
-                     const ExceptionControl& actual, ControlQuota& quota) {
+                     const ExceptionControl& actual) {
   const ControlGraphView view{ControlProjection{graph.revision, graph.cfg_revision, topology.blocks, topology.edges}};
   Require(actual.skeleton.loops.size() == topology.loops.loops.size(), Error::kStructure);
   Require(topology.nested_transfers.empty() || actual.skeleton.forward_regions, Error::kStructure);
   if (actual.skeleton.forward_regions) {
     if (actual.skeleton.loops.empty()) {
-      const auto roots = Roots(topology, quota);
-      VerifyScopedForwardControl(view, roots, topology.nested_transfers, actual.skeleton, quota);
+      const auto roots = Roots(topology);
+      VerifyScopedForwardControl(view, roots, topology.nested_transfers, actual.skeleton);
     } else {
       VerifyLoopForwardControl(view, topology.scoped_entries, std::move(topology.loops), actual.skeleton,
-          quota, topology.nested_transfers, topology.loop_exit_constraints);
+          topology.nested_transfers, topology.loop_exit_constraints);
     }
-    ForwardEntries(graph, flow, topology, actual.skeleton, quota);
-  } else if (actual.skeleton.loops.empty()) VerifyControlSkeleton(view, topology.entries, actual.skeleton, quota);
+    ForwardEntries(graph, flow, topology, actual.skeleton);
+  } else if (actual.skeleton.loops.empty()) VerifyControlSkeleton(view, topology.entries, actual.skeleton);
   else {
     VerifyScopedLoopControl(view, topology.scoped_entries, std::move(topology.loops),
-        actual.skeleton, quota, topology.loop_exit_constraints);
-    LoopEntries(topology.mapping, actual.skeleton, quota);
+        actual.skeleton, topology.loop_exit_constraints);
+    LoopEntries(topology.mapping, actual.skeleton);
   }
   const auto& mapping = topology.mapping;
-  Compare(mapping.units, actual.units, quota);
-  Compare(mapping.arcs, actual.arcs, quota);
-  Compare(mapping.regions, actual.regions, quota);
-  Compare(mapping.inactive_phases, actual.inactive_phases, quota);
-  Compare(mapping.inactive_controls, actual.inactive_controls, quota);
-  Compare(mapping.region_roles, actual.region_roles, quota);
-  Compare(mapping.forwarded_enclosures, actual.forwarded_enclosures, quota);
-  Compare(mapping.protocol_ports, actual.protocol_ports, quota);
+  Compare(mapping.units, actual.units);
+  Compare(mapping.arcs, actual.arcs);
+  Compare(mapping.regions, actual.regions);
+  Compare(mapping.inactive_phases, actual.inactive_phases);
+  Compare(mapping.inactive_controls, actual.inactive_controls);
+  Compare(mapping.region_roles, actual.region_roles);
+  Compare(mapping.forwarded_enclosures, actual.forwarded_enclosures);
+  Compare(mapping.protocol_ports, actual.protocol_ports);
 }
 }
 std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, ExceptionControlRegionFailure> BuildExceptionControl(
     const abc::MethodBody& body, const ValueProgram& graph,
-    const PhasedValueInput& input, const ExceptionPlan& regions, SemanticBudget budget,
+    const PhasedValueInput& input, const ExceptionPlan& regions,
     const VerifiedProtocolRegionOwnership* protocols,
     std::shared_ptr<const IteratorContinuationProof> continuations,
     std::shared_ptr<const SinglePassScopes> single_pass, TryExitMode exit_mode,
     std::optional<LexicalScopeDemand> scope) {
   const MethodPerformanceScope performance(MethodPhase::kControl);
   try {
-    ControlQuota quota(budget);
-    CheckInput(body, graph, input, regions, quota);
-    CheckProtocolOwnership(body, graph, input, regions, protocols, quota);
+    CheckInput(body, graph, input, regions);
+    CheckProtocolOwnership(body, graph, input, regions, protocols);
     if (continuations) {
       Require(protocols != nullptr, Error::kInput);
-      auto checked = VerifyIteratorContinuations(body, graph, input, regions, *protocols, *continuations, quota.Remaining());
+      auto checked = VerifyIteratorContinuations(body, graph, input, regions, *protocols, *continuations);
       if (const auto* f = std::get_if<ForOfPlacementFailure>(&checked))
         throw f->kind == ForOfPlacementError::kResourceLimit ? Error::kResourceLimit :
             f->kind == ForOfPlacementError::kWorkLimit ? Error::kWorkLimit : Error::kStructure;
-      quota.Work(std::get<std::uint64_t>(checked));
     }
     std::optional<ControlLoopScopeDemand> loop_scope;
     if (scope) {
       Require(!protocols && !single_pass && !continuations, Error::kInput);
       if (const auto* demand = std::get_if<ControlLoopScopeDemand>(&*scope)) loop_scope = *demand;
     }
-    auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,quota,continuations):
-        ProjectExceptionControl(graph, regions, quota, exit_mode, loop_scope);
+    auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,continuations):
+        ProjectExceptionControl(graph, regions, exit_mode, loop_scope);
     // The ordinary route may report a multi-exit region for the completion
     // retry. A proposed forwarding tail cannot itself publish ordinary control.
     Require(protocols || !regions.layout.requires_forwarding, Error::kStructure);
     const ControlGraphView view{ControlProjection{graph.revision, graph.cfg_revision, topology.blocks, topology.edges}};
     const bool discover_protocol_loops = protocols && topology.ports.empty();
     if (discover_protocol_loops) {
-      const auto roots = Roots(topology, quota);
-      ProtocolLoopLayout(graph, view, topology, roots, continuations.get(), quota);
+      const auto roots = Roots(topology);
+      ProtocolLoopLayout(graph, view, topology, roots, continuations.get());
     }
     // A shared continuation belongs to one lexical scope. Keep the same
     // projection and replace only the failed structured ownership proposal.
     const auto fallback = single_pass ? ControlFallback::kNone : ControlFallback::kForward;
-    ControlQuota skeleton_quota(quota.Remaining());
     // The ordinary exception projection preserves the original phase-block
     // prefix. These values can identify closed joins needing an enclosing
     // selection without rebuilding the projection or analyzing its operands.
@@ -309,25 +291,22 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
         if (const auto* deferred = scope ? std::get_if<ForwardCaptureScopeDemand>(&*scope) : nullptr) {
           Require(topology.loops.loops.empty(), Error::kStructure);
           std::vector<WorkBlockId> projected;
-          const auto anchors = CaptureAnchors(topology, regions, *deferred, skeleton_quota, projected);
-          const auto roots = Roots(topology, skeleton_quota);
-          return BuildScopedForwardControl(view, roots, topology.nested_transfers, skeleton_quota,
-              std::nullopt, anchors, phased_values);
+          const auto anchors = CaptureAnchors(topology, regions, *deferred, projected);
+          const auto roots = Roots(topology);
+          return BuildScopedForwardControl(view, roots, topology.nested_transfers, std::nullopt, anchors, phased_values);
         }
         if (!topology.loops.loops.empty())
-          return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), skeleton_quota,
-              fallback, topology.nested_transfers, topology.loop_exit_constraints);
+          return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), fallback, topology.nested_transfers, topology.loop_exit_constraints);
         if (!topology.nested_transfers.empty()) {
-          const auto roots = Roots(topology, skeleton_quota);
-          return BuildScopedForwardControl(view, roots, topology.nested_transfers, skeleton_quota,
-              std::nullopt, {}, phased_values);
+          const auto roots = Roots(topology);
+          return BuildScopedForwardControl(view, roots, topology.nested_transfers, std::nullopt, {}, phased_values);
         }
-        try { return BuildControlSkeleton(view, topology.entries, skeleton_quota); }
+        try { return BuildControlSkeleton(view, topology.entries); }
         catch (const ControlFailure& failure) {
           if (fallback != ControlFallback::kForward || failure.kind != ControlError::kCrossEntry) throw;
           try {
-            const auto roots = Roots(topology, skeleton_quota);
-            return BuildScopedForwardControl(view, roots, {}, skeleton_quota, std::nullopt, {}, phased_values);
+            const auto roots = Roots(topology);
+            return BuildScopedForwardControl(view, roots, {}, std::nullopt, {}, phased_values);
           } catch (ControlError error) {
             if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
             throw failure;
@@ -360,31 +339,26 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     }();
     // Layout scratch is gone. Independent verification must fit alongside
     // both the projected topology and the surviving skeleton.
-    quota.Work(quota.RemainingWork() - skeleton_quota.RemainingWork());
-    quota.Admit(skeleton.allocated_bytes, 1);
-    if (skeleton.forward_regions) ForwardEntries(graph, input.flow, topology, skeleton, quota);
+    if (skeleton.forward_regions) ForwardEntries(graph, input.flow, topology, skeleton);
     else if(discover_protocol_loops) {
-      std::vector<ControlNodeId> roots;quota.Size(roots,topology.entries.size());
+      std::vector<ControlNodeId> roots;roots.resize(topology.entries.size());
       for(std::size_t i=0;i<roots.size();++i)roots[i]={topology.entries[i].value};
-      VerifyControlRegions(view,roots,skeleton,quota);
+      VerifyControlRegions(view,roots,skeleton);
     }
-    else if (skeleton.loops.empty()) VerifyControlSkeleton(view, topology.entries, skeleton, quota);
+    else if (skeleton.loops.empty()) VerifyControlSkeleton(view, topology.entries, skeleton);
     else {
-      VerifyControlRegions(view, topology.scoped_entries, skeleton, quota);
-      LoopEntries(topology.mapping, skeleton, quota);
+      VerifyControlRegions(view, topology.scoped_entries, skeleton);
+      LoopEntries(topology.mapping, skeleton);
     }
     auto result = std::move(topology.mapping);
     result.skeleton = std::move(skeleton);
-    result.allocated_bytes = result.skeleton.allocated_bytes + ControlMappingBytes(result);
     if(single_pass) {
       Require(protocols!=nullptr,Error::kInput);
-      auto checked=VerifySinglePassScopes(body,graph,input,regions,result,*protocols,*single_pass,quota.Remaining());
+      auto checked=VerifySinglePassScopes(body,graph,input,regions,result,*protocols,*single_pass);
       if(const auto* f=std::get_if<SinglePassFailure>(&checked))throw f->kind==SinglePassError::kResourceLimit?Error::kResourceLimit:f->kind==SinglePassError::kWorkLimit?Error::kWorkLimit:Error::kStructure;
-      quota.Work(std::get<std::uint64_t>(checked));
-      PlaceSinglePassScopes(graph,result,*single_pass,quota);
+      PlaceSinglePassScopes(graph,result,*single_pass);
       result.single_pass=std::move(single_pass);
     }
-    result.work = budget.work - quota.RemainingWork();
     return result;
   } catch (ExceptionControlRegionFailure failure) {
     // All locations come from immutable input phases. PC 0 is a real value;
@@ -420,65 +394,61 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
 static std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControlFresh(
     const abc::MethodBody& body, const ValueProgram& graph,
     const PhasedValueInput& input, const ExceptionPlan& regions,
-    const ExceptionControl& control, SemanticBudget budget,
+    const ExceptionControl& control,
     const VerifiedProtocolRegionOwnership* protocols, TryExitMode exit_mode) {
   if (protocols && exit_mode == TryExitMode::kLexical &&
       protocols->MatchesCheckedControl(body, graph, input, regions, control)) {
-    if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
   }
   const MethodPerformanceScope performance(MethodPhase::kControlValidation);
   try {
     if(control.single_pass) {
       Require(protocols != nullptr && !control.loop_scope, Error::kInput);
-      auto built=BuildExceptionControl(body,graph,input,regions,budget,protocols,control.continuations,control.single_pass);
+      auto built=BuildExceptionControl(body,graph,input,regions,protocols,control.continuations,control.single_pass);
       const auto* expected=std::get_if<ExceptionControl>(&built);
       if(!expected)return std::visit([](const auto& value){using T=std::decay_t<decltype(value)>;if constexpr(std::is_same_v<T,ExceptionControl>)return Error::kStructure;else if constexpr(std::is_same_v<T,ExceptionControlError>)return value;else return value.kind;},built);
-      ControlQuota q(budget);q.Work(expected->work);q.Admit(expected->allocated_bytes,1);
       const auto& a=expected->skeleton;const auto& b=control.skeleton;
       Require(a.entry==b.entry && a.revision==b.revision && a.cfg_revision==b.cfg_revision && a.view==b.view && a.nodes.size()==b.nodes.size() && a.loops.size()==b.loops.size() && a.edges.size()==b.edges.size(),Error::kStructure);
-      for(std::size_t n=0;n<a.nodes.size();++n){q.Work();const auto& x=a.nodes[n];const auto& y=b.nodes[n];Require(x.block==y.block && x.next==y.next && x.synthetic==y.synthetic && x.arms.has_value()==y.arms.has_value() && x.decision.has_value()==y.decision.has_value(),Error::kStructure);if(x.arms)Require(x.arms->taken==y.arms->taken && x.arms->fallthrough==y.arms->fallthrough,Error::kStructure);if(x.decision)Require(x.decision->evaluate==y.decision->evaluate && x.decision->evaluate_on_taken==y.decision->evaluate_on_taken && x.decision->shared_on_taken==y.decision->shared_on_taken && x.decision->join==y.decision->join && x.decision->predicate==y.decision->predicate && x.decision->prefix==y.decision->prefix,Error::kStructure);}
-      for(std::size_t n=0;n<a.loops.size();++n){q.Work();const auto& x=a.loops[n];const auto& y=b.loops[n];Require(x.header==y.header && x.parent==y.parent && x.body==y.body && x.wrapper==y.wrapper && x.exit==y.exit,Error::kStructure);}
-      for(std::size_t n=0;n<a.edges.size();++n){q.Work();const auto& x=a.edges[n];const auto& y=b.edges[n];Require(x.edge==y.edge && x.owner==y.owner && x.placement==y.placement,Error::kStructure);}
-      Compare(expected->iterator_scopes,control.iterator_scopes,q);Compare(expected->units,control.units,q);Compare(expected->arcs,control.arcs,q);Compare(expected->regions,control.regions,q);Compare(expected->region_roles,control.region_roles,q);Compare(expected->protocol_ports,control.protocol_ports,q);Compare(expected->inactive_phases,control.inactive_phases,q);
-      Compare(expected->forwarded_enclosures, control.forwarded_enclosures, q);
-      Compare(expected->inactive_controls, control.inactive_controls, q);
-      return budget.work-q.RemainingWork();
+      for(std::size_t n=0;n<a.nodes.size();++n){const auto& x=a.nodes[n];const auto& y=b.nodes[n];Require(x.block==y.block && x.next==y.next && x.synthetic==y.synthetic && x.arms.has_value()==y.arms.has_value() && x.decision.has_value()==y.decision.has_value(),Error::kStructure);if(x.arms)Require(x.arms->taken==y.arms->taken && x.arms->fallthrough==y.arms->fallthrough,Error::kStructure);if(x.decision)Require(x.decision->evaluate==y.decision->evaluate && x.decision->evaluate_on_taken==y.decision->evaluate_on_taken && x.decision->shared_on_taken==y.decision->shared_on_taken && x.decision->join==y.decision->join && x.decision->predicate==y.decision->predicate && x.decision->prefix==y.decision->prefix,Error::kStructure);}
+      for(std::size_t n=0;n<a.loops.size();++n){const auto& x=a.loops[n];const auto& y=b.loops[n];Require(x.header==y.header && x.parent==y.parent && x.body==y.body && x.wrapper==y.wrapper && x.exit==y.exit,Error::kStructure);}
+      for(std::size_t n=0;n<a.edges.size();++n){const auto& x=a.edges[n];const auto& y=b.edges[n];Require(x.edge==y.edge && x.owner==y.owner && x.placement==y.placement,Error::kStructure);}
+      Compare(expected->iterator_scopes,control.iterator_scopes);Compare(expected->units,control.units);Compare(expected->arcs,control.arcs);Compare(expected->regions,control.regions);Compare(expected->region_roles,control.region_roles);Compare(expected->protocol_ports,control.protocol_ports);Compare(expected->inactive_phases,control.inactive_phases);
+      Compare(expected->forwarded_enclosures, control.forwarded_enclosures);
+      Compare(expected->inactive_controls, control.inactive_controls);
+      return std::uint64_t{};
     }
     const auto continuations = control.continuations;
-    ControlQuota quota(budget);
-    CheckInput(body, graph, input, regions, quota);
-    CheckProtocolOwnership(body, graph, input, regions, protocols, quota);
+    CheckInput(body, graph, input, regions);
+    CheckProtocolOwnership(body, graph, input, regions, protocols);
     if (continuations) {
       Require(protocols != nullptr, Error::kInput);
-      auto checked = VerifyIteratorContinuations(body, graph, input, regions, *protocols, *continuations, quota.Remaining());
+      auto checked = VerifyIteratorContinuations(body, graph, input, regions, *protocols, *continuations);
       if (const auto* f = std::get_if<ForOfPlacementFailure>(&checked))
         throw f->kind == ForOfPlacementError::kResourceLimit ? Error::kResourceLimit :
             f->kind == ForOfPlacementError::kWorkLimit ? Error::kWorkLimit : Error::kStructure;
-      quota.Work(std::get<std::uint64_t>(checked));
     }
     Require(protocols || !regions.layout.requires_forwarding, Error::kStructure);
     Require(!control.loop_scope || !protocols, Error::kInput);
-    auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,quota,continuations):
-        ProjectExceptionControl(graph, regions, quota, exit_mode, control.loop_scope);
+    auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,continuations):
+        ProjectExceptionControl(graph, regions, exit_mode, control.loop_scope);
     if (control.skeleton.forward_regions && protocols && topology.ports.empty()) {
       const ControlGraphView view{ControlProjection{graph.revision,graph.cfg_revision,topology.blocks,topology.edges}};
-      const auto roots = Roots(topology, quota);
-      ProtocolLoopLayout(graph, view, topology, roots, continuations.get(), quota);
-      CheckProjection(graph, input.flow, topology, control, quota);
+      const auto roots = Roots(topology);
+      ProtocolLoopLayout(graph, view, topology, roots, continuations.get());
+      CheckProjection(graph, input.flow, topology, control);
     } else if(protocols && topology.ports.empty()) {
       const ControlGraphView view{ControlProjection{graph.revision,graph.cfg_revision,topology.blocks,topology.edges}};
-      std::vector<ControlNodeId> roots;quota.Size(roots,topology.entries.size());
+      std::vector<ControlNodeId> roots;roots.resize(topology.entries.size());
       for(std::size_t i=0;i<roots.size();++i)roots[i]={topology.entries[i].value};
-      VerifyControlRegions(view,roots,control.skeleton,quota);
-      Compare(topology.mapping.units,control.units,quota);Compare(topology.mapping.arcs,control.arcs,quota);
-      Compare(topology.mapping.regions,control.regions,quota);Compare(topology.mapping.region_roles,control.region_roles,quota);
-      Compare(topology.mapping.forwarded_enclosures, control.forwarded_enclosures, quota);
-      Compare(topology.mapping.protocol_ports,control.protocol_ports,quota);
-      Compare(topology.mapping.inactive_phases,control.inactive_phases,quota);
-      Compare(topology.mapping.inactive_controls, control.inactive_controls, quota);
-    } else CheckProjection(graph, input.flow, topology, control, quota);
-    return budget.work - quota.RemainingWork();
+      VerifyControlRegions(view,roots,control.skeleton);
+      Compare(topology.mapping.units,control.units);Compare(topology.mapping.arcs,control.arcs);
+      Compare(topology.mapping.regions,control.regions);Compare(topology.mapping.region_roles,control.region_roles);
+      Compare(topology.mapping.forwarded_enclosures, control.forwarded_enclosures);
+      Compare(topology.mapping.protocol_ports,control.protocol_ports);
+      Compare(topology.mapping.inactive_phases,control.inactive_phases);
+      Compare(topology.mapping.inactive_controls, control.inactive_controls);
+    } else CheckProjection(graph, input.flow, topology, control);
+    return std::uint64_t{};
   } catch (const ExceptionControlRegionFailure& failure) { return failure.kind;
   } catch (Error error) { return error;
   } catch (ControlError error) { return Translate(error);
@@ -503,16 +473,15 @@ bool ScopedExceptionControlCheck::Matches(const abc::MethodBody& body, const Val
 std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
     const abc::MethodBody& body, const ValueProgram& graph,
     const PhasedValueInput& input, const ExceptionPlan& regions,
-    const ExceptionControl& control, SemanticBudget budget,
+    const ExceptionControl& control,
     const VerifiedProtocolRegionOwnership* protocols, TryExitMode exit_mode) {
   auto* scope = ScopedExceptionControlCheck::active_;
   if (scope && (exit_mode != TryExitMode::kLexical ||
       !scope->Matches(body, graph, input, regions, control, protocols))) scope = nullptr;
   if (scope && scope->checked_) {
-    if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
   }
-  auto checked = VerifyExceptionControlFresh(body, graph, input, regions, control, budget, protocols, exit_mode);
+  auto checked = VerifyExceptionControlFresh(body, graph, input, regions, control, protocols, exit_mode);
   if (scope) scope->checked_ = std::holds_alternative<std::uint64_t>(checked);
   return checked;
 }

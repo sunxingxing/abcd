@@ -174,11 +174,10 @@ struct OriginalCloseCompletion {
   CloseEntries entries;
   std::uint64_t work;
 };
-[[nodiscard]] std::size_t CloseCompletionBytes(const CloseCompletionSummary&);
 [[nodiscard]] std::variant<OriginalCloseCompletion, CloseCompletionFailure> BuildOriginalCloseCompletion(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
-    const IteratorProtocolScan&, analysis::SemanticBudget, SourceContract);
+    const IteratorProtocolScan&, SourceContract);
 [[nodiscard]] CloseCompletionFailure NativeCloseAdvanceFailure(const MixedIteratorAdvance&);
 [[nodiscard]] inline bool SupportsArkAdvance(const MixedIteratorAdvance& advance, SourceContract contract) {
   return contract == SourceContract::kLanguageSourceV10 &&
@@ -187,12 +186,11 @@ struct OriginalCloseCompletion {
 // Standalone synchronous diagnostic analysis. Derives/validates its own entries;
 // not caller-supplied assumptions. A result can contain missing obligations.
 // Raw facts for a mixed advance do not authorize native ownership.
-// Conservative sentinel paths are never erased. Sparse walks are globally
-// bounded by an input-sized N log N work grant, and all storage is prepaid.
+// Conservative sentinel paths are never erased.
 [[nodiscard]] std::variant<CloseCompletionSummary, CloseCompletionFailure> AnalyzeCloseCompletion(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
-    const IteratorProtocolScan&, analysis::SemanticBudget = {}, SourceContract = kSourceContract,
+    const IteratorProtocolScan&, SourceContract = kSourceContract,
     std::shared_ptr<const CompletionPorts> = {}, analysis::CompletionReplay = analysis::CompletionReplay::kAwaits,
     const VerifiedCompletionPorts* = nullptr, CloseFrameArrivals* = nullptr);
 // Revalidates entries using A3a's backwards proof, recomputes raw membership,
@@ -201,7 +199,7 @@ struct OriginalCloseCompletion {
 [[nodiscard]] std::variant<std::uint64_t, CloseCompletionFailure> VerifyCloseCompletion(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
-    const IteratorProtocolScan&, const CloseCompletionSummary&, analysis::SemanticBudget = {}, SourceContract = kSourceContract,
+    const IteratorProtocolScan&, const CloseCompletionSummary&, SourceContract = kSourceContract,
     const VerifiedCompletionPorts* = nullptr);
 }  // namespace abcd::source
 #endif

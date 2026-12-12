@@ -66,19 +66,18 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     for(unsigned i=0;i<padding;++i)body.instructions[first+i].offset={at+i};
   }
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(method.code->registers,method.code->arguments,{}));
-  const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,file.header.profile,frame.registers,{}, {},&frame));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,work));
+  const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,file.header.profile,frame.registers, {},&frame));
+
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
   std::vector<EntryValueFact> entries;
   for(std::uint32_t v=0;v<ssa.Values().size();++v)
     if(std::holds_alternative<MethodEntry>(ssa.Values()[v].origin))
       if(const auto* reg=std::get_if<abc::RegisterId>(&ssa.Values()[v].slot);reg && reg->value>=method.code->registers)
         entries.push_back({{v},ValueKinds::Language()});
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,work,{},
+  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,
       PendingExceptionValues::kLanguage,{}, {},CallResultValues::kLanguage,FrameReceiver::kInitialized));
-  const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values,
-      kDefaultSemanticWork,nullptr,ExceptionInputDomain::kHoleTransport));
+  const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values,nullptr,ExceptionInputDomain::kHoleTransport));
   const PhasedValueInput input{flow,ssa,env,values,proof,frame};
   const auto graph=std::get<ValueProgram>(ImportPhasedValues(input));
   const auto regions=std::get<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
@@ -86,7 +85,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   const auto scan=std::get<IteratorProtocolScan>(ScanIteratorProtocols(graph,input,regions,keys));
   const auto derived=std::get<CloseEntries>(DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan));
   const CompletionRelationInputs inputs(body, file.header.profile, frame.registers,
-      flow, ssa, CompletionReplay::kAwaits, CloseOutcomeQuery{}.exceptions, {});
+      flow, ssa, CompletionReplay::kAwaits, CloseOutcomeQuery{}.exceptions);
   for(const auto& c:derived.closes) {
     const auto read=graph.phases[graph.ops[c.read.value].block.value].input;
     std::optional<ExceptionNodeId> call;
@@ -105,21 +104,19 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     const auto& relation=std::get<CloseOutcomeRelation>(analyzed);
     const CloseOutcomeQuery query{read, *call};
     const auto shared = std::get<CloseOutcomeRelation>(AnalyzeCloseOutcomeRelation(
-        body, file.header.profile, frame.registers, flow, ssa, query, incoming, c.exits,
-        {}, &inputs));
+        body, file.header.profile, frame.registers, flow, ssa, query, incoming, c.exits, CompletionReplay::kAwaits, &inputs));
     Check(shared.arrivals == relation.arrivals && shared.leaving == relation.leaving &&
           shared.events == relation.events && shared.comparisons == relation.comparisons &&
           shared.catch_payloads == relation.catch_payloads);
-    Check(shared.work < relation.work);
     Check(std::holds_alternative<CompletionRelationCost>(VerifyCloseOutcomeRelation(
         body, file.header.profile, frame.registers, flow, ssa, query, incoming, c.exits,
-        relation, {}, &inputs)));
+        relation, CompletionReplay::kAwaits, &inputs)));
     auto other_policy = query;
     other_policy.exceptions = query.exceptions == ExternalExceptionPolicy::kPinnedRuntime
         ? ExternalExceptionPolicy::kNoHoleV1 : ExternalExceptionPolicy::kPinnedRuntime;
     Check(std::get<CompletionRelationFailure>(AnalyzeCloseOutcomeRelation(
         body, file.header.profile, frame.registers, flow, ssa, other_policy, incoming,
-        c.exits, {}, &inputs)).kind == CompletionRelationError::kInput);
+        c.exits, CompletionReplay::kAwaits, &inputs)).kind == CompletionRelationError::kInput);
     if(method.offset.value==423 && mutation==Mutation::kNone &&
         flow.instructions[flow.nodes[read.value].instruction.value].pc.value==271+padding) {
       const auto& guard=flow.nodes[c.predicate.value];
@@ -255,23 +252,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     bad=relation;bad.leaving[0].pending.payload=CompletionEntryPayload{99};
     Check(std::holds_alternative<CompletionRelationFailure>(VerifyCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,{read,*call},incoming,c.exits,bad)));
 
-    // Exact producer admission and verifier work boundaries on each query.
-    std::size_t low=0,high=relation.peak_bytes;
-    while(low<high) {
-      const auto mid=low+(high-low)/2;
-      if(std::holds_alternative<CloseOutcomeRelation>(AnalyzeCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,{read,*call},incoming,c.exits,{{mid}})))high=mid;
-      else low=mid+1;
-    }
-    Check(std::holds_alternative<CloseOutcomeRelation>(AnalyzeCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,{read,*call},incoming,c.exits,{{low}})));
-    Check(low && std::get<CompletionRelationFailure>(AnalyzeCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,{read,*call},incoming,c.exits,{{low-1}})).kind==CompletionRelationError::kResourceLimit);
-    Check(std::holds_alternative<CloseOutcomeRelation>(AnalyzeCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,{read,*call},incoming,c.exits,{{64*1024*1024,relation.work}})));
-    Check(std::get<CompletionRelationFailure>(AnalyzeCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,{read,*call},incoming,c.exits,{{64*1024*1024,relation.work-1}})).kind==CompletionRelationError::kWorkLimit);
-    const auto cost=std::get<CompletionRelationCost>(verified);
-    Check(std::holds_alternative<CompletionRelationCost>(VerifyCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,{read,*call},incoming,c.exits,relation,{{64*1024*1024,cost.work}})));
-    Check(std::get<CompletionRelationFailure>(VerifyCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,{read,*call},incoming,c.exits,relation,{{64*1024*1024,cost.work-1}})).kind==CompletionRelationError::kWorkLimit);
-    Check(std::get<CompletionRelationFailure>(AnalyzeCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,{read,*call},incoming,c.exits,{{64*1024*1024},0})).kind==CompletionRelationError::kResourceLimit);
-    std::cout<<"m="<<method.offset.value<<" padding="<<padding<<" read="<<flow.instructions[flow.nodes[read.value].instruction.value].pc.value
-      <<" states="<<relation.states<<" bytes="<<low<<" work="<<relation.work<<'\n';
+    Check(std::holds_alternative<CloseOutcomeRelation>(AnalyzeCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,{read,*call},incoming,c.exits)));
   }
 
 }

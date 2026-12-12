@@ -36,26 +36,14 @@ bool CreationSiteInstructions::Matches(const corpus::AbcFile& file,
 
 std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, SemanticBudget budget) {
+    const abc::MetadataIndex& index) {
   try {
     if (header.kind != abc::AbcKind::kDynamic || !std::holds_alternative<abc::DynamicLayout>(header.layout) ||
         file.Size() != header.file_size || file.CheckReadConsistency()) return {};
 
     CreationSiteInstructions result(file, header, index);
-    const auto charge = [&](std::size_t count, std::size_t width) {
-      if (count > budget.bytes / width) return false;
-      budget.bytes -= count * width;
-      return true;
-    };
-    if (!charge(1, sizeof(result))) return {};
-    const auto work = [&](std::uint64_t count) {
-      if (count > budget.work) return false;
-      budget.work -= count;
-      return true;
-    };
-    if (charge(index.methods.size(), sizeof(std::uint32_t))) {
+    {
       result.instruction_counts_.resize(index.methods.size());
-      if (!charge(result.instruction_counts_.capacity() - index.methods.size(), sizeof(std::uint32_t))) return {};
     }
     const auto append = [&](auto& rows, const auto& row) {
       if (rows.size() == rows.capacity()) {
@@ -64,33 +52,24 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
         // scan if geometric growth cannot be admitted.
         constexpr std::size_t kGrowth = 2;
         const auto old = rows.capacity();
-        if (old > rows.max_size() / kGrowth || !work(rows.size())) return false;
+        if (old > rows.max_size() / kGrowth) return false;
         const auto capacity = old == 0 ? 1 : old * kGrowth;
-        if (!charge(capacity, sizeof(row))) return false;
         rows.reserve(capacity);
-        if (!charge(rows.capacity() - capacity, sizeof(row))) return false;
-        budget.bytes += old * sizeof(row);
       }
       rows.push_back(row);
       return true;
     };
     for (const auto& method : index.methods) {
-      if (!work(1)) return {};
       if (!method.code) continue;
-      if (!work(method.code->instruction_bytes)) return {};
       std::uint32_t instruction_count = 0;
       const auto frame_size = static_cast<std::uint64_t>(method.code->registers) + method.code->arguments;
       const auto failure = abc::VisitMethodInstructions(
-          file, header.profile, *method.code, {budget.bytes},
-          [&](const abc::BodyInstruction& instruction, std::size_t scratch,
-              std::size_t& decoder_limit) {
-            if (!work(1)) return false;
+          file, header.profile, *method.code,
+          [&](const abc::BodyInstruction& instruction) {
             ++instruction_count;
             const bool roles_supported = VisitMethodRoleUses(method.offset, instruction.decoded,
                 [&](MethodRoleUse use) {
-                  if (!charge(scratch, 1) || !append(result.role_uses_, use)) return false;
-                  budget.bytes += scratch;
-                  decoder_limit = budget.bytes;
+                  if (!append(result.role_uses_, use)) return false;
                   return true;
                 });
             if (!roles_supported) return false;
@@ -105,15 +84,12 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
                 std::get<CreationError>(lifted_class) != CreationError::kUnsupportedOpcode)
               return false;
             if (!function_action && !class_action) return true;
-            if (!charge(scratch, 1)) return false;
             if (function_action && !append(result.functions_,
                 FunctionSiteInstruction{method.offset, instruction.offset, *function_action}))
               return false;
             if (class_action && !append(result.classes_,
                 ClassSiteInstruction{method.offset, instruction.offset, *class_action, frame_size}))
               return false;
-            budget.bytes += scratch;
-            decoder_limit = budget.bytes;
             return true;
           });
       if (failure) return {};

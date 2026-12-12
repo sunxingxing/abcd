@@ -30,11 +30,8 @@ void Combine(Requirement& state, analysis::CaptureDomain domain, std::optional<C
   state.domain = joined;
 }
 using Error = CaptureCellError;
-void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
-    std::span<const FamilyCellDemand> external) {
+void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> external) {
   const auto require = [](bool condition, Error error) { if (!condition) throw error; };
-  const auto step = [&](std::uint64_t count = 1) { budget.Step(count); };
-  const auto admit = [&](std::size_t count, std::size_t width) { budget.Admit(count, width); };
   // The backwards pass keeps external and descendant demands only while they
   // are needed. Use one resource for the nested lists and local scratch.
   auto& scratch = *std::pmr::new_delete_resource();
@@ -45,7 +42,7 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
   if (!external.empty()) {
     std::pmr::vector<std::size_t> counts(family.members.size(), &scratch);
     for (const auto& entry : external) {
-      step(); require(entry.creator.value < family.members.size(), Error::kOwner);
+      require(entry.creator.value < family.members.size(), Error::kOwner);
       const auto& graph = family.members[entry.creator.value].function.Graph();
       require(entry.demand.creation.value < graph.ops.size(), Error::kCreation);
       const auto& op = graph.ops[entry.demand.creation.value];
@@ -54,24 +51,23 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
       ++counts[entry.creator.value];
     }
     for (std::size_t i=0;i<counts.size();++i) {
-      step(); demands[i].reserve(counts[i]);
+      demands[i].reserve(counts[i]);
     }
-    for (const auto& entry : external) {step();demands[entry.creator.value].push_back(entry.demand);}
+    for (const auto& entry : external) {demands[entry.creator.value].push_back(entry.demand);}
   }
   for (auto& member : family.members) {
-    step();member.function.ClearStorage();const auto& defaults=member.function.Defaults();
+    member.function.ClearStorage();const auto& defaults=member.function.Defaults();
     if(defaults&&!defaults->SignatureCreations().empty()) {
       require(defaults->Graph().revision==member.function.Graph().revision&&defaults->Graph().cfg_revision==member.function.Graph().cfg_revision,Error::kRevision);
-      const auto checked=defaults->VerifyCellParameterSource(budget.Remaining());
+      const auto checked=defaults->VerifyCellParameterSource();
       if(const auto* error=std::get_if<CellParameterDefaultFailure>(&checked))
         throw error->kind==CellParameterDefaultError::kResourceLimit?Error::kResourceLimit:error->kind==CellParameterDefaultError::kWorkLimit?Error::kWorkLimit:Error::kCreation;
       const auto cost=std::get<CellParameterDefaultCost>(checked);
-      budget.Admit(cost.allocated_bytes, 1); budget.Release(cost.allocated_bytes);
-      step(cost.work);
+
     }
   }
   for (std::size_t i = family.members.size(); i-- > 0;) {
-    step(); auto& member = family.members[i]; auto& function = member.function;
+    auto& member = family.members[i]; auto& function = member.function;
     // Later iterations visit only earlier creators. Their propagation cannot
     // reach this member's consumed requirement lists again.
     const auto member_demands = std::move(demands[i]);
@@ -83,7 +79,7 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
     std::span<const IncomingCell> entries=capture?std::span<const IncomingCell>(&capture->storage,1):std::span<const IncomingCell>{};
     if(!signature.empty()) {
       require(!capture,Error::kBinding);entry_storage.reserve(signature.size());
-      for(const auto& item:signature){step();entry_storage.push_back(item.storage);}
+      for(const auto& item:signature){entry_storage.push_back(item.storage);}
       entries=entry_storage;
     }
     const auto* phase = function.Phase();
@@ -92,41 +88,38 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
       require(entries.empty(), Error::kBinding);
       entry_storage.reserve(frame_captures.size());
       for (const auto& use : frame_captures) {
-        step();
         entry_storage.push_back({use.cell.depth, use.cell.slot});
       }
       entries = entry_storage;
     }
     std::pmr::vector<CellStorage> binding_storage(&scratch);
     binding_storage.reserve(member_bindings.size());
-    for(const auto& binding:member_bindings){step();binding_storage.push_back(binding.storage);}
+    for(const auto& binding:member_bindings){binding_storage.push_back(binding.storage);}
     if (!member_demands.empty() || !entries.empty() || !binding_storage.empty()) {
       const auto base = function.Capture();
       require(base.Environments() != nullptr, Error::kCell);
       require(!function.Phase()||binding_storage.empty(),Error::kCreation);
       auto result = phase ?
-          BuildDemandedPhasedCellPlan(function.Graph(), *base.Environments(), member_demands, budget.Remaining(), entries) :
-          BuildDemandedCellPlan(function.Graph(), *base.Environments(), member_demands, budget.Remaining(), entries,binding_storage);
+          BuildDemandedPhasedCellPlan(function.Graph(), *base.Environments(), member_demands, entries) :
+          BuildDemandedCellPlan(function.Graph(), *base.Environments(), member_demands, entries,binding_storage);
       if (const auto* error = std::get_if<CellError>(&result)) {
         if (*error == CellError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == CellError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kCell;
       }
       auto cells = std::get<CellPlan>(std::move(result));
-      admit(cells.allocated_bytes, 1); step(cells.work);
+
       // Both routes resolve descendants against their verified WORKING
       // environment, indexed by OpId. An exception-node or input-site index
       // cannot stand in for it. Aggregate obligations, never access proofs.
       std::pmr::vector<Requirement> requirements(cells.cells.size(), &scratch);
       for (const auto& demand : member_demands) {
-        step(std::bit_width(cells.cells.size()) + std::numeric_limits<std::uint32_t>::digits);
         const auto cell = FindDemandCell(function.Graph(), *base.Environments(), cells, demand);
         require(cell.has_value(), Error::kCell);
         Combine(requirements[cell->value], demand.domain, demand.source);
       }
       const auto default_entries = phase ? std::span<const IncomingCell>{} : entries;
       for (const auto& entry : default_entries) {
-        step(std::bit_width(cells.cells.size()) + 1);
         const auto cell = FindCell(cells, entry);
         require(cell.has_value(), Error::kCell);
         const auto read = capture ? capture->candidate.shape.initializer :
@@ -142,30 +135,26 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
             CaptureOrigin{function.Method(), location.pc, location.working_pc});
       }
       for (const auto& use : frame_captures) {
-        step(1 + std::bit_width(cells.cells.size()));
         const auto cell = FindCell(cells, IncomingCell{use.cell.depth, use.cell.slot});
         require(cell.has_value(), Error::kCell);
         Combine(requirements[cell->value], use.domain, use.source);
       }
       for(const auto& binding:member_bindings) {
-        step(std::bit_width(cells.cells.size())+1);const auto cell=FindCell(cells,binding.storage);
+        const auto cell=FindCell(cells,binding.storage);
         require(cell.has_value(),Error::kCell);Combine(requirements[cell->value],binding.domain,binding.source);
       }
       const auto original = base.Input().Captures();
       std::size_t forwarded = 0;
       for (const auto& cell : cells.cells) {
-        step(); forwarded += cell.count == 0 && std::holds_alternative<IncomingCell>(cell.storage);
+        forwarded += cell.count == 0 && std::holds_alternative<IncomingCell>(cell.storage);
       }
-      admit(original.size() + forwarded, sizeof(CaptureUse));
       CaptureStorage storage{std::move(cells), {}};
       storage.uses.reserve(original.size() + forwarded);
-      admit(storage.uses.capacity() - (original.size() + forwarded), sizeof(CaptureUse));
       const auto accesses=base.Input().CaptureAccesses();
       std::size_t occurrence=0;
       for (const auto& use : original) {
         // Preserve the original per-instruction ledger; only the family
         // obligation is strengthened by descendant/signature requirements.
-        step(std::bit_width(storage.cells.cells.size()) + 1);
         auto strengthened = use;
         const auto cell = FindCell(storage.cells, IncomingCell{use.cell.depth, use.cell.slot});
         require(cell.has_value(), Error::kCoverage);
@@ -180,7 +169,7 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
         storage.uses.push_back(strengthened);
       }
       for (std::size_t c = 0; c < storage.cells.cells.size(); ++c) {
-        step(); const auto& cell = storage.cells.cells[c];
+        const auto& cell = storage.cells.cells[c];
         if (const auto* incoming = std::get_if<IncomingCell>(&cell.storage); incoming && cell.count == 0)
           storage.uses.push_back({{incoming->depth, incoming->slot},
               requirements[c].value_or(analysis::CaptureDomain::kLanguage), requirements[c].source});
@@ -193,7 +182,6 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
     const auto& parent = family.members[edge.parent.value].function;
     const auto& graph = parent.Graph();
     const auto* parent_defaults=parent.Defaults()?&*parent.Defaults():nullptr;
-    step(parent_defaults?std::bit_width(parent_defaults->SignatureCreations().size())+1:1);
     const auto* signature_creation=parent_defaults?parent_defaults->CreationAt(edge.site):nullptr;
     require(!signature_creation||!edge.phase_operation,Error::kCreation);
     auto creation = signature_creation?std::optional{signature_creation->creation}:edge.phase_operation;
@@ -209,7 +197,6 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
       // all consumers of this incoming cell proved their guards.
       std::pmr::vector<Requirement> requirements(cells->cells.size(), &scratch);
       for (const auto& use : function.Capture().Input().Captures()) {
-        step(std::bit_width(cells->cells.size()) + 1);
         const auto cell = FindCell(*cells, IncomingCell{use.cell.depth, use.cell.slot});
         require(cell.has_value(), Error::kCoverage);
         // The forwarded requirement may use a descendant's real guard.
@@ -221,12 +208,11 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
         Combine(requirements[cell->value], domain, use.source);
       }
       for (std::size_t c = 0; c < cells->cells.size(); ++c) {
-        step(); const auto& cell = cells->cells[c];
+        const auto& cell = cells->cells[c];
         const auto* incoming = std::get_if<IncomingCell>(&cell.storage);
         if (!incoming) continue;
         const auto domain=requirements[c].value_or(analysis::CaptureDomain::kLanguage);
         if(signature_creation) {
-          step(std::numeric_limits<std::uint32_t>::digits);
           const auto* env=parent_defaults->CreationEnvironments();
           require(env&&creation->value<env->flow.before.size()&&env->flow.before[creation->value],Error::kCreation);
           const auto resolved=env->flow.environments.ResolveCapture(*env->flow.before[creation->value],incoming->depth,incoming->slot);
@@ -244,11 +230,10 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
 }
 }  // namespace
 std::variant<FamilyCellCost, CaptureCellFailure> PlanFamilyCells(
-    FileFamily& family, analysis::SemanticBudget allowance, std::span<const FamilyCellDemand> external) {
+    FileFamily& family, std::span<const FamilyCellDemand> external) {
   try {
-    TreeCheckBudget budget(allowance);
-    PlanFamilyStorage(family, budget, external);
-    return FamilyCellCost{budget.Bytes(), budget.Work(), budget.Bytes() - budget.ActiveBytes()};
+    PlanFamilyStorage(family, external);
+    return FamilyCellCost{};
   } catch (TreeStructureError error) {
     if (error == TreeStructureError::kResourceLimit) return Error::kResourceLimit;
     if (error == TreeStructureError::kWorkLimit) return Error::kWorkLimit;

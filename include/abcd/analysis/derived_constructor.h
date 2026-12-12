@@ -69,12 +69,6 @@ enum class DerivedConstructorError {
   kReturn,
   kResourceLimit
 };
-struct DerivedConstructorBudget {
-  static constexpr std::size_t kDefaultBytes = kProcessMemoryBytes;
-  static constexpr std::uint64_t kDefaultWork = std::numeric_limits<std::uint64_t>::max();
-  std::size_t bytes = kDefaultBytes;
-  std::uint64_t work = kDefaultWork;
-};
 using DerivedConstructorResult = std::variant<ForwardingDerivedConstructor,
                                               DerivedConstructorError>;
 // Pinned v7 constructor-template proof, O(instructions + frame registers).
@@ -84,8 +78,7 @@ using DerivedConstructorResult = std::variant<ForwardingDerivedConstructor,
 // the corresponding ABI parameter, even after pure local copies.
 // No side-effecting operation or write to an ABI input slot is admitted.
 [[nodiscard]] DerivedConstructorResult ProveForwardingDerivedConstructor(
-    const abc::MethodBody& body, const abc::FrameLayout& frame,
-    DerivedConstructorBudget budget = {});
+    const abc::MethodBody& body, const abc::FrameLayout& frame);
 
 enum class ReceiverState : std::uint8_t {
   kUnreachable = 0,
@@ -134,15 +127,13 @@ using RangeDerivedConstructorResult =
 // arbitrary handlers and unproved lexical receiver effects remain refused.
 [[nodiscard]] RangeDerivedConstructorResult ProveRangeDerivedConstructor(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
-    DerivedConstructorBudget budget = {},
     abc::ProfileId profile = abc::ProfileId::kDynamic1301,
     std::span<const CapturePreservation> preserved = {},
     const SemanticMethod* original = nullptr, const LocalSsa* locals = nullptr);
 // The original semantic method supplies the unchanged normal topology and
 // instructions. One binding proof covers all explicit range and spread sites.
 [[nodiscard]] RangeDerivedConstructorResult ProveExplicitConstructorProtocol(
-    const abc::MethodBody&, const abc::FrameLayout&, const SemanticMethod&,
-    DerivedConstructorBudget = {}, const LocalSsa* = nullptr);
+    const abc::MethodBody&, const abc::FrameLayout&, const SemanticMethod&, const LocalSsa* = nullptr);
 struct SpreadDerivedConstructor {
   abc::CodeOffset super_pc;
 };
@@ -154,7 +145,6 @@ using SpreadDerivedConstructorResult =
 // brand, newTarget and source parameter recovery retain their own obligations.
 [[nodiscard]] SpreadDerivedConstructorResult ProveSpreadDerivedConstructor(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
-    DerivedConstructorBudget budget = {},
     abc::ProfileId profile = abc::ProfileId::kDynamic1301,
     std::span<const CapturePreservation> preserved = {},
     const LocalSsa* locals = nullptr);

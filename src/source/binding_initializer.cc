@@ -75,51 +75,50 @@ struct StatementVisit {
 class Initializers {
  public:
   Initializers(const FunctionTree& tree, const LoopSyntax& loops, const NullishSyntax& nullish,
-      TreeCheckBudget& budget, const OriginalFlow* original, const GeneratorInvocationSyntax* invocation)
-      : tree_(tree), loops_(loops), nullish_(nullish), budget_(budget), original_(original), invocation_(invocation) {
+      const OriginalFlow* original, const GeneratorInvocationSyntax* invocation)
+      : tree_(tree), loops_(loops), nullish_(nullish), original_(original), invocation_(invocation) {
     if(original_)CheckOriginalFlow(tree_,*original_);
-    cells_=AnalyzeSourceCells(tree_,budget_);
-    budget.Array(plan_.statements, tree.statements.size()); budget.Array(plan_.omitted, tree.statements.size());
-    budget.Array(plan_.statement_values,tree.statements.size());
-    budget.Array(plan_.loop_declarations, tree.statements.size());
-    budget.Array(plan_.forwarded_values, tree.statements.size());
-    budget.Array(plan_.literals, tree.symbols.size());
-    budget.Array(plan_.read_literals, tree.expressions.size());
-    budget.Array(plan_.read_bindings,tree.symbols.size());
-    budget.Array(plan_.read_sources,tree.expressions.size());
-    budget.Array(plan_.aliases, tree.symbols.size());
-    budget.Array(plan_.storage, tree.symbols.size());
-    budget.Array(plan_.undefined_stores, tree.statements.size());
-    budget.Array(plan_.declaration_values, tree.statements.size());
-    budget.Array(plan_.declaration_completions, tree.statements.size());
-    budget.Array(plan_.replacements, tree.expressions.size());
-    budget.Array(plan_.transports, tree.expressions.size());
-    budget.Array(completions_, tree.expressions.size());
-    budget.Array(plan_.entry_counts, loops.initializer_roots.size() + 1);
-    budget.Array(plan_.child_counts, tree.children.size() + 1);
-    budget.Array(container_parents_, tree.statements.size());
-    budget.Array(container_order_, tree.statements.size());
-    budget.Array(constant_heads_, tree.symbols.size());budget.Array(constant_next_, tree.symbols.size());
-    budget.Array(constant_queue_, tree.symbols.size());
-    budget.Array(uses_, tree.symbols.size()); budget.Array(projected_, tree.statements.size());
-    budget.Array(original_declarations_,tree.symbols.size());
-    budget.Array(declaration_sites_,tree.symbols.size());
-    budget.Array(declaration_containers_,tree.statements.size());
-    budget.Array(containers_, tree.statements.size());
-    budget.Array(lexical_, tree.statements.size()); budget.Array(projectors_, tree.statements.size());
-    budget.Array(retained_bodies_, tree.statements.size());
-    budget.Array(projection_observations_, ProjectionCapacity());
-    budget.Array(expressions_, tree.expressions.size()); budget.Array(statements_, tree.statements.size());
-    budget.Array(statement_owners_,tree.statements.size());
-    budget.Array(source_scope_regions_,tree.scopes.size());
-    budget.Array(source_allocations_,tree.statements.size());
-    budget.Array(loop_entry_occurrences_,tree.statements.size());
-    budget.Array(canonical_scopes_,tree.statements.size());
-    budget.Array(expression_owners_,tree.expressions.size());budget.Array(expression_projections_,tree.expressions.size());
+    cells_=AnalyzeSourceCells(tree_);
+    plan_.statements.resize(tree.statements.size()); plan_.omitted.resize(tree.statements.size());
+    plan_.statement_values.resize(tree.statements.size());
+    plan_.loop_declarations.resize(tree.statements.size());
+    plan_.forwarded_values.resize(tree.statements.size());
+    plan_.literals.resize(tree.symbols.size());
+    plan_.read_literals.resize(tree.expressions.size());
+    plan_.read_bindings.resize(tree.symbols.size());
+    plan_.read_sources.resize(tree.expressions.size());
+    plan_.aliases.resize(tree.symbols.size());
+    plan_.storage.resize(tree.symbols.size());
+    plan_.undefined_stores.resize(tree.statements.size());
+    plan_.declaration_values.resize(tree.statements.size());
+    plan_.declaration_completions.resize(tree.statements.size());
+    plan_.replacements.resize(tree.expressions.size());
+    plan_.transports.resize(tree.expressions.size());
+    completions_.resize(tree.expressions.size());
+    plan_.entry_counts.resize(loops.initializer_roots.size() + 1);
+    plan_.child_counts.resize(tree.children.size() + 1);
+    container_parents_.resize(tree.statements.size());
+    container_order_.resize(tree.statements.size());
+    constant_heads_.resize(tree.symbols.size());constant_next_.resize(tree.symbols.size());
+    constant_queue_.resize(tree.symbols.size());
+    uses_.resize(tree.symbols.size()); projected_.resize(tree.statements.size());
+    original_declarations_.resize(tree.symbols.size());
+    declaration_sites_.resize(tree.symbols.size());
+    declaration_containers_.resize(tree.statements.size());
+    containers_.resize(tree.statements.size());
+    lexical_.resize(tree.statements.size()); projectors_.resize(tree.statements.size());
+    retained_bodies_.resize(tree.statements.size());
+    projection_observations_.resize(ProjectionCapacity());
+    expressions_.resize(tree.expressions.size()); statements_.resize(tree.statements.size());
+    statement_owners_.resize(tree.statements.size());
+    source_scope_regions_.resize(tree.scopes.size());
+    source_allocations_.resize(tree.statements.size());
+    loop_entry_occurrences_.resize(tree.statements.size());
+    canonical_scopes_.resize(tree.statements.size());
+    expression_owners_.resize(tree.expressions.size());expression_projections_.resize(tree.expressions.size());
     // A projected result now covers all arms. Moving just the taken arm's
     // original RHS to a copy or return would detach the call from its guard.
     for (std::size_t i = 0; i < nullish_.statement_assignments.size(); ++i) {
-      budget.Step();
       const auto assignment = nullish_.statement_assignments[i];
       if (!assignment || (!nullish_.statement_transfers[i] &&
           (nullish_.statement_tail_effects.empty() || !nullish_.statement_tail_effects[i]))) continue;
@@ -130,7 +129,7 @@ class Initializers {
     // storage would require the deferred catch-entry/bypass certificate; do
     // not let ordinary copy/slot cleanup silently invent that projection.
     const auto require_snapshot = [&](ExprId assignment) {
-      budget.Step(); const auto* definition = original_->definitions.Find(assignment);
+      const auto* definition = original_->definitions.Find(assignment);
       RequireTree(definition != nullptr, TreeStructureError::kOwnership);
       uses_[definition->binding.value].required_snapshot = true;
     };
@@ -139,7 +138,6 @@ class Initializers {
       // pending slot. Ordinary declaration, copy, and storage proofs work
       // on values; they cannot move or share either slot's lexical unit.
       for (const auto& slot : original_->carried_slots) {
-        budget.Step();
         RequireTree(original_->cells && slot.cell.value < original_->cells->bindings.size() &&
             slot.pending.value < uses_.size(), TreeStructureError::kOwnership);
         const auto binding = original_->cells->bindings[slot.cell.value].binding;
@@ -157,7 +155,6 @@ class Initializers {
           // Closing a native iterator can enter a real catch before the selected
           // cleanup runs. Its private selector and resets are one lexical unit.
           for (std::size_t i = 0; i < tree_.symbols.size(); ++i) {
-            budget.Step();
             if (tree_.symbols[i].temporary == TemporaryReason::kPendingCompletion)
               uses_[i].generation_storage = true;
           }
@@ -169,7 +166,6 @@ class Initializers {
       // Keep the base's saved receiver so forwarding cannot move effects into
       // an operand that has no independent source evaluation.
       for (const auto& node : tree_.expressions) {
-        budget.Step();
         const auto base = SuperPropertyBase(node.expression);
         if (!base || SuperReceiverForm(tree_, *base) != SuperReceiver::kLocal) continue;
         const auto& symbol = std::get<SymbolExpr>(tree_.expressions[base->value].expression);
@@ -187,26 +183,25 @@ class Initializers {
       // Unknown control prevents semantic simplification, but printer clients
       // still require occurrence-indexed summaries. Publish conservative facts
       // on this terminal path too; an absent array is not an unknown effect.
-      budget_.Array(plan_.evaluations,tree_.expressions.size());
-      budget_.Array(plan_.normal_stores,tree_.expressions.size());
+      plan_.evaluations.resize(tree_.expressions.size());
+      plan_.normal_stores.resize(tree_.expressions.size());
       return Finish();
     }
     IndexLiteralTexts();
     IndexPrimitiveValues();
     IndexValueEquations();
-    for(std::size_t i=0;i<uses_.size();++i){budget_.Step();uses_[i].escaped=cells_.access[i]!=CellVisibility::kClosed;}
+    for(std::size_t i=0;i<uses_.size();++i){uses_[i].escaped=cells_.access[i]!=CellVisibility::kClosed;}
     for (const auto& alias : tree_.modules) {
-      budget_.Step(); uses_[alias.symbol.value].module_alias = true;
+      uses_[alias.symbol.value].module_alias = true;
     }
     for (const auto& parameter : tree_.parameters) {
-      budget_.Step(); if (parameter.initializer) Scan(*parameter.initializer, {}, {});
+      if (parameter.initializer) Scan(*parameter.initializer, {}, {});
     }
     // Expression programs cannot host statement declarations. Loop entry may
     // instead use ForDeclaration after the common completion/scope proof.
     // A loop expression owns a nested nullish statement's destination scope;
     // retain that outer owner regardless of statement arena numbering.
     for (std::size_t i = 0; i < tree_.statements.size(); ++i) {
-      budget_.Step();
       if (loops_.initializer_owners[i]) { projected_[i] = 1; projectors_[i] = loops_.initializer_owners[i]; }
       if (!nullish_.statement_omitted_by.empty() && nullish_.statement_omitted_by[i]) {
         projected_[i] = 1; if (!projectors_[i]) projectors_[i] = nullish_.statement_omitted_by[i];
@@ -219,14 +214,14 @@ class Initializers {
           if (condition->body) retained_bodies_[condition->body->value] = StmtId{static_cast<std::uint32_t>(i)};
           const auto& block = std::get<BlockStmt>(tree_.statements[loop->body.value].statement);
           for (unsigned child = 0; child < condition->header_count; ++child) {
-            budget_.Step(); const auto root = tree_.children[block.first_child + child];
+            const auto root = tree_.children[block.first_child + child];
             projected_[root.value] = 1; projectors_[root.value] = StmtId{static_cast<std::uint32_t>(i)};
           }
         }
         if (const auto& transition = loops_.transitions[i]) {
           const auto& block = std::get<BlockStmt>(tree_.statements[transition->block.value].statement);
           for (auto child = transition->first; child < transition->end; ++child) {
-            budget_.Step(); const auto root = tree_.children[block.first_child + child];
+            const auto root = tree_.children[block.first_child + child];
             projected_[root.value] = 1; projectors_[root.value] = StmtId{static_cast<std::uint32_t>(i)};
           }
         }
@@ -234,13 +229,13 @@ class Initializers {
       if (const auto first = loops_.tail_starts[i]) {
         const auto& block = std::get<BlockStmt>(tree_.statements[i].statement);
         for (auto child = *first; child < block.child_count; ++child) {
-          budget_.Step(); projected_[tree_.children[block.first_child + child].value] = 1;
+          projected_[tree_.children[block.first_child + child].value] = 1;
         }
       }
     }
     std::size_t pending = 1; statements_[0] = {tree_.body};statements_[0].scope=tree_.body_scope;
     while (pending) {
-      budget_.Step(); auto& visit = statements_[pending - 1];
+      auto& visit = statements_[pending - 1];
       const auto& node = tree_.statements[visit.statement.value].statement;
       if (!visit.entered) {
         if(const auto* block=std::get_if<BlockStmt>(&node))visit.scope=block->scope;
@@ -289,75 +284,68 @@ class Initializers {
       statements_[pending-1].scope=scope;
       statements_[pending-1].entry=visit.entry;
     }
-    for(auto& owner:statement_owners_) {budget_.Step();if(owner)owner=lexical_[owner->value];}
+    for(auto& owner:statement_owners_) {if(owner)owner=lexical_[owner->value];}
     // Syntax recovery owns source region construction once. Publish current
     // occurrence ownership to the shared flow; consumers never infer lifetime
     // from a declaration's old arena position or perform another scope census.
-    budget_.Admit(1, sizeof(SourceScopeLayout) + 2 * sizeof(void*));
     auto source_layout = std::make_shared<SourceScopeLayout>();
-    budget_.Array(source_layout->regions, tree_.statements.size());
-    budget_.Array(source_layout->occurrences, tree_.statements.size());
+    source_layout->regions.resize(tree_.statements.size());
+    source_layout->occurrences.resize(tree_.statements.size());
     for(std::size_t i=0;i<tree_.statements.size();++i) {
-      budget_.Step();source_layout->regions[i]={{containers_[i].begin},{containers_[i].end}};
+      source_layout->regions[i]={{containers_[i].begin},{containers_[i].end}};
       if(statement_owners_[i])source_layout->occurrences[i]=SourcePosition{containers_[statement_owners_[i]->value].begin};
       if(loop_entry_occurrences_[i].root)if(const auto region=source_scope_regions_[canonical_scopes_[i].value])
         loop_entry_occurrences_[i].enclosing=SourcePosition{containers_[region->value].begin};
     }
-    for(std::size_t i=0;i<uses_.size();++i){budget_.Step();original_declarations_[i]=uses_[i].declaration;}
+    for(std::size_t i=0;i<uses_.size();++i){original_declarations_[i]=uses_[i].declaration;}
     for(std::size_t i=0;i<expression_owners_.size();++i) {
-      budget_.Step();if(expression_projections_[i]&&expression_owners_[i])expression_owners_[i]=lexical_[expression_owners_[i]->value];
+      if(expression_projections_[i]&&expression_owners_[i])expression_owners_[i]=lexical_[expression_owners_[i]->value];
     }
     // Native expression programs execute in their existing projection owner's
     // scope (for headers/updates or optional expressions), not the canonical
     // body block. Resolve after traversal: initializer owners can follow roots.
     // Outermost projection ownership propagates through all descendants.
     for (std::size_t i = 0; i < projection_count_; ++i) {
-      budget_.Step(); const auto& observation = projection_observations_[i];
+      const auto& observation = projection_observations_[i];
       ObserveContainer(uses_[observation.symbol.value], lexical_[observation.owner.value]);
     }
     // Shared spelling activation publishes nearest-shadow facts once. These
     // canonical names match final reference resolution; projected lifetimes
     // and initialization remain separate current-revision facts.
-    auto spelling=AnalyzeTreeSpellings(tree_,budget_);
+    auto spelling=AnalyzeTreeSpellings(tree_);
     unique_spellings_=std::move(spelling.unique);
     source_layout->spellings=std::move(spelling.bindings);
     source_layout->names=std::move(spelling.names);
     source_layout_=std::move(source_layout);
     const auto& shadowed=spelling.shadowed;
-    budget_.Array(source_shadows_,shadowed.size());std::size_t shadow_count=0;
+    source_shadows_.resize(shadowed.size());std::size_t shadow_count=0;
     for(std::size_t i=0;i<shadowed.size();++i) {
-      budget_.Step();if(shadowed[i])source_shadows_[shadow_count++]={*shadowed[i],source_scope_regions_[tree_.symbols[i].scope.value],SymbolId{static_cast<std::uint32_t>(i)}};
+      if(shadowed[i])source_shadows_[shadow_count++]={*shadowed[i],source_scope_regions_[tree_.symbols[i].scope.value],SymbolId{static_cast<std::uint32_t>(i)}};
     }
     source_shadows_.resize(shadow_count);
     // Source entry identity is adapted once after capture/signature census.
     // Mapped arguments and unmodeled signature observations cannot ground a
     // stable value. Retained body writes are checked by the common value solver.
     mapped_arguments_=cells_.mapped_arguments;
-    budget_.Array(stable_entries_,uses_.size());
-    for(std::size_t i=0;i<uses_.size();++i){budget_.Step();const auto kind=tree_.symbols[i].kind;
+    stable_entries_.resize(uses_.size());
+    for(std::size_t i=0;i<uses_.size();++i){const auto kind=tree_.symbols[i].kind;
       stable_entries_[i]=!uses_[i].escaped&&!uses_[i].outside_body&&
           ((kind==BindingKind::kParameter&&!mapped_arguments_)||kind==BindingKind::kFunctionSelf);}
     PrepareBindingScopes();
-    TreeCheckBudget fixed_inputs(budget_.Remaining());
-    checked_inputs_.emplace(RecoveryFlowInputs::Verify(tree_, original_, fixed_inputs));
+    checked_inputs_.emplace(RecoveryFlowInputs::Verify(tree_, original_));
     canonical_order_ = CanonicalRecoveryOrder::Verify(tree_,
-        std::span<const ExprId>(completions_).first(completion_count_), fixed_inputs);
-    budget_.Admit(fixed_inputs.Bytes(), 1);
-    budget_.Step(fixed_inputs.Work());
-    const auto fixed_bytes = checked_inputs_->LexicalIndexBytes() +
-        (canonical_order_ ? canonical_order_->RetainedBytes() : 0);
-    budget_.Release(fixed_inputs.Bytes()-fixed_bytes);
+        std::span<const ExprId>(completions_).first(completion_count_));
     if(original_&&!original_->object_rests.empty()) {
-      VerifyObjectRestSurface(tree_,*original_,budget_);
+      VerifyObjectRestSurface(tree_,*original_);
       auto retained=BuildProjectedFlow(plan_,declaration_sites_);
       PublishScopeUses(retained.flow);
       plan_.repeated_pattern_saves=std::move(retained.flow.repeated_pattern_saves);
       plan_.normal_stores=std::move(retained.expressions.normal_stores);
       plan_.evaluations=std::move(retained.expressions.evaluations);
-      for(std::size_t i=0;i<loops_.initializer_roots.size();++i){budget_.Step();plan_.entry_counts[i+1]=plan_.entry_counts[i]+!plan_.omitted[loops_.initializer_roots[i].statement.value];}
+      for(std::size_t i=0;i<loops_.initializer_roots.size();++i){plan_.entry_counts[i+1]=plan_.entry_counts[i]+!plan_.omitted[loops_.initializer_roots[i].statement.value];}
       return Finish();
     }
-    progress_.emplace(tree_.expressions.size(),tree_.statements.size(),tree_.symbols.size(),budget_);
+    progress_.emplace(tree_.expressions.size(),tree_.statements.size(),tree_.symbols.size());
     do {
       RunStage();
       Reach(RecoveryBarrier::kStorage);
@@ -370,7 +358,7 @@ class Initializers {
     RunPass(Pass::kLoopDeclarations);
     RunPass(Pass::kDeclarationKinds);
     for (std::size_t i = 0; i < loops_.initializer_roots.size(); ++i) {
-      budget_.Step(); plan_.entry_counts[i + 1] = plan_.entry_counts[i] +
+      plan_.entry_counts[i + 1] = plan_.entry_counts[i] +
           !plan_.omitted[loops_.initializer_roots[i].statement.value];
     }
     PublishScopeUses(CurrentFlow());
@@ -382,7 +370,6 @@ class Initializers {
     plan_.frame_returns_verified = flow.frame_returns_verified;
     if (plan_.frame_returns_verified && tree_.close_frame_selection) {
       for (const auto& read : tree_.close_frame_selection->reads) {
-        budget_.Step();
         if (!std::holds_alternative<CloseFrameIntrinsic>(read.value)) continue;
         // A proof derived from the representative lexical value cannot
         // justify a rewrite that also runs on the intrinsic-valued path.
@@ -396,13 +383,12 @@ class Initializers {
     if (tree_.close_frame_selection && tree_.close_frame_selection->live) {
       const auto& selected = *tree_.close_frame_selection->live;
       const bool retained = std::ranges::all_of(selected.reads, [&](const auto& read) {
-        budget_.Step();
         const auto* alternate = std::get_if<LiveFrameCell>(&read.alternate);
         return !plan_.replacements[read.expression.value] && (!alternate ||
             (plan_.Storage(alternate->symbol) == alternate->symbol && !plan_.literals[alternate->symbol.value]));
       });
       if (retained) {
-        auto placement = PlaceFrameMarkers(tree_, flow, selected, nullish_, budget_);
+        auto placement = PlaceFrameMarkers(tree_, flow, selected, nullish_);
         if (placement) {
           plan_.frame_markers = std::move(placement->statements);
           plan_.frame_resets_before = std::move(placement->reset_before);
@@ -432,7 +418,6 @@ class Initializers {
     std::optional<FlowCopies> copies;
     std::optional<FlowStatements> statements;
     std::optional<FlowCycles> cycles;
-    std::size_t admitted_bytes=0;
     std::optional<std::vector<FlowValueEquation>> binding_equations;
     std::optional<bool> private_reads;
   };
@@ -451,36 +436,27 @@ class Initializers {
   void RetainFacts(RecoveryFactSet required) const {
     RequireAnalysis();if(!facts_)return;
     schedule_.RequireCurrent(facts_->revision);
-    const auto retain=[&](RecoveryFact kind,auto& product,std::optional<std::size_t> retained={}) {
+    const auto retain=[&](RecoveryFact kind,auto& product) {
       if(required.Contains(kind)||!product)return;
-      const auto bytes=retained.value_or(product->allocated_bytes);
-      RequireTree(bytes<=facts_->admitted_bytes,TreeStructureError::kOwnership);
-      product.reset();facts_->admitted_bytes-=bytes;budget_.Release(bytes);
+      product.reset();
     };
     // Callers have ended their borrows of the optional products at this
     // boundary. The immutable projection and its revision remain owned.
     // Allowed queries still follow RequiredFacts.
-    retain(RecoveryFact::kLiveness,facts_->liveness,
-        facts_->liveness ? facts_->liveness->RetainedBytes() : 0);
-    retain(RecoveryFact::kDemand,facts_->demand,
-        facts_->demand ? facts_->demand->RetainedBytes() : 0);
+    retain(RecoveryFact::kLiveness,facts_->liveness);
+    retain(RecoveryFact::kDemand,facts_->demand);
     retain(RecoveryFact::kConstants,facts_->constants);
     retain(RecoveryFact::kCopies,facts_->copies);
     retain(RecoveryFact::kStatements,facts_->statements);
     retain(RecoveryFact::kCycles,facts_->cycles);
     if(facts_->binding_equations && !required.Contains(RecoveryFact::kConstants) &&
         !required.Contains(RecoveryFact::kCopies)) {
-      const auto bytes=facts_->binding_equations->capacity()*sizeof(FlowValueEquation);
-      RequireTree(bytes<=facts_->admitted_bytes,TreeStructureError::kOwnership);
       facts_->binding_equations.reset();
-      facts_->admitted_bytes-=bytes;
-      budget_.Release(bytes);
     }
   }
   void RunStage() {
     worklist_.emplace(schedule_.CurrentStage());
     for(;;) {
-      budget_.Step();
       if(const auto pass=worklist_->Next())RunPass(*pass);
       else if(const auto prerequisite=schedule_.Prerequisite(RecoveryBarrier::kDemand))RunPassOnce(*prerequisite);
       else break;
@@ -492,21 +468,13 @@ class Initializers {
     return RunPassOnce(pass);
   }
   void Reach(RecoveryBarrier barrier) {
-    budget_.Step();
     while(const auto prerequisite=schedule_.Prerequisite(barrier))RunPassOnce(*prerequisite);
     schedule_.Arrive(barrier);
-  }
-  std::size_t PassStorage() const {
-    return BindingStorage(plan_)+changes_.AllocatedBytes()+
-        (facts_?facts_->admitted_bytes:0)+
-        (original_preferences_?original_preferences_->allocated_bytes:0)+
-        (committed_projection_?committed_projection_->retained_bytes:0)+
-        (retirement_?retirement_->capacity()*sizeof(BindingElision):0);
   }
   bool RunPassOnce(Pass pass) {
     ++cost_.attempts;
     const bool grammar=schedule_.CurrentStage()==RecoveryStage::kGrammar;
-    budget_.Step();changes_.Clear();schedule_.Start(pass);const auto before=schedule_.Revision();
+    changes_.Clear();schedule_.Start(pass);const auto before=schedule_.Revision();
     RequireTree(!retirement_ || pass == Pass::kBindings, TreeStructureError::kOwnership);
     if (schedule_.AlreadyStable()) {
       RequireTree(!retirement_, TreeStructureError::kOwnership);
@@ -520,13 +488,6 @@ class Initializers {
     retained.Add(RecoveryFact::kDemand);
     retained.Add(RecoveryFact::kLiveness);
     RetainFacts(retained);
-    // Only these owners can change capacity during a pass. Census vectors are
-    // fixed before scheduling. Charge temporary proposals at peak while live,
-    // then release them after the pass returns; revision caches and journal
-    // capacity survive. Cumulative work never receives credit on destruction.
-    const auto owned_before=PassStorage();
-    RequireTree(owned_before<=budget_.ActiveBytes(),TreeStructureError::kOwnership);
-    const auto fixed_bytes=budget_.ActiveBytes()-owned_before;
     switch(pass) {
       case Pass::kDeclarations:Declarations(DeclarationPlacement::kStatement);break;
       case Pass::kLoopInitializers:Declarations(DeclarationPlacement::kLoop);break;
@@ -547,7 +508,7 @@ class Initializers {
     if(changes_.Domains().Intersects({RecoveryDomain::kStorage})) {
       std::size_t bytes=0;
       {
-        const auto normalized=NormalizeBindingProjection(tree_.symbols.size(),plan_.aliases,plan_.storage,budget_);
+        const auto normalized=NormalizeBindingProjection(tree_.symbols.size(),plan_.aliases,plan_.storage);
         if(normalized) {
           bytes=(normalized->aliases.capacity()+normalized->storage.capacity())*sizeof(std::optional<SymbolId>);
           EditTable<RecoveryField::kAliases>(normalized->aliases);
@@ -556,20 +517,15 @@ class Initializers {
       }
       // Journal capacity may grow while canonical targets are published.
       // Only the normalization's owned arrays are temporary (released below).
-      budget_.Release(bytes);
     }
     RequireTree(WritableDomains(pass).Contains(changes_.Domains()),TreeStructureError::kOwnership);
     RequireTree((schedule_.Revision().value!=before.value)==!changes_.Empty(),TreeStructureError::kOwnership);
-    progress_->Accept(changes_.Entries(),grammar,budget_);
-    const auto owned_after=PassStorage();
-    RequireTree(fixed_bytes<=budget_.ActiveBytes()&&owned_after<=budget_.ActiveBytes()-fixed_bytes,TreeStructureError::kOwnership);
-    budget_.Release(budget_.ActiveBytes()-fixed_bytes-owned_after);
+    progress_->Accept(changes_.Entries(),grammar);
     const bool changed=schedule_.Finish();
     cost_.commits+=changed;
     if(committed_projection_) {
       RequireTree(changed&&!facts_,TreeStructureError::kOwnership);
       facts_.emplace(ProjectionFacts{schedule_.Revision(),{},{},{},{},{},{},{}});
-      facts_->admitted_bytes=committed_projection_->retained_bytes;
       facts_->projection=std::move(committed_projection_);committed_projection_.reset();
     }
     if(worklist_)worklist_->Changed(changes_.Domains());
@@ -577,7 +533,7 @@ class Initializers {
   }
   template<RecoveryField field,class Value>
   void Edit(typename RecoveryFieldTraits<field>::Site site,Value value) {
-    changes_.Write<field>(plan_,site,std::move(value),budget_,[&]{BeginCommit();});
+    changes_.Write<field>(plan_,site,std::move(value),[&]{BeginCommit();});
   }
   template<RecoveryField field,class Values>
   void EditTable(const Values& values) {
@@ -598,9 +554,7 @@ class Initializers {
       if(facts_)facts_->revision=schedule_.Revision();
       return;
     }
-    const auto bytes=facts_?facts_->admitted_bytes:0;
     facts_.reset();
-    budget_.Release(bytes);
   }
   void RequireAnalysis() const {schedule_.RequireAnalysis();}
   struct DeclarationCandidate {
@@ -610,20 +564,19 @@ class Initializers {
   };
   std::vector<std::optional<DeclarationCandidate>> DeclarationCandidates() const {
     std::vector<std::optional<DeclarationCandidate>> candidates;
-    budget_.Array(candidates,uses_.size());
+    candidates.resize(uses_.size());
     bool candidate=false;
     for(const auto& use:uses_) {
-      budget_.Step();candidate |= use.declaration && !use.escaped && !use.generation_storage;
+      candidate |= use.declaration && !use.escaped && !use.generation_storage;
     }
     if(!candidate)return candidates;
     const auto& flow=CurrentFlow();
     const auto& expressions=AnalyzeExpressions();
-    std::size_t order_bytes=0;
     {
       std::optional<FlowDominance> order;
       std::optional<SymbolId> single;
       for(const auto& definition:flow.definitions) {
-        budget_.Step();const auto& use=uses_[definition.binding.value];
+        const auto& use=uses_[definition.binding.value];
         if(!use.declaration || use.escaped || use.generation_storage || !definition.write ||
             flow.bindings[definition.binding.value].initialization==FlowDefinitionKind::kInitializer ||
             !expressions.normal_stores[definition.write->value])continue;
@@ -644,12 +597,9 @@ class Initializers {
           continue;
         }
         if (!order) {
-          auto analyzed=AnalyzeFlowDominance(flow,budget_.Remaining());
+          auto analyzed=AnalyzeFlowDominance(flow);
           if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
           order.emplace(std::get<FlowDominance>(std::move(analyzed)));
-          budget_.Admit(order->allocated_bytes,1);
-          budget_.Step(order->work);
-          order_bytes=order->allocated_bytes;
         }
         const auto position=order->tree.nodes[definition.point.value].begin;
         const auto previous=selected?order->tree.nodes[selected->completion.value].begin:0;
@@ -665,19 +615,18 @@ class Initializers {
       if (!order) {
         if (single) {
           auto& selected = candidates[single->value];
-          if (HasReferenceBypassing(flow, *single, selected->completion, budget_)) selected.reset();
+          if (HasReferenceBypassing(flow, *single, selected->completion)) selected.reset();
         }
         return candidates;
       }
       for(const auto& reference:flow.references) {
-        budget_.Step();auto& selected=candidates[reference.binding.value];
+        auto& selected=candidates[reference.binding.value];
         if(selected && order->tree.nodes[reference.point.value].begin &&
             !order->Dominates(selected->completion,reference.point))selected.reset();
       }
     }
     // Candidates retain stable occurrence IDs. Release the placement proof
     // before constructing the independent proposal.
-    budget_.Release(order_bytes);
     return candidates;
   }
   void Declarations(DeclarationPlacement placement) {
@@ -688,7 +637,7 @@ class Initializers {
     std::vector<DeclarationEdit> proposed;
     std::size_t count=0;
     for (std::size_t i = 0; i < uses_.size(); ++i) {
-      budget_.Step(); const auto& use = uses_[i];
+      const auto& use = uses_[i];
       if(!use.declaration || use.generation_storage)continue;
       std::optional<DeclarationSite> site;std::optional<ExprId> assignment;
       if(use.escaped) {
@@ -719,7 +668,7 @@ class Initializers {
         if (!extents) extents.emplace(RetainedExtents());
         if (!Confined((*extents)[i],site->container)) continue;
       }
-      if (proposed.empty()) budget_.Array(proposed,uses_.size());
+      if (proposed.empty()) proposed.resize(uses_.size());
       // Final declaration spelling consumes later writes.
       proposed[count++] = {*site,
           {SymbolId{static_cast<std::uint32_t>(i)}, *assignment, DeclarationKind::kLet},*binding.declaration};
@@ -729,22 +678,20 @@ class Initializers {
     // cannot leave a live prefix assignment without its cell.
     std::vector<std::uint8_t> prefix;
     if(count && placement==DeclarationPlacement::kLoop) {
-      const auto before=budget_.ActiveBytes();
       [&] {
         std::vector<std::optional<BindingInitializer>> trial;
-        budget_.Array(trial,plan_.statements.size());
+        trial.resize(plan_.statements.size());
         std::copy(plan_.statements.begin(),plan_.statements.end(),trial.begin());
-        for(std::size_t i=0;i<count;++i){budget_.Step();trial[proposed[i].previous.value].reset();trial[proposed[i].site.statement.value]=proposed[i].initializer;}
+        for(std::size_t i=0;i<count;++i){trial[proposed[i].previous.value].reset();trial[proposed[i].site.statement.value]=proposed[i].initializer;}
         auto candidate=BindingPlanView{plan_};candidate.statements=trial;
         const auto entries=LoopDeclarationsFor(candidate);
-        budget_.Array(prefix,plan_.statements.size());
-        for(const auto& entry:entries.entries){budget_.Step();if(!entry.loop)prefix[entry.statement.value]=1;}
+        prefix.resize(plan_.statements.size());
+        for(const auto& entry:entries.entries){if(!entry.loop)prefix[entry.statement.value]=1;}
       }();
-      budget_.Release(budget_.ActiveBytes()-before-prefix.capacity()*sizeof(std::uint8_t));
     }
     std::size_t accepted=0;
     for(std::size_t i=0;i<count;++i) {
-      budget_.Step();if(prefix.empty() || !prefix[proposed[i].site.statement.value])proposed[accepted++]=proposed[i];
+      if(prefix.empty() || !prefix[proposed[i].site.statement.value])proposed[accepted++]=proposed[i];
     }
     if(!accepted)return;
     // All placements are one source proposal. Rebuild grammar, allocations,
@@ -755,9 +702,8 @@ class Initializers {
     auto projection=CheckDeclarationProposal(edits);
     if(!projection)return;
     for(const auto& edit:edits) {
-      budget_.Step();
       changes_.WriteIndexed<RecoveryField::kDeclarationSites>(declaration_sites_,edit.initializer.symbol,
-          edit.site,budget_,[&]{BeginCommit();});
+          edit.site,[&]{BeginCommit();});
       // Retire the current lexical completion, which may itself have moved in
       // an earlier round. The original placeholder no longer owns this unit.
       Edit<RecoveryField::kDeclarations>(edit.previous,std::nullopt);
@@ -772,7 +718,6 @@ class Initializers {
   std::optional<RecoveryProjection> CheckDeclarationProposal(std::span<const DeclarationEdit> edits) const {
     const auto& current=CurrentFlow();
     RetainFacts({});
-    const auto before=budget_.ActiveBytes();
     std::optional<RecoveryProjection> accepted;
     [&] {
       std::vector<std::optional<BindingInitializer>> statements;
@@ -780,16 +725,16 @@ class Initializers {
       std::vector<std::uint8_t> omitted,moved;
       std::vector<std::optional<DeclarationValue>> values;
       std::vector<std::optional<DeclarationCompletion>> completions;
-      budget_.Array(statements,plan_.statements.size());budget_.Array(sites,declaration_sites_.size());
-      budget_.Array(omitted,plan_.omitted.size());budget_.Array(values,plan_.declaration_values.size());
-      budget_.Array(completions,plan_.declaration_completions.size());budget_.Array(moved,uses_.size());
+      statements.resize(plan_.statements.size());sites.resize(declaration_sites_.size());
+      omitted.resize(plan_.omitted.size());values.resize(plan_.declaration_values.size());
+      completions.resize(plan_.declaration_completions.size());moved.resize(uses_.size());
       std::copy(plan_.statements.begin(),plan_.statements.end(),statements.begin());
       std::copy(declaration_sites_.begin(),declaration_sites_.end(),sites.begin());
       std::copy(plan_.omitted.begin(),plan_.omitted.end(),omitted.begin());
       std::copy(plan_.declaration_values.begin(),plan_.declaration_values.end(),values.begin());
       std::copy(plan_.declaration_completions.begin(),plan_.declaration_completions.end(),completions.begin());
       for(const auto& edit:edits) {
-        budget_.Step();const auto binding=edit.initializer.symbol;
+        const auto binding=edit.initializer.symbol;
         statements[edit.previous.value].reset();
         statements[edit.site.statement.value]=edit.initializer;sites[binding.value]=edit.site;
         RetireDeclaration(edit.previous,omitted,values,completions);
@@ -806,7 +751,6 @@ class Initializers {
       if (!prepared) return;
       auto& trial = *prepared;
       for(const auto& edit:edits) {
-        budget_.Step();
         const auto& binding=trial.flow.bindings[plan_.Storage(edit.initializer.symbol).value];
         if(binding.declaration!=edit.site.statement)return;
       }
@@ -814,19 +758,17 @@ class Initializers {
       // effect and completion dependencies. Never reconstruct a second proof
       // here; statement and expression reads share the event certificate.
       for(const auto& reference:trial.flow.references) {
-        budget_.Step();
         if(moved[reference.binding.value] && reference.kind==FlowReferenceKind::kRead &&
             trial.flow.events[reference.point.value].read_completion!=FlowReadCompletion::kInitialized)return;
       }
       std::vector<SourceNameQuery> queries;
       RequireTree(trial.flow.references.size()<=std::numeric_limits<std::size_t>::max()-trial.flow.names.size(),TreeStructureError::kResourceLimit);
-      budget_.Array(queries,trial.flow.references.size()+trial.flow.names.size());std::size_t at=0;
-      for(const auto& reference:trial.flow.references){budget_.Step();queries[at++]={reference.binding,reference.owner};}
-      for(const auto& name:trial.flow.names){budget_.Step();queries[at++]={name.name,name.owner};}
+      queries.resize(trial.flow.references.size()+trial.flow.names.size());std::size_t at=0;
+      for(const auto& reference:trial.flow.references){queries[at++]={reference.binding,reference.owner};}
+      for(const auto& name:trial.flow.names){queries[at++]={name.name,name.owner};}
       const auto original_names=ResolveNames(current,queries);
       const auto trial_names=ResolveNames(trial.flow,queries);
       for(std::size_t i=0;i<queries.size();++i) {
-        budget_.Step();
         const auto* binding=std::get_if<SymbolId>(&queries[i].name);
         if((binding&&moved[binding->value]) || original_names[i]==SourceNameResolution::kResolved)
           if(trial_names[i]!=SourceNameResolution::kResolved)return;
@@ -835,7 +777,7 @@ class Initializers {
     }();
     // All borrowed views and trial scratch are destroyed. An accepted joint
     // product remains owned until exact commit; a rejected one retains nothing.
-    budget_.Release(budget_.ActiveBytes()-before-(accepted?accepted->retained_bytes:0));return accepted;
+    return accepted;
   }
   void DeclarationKinds() {
     const auto eligible=[&](std::size_t statement) {
@@ -848,21 +790,21 @@ class Initializers {
       return uses_[root.value].private_storage && !uses_[root.value].escaped;
     };
     bool candidate=false;
-    for(std::size_t i=0;i<plan_.statements.size();++i){budget_.Step();candidate |= eligible(i);}
+    for(std::size_t i=0;i<plan_.statements.size();++i){candidate |= eligible(i);}
     if(!candidate)return;
     const auto& flow=CurrentFlow();const auto& expressions=AnalyzeExpressions();
     std::vector<std::size_t> writes;std::vector<std::optional<ExprId>> initializers;
-    budget_.Array(writes,uses_.size());budget_.Array(initializers,uses_.size());
+    writes.resize(uses_.size());initializers.resize(uses_.size());
     for(const auto& reference:flow.references) {
-      budget_.Step();if(reference.kind==FlowReferenceKind::kWrite)++writes[reference.binding.value];
+      if(reference.kind==FlowReferenceKind::kWrite)++writes[reference.binding.value];
     }
     for(const auto& definition:flow.definitions) {
-      budget_.Step();if(definition.kind==FlowDefinitionKind::kInitializer)
+      if(definition.kind==FlowDefinitionKind::kInitializer)
         initializers[definition.binding.value]=definition.write;
     }
-    std::vector<StmtId> proposed;budget_.Array(proposed,plan_.statements.size());std::size_t count=0;
+    std::vector<StmtId> proposed;proposed.resize(plan_.statements.size());std::size_t count=0;
     for(std::size_t i=0;i<plan_.statements.size();++i) {
-      budget_.Step();if(!eligible(i))continue;
+      if(!eligible(i))continue;
       const auto& declaration=*plan_.statements[i];const auto root=plan_.Storage(declaration.symbol);
       if(writes[root.value]==1 && initializers[root.value]==expressions.roots[declaration.assignment.value])
         proposed[count++]={static_cast<std::uint32_t>(i)};
@@ -870,16 +812,15 @@ class Initializers {
     // This changes only declaration spelling after the storage/lifetime plan
     // is final. No initializer, write, scope or evaluation is removed here.
     for(std::size_t i=0;i<count;++i) {
-      budget_.Step();SetDeclarationKind(proposed[i],abcd::source::DeclarationKind::kConst);
+      SetDeclarationKind(proposed[i],abcd::source::DeclarationKind::kConst);
     }
   }
   LoopDeclarations LoopDeclarationsFor(BindingPlanView candidate) const {
     RequireAnalysis();
     schedule_.RequireFact(RecoveryFact::kLoopEntries);
-    const auto planned=PlanLoopDeclarations(loops_,candidate,original_declarations_,budget_.Remaining());
+    const auto planned=PlanLoopDeclarations(loops_,candidate,original_declarations_);
     if(const auto* error=std::get_if<TreeStructureError>(&planned))throw *error;
     auto delta=std::get<LoopDeclarations>(std::move(planned));
-    budget_.Admit(delta.allocated_bytes,1);budget_.Step(delta.work);
     return delta;
   }
   void ProjectLoopDeclarations() {
@@ -892,9 +833,9 @@ class Initializers {
     RequireTree(delta.demoted.empty(),TreeStructureError::kOwnership);
     if(delta.starts.empty() && delta.declarators.empty())return;
 
-    for(const auto& start:delta.starts){budget_.Step();Edit<RecoveryField::kLoopDeclarations>(start.loop,start.first);}
+    for(const auto& start:delta.starts){Edit<RecoveryField::kLoopDeclarations>(start.loop,start.first);}
     for(const auto& declarator:delta.declarators) {
-      budget_.Step();SetDeclarationKind(declarator.initializer,abcd::source::DeclarationKind::kLet);
+      SetDeclarationKind(declarator.initializer,abcd::source::DeclarationKind::kLet);
       DiscardDeclaration(declarator.declaration);
     }
   }
@@ -908,7 +849,7 @@ class Initializers {
     // consumes this decision and only projects the removed origin ranges.
     std::size_t capacity=0;
     for(std::size_t i=0;i<tree_.expressions.size();++i) {
-      budget_.Step();if(!plan_.replacements[i] &&
+      if(!plan_.replacements[i] &&
           (std::holds_alternative<SequenceExpr>(tree_.expressions[i].expression)||
            std::holds_alternative<FlowLogicalValue>(value_equations_[i])))++capacity;
     }
@@ -916,7 +857,7 @@ class Initializers {
     const auto& facts=AnalyzeExpressions();
     const auto& flow=CurrentFlow();
     struct OperandElision { ExprId expression,value; };
-    std::vector<OperandElision> proposed;budget_.Array(proposed,capacity);std::size_t count=0;
+    std::vector<OperandElision> proposed;proposed.resize(capacity);std::size_t count=0;
     const RecoveryExpressionInput input{plan_, value_equations_,
         std::span<const ExprId>(completions_).first(completion_count_), original_, {},
         canonical_order_ ? &*canonical_order_ : nullptr};
@@ -929,13 +870,12 @@ class Initializers {
           // A constant branch result can make one arm unreachable. Its
           // original stage/evaluation correspondence is still needed by the
           // next projection unless an independent proof retires that port.
-          if (retained.empty()) retained = IndexRetainedRecoverySubtrees(tree_, input, flow, budget_);
+          if (retained.empty()) retained = IndexRetainedRecoverySubtrees(tree_, input, flow);
           if (retained[discarded.value]) return;
         }
         proposed[count++] = {site, kept};
       };
       for (std::size_t i = 0; i < tree_.expressions.size(); ++i) {
-        budget_.Step();
         if (plan_.replacements[i]) continue;
         const ExprId id{static_cast<std::uint32_t>(i)};
         const auto equation = ProjectedRecoveryEquation(input, id);
@@ -954,30 +894,29 @@ class Initializers {
             flow.value_uses[i] == FlowValueUse::kDiscarded)
           propose(id, sequence->left, sequence->right);
       }
-      budget_.Release(retained.capacity() * sizeof(retained[0]));
     }
     for(std::size_t i=0;i<count;++i) {
-      budget_.Step();const auto& edit=proposed[i];
+      const auto& edit=proposed[i];
       Edit<RecoveryField::kReplacements>(edit.expression,edit.value);
     }
   }
   void ProjectStatementValues() {
     const auto& facts=CurrentStatements();const auto& flow=CurrentFlow();
     struct Proposal {StmtId statement;ExprId value;};
-    std::vector<Proposal> proposed;budget_.Array(proposed,flow.statement_order.size());std::size_t count=0;
+    std::vector<Proposal> proposed;proposed.resize(flow.statement_order.size());std::size_t count=0;
     for(const auto id:flow.statement_order) {
-      budget_.Step();const auto& statement=*flow.statement_semantics[id.value];
+      const auto& statement=*flow.statement_semantics[id.value];
       if(statement.entry_value&&!plan_.statement_values[id.value]&&facts.residuals[id.value].Inert())
         proposed[count++]={id,*statement.entry_value};
     }
-    for(std::size_t i=0;i<count;++i){budget_.Step();const auto& edit=proposed[i];Edit<RecoveryField::kStatementValues>(edit.statement,edit.value);}
+    for(std::size_t i=0;i<count;++i){const auto& edit=proposed[i];Edit<RecoveryField::kStatementValues>(edit.statement,edit.value);}
   }
   void OmitInertStatements() {
     const auto omitted = PlanInertStatements(CurrentStatements());
     // The pass publishes a complete proposal before changing the projection.
     // No subsequent statement observes a partly applied omission batch.
     for (const auto statement : omitted) {
-      budget_.Step(); Edit<RecoveryField::kOmissions>(statement,1);
+      Edit<RecoveryField::kOmissions>(statement,1);
     }
   }
   std::size_t ProjectionCapacity() {
@@ -994,34 +933,30 @@ class Initializers {
       std::span<StmtId> source_owners, std::vector<SourceRetentionDemand>& dependencies) {
     if (candidates.empty()) return 0;
     std::vector<std::size_t> order;
-    budget_.Array(order, tree_.statements.size());
+    order.resize(tree_.statements.size());
     for (std::size_t i = 0; i < flow.statement_order.size(); ++i) {
-      budget_.Step();
       order[flow.statement_order[i].value] = i;
     }
     std::ranges::sort(candidates, [&](const auto& a, const auto& b) {
-      budget_.Step();
       return std::pair{a.field, order[a.operand.initializer.value]} <
           std::pair{b.field, order[b.operand.initializer.value]};
     });
     std::vector<FlowSnapshotOperand> sequence;
     std::vector<std::uint8_t> visits;
-    budget_.Array(sequence, candidates.size());
-    budget_.Array(visits, flow.events.size());
+    sequence.resize(candidates.size());
+    visits.resize(flow.events.size());
     RequireTree(candidates.size() <= std::numeric_limits<std::size_t>::max() / 2,
                 TreeStructureError::kResourceLimit);
-    budget_.Array(dependencies, candidates.size() * 2);
+    dependencies.resize(candidates.size() * 2);
     std::size_t count = 0, dependency_count = 0;
     for (std::size_t begin = 0; begin < candidates.size();) {
       auto end = begin;
       do {
-        budget_.Step();
         sequence[end - begin] = candidates[end].operand;
         ++end;
       } while (end < candidates.size() && candidates[end].field == candidates[begin].field);
-      if (ProveSnapshotOperandOrder(flow, std::span(sequence).first(end - begin), visits, budget_)) {
+      if (ProveSnapshotOperandOrder(flow, std::span(sequence).first(end - begin), visits)) {
         for (auto i = begin; i < end; ++i) {
-          budget_.Step();
           const auto& candidate = candidates[i];
           if (i != begin) {
             const auto before = candidates[i - 1].move.binding;
@@ -1045,17 +980,16 @@ class Initializers {
           !use.escaped && !plan_.aliases[i] && !plan_.literals[i];
     };
     bool candidate=false;
-    for(std::size_t i=0;i<uses_.size();++i){budget_.Step();candidate |= eligible(i);}
+    for(std::size_t i=0;i<uses_.size();++i){candidate |= eligible(i);}
     if(!candidate)return;
     const auto& flow=CurrentFlow();
-    const auto covered=AnalyzeFlowReadCoverage(flow,CurrentLiveness(),budget_.Remaining());
+    const auto covered=AnalyzeFlowReadCoverage(flow,CurrentLiveness());
     if(const auto* error=std::get_if<TreeStructureError>(&covered))throw *error;
     const auto& coverage=std::get<FlowReadCoverage>(covered);
-    budget_.Admit(coverage.allocated_bytes,1);budget_.Step(coverage.work);
     std::vector<const FlowDefinition*> definitions;
-    budget_.Array(definitions,uses_.size());
+    definitions.resize(uses_.size());
     for(std::size_t i=0;i<flow.definitions.size();++i) {
-      budget_.Step();const auto& definition=flow.definitions[i];
+      const auto& definition=flow.definitions[i];
       if(coverage.definitions[i] && definition.value && (definition.write || definition.declaration) &&
           (definition.kind==FlowDefinitionKind::kAssignment||definition.kind==FlowDefinitionKind::kInitializer))
         definitions[definition.binding.value]=&definition;
@@ -1064,10 +998,10 @@ class Initializers {
     std::vector<std::size_t> counts, write_counts;
     std::vector<std::uint8_t> bound;
     std::vector<std::optional<StmtId>> scope_containers, environments;
-    budget_.Array(reads, uses_.size()); budget_.Array(counts, uses_.size());
-    budget_.Array(stores,uses_.size());budget_.Array(write_counts,uses_.size());
+    reads.resize(uses_.size()); counts.resize(uses_.size());
+    stores.resize(uses_.size());write_counts.resize(uses_.size());
     for(const auto& reference:flow.references) {
-      budget_.Step();switch(reference.kind) {
+      switch(reference.kind) {
         case FlowReferenceKind::kRead:
           ++counts[reference.binding.value];reads[reference.binding.value]=&reference;break;
         case FlowReferenceKind::kWrite:
@@ -1085,20 +1019,18 @@ class Initializers {
       // A refresh may have no single-definition/read candidate after storage
       // sharing. Build the common motion proof lazily, once per unchanged pass.
       if(!motion) {
-        auto analyzed=AnalyzeFlowMotion(flow,CurrentLiveness(),budget_.Remaining());
+        auto analyzed=AnalyzeFlowMotion(flow,CurrentLiveness());
         if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
         motion=std::get<FlowMotion>(std::move(analyzed));
-        budget_.Admit(motion->allocated_bytes,1);budget_.Step(motion->work);
       }
       return *motion;
     };
     std::vector<SnapshotMove> proposed;
     std::vector<FieldOperandMove> field_operands;
     std::size_t field_count = 0;
-    std::vector<StmtId> source_owners;budget_.Array(source_owners,uses_.size());
-    budget_.Array(proposed,uses_.size());std::size_t count=0;
+    std::vector<StmtId> source_owners;source_owners.resize(uses_.size());
+    proposed.resize(uses_.size());std::size_t count=0;
     for (std::size_t i = 0; i < uses_.size(); ++i) {
-      budget_.Step();
       // Count retained writes in the same projection as read coverage and
       // motion. Original Scan counts include stores eliminated by earlier
       // passes; they cannot decide single-definition snapshot recovery.
@@ -1116,7 +1048,6 @@ class Initializers {
       // Array rest collection expands into statements. Preserve both the
       // collection result and its acquired iterator record at their owners.
       const auto* pattern=std::get_if<ArrayPatternExpr>(&tree_.expressions[definition.value->value].expression);
-      budget_.Step(std::bit_width(rest_record_reads_.size()));
       if ((pattern && pattern->action == analysis::PatternAction::kCollectRest) ||
           std::ranges::binary_search(rest_record_reads_, read)) continue;
       if(!stores[i])continue;
@@ -1157,7 +1088,7 @@ class Initializers {
           if (count == 0 && definition.kind == FlowDefinitionKind::kInitializer &&
               definition.declaration == owner && definition.effect == FlowWriteEffect::kInert &&
               !uses_[i].named_creation && statement != *field_owner) {
-            if (field_operands.empty()) budget_.Array(field_operands, uses_.size());
+            if (field_operands.empty()) field_operands.resize(uses_.size());
             field_operands[field_count++] = {move,
                 {statement, *definition.value, definition.point, reads[i]->point, *stores[i]->exceptions},
                 *old_owner, *field_owner};
@@ -1176,11 +1107,11 @@ class Initializers {
     if(!count)return;
     // Environment signatures are consumed only by actual motion proposals.
     // A failed/no-candidate refresh does not allocate or rebuild this index.
-    budget_.Array(bound, tree_.statements.size());
-    budget_.Array(scope_containers, tree_.scopes.size());
-    budget_.Array(environments, tree_.statements.size());
+    bound.resize(tree_.statements.size());
+    scope_containers.resize(tree_.scopes.size());
+    environments.resize(tree_.statements.size());
     for (std::size_t i = 0; i < next_container_; ++i) {
-      budget_.Step(); const auto id = container_order_[i];
+      const auto id = container_order_[i];
       if (const auto* block = std::get_if<BlockStmt>(&tree_.statements[id.value].statement))
         scope_containers[block->scope.value] = id;
     }
@@ -1188,57 +1119,56 @@ class Initializers {
     // Empty scopes have the same environment signature. This proves all names,
     // including free names of created closures, without a subtree walk per copy.
     for (std::size_t i = 0; i < tree_.symbols.size(); ++i) {
-      budget_.Step(); const auto& use = uses_[i];
+      const auto& use = uses_[i];
       if (use.declaration && (plan_.omitted[use.declaration->value] ||
           plan_.declaration_values[use.declaration->value])) continue;
       if (const auto owner = scope_containers[tree_.symbols[i].scope.value]) bound[owner->value] = 1;
     }
     for (std::size_t i = 0; i < plan_.statements.size(); ++i) {
-      budget_.Step(); if (!plan_.statements[i]) continue;
+      if (!plan_.statements[i]) continue;
       const auto& site=declaration_sites_[plan_.statements[i]->symbol.value];
       if(site)bound[site->container.value]=1;
     }
     for (std::size_t i = 0; i < next_container_; ++i) {
-      budget_.Step(); const auto id = container_order_[i]; const auto parent = container_parents_[id.value];
+      const auto id = container_order_[i]; const auto parent = container_parents_[id.value];
       environments[id.value] = bound[id.value] || !parent ? id : environments[parent->value];
     }
     proposed.resize(count);
-    std::vector<SnapshotSelection> selections;budget_.Array(selections,count);
+    std::vector<SnapshotSelection> selections;selections.resize(count);
     std::fill(selections.begin(),selections.end(),SnapshotSelection::kForward);
     const auto prepare=[&]() {
-      auto planned=PlanSnapshotProjection(plan_,proposed,selections,undefined_value_,budget_.Remaining());
+      auto planned=PlanSnapshotProjection(plan_,proposed,selections,undefined_value_);
       if(const auto* error=std::get_if<TreeStructureError>(&planned))throw *error;
       auto delta=std::get<SnapshotProjection>(std::move(planned));
-      budget_.Admit(delta.allocated_bytes,1);budget_.Step(delta.work);return delta;
+      return delta;
     };
     const auto verify = [&](const RecoveryProjection& trial) {
       std::vector<SourceNameQuery> queries;
       RequireTree(trial.flow.references.size()<=std::numeric_limits<std::size_t>::max()-trial.flow.names.size(),TreeStructureError::kResourceLimit);
-      budget_.Array(queries,trial.flow.references.size()+trial.flow.names.size());std::size_t size=0;
+      queries.resize(trial.flow.references.size()+trial.flow.names.size());std::size_t size=0;
       for(const auto& reference:trial.flow.references) {
-        budget_.Step();const auto* expression=std::get_if<ExprId>(&reference.site);if(!expression)continue;
+        const auto* expression=std::get_if<ExprId>(&reference.site);if(!expression)continue;
         if(trial.flow.expression_transports[expression->value])queries[size++]={reference.binding,reference.owner};
       }
       for(const auto& name:trial.flow.names) {
-        budget_.Step();if(trial.flow.expression_transports[name.site.value])queries[size++]={name.name,name.owner};
+        if(trial.flow.expression_transports[name.site.value])queries[size++]={name.name,name.owner};
       }
       queries.resize(size);const auto resolved=ResolveNames(trial.flow,queries);
       // The indexed closure certifies this exact selected projection. A proof
       // inconsistency is a typed model error, never an optimistic subset commit.
-      for(const auto resolution:resolved){budget_.Step();RequireTree(resolution==SourceNameResolution::kResolved,TreeStructureError::kOwnership);}
+      for(const auto resolution:resolved){RequireTree(resolution==SourceNameResolution::kResolved,TreeStructureError::kOwnership);}
     };
     const auto select = [&](const RecoveryProjection& trial) {
       const auto& projected=trial.flow;
       RequireTree(count <= std::numeric_limits<std::size_t>::max() - field_dependencies.size(),
                   TreeStructureError::kResourceLimit);
       std::vector<SourceRetentionDemand> demands;
-      budget_.Array(demands, count + field_dependencies.size());
+      demands.resize(count + field_dependencies.size());
       std::copy(field_dependencies.begin(), field_dependencies.end(), demands.begin());
-      budget_.Step(field_dependencies.size());
       std::size_t demand_count = field_dependencies.size();
       const auto retain=[&](SymbolId binding){demands[demand_count++]={binding,{}};};
       for(std::size_t i=0;i<count;++i) {
-        budget_.Step();const auto& action=proposed[i];const auto root=projected.expression_transports[action.value.value];
+        const auto& action=proposed[i];const auto root=projected.expression_transports[action.value.value];
         if(!root){retain(action.binding);continue;}
         const auto owner=projected.expression_owners[action.value.value];
         if(!owner||!statement_owners_[owner->value]){retain(*root);continue;}
@@ -1247,17 +1177,15 @@ class Initializers {
             trial.expressions.lexical[action.value.value]==LexicalDependency::kEnclosingEnvironment)retain(*root);
       }
       demands.resize(demand_count);
-      auto analyzed=PlanSnapshotRetention(flow,projected,proposed,demands,budget_.Remaining());
+      auto analyzed=PlanSnapshotRetention(flow,projected,proposed,demands);
       if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
       auto retirement=std::get<SnapshotRetention>(std::move(analyzed));
-      budget_.Admit(retirement.allocated_bytes,1);budget_.Step(retirement.work);
       std::copy(retirement.selections.begin(),retirement.selections.end(),selections.begin());
     };
     // Selection starts from this exact immutable projection. Reuse it for
     // name verification when no move was restored; changed selections need
     // their own graph. Keep the syntax and scope checks in both routes.
     RetainFacts({});
-    const auto scratch = budget_.ActiveBytes();
     struct VerifiedSnapshot {
       SnapshotProjection delta;
       RecoveryProjection projection;
@@ -1269,40 +1197,25 @@ class Initializers {
       // invalidates carried original effects. The output index only relates
       // transported occurrences to the proposal for selection and name checks.
       auto& transports = trial.flow.expression_transports;
-      const auto provenance_bytes = transports.capacity() * sizeof(std::optional<SymbolId>);
-      RequireTree(provenance_bytes <= trial.flow.retained_bytes &&
-          provenance_bytes <= trial.retained_bytes, TreeStructureError::kOwnership);
       std::vector<std::optional<SymbolId>>{}.swap(transports);
-      trial.flow.retained_bytes -= provenance_bytes;
-      trial.retained_bytes -= provenance_bytes;
       return VerifiedSnapshot{std::move(delta), std::move(trial)};
     };
     std::size_t forwards = 0;
     {
       auto delta = prepare();
       auto trial = BuildProjectedFlow(delta.View(plan_), declaration_sites_, delta.transported_reads);
-      const auto selection_scratch = budget_.ActiveBytes();
       select(trial);
-      budget_.Release(budget_.ActiveBytes() - selection_scratch);
       forwards = std::count(selections.begin(), selections.end(), SnapshotSelection::kForward);
       if (forwards == selections.size())
         accepted.emplace(check(std::move(delta), std::move(trial)));
     }
-    const auto retained = accepted ? accepted->delta.allocated_bytes + accepted->projection.retained_bytes : 0;
-    budget_.Release(budget_.ActiveBytes() - scratch - retained);
     if (forwards == 0) return;
     if (!accepted) {
       auto delta = prepare();
-      const auto final_scratch = budget_.ActiveBytes();
       auto trial = BuildProjectedFlow(delta.View(plan_), declaration_sites_, delta.transported_reads);
       accepted.emplace(check(std::move(delta), std::move(trial)));
-      budget_.Release(budget_.ActiveBytes() - final_scratch - accepted->projection.retained_bytes);
     }
     auto& final_delta = accepted->delta;
-    const auto bytes=[]<class T>(const std::vector<T>& values){return values.capacity()*sizeof(T);};
-    const auto old_bytes=bytes(plan_.statements)+bytes(plan_.omitted)+bytes(plan_.declaration_values)+
-        bytes(plan_.declaration_completions)+bytes(plan_.replacements)+bytes(plan_.forwarded_values)+bytes(plan_.transports);
-    const auto read_bytes=bytes(final_delta.transported_reads);
     EditTable<RecoveryField::kDeclarations>(final_delta.statements);
     EditTable<RecoveryField::kOmissions>(final_delta.omitted);
     EditTable<RecoveryField::kDeclarationValues>(final_delta.values);
@@ -1311,21 +1224,19 @@ class Initializers {
     EditTable<RecoveryField::kForwardedValues>(final_delta.forwarded_values);
     EditTable<RecoveryField::kTransports>(final_delta.transports);
     std::move(final_delta).Publish(plan_);
-    budget_.Release(old_bytes);
-    std::vector<std::optional<SymbolId>>{}.swap(final_delta.transported_reads);budget_.Release(read_bytes);
+    std::vector<std::optional<SymbolId>>{}.swap(final_delta.transported_reads);
     committed_projection_=std::move(accepted->projection);
   }
   std::vector<SourceNameResolution> ResolveNames(const RecoveryFlow& flow,std::span<const SourceNameQuery> queries) const {
-    RequireAnalysis();auto analyzed=ResolveSourceNames(flow,queries,budget_.Remaining());
+    RequireAnalysis();auto analyzed=ResolveSourceNames(flow,queries);
     if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
     auto result=std::get<SourceNameResults>(std::move(analyzed));
-    budget_.Admit(result.allocated_bytes,1);budget_.Step(result.work);return std::move(result.resolutions);
+    return std::move(result.resolutions);
   }
   void PrepareBindingScopes() {
-    budget_.Array(original_binding_scopes_, uses_.size());
-    budget_.Array(private_bindings_, uses_.size());
+    original_binding_scopes_.resize(uses_.size());
+    private_bindings_.resize(uses_.size());
     for (std::size_t i = 0; i < uses_.size(); ++i) {
-      budget_.Step();
       private_bindings_[i] = PrivateDefinitionStorage(i);
       has_private_bindings_ |= private_bindings_[i];
       const auto scope = tree_.symbols[i].scope;
@@ -1369,11 +1280,10 @@ class Initializers {
     RequireTree(sites.size() == uses_.size() && checked_inputs_.has_value(), TreeStructureError::kOwnership);
     std::vector<SourceBindingScope> overlay;
     for (std::size_t i = 0; i < sites.size(); ++i) {
-      budget_.Step();
       const auto& site = sites[i];
       if (!site || !candidate.statements[site->statement.value]) continue;
       if (overlay.empty()) {
-        budget_.Array(overlay, original_binding_scopes_.size());
+        overlay.resize(original_binding_scopes_.size());
         std::copy(original_binding_scopes_.begin(), original_binding_scopes_.end(), overlay.begin());
       }
       overlay[i] = ProjectedBindingScope{SourceRegionId{site->container.value}};
@@ -1390,21 +1300,17 @@ class Initializers {
     projection.checked_inputs = &*checked_inputs_;
     std::optional<LoopDeclarations> loop_declarations;
     std::optional<LoopEntryProjection> loop_entries;
-    std::size_t loop_bytes=0;
     if(!loops_.initializer_roots.empty()) {
-      const auto before=budget_.ActiveBytes();
       if(original_&&!original_->object_rests.empty()) {
-        auto planned=PlanLoopDeclarations(loops_,candidate,original_declarations_,budget_.Remaining());
+        auto planned=PlanLoopDeclarations(loops_,candidate,original_declarations_);
         if(const auto* error=std::get_if<TreeStructureError>(&planned))throw *error;
         loop_declarations=std::get<LoopDeclarations>(std::move(planned));
-        budget_.Admit(loop_declarations->allocated_bytes,1);budget_.Step(loop_declarations->work);
       } else loop_declarations=LoopDeclarationsFor(candidate);
       if(!loop_declarations->entries.empty()) {
         auto adapted=ProjectLoopEntryFlow(*loop_declarations,candidate.statements,candidate.declaration_completions,
-            original_binding_scopes_,projection.source_scopes,loop_entry_occurrences_,budget_.Remaining());
+            original_binding_scopes_,projection.source_scopes,loop_entry_occurrences_);
         if(const auto* error=std::get_if<TreeStructureError>(&adapted))throw *error;
         loop_entries=std::get<LoopEntryProjection>(std::move(adapted));
-        budget_.Admit(loop_entries->allocated_bytes,1);budget_.Step(loop_entries->work);
         candidate.statements=loop_entries->initializers;
         candidate.declaration_completions=loop_entries->completions;
         projection.source_scopes.bindings=loop_entries->bindings;
@@ -1412,36 +1318,24 @@ class Initializers {
         projection.source_scopes.loop_allocations=loop_entries->allocations;
         projection.source_scopes.loop_owners=loop_entries->owners;
       }
-      loop_bytes=budget_.ActiveBytes()-before;
     }
     const RecoveryExpressionInput input{candidate,value_equations_,
         std::span<const ExprId>(completions_).first(completion_count_), original_, {},
         canonical_order_ ? &*canonical_order_ : nullptr};
-    auto prepared = TryPrepareRecoveryProjection(tree_, projection, input, budget_.Remaining());
+    auto prepared = TryPrepareRecoveryProjection(tree_, projection, input);
     if(const auto* error=std::get_if<TreeStructureError>(&prepared))throw *error;
     std::optional<RecoveryProjection> result;
     ++cost_.projections;
     if (const auto* rejected = std::get_if<UnpairedExceptionStages>(&prepared)) {
-      budget_.Admit(rejected->allocated_bytes, 1); budget_.Step(rejected->work);
-      budget_.Release(rejected->allocated_bytes);
       cost_.nodes += rejected->nodes;
       cost_.edges += rejected->edges;
     } else {
       auto completed = std::get<RecoveryProjection>(std::move(prepared));
       cost_.nodes += completed.flow.events.size(); cost_.edges += completed.flow.ActiveEdgeCount();
-      budget_.Admit(completed.allocated_bytes, 1); budget_.Step(completed.work);
-      RequireTree(completed.retained_bytes <= completed.allocated_bytes, TreeStructureError::kOwnership);
-      budget_.Release(completed.allocated_bytes - completed.retained_bytes);
       result = std::move(completed);
     }
-    // The prepared graph owns all facts it publishes. No borrowed projection
-    // span survives; release temporary ownership only after destruction. The
-    // cache's charge must not include the joint solver's former peak or these
-    // adapter arrays. The peak check above still includes every live owner.
-    loop_entries.reset();loop_declarations.reset();budget_.Release(loop_bytes);
-    const auto overlay_bytes = overlay.capacity() * sizeof(SourceBindingScope);
+    loop_entries.reset();loop_declarations.reset();
     std::vector<SourceBindingScope>{}.swap(overlay);
-    budget_.Release(overlay_bytes);
     return result;
   }
   const RecoveryProjection& CurrentProjection() const {
@@ -1451,18 +1345,15 @@ class Initializers {
       // Publish only the completed joint product. Publishing conservative
       // expressions first would let a later flow query change the precision
       // seen by an in-progress pass without advancing its revision.
-      const auto before=budget_.ActiveBytes();
       auto prepared=BuildProjectedFlow(plan_,declaration_sites_);
-      facts.admitted_bytes+=budget_.ActiveBytes()-before;
       if(!original_preferences_) {
         RequireTree(schedule_.Revision().value==0,TreeStructureError::kOwnership);
         // Immutable baseline analysis, not a plan edit or a reusable proof of
         // current equality/interference. Keep its ownership outside revision
         // caches: deleting a copy must not delete its storage preference.
-        auto preferences=FindBindingPreferences(prepared.flow,budget_.Remaining());
+        auto preferences=FindBindingPreferences(prepared.flow);
         if(const auto* error=std::get_if<TreeStructureError>(&preferences))throw *error;
         original_preferences_=std::get<BindingPreferences>(std::move(preferences));
-        budget_.Admit(original_preferences_->allocated_bytes,1);budget_.Step(original_preferences_->work);
       }
       facts.projection.emplace(std::move(prepared));
     }
@@ -1472,11 +1363,9 @@ class Initializers {
   const FlowCycles& CurrentCycles() const {
     schedule_.RequireFact(RecoveryFact::kCycles);auto& facts=CurrentFacts();
     if(!facts.cycles) {
-      auto analyzed=AnalyzeFlowCycles(CurrentFlow(),budget_.Remaining());
+      auto analyzed=AnalyzeFlowCycles(CurrentFlow());
       if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
       facts.cycles=std::get<FlowCycles>(std::move(analyzed));
-      budget_.Admit(facts.cycles->allocated_bytes,1);budget_.Step(facts.cycles->work);
-      facts.admitted_bytes+=facts.cycles->allocated_bytes;
     }
     return *facts.cycles;
   }
@@ -1484,14 +1373,12 @@ class Initializers {
     schedule_.RequireFact(RecoveryFact::kStatements);auto& facts=CurrentFacts();
     if(!facts.statements) {
       const auto& flow=CurrentFlow();bool needed=false;
-      for(const auto& statement:flow.statement_semantics){budget_.Step();needed|=statement&&statement->repeat_point.has_value();}
+      for(const auto& statement:flow.statement_semantics){needed|=statement&&statement->repeat_point.has_value();}
       const FlowCycles absent;const auto& cycles=needed?CurrentCycles():absent;
       const auto* demand = flow.discarded.empty() ? nullptr : &CurrentDemand();
-      auto analyzed = AnalyzeFlowStatements(flow, cycles, budget_.Remaining(), demand);
+      auto analyzed = AnalyzeFlowStatements(flow, cycles, demand);
       if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
       facts.statements=std::get<FlowStatements>(std::move(analyzed));
-      budget_.Admit(facts.statements->allocated_bytes,1);budget_.Step(facts.statements->work);
-      facts.admitted_bytes+=facts.statements->allocated_bytes;
     }
     return *facts.statements;
   }
@@ -1500,26 +1387,19 @@ class Initializers {
     auto& facts=CurrentFacts();
     if(facts.liveness)return *facts.liveness;
     const auto& flow=CurrentFlow();
-    auto analyzed=AnalyzeFlowLiveness(flow,budget_.Remaining());
+    auto analyzed=AnalyzeFlowLiveness(flow);
     if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
     facts.liveness=std::get<FlowLiveness>(std::move(analyzed));
     cost_.live_facts+=facts.liveness->live_in.size();
-    budget_.Admit(facts.liveness->allocated_bytes,1);budget_.Step(facts.liveness->work);
-    const auto retained=facts.liveness->RetainedBytes();
-    budget_.Release(facts.liveness->allocated_bytes-retained);
-    facts.admitted_bytes+=retained;return *facts.liveness;
+    return *facts.liveness;
   }
   const FlowDemand& CurrentDemand() const {
     schedule_.RequireFact(RecoveryFact::kDemand);
     auto& facts=CurrentFacts();
     if(!facts.demand) {
-      auto analyzed=AnalyzeFlowDemand(CurrentFlow(),budget_.Remaining());
+      auto analyzed=AnalyzeFlowDemand(CurrentFlow());
       if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
       facts.demand=std::get<FlowDemand>(std::move(analyzed));
-      budget_.Admit(facts.demand->allocated_bytes,1);budget_.Step(facts.demand->work);
-      const auto retained=facts.demand->RetainedBytes();
-      budget_.Release(facts.demand->allocated_bytes-retained);
-      facts.admitted_bytes+=retained;
     }
     return *facts.demand;
   }
@@ -1546,20 +1426,16 @@ class Initializers {
     if(!HasPrivateBindings())return;
     const auto& flow=CurrentFlow();
     const auto& demand=CurrentDemand();
-    auto proposed=PlanDefinitionElisions(flow,demand,budget_.Remaining());
+    auto proposed=PlanDefinitionElisions(flow,demand);
     if(const auto* error=std::get_if<TreeStructureError>(&proposed))throw *error;
     const auto& delta=std::get<DefinitionElisions>(proposed);
-    budget_.Admit(delta.allocated_bytes,1);budget_.Step(delta.work);
     if (delta.Empty()) return;
     // Compute retirement for the syntax that survives this edit. Keep only
     // owned actions for the next ordered pass. The flow, its demands and every
     // completion proof are invalidated normally on the first write.
     std::optional<std::vector<BindingElision>> retirement;
-    auto planned = FindUnusedBindings(flow, demand, delta, budget_.Remaining());
+    auto planned = FindUnusedBindings(flow, demand, delta);
     if (auto* product = std::get_if<BindingElisions>(&planned)) {
-      budget_.Admit(product->allocated_bytes, 1);
-      budget_.Step(product->work);
-      budget_.Release(product->allocated_bytes - product->declarations.capacity()*sizeof(BindingElision));
       retirement.emplace(std::move(product->declarations));
     } else {
       // A large edit can leave too little scratch beside the old graph.
@@ -1567,9 +1443,9 @@ class Initializers {
       const auto error = std::get<TreeStructureError>(planned);
       if (error != TreeStructureError::kResourceLimit) throw error;
     }
-    for (const auto statement:delta.statements) {budget_.Step();Edit<RecoveryField::kOmissions>(statement,1);}
+    for (const auto statement:delta.statements) {Edit<RecoveryField::kOmissions>(statement,1);}
     for(const auto& write:delta.writes) {
-      budget_.Step();std::visit([&](auto site) {
+      std::visit([&](auto site) {
         using T=decltype(site);
         if constexpr(std::is_same_v<T,ExprId>) {
           RequireTree(write.value.has_value(),TreeStructureError::kOwnership);
@@ -1583,7 +1459,7 @@ class Initializers {
       },write.site);
     }
     for(const auto& value:delta.initial_values) {
-      budget_.Step();const auto& native=plan_.statements[value.statement.value];
+      const auto& native=plan_.statements[value.statement.value];
       const auto declaration=native?native->declaration:tree_.symbols[value.binding.value].declaration;
       Edit<RecoveryField::kDeclarationCompletions>(value.statement,DeclarationCompletion{value.binding,value.evaluation,declaration});
     }
@@ -1603,11 +1479,9 @@ class Initializers {
     auto retirement = std::exchange(retirement_, std::nullopt);
     if (!retirement) {
       const auto& flow = CurrentFlow();
-      auto proposed = FindUnusedBindings(flow, CurrentDemand(), budget_.Remaining());
+      auto proposed = FindUnusedBindings(flow, CurrentDemand());
       if (const auto* error = std::get_if<TreeStructureError>(&proposed)) throw *error;
       auto delta = std::get<BindingElisions>(std::move(proposed));
-      budget_.Admit(delta.allocated_bytes, 1);
-      budget_.Step(delta.work);
       retirement.emplace(std::move(delta.declarations));
     }
     // The proposal owns its IDs. No facts are consulted after BeginCommit.
@@ -1615,7 +1489,6 @@ class Initializers {
     // no remaining syntax refers to a removed binding, including TDZ reads.
 
     for(const auto& action:*retirement) {
-      budget_.Step();
       if(!action.value)Edit<RecoveryField::kOmissions>(action.statement,1);
       else if(action.write)Edit<RecoveryField::kReplacements>(*action.write,*action.value);
       else Edit<RecoveryField::kDeclarationValues>(action.statement,DeclarationValue{*action.value,{}});
@@ -1631,7 +1504,7 @@ class Initializers {
     };
     bool candidate = false;
     for (const auto& expression : tree_.expressions) {
-      budget_.Step(); const auto* assignment = std::get_if<AssignmentExpr>(&expression.expression);
+      const auto* assignment = std::get_if<AssignmentExpr>(&expression.expression);
       if (!assignment) continue;
       const auto* target = std::get_if<SymbolTarget>(&assignment->target);
       // The RHS may be a forwarded copy chain. Affinity comes from the common
@@ -1639,32 +1512,28 @@ class Initializers {
       candidate |= target && eligible(target->symbol);
     }
     for(const auto& statement:tree_.statements) {
-      budget_.Step();if(const auto* declaration=std::get_if<DeclarationStmt>(&statement.statement))
+      if(const auto* declaration=std::get_if<DeclarationStmt>(&statement.statement))
         candidate |= declaration->initializer && eligible(declaration->symbol);
     }
     if (!candidate) return;
     const auto& flow=CurrentFlow();
     const auto& liveness=CurrentLiveness();
     std::vector<BindingPreference> preferences;
-    budget_.Array(preferences,original_preferences_->pairs.size());
+    preferences.resize(original_preferences_->pairs.size());
     for(std::size_t i=0;i<preferences.size();++i) {
-      budget_.Step();const auto pair=original_preferences_->pairs[i];
+      const auto pair=original_preferences_->pairs[i];
       preferences[i]={plan_.Storage(pair.first),plan_.Storage(pair.second)};
     }
-    auto analyzed = FindBindingInterference(flow,liveness,budget_.Remaining(),preferences);
+    auto analyzed = FindBindingInterference(flow,liveness,preferences);
     if (const auto* error = std::get_if<TreeStructureError>(&analyzed)) throw *error;
     auto facts = std::get<BindingInterference>(std::move(analyzed));
-    budget_.Admit(facts.allocated_bytes, 1); budget_.Step(facts.work);
     schedule_.RequireFact(RecoveryFact::kInitializations);
-    auto order = AnalyzeFlowInitializationOrder(flow, budget_.Remaining());
+    auto order = AnalyzeFlowInitializationOrder(flow);
     if (const auto* error = std::get_if<TreeStructureError>(&order)) throw *error;
     auto initialization_order = std::get<FlowInitializationOrder>(std::move(order));
-    budget_.Admit(initialization_order.allocated_bytes, 1);
-    budget_.Step(initialization_order.work);
-    budget_.Release(initialization_order.allocated_bytes - initialization_order.RetainedBytes());
-    std::vector<StorageBinding> bindings;budget_.Array(bindings,uses_.size());
+    std::vector<StorageBinding> bindings;bindings.resize(uses_.size());
     for(std::size_t i=0;i<bindings.size();++i) {
-      budget_.Step();const SymbolId symbol{static_cast<std::uint32_t>(i)};
+      const SymbolId symbol{static_cast<std::uint32_t>(i)};
       const auto& site=declaration_sites_[i];
       // Historical copy preferences cannot recreate retired source storage.
       // Every selected representative must still own a retained binding in
@@ -1685,15 +1554,15 @@ class Initializers {
     // Representative choice consumes the same actual locations and completion
     // dominance as the later lifetime/initialization proofs. Aggregate each
     // coordinate domain once; do not walk a graph per slot or mix the domains.
-    std::vector<StorageReference> name_references;budget_.Array(name_references,flow.source_shadows.empty()?0:flow.references.size());
+    std::vector<StorageReference> name_references;name_references.resize(flow.source_shadows.empty()?0:flow.references.size());
     std::size_t located=0;
-    std::vector<StorageShadow> shadows;budget_.Array(shadows,flow.source_shadows.size());
+    std::vector<StorageShadow> shadows;shadows.resize(flow.source_shadows.size());
     for(std::size_t i=0;i<shadows.size();++i) {
-      budget_.Step();const auto& shadow=flow.source_shadows[i];
+      const auto& shadow=flow.source_shadows[i];
       shadows[i]={shadow.binding,shadow.region?std::optional{flow.SourceRegions()[shadow.region->value]}:std::nullopt};
     }
     for(const auto& reference:flow.references) {
-      budget_.Step();auto& binding=bindings[reference.binding.value];
+      auto& binding=bindings[reference.binding.value];
       const auto completion=initialization_order.order.tree.nodes[reference.point.value].begin;
       if(completion) {
         const CompletionRegion observed{completion,completion+1};
@@ -1710,12 +1579,11 @@ class Initializers {
           std::min(binding.reference_region->first,region.first),std::max(binding.reference_region->last,region.last)};
       else binding.reference_region=region;
     }
-    auto coalesced=PlanStorageCoalescing(facts,bindings,budget_.Remaining(),{shadows,std::span<const StorageReference>{name_references}.first(located)});
+    auto coalesced=PlanStorageCoalescing(facts,bindings,{shadows,std::span<const StorageReference>{name_references}.first(located)});
     if(const auto* error=std::get_if<TreeStructureError>(&coalesced))throw *error;
     auto delta=std::get<StorageCoalescing>(std::move(coalesced));
-    budget_.Admit(delta.allocated_bytes,1);budget_.Step(delta.work);
     auto proposed=std::move(delta.storage);
-    bool sharing=false;for(const auto root:proposed){budget_.Step();sharing|=root.has_value();}
+    bool sharing=false;for(const auto root:proposed){sharing|=root.has_value();}
     if(!sharing)return;
     // Candidate storage asks additional states of the SAME immutable flow.
     // Query demand is distinct from a plan mutation or manual stale refresh.
@@ -1723,47 +1591,44 @@ class Initializers {
     RequireTree(flow.references.size()<=std::numeric_limits<std::size_t>::max()-flow.definitions.size(),TreeStructureError::kResourceLimit);
     const auto occurrences=flow.references.size()+flow.definitions.size();
     RequireTree(occurrences<=std::numeric_limits<std::size_t>::max()-flow.references.size(),TreeStructureError::kResourceLimit);
-    budget_.Array(initialization_queries, occurrences + flow.references.size());
+    initialization_queries.resize(occurrences + flow.references.size());
     std::size_t queried=0;
     for(const auto& reference:flow.references) {
-      budget_.Step();
       if(const auto root=proposed[reference.binding.value]) {
         initialization_queries[queried++]={reference.point,*root};
         initialization_queries[queried++]={reference.point,reference.binding};
       }
     }
     for(std::size_t i=0;i<flow.definitions.size();++i) {
-      budget_.Step();const auto& definition=flow.definitions[i];
+      const auto& definition=flow.definitions[i];
       if(definition.kind!=FlowDefinitionKind::kUndefined||!liveness.live_definitions[i]||!definition.declaration)continue;
       if(const auto root=proposed[definition.binding.value])initialization_queries[queried++]={definition.point,*root};
     }
     auto candidate_initialized=AnalyzeFlowInitializationQueries(flow,std::span<const LiveBinding>{initialization_queries}.first(queried),
-        std::move(initialization_order),budget_.Remaining());
+        std::move(initialization_order));
     if(const auto* error=std::get_if<TreeStructureError>(&candidate_initialized))throw *error;
     const auto& candidate_initialization=std::get<FlowInitializations>(candidate_initialized);
-    budget_.Admit(candidate_initialization.allocated_bytes,1);budget_.Step(candidate_initialization.work);
     // Initialization preservation is member-local with fixed representatives.
     // Its owned actions remain valid if name/lifetime closure retains a subset;
     // there is no graph or plan mutation between these independent analyses.
-    auto initialized=PlanStorageInitializations(flow,liveness,candidate_initialization,proposed,budget_.Remaining());
+    auto initialized=PlanStorageInitializations(flow,liveness,candidate_initialization,proposed);
     if(const auto* error=std::get_if<TreeStructureError>(&initialized))throw *error;
     const auto& initialization=std::get<StorageInitializations>(initialized);
-    budget_.Admit(initialization.allocated_bytes,1);budget_.Step(initialization.work);
     std::vector<SourceRetirement> candidates_mask;
     std::vector<SourceRetirementQuery> references;
     std::vector<SourceRetentionDemand> demands;
     RequireTree(occurrences<=std::numeric_limits<std::size_t>::max()-proposed.size(),TreeStructureError::kResourceLimit);
-    budget_.Array(candidates_mask,proposed.size());budget_.Array(references,occurrences);budget_.Array(demands,occurrences+proposed.size());
+    candidates_mask.resize(proposed.size());references.resize(occurrences);demands.resize(occurrences+proposed.size());
     std::size_t count=0,demand_count=0;
     for(std::size_t i=0;i<proposed.size();++i) {
-      budget_.Step();if(!proposed[i])continue;candidates_mask[i]=SourceRetirement::kProposed;
+      if(!proposed[i])continue;candidates_mask[i]=SourceRetirement::kProposed;
       if(initialization.blocked[i])demands[demand_count++]={SymbolId{static_cast<std::uint32_t>(i)},{}};
     }
     // All retained reads/writes survive storage sharing, including forwarded
     // RHSs and update halves. Their current semantic owners, not original arena
     // order, define lookup. Storage removal never makes an RHS read conditional.
     for(const auto& reference:flow.references) {
-      budget_.Step();const auto root=proposed[reference.binding.value];if(!root)continue;
+      const auto root=proposed[reference.binding.value];if(!root)continue;
       RequireTree(reference.owner.has_value(),TreeStructureError::kOwnership);
       references[count++]={{*root,reference.owner},reference.binding,{}};
       // New initialized storage cannot mask an original pre-initialization
@@ -1777,41 +1642,39 @@ class Initializers {
     // keeping its old binding removes that proposed write without changing any
     // other member's independently proved initialization action.
     for(const auto& definition:flow.definitions) {
-      budget_.Step();const auto binding=definition.binding;const auto root=proposed[binding.value];
+      const auto binding=definition.binding;const auto root=proposed[binding.value];
       if(definition.kind!=FlowDefinitionKind::kUndefined||!definition.declaration||!root||!initialization.stores[definition.declaration->value])continue;
       const auto statement=*definition.declaration;references[count++]={{*root,statement},binding,{}};
       if(!flow.BindingInScope(*root,statement))demands[demand_count++]={binding,{}};
     }
     references.resize(count);demands.resize(demand_count);
-    auto names=AnalyzeSourceNameRetirement(flow,candidates_mask,references,demands,budget_.Remaining());
+    auto names=AnalyzeSourceNameRetirement(flow,candidates_mask,references,demands);
     if(const auto* error=std::get_if<TreeStructureError>(&names))throw *error;
     auto retirement=std::get<SourceNameRetirement>(std::move(names));
-    budget_.Admit(retirement.allocated_bytes,1);budget_.Step(retirement.work);
     // Completion occurrences include recovered declarations, not just original
     // placeholders. Own every remap before commit; shared initialization/liveness
     // decides whether its undefined value needs a successful slot write.
     struct StorageCompletion {StmtId statement;std::optional<SymbolId> write;};
     std::vector<StorageCompletion> completions;
     std::vector<std::optional<ExprId>> retained_values;
-    budget_.Array(retained_values,tree_.statements.size());
+    retained_values.resize(tree_.statements.size());
     // Storage renames definitions which still exist in the current model.
     // A retired initializer may retain only its RHS evaluation; consulting
     // the original declaration here would recreate its already-deleted store.
     for(const auto& definition:flow.definitions) {
-      budget_.Step();
       if(definition.declaration&&definition.value)
         retained_values[definition.declaration->value]=definition.value;
     }
-    budget_.Array(completions,plan_.declaration_completions.size());std::size_t completion_count=0;
+    completions.resize(plan_.declaration_completions.size());std::size_t completion_count=0;
     for(std::size_t i=0;i<plan_.declaration_completions.size();++i) {
-      budget_.Step();const auto& completion=plan_.declaration_completions[i];
+      const auto& completion=plan_.declaration_completions[i];
       if(!completion || completion->kind!=DeclarationCompletionKind::kInitialize ||
           !proposed[completion->binding.value] || retirement.presence[completion->binding.value]==SourceBindingPresence::kRetained)continue;
       completions[completion_count++]={StmtId{static_cast<std::uint32_t>(i)},initialization.stores[i]};
     }
     completions.resize(completion_count);
     for (std::size_t i = 0; i < proposed.size(); ++i) {
-      budget_.Step(); if (!proposed[i] || retirement.presence[i]==SourceBindingPresence::kRetained) continue;
+      if (!proposed[i] || retirement.presence[i]==SourceBindingPresence::kRetained) continue;
       const auto root = *proposed[i]; const auto& use = uses_[i];
       Edit<RecoveryField::kStorage>(SymbolId{static_cast<std::uint32_t>(i)},root);
       // Lifetime removal and value preservation are separate plan actions.
@@ -1826,7 +1689,6 @@ class Initializers {
         SetDeclarationKind(site->statement,abcd::source::DeclarationKind::kLet);
     }
     for(const auto& completion:completions) {
-      budget_.Step();
       if(completion.write) {
         auto retained=*plan_.declaration_completions[completion.statement.value];
         retained.binding=*completion.write;retained.kind=DeclarationCompletionKind::kAssignUndefined;
@@ -1841,11 +1703,11 @@ class Initializers {
     // this is the same candidate census used below, not another proof gate.
     bool candidate=false;
     for(std::size_t at=0;at<completion_count_;++at) {
-      budget_.Step();const auto id=completions_[at];
+      const auto id=completions_[at];
       if(!plan_.replacements[id.value]&&!plan_.transports[id.value]&&
           std::holds_alternative<AssignmentExpr>(tree_.expressions[id.value].expression))candidate=true;
     }
-    for(const auto& value:plan_.declaration_values){budget_.Step();candidate|=value&&value->target.has_value();}
+    for(const auto& value:plan_.declaration_values){candidate|=value&&value->target.has_value();}
     if(!candidate)return;
     // The decision depends only on identities at successful completion.
     // Borrow that part of the current projection, or compute just identities
@@ -1860,20 +1722,20 @@ class Initializers {
       const RecoveryExpressionInput input{plan_, value_equations_,
           std::span<const ExprId>(completions_).first(completion_count_), original_, {},
           canonical_order_ ? &*canonical_order_ : nullptr};
-      local = AnalyzeRecoveryValueIdentities(tree_, input, budget_);
+      local = AnalyzeRecoveryValueIdentities(tree_, input);
       bindings = local->bindings;
     }
     const auto replacements = PlanStoredResultElisions(bindings);
     std::vector<StmtId> declaration_values;
-    budget_.Array(declaration_values,plan_.declaration_values.size());std::size_t count=0;
+    declaration_values.resize(plan_.declaration_values.size());std::size_t count=0;
     for(std::size_t i=0;i<plan_.declaration_values.size();++i) {
-      budget_.Step();const auto& value=plan_.declaration_values[i];
+      const auto& value=plan_.declaration_values[i];
       if(value && value->target && bindings[value->value.value]==plan_.Storage(*value->target))
         declaration_values[count++]={static_cast<std::uint32_t>(i)};
     }
     ApplyStoredResultElisions(replacements);
     for(std::size_t i=0;i<count;++i) {
-      budget_.Step();auto value=*plan_.declaration_values[declaration_values[i].value];value.target.reset();
+      auto value=*plan_.declaration_values[declaration_values[i].value];value.target.reset();
       Edit<RecoveryField::kDeclarationValues>(declaration_values[i],value);
     }
   }
@@ -1882,34 +1744,34 @@ class Initializers {
     return CurrentProjection().expressions;
   }
   void IndexLiteralTexts() {
-    // Intern equal UTF-16 values once, independent of projection revisions.
-    // Budget character comparisons; never rescan long text at every join.
-    budget_.Array(literal_texts_,tree_.texts.size());
-    std::vector<TextId> order;budget_.Array(order,tree_.texts.size());
-    for(std::size_t i=0;i<order.size();++i){budget_.Step();order[i]={static_cast<std::uint32_t>(i)};}
+    // Intern equal UTF-16 values once, independent of projection revisions. Avoid rescanning long text
+    // at each join.
+    literal_texts_.resize(tree_.texts.size());
+    std::vector<TextId> order;order.resize(tree_.texts.size());
+    for(std::size_t i=0;i<order.size();++i){order[i]={static_cast<std::uint32_t>(i)};}
     const auto compare=[&](TextId left,TextId right) {
-      budget_.Step();const auto& a=tree_.texts[left.value];const auto& b=tree_.texts[right.value];
+      const auto& a=tree_.texts[left.value];const auto& b=tree_.texts[right.value];
       for(std::size_t i=0;i<std::min(a.size(),b.size());++i) {
-        budget_.Step();if(a[i]!=b[i])return a[i]<=>b[i];
+        if(a[i]!=b[i])return a[i]<=>b[i];
       }
       return a.size()<=>b.size();
     };
     std::sort(order.begin(),order.end(),[&](TextId a,TextId b){return compare(a,b)<0;});
     std::optional<TextId> previous;
     for(const auto id:order) {
-      budget_.Step();literal_texts_[id.value]=previous&&compare(*previous,id)==0?literal_texts_[previous->value]:id;
+      literal_texts_[id.value]=previous&&compare(*previous,id)==0?literal_texts_[previous->value]:id;
       previous=id;
     }
   }
   void IndexPrimitiveValues() {
-    budget_.Array(expression_primitives_,tree_.expressions.size());
+    expression_primitives_.resize(tree_.expressions.size());
     std::size_t count=1;  // ECMA-262 empty lexical declaration initializes undefined.
-    for(const auto& expression:tree_.expressions){budget_.Step();count+=std::holds_alternative<TreeLiteral>(expression.expression);}
+    for(const auto& expression:tree_.expressions){count+=std::holds_alternative<TreeLiteral>(expression.expression);}
     RequireTree(count<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
-    budget_.Array(plan_.primitives,count);
+    plan_.primitives.resize(count);
     std::uint32_t next=0;undefined_value_={next++};plan_.primitives[undefined_value_.value]=UndefinedLiteral{};
     for(std::size_t i=0;i<tree_.expressions.size();++i) {
-      budget_.Step();if(const auto* literal=std::get_if<TreeLiteral>(&tree_.expressions[i].expression)) {
+      if(const auto* literal=std::get_if<TreeLiteral>(&tree_.expressions[i].expression)) {
         const PrimitiveId id{next++};expression_primitives_[i]=id;auto value=*literal;
         if(auto* text=std::get_if<TextId>(&value))*text=literal_texts_[text->value];
         plan_.primitives[id.value]=value;
@@ -1920,15 +1782,14 @@ class Initializers {
     // Immutable source instruction meaning, adapted once. Projection below
     // transports committed replacements/storage/value identities; it never
     // re-infers language meaning from a rewritten syntax shape.
-    budget_.Array(value_equations_,tree_.expressions.size());
+    value_equations_.resize(tree_.expressions.size());
     for(std::size_t i=0;i<tree_.expressions.size();++i) {
-      budget_.Step();const auto& node=tree_.expressions[i].expression;auto& equation=value_equations_[i];
+      const auto& node=tree_.expressions[i].expression;auto& equation=value_equations_[i];
       if (const auto* pattern = std::get_if<ArrayPatternExpr>(&node)) {
         has_array_steps_ |= pattern->action == analysis::PatternAction::kStep;
         if (pattern->action == analysis::PatternAction::kCollectRest) {
           const auto capacity = rest_record_reads_.capacity();
           rest_record_reads_.push_back(pattern->operand);
-          budget_.Admit(rest_record_reads_.capacity() - capacity, sizeof(ExprId));
         }
       }
       if(std::holds_alternative<TreeLiteral>(node))equation=FlowPrimitiveReference{*expression_primitives_[i]};
@@ -1938,7 +1799,7 @@ class Initializers {
       else if(const auto* choice=std::get_if<ConditionalExpr>(&node))equation=FlowChoiceValue{choice->condition,choice->consequent,choice->alternate};
       else if(const auto* logical=std::get_if<LogicalExpr>(&node))equation=FlowLogicalValue{logical->operation,logical->left,logical->right};
     }
-    std::ranges::sort(rest_record_reads_, [&](ExprId a, ExprId b) { budget_.Step(); return a < b; });
+    std::ranges::sort(rest_record_reads_, [&](ExprId a, ExprId b) { return a < b; });
   }
   FlowValueEquation ProjectedBindingValue(SymbolId id) const {
     RequireAnalysis();
@@ -1950,9 +1811,9 @@ class Initializers {
   std::vector<std::optional<ExprId>> PlanStoredResultElisions(
       std::span<const std::optional<SymbolId>> bindings) const {
     std::vector<std::optional<ExprId>> replacements;
-    budget_.Array(replacements, tree_.expressions.size());
+    replacements.resize(tree_.expressions.size());
     for (std::size_t at = 0; at < completion_count_; ++at) {
-      budget_.Step(); const auto id = completions_[at];
+      const auto id = completions_[at];
       if (plan_.replacements[id.value]||plan_.transports[id.value]) continue;
       const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[id.value].expression);
       // The result-binding fact is produced only for writable declarative
@@ -1967,17 +1828,15 @@ class Initializers {
     // preserved by every inner elision. Thus the batch does not depend on
     // proposal application order; no newly rewritten syntax is re-matched.
     for (std::size_t i = 0; i < replacements.size(); ++i) {
-      budget_.Step();
       if (replacements[i]) {
         Edit<RecoveryField::kReplacements>(ExprId{static_cast<std::uint32_t>(i)},replacements[i]);
       }
     }
   }
   std::vector<StmtId> PlanInertStatements(const FlowStatements& facts) const {
-    std::vector<StmtId> omitted;budget_.Array(omitted,tree_.statements.size());std::size_t count=0;
+    std::vector<StmtId> omitted;omitted.resize(tree_.statements.size());std::size_t count=0;
     const auto& flow=CurrentFlow();
     for(const auto id:flow.statement_order) {
-      budget_.Step();
       // Grammar retention is distinct from observable computation. All source
       // positions consume the shared role; no AST/root-name exception here.
       if(flow.statement_semantics[id.value]->retention==FlowStatementRetention::kOptional&&facts.observations[id.value].Inert())omitted[count++]=id;
@@ -1998,18 +1857,18 @@ class Initializers {
   };
   std::vector<BindingExtent> RetainedExtents() const {
     RequireAnalysis();
-    std::vector<BindingExtent> extents;budget_.Array(extents,uses_.size());
+    std::vector<BindingExtent> extents;extents.resize(uses_.size());
     // Signature observations are not modeled by body flow. Keep that explicit
     // gap; absence from the graph is never proof that a signature use vanished.
     for(std::size_t i=0;i<uses_.size();++i) {
-      budget_.Step();extents[i].outside=uses_[i].outside_body;
+      extents[i].outside=uses_[i].outside_body;
     }
     // Current owners travel with references through replacements and snapshot
     // motion. Source grammar maps those statement owners to lexical destinations.
     // Inspect all retained references, including unreachable printed syntax:
     // control reachability does not excuse a dangling lexical name.
     for(const auto& reference:CurrentFlow().references) {
-      budget_.Step();auto& extent=extents[reference.binding.value];
+      auto& extent=extents[reference.binding.value];
       const auto owner=ReferenceOwner(reference);
       if(!owner){extent.outside=true;continue;}
       const auto position=containers_[owner->value].begin;
@@ -2059,15 +1918,14 @@ class Initializers {
     const auto& flow=CurrentFlow();
     const auto& expressions=AnalyzeExpressions();
     const auto& live=CurrentLiveness();
-    auto analyzed=AnalyzeFlowReadCoverage(flow,live,budget_.Remaining());
+    auto analyzed=AnalyzeFlowReadCoverage(flow,live);
     if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
     const auto& coverage=std::get<FlowReadCoverage>(analyzed);
-    budget_.Admit(coverage.allocated_bytes,1);budget_.Step(coverage.work);
     BindingReadCoverage result;
-    budget_.Array(result.declarations,uses_.size());
-    budget_.Array(result.covered_writes,uses_.size());
+    result.declarations.resize(uses_.size());
+    result.covered_writes.resize(uses_.size());
     for(std::size_t i=0;i<flow.definitions.size();++i) {
-      budget_.Step();const auto& definition=flow.definitions[i];
+      const auto& definition=flow.definitions[i];
       if(coverage.definitions[i] && definition.value && (definition.write || definition.declaration) &&
           (definition.kind==FlowDefinitionKind::kAssignment||definition.kind==FlowDefinitionKind::kInitializer)) {
         CoveredWrite selected{definition.write,*definition.value,definition.declaration,definition.kind,definition.effect,{},
@@ -2091,9 +1949,9 @@ class Initializers {
           (definition.kind==FlowDefinitionKind::kInitializer || definition.kind==FlowDefinitionKind::kUndefined))
         result.declarations[definition.binding.value]=definition.declaration;
     }
-    budget_.Array(result.writes,uses_.size());
+    result.writes.resize(uses_.size());
     for(const auto& reference:flow.references) {
-      budget_.Step();if(reference.kind==FlowReferenceKind::kWrite)++result.writes[reference.binding.value];
+      if(reference.kind==FlowReferenceKind::kWrite)++result.writes[reference.binding.value];
     }
     result.references=flow.references;
     return result;
@@ -2101,12 +1959,10 @@ class Initializers {
   FlowValueEquations CurrentValueEquations(ProjectionFacts& facts) const {
     if(!facts.binding_equations) {
       auto& bindings=facts.binding_equations.emplace();
-      budget_.Array(bindings,tree_.symbols.size());
+      bindings.resize(tree_.symbols.size());
       for(std::uint32_t i=0;i<bindings.size();++i) {
-        budget_.Step();
         bindings[i]=ProjectedBindingValue({i});
       }
-      facts.admitted_bytes+=bindings.capacity()*sizeof(FlowValueEquation);
     }
     return {value_equations_,plan_.replacements,*facts.binding_equations,InitializedReads(),
         plan_.read_literals,{},plan_.transports,plan_.read_sources};
@@ -2117,9 +1973,9 @@ class Initializers {
     if(!facts.constants) {
       const auto& flow=CurrentFlow();
       const auto expressions=CurrentValueEquations(facts);
-      std::vector<FlowDefinitionValue> values;budget_.Array(values,flow.definitions.size());
+      std::vector<FlowDefinitionValue> values;values.resize(flow.definitions.size());
       for(std::size_t i=0;i<values.size();++i) {
-        budget_.Step();const auto& definition=flow.definitions[i];
+        const auto& definition=flow.definitions[i];
         switch(definition.kind) {
           case FlowDefinitionKind::kUndefined:case FlowDefinitionKind::kUndefinedStore:
             values[i]=FlowPrimitiveValue{LiteralValue(undefined_value_),undefined_value_};break;
@@ -2139,11 +1995,9 @@ class Initializers {
             break;
         }
       }
-      auto analyzed=AnalyzeFlowConstants(flow,CurrentLiveness(),values,expressions,plan_.primitives,tree_.texts,budget_.Remaining());
+      auto analyzed=AnalyzeFlowConstants(flow,CurrentLiveness(),values,expressions,plan_.primitives,tree_.texts);
       if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
       facts.constants=std::get<FlowConstants>(std::move(analyzed));
-      budget_.Admit(facts.constants->allocated_bytes,1);budget_.Step(facts.constants->work);
-      facts.admitted_bytes+=facts.constants->allocated_bytes;
     }
     return *facts.constants;
   }
@@ -2152,11 +2006,9 @@ class Initializers {
     if(!facts.copies) {
       const auto& flow=CurrentFlow();
       const auto expressions=CurrentValueEquations(facts);
-      auto analyzed=AnalyzeFlowCopies(flow,CurrentLiveness(),expressions,budget_.Remaining());
+      auto analyzed=AnalyzeFlowCopies(flow,CurrentLiveness(),expressions);
       if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
       facts.copies=std::get<FlowCopies>(std::move(analyzed));
-      budget_.Admit(facts.copies->allocated_bytes,1);budget_.Step(facts.copies->work);
-      facts.admitted_bytes+=facts.copies->allocated_bytes;
     }
     return *facts.copies;
   }
@@ -2165,7 +2017,7 @@ class Initializers {
     auto& facts=CurrentFacts();
     if(facts.private_reads) return *facts.private_reads;
     for(const auto& reference:flow.references) {
-      budget_.Step();if(reference.kind==FlowReferenceKind::kRead&&
+      if(reference.kind==FlowReferenceKind::kRead&&
           flow.bindings[reference.binding.value].exposure==FlowBindingExposure::kPrivate) {
         facts.private_reads=true;
         return true;
@@ -2176,17 +2028,17 @@ class Initializers {
   }
   void Constants() {
     bool candidate=false;
-    for(const auto& use:uses_){budget_.Step();candidate|=use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped;}
+    for(const auto& use:uses_){candidate|=use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped;}
     if(!candidate||!HasPrivateReads())return;
     const auto& values=CurrentConstants();
-    std::vector<std::optional<PrimitiveId>> proposed;budget_.Array(proposed,uses_.size());
+    std::vector<std::optional<PrimitiveId>> proposed;proposed.resize(uses_.size());
     for(std::size_t i=0;i<uses_.size();++i) {
-      budget_.Step();const auto& use=uses_[i];
+      const auto& use=uses_[i];
       if(use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped&&values.values[i])proposed[i]=values.values[i]->literal;
     }
-    std::vector<FlowReadConstant> read_proposals;budget_.Array(read_proposals,values.reads.size());std::size_t read_count=0;
+    std::vector<FlowReadConstant> read_proposals;read_proposals.resize(values.reads.size());std::size_t read_count=0;
     for(const auto& read:values.reads) {
-      budget_.Step();const auto* source=std::get_if<FlowBindingValue>(&value_equations_[read.expression.value]);
+      const auto* source=std::get_if<FlowBindingValue>(&value_equations_[read.expression.value]);
       RequireTree(source!=nullptr,TreeStructureError::kOwnership);const auto& use=uses_[source->binding.value];
       if(use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped&&
           (!plan_.read_literals[read.expression.value]||!SameLiteral(*plan_.read_literals[read.expression.value],read.primitive)))
@@ -2195,19 +2047,19 @@ class Initializers {
     // Read substitution only. DeadDefinitions/InitialValues/Bindings decide
     // writes, required evaluations and lexical completion on fresh facts.
     for(std::size_t i=0;i<proposed.size();++i) {
-      budget_.Step();if(!proposed[i]||(plan_.literals[i]&&SameLiteral(*plan_.literals[i],*proposed[i])))continue;
+      if(!proposed[i]||(plan_.literals[i]&&SameLiteral(*plan_.literals[i],*proposed[i])))continue;
       Edit<RecoveryField::kLiterals>(SymbolId{static_cast<std::uint32_t>(i)},proposed[i]);
     }
-    for(std::size_t i=0;i<read_count;++i){budget_.Step();const auto& edit=read_proposals[i];Edit<RecoveryField::kReadLiterals>(edit.expression,edit.primitive);}
+    for(std::size_t i=0;i<read_count;++i){const auto& edit=read_proposals[i];Edit<RecoveryField::kReadLiterals>(edit.expression,edit.primitive);}
   }
   void BindingValues() {
     bool candidate=false;
-    for(const auto& use:uses_){budget_.Step();candidate|=use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped&&!use.outside_body;}
+    for(const auto& use:uses_){candidate|=use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped&&!use.outside_body;}
     if(!candidate||!HasPrivateReads())return;
     const auto& values=CurrentConstants();
     const auto& copies=CurrentCopies();
     RequireTree(copies.reads.size()<=std::numeric_limits<std::size_t>::max()-values.binding_reads.size(),TreeStructureError::kResourceLimit);
-    std::vector<FlowReadBinding> reads;budget_.Array(reads,values.binding_reads.size()+copies.reads.size());
+    std::vector<FlowReadBinding> reads;reads.resize(values.binding_reads.size()+copies.reads.size());
     std::size_t read_count=0;
     // Both common results are sorted by occurrence. Prefer a proved immutable
     // value when available; current-copy equality never becomes an invariant.
@@ -2219,7 +2071,7 @@ class Initializers {
         read=values.binding_reads[value_at++];
         if(copy_at<copies.reads.size()&&copies.reads[copy_at].expression==read.expression)++copy_at;
       }else {const auto& copy=copies.reads[copy_at++];read={copy.expression,copy.source};}
-      budget_.Step();const auto* source=std::get_if<FlowBindingValue>(&value_equations_[read.expression.value]);
+      const auto* source=std::get_if<FlowBindingValue>(&value_equations_[read.expression.value]);
       RequireTree(source!=nullptr,TreeStructureError::kOwnership);const auto& use=uses_[source->binding.value];
       const auto kind=tree_.symbols[read.binding.value].kind;
       // Copy equality describes values after a successful read. A new
@@ -2233,15 +2085,15 @@ class Initializers {
     reads.resize(read_count);
     if(reads.empty())return;
     const auto& flow=CurrentFlow();
-    std::vector<std::optional<std::size_t>> occurrence;budget_.Array(occurrence,reads.empty()?0:tree_.expressions.size());
-    for(std::size_t i=0;i<reads.size();++i){budget_.Step();occurrence[reads[i].expression.value]=i;}
+    std::vector<std::optional<std::size_t>> occurrence;occurrence.resize(reads.empty()?0:tree_.expressions.size());
+    for(std::size_t i=0;i<reads.size();++i){occurrence[reads[i].expression.value]=i;}
     std::vector<SourceNameQuery> queries;std::vector<std::size_t> read_owners;
     std::vector<std::uint8_t> read_blocked;
-    budget_.Array(queries,flow.references.size());budget_.Array(read_owners,flow.references.size());
-    budget_.Array(read_blocked,reads.size());
+    queries.resize(flow.references.size());read_owners.resize(flow.references.size());
+    read_blocked.resize(reads.size());
     std::size_t query_count=0;
     for(const auto& reference:flow.references){
-      budget_.Step();if(reference.kind!=FlowReferenceKind::kRead)continue;
+      if(reference.kind!=FlowReferenceKind::kRead)continue;
       const auto* expression=std::get_if<ExprId>(&reference.site);
       const auto at=expression&&!occurrence.empty()?occurrence[expression->value]:std::nullopt;
       if(!at)continue;
@@ -2251,12 +2103,12 @@ class Initializers {
     }
     queries.resize(query_count);read_owners.resize(query_count);
     const auto resolved=ResolveNames(flow,queries);
-    for(std::size_t i=0;i<query_count;++i){budget_.Step();if(resolved[i]!=SourceNameResolution::kResolved)read_blocked[read_owners[i]]=1;}
+    for(std::size_t i=0;i<query_count;++i){if(resolved[i]!=SourceNameResolution::kResolved)read_blocked[read_owners[i]]=1;}
     // Commit equality at its actual occurrence. A future storage merge may
     // rename a carrier, but cannot silently retarget these proved reads. The
     // shared current/trial model sees their actual names, units and effects.
     // All-write invariants remain analysis facts, not slot-indexed plan edits.
-    for(std::size_t i=0;i<reads.size();++i){budget_.Step();if(!read_blocked[i]){Edit<RecoveryField::kReadSources>(reads[i].expression,reads[i].binding);}}
+    for(std::size_t i=0;i<reads.size();++i){if(!read_blocked[i]){Edit<RecoveryField::kReadSources>(reads[i].expression,reads[i].binding);}}
   }
   void Aliases() {
     // A single retained definition must cover all source reads, including each
@@ -2267,7 +2119,7 @@ class Initializers {
     // name resolution, escaping cells and activation remain separate below.
     bool candidate=false;
     for(std::size_t i=0;i<uses_.size();++i) {
-      budget_.Step();const auto& use=uses_[i];
+      const auto& use=uses_[i];
       if(!use.private_storage || use.RetainsStorage() || !use.declaration || use.escaped || plan_.literals[i])continue;
       candidate=true;
     }
@@ -2280,8 +2132,8 @@ class Initializers {
     const auto& flow=CurrentFlow();
     std::vector<std::optional<SymbolId>> roots;
     std::vector<std::uint8_t> discard_rhs;
-    budget_.Array(discard_rhs,uses_.size());
-    budget_.Array(roots,uses_.size());std::size_t ready=0;
+    discard_rhs.resize(uses_.size());
+    roots.resize(uses_.size());std::size_t ready=0;
     // ECMA-262 2024 FunctionDeclarationInstantiation: only a non-strict,
     // non-arrow simple parameter list may couple formals to mapped arguments.
     // Scope activation initializes catch/self and all body-entry parameters;
@@ -2301,10 +2153,10 @@ class Initializers {
       throw TreeStructureError::kBinding;
     };
     for(std::size_t i=0;i<uses_.size();++i) {
-      budget_.Step();constant_heads_[i].reset();constant_next_[i].reset();
+      constant_heads_[i].reset();constant_next_[i].reset();
     }
     for(std::size_t i=0;i<uses_.size();++i) {
-      budget_.Step();const auto& use=uses_[i];
+      const auto& use=uses_[i];
       const auto symbol=SymbolId{static_cast<std::uint32_t>(i)};
       if(!coverage.writes[i]&&!use.escaped&&implicit(tree_.symbols[i].kind)) {
         roots[i]=symbol;constant_queue_[ready++]=symbol;continue;
@@ -2337,9 +2189,9 @@ class Initializers {
     }
     std::size_t candidates=0;
     for(std::size_t at=0;at<ready;++at) {
-      budget_.Step();const auto source=constant_queue_[at];
+      const auto source=constant_queue_[at];
       for(auto target=constant_heads_[source.value];target;target=constant_next_[target->value]) {
-        budget_.Step();RequireTree(!roots[target->value]&&ready<constant_queue_.size(),TreeStructureError::kOwnership);
+        RequireTree(!roots[target->value]&&ready<constant_queue_.size(),TreeStructureError::kOwnership);
         roots[target->value]=roots[source.value];constant_queue_[ready++]=*target;++candidates;
       }
     }
@@ -2348,10 +2200,10 @@ class Initializers {
     std::vector<SourceRetirement> candidates_mask;
     std::vector<SourceRetirementQuery> references;
     std::vector<SourceRetentionDemand> scope_demands;
-    budget_.Array(copy_targets,tree_.statements.size());budget_.Array(candidates_mask,uses_.size());
-    budget_.Array(references,coverage.references.size());budget_.Array(scope_demands,coverage.references.size());
+    copy_targets.resize(tree_.statements.size());candidates_mask.resize(uses_.size());
+    references.resize(coverage.references.size());scope_demands.resize(coverage.references.size());
     for(std::size_t i=0;i<roots.size();++i) {
-      budget_.Step();if(!roots[i]||roots[i]->value==i)continue;
+      if(!roots[i]||roots[i]->value==i)continue;
       candidates_mask[i]=SourceRetirement::kProposed;
       // Only inert statement RHS reads vanish with their destination. An
       // embedded/observable RHS remains independently required after retirement.
@@ -2360,7 +2212,7 @@ class Initializers {
     }
     std::size_t count=0,demand_count=0;
     for(const auto& read:coverage.references) {
-      budget_.Step();if(read.kind!=FlowReferenceKind::kRead)continue;
+      if(read.kind!=FlowReferenceKind::kRead)continue;
       if(!roots[read.binding.value]||roots[read.binding.value]==read.binding)continue;
       RequireTree(read.owner.has_value(),TreeStructureError::kOwnership);
       const auto discarded=flow.events[read.point.value].discarded;
@@ -2370,14 +2222,13 @@ class Initializers {
       if(!flow.BindingInScope(*roots[read.binding.value],read.owner))scope_demands[demand_count++]={read.binding,target};
     }
     references.resize(count);scope_demands.resize(demand_count);
-    auto analyzed=AnalyzeSourceNameRetirement(flow,candidates_mask,references,scope_demands,budget_.Remaining());
+    auto analyzed=AnalyzeSourceNameRetirement(flow,candidates_mask,references,scope_demands);
     if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
     auto retirement=std::get<SourceNameRetirement>(std::move(analyzed));
-    budget_.Admit(retirement.allocated_bytes,1);budget_.Step(retirement.work);
     // An owned delta survives invalidation. No shared fact is consulted after
     // BeginCommit; value/effect eligibility and common name closure are complete.
     for(std::size_t i=0;i<roots.size();++i) {
-      budget_.Step();if(!roots[i]||roots[i]->value==i||retirement.presence[i]==SourceBindingPresence::kRetained)continue;
+      if(!roots[i]||roots[i]->value==i||retirement.presence[i]==SourceBindingPresence::kRetained)continue;
       const auto& selected=*coverage.covered_writes[i];const auto& use=uses_[i];
       Edit<RecoveryField::kAliases>(SymbolId{static_cast<std::uint32_t>(i)},roots[i]);
       RemoveCoveredWrite(selected,*use.declaration);
@@ -2388,20 +2239,19 @@ class Initializers {
     }
   }
   void PublishScopeUses(const RecoveryFlow& flow) {
-    budget_.Array(plan_.scope_uses,tree_.symbols.size());
+    plan_.scope_uses.resize(tree_.symbols.size());
     // Container intervals intentionally omit ordinary statements; use a full
     // semantic statement order for destination partitioning, never arena IDs.
     std::vector<std::size_t> order;std::vector<StmtId> pending;
-    budget_.Array(order,tree_.statements.size());budget_.Array(pending,tree_.statements.size());
+    order.resize(tree_.statements.size());pending.resize(tree_.statements.size());
     std::size_t count=1,ordinal=0;pending[0]=tree_.body;
     while(count) {
-      budget_.Step();const auto id=pending[--count];order[id.value]=ordinal++;
+      const auto id=pending[--count];order[id.value]=ordinal++;
       const auto start=count;
-      StatementChildren(tree_,id,[&](StmtId child){budget_.Step();pending[count++]=child;});
+      StatementChildren(tree_,id,[&](StmtId child){pending[count++]=child;});
       std::reverse(pending.begin()+start,pending.begin()+count);
     }
     for(const auto& definition:flow.definitions) {
-      budget_.Step();
       const auto binding=definition.binding;
       if(flow.bindings[binding.value].exposure!=FlowBindingExposure::kPrivate)continue;
       auto& use=plan_.scope_uses[binding.value];
@@ -2419,7 +2269,6 @@ class Initializers {
       if (!use.last || position > order[use.last->value]) use.last = owner;
     };
     for (const auto& reference : flow.references) {
-      budget_.Step();
       auto& use = plan_.scope_uses[reference.binding.value];
       if (reference.kind == FlowReferenceKind::kWrite && use.declaration &&
           reference.site == FlowReferenceSite{*use.declaration}) continue;
@@ -2436,7 +2285,6 @@ class Initializers {
     if (tree_.script_scope || !cells_.captures.empty()) {
       // A caller can observe a cell as soon as its closure is created.
       for (const auto& capture : cells_.captures) {
-        budget_.Step();
         const auto binding = plan_.Storage(capture.binding);
         auto& use = plan_.scope_uses[binding.value];
         const auto owner = capture.creation.value < flow.expression_owners.size()
@@ -2447,7 +2295,6 @@ class Initializers {
           observe(use, owner);
       }
       if (tree_.script_scope && !cells_.captures_complete) for (std::size_t i = 0; i < tree_.symbols.size(); ++i) {
-        budget_.Step();
         if (tree_.symbols[i].scope == tree_.body_scope) plan_.scope_uses[i].unlocated = true;
       }
     }
@@ -2455,7 +2302,6 @@ class Initializers {
     // The flow has already verified removal of the original declaration and
     // its uses. Snapshot transports to a different live binding keep it live.
     for (const auto assignment : nullish_.statement_assignments) {
-      budget_.Step();
       if (!assignment) continue;
       const auto& store = std::get<AssignmentExpr>(tree_.expressions[assignment->value].expression);
       const auto binding = std::get<SymbolTarget>(store.target).symbol;
@@ -2475,7 +2321,6 @@ class Initializers {
     };
     std::vector<std::optional<Save>> saves;
     for (std::size_t i = 0; i < nullish_.projections.size(); ++i) {
-      budget_.Step();
       if (!nullish_.projections[i]) continue;
       const ExprId guard{static_cast<std::uint32_t>(i)};
       const auto store = nullish_.Base(tree_, guard);
@@ -2492,7 +2337,7 @@ class Initializers {
       const auto& use = uses_[binding];
       if (!scope.private_temporary || !scope.declaration || scope.unlocated ||
           use.escaped || use.outside_body || use.named_creation || use.RetainsStorage()) continue;
-      if (saves.empty()) budget_.Array(saves, tree_.symbols.size());
+      if (saves.empty()) saves.resize(tree_.symbols.size());
       auto& save = saves[binding];
       if (save) save->retained = true;
       else save = Save{guard, store, assignment->value, *owner, *scope.declaration};
@@ -2502,13 +2347,11 @@ class Initializers {
     // its reads. Only the selected guard may remove those name observations.
     // The completed RHS stays at its original occurrence and lexical scope.
     for (std::size_t i = 0; i < tree_.symbols.size(); ++i) {
-      budget_.Step();
       const SymbolId binding{static_cast<std::uint32_t>(i)};
       const auto storage = plan_.Storage(binding);
       if (storage != binding && saves[storage.value]) saves[storage.value]->retained = true;
     }
     for (const auto& reference : flow.references) {
-      budget_.Step();
       auto& save = saves[reference.binding.value];
       if (!save || save->retained) continue;
       if (reference.kind == FlowReferenceKind::kWrite) {
@@ -2524,7 +2367,6 @@ class Initializers {
     // syntax before binding replacements, so a read removed by a different
     // flow edit cannot by itself justify removing a declaration here.
     for (const auto expression : std::span(completions_).first(completion_count_)) {
-      budget_.Step();
       const auto& node = tree_.expressions[expression.value].expression;
       if (const auto* read = std::get_if<SymbolExpr>(&node)) {
         const auto binding = plan_.Storage(plan_.ReadBinding(expression, read->symbol));
@@ -2538,7 +2380,6 @@ class Initializers {
       }
     }
     for (std::size_t i = 0; i < saves.size(); ++i) {
-      budget_.Step();
       const auto& save = saves[i];
       if (!save || save->retained) continue;
       plan_.replacements[save->store.value] = save->value;
@@ -2553,17 +2394,16 @@ class Initializers {
     // snapshot moves can cross a reference during analysis; output can only
     // use a super RHS whose effective evaluation is inert at that occurrence.
     if (tree_.home_object != HomeObjectBinding::kNone) for (const auto& node : tree_.expressions) {
-      budget_.Step();
       if (const auto* assignment = std::get_if<AssignmentExpr>(&node.expression);
           assignment && assignment->lookup == analysis::PropertyLookup::kSuper)
         RequireTree(plan_.evaluations[assignment->value.value] == ExpressionEvaluation::kInert,
             TreeStructureError::kOwnership);
     }
     for (std::size_t i = 0; i < tree_.children.size(); ++i) {
-      budget_.Step(); plan_.child_counts[i + 1] = plan_.child_counts[i] + !plan_.omitted[tree_.children[i].value];
+      plan_.child_counts[i + 1] = plan_.child_counts[i] + !plan_.omitted[tree_.children[i].value];
     }
     cost_.witnesses=progress_?progress_->Witnesses():0;plan_.cost=cost_;
-    plan_.allocated_bytes = budget_.Bytes(); plan_.work = budget_.Work(); return std::move(plan_);
+    return std::move(plan_);
   }
   void ObserveContainer(BindingUses& use, std::optional<StmtId> container) {
     if (container) {
@@ -2591,7 +2431,7 @@ class Initializers {
   void Scan(ExprId root, std::optional<StmtId> container, std::optional<StmtId> projector) {
     std::size_t pending = 1; expressions_[0] = {root};
     while (pending) {
-      budget_.Step(); const auto visit = expressions_[--pending];
+      const auto visit = expressions_[--pending];
       const auto& node = tree_.expressions[visit.expression.value].expression;
       if (!visit.finish) {
         expression_owners_[visit.expression.value]=projector?projector:container;
@@ -2601,7 +2441,7 @@ class Initializers {
         const auto* field = std::get_if<FieldDefinitionExpr>(&node);
         has_field_definitions_ |= field != nullptr;
         VisitExpressionChildren(tree_, node, [&](ExprId child) {
-          budget_.Step(); RequireTree(pending < expressions_.size(), TreeStructureError::kOwnership);
+          RequireTree(pending < expressions_.size(), TreeStructureError::kOwnership);
           expressions_[pending++] = {child, false, visit.field_receiver || (field && child == field->receiver)};
         });
         // VisitExpressionChildren owns source evaluation order. A LIFO worklist
@@ -2610,7 +2450,7 @@ class Initializers {
         // RHS completion still precedes the original identifier PutValue.
         std::reverse(expressions_.begin()+first_child,expressions_.begin()+pending);
         if (const auto* read = std::get_if<SymbolExpr>(&node)) Observe(read->symbol, visit.expression, container, projector);
-        for(const auto& capture:cells_.Captured(visit.expression,budget_))
+        for(const auto& capture:cells_.Captured(visit.expression))
           Capture(capture.binding,visit.expression,container,projector);
         if (const auto* update = std::get_if<UpdateExpr>(&node)) {
           Observe(update->symbol, visit.expression, container, projector);
@@ -2681,7 +2521,6 @@ class Initializers {
   const FunctionTree& tree_;
   const LoopSyntax& loops_;
   const NullishSyntax& nullish_;
-  TreeCheckBudget& budget_;
   const OriginalFlow* original_;
   const GeneratorInvocationSyntax* invocation_;
   BindingInitializers plan_;
@@ -2741,10 +2580,9 @@ class Initializers {
 };
 }
 std::variant<BindingInitializers, TreeStructureError> PlanBindingInitializers(
-    const FunctionTree& tree, const LoopSyntax& loops, const NullishSyntax& nullish,
-    analysis::SemanticBudget budget, const OriginalFlow* original, const GeneratorInvocationSyntax* invocation) {
+    const FunctionTree& tree, const LoopSyntax& loops, const NullishSyntax& nullish, const OriginalFlow* original, const GeneratorInvocationSyntax* invocation) {
   try {
-    TreeCheckBudget checked(budget); return Initializers(tree, loops, nullish, checked, original, invocation).Run();
+    return Initializers(tree, loops, nullish, original, invocation).Run();
   } catch (TreeStructureError error) { return error;
   } catch (const std::bad_alloc&) { return TreeStructureError::kResourceLimit;
   } catch (const std::length_error&) { return TreeStructureError::kResourceLimit; }

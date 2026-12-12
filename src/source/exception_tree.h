@@ -129,7 +129,7 @@ struct ForInTreeDraft {
 };
 [[nodiscard]] std::variant<ForInTreeDraft, FunctionTreeFailure> BuildForInTreeDraft(
     const analysis::ValueProgram&, const ExceptionTreeInput&, const EvaluationPlan&,
-    FunctionSyntax, ExpressionConstants, analysis::SemanticBudget = {});
+    FunctionSyntax, ExpressionConstants);
 // Unpublished: TreeFlow only. No OriginalFlow/recovery or publication factory.
 struct ForOfTreeDraft {
   FunctionTree tree;
@@ -139,7 +139,7 @@ struct ForOfTreeDraft {
 };
 std::variant<ForOfTreeDraft,FunctionTreeFailure> BuildForOfTreeDraft(
     const analysis::ValueProgram&,const ExceptionTreeInput&,const EvaluationPlan&,
-    FunctionSyntax,ExpressionConstants,analysis::SemanticBudget = {});
+    FunctionSyntax,ExpressionConstants);
 // Deliberately distinct from a publication receipt: original phase/control,
 // evaluation and independent tree correspondence are checked. Callable ABI,
 // same-file constant resolution and family enclosure still need admission.
@@ -156,8 +156,7 @@ struct ExceptionFunctionDraft {
 [[nodiscard]] std::variant<ExceptionFunctionDraft, FunctionTreeFailure>
 BuildExceptionFunctionDraft(const analysis::ValueProgram& graph,
     const ExceptionTreeInput& exceptions, const EvaluationPlan& evaluation,
-    FunctionSyntax syntax, ExpressionConstants constants,
-    analysis::SemanticBudget budget = {}, const IncomingCaptureTree* incoming = nullptr,
+    FunctionSyntax syntax, ExpressionConstants constants, const IncomingCaptureTree* incoming = nullptr,
     FunctionSyntax* failed_syntax = nullptr);
 }  // namespace abcd::source
 #endif

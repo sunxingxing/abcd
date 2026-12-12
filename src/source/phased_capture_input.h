@@ -16,12 +16,11 @@ namespace abcd::source {
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const PhasedBody& parent, const abc::MethodBody& body,
     const analysis::ExceptionLocals& locals, const PhasedCreationSite& creation,
-    CaptureInput child, const FunctionContext& owner, analysis::SemanticBudget budget = {});
+    CaptureInput child, const FunctionContext& owner);
 [[nodiscard]] std::variant<std::uint64_t, CaptureFailure, InputBindingError> VerifyPhasedFunctionInputs(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const PhasedBody& parent, const abc::MethodBody& body,
     const analysis::ExceptionLocals& locals, const PhasedCreationSite& creation,
-    CaptureInput child, const FunctionContext& owner, const CapturePlan& plan,
-    analysis::SemanticBudget budget = {});
+    CaptureInput child, const FunctionContext& owner, const CapturePlan& plan);
 }  // namespace abcd::source
 #endif

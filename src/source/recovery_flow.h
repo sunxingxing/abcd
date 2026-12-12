@@ -632,7 +632,7 @@ struct FlowEdgeActivity {
 class RecoveryFlowInputs {
  public:
   [[nodiscard]] static RecoveryFlowInputs Verify(const FunctionTree&,
-      const OriginalFlow*, TreeCheckBudget&);
+      const OriginalFlow*);
   [[nodiscard]] bool Matches(const FunctionTree&, const OriginalFlow*) const;
   [[nodiscard]] const std::shared_ptr<const LexicalFlowIndex>& LexicalIndex() const { return lexical_; }
   [[nodiscard]] std::size_t LexicalIndexBytes() const { return lexical_bytes_; }
@@ -905,11 +905,6 @@ struct RecoveryFlow {
   std::optional<SourceNameIndex> source_names;
   std::vector<std::optional<SourcePosition>> source_occurrences;
   FlowPoint entry, terminal;
-  std::size_t allocated_bytes = 0;
-  // Conservative owned storage after the builder is destroyed, including
-  // transferred capacity. allocated_bytes measures new construction admission.
-  std::size_t retained_bytes = 0;
-  std::uint64_t work = 0;
   [[nodiscard]] std::span<const SourceRegion> SourceRegions() const {
     return source_scope_layout ? source_scope_layout->regions : source_regions;
   }
@@ -945,17 +940,16 @@ struct RecoveryFlow {
 };
 class FlowDominanceCache;
 // Recomputed for every recovery proposal, including retained forwarded routes.
-void VerifyForOfRecovery(const FunctionTree&,RecoveryFlow&,TreeCheckBudget&, FlowDominanceCache&,
+void VerifyForOfRecovery(const FunctionTree&,RecoveryFlow&,FlowDominanceCache&,
     std::span<const std::optional<FlowStatementAction>> = {},
     std::span<std::optional<FlowPoint>> relay_targets = {},
     std::vector<FlowCloseFailureArrival>* close_arrivals = nullptr,
     std::span<const FlowPoint> repeat_targets = {},
     std::span<std::optional<FlowPoint>> enumeration_continuations = {});
-void VerifyForInRecovery(const FunctionTree&, RecoveryFlow&, TreeCheckBudget&,
-    std::span<const std::optional<FlowPoint>> enumeration_continuations = {});
-[[nodiscard]] std::variant<TreeStorage,TreeStructureError> VerifyInitialForOfRecovery(const FunctionTree&,const OriginalFlow&,analysis::SemanticBudget = {});
+void VerifyForInRecovery(const FunctionTree&, RecoveryFlow&, std::span<const std::optional<FlowPoint>> enumeration_continuations = {});
+[[nodiscard]] std::variant<TreeStorage,TreeStructureError> VerifyInitialForOfRecovery(const FunctionTree&,const OriginalFlow&);
 [[nodiscard]] std::variant<TreeStorage,TreeStructureError> VerifyInitialForInRecovery(
-    const FunctionTree&,const OriginalFlow&,analysis::SemanticBudget = {});
+    const FunctionTree&,const OriginalFlow&);
 [[nodiscard]] std::optional<FlowPoint> FindOriginalPhase(const RecoveryFlow&,
     analysis::WorkBlockId,analysis::ExceptionPhase,std::optional<analysis::OpId> = {});
 [[nodiscard]] std::optional<FlowOriginalControl> FindOriginalControlPhase(const RecoveryFlow&,
@@ -999,25 +993,22 @@ struct FlowBindingNames {
 // lexical names; canonical same-spelling parents skip already-elided bindings.
 // This never chooses storage or authorizes removing a declaration/TDZ effect.
 [[nodiscard]] std::variant<FlowBindingNames,TreeStructureError> AnalyzeFlowBindingNames(
-    const RecoveryFlow&,std::span<const SourceBindingShadow>,analysis::SemanticBudget = {});
-// Source-side migration entry: checked tree plus explicit legacy projection.
-// Parameter definitions denote body entry after the existing signature program.
-// Scope leave events currently describe normal exits only; abrupt unwind and
-// capture-cell events must be added before using this graph to move lifetimes.
-// Defines control/completion and successful definition events once. Consumers
-// may analyze these facts; this routine neither selects storage nor elides code.
-// Original IR correspondence retention and canonical binding lifetime analysis
-// remain separate required steps of unified-variables.md, not implied here.
-// Optional storage transfers already-charged buffers from an invalidated graph
-// owned by the same preparation budget. No facts survive; only capacity does.
+    const RecoveryFlow&,std::span<const SourceBindingShadow>);
+// Source-side migration entry: checked tree plus explicit legacy projection. Parameter definitions
+// denote body entry after the existing signature program. Scope leave events currently describe normal
+// exits only; abrupt unwind and capture-cell events must be added before using this graph to move
+// lifetimes. Defines control/completion and successful definition events once. Consumers may analyze
+// these facts; this routine neither selects storage nor elides code. Original IR correspondence
+// retention and canonical binding lifetime analysis remain separate required steps of
+// unified-variables.md, not implied here.  No facts survive; only capacity does.
 [[nodiscard]] std::variant<RecoveryFlow, TreeStructureError> BuildRecoveryFlow(
-    const FunctionTree&, LegacyFlowProjection, analysis::SemanticBudget = {},RecoveryFlow storage = {});
-void IndexOriginalEvaluationDemand(RecoveryFlow&, TreeCheckBudget&);
-void RetainOriginalEvaluation(RecoveryFlow&, ExprId, TreeCheckBudget&);
+    const FunctionTree&, LegacyFlowProjection,RecoveryFlow storage = {});
+void IndexOriginalEvaluationDemand(RecoveryFlow&);
+void RetainOriginalEvaluation(RecoveryFlow&, ExprId);
 // Edit structural presence in stable slots. Edits are unique and in slot order.
 // The operation changes only touched adjacency rows and commits after all
 // validation/admission. A failure leaves the graph and its revision intact.
-void ApplyFlowEdgeActivity(RecoveryFlow&, std::span<const FlowEdgeActivity>, TreeCheckBudget&);
+void ApplyFlowEdgeActivity(RecoveryFlow&, std::span<const FlowEdgeActivity>);
 // Read-only facts for one projection. A worklist may query one changed event
 // without mutating graph links, discarded groups, or another analysis product.
 struct FlowEffectInput {
@@ -1052,9 +1043,8 @@ struct FlowRefinement { std::size_t allocated_bytes=0; std::uint64_t work=0; };
 // mutation. Demand/liveness must be computed after this refinement.
 [[nodiscard]] std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
     RecoveryFlow&,const FunctionTree&,std::span<const ExpressionEvaluation>,
-    std::span<const std::uint8_t> normal_stores,analysis::SemanticBudget = {},
+    std::span<const std::uint8_t> normal_stores,
     std::span<const std::uint8_t> executable = {});
-void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow&,TreeCheckBudget&,
-    std::span<const std::optional<FlowPoint>> relay_targets = {});
+void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow&,std::span<const std::optional<FlowPoint>> relay_targets = {});
 }
 #endif

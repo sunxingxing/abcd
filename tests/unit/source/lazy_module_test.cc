@@ -42,8 +42,8 @@ abc::MethodBody Body(std::uint32_t count, bool wide, bool caught) {
 void Phased(const abc::MethodBody& body,std::uint32_t count) {
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(0,0,{}));
   const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic2400,0));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,0,quota));
+
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,0));
   const auto modules=std::get<ExceptionModules>(ProveExceptionModules(flow,ssa));
   test::Check(modules.reads.size()==count);
   // Exceptions leave Before, never the success-only accumulator Commit.
@@ -53,8 +53,8 @@ void Phased(const abc::MethodBody& body,std::uint32_t count) {
     if(node.exception)test::Check(node.phase==ExceptionPhase::kBefore);
   }
   const auto environments=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,{},work,{},PendingExceptionValues::kLanguage,modules.loads));
+
+  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,{},PendingExceptionValues::kLanguage,modules.loads));
   const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,environments,values));
   const PhasedValueInput input{flow,ssa,environments,values,proof,frame};
   const auto graph=std::get<ValueProgram>(ImportPhasedValues(input));
@@ -65,7 +65,7 @@ void Phased(const abc::MethodBody& body,std::uint32_t count) {
     test::Check(read.loading==ModuleLoading::kLazy);
     bindings.push_back({pair,read,{{1},{0}}});
   }
-  const auto plan=std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph,{},IncomingCells::kReject,{},bindings));
+  const auto plan=std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph,IncomingCells::kReject,{},bindings));
   test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph,plan)));
   if(count==1) {
     const auto regions=std::get<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
@@ -100,7 +100,7 @@ int main() {
     const auto values=std::get<FunctionValues>(BuildFunctionValues(input,body,frame));
     test::Check(values.modules.pairs.size()==count);
     auto missing=values.modules;missing.pairs.clear();
-    test::Check(std::get<ModuleGuardError>(VerifyLazyModuleReads(values.graph,missing,{}))==ModuleGuardError::kReadProof);
+    test::Check(std::get<ModuleGuardError>(VerifyLazyModuleReads(values.graph,missing))==ModuleGuardError::kReadProof);
     auto forged=values.graph;
     std::get<ValueModuleRead>(forged.ops[0].operation).loading=ModuleLoading::kOrdinary;
     test::Check(std::holds_alternative<ModuleGuardError>(VerifyModuleGuards(input,forged,values.modules)));

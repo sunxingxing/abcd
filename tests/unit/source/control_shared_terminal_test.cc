@@ -97,28 +97,16 @@ void Check(std::uint32_t count) {
   for (std::uint32_t n = 0; n < normal.NodeCount(); ++n) nodes.push_back(normal.Node({n}));
   for (std::uint32_t e = 0; e < normal.ArcCount(); ++e) edges.push_back(normal.Arc({e}));
   const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, nodes, edges});
-  ControlQuota quota({}); const ControlId root{0};
-  const auto projected = BuildControlSkeleton(view, {&root, 1}, quota);
-  VerifyControlSkeleton(view, {&root, 1}, projected, quota);
+  const ControlId root{0};
+  const auto projected = BuildControlSkeleton(view, {&root, 1});
+  VerifyControlSkeleton(view, {&root, 1}, projected);
   nodes.back().termination = ControlTermination::kNormal;
   bool refused = false;
-  try { VerifyControlSkeleton(view, {&root, 1}, projected, quota); }
+  try { VerifyControlSkeleton(view, {&root, 1}, projected); }
   catch (ControlError) { refused = true; }
   assert(refused);
-  auto budget = analysis::SemanticBudget{}; budget.work = plan.work;
-  assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph, budget)));
-  --budget.work; assert(ControlResultError(BuildControlPlan(graph, budget)) == ControlError::kWorkLimit);
-  std::size_t low = 0, high = analysis::SemanticBudget{}.bytes;
-  while (low < high) {
-    const auto mid = low + (high - low) / 2; budget = {}; budget.bytes = mid;
-    const auto attempt = BuildControlPlan(graph, budget);
-    if (std::holds_alternative<ControlPlan>(attempt)) high = mid;
-    else { assert(ControlResultError(attempt) == ControlError::kResourceLimit); low = mid + 1; }
-  }
-  budget = {}; budget.bytes = low;
-  assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph, budget)));
-  --budget.bytes; assert(ControlResultError(BuildControlPlan(graph, budget)) == ControlError::kResourceLimit);
-  std::cout << count << " nodes=" << graph.blocks.size() << " work=" << plan.work << " bytes=" << low << '\n';
+
+  assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph)));
 }
 }  // namespace
 int main() { for (const auto count : {1U, 200U, 201U, 400U, 800U}) Check(count); }

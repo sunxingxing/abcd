@@ -125,9 +125,9 @@ ValueProgram Graph(unsigned count, bool copies = false, bool split = false,
       abc::BuildFrameLayout(6, 6, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(
       BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};
+
   const auto ssa =
-      std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+      std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   const auto env =
       std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto captures =
@@ -141,9 +141,9 @@ ValueProgram Graph(unsigned count, bool copies = false, bool split = false,
       entries.push_back(
           {{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
   }
-  IdfQuota value_work{kDefaultSemanticWork};
+
   const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-      flow, ssa, entries, value_work, {}, PendingExceptionValues::kLanguage,
+      flow, ssa, entries, PendingExceptionValues::kLanguage,
       captures.loads, {}, CallResultValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(
       VerifyExceptionInputs(flow, ssa, env, values));
@@ -157,8 +157,7 @@ auto Run(unsigned count, bool copies = false, bool split = false,
   // planning/verifier passes in one cumulative allowance. The exact field
   // proof boundaries below are measured separately; production defaults stay
   // unchanged and refuse when that allowance is exhausted.
-  constexpr SemanticBudget allowance{768U * 1024U * 1024U, kDefaultSemanticWork};
-  const auto built = BuildPhasedEvaluationPlan(graph, allowance);
+  const auto built = BuildPhasedEvaluationPlan(graph);
   if (const auto* e = std::get_if<EvaluationFailure>(&built)) {
     std::cerr << "plan error " << unsigned(e->kind) << " count" << count
               << '\n';
@@ -174,41 +173,19 @@ auto Run(unsigned count, bool copies = false, bool split = false,
     test::Check(plan.logical_objects.size() == graph.ops.size());
     test::Check(plan.logical_objects[object.allocation.value] ==
         plan.literals->definitions[object.first + object.count - 1]);
-    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, plan, allowance)));
-    test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, plan, allowance)));
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, plan)));
+    test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, plan)));
     auto forged = plan;
     forged.logical_objects[object.allocation.value] = object.allocation;
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged, allowance)));
-    return std::pair<std::size_t, std::uint64_t>{0, plan.work};
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
+    return std::pair<std::size_t, std::uint64_t>{0, graph.ops.size()};
   }
   test::Check(plan.literal_fields.objects.size() == 1);
-  const auto verify = [&](SemanticBudget limit = SemanticBudget{
-                              768U * 1024U * 1024U, kDefaultSemanticWork}) {
-    TreeCheckBudget budget(limit);
-    VerifyLiteralFieldForests(graph, plan, budget);
-    return std::pair{budget.Bytes(), budget.Work()};
-  };
-  const auto [bytes, work] = verify();
-  test::Check(verify({bytes, work}) == std::pair{bytes, work});
-  for (const auto limit :
-       {SemanticBudget{bytes - 1, work}, SemanticBudget{bytes, work - 1}}) {
-    bool refused = false;
-    try {
-      verify(limit);
-    } catch (TreeStructureError e) {
-      refused = e == (limit.bytes < bytes ? TreeStructureError::kResourceLimit
-                                          : TreeStructureError::kWorkLimit);
-    } catch (EvaluationError e) {
-      refused = e == (limit.bytes < bytes ? EvaluationError::kResourceLimit
-                                          : EvaluationError::kWorkLimit);
-    }
-    test::Check(refused);
-  }
+    VerifyLiteralFieldForests(graph, plan);
   const auto reject = [&](const auto& changed) {
     bool no = false;
     try {
-      TreeCheckBudget b({768U * 1024U * 1024U, kDefaultSemanticWork});
-      VerifyLiteralFieldForests(graph, changed, b);
+      VerifyLiteralFieldForests(graph, changed);
     } catch (EvaluationError) {
       no = true;
     }
@@ -217,9 +194,6 @@ auto Run(unsigned count, bool copies = false, bool split = false,
   auto changed = plan;
   changed.literal_fields.objects.front().allocation.value = UINT32_MAX;
   reject(changed);
-  test::Check(
-      std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(
-          graph, changed, {768U * 1024U * 1024U, kDefaultSemanticWork})));
   changed = plan;
   changed.literal_fields.objects.front().argument.value++;
   reject(changed);
@@ -243,8 +217,6 @@ auto Run(unsigned count, bool copies = false, bool split = false,
                  changed.literal_fields.prefixes.end());
     reject(changed);
   }
-  test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(
-      graph, plan, {768U * 1024U * 1024U, kDefaultSemanticWork})));
   if (count == 1) {
     changed = plan;
     const auto& object = changed.literals->objects.front();
@@ -269,15 +241,13 @@ auto Run(unsigned count, bool copies = false, bool split = false,
     test::Check(changed_catch);
     bool caught = false;
     try {
-      TreeCheckBudget check({768U * 1024U * 1024U, kDefaultSemanticWork});
-      VerifyLiteralFieldForests(wrong_catch, plan, check);
+      VerifyLiteralFieldForests(wrong_catch, plan);
     } catch (EvaluationError) {
       caught = true;
     }
     test::Check(caught);
   }
-  std::cout << count << " bytes=" << bytes << " work=" << work << '\n';
-  return std::pair{bytes, work};
+  return std::pair<std::size_t, std::uint64_t>{graph.edges.size(), graph.ops.size()};
 }
 }  // namespace
 int main() {

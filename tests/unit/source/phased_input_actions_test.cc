@@ -30,19 +30,19 @@ void Run(Input kind,abc::ProfileId profile,unsigned copies,bool emit) {
   auto body=test::Body(bytes);abc::TryRegion region;region.offset={0};region.length=handler;region.handler_count=1;
   body.tries.push_back(region);abc::CatchHandler caught;caught.offset={handler};caught.length=1;body.handlers.push_back(caught);
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(1,kImplicitArguments+1,{.this_slot=true,.new_target_slot=true,.extra_arguments=true,.function_slot=true}));
-  const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,profile,frame.registers,{}, {},&frame));
-  IdfQuota quota{kDefaultSemanticWork};const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,quota));
+  const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,profile,frame.registers, {},&frame));
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
   std::vector<EntryValueFact> entries;
   for(unsigned i=0;i<ssa.Values().size();++i)if(std::holds_alternative<MethodEntry>(ssa.Values()[i].origin))
     if(const auto* reg=std::get_if<abc::RegisterId>(&ssa.Values()[i].slot);reg&&reg->value>=frame.locals)
       entries.push_back({{i},ValueKinds::Language()});
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota work{kDefaultSemanticWork};const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-      flow,ssa,entries,work,{},PendingExceptionValues::kLanguage,{},{},CallResultValues::kLanguage,FrameReceiver::kInitialized));
+  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
+      flow,ssa,entries,PendingExceptionValues::kLanguage,{},{},CallResultValues::kLanguage,FrameReceiver::kInitialized));
   const ArgumentFrameFact invocation{frame};
-  const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values,kDefaultSemanticWork,&invocation));
+  const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values,&invocation));
   const PhasedValueInput input{flow,ssa,env,values,proof,frame};const auto graph=std::get<ValueProgram>(ImportPhasedValues(input));
-  const auto evaluation=std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {SourceContract::kLanguageSourceV5}));
+  const auto evaluation=std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {SourceContract::kLanguageSourceV5}));
   const auto regions=std::get<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
   const auto control=std::get<ExceptionControl>(BuildExceptionControl(body,graph,input,regions));
   FunctionSyntax syntax{};syntax.identity.contract=SourceContract::kLanguageSourceV5;syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;syntax.parameters.resize(1);
@@ -58,7 +58,7 @@ void Run(Input kind,abc::ProfileId profile,unsigned copies,bool emit) {
     const HostRealmBinding realm{u"hostRealm"};const HostSymbolBinding symbol{u"hostSymbol"};
     const HostArgumentSnapshotBinding snapshot{u"snapshotArguments",ArgumentSnapshotAbi::kV7CurrentSlots};
     GlobalScope scope{};scope.realm_binding=&realm;scope.symbol_binding=&symbol;scope.argument_snapshot_binding=&snapshot;
-    std::ostringstream output;test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(draft.tree,output,{}, {},&scope,&original)));
+    std::ostringstream output;test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(draft.tree,output,&scope,&original)));
     std::cout<<nlohmann::json{{"kind",static_cast<unsigned>(kind)},{"copies",copies},{"source",output.str()}}<<'\n';
   }
 }

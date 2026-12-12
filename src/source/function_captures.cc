@@ -38,27 +38,21 @@ std::variant<std::optional<IncomingCell>, FunctionCaptureError> CheckSignatureCa
 
 std::variant<std::uint64_t, FunctionCaptureError> VerifyFunctionCaptures(
     const FunctionInput& input, const analysis::ValueProgram& graph,
-    const analysis::ValueEnvironments& environments, analysis::SemanticBudget budget,
+    const analysis::ValueEnvironments& environments,
     const DefaultBody* defaults) {
   using Error = FunctionCaptureError;
-  const auto verified = analysis::VerifyValueEnvironments(graph, environments, budget);
+  const auto verified = analysis::VerifyValueEnvironments(graph, environments);
   if (const auto* error = std::get_if<analysis::ValueEnvironmentError>(&verified)) {
     if (*error == analysis::ValueEnvironmentError::kResourceLimit) return Error::kResourceLimit;
     if (*error == analysis::ValueEnvironmentError::kWorkLimit) return Error::kWorkLimit;
     return Error::kEnvironment;
   }
-  auto remaining = budget.work - std::get<std::uint64_t>(verified);
-  const auto step = [&](std::uint64_t work = 1) {
-    if (work > remaining) throw Error::kWorkLimit;
-    remaining -= work;
-  };
   try {
     const auto accesses = input.CaptureAccesses();
     const auto captures = input.Captures();
     if (captures.size() != accesses.size()) return Error::kCoverage;
     std::size_t count = 0;
     for (const auto& binding : environments.flow.bindings) {
-      step();
       const auto* depth = std::get_if<analysis::CapturedDepth>(&binding.binding.environment);
       if (!depth) continue;
       ++count;
@@ -75,7 +69,7 @@ std::variant<std::uint64_t, FunctionCaptureError> VerifyFunctionCaptures(
       const auto& original = input.Input().instructions[origin.site.value];
       if (origin.pc != original.pc || origin.original != original.origin) return Error::kOrigin;
       const auto found = std::lower_bound(accesses.begin(), accesses.end(), origin.site.value,
-          [&](const auto& access, std::uint32_t site) { step(); return access.instruction.value < site; });
+          [&](const auto& access, std::uint32_t site) { return access.instruction.value < site; });
       if (found == accesses.end() || found->instruction.value != origin.site.value) return Error::kCoverage;
       const auto& expected = captures[static_cast<std::size_t>(found - accesses.begin())].cell;
       if (*depth != expected.depth || binding.binding.slot.value != expected.slot.value)
@@ -91,12 +85,10 @@ std::variant<std::uint64_t, FunctionCaptureError> VerifyFunctionCaptures(
     }
     if (defaults && count != captures.size()) {
       for (std::size_t i = 0; i < accesses.size(); ++i) {
-        step();
         const auto& access = accesses[i];
         const auto site = access.instruction;
         if (site.value >= graph.input.sites.size()) return Error::kOrigin;
         if (graph.input.sites[site.value]) continue;
-        step(std::bit_width(defaults->SignatureCaptures().size()) + 1);
         const auto checked = CheckSignatureCapture(*defaults, graph, input.Input().instructions, site);
         if (const auto* error = std::get_if<Error>(&checked)) return *error;
         const auto& storage = std::get<std::optional<IncomingCell>>(checked);
@@ -108,7 +100,7 @@ std::variant<std::uint64_t, FunctionCaptureError> VerifyFunctionCaptures(
       }
     }
     if (count != captures.size()) return Error::kCoverage;
-    return budget.work - remaining;
+    return std::uint64_t{};
   } catch (Error error) { return error; }
 }
 }  // namespace abcd::source

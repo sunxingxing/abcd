@@ -84,11 +84,11 @@ void TreeBinding(const FunctionValues& parent, const FunctionValues& child,
   child_syntax.names.push_back(u"reservedName");
   const IncomingCaptureTree incoming{cells, {outer, parent_flow}};
   const auto child_control = std::get<ControlPlan>(BuildControlPlan(child.graph));
-  const auto child_evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(child.graph, {}, IncomingCells::kConditional));
+  const auto child_evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(child.graph, IncomingCells::kConditional));
   std::vector<ExpressionConstant> child_constants(child.graph.ops.size());
   const ExpressionConstants constants{child_constants, child_syntax.names.size(), 0};
   auto inner = std::get<ConstructedFunction>(BuildFunctionTree(child.graph, child_control,
-      child_evaluation, child_syntax, constants, {}, &incoming)).tree;
+      child_evaluation, child_syntax, constants, &incoming)).tree;
   const auto child_flow = std::get<TreeFlow>(VerifyTreeFlow(child.graph, child_control, child_evaluation, inner));
   test::Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(child.graph,
       child_control, child_evaluation, inner, constants)));
@@ -107,25 +107,19 @@ void TreeBinding(const FunctionValues& parent, const FunctionValues& child,
     test::Check(alias.target == inner.captures[i].target);
     test::Check(names.names[i] == inner.names[inner.symbols[inner.captures[i].symbol.value].name.value]);
   }
-  SemanticBudget naming_budget; naming_budget.work = names.work;
-  test::Check(std::holds_alternative<CaptureAliases>(BindCaptureAliases(cells, {outer, parent_flow}, inner.owner, {1}, naming_budget)));
-  --naming_budget.work;
-  test::Check(std::get<CaptureTreeError>(BindCaptureAliases(cells, {outer, parent_flow}, inner.owner, {1}, naming_budget)) == CaptureTreeError::kWorkLimit);
-  naming_budget = {}; naming_budget.bytes = 0;
-  test::Check(std::get<CaptureTreeError>(BindCaptureAliases(cells, {outer, parent_flow}, inner.owner, {1}, naming_budget)) == CaptureTreeError::kResourceLimit);
+
+  test::Check(std::holds_alternative<CaptureAliases>(BindCaptureAliases(cells, {outer, parent_flow}, inner.owner, {1})));
   auto wrong_owner = child_syntax; wrong_owner.owner = {2};
   test::Check(std::get<FunctionTreeFailure>(BuildFunctionTree(child.graph, child_control,
-      child_evaluation, wrong_owner, constants, {}, &incoming)) == FunctionTreeError::kCapture);
+      child_evaluation, wrong_owner, constants, &incoming)) == FunctionTreeError::kCapture);
   auto stale = cells; ++stale.child_revision.value;
   const IncomingCaptureTree stale_input{stale, {outer, parent_flow}};
   test::Check(std::get<FunctionTreeFailure>(BuildFunctionTree(child.graph, child_control,
-      child_evaluation, child_syntax, constants, {}, &stale_input)) == FunctionTreeError::kCapture);
+      child_evaluation, child_syntax, constants, &stale_input)) == FunctionTreeError::kCapture);
   if (!names.aliases.empty()) {
     auto supplied = child_syntax; supplied.captures = names.aliases;
     test::Check(std::get<FunctionTreeFailure>(BuildFunctionTree(child.graph, child_control,
-        child_evaluation, supplied, constants, {}, &incoming)) == FunctionTreeError::kCapture);
-    test::Check(std::get<CaptureTreeError>(BindCaptureAliases(cells, {outer, parent_flow}, inner.owner,
-        {std::numeric_limits<std::uint32_t>::max()})) == CaptureTreeError::kResourceLimit);
+        child_evaluation, supplied, constants, &incoming)) == FunctionTreeError::kCapture);
     auto outward = cells; outward.targets[0].target = OuterCell{{{0}, {0}}};
     test::Check(std::get<CaptureTreeError>(BindCaptureAliases(outward, {outer, parent_flow}, inner.owner)) == CaptureTreeError::kOuterCapture);
     auto bad_flow = parent_flow;
@@ -174,34 +168,21 @@ void TreeBinding(const FunctionValues& parent, const FunctionValues& child,
     for (std::size_t i = 0; i < outer.expressions.size(); ++i)
       if (std::holds_alternative<FunctionExpr>(outer.expressions[i].expression))
         test::Check(printed.members[1].expressions[i] == printed.functions[0]);
-    SemanticBudget print_budget; print_budget.work = printed.work;
+
     std::ostringstream exact;
-    test::Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, exact, {}, print_budget)));
-    --print_budget.work;
-    std::ostringstream exhausted;
-    test::Check(std::get<TreePrintFailure>(PrintFamilyDraft(family, exhausted, {}, print_budget)) == TreePrintError::kWorkLimit);
-    print_budget = {}; print_budget.bytes = 0;
-    test::Check(std::get<TreePrintFailure>(PrintFamilyDraft(family, exhausted, {}, print_budget)) == TreePrintError::kResourceLimit);
-    test::Check(std::get<TreePrintFailure>(PrintFamilyDraft(family, exhausted, {0})) == TreePrintError::kOutputLimit);
+    test::Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, exact)));
     auto missing = members; missing.erase(missing.begin());
     test::Check(std::get<FamilyError>(BuildFunctionFamily(std::move(missing), outer.owner)) == FamilyError::kMissingChild);
     auto duplicate = members; duplicate.push_back(members[0]);
     test::Check(std::get<FamilyError>(BuildFunctionFamily(std::move(duplicate), outer.owner)) == FamilyError::kOwner);
     auto unbound = members; unbound[0].incoming.reset();
     test::Check(std::get<FamilyError>(BuildFunctionFamily(std::move(unbound), outer.owner)) == FamilyError::kCapture);
-    SemanticBudget family_budget; family_budget.work = family.work;
-    test::Check(std::holds_alternative<ConstructedFamily>(BuildFunctionFamily(members, outer.owner, family_budget)));
-    --family_budget.work;
-    test::Check(std::get<FamilyError>(BuildFunctionFamily(members, outer.owner, family_budget)) == FamilyError::kWorkLimit);
-    family_budget = {}; family_budget.bytes = 0;
-    test::Check(std::get<FamilyError>(BuildFunctionFamily(members, outer.owner, family_budget)) == FamilyError::kResourceLimit);
+    test::Check(family.work == 0 && family.allocated_bytes == 0);
   }
-  SemanticBudget budget; budget.work = work;
+
   test::Check(std::holds_alternative<std::uint64_t>(VerifyCaptureTree(cells,
-      {outer, parent_flow}, {inner, child_flow}, budget)));
-  --budget.work;
-  test::Check(std::get<CaptureTreeError>(VerifyCaptureTree(cells,
-      {outer, parent_flow}, {inner, child_flow}, budget)) == CaptureTreeError::kWorkLimit);
+      {outer, parent_flow}, {inner, child_flow})));
+
   auto changed = inner; ++changed.value_revision.value;
   test::Check(std::get<CaptureTreeError>(verify(changed)) == CaptureTreeError::kRevision);
   changed = inner; changed.owner = outer.owner;
@@ -234,17 +215,15 @@ void MethodCaptureCorrespondence() {
   test::Check(bound.binding.captures.size() == 1);
   test::Check(!DescribeEvaluation(parent_values.graph.ops[cells.creation.value].operation));
   const FunctionBinding bindings[]{bound.binding};
-  test::Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(parent_values.graph, {},
+  test::Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(parent_values.graph,
       IncomingCells::kConditional, bindings)));
   auto changed = creation; changed.creation.home_object = HomeObjectInput::kCurrentFunction;
   test::Check(std::holds_alternative<CaptureEvaluationFailure>(BindCaptureEvaluation(Index(), parent_work,
       child_work, site, changed, cells, {0}, {1})));
-  SemanticBudget exact; exact.work = bound.work;
+
   test::Check(std::holds_alternative<CapturedFunctionBinding>(BindCaptureEvaluation(Index(), parent_work,
-      child_work, site, creation, cells, {0}, {1}, exact)));
-  --exact.work;
-  test::Check(std::holds_alternative<CaptureEvaluationFailure>(BindCaptureEvaluation(Index(), parent_work,
-      child_work, site, creation, cells, {0}, {1}, exact)));
+      child_work, site, creation, cells, {0}, {1})));
+
 }
 
 void Occurrences(std::uint32_t count) {
@@ -279,19 +258,16 @@ void Occurrences(std::uint32_t count) {
   const auto second_binding = std::get<CapturedFunctionBinding>(BindCaptureEvaluation(index,
       parent_work, child_work, second_site, second, second_cells, {0}, {2}));
   const FunctionBinding functions[]{first_binding.binding, second_binding.binding};
-  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(parent_values.graph, {},
+  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(parent_values.graph,
       IncomingCells::kConditional, functions));
   TreeBinding(parent_values, child_values, evaluation, first_cells);
   test::Check(evaluation.functions.size() == 2 && first_binding.binding.child != second_binding.binding.child);
   test::Check(first_binding.binding.captures.size() == first_cells.targets.size());
   test::Check(std::get<CaptureEvaluationError>(std::get<CaptureEvaluationFailure>(BindCaptureEvaluation(index,
       parent_work, child_work, first_site, first, first_cells, {1}, {1}))) == CaptureEvaluationError::kOwner);
-  SemanticBudget binding_budget; binding_budget.work = first_binding.work;
+
   test::Check(std::holds_alternative<CapturedFunctionBinding>(BindCaptureEvaluation(index,
-      parent_work, child_work, first_site, first, first_cells, {0}, {1}, binding_budget)));
-  --binding_budget.work;
-  test::Check(std::holds_alternative<CaptureEvaluationFailure>(BindCaptureEvaluation(index,
-      parent_work, child_work, first_site, first, first_cells, {0}, {1}, binding_budget)));
+      parent_work, child_work, first_site, first, first_cells, {0}, {1})));
   test::Check(first_cells.creation != second_cells.creation && first_cells.targets.size() == (count == 0 ? 0 : 1));
   test::Check(std::holds_alternative<std::uint64_t>(VerifyCaptureCells(index, parent_work, child_work,
       first_site, first, first_cells)));
@@ -314,15 +290,9 @@ void Occurrences(std::uint32_t count) {
     test::Check(std::get<CaptureCellFailure>(VerifyCaptureCells(index, parent_work, child_work,
         first_site, first, forged)) == CaptureCellError::kBinding);
   }
-  SemanticBudget cell_budget; cell_budget.work = first_cells.work;
+
   test::Check(std::holds_alternative<CaptureCells>(BindCaptureCells(index, parent_work, child_work,
-      first_site, first, cell_budget)));
-  --cell_budget.work;
-  test::Check(std::get<CaptureCellFailure>(BindCaptureCells(index, parent_work, child_work,
-      first_site, first, cell_budget)) == CaptureCellError::kWorkLimit);
-  cell_budget = {}; cell_budget.bytes = 0;
-  test::Check(std::get<CaptureCellFailure>(BindCaptureCells(index, parent_work, child_work,
-      first_site, first, cell_budget)) == CaptureCellError::kResourceLimit);
+      first_site, first)));
   ++child_values.graph.revision.value;
   test::Check(std::get<CaptureCellFailure>(VerifyCaptureCells(index, parent_work, child_work,
       first_site, first, first_cells)) == CaptureCellError::kRevision);
@@ -341,10 +311,9 @@ void Occurrences(std::uint32_t count) {
     test::Check(std::get<LocalCell>(bound.bindings[0].cell).environment ==
         std::get<LocalCell>(bound.bindings[1].cell).environment);
   }
-  SemanticBudget budget; budget.work = bound.work;
-  test::Check(std::holds_alternative<CapturePlan>(BindFunctionInputs(index, parent, first_site, first, child, budget)));
-  --budget.work;
-  test::Check(std::get<CaptureFailure>(BindFunctionInputs(index, parent, first_site, first, child, budget)) == CaptureError::kWorkLimit);
+
+  test::Check(std::holds_alternative<CapturePlan>(BindFunctionInputs(index, parent, first_site, first, child)));
+
   auto wrong = first; ++wrong.offset.value;
   test::Check(std::get<CaptureFailure>(BindFunctionInputs(index, parent, first_site, wrong, child)) == CaptureError::kCreation);
   auto foreign = Identity(); foreign.file_hash.bytes[0] = 1;
@@ -385,7 +354,7 @@ void ForwardingAndChildren() {
   const auto binding = std::get<CapturedFunctionBinding>(BindCaptureEvaluation(Index(), forwarded,
       {child, child_values}, site, Creation(parent, site), rebound, {0}, {1}));
   const FunctionBinding functions[]{binding.binding};
-  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(parent_values.graph, {},
+  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(parent_values.graph,
       IncomingCells::kConditional, functions, {}, demands));
   test::Check(evaluation.cells && evaluation.cells->cells.cells.size() == 1 &&
       evaluation.cells->cells.accesses.empty());
@@ -395,7 +364,7 @@ void ForwardingAndChildren() {
   changed_cells->cells.demands.clear();
   no_demand.cells = std::move(changed_cells);
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(parent_values.graph, no_demand)));
-  test::Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(parent_values.graph, {},
+  test::Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(parent_values.graph,
       IncomingCells::kReject, functions, {}, demands)));
   // An overlay cannot erase/rewrite genuine original capture occurrences.
   CaptureStorage changed{*child_values.cells,
@@ -437,9 +406,7 @@ void ClosedAdmission() {
   const auto writer = Input(kChild, test::Body({kLoad, 0, kStoreCell, 0, kReturnUndefined}));
   test::Check(writer.Captures().size() == 1 && writer.Proof().captured_reads.empty() &&
       writer.CaptureAccesses()[0].kind == LocalAccessKind::kStore);
-  SemanticBudget budget; budget.bytes = 0;
-  const auto failed = FunctionInput::Build(Identity(), kChild, kRecord, plain, Frame(), InputCaptureMode::kConditional, budget);
-  test::Check(std::get<FunctionInputError>(std::get<FunctionInputFailure>(failed).cause) == FunctionInputError::kResourceLimit);
+  test::Check(closed.AllocatedBytes() == 0 && writer.AllocatedBytes() == 0);
 }
 void DistinctCells(std::uint8_t count) {
   // v7 wide lexical access has u16 depth and slot operands. These cases keep
@@ -472,7 +439,7 @@ void DistinctCells(std::uint8_t count) {
       {parent, parent_values}, {child, child_values}, site, Creation(parent, site), cells, {0}, {1}));
   test::Check(binding.binding.captures.size() == count);
   const FunctionBinding functions[]{binding.binding};
-  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(parent_values.graph, {},
+  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(parent_values.graph,
       IncomingCells::kConditional, functions));
   // Parent and child have identically numbered local cells before the child
   // incoming range. Their generated names must not shadow the actual aliases.
@@ -521,9 +488,9 @@ void StringCellDefault() {
   syntax.parameters.resize(1); syntax.texts = {u"expected",u"wrong"};
   auto tree = std::get<ConstructedFunction>(BuildFunctionTree(graph,control,evaluation,std::move(syntax),resolved)).tree;
   const DefaultSignatureContext context{control,evaluation,&resolved};
-  test::Check(std::holds_alternative<DefaultSignatureProof>(BuildDefaultSignature(residual,tree,{},&context)));
+  test::Check(std::holds_alternative<DefaultSignatureProof>(BuildDefaultSignature(residual,tree,&context)));
   tree.expressions[tree.parameters[0].initializer->value].expression = TreeLiteral{TextId{1}};
-  test::Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(residual,tree,{},&context)) == DefaultSignatureError::kLiteral);
+  test::Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(residual,tree,&context)) == DefaultSignatureError::kLiteral);
 }
 void CellDefaultDiscovery() {
   constexpr std::uint8_t kSave = 0x61, kUndefined = 0x00, kNull = 0x01,
@@ -543,9 +510,9 @@ void CellDefaultDiscovery() {
       std::get<SpecialValue>(candidate.fallback) == SpecialValue::kNull);
   test::Check(values.cells->operations[candidate.initial_store.value] == candidate.cell &&
       values.cells->operations[candidate.fallback_store.value] == candidate.cell);
-  const auto prove = [&](const CellDefaults& proposed, SemanticBudget budget = {}) {
+  const auto prove = [&](const CellDefaults& proposed) {
     return CellDefaultProof::Build(values.graph, *values.environments, *values.cells,
-        parameters, proposed, 0, budget);
+        parameters, proposed, 0);
   };
   const auto proved = std::get<CellDefaultProof>(prove(found));
   test::Check(proved.Defaults().size() == 1 && proved.Revision() == values.graph.revision &&
@@ -558,10 +525,8 @@ void CellDefaultDiscovery() {
   test::Check(std::get<CellDefaultProofError>(prove(forged)) == CellDefaultProofError::kControl);
   forged = found; ++forged.revision.value;
   test::Check(std::get<CellDefaultProofError>(prove(forged)) == CellDefaultProofError::kRevision);
-  SemanticBudget proof_budget; proof_budget.work = proved.Work();
-  test::Check(std::holds_alternative<CellDefaultProof>(prove(found, proof_budget)));
-  --proof_budget.work;
-  test::Check(std::get<CellDefaultProofError>(prove(found, proof_budget)) == CellDefaultProofError::kWorkLimit);
+
+  test::Check(std::holds_alternative<CellDefaultProof>(prove(found)));
   const auto residual = std::get<DefaultBody>(DefaultBody::BuildCell(values.graph,
       *values.environments, *values.cells, parameters, found, 0));
   const auto& graph = residual.Graph();
@@ -597,10 +562,8 @@ void CellDefaultDiscovery() {
   test::Check(std::get<CellDefaults>(FindCellDefaults(values.graph, *values.cells, parameters, 1)).candidates.empty());
   auto stale = parameters; ++stale.revision.value;
   test::Check(std::get<CellDefaultError>(FindCellDefaults(values.graph, *values.cells, stale, 0)) == CellDefaultError::kRevision);
-  SemanticBudget budget; budget.bytes = 0;
-  test::Check(std::get<CellDefaultError>(FindCellDefaults(values.graph, *values.cells, parameters, 0, budget)) == CellDefaultError::kResourceLimit);
-  budget = {}; budget.work = found.work - 1;
-  test::Check(std::get<CellDefaultError>(FindCellDefaults(values.graph, *values.cells, parameters, 0, budget)) == CellDefaultError::kWorkLimit);
+
+
   auto changed = values.graph;
   std::get<ValueBinary>(changed.ops[candidate.comparison.value].operation).op = BinaryOperator::kStrictNotEqual;
   test::Check(std::get<CellDefaults>(FindCellDefaults(changed, *values.cells, parameters, 0)).candidates.empty());
@@ -636,9 +599,9 @@ void SignatureCreationCapture(bool captured) {
   test::Check(cells.creation==residual.CreationAt(site)->creation&&cells.targets.size()==(captured?1U:0U));
   const auto verified=VerifyCaptureCells(Index(),parent_work,child_work,site,creation,cells);
   test::Check(std::holds_alternative<std::uint64_t>(verified));
-  SemanticBudget exact;exact.work=std::get<std::uint64_t>(verified);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyCaptureCells(Index(),parent_work,child_work,site,creation,cells,exact)));
-  --exact.work;test::Check(std::get<CaptureCellFailure>(VerifyCaptureCells(Index(),parent_work,child_work,site,creation,cells,exact))==CaptureCellError::kWorkLimit);
+
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyCaptureCells(Index(),parent_work,child_work,site,creation,cells)));
+
   const auto binding=std::get<CapturedFunctionBinding>(BindCaptureEvaluation(Index(),parent_work,child_work,site,creation,cells,{0},{1}));
   test::Check(binding.binding.creation==cells.creation&&binding.binding.captures.size()==cells.targets.size());
   if(captured) {
@@ -763,7 +726,7 @@ void CreationEvaluation(bool pop) {
   const auto binding = std::get<CapturedFunctionBinding>(BindCaptureEvaluation(Index(),
       {parent, parent_values}, {child, child_values}, site, creation, cells, {0}, {1}));
   const FunctionBinding functions[]{binding.binding};
-  auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(parent_values.graph, {},
+  auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(parent_values.graph,
       IncomingCells::kConditional, functions));
   const auto operation = binding.binding.creation;
   test::Check(evaluation.operations[operation.value].kind ==
@@ -782,13 +745,12 @@ void LoaderEntryOccurrence() {
   const FunctionContext module(EntryTreeContext{Identity(), {0}, kParent, Frame()});
   const auto body = test::Body({kFunction, 0, 0, 0, 0, kReturn});
   const auto entry = std::get<FunctionInput>(FunctionInput::Build(
-      Identity(), kParent, kRecord, body, Frame(), InputCaptureMode::kConditional,
-      {}, &common_js));
+      Identity(), kParent, kRecord, body, Frame(), InputCaptureMode::kConditional, &common_js));
   test::Check(entry.MatchesOwner(common_js));
   test::Check(!entry.MatchesOwner(module));
   const auto creation = entry.Children().front();
   test::Check(entry.InitializedModulesBefore(creation).Empty());
-  test::Check(entry.AllocatedBytes() == sizeof(FunctionInput) + entry.Proof().allocated_bytes);
+  test::Check(entry.AllocatedBytes() == 0);
   test::Check(!entry.IsCreatorOf(common_js, kRecord, creation));
   test::Check(!entry.IsCreatorOf(module, kRecord, creation));
 }

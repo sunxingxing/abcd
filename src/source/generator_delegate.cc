@@ -36,8 +36,8 @@ struct Edge { abc::CodeOffset destination; Label label; };
 class DelegateParser {
  public:
   DelegateParser(const abc::MethodBody& body, std::size_t begin, abc::RegisterId state,
-      const abc::FrameLayout& frame, const GeneratorNames& names, std::size_t bytes)
-      : body_(body), begin_(begin), next_(begin), state_(state), frame_(frame), names_(names), bytes_(bytes) {}
+      const abc::FrameLayout& frame, const GeneratorNames& names)
+      : body_(body), begin_(begin), next_(begin), state_(state), frame_(frame), names_(names) {}
   GeneratorDelegate Parse() {
     const auto& create = Next();
     Require(create.decoded.opcode == Opcode::kGETITERATOR_IMM8 || create.decoded.opcode == Opcode::kGETITERATOR_IMM16);
@@ -117,7 +117,6 @@ class DelegateParser {
       return reg.value - first_.value;
     };
     while (true) {
-      MethodTiming::Poll();
       const auto& site = Next();
       if (site.decoded.opcode == Opcode::kRETURN) {
         Require(accumulator);
@@ -167,7 +166,7 @@ class DelegateParser {
         {static_cast<std::uint32_t>(site.decoded.operands[1].raw_bits)}, abc::PoolEntityKind::kString);
     const auto* reference = std::get_if<abc::PoolReference>(&resolved);
     if (!reference) throw std::get<abc::MetadataError>(resolved);
-    const auto read = abc::ReadStringEntity(names_.file, names_.header, reference->offset, {bytes_});
+    const auto read = abc::ReadStringEntity(names_.file, names_.header, reference->offset);
     const auto* name = std::get_if<std::u16string>(&read);
     if (!name) throw std::get<abc::MetadataError>(read);
     Require(*name == expected);
@@ -195,15 +194,14 @@ class DelegateParser {
   abc::RegisterId state_, first_{};
   const abc::FrameLayout& frame_;
   const GeneratorNames& names_;
-  std::size_t bytes_;
   std::array<abc::CodeOffset, static_cast<std::size_t>(Label::kCount)> labels_{};
   std::array<Edge, static_cast<std::size_t>(Route::kCount)> edges_{};
 };
 }
 std::variant<GeneratorDelegate, FunctionEmitError, abc::MetadataError> ParseGeneratorDelegate(
     const abc::MethodBody& body, std::size_t begin, abc::RegisterId state,
-    const abc::FrameLayout& frame, const GeneratorNames& names, std::size_t bytes) {
-  try { return DelegateParser(body, begin, state, frame, names, bytes).Parse(); }
+    const abc::FrameLayout& frame, const GeneratorNames& names) {
+  try { return DelegateParser(body, begin, state, frame, names).Parse(); }
   catch (Error error) { return error; }
   catch (abc::MetadataError error) { return error; }
   catch (const std::bad_alloc&) { return Error::kResourceLimit; }

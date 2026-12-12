@@ -32,9 +32,7 @@ std::optional<CaptureFailure> CheckCaptureEnvironment(const CaptureSite& creatio
 std::variant<std::uint64_t, CaptureFailure> VerifyCapturePlan(
     const ScopeFacts& scopes, analysis::InstructionId site,
     const CaptureSite& creation, std::span<const CaptureUse> uses,
-    const CapturePlan& plan, analysis::SemanticBudget budget) {
-  if (budget.work == 0) return CaptureError::kWorkLimit;
-  auto work = budget.work - 1;
+    const CapturePlan& plan) {
   if (!scopes.Matches(site, creation) || plan.site != site || plan.pc != CapturePc(creation) ||
       plan.target != CapturePosition(creation)) return CaptureError::kCreation;
   if (const auto failure = CheckCaptureEnvironment(creation, uses)) return *failure;
@@ -42,10 +40,7 @@ std::variant<std::uint64_t, CaptureFailure> VerifyCapturePlan(
   if (scopes.Writes() != analysis::ClosureWrites::kUnknown &&
       scopes.Writes() != analysis::ClosureWrites::kLanguage) return CaptureError::kScope;
   if (plan.writes != scopes.Writes()) return CaptureError::kScope;
-  const auto query = scopes.QueryWork();
   for (std::size_t i = 0; i < uses.size(); ++i) {
-    if (query > work) return CaptureError::kWorkLimit;
-    work -= query;
     std::optional<analysis::InstructionId> deferred;
     auto storage = CaptureStorageForm::kNative;
     auto* storage_proof = uses[i].domain == analysis::CaptureDomain::kGuarded ||
@@ -58,33 +53,23 @@ std::variant<std::uint64_t, CaptureFailure> VerifyCapturePlan(
         deferred != plan.bindings[i].deferred || storage != plan.bindings[i].storage)
       return CaptureError::kBinding;
   }
-  return budget.work - work;
+  return std::uint64_t{};
 }
 std::variant<CapturePlan, CaptureFailure> BuildCapturePlan(
     const ScopeFacts& scopes, analysis::InstructionId site,
-    const CaptureSite& creation, std::span<const CaptureUse> uses,
-    analysis::SemanticBudget budget) {
+    const CaptureSite& creation, std::span<const CaptureUse> uses) {
   try {
-    if (budget.work == 0) return CaptureError::kWorkLimit;
-    auto work = budget.work - 1;
     if (!scopes.Matches(site, creation)) return CaptureError::kCreation;
     if (const auto failure = CheckCaptureEnvironment(creation, uses)) return *failure;
     if (scopes.Writes() != analysis::ClosureWrites::kUnknown &&
         scopes.Writes() != analysis::ClosureWrites::kLanguage) return CaptureError::kScope;
-    if (sizeof(CapturePlan) > budget.bytes) return CaptureError::kResourceLimit;
-    const auto bytes = budget.bytes - sizeof(CapturePlan);
-    if (uses.size() > bytes / sizeof(CaptureBinding)) return CaptureError::kResourceLimit;
     const auto pc = CapturePc(creation);
     if (!pc) return CaptureError::kCreation;
     CapturePlan plan{site, *pc, CapturePosition(creation)};
     plan.writes = scopes.Writes();
     plan.bindings.reserve(uses.size());
-    if (plan.bindings.capacity() > bytes / sizeof(CaptureBinding)) return CaptureError::kResourceLimit;
-    const auto query = scopes.QueryWork();
     for (std::size_t i = 0; i < uses.size(); ++i) {
       const auto& use = uses[i];
-      if (query > work) return CaptureError::kWorkLimit;
-      work -= query;
       std::optional<analysis::InstructionId> deferred;
       auto storage = CaptureStorageForm::kNative;
       auto* storage_proof = use.domain == analysis::CaptureDomain::kGuarded ||
@@ -95,11 +80,8 @@ std::variant<CapturePlan, CaptureFailure> BuildCapturePlan(
           {static_cast<std::uint32_t>(i), use.cell, use.domain, use.source}};
       plan.bindings.push_back({*cell, use.domain, deferred, storage});
     }
-    const auto checked = VerifyCapturePlan(scopes, site, creation, uses, plan, {bytes, work});
+    const auto checked = VerifyCapturePlan(scopes, site, creation, uses, plan);
     if (const auto* error = std::get_if<CaptureFailure>(&checked)) return *error;
-    work -= std::get<std::uint64_t>(checked);
-    plan.work = budget.work - work;
-    plan.allocated_bytes = sizeof(plan) + plan.bindings.capacity() * sizeof(CaptureBinding);
     return plan;
   } catch (const std::bad_alloc&) { return CaptureError::kResourceLimit;
   } catch (const std::length_error&) { return CaptureError::kResourceLimit; }

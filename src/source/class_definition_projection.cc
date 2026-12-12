@@ -26,7 +26,6 @@ struct ClassInstallationRequest {
 std::variant<MemberDefinitionProjection, MemberDefinitionError>
 ProjectDefinitions(const analysis::ValueProgram& graph,
                         std::span<const ClassDefinitionSite> requested,
-                        analysis::SemanticBudget budget,
                         const ClassSelfOrder* self_order,
                         std::span<const analysis::OpId> home_consumers,
                         DefinitionReceiver receiver, EffectOrder* retained_order,
@@ -34,36 +33,27 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
                         const ClassInstallationRequest* installations = nullptr) {
   using namespace analysis;
   using Error = ClassDefinitionError;
-  const auto initial = budget;
   try {
     const auto require = [](bool ok, Error error = Error::kInput) { if (!ok) throw error; };
-    const auto step = [&](std::size_t n = 1) {
-      require(n <= budget.work, Error::kWorkLimit); budget.work -= n;
-    };
-    const auto admit = [&](std::size_t n, std::size_t width) {
-      require(n <= budget.bytes / width, Error::kResourceLimit); budget.bytes -= n * width;
-    };
     ClassDefinitionProjection result;
     if (!installations && requested.empty()) return result;
     EffectOrder order;
     auto discovered = installations
-        ? FindClassDefinitions(graph, budget, installations->initializers, &order)
-        : FindMemberDefinitions(graph, receiver, budget, &order);
+        ? FindClassDefinitions(graph, installations->initializers, &order)
+        : FindMemberDefinitions(graph, receiver, &order);
     if (const auto* error = std::get_if<Error>(&discovered)) return *error;
     auto& candidates = std::get<ClassDefinitionSites>(discovered);
-    admit(candidates.allocated_bytes, 1); step(candidates.work);
+
     if (installations) {
       // The raw proof needs the complete fresh inventory, including when
       // another class in the same graph is still awaiting its own proof.
       std::erase_if(candidates.sites, [&](const auto& site) {
-        step(); return site.creation != installations->creation;
+        return site.creation != installations->creation;
       });
       requested = candidates.sites;
       if (requested.empty()) {
         installations->sites.clear();
         *retained_order = std::move(order);
-        result.allocated_bytes = retained_order->allocated_bytes;
-        result.work = initial.work - budget.work;
         return result;
       }
     }
@@ -73,22 +63,15 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     // Their effects remain on the graph for literal and source verification.
     // Regression: class_initializers_test, class_accessor_tree_source_test.
     struct Corridor { std::optional<OpId> last; std::optional<OpId> tail; };
-    admit(graph.ops.size(), sizeof(Corridor));
     std::vector<Corridor> corridors(graph.ops.size());
-    admit(corridors.capacity() - corridors.size(), sizeof(Corridor));
-    admit(graph.ops.size(), sizeof(std::uint8_t));
     std::vector<std::uint8_t> successors(graph.ops.size());
-    admit(successors.capacity() - successors.size(), sizeof(std::uint8_t));
-    admit(graph.ops.size(), sizeof(std::optional<OpId>));
     result.owners.resize(graph.ops.size());
-    admit(result.owners.capacity() - result.owners.size(), sizeof(std::optional<OpId>));
-    admit(requested.size(), sizeof(OpId)); result.prototypes.reserve(requested.size());
-    admit(result.prototypes.capacity() - requested.size(), sizeof(OpId));
+    result.prototypes.reserve(requested.size());
     std::size_t next = 0;
     std::optional<OpId> previous;
     for (const auto& site : requested) {
-      step(); require(!previous || *previous < site.definition); previous = site.definition;
-      while (next < candidates.sites.size() && candidates.sites[next].definition < site.definition) { step(); ++next; }
+      require(!previous || *previous < site.definition); previous = site.definition;
+      while (next < candidates.sites.size() && candidates.sites[next].definition < site.definition) { ++next; }
       require(next < candidates.sites.size() && candidates.sites[next] == site); ++next;
       auto& corridor = corridors[site.creation.value];
       if (!corridor.last || order->position[corridor.last->value] < site.order.value) corridor.last = site.definition;
@@ -111,7 +94,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       // (sorted home_consumers), which the caller then projects into this class.
       const auto value = graph.ops[site.definition.value].result;
       if (value) for (auto use = graph.values[value->value].first_use; use; use = graph.uses[use->value].next) {
-        step(); const auto& occurrence = graph.uses[use->value];
+        const auto& occurrence = graph.uses[use->value];
         const auto* consumer = std::get_if<OpId>(&occurrence.owner);
         require(consumer && occurrence.role == OperandRole::kHomeObject &&
             std::binary_search(home_consumers.begin(), home_consumers.end(), *consumer), Error::kFlow);
@@ -125,7 +108,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     // and the private effect chain below still prove placement; the source
     // boundary must independently resolve the immutable prototype key.
     if (receiver == DefinitionReceiver::kClass) {
-      auto reads = FindClassPrototypeReads(graph, budget);
+      auto reads = FindClassPrototypeReads(graph);
       if (const auto* error = std::get_if<ClassPrototypeError>(&reads)) {
         if (*error == ClassPrototypeError::kResourceLimit) return Error::kResourceLimit;
         if (*error == ClassPrototypeError::kWorkLimit) return Error::kWorkLimit;
@@ -133,7 +116,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       static const ClassPrototypeReads none{};
       const auto& prototypes = std::holds_alternative<ClassPrototypeReads>(reads)
           ? std::get<ClassPrototypeReads>(reads) : none;
-      admit(prototypes.allocated_bytes, 1); step(prototypes.work);
+
       // Candidate reads must lie inside the construction corridor. The shared
       // observation census below follows pure copies and either proves the
       // value unobserved or retains a later live read. A direct first_use test
@@ -147,13 +130,13 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             order.Before(graph, read.read, last.block, last.order);
       };
       std::size_t extra = 0;
-      for (const auto& read : prototypes.reads) { step(); extra += inside(read); }
+      for (const auto& read : prototypes.reads) { extra += inside(read); }
       if (extra) {
         const auto capacity = result.prototypes.size() + extra;
-        admit(capacity, sizeof(OpId)); result.prototypes.reserve(capacity);
+        result.prototypes.reserve(capacity);
       }
       for (const auto& read : prototypes.reads) {
-        step(); if (!inside(read)) continue;
+        if (!inside(read)) continue;
         result.owners[read.read.value] = read.creation;
         result.prototypes.push_back(read.read);
       }
@@ -162,12 +145,8 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     // Phased self orders carry the class's own cell stores without
     // installations; those stores are private to the creation as well.
     if (self_order && (!self_order->Installations(graph).empty() || !self_order->Stores(graph).empty())) {
-      admit(graph.ops.size(), sizeof(std::optional<OpId>));
       private_stores.resize(graph.ops.size());
-      admit(private_stores.capacity() - private_stores.size(),
-            sizeof(std::optional<OpId>));
       for (const auto& store : self_order->Stores(graph)) {
-        step();
         require(store.creation.value < corridors.size() &&
                 store.store.value < graph.ops.size());
         const auto end = corridors[store.creation.value].last;
@@ -182,14 +161,13 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     // unobservable. It is private to the corridor exactly like a self-order
     // store, and remains an ordinary emitted store (it is never owned here).
     for (std::size_t i = 0; receiver == DefinitionReceiver::kClass && i < graph.ops.size(); ++i) {
-      step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive || !std::holds_alternative<ValueLexicalStore>(op.operation) ||
           op.use_count != 1 || op.first_use.value >= graph.uses.size()) continue;
       const auto& use = graph.uses[op.first_use.value];
       const auto* stored = std::get_if<ValueId>(&use.operand);
       if (use.role != OperandRole::kStoredValue || !stored) continue;
-      std::uint64_t hops = 0;
-      const auto root = CopyRoot(graph, *stored, hops); step(hops);
+      const auto root = CopyRoot(graph, *stored);
       const auto* origin = std::get_if<OpResult>(&graph.values[root.value].origin);
       if (!origin || origin->op.value >= corridors.size() || !corridors[origin->op.value].last ||
           graph.ops[origin->op.value].result != root ||
@@ -197,9 +175,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       const auto& last = graph.ops[corridors[origin->op.value].last->value];
       if (!order.Before(graph, OpId{static_cast<std::uint32_t>(i)}, last.block, last.order)) continue;
       if (private_stores.empty()) {
-        admit(graph.ops.size(), sizeof(std::optional<OpId>));
         private_stores.resize(graph.ops.size());
-        admit(private_stores.capacity() - private_stores.size(), sizeof(std::optional<OpId>));
       }
       if (!private_stores[i]) private_stores[i] = origin->op;
     }
@@ -208,14 +184,14 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     // prove storage identity, successful overwrite, and unchanged key order.
     // The shared corridor and escape census below still own every observation.
     if (receiver == DefinitionReceiver::kClass && !requested.empty()) {
-      auto identified = AnalyzeValueIdentities(graph, budget);
+      auto identified = AnalyzeValueIdentities(graph);
       if (const auto* error = std::get_if<ValueSimplifyError>(&identified)) {
         if (*error == ValueSimplifyError::kResourceLimit) return Error::kResourceLimit;
         if (*error == ValueSimplifyError::kWorkLimit) return Error::kWorkLimit;
         return Error::kFlow;
       }
       const auto& identities = std::get<ValueIdentities>(identified);
-      admit(identities.allocated_bytes, 1); step(identities.work);
+
       struct Home { ValueId value; OpId creation; abc::ClassPlacement placement; };
       struct Definition {
         OpId operation, creation;
@@ -231,15 +207,13 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         std::size_t rank;
       };
       const auto reserve = [&]<class T>(std::vector<T>& values, std::size_t n) {
-        admit(n, sizeof(T)); values.reserve(n);
-        admit(values.capacity() - n, sizeof(T));
+        values.reserve(n);
       };
       std::vector<Home> homes; reserve(homes, requested.size());
       std::vector<Definition> entries; reserve(entries, requested.size() + graph.ops.size());
       struct ComputedHomes { bool prototype = false; bool constructor = false; };
       std::vector<ComputedHomes> computed_homes;
       for (const auto& site : requested) {
-        step();
         const auto home = identities.canonical[site.home.value];
         const auto placement = site.prototype ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic;
         homes.push_back({home, site.creation, placement});
@@ -249,7 +223,6 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         } else {
           if (computed_homes.empty()) {
             reserve(computed_homes, graph.ops.size());
-            step(graph.ops.size());
             computed_homes.resize(graph.ops.size());
           }
           auto& computed = computed_homes[site.creation.value];
@@ -258,14 +231,14 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         }
       }
       std::sort(homes.begin(), homes.end(), [&](const auto& a, const auto& b) {
-        step(); return a.value < b.value;
+        return a.value < b.value;
       });
       homes.erase(std::unique(homes.begin(), homes.end(), [&](const auto& a, const auto& b) {
-        step(); if (a.value == b.value) require(a.creation == b.creation && a.placement == b.placement);
+        if (a.value == b.value) require(a.creation == b.creation && a.placement == b.placement);
         return a.value == b.value;
       }), homes.end());
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        step(); const auto& op = graph.ops[i];
+        const auto& op = graph.ops[i];
         const auto* write = std::get_if<ValueOwnWrite>(&op.operation);
         if (op.life != ValueLife::kLive || result.owners[i] || !write ||
             write->kind != OwnWriteKind::kStore || write->name_setting != PropertyNameSetting::kNone ||
@@ -278,7 +251,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             (rhs && !graph.values[rhs->value].domain.IsLanguage())) continue;
         const auto home = identities.canonical[value->value];
         const auto found = std::lower_bound(homes.begin(), homes.end(), home,
-            [&](const auto& a, auto b) { step(); return a.value < b; });
+            [&](const auto& a, auto b) { return a.value < b; });
         if (found == homes.end() || found->value != home) continue;
         // A computed key can alias a named key on the same object, including
         // when two independent reads supplied its fixed class prototype.
@@ -291,7 +264,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
                            home, found->placement, write->name, false, false});
       }
       std::sort(entries.begin(), entries.end(), [&](const auto& a, const auto& b) {
-        step(); return std::tuple(a.creation, a.placement, a.key.value, order->position[a.operation.value]) <
+        return std::tuple(a.creation, a.placement, a.key.value, order->position[a.operation.value]) <
                        std::tuple(b.creation, b.placement, b.key.value, order->position[b.operation.value]);
       });
       std::vector<KeyOrder> keys; reserve(keys, entries.size());
@@ -301,12 +274,12 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         while (end < entries.size() && entries[end].creation == entries[begin].creation &&
                entries[end].placement == entries[begin].placement &&
                entries[end].key == entries[begin].key) {
-          step(); if (entries[end].method) overwrite = entries[end].operation;
+          if (entries[end].method) overwrite = entries[end].operation;
           ++end;
         }
         std::optional<std::uint32_t> projected;
         for (std::size_t at = begin; at < end; ++at) {
-          step(); auto& entry = entries[at];
+          auto& entry = entries[at];
           if (!entry.retained && overwrite) {
             const auto& last = graph.ops[overwrite->value];
             const auto& op = graph.ops[entry.operation.value];
@@ -330,18 +303,18 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       // writes or a fixed number of overloads. Equality also preserves order
       // after removing any keys already installed by the class buffer.
       std::sort(keys.begin(), keys.end(), [&](const auto& a, const auto& b) {
-        step(); return std::tuple(a.creation, a.placement, a.original) < std::tuple(b.creation, b.placement, b.original);
+        return std::tuple(a.creation, a.placement, a.original) < std::tuple(b.creation, b.placement, b.original);
       });
-      for (std::size_t i = 0; i < keys.size(); ++i) { step(); keys[i].rank = i; }
+      for (std::size_t i = 0; i < keys.size(); ++i) { keys[i].rank = i; }
       std::sort(keys.begin(), keys.end(), [&](const auto& a, const auto& b) {
-        step(); return std::tuple(a.creation, a.placement, a.projected) < std::tuple(b.creation, b.placement, b.projected);
+        return std::tuple(a.creation, a.placement, a.projected) < std::tuple(b.creation, b.placement, b.projected);
       });
-      for (std::size_t i = 0; i < keys.size(); ++i) { step(); require(keys[i].rank == i, Error::kFlow); }
+      for (std::size_t i = 0; i < keys.size(); ++i) { require(keys[i].rank == i, Error::kFlow); }
       for (const auto& entry : entries) {
-        step(); if (entry.removed) result.owners[entry.operation.value] = entry.creation;
+        if (entry.removed) result.owners[entry.operation.value] = entry.creation;
       }
       if (!computed_homes.empty()) {
-        auto proved = ProveClassKeyEvaluations(graph, requested, identities.canonical, order, budget);
+        auto proved = ProveClassKeyEvaluations(graph, requested, identities.canonical, order);
         if (const auto* error = std::get_if<Error>(&proved)) return *error;
         result.key_evaluations = std::get<std::vector<ClassKeyEvaluation>>(std::move(proved));
       }
@@ -352,13 +325,12 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
                                       : private_stores[i];
     };
     const auto observe = [&](ValueId root, auto&& visitor) {
-      const auto checked = VisitCopyObservations(graph, root, budget, visitor);
+      const auto checked = VisitCopyObservations(graph, root, visitor);
       if (const auto* error = std::get_if<ValueSimplifyError>(&checked)) {
         if (*error == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kFlow;
       }
-      step(std::get<std::uint64_t>(checked));
     };
     const auto data_definition = [](const ValueOp& op) {
       const auto* mutation = std::get_if<ValueCopyProperties>(&op.operation);
@@ -378,16 +350,14 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       const auto pair_for = [&](OpId read) -> const GuardedRead* {
         if (guarded.empty()) return nullptr;
         const auto pair = std::lower_bound(guarded.begin(), guarded.end(), read,
-            [&](const auto& row, OpId id) { step(); return row.read < id; });
+            [&](const auto& row, OpId id) { return row.read < id; });
         return pair != guarded.end() && pair->read == read ? &*pair : nullptr;
       };
       const auto connect = [&](OpId current, std::optional<UseId> computed_key) {
-        step();
         if (!HasOrderedEffect(graph.ops[current.value])) return;
         const auto allocation = *result.owners[current.value];
         bool key_expression = false;
         while (const auto* predecessor = std::get_if<OpId>(&(*predecessors)[current.value])) {
-          step();
           if (*predecessor == allocation || owner(predecessor->value)) break;
           const auto& op = graph.ops[predecessor->value];
           require(order.Before(graph, allocation, op.block, op.order), Error::kFlow);
@@ -427,9 +397,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             require(consumer.has_value(), Error::kFlow);
           }
           if (private_stores.empty()) {
-            admit(graph.ops.size(), sizeof(std::optional<OpId>));
             private_stores.resize(graph.ops.size());
-            admit(private_stores.capacity() - private_stores.size(), sizeof(std::optional<OpId>));
           }
           private_stores[predecessor->value] = allocation;
           current = *predecessor;
@@ -450,9 +418,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         // The exact SSA dependencies remain for literal/effect verification.
         // Only the installation sequence is projected here.
         const auto reserve = [&]<class T>(std::vector<T>& rows, std::size_t count) {
-          admit(count, sizeof(T));
           rows.reserve(count);
-          admit(rows.capacity() - count, sizeof(T));
         };
         std::vector<std::optional<UseId>> phi_inputs, next_input;
         reserve(phi_inputs, graph.values.size());
@@ -460,7 +426,6 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         phi_inputs.resize(graph.values.size());
         next_input.resize(graph.uses.size());
         for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
-          step();
           const auto& use = graph.uses[i];
           const auto* phi = std::get_if<ValueId>(&use.owner);
           if (!phi || use.life != ValueLife::kLive) continue;
@@ -470,7 +435,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         std::vector<OpId> operand_destinations;
         reserve(operand_destinations, graph.ops.size());
         for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-          step(); operand_destinations.push_back(OpId{i});
+          operand_destinations.push_back(OpId{i});
         }
         // Schedule each live SSA value at most once across all fields, including
         // shared operands and loop-carried phis. Must-reach order below checks
@@ -480,7 +445,6 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         reserve(seen, graph.values.size()); seen.resize(graph.values.size());
         reserve(pending, graph.values.size());
         const auto add = [&](const ValueOperand& operand) {
-          step();
           if (const auto* value = std::get_if<ValueId>(&operand); value && !seen[value->value]) {
             seen[value->value] = 1;
             pending.push_back(*value);
@@ -488,7 +452,6 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         };
         bool projected = false;
         for (std::uint32_t i = 0; i < corridors.size(); ++i) {
-          step();
           if (!corridors[i].last) continue;
           const OpId allocation{i};
           const auto& end = graph.ops[corridors[i].last->value];
@@ -503,7 +466,6 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             pending.clear();
             add(stored.operand);
             for (std::size_t next = 0; next < pending.size(); ++next) {
-              step();
               const auto value = pending[next];
               const auto& definition = graph.values[value.value];
               if (std::holds_alternative<PhiDefinition>(definition.origin)) {
@@ -535,36 +497,30 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
           });
         }
         if (projected) {
-          auto built = BuildEffectOrder(graph, budget, operand_destinations);
+          auto built = BuildEffectOrder(graph, operand_destinations);
           if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
             if (*error == ValueAvailabilityError::kResourceLimit) throw Error::kResourceLimit;
             if (*error == ValueAvailabilityError::kWorkLimit) throw Error::kWorkLimit;
             throw Error::kFlow;
           }
           operand_order = std::get<EffectOrder>(std::move(built));
-          admit(operand_order.allocated_bytes, 1); step(operand_order.work);
           // Each skipped effect must lead to its actual consuming write on
           // every normal path before another retained event. In particular,
           // the projected order cannot conceal an operand of another field
           // across this object's member installations.
           for (std::uint32_t i = 0; i < operand_destinations.size(); ++i) {
-            step();
             if (const auto field = operand_destinations[i]; field != OpId{i})
               require(operand_order->after[i] == field, Error::kFlow);
           }
           predecessors = &operand_order->before;
           std::fill(private_stores.begin(), private_stores.end(), std::nullopt);
-          step(private_stores.size());
           fields = 0;
           connect_members();
         }
       }
       if (fields) {
-        admit(fields, sizeof(MemberDefinitionProjection::DataDefinition));
         result.data_definitions.reserve(fields);
-        admit(result.data_definitions.capacity() - fields, sizeof(MemberDefinitionProjection::DataDefinition));
         for (std::size_t i = 0; i < private_stores.size(); ++i) {
-          step();
           if (private_stores[i] && data_definition(graph.ops[i]))
             result.data_definitions.push_back({*private_stores[i], {static_cast<std::uint32_t>(i)}, {order->position[i]}});
         }
@@ -572,7 +528,6 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       }
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step();
       if (!owner(i) || !HasOrderedEffect(graph.ops[i])) continue;
       const auto creation = *owner(i);
       const auto* predecessor = std::get_if<OpId>(&(*predecessors)[i]);
@@ -585,7 +540,6 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       require(!successors[predecessor->value], Error::kFlow); successors[predecessor->value] = 1;
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step();
       if (!owner(i) || !HasOrderedEffect(graph.ops[i]) || successors[i])
         continue;
       auto& corridor = corridors[owner(i)->value];
@@ -618,7 +572,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       require(order.Before(graph, end, block, position), Error::kFlow);
     };
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step(); const auto& corridor = corridors[i];
+      const auto& corridor = corridors[i];
       if (!corridor.last) continue;
       const auto& creation = graph.ops[i];
       require(corridor.tail == corridor.last && HasOrderedEffect(creation), Error::kFlow);
@@ -629,7 +583,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     }
     require(checked_data_receivers == result.data_definitions.size(), Error::kFlow);
     for (const auto prototype : result.prototypes) {
-      step(); const auto& op = graph.ops[prototype.value]; require(op.result.has_value());
+      const auto& op = graph.ops[prototype.value]; require(op.result.has_value());
       const auto creation = result.owners[prototype.value]; require(creation.has_value());
       const auto end = *corridors[creation->value].last;
       bool retain = false;
@@ -648,14 +602,14 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     // same projection. Keep shared/external leaves; never erase an evaluation
     // merely because its member definition no longer has a source statement.
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive || !op.result || !CanErasePureOp(op)) continue;
       const bool literal_copy = std::holds_alternative<ValueCopy>(op.operation) && op.use_count == 1 &&
           std::holds_alternative<SpecialValue>(graph.uses[op.first_use.value].operand);
       if (!literal_copy && !std::holds_alternative<ValueString>(op.operation)) continue;
       std::optional<OpId> creation; bool exclusively_owned = true;
       for (auto use = graph.values[op.result->value].first_use; use; use = graph.uses[use->value].next) {
-        step(); const auto* owner = std::get_if<OpId>(&graph.uses[use->value].owner);
+        const auto* owner = std::get_if<OpId>(&graph.uses[use->value].owner);
         if (!owner || !result.owners[owner->value] || (creation && creation != result.owners[owner->value])) {
           exclusively_owned = false; break;
         }
@@ -664,14 +618,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       if (exclusively_owned && creation) result.owners[i] = creation;
     }
     // Discovery, dominance and corridor scratch all expire here.
-    result.allocated_bytes = result.owners.capacity() * sizeof(std::optional<OpId>) +
-        result.prototypes.capacity() * sizeof(OpId) +
-        result.key_evaluations.capacity() * sizeof(ClassKeyEvaluation) +
-        result.data_definitions.capacity() * sizeof(MemberDefinitionProjection::DataDefinition);
-    result.work = initial.work - budget.work;
     if (installations) {
-      result.allocated_bytes += order.allocated_bytes +
-          candidates.sites.capacity() * sizeof(ClassDefinitionSite);
       installations->sites = std::move(candidates.sites);
     }
     if (retained_order) *retained_order = std::move(order);
@@ -684,27 +631,25 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
 std::variant<ClassDefinitionProjection, ClassDefinitionError>
 ProjectClassInstallations(const analysis::ValueProgram& graph, analysis::OpId creation,
                           const ClassInitializerCalls* initializers, const ClassSelfOrder* self_order,
-                          std::span<const analysis::OpId> home_consumers, analysis::SemanticBudget budget,
+                          std::span<const analysis::OpId> home_consumers,
                           std::vector<ClassDefinitionSite>& sites, EffectOrder& order) {
   const ClassInstallationRequest request{creation, initializers, sites};
-  return ProjectDefinitions(graph, {}, budget, self_order, home_consumers,
+  return ProjectDefinitions(graph, {}, self_order, home_consumers,
                             DefinitionReceiver::kClass, &order, {}, &request);
 }
 std::variant<ClassDefinitionProjection, ClassDefinitionError>
 ProjectClassDefinitions(const analysis::ValueProgram& graph,
                         std::span<const ClassDefinitionSite> requested,
-                        analysis::SemanticBudget budget,
                         const ClassSelfOrder* self_order,
                         std::span<const analysis::OpId> home_consumers, EffectOrder* retained_order) {
-  return ProjectDefinitions(graph, requested, budget, self_order, home_consumers,
+  return ProjectDefinitions(graph, requested, self_order, home_consumers,
                             DefinitionReceiver::kClass, retained_order);
 }
 std::variant<MemberDefinitionProjection, MemberDefinitionError>
 ProjectObjectDefinitions(const analysis::ValueProgram& graph,
                          std::span<const MemberDefinitionSite> requested,
-                         analysis::SemanticBudget budget,
                          std::span<const analysis::GuardedRead> guarded) {
-  return ProjectDefinitions(graph, requested, budget, nullptr, {},
+  return ProjectDefinitions(graph, requested, nullptr, {},
                             DefinitionReceiver::kObject, nullptr, guarded);
 }
 

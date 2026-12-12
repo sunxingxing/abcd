@@ -69,15 +69,14 @@ struct ForOfIterationProof {
 // Checks the raw operand transport independently of native source ownership.
 // The summary and identity must already be checked against this graph.
 [[nodiscard]] std::variant<std::vector<ForOfReference>,ForOfIterationFailure> ProveOriginalForOfReferences(
-    const analysis::ValueProgram&, const ForOfIdentityIndex&, const CloseCompletionSummary&,
-    analysis::SemanticBudget = {});
+    const analysis::ValueProgram&, const ForOfIdentityIndex&, const CloseCompletionSummary&);
 [[nodiscard]] std::variant<ForOfIterationProof,ForOfIterationFailure> ProveForOfIterations(
     const abc::MethodBody&, const analysis::ValueProgram&, const analysis::PhasedValueInput&,
     const ExceptionPlan&, const ExceptionControl&, const VerifiedProtocolRegionOwnership&,
-    SourceContract, const ForOfIdentityIndex&, analysis::SemanticBudget = {});
+    SourceContract, const ForOfIdentityIndex&);
 [[nodiscard]] std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfIterations(
     const abc::MethodBody&, const analysis::ValueProgram&, const analysis::PhasedValueInput&,
     const ExceptionPlan&, const ExceptionControl&, const VerifiedProtocolRegionOwnership&,
-    SourceContract, const ForOfIdentityIndex&, const ForOfIterationProof&, analysis::SemanticBudget = {});
+    SourceContract, const ForOfIdentityIndex&, const ForOfIterationProof&);
 }
 #endif

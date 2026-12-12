@@ -941,7 +941,6 @@ namespace {
 SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
                                    abc::ProfileId profile,
                                    std::uint64_t frame_size,
-                                   SemanticBudget budget,
                                    std::span<const AwaitSite> awaits,
                                    const abc::FrameLayout* frame, PrivateNameUse private_names,
                                    std::span<const PrivateFieldSite> private_fields = {},
@@ -950,27 +949,16 @@ SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
     return Fail(SemanticError::kUnsupportedProfile);
   if (!body.tries.empty() || !body.handlers.empty())
     return Fail(SemanticError::kExceptionRegions);
-  auto built = BuildNormalFlow(body, {budget.bytes});
+  auto built = BuildNormalFlow(body);
   if (const auto* failure = std::get_if<FlowFailure>(&built))
     return Fail(failure->kind == FlowError::kResourceLimit
                     ? SemanticError::kResourceLimit
                     : SemanticError::kFlow,
                 failure->offset);
   auto flow = std::get<NormalFlow>(std::move(built));
-  const auto graph_bytes = flow.blocks.capacity() * sizeof(FlowBlock);
-  if (graph_bytes > budget.bytes)
-    return Fail(SemanticError::kResourceLimit);
-  if (body.instructions.size() > budget.work)
-    return SemanticFailure{SemanticError::kSsa, {}, SsaError::kWorkLimit};
-  IdfQuota quota{budget.work - body.instructions.size()};
   try {
-  const auto available = budget.bytes - graph_bytes;
-  if (body.instructions.size() > available / sizeof(SemanticInstruction))
-    return Fail(SemanticError::kResourceLimit);
   std::vector<SemanticInstruction> instructions;
   instructions.reserve(body.instructions.size());
-  if (instructions.capacity() > available / sizeof(SemanticInstruction))
-    return Fail(SemanticError::kResourceLimit);
   // Lift once before SSA. The exact same typed normal effects drive def/use,
   // renaming and subsequent source validation; future recovered operations
   // must not silently revert to the original VM operand effects in SSA.
@@ -979,10 +967,6 @@ SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
   for (const auto& site : body.instructions) {
     auto lifted = lifter.Lift(site);
     if (auto* failure = std::get_if<SemanticFailure>(&lifted)) {
-      if (failure->kind == SemanticError::kUnnormalizedGeneratorEntry) {
-        failure->allocated_bytes = graph_bytes + instructions.capacity() * sizeof(SemanticInstruction);
-        failure->work_units = instructions.size() + 1;
-      }
       return *failure;
     }
     instructions.push_back(std::get<SemanticInstruction>(std::move(lifted)));
@@ -990,17 +974,11 @@ SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
   if (const auto unused = lifter.UnusedPrivatePremise()) return *unused;
   if (!lifter.Complete())
     return Fail(SemanticError::kMalformedInstruction);
-  const auto instruction_bytes =
-      instructions.capacity() * sizeof(SemanticInstruction);
   auto renamed = RegisterSsa::Build(
-      body, flow, frame_size, quota, {available - instruction_bytes}, instructions);
+      body, flow, frame_size, instructions);
   if (auto* ssa = std::get_if<RegisterSsa>(&renamed)) {
-    const auto ssa_bytes = ssa->AllocatedBytes();
-    if (ssa_bytes > available - instruction_bytes)
-      return Fail(SemanticError::kResourceLimit);
     return SemanticMethod{std::move(instructions), std::move(flow),
-                          std::move(*ssa), graph_bytes + ssa_bytes +
-                              instruction_bytes};
+                          std::move(*ssa)};
   }
   return std::visit([](const auto& failure) -> SemanticFailure {
     using T = std::decay_t<decltype(failure)>;
@@ -1025,16 +1003,16 @@ SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
 }  // namespace
 
 SemanticResult BuildSemanticMethod(const abc::MethodBody& body, abc::ProfileId profile,
-    std::uint64_t frame_size, SemanticBudget budget, std::span<const AwaitSite> awaits,
+    std::uint64_t frame_size, std::span<const AwaitSite> awaits,
     const abc::FrameLayout* frame, std::span<const PrivateFieldSite> private_fields,
     std::span<const PrivateInstallationSite> private_installations) {
-  return BuildNormalSemanticMethod(body, profile, frame_size, budget, awaits, frame,
+  return BuildNormalSemanticMethod(body, profile, frame_size, awaits, frame,
       PrivateNameUse::kRejectUnproved, private_fields, private_installations);
 }
 
 SemanticResult BuildCaptureSemanticMethod(const abc::MethodBody& body, abc::ProfileId profile,
-    std::uint64_t frame_size, SemanticBudget budget) {
-  return BuildNormalSemanticMethod(body, profile, frame_size, budget, {}, nullptr,
+    std::uint64_t frame_size) {
+  return BuildNormalSemanticMethod(body, profile, frame_size, {}, nullptr,
       PrivateNameUse::kObserve);
 }
 }  // namespace abcd::analysis

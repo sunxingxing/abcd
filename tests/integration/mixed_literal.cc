@@ -144,7 +144,7 @@ std::uint64_t Run(abc::ProfileId profile, unsigned count, bool aggregates, bool 
   test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
   test::Check(output.str().find("if (") == std::string::npos);
   if (print) std::cout << output.str();
-  return evaluation.work;
+  return evaluation.operations.size();
 }
 }  // namespace
 int main(int argc, char** argv) {

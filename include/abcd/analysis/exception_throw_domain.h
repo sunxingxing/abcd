@@ -4,6 +4,7 @@
 #ifndef ABCD_ANALYSIS_EXCEPTION_THROW_DOMAIN_H_
 #define ABCD_ANALYSIS_EXCEPTION_THROW_DOMAIN_H_
 
+#include <memory_resource>
 #include <memory>
 #include "abcd/analysis/exception_ssa.h"
 #include "abcd/analysis/raw_event_graph.h"
@@ -112,10 +113,9 @@ class GuardedCatchEvidence {
 
  public:
   GuardedCatchEvidence(Key, std::shared_ptr<const ExceptionFlow> flow,
-      std::shared_ptr<const ExceptionSsa> ssa, detail::IdfScratch& memory,
-      std::uint64_t work)
+      std::shared_ptr<const ExceptionSsa> ssa)
       : flow(std::move(flow)), ssa(std::move(ssa)),
-        arena({memory.Available(), work}), proof(arena.Resource()) {}
+        proof(arena.Resource()) {}
   GuardedCatchEvidence(const GuardedCatchEvidence&) = delete;
   GuardedCatchEvidence& operator=(const GuardedCatchEvidence&) = delete;
 
@@ -123,7 +123,7 @@ class GuardedCatchEvidence {
   const std::shared_ptr<const ExceptionSsa> ssa;
   const GuardedCatchPayloads& Payloads() const { return proof; }
   bool HasOwnedInputs() const { return flow && ssa; }
-  std::size_t AllocatedBytes() const { return owner_bytes + arena.Peak(); }
+  std::size_t AllocatedBytes() const { return owner_bytes; }
 
  private:
   std::size_t owner_bytes = 0;

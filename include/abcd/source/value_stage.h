@@ -16,15 +16,13 @@ struct ValueMethod {
   std::optional<analysis::ValueProgram> graph;
   std::optional<analysis::ValueEnvironments> environments;
 };
-// Owns no file readers. Identity/frame/body must originate from one validated
-// method selection. Builds fresh input analysis/proof, never a legacy AST.
-// Budget includes simultaneous body payload, input IR/proof, working graph and
-// its transactional candidate. Receipt distinguishes import from verification;
+// Owns no file readers. Identity/frame/body must originate from one validated method selection. Builds
+// fresh input analysis/proof, never a legacy AST.  Receipt distinguishes import from verification;
 // caller separately admits file/index/metadata. No source is emitted here.
 [[nodiscard]] ValueMethod BuildValueStage(
     RouteInputIdentity identity, abc::EntityOffset method,
     abc::EntityOffset record, const abc::MethodBody& body,
-    const abc::FrameLayout& frame, analysis::SemanticBudget budget = {},
+    const abc::FrameLayout& frame,
     const FunctionContext* owner = nullptr, std::span<const analysis::PrivateFieldSite> private_fields = {},
     std::span<const PrefixCaptureBinding> prefix_captures = {});
 }  // namespace abcd::source

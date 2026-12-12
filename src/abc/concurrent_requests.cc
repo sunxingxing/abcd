@@ -27,15 +27,13 @@ class Reader {
  public:
   Reader(const corpus::AbcFile& f, const Header& h, const MetadataIndex& i,
          const MethodInfo& m, EntityOffset r,
-         std::span<const EntityOffset> requests, ConcurrentRequestBudget b)
+         std::span<const EntityOffset> requests)
       : file(f),
         header(h),
         index(i),
         method(m),
         record(r),
-        requests(requests),
-        budget(b),
-        left(b.work) {}
+        requests(requests) {}
   ConcurrentRequests Run() {
     Require(method.owner_offset == record, ConcurrentRequestError::kOwner);
     if (header.kind != AbcKind::kDynamic ||
@@ -45,15 +43,9 @@ class Reader {
       Bad(MetadataError::kFileChanged);
     ConcurrentRequests out;
     const auto count = Pass(nullptr, out);
-    Require(count <= budget.bytes / sizeof(ConcurrentRequest),
-            ConcurrentRequestError::kResourceLimit);
     out.entries.reserve(count);
-    Require(out.entries.capacity() <= budget.bytes / sizeof(ConcurrentRequest),
-            ConcurrentRequestError::kResourceLimit);
     Pass(&out.entries, out);
     if (file.CheckReadConsistency()) Bad(MetadataError::kFileChanged);
-    out.allocated_bytes = out.entries.capacity() * sizeof(ConcurrentRequest);
-    out.work = budget.work - left;
     return out;
   }
   [[noreturn]] void Fail(ConcurrentRequestError kind) const {
@@ -74,10 +66,6 @@ class Reader {
                                    request,
                                    e};
   }
-  void Step(std::uint64_t n = 1) {
-    Require(n <= left, ConcurrentRequestError::kWorkLimit);
-    left -= n;
-  }
   template <class T>
   T Take(std::variant<T, MetadataError> v) {
     if (auto* e = std::get_if<MetadataError>(&v)) Bad(*e);
@@ -86,17 +74,14 @@ class Reader {
   // All recognized boundary names are ASCII. Compare the complete encoded
   // string, not a prefix, without allocating attacker-sized string storage.
   bool Name(std::uint32_t at, std::string_view expected) {
-    Step();
     if (at < kDynamicHeaderSize || at >= header.file_size)
       Bad(MetadataError::kReference);
     MetadataCursor c(file, at, header.file_size);
     const auto length = Take(c.Uleb()) >> 1;
     if (length != expected.size()) return false;
     for (char ch : expected) {
-      Step();
       if (Take(c.U8()) != static_cast<std::uint8_t>(ch)) return false;
     }
-    Step();
     return Take(c.U8()) == 0;
   }
   std::size_t Pass(std::vector<ConcurrentRequest>* entries,
@@ -111,7 +96,6 @@ class Reader {
       Bad(MetadataError::kReference);
     MetadataCursor stream(file, tags.first_tag.value, header.file_size);
     for (std::uint32_t a = 0; a < tags.count; ++a) {
-      Step();
       annotation.reset();
       element.reset();
       request.reset();
@@ -125,7 +109,6 @@ class Reader {
       const auto start = c.Position();
       if (count > (header.file_size - start) / (kElement + 1))
         Bad(MetadataError::kTruncated);
-      Step(std::bit_width(index.regions.size()) + 1);
       auto it =
           std::upper_bound(index.regions.begin(), index.regions.end(), offset,
                            [](auto n, const auto& r) { return n < r.start; });
@@ -140,7 +123,6 @@ class Reader {
       total += count;
       MetadataCursor types(file, start + count * kElement, header.file_size);
       for (std::uint32_t e = 0; e < count; ++e) {
-        Step();
         element = e;
         request.reset();
         const auto name = Take(c.U32()), value = Take(c.U32());
@@ -170,8 +152,6 @@ class Reader {
   const MethodInfo& method;
   EntityOffset record;
   std::span<const EntityOffset> requests;
-  ConcurrentRequestBudget budget;
-  std::uint64_t left;
   std::optional<EntityOffset> annotation;
   std::optional<std::uint32_t> element, request;
 };
@@ -179,10 +159,9 @@ class Reader {
 std::variant<ConcurrentRequests, ConcurrentRequestFailure>
 ReadConcurrentRequests(const corpus::AbcFile& f, const Header& h,
                        const MetadataIndex& i, const MethodInfo& m,
-                       EntityOffset r, std::span<const EntityOffset> requests,
-                       ConcurrentRequestBudget b) {
+                       EntityOffset r, std::span<const EntityOffset> requests) {
   try {
-    return Reader(f, h, i, m, r, requests, b).Run();
+    return Reader(f, h, i, m, r, requests).Run();
   } catch (const ConcurrentRequestFailure& e) {
     return e;
   } catch (const std::bad_alloc&) {

@@ -7,15 +7,13 @@
 #include "abcd/analysis/capture_effect.h"
 #include "abcd/analysis/local_ssa.h"
 namespace abcd::source {
-class TreeCheckBudget;
 enum class DerivedValueState : std::uint8_t {
   kBottom, kUndefined, kSuper, kConstructor, kNewTarget, kOther
 };
 struct DerivedValueEdge { std::size_t source, target; };
 // Shared sparse SSA equation solver. A cycle without an external definition
 // remains bottom and cannot certify a guard or a constructor return.
-void SolveDerivedValueStates(std::span<DerivedValueState>, std::span<const DerivedValueEdge>,
-                            TreeCheckBudget&);
+void SolveDerivedValueStates(std::span<DerivedValueState>, std::span<const DerivedValueEdge>);
 struct DerivedValueStates {
   std::vector<DerivedValueState> values;
   std::size_t allocated_bytes = 0;
@@ -28,8 +26,7 @@ struct DerivedValueStates {
 // independent working-graph validation. Empty means no proven local SSA.
 [[nodiscard]] std::variant<std::optional<analysis::LocalSsa>, DerivedProjectionError>
 PrepareDerivedLocals(const FileFunction&,
-                     std::span<const analysis::CapturePreservation>,
-                     analysis::SemanticBudget);
+                     std::span<const analysis::CapturePreservation>);
 // Same original input and current work graph. Caller independently inspected
 // every supplied same-body preservation site. Sparse local SSA selects stores;
 // actual load/store addresses, effects and operands are checked again here.
@@ -39,10 +36,9 @@ PrepareDerivedLocals(const FileFunction&,
 BuildDerivedValueStates(const FileFunction&,
                         std::span<const analysis::OpId> calls,
                         std::span<const analysis::CapturePreservation>,
-                        analysis::SemanticBudget,
                         std::optional<analysis::LocalSsa>* prepared = nullptr);
 [[nodiscard]] std::variant<DerivedValueStates, DerivedProjectionError> BuildDerivedValueStates(
     const FileFunction&, analysis::OpId call,
-    std::span<const analysis::CapturePreservation>, analysis::SemanticBudget);
+    std::span<const analysis::CapturePreservation>);
 }
 #endif

@@ -44,27 +44,27 @@ int main() {
       Body({0x60, 0,    0x4f, 11, 0x62, 11, 0,    0, 0,    0x61, 1,   0x4d,
             9,    0x62, 22,   0,  0,    0,  0x61, 1, 0x60, 1,    0x64});
   const auto graph = std::get<NormalFlow>(BuildNormalFlow(body));
-  IdfQuota quota{10000};
+
   const auto uses =
-      std::get<RegisterUses>(RegisterUses::Build(body, graph, 2, quota));
+      std::get<RegisterUses>(RegisterUses::Build(body, graph, 2));
   const auto id = *uses.Find(abc::RegisterId{1});
   const std::array<BlockId, 2> expected{{{1}, {2}}};
   Check(std::ranges::equal(uses.Definitions(id), expected));
   Check(uses.UpwardUses(id).size() == 1 && uses.UpwardUses(id)[0].value == 3);
   const auto index = std::get<IdfIndex>(IdfIndex::Build(graph));
   const auto live = std::get<BindingLiveness>(
-      index.LiveIn(uses.Definitions(id), uses.UpwardUses(id), quota));
+      index.LiveIn(uses.Definitions(id), uses.UpwardUses(id)));
   const auto placed = std::get<PhiPlacement>(
-      index.Place(uses.Definitions(id), quota, live.Blocks()));
+      index.Place(uses.Definitions(id), live.Blocks()));
   Check(placed.Blocks().size() == 1 && placed.Blocks()[0].value == 3);
   Check(uses.UpwardUses(*uses.Find(Accumulator{})).empty());
   Check(!uses.Find(abc::RegisterId{2}));
   Check(uses.Definitions({SIZE_MAX}).empty() &&
         uses.UpwardUses({SIZE_MAX}).empty());
   const auto run = [](const abc::MethodBody& input, std::uint64_t frame = 4) {
-    IdfQuota work{UINT64_MAX};
+
     return std::get<RegisterUses>(RegisterUses::Build(
-        input, std::get<NormalFlow>(BuildNormalFlow(input)), frame, work));
+        input, std::get<NormalFlow>(BuildNormalFlow(input)), frame));
   };
   auto self = run(Body({0x45, 2, 2, 0x65}));
   Check(self.Definitions(*self.Find(abc::RegisterId{2})).size() == 1);
@@ -92,7 +92,6 @@ int main() {
   Check(!range.Find(abc::RegisterId{254}) && !range.Find(abc::RegisterId{510}));
   const auto sparse = run(body, UINT64_MAX);
   Check(sparse.AllocatedBytes() == uses.AllocatedBytes());
-  Check(sparse.work.peak_bytes == uses.work.peak_bytes);
   auto loop = run(Body({0x60, 0, 0x61, 1, 0x4d, 0xfc}));
   Check(loop.UpwardUses(*loop.Find(abc::RegisterId{0})).size() == 1);
   Check(loop.Definitions(*loop.Find(abc::RegisterId{1})).size() == 1);
@@ -101,24 +100,24 @@ int main() {
             0x62, 1, 0,    0, 0,    0x61, 1,    0x4d, 0xf5, 0x65});
   const auto carried_graph =
       std::get<NormalFlow>(BuildNormalFlow(carried_body));
-  IdfQuota carried_quota{10000};
+
   const auto carried = std::get<RegisterUses>(
-      RegisterUses::Build(carried_body, carried_graph, 2, carried_quota));
+      RegisterUses::Build(carried_body, carried_graph, 2));
   const auto carried_id = *carried.Find(abc::RegisterId{1});
   const auto carried_index = std::get<IdfIndex>(IdfIndex::Build(carried_graph));
   const auto carried_live = std::get<BindingLiveness>(
       carried_index.LiveIn(carried.Definitions(carried_id),
-                           carried.UpwardUses(carried_id), carried_quota));
+                           carried.UpwardUses(carried_id)));
   const auto carried_phi = std::get<PhiPlacement>(carried_index.Place(
-      carried.Definitions(carried_id), carried_quota, carried_live.Blocks()));
+      carried.Definitions(carried_id), carried_live.Blocks()));
   Check(carried_phi.Blocks().size() == 1 && carried_phi.Blocks()[0].value == 1);
   // An unsupported opcode after return is normal-unreachable, not a static ABC.
   Check(run(Body({0x65, 0x52, 2, 0x65})).Bindings().empty());
   const auto failure = [&](const abc::MethodBody& input,
                            const NormalFlow& flow) {
-    IdfQuota work{UINT64_MAX};
+
     return std::get<RegisterUseFailure>(
-        RegisterUses::Build(input, flow, 2, work));
+        RegisterUses::Build(input, flow, 2));
   };
   // JSTRICTEQZ_IMM8 is non-executable on the pinned runtime, so no lifter
   // admits it (INSTANCEOF, used before, is now a supported operation).
@@ -159,36 +158,20 @@ int main() {
   invalid.blocks[1].first_instruction = 0;
   Check(failure(body, invalid).kind == RegisterUseError::kInvalidGraph);
   Check(failure(body, {}).kind == RegisterUseError::kInvalidGraph);
-  for (const auto bytes : {std::size_t{0}, uses.work.peak_bytes - 1}) {
-    IdfQuota work{UINT64_MAX};
-    Check(std::get<RegisterUseFailure>(
-              RegisterUses::Build(body, graph, 2, work, {bytes}))
-              .kind == RegisterUseError::kResourceLimit);
-    Check(work.Consumed() > 0);
-  }
-  IdfQuota exact{uses.work.units};
+
   Check(std::get<RegisterUses>(
-            RegisterUses::Build(body, graph, 2, exact, {uses.work.peak_bytes}))
+            RegisterUses::Build(body, graph, 2))
             .AllocatedBytes() == uses.AllocatedBytes());
-  Check(exact.Remaining() == 0);
-  Check(std::get<IdfError>(
-            index.LiveIn(uses.Definitions(id), uses.UpwardUses(id), exact)) ==
-        IdfError::kWorkLimit);
-  IdfQuota short_work{uses.work.units - 1};
-  Check(std::get<RegisterUseFailure>(
-            RegisterUses::Build(body, graph, 2, short_work))
-            .kind == RegisterUseError::kWorkLimit);
-  Check(short_work.Remaining() == 0);
-  IdfQuota pipeline{quota.Consumed()};
+
+
   auto integrated =
-      std::get<RegisterUses>(RegisterUses::Build(body, graph, 2, pipeline));
+      std::get<RegisterUses>(RegisterUses::Build(body, graph, 2));
   auto incoming = std::get<BindingLiveness>(index.LiveIn(
-      integrated.Definitions(id), integrated.UpwardUses(id), pipeline));
-  Check(std::get<PhiPlacement>(index.Place(integrated.Definitions(id), pipeline,
+      integrated.Definitions(id), integrated.UpwardUses(id)));
+  Check(std::get<PhiPlacement>(index.Place(integrated.Definitions(id),
                                            incoming.Blocks()))
             .Blocks()
             .size() == 1);
-  Check(pipeline.Remaining() == 0);
   // Independent small oracle: manually generated MOV operands, first access
   // per register determines upward use. No effect-lift reuse in the oracle.
   std::mt19937 random{91827};
@@ -223,19 +206,10 @@ int main() {
     }
     code.push_back(0x65);
     const auto actual = run(Body(code), UINT64_MAX);
-    Check(actual.Bindings().size() == count &&
-          actual.work.instructions == count + 1);
-    Check(actual.work.accesses == count * 2);
+    Check(actual.Bindings().size() == count);
     Check(actual.AllocatedBytes() ==
           count * (sizeof(RegisterBinding) + 2 * sizeof(BlockId)));
-    Check(actual.work.units < count * 100);
-    IdfQuota interrupted{actual.work.units / 2};
-    const auto input = Body(code);
-    const auto flow = std::get<NormalFlow>(BuildNormalFlow(input));
-    Check(std::get<RegisterUseFailure>(
-              RegisterUses::Build(input, flow, UINT64_MAX, interrupted))
-              .kind == RegisterUseError::kWorkLimit);
-    Check(interrupted.Remaining() == 0);
+
     for (std::uint32_t i = 0; i < count; ++i) {
       const auto binding = *actual.Find(abc::RegisterId{i});
       Check(actual.Definitions(binding).size() == 1 &&

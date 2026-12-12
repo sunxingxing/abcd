@@ -28,12 +28,9 @@ std::pair<std::uint64_t,std::size_t> Run(unsigned count,bool reverse) {
   const auto& value=flow.invocation_values.front();test::Check(value.parameter==ParameterId{count-1});
   test::Check(flow.definitions[value.definition.value].binding==tree.parameters.back().symbol);
   test::Check(flow.definitions[value.definition.value].kind==FlowDefinitionKind::kRestParameter);
-  test::Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes,flow.work})));
-  test::Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes-1,flow.work}))==TreeStructureError::kResourceLimit);
-  test::Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{flow.allocated_bytes,flow.work-1}))==TreeStructureError::kWorkLimit);
-  const auto cost=std::pair{flow.work,flow.allocated_bytes};
+  const auto cost=std::pair{flow.events.size(),flow.edges.size()};
   tree.parameters.back().rest=false;
-  flow=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{},std::move(flow)));
+  flow=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(flow)));
   test::Check(flow.invocation_values.empty());
   for(const auto& definition:flow.definitions)test::Check(definition.kind!=FlowDefinitionKind::kRestParameter);
   std::cout<<count<<' '<<reverse<<' '<<cost.first<<' '<<cost.second<<'\n';return cost;

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "abcd/analysis/environment_slot_writes.h"
 
 #include <algorithm>
@@ -10,7 +11,6 @@
 #include <tuple>
 #include <type_traits>
 
-#include "abcd/analysis/detail/idf_scratch.h"
 
 namespace abcd::analysis {
 namespace {
@@ -71,17 +71,12 @@ bool Captures(const EnvironmentFrameOperation& operation) {
 
 std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlotWrites(
     const ExceptionFlow& flow, const EnvironmentFrames& frames,
-    std::span<const EnvironmentCaptureSlot> captures, SemanticBudget budget,
+    std::span<const EnvironmentCaptureSlot> captures,
     std::optional<ExceptionNodeId> selected_write, std::span<const EnvironmentSlotCheck> checks,
     std::span<const PrivateNameInstallCheck> install_checks,
     std::span<const PrivateNameClassObservation> class_observations) {
   try {
-    detail::IdfScratch memory{budget.bytes};
-    auto work = budget.work;
-    const auto step = [&](std::uint64_t n = 1) {
-      if (n > work) throw Error::kWorkLimit;
-      work -= n;
-    };
+    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
     EnvironmentSlotWrites result;
     if (selected_write) {
       if (selected_write->value >= flow.nodes.size()) return Error::kInput;
@@ -95,9 +90,7 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         checks.size() > UINT32_MAX - observations.size() - captures.size() ||
         flow.nodes.size() > UINT32_MAX) return Error::kResourceLimit;
     const auto count = observations.size() + captures.size() + checks.size();
-    if (count > memory.Available() / sizeof(EnvironmentSlotOverwrite)) return Error::kResourceLimit;
     result.uses.reserve(count);
-    memory.Retain(result.AllocatedBytes());
     std::pmr::vector<Cell> cells(&memory);
     const auto add = [&](ExceptionNodeId phase, EnvironmentFrameAncestor ancestor, LexicalSlot slot,
                          EnvironmentSlotUse use) {
@@ -110,15 +103,13 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       result.uses.push_back({phase, ancestor.frame, slot, use, false});
     };
     for (const auto& observation : observations) {
-      step();
       const auto* access = std::get_if<EnvironmentFrameCellAccess>(&observation.operation);
       if (access && access->kind == EnvironmentFrameAccessKind::kRead)
         add(observation.phase, observation.ancestor, access->address.slot, EnvironmentSlotUse::kRead);
     }
     for (const auto& capture : captures) {
-      step(1 + std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
       const auto found = std::lower_bound(observations.begin(), observations.end(), capture.creation,
-          [&](const auto& a, auto b) { step(); return a.phase < b; });
+          [&](const auto& a, auto b) { return a.phase < b; });
       if (found == observations.end() || found->phase != capture.creation || !Captures(found->operation))
         return Error::kInput;
       const auto resolved = frames.ResolveCell(found->ancestor, capture.depth, capture.slot);
@@ -126,7 +117,6 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       add(capture.creation, std::get<EnvironmentFrameAncestor>(resolved), capture.slot, EnvironmentSlotUse::kCapture);
     }
     for (const auto& check : checks) {
-      step(1 + std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
       if (check.before.value >= flow.nodes.size() ||
           flow.nodes[check.before.value].phase != ExceptionPhase::kBefore) return Error::kInput;
       const auto frame = frames.Before(check.before);
@@ -136,12 +126,9 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       add(check.before, std::get<EnvironmentFrameAncestor>(resolved), check.slot, EnvironmentSlotUse::kCheck);
     }
     const auto finish = [&] {
-      result.peak_bytes = memory.Peak();
-      result.work = budget.work - work;
       return std::move(result);
     };
     const auto local_frame = [&](ExceptionNodeId phase) -> std::optional<EnvironmentFrameId> {
-      step(1 + std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
       const auto allocation = frames.AllocationBefore(phase);
       return allocation ? frames.After(*allocation) : std::nullopt;
     };
@@ -168,7 +155,6 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       }
     };
     for (const auto& check : install_checks) {
-      step();
       if (!valid_phase(check.installation, ExceptionPhase::kBefore) ||
           !valid_phase(check.observer, ExceptionPhase::kBefore) ||
           !CreatesPrivateNames(flow.instructions[flow.nodes[check.installation.value].instruction.value]))
@@ -176,7 +162,6 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       add_install(check.observer, check.installation, InstallDemandKind::kInstallation);
     }
     for (const auto& observation : class_observations) {
-      step();
       if (!valid_phase(observation.class_commit, ExceptionPhase::kCommit) ||
           !valid_phase(observation.observer, ExceptionPhase::kBefore) ||
           !std::holds_alternative<ClassCreation>(
@@ -185,50 +170,44 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       add_install(observation.observer, observation.class_commit, InstallDemandKind::kClass, observation.retained_slot);
     }
     std::sort(install_reads.begin(), install_reads.end(), [&](const auto& a, const auto& b) {
-      step();
       return std::tuple(a.observer, a.origin, a.kind) < std::tuple(b.observer, b.origin, b.kind);
     });
     if (cells.empty()) return finish();
     std::size_t private_creations = 0, class_creations = 0;
     if (!checks.empty() || !install_reads.empty()) {
       for (const auto& instruction : flow.instructions) {
-        step();
         private_creations += CreatesPrivateNames(instruction);
         class_creations += std::holds_alternative<ClassCreation>(instruction.operation);
       }
       if (private_creations)
         for (const auto& use : result.uses) {
-          step();
           if (use.use != EnvironmentSlotUse::kCheck) continue;
           cells.push_back({use.frame, 0, CellKind::kPrivateWrite});
           if (class_creations) cells.push_back({use.frame, 0, CellKind::kClass});
         }
       if (!private_creations || checks.empty()) class_creations = 0;
     }
-    std::sort(cells.begin(), cells.end(), [&](Cell a, Cell b) { step(); return a < b; });
+    std::sort(cells.begin(), cells.end(), [&](Cell a, Cell b) { return a < b; });
     std::size_t distinct = 0;
     for (const auto cell : cells) {
-      step();
       if (distinct && cells[distinct - 1] == cell) cells[distinct - 1].retained |= cell.retained;
       else cells[distinct++] = cell;
     }
     cells.resize(distinct);
     const auto reg = [&](Cell key) -> std::optional<abc::RegisterId> {
       const auto it = std::lower_bound(cells.begin(), cells.end(), key,
-          [&](Cell a, Cell b) { step(); return a < b; });
+          [&](Cell a, Cell b) { return a < b; });
       if (it == cells.end() || *it != key) return {};
       return abc::RegisterId{static_cast<std::uint32_t>(it - cells.begin())};
     };
     std::pmr::vector<Reset> resets(&memory);
     resets.reserve(cells.size());
     for (std::uint32_t c = 0; c < cells.size(); ++c) {
-      step();
       const auto& owner = std::get<EnvironmentFramePush>(frames.Definition(cells[c].frame));
       resets.push_back({owner.phase, {c}});
     }
-    std::sort(resets.begin(), resets.end(), [&](Reset a, Reset b) { step(); return a < b; });
+    std::sort(resets.begin(), resets.end(), [&](Reset a, Reset b) { return a < b; });
     std::sort(result.uses.begin(), result.uses.end(), [&](const auto& a, const auto& b) {
-      step();
       return std::tuple(a.phase, a.frame, a.slot.value, a.use) < std::tuple(b.phase, b.frame, b.slot.value, b.use);
     });
     const auto site_count = std::uint64_t{flow.nodes.size()} + resets.size() +
@@ -271,7 +250,6 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     // frame, including on a throw. The frame register covers this once for
     // all queried slots and is reset by that frame's next allocation.
     for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
-      step();
       const auto& node = flow.nodes[n];
       if (node.instruction.value >= flow.instructions.size())
         return Error::kInput;
@@ -281,7 +259,6 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       if (node.phase == ExceptionPhase::kCommit)
         if (const auto* store = std::get_if<LexicalStore>(&instruction.operation))
           if (const auto before = frames.Before({n})) {
-            step(1 + std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
             const auto resolved = frames.ResolveCell({*before, {}}, {store->address.depth.value}, store->address.slot);
             if (const auto* error = std::get_if<Error>(&resolved)) return *error;
             const auto owner = std::get<EnvironmentFrameAncestor>(resolved);
@@ -304,7 +281,6 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       }
       site(instruction.pc, effect, writer);
       while (next_reset < resets.size() && resets[next_reset].phase.value == n) {
-        step();
         RegisterEffect write;
         write.write = resets[next_reset++].cell;
         site(instruction.pc, write, WriteSource::kFresh);
@@ -322,7 +298,6 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         }
       }
       while (next_read < result.uses.size() && result.uses[next_read].phase.value == n) {
-        step();
         const auto& use = result.uses[next_read++];
         RegisterEffect read;
         read.reads[read.read_count++] = *reg({use.frame, use.slot.value});
@@ -334,7 +309,6 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         site(instruction.pc, read);
       }
       while (next_install < install_reads.size() && install_reads[next_install].observer.value == n) {
-        step();
         auto& demand = install_reads[next_install++];
         RegisterEffect read;
         read.reads[read.read_count++] = *reg({demand.frame, 0, CellKind::kInstallation});
@@ -370,18 +344,12 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     site_offsets.push_back(static_cast<std::uint32_t>(sites.size()));
     if (next_read != result.uses.size() || next_reset != resets.size() ||
         next_install != install_reads.size()) return Error::kInput;
-    IdfQuota ssa_work{work};
-    const auto built = RegisterSsa::BuildPhases(sites, flow, site_offsets, cells.size(), ssa_work,
-                                               {memory.Available()});
-    step(ssa_work.Consumed());
+    const auto built = RegisterSsa::BuildPhases(sites, flow, site_offsets, cells.size());
     const auto* ssa = std::get_if<RegisterSsa>(&built);
     if (!ssa) return std::visit([](const auto& failure) { return SsaFailure(failure); }, built);
-    memory.Observe(ssa->work.peak_bytes);
-    memory.Retain(ssa->AllocatedBytes());
 
     const auto values = ssa->Values();
     const auto inputs = ssa->AllInputs();
-    step(values.size());
     std::pmr::vector<std::size_t> users(values.size() + 1, 0, &memory);
     std::pmr::vector<SsaValueId> successors(inputs.size(), {}, &memory);
     struct ReachingWriter { SsaValueId value; WriteSource source; };
@@ -390,16 +358,13 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     std::pmr::vector<ReachingCommit> commit_origins(&memory);
     if (!commit_writes.empty()) commit_origins.resize(values.size());
     for (const auto& edge : inputs) {
-      step();
       ++users[edge.value.value + 1];
     }
     for (std::size_t v = 1; v < users.size(); ++v) {
-      step();
       users[v] += users[v - 1];
     }
     auto insertion = std::pmr::vector<std::size_t>{users, &memory};
     for (const auto& edge : inputs) {
-      step();
       successors[insertion[edge.value.value]++] = edge.phi;
     }
     const auto enqueue = [&](SsaValueId value, WriteSource source, ReachingCommit incoming = {}) {
@@ -421,7 +386,6 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       pending.push_back({value, source});
     };
     for (std::uint32_t v = 0; v < values.size(); ++v) {
-      step();
       const auto& origin = values[v].origin;
       const auto* definition = std::get_if<InstructionValue>(&origin);
       if (std::holds_alternative<MethodEntry>(origin))
@@ -433,7 +397,6 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         if (source & kCommit) {
           const auto found = std::lower_bound(commit_writes.begin(), commit_writes.end(),
               definition->instruction, [&](const auto& event, auto id) {
-                step();
                 return event.site < id;
               });
           if (found == commit_writes.end() || found->site != definition->instruction)
@@ -448,17 +411,15 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     // overwrite. Track writer sources on these same SSA edges when needed.
     // The entry value is never an allocation reset for an exact Before check.
     for (std::size_t i = 0; i < pending.size(); ++i) {
-      step();
       const auto [value, source] = pending[i];
       for (auto p = users[value.value]; p < users[value.value + 1]; ++p) {
-        step();
         enqueue(successors[p], source,
             source == WriteSource::kCommit ? commit_origins[value.value] : ReachingCommit{});
       }
     }
     const auto reads = ssa->AllReads();
     const auto replaces_slot = [&](const SsaRead& use) { return sites[use.instruction.value].effect.write.has_value(); };
-    const auto slot_before = [&](auto a, auto b) { step(); return a < b; };
+    const auto slot_before = [&](auto a, auto b) { return a < b; };
     if (observes_retained_slot) {
       std::sort(unresolved_retained_writes.begin(), unresolved_retained_writes.end(), slot_before);
       // A replacement may consume a Phi of several writes. Mark every
@@ -466,22 +427,19 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       // definition has no inputs and stops the propagation.
       pending.clear();
       for (const auto& use : reads) {
-        step();
         if (replaces_slot(use)) enqueue(use.value, WriteSource::kReplaced);
       }
       const auto phi_lookup = 1 + std::bit_width(inputs.size());
       for (std::size_t i = 0; i < pending.size(); ++i) {
         const auto value = pending[i].value;
-        step();
         const auto& origin = values[value.value].origin;
         if (const auto* definition = std::get_if<InstructionValue>(&origin)) {
           auto& writer = writers[definition->instruction.value];
           writer = static_cast<WriteSource>(static_cast<std::uint8_t>(writer) | kReplaced);
         }
         if (!std::holds_alternative<PhiValue>(origin)) continue;
-        step(phi_lookup);
         for (const auto& edge : ssa->Inputs(value)) {
-          step(); enqueue(edge.value, WriteSource::kReplaced);
+          enqueue(edge.value, WriteSource::kReplaced);
         }
       }
     }
@@ -490,18 +448,11 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     constexpr auto kEntry = static_cast<std::uint8_t>(WriteSource::kEntry);
     if (class_creations && !commit_writes.empty() && !unresolved_class) {
       const auto max_candidates = std::min(private_creations, checks.size());
-      if (max_candidates > memory.Available() / sizeof(PrivateNameClassSite)) return Error::kResourceLimit;
       result.private_classes.reserve(max_candidates);
-      memory.Retain(result.private_classes.capacity() * sizeof(PrivateNameClassSite));
     }
     if (!install_reads.empty() && !unresolved_private_write) {
-      if (install_checks.size() > memory.Available() / sizeof(PrivateNameInstalled)) return Error::kResourceLimit;
       result.private_installed.reserve(install_checks.size());
-      memory.Retain(result.private_installed.capacity() * sizeof(PrivateNameInstalled));
-      if (class_observations.size() > memory.Available() / sizeof(PrivateNameClassInstallation))
-        return Error::kResourceLimit;
       result.observed_installations.reserve(class_observations.size());
-      memory.Retain(result.observed_installations.capacity() * sizeof(PrivateNameClassInstallation));
     }
     // Exact ordinary stores share the same reaching-Commit lattice as the
     // class and installation cells. Before checks also exclude unknown
@@ -525,10 +476,9 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         // The preceding walk has already consumed these inputs as lifetime
         // facts. Only the remaining reads can supply reported observations.
         if (observes_retained_slot && replaces_slot(reads[read_index])) {
-          step(); ++read_index; continue;
+          ++read_index; continue;
         }
         if (next_install == install_reads.size() || reads[read_index].instruction != install_reads[next_install].site) break;
-        step();
         const auto& demand = install_reads[next_install++];
         const auto& read = reads[read_index++];
         if (read.ordinal != 0) throw Error::kCorrespondence;
@@ -553,20 +503,17 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     std::optional<EnvironmentFrameId> installation_frame;
     for (auto& use : result.uses) {
       installations_before_next_slot();
-      step();
       if (read_index == reads.size() || reads[read_index].ordinal != 0) return Error::kCorrespondence;
       const auto read = reads[read_index++];
       const auto reaching_sources = reaching[read.value.value] & ~kReplaced;
       const auto sources = reaching_sources & ~kCommit;
       use.overwritten = !(sources & (kFresh | kEntry));
       if (private_creations && use.use == EnvironmentSlotUse::kCheck) {
-        step();
         if (read_index == reads.size() || reads[read_index].instruction != read.instruction ||
             reads[read_index].ordinal != 1) return Error::kCorrespondence;
         const auto observed = reaching[reads[read_index++].value.value];
         const auto& instruction = flow.instructions[flow.nodes[use.phase.value].instruction.value];
         if (class_creations && CreatesPrivateNames(instruction)) {
-          step();
           if (read_index == reads.size() || reads[read_index].instruction != read.instruction ||
               reads[read_index].ordinal != 2) return Error::kCorrespondence;
           const auto class_value = reads[read_index++].value;

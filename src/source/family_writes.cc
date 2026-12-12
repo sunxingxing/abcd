@@ -29,11 +29,9 @@ using Inputs = std::variant<const FileFamily*, std::span<const FamilyWriteInput>
 class WriteCheck {
  public:
   WriteCheck(const abc::MetadataIndex& index, Inputs inputs,
-      const std::vector<FamilyMember>& trees, const CaptureCells* root_capture,
-      analysis::SemanticBudget budget, const abc::MethodLookup* lookup = nullptr,
+      const std::vector<FamilyMember>& trees, const CaptureCells* root_capture, const abc::MethodLookup* lookup = nullptr,
       const ClassRootWriteInput* external = nullptr, const ClassInitializerFamilyRoot* initializer = nullptr)
-      : index_(index), inputs_(inputs), members_(trees), root_capture_(root_capture),
-        initial_(budget), left_(budget), lookup_(lookup), external_(external), initializer_(initializer) {}
+      : index_(index), inputs_(inputs), members_(trees), root_capture_(root_capture), lookup_(lookup), external_(external), initializer_(initializer) {}
   FamilyWrites Run(const ConstructedFamily& family) {
     Require(family.root == FileFamily::kRoot && family.parents.size() == members_.size(), Error::kOwner);
     parents_ = family.parents;
@@ -45,10 +43,9 @@ class WriteCheck {
     for (std::size_t i = 0; i < count; ++i) VerifyMember(i);
     for (std::size_t i = 0; i < count; ++i) VerifyBarriers(i);
     CheckCoverage();
-    return {facts_, initial_.bytes - left_.bytes, initial_.work - left_.work};
+    return {facts_, 0, 0};
   }
   void Prepare(bool incremental = false) {
-    Admit(1, sizeof(WriteCheck));
     const auto count = std::visit([](auto input) -> std::size_t {
       if constexpr (std::is_same_v<decltype(input), const FileFamily*>) return input->members.size();
       else return input.size();
@@ -56,21 +53,21 @@ class WriteCheck {
     Require(count && count <= std::numeric_limits<std::uint32_t>::max(), Error::kOwner);
     if (const auto* family = std::get_if<const FileFamily*>(&inputs_))
       Require(count - 1 <= std::numeric_limits<std::uint32_t>::max() - (*family)->first_owner.value, Error::kOwner);
-    Array(offsets_, count);
+    offsets_.resize(count);
     std::size_t sites = 0;
     for (std::size_t i = 0; i < count; ++i) {
-      member_ = {static_cast<std::uint32_t>(i)}; Step();
+      member_ = {static_cast<std::uint32_t>(i)};
       const auto source = Member(i);
       offsets_[i] = sites;
       const auto size = Instructions(source).size();
       Require(size <= std::numeric_limits<std::size_t>::max() - sites, Error::kResourceLimit);
       sites += size;
     }
-    Array(barriers_, sites); Array(signature_, sites); Array(methods_, sites);
-    if (incremental) Array(closed_, count);
+    barriers_.resize(sites); signature_.resize(sites); methods_.resize(sites);
+    if (incremental) closed_.resize(count);
   }
   void VerifyOwner(std::size_t i) {
-    member_ = {static_cast<std::uint32_t>(i)}; Step();
+    member_ = {static_cast<std::uint32_t>(i)};
     const auto source = Member(i);
     const auto& graph = Graph(source);
     const auto& tree = members_[i].tree;
@@ -94,30 +91,27 @@ class WriteCheck {
       Require(external_ && std::holds_alternative<const FileFamily*>(inputs_), Error::kCapture);
       const auto& cells = *root_capture_;
       const auto checked = VerifyClassRootCaptureCells(external_->file, external_->header, index_, external_->lookup,
-          external_->creator, Child(root), external_->owner, cells, left_, external_->creator_storage);
+          external_->creator, Child(root), external_->owner, cells, external_->creator_storage);
       if (const auto* error = std::get_if<CaptureCellFailure>(&checked))
         Fail(*error == CaptureCellError::kResourceLimit ? Error::kResourceLimit :
             *error == CaptureCellError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
-      Step(std::get<std::uint64_t>(checked));
       const auto* file_family = std::get<const FileFamily*>(inputs_);
       if (file_family->root_capture && &*file_family->root_capture != root_capture_) {
         const auto original = VerifyClassRootCaptureCells(external_->file, external_->header, index_, external_->lookup,
-            external_->creator, Child(root), external_->owner, *file_family->root_capture, left_, external_->creator_storage);
+            external_->creator, Child(root), external_->owner, *file_family->root_capture, external_->creator_storage);
         if (const auto* error = std::get_if<CaptureCellFailure>(&original))
           Fail(*error == CaptureCellError::kResourceLimit ? Error::kResourceLimit :
               *error == CaptureCellError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
-        Step(std::get<std::uint64_t>(original));
       }
       const ClassCaptureAnchor anchor{external_->parent.creation, external_->owner};
       const auto& outside = external_->parent.tree;
       CarriedRenewalInput(outside.flow, external_->creator.Graph());
       const auto& member = members_[0];
       const CaptureTree destination{member.tree, member.flow, member.carried, member.source_carried};
-      const auto aliases = VerifyCaptureTree(cells, outside, destination, left_, &anchor);
+      const auto aliases = VerifyCaptureTree(cells, outside, destination, &anchor);
       if (const auto* error = std::get_if<CaptureTreeError>(&aliases))
         Fail(*error == CaptureTreeError::kResourceLimit ? Error::kResourceLimit :
             *error == CaptureTreeError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
-      Step(std::get<std::uint64_t>(aliases));
       CarriedEdge(cells, outside, destination, &anchor);
     } else Require(members_[0].carried.empty() && members_[0].source_carried.empty(), Error::kCapture);
     std::visit([&](auto input) { ClosedRoot(input); }, root.function);
@@ -142,12 +136,11 @@ class WriteCheck {
         const auto* normal_parent = std::get_if<CaptureFunction>(&parent.function);
         const auto* normal_edge = std::get_if<NormalWriteEdge>(&edge.occurrence);
         const auto modules = normal_parent && normal_edge
-            ? VerifyInitializedModuleReads(normal_parent->input, normal_edge->site, normal_child->input, left_)
+            ? VerifyInitializedModuleReads(normal_parent->input, normal_edge->site, normal_child->input)
             : Inherited(parent, edge.occurrence, normal_child->input.EntryModules(), normal_child->input.InitializedModuleReads());
         if (const auto* error = std::get_if<FunctionInputError>(&modules))
           Fail(*error == FunctionInputError::kWorkLimit ? Error::kWorkLimit :
               *error == FunctionInputError::kResourceLimit ? Error::kResourceLimit : Error::kOwner);
-        Step(std::get<std::uint64_t>(modules));
       }
       if (const auto* phase_child = std::get_if<PhasedFamilyInput>(&source.function);
           phase_child && phase_child->owner && (!phase_child->owner->InitializedModuleReads().empty() ||
@@ -155,24 +148,21 @@ class WriteCheck {
         const auto* normal_parent = std::get_if<CaptureFunction>(&parent.function);
         const auto* normal_edge = std::get_if<NormalWriteEdge>(&edge.occurrence);
         const auto modules = normal_parent && normal_edge
-            ? VerifyInitializedModuleReads(normal_parent->input, normal_edge->site, *phase_child->owner, left_)
+            ? VerifyInitializedModuleReads(normal_parent->input, normal_edge->site, *phase_child->owner)
             : Inherited(parent, edge.occurrence, phase_child->owner->EntryModules(), phase_child->owner->InitializedModuleReads());
         if (const auto* error = std::get_if<FunctionInputError>(&modules))
           Fail(*error == FunctionInputError::kWorkLimit ? Error::kWorkLimit : Error::kOwner);
-        Step(std::get<std::uint64_t>(modules));
       }
       if (const auto* error = std::get_if<CaptureCellFailure>(&checked))
         Fail(*error == CaptureCellError::kResourceLimit ? Error::kResourceLimit :
             *error == CaptureCellError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
-      Step(std::get<std::uint64_t>(checked));
       const auto& outer = members_[p];
       const CaptureTree parent_tree{outer.tree, outer.flow, outer.carried, outer.source_carried};
       const CaptureTree child_tree{target.tree, target.flow, target.carried, target.source_carried};
-      const auto captured = VerifyCaptureTree(*target.incoming, parent_tree, child_tree, left_);
+      const auto captured = VerifyCaptureTree(*target.incoming, parent_tree, child_tree);
       if (const auto* error = std::get_if<CaptureTreeError>(&captured))
         Fail(*error == CaptureTreeError::kResourceLimit ? Error::kResourceLimit :
             *error == CaptureTreeError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
-      Step(std::get<std::uint64_t>(captured));
       // Parent edges have already been checked in this preorder. The raw
       // store census later in this member checks each actual assignment or
       // update against its original captured address and this final alias.
@@ -180,9 +170,8 @@ class WriteCheck {
       ++facts_.creations;
     }
     for (const auto& object : source.objects) {
-      Step(); std::uint32_t methods = 0; bool descriptors = false;
+      std::uint32_t methods = 0; bool descriptors = false;
       for (std::size_t key = 0; key < object.buffer.keys.size(); ++key) {
-        Step();
         descriptors |= IsBufferAccessor(object.buffer, key);
         methods += IsBufferMethod(object.buffer, key);
       }
@@ -202,18 +191,18 @@ class WriteCheck {
       else ++facts_.primitive_objects;
     }
     for (const auto& array : source.arrays) {
-      Step(); Mark(i, array.site, Barrier::kPrimitiveArray);
+      Mark(i, array.site, Barrier::kPrimitiveArray);
       const auto* actual = std::get_if<analysis::BufferedArrayCreation>(&instructions[array.site.value].operation);
       Require(actual && actual->literal == array.creation.literal, Error::kCoverage);
       // The unchanged file reader excludes callable/unsupported elements;
       // independent tree semantics still checks every array constant.
       ++facts_.primitive_arrays;
     }
-    { TreeCheckBudget q(left_); VerifyPhasedDefaultInput(Graph(source), target.tree, q); Admit(q.Bytes(), 1); Step(q.Work()); }
+    { VerifyPhasedDefaultInput(Graph(source), target.tree); }
     if (target.tree.phased_defaults) {
       for (const auto& d : target.tree.phased_defaults->Evidence().defaults)
         for (const auto& commit : d.captures) {
-          Step(); Require(commit.store.value < instructions.size(), Error::kStore);
+          Require(commit.store.value < instructions.size(), Error::kStore);
           signature_[offsets_[i] + commit.store.value] = 1;
         }
     }
@@ -221,7 +210,7 @@ class WriteCheck {
     Classes(i, source);
     for (const auto& placement : target.tree.signature) {
       Require(std::holds_alternative<CaptureFunction>(source.function), Error::kStore);
-      Step(); Require(placement.origin.value < target.tree.origins.size(), Error::kStore);
+      Require(placement.origin.value < target.tree.origins.size(), Error::kStore);
       const auto* origin = std::get_if<OriginalSite>(&target.tree.origins[placement.origin.value]);
       Require(origin && origin->site.value < instructions.size(), Error::kStore);
       Require(!signature_[offsets_[i] + origin->site.value], Error::kStore);
@@ -237,25 +226,20 @@ class WriteCheck {
   }
   void CheckCoverage() {
     for (const auto barrier : barriers_) {
-      Step(); Require(barrier == Barrier::kMissing || barrier == Barrier::kConsumed, Error::kCoverage);
+      Require(barrier == Barrier::kMissing || barrier == Barrier::kConsumed, Error::kCoverage);
     }
   }
-  analysis::SemanticBudget Left() const { return left_; }
   std::size_t Count() const { return offsets_.size(); }
   std::size_t Built() const { return members_.size(); }
-  template<class Check> void WithScratch(analysis::SemanticBudget& budget, Check check) {
-    left_ = budget;
+  template<class Check> void WithScratch(Check check) {
     try {
       check();
     } catch (TreeStructureError error) {
-      budget.work = left_.work;
       Fail(error == TreeStructureError::kResourceLimit ? Error::kResourceLimit :
           error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
     } catch (...) {
-      budget.work = left_.work;
       throw;
     }
-    budget.work = left_.work;
     std::vector<analysis::OpId>().swap(consumed_);
   }
   FamilyWriteFacts Facts() const { return facts_; }
@@ -268,9 +252,8 @@ class WriteCheck {
     // Build one operation-owner index from actual composed ClassExpr bodies.
     // No per-method scan over all class definitions and no detached class receipt.
     std::vector<std::optional<analysis::OpId>> owners;
-    Array(owners, graph.ops.size());
+    owners.resize(graph.ops.size());
     for (const auto& obligation : source.classes) {
-      Step();
       if (obligation.operation != obligation.creation) continue;
       const auto creation = obligation.creation;
       Require(creation.value < graph.ops.size() && creation.value < target.flow.expressions.size() &&
@@ -288,7 +271,6 @@ class WriteCheck {
                     definition.phase_binding->Matches(*phased->owner, creation),
                 Error::kCoverage);
       }
-      Step(definition.members.size() + definition.omissions.size() + definition.definitions.size());
       // This scan certifies the original class barrier, not member bodies.
       // A marked omission never discharges class-internal writes or publication.
       Require(definition.DraftPrepared() && definition.identity == target.tree.identity && definition.creation.creator == target.tree.method &&
@@ -296,7 +278,6 @@ class WriteCheck {
           std::holds_alternative<analysis::ValueClassCreation>(graph.ops[creation.value].operation), Error::kCoverage);
       Require(!owners[creation.value], Error::kCoverage); owners[creation.value] = creation;
       if (definition.initializer) {
-        Step();
         const auto& initializer = *definition.initializer;
         const auto& call = initializer.call;
         Require(definition.initializer_site == call && call.creation == creation &&
@@ -314,7 +295,6 @@ class WriteCheck {
       // class (class_tree.cc refuses rather than drop it), so it owns its
       // DEFINEMETHOD barrier like the static initializer above.
       if (definition.instance_fields) {
-        Step();
         const auto method = definition.instance_fields->site.method;
         Require(definition.instance_fields->site.creation == creation && method.value < owners.size() &&
             !owners[method.value] && std::holds_alternative<analysis::ValueFunctionCreation>(graph.ops[method.value].operation),
@@ -324,14 +304,12 @@ class WriteCheck {
         const auto store = definition.instance_fields->site.store;
         Require(store.value < graph.ops.size() && graph.ops[store.value].life == analysis::ValueLife::kLive &&
             std::holds_alternative<analysis::ValueLexicalStore>(graph.ops[store.value].operation), Error::kStore);
-        Admit(1, sizeof(analysis::OpId));
         consumed_.push_back(store);
       }
       for (const auto& member : definition.definitions) {
         Require(member.site.creation == creation, Error::kCoverage);
         const auto methods = member.site.Methods();
         for (std::size_t k = 0; k < methods.size(); ++k) {
-          Step();
           if (!methods[k].operation) continue;
           const auto operation = *methods[k].operation;
           Require(operation.value < owners.size() && !owners[operation.value] &&
@@ -341,7 +319,6 @@ class WriteCheck {
       }
     }
     for (const auto& obligation : source.classes) {
-      Step();
       Require(obligation.site.value < graph.input.sites.size() &&
           graph.input.sites[obligation.site.value] == obligation.operation &&
           obligation.operation.value < owners.size() && owners[obligation.operation.value] == obligation.creation,
@@ -366,7 +343,7 @@ class WriteCheck {
     const auto [creator, pc] = InheritedModuleInput::Origin(edge->owner);
     Require(creator == phased->function.Target(), Error::kOwner);
     return VerifyInheritedModuleReads(phased->owner->InitializedModulesBefore(edge->creation.instruction),
-        creator, pc, child_entry, premises, left_);
+        creator, pc, child_entry, premises);
   }
   FamilyWriteInput Member(std::size_t i) const {
     Require(closed_.empty() || (i < closed_.size() && !closed_[i]), Error::kOwner);
@@ -414,9 +391,7 @@ class WriteCheck {
   }
   void Owner(PhasedFamilyInput source, const FunctionTree& tree) {
     if (source.function.Graph().environment_renewal) {
-      TreeCheckBudget checked(left_);
-      VerifyRenewalTopologyInput(source.function.Graph(), checked);
-      Step(checked.Work());
+      VerifyRenewalTopologyInput(source.function.Graph());
     }
     Require(tree.identity == source.function.Identity() && tree.method == source.function.Target(), Error::kOwner);
     Require(source.locals.writes == analysis::ClosureWrites::kLanguage, Error::kDomain);
@@ -435,11 +410,10 @@ class WriteCheck {
     Require(site.has_value(), Error::kOwner);
     const auto checked =
         VerifyInheritedModuleReads(creator.Phase()->InitializedModulesBefore(*site),
-                                   method, pc, entry, reads, left_);
+                                   method, pc, entry, reads);
     if (const auto* error = std::get_if<FunctionInputError>(&checked))
       Fail(*error == FunctionInputError::kWorkLimit ? Error::kWorkLimit
                                                     : Error::kOwner);
-    Step(std::get<std::uint64_t>(checked));
   }
   void InitializerRoot(abc::EntityOffset method) {
     const auto& root = members_.front().tree;
@@ -447,19 +421,17 @@ class WriteCheck {
         initializer_->scope.Owner().family == 0 && initializer_->scope.Owner().member == 0 &&
         initializer_->context.Target() == method &&
         initializer_->scope.Creator() == initializer_->creator.Method(), Error::kCapture);
-    TreeCheckBudget check(left_);
-    VerifyClassInnerScope(root, check);
-    Admit(check.Bytes(), 1); Step(check.Work());
+    VerifyClassInnerScope(root);
+
   }
   void ClosedRoot(CaptureFunction source) {
     if (initializer_) InitializerRoot(source.input.Method());
     else Require(root_capture_ || CaptureChild(source).Input().Captures().empty(), Error::kCapture);
     if (const auto* family = std::get_if<const FileFamily*>(&inputs_); family && (*family)->root_modules) {
       const auto& parent = *(*family)->root_modules;
-      const auto check = VerifyInitializedModuleReads(parent.parent, parent.creation, source.input, left_);
+      const auto check = VerifyInitializedModuleReads(parent.parent, parent.creation, source.input);
       if (const auto* error = std::get_if<FunctionInputError>(&check))
         Fail(*error == FunctionInputError::kWorkLimit ? Error::kWorkLimit : Error::kOwner);
-      Step(std::get<std::uint64_t>(check));
     } else if (external_ && external_->creator.Phase()) {
       InheritedModules(external_->creator, external_->owner, source.input.EntryModules(),
                        source.input.InitializedModuleReads());
@@ -479,10 +451,9 @@ class WriteCheck {
     if (const auto* family = std::get_if<const FileFamily*>(&inputs_); family && (*family)->root_modules) {
       Require(source.owner != nullptr, Error::kOwner);
       const auto& parent = *(*family)->root_modules;
-      const auto check = VerifyInitializedModuleReads(parent.parent, parent.creation, *source.owner, left_);
+      const auto check = VerifyInitializedModuleReads(parent.parent, parent.creation, *source.owner);
       if (const auto* error = std::get_if<FunctionInputError>(&check))
         Fail(*error == FunctionInputError::kWorkLimit ? Error::kWorkLimit : Error::kOwner);
-      Step(std::get<std::uint64_t>(check));
     } else if (external_ && external_->creator.Phase()) {
       Require(source.owner != nullptr, Error::kOwner);
       InheritedModules(external_->creator, external_->owner, source.owner->EntryModules(),
@@ -494,8 +465,7 @@ class WriteCheck {
       // The module entry proves its own local-load premises over its exception
       // flow. Recompute them independently and require the exact same facts.
       const auto& input = source.function.TreeInput(source.body).input;
-      Step(input.flow.nodes.size());
-      auto proved = analysis::ProveEntryModuleLoads(input.flow, left_);
+      auto proved = analysis::ProveEntryModuleLoads(input.flow);
       if (const auto* error = std::get_if<analysis::ModuleInitializationError>(&proved))
         Fail(*error == analysis::ModuleInitializationError::kWorkLimit ? Error::kWorkLimit :
              *error == analysis::ModuleInitializationError::kResourceLimit ? Error::kResourceLimit : Error::kOwner);
@@ -504,7 +474,7 @@ class WriteCheck {
       Require(facts.size() == premises.size() && source.owner->InitializedModuleReads().empty() &&
           source.owner->EntryModules().Empty(), Error::kOwner);
       for (std::size_t i = 0; i < facts.size(); ++i) {
-        Step(); Require(facts[i].instruction == premises[i].instruction, Error::kOwner);
+        Require(facts[i].instruction == premises[i].instruction, Error::kOwner);
       }
     } else
       Require(source.function.TreeInput(source.body)
@@ -516,7 +486,7 @@ class WriteCheck {
     if (initializer_) return;  // Its incoming cells were checked by the sealed initializer scope.
     if (source.storage) Require(root_capture_ || source.storage->uses.empty(), Error::kCapture);
     for (const auto& binding : source.function.TreeInput(source.body).input.environments.bindings) {
-      Step(); Require(root_capture_ || !std::holds_alternative<analysis::CapturedDepth>(binding.binding.environment), Error::kCapture);
+      Require(root_capture_ || !std::holds_alternative<analysis::CapturedDepth>(binding.binding.environment), Error::kCapture);
     }
   }
   CaptureChild Child(const FamilyWriteInput& source) const {
@@ -532,7 +502,7 @@ class WriteCheck {
     Require(normal != nullptr, Error::kCapture);
     if (edge.creation.property != analysis::kNoLiteralProperty) MarkMethod(parent, edge.site);
     else Mark(parent, edge.site, Barrier::kFunction);
-    return VerifyCaptureCells(index_, *normal, child, edge.site, edge.creation, cells, left_);
+    return VerifyCaptureCells(index_, *normal, child, edge.site, edge.creation, cells);
   }
   std::variant<std::uint64_t, CaptureCellFailure> Capture(const FamilyWriteInput& source, CaptureChild child,
       const PhasedWriteEdge& edge, const CaptureCells& cells, std::size_t parent) {
@@ -541,10 +511,10 @@ class WriteCheck {
     if (edge.creation.binding.property != analysis::kNoLiteralProperty) MarkMethod(parent, edge.creation.instruction);
     else Mark(parent, edge.creation.instruction, Barrier::kFunction);
     return VerifyPhasedCaptureCells(index_, phase->lookup, phase->function, phase->body,
-        phase->locals, edge.creation, child, edge.owner, cells, left_, phase->storage ? &phase->storage->cells : nullptr);
+        phase->locals, edge.creation, child, edge.owner, cells, phase->storage ? &phase->storage->cells : nullptr);
   }
   void Consume(std::size_t owner, analysis::InstructionId site) {
-    Step(); const auto instructions = Instructions(Member(owner));
+    const auto instructions = Instructions(Member(owner));
     Require(site.value < instructions.size(), Error::kCoverage); pc_ = instructions[site.value].pc;
     auto& barrier = barriers_[offsets_[owner] + site.value];
     Require(barrier == Barrier::kFunction || barrier == Barrier::kPrimitiveObject ||
@@ -559,7 +529,6 @@ class WriteCheck {
     // Recheck coverage on the same immutable reachability as family discovery.
     const auto& graph = source.function.Graph();
     for (std::uint32_t i = 0; i < graph.input.sites.size(); ++i) {
-      Step();
       if (IsPhasedCreationBarrier(graph, {i})) Consume(owner, {i});
     }
   }
@@ -573,13 +542,11 @@ class WriteCheck {
   }
   void CarriedEdge(const CaptureCells& cells, CaptureTree parent, CaptureTree child,
                    const ClassCaptureAnchor* anchor = nullptr) {
-    const auto checked = VerifyCarriedCaptures(cells, parent, child, left_, anchor);
+    const auto checked = VerifyCarriedCaptures(cells, parent, child, anchor);
     if (const auto* error = std::get_if<CaptureTreeError>(&checked))
       Fail(*error == CaptureTreeError::kResourceLimit ? Error::kResourceLimit :
           *error == CaptureTreeError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
     const auto& cost = std::get<TreeStorage>(checked);
-    Admit(cost.bytes, 1);
-    Step(cost.work);
   }
   // Discovery's cell plan may precede descendant demands. The store verifier
   // joins it to the final tree by original operation and lexical storage;
@@ -589,15 +556,14 @@ class WriteCheck {
     const auto& target = members_[owner];
     const auto signature = std::span<const std::uint8_t>(signature_).subspan(
         offsets_[owner], Instructions(source).size());
-    Step(consumed_.size() * (1 + std::bit_width(consumed_.size())));
     std::sort(consumed_.begin(), consumed_.end(), [](auto a, auto b) { return a.value < b.value; });
     for (std::size_t k = 1; k < consumed_.size(); ++k) Require(consumed_[k - 1].value != consumed_[k].value, Error::kStore);
     const auto checked = std::visit([&](auto input) {
       if constexpr (std::is_same_v<decltype(input), CaptureFunction>)
         return VerifyLexicalStores(NormalStoreInput{input.input}, input.values.graph,
-            input.values.cells ? &*input.values.cells : nullptr, {target.tree, target.flow}, signature, left_, consumed_);
+            input.values.cells ? &*input.values.cells : nullptr, {target.tree, target.flow}, signature, consumed_);
       else return VerifyLexicalStores(PhasedStoreInput{input.function, input.body}, input.function.Graph(),
-          input.function.Cells(), {target.tree, target.flow}, signature, left_, consumed_);
+          input.function.Cells(), {target.tree, target.flow}, signature, consumed_);
     }, source.function);
     if (const auto* error = std::get_if<LexicalStoreFailure>(&checked)) {
       pc_ = error->pc;
@@ -611,7 +577,7 @@ class WriteCheck {
       }
     }
     const auto& stores = std::get<LexicalStores>(checked);
-    Admit(stores.allocated_bytes, 1); Step(stores.work);
+
     facts_.stores += stores.stores; facts_.captured_stores += stores.captured;
     facts_.signature_stores += stores.signature;
   }
@@ -630,16 +596,6 @@ class WriteCheck {
     Require(barriers_[at] == Barrier::kMethodObject && methods_[at] > 0, Error::kCoverage);
     --methods_[at];
   }
-  void Step(std::uint64_t count = 1) {
-    MethodTiming::Poll();
-    Require(count <= left_.work, Error::kWorkLimit); left_.work -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= left_.bytes / width, Error::kResourceLimit); left_.bytes -= count * width;
-  }
-  template<class T> void Array(std::vector<T>& values, std::size_t count) {
-    Admit(count, sizeof(T)); Step(count); values.resize(count); Admit(values.capacity() - count, sizeof(T));
-  }
   [[noreturn]] void Fail(Error error) const { throw FamilyWriteFailure{error, member_, pc_}; }
   void Require(bool ok, Error error) const { if (!ok) Fail(error); }
   const abc::MetadataIndex& index_;
@@ -647,7 +603,7 @@ class WriteCheck {
   const std::vector<FamilyMember>& members_;
   const CaptureCells* root_capture_;
   std::span<const std::optional<FamilyParent>> parents_;
-  analysis::SemanticBudget initial_, left_;
+
   const abc::MethodLookup* lookup_;
   const ClassRootWriteInput* external_;
   const ClassInitializerFamilyRoot* initializer_;
@@ -668,27 +624,21 @@ struct FamilyWriteCheck::State {
   std::size_t closed = 0;
 };
 FamilyWriteCheck::FamilyWriteCheck(const abc::MetadataIndex& index, const FileFamily& family,
-    const std::vector<FamilyMember>& members, analysis::SemanticBudget& budget,
-    const abc::MethodLookup* lookup, const ClassRootWriteInput* external) : budget_(budget) {
-  if (sizeof(State) > budget.bytes)
-    throw FamilyWriteFailure{Error::kResourceLimit, FileFamily::kRoot, {}};
-  auto allowance = budget;
-  allowance.bytes -= sizeof(State) - sizeof(WriteCheck);
+    const std::vector<FamilyMember>& members,
+    const abc::MethodLookup* lookup, const ClassRootWriteInput* external) {
+
   state_.reset(new State{WriteCheck(index, &family, members,
-      family.root_capture ? &*family.root_capture : nullptr, allowance, lookup, external)});
+      family.root_capture ? &*family.root_capture : nullptr, lookup, external)});
   state_->writes.Prepare(true);
-  bytes_ = budget.bytes - state_->writes.Left().bytes;
-  budget = state_->writes.Left();
 }
 FamilyWriteCheck::~FamilyWriteCheck() {
   state_.reset();
-  budget_.bytes += bytes_;
 }
 void FamilyWriteCheck::Check(FamilyId id) {
   auto& writes = state_->writes;
   if (id.value != state_->checked || id.value >= writes.Built() || id.value >= writes.Count())
     throw FamilyWriteFailure{Error::kOwner, id, {}};
-  writes.WithScratch(budget_, [&] {
+  writes.WithScratch([&] {
     writes.VerifyOwner(id.value);
     if (id == FileFamily::kRoot) writes.VerifyRoot();
     writes.VerifyMember(id.value);
@@ -698,24 +648,23 @@ void FamilyWriteCheck::Check(FamilyId id) {
 void FamilyWriteCheck::Close(FamilyId id) {
   if (id.value >= state_->checked) throw FamilyWriteFailure{Error::kOwner, id, {}};
   auto& writes = state_->writes;
-  writes.WithScratch(budget_, [&] { writes.VerifyBarriers(id.value); });
+  writes.WithScratch([&] { writes.VerifyBarriers(id.value); });
   ++state_->closed;
 }
 FamilyWriteFacts FamilyWriteCheck::Finish() {
   if (state_->closed != state_->writes.Count())
     throw FamilyWriteFailure{Error::kCoverage, FileFamily::kRoot, {}};
   auto& writes = state_->writes;
-  writes.WithScratch(budget_, [&] { writes.CheckCoverage(); });
+  writes.WithScratch([&] { writes.CheckCoverage(); });
   return writes.Facts();
 }
 std::variant<FamilyWrites, FamilyWriteFailure> VerifyFamilyWrites(
     const abc::MetadataIndex& index, const FileFamily& inputs,
-    const ConstructedFamily& trees, analysis::SemanticBudget budget, const abc::MethodLookup* lookup,
+    const ConstructedFamily& trees, const abc::MethodLookup* lookup,
     const ClassRootWriteInput* external, const ClassInitializerFamilyRoot* initializer) {
   try {
     if (inputs.root_capture && !trees.root_capture) return FamilyWriteFailure{Error::kCapture, FileFamily::kRoot, {}};
-    return WriteCheck(index, &inputs, trees.members, trees.root_capture ? &*trees.root_capture : nullptr,
-        budget, lookup, external, initializer).Run(trees);
+    return WriteCheck(index, &inputs, trees.members, trees.root_capture ? &*trees.root_capture : nullptr, lookup, external, initializer).Run(trees);
   } catch (const FamilyWriteFailure& failure) { return failure;
   } catch (TreeStructureError error) {
     return FamilyWriteFailure{error == TreeStructureError::kResourceLimit ? Error::kResourceLimit :
@@ -725,9 +674,8 @@ std::variant<FamilyWrites, FamilyWriteFailure> VerifyFamilyWrites(
 }
 std::variant<FamilyWrites, FamilyWriteFailure> VerifyFamilyWrites(
     const abc::MetadataIndex& index, std::span<const FamilyWriteInput> inputs,
-    const ConstructedFamily& trees, analysis::SemanticBudget budget) {
-  try { return WriteCheck(index, inputs, trees.members, trees.root_capture ? &*trees.root_capture : nullptr,
-        budget).Run(trees);
+    const ConstructedFamily& trees) {
+  try { return WriteCheck(index, inputs, trees.members, trees.root_capture ? &*trees.root_capture : nullptr).Run(trees);
   } catch (const FamilyWriteFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyWriteFailure{Error::kResourceLimit, {0}, {}};
   } catch (const std::length_error&) { return FamilyWriteFailure{Error::kResourceLimit, {0}, {}}; }

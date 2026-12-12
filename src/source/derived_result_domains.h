@@ -24,37 +24,28 @@ class DerivedResultDomains {
       const analysis::PhasedValueInput& input, std::span<const analysis::ValueId> canonical,
       std::span<const std::optional<analysis::ExceptionNodeId>> before,
       std::span<const std::optional<analysis::ExceptionNodeId>> commits,
-      std::span<const DerivedValueState> states, Root root, TreeCheckBudget& budget)
-      : budget_(budget), dom_(analysis::PhasedAvailabilityScope::Dominators(graph)) {
+      std::span<const DerivedValueState> states, Root root)
+      : dom_(analysis::PhasedAvailabilityScope::Dominators(graph)) {
     using namespace analysis;
     if (!dom_) return;
-    const auto left = budget.Remaining();
-    auto indexed = BuildValueEdgeDominance(graph, *dom_, {}, {left.bytes, left.work});
+
+    auto indexed = BuildValueEdgeDominance(graph, *dom_, {});
     if (const auto* error = std::get_if<DominatorError>(&indexed)) {
       if (*error == DominatorError::kWorkLimit) throw DerivedProjectionError::kWorkLimit;
       if (*error == DominatorError::kResourceLimit) throw DerivedProjectionError::kResourceLimit;
       throw DerivedProjectionError::kOrigin;
     }
     const auto& ingress = std::get<EdgeDominance>(indexed);
-    budget.Admit(ingress.allocated_bytes, 1);
-    budget.Step(ingress.work);
     const auto reads = [&](std::size_t site) {
-      budget.Step(1 + std::bit_width(input.ssa.AllReads().size()));
       return input.ssa.Reads(*before[site]);
     };
     std::size_t branches = 0;
     for (const auto& ins : input.flow.instructions) {
-      budget.Step();
       branches += std::holds_alternative<BranchOperation>(ins.operation);
     }
-    budget.Admit(branches, sizeof(DefinedReturnRange));
     guards_.reserve(branches);
-    budget.Admit(guards_.capacity() - branches, sizeof(DefinedReturnRange));
-    budget.Admit(branches, sizeof(Arm));
     arms_.reserve(branches);
-    budget.Admit(arms_.capacity() - branches, sizeof(Arm));
     for (std::size_t i = 0; i < input.flow.instructions.size(); ++i) {
-      budget.Step();
       const auto* branch = std::get_if<BranchOperation>(&input.flow.instructions[i].operation);
       if (!branch || !before[i] || !commits[i]) continue;
       const auto source = commits[i]->value;
@@ -91,7 +82,6 @@ class DerivedResultDomains {
       if (!defined_taken) continue;
       const auto& node = input.flow.nodes[source];
       for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-        budget.Step();
         const auto& edge = node.successors[e];
         if (edge.kind != (*defined_taken ? ExceptionArcKind::kTaken : ExceptionArcKind::kFallthrough)) continue;
         // CheckPhases validates source, ordinal, target and kind against
@@ -106,12 +96,11 @@ class DerivedResultDomains {
       }
     }
     std::sort(arms_.begin(), arms_.end(), [&](const Arm& a, const Arm& b) {
-      budget.Step(); return a.edge < b.edge;
+      return a.edge < b.edge;
     });
-    IndexDefinedReturns(guards_, budget_);
+    IndexDefinedReturns(guards_);
     // The edge index is temporary. The two sparse lists borrow the same full
     // phase dominance already paid for by this family member's evaluation.
-    budget.Release(ingress.allocated_bytes);
   }
 
   bool Defined(analysis::SsaValueId id, analysis::ExceptionNodeId point,
@@ -120,16 +109,15 @@ class DerivedResultDomains {
     if (successor) {
       const analysis::DominatorEdge edge{{point.value}, *successor};
       const auto arm = std::lower_bound(arms_.begin(), arms_.end(), edge, [&](const Arm& a, auto key) {
-        budget_.Step(); return a.edge < key;
+        return a.edge < key;
       });
       if (arm != arms_.end() && arm->edge == edge && arm->value == id) return true;
     }
-    return analysis::DefinedReturnAt(guards_, id, dom_->nodes[point.value].begin, budget_);
+    return analysis::DefinedReturnAt(guards_, id, dom_->nodes[point.value].begin);
   }
 
  private:
   struct Arm { analysis::DominatorEdge edge; analysis::SsaValueId value; };
-  TreeCheckBudget& budget_;
   const analysis::DominatorTree* dom_;
   std::vector<Arm> arms_;
   std::vector<analysis::DefinedReturnRange> guards_;

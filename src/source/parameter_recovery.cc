@@ -14,13 +14,12 @@ template<class E> void Failure(E error, E resource, E work) {
   throw error==resource?TreeStructureError::kResourceLimit:error==work?TreeStructureError::kWorkLimit:kInvalid;
 }
 }
-void VerifyParameterEntry(const RecoveryFlow& flow, FlowPoint argument, TreeCheckBudget& budget) {
+void VerifyParameterEntry(const RecoveryFlow& flow, FlowPoint argument) {
   // Both callable self and the enclosing class name are made available before
   // formal initialization. A default cannot skip a body effect or a branch.
   Require(argument.value < flow.events.size() && argument != flow.entry);
   auto point = flow.entry;
   for (std::size_t visited = 0; point != argument; ++visited) {
-    budget.Step();
     Require(visited < flow.events.size() && point.value < flow.events.size());
     const auto& event = flow.events[point.value];
     if (point != flow.entry) {
@@ -37,19 +36,17 @@ void VerifyParameterEntry(const RecoveryFlow& flow, FlowPoint argument, TreeChec
   }
 }
 std::vector<ParameterFlowBoundary> IndexParameterFlow(
-    const FunctionTree& tree, const RecoveryFlow& flow, TreeCheckBudget& budget) {
+    const FunctionTree& tree, const RecoveryFlow& flow) {
   std::vector<std::optional<std::uint32_t>> ordinals;
   std::vector<ParameterFlowBoundary> boundaries;
-  budget.Array(ordinals, tree.symbols.size());
-  budget.Array(boundaries, tree.parameters.size());
+  ordinals.resize(tree.symbols.size());
+  boundaries.resize(tree.parameters.size());
   for (std::uint32_t i = 0; i < tree.parameters.size(); ++i) {
-    budget.Step();
     const auto symbol = tree.parameters[i].symbol;
     Require(symbol.value < ordinals.size() && !ordinals[symbol.value]);
     ordinals[symbol.value] = i;
   }
   for (const auto& definition : flow.definitions) {
-    budget.Step();
     const bool rest = definition.kind == FlowDefinitionKind::kRestParameter;
     if (!rest && definition.kind != FlowDefinitionKind::kParameter) continue;
     Require(definition.binding.value < ordinals.size() && ordinals[definition.binding.value]);
@@ -60,7 +57,6 @@ std::vector<ParameterFlowBoundary> IndexParameterFlow(
     if (!rest && !tree.parameters[i].initializer) boundary.start = definition.point;
   }
   for (const auto& port : flow.parameter_defaults) {
-    budget.Step();
     Require(port.parameter.value < boundaries.size());
     auto& boundary = boundaries[port.parameter.value];
     const auto& parameter = tree.parameters[port.parameter.value];
@@ -69,7 +65,6 @@ std::vector<ParameterFlowBoundary> IndexParameterFlow(
     boundary.start = port.argument;
   }
   for (const auto& port : flow.invocation_values) {
-    budget.Step();
     Require(port.parameter.value < boundaries.size() &&
         port.definition.value < flow.definitions.size() && port.creation.value < flow.events.size());
     auto& boundary = boundaries[port.parameter.value];
@@ -84,7 +79,6 @@ std::vector<ParameterFlowBoundary> IndexParameterFlow(
     bool normal = false;
     bool thrown = false;
     for (auto at = creation.outgoing; at;) {
-      budget.Step();
       Require(*at < flow.edges.size());
       const auto& edge = flow.edges[*at];
       Require(edge.from == port.creation);
@@ -103,23 +97,20 @@ std::vector<ParameterFlowBoundary> IndexParameterFlow(
   return boundaries;
 }
 void VerifyParameterDefaultInput(const FunctionTree& tree,
-    const OriginalParameterDefaults& source, TreeCheckBudget& budget) {
+    const OriginalParameterDefaults& source) {
   Require(source.input && source.formal_count==tree.parameters.size());
   const auto& g=*source.input;
-  auto env=analysis::BuildValueEnvironments(g,budget.Remaining());
+  auto env=analysis::BuildValueEnvironments(g);
   const auto* environments=std::get_if<analysis::ValueEnvironments>(&env);
   if(!environments)Failure(std::get<analysis::ValueEnvironmentError>(env),analysis::ValueEnvironmentError::kResourceLimit,analysis::ValueEnvironmentError::kWorkLimit);
-  budget.Admit(environments->allocated_bytes,1);budget.Step(environments->work);
-  auto cells=BuildCellPlan(g,*environments,budget.Remaining());const auto* cell=std::get_if<CellPlan>(&cells);
+  auto cells=BuildCellPlan(g,*environments);const auto* cell=std::get_if<CellPlan>(&cells);
   if(!cell)Failure(std::get<CellError>(cells),CellError::kResourceLimit,CellError::kWorkLimit);
-  budget.Admit(cell->allocated_bytes,1);budget.Step(cell->work);
-  auto parameters=BuildParameterPlan(g,source.formal_count,budget.Remaining());const auto* parameter=std::get_if<ParameterPlan>(&parameters);
+  auto parameters=BuildParameterPlan(g,source.formal_count);const auto* parameter=std::get_if<ParameterPlan>(&parameters);
   if(!parameter)Failure(std::get<ParameterPlanError>(parameters),ParameterPlanError::kResourceLimit,ParameterPlanError::kWorkLimit);
-  budget.Admit(parameter->allocated_bytes,1);budget.Step(parameter->work);
-  std::vector<CellParameterDefault> proofs;budget.Array(proofs,source.entries.size());
+  std::vector<CellParameterDefault> proofs;proofs.resize(source.entries.size());
   std::optional<std::uint32_t> previous;
   for(std::size_t i=0;i<proofs.size();++i) {
-    budget.Step();const auto& item=source.entries[i];proofs[i]=item.proof;
+    const auto& item=source.entries[i];proofs[i]=item.proof;
     const auto ordinal=item.proof.parameter;
     Require(ordinal<tree.parameters.size()&&(!previous||*previous<ordinal));previous=ordinal;
     const auto& p=tree.parameters[ordinal];
@@ -147,7 +138,6 @@ void VerifyParameterDefaultInput(const FunctionTree& tree,
         } else {
           const auto* text = std::get_if<TextId>(syntax);
           Require(input.text && text && text->value < tree.texts.size());
-          budget.Step(input.text->size());
           Require(tree.texts[text->value] == *input.text);
         }
       } else {
@@ -159,7 +149,7 @@ void VerifyParameterDefaultInput(const FunctionTree& tree,
             function->captures.first <= tree.closure_captures.size() &&
             function->captures.count <= tree.closure_captures.size() - function->captures.first);
         for (std::size_t c = 0; c < input.captures.size(); ++c) {
-          budget.Step(); Require(input.captures[c].value < tree.symbols.size() &&
+          Require(input.captures[c].value < tree.symbols.size() &&
               tree.closure_captures[function->captures.first + c] == input.captures[c]);
         }
       }
@@ -167,38 +157,36 @@ void VerifyParameterDefaultInput(const FunctionTree& tree,
   }
   std::size_t functions = 0;
   for (const auto& entry : source.entries) {
-    budget.Step(); functions += std::holds_alternative<OriginalParameterFunction>(entry.source);
+    functions += std::holds_alternative<OriginalParameterFunction>(entry.source);
   }
   Require(functions == source.creation_entries.size());
   std::optional<analysis::OpId> previous_creation;
   for (const auto index : source.creation_entries) {
-    budget.Step(); Require(index < source.entries.size());
+    Require(index < source.entries.size());
     const auto& entry = source.entries[index];
     const auto* function = std::get_if<CellParameterFunction>(&entry.proof.source);
     Require(function && std::holds_alternative<OriginalParameterFunction>(entry.source) &&
         (!previous_creation || *previous_creation < function->creation));
     previous_creation = function->creation;
   }
-  auto checked=VerifyCellParameterDefaults(g,*environments,*cell,*parameter,source.length,proofs,budget.Remaining());
+  auto checked=VerifyCellParameterDefaults(g,*environments,*cell,*parameter,source.length,proofs);
   if(const auto* error=std::get_if<CellParameterDefaultFailure>(&checked))Failure(error->kind,CellParameterDefaultError::kResourceLimit,CellParameterDefaultError::kWorkLimit);
-  const auto cost=std::get<CellParameterDefaultCost>(checked);budget.Admit(cost.allocated_bytes,1);budget.Step(cost.work);
+  const auto cost=std::get<CellParameterDefaultCost>(checked);
 }
 std::variant<DefaultSignatureProof,DefaultSignatureError> RetainParameterDefaults(
     const DefaultBody& body,const FunctionTree& tree,TreeFlow& flow,
-    const DefaultSignatureContext& context,analysis::SemanticBudget limit) {
+    const DefaultSignatureContext& context) {
   try {
-    TreeCheckBudget budget(limit);
-    auto signature=VerifyDefaultSignature(body,tree,budget.Remaining(),&context);
+    auto signature=VerifyDefaultSignature(body,tree,&context);
     if(const auto* error=std::get_if<DefaultSignatureError>(&signature))return *error;
-    const auto cost=std::get<DefaultSignatureProof>(signature);budget.Admit(cost.allocated_bytes,1);budget.Step(cost.work);
+    const auto cost=std::get<DefaultSignatureProof>(signature);
     Require(body.CellParameters()&&flow.original&&flow.original.use_count()==1);
     OriginalParameterDefaults source;source.input=body.CellParameterOriginal();source.formal_count=body.FormalCount();source.length=body.Length();
     // The retained immutable input outlives DefaultBody; account its ownership
     // conservatively rather than borrowing a soon-to-be-destroyed arena.
-    budget.Admit(body.AllocatedBytes(),1);
-    budget.Array(source.entries,body.CellParameters()->Defaults().size());
+    source.entries.resize(body.CellParameters()->Defaults().size());
     for(std::size_t i=0;i<source.entries.size();++i) {
-      budget.Step();const auto& d=body.CellParameters()->Defaults()[i];const auto& p=tree.parameters[d.parameter];
+      const auto& d=body.CellParameters()->Defaults()[i];const auto& p=tree.parameters[d.parameter];
       Require(p.initializer.has_value());
       auto& entry = source.entries[i]; entry.proof = d; entry.initializer = *p.initializer; entry.parameter = p.symbol;
       const auto& expression = tree.expressions[p.initializer->value].expression;
@@ -217,17 +205,14 @@ std::variant<DefaultSignatureProof,DefaultSignatureError> RetainParameterDefault
             const auto* text = syntax ? std::get_if<TextId>(syntax) : nullptr;
             Require(text && text->value < tree.texts.size());
             const auto& value = tree.texts[text->value];
-            budget.Admit(value.size(), sizeof(char16_t));
-            budget.Step(value.size());
             retained.text.emplace(value);
-            budget.Admit(retained.text->capacity() - value.size() + 1, sizeof(char16_t));
           }
           entry.source = std::move(retained);
         } else {
           static_assert(std::is_same_v<T, CellParameterFunction>);
           const auto* function = std::get_if<FunctionExpr>(&expression); Require(function);
           OriginalParameterFunction retained{function->child, {}};
-          budget.Array(retained.captures, function->captures.count);
+          retained.captures.resize(function->captures.count);
           std::copy_n(tree.closure_captures.begin() + function->captures.first,
                       function->captures.count, retained.captures.begin());
           entry.source = std::move(retained);
@@ -236,28 +221,28 @@ std::variant<DefaultSignatureProof,DefaultSignatureError> RetainParameterDefault
     }
     std::size_t count = 0;
     for (const auto& entry : source.entries) {
-      budget.Step(); count += std::holds_alternative<OriginalParameterFunction>(entry.source);
+      count += std::holds_alternative<OriginalParameterFunction>(entry.source);
     }
-    budget.Array(source.creation_entries, count); std::size_t next = 0;
+    source.creation_entries.resize(count); std::size_t next = 0;
     for (std::size_t i = 0; i < source.entries.size(); ++i) {
-      budget.Step(); if (std::holds_alternative<OriginalParameterFunction>(source.entries[i].source))
+      if (std::holds_alternative<OriginalParameterFunction>(source.entries[i].source))
         source.creation_entries[next++] = i;
     }
     std::sort(source.creation_entries.begin(), source.creation_entries.end(), [&](auto a, auto b) {
-      budget.Step(); return source.entries[a].proof.Initializer() < source.entries[b].proof.Initializer();
+      return source.entries[a].proof.Initializer() < source.entries[b].proof.Initializer();
     });
-    VerifyParameterDefaultInput(tree,source,budget);
+    VerifyParameterDefaultInput(tree,source);
     // This owner was freshly made mutable by VerifyTreeSemantics and has not
     // escaped. Freeze it again before handing it to recovery projections.
     std::const_pointer_cast<OriginalFlow>(flow.original)->parameter_defaults=std::move(source);
-    return DefaultSignatureProof{tree.value_revision,tree.cfg_revision,budget.Bytes(),budget.Work()};
+    return DefaultSignatureProof{tree.value_revision,tree.cfg_revision,std::size_t{},std::uint64_t{}};
   }catch(TreeStructureError error){return error==TreeStructureError::kResourceLimit?DefaultSignatureError::kResourceLimit:error==TreeStructureError::kWorkLimit?DefaultSignatureError::kWorkLimit:DefaultSignatureError::kCellParameterRecovery;}
   catch(const std::bad_alloc&){return DefaultSignatureError::kResourceLimit;}
 }
-void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flow,TreeCheckBudget& budget) {
-  if (tree.phased_defaults) { VerifyPhasedDefaultRecovery(tree, flow, budget); return; }
+void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flow) {
+  if (tree.phased_defaults) { VerifyPhasedDefaultRecovery(tree, flow); return; }
   if (tree.parameter_expressions) {
-    VerifyParameterExpressionFlow(tree, flow, budget);
+    VerifyParameterExpressionFlow(tree, flow);
     return;
   }
   if(!flow.original||!flow.original->parameter_defaults){Require(flow.parameter_defaults.empty());return;}
@@ -266,19 +251,19 @@ void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flo
   Require(flow.original->cells.has_value()&&source.input);
   Require(flow.original->value_revision.value==source.input->revision.value+1&&flow.original->cfg_revision.value==source.input->cfg_revision.value+1);
   std::vector<const OriginalCellBinding*> binding_cells;
-  budget.Array(binding_cells,tree.symbols.size());
+  binding_cells.resize(tree.symbols.size());
   for(const auto& binding:flow.original->cells->bindings) {
-    budget.Step();Require(binding.binding.value<binding_cells.size());
+    Require(binding.binding.value<binding_cells.size());
     // A source alias never proves distinct original cell identities.
     Require(!binding_cells[binding.binding.value]);binding_cells[binding.binding.value]=&binding;
   }
-  const auto boundaries = IndexParameterFlow(tree, flow, budget);
+  const auto boundaries = IndexParameterFlow(tree, flow);
   // Exact outgoing sets prove branch exclusivity, no extra commits, and that
   // the missing-path read cannot enter a body handler. Use graph adjacency.
   const auto edges=[&](FlowPoint from,std::initializer_list<std::pair<FlowPoint,FlowCompletion>> expected) {
     Require(from.value<flow.events.size());std::size_t count=0;unsigned seen=0;
     for(auto at=flow.events[from.value].outgoing;at;at=flow.edges[*at].outgoing) {
-      budget.Step();Require(*at<flow.edges.size()&&count<expected.size());const auto& edge=flow.edges[*at];Require(edge.from==from);bool found=false;unsigned ordinal=0;
+      Require(*at<flow.edges.size()&&count<expected.size());const auto& edge=flow.edges[*at];Require(edge.from==from);bool found=false;unsigned ordinal=0;
       for(const auto& [to,kind]:expected){if(edge.to==to&&edge.completion==kind){Require(!(seen&(1U<<ordinal)));seen|=1U<<ordinal;found=true;}++ordinal;}
       Require(found);++count;
     }
@@ -286,21 +271,19 @@ void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flo
   };
   using Capture = std::pair<FlowPoint, SymbolId>;
   std::vector<std::uint8_t> signature_actions;
-  budget.Array(signature_actions, flow.events.size());
+  signature_actions.resize(flow.events.size());
   std::size_t capture_count = 0;
   for (const auto& entry : source.entries) {
-    budget.Step(); if (const auto* function = std::get_if<OriginalParameterFunction>(&entry.source)) {
+    if (const auto* function = std::get_if<OriginalParameterFunction>(&entry.source)) {
       RequireTree(function->captures.size() <= std::numeric_limits<std::size_t>::max() - capture_count, TreeStructureError::kResourceLimit);
       capture_count += function->captures.size();
     }
   }
   std::vector<Capture> expected_captures, actual_captures;
-  budget.Admit(capture_count, sizeof(Capture)); expected_captures.reserve(capture_count);
-  budget.Admit(expected_captures.capacity() - capture_count, sizeof(Capture));
-  budget.Admit(capture_count, sizeof(Capture)); actual_captures.reserve(capture_count);
-  budget.Admit(actual_captures.capacity() - capture_count, sizeof(Capture));
+  expected_captures.reserve(capture_count);
+  actual_captures.reserve(capture_count);
   for(std::size_t i=0;i<source.entries.size();++i) {
-    budget.Step();const auto& input=source.entries[i];const auto& port=flow.parameter_defaults[i];
+    const auto& input=source.entries[i];const auto& port=flow.parameter_defaults[i];
     const auto* outer = std::get_if<SymbolId>(&input.source);
     const auto* function = std::get_if<OriginalParameterFunction>(&input.source);
     const auto* aggregate = std::get_if<AggregateKind>(&input.source);
@@ -332,7 +315,7 @@ void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flo
     }
     const auto ordinal=port.parameter.value;
     if(ordinal){Require(boundaries[ordinal-1].commit.has_value());edges(*boundaries[ordinal-1].commit,{{port.argument,FlowCompletion::kNormal}});}
-    else VerifyParameterEntry(flow, port.argument, budget);
+    else VerifyParameterEntry(flow, port.argument);
     if(ordinal+1<boundaries.size()){Require(boundaries[ordinal+1].start.has_value());edges(port.initialized,{{*boundaries[ordinal+1].start,FlowCompletion::kNormal}});}
     else edges(port.initialized,{{flow.statements[tree.body.value],FlowCompletion::kNormal}});
     edges(port.argument,{{port.decision,FlowCompletion::kNormal}});
@@ -360,7 +343,7 @@ void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flo
             created->captures.first <= tree.closure_captures.size() &&
             created->captures.count <= tree.closure_captures.size() - created->captures.first);
         for (std::size_t c = 0; c < function->captures.size(); ++c) {
-          budget.Step(); const auto symbol = function->captures[c];
+          const auto symbol = function->captures[c];
           Require(tree.closure_captures[created->captures.first + c] == symbol && expected_captures.size() < expected_captures.capacity());
           expected_captures.emplace_back(action.before, symbol);
         }
@@ -384,17 +367,17 @@ void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flo
   // FunctionExpr carries an exhaustive capture range. Unrelated class-body
   // capability gaps do not weaken this per-creation identity check.
   for (const auto& capture : flow.unit_captures) {
-    budget.Step(); Require(capture.point.value < signature_actions.size());
+    Require(capture.point.value < signature_actions.size());
     if (!signature_actions[capture.point.value]) continue;
     Require(actual_captures.size() < capture_count);
     actual_captures.emplace_back(capture.point, capture.binding);
   }
   Require(actual_captures.size() == expected_captures.size());
-  const auto less = [&](const auto& a, const auto& b) { budget.Step(); return a < b; };
+  const auto less = [&](const auto& a, const auto& b) { return a < b; };
   std::sort(expected_captures.begin(), expected_captures.end(), less);
   std::sort(actual_captures.begin(), actual_captures.end(), less);
   for (std::size_t i = 0; i < expected_captures.size(); ++i) {
-    budget.Step(); Require(expected_captures[i] == actual_captures[i]);
+    Require(expected_captures[i] == actual_captures[i]);
   }
 }
 }

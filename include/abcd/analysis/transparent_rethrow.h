@@ -15,7 +15,7 @@ enum class RethrowProofError { kIdentity, kResourceLimit };
 // single entry, dispatch leaving the method, and removal of local writes.
 [[nodiscard]] std::variant<std::size_t, RethrowProofError> ProveTransparentRethrow(
     std::span<const abc::BodyInstruction>, std::uint64_t registers,
-    std::uint64_t locals, std::size_t bytes);
+    std::uint64_t locals);
 
 // Exception-transparent catch regions (semantic, not layout, normalization).
 //

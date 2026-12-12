@@ -3,6 +3,7 @@
 
 #include "phased_value_import.h"
 
+#include <algorithm>
 #include <new>
 #include <stdexcept>
 #include "abcd/analysis/environment_renewal.h"
@@ -23,11 +24,9 @@ bool SameThrownValue(const ScalarValue& expected, const ScalarValue& actual) {
     return std::holds_alternative<Accumulator>(actual);
   return MatchesValueLiteral(expected, PhaseLiteral(actual));
 }
-void CheckAvailability(const ValueProgram& graph, PhaseQuota& quota) {
-  const auto checked = VerifyPhasedValueFlow(graph, quota.Remaining());
+void CheckAvailability(const ValueProgram& graph) {
+  const auto checked = VerifyPhasedValueFlow(graph);
   if (const auto* proof = std::get_if<PhasedValueFlowProof>(&checked)) {
-    quota.Work(proof->work);
-    quota.Admit(proof->allocated_bytes, 1);
     return;
   }
   auto error = Error::kInvalidGraph;
@@ -44,11 +43,10 @@ void CheckAvailability(const ValueProgram& graph, PhaseQuota& quota) {
   throw ValueImportFailure{error, {}};
 }
 void CheckPhases(const ValueProgram& graph, const ExceptionFlow& flow,
-                 std::span<const PhaseReachability> reachable, PhaseQuota& quota) {
+                 std::span<const PhaseReachability> reachable) {
   std::size_t exits = 0;
   std::size_t operations = 0;
   for (std::size_t b = 0; b < flow.nodes.size(); ++b) {
-    quota.Work();
     const auto& node = flow.nodes[b];
     const auto& phase = graph.phases[b];
     const auto& block = graph.blocks[b];
@@ -59,7 +57,6 @@ void CheckPhases(const ValueProgram& graph, const ExceptionFlow& flow,
         node.successor_count <= node.successors.size(), Error::kInputMismatch);
     std::optional<WorkBlockId> caught;
     for (std::uint8_t e = 0; live && e < node.successor_count; ++e) {
-      quota.Work();
       const auto& arc = node.successors[e];
       const auto& edge = graph.edges[block.first_edge.value + e];
       RequirePhase(edge.source.value == b && edge.successor == e &&
@@ -107,10 +104,9 @@ void CheckPhases(const ValueProgram& graph, const ExceptionFlow& flow,
   RequirePhase(exits == graph.exceptional_exits.size() && operations == graph.ops.size(), Error::kInputMismatch);
 }
 void CheckDefinitions(const ValueProgram& graph, const PhaseImportInput& input,
-                      const EnvironmentRenewal* reset, PhaseQuota& quota) {
+                      const EnvironmentRenewal* reset) {
   const auto values = input.ssa.Values();
   for (std::size_t v = 0; v < values.size(); ++v) {
-    quota.Work();
     const auto& source = values[v];
     const auto& target = graph.values[v];
     RequirePhase(graph.input.values[v].value == v && target.domain == input.values.Facts()[v] &&
@@ -142,13 +138,12 @@ void CheckDefinitions(const ValueProgram& graph, const PhaseImportInput& input,
   }
 }
 void CheckOperands(const ValueProgram& graph, const PhaseImportInput& input,
-                   const EnvironmentRenewal* reset, PhaseQuota& quota) {
+                   const EnvironmentRenewal* reset) {
   const auto reads = input.ssa.AllReads();
   const auto values = input.ssa.Values();
   std::size_t cursor = 0;
   std::size_t uses = 0;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    quota.Work();
     const auto& op = graph.ops[i];
     const auto& instruction = input.flow.instructions[i];
     const auto& origin = graph.origins[i];
@@ -171,12 +166,11 @@ void CheckOperands(const ValueProgram& graph, const PhaseImportInput& input,
         op.normal == instruction.effects.normal && op.before_throw == instruction.effects.before_throw &&
         op.exceptional == instruction.effects.exceptional && op.exception_cause == instruction.effects.exception_cause && op.first_use.value == uses,
         Error::kInputMismatch, instruction.pc);
-    const auto operands = PhaseOperands(instruction, quota);
+    const auto operands = PhaseOperands(instruction);
     RequirePhase(operands.Write().has_value() == op.result.has_value(), Error::kInputMismatch);
     if (op.result) RequirePhase(SameSlot(*operands.Write(), values[op.result->value].slot), Error::kInputMismatch);
     std::size_t count = 0;
     for (std::uint32_t ordinal = 0; ordinal < operands.Count(); ++ordinal) {
-      quota.Work();
       const auto expected = operands.At(ordinal);
       RequirePhase(expected.has_value(), Error::kOperandMismatch);
       if (std::holds_alternative<EmptyArray>(expected->value)) continue;
@@ -203,7 +197,6 @@ void CheckOperands(const ValueProgram& graph, const PhaseImportInput& input,
   }
   RequirePhase(cursor == reads.size(), Error::kInputMismatch);
   for (const auto& incoming : input.ssa.AllInputs()) {
-    quota.Work();
     RequirePhase(uses < graph.uses.size() && incoming.phi.value < values.size() &&
         incoming.value.value < values.size(), Error::kInvalidPhi);
     const auto& use = graph.uses[uses++];
@@ -225,26 +218,26 @@ void CheckOperands(const ValueProgram& graph, const PhaseImportInput& input,
 }
 }  // namespace
 std::variant<PhasedImportProof, ValueImportFailure> detail::VerifyPhaseGraph(
-    const ValueProgram& graph, const PhaseImportInput& input, SemanticBudget budget) {
+    const ValueProgram& graph, const PhaseImportInput& input) {
   try {
-    PhaseQuota quota{budget};
-    const auto reachable = CheckPhaseInput(input, quota);
+    const auto reachable = CheckPhaseInput(input);
     const auto* reset = input.bound ? ResetProjection(*input.bound) : nullptr;
     if (const auto* bound = input.bound) {
+      RequirePhase(std::ranges::equal(graph.initialized_module_sites, bound->proof.initialized_modules,
+          {}, {}, [](const auto& load) { return load.instruction.value; }), Error::kInputMismatch);
       RequirePhase(graph.environment_renewal == bound->environments.renewal &&
           graph.environment_demand == bound->environments.demand &&
           graph.guarded_catches == bound->proof.guarded && graph.arguments == bound->proof.arguments,
           Error::kInputMismatch);
     } else {
       RequirePhase(!graph.environment_renewal && !graph.environment_demand &&
-          !graph.guarded_catches && !graph.arguments, Error::kInputMismatch);
-      const auto checked = input.frames->Verify(input.flow, quota.Remaining());
+          !graph.guarded_catches && !graph.arguments && graph.initialized_module_sites.empty(), Error::kInputMismatch);
+      const auto checked = input.frames->Verify(input.flow);
       if (const auto* failure = std::get_if<EnvironmentFrameError>(&checked)) {
         const auto error = *failure == EnvironmentFrameError::kResourceLimit ? Error::kResourceLimit :
             *failure == EnvironmentFrameError::kWorkLimit ? Error::kWorkLimit : Error::kInputMismatch;
         throw ValueImportFailure{error, {}};
       }
-      quota.Work(std::get<std::uint64_t>(checked));
     }
     RequirePhase(graph.revision.value == 0 && graph.cfg_revision.value == 0 &&
         graph.phases.size() == input.flow.nodes.size() && graph.blocks.size() == graph.phases.size() &&
@@ -252,20 +245,19 @@ std::variant<PhasedImportProof, ValueImportFailure> detail::VerifyPhaseGraph(
         graph.input.sites.size() == graph.ops.size() && graph.values.size() == input.ssa.Values().size() &&
         graph.input.values.size() == graph.values.size(),
         Error::kInputMismatch);
-    quota.Admit(1, sizeof(OperandView));
-    CheckAvailability(graph, quota);
-    CheckPhases(graph, input.flow, reachable, quota);
-    CheckDefinitions(graph, input, reset, quota);
-    CheckOperands(graph, input, reset, quota);
-    return PhasedImportProof{budget.work - quota.Remaining().work, budget.bytes - quota.Remaining().bytes};
+    CheckAvailability(graph);
+    CheckPhases(graph, input.flow, reachable);
+    CheckDefinitions(graph, input, reset);
+    CheckOperands(graph, input, reset);
+    return PhasedImportProof{};
   } catch (const ValueImportFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return ValueImportFailure{Error::kResourceLimit, {}};
   } catch (const std::length_error&) { return ValueImportFailure{Error::kResourceLimit, {}}; }
 }
 std::variant<PhasedImportProof, ValueImportFailure> VerifyImportedPhases(
-    const ValueProgram& graph, const PhasedControlInput& input, SemanticBudget budget) {
+    const ValueProgram& graph, const PhasedControlInput& input) {
   if (const auto* bound = input.Bound())
-    return detail::VerifyPhaseGraph(graph, detail::PhaseImportInput{*bound}, budget);
-  return detail::VerifyPhaseGraph(graph, detail::PhaseImportInput{*input.Framed()}, budget);
+    return detail::VerifyPhaseGraph(graph, detail::PhaseImportInput{*bound});
+  return detail::VerifyPhaseGraph(graph, detail::PhaseImportInput{*input.Framed()});
 }
 }  // namespace abcd::analysis

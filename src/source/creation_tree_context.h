@@ -36,7 +36,7 @@ class CreationTreeContext {
       const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
       const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites& sites,
-      analysis::FunctionSiteId site, RouteInputIdentity identity, analysis::SemanticBudget budget = {},
+      analysis::FunctionSiteId site, RouteInputIdentity identity,
       CreationContextMode mode = CreationContextMode::kFunction);
   // Batch: original creation and the separately proved object installation.
   // A named installation validates its runtime name. A computed installation
@@ -45,8 +45,7 @@ class CreationTreeContext {
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, const analysis::MethodRoleIndex&,
       const analysis::FunctionCreationSites&, ClassCreator,
-      std::span<const MemberDefinitionSite>, RouteInputIdentity,
-      analysis::SemanticBudget = {});
+      std::span<const MemberDefinitionSite>, RouteInputIdentity);
   const ObjectDefinedMember* ObjectDefinition() const { return object_ ? &*object_ : nullptr; }
   const RouteInputIdentity& Identity() const { return identity_; }
   const analysis::FunctionCreationSite& Site() const { return site_; }
@@ -57,7 +56,6 @@ class CreationTreeContext {
   const ConcurrentMetadata* Concurrent() const { return concurrent_ ? &*concurrent_ : nullptr; }
   Strictness Mode() const { return Strictness::kStrict; }
   std::size_t AllocatedBytes() const { return sizeof(*this) + (name_.capacity() + 1) * sizeof(char16_t) + (concurrent_ ? concurrent_->allocated_bytes : 0); }
-  std::uint64_t Work() const { return work_; }
  private:
   CreationTreeContext() = default;
   RouteInputIdentity identity_;
@@ -65,7 +63,6 @@ class CreationTreeContext {
   abc::FrameLayout frame_;
   std::u16string name_;
   CallableKind callable_ = CallableKind::kFunction;
-  std::uint64_t work_ = 0;
   std::optional<ConcurrentMetadata> concurrent_;
   std::optional<ObjectDefinedMember> object_;
 };

@@ -38,7 +38,6 @@ enum class CellDefaultError : std::uint8_t {
 // source initializer, escape proof, or signature/publication permission.
 [[nodiscard]] std::variant<CellDefaults, CellDefaultError> FindCellDefaults(
     const analysis::ValueProgram& graph, const CellPlan& cells,
-    const ParameterPlan& parameters, std::uint32_t length,
-    analysis::SemanticBudget budget = {});
+    const ParameterPlan& parameters, std::uint32_t length);
 }  // namespace abcd::source
 #endif

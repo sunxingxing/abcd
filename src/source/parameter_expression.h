@@ -91,8 +91,7 @@ bool ParameterEnvironmentOperation(const analysis::ValueProgram&, analysis::OpId
                                    std::uint32_t formals);
 std::variant<ParameterRegions, ParameterExpressionFailure>
 DeriveParameterRegions(const analysis::ValueProgram&,
-                       std::span<const DefaultCandidate>,
-                       analysis::SemanticBudget = {});
+                       std::span<const DefaultCandidate>);
 struct ParameterExpressionCost {
   std::size_t allocated_bytes;
   std::uint64_t work;
@@ -105,7 +104,6 @@ class ParameterExpressionProof {
   static std::variant<ParameterExpressionProof, ParameterExpressionFailure>
   Build(const analysis::ValueProgram&, const ParameterPlan&,
         const DefaultCandidates&, std::uint32_t length,
-        analysis::SemanticBudget = {},
         ParameterObjectPlacement = ParameterObjectPlacement::kSignature);
   ParameterExpressionProof(ParameterExpressionProof&&) noexcept = default;
   ParameterExpressionProof& operator=(ParameterExpressionProof&&) noexcept =
@@ -117,7 +115,6 @@ class ParameterExpressionProof {
   auto Revision() const { return evidence_.revision; }
   auto ControlRevision() const { return evidence_.cfg_revision; }
   auto AllocatedBytes() const { return cost_.allocated_bytes; }
-  auto Work() const { return cost_.work; }
 
  private:
   ParameterExpressionProof() = default;
@@ -126,7 +123,6 @@ class ParameterExpressionProof {
 };
 std::variant<ParameterExpressionCost, ParameterExpressionFailure>
 VerifyParameterExpressions(const analysis::ValueProgram&, const ParameterPlan&,
-                           const ParameterExpressionCertificate&,
-                           analysis::SemanticBudget = {});
+                           const ParameterExpressionCertificate&);
 }  // namespace abcd::source
 #endif

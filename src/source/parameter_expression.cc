@@ -18,7 +18,6 @@ struct Check {
   const ValueProgram& g;
   const ParameterPlan& parameters;
   const ParameterExpressionCertificate& c;
-  TreeCheckBudget q;
   ParameterExpressionFailure failure{E::kCorrespondence};
   void Need(bool ok, E e = E::kCorrespondence) {
     if (!ok) {
@@ -132,24 +131,20 @@ struct Check {
   }
   const CellPlan& Cells() {
     if (cells) return *cells;
-    auto env = BuildValueEnvironments(g, q.Remaining());
+    auto env = BuildValueEnvironments(g);
     if (const auto* e = std::get_if<ValueEnvironmentError>(&env)) {
       Need(*e != ValueEnvironmentError::kResourceLimit, E::kResourceLimit);
       Need(*e != ValueEnvironmentError::kWorkLimit, E::kWorkLimit);
       Need(false, E::kScope);
     }
     const auto& environments = std::get<ValueEnvironments>(env);
-    q.Admit(environments.allocated_bytes, 1);
-    q.Step(environments.work);
-    auto plan = BuildCellPlan(g, environments, q.Remaining());
+    auto plan = BuildCellPlan(g, environments);
     if (const auto* e = std::get_if<CellError>(&plan)) {
       Need(*e != CellError::kResourceLimit, E::kResourceLimit);
       Need(*e != CellError::kWorkLimit, E::kWorkLimit);
       Need(false, E::kScope);
     }
     cells.emplace(std::get<CellPlan>(std::move(plan)));
-    q.Admit(cells->allocated_bytes, 1);
-    q.Step(cells->work);
     return *cells;
   }
   bool Store(OpId id, const ValueOperand& value) {
@@ -198,52 +193,47 @@ struct Check {
     Need(c.formals == parameters.formals.size() && !c.defaults.empty() &&
              c.length < c.formals && c.defaults.front().parameter == c.length,
          E::kParameter);
-    q.Array(blocks, g.blocks.size());
-    q.Array(owners, g.ops.size());
-    q.Array(entries, g.values.size());
-    q.Array(merged, g.values.size());
-    q.Array(pred, g.blocks.size());
-    q.Array(uses, g.values.size());
-    q.Array(guards, g.values.size());
-    q.Array(exits, g.ops.size());
-    q.Array(ranks, g.ops.size());
-    q.Array(roles, g.blocks.size());
-    q.Array(guard_ops, g.values.size());
+    blocks.resize(g.blocks.size());
+    owners.resize(g.ops.size());
+    entries.resize(g.values.size());
+    merged.resize(g.values.size());
+    pred.resize(g.blocks.size());
+    uses.resize(g.values.size());
+    guards.resize(g.values.size());
+    exits.resize(g.ops.size());
+    ranks.resize(g.ops.size());
+    roles.resize(g.blocks.size());
+    guard_ops.resize(g.values.size());
     std::vector<ParameterLiteralDefinition> fields;
     for (const auto& e : g.edges) {
-      q.Step();
       Need(e.source.value < blocks.size() && e.target.value < blocks.size());
       ++pred[e.target.value];
     }
-    auto result = DeriveParameterRegions(g, c.defaults, q.Remaining());
+    auto result = DeriveParameterRegions(g, c.defaults);
     if (const auto* e = std::get_if<ParameterExpressionFailure>(&result))
       throw *e;
     const auto& regions = std::get<ParameterRegions>(result);
-    q.Admit(regions.allocated_bytes, 1);
-    q.Step(regions.work);
     for (const auto& r : regions.blocks) {
-      q.Step();
       blocks[r.block.value] = r.parameter;
       roles[r.block.value] = r.role;
     }
     const bool has_cell_defaults = std::any_of(c.defaults.begin(), c.defaults.end(), [&](const auto& d) {
-      q.Step(); return d.cell.has_value();
+      return d.cell.has_value();
     });
     const auto prefix_end = ParameterEnvironmentPrefixEnd(g, c.length);
     if (has_cell_defaults) {
-      q.Array(cell_defaults, Cells().cells.size());
-      q.Array(region_order, g.blocks.size());
+      cell_defaults.resize(Cells().cells.size());
+      region_order.resize(g.blocks.size());
       for (std::uint32_t i = 0; i < regions.blocks.size(); ++i) {
-        q.Step(); region_order[regions.blocks[i].block.value] = i + 1;
+        region_order[regions.blocks[i].block.value] = i + 1;
       }
-      if (cell_reads) q.Array(*cell_reads, g.ops.size());
+      if (cell_reads) (*cell_reads).resize(g.ops.size());
       else Need(c.cell_reads.size() == g.ops.size(), E::kScope);
     } else {
       Need(c.cell_reads.empty(), E::kScope);
     }
     std::optional<std::uint32_t> previous;
     for (std::uint32_t i = 0; i < c.defaults.size(); ++i) {
-      q.Step();
       const auto& d = c.defaults[i];
       failure.parameter = d.parameter;
       failure.operation = d.branch;
@@ -373,7 +363,6 @@ struct Check {
     std::size_t event = 0;
     for (const auto& r : regions.blocks)
       for (std::uint32_t n = 0; n < g.blocks[r.block.value].op_count; ++n) {
-        q.Step();
         const auto i = g.blocks[r.block.value].first_op.value + n;
         const auto& op = g.ops[i];
         if (op.life != ValueLife::kLive ||
@@ -468,9 +457,7 @@ struct Check {
           Use(op, 1);
           if (fields.size() == fields.capacity()) {
             const auto requested = std::max<std::size_t>(1, fields.capacity() * 2);
-            q.Admit(requested, sizeof(ParameterLiteralDefinition));
             fields.reserve(requested);
-            q.Admit(fields.capacity() - requested, sizeof(ParameterLiteralDefinition));
           }
           fields.push_back({allocation->op, OpId{i}});
           continue;
@@ -554,19 +541,16 @@ struct Check {
       }
     Need(event == c.events.size());
     std::sort(fields.begin(), fields.end(), [&](const auto& a, const auto& b) {
-      q.Step();
       return a.allocation == b.allocation ? ranks[a.definition.value] < ranks[b.definition.value] :
                                           a.allocation < b.allocation;
     });
     if (!literal_definitions) {
       Need(fields.size() == c.literal_definitions.size(), E::kCorrespondence);
-      q.Step(fields.size());
       Need(fields == c.literal_definitions, E::kCorrespondence);
     }
     std::vector<std::uint32_t> phi_inputs;
-    q.Array(phi_inputs, c.defaults.size());
+    phi_inputs.resize(c.defaults.size());
     for (const auto& u : g.uses) {
-      q.Step();
       if (u.life != ValueLife::kLive) continue;
       const auto* v = std::get_if<ValueId>(&u.operand);
       if (!v) continue;
@@ -654,7 +638,6 @@ struct Check {
       }
     }
     for (std::size_t i = 0; i < c.defaults.size(); ++i) {
-      q.Step();
       Need(phi_inputs[i] == (c.defaults[i].merged ? 3U : 0U), E::kControl);
       const auto& d = c.defaults[i];
       Need(ranks[d.comparison.value] < ranks[d.branch.value], E::kOrder);
@@ -666,7 +649,6 @@ struct Check {
         Need(ranks[d.undefined->value] < ranks[d.comparison.value], E::kOrder);
     }
     for (std::uint32_t id = 0; id < g.ops.size(); ++id) {
-      q.Step();
       const auto& op = g.ops[id];
       if (!owners[id] ||
           roles[op.block.value] != ParameterRegionRole::kInitializer ||
@@ -708,20 +690,14 @@ struct Check {
              g.ops.size() + g.uses.size() <= SIZE_MAX - c.defaults.size(),
          E::kResourceLimit);
     const auto maximum = g.ops.size() + g.uses.size() + c.defaults.size();
-    q.Admit(maximum, sizeof(Task));
     tasks.reserve(maximum);
-    q.Admit(tasks.capacity() - maximum, sizeof(Task));
-    q.Admit(c.events.size(), sizeof(OpId));
     ordered.reserve(c.events.size());
-    q.Admit(ordered.capacity() - c.events.size(), sizeof(OpId));
-    q.Array(visited, g.ops.size());
+    visited.resize(g.ops.size());
     for (auto i = c.defaults.size(); i-- > 0;) {
-      q.Step();
       tasks.push_back(
           {c.defaults[i].fallback, {}, static_cast<std::uint32_t>(i)});
     }
     while (!tasks.empty()) {
-      q.Step();
       const auto task = tasks.back();
       tasks.pop_back();
       if (task.emit) {
@@ -751,7 +727,6 @@ struct Check {
             ? std::get<ValueIndexedWrite>(g.ops[owned.front().definition.value].operation).index : 0;
         auto index = prefix + owned.size();
         for (const auto& field : owned | std::views::reverse) {
-          q.Step();
           --index;
           if (array) {
             Need(index < UINT32_MAX &&
@@ -774,7 +749,6 @@ struct Check {
     }
     std::size_t ordered_index = 0;
     for (const auto& e : c.events) {
-      q.Step();
       const auto& op = g.ops[e.operation.value];
       if (roles[op.block.value] != ParameterRegionRole::kInitializer ||
           std::holds_alternative<ValueJump>(op.operation))
@@ -791,7 +765,6 @@ struct Check {
     Need(ordered_index == ordered.size(), E::kOrder);
     bool lexical = false;
     for (const auto& e : c.events) {
-      q.Step();
       const auto& op = g.ops[e.operation.value];
       lexical |= std::holds_alternative<ValueLexicalLoad>(op.operation);
       if (op.result &&
@@ -805,7 +778,6 @@ struct Check {
     if (lexical) {
       Cells();
       for (const auto& e : c.events) {
-        q.Step();
         const auto& op = g.ops[e.operation.value];
         if (roles[op.block.value] == ParameterRegionRole::kInitializer &&
             std::holds_alternative<ValueLexicalLoad>(op.operation)) {
@@ -820,13 +792,12 @@ struct Check {
     }
     if (!cell_reads && has_cell_defaults) {
       for (const auto read : c.cell_reads) {
-        q.Step(); if (read) { Need(local_reads != 0, E::kScope); --local_reads; }
+        if (read) { Need(local_reads != 0, E::kScope); --local_reads; }
       }
       Need(!local_reads, E::kScope);
     }
     std::size_t exception = 0;
     for (const auto& e : g.exceptional_exits) {
-      q.Step();
       Need(e.op.value < owners.size());
       if (!owners[e.op.value]) continue;
       failure.operation = e.op;
@@ -843,7 +814,6 @@ struct Check {
     }
     Need(exception == c.exceptions.size(), E::kCatchState);
     for (const auto& e : c.events) {
-      q.Step();
       const auto& op = g.ops[e.operation.value];
       Need(exits[e.operation.value] ==
                (op.exceptional == ExceptionalCompletion::kImpossible ? 0U : 1U),
@@ -852,17 +822,16 @@ struct Check {
     if (literal_definitions) *literal_definitions = std::move(fields);
     if (callable_entry) *callable_entry = self;
     else Need(c.callable_entry == self, E::kScope);
-    return {q.Bytes(), q.Work()};
+    return {};
   }
 };
 }  // namespace
 std::variant<ParameterExpressionCost, ParameterExpressionFailure>
 VerifyParameterExpressions(const analysis::ValueProgram& g,
                            const ParameterPlan& p,
-                           const ParameterExpressionCertificate& c,
-                           analysis::SemanticBudget b) {
+                           const ParameterExpressionCertificate& c) {
   try {
-    return Check{g, p, c, TreeCheckBudget{b}}.Run();
+    return Check{g, p, c}.Run();
   } catch (ParameterExpressionFailure e) {
     return e;
   } catch (TreeStructureError e) {
@@ -877,31 +846,28 @@ std::variant<ParameterExpressionProof, ParameterExpressionFailure>
 ParameterExpressionProof::Build(const ValueProgram& g,
                                 const ParameterPlan& parameters,
                                 const DefaultCandidates& candidates,
-                                std::uint32_t length, SemanticBudget b,
+                                std::uint32_t length,
                                 ParameterObjectPlacement objects) {
   try {
-    TreeCheckBudget q(b);
     ParameterExpressionProof p;
     p.evidence_.revision = g.revision;
     p.evidence_.cfg_revision = g.cfg_revision;
     p.evidence_.formals = parameters.formals.size();
     p.evidence_.length = length;
-    q.Array(p.evidence_.defaults, candidates.values.size());
+    p.evidence_.defaults.resize(candidates.values.size());
     std::copy(candidates.values.begin(), candidates.values.end(),
               p.evidence_.defaults.begin());
     auto regions_result =
-        DeriveParameterRegions(g, candidates.values, q.Remaining());
+        DeriveParameterRegions(g, candidates.values);
     if (const auto* e =
             std::get_if<ParameterExpressionFailure>(&regions_result))
       return *e;
     const auto& regions = std::get<ParameterRegions>(regions_result);
-    q.Admit(regions.allocated_bytes, 1);
-    q.Step(regions.work);
     std::vector<std::uint8_t> moved;
-    q.Array(moved, g.ops.size());
+    moved.resize(g.ops.size());
     // The environment prologue stays in the residual body (never an event).
     const bool has_cells = std::any_of(candidates.values.begin(), candidates.values.end(),
-        [&](const auto& d) { q.Step(); return d.cell.has_value(); });
+        [&](const auto& d) { return d.cell.has_value(); });
     const auto prefix_end = ParameterEnvironmentPrefixEnd(g, length);
     const auto event_op = [&](const ParameterRegionBlock& r, std::uint32_t i) {
       const auto& op = g.ops[i];
@@ -913,14 +879,12 @@ ParameterExpressionProof::Build(const ValueProgram& g,
     std::size_t count = 0;
     for (const auto& r : regions.blocks)
       for (std::uint32_t n = 0; n < g.blocks[r.block.value].op_count; ++n) {
-        q.Step();
         if (event_op(r, g.blocks[r.block.value].first_op.value + n)) ++count;
       }
-    q.Array(p.evidence_.events, count);
+    p.evidence_.events.resize(count);
     count = 0;
     for (const auto& r : regions.blocks)
       for (std::uint32_t n = 0; n < g.blocks[r.block.value].op_count; ++n) {
-        q.Step();
         const auto i = g.blocks[r.block.value].first_op.value + n;
         if (event_op(r, i)) {
           moved[i] = 1;
@@ -930,21 +894,16 @@ ParameterExpressionProof::Build(const ValueProgram& g,
       }
     count = 0;
     for (const auto& e : g.exceptional_exits) {
-      q.Step();
       if (moved[e.op.value]) ++count;
     }
-    q.Array(p.evidence_.exceptions, count);
+    p.evidence_.exceptions.resize(count);
     count = 0;
     for (const auto& e : g.exceptional_exits) {
-      q.Step();
       if (moved[e.op.value]) p.evidence_.exceptions[count++] = e;
     }
 
-    const auto cost = Check{g, parameters, p.evidence_, TreeCheckBudget{q.Remaining()}}
+    const auto cost = Check{g, parameters, p.evidence_}
         .Run(&p.evidence_.cell_reads, &p.evidence_.literal_definitions, objects, &p.evidence_.callable_entry);
-    q.Admit(cost.allocated_bytes, 1);
-    q.Step(cost.work);
-    p.cost_ = {q.Bytes(), q.Work()};
     return p;
   } catch (ParameterExpressionFailure e) {
     return e;

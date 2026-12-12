@@ -155,7 +155,7 @@ std::pair<std::size_t, std::uint64_t> Run(unsigned count, bool copies = false,
       VerifyTreeSemantics(graph, control, plan, built.tree, resolved));
   Check(semantics.flow.original != nullptr);
   Take<SourceVariables>(
-      PrepareSourceVariables(built.tree, {}, semantics.flow.original.get()));
+      PrepareSourceVariables(built.tree, semantics.flow.original.get()));
   unsigned initializers = 0;
   for (const auto& placement : built.tree.operations)
     if (const auto* property = std::get_if<PropertyId>(&placement.node)) {
@@ -220,16 +220,7 @@ std::pair<std::size_t, std::uint64_t> Run(unsigned count, bool copies = false,
   Check(initializers == count);
   const auto flow =
       Take<TreeFlow>(VerifyTreeFlow(graph, control, plan, built.tree));
-  Take<TreeFlow>(VerifyTreeFlow(graph, control, plan, built.tree,
-                                {flow.allocated_bytes, flow.work}));
-  Check(std::get<TreeFlowError>(
-            VerifyTreeFlow(graph, control, plan, built.tree,
-                           {flow.allocated_bytes - 1, flow.work})) ==
-        TreeFlowError::kResourceLimit);
-  Check(std::get<TreeFlowError>(
-            VerifyTreeFlow(graph, control, plan, built.tree,
-                           {flow.allocated_bytes, flow.work - 1})) ==
-        TreeFlowError::kWorkLimit);
+  Take<TreeFlow>(VerifyTreeFlow(graph, control, plan, built.tree));
   return {flow.allocated_bytes, flow.work};
 }
 }  // namespace

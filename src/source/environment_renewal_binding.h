@@ -8,12 +8,11 @@
 #include "tree_checks.h"
 namespace abcd::source {
 struct OriginalFlow;
-void VerifyRenewalBindings(const FunctionTree&, const OriginalFlow&,
-                           TreeCheckBudget&);
-void VerifyRenewalInput(const analysis::ValueProgram&, TreeCheckBudget&);
+void VerifyRenewalBindings(const FunctionTree&, const OriginalFlow&);
+void VerifyRenewalInput(const analysis::ValueProgram&);
 // Early cell/evaluation stages can consume the sealed carried topology. Final
 // binding/source checks continue to require source renewal evidence.
-void VerifyRenewalTopologyInput(const analysis::ValueProgram&, TreeCheckBudget&);
+void VerifyRenewalTopologyInput(const analysis::ValueProgram&);
 // Rebind a retained snapshot or restore to its original frame transfer.
 [[nodiscard]] analysis::EnvironmentRenewalRole CarriedTransferRole(
     const analysis::ValueProgram&, analysis::OpId);

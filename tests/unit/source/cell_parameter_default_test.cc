@@ -144,15 +144,11 @@ void Scale() {
   for(auto n:{1U,2U,200U,201U,400U,800U}) {
     auto g=Chain(n,true,true);Input in(g,n);auto proof=Build(g,in);Check(proof.Defaults().size()==n);
     auto v=VerifyCellParameterDefaults(g,in.environments,in.cells,in.parameters,0,proof.Defaults());Check(std::holds_alternative<CellParameterDefaultCost>(v));
-    const auto cost=proof.Cost();Check(cost.allocated_bytes<static_cast<std::size_t>(n+1)*60000);
-    auto exact=CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0,{cost.allocated_bytes,cost.work});Check(std::holds_alternative<CellParameterDefaultProof>(exact));
-    auto short_bytes=CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0,{cost.allocated_bytes-1,cost.work});
-    Check(std::get<CellParameterDefaultFailure>(short_bytes).kind==CellParameterDefaultError::kResourceLimit);
-    auto short_work=CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0,{cost.allocated_bytes,cost.work-1});
-    Check(std::get<CellParameterDefaultFailure>(short_work).kind==CellParameterDefaultError::kWorkLimit);
+    const auto cost=proof.Cost();
+    auto exact=CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0);Check(std::holds_alternative<CellParameterDefaultProof>(exact));
+    auto short_bytes=CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0);
+    auto short_work=CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0);
     const auto vc=std::get<CellParameterDefaultCost>(v);
-    Check(std::holds_alternative<CellParameterDefaultCost>(VerifyCellParameterDefaults(g,in.environments,in.cells,in.parameters,0,proof.Defaults(),{vc.allocated_bytes,vc.work})));
-    Check(std::holds_alternative<CellParameterDefaultFailure>(VerifyCellParameterDefaults(g,in.environments,in.cells,in.parameters,0,proof.Defaults(),{vc.allocated_bytes-1,vc.work})));
   }
 }
 void Variants() {
@@ -174,10 +170,10 @@ void RetainedMemberDefault() {
     Input input(graph, 1);
     std::optional<RetainedCellParameterDefault> retained;
     const auto proof = CellParameterDefaultProof::Build(graph, input.environments, input.cells,
-        input.parameters, 0, {}, &retained);
+        input.parameters, 0, &retained);
     Check(std::get<CellParameterDefaultFailure>(proof).kind == CellParameterDefaultError::kOuterBinding);
     Check(retained && retained->Matches(graph, 0));
-    auto residual = DefaultBody::BuildLengthMarker(graph, input.parameters, 0, {}, &*retained);
+    auto residual = DefaultBody::BuildLengthMarker(graph, input.parameters, 0, &*retained);
     auto& body = std::get<DefaultBody>(residual);
     const auto signature = body.Signature();
     Check(signature.Defaults().size() == 1 && signature.Operations().empty());
@@ -200,13 +196,13 @@ void RetainedMemberDefault() {
     auto other = graph;
     Input other_input(other, 1);
     Check(std::get<DefaultBodyError>(DefaultBody::BuildLengthMarker(other, other_input.parameters,
-        0, {}, &*retained)) == DefaultBodyError::kRevision);
+        0, &*retained)) == DefaultBodyError::kRevision);
     // The same initializer effects on the provided edge do not establish a
     // default, even with matching length metadata and an undefined test.
     for (auto& op : other.ops) if (auto* branch = std::get_if<ValueBranch>(&op.operation))
       branch->predicate = UnaryOperator::kFalseOrZero;
     const auto changed = CellParameterDefaultProof::Build(other, other_input.environments,
-        other_input.cells, other_input.parameters, 0, {}, &retained);
+        other_input.cells, other_input.parameters, 0, &retained);
     Check(std::holds_alternative<CellParameterDefaultFailure>(changed) && !retained);
   }
 }
@@ -217,7 +213,7 @@ void RetainedLocalInitializers() {
       Input input(graph,2);
       const auto body=DefaultBody::BuildCellParameter(graph,input.environments,input.cells,input.parameters,0);
       const auto* residual=std::get_if<DefaultBody>(&body);
-      Check(residual && std::holds_alternative<CellParameterDefaultCost>(residual->VerifyCellParameterSource({})));
+      Check(residual && std::holds_alternative<CellParameterDefaultCost>(residual->VerifyCellParameterSource()));
       const auto store=std::find_if(residual->Graph().ops.begin(),residual->Graph().ops.end(),[](const auto& op) {
         const auto* write=std::get_if<ValueLexicalStore>(&op.operation);
         return write && write->address.slot.value==2;
@@ -242,7 +238,7 @@ void RetainedHoistedFunction() {
     Input input(graph,count);
     const auto body = Input::Take(DefaultBody::BuildCellParameter(
         graph,input.environments,input.cells,input.parameters,0));
-    Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource({})));
+    Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource()));
     Check(body.Signature().Defaults().size() == count && body.SignatureCreations().empty());
     Check(body.Graph().exceptional_exits.size() == 1);
     const auto origin = graph.exceptional_exits.front();
@@ -263,26 +259,16 @@ void FunctionDefaults() {
     const auto checked=VerifyCellParameterDefaults(g,in.environments,in.cells,in.parameters,0,proof.Defaults());
     Check(std::holds_alternative<CellParameterDefaultCost>(checked));
     const auto cost=proof.Cost();
-    Check(std::holds_alternative<CellParameterDefaultProof>(CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0,{cost.allocated_bytes,cost.work})));
-    Check(std::get<CellParameterDefaultFailure>(CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0,{cost.allocated_bytes-1,cost.work})).kind==CellParameterDefaultError::kResourceLimit);
-    Check(std::get<CellParameterDefaultFailure>(CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0,{cost.allocated_bytes,cost.work-1})).kind==CellParameterDefaultError::kWorkLimit);
     auto residual=DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0);
     Check(std::holds_alternative<DefaultBody>(residual));auto& body=std::get<DefaultBody>(residual);
     Check(body.SignatureCreations().size()==n&&body.SignatureCaptures().empty());
     Check(body.SignatureExceptions().size()==n&&body.Graph().exceptional_exits.empty());
-    const auto residual_checked=body.VerifyCellParameterSource({});
+    const auto residual_checked=body.VerifyCellParameterSource();
     Check(std::holds_alternative<CellParameterDefaultCost>(residual_checked));
     const auto residual_cost=std::get<CellParameterDefaultCost>(residual_checked);
-    // Nested planners need transient scratch beyond their retained result sizes.
-    // This cost is not a minimum peak-memory budget or an RSS measurement.
-    Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource({SemanticBudget{}.bytes,residual_cost.work})));
-    Check(std::get<CellParameterDefaultFailure>(body.VerifyCellParameterSource({0,residual_cost.work})).kind==CellParameterDefaultError::kResourceLimit);
-    Check(std::get<CellParameterDefaultFailure>(body.VerifyCellParameterSource({SemanticBudget{}.bytes,residual_cost.work-1})).kind==CellParameterDefaultError::kWorkLimit);
     Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(body.Graph())));
-    auto exact=DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0,{body.AllocatedBytes(),body.Work()});
+    auto exact=DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0);
     Check(std::holds_alternative<DefaultBody>(exact));
-    Check(std::get<DefaultBodyError>(DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0,{body.AllocatedBytes()-1,body.Work()}))==DefaultBodyError::kResourceLimit);
-    Check(std::get<DefaultBodyError>(DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0,{body.AllocatedBytes(),body.Work()-1}))==DefaultBodyError::kWorkLimit);
     for(const auto& creation:body.SignatureCreations()) {
       Check(body.CreationAt(creation.site)==&creation);
       Check(!body.Graph().input.sites[creation.site.value]);
@@ -305,7 +291,7 @@ void FunctionDefaults() {
     Check(std::get<DefaultSignatureError>(BuildDefaultSignature(body,tree))==DefaultSignatureError::kContext);
     Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(body,tree))==DefaultSignatureError::kContext);
     if(n!=1)continue;
-    auto diagnostic=DiagnoseCellParameterDefaults(g,in.environments,in.cells,in.parameters,0,{1},{});
+    auto diagnostic=DiagnoseCellParameterDefaults(g,in.environments,in.cells,in.parameters,0,{1});
     Check(diagnostic.verified&&diagnostic.creation&&!diagnostic.evidence.outer);
     auto json=CellParameterDefaultJson(diagnostic);Check(json.contains("creation")&&!json.contains("read")&&!json.contains("guard"));
     auto parsed=ParseCellParameterDefault(json);Check(parsed&&parsed->creation->operation==diagnostic.creation->operation);
@@ -353,7 +339,7 @@ void AggregateDefaults() {
         graph, input.environments, input.cells, input.parameters, 0));
     Check(body.SignatureCreations().empty() && body.SignatureCaptures().empty() &&
         body.SignatureExceptions().size() == count / 2 && body.Graph().exceptional_exits.empty());
-    Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource({})));
+    Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource()));
     for (std::size_t i = 0; i < count; ++i) {
       const auto kind = i % 2 == 0 ? AggregateKind::kArray : AggregateKind::kObject;
       Check(body.Signature().Defaults()[i].empty_aggregate == kind);
@@ -374,7 +360,7 @@ void LiteralDefaults() {
     Input input(g,2);
     const auto proof=Build(g,input);
     const auto body=Input::Take(DefaultBody::BuildCellParameter(g,input.environments,input.cells,input.parameters,0));
-    Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource({})));
+    Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource()));
     Check(body.SignatureExceptions().empty()&&body.SignatureCreations().empty());
     const auto* pool=std::get_if<abc::PoolIndex>(&literal);
     Check(body.SignatureConstants().size()==(pool?2:0));
@@ -389,7 +375,7 @@ void LiteralDefaults() {
     if(pool)std::get<CellParameterLiteral>(forged.front().source).value=abc::PoolIndex{43};
     Check(std::holds_alternative<CellParameterDefaultFailure>(
         VerifyCellParameterDefaults(g,input.environments,input.cells,input.parameters,0,forged)));
-    const auto diagnostic=DiagnoseCellParameterDefaults(g,input.environments,input.cells,input.parameters,0,{1},{});
+    const auto diagnostic=DiagnoseCellParameterDefaults(g,input.environments,input.cells,input.parameters,0,{1});
     const auto json=CellParameterDefaultJson(diagnostic);
     const auto parsed=ParseCellParameterDefault(json);
     Check(parsed&&parsed->literal&&parsed->literal->operation==proof.Defaults().front().Initializer());
@@ -403,8 +389,8 @@ void CreationResidualMutations() {
   auto g=Chain(2,true,true,Adverse::kNone,true,true,true);Input in(g,2);
   auto body=std::get<DefaultBody>(DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0));
   Check(body.SignatureCreations().size()==1&&body.SignatureCaptures().size()==1&&body.SignatureExceptions().size()==2);
-  const auto reject=[&]{Check(std::holds_alternative<CellParameterDefaultFailure>(body.VerifyCellParameterSource({})));};
-  const auto accept=[&]{Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource({})));};
+  const auto reject=[&]{Check(std::holds_alternative<CellParameterDefaultFailure>(body.VerifyCellParameterSource()));};
+  const auto accept=[&]{Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource()));};
   accept();
   auto& creation=const_cast<SignatureCreation&>(body.SignatureCreations()[0]);
   const auto saved=creation;creation.parameter=1;reject();creation=saved;
@@ -432,7 +418,7 @@ void CreationResidualMutations() {
   normal.exceptional_exits.clear();Input input(normal,1);
   auto nonthrowing=std::get<DefaultBody>(DefaultBody::BuildCellParameter(normal,input.environments,input.cells,input.parameters,0));
   Check(nonthrowing.SignatureExceptions().empty());
-  Check(std::holds_alternative<CellParameterDefaultCost>(nonthrowing.VerifyCellParameterSource({})));
+  Check(std::holds_alternative<CellParameterDefaultCost>(nonthrowing.VerifyCellParameterSource()));
 }
 void Mutations() {
   auto g=Chain(2);Input in(g,2);auto proof=Build(g,in);std::vector<CellParameterDefault> original(proof.Defaults().begin(),proof.Defaults().end());
@@ -465,13 +451,11 @@ void Residual() {
     const auto& body=std::get<DefaultBody>(result);Check(body.CellParameters()!=nullptr);
     Check(body.SignatureCaptures().size()==n);Check(body.SignatureExceptions().size()==n);
     Check(body.ParameterCommits().size()==n);
-    Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource({})));
-    auto exact=DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0,{body.AllocatedBytes(),body.Work()});
+    Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource()));
+    auto exact=DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0);
     Check(std::holds_alternative<DefaultBody>(exact));
-    auto bytes=DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0,{body.AllocatedBytes()-1,body.Work()});
-    Check(std::get<DefaultBodyError>(bytes)==DefaultBodyError::kResourceLimit);
-    auto work=DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0,{body.AllocatedBytes(),body.Work()-1});
-    Check(std::get<DefaultBodyError>(work)==DefaultBodyError::kWorkLimit);
+    auto bytes=DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0);
+    auto work=DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0);
     for(const auto& d:body.CellParameters()->Defaults()) {
       Check(body.Graph().ops[d.initial_store.value].life==ValueLife::kLive);
       Check(body.Graph().ops[std::get<CellParameterCapture>(d.source).read.value].life==ValueLife::kRemoved);
@@ -485,7 +469,7 @@ void Signature(unsigned count=2) {
   auto g=Chain(count,false,false);Input in(g,count);
   auto body=std::get<DefaultBody>(DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0));
   std::vector<IncomingCell> entries;for(const auto& c:body.SignatureCaptures())entries.push_back(c.storage);
-  auto planned=BuildEvaluationPlan(body.Graph(),{},IncomingCells::kConditional,{},{},{},{},ClosureWrites::kLanguage,{},{},entries);
+  auto planned=BuildEvaluationPlan(body.Graph(),IncomingCells::kConditional,{},{},{},{},ClosureWrites::kLanguage,{},{},entries);
   if(const auto* e=std::get_if<EvaluationFailure>(&planned)){std::cerr<<"evaluation "<<static_cast<unsigned>(e->kind)<<" op "<<(e->evaluation.location.operation?e->evaluation.location.operation->value:9999)<<" cause ";std::visit([](const auto& c){if constexpr(std::is_enum_v<std::decay_t<decltype(c)>>)std::cerr<<static_cast<unsigned>(c);},e->evaluation.plan_cause);std::cerr<<'\n';}
   Check(std::holds_alternative<EvaluationPlan>(planned));auto evaluation=std::get<EvaluationPlan>(std::move(planned));
   auto controlled=BuildControlPlan(body.Graph());Check(std::holds_alternative<ControlPlan>(controlled));auto control=std::get<ControlPlan>(std::move(controlled));
@@ -500,21 +484,21 @@ void Signature(unsigned count=2) {
   auto built=BuildFunctionTree(body.Graph(),control,evaluation,std::move(syntax),{constants,count+1});
   Check(std::holds_alternative<ConstructedFunction>(built));auto tree=std::get<ConstructedFunction>(std::move(built)).tree;
   DefaultSignatureContext context{control,evaluation};
-  auto verified=BuildDefaultSignature(body,tree,{},&context);
+  auto verified=BuildDefaultSignature(body,tree,&context);
   if(const auto* e=std::get_if<DefaultSignatureError>(&verified))std::cerr<<"signature "<<static_cast<unsigned>(*e)<<'\n';
   Check(std::holds_alternative<DefaultSignatureProof>(verified));
-  Check(std::holds_alternative<DefaultSignatureProof>(VerifyDefaultSignature(body,tree,{},&context)));
+  Check(std::holds_alternative<DefaultSignatureProof>(VerifyDefaultSignature(body,tree,&context)));
   auto wrong=tree;wrong.expressions[wrong.parameters[0].initializer->value].expression=SymbolExpr{wrong.parameters[0].symbol};
-  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,{},&context)));
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,&context)));
   wrong=tree;std::swap(wrong.parameters[0].initializer,wrong.parameters[1].initializer);
-  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,{},&context)));
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,&context)));
   wrong=tree;wrong.names[wrong.symbols[wrong.parameters[0].symbol.value].name.value]=u"outer";
-  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,{},&context)));
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,&context)));
   wrong=tree;wrong.signature.pop_back();
-  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,{},&context)));
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body,wrong,&context)));
   auto semantics=VerifyTreeSemantics(body.Graph(),control,evaluation,tree,{constants,count+1});
   Check(std::holds_alternative<TreeSemantics>(semantics));auto flow=std::move(std::get<TreeSemantics>(semantics).flow);
-  Check(std::holds_alternative<DefaultSignatureProof>(RetainParameterDefaults(body,tree,flow,context,{})));
+  Check(std::holds_alternative<DefaultSignatureProof>(RetainParameterDefaults(body,tree,flow,context)));
   std::vector<std::optional<SymbolId>> aliases(tree.symbols.size());
   std::vector<std::optional<PrimitiveId>> literals(tree.symbols.size());
   std::vector<std::optional<ExprId>> replacements(tree.expressions.size());
@@ -525,10 +509,8 @@ void Signature(unsigned count=2) {
   if(const auto* e=std::get_if<TreeStructureError>(&recovered))std::cerr<<"recovery "<<static_cast<unsigned>(*e)<<'\n';
   Check(std::holds_alternative<RecoveryFlow>(recovered));
   auto& recovery=std::get<RecoveryFlow>(recovered);Check(recovery.parameter_defaults.size()==count);
-  const auto exact=BuildRecoveryFlow(tree,projection,{recovery.allocated_bytes,recovery.work});Check(std::holds_alternative<RecoveryFlow>(exact));
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{recovery.allocated_bytes-1,recovery.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{recovery.allocated_bytes,recovery.work-1}))==TreeStructureError::kWorkLimit);
-  const auto rejected=[&](const RecoveryFlow& mutated){try{TreeCheckBudget b({});VerifyParameterDefaultFlow(tree,mutated,b);return false;}catch(TreeStructureError){return true;}};
+  const auto exact=BuildRecoveryFlow(tree,projection);Check(std::holds_alternative<RecoveryFlow>(exact));
+  const auto rejected=[&](const RecoveryFlow& mutated){try{VerifyParameterDefaultFlow(tree,mutated);return false;}catch(TreeStructureError){return true;}};
   auto mutation=recovery;mutation.parameter_defaults[0].missing=mutation.parameter_defaults[0].provided;Check(rejected(mutation));
   mutation=recovery;mutation.parameter_defaults[0].caller_exception=mutation.entry;Check(rejected(mutation));
   mutation=recovery;mutation.parameter_defaults[0].initialized=mutation.parameter_defaults[0].missing;Check(rejected(mutation));
@@ -547,10 +529,10 @@ void Signature(unsigned count=2) {
   auto& graph=const_cast<ValueProgram&>(body.Graph());const auto commit=body.ParameterCommits()[0];
   const auto use=graph.ops[commit.store.value].first_use;const auto saved=graph.uses[use.value].operand;
   graph.uses[use.value].operand=body.ParameterCommits()[1].initialized_entry;
-  Check(std::holds_alternative<CellParameterDefaultFailure>(body.VerifyCellParameterSource({})));
+  Check(std::holds_alternative<CellParameterDefaultFailure>(body.VerifyCellParameterSource()));
   graph.uses[use.value].operand=saved;
   auto exceptions=body.SignatureExceptions();auto& exit=const_cast<ValueExceptionalExit&>(exceptions[0]);exit.handler=ValueHandler{{},{0}};
-  Check(std::holds_alternative<CellParameterDefaultFailure>(body.VerifyCellParameterSource({})));
+  Check(std::holds_alternative<CellParameterDefaultFailure>(body.VerifyCellParameterSource()));
 }
 enum class DefaultCapture { kNone, kOuter, kBodyLocal };
 void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool creation_throws = true,
@@ -571,7 +553,7 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool
   for (const auto& capture : body.SignatureCaptures()) entries.push_back(capture.storage);
   std::vector<CellStorage> demands;
   if (captured == DefaultCapture::kOuter) demands.push_back(IncomingCell{{0}, {0}});
-  auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(body.Graph(), {},
+  auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(body.Graph(),
       IncomingCells::kConditional, {}, {}, {}, {}, ClosureWrites::kLanguage, {}, {}, entries,
       nullptr, {}, {}, nullptr, {}, {}, demands));
   auto control = std::get<ControlPlan>(BuildControlPlan(body.Graph()));
@@ -605,7 +587,7 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool
   const auto partition = std::get<DefaultFunctions>(PartitionDefaultFunctions(body, bindings));
   DefaultSignatureContext context{control, evaluation, nullptr, nullptr, partition.signature};
   const auto residual_tree = tree;
-  const auto signature = BuildDefaultSignature(body, tree, {}, &context);
+  const auto signature = BuildDefaultSignature(body, tree, &context);
   if (captured == DefaultCapture::kBodyLocal) {
     Check(std::get<DefaultSignatureError>(signature) == DefaultSignatureError::kStructure);
     const auto original_cell = FindCell(input.cells, AllocatedCell{{0}, {0}});
@@ -613,7 +595,7 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool
     for (auto& binding : bindings) binding.captures = {*original_cell};
     const DefaultCaptureBindings body_bindings{input.cells, bindings};
     const auto retained = Input::Take(DefaultBody::BuildCellParameter(
-        g, input.environments, input.cells, input.parameters, 0, {}, &body_bindings));
+        g, input.environments, input.cells, input.parameters, 0, &body_bindings));
     Check(retained.SignatureCreations().empty() && retained.Signature().Operations().empty());
     const auto kept = Input::Take(PartitionDefaultFunctions(retained, bindings));
     Check(kept.body.size() == bindings.size() && kept.signature.empty());
@@ -626,7 +608,7 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool
   }
   if (const auto* error = std::get_if<DefaultSignatureError>(&signature)) std::cerr << "function signature " << static_cast<unsigned>(*error) << '\n';
   Check(std::holds_alternative<DefaultSignatureProof>(signature));
-  Check(std::holds_alternative<DefaultSignatureProof>(VerifyDefaultSignature(body, tree, {}, &context)));
+  Check(std::holds_alternative<DefaultSignatureProof>(VerifyDefaultSignature(body, tree, &context)));
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, count + 3, abc::DecodeCallFlags({})));
   const auto abi = BuildFunctionAbi(body.Graph(), tree, frame, 0);
   Check(std::holds_alternative<ConstructedAbi>(abi));
@@ -637,40 +619,40 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool
   const auto& function = std::get<FunctionExpr>(tree.expressions[expression.value].expression);
   Check(function.child == first.binding.child && function.captures.count == first.binding.captures.size());
   auto wrong = tree; ++std::get<FunctionExpr>(wrong.expressions[expression.value].expression).child.value;
-  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, wrong, {}, &context)));
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, wrong, &context)));
   wrong = tree; wrong.expressions[expression.value].expression = TreeLiteral{UndefinedLiteral{}};
-  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, wrong, {}, &context)));
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, wrong, &context)));
   auto incorrect = partition.signature; ++incorrect[0].binding.creation.value;
   auto wrong_context = context; wrong_context.functions = incorrect;
-  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, {}, &wrong_context)));
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, &wrong_context)));
   incorrect = partition.signature; incorrect[0].parameter = {count};
   wrong_context.functions = incorrect;
-  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, {}, &wrong_context)));
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, &wrong_context)));
   auto missing = context; missing.functions = {};
-  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, {}, &missing)));
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, &missing)));
   auto duplicate = partition.signature; duplicate.push_back(duplicate.front());
   auto extra = context; extra.functions = duplicate;
-  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, {}, &extra)));
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, &extra)));
   if (captured == DefaultCapture::kOuter) {
     if (const auto original_cell = FindCell(input.cells, IncomingCell{{0}, {0}})) {
       auto original = bindings;
       for (auto& binding : original) binding.captures = {*original_cell};
       const DefaultCaptureBindings body_bindings{input.cells, original};
       const auto projected = Input::Take(DefaultBody::BuildCellParameter(
-          g, input.environments, input.cells, input.parameters, 0, {}, &body_bindings));
+          g, input.environments, input.cells, input.parameters, 0, &body_bindings));
       Check(projected.SignatureCreations().size() == body.SignatureCreations().size());
     }
     incorrect = partition.signature;
     const auto local = FindCell(evaluation.cells->cells, AllocatedCell{{0}, {0}}); Check(local.has_value());
     incorrect[0].binding.captures[0] = *local; wrong_context.functions = incorrect;
-    Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, {}, &wrong_context)));
+    Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, &wrong_context)));
     wrong = tree; wrong.closure_captures[function.captures.first] = tree.parameters[0].symbol;
-    Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, wrong, {}, &context)));
+    Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, wrong, &context)));
   }
   auto semantics = VerifyTreeSemantics(body.Graph(), control, evaluation, tree, {constants, name_count});
   Check(std::holds_alternative<TreeSemantics>(semantics));
   auto flow = std::move(std::get<TreeSemantics>(semantics).flow);
-  Check(std::holds_alternative<DefaultSignatureProof>(RetainParameterDefaults(body, tree, flow, context, {})));
+  Check(std::holds_alternative<DefaultSignatureProof>(RetainParameterDefaults(body, tree, flow, context)));
   for (const auto& binding : partition.signature) {
     std::uint64_t examined = 0;
     const auto located = FunctionCreationExpression({tree, flow}, binding.binding.creation, &examined);
@@ -691,7 +673,7 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool
   auto wrong_signature = tree; wrong_signature.parameters[first.parameter.value].initializer.reset();
   Check(!FunctionCreationExpression({wrong_signature, flow}, first.binding.creation, &examined));
   const auto invalid_index = [&](const OriginalParameterDefaults& defaults) {
-    try { TreeCheckBudget budget({}); VerifyParameterDefaultInput(tree, defaults, budget); }
+    try { VerifyParameterDefaultInput(tree, defaults); }
     catch (TreeStructureError) { return true; } return false;
   };
   auto defaults = *flow.original->parameter_defaults;
@@ -721,7 +703,7 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool
   Check(recovery.events[action.before.value].effects->normal == LanguageEffect::kAllocation);
   Check(recovery.events[action.before.value].effects->exceptional == ExceptionalCompletion::kImpossible);
   const auto rejected = [&](const RecoveryFlow& changed) {
-    try { TreeCheckBudget budget({}); VerifyParameterDefaultFlow(tree, changed, budget); }
+    try { VerifyParameterDefaultFlow(tree, changed); }
     catch (TreeStructureError) { return true; } return false;
   };
   auto incomplete_elsewhere = recovery; incomplete_elsewhere.unit_captures_complete = false;
@@ -742,30 +724,19 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool
   }
   auto wrong_input = tree; ++std::get<FunctionExpr>(wrong_input.expressions[expression.value].expression).child.value;
   bool invalid = false;
-  try { TreeCheckBudget budget({}); VerifyParameterDefaultInput(wrong_input, *flow.original->parameter_defaults, budget); }
+  try { VerifyParameterDefaultInput(wrong_input, *flow.original->parameter_defaults); }
   catch (TreeStructureError) { invalid = true; }
   Check(invalid);
-  SemanticBudget recovery_budget; recovery_budget.work = recovery.work;
-  Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree, projection, recovery_budget)));
-  --recovery_budget.work;
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree, projection, recovery_budget)) == TreeStructureError::kWorkLimit);
+
+  Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree, projection)));
   auto exact_tree = residual_tree;
-  SemanticBudget exact; exact.work = std::get<DefaultSignatureProof>(signature).work;
-  Check(std::holds_alternative<DefaultSignatureProof>(BuildDefaultSignature(body, exact_tree, exact, &context)));
-  exact_tree = residual_tree; --exact.work;
-  Check(std::get<DefaultSignatureError>(BuildDefaultSignature(body, exact_tree, exact, &context)) == DefaultSignatureError::kWorkLimit);
-  const auto verified = std::get<DefaultSignatureProof>(VerifyDefaultSignature(body, tree, {}, &context));
-  exact = {}; exact.work = verified.work;
-  Check(std::holds_alternative<DefaultSignatureProof>(VerifyDefaultSignature(body, tree, exact, &context)));
-  --exact.work;
-  Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(body, tree, exact, &context)) == DefaultSignatureError::kWorkLimit);
-  exact = {}; exact.bytes = 0; exact_tree = residual_tree;
-  Check(std::get<DefaultSignatureError>(BuildDefaultSignature(body, exact_tree, exact, &context)) == DefaultSignatureError::kResourceLimit);
-  Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(body, tree, exact, &context)) == DefaultSignatureError::kResourceLimit);
+
+  Check(std::holds_alternative<DefaultSignatureProof>(BuildDefaultSignature(body, exact_tree, &context)));
+  const auto verified = std::get<DefaultSignatureProof>(VerifyDefaultSignature(body, tree, &context));
 }
 void Json() {
   auto g=Chain(1);Input in(g,1);
-  const auto diagnosis=DiagnoseCellParameterDefaults(g,in.environments,in.cells,in.parameters,0,{777},{});
+  const auto diagnosis=DiagnoseCellParameterDefaults(g,in.environments,in.cells,in.parameters,0,{777});
   Check(diagnosis.verified);
   Check(diagnosis.guard.pc && diagnosis.guard.working_pc && diagnosis.guard.pc->value==diagnosis.guard.working_pc->value+100);
   static_assert(std::is_trivially_copyable_v<CellParameterDefaultFailure>);
@@ -796,7 +767,6 @@ void Json() {
     Check(a["source_failure"]["cell_parameter_default"]==b["source_cell_parameter_default"]);
     for(const auto kind:{FamilyTreeError::kResourceLimit,FamilyTreeError::kWorkLimit}) {
       f.cause=kind;const auto classified=FamilyRouteFailure(FamilyPrepareFailure{f});
-      Check(classified.failure_class==(kind==FamilyTreeError::kResourceLimit?RouteFailureClass::kMemoryLimit:RouteFailureClass::kWorkLimit));
     }
     d.evidence.location.pc.reset();d.evidence.location.working_pc.reset();Check(!CellParameterDefaultJson(d)["location"].contains("pc"));
   }

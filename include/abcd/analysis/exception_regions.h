@@ -65,23 +65,17 @@ struct CatchRegionFailure {
   std::optional<CatchScope> conflicting_scope;
 };
 
-// Matching decoded body and unchanged phased flow. Proves disjoint/nested
-// lexical scopes, normal entries and actual selected dispatch. Inferred
-// handlers may occupy several runs of original instructions.
-// Gaps between protected body and handler belong to the surrounding scope,
-// except a trailing back edge within the body or an inert tail required to
-// contain a nested handler. A shadowed protection tail can end before a
-// sibling arm when its live dispatches all precede that arm. Normal entries
-// and actual dispatch are replayed after laying out both arms.
-// kProposeForwarding may also extend a crossing protected range. Its caller
-// must discharge each forwarding_tail before any source layout is published.
-// No inferred finally, shared/typed handlers, dispatcher lowering or code
-// motion. Normal exits still require the common region/AST branch lowering.
-// This is a control-region certificate, not value or source admission.
-// Reuses the phased flow and bounds handler reachability and sparse run
-// sorting/sweeping with the shared byte and work budget.
+// Matching decoded body and unchanged phased flow. Proves disjoint/nested lexical scopes, normal
+// entries and actual selected dispatch. Inferred handlers may occupy several runs of original
+// instructions. Gaps between protected body and handler belong to the surrounding scope, except a
+// trailing back edge within the body or an inert tail required to contain a nested handler. A shadowed
+// protection tail can end before a sibling arm when its live dispatches all precede that arm. Normal
+// entries and actual dispatch are replayed after laying out both arms. kProposeForwarding may also
+// extend a crossing protected range. Its caller must discharge each forwarding_tail before any source
+// layout is published. No inferred finally, shared/typed handlers, dispatcher lowering or code motion.
+// Normal exits still require the common region/AST branch lowering. This is a control-region
+// certificate, not value or source admission.
 [[nodiscard]] std::variant<ExceptionRegions, CatchRegionFailure>
-BuildExceptionRegions(const abc::MethodBody& body, const ExceptionFlow& flow,
-                      SemanticBudget budget = {}, CatchRegionLayout layout = CatchRegionLayout::kLexical);
+BuildExceptionRegions(const abc::MethodBody& body, const ExceptionFlow& flow, CatchRegionLayout layout = CatchRegionLayout::kLexical);
 }  // namespace abcd::analysis
 #endif

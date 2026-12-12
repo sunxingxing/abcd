@@ -36,7 +36,6 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
                                          const SemanticMethod& method,
                                          std::uint64_t frame_size,
                                          std::uint32_t first_abi_register,
-                                         SemanticBudget budget,
                                          CapturedValues captures,
                                          std::span<const LanguageLoadFact> initialized_modules,
                                          ClosureWrites closure_writes,
@@ -47,12 +46,10 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
                                          FrameLocalInitialization frame_locals) {
   try {
   if (first_abi_register > frame_size ||
-      method.instructions.size() != body.instructions.size() ||
-      method.allocated_bytes > budget.bytes)
+      method.instructions.size() != body.instructions.size())
     return Fail(SemanticProofError::kResourceLimit);
-  auto remaining = budget.bytes - method.allocated_bytes;
   auto environments = AnalyzeEnvironments(
-      body, method.flow, frame_size, {remaining});
+      body, method.flow, frame_size);
   auto* bound = std::get_if<EnvironmentFlow>(&environments);
   if (!bound) {
     const auto& failure = std::get<EnvironmentFlowFailure>(environments);
@@ -61,9 +58,6 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
                     : SemanticProofError::kEnvironment,
                 failure.offset);
   }
-  if (bound->allocated_bytes > remaining)
-    return Fail(SemanticProofError::kResourceLimit);
-  remaining -= bound->allocated_bytes;
   // Normal SSA renames only entry-reachable instructions. The existing lexical
   // flow retains that same per-site domain; dead decoded tails still require
   // PC correspondence and must not acquire SSA reads/writes. Do not invent
@@ -95,31 +89,20 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
   }
   if (read_cursor != reads.size()) return Fail(SemanticProofError::kSsaMismatch);
   const auto argument_check = VerifyArgumentInputs(body, method, frame_size,
-      first_abi_register, arguments, bound->before, budget);
+      first_abi_register, arguments, bound->before);
   if (const auto* failure = std::get_if<SemanticProofFailure>(&argument_check)) return *failure;
   const auto& argument_inputs = std::get<ArgumentInputCheck>(argument_check);
-  budget.work -= argument_inputs.work;
 
-  auto local_result = ProveLocalAccesses(method, *bound, {remaining, budget.work},
+  auto local_result = ProveLocalAccesses(method, *bound,
                                         closure_writes, preserved);
   auto* locals = std::get_if<LocalAccessPlan>(&local_result);
   if (!locals) return std::get<SemanticProofFailure>(local_result);
-  if (locals->AllocatedBytes() > remaining)
-    return Fail(SemanticProofError::kResourceLimit);
-  remaining -= locals->AllocatedBytes();
   const auto captured_load = [&](const auto& site) -> const CapturedDepth* {
     return std::holds_alternative<LexicalLoad>(method.instructions[site.instruction].operation)
         ? std::get_if<CapturedDepth>(&site.binding.environment) : nullptr;
   };
   const std::size_t captured_count = captures == CapturedValues::kLanguage
       ? std::count_if(bound->bindings.begin(), bound->bindings.end(), captured_load) : 0;
-  const auto reserve = [&]<typename T>(std::vector<T>& buffer, std::size_t count) {
-    if (count > remaining / sizeof(T)) return false;
-    buffer.reserve(count);
-    if (buffer.capacity() > remaining / sizeof(T)) return false;
-    remaining -= buffer.capacity() * sizeof(T);
-    return true;
-  };
   // The two returned ledgers scale with the verified read sites. Reusing the
   // instruction and lexical censuses avoids carrying unused entries per method.
   std::vector<std::uint8_t> language_loads;
@@ -128,9 +111,9 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
   std::vector<CapturedReadFact> captured_reads;
   const auto count = method.instructions.size();
   const auto language_count = std::min(count, locals->accesses.size() + captured_count + module_loads);
-  if (!reserve(language_loads, count) || !reserve(modules, reachable_module_loads) ||
-      !reserve(loads, language_count) || !reserve(captured_reads, captured_count))
-    return Fail(SemanticProofError::kResourceLimit);
+  modules.reserve(reachable_module_loads);
+  loads.reserve(language_count);
+  captured_reads.reserve(captured_count);
   language_loads.resize(count);
   for (const auto& access : locals->accesses)
     if (access.kind == LocalAccessKind::kLoad)
@@ -144,7 +127,6 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
                                 {*depth, site.binding.slot}});
     }
   }
-  std::uint64_t initialization_work = 0;
   std::optional<InstructionId> previous_module;
   for (const auto& premise : initialized_modules) {
     const auto i = premise.instruction.value;
@@ -166,10 +148,8 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
     std::size_t count = 0;
     for (std::size_t i = 0; i < entry.instruction_count; ++i)
       count += std::holds_alternative<ModuleStore>(method.instructions[i].operation);
-    if (count > remaining / sizeof(EntryStore)) return Fail(SemanticProofError::kResourceLimit);
     std::vector<EntryStore> stores;
     stores.reserve(count);
-    if (stores.capacity() > remaining / sizeof(EntryStore)) return Fail(SemanticProofError::kResourceLimit);
     for (std::size_t i = 0; i < entry.instruction_count; ++i)
       if (const auto* store = std::get_if<ModuleStore>(&method.instructions[i].operation))
         stores.push_back({store->slot, {static_cast<std::uint32_t>(i)}});
@@ -184,14 +164,11 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
     // entry-false joins prevent a read/store cycle bootstrapping itself.
     std::optional<ModuleInitialization> candidates;
     if (local_reads) {
-      if (locals->work_units > budget.work) return Fail(SemanticProofError::kResourceLimit);
-      auto built = BuildModuleInitialization(method, {}, {remaining, budget.work - locals->work_units});
+      auto built = BuildModuleInitialization(method, {});
       if (const auto* error = std::get_if<ModuleInitializationError>(&built))
         return Fail(*error == ModuleInitializationError::kInput ?
             SemanticProofError::kSsaMismatch : SemanticProofError::kResourceLimit);
       candidates = std::get<ModuleInitialization>(std::move(built));
-      remaining -= candidates->allocated_bytes; budget.work -= candidates->work;
-      initialization_work = candidates->work;
     }
     std::size_t block = 0;
     for (std::size_t i = 0; i < method.instructions.size(); ++i) {
@@ -258,12 +235,8 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
   for (std::size_t i = 0; i < language_loads.size(); ++i)
     if (language_loads[i])
       loads.push_back({InstructionId{static_cast<std::uint32_t>(i)}});
-  if (method.ssa.Values().size() > remaining / sizeof(EntryValueFact))
-    return Fail(SemanticProofError::kResourceLimit);
     std::vector<EntryValueFact> entries;
     entries.reserve(method.ssa.Values().size());
-    if (entries.capacity() > remaining / sizeof(EntryValueFact))
-      return Fail(SemanticProofError::kResourceLimit);
     for (std::size_t i = 0; i < method.ssa.Values().size(); ++i) {
       const auto& value = method.ssa.Values()[i];
       const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
@@ -272,10 +245,8 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
         entries.push_back({SsaValueId{static_cast<std::uint32_t>(i)},
                            ValueKinds::Language()});
     }
-    remaining -= entries.capacity() * sizeof(EntryValueFact);
-    IdfQuota quota{budget.work - locals->work_units};
     auto values = RegisterValueFlow::BuildWithLanguageLoads(
-        body, method.ssa, frame_size, entries, loads, quota, {remaining},
+        body, method.ssa, frame_size, entries, loads,
         method.instructions, calls, receiver, arithmetic, globals);
     auto* analyzed = std::get_if<RegisterValueFlow>(&values);
     if (!analyzed) {
@@ -290,17 +261,12 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
                       : SemanticProofError::kRegisterValue,
                   pc);
     }
-    detail::EntryAccumulatorOrigin entry_accumulator{remaining - analyzed->AllocatedBytes()};
+    detail::EntryAccumulatorOrigin entry_accumulator;
     const auto copy_input = [&](InstructionId site) -> std::optional<SsaValueId> {
       if (!detail::RegisterTransport(method.instructions[site.value].operation)) return {};
       const auto reads = method.ssa.Reads(site);
       if (reads.size() != 1) return {};
       return reads.front().value;
-    };
-    std::uint64_t origin_work = 0;
-    const auto charge_origin = [&](std::uint64_t units) {
-      if (units > quota.Remaining() - origin_work) throw detail::IdfWorkLimit{};
-      origin_work += units;
     };
     for (std::size_t i = 0; i < body.instructions.size(); ++i) {
       for (const auto& read : method.ssa.Reads(
@@ -320,7 +286,7 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
         // An exact copy only changes the frame location. Leave its domain
         // Unknown so the first observable consumer still needs a value proof.
         if (kinds && *kinds == ValueKinds::Unknown() && detail::RegisterTransport(operation) &&
-            entry_accumulator.Prove(read.value, method.ssa, copy_input, charge_origin)) continue;
+            entry_accumulator.Prove(read.value, method.ssa, copy_input)) continue;
         if (!kinds || !kinds->IsLanguage() ||
             std::holds_alternative<NextPropertyName>(operation)) {
           const auto reason = InternalReason(kinds);
@@ -329,33 +295,19 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
           if (reason == InternalValueReason::kMixed) {
             evidence.input = detail::DiagnoseMixedRegisterInput(method.ssa, method.instructions, read.value,
                 [](InstructionId site) { return std::optional{site}; }, copy_input,
-                [&](InstructionId site, SsaValueId) { return language_loads[site.value] != 0; },
-                [&](std::uint64_t units) {
-                  if (units > quota.Remaining() - origin_work) return false;
-                  origin_work += units;
-                  return true;
-                });
+                [&](InstructionId site, SsaValueId) { return language_loads[site.value] != 0; });
           }
           return SemanticProofFailure{SemanticProofError::kInternalValue, body.instructions[i].offset,
-              budget.bytes - remaining + analyzed->AllocatedBytes(),
-              argument_inputs.work + bound->instruction_visits + locals->work_units + initialization_work + quota.Consumed() + origin_work +
-                  body.instructions.size() + method.ssa.AllReads().size(),
+              {}, {},
               evidence,
               kinds == ValueKinds::Hole() && AccumulatorGuard(std::get_if<HoleGuard>(&operation))};
         }
       }
     }
-    const auto bytes = method.allocated_bytes +
-                       bound->allocated_bytes + locals->AllocatedBytes() +
-                       analyzed->AllocatedBytes() +
-                       modules.capacity() * sizeof(ModuleReadFact) +
-                       captured_reads.capacity() * sizeof(CapturedReadFact);
     return SemanticProof{std::move(*bound),
                          std::move(*analyzed),
-                         bytes, std::move(modules), std::move(captured_reads),
+                         {}, std::move(modules), std::move(captured_reads),
                          std::move(*locals), closure_writes, {}, receiver, argument_inputs.fact, arithmetic, frame_locals};
-  } catch (const detail::IdfWorkLimit&) {
-    return Fail(SemanticProofError::kResourceLimit);
   } catch (const std::bad_alloc&) {
     return Fail(SemanticProofError::kResourceLimit);
   } catch (const std::length_error&) {

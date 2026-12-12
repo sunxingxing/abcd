@@ -19,8 +19,7 @@ void Word(std::vector<std::uint8_t>& bytes, std::uint32_t value) {
   for (unsigned i = 0; i < sizeof(value); ++i)
     bytes.push_back(static_cast<std::uint8_t>(value >> (i * 8)));
 }
-abcd::abc::LiteralResult Read(std::vector<std::uint8_t> payload,
-                              std::size_t budget = 1024 * 1024) {
+abcd::abc::LiteralResult Read(std::vector<std::uint8_t> payload) {
   using namespace abcd::abc;
   std::vector<std::uint8_t> bytes(kDynamicHeaderSize);
   bytes.insert(bytes.end(), payload.begin(), payload.end());
@@ -39,20 +38,17 @@ abcd::abc::LiteralResult Read(std::vector<std::uint8_t> payload,
   header.file_size = bytes.size();
   auto result = ReadLiteralArray(
       *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened), header,
-      {kDynamicHeaderSize}, {budget});
+      {kDynamicHeaderSize});
   const auto& file = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened);
   if (const auto* copy = std::get_if<LiteralArray>(&result);
       copy && !copy->entries.empty()) {
     const EntityOffset offset{kDynamicHeaderSize};
     const auto* cached = std::get<const LiteralArray*>(
-        ReadLiteralArrayView(file, header, offset, {budget}));
+        ReadLiteralArrayView(file, header, offset));
     Check(cached->entries.size() == copy->entries.size());
     Check(cached->entries.data() != copy->entries.data());
     Check(std::get<const LiteralArray*>(
-              ReadLiteralArrayView(file, header, offset, {budget})) == cached);
-    Check(std::get<LiteralFailure>(
-              ReadLiteralArrayView(file, header, offset, {0}))
-              .kind == LiteralError::kResourceLimit);
+              ReadLiteralArrayView(file, header, offset)) == cached);
   }
   Check(std::get<LiteralFailure>(ReadLiteralArray(file, header, {0})).kind ==
         LiteralError::kReference);
@@ -101,8 +97,6 @@ int main() {
     Check(std::holds_alternative<LiteralFailure>(Read(
         std::vector<std::uint8_t>(bytes.begin(), bytes.begin() + length))));
   }
-  Check(std::get<LiteralFailure>(Read(bytes, 0)).kind ==
-        LiteralError::kResourceLimit);
   bytes.pop_back();
   Check(std::get<LiteralFailure>(Read(bytes)).kind == LiteralError::kTruncated);
   Check(std::get<LiteralFailure>(Read({1, 0, 0, 0, 1, 0})).kind ==

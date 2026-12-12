@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "abcd/analysis/exception_regions.h"
 
 #include <algorithm>
@@ -10,7 +11,6 @@
 #include <set>
 #include <stdexcept>
 
-#include "idf_scratch.h"
 
 namespace abcd::analysis {
 namespace {
@@ -35,7 +35,7 @@ struct EncodedRegion {
 }
 
 std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
-    const abc::MethodBody& body, const ExceptionFlow& flow, SemanticBudget budget, CatchRegionLayout layout) {
+    const abc::MethodBody& body, const ExceptionFlow& flow, CatchRegionLayout layout) {
   using Error = CatchRegionError;
   const auto fail = [](Error kind, abc::CodeOffset pc = {}, std::optional<TryId> region = {},
                       std::optional<CatchScope> conflicting_scope = {}) {
@@ -46,37 +46,24 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       count != flow.instructions.size()) return fail(Error::kInvalidFlow);
   try {
     ExceptionRegions result;
-    std::size_t spent = 0;
-    const auto charge = [&](std::uint64_t work = 1) {
-      if (work > budget.work - result.work_units) throw fail(Error::kResourceLimit);
-      result.work_units += work;
-    };
-    const auto reserve = [&]<class T>(std::vector<T>& items, std::size_t size) {
-      if (size > (budget.bytes - spent) / sizeof(T)) throw fail(Error::kResourceLimit);
-      items.reserve(size);
-      if (items.capacity() > (budget.bytes - spent) / sizeof(T))
-        throw fail(Error::kResourceLimit);
-      spent += items.capacity() * sizeof(T);
-    };
     std::vector<TryId> stack;
     std::vector<std::uint8_t> reachable;
     std::vector<ExceptionNodeId> pending;
     std::vector<std::optional<CatchScope>> entry_parents;
     auto& order = result.source_order;
-    reserve(result.regions, body.tries.size());
-    reserve(result.scopes, count);
-    reserve(order, body.tries.size());
-    reserve(stack, body.tries.size());
-    reserve(entry_parents, body.tries.size());
-    reserve(reachable, flow.nodes.size()); reserve(pending, flow.nodes.size());
+    result.regions.reserve(body.tries.size());
+    result.scopes.reserve(count);
+    order.reserve(body.tries.size());
+    stack.reserve(body.tries.size());
+    entry_parents.reserve(body.tries.size());
+    reachable.reserve(flow.nodes.size()); pending.reserve(flow.nodes.size());
     reachable.resize(flow.nodes.size());
     if (reachable.empty()) return fail(Error::kInvalidFlow);
     reachable[0] = 1; pending.push_back({0});
     for (std::size_t head = 0; head < pending.size(); ++head) {
-      charge(); const auto& node = flow.nodes[pending[head].value];
+      const auto& node = flow.nodes[pending[head].value];
       if (node.successor_count > node.successors.size()) return fail(Error::kInvalidFlow);
       for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
-        charge();
         if (arc.target.value >= reachable.size()) return fail(Error::kInvalidFlow);
         if (reachable[arc.target.value]) continue;
         reachable[arc.target.value] = 1; pending.push_back(arc.target);
@@ -87,12 +74,11 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     const auto code_end = std::uint64_t(body.instructions.back().offset.value) +
                           body.instructions.back().decoded.size;
     const auto boundary = [&](std::uint64_t pc) -> InstructionId {
-      charge();
       if (pc == code_end) return {static_cast<std::uint32_t>(count)};
       if (pc > UINT32_MAX) throw fail(Error::kBoundary);
       const abc::CodeOffset target{static_cast<std::uint32_t>(pc)};
       const auto found = std::lower_bound(body.instructions.begin(), body.instructions.end(), target,
-          [&](const auto& instruction, auto value) { charge(); return instruction.offset < value; });
+          [&](const auto& instruction, auto value) { return instruction.offset < value; });
       if (found == body.instructions.end() || found->offset != target)
         throw fail(Error::kBoundary, target);
       return {static_cast<std::uint32_t>(found - body.instructions.begin())};
@@ -103,7 +89,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     // in the original flow, including ordinary branches into that code.
     bool inferred = false;
     for (std::uint32_t i = 0; i < body.tries.size(); ++i) {
-      charge();
       const auto& region = body.tries[i];
       if (!region.handler_count || region.first_handler >= body.handlers.size() ||
           region.handler_count > body.handlers.size() - region.first_handler)
@@ -138,12 +123,12 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     std::vector<std::uint8_t> live_regions;
     std::vector<std::optional<ExceptionNodeId>> before_of;
     if (inferred) {
-      reserve(normal, flow.nodes.size()); normal.resize(flow.nodes.size());
-      reserve(arrivals, count); arrivals.resize(count);
-      reserve(live_regions, body.tries.size()); live_regions.resize(body.tries.size());
-      reserve(before_of, count); before_of.resize(count);
+      normal.reserve(flow.nodes.size()); normal.resize(flow.nodes.size());
+      arrivals.reserve(count); arrivals.resize(count);
+      live_regions.reserve(body.tries.size()); live_regions.resize(body.tries.size());
+      before_of.reserve(count); before_of.resize(count);
       for (std::size_t n = 0; n < flow.nodes.size(); ++n) {
-        charge(); const auto& node = flow.nodes[n];
+        const auto& node = flow.nodes[n];
         if (node.instruction.value >= count || node.successor_count > node.successors.size())
           return fail(Error::kInvalidFlow);
         if (node.phase == ExceptionPhase::kBefore) before_of[node.instruction.value] = ExceptionNodeId{static_cast<std::uint32_t>(n)};
@@ -155,7 +140,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         }
         if (node.phase == ExceptionPhase::kCommit)
           for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
-            charge();
             if (arc.kind == ExceptionArcKind::kException) continue;
             if (arc.target.value >= flow.nodes.size()) return fail(Error::kInvalidFlow);
             const auto& target = flow.nodes[arc.target.value];
@@ -168,9 +152,8 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       }
       pending.clear(); normal[0] = 1; pending.push_back({0});
       for (std::size_t head = 0; head < pending.size(); ++head) {
-        charge(); const auto& node = flow.nodes[pending[head].value];
+        const auto& node = flow.nodes[pending[head].value];
         for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
-          charge();
           if (arc.kind == ExceptionArcKind::kException || arc.target.value >= normal.size() || normal[arc.target.value]) continue;
           normal[arc.target.value] = 1; pending.push_back(arc.target);
         }
@@ -188,56 +171,41 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     std::vector<std::uint32_t> live;
     const auto index_live = [&] {
       if (!live.empty()) return;
-      reserve(live, count + 1); live.resize(count + 1);
+      live.reserve(count + 1); live.resize(count + 1);
       for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
-        charge();
         if (reachable[i]) live[flow.nodes[i].instruction.value + 1] = 1;
       }
-      for (std::size_t i = 1; i <= count; ++i) { charge(); live[i] += live[i - 1]; }
-    };
-    const auto append_handler_run = [&](InstructionRange run) {
-      if (handler_runs.size() == handler_runs.capacity()) {
-        const auto capacity = handler_runs.capacity();
-        const auto limit = std::min(handler_runs.max_size(), (budget.bytes - spent) / sizeof(InstructionRange));
-        if (capacity >= limit) throw fail(Error::kResourceLimit);
-        reserve(handler_runs, capacity + std::min(std::max<std::size_t>(1, capacity), limit - capacity));
-        spent -= capacity * sizeof(InstructionRange);
-      }
-      handler_runs.push_back(run);
+      for (std::size_t i = 1; i <= count; ++i) { live[i] += live[i - 1]; }
     };
     std::vector<std::uint32_t> mark, own;
     std::vector<EncodedRegion> nested;
     std::vector<InstructionId> enclosing_end;
     std::uint32_t generation = 0;
     if (inferred) {
-      reserve(mark, flow.nodes.size()); mark.resize(flow.nodes.size());
-      reserve(own, flow.nodes.size()); own.resize(flow.nodes.size());
-      reserve(nested, body.tries.size());
-      reserve(enclosing_end, body.tries.size());
+      mark.reserve(flow.nodes.size()); mark.resize(flow.nodes.size());
+      own.reserve(flow.nodes.size()); own.resize(flow.nodes.size());
+      nested.reserve(body.tries.size());
+      enclosing_end.reserve(body.tries.size());
       enclosing_end.resize(body.tries.size(), {static_cast<std::uint32_t>(count)});
       for (std::uint32_t r = 0; r < result.regions.size(); ++r) {
-        charge();
         const auto& region = result.regions[r];
         nested.push_back({{r}, region.body, region.handler.begin});
       }
       const auto begin = [](const EncodedRegion& region) { return region.body.begin; };
       std::ranges::sort(nested, [&](const auto& a, const auto& b) {
-        charge(); return std::pair{begin(a), a.handler} < std::pair{begin(b), b.handler};
+        return std::pair{begin(a), a.handler} < std::pair{begin(b), b.handler};
       });
       // Normal completion may leave an enclosing protected range. Its end
       // is the initial bound for the handler's inferred source scope.
       // Sweep starts once and query the nearest enclosing end by position;
       // simultaneous starts are all visible, regardless of try-table order.
-      detail::IdfScratch scratch{budget.bytes - spent};
+      std::pmr::memory_resource& scratch = *std::pmr::new_delete_resource();
       std::pmr::set<InstructionId> ends(&scratch);
       auto add = nested.begin();
       for (const auto& region : nested) {
-        charge();
         while (add != nested.end() && begin(*add) <= begin(region)) {
-          charge(1 + std::bit_width(ends.size()));
           ends.insert(add->body.end); ++add;
         }
-        charge(1 + std::bit_width(ends.size()));
         if (const auto end = ends.upper_bound(region.handler); end != ends.end())
           enclosing_end[region.id.value] = *end;
       }
@@ -246,7 +214,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     // of catches that dispatch INSIDE it. This matters even if the method's
     // ordinary entry never reaches that continuation without an exception.
     const auto nested_in = [&](InstructionId entry) {
-      charge(1 + std::bit_width(nested.size()));
       return std::ranges::lower_bound(nested, entry, {},
           [](const auto& region) { return region.body.begin; });
     };
@@ -255,10 +222,9 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       // Both inferred reentries and lexical nesting use the same effect query.
       // Build it only when a protected boundary cuts a nested handler's tail.
       if (ordered.empty()) {
-        reserve(ordered, count + 1);
+        ordered.reserve(count + 1);
         ordered.resize(count + 1);
         for (std::size_t i = 0; i < count; ++i) {
-          charge();
           const auto& effects = flow.instructions[i].effects;
           ordered[i + 1] = ordered[i] + (effects.normal != LanguageEffect::kNone ||
               effects.before_throw != LanguageEffect::kNone ||
@@ -279,14 +245,12 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       };
       if (const auto entry = before_of[protect.begin.value]) complete(*entry);
       for (auto at = nested_in(protect.begin); at != nested.end() && at->body.begin < protect.end; ++at) {
-        charge();
         if (at->handler >= protect.end || !live_regions[at->id.value]) continue;
         if (const auto entry = before_of[at->handler.value]) complete(*entry);
       }
       for (std::size_t head = 0; head < pending.size(); ++head) {
-        charge(); const auto& node = flow.nodes[pending[head].value];
+        const auto& node = flow.nodes[pending[head].value];
         for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
-          charge();
           if (arc.kind != ExceptionArcKind::kException && arc.target.value < own.size()) complete(arc.target);
         }
       }
@@ -316,7 +280,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         };
         visit(*start);
         for (std::size_t head = 0; head < pending.size(); ++head) {
-          charge();
           const auto at = pending[head];
           const auto& node = flow.nodes[at.value];
           end = std::max(end, node.instruction.value + 1);
@@ -331,12 +294,10 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
             }
             for (auto nested_try = nested_in(node.instruction);
                  nested_try != nested.end() && nested_try->body.begin == node.instruction; ++nested_try) {
-              charge();
               if (const auto entry = before_of[nested_try->handler.value]) visit(*entry);
             }
           }
           for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
-            charge();
             if (arc.kind == ExceptionArcKind::kException) continue;
             if (!cut && node.phase == ExceptionPhase::kCommit && reachable[at.value] && eligible(arc.target))
               ++arrivals[flow.nodes[arc.target.value].instruction.value].inside;
@@ -353,7 +314,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       // Replay the remaining private paths and validate exact dispatch below.
       bool cut = false;
       for (const auto node : pending) {
-        charge();
         const auto& site = flow.nodes[node.value];
         if (site.phase != ExceptionPhase::kBefore) continue;
         auto& arrival = arrivals[site.instruction.value];
@@ -371,7 +331,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       // proof assigns their lexical owner and the SSA proof checks their uses.
       // Charge only marked instructions plus the first gap.
       while (required_end < end) {
-        charge();
         const auto next = before_of[required_end];
         if (!next || mark[next->value] != generation || (cut && own[next->value] != generation)) break;
         ++required_end;
@@ -385,7 +344,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         // The layout still replays exact dispatch and all live normal entries.
         auto bridge_end = limit;
         for (const auto id : pending) {
-          charge();
           const auto& source = flow.nodes[id.value];
           if (!reachable[id.value]) continue;
           if (source.phase == ExceptionPhase::kBefore && source.exception && source.exception->target) {
@@ -400,7 +358,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           if (source.phase != ExceptionPhase::kCommit ||
               source.instruction.value < limit || source.instruction.value >= required_end) continue;
           for (const auto& arc : std::span(source.successors).first(source.successor_count)) {
-            charge();
             const auto target = arc.target.value;
             if (arc.kind == ExceptionArcKind::kException || mark[target] != generation ||
                 (cut && own[target] != generation)) continue;
@@ -415,31 +372,31 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       // a hole. Keep the ordinary dense layout when the gaps are dead code.
       index_live();
       std::erase_if(pending, [&](ExceptionNodeId id) {
-        charge(); const auto& site = flow.nodes[id.value];
+        const auto& site = flow.nodes[id.value];
         return !reachable[id.value] || site.phase != ExceptionPhase::kBefore ||
             site.instruction.value >= finish;
       });
       if (pending.empty() || pending.size() == live[finish] - live[begin.value]) return finish;
       std::sort(pending.begin(), pending.end(), [&](auto a, auto b) {
-        charge(); return flow.nodes[a.value].instruction < flow.nodes[b.value].instruction;
+        return flow.nodes[a.value].instruction < flow.nodes[b.value].instruction;
       });
       if (handler_parts.empty()) {
-        reserve(handler_parts, result.regions.size());
+        handler_parts.reserve(result.regions.size());
         handler_parts.resize(result.regions.size());
       }
       const auto first = handler_runs.size();
       auto run_begin = begin;
       auto until = begin;
       for (const auto id : pending) {
-        charge(); const auto site = flow.nodes[id.value].instruction;
+        const auto site = flow.nodes[id.value].instruction;
         if (live[site.value] != live[until.value]) {
-          if (run_begin < until) append_handler_run({run_begin, until});
+          if (run_begin < until) handler_runs.push_back({run_begin, until});
           run_begin = site;
         }
         until = {site.value + 1};
       }
       if (live[until.value] == live[finish]) until = {finish};
-      append_handler_run({run_begin, until});
+      handler_runs.push_back({run_begin, until});
       handler_parts[region.value] = {first, handler_runs.size() - first};
       return finish;
     };
@@ -447,7 +404,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     // Infer its private catch first so an enclosing extent can retain exactly
     // the nested catch it reaches, stopping before any later ordered code.
     for (const auto& encoded : nested | std::views::reverse) {
-      charge();
       auto& candidate = result.regions[encoded.id.value];
       if (!body.handlers[candidate.handler_id.value].length) {
         // A handler whose start is itself the normal join is an empty catch
@@ -458,14 +414,12 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       }
     }
     for (auto& candidate : result.regions) {
-      charge();
       // es2abc ends a protected for-of loop's range before its back-edge
       // `jmp`, leaving that jump in the gap. An unconditional jump cannot
       // throw, so dispatch is the same whichever scope owns it; a trailing
       // gap jump back strictly inside the body is the body's own code.
       while (candidate.body.begin < candidate.body.end &&
              candidate.body.end < candidate.handler.begin) {
-        charge();
         const auto& jump = body.instructions[candidate.body.end.value];
         if (!jump.decoded.jump || jump.decoded.conditional || !jump.decoded.branch_delta) break;
         const auto pc = std::int64_t(jump.offset.value) + *jump.decoded.branch_delta;
@@ -482,12 +436,12 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     std::vector<std::uint32_t> nonthrowing, throwing;
     std::vector<InstructionId> selected_end;
     const bool live_indexed = !live.empty();
-    if (!live_indexed) { reserve(live, count + 1); live.resize(count + 1); }
-    reserve(nonthrowing, count + 1); nonthrowing.resize(count + 1);
-    reserve(throwing, count + 1); throwing.resize(count + 1);
-    reserve(selected_end, body.tries.size()); selected_end.resize(body.tries.size());
+    if (!live_indexed) { live.reserve(count + 1); live.resize(count + 1); }
+    nonthrowing.reserve(count + 1); nonthrowing.resize(count + 1);
+    throwing.reserve(count + 1); throwing.resize(count + 1);
+    selected_end.reserve(body.tries.size()); selected_end.resize(body.tries.size());
     for (std::size_t n = 0; n < flow.nodes.size(); ++n) {
-      charge(); const auto& node = flow.nodes[n];
+      const auto& node = flow.nodes[n];
       if (node.instruction.value >= count) return fail(Error::kInvalidFlow);
       if (!reachable[n]) continue;
       const auto i = node.instruction.value;
@@ -512,7 +466,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       }
     }
     for (std::size_t i = 1; i <= count; ++i) {
-      charge(); if (!live_indexed) live[i] += live[i-1];
+      if (!live_indexed) live[i] += live[i-1];
       nonthrowing[i] += nonthrowing[i-1]; throwing[i] += throwing[i-1];
     }
     const auto mark_inactive = [&](TryId id, std::optional<TryId> shared = {}) {
@@ -527,7 +481,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     bool shared_entry_possible = false;
     std::size_t active = 0;
     for (std::uint32_t r = 0; r < result.regions.size(); ++r) {
-      charge();
       const auto& region = result.regions[r];
       if (!selected_end[r].value) {
         if (live[region.handler.end.value] == live[region.handler.begin.value]) {
@@ -546,7 +499,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       // buffer to find a unique live owner without changing any raw edge or
       // inferring ownership from matching handler offsets alone.
       const auto entry = [&](TryId id) { return result.regions[id.value].handler.begin; };
-      std::ranges::sort(order, [&](TryId a, TryId b) { charge(); return entry(a) < entry(b); });
+      std::ranges::sort(order, [&](TryId a, TryId b) { return entry(a) < entry(b); });
       active = 0;
       for (std::size_t first = 0; first < order.size();) {
         const auto start = entry(order[first]);
@@ -554,13 +507,13 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         std::optional<TryId> owner;
         bool unique = true;
         for (; end < order.size() && entry(order[end]) == start; ++end) {
-          charge(); const auto id = order[end];
+          const auto id = order[end];
           if (!selected_end[id.value].value) continue;
           unique &= !owner.has_value();
           owner = id;
         }
         for (auto i = first; i < end; ++i) {
-          charge(); const auto id = order[i];
+          const auto id = order[i];
           if (owner && unique && !selected_end[id.value].value) {
             mark_inactive(id, owner);
             continue;
@@ -574,7 +527,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       order.resize(active);
     }
     std::sort(order.begin(), order.end(), [&](TryId a, TryId b) {
-      charge();
       const auto& left = result.regions[a.value];
       const auto& right = result.regions[b.value];
       return left.body.begin != right.body.begin ? left.body.begin < right.body.begin
@@ -596,7 +548,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       const auto runs = parts(scope.region);
       if (runs.empty()) return true;
       const auto next = std::upper_bound(runs.begin(), runs.end(), child.begin,
-          [&](auto begin, const auto& run) { charge(); return begin < run.begin; });
+          [&](auto begin, const auto& run) { return begin < run.begin; });
       return next != runs.begin() && child.end <= std::prev(next)->end;
     };
     const auto contains = [&](CatchScope scope, std::size_t instruction) {
@@ -606,10 +558,8 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     };
     bool separated_protection = false;
     for (const auto id : order) {
-      charge();
       auto& region = result.regions[id.value];
       while (!stack.empty() && result.regions[stack.back().value].handler.end <= region.body.begin) {
-        charge();
         stack.pop_back();
       }
       // A region wholly between an open region's protected body and its later
@@ -622,7 +572,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         auto& open = result.regions[open_id.value];
         if (region.body.begin >= open.handler.begin && !parts(open_id).empty() &&
             !contains({open_id, CatchPart::kHandler}, region.body.begin.value)) {
-          charge(); --top; continue;
+          --top; continue;
         }
         // A higher-priority sibling can shadow the rest of an encoded
         // protected range. Its catch may lie physically before the first
@@ -638,7 +588,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           separated_protection = true;
         }
         if (region.body.begin < open.body.end || region.handler.end > open.handler.begin) break;
-        charge(); --top;
+        --top;
       }
       if (top != 0) {
         const auto parent_id = stack[top - 1];
@@ -670,7 +620,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           const auto child_parts = parts(id);
           if (!covers(scope, region.body) || (child_parts.empty() ? !covers(scope, region.handler) :
               !std::all_of(child_parts.begin(), child_parts.end(), [&](const auto& run) {
-                charge(); return covers(scope, run);
+                return covers(scope, run);
               }))) return fail(Error::kCrossingScopes, body.instructions[region.body.begin.value].offset, id, scope);
         }
         region.parent = scope;
@@ -683,7 +633,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     // normal edge can enter all of them at once, but never a handler scope.
     // Outer-first memoization avoids walking a deep parent chain per CFG edge.
     for (const auto id : order) {
-      charge();
       const auto& region = result.regions[id.value];
       entry_parents[id.value] = region.parent;
       if (region.parent && region.parent->part == CatchPart::kProtected &&
@@ -697,33 +646,32 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       std::vector<ScopeRun> runs;
       if (order.size() > (std::numeric_limits<std::size_t>::max() - handler_runs.size()) / 2)
         return fail(Error::kResourceLimit);
-      reserve(runs, order.size() * 2 + handler_runs.size());
+      runs.reserve(order.size() * 2 + handler_runs.size());
       for (const auto id : order) {
-        charge(); const auto& region = result.regions[id.value];
+        const auto& region = result.regions[id.value];
         runs.push_back({region.body, {id, CatchPart::kProtected}, runs.size()});
         const auto handler = parts(id);
         if (handler.empty()) {
           if (region.handler.begin < region.handler.end)
             runs.push_back({region.handler, {id, CatchPart::kHandler}, runs.size()});
         } else for (const auto run : handler) {
-          charge(); runs.push_back({run, {id, CatchPart::kHandler}, runs.size()});
+          runs.push_back({run, {id, CatchPart::kHandler}, runs.size()});
         }
       }
       std::sort(runs.begin(), runs.end(), [&](const auto& a, const auto& b) {
-        charge(); return std::pair{a.range.begin, a.precedence} < std::pair{b.range.begin, b.precedence};
+        return std::pair{a.range.begin, a.precedence} < std::pair{b.range.begin, b.precedence};
       });
       std::vector<std::size_t> active_runs;
-      reserve(active_runs, order.size());
+      active_runs.reserve(order.size());
       std::size_t next = 0;
       for (std::size_t i = 0; i < count; ++i) {
-        charge();
         if (flow.instructions[i].pc != body.instructions[i].offset)
           return fail(Error::kInvalidFlow, body.instructions[i].offset);
         while (!active_runs.empty() && runs[active_runs.back()].range.end.value <= i) {
-          charge(); active_runs.pop_back();
+          active_runs.pop_back();
         }
         while (next < runs.size() && runs[next].range.begin.value == i) {
-          charge(); const auto& run = runs[next];
+          const auto& run = runs[next];
           const auto parent = result.regions[run.scope.region.value].parent;
           const auto* outer = active_runs.empty() ? nullptr : &runs[active_runs.back()];
           if (parent ? (!outer || parent->region != outer->scope.region || parent->part != outer->scope.part ||
@@ -738,15 +686,12 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       stack.clear();
       std::size_t next = 0;
       for (std::size_t i = 0; i < count; ++i) {
-        charge();
         if (flow.instructions[i].pc != body.instructions[i].offset)
           return fail(Error::kInvalidFlow, body.instructions[i].offset);
         while (!stack.empty() && result.regions[stack.back().value].handler.end.value <= i) {
-          charge();
           stack.pop_back();
         }
         while (next < order.size() && result.regions[order[next].value].body.begin.value == i) {
-          charge();
           stack.push_back(order[next++]);
         }
         if (stack.empty()) continue;
@@ -758,7 +703,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       }
     }
     for (const auto& node : flow.nodes) {
-      charge();
       const auto source = node.instruction.value;
       if (source >= count || node.successor_count > node.successors.size())
         return fail(Error::kInvalidFlow);
@@ -788,7 +732,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         }
       }
       for (std::size_t e = 0; e < node.successor_count; ++e) {
-        charge();
         const auto& arc = node.successors[e];
         if (arc.target.value >= flow.nodes.size()) return fail(Error::kInvalidFlow, pc);
         const auto target = flow.nodes[arc.target.value].instruction.value;
@@ -805,9 +748,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         return fail(Error::kNormalEntry, pc, scope->region, result.scopes[source]);
       }
     }
-    result.allocated_bytes = result.regions.capacity() * sizeof(CatchRegion) +
-        result.scopes.capacity() * sizeof(std::optional<CatchScope>) +
-        result.source_order.capacity() * sizeof(TryId);
     return result;
   } catch (const CatchRegionFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return fail(Error::kResourceLimit);

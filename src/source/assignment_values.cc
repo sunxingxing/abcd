@@ -32,7 +32,7 @@ bool InvocationInput(const ValueProgram& graph, const EvaluationPlan& plan, Valu
       RetainedEvaluationLifetime(graph, plan, value) == EvaluationStorageLifetime::kInvocation;
 }
 bool AssignmentAvailable(const ValueProgram& graph, OpId store, UseId consumer,
-                         std::optional<EffectOrder>& order, TreeCheckBudget& budget) {
+                         std::optional<EffectOrder>& order) {
   const auto& op = graph.ops[store.value];
   const auto& use = graph.uses[consumer.value];
   WorkBlockId block;
@@ -52,37 +52,31 @@ bool AssignmentAvailable(const ValueProgram& graph, OpId store, UseId consumer,
   if (op.block == block) return op.order < position;
   // At most one original-flow index for all cross-block proposals.
   if (!order) {
-    auto built = BuildEffectOrder(graph, budget.Remaining());
+    auto built = BuildEffectOrder(graph);
     if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
       if (*error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;
       if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
       throw EvaluationError::kUnavailableValue;
     }
     order.emplace(std::get<EffectOrder>(std::move(built)));
-    budget.Admit(order->allocated_bytes, 1);
-    budget.Step(order->work);
   }
   return order->Before(graph, store, block, position);
 }
 std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan& plan,
-    std::span<const std::optional<OpId>> module_peers, std::optional<EffectOrder>& order,
-    TreeCheckBudget& budget) {
-  std::vector<Observations> counts; budget.Array(counts, graph.values.size());
-  const auto retained = budget.ActiveBytes();
+    std::span<const std::optional<OpId>> module_peers, std::optional<EffectOrder>& order) {
+  std::vector<Observations> counts; counts.resize(graph.values.size());
   {
     std::vector<std::optional<OpId>> destinations;
     if (plan.literals) for (const auto& object : plan.literals->objects) {
-      budget.Step();
       if (object.form != LiteralForm::kExpression) continue;
-      if (destinations.empty()) budget.Array(destinations, graph.ops.size());
+      if (destinations.empty()) destinations.resize(graph.ops.size());
       for (const auto id : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
-        budget.Step();
         destinations[id.value] = object.allocation;
       }
     }
     const auto* arrays = ArrayInitializations(plan);
     const auto observe = [&](std::size_t u) -> std::optional<Observation> {
-      budget.Step(); const auto& use = graph.uses[u];
+      const auto& use = graph.uses[u];
       if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) return {};
       const auto* owner = std::get_if<OpId>(&use.owner);
       if (owner && (graph.ops[owner->value].life != ValueLife::kLive ||
@@ -143,7 +137,6 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
           !item.competing_store && InvocationInput(graph, plan, observation->value)) shared_inputs = true;
     }
     if (copied_stores) for (auto& item : counts) {
-      budget.Step();
       if (item.count != kStoreAndConsumerUses || !item.consumer || !item.store) continue;
       const auto& store = graph.ops[std::get<OpId>(graph.uses[item.store->value].owner).value];
       if (!std::holds_alternative<ValueCopy>(store.operation)) continue;
@@ -165,12 +158,11 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
       const auto store = std::get<OpId>(graph.uses[item.store->value].owner);
       // Other reads of an invocation snapshot do not evaluate its source
       // again. Only an observation reached after this store can own it.
-      if (!AssignmentAvailable(graph, store, UseId{u}, order, budget)) continue;
+      if (!AssignmentAvailable(graph, store, UseId{u}, order)) continue;
       if (item.consumer) item.competing_consumer = true;
       else item.consumer = UseId{u};
     }
   }
-  budget.Release(budget.ActiveBytes() - retained - (order ? order->allocated_bytes : 0));
   return counts;
 }
 }
@@ -195,17 +187,17 @@ std::optional<analysis::OpId> EvaluationProducer(const analysis::ValueProgram& g
 }
 void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan,
     std::span<const std::optional<OpId>> module_peers, const EvaluationSequence& sequence,
-    TreeCheckBudget& budget, std::span<const std::optional<UseId>> rejected) {
+    std::span<const std::optional<UseId>> rejected) {
   bool needed = false;
   for (const auto& op : graph.ops) {
-    budget.Step(); const auto shape = DescribeEvaluation(op.operation);
+    const auto shape = DescribeEvaluation(op.operation);
     needed |= op.life == ValueLife::kLive && shape && shape->assignment_result.has_value();
   }
   if (!needed) return;
   std::optional<EffectOrder> order;
-  const auto counts = Census(graph, plan, module_peers, order, budget);
+  const auto counts = Census(graph, plan, module_peers, order);
   for (std::uint32_t v = 0; v < counts.size(); ++v) {
-    budget.Step(); const auto& item = counts[v]; if (!item.Proposed()) continue;
+    const auto& item = counts[v]; if (!item.Proposed()) continue;
     const auto store = std::get<OpId>(graph.uses[item.store->value].owner);
     if (!rejected.empty() && rejected[store.value] == item.consumer) continue;
     const auto* consumer = std::get_if<OpId>(&graph.uses[item.consumer->value].owner);
@@ -215,24 +207,24 @@ void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan,
       // corridor. Keep the original observation census for ambiguous uses.
       if (!sequence.Before(store, *consumer)) continue;
     } else if (!item.retained_input &&
-        !AssignmentAvailable(graph, store, *item.consumer, order, budget)) continue;
+        !AssignmentAvailable(graph, store, *item.consumer, order)) continue;
     if (plan.assignment_values.empty()) {
-      budget.Array(plan.assignment_values, graph.uses.size());
-      budget.Array(plan.assignment_consumers, graph.ops.size());
+      plan.assignment_values.resize(graph.uses.size());
+      plan.assignment_consumers.resize(graph.ops.size());
     }
     plan.assignment_values[item.consumer->value] = store;
     plan.assignment_consumers[store.value] = item.consumer;
   }
 }
 void VerifyAssignmentValues(const ValueProgram& graph, const EvaluationPlan& plan,
-    std::span<const std::optional<OpId>> module_peers, TreeCheckBudget& budget) {
+    std::span<const std::optional<OpId>> module_peers) {
   if (plan.assignment_values.empty()) { Require(plan.assignment_consumers.empty()); return; }
   Require(plan.assignment_values.size() == graph.uses.size() && plan.assignment_consumers.size() == graph.ops.size());
   std::optional<EffectOrder> order;
-  const auto counts = Census(graph, plan, module_peers, order, budget);
-  std::vector<std::uint8_t> seen; budget.Array(seen, graph.ops.size());
+  const auto counts = Census(graph, plan, module_peers, order);
+  std::vector<std::uint8_t> seen; seen.resize(graph.ops.size());
   for (std::size_t u = 0; u < plan.assignment_values.size(); ++u) {
-    budget.Step(); if (!plan.assignment_values[u]) continue;
+    if (!plan.assignment_values[u]) continue;
     const auto store = *plan.assignment_values[u]; Require(store.value < graph.ops.size() && !seen[store.value]++);
     const auto input = ResolveEvaluationOperand(plan, graph.uses[u].operand);
     const auto* value = std::get_if<ValueId>(&input); Require(value && value->value < counts.size());
@@ -247,7 +239,7 @@ void VerifyAssignmentValues(const ValueProgram& graph, const EvaluationPlan& pla
     // suffix, key/RHS boundary and (for phased IR) successful Commit/catch state.
   }
   for (std::size_t i = 0; i < seen.size(); ++i) {
-    budget.Step(); Require(bool(seen[i]) == plan.assignment_consumers[i].has_value());
+    Require(bool(seen[i]) == plan.assignment_consumers[i].has_value());
   }
 }
 }  // namespace abcd::source

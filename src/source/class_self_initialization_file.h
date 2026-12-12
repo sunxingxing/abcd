@@ -13,8 +13,7 @@ ClassSelfInitializationDiagnostic DiagnoseClassSelfInitialization(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::FunctionCreationSites&, const analysis::ClassMethodSites&,
-    const FileFunction&, const ClassInitializerCall&, CreatorClassOccurrence,
-    analysis::SemanticBudget = {}, FamilyModuleInput = {});
+    const FileFunction&, const ClassInitializerCall&, CreatorClassOccurrence, FamilyModuleInput = {});
 // Production consumption of a sealed scope into actual initializer syntax and
 // real creator storage. Success still requires enclosing/recovery projection;
 // recovery identifies that missing projection, not the original internal value.
@@ -22,13 +21,11 @@ ClassSelfInitializationDiagnostic ConsumeClassSelfInitialization(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::FunctionCreationSites&, const analysis::ClassMethodSites&,
-    FileFunction&, const ClassInitializerCall&, CreatorClassOccurrence,
-    analysis::SemanticBudget = {}, FamilyModuleInput = {});
+    FileFunction&, const ClassInitializerCall&, CreatorClassOccurrence, FamilyModuleInput = {});
 ClassSelfInitializationDiagnostic ConsumeClassSelfInitialization(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::FunctionCreationSites&, const analysis::ClassMethodSites&,
-    FilePhasedFunction&, const ClassInitializerCall&, CreatorClassOccurrence,
-    analysis::SemanticBudget = {}, FamilyModuleInput = {});
+    FilePhasedFunction&, const ClassInitializerCall&, CreatorClassOccurrence, FamilyModuleInput = {});
 }  // namespace abcd::source
 #endif

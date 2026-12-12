@@ -9,27 +9,25 @@
 namespace abcd::source {
 namespace {
 struct ConflictOrder {
-  TreeCheckBudget* budget;
-  bool operator()(SymbolId a,SymbolId b) const {budget->Step();return a<b;}
+  bool operator()(SymbolId a,SymbolId b) const {return a<b;}
 };
 class Coalescing {
  public:
-  Coalescing(const BindingInterference& facts,std::span<const StorageBinding> bindings,
-      analysis::SemanticBudget allowance,StorageNames names):facts_(facts),bindings_(bindings),names_(names),budget_(allowance) {}
+  Coalescing(const BindingInterference& facts,std::span<const StorageBinding> bindings,StorageNames names):facts_(facts),bindings_(bindings),names_(names) {}
   StorageCoalescing Run() {
-    budget_.Array(parents_,bindings_.size());budget_.Array(sizes_,bindings_.size());
-    budget_.Array(retained_,bindings_.size());neighbors_.reserve(bindings_.size());
-    budget_.Array(regions_,bindings_.size());budget_.Array(unlocated_,bindings_.size());
-    budget_.Array(reachable_,bindings_.size());
-    for(std::size_t i=0;i<bindings_.size();++i){budget_.Step();
+    parents_.resize(bindings_.size());sizes_.resize(bindings_.size());
+    retained_.resize(bindings_.size());neighbors_.reserve(bindings_.size());
+    regions_.resize(bindings_.size());unlocated_.resize(bindings_.size());
+    reachable_.resize(bindings_.size());
+    for(std::size_t i=0;i<bindings_.size();++i){
       parents_[i]=SymbolId{static_cast<std::uint32_t>(i)};sizes_[i]=1;
       regions_[i]=bindings_[i].reference_region;unlocated_[i]=bindings_[i].unlocated_reference;
       reachable_[i]=bindings_[i].reachable_references;
-      neighbors_.emplace_back(ConflictOrder{&budget_});}
-    for(const auto& conflict:facts_.conflicts){budget_.Step();CheckPair(conflict.first,conflict.second);
+      neighbors_.emplace_back(ConflictOrder{});}
+    for(const auto& conflict:facts_.conflicts){CheckPair(conflict.first,conflict.second);
       neighbors_[conflict.first.value].insert(conflict.second);
       neighbors_[conflict.second.value].insert(conflict.first);}
-    for(const auto& pair:facts_.affinities){budget_.Step();CheckPair(pair.first,pair.second);
+    for(const auto& pair:facts_.affinities){CheckPair(pair.first,pair.second);
       if(!bindings_[pair.first.value].eligible||!bindings_[pair.second.value].eligible)continue;
       auto a=Find(pair.first),b=Find(pair.second);
       if(a==b||neighbors_[a.value].contains(b))continue;
@@ -39,7 +37,7 @@ class Coalescing {
       if(sizes_[a.value]<sizes_[b.value])std::swap(a,b);
       const auto region=Join(regions_[a.value],regions_[b.value]);
       const bool unlocated=unlocated_[a.value]||unlocated_[b.value];
-      for(auto neighbor:neighbors_[b.value]){budget_.Step();
+      for(auto neighbor:neighbors_[b.value]){
         const auto erased=neighbors_[neighbor.value].erase(b);
         RequireTree(erased==1,TreeStructureError::kOwnership);
         neighbors_[neighbor.value].insert(a);neighbors_[a.value].insert(neighbor);}
@@ -52,14 +50,14 @@ class Coalescing {
     // later union extends observations; ranking only previous winners would
     // lose a now-useful slot and make recovery depend on affinity order.
     for(std::size_t i=0;i<bindings_.size();++i) {
-      budget_.Step();const SymbolId id{static_cast<std::uint32_t>(i)};
+      const SymbolId id{static_cast<std::uint32_t>(i)};
       const auto group=Find(id);auto& retained=retained_[group.value];
       retained=retained?Prefer(*retained,id,regions_[group.value],unlocated_[group.value],reachable_[group.value]):id;
     }
-    StorageCoalescing result;budget_.Array(result.storage,bindings_.size());
-    for(std::size_t i=0;i<bindings_.size();++i){budget_.Step();const SymbolId id{static_cast<std::uint32_t>(i)};
+    StorageCoalescing result;result.storage.resize(bindings_.size());
+    for(std::size_t i=0;i<bindings_.size();++i){const SymbolId id{static_cast<std::uint32_t>(i)};
       const auto root=*retained_[Find(id).value];if(root!=id)result.storage[i]=root;}
-    result.allocated_bytes=budget_.Bytes();result.work=budget_.Work();return result;
+    return result;
   }
  private:
   void CheckPair(SymbolId a,SymbolId b) const {
@@ -67,8 +65,8 @@ class Coalescing {
   }
   SymbolId Find(SymbolId id) {
     auto root=id;
-    while(parents_[root.value]!=root){budget_.Step();root=parents_[root.value];}
-    while(id!=root){budget_.Step();const auto next=parents_[id.value];parents_[id.value]=root;id=next;}
+    while(parents_[root.value]!=root){root=parents_[root.value];}
+    while(id!=root){const auto next=parents_[id.value];parents_[id.value]=root;id=next;}
     return root;
   }
   template<class Region>
@@ -90,36 +88,36 @@ class Coalescing {
     // spelling shadow asks one interval query, never every group member/use.
     struct Observation {SymbolId group;SourcePosition position;};
     struct Range {std::size_t first=0,last=0;};
-    budget_.Array(name_blocked_,bindings_.size());
+    name_blocked_.resize(bindings_.size());
     if(names_.shadows.empty())return;
     std::vector<Observation> observations;std::vector<Range> ranges;
-    budget_.Array(observations,names_.references.size());budget_.Array(ranges,bindings_.size());
+    observations.resize(names_.references.size());ranges.resize(bindings_.size());
     for(std::size_t i=0;i<observations.size();++i) {
-      budget_.Step();const auto reference=names_.references[i];
+      const auto reference=names_.references[i];
       RequireTree(reference.binding.value<bindings_.size(),TreeStructureError::kBinding);
       observations[i]={Find(reference.binding),reference.position};
     }
     std::sort(observations.begin(),observations.end(),[&](const auto& a,const auto& b){
-      budget_.Step();return a.group!=b.group?a.group<b.group:a.position<b.position;});
+      return a.group!=b.group?a.group<b.group:a.position<b.position;});
     for(std::size_t i=0;i<observations.size();++i) {
-      budget_.Step();auto& range=ranges[observations[i].group.value];
+      auto& range=ranges[observations[i].group.value];
       if(!i||observations[i-1].group!=observations[i].group)range.first=i;
       range.last=i+1;
     }
     for(const auto& shadow:names_.shadows) {
-      budget_.Step();RequireTree(shadow.binding.value<bindings_.size(),TreeStructureError::kBinding);
+      RequireTree(shadow.binding.value<bindings_.size(),TreeStructureError::kBinding);
       if(!shadow.region){name_blocked_[shadow.binding.value]=1;continue;}
       RequireTree(shadow.region->first<shadow.region->last,TreeStructureError::kOwnership);
       const auto range=ranges[Find(shadow.binding).value];
       const auto begin=observations.begin()+range.first,end=observations.begin()+range.last;
       const auto found=std::lower_bound(begin,end,shadow.region->first,[&](const auto& observation,SourcePosition wanted){
-        budget_.Step();return observation.position<wanted;});
+        return observation.position<wanted;});
       if(found!=end&&found->position<shadow.region->last)name_blocked_[shadow.binding.value]=1;
     }
   }
   SymbolId Prefer(SymbolId a,SymbolId b,std::optional<SourceRegion> region,bool unlocated,
       std::optional<CompletionRegion> references) {
-    budget_.Step();const auto& left=bindings_[a.value];const auto& right=bindings_[b.value];
+    const auto& left=bindings_[a.value];const auto& right=bindings_[b.value];
     // Reject no group here: rank each member against the final shared reference
     // extent. A wider scope alone must not bias source style.
     const bool left_covers=Covers(left,region,unlocated)&&Initialized(left,references);
@@ -137,7 +135,6 @@ class Coalescing {
   }
   const BindingInterference& facts_;std::span<const StorageBinding> bindings_;StorageNames names_;
   std::vector<std::uint8_t> name_blocked_;
-  TreeCheckBudget budget_;
   std::vector<SymbolId> parents_;std::vector<std::optional<SymbolId>> retained_;std::vector<std::size_t> sizes_;
   std::vector<std::optional<SourceRegion>> regions_;std::vector<std::uint8_t> unlocated_;
   std::vector<std::optional<CompletionRegion>> reachable_;
@@ -145,8 +142,8 @@ class Coalescing {
 };
 }
 std::variant<StorageCoalescing,TreeStructureError> PlanStorageCoalescing(
-    const BindingInterference& facts,std::span<const StorageBinding> bindings,analysis::SemanticBudget allowance,StorageNames names) {
-  try{return Coalescing(facts,bindings,allowance,names).Run();}
+    const BindingInterference& facts,std::span<const StorageBinding> bindings,StorageNames names) {
+  try{return Coalescing(facts,bindings,names).Run();}
   catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}

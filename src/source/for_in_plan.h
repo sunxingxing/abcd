@@ -58,9 +58,9 @@ struct ForInPlan {
 // O((V+E+U) log V), including shared SCC identities and natural-loop discovery.
 // No mutation, symbol allocation, tree admission or catch simplification.
 [[nodiscard]] std::variant<ForInPlan, ForInFailure> BuildForInPlan(
-    const analysis::ValueProgram&, analysis::SemanticBudget = {});
+    const analysis::ValueProgram&);
 [[nodiscard]] std::variant<std::uint64_t, ForInFailure> VerifyForInPlan(
-    const analysis::ValueProgram&, const ForInPlan&, analysis::SemanticBudget = {});
+    const analysis::ValueProgram&, const ForInPlan&);
 
 // The raw graph is immutable throughout a phased evaluation. Candidates
 // share its enumeration facts. They still check their own event and tree
@@ -74,7 +74,7 @@ class ScopedForInPlan {
 
   [[nodiscard]] static const ForInPlan* Checked(const analysis::ValueProgram&);
   [[nodiscard]] static std::variant<std::shared_ptr<const ForInPlan>, ForInFailure> Share(
-      const analysis::ValueProgram&, analysis::SemanticBudget);
+      const analysis::ValueProgram&);
 
  private:
   [[nodiscard]] bool Matches(const analysis::ValueProgram&) const;

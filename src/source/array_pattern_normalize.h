@@ -43,7 +43,7 @@ struct ArrayPatternBody {
 // once and shares repeated requests at that entry. Both use bounded scratch.
 [[nodiscard]] std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> NormalizeArrayPatterns(
     const abc::MethodBody& body, std::span<const abc::CodeOffset> pcs,
-    const abc::FrameLayout& frame, const GeneratorNames& names, std::size_t bytes,
+    const abc::FrameLayout& frame, const GeneratorNames& names,
     std::optional<ArrayRestStoreGap>* store_gap = nullptr);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_ARRAY_PATTERN_NORMALIZE_H_

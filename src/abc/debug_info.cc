@@ -36,7 +36,7 @@ void CheckReference(std::uint32_t offset, std::uint32_t size) {
 }
 }  // namespace
 DebugResult ReadDebugInfo(const corpus::AbcFile& file, const Header& header,
-                          EntityOffset offset, DebugBudget budget) {
+                          EntityOffset offset) {
   const auto* layout = std::get_if<DynamicLayout>(&header.layout);
   if (!layout || header.kind != AbcKind::kDynamic || !Supported(header.profile))
     return MetadataError::kUnsupportedProfile;
@@ -54,11 +54,7 @@ DebugResult ReadDebugInfo(const corpus::AbcFile& file, const Header& header,
     if (count > header.file_size - cursor.Position())
       return MetadataError::kTruncated;
     using Parameter = std::optional<EntityOffset>;
-    if (count > budget.bytes / sizeof(Parameter))
-      return MetadataError::kResourceLimit;
     info.parameters.reserve(count);
-    if (info.parameters.capacity() > budget.bytes / sizeof(Parameter))
-      return MetadataError::kResourceLimit;
     for (std::uint32_t i = 0; i < count; ++i) {
       const auto name = Take(cursor.Uleb());
       if (name == 0)

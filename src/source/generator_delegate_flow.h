@@ -67,7 +67,7 @@ struct DelegateReturnTail {
     const abc::MethodBody&, std::size_t begin, std::size_t end, abc::RegisterId state,
     const abc::FrameLayout&, const GeneratorNames&, const analysis::ExceptionFlow&,
     const analysis::ExceptionDispatch&, const analysis::ExceptionSsa&, std::span<DelegateModeFact>,
-    const DelegateReturnPort&, analysis::CompletionEdge preserving_exit, std::size_t bytes);
+    const DelegateReturnPort&, analysis::CompletionEdge preserving_exit);
 
 // Checks the delegation protocol over the original semantic
 // operations and transfers. Register allocation and placement of copy-only
@@ -76,7 +76,7 @@ struct DelegateReturnTail {
     const abc::MethodBody&, std::size_t begin, std::size_t limit,
     abc::RegisterId state, const abc::FrameLayout&, const GeneratorNames&,
     const analysis::ExceptionFlow&, const analysis::ExceptionDispatch&,
-    const analysis::ExceptionSsa&, std::span<DelegateModeFact>, std::size_t bytes,
+    const analysis::ExceptionSsa&, std::span<DelegateModeFact>,
     analysis::YieldExecution execution = analysis::YieldExecution::kSynchronous);
 }  // namespace abcd::source
 #endif

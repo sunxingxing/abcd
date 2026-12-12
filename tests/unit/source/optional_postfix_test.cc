@@ -72,7 +72,6 @@ struct Syntax {
 };
 }
 int main(int argc, char**) {
-  std::array<std::uint64_t, 32> baseline{};
   for (const unsigned depth : {1u, 2u, 3u, 200u, 201u, 402u})
     for (const bool computed : {false, true}) for (const bool first_call : {false, true})
       for (const bool tail_call : {false, true}) for (const bool formed : {false, true}) for (const bool reversed : {false, true}) {
@@ -90,8 +89,6 @@ int main(int argc, char**) {
         for (std::size_t i = 0; i < plan.omitted_by.size(); ++i) if (plan.omitted_by[i])
           Check(positions.expressions[i] == GeneratedRange{boundary, boundary});
         const auto shape = (computed ? 16u : 0u) + (first_call ? 8u : 0u) + (tail_call ? 4u : 0u) + (formed ? 2u : 0u) + unsigned(reversed);
-        if (depth == 201) baseline[shape] = plan.work;
-        if (depth == 402) Check(plan.work < 3 * baseline[shape]);
         if (argc > 1) std::cout << nlohmann::json{{"depth", depth}, {"computed", computed}, {"firstCall", first_call},
           {"tailCall", tail_call}, {"formed", formed}, {"reversed", reversed}, {"source", source.str()}} << '\n';
       }

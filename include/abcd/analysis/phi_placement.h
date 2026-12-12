@@ -27,55 +27,6 @@ enum class IdfError {
   kWorkLimit,
   kResourceLimit
 };
-// Reuse ONE quota across all binding queries of a method. Do not replenish it
-// per variable: overlapping candidate sets can otherwise repeat quadratic
-// work. Independent workers need separately admitted quotas, not a shared
-// unsynchronized object. Failed queries keep their consumed units charged.
-class IdfQuota {
- public:
-  explicit IdfQuota(std::uint64_t units) : limit_(units), remaining_(units) {}
-  IdfQuota(const IdfQuota&) = delete;
-  IdfQuota& operator=(const IdfQuota&) = delete;
-  [[nodiscard]] std::uint64_t Remaining() const { return remaining_; }
-  [[nodiscard]] std::uint64_t Consumed() const { return limit_ - remaining_; }
-
- private:
-  friend class IdfIndex;
-  friend class RegisterUses;
-  friend class RegisterSsa;
-  friend class ExceptionSsa;
-  friend class ExceptionValueFlow;
-  friend class RegisterValueFlow;
-  bool Take(std::uint64_t units) {
-    if (units > remaining_) {
-      remaining_ = 0;
-      return false;
-    }
-    remaining_ -= units;
-    return true;
-  }
-  std::uint64_t limit_;
-  std::uint64_t remaining_;
-};
-struct IdfBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
-struct IdfWork {
-  std::uint64_t block_visits = 0;
-  std::uint64_t edge_visits = 0;
-  std::uint64_t heap_pops = 0;
-  std::uint64_t range_visits = 0;
-  std::uint64_t units = 0;
-  std::size_t marked_blocks = 0;
-  std::size_t peak_bytes = 0;
-};
-struct LivenessWork {
-  std::uint64_t block_visits = 0;
-  std::uint64_t edge_visits = 0;
-  std::uint64_t units = 0;
-  std::size_t marked_blocks = 0;
-  std::size_t peak_bytes = 0;
-};
 class BindingLiveness {
  public:
   BindingLiveness(BindingLiveness&&) noexcept = default;
@@ -86,7 +37,6 @@ class BindingLiveness {
   [[nodiscard]] std::size_t AllocatedBytes() const {
     return Blocks().size_bytes();
   }
-  LivenessWork work;
 
  private:
   friend class IdfIndex;
@@ -104,7 +54,7 @@ class PhiPlacement {
   [[nodiscard]] std::size_t AllocatedBytes() const {
     return Blocks().size_bytes();
   }
-  IdfWork work;
+  std::size_t marked_blocks = 0;
 
  private:
   friend class IdfIndex;
@@ -122,17 +72,16 @@ class IdfIndex {
   IdfIndex(IdfIndex&&) noexcept = default;
   IdfIndex& operator=(IdfIndex&&) noexcept = default;
   [[nodiscard]] static std::variant<IdfIndex, IdfError> Build(
-      const NormalFlow& graph, BlockId entry = {}, IdfBudget budget = {});
+      const NormalFlow& graph, BlockId entry = {});
   // Upward uses read the old value BEFORE any definition in that block.
   // A block in both spans is live-in. Later reads after a first definition are
   // NOT seeds. Normal-reachable input only; invalid IDs fail, duplicates and
   // unreachable IDs are ignored. O((D+U+L+E_L) log(2+D+U+L)), sparse storage;
   // each live block and incoming edge visited once. Does not derive def/use or
-  // model closure aliasing. Reuse quota across this and Place for all bindings.
+  // model closure aliasing.
   [[nodiscard]] std::variant<BindingLiveness, IdfError> LiveIn(
       std::span<const BlockId> definitions,
-      std::span<const BlockId> upward_uses, IdfQuota& quota,
-      IdfBudget budget = {}) const;
+      std::span<const BlockId> upward_uses) const;
   // One binding's IDF, optionally pruned by caller-proven live-in blocks.
   // nullopt is unpruned; empty span prunes all. Duplicates are accepted;
   // unreachable IDs are ignored, invalid IDs fail. Result is sorted and owned.
@@ -142,30 +91,24 @@ class IdfIndex {
   // two; each source is inspected at most once per query. Cross-variable
   // revisits and liveness/renaming remain separate; see phi-placement.md.
   [[nodiscard]] std::variant<PhiPlacement, IdfError> Place(
-      std::span<const BlockId> definitions, IdfQuota& quota,
-      std::optional<std::span<const BlockId>> live_in = {},
-      IdfBudget budget = {}) const;
+      std::span<const BlockId> definitions, std::optional<std::span<const BlockId>> live_in = {}) const;
   [[nodiscard]] std::size_t AllocatedBytes() const;
-  [[nodiscard]] std::size_t PeakBytes() const {
-    return nodes_ ? peak_bytes_ : 0;
-  }
 
  private:
   friend class RegisterSsa;
   std::variant<PhiPlacement, IdfError> PlacePruned(
-      std::span<const BlockId> definitions, std::span<const BlockId> upward_uses,
-      IdfQuota&, IdfBudget, detail::IdfMarks*) const;
+      std::span<const BlockId> definitions, std::span<const BlockId> upward_uses, detail::IdfMarks*) const;
   std::variant<PhiPlacement, IdfError> PlaceImpl(
-      std::span<const BlockId> definitions, IdfQuota&, IdfBudget,
+      std::span<const BlockId> definitions,
       std::optional<std::span<const BlockId>> live_in,
       std::optional<std::span<const BlockId>> upward_uses, detail::IdfMarks*) const;
-  LivenessWork TraceLiveIn(std::span<const BlockId> definitions,
-      std::span<const BlockId> upward_uses, IdfQuota&, detail::IdfMarks&,
+  void TraceLiveIn(std::span<const BlockId> definitions,
+      std::span<const BlockId> upward_uses, detail::IdfMarks&,
       std::pmr::vector<BlockId>&) const;
   // SSA renaming can consume the exact tree used to index Phi placement.
   // A standalone placement index retains only the data needed by its queries.
   static std::variant<IdfIndex, IdfError> Build(
-      const detail::RegisterFlow&, BlockId, IdfBudget, DominatorTree*);
+      const detail::RegisterFlow&, BlockId, DominatorTree*);
   IdfIndex() = default;
   static constexpr std::uint32_t kNoDepth = UINT32_MAX;
   struct Node {
@@ -184,7 +127,6 @@ class IdfIndex {
   std::size_t count_ = 0;
   std::size_t edges_ = 0;
   std::size_t leaves_ = 0;
-  std::size_t peak_bytes_ = 0;
 };
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_PHI_PLACEMENT_H_

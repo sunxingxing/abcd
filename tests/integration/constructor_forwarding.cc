@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
   Check(context.Target() == index.methods.back().offset && context.Callable() == CallableKind::kDerivedConstructor);
   const auto position = lookup.Find(context.Target()); Check(position.has_value());
   auto loaded = ReadFunctionValues(file, header, index, *position, identity,
-      InputCaptureMode::kClosed, {}, nullptr, &context);
+      InputCaptureMode::kClosed, nullptr, &context);
   Check(std::holds_alternative<FileFunction>(loaded));
   auto& function = std::get<FileFunction>(loaded);
   std::cerr << "frame parameters=" << function.frame.parameters << " extra=" << function.frame.extra_arguments << " length=" << context.Length() << '\n';
@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
   const auto build = [&](const std::vector<std::uint8_t>& bytes) {
     auto body = test::Body(bytes);
     auto built = FunctionInput::Build(identity, context.Target(), function.input.Record(), body,
-        function.frame, InputCaptureMode::kClosed, {}, &context);
+        function.frame, InputCaptureMode::kClosed, &context);
     Check(std::holds_alternative<FunctionInput>(built));
     auto input = std::get<FunctionInput>(std::move(built));
     auto values = BuildFunctionValues(input, body, function.frame);
@@ -106,13 +106,13 @@ int main(int argc, char** argv) {
   const auto inspect_phases = [&](const FileFunction& candidate) {
     const auto& frame = candidate.frame;
     const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(candidate.body, identity.profile,
-        frame.registers, {}, {}, &frame));
-    IdfQuota quota{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+        frame.registers, {}, &frame));
+
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
     std::vector<std::optional<ExceptionNodeId>> before(flow.instructions.size());
     for (std::uint32_t i = 0; i < flow.nodes.size(); ++i)
       if (flow.nodes[i].phase == ExceptionPhase::kBefore) before[flow.nodes[i].instruction.value] = ExceptionNodeId{i};
-    auto inspected = InspectInvocationFrame(flow, ssa, before, candidate.values.graph, context, {});
+    auto inspected = InspectInvocationFrame(flow, ssa, before, candidate.values.graph, context);
     if (const auto* result = std::get_if<InvocationFrameWrites>(&inspected)) {
       Check(result->changes.size() == flow.nodes.size());
       for (std::size_t i = 0; i < result->changes.size(); ++i)
@@ -132,15 +132,14 @@ int main(int argc, char** argv) {
       const auto projection = std::get<DerivedProjection>(ProjectDerivedConstructor(candidate, context));
       Check(!VerifyDerivedProjection(candidate, context, projection));
       if (projection.form == DerivedConstructorForm::kInvocationRest) {
-        const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(candidate.values.graph, {},
+        const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(candidate.values.graph,
             IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kUnknown, {}, projection.guards));
         std::vector<ExpressionConstant> entries(candidate.values.graph.ops.size());
         ExpressionConstants constants{entries};
         constants.receiver_guards = projection.guards;
         constants.derived_constructor = &candidate;
         constants.invocation_owner = &context;
-        auto built = BuildExpressionForest(candidate.values.graph, evaluation, candidate.frame.parameters, {0}, constants,
-            {}, {}, RecoveryMode::kCompleteOnly, {}, {}, {}, CallableKind::kDerivedConstructor,
+        auto built = BuildExpressionForest(candidate.values.graph, evaluation, candidate.frame.parameters, {0}, constants, {}, RecoveryMode::kCompleteOnly, {}, {}, {}, CallableKind::kDerivedConstructor,
             kSourceArithmetic, ParameterForm::kInvocationRest);
         if (const auto* failure = std::get_if<ExpressionFailure>(&built))
           std::cerr << "forest failure " << static_cast<unsigned>(failure->kind) << '\n';
@@ -156,7 +155,7 @@ int main(int argc, char** argv) {
       }
       if (projection.form == DerivedConstructorForm::kInvocationRest) {
         const auto control = std::get<ControlPlan>(BuildControlPlan(candidate.values.graph));
-        const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(candidate.values.graph, {},
+        const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(candidate.values.graph,
             IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kUnknown, {}, projection.guards));
         auto syntax = std::get<ResolvedSyntax>(ResolveFunctionSyntax(file, header, index, context,
             candidate.body, candidate.values.graph, {0}));
@@ -177,7 +176,7 @@ int main(int argc, char** argv) {
         draft.members.push_back({tree, *std::get<ConstructedFunction>(built).flow});
         std::ostringstream output;
         const GlobalScope destination{};
-        const auto printed = PrintClassFamilyDraft(draft, *context.ClassContext(), output, {}, {}, &destination);
+        const auto printed = PrintClassFamilyDraft(draft, *context.ClassContext(), output, &destination);
         Check(std::holds_alternative<PrintedFamilyDraft>(printed));
         Check(output.str().find("constructor(...") != std::string::npos);
         Check(output.str().find("super(...") != std::string::npos);
@@ -213,12 +212,6 @@ int main(int argc, char** argv) {
     auto candidate = build(bytes);
     Check(std::holds_alternative<DerivedProjectionError>(ProveImplicitConstructor(candidate)));
     const auto proof = std::get<ConstructorForwardingProof>(ProveConstructorForwarding(candidate, context));
-    Check(std::holds_alternative<ConstructorForwardingProof>(ProveConstructorForwarding(candidate, context,
-        {proof.allocated_bytes, proof.work})));
-    Check(std::get<DerivedProjectionError>(ProveConstructorForwarding(candidate, context,
-        {proof.allocated_bytes - 1, proof.work})) == DerivedProjectionError::kResourceLimit);
-    Check(std::get<DerivedProjectionError>(ProveConstructorForwarding(candidate, context,
-        {proof.allocated_bytes, proof.work - 1})) == DerivedProjectionError::kWorkLimit);
     if (count >= 201) Check(proof.work <= previous_work * 3 && proof.allocated_bytes <= previous_bytes * 3);
     previous_work = proof.work; previous_bytes = proof.allocated_bytes;
     std::cout << "forwarding " << count << " work=" << proof.work << " bytes=" << proof.allocated_bytes << '\n';

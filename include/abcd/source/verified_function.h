@@ -52,24 +52,21 @@ class VerifiedFunction {
       const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
       const analysis::MethodRoleIndex& roles, const analysis::ClassMethodSites& sites,
-      analysis::ClassSiteId site, RouteInputIdentity identity,
-      analysis::SemanticBudget budget = {}, const GlobalScope* scope = nullptr);
+      analysis::ClassSiteId site, RouteInputIdentity identity, const GlobalScope* scope = nullptr);
   // The enclosing record supplies the resolved creation and observed field
   // lifetimes. This verifies a method body for an Ark class fragment only.
   [[nodiscard]] static std::variant<VerifiedFunction, FunctionPrepareFailure> PreparePrivateClassMember(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, ClassTreeContext&&,
-      std::span<const analysis::PrivateFieldSite>, analysis::SemanticBudget,
+      std::span<const analysis::PrivateFieldSite>,
       std::span<const PrefixCaptureBinding> prefix_captures = {});
   [[nodiscard]] static std::variant<VerifiedFunction, FunctionPrepareFailure> PreparePrivateClassConstructor(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, const PrivateClassSignature&,
-      RouteInputIdentity, abc::EntityOffset creator, std::span<const analysis::PrivateFieldSite>,
-      analysis::SemanticBudget);
+      RouteInputIdentity, abc::EntityOffset creator, std::span<const analysis::PrivateFieldSite>);
   // Verifies an isolated input to the original key conversion, for a
   // commented fragment only. The member ordinal belongs to the cleanup proof.
   [[nodiscard]] static std::variant<VerifiedFunction, FunctionPrepareFailure> PreparePrivateKeyInput(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, abc::MethodPosition,
-      RouteInputIdentity, const FileFunction&, std::size_t member_ordinal, const GlobalScope*,
-      analysis::SemanticBudget);
+      RouteInputIdentity, const FileFunction&, std::size_t member_ordinal, const GlobalScope*);
   // Created owners currently require no incoming captures or live ABI-only
   // operands; arrow dynamic-this observations refuse. Expression printing and
   // parent/child capture certification are separate, still-gated obligations.
@@ -77,8 +74,7 @@ class VerifiedFunction {
       const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
       const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites& sites,
-      analysis::FunctionSiteId site, RouteInputIdentity identity,
-      analysis::SemanticBudget budget = {}, const GlobalScope* scope = nullptr);
+      analysis::FunctionSiteId site, RouteInputIdentity identity, const GlobalScope* scope = nullptr);
   [[nodiscard]] const FunctionTree& Tree() const;
   [[nodiscard]] const TreeFlow& Flow() const;
   [[nodiscard]] std::u16string_view Name() const;
@@ -93,8 +89,7 @@ class VerifiedFunction {
   struct Storage;
   [[nodiscard]] static std::variant<VerifiedFunction, FunctionPrepareFailure> Prepare(
       const corpus::AbcFile& file, const abc::Header& header,
-      const abc::MetadataIndex& index, std::unique_ptr<Storage> storage,
-      analysis::SemanticBudget budget, const GlobalScope* scope,
+      const abc::MetadataIndex& index, std::unique_ptr<Storage> storage, const GlobalScope* scope,
       std::span<const analysis::PrivateFieldSite> private_fields = {},
       const PrivateClassSignature* private_constructor = nullptr,
       std::optional<abc::MethodBody> projected_body = {},

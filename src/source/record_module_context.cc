@@ -27,13 +27,13 @@ BundleSourceEntry BundleSourceEntry::Find(const abc::MetadataIndex& index) {
 RecordModuleResult ReadRecordModuleContext(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::RecordInfo& record,
-    abc::FilePackaging packaging, RecordModuleBudget budget,
+    abc::FilePackaging packaging,
     const BundleSourceEntry* bundle_entry,
     abc::BundleDescriptor descriptor) {
   abc::AttributeResult parsed;
   switch (packaging) {
     case abc::FilePackaging::kMerged:
-      parsed = abc::ReadMergedRecordAttributes(file, header, index, record, budget.names);
+      parsed = abc::ReadMergedRecordAttributes(file, header, index, record);
       break;
     case abc::FilePackaging::kBundle: {
       const auto current = bundle_entry ? std::nullopt : std::optional{BundleSourceEntry::Find(index)};
@@ -52,7 +52,7 @@ RecordModuleResult ReadRecordModuleContext(
         // Auxiliary records do not inherit the entry's module or flags.
         return RecordModuleContext(file, record.offset, {});
       }
-      parsed = abc::ReadBundleRecordAttributes(file, header, index, descriptor, budget.names);
+      parsed = abc::ReadBundleRecordAttributes(file, header, index, descriptor);
       break;
     }
   }
@@ -64,7 +64,7 @@ RecordModuleResult ReadRecordModuleContext(
   if (!attributes.module)
     return RecordModuleContext(file, record.offset, {}, false, attributes);
   auto decoded = abc::ReadModuleInfo(file, header, *attributes.module,
-                                     budget.module, attributes.request_phases);
+                                     attributes.request_phases);
   if (const auto* failure = std::get_if<abc::ModuleFailure>(&decoded))
     return RecordModuleFailure{*failure};
   try {

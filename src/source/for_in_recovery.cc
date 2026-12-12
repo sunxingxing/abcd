@@ -12,11 +12,11 @@ using namespace analysis;
 using Error = TreeStructureError;
 void Need(bool ok) { RequireTree(ok, Error::kOwnership); }
 void Arc(const RecoveryFlow& flow, FlowPoint from, FlowPoint to,
-         FlowCompletion completion, TreeCheckBudget& budget) {
+         FlowCompletion completion) {
   Need(from.value < flow.events.size() && to.value < flow.events.size());
   bool found = false;
   for (auto e = flow.events[from.value].outgoing; e; e = flow.edges[*e].outgoing) {
-    budget.Step(); const auto& edge = flow.edges[*e];
+    const auto& edge = flow.edges[*e];
     if (edge.completion == completion) { Need(!found && edge.to == to); found = true; }
   }
   Need(found);
@@ -38,8 +38,8 @@ void VerifyThrow(const RecoveryFlow& flow, ForInExceptionExitId exit,
   }
 }
 void RawEvent(const OriginalFlow& raw, const ForInEvent& event,
-              EnumerationAction action, TreeCheckBudget& budget) {
-  budget.Step(); Need(event.operation.value < raw.operations.size() && event.result.value < raw.values.size() &&
+              EnumerationAction action) {
+  Need(event.operation.value < raw.operations.size() && event.result.value < raw.values.size() &&
       event.before.value < raw.phases.size() && event.commit.value < raw.phases.size() &&
       event.exceptional_exit.value < raw.exceptional_exits.size());
   const auto& op = raw.operations[event.operation.value];
@@ -54,7 +54,7 @@ void RawEvent(const OriginalFlow& raw, const ForInEvent& event,
       op.exceptional == ExceptionalCompletion::kMayThrow);
   const auto& block = raw.blocks[event.before.value]; bool normal = false, raised = false;
   for (std::uint32_t i = 0; i < block.edge_count; ++i) {
-    budget.Step(); const auto& edge = raw.edges[block.first_edge.value+i];
+    const auto& edge = raw.edges[block.first_edge.value+i];
     if (edge.kind == FlowEdgeKind::kException) {
       Need(!raised && exit.handler && edge.target == exit.handler->entry); raised = true;
     } else { Need(!normal && edge.kind == FlowEdgeKind::kFallthrough && edge.target == event.commit); normal = true; }
@@ -64,8 +64,7 @@ void RawEvent(const OriginalFlow& raw, const ForInEvent& event,
 }
 // Recomputed on every proposal. OriginalFlow is the immutable checked input;
 // no source expression stands in for the enumerator or exhausted next-result.
-void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheckBudget& budget,
-    std::span<const std::optional<FlowPoint>> enumeration_continuations) {
+void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, std::span<const std::optional<FlowPoint>> enumeration_continuations) {
   if (!flow.original || flow.original->enumerations.empty()) return;
   const auto& raw = *flow.original;
   Need(raw.enumeration_operations.size() == raw.operations.size() && raw.enumeration_values.size() == raw.values.size() &&
@@ -76,7 +75,7 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
   std::pmr::vector<LiveBinding> writes(&memory); writes.reserve(raw.enumerations.size());
   std::pmr::vector<std::optional<std::uint32_t>> exits(raw.operations.size(), {}, &memory);
   for (std::uint32_t e=0;e<raw.exceptional_exits.size();++e) {
-    budget.Step(); const auto op=raw.exceptional_exits[e].op; Need(op.value<exits.size()&&!exits[op.value]); exits[op.value]=e;
+    const auto op=raw.exceptional_exits[e].op; Need(op.value<exits.size()&&!exits[op.value]); exits[op.value]=e;
     const auto member = raw.enumeration_operations[op.value];
     if (member && member->role == ForInRole::kDoneTest) {
       Need(member->loop < raw.enumerations.size() && flow.original_exceptions[e] &&
@@ -84,7 +83,7 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     }
   }
   for (std::uint32_t i=0;i<raw.enumerations.size();++i) {
-    budget.Step(); const auto& original=raw.enumerations[i];
+    const auto& original=raw.enumerations[i];
     Need(original.statement.value<tree.statements.size() && original.statement.value<flow.enumerations.size() && flow.enumerations[original.statement.value]);
     const auto* syntax=std::get_if<ForInStmt>(&tree.statements[original.statement.value].statement);
     Need(syntax && syntax->binding==ForInBinding::kAssignment && syntax->object==original.object && syntax->key==original.key);
@@ -115,8 +114,8 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     }
     Need(p.statement==original.statement && !p.finalizer && p.rhs==flow.expressions[syntax->object.value] &&
         flow.normal_exits[syntax->object.value]==p.acquire_before);
-    RawEvent(raw,events.acquisition,EnumerationAction::kAcquire,budget);
-    RawEvent(raw,events.advance,EnumerationAction::kNext,budget);
+    RawEvent(raw,events.acquisition,EnumerationAction::kAcquire);
+    RawEvent(raw,events.advance,EnumerationAction::kNext);
     const auto& next=raw.operations[events.advance.operation.value];
     Need(next.use_count==1 && next.first_use.value<raw.uses.size());
     const auto* enumerator=std::get_if<ValueId>(&raw.uses[next.first_use.value].operand);
@@ -129,15 +128,15 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     // Original TreeFlow establishes which original edge is exhausted. Preserve
     // that edge identity; do not infer it from a raw Boolean's numeric encoding.
     Need(original.success==events.key.success && original.exhausted==events.key.exhausted);
-    Arc(flow,p.acquire_before,p.acquire_commit,FlowCompletion::kNormal,budget);
-    Arc(flow,p.acquire_commit,p.next_before,FlowCompletion::kNormal,budget);
-    Arc(flow,p.next_before,p.next_commit,FlowCompletion::kNormal,budget);
-    Arc(flow,p.next_commit,p.done,FlowCompletion::kNormal,budget);
-    Arc(flow,p.done,p.exit,FlowCompletion::kTaken,budget);
-    Arc(flow,p.done,p.key_write,FlowCompletion::kNotTaken,budget);
-    Arc(flow,p.key_write,p.key_commit,FlowCompletion::kNormal,budget);
-    Arc(flow,p.key_commit,p.body,FlowCompletion::kNormal,budget);
-    for(const auto event:{p.acquire_before,p.next_before,p.key_write}) Arc(flow,event,p.thrown,FlowCompletion::kThrow,budget);
+    Arc(flow,p.acquire_before,p.acquire_commit,FlowCompletion::kNormal);
+    Arc(flow,p.acquire_commit,p.next_before,FlowCompletion::kNormal);
+    Arc(flow,p.next_before,p.next_commit,FlowCompletion::kNormal);
+    Arc(flow,p.next_commit,p.done,FlowCompletion::kNormal);
+    Arc(flow,p.done,p.exit,FlowCompletion::kTaken);
+    Arc(flow,p.done,p.key_write,FlowCompletion::kNotTaken);
+    Arc(flow,p.key_write,p.key_commit,FlowCompletion::kNormal);
+    Arc(flow,p.key_commit,p.body,FlowCompletion::kNormal);
+    for(const auto event:{p.acquire_before,p.next_before,p.key_write}) Arc(flow,event,p.thrown,FlowCompletion::kThrow);
     Need(flow.statement_semantics[original.statement.value]->repeat_point==p.next_before);
     if (const auto terminal = original.single_pass_break) {
       const auto* body = std::get_if<BlockStmt>(&tree.statements[syntax->body.value].statement);
@@ -150,7 +149,7 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
         const auto exit = flow.statement_semantics[scope->value]->normal_exit;
         Need(exit.has_value()); target = *exit;
       }
-      Arc(flow, flow.statements[terminal->value], target, FlowCompletion::kJump, budget);
+      Arc(flow, flow.statements[terminal->value], target, FlowCompletion::kJump);
     }
     const auto definition=flow.events[p.key_commit.value].definition;
     Need(definition && definition->value<flow.definitions.size());
@@ -195,7 +194,7 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     VerifyThrow(flow, events.advance.exceptional_exit, p.next_before, p.thrown);
   }
   for(const auto& exit:raw.enumeration_exits) {
-    budget.Step();Need(exit.loop<raw.enumerations.size() && exit.statement.value<tree.statements.size());
+    Need(exit.loop<raw.enumerations.size() && exit.statement.value<tree.statements.size());
     const auto& original=raw.enumerations[exit.loop];const auto& p=*flow.enumerations[original.statement.value];
     const auto& node=tree.statements[exit.statement.value];Need(node.origin==exit.origin);
     auto target = p.exit;
@@ -214,7 +213,7 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
         Need(exit.has_value()); target = *exit;
       }
     }
-    Arc(flow,flow.statements[exit.statement.value],target,FlowCompletion::kJump,budget);
+    Arc(flow,flow.statements[exit.statement.value],target,FlowCompletion::kJump);
   }
   // Universal termination and same-payload forwarding: reverse Kahn over the
   // certified subgraph, checking raw effects and EVERY incoming entry anew.
@@ -222,12 +221,12 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
   std::pmr::vector<WorkBlockId> preds(raw.edges.size(),{},&memory),queue(&memory);queue.reserve(raw.blocks.size());
   std::pmr::vector<std::uint8_t> terminal(raw.blocks.size(),0,&memory),good(raw.blocks.size(),0,&memory);
   for(std::uint32_t b=0;b<raw.blocks.size();++b) {
-    budget.Step(); if(!raw.forwarded_blocks[b])continue;
+    if(!raw.forwarded_blocks[b])continue;
     const auto l=*raw.forwarded_blocks[b]; Need(l<raw.enumerations.size());
     const auto* route=std::get_if<ForwardedExceptionRoute>(&raw.enumerations[l].acquisition); Need(route);
     const auto& block=raw.blocks[b];
     for(std::uint32_t j=0;j<block.op_count;++j) {
-      budget.Step(); const auto id=block.first_op.value+j; const auto& op=raw.operations[id];
+      const auto id=block.first_op.value+j; const auto& op=raw.operations[id];
       if(op.life!=ValueLife::kLive)continue;
       Need(raw.forwarded_operations[id]==l && !terminal[b]);
       Need((op.normal==LanguageEffect::kNone || op.scope_pop) && op.before_throw==LanguageEffect::kNone);
@@ -238,7 +237,7 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
             raw.exceptional_exits[*exits[id]].handler==route->destination);
         bool caught = false;
         for (std::uint32_t edge = 0; edge < block.edge_count; ++edge) {
-          budget.Step(); const auto& arc = raw.edges[block.first_edge.value + edge];
+          const auto& arc = raw.edges[block.first_edge.value + edge];
           Need(!caught && arc.kind == FlowEdgeKind::kException && route->destination &&
               arc.target == route->destination->entry);
           caught = true;
@@ -249,7 +248,7 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     }
   }
   for(const auto& edge:raw.edges) {
-    budget.Step(); if(!raw.forwarded_blocks[edge.target.value] && !raw.forwarded_blocks[edge.source.value])continue;
+    if(!raw.forwarded_blocks[edge.target.value] && !raw.forwarded_blocks[edge.source.value])continue;
     if(!raw.forwarded_blocks[edge.source.value]) {
       Need(edge.kind==FlowEdgeKind::kException);
       const auto op=raw.phases[edge.source.value].operation; Need(op.has_value());
@@ -293,23 +292,23 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     Need(raw.forwarded_blocks[edge.source.value]==raw.forwarded_blocks[edge.target.value]);
     ++pending[edge.source.value];++offset[edge.target.value+1];
   }
-  for(std::size_t i=1;i<offset.size();++i){budget.Step();offset[i]+=offset[i-1];}
+  for(std::size_t i=1;i<offset.size();++i){offset[i]+=offset[i-1];}
   auto cursor=std::pmr::vector<std::uint32_t>{offset,&memory};
-  for(const auto& e:raw.edges){budget.Step();if(e.kind!=FlowEdgeKind::kException&&raw.forwarded_blocks[e.source.value])preds[cursor[e.target.value]++]=e.source;}
-  for(std::uint32_t b=0;b<raw.blocks.size();++b)if(raw.forwarded_blocks[b]&&!pending[b]){budget.Step();Need(terminal[b]);good[b]=1;queue.push_back({b});}
-  for(std::size_t i=0;i<queue.size();++i)for(auto p=offset[queue[i].value];p<offset[queue[i].value+1];++p){budget.Step();auto b=preds[p].value;Need(pending[b]);if(!--pending[b]){good[b]=1;queue.push_back({b});}}
-  for(std::uint32_t b=0;b<raw.blocks.size();++b){budget.Step();if(raw.forwarded_blocks[b])Need(good[b]);}
+  for(const auto& e:raw.edges){if(e.kind!=FlowEdgeKind::kException&&raw.forwarded_blocks[e.source.value])preds[cursor[e.target.value]++]=e.source;}
+  for(std::uint32_t b=0;b<raw.blocks.size();++b)if(raw.forwarded_blocks[b]&&!pending[b]){Need(terminal[b]);good[b]=1;queue.push_back({b});}
+  for(std::size_t i=0;i<queue.size();++i)for(auto p=offset[queue[i].value];p<offset[queue[i].value+1];++p){auto b=preds[p].value;Need(pending[b]);if(!--pending[b]){good[b]=1;queue.push_back({b});}}
+  for(std::uint32_t b=0;b<raw.blocks.size();++b){if(raw.forwarded_blocks[b])Need(good[b]);}
   // A forwarded Catch has a typed path identity, never a fabricated physical
   // catch point. Every entry was included in the incoming-edge census above.
   for(std::uint32_t b=0;b<raw.blocks.size();++b) {
-    budget.Step(); if(!raw.forwarded_blocks[b])continue;
+    if(!raw.forwarded_blocks[b])continue;
     const auto& original=raw.enumerations[*raw.forwarded_blocks[b]];
     const auto& port=*flow.enumerations[original.statement.value];
     flow.original_phases[b]=FlowForwardedPhase{original.statement,WorkBlockId{b}};
     if(raw.phases[b].phase==ExceptionPhase::kCatch)flow.original_handlers[b]=FlowOriginalRouteCoverage::kComplete;
     const auto& block=raw.blocks[b];
     for(std::uint32_t j=0;j<block.op_count;++j) {
-      budget.Step(); const auto op=block.first_op.value+j;
+      const auto op=block.first_op.value+j;
       if(raw.operations[op].forwarding_throw && exits[op]) {
         const auto& route=std::get<ForwardedExceptionRoute>(original.acquisition);
         flow.original_exceptions[*exits[op]]=FlowForwardedException{port.acquire_before,port.thrown,{*exits[op]},route.handler,route.payload};
@@ -317,7 +316,7 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     }
   }
   for(const auto& input:raw.enumeration_inputs) {
-    budget.Step(); Need(input.loop<raw.enumerations.size() && input.expression.value<flow.actions.size() &&
+    Need(input.loop<raw.enumerations.size() && input.expression.value<flow.actions.size() &&
         input.use.value<raw.uses.size());
     const auto& native=raw.enumerations[input.loop];
     const auto& action=flow.actions[input.expression.value];
@@ -325,21 +324,16 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
         flow.events[action->before.value].read==native.key);
   }
   // Reset-aware declaration availability, not a non-captured-key assumption.
-  const auto before_initialization = budget.ActiveBytes();
   {
-    auto initialized = AnalyzeFlowInitializations(flow, writes, budget.Remaining());
+    auto initialized = AnalyzeFlowInitializations(flow, writes);
     if (const auto* error = std::get_if<Error>(&initialized)) throw *error;
     const auto& proof = std::get<FlowInitializations>(initialized);
-    budget.Admit(proof.allocated_bytes, 1);
-    budget.Step(proof.work);
     for (const auto key : writes) {
-      budget.Step();
       Need(proof.Completed(key.binding, key.point));
     }
     // The raw next value denotes the current successful iteration only. A
     // recovery may not hoist that read before KeyCommit or onto exhaustion.
     for (const auto& input : raw.enumeration_inputs) {
-      budget.Step();
       const auto& native = raw.enumerations[input.loop];
       const auto& ports = *flow.enumerations[native.statement.value];
       const auto before = flow.actions[input.expression.value]->before;
@@ -348,31 +342,28 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     }
   }
   // Return the initialization check's storage to the next verifier.
-  budget.Release(budget.ActiveBytes() - before_initialization);
 }
 static std::variant<TreeStorage,TreeStructureError> VerifyInitialProtocolRecovery(
-    const FunctionTree& tree,const OriginalFlow& original,analysis::SemanticBudget allowance) {
+    const FunctionTree& tree,const OriginalFlow& original) {
   try {
-    TreeCheckBudget budget(allowance);
     std::vector<std::optional<SymbolId>> aliases;
     std::vector<std::optional<PrimitiveId>> literals;
     std::vector<std::optional<ExprId>> replacements;
     std::vector<std::uint8_t> omitted,normal;
     std::vector<ExpressionEvaluation> effects;
-    budget.Array(aliases,tree.symbols.size());budget.Array(literals,tree.symbols.size());
-    budget.Array(replacements,tree.expressions.size());budget.Array(omitted,tree.statements.size());
-    budget.Array(normal,tree.expressions.size());budget.Array(effects,tree.expressions.size());
-    for(std::uint32_t i=0;i<aliases.size();++i){budget.Step();aliases[i]=SymbolId{i};}
-    for(auto& effect:effects){budget.Step();effect=ExpressionEvaluation::kRequired;}
+    aliases.resize(tree.symbols.size());literals.resize(tree.symbols.size());
+    replacements.resize(tree.expressions.size());omitted.resize(tree.statements.size());
+    normal.resize(tree.expressions.size());effects.resize(tree.expressions.size());
+    for(std::uint32_t i=0;i<aliases.size();++i){aliases[i]=SymbolId{i};}
+    for(auto& effect:effects){effect=ExpressionEvaluation::kRequired;}
     LegacyFlowProjection projection{aliases,literals,replacements,omitted,effects,normal};projection.original=&original;
     std::vector<std::uint8_t> private_snapshots;
     if (!original.exception_stages.empty() || !original.close_exception_stages.empty() ||
         !original.forwarded_exception_stages.empty() ||
         !original.enumeration_steps.assignments.empty() ||
         (original.iterations && !original.iterations->step_assignments.empty())) {
-      budget.Array(private_snapshots, tree.symbols.size());
+      private_snapshots.resize(tree.symbols.size());
       const auto private_stage = [&](ExprId assignment) {
-        budget.Step();
         Need(assignment.value < original.definitions.size());
         const auto* definition = original.definitions.Find(assignment);
         Need(definition && definition->binding.value < tree.symbols.size());
@@ -391,15 +382,14 @@ static std::variant<TreeStorage,TreeStructureError> VerifyInitialProtocolRecover
       // The shared cell analysis still checks that they cannot escape.
       projection.private_bindings = private_snapshots;
     }
-    auto result=BuildRecoveryFlow(tree,projection,budget.Remaining());
+    auto result=BuildRecoveryFlow(tree,projection);
     if(const auto* error=std::get_if<TreeStructureError>(&result))return *error;
     const auto& checked=std::get<RecoveryFlow>(result);
-    budget.Admit(checked.allocated_bytes,1);budget.Step(checked.work);
-    return TreeStorage{budget.Bytes(),budget.Work()};
+    return TreeStorage{};
   }catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
 }
-std::variant<TreeStorage,TreeStructureError> VerifyInitialForInRecovery(const FunctionTree& tree,const OriginalFlow& original,analysis::SemanticBudget budget){return VerifyInitialProtocolRecovery(tree,original,budget);}
-std::variant<TreeStorage,TreeStructureError> VerifyInitialForOfRecovery(const FunctionTree& tree,const OriginalFlow& original,analysis::SemanticBudget budget){return VerifyInitialProtocolRecovery(tree,original,budget);}
+std::variant<TreeStorage,TreeStructureError> VerifyInitialForInRecovery(const FunctionTree& tree,const OriginalFlow& original){return VerifyInitialProtocolRecovery(tree,original);}
+std::variant<TreeStorage,TreeStructureError> VerifyInitialForOfRecovery(const FunctionTree& tree,const OriginalFlow& original){return VerifyInitialProtocolRecovery(tree,original);}
 } // namespace abcd::source

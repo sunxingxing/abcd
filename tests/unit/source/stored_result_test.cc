@@ -125,7 +125,7 @@ std::uint64_t Check(Form form,unsigned count,bool reverse,bool temporary,bool em
   std::ostringstream out;const auto printed=PrintFunctionTree(tree,out);test::Check(std::holds_alternative<PrintedFunction>(printed));
   test::CheckProjectedRanges(tree,plan,std::get<PrintedFunction>(printed),out.str().size());
   if(emit)std::cout<<nlohmann::json{{"source",out.str()},{"form",form},{"count",count},{"folded",folded},{"temporary",temporary}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 }
 int main(int argc,char**) {

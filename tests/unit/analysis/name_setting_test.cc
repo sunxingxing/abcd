@@ -119,17 +119,9 @@ void Scaling() {
     }
     bytes.push_back(static_cast<std::uint8_t>(abc::Opcode::kRETURNUNDEFINED));
     const auto body = test::Body(bytes);
-    const auto run = [&](SemanticBudget budget) { return BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 1, budget); };
-    const auto good = run({}); Check(std::holds_alternative<SemanticMethod>(good));
+    const auto run = [&]() { return BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 1); };
+    const auto good = run(); Check(std::holds_alternative<SemanticMethod>(good));
     Check(std::get<SemanticMethod>(good).instructions.size() == static_cast<std::size_t>(n+2));
-    for (const bool work : {false,true}) {
-      std::size_t lo=0,hi=64*1024*1024;
-      const auto allowance = [&](std::size_t limit) { SemanticBudget b; if(work)b.work=limit;else b.bytes=limit;return b; };
-      while(lo<hi) { const auto mid=lo+(hi-lo)/2; if(std::holds_alternative<SemanticMethod>(run(allowance(mid))))hi=mid;else lo=mid+1; }
-      Check(lo>0 && std::holds_alternative<SemanticMethod>(run(allowance(lo))));
-      const auto fail=std::get<SemanticFailure>(run(allowance(lo-1)));
-      Check(fail.kind == SemanticError::kResourceLimit || fail.kind == SemanticError::kSsa);
-    }
   }
 }
 }

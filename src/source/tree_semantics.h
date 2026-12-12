@@ -39,7 +39,7 @@ struct TreeSemantics {
 [[nodiscard]] std::variant<TreeSemantics, TreeSemanticError> VerifyTreeSemantics(
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
-    ExpressionConstants constants, analysis::SemanticBudget budget = {},
+    ExpressionConstants constants,
     TreeSemanticFailure* failure = nullptr, TreeControlCheck control_check = TreeControlCheck::kFresh,
     TreeAssemblyFacts* assembly = nullptr);
 // Same conditional correspondence contract, with original phase/region evidence.
@@ -47,7 +47,7 @@ struct TreeSemantics {
 [[nodiscard]] std::variant<TreeSemantics, TreeSemanticError> VerifyExceptionTreeSemantics(
     const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
-    ExpressionConstants constants, analysis::SemanticBudget budget = {},
+    ExpressionConstants constants,
     TreeControlCheck control_check = TreeControlCheck::kFresh,
     TreeSemanticFailure* failure = nullptr, TreeAssemblyFacts* assembly = nullptr);
 }  // namespace abcd::source

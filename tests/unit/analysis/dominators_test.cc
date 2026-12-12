@@ -75,12 +75,6 @@ void ComparePostdominators(std::uint32_t count) {
     Check(actual.nodes[i].end == expected.nodes[i].end);
   }
   Check(actual.Dominates({2}, {0}) && !actual.Dominates({3}, {3}));
-  Check(std::holds_alternative<DominatorTree>(
-      BuildNormalPostdominators(graph, {actual.work.allocated_bytes, actual.work.steps})));
-  Check(std::get<DominatorError>(BuildNormalPostdominators(
-      graph, {actual.work.allocated_bytes, actual.work.steps - 1})) == DominatorError::kWorkLimit);
-  Check(std::get<DominatorError>(BuildNormalPostdominators(
-      graph, {actual.work.allocated_bytes - 1})) == DominatorError::kResourceLimit);
   graph.blocks[4].successors[0].target = {count};
   Check(std::get<DominatorError>(BuildNormalPostdominators(graph)) == DominatorError::kInvalidEdge);
 }
@@ -181,34 +175,12 @@ int main() {
     }
     const DominatorAdjacency adjacency{offsets, successors};
     const auto edges = std::get<EdgeDominance>(BuildEdgeDominance(adjacency, tree));
-    Check(edges.work == 3ULL * count + successors.size());
-    Check(std::holds_alternative<EdgeDominance>(BuildEdgeDominance(
-        adjacency, tree, {}, {edges.allocated_bytes, edges.work})));
-    Check(std::get<DominatorError>(BuildEdgeDominance(
-        adjacency, tree, {}, {edges.allocated_bytes, edges.work - 1})) ==
-          DominatorError::kWorkLimit);
-    Check(std::get<DominatorError>(BuildEdgeDominance(
-        adjacency, tree, {}, {edges.allocated_bytes - 1, edges.work})) ==
-          DominatorError::kResourceLimit);
     Check(tree.work.edge_visits <= 10ULL * count);
     Check(tree.work.eval_steps <= 64ULL * count);
     for (std::uint32_t i = 1; i < count; ++i) {
       Check(tree.nodes[i].parent == BlockId{i - 1});
       Check(tree.Dominates({0}, {i}) && !tree.Dominates({i}, {0}));
     }
-    Check(std::get<DominatorError>(BuildNormalDominators(graph, {}, {0})) ==
-          DominatorError::kResourceLimit);
-    Check(std::holds_alternative<DominatorTree>(
-        BuildNormalDominators(graph, {}, {tree.work.allocated_bytes})));
-    Check(tree.work.steps != 0);
-    Check(std::get<DominatorError>(BuildNormalDominators(
-        graph, {}, {tree.work.allocated_bytes, tree.work.steps - 1})) ==
-        DominatorError::kWorkLimit);
-    Check(std::holds_alternative<DominatorTree>(BuildNormalDominators(
-        graph, {}, {tree.work.allocated_bytes, tree.work.steps})));
-    Check(std::get<DominatorError>(BuildNormalDominators(
-              graph, {}, {tree.work.allocated_bytes - 1})) ==
-          DominatorError::kResourceLimit);
   }
   std::mt19937 random(0x51a);
   for (std::uint32_t trial = 0; trial < 1000; ++trial) {
@@ -230,8 +202,7 @@ int main() {
   Edge(graph, 2, 0);
   const auto isolated = std::get<DominatorTree>(BuildNormalDominators(graph, {1}));
   const auto result_bytes = isolated.nodes.capacity() * sizeof(DominatorNode);
-  Check(isolated.work.allocated_bytes == result_bytes);
-  Check(std::holds_alternative<DominatorTree>(BuildNormalDominators(graph, {1}, {result_bytes})));
+  Check(std::holds_alternative<DominatorTree>(BuildNormalDominators(graph, {1})));
   Check(isolated.Dominates({1}, {1}) && !isolated.nodes[1].parent);
   Check(!isolated.Dominates({1}, {0}) && !isolated.Dominates({2}, {2}));
   graph.blocks[2].successors[0].target = {3};

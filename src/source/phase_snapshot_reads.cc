@@ -17,7 +17,7 @@ bool SourceRead(const ValueOp& operation, const OpEvaluation& placement) {
 }
 }
 PhaseSnapshotReads::PhaseSnapshotReads(const ValueProgram& graph, const EvaluationPlan& plan,
-    WorkBlockId entry, TreeCheckBudget& budget) : graph_(graph), plan_(plan) {
+    WorkBlockId entry) : graph_(graph), plan_(plan) {
   Need(graph.phases.size() == graph.blocks.size() && plan.operations.size() == graph.ops.size());
   Need(plan.aliases.empty() || plan.aliases.size() == graph.values.size());
   RequireTree(graph.edges.size() < std::numeric_limits<std::uint32_t>::max(), TreeStructureError::kResourceLimit);
@@ -26,8 +26,8 @@ PhaseSnapshotReads::PhaseSnapshotReads(const ValueProgram& graph, const Evaluati
   // entry and need the full-flow tree rooted at that entry.
   if (entry == WorkBlockId{}) borrowed_order_ = PhasedAvailabilityScope::Dominators(graph);
   if (!borrowed_order_) {
-    const auto left = budget.Remaining();
-    auto built = BuildValueDominators(graph, BlockId{entry.value}, {left.bytes, left.work});
+
+    auto built = BuildValueDominators(graph, BlockId{entry.value});
     if (const auto* error = std::get_if<DominatorError>(&built)) {
       switch (*error) {
         case DominatorError::kWorkLimit: throw TreeStructureError::kWorkLimit;
@@ -37,18 +37,14 @@ PhaseSnapshotReads::PhaseSnapshotReads(const ValueProgram& graph, const Evaluati
       }
     }
     owned_order_ = std::get<DominatorTree>(std::move(built));
-    budget.Admit(owned_order_.work.allocated_bytes, 1);
-    budget.Step(owned_order_.work.steps);
-    budget.Release(owned_order_.work.allocated_bytes -
-        owned_order_.nodes.capacity() * sizeof(DominatorNode));
   }
   const auto& order = Order();
-  budget.Array(demands_, graph.values.size());
+  demands_.resize(graph.values.size());
   // A dominator subtree is an interval. The extrema of all demand positions
   // suffice for O(1) queries; no per-producer CFG walk or pairwise use scan.
   // Indexing is O(B+E+V+U), plus the shared LT dominator construction.
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-    budget.Step(); const auto& use = graph.uses[i];
+    const auto& use = graph.uses[i];
     const auto* value = std::get_if<ValueId>(&use.operand);
     if (use.life != ValueLife::kLive || !value) continue;
     Need(value->value < graph.values.size());

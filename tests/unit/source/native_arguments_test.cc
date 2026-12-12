@@ -17,7 +17,7 @@ ValueProgram Make(std::uint32_t count) {
  g.ops.push_back({ValueArgumentSnapshot{count},WorkBlockId{0},0,UseId{0},count,{},LanguageEffect::kAllocation,LanguageEffect::kNone,ExceptionalCompletion::kMayThrow,OriginId{0}});
  return g;
 }
-bool Proves(const ValueProgram& g,SemanticBudget budget={}){TreeCheckBudget b(budget);return std::holds_alternative<NativeArgumentsProof>(ProveNativeArguments(g,CallableKind::kFunction,b));}
+bool Proves(const ValueProgram& g){return std::holds_alternative<NativeArgumentsProof>(ProveNativeArguments(g,CallableKind::kFunction));}
 void CheckPrivatePrefix() {
  const auto environment=LanguageEffect::kEnvironmentRead;
  const auto store=environment|LanguageEffect::kLexicalWrite;
@@ -38,8 +38,7 @@ void CheckPrivatePrefix() {
  cells.operations={{},CellId{0},CellId{0},{}};
  cells.accesses={{{1},CellAccessKind::kStore},{{2},CellAccessKind::kLoad}};
  const auto prove=[](const ValueProgram& values,const CellPlan& storage){
-  TreeCheckBudget budget({});
-  return ProveNativeArguments(values,CallableKind::kFunction,budget,&storage);
+  return ProveNativeArguments(values,CallableKind::kFunction,&storage);
  };
  Check(!Proves(graph));
  const auto proof=std::get<NativeArgumentsProof>(prove(graph,cells));
@@ -92,19 +91,18 @@ int main(){
  }
  {
   FunctionTree shadow{};shadow.names={u"arguments"};shadow.symbols={{{0},{0},BindingKind::kCapture,DeclarationKind::kLet,NameEvidence::kMetadata,{}}};
-  TreeCheckBudget budget({});bool refused=false;try{VerifyNativeArgumentsNames(shadow,budget);}catch(TreeStructureError error){refused=error==TreeStructureError::kBinding;}Check(refused);
+  bool refused=false;try{VerifyNativeArgumentsNames(shadow);}catch(TreeStructureError error){refused=error==TreeStructureError::kBinding;}Check(refused);
  }
  Check(NativeArguments(SourceContract::kLanguageSourceV6));Check(!NativeArguments(SourceContract::kLanguageSourceV5));
  for(auto count:{0U,200U,201U,400U,800U}){
-  auto g=Make(count);TreeCheckBudget b({});auto p=ProveNativeArguments(g,CallableKind::kFunction,b);Check(std::holds_alternative<NativeArgumentsProof>(p));
+  auto g=Make(count);auto p=ProveNativeArguments(g,CallableKind::kFunction);Check(std::holds_alternative<NativeArgumentsProof>(p));
   const auto& proof=std::get<NativeArgumentsProof>(p);Check(proof.snapshot==OpId{0} && proof.revision==g.revision && proof.frame==*g.arguments);
-  TreeCheckBudget arrow({});Check(std::get<NativeArgumentsError>(ProveNativeArguments(g,CallableKind::kArrow,arrow))==NativeArgumentsError::kOwner);
+  Check(std::get<NativeArgumentsError>(ProveNativeArguments(g,CallableKind::kArrow))==NativeArgumentsError::kOwner);
   if(count){auto wrong=g;wrong.uses[0].operand=analysis::IntegerLiteral{1};Check(!Proves(wrong));wrong=g;std::get<ParameterEntry>(std::get<EntryDefinition>(wrong.values[0].origin)).index=count;Check(!Proves(wrong));}
   auto late=g;late.ops.insert(late.ops.begin(),ValueOp{ValueGlobalRead{},WorkBlockId{0},0,UseId{0},0,{},LanguageEffect::kGlobalAccess,LanguageEffect::kGlobalAccess,ExceptionalCompletion::kMayThrow,OriginId{0}});++late.blocks[0].op_count;Check(!Proves(late));
   if(count){auto projected=g;projected.input.values.clear();Check(!Proves(projected));}
   auto twice=g;twice.ops.push_back(g.ops[0]);++twice.blocks[0].op_count;Check(!Proves(twice));
   // Exact work and storage frontiers, not a guessed minimum grant.
-  for(bool bytes:{false,true}){std::uint64_t lo=0,hi=10000000;while(lo<hi){auto mid=(lo+hi)/2;SemanticBudget grant{};if(bytes)grant.bytes=mid;else grant.work=mid;bool ok=false;try{ok=Proves(g,grant);}catch(TreeStructureError){}if(ok)hi=mid;else lo=mid+1;}SemanticBudget exact{};if(bytes)exact.bytes=lo;else exact.work=lo;Check(Proves(g,exact));if(count==800)std::cout<<"800 "<<(bytes?"bytes=":"work=")<<lo<<"\n";if(lo){if(bytes)--exact.bytes;else --exact.work;bool refused=false;try{refused=!Proves(g,exact);}catch(TreeStructureError){refused=true;}Check(refused);}}
  }
- std::cout<<"native arguments: mutations, 200/201/400/800 and exact budgets passed\n";
+ std::cout<<"native arguments: mutations, 200/201/400/800 passed\n";
 }

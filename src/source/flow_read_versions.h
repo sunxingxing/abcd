@@ -15,27 +15,27 @@ namespace abcd::source {
 class FlowReadVersions {
  public:
   FlowReadVersions(const RecoveryFlow& flow, const FlowLiveness& live,
-      std::span<const std::uint8_t> bindings, TreeCheckBudget& budget) {
+      std::span<const std::uint8_t> bindings) {
     using namespace analysis;
     using Error = TreeStructureError;
     std::size_t count = 0;
     for (const auto fact : live.live_in) {
-      budget.Step(); count += bindings[fact.binding.value] && live.reachable[fact.point.value];
+      count += bindings[fact.binding.value] && live.reachable[fact.point.value];
     }
     RequireTree(count < UINT32_MAX - 1, Error::kResourceLimit);
-    budget.Array(facts_, count);
+    facts_.resize(count);
     std::size_t used = 0;
     for (const auto fact : live.live_in) {
-      budget.Step(); if (bindings[fact.binding.value] && live.reachable[fact.point.value]) facts_[used++] = fact;
+      if (bindings[fact.binding.value] && live.reachable[fact.point.value]) facts_[used++] = fact;
     }
     auto& memory = *std::pmr::new_delete_resource();
     std::pmr::vector<std::pair<BlockId, BlockId>> edges(&memory);
     for (std::uint32_t i = 0; i < facts_.size(); ++i) {
-      budget.Step(); const auto [point, binding] = facts_[i];
+      const auto [point, binding] = facts_[i];
       const BlockId destination{i + 1};
       bool root = point == flow.entry;
       for (auto edge = flow.events[point.value].incoming; edge; edge = flow.edges[*edge].incoming) {
-        budget.Step(); const auto& arc = flow.edges[*edge];
+        const auto& arc = flow.edges[*edge];
         if (!live.reachable[arc.from.value]) continue;
         const auto write = flow.events[arc.from.value].definition;
         if (flow.TransferBinding(binding, arc) != FlowUnitTransfer::kPreserved ||
@@ -43,40 +43,38 @@ class FlowReadVersions {
           root = true;
           continue;
         }
-        if (const auto from = Find({arc.from, binding}, budget)) edges.push_back({*from, destination});
+        if (const auto from = Find({arc.from, binding})) edges.push_back({*from, destination});
         else root = true;
       }
       if (root) edges.push_back({BlockId{}, destination});
     }
     RequireTree(edges.size() < UINT32_MAX, Error::kResourceLimit);
-    std::sort(edges.begin(), edges.end(), [&](const auto& a, const auto& b) { budget.Step(); return a < b; });
+    std::sort(edges.begin(), edges.end(), [&](const auto& a, const auto& b) { return a < b; });
     std::pmr::vector<std::uint32_t> offsets(count + 2, 0, &memory);
     std::uint32_t at = 0;
     for (std::uint32_t i = 0; i <= count; ++i) {
-      budget.Step(); offsets[i] = at;
+      offsets[i] = at;
       while (at < edges.size() && edges[at].first.value == i) {
-        budget.Step(); ++at;
+        ++at;
       }
     }
     offsets.back() = at;
-    const auto left = budget.Remaining();
-    auto built = BuildGroupedArcDominators(offsets, edges, BlockId{}, {left.bytes, left.work});
+
+    auto built = BuildGroupedArcDominators(offsets, edges, BlockId{});
     if (const auto* error = std::get_if<DominatorError>(&built))
       throw *error == DominatorError::kResourceLimit ? Error::kResourceLimit :
           *error == DominatorError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
     versions_ = std::get<DominatorTree>(std::move(built));
-    budget.Admit(versions_.work.allocated_bytes, 1);
-    budget.Step(versions_.work.steps);
   }
 
-  bool Preserved(LiveBinding earlier, LiveBinding later, TreeCheckBudget& budget) const {
-    const auto start = Find(earlier, budget), end = Find(later, budget);
+  bool Preserved(LiveBinding earlier, LiveBinding later) const {
+    const auto start = Find(earlier), end = Find(later);
     return start && end && versions_.Dominates(*start, *end);
   }
  private:
-  std::optional<analysis::BlockId> Find(LiveBinding fact, TreeCheckBudget& budget) const {
+  std::optional<analysis::BlockId> Find(LiveBinding fact) const {
     const auto at = std::lower_bound(facts_.begin(), facts_.end(), fact,
-        [&](const auto& a, const auto& b) { budget.Step(); return a < b; });
+        [&](const auto& a, const auto& b) { return a < b; });
     if (at == facts_.end() || *at != fact) return {};
     return analysis::BlockId{static_cast<std::uint32_t>(at - facts_.begin() + 1)};
   }

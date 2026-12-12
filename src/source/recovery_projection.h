@@ -26,11 +26,11 @@ struct RecoveryExpressionInput;
 class CanonicalRecoveryOrder {
  public:
   [[nodiscard]] static std::optional<CanonicalRecoveryOrder> Verify(
-      const FunctionTree&, std::span<const ExprId>, TreeCheckBudget&);
+      const FunctionTree&, std::span<const ExprId>);
   [[nodiscard]] std::optional<std::span<const ExprId>> For(
-      const FunctionTree&, const RecoveryExpressionInput&, TreeCheckBudget&) const;
+      const FunctionTree&, const RecoveryExpressionInput&) const;
   [[nodiscard]] std::vector<ExprId> Update(
-      const FunctionTree&, const RecoveryExpressionInput&, TreeCheckBudget&) const;
+      const FunctionTree&, const RecoveryExpressionInput&) const;
   [[nodiscard]] bool MatchesTree(const FunctionTree&) const;
   [[nodiscard]] std::optional<std::span<const ExprId>> Children(ExprId id) const {
     if (id.value >= ranks_.size() || ranks_[id.value] == kAbsent) return {};
@@ -84,33 +84,22 @@ struct RecoveryExpressionInput {
 // Mark current expression subtrees that still own a checked source action or
 // exception-stage boundary. Use only with the flow for this same projection.
 [[nodiscard]] std::vector<std::uint8_t> IndexRetainedRecoverySubtrees(
-    const FunctionTree&, const RecoveryExpressionInput&, const RecoveryFlow&, TreeCheckBudget&);
+    const FunctionTree&, const RecoveryExpressionInput&, const RecoveryFlow&);
 [[nodiscard]] bool WritableRecoveryBinding(const FunctionTree&,SymbolId);
 // Successful result identities depend on the proposal's expression operands
 // and canonical bindings. They carry no initialization or execution proof.
 [[nodiscard]] RecoveryValueIdentities AnalyzeRecoveryValueIdentities(
-    const FunctionTree&, const RecoveryExpressionInput&, TreeCheckBudget&);
+    const FunctionTree&, const RecoveryExpressionInput&);
 // Pure facts, not a plan updater. Original normal-result facts are replaced by
 // the actual proposal producer; effects and initialization remain independent.
 [[nodiscard]] RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree&,
-    const RecoveryExpressionInput&,std::span<const std::uint8_t> initialized,TreeCheckBudget&,
-    std::span<const std::uint8_t> retained = {});
+    const RecoveryExpressionInput&,std::span<const std::uint8_t> initialized,std::span<const std::uint8_t> retained = {});
 struct RecoveryProjection {
   RecoveryExpressions expressions;
   RecoveryFlow flow;
   std::vector<std::uint8_t> initialized_reads;
-  // Conservative maximum of admitted simultaneous storage across bootstrap
-  // phases. Work includes all phases; freed scratch is not retained storage.
-  std::size_t allocated_bytes=0;
-  // Conservative owned storage after solver/order/initialization scratch has
-  // been destroyed. Cache clients first admit the peak above, then retain
-  // only this charge; current and candidate projections have the same owner.
-  std::size_t retained_bytes=0;
-  std::uint64_t work=0;
 };
 struct UnpairedExceptionStages {
-  std::size_t allocated_bytes;
-  std::uint64_t work;
   std::size_t nodes, edges;
 };
 // Common provider: conservative proposal -> shared initialization equations
@@ -121,11 +110,10 @@ struct UnpairedExceptionStages {
 // proposal. Scope/handler/provenance use the same adapter as committed passes;
 // preparation must not publish them as facts of another revision.
 [[nodiscard]] std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
-    const FunctionTree&,LegacyFlowProjection,const RecoveryExpressionInput&,
-    analysis::SemanticBudget = {});
+    const FunctionTree&,LegacyFlowProjection,const RecoveryExpressionInput&);
 // A speculative caller may decline a well-formed projection that changes
 // the exception-stage history. No flow or expression facts escape that trial.
 [[nodiscard]] std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> TryPrepareRecoveryProjection(
-    const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&, analysis::SemanticBudget = {});
+    const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&);
 }  // namespace abcd::source
 #endif

@@ -8,7 +8,6 @@
 #include <stdexcept>
 
 #include "abcd/analysis/semantic_ir.h"
-#include "idf_scratch.h"
 #include "register_flow.h"
 
 namespace abcd::analysis {
@@ -62,18 +61,18 @@ std::size_t RegisterUses::AllocatedBytes() const {
 
 std::variant<RegisterUses, RegisterUseFailure> RegisterUses::Build(
     const abc::MethodBody& body, const NormalFlow& graph,
-    std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget,
+    std::uint64_t frame_size,
     std::span<const SemanticInstruction> semantics) {
-  return BuildImpl(&body, detail::RegisterFlow{graph}, frame_size, quota, budget, semantics, {});
+  return BuildImpl(&body, detail::RegisterFlow{graph}, frame_size, semantics, {});
 }
 std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildSites(
     std::span<const RegisterSite> sites, const NormalFlow& graph,
-    std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget) {
-  return BuildImpl(nullptr, detail::RegisterFlow{graph}, frame_size, quota, budget, {}, sites);
+    std::uint64_t frame_size) {
+  return BuildImpl(nullptr, detail::RegisterFlow{graph}, frame_size, {}, sites);
 }
 std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
     const abc::MethodBody* body, const detail::RegisterFlow& graph,
-    std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget,
+    std::uint64_t frame_size,
     std::span<const SemanticInstruction> semantics,
     std::span<const RegisterSite> sites) {
   using Error = RegisterUseError;
@@ -87,13 +86,8 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
   if (!semantics.empty() && semantics.size() != count)
     return RegisterUseFailure{Error::kInvalidEffects, {}, {}};
   try {
-    const auto consumed = quota.Consumed();
-    const auto charge = [&](std::uint64_t units = 1) {
-      if (!quota.Take(units)) throw detail::IdfWorkLimit{};
-    };
     const auto supplied = body ? semantics.size() : graph.EffectCount(sites);
     for (std::size_t i = 0; i < supplied; ++i) {
-      charge();
       const auto pc = body ? semantics[i].pc : graph.EffectPc(sites, i);
       const auto& effect = body ? semantics[i].effects.normal_registers : graph.Effect(sites, i);
       const auto valid_slot = [&](ScalarSlot slot) {
@@ -105,7 +99,6 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
           (effect.write && !valid_slot(*effect.write)))
         return RegisterUseFailure{Error::kInvalidEffects, pc, {}};
       for (std::size_t read = 0; read < effect.read_count; ++read) {
-        charge();
         if (!valid_slot(effect.reads[read]))
           return RegisterUseFailure{Error::kInvalidEffects, pc, {}};
       }
@@ -120,14 +113,12 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
     }
     std::size_t covered = 0;
     for (std::size_t i = 0; i < graph.Size(); ++i) {
-      charge();
       const auto block = graph.Sites(i);
       if (block.first != covered || block.count == 0 ||
           block.count > count - covered || !graph.Valid(i))
         return RegisterUseFailure{Error::kInvalidGraph, graph.Begin(i), {}};
       covered += block.count;
       for (std::size_t j = 0; j < graph.Count(i); ++j) {
-        charge();
         const auto edge = graph.Edge(i, j);
         if (edge.target.value >= graph.Size())
           return RegisterUseFailure{Error::kInvalidGraph, graph.Begin(i), {}};
@@ -144,8 +135,7 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
     }
     if (graph.Size() == 0 || covered != count)
       return RegisterUseFailure{Error::kInvalidGraph, {}, {}};
-    detail::IdfScratch memory{budget.bytes};
-    charge(graph.Size());
+    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
     std::pmr::vector<std::uint8_t> reached(graph.Size(), 0, &memory);
     std::pmr::vector<BlockId> pending{&memory};
     std::pmr::vector<RegisterEvent> events{&memory};
@@ -153,13 +143,11 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
     pending.push_back({0});
     RegisterUses result;
     for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
-      charge();
       const auto id = pending[cursor];
       const auto block = graph.Sites(id.value);
       for (std::size_t pc = block.first;
            pc < std::size_t(block.first) + block.count;
            ++pc) {
-        charge();
         ++result.work.instructions;
         const auto offset = body ? body->instructions[pc].offset : graph.EffectPc(sites, pc);
         const auto lifted = !body
@@ -173,7 +161,6 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
                                     *error};
         const auto& effect = std::get<RegisterEffect>(lifted);
         const auto append = [&](ScalarSlot slot, AccessKind kind) {
-          charge();
           events.push_back({slot, id, static_cast<std::uint32_t>(pc), kind});
         };
         for (std::size_t i = 0; i < effect.read_count; ++i)
@@ -186,7 +173,6 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
         if (effect.write) append(*effect.write, AccessKind::kWrite);
       }
       for (std::size_t i = 0; i < graph.Count(id.value); ++i) {
-        charge();
         const auto target = graph.Target(id.value, i);
         if (!reached[target.value]) {
           reached[target.value] = 1;
@@ -196,7 +182,6 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
     }
     result.work.accesses = events.size();
     std::sort(events.begin(), events.end(), [&](const auto& a, const auto& b) {
-      charge();
       if (!SameSlot(a.slot, b.slot)) return SlotLess(a.slot, b.slot);
       if (a.block != b.block) return a.block < b.block;
       if (a.instruction != b.instruction) return a.instruction < b.instruction;
@@ -213,7 +198,6 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
         const auto block = events[cursor].block;
         bool defined = false, used = false;
         do {
-          charge();
           if (events[cursor].kind == AccessKind::kWrite)
             defined = true;
           else if (!defined)
@@ -233,16 +217,10 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
     }
     // Admit owned arrays while all scratch is still live, including vector
     // growth overlap. No scratch pointer escapes and failure publishes nothing.
-    std::size_t output_bytes = 0;
     const auto copy = [&]<class T>(const std::pmr::vector<T>& source,
                                    std::unique_ptr<T[]>& target) {
-      charge(source.size());
-      if (source.size() >
-          (budget.bytes - memory.Live() - output_bytes) / sizeof(T))
-        throw std::bad_alloc{};
       if (!source.empty()) {
         target = std::make_unique<T[]>(source.size());
-        output_bytes += source.size() * sizeof(T);
         std::copy(source.begin(), source.end(), target.get());
       }
     };
@@ -252,12 +230,7 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
     result.count_ = bindings.size();
     result.definitions_count_ = definitions.size();
     result.upward_count_ = upward.size();
-    result.work.units = quota.Consumed() - consumed;
-    result.work.peak_bytes =
-        std::max(memory.Peak(), memory.Live() + output_bytes);
     return result;
-  } catch (const detail::IdfWorkLimit&) {
-    return RegisterUseFailure{Error::kWorkLimit, {}, {}};
   } catch (const std::bad_alloc&) {
     return RegisterUseFailure{Error::kResourceLimit, {}, {}};
   } catch (const std::length_error&) {

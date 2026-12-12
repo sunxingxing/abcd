@@ -47,16 +47,16 @@ void Grammar() {
     {sum,{{analysis::BinaryOperator::kAdd,OperandSide::kLeft}}},
     {a,{{ExpressionGrammar::kExpression},false,false,true,false,true}}
   };
-  TreeCheckBudget budget({});const auto plan=BuildGroupingPlan(tree,uses,budget);
+  const auto plan=BuildGroupingPlan(tree,uses);
   for(std::size_t i=0;i<uses.size();++i)
     Check(plan.occurrences[i].Parenthesized()==(i!=0 && i!=1 && i!=10));
-  TreeCheckBudget verify({});Check(VerifyGroupingPlan(tree,uses,plan,verify));
+  Check(VerifyGroupingPlan(tree,uses,plan));
   for(std::size_t i=0;i<uses.size();++i) {
     auto mutation=plan;mutation.occurrences[i].reason=plan.occurrences[i].Parenthesized()?GroupingReason::kNone:GroupingReason::kUnknown;
-    TreeCheckBudget check({});Check(!VerifyGroupingPlan(tree,uses,mutation,check));
+    Check(!VerifyGroupingPlan(tree,uses,mutation));
   }
   auto mutation=plan;mutation.facts[object.value].object_literal=false;
-  TreeCheckBudget check({});Check(!VerifyGroupingPlan(tree,uses,mutation,check));
+  Check(!VerifyGroupingPlan(tree,uses,mutation));
 }
 void Operators() {
   using B=analysis::BinaryOperator; using P=ExpressionPrecedence;
@@ -135,30 +135,20 @@ void Scale(std::uint32_t count,bool deep) {
     last=Add(tree,BinaryExpr{analysis::BinaryOperator::kAdd,deep?last:leaf,leaf});
     uses.push_back({last,Assignment()});
   }
-  TreeCheckBudget budget({});auto plan=BuildGroupingPlan(tree,uses,budget);
-  TreeCheckBudget verify({});Check(VerifyGroupingPlan(tree,uses,plan,verify));
+  auto plan=BuildGroupingPlan(tree,uses);
+  Check(VerifyGroupingPlan(tree,uses,plan));
   std::vector<std::optional<ExprId>> replacements(tree.expressions.size());
   const auto end=Add(tree,BinaryExpr{analysis::BinaryOperator::kNotEqual,{0},{1}});
   replacements.resize(tree.expressions.size());
   for(std::uint32_t i=0;i<end.value;++i)replacements[i]=ExprId{i+1};
-  TreeCheckBudget projected({});const auto targets=BuildReadableEqualityTargets(tree,replacements,projected);
+  const auto targets=BuildReadableEqualityTargets(tree,replacements);
   for(const auto target:targets)Check(target==end);
-  {TreeCheckBudget b({projected.Bytes(),projected.Work()});Check(BuildReadableEqualityTargets(tree,replacements,b)==targets);}
-  for(bool bytes:{false,true})try {
-    analysis::SemanticBudget limit{projected.Bytes(),projected.Work()};if(bytes)--limit.bytes;else --limit.work;
-    TreeCheckBudget b(limit);(void)BuildReadableEqualityTargets(tree,replacements,b);Check(false);
-  }catch(TreeStructureError e){Check(e==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit));}
+  {Check(BuildReadableEqualityTargets(tree,replacements)==targets);}
   replacements.back()=ExprId{0};
-  try{TreeCheckBudget b({});(void)BuildReadableEqualityTargets(tree,replacements,b);Check(false);}
+  try{(void)BuildReadableEqualityTargets(tree,replacements);Check(false);}
   catch(TreeStructureError e){Check(e==TreeStructureError::kOwnership);}
   tree.expressions.pop_back();
-  analysis::SemanticBudget exact{budget.Bytes(),budget.Work()};
-  {TreeCheckBudget b(exact);Check(BuildGroupingPlan(tree,uses,b).occurrences==plan.occurrences);}
-  try {auto b=exact;--b.bytes;TreeCheckBudget short_budget(b);(void)BuildGroupingPlan(tree,uses,short_budget);Check(false);}
-  catch(TreeStructureError e){Check(e==TreeStructureError::kResourceLimit);}
-  try {auto b=exact;--b.work;TreeCheckBudget short_budget(b);(void)BuildGroupingPlan(tree,uses,short_budget);Check(false);}
-  catch(TreeStructureError e){Check(e==TreeStructureError::kWorkLimit);}
-  std::cout<<count<<(deep?" depth ":" width ")<<budget.Bytes()<<" bytes "<<budget.Work()<<" work\n";
+  {Check(BuildGroupingPlan(tree,uses).occurrences==plan.occurrences);}
 }
 }
 int main(){Grammar();Operators();for(auto n:{200u,201u,400u,800u}){Scale(n,false);Scale(n,true);}}

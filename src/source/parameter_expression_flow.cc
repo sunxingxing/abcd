@@ -18,7 +18,6 @@ void Need(const std::optional<T>& v) {
 struct Check {
   const FunctionTree& tree;
   const RecoveryFlow& flow;
-  TreeCheckBudget& q;
   const ParameterExpressionSource& source;
   std::vector<std::optional<std::size_t>> ports, guards;
   std::vector<FlowParameterExpressionEvent> events;
@@ -32,7 +31,6 @@ struct Check {
     unsigned seen = 0;
     for (auto i = flow.events[point.value].outgoing; i;
          i = flow.edges[*i].outgoing) {
-      q.Step();
       Need(*i < flow.edges.size());
       const auto& e = flow.edges[*i];
       unsigned n = 0;
@@ -51,26 +49,24 @@ struct Check {
     Need(count == expected.size());
   }
   void Run() {
-    VerifyParameterExpressionTree(tree, q);
+    VerifyParameterExpressionTree(tree);
     Need(flow.original &&
          flow.original->parameter_expressions == tree.parameter_expressions);
     const auto& c = source.Certificate();
     const auto& g = source.Input();
-    q.Array(ports, c.formals);
-    q.Array(guards, g.ops.size());
-    q.Array(visited, flow.events.size());
-    q.Array(ranks, flow.events.size());
+    ports.resize(c.formals);
+    guards.resize(g.ops.size());
+    visited.resize(flow.events.size());
+    ranks.resize(flow.events.size());
     std::size_t rank = 0;
     for (std::size_t i = 0; i < flow.parameter_defaults.size(); ++i) {
-      q.Step();
       const auto& p = flow.parameter_defaults[i];
       Need(p.parameter.value < ports.size() && !ports[p.parameter.value]);
       ports[p.parameter.value] = i;
     }
     Need(flow.parameter_defaults.size() == c.defaults.size());
-    const auto boundaries = IndexParameterFlow(tree, flow, q);
+    const auto boundaries = IndexParameterFlow(tree, flow);
     for (std::size_t i = 0; i < flow.parameter_guards.size(); ++i) {
-      q.Step();
       const auto& guard = flow.parameter_guards[i];
       Need(guard.operation.value < guards.size() &&
            !guards[guard.operation.value]);
@@ -78,14 +74,12 @@ struct Check {
     }
     std::size_t count = 0;
     for (const auto& e : c.events) {
-      q.Step();
       const auto& op = g.ops[e.operation.value];
       if (!std::holds_alternative<ValueJump>(op.operation)) ++count;
     }
-    q.Array(events, count);
+    events.resize(count);
     std::size_t event = 0;
     for (const auto& d : c.defaults) {
-      q.Step();
       Need(ports[d.parameter]);
       const auto& p = flow.parameter_defaults[*ports[d.parameter]];
       Need(p.initializer == *source.Roots()[d.parameter] &&
@@ -115,7 +109,7 @@ struct Check {
         Edges(*boundaries[d.parameter - 1].commit,
               {{p.argument, FlowCompletion::kNormal}});
       } else
-        VerifyParameterEntry(flow, p.argument, q);
+        VerifyParameterEntry(flow, p.argument);
       if (d.parameter + 1 < c.formals) {
         const auto next = boundaries[d.parameter + 1].start;
         Need(next);
@@ -127,7 +121,6 @@ struct Check {
       // Walk all chains once in total; no per-event dominance/CFG rescan.
       auto point = flow.expressions[p.initializer.value];
       while (point != p.missing) {
-        q.Step();
         Need(point.value < flow.events.size() && !visited[point.value]);
         visited[point.value] = 1;
         ranks[point.value] = ++rank;
@@ -135,7 +128,6 @@ struct Check {
         Need(e.entry_evaluation && !e.owner && !e.definition);
         std::optional<FlowPoint> next;
         for (auto at = e.outgoing; at; at = flow.edges[*at].outgoing) {
-          q.Step();
           const auto& edge = flow.edges[*at];
           if (edge.completion == FlowCompletion::kNormal) {
             Need(!next);
@@ -150,16 +142,14 @@ struct Check {
       ranks[p.missing.value] = ++rank;
     }
     std::vector<std::optional<FlowPoint>> read_guards;
-    q.Array(read_guards, tree.expressions.size());
+    read_guards.resize(tree.expressions.size());
     for (const auto& g : flow.parameter_guards) {
-      q.Step();
       Need(g.expression.value < read_guards.size() &&
            !read_guards[g.expression.value]);
       read_guards[g.expression.value] = g.before;
     }
     std::size_t previous_commit = 0;
     for (const auto& e : c.events) {
-      q.Step();
       const auto& op = g.ops[e.operation.value];
       const auto& p = flow.parameter_defaults[*ports[e.parameter]];
       if (std::holds_alternative<ValueJump>(op.operation)) continue;
@@ -203,7 +193,6 @@ struct Check {
           bool caller = false;
           for (auto at = flow.events[port.before.value].outgoing; at;
                at = flow.edges[*at].outgoing) {
-            q.Step();
             const auto& edge = flow.edges[*at];
             if (edge.completion == FlowCompletion::kThrow) {
               Need(edge.to == flow.terminal);
@@ -231,7 +220,6 @@ struct Check {
         const auto& d =
             *std::lower_bound(c.defaults.begin(), c.defaults.end(), e.parameter,
                               [&](const auto& a, auto p) {
-                                q.Step();
                                 return a.parameter < p;
                               });
         if (d.IsCellCommit(e.operation)) {
@@ -246,18 +234,16 @@ struct Check {
   }
 };
 }  // namespace
-void BuildParameterExpressionPorts(const FunctionTree& tree, RecoveryFlow& flow,
-                                   TreeCheckBudget& q) {
+void BuildParameterExpressionPorts(const FunctionTree& tree, RecoveryFlow& flow) {
   if (!tree.parameter_expressions) return;
-  Check check{tree, flow, q, *tree.parameter_expressions};
+  Check check{tree, flow, *tree.parameter_expressions};
   check.Run();
   flow.parameter_expression_events = std::move(check.events);
 }
 void VerifyParameterExpressionFlow(const FunctionTree& tree,
-                                   const RecoveryFlow& flow,
-                                   TreeCheckBudget& q) {
+                                   const RecoveryFlow& flow) {
   Need(tree.parameter_expressions != nullptr);
-  Check check{tree, flow, q, *tree.parameter_expressions};
+  Check check{tree, flow, *tree.parameter_expressions};
   check.Run();
   Need(check.events == flow.parameter_expression_events);
 }

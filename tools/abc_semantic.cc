@@ -82,7 +82,6 @@ enum class InspectError : std::uint8_t {
   kOutput,
 };
 enum class InspectDetail : std::uint8_t { kSummary, kInstructions };
-// Set once the process limit is established; argument errors precede it.
 const abcd::tools::ProcessLimit* g_process_limit = nullptr;
 void ReportFailure(nlohmann::json failure) {
   if (g_process_limit) abcd::tools::ReportProcessMemory(failure, *g_process_limit);
@@ -105,6 +104,10 @@ int FailStage(InspectError kind, unsigned stage_error,
 // partial publication. Streaming views (--instructions) are not captured.
 template <class Run>
 int RunWithProcessReport(const abcd::tools::ProcessLimit& limit, Run&& run) {
+#if defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
+  const auto code = run();
+  return std::cout ? code : EXIT_FAILURE;
+#else
   std::ostringstream captured;
   auto* const previous = std::cout.rdbuf(captured.rdbuf());
   int code = EXIT_FAILURE;
@@ -137,15 +140,18 @@ int RunWithProcessReport(const abcd::tools::ProcessLimit& limit, Run&& run) {
   abcd::CheckProcessMemory();
   std::cout << text;
   return std::cout ? code : EXIT_FAILURE;
+#endif
 }
 // Streaming views keep their per-line output; the process report follows as
 // one final JSON line after a successful stream.
 int StreamWithProcessReport(const abcd::tools::ProcessLimit& limit, int code) {
   if (code != EXIT_SUCCESS || !std::cout) return code == EXIT_SUCCESS ? EXIT_FAILURE : code;
+#if !defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
   nlohmann::json report = nlohmann::json::object();
   abcd::tools::ReportProcessMemory(report, limit);
   abcd::CheckProcessMemory();
   std::cout << report << '\n';
+#endif
   return std::cout ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 int Inspect(const std::filesystem::path& path, std::uint32_t entity,
@@ -166,7 +172,7 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
     return Fail(InspectError::kHeader);
   auto identity = source::MakeRouteInputIdentity(*hash, *header);
   identity.contract = contract;
-  const auto indexed = abc::BuildMetadataIndex(file, *header, {});
+  const auto indexed = abc::BuildMetadataIndex(file, *header);
   const auto* index = std::get_if<abc::MetadataIndex>(&indexed);
   if (!index) return Fail(InspectError::kIndex);
   const auto method = std::find_if(
@@ -176,7 +182,7 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
       });
   if (method == index->methods.end() || !method->code)
     return Fail(InspectError::kMethod);
-  if (scope == ValueSourceScope::kRecordPrintBudget || scope == ValueSourceScope::kConditionalValues || scope == ValueSourceScope::kConditionalFamily ||
+  if (scope == ValueSourceScope::kConditionalValues || scope == ValueSourceScope::kConditionalFamily ||
       scope == ValueSourceScope::kFamilyDraft || scope == ValueSourceScope::kRecordDraft)
     return InspectValueSource(file, *header, *index, *method,
         identity, std::cout, scope);
@@ -199,11 +205,10 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
   }
   if (detail == InspectDetail::kInstructions) {
     const auto dispatched = analysis::BuildExceptionDispatch(
-        *body, header->profile, {});
+        *body, header->profile);
     const auto* dispatch = std::get_if<analysis::ExceptionDispatch>(&dispatched);
     const auto awaited = analysis::FindAwaitRegions(
-        *body, header->profile, code.registers + code.arguments,
-        abcd::kProcessMemoryBytes);
+        *body, header->profile, code.registers + code.arguments);
     const auto* regions = std::get_if<std::vector<analysis::AwaitRegion>>(&awaited);
     std::size_t next_region = 0;
     for (const auto& site : body->instructions) {
@@ -399,7 +404,7 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
 }
 }  // namespace
 
-int main(int argc, char** argv) try {
+int main(int argc, char** argv) {
   if (const auto removed = abcd::tools::FindRemovedSourceOption(argc, argv)) {
     auto failure = abcd::tools::RemovedSourceOptionFailure(*removed);
     failure["error"] = static_cast<unsigned>(InspectError::kArguments);
@@ -408,7 +413,7 @@ int main(int argc, char** argv) try {
   }
   if (argc < 3 || argc > 7) {
     std::cerr << "usage: abc_semantic INPUT.abc METHOD_ENTITY [--instructions]\n"
-                 "       abc_semantic INPUT.abc METHOD_ENTITY --function-source|--record-source|--record-print-budget\n"
+                 "       abc_semantic INPUT.abc METHOD_ENTITY --function-source|--record-source\n"
                  "                    [--language-source] (the default contract)\n"
                                   "       abc_semantic INPUT.abc METHOD_ENTITY --conditional-values\n"
                  "       abc_semantic INPUT.abc METHOD_ENTITY --conditional-family\n"
@@ -439,7 +444,7 @@ int main(int argc, char** argv) try {
   std::optional<source::SourceForm> form;
   unsigned forms = 0, instructions = 0, value_routes = 0;
   unsigned language_source = 0;
-  unsigned conditional_values = 0, conditional_families = 0, family_drafts = 0, record_drafts = 0, print_budget = 0;
+  unsigned conditional_values = 0, conditional_families = 0, family_drafts = 0, record_drafts = 0;
   for (int i = 3; i < argc; ++i) {
     const std::string_view option{argv[i]};
     if (option == "--language-source") ++language_source;
@@ -450,7 +455,6 @@ int main(int argc, char** argv) try {
     else if (option == "--value-source") ++value_routes;
     else if (option == "--instructions") ++instructions;
     else if (option == "--function-source") { ++forms; form = source::SourceForm::kFunction; }
-    else if (option == "--record-print-budget") { ++forms; ++print_budget; form=source::SourceForm::kRecord; }
     else if (option == "--record-source") { ++forms; form = source::SourceForm::kRecord; }
     else return Fail(InspectError::kArguments);
   }
@@ -461,8 +465,6 @@ int main(int argc, char** argv) try {
       forms + instructions + views > 1 || (contract_options && !forms && !value_routes) ||
       (value_routes && (instructions || views)))
     return Fail(InspectError::kArguments);
-  // Same process boundary as every CLI (tools/process_limit.h); established
-  // after argument validation and before any file access.
   const auto limit = abcd::tools::EstablishProcessLimit();
   if (!abcd::tools::ProcessLimitAcceptable(limit)) {
     abcd::tools::ReportLimitFailure(std::cerr, limit);
@@ -482,12 +484,7 @@ int main(int argc, char** argv) try {
   // A bare --value-source keeps its historical meaning of the function form.
   if (value_routes && !form) form = source::SourceForm::kFunction;
   return RunWithProcessReport(limit, [&] {
-  return Inspect(argv[1], entity, form, InspectDetail::kSummary, print_budget?ValueSourceScope::kRecordPrintBudget:ValueSourceScope::kMember,
+  return Inspect(argv[1], entity, form, InspectDetail::kSummary, ValueSourceScope::kMember,
       source::kSourceContract);
   });
-} catch (const abcd::ProcessMemoryFailure& failure) {
-  std::cerr << nlohmann::json{{"error", "process_memory"},
-                              {"process_memory_bytes", failure.peak.value_or(0)},
-                              {"limit_bytes", abcd::kProcessMemoryBytes}} << '\n';
-  return EXIT_FAILURE;
 }

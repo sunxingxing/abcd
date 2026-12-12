@@ -19,8 +19,7 @@ class TreeEdgeFlow {
  public:
   TreeEdgeFlow(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
       const FunctionTree& tree, TreeFlow& flow, std::span<std::uint8_t> declared,
-      std::span<std::uint8_t> assigned, TreeCheckBudget& budget,
-      const CompletionTreeView& sequences, const ForOfEmissionView* iteration = nullptr,
+      std::span<std::uint8_t> assigned, const CompletionTreeView& sequences, const ForOfEmissionView* iteration = nullptr,
       const ForInEmissionView* enumeration = nullptr);
   void Consume(analysis::IncomingKey incoming, const BlockStmt& block, std::uint32_t& child,
       bool on_exhaustion = false);
@@ -58,13 +57,11 @@ class TreeEdgeFlow {
   TreeFlow& flow_;
   std::span<std::uint8_t> declared_;
   std::span<std::uint8_t> assigned_;
-  TreeCheckBudget& budget_;
   const ForOfEmissionView* iteration_;
   const ForInEmissionView* enumeration_;
   // Placement indexes die with this verifier. The published flow keeps only
   // the checked correspondence.
   template<class T> void ScratchArray(std::pmr::vector<T>& values, std::size_t count) {
-    budget_.Step(count);
     values.resize(count);
   }
   std::pmr::vector<std::optional<std::size_t>> bundles_;

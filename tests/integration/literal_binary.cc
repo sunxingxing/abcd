@@ -65,7 +65,7 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool print = fals
     auto forged = evaluation;
     forged.literals->objects.front().form = LiteralForm::kExpression;
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
-    return evaluation.work;
+    return evaluation.operations.size();
   }
   if (count == 2) {
     Run(profile, 1, false, kind, true);
@@ -113,9 +113,9 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t count, bool print = fals
   test::Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, tree, resolved)));
   test::Check(std::holds_alternative<InstructionSources>(BuildInstructionSources(input, graph, tree)));
   const GlobalScope globals{}; std::ostringstream output;
-  test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, {}, {}, &globals)));
+  test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, &globals)));
   if (print) std::cout << output.str();
-  return evaluation.work;
+  return evaluation.operations.size();
 }
 enum class OrderedLayout { kContiguous, kSplit, kDiamond, kReverse };
 enum class OrderedHazard { kBypass, kRepeat, kPureLoop, kObserve, kBarrier };
@@ -237,9 +237,9 @@ std::uint64_t Ordered(abc::ProfileId profile, std::uint32_t count, OrderedLayout
   test::Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph,control,evaluation,tree,resolved)));
   test::Check(std::holds_alternative<InstructionSources>(BuildInstructionSources(input,graph,tree)));
   std::ostringstream output; const GlobalScope globals{};
-  test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output,{}, {}, &globals)));
+  test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output, &globals)));
   if (print) std::cout << output.str() << ",\n";
-  return evaluation.work;
+  return evaluation.operations.size();
 }
 }
 int main(int argc, char** argv) {

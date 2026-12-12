@@ -14,7 +14,7 @@ struct BindingPreferences {
   std::uint64_t work=0;
 };
 [[nodiscard]] std::variant<BindingPreferences,TreeStructureError>
-FindBindingPreferences(const RecoveryFlow&,analysis::SemanticBudget = {});
+FindBindingPreferences(const RecoveryFlow&);
 struct BindingAffinity { SymbolId first, second; bool interference = false; };
 struct BindingConflict { SymbolId first, second; auto operator<=>(const BindingConflict&) const = default; };
 struct BindingInterference {
@@ -32,7 +32,6 @@ struct BindingInterference {
 // lifetime must still be proved before changing a binding. Finally dispatch is
 // a conservative union of pending continuations, never an omitted cleanup.
 [[nodiscard]] std::variant<BindingInterference, TreeStructureError>
-FindBindingInterference(const RecoveryFlow&, const FlowLiveness&,
-    analysis::SemanticBudget = {},std::span<const BindingPreference> = {});
+FindBindingInterference(const RecoveryFlow&, const FlowLiveness&,std::span<const BindingPreference> = {});
 }
 #endif

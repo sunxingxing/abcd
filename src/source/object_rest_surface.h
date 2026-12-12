@@ -36,10 +36,10 @@ struct ObjectRestSurface {
   [[nodiscard]] StmtId Anchor() const { return at_first_read ? fields.front().statement : statement; }
 };
 void RetainObjectRests(const analysis::ValueProgram&, const EvaluationPlan&,
-    const FunctionTree&, OriginalFlow&, TreeCheckBudget&);
+    const FunctionTree&, OriginalFlow&);
 // Recheck actual syntax against retained original result/operand commits. Every
 // recovery projection must preserve these occurrences until a pattern-aware
 // recovery owner replaces them; no arbitrary copy carrier is printable.
-void VerifyObjectRestSurface(const FunctionTree&,const OriginalFlow&,TreeCheckBudget&);
+void VerifyObjectRestSurface(const FunctionTree&,const OriginalFlow&);
 }
 #endif

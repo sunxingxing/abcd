@@ -12,10 +12,10 @@ inline analysis::SemanticProofResult NumericProof(
     const abc::MethodBody& body, abc::ProfileId profile,
     const abc::FrameLayout& frame,
     analysis::ArithmeticSemantics arithmetic = analysis::ArithmeticSemantics::kPinnedRuntime) {
-  const auto lifted = analysis::BuildSemanticMethod(body, profile, frame.registers, {}, {}, &frame);
+  const auto lifted = analysis::BuildSemanticMethod(body, profile, frame.registers, {}, &frame);
   Check(std::holds_alternative<analysis::SemanticMethod>(lifted));
   return analysis::VerifySemanticSource(body, std::get<analysis::SemanticMethod>(lifted),
-      frame.registers, frame.locals, {}, analysis::CapturedValues::kReject, {},
+      frame.registers, frame.locals, analysis::CapturedValues::kReject, {},
       analysis::ClosureWrites::kUnknown, {}, analysis::CallResultValues::kLanguage,
       analysis::FrameReceiver::kUnknown, nullptr, arithmetic);
 }

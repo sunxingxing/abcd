@@ -58,11 +58,10 @@ struct CaptureFailure {
 // emission. Keep the site even when two creations have the same target.
 [[nodiscard]] std::variant<CapturePlan, CaptureFailure> BuildCapturePlan(
     const ScopeFacts& scopes, analysis::InstructionId site,
-    const CaptureSite& creation, std::span<const CaptureUse> uses,
-    analysis::SemanticBudget budget = {});
+    const CaptureSite& creation, std::span<const CaptureUse> uses);
 [[nodiscard]] std::variant<std::uint64_t, CaptureFailure> VerifyCapturePlan(
     const ScopeFacts& scopes, analysis::InstructionId site,
     const CaptureSite& creation, std::span<const CaptureUse> uses,
-    const CapturePlan& plan, analysis::SemanticBudget budget = {});
+    const CapturePlan& plan);
 }  // namespace abcd::source
 #endif

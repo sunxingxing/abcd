@@ -20,13 +20,13 @@ std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& gr
     std::span<const analysis::ValueId> identities, analysis::ValueId value);
 [[nodiscard]] std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(
     const analysis::ValueProgram&, std::span<const analysis::ValueId>,
-    const analysis::DominatorTree&, TreeCheckBudget&, bool& has_phi_binding_roots,
+    const analysis::DominatorTree&, bool& has_phi_binding_roots,
     std::span<const ForOfUseDisposition> for_of = {}, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
     std::span<const std::uint8_t> joined = {});
 // Internal, after fresh availability/use checking and liveness projection.
 // Changes only the local plan under construction; discard it on failure.
 [[nodiscard]] std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
-    const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget,
+    const analysis::ValueProgram& graph, EvaluationPlan& plan,
     const CellEvaluation* literal_cells = nullptr,
     std::span<const std::optional<analysis::ValueId>> snapshot_aliases = {},
     const analysis::DominatorTree* dominators = nullptr);
@@ -40,7 +40,7 @@ struct CatchSnapshotAliases {
 // Only staged exceptional copies can reuse a dominating materialization of
 // the same phi/catch value. The caller may supply already checked dominance.
 [[nodiscard]] std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
-    const analysis::ValueProgram&, const EvaluationPlan&, analysis::SemanticBudget,
+    const analysis::ValueProgram&, const EvaluationPlan&,
     const analysis::DominatorTree* dominators = nullptr);
 struct SelectionSnapshotAliases {
   std::vector<std::optional<analysis::ValueId>> values;
@@ -49,7 +49,7 @@ struct SelectionSnapshotAliases {
 // Propose sharing private phi copies for a still-unplaced selection. Exception
 // snapshots keep their own proof and original Before occurrences.
 [[nodiscard]] std::variant<SelectionSnapshotAliases, EvaluationFailure> ProposeSelectionSnapshotAliases(
-    const analysis::ValueProgram&, const EvaluationPlan&, const analysis::DominatorTree&, analysis::SemanticBudget);
+    const analysis::ValueProgram&, const EvaluationPlan&, const analysis::DominatorTree&);
 enum class SnapshotRead : std::uint8_t { kBeforeCopy, kCurrent };
 // Match a pure exceptional snapshot with its input at a proposed earlier
 // save or at a point dominated by the copy. Keep the original SSA identity.
@@ -61,7 +61,7 @@ enum class SnapshotRead : std::uint8_t { kBeforeCopy, kCurrent };
 // phi/copy SCC identities. A caller can lend the proof from cell verification.
 // A downstream checker can take ownership of the independently built map.
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
-    const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     const analysis::DominatorTree* dominators = nullptr,
     const VerifiedPhiCopies* verified = nullptr,
     const VerifiedCellEvaluation* verified_cells = nullptr,

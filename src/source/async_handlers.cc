@@ -54,7 +54,7 @@ bool HasAsyncCompletionCatch(const abc::MethodBody& body,
 std::optional<FunctionEmitError> RebaseAsyncHandlers(
     std::span<const abc::BodyInstruction> instructions, std::span<const abc::TryRegion> tries,
     std::span<const abc::CatchHandler> handlers, std::span<const abc::CodeOffset> origins,
-    abc::MethodBody& source, std::size_t bytes, AsyncCompletionEvidence* evidence,
+    abc::MethodBody& source, AsyncCompletionEvidence* evidence,
     std::span<const abc::CodeOffset> removed_copies) {
   const auto failure = [&](AsyncCompletionCheck check, std::optional<abc::CodeOffset> pc = {},
       std::optional<abc::CodeOffset> working_pc = {}) {
@@ -97,17 +97,8 @@ std::optional<FunctionEmitError> RebaseAsyncHandlers(
   };
   const auto try_count = tries.size() - kCompletionRegionCount;
   const auto handler_count = handlers.size() - kCompletionHandlerCount;
-  if (try_count > bytes / sizeof(abc::TryRegion))
-    return FunctionEmitError::kResourceLimit;
   source.tries.reserve(try_count);
-  if (source.tries.capacity() > bytes / sizeof(abc::TryRegion))
-    return FunctionEmitError::kResourceLimit;
-  bytes -= source.tries.capacity() * sizeof(abc::TryRegion);
-  if (handler_count > bytes / sizeof(abc::CatchHandler))
-    return FunctionEmitError::kResourceLimit;
   source.handlers.reserve(handler_count);
-  if (source.handlers.capacity() > bytes / sizeof(abc::CatchHandler))
-    return FunctionEmitError::kResourceLimit;
   for (std::size_t i = 0; i < try_count; ++i) {
     auto region = tries[i];
     const auto begin = boundary(region.offset.value);

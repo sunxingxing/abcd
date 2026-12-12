@@ -43,6 +43,6 @@ struct IteratorKeyInput {
 // each aliased string entity once. O(U log U + string bytes), charged scratch.
 // No TreeConstants, source symbols, module binding or name allocation.
 [[nodiscard]] IteratorKeysResult ResolveIteratorKeys(const IteratorKeyInput&,
-    abc::EntityOffset method, const analysis::ValueProgram&, analysis::SemanticBudget = {});
+    abc::EntityOffset method, const analysis::ValueProgram&);
 }  // namespace abcd::source
 #endif

@@ -228,7 +228,7 @@ class ImportWriter {
     }
   }
   std::u16string Read(abc::EntityOffset offset) const {
-    auto parsed = abc::ReadStringEntity(file_, header_, offset, {});
+    auto parsed = abc::ReadStringEntity(file_, header_, offset);
     if (const auto* failure = std::get_if<abc::MetadataError>(&parsed))
       throw ModuleImportFailure{
           *failure == abc::MetadataError::kResourceLimit

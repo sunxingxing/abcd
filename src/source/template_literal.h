@@ -7,10 +7,8 @@
 namespace abcd::source {
 // TRV is kept verbatim. Escaping a raw delimiter changes String.raw, so a
 // sequence without an equivalent TemplateCharacters token must be refused.
-[[nodiscard]] std::optional<std::u16string> CookTemplateRaw(std::u16string_view,
-                                                            TreeCheckBudget&);
+[[nodiscard]] std::optional<std::u16string> CookTemplateRaw(std::u16string_view);
 void VerifyTemplateLiteral(const TemplateObjectExpr&,
-                           std::span<const std::u16string>, SourceContract,
-                           TreeCheckBudget&);
+                           std::span<const std::u16string>, SourceContract);
 }  // namespace abcd::source
 #endif

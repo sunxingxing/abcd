@@ -32,25 +32,18 @@ struct ExceptionTopology {
 };
 // The projection owns these live buffers. Shared iterator receipts are
 // borrowed from the caller's grant and are excluded.
-std::size_t ControlMappingBytes(const ExceptionControl&);
-std::size_t ControlTopologyBytes(const ExceptionTopology&, ControlQuota&);
 std::vector<std::optional<analysis::CatchScope>> ProjectExceptionScopes(
     const analysis::ValueProgram&, const ExceptionPlan&,
-    std::span<const std::uint8_t> retained, ControlQuota&);
+    std::span<const std::uint8_t> retained);
 // Preserve source statement boundaries shared by both phase projections.
 void ProjectPhasePrefix(const analysis::ValueProgram&, analysis::WorkBlockId, ControlVertex&);
 ExceptionTopology ProjectExceptionControl(const analysis::ValueProgram& graph,
-    const ExceptionPlan& regions, ControlQuota& quota, TryExitMode,
+    const ExceptionPlan& regions, TryExitMode,
     std::optional<ControlLoopScopeDemand> loop_scope = {});
-// The result's retained storage is charged to quota. An optional peak covers
-// all earlier exclusive scratch grants from this projection.
 ExceptionTopology ProjectProtocolControl(const analysis::ValueProgram&, const ExceptionPlan&,
-    const analysis::PhasedValueInput&, const VerifiedProtocolRegionOwnership&, ControlQuota&,
-    std::shared_ptr<const IteratorContinuationProof> = {}, std::size_t* peak_bytes = nullptr);
-// Extend a sealed base projection in place and charge its live storage during
-// wrapping. The input owner is moved in before any edge target is changed.
+    const analysis::PhasedValueInput&, const VerifiedProtocolRegionOwnership&, std::shared_ptr<const IteratorContinuationProof> = {});
 ExceptionTopology ComposeOrdinaryEnclosures(ExceptionTopology, const ExceptionPlan&,
-    const analysis::ValueProgram&, std::span<const CloseIterationBoundary>, ControlQuota&, std::size_t* peak_bytes,
+    const analysis::ValueProgram&, std::span<const CloseIterationBoundary>,
     const CompletionPorts*, const ProtocolForwarding&,
     std::vector<std::optional<ControlId>> protected_entries = {});
 // Borrowed lexical wrapper layout, not an ExceptionPlan or dispatch proof.
@@ -62,6 +55,6 @@ struct TryLoopLayout {
   const ProtocolForwarding* forwarding = nullptr;
 };
 void ComposeExceptionLoops(ExceptionTopology& topology, TryLoopLayout regions,
-    const analysis::ValueProgram& graph, ControlQuota& quota, TryExitMode, std::size_t* peak_bytes = nullptr);
+    const analysis::ValueProgram& graph, TryExitMode);
 }  // namespace abcd::source
 #endif

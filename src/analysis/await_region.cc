@@ -5,6 +5,7 @@
 #include "abcd/abc/profile_capabilities.h"
 
 #include <algorithm>
+#include <limits>
 #include <new>
 #include <optional>
 #include <span>
@@ -78,11 +79,11 @@ class ResumeAccumulator {
  public:
   ResumeAccumulator(const abc::MethodBody& body, std::uint64_t frame)
       : body_(body), frame_(frame) {}
-  bool Unobserved(const abc::BodyInstruction& entry, std::size_t available) {
+  bool Unobserved(const abc::BodyInstruction& entry) {
     const auto access = AccumulatorAccess(entry, frame_);
     if (access != AccumulatorUse::kTransparent)
       return access == AccumulatorUse::kOverwrite;
-    if (!indexed_) Index(available);
+    if (!indexed_) Index();
     const auto& blocks = flow_.blocks;
     const auto block = std::lower_bound(blocks.begin(), blocks.end(), entry.offset,
         [](const auto& item, auto pc) { return item.begin < pc; });
@@ -90,27 +91,17 @@ class ResumeAccumulator {
         uses_[block - blocks.begin()] != AccumulatorUse::kRead;
   }
   const NormalFlow* Graph() const { return flow_.blocks.empty() ? nullptr : &flow_; }
-  std::size_t RetainedBytes() const {
-    return flow_.blocks.capacity() * sizeof(FlowBlock) +
-        uses_.capacity() * sizeof(AccumulatorUse);
-  }
 
  private:
-  void Index(std::size_t bytes) {
+  void Index() {
     indexed_ = true;
-    auto built = BuildNormalFlow(body_, {bytes});
+    auto built = BuildNormalFlow(body_);
     if (const auto* failure = std::get_if<FlowFailure>(&built)) {
       if (failure->kind == FlowError::kResourceLimit) throw std::bad_alloc{};
       return;
     }
     flow_ = std::get<NormalFlow>(std::move(built));
     const auto count = flow_.blocks.size();
-    const auto retained = flow_.blocks.capacity() * sizeof(FlowBlock);
-    constexpr auto kBlockBytes = sizeof(AccumulatorUse) + 2 * sizeof(std::size_t) +
-        (kMaxNormalSuccessors + 1) * sizeof(BlockId);
-    if (retained > bytes || bytes - retained < sizeof(std::size_t) ||
-        count > (bytes - retained - sizeof(std::size_t)) / kBlockBytes)
-      throw std::bad_alloc{};
     uses_.resize(count);
     std::vector<std::size_t> starts(count + 1);
     std::vector<BlockId> pending;
@@ -130,10 +121,6 @@ class ResumeAccumulator {
     for (std::size_t i = 1; i < starts.size(); ++i) starts[i] += starts[i - 1];
     auto cursor = starts;
     std::vector<BlockId> predecessors(starts.back());
-    if (uses_.capacity() > count || pending.capacity() > count ||
-        starts.capacity() > count + 1 || cursor.capacity() > count + 1 ||
-        predecessors.capacity() > starts.back())
-      throw std::bad_alloc{};
     for (std::uint32_t i = 0; i < count; ++i) {
       if (uses_[i] != AccumulatorUse::kTransparent) continue;
       const auto& block = flow_.blocks[i];
@@ -255,24 +242,25 @@ std::optional<Matched> Match(std::span<const abc::BodyInstruction> sites,
 struct ConstantObligation { std::size_t instruction; abc::RegisterId slot; };
 bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile,
                              std::uint64_t frame_size,
-                             std::span<const ConstantObligation> obligations,
-                             std::size_t bytes, const NormalFlow* graph) {
+                             std::span<const ConstantObligation> obligations, const NormalFlow* graph) {
   std::vector<abc::RegisterId> candidates;
-  for (const auto& obligation : obligations)
-    if (std::find(candidates.begin(), candidates.end(), obligation.slot) == candidates.end())
-      candidates.push_back(obligation.slot);
-  if (candidates.size() > 63) return false;
+  constexpr auto kSlotBits = std::numeric_limits<std::uint64_t>::digits - 1;
+  for (const auto& obligation : obligations) {
+    if (std::ranges::find(candidates, obligation.slot) != candidates.end()) continue;
+    if (candidates.size() == kSlotBits) return false;
+    candidates.push_back(obligation.slot);
+  }
   const auto bit = [&](abc::RegisterId slot) -> std::uint64_t {
     const auto at = std::find(candidates.begin(), candidates.end(), slot);
     return at == candidates.end() ? 0 : std::uint64_t{1} << (at - candidates.begin());
   };
-  constexpr std::uint64_t kAccumulator = std::uint64_t{1} << 63;
+  constexpr std::uint64_t kAccumulator = std::uint64_t{1} << kSlotBits;
   std::optional<FlowResult> built;
   if (!graph) {
-    built.emplace(BuildNormalFlow(body, {bytes}));
+    built.emplace(BuildNormalFlow(body));
     graph = std::get_if<NormalFlow>(&*built);
   }
-  if (!graph || graph->blocks.size() > bytes / (2 * sizeof(std::uint64_t))) return false;
+  if (!graph) return false;
   const auto transfer = [&](std::uint64_t state, const abc::BodyInstruction& site) {
     const auto lifted = LiftScalarInstruction(site.decoded, frame_size);
     if (const auto* assignment = std::get_if<ScalarAssignment>(&lifted)) {
@@ -319,18 +307,13 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile
   // A catch entry sees the registers of the instruction that raised; only
   // the accumulator receives the exception. Seed each handler with its actual
   // dispatch sources (the pinned first matching try), never an unknown state.
-  const auto dispatched = BuildExceptionDispatch(body, profile, {bytes});
+  const auto dispatched = BuildExceptionDispatch(body, profile);
   const auto* dispatch = std::get_if<ExceptionDispatch>(&dispatched);
   if (!dispatch) return false;
-  std::vector<std::pair<std::uint32_t, std::uint32_t>> starts;  // block begin pc, block
-  starts.reserve(blocks.size());
-  for (std::size_t b = 0; b < blocks.size(); ++b)
-    starts.emplace_back(blocks[b].begin.value, static_cast<std::uint32_t>(b));
-  std::sort(starts.begin(), starts.end());
   const auto handler_block = [&](abc::CodeOffset pc) -> std::optional<std::uint32_t> {
-    const auto at = std::lower_bound(starts.begin(), starts.end(), std::pair{pc.value, 0U});
-    if (at == starts.end() || at->first != pc.value) return std::nullopt;
-    return at->second;
+    const auto at = std::ranges::lower_bound(blocks, pc, {}, &FlowBlock::begin);
+    if (at == blocks.end() || at->begin != pc) return std::nullopt;
+    return static_cast<std::uint32_t>(at - blocks.begin());
   };
   std::uint64_t visits = 0;
   while (!work.empty()) {
@@ -350,18 +333,24 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile
     for (std::uint8_t e = 0; e < block.successor_count; ++e)
       seed(block.successors[e].target.value, state);
   }
-  for (const auto& obligation : obligations) {
-    const auto at = std::find_if(blocks.begin(), blocks.end(), [&](const FlowBlock& block) {
-      return obligation.instruction >= block.first_instruction &&
-             obligation.instruction < block.first_instruction + block.instruction_count;
-    });
-    if (at == blocks.end() || entry[at - blocks.begin()] == kTop) return false;
-    auto state = entry[at - blocks.begin()];
-    for (auto i = at->first_instruction; i < obligation.instruction; ++i)
-      state = transfer(state, body.instructions[i]);
-    if (!(state & bit(obligation.slot))) return false;
+  auto pending = obligations.begin();
+  for (std::size_t index = 0; index < blocks.size(); ++index) {
+    const auto& block = blocks[index];
+    if (pending == obligations.end()) return true;
+    const auto end = block.first_instruction + block.instruction_count;
+    if (pending->instruction >= end) continue;
+    auto state = entry[index];
+    if (state == kTop) return false;
+    auto cursor = block.first_instruction;
+    while (pending != obligations.end() && pending->instruction < end) {
+      if (pending->instruction < cursor) return false;
+      while (cursor < pending->instruction)
+        state = transfer(state, body.instructions[cursor++]);
+      if (!(state & bit(pending->slot))) return false;
+      ++pending;
+    }
   }
-  return true;
+  return pending == obligations.end();
 }
 // Strict interior excludes the continuation, whose original load is retained.
 const AwaitRegion* Interior(const std::vector<AwaitRegion>& regions,
@@ -381,20 +370,13 @@ const AwaitRegion* Interior(const std::vector<AwaitRegion>& regions,
 // original path instruction only when all incoming uses were eliminated.
 class RejectionPaths {
  public:
-  explicit RejectionPaths(const abc::MethodBody& body, std::size_t bytes)
+  explicit RejectionPaths(const abc::MethodBody& body)
       : body_(body), missing_(body.instructions.size()) {
-    constexpr auto kBytesPerSite = 2 * sizeof(std::size_t) + sizeof(std::uint8_t);
-    if (missing_ > bytes / kBytesPerSite) throw std::bad_alloc{};
     endings_.assign(missing_, missing_ + 1);
     pending_.reserve(missing_);
     selected_.resize(missing_);
-    if (RetainedBytes() > bytes) throw std::bad_alloc{};
   }
 
-  std::size_t RetainedBytes() const {
-    return (endings_.capacity() + pending_.capacity()) * sizeof(std::size_t) +
-        selected_.capacity();
-  }
 
   std::size_t Index(abc::CodeOffset pc) const {
     const auto& code = body_.instructions;
@@ -482,16 +464,11 @@ class RejectionPaths {
 }  // namespace
 
 AwaitBranchLayout FindAwaitBranchLayout(const abc::MethodBody& body, abc::ProfileId profile,
-                                       std::uint64_t frame_size, std::size_t bytes) {
+                                       std::uint64_t frame_size) {
   AwaitBranchLayout layout;
   if (!abc::HasPinnedRuntimeSemantics(profile)) return layout;
   const auto sites = std::span(body.instructions);
-  // Each edit consumes a distinct resume prefix. Account for vector growth
-  // independently of the optional forwarding and exception indexes.
-  constexpr auto kEditBytes = 3 * sizeof(AwaitBranchEdit);
-  const auto available = [&] { return bytes - kEditBytes * layout.edits.size(); };
   const auto add = [&](AwaitBranchEdit edit) {
-    if (layout.edits.size() >= bytes / kEditBytes) throw std::bad_alloc{};
     layout.edits.push_back(edit);
   };
   std::optional<RejectionPaths> paths;
@@ -500,11 +477,7 @@ AwaitBranchLayout FindAwaitBranchLayout(const abc::MethodBody& body, abc::Profil
   const auto fulfilled_comparison = [&](abc::CodeOffset normal, bool negated) -> std::optional<bool> {
     const auto found = std::ranges::lower_bound(sites, normal, {}, &abc::BodyInstruction::offset);
     if (found == sites.end() || found->offset != normal) return {};
-    const auto before = accumulator.RetainedBytes();
-    const bool unused = accumulator.Unobserved(*found, available());
-    const auto retained = accumulator.RetainedBytes() - before;
-    if (retained > available()) throw std::bad_alloc{};
-    bytes -= retained;
+    const bool unused = accumulator.Unobserved(*found);
     // Equality with THROW is false on the fulfilled edge. A negated original
     // comparison produced true even when canonicalization replaces it with EQ.
     return unused ? std::nullopt : std::optional{negated};
@@ -532,8 +505,7 @@ AwaitBranchLayout FindAwaitBranchLayout(const abc::MethodBody& body, abc::Profil
         abc::GetControlTransfer(sites[fallthrough].decoded.opcode) != abc::ControlTransfer::kJump)
       continue;
     if (!paths) {
-      paths.emplace(body, available());
-      bytes -= paths->RetainedBytes();
+      paths.emplace(body);
     }
     const auto reject_entry = matched->reject_taken ? paths->Index(taken) : fallthrough;
     const auto load = paths->Resolve(reject_entry);
@@ -541,15 +513,12 @@ AwaitBranchLayout FindAwaitBranchLayout(const abc::MethodBody& body, abc::Profil
         !RejectsWith(sites.subspan(load), frame_size, matched->region.result))
       continue;
     if (!dispatch) {
-      auto selected = BuildExceptionDispatch(body, profile, {available()});
+      auto selected = BuildExceptionDispatch(body, profile);
       if (const auto* failure = std::get_if<DispatchFailure>(&selected)) {
         if (failure->kind == DispatchError::kResourceLimit) throw std::bad_alloc{};
         return {};
       }
       dispatch.emplace(std::get<ExceptionDispatch>(std::move(selected)));
-      const auto held = dispatch->spans.capacity() * sizeof(DispatchSpan);
-      if (held > available()) throw std::bad_alloc{};
-      bytes -= held;
     }
     const auto catch_target = dispatch->Find(sites[i].offset);
     if (catch_target != dispatch->Find(sites[branch].offset) ||
@@ -566,11 +535,11 @@ AwaitBranchLayout FindAwaitBranchLayout(const abc::MethodBody& body, abc::Profil
 }
 
 AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profile,
-                             std::uint64_t frame_size, std::size_t bytes) {
-  return FindAwaitRegions(body, profile, frame_size, bytes, std::nullopt);
+                             std::uint64_t frame_size) {
+  return FindAwaitRegions(body, profile, frame_size, std::nullopt);
 }
 AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profile,
-                             std::uint64_t frame_size, std::size_t bytes,
+                             std::uint64_t frame_size,
                              std::optional<abc::CodeOffset> terminal_settlement,
                              std::span<const std::uint8_t> delegated) {
   if (!abc::HasPinnedRuntimeSemantics(profile))
@@ -588,15 +557,10 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
           transfer && transfer->kind == CoroutineTransferKind::kAwait)
         ++count;
     }
-    if (count > bytes / sizeof(AwaitRegion))
-      return AwaitRegionFailure{AwaitRegionError::kResourceLimit, {}};
     std::vector<AwaitRegion> regions;
     std::vector<ConstantObligation> obligations;
-    std::vector<abc::CodeOffset> obligation_awaits;
+    std::optional<abc::CodeOffset> first_obligation;
     regions.reserve(count);
-    if (regions.capacity() > bytes / sizeof(AwaitRegion))
-      return AwaitRegionFailure{AwaitRegionError::kResourceLimit, {}};
-    bytes -= regions.capacity() * sizeof(AwaitRegion);
     ResumeAccumulator accumulator(body, frame_size);
     for (std::size_t i = 0; i < sites.size(); ++i) {
       if (!delegated.empty() && delegated[i]) continue;
@@ -605,19 +569,18 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
       if (!transfer || transfer->kind != CoroutineTransferKind::kAwait) continue;
       if (sites[i].offset == terminal_settlement) continue;
       const auto matched = Match(sites.subspan(i), frame_size);
-      if (!matched || !accumulator.Unobserved(sites[i + kContinue], bytes))
+      if (!matched || !accumulator.Unobserved(sites[i + kContinue]))
         return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, sites[i].offset};
       regions.push_back(matched->region);
       if (matched->throw_mode) {
         obligations.push_back({i + kThrowMode, *matched->throw_mode});
-        obligation_awaits.push_back(sites[i].offset);
+        if (!first_obligation) first_obligation = sites[i].offset;
       }
       i += kContinue - 1;
     }
-    if (!obligations.empty() &&
-        !ProveThrowModeRegisters(body, profile, frame_size, obligations,
-                                bytes - accumulator.RetainedBytes(), accumulator.Graph()))
-      return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, obligation_awaits.front()};
+    if (first_obligation &&
+        !ProveThrowModeRegisters(body, profile, frame_size, obligations, accumulator.Graph()))
+      return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, *first_obligation};
     for (const auto& site : sites) {
       if (site.branch_target && Interior(regions, site.branch_target->value))
         return AwaitRegionFailure{AwaitRegionError::kInteriorEntry, site.offset};

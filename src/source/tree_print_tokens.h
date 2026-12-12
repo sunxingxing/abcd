@@ -17,13 +17,11 @@ struct PrivateFieldDeclaration;
 class VerifiedFunction;
 struct PrintedFunction;
 struct TreePrintFailure;
-struct EmitBudget;
 [[nodiscard]] std::variant<PrintedFunction, TreePrintFailure> PrintPrivateClassMember(
-    const VerifiedFunction&, std::span<const std::uint16_t> declared_fields, std::ostream&,
-    EmitBudget, analysis::SemanticBudget);
+    const VerifiedFunction&, std::span<const std::uint16_t> declared_fields, std::ostream&);
 // The record keeps this text inside its incomplete-source comment. It is a
 // class-body fragment with synthesized private identifiers, never a class.
-void AppendPrivateFieldFragment(std::string&, std::span<const PrivateFieldDeclaration>, std::size_t limit);
+void AppendPrivateFieldFragment(std::string&, std::span<const PrivateFieldDeclaration>);
 
 // Ordered by ECMAScript binding strength. Grammar exceptions (exponent bases,
 // adjacent signs and nullish/logical mixing) are checked separately.

@@ -107,8 +107,7 @@ struct Fixture {
     bytes[366] = 0xcc;
   }
 
-  std::variant<abcd::abc::MetadataIndex, abcd::abc::MetadataError> Build(
-      std::size_t budget = 1024 * 1024) const {
+  std::variant<abcd::abc::MetadataIndex, abcd::abc::MetadataError> Build() const {
     char path[] = "/tmp/abcd-metadata-XXXXXX";
     const int fd = mkstemp(path);
     Check(fd >= 0);
@@ -119,8 +118,7 @@ struct Fixture {
     Check(
         std::holds_alternative<std::unique_ptr<abcd::corpus::AbcFile>>(opened));
     auto result = abcd::abc::BuildMetadataIndex(
-        *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened), header,
-        {budget});
+        *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened), header);
     unlink(path);
     return result;
   }
@@ -357,21 +355,7 @@ int main() {
   capacity.bytes[330] = 41;
   for (std::size_t i = 0; i < 20; ++i) capacity.bytes[331 + i] = 'm';
   capacity.bytes[351] = 0;
-  // String buffers are charged by their actual capacity, which depends on
-  // the standard library (a 20-byte name fits libc++'s inline buffer but not
-  // libstdc++'s). Check the exact boundary instead of a library-specific sum:
-  // the smallest admitted budget covers the fixed entries, and one byte less
-  // is a resource refusal.
-  constexpr std::size_t kFixedBudget =
-      sizeof(abcd::abc::RecordInfo) + sizeof(abcd::abc::MethodInfo) +
-      sizeof(abcd::abc::FieldInfo) + sizeof(std::uint32_t);
-  std::size_t minimum = 0;
-  while (minimum < 64 * 1024 &&
-         !std::holds_alternative<abcd::abc::MetadataIndex>(capacity.Build(minimum)))
-    ++minimum;
-  Check(minimum < 64 * 1024 && minimum >= kFixedBudget);
-  Check(std::get<abcd::abc::MetadataError>(capacity.Build(minimum - 1)) ==
-        abcd::abc::MetadataError::kResourceLimit);
+  Check(std::holds_alternative<abcd::abc::MetadataIndex>(capacity.Build()));
 
   fixture.bytes[129] = 'X';
   Check(std::get<abcd::abc::MetadataError>(fixture.Build()) ==
@@ -397,8 +381,6 @@ int main() {
   Check(std::get<abcd::abc::MetadataError>(fixture.Build()) ==
         abcd::abc::MetadataError::kUnknownTag);
   fixture.bytes[174] = 1;
-  Check(std::get<abcd::abc::MetadataError>(fixture.Build(64)) ==
-        abcd::abc::MetadataError::kResourceLimit);
   fixture.bytes[165] = 1;
   Check(std::get<abcd::abc::MetadataError>(fixture.Build()) ==
         abcd::abc::MetadataError::kIndexRange);

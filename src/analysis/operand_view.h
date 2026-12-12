@@ -15,11 +15,10 @@ enum class OperandViewError : std::uint8_t {
 class OperandView {
  public:
   [[nodiscard]] static std::variant<OperandView, OperandViewError> Build(
-      const SemanticInstruction& instruction, SemanticBudget budget = {});
+      const SemanticInstruction& instruction);
   [[nodiscard]] std::uint32_t Count() const;
   [[nodiscard]] std::optional<InputOperand> At(std::uint32_t index) const;
   [[nodiscard]] std::optional<ScalarSlot> Write() const;
-  [[nodiscard]] std::uint64_t Work() const;
  private:
   explicit OperandView(ValueOperands scalar) : operands_(std::move(scalar)) {}
   explicit OperandView(CallOperands call) : operands_(std::move(call)) {}

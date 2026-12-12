@@ -78,47 +78,38 @@ struct BodyFailure {
   std::optional<corpus::FileError> file_error;
 };
 
-struct BodyBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-  // Optional sizing information from an earlier scan of the unchanged file.
-  // Decode still checks every actual instruction and branch boundary.
-  std::uint32_t instruction_count_hint = 0;
-};
 
 using BodyResult = std::variant<MethodBody, BodyFailure>;
 
-// Bounded synchronous primitive for a future lazy task executor. The caller
+// Synchronous primitive for a future lazy task executor. The caller
 // retains the file throughout this call; successful results own all their data.
 // This validates encodings/control-flow ranges, not instruction semantics.
 [[nodiscard]] BodyResult DecodeMethodBody(const corpus::AbcFile& file,
                                           ProfileId profile,
                                           const CodeInfo& code,
-                                          BodyBudget budget = {});
+                                          std::uint32_t instruction_count_hint = 0);
 
 // Inspect a checked body without copying it. A later owning decode may clone
 // the same validated bytes before applying context-dependent rewrites.
 using BorrowedBodyResult = std::variant<std::shared_ptr<const MethodBody>, BodyFailure>;
 [[nodiscard]] BorrowedBodyResult BorrowMethodBody(const corpus::AbcFile&, ProfileId,
-                                                  const CodeInfo&, BodyBudget = {});
+                                                  const CodeInfo&, std::uint32_t instruction_count_hint = 0);
 
 // Synchronous instruction census with the same structural validation as body
 // decoding. Occurrences are provisional until the entire method is checked.
-// The visitor receives the live decoder scratch size and can reduce the shared
-// byte limit as it retains data. Returning false abandons the census.
 namespace detail {
 [[nodiscard]] std::optional<BodyFailure> VisitMethodInstructions(
-    const corpus::AbcFile&, ProfileId, const CodeInfo&, BodyBudget, void*,
-    bool (*)(void*, const BodyInstruction&, std::size_t, std::size_t&));
+    const corpus::AbcFile&, ProfileId, const CodeInfo&, void*,
+    bool (*)(void*, const BodyInstruction&));
 }
 template <class Visitor>
 [[nodiscard]] std::optional<BodyFailure> VisitMethodInstructions(
     const corpus::AbcFile& file, ProfileId profile, const CodeInfo& code,
-    BodyBudget budget, Visitor visitor) {
+    Visitor visitor) {
   return detail::VisitMethodInstructions(
-      file, profile, code, budget, &visitor,
-      [](void* context, const BodyInstruction& instruction, std::size_t scratch,
-         std::size_t& bytes) {
-        return (*static_cast<Visitor*>(context))(instruction, scratch, bytes);
+      file, profile, code, &visitor,
+      [](void* context, const BodyInstruction& instruction) {
+        return (*static_cast<Visitor*>(context))(instruction);
       });
 }
 

@@ -43,8 +43,8 @@ void Edge(const FlowBlock& block, std::size_t index, std::uint32_t target,
   Check(block.successors[index].kind == kind);
 }
 
-void Fails(const MethodBody& body, FlowError error, FlowBudget budget = {}) {
-  const auto result = BuildNormalFlow(body, budget);
+void Fails(const MethodBody& body, FlowError error) {
+  const auto result = BuildNormalFlow(body);
   Check(std::holds_alternative<FlowFailure>(result));
   Check(std::get<FlowFailure>(result).kind == error);
 }
@@ -112,7 +112,7 @@ void ExceptionBoundaries() {
   Fails(body, FlowError::kMalformedBody);
 }
 
-void InvalidBodiesAndBudgets() {
+void InvalidBodies() {
   Fails({}, FlowError::kEmptyBody);
   const std::uint8_t nop[]{0xd5};
   Fails(Body(nop), FlowError::kFallthroughPastEnd);
@@ -130,7 +130,6 @@ void InvalidBodiesAndBudgets() {
   body = Body(valid);
   body.instructions[0].decoded.opcode = static_cast<Opcode>(UINT16_MAX);
   Fails(body, FlowError::kMalformedBody);
-  Fails(Body(valid), FlowError::kResourceLimit, {1});
 }
 
 void Scaling() {
@@ -154,6 +153,6 @@ int main() {
   DiamondAndUnreachableCode();
   SuspensionAndThrow();
   ExceptionBoundaries();
-  InvalidBodiesAndBudgets();
+  InvalidBodies();
   Scaling();
 }

@@ -45,22 +45,19 @@ enum class ClassBufferError {
   kSplit,
   kResourceLimit
 };
-struct ClassBufferBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
 // Ordinary class buffer only. Input owns validated literal payloads. Output
 // preserves definition order/duplicates; prototype properties are NOT instance
 // fields. Target kind is template evidence, not overriding method attributes.
 [[nodiscard]] std::variant<ClassBuffer, ClassBufferError> DecodeClassBuffer(
-    const LiteralArray& literals, ClassBufferBudget budget = {});
+    const LiteralArray& literals);
 // The caller proves kind from the original creation. Sendable's final
 // LITERALARRAY is a direct entity reference, not a pool slot or member.
 [[nodiscard]] std::variant<ClassBuffer, ClassBufferError> DecodeClassLiteral(
-    const LiteralArray&, ClassKind, ClassBufferBudget = {});
+    const LiteralArray&, ClassKind);
 // es2abc's private class buffer is a sequence of method/affiliate pairs and
 // the count of instance templates. The runtime materializes one slot per
 // pair. Unlike public class buffers these entries do not carry string keys.
 [[nodiscard]] std::variant<PrivateClassBuffer, ClassBufferError> DecodePrivateClassBuffer(
-    const LiteralArray&, ClassBufferBudget = {});
+    const LiteralArray&);
 }  // namespace abcd::abc
 #endif

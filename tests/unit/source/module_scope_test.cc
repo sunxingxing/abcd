@@ -30,7 +30,7 @@ void Run(std::uint32_t count, bool captured) {
   const auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
   const auto& graph = values.graph;
   const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, {},
+  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph,
       captured ? IncomingCells::kConditional : IncomingCells::kReject));
   FunctionSyntax syntax{};
   syntax.identity = identity; syntax.method = {300}; syntax.owner = kFunction;
@@ -60,10 +60,8 @@ void Run(std::uint32_t count, bool captured) {
       (tree.capture_scope ? tree.capture_scope : tree.module_scope));
   if (captured) test::Check(tree.scopes[tree.capture_scope->value].parent == tree.module_scope);
   const auto checked = std::get<TreeStructure>(VerifyTreeStructure(tree));
-  analysis::SemanticBudget budget{checked.allocated_bytes, checked.work};
-  test::Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree, budget)));
-  --budget.work;
-  test::Check(std::get<TreeStructureError>(VerifyTreeStructure(tree, budget)) == TreeStructureError::kWorkLimit);
+  test::Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+
   const auto reject = [&](const FunctionTree& changed) {
     test::Check(std::holds_alternative<TreeStructureError>(VerifyTreeStructure(changed)));
   };

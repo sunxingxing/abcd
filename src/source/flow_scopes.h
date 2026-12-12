@@ -62,9 +62,9 @@ struct FlowScopes {
   [[nodiscard]] FlowUnitPresence LoopPresence(StmtId,FlowPoint,FlowScopePhase) const;
   [[nodiscard]] FlowUnitTransfer LoopTransfer(StmtId,FlowPoint,FlowPoint) const;
 };
-[[nodiscard]] std::shared_ptr<const LexicalFlowIndex> BuildLexicalFlowIndex(const FunctionTree&,TreeCheckBudget&);
-[[nodiscard]] std::shared_ptr<FlowScopes> MakeFlowScopes(std::shared_ptr<const LexicalFlowIndex>,TreeCheckBudget&);
-[[nodiscard]] std::shared_ptr<FlowScopes> MakeFlowScopes(const FunctionTree&,TreeCheckBudget&);
-void IndexFlowLoopScopes(FlowScopes&,std::span<const std::optional<FlowLoopScope>>,TreeCheckBudget&);
+[[nodiscard]] std::shared_ptr<const LexicalFlowIndex> BuildLexicalFlowIndex(const FunctionTree&);
+[[nodiscard]] std::shared_ptr<FlowScopes> MakeFlowScopes(std::shared_ptr<const LexicalFlowIndex>);
+[[nodiscard]] std::shared_ptr<FlowScopes> MakeFlowScopes(const FunctionTree&);
+void IndexFlowLoopScopes(FlowScopes&,std::span<const std::optional<FlowLoopScope>>);
 }
 #endif

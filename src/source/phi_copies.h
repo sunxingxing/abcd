@@ -13,7 +13,6 @@ struct LiteralPlan;
 struct EvaluationPlan;
 struct ForInPlan;
 enum class CatchPhiBindings : std::uint8_t { kPreserve, kReuse, kEquivalent };
-class TreeCheckBudget;
 enum class PhiFlow : std::uint8_t { kNormal, kPhased };
 enum class PhiDomain : std::uint8_t { kLanguage, kHoleTransport };
 struct PhiBundle {
@@ -67,13 +66,12 @@ enum class PhiCopyError : std::uint8_t {
 // Fresh normal-flow verification proves incoming availability, not source
 // placement or default/cell initialization order. No CFG/source mutation here.
 [[nodiscard]] std::variant<PhiCopies, PhiCopyError> BuildPhiCopies(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {});
+    const analysis::ValueProgram& graph);
 // Checks complete occurrence coverage and supplied edge bundles/schedules, not
 // a regenerated plan. Source publication additionally needs EdgePlacement and
 // provisional Symbol ownership; a successful report alone cannot admit phis.
 [[nodiscard]] std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopies(
-    const analysis::ValueProgram& graph, const PhiCopies& plan,
-    analysis::SemanticBudget budget = {});
+    const analysis::ValueProgram& graph, const PhiCopies& plan);
 // Fresh PhiCopies, checked module/literal indexes and optional verified flat
 // alias identities are prerequisites. Alias transport keeps the original UseId.
 // Sole observations move to their original phi input only when all normal
@@ -90,24 +88,22 @@ enum class PhiCopyError : std::uint8_t {
 [[nodiscard]] std::vector<std::optional<analysis::UseId>> IndexPhiExpressionInputs(
     const analysis::ValueProgram& graph, const PhiCopies& copies,
     std::span<const std::optional<analysis::OpId>> module_guards,
-    std::span<const std::optional<analysis::OpId>> literal_ends, TreeCheckBudget& budget,
-    std::span<const analysis::ValueId> aliases = {},
+    std::span<const std::optional<analysis::OpId>> literal_ends, std::span<const analysis::ValueId> aliases = {},
     const EvaluationPlan* source = nullptr,
     const analysis::ExceptionRegions* exception_regions = nullptr);
 // O(ops + definitions), no per-phi literal inventory scan. Statements/corridors
 // are excluded: only verified same-block native literal expressions qualify.
 [[nodiscard]] std::vector<std::optional<analysis::OpId>> IndexPhiLiteralEnds(
-    const analysis::ValueProgram& graph, const LiteralPlan& literals, TreeCheckBudget& budget);
+    const analysis::ValueProgram& graph, const LiteralPlan& literals);
 // Same parallel-copy algorithm, but availability is Before/Commit/Catch aware.
 // Abstract edge schedules are NOT permission to execute writes before a throw.
 // Exceptional edges require separate staging and catch-entry commit placement.
 [[nodiscard]] std::variant<PhiCopies, PhiCopyError> BuildPhasedPhiCopies(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
+    const analysis::ValueProgram& graph,
     PhiDomain domain = PhiDomain::kLanguage, const ForInPlan* for_in = nullptr,
     std::span<const ForOfUseDisposition> for_of = {}, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve);
 [[nodiscard]] std::variant<std::uint64_t, PhiCopyError> VerifyPhasedPhiCopies(
-    const analysis::ValueProgram& graph, const PhiCopies& plan,
-    analysis::SemanticBudget budget = {}, std::span<const ForOfUseDisposition> for_of = {});
+    const analysis::ValueProgram& graph, const PhiCopies& plan, std::span<const ForOfUseDisposition> for_of = {});
 
 // A synchronous, read-only check of these exact inputs. The graph, plan and
 // use dispositions remain immutable while alias and Catch staging consumers
@@ -115,23 +111,21 @@ enum class PhiCopyError : std::uint8_t {
 class VerifiedPhiCopies {
  public:
   [[nodiscard]] static std::variant<VerifiedPhiCopies, PhiCopyError> Check(
-      const analysis::ValueProgram&, const PhiCopies&, PhiFlow, analysis::SemanticBudget,
+      const analysis::ValueProgram&, const PhiCopies&, PhiFlow,
       std::span<const ForOfUseDisposition> = {});
   bool Matches(const analysis::ValueProgram&, const PhiCopies&, PhiFlow,
       std::span<const ForOfUseDisposition>) const;
-  std::uint64_t Work() const { return work_; }
 
  private:
   VerifiedPhiCopies(const analysis::ValueProgram& graph, const PhiCopies& plan,
       std::span<const ForOfUseDisposition> uses, std::uint64_t work)
       : graph_(&graph), plan_(&plan), uses_(uses), revision_(graph.revision),
-        cfg_revision_(graph.cfg_revision), work_(work) {}
+        cfg_revision_(graph.cfg_revision) {}
   const analysis::ValueProgram* graph_;
   const PhiCopies* plan_;
   std::span<const ForOfUseDisposition> uses_;
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_revision_;
-  std::uint64_t work_;
 };
 }  // namespace abcd::source
 #endif

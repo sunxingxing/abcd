@@ -535,5 +535,5 @@ export class Static {
     }
 
   }
-  console.log('production closed Sendable + exact kind/field/member/module/Set round-trip; Node ordinary-call differential + mutations; 200/201/400/800 and budgets; GENERIC typed refusal');
+  console.log('production closed Sendable + exact kind/field/member/module/Set round-trip; Node ordinary-call differential + mutations; 200/201/400/800; GENERIC typed refusal');
 }finally{rmSync(dir,{recursive:true,force:true});}

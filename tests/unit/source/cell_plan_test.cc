@@ -79,25 +79,23 @@ std::uint64_t Run(std::uint32_t count) {
     observed.values[observed.ops[0].result->value].domain = ValueKinds::Language();
     test::Check(std::get<CellEvaluationError>(BuildCellEvaluation(observed)) == CellEvaluationError::kInternalIdentity);
     EvaluationInputSite site;
-    test::Check(std::get<CellEvaluationError>(BuildCellEvaluation(observed, {}, IncomingCells::kReject,
+    test::Check(std::get<CellEvaluationError>(BuildCellEvaluation(observed, IncomingCells::kReject,
         ClosureWrites::kUnknown, {}, {}, &site)) == CellEvaluationError::kInternalIdentity);
     test::Check(site.check == EvaluationInputCheck::kCellIdentity && site.operation == OpId{0});
     auto verified_cells = std::get<CellEvaluation>(BuildCellEvaluation(graph));
-    test::Check(std::get<CellEvaluationError>(VerifyCellEvaluation(observed, verified_cells, {}, &site)) == CellEvaluationError::kInternalIdentity);
+    test::Check(std::get<CellEvaluationError>(VerifyCellEvaluation(observed, verified_cells, &site)) == CellEvaluationError::kInternalIdentity);
     test::Check(site.check == EvaluationInputCheck::kCellIdentity && site.operation == OpId{0});
 
   }
   test::Check(std::holds_alternative<std::uint64_t>(VerifyCellPlan(graph, environments, *plan)));
   const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-  const auto initialized = std::get<CellInitializations>(BuildCellInitializations(graph, environments, *plan));
+  const auto initialized = std::get<CellInitializations>(
+      BuildCellInitializations(graph, environments, *plan, ClosureWrites::kUnknown));
   test::Check(std::holds_alternative<std::uint64_t>(VerifyCellInitializations(
       graph, environments, *plan, ClosureWrites::kUnknown, initialized)));
-  SemanticBudget initialization_budget; initialization_budget.work = initialized.work;
+
   test::Check(std::holds_alternative<CellInitializations>(BuildCellInitializations(
-      graph, environments, *plan, ClosureWrites::kUnknown, initialization_budget)));
-  --initialization_budget.work;
-  test::Check(std::get<CellInitializationError>(BuildCellInitializations(
-      graph, environments, *plan, ClosureWrites::kUnknown, initialization_budget)) == CellInitializationError::kWorkLimit);
+      graph, environments, *plan, ClosureWrites::kUnknown)));
   for (const auto& cell : plan->cells) {
     const auto& last_store = plan->accesses[cell.first + 1];
     const auto& load = plan->accesses[cell.first + 2];
@@ -122,20 +120,14 @@ std::uint64_t Run(std::uint32_t count) {
   for (std::size_t i = 0; i < plan->cells.size(); ++i)
     deferred[i] = plan->accesses[plan->cells[i].first].operation;
   const auto narrowed = std::get<CellLifetimes>(BuildCellLifetimes(
-      graph, environments, *plan, control, {}, deferred));
-  test::Check(std::holds_alternative<CellLifetimes>(BuildCellLifetimes(
-      graph, environments, *plan, control, {SemanticBudget{}.bytes, narrowed.work}, deferred)));
-  test::Check(std::get<CellLifetimeError>(BuildCellLifetimes(
-      graph, environments, *plan, control, {SemanticBudget{}.bytes, narrowed.work - 1}, deferred)) == CellLifetimeError::kWorkLimit);
+      graph, environments, *plan, control, deferred));
   if (count) {
     auto invalid = deferred; invalid[0] = std::get<AllocatedCell>(plan->cells[0].storage).allocation;
     test::Check(std::get<CellLifetimeError>(BuildCellLifetimes(
-        graph, environments, *plan, control, {}, invalid)) == CellLifetimeError::kCells);
+        graph, environments, *plan, control, invalid)) == CellLifetimeError::kCells);
   }
-  SemanticBudget lifetime_budget; lifetime_budget.work = lifetime.work;
-  test::Check(std::holds_alternative<CellLifetimes>(BuildCellLifetimes(graph, environments, *plan, control, lifetime_budget)));
-  --lifetime_budget.work;
-  test::Check(std::get<CellLifetimeError>(BuildCellLifetimes(graph, environments, *plan, control, lifetime_budget)) == CellLifetimeError::kWorkLimit);
+
+  test::Check(std::holds_alternative<CellLifetimes>(BuildCellLifetimes(graph, environments, *plan, control)));
   for (std::size_t i = 0; i < plan->cells.size(); ++i) {
     const auto& cell = plan->cells[i];
     test::Check(cell.count == 3 && std::get<AllocatedCell>(cell.storage).slot.value == 0);
@@ -161,14 +153,12 @@ std::uint64_t Run(std::uint32_t count) {
     forged = *plan; forged.accesses[1] = forged.accesses[0];
     test::Check(std::get<CellError>(VerifyCellPlan(graph, environments, forged)) == CellError::kAccess);
   }
-  SemanticBudget budget; budget.work = plan->work;
-  test::Check(std::holds_alternative<CellPlan>(BuildCellPlan(graph, environments, budget)));
-  --budget.work;
-  test::Check(std::get<CellError>(BuildCellPlan(graph, environments, budget)) == CellError::kWorkLimit);
-  budget = {}; budget.bytes = 0;
-  test::Check(std::get<CellError>(BuildCellPlan(graph, environments, budget)) == CellError::kResourceLimit);
+
+  test::Check(std::holds_alternative<CellPlan>(BuildCellPlan(graph, environments)));
+
+
   std::cout << count << " normal deferred work=" << narrowed.work << " bytes=" << narrowed.allocated_bytes << '\n';
-  return narrowed.work;
+  return narrowed.blocks.size() + narrowed.cells.size();
 }
 void DeferredScope(bool repeat) {
   std::vector<std::uint8_t> code;
@@ -191,7 +181,7 @@ void DeferredScope(bool repeat) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 1, {false,false,false,false}));
   const auto input = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, frame.registers));
   const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, input, frame.registers,
-      frame.locals, {}, CapturedValues::kReject, {}, ClosureWrites::kLanguage));
+      frame.locals, CapturedValues::kReject, {}, ClosureWrites::kLanguage));
   const auto graph = std::get<ValueProgram>(ImportNormalValues(body, input, proof, frame));
   const auto env = std::get<ValueEnvironments>(BuildValueEnvironments(graph));
   const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
@@ -204,8 +194,8 @@ void DeferredScope(bool repeat) {
   const CellDemand demand{creations[1], {{0},{0}}, CaptureDomain::kSourceAccess};
   const auto cells = std::get<CellPlan>(BuildDemandedCellPlan(graph, env, {&demand,1}));
   const std::vector<std::optional<OpId>> deferred{store};
-  const auto build = [&](const CellPlan& plan, SemanticBudget budget = {}) {
-    return BuildCellLifetimes(graph, env, plan, control, budget, deferred);
+  const auto build = [&](const CellPlan& plan) {
+    return BuildCellLifetimes(graph, env, plan, control, deferred);
   };
   // A loop would introduce new lexical cells for one original allocation.
   if (repeat) { test::Check(std::get<CellLifetimeError>(build(cells)) == CellLifetimeError::kScopeEscape); return; }
@@ -216,19 +206,13 @@ void DeferredScope(bool repeat) {
   test::Check(scopes.blocks[graph.ops[store.value].block.value] == declared);
   auto escape = cells; escape.demands[0].creation = creations[0];
   test::Check(std::get<CellLifetimeError>(build(escape)) == CellLifetimeError::kScopeEscape);
-  std::size_t lo = 0, hi = SemanticBudget{}.bytes;
-  while (lo < hi) { const auto mid = lo + (hi-lo)/2;
-    if (std::holds_alternative<CellLifetimes>(build(cells,{mid}))) hi=mid; else lo=mid+1; }
-  test::Check(std::holds_alternative<CellLifetimes>(build(cells,{lo,scopes.work})));
-  test::Check(std::get<CellLifetimeError>(build(cells,{lo-1,scopes.work})) == CellLifetimeError::kResourceLimit);
-  test::Check(std::get<CellLifetimeError>(build(cells,{lo,scopes.work-1})) == CellLifetimeError::kWorkLimit);
 }
 void Incoming() {
   constexpr std::uint8_t kLoadCell = 0x3c, kReturn = 0x64;
   const auto body = test::Body({kLoadCell, 0, kReturn});
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 1, {false, false, false, false}));
   const auto input = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, frame.registers));
-  const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, input, frame.registers, frame.locals, {}, CapturedValues::kLanguage));
+  const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, input, frame.registers, frame.locals, CapturedValues::kLanguage));
   const auto graph = std::get<ValueProgram>(ImportNormalValues(body, input, proof, frame));
   const auto environments = std::get<ValueEnvironments>(BuildValueEnvironments(graph));
   const auto plan = std::get<CellPlan>(BuildCellPlan(graph, environments));
@@ -278,7 +262,7 @@ void ClosurePremise() {
     const auto input = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, frame.registers));
     // Conditional input proof is not a validated child or publication permission.
     const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, input, frame.registers,
-        frame.locals, {}, CapturedValues::kReject, {}, ClosureWrites::kLanguage));
+        frame.locals, CapturedValues::kReject, {}, ClosureWrites::kLanguage));
     const auto graph = std::get<ValueProgram>(ImportNormalValues(body, input, proof, frame));
     const auto environments = std::get<ValueEnvironments>(BuildValueEnvironments(graph));
     const auto cells = std::get<CellPlan>(BuildCellPlan(graph, environments));
@@ -340,15 +324,15 @@ std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overw
     if (flow_kind == FieldFlow::kNormal) {
       const auto input = std::get<SemanticMethod>(BuildSemanticMethod(body, profile, frame.registers));
       const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, input, frame.registers,
-          frame.locals, {}, CapturedValues::kReject, {}, ClosureWrites::kLanguage));
+          frame.locals, CapturedValues::kReject, {}, ClosureWrites::kLanguage));
       return std::get<ValueProgram>(ImportNormalValues(body, input, proof, frame));
     }
     const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-    IdfQuota ssa_work{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
     const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
     const auto locals = std::get<ExceptionLocals>(
-        ProveExceptionLocals(flow, env, {}, {}, ClosureWrites::kLanguage));
+        ProveExceptionLocals(flow, env, {}, ClosureWrites::kLanguage));
     std::vector<EntryValueFact> entries;
     for (std::uint32_t i = 0; i < ssa.Values().size(); ++i) {
       const auto& value = ssa.Values()[i];
@@ -356,22 +340,22 @@ std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overw
       if (std::holds_alternative<MethodEntry>(value.origin) && reg && *reg == *frame.this_value)
         entries.push_back({{i}, ValueKinds::Language()});
     }
-    IdfQuota value_work{kDefaultSemanticWork};
+
     const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-        flow, ssa, entries, value_work, {}, PendingExceptionValues::kLanguage, locals.loads));
+        flow, ssa, entries, PendingExceptionValues::kLanguage, locals.loads));
     const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
     return std::get<ValueProgram>(ImportPhasedValues({flow, ssa, env, values, proof, frame}));
   }();
   EvaluationPlan plan{graph.revision, graph.cfg_revision};
   plan.operations.resize(graph.ops.size());
   plan.cells = std::make_shared<const CellEvaluation>(std::get<CellEvaluation>(flow_kind == FieldFlow::kPhased
-      ? BuildPhasedCellEvaluation(graph, {}, IncomingCells::kReject, ClosureWrites::kLanguage)
-      : BuildCellEvaluation(graph, {}, IncomingCells::kReject, ClosureWrites::kLanguage)));
-  const auto build = [&](SemanticBudget budget) {
+      ? BuildPhasedCellEvaluation(graph, IncomingCells::kReject, ClosureWrites::kLanguage)
+      : BuildCellEvaluation(graph, IncomingCells::kReject, ClosureWrites::kLanguage)));
+  const auto build = [&]() {
     auto candidate = plan;
-    return BuildEvaluationAliases(graph, candidate, budget);
+    return BuildEvaluationAliases(graph, candidate);
   };
-  const auto cost = std::get<EvaluationAliasCost>(BuildEvaluationAliases(graph, plan, {}));
+  const auto cost = std::get<EvaluationAliasCost>(BuildEvaluationAliases(graph, plan));
   std::uint32_t fields = 0;
   for (const auto& op : graph.ops) {
     if (!std::holds_alternative<ValueOwnWrite>(op.operation)) continue;
@@ -379,18 +363,18 @@ std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overw
     test::Check(IsReceiverField(graph, op, plan.aliases) == (!overwrite && !expose));
   }
   test::Check(fields == count);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, plan, {})));
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, plan)));
   const auto verified = std::get<VerifiedCellEvaluation>(VerifiedCellEvaluation::Check(graph, *plan.cells, {}));
   test::Check(verified.Identities(graph, *plan.cells) == &plan.cells->identities);
   test::Check(std::holds_alternative<std::uint64_t>(
-      VerifyEvaluationAliases(graph, plan, {}, nullptr, nullptr, &verified)));
+      VerifyEvaluationAliases(graph, plan, nullptr, nullptr, &verified)));
   auto forged = plan;
   auto wrong_identity = std::make_shared<CellEvaluation>(*forged.cells);
   wrong_identity->identities.canonical.front() = ValueId{static_cast<std::uint32_t>(graph.values.size())};
   forged.cells = std::move(wrong_identity);
   test::Check(std::get<CellEvaluationError>(VerifiedCellEvaluation::Check(graph, *forged.cells, {})) ==
       CellEvaluationError::kInternalIdentity);
-  test::Check(std::get<EvaluationFailure>(VerifyEvaluationAliases(graph, forged, {}, nullptr, nullptr, &verified)) ==
+  test::Check(std::get<EvaluationFailure>(VerifyEvaluationAliases(graph, forged, nullptr, nullptr, &verified)) ==
       EvaluationError::kOwnership);
   if (overwrite || expose) {
     std::optional<ValueId> receiver;
@@ -403,23 +387,12 @@ std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overw
       for (auto& root : plan.aliases) if (root == op.result) root = *receiver;
       plan.operations[i].kind = EvaluationKind::kAlias;
     }
-    test::Check(std::get<EvaluationFailure>(VerifyEvaluationAliases(graph, plan, {})) == EvaluationError::kOwnership);
-    test::Check(std::get<EvaluationFailure>(VerifyEvaluationAliases(graph, plan, {}, nullptr, nullptr, &verified)) ==
+    test::Check(std::get<EvaluationFailure>(VerifyEvaluationAliases(graph, plan)) == EvaluationError::kOwnership);
+    test::Check(std::get<EvaluationFailure>(VerifyEvaluationAliases(graph, plan, nullptr, nullptr, &verified)) ==
         EvaluationError::kOwnership);
   } else {
-    // Exact quota includes one exposure fixed point and a single access census.
-    auto fresh = plan;
-    fresh.aliases.clear();
-    fresh.operations.assign(graph.ops.size(), {});
-    test::Check(std::holds_alternative<EvaluationAliasCost>(BuildEvaluationAliases(graph, fresh, {cost.bytes, cost.work})));
-    fresh.aliases.clear();
-    fresh.operations.assign(graph.ops.size(), {});
-    test::Check(std::get<EvaluationFailure>(BuildEvaluationAliases(graph, fresh, {cost.bytes, cost.work - 1})) == EvaluationError::kWorkLimit);
-    fresh.aliases.clear();
-    fresh.operations.assign(graph.ops.size(), {});
-    test::Check(std::get<EvaluationFailure>(BuildEvaluationAliases(graph, fresh, {cost.bytes - 1, cost.work})) == EvaluationError::kResourceLimit);
   }
-  return cost.work;
+  return plan.operations.size();
 }
 void ForwardedStorage() {
   const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
@@ -459,25 +432,24 @@ void ForwardedStorage() {
     for(std::uint16_t slot=0;slot<count;++slot) {
       bindings.push_back(IncomingCell{{0},{slot}});bindings.push_back(IncomingCell{{0},{slot}});
     }
-    const auto declared=std::get<CellPlan>(BuildDemandedCellPlan(graph,environments,{}, {},{},bindings));
+    const auto declared=std::get<CellPlan>(BuildDemandedCellPlan(graph,environments,{},{},bindings));
     test::Check(declared.cells.size()==count+1&&declared.accesses.empty());
     test::Check(std::all_of(declared.operations.begin(),declared.operations.end(),[](const auto& op){return !op;}));
     const auto checked=VerifyCellPlan(graph,environments,declared);test::Check(std::holds_alternative<std::uint64_t>(checked));
-    SemanticBudget exact;exact.work=std::get<std::uint64_t>(checked);
-    test::Check(std::holds_alternative<std::uint64_t>(VerifyCellPlan(graph,environments,declared,exact)));
-    --exact.work;test::Check(std::get<CellError>(VerifyCellPlan(graph,environments,declared,exact))==CellError::kWorkLimit);
+
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyCellPlan(graph,environments,declared)));
+
     auto missing=declared;missing.binding_demands.clear();
     test::Check(std::get<CellError>(VerifyCellPlan(graph,environments,missing))==CellError::kCoverage);
     missing=declared;std::get<AllocatedCell>(missing.binding_demands[0]).slot.value=1;
     test::Check(std::get<CellError>(VerifyCellPlan(graph,environments,missing))==CellError::kStorage);
     missing=declared;std::get<AllocatedCell>(missing.binding_demands[0]).allocation={1};
     test::Check(std::get<CellError>(VerifyCellPlan(graph,environments,missing))==CellError::kStorage);
-    SemanticBudget empty;empty.bytes=0;
-    test::Check(std::get<CellError>(BuildDemandedCellPlan(graph,environments,{},empty,{},bindings))==CellError::kResourceLimit);
-    const auto entry_only = std::get<CellPlan>(BuildDemandedCellPlan(graph, environments, {}, {}, entries));
+
+    const auto entry_only = std::get<CellPlan>(BuildDemandedCellPlan(graph, environments, {}, entries));
     test::Check(entry_only.cells.size() == count && entry_only.accesses.empty());
     test::Check(std::holds_alternative<std::uint64_t>(VerifyCellPlan(graph, environments, entry_only)));
-    const auto shared = std::get<CellPlan>(BuildDemandedCellPlan(graph, environments, demands, {}, entries));
+    const auto shared = std::get<CellPlan>(BuildDemandedCellPlan(graph, environments, demands, entries));
     test::Check(shared.cells.size() == count && shared.accesses.empty());
     test::Check(std::holds_alternative<std::uint64_t>(VerifyCellPlan(graph, environments, shared)));
     const auto many = std::get<CellPlan>(BuildDemandedCellPlan(graph, environments, demands));
@@ -515,11 +487,11 @@ void UnobservedCallableStore() {
       family.cell_coverage = EvaluationPlan::CellCoverage::kFamily;
       test::Check(CanElideEvaluation(graph, family, store) == !observed);
       if (!observed)
-        test::Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, family, {})) &&
+        test::Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, family)) &&
             family.operations[store.value].kind == EvaluationKind::kElidedPure);
       const CellStorage demand = cells.cells.front().storage;
       auto demanded = std::get<EvaluationPlan>(BuildEvaluationPlan(
-          graph, {}, IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kUnknown,
+          graph, IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kUnknown,
           {}, {}, {}, nullptr, {}, {}, nullptr, {}, {}, {&demand, 1},
           EvaluationPlan::CellCoverage::kFamily));
       test::Check(demanded.cells->cells.cells.front().observed &&

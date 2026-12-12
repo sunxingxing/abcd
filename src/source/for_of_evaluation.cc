@@ -1,12 +1,11 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "for_of_derivation.h"
 #include "for_of_evaluation.h"
 #include "completion_ports.h"
 #include "abcd/analysis/coroutine.h"
-#include "abcd/analysis/detail/prepaid_shared.h"
-#include "../analysis/idf_scratch.h"
 #include "../analysis/value_edits.h"
 #include <deque>
 #include <stdexcept>
@@ -14,14 +13,10 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 using Error=ForOfIterationError;
-struct Quota {
-  analysis::detail::IdfScratch memory;std::uint64_t initial,left;
-  explicit Quota(SemanticBudget b):memory(b.bytes),initial(b.work),left(b.work){}
-  void Step(std::uint64_t n=1){if(n>left)throw ForOfIterationFailure{Error::kWorkLimit};left-=n;}
+struct ForOfChecks {
+  std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
   void Require(bool b){if(!b)throw ForOfIterationFailure{Error::kCorrespondence};}
-  SemanticBudget Remaining()const{return {memory.Available(),left};}
-  void Retain(std::size_t n){memory.Retain(n);}
-  template<class T>void Array(std::vector<T>& v,std::size_t n){if(n>UINT32_MAX || n>memory.Available()/sizeof(T))throw ForOfIterationFailure{Error::kResourceLimit};Step(n);Retain(n*sizeof(T));v.resize(n);Retain((v.capacity()-n)*sizeof(T));}
+  template<class T>void Array(std::vector<T>& v,std::size_t n){if(n>UINT32_MAX)throw ForOfIterationFailure{Error::kResourceLimit};v.resize(n);}
 };
 std::optional<std::int32_t> ResumeInteger(const ValueProgram& graph, const ForOfIdentityIndex& identity,
     const ValueOperand& operand) {
@@ -36,8 +31,8 @@ std::optional<std::int32_t> ResumeInteger(const ValueProgram& graph, const ForOf
 }
 
 void IndexDelegateReturns(const ValueProgram& graph, const ForOfEvaluationInput& input,
-    ForOfEvaluationPlan& plan, Quota& quota) {
-  quota.Step(input.input.flow.yields.size());
+    ForOfEvaluationPlan& plan, ForOfChecks& quota) {
+
   const auto count = std::ranges::count_if(input.input.flow.yields, [](const auto& site) {
     return site.origin.return_iterator.has_value();
   });
@@ -45,25 +40,25 @@ void IndexDelegateReturns(const ValueProgram& graph, const ForOfEvaluationInput&
   std::pmr::vector<std::pair<abc::CodeOffset, IteratorProtocolId>> acquisitions(&quota.memory);
   acquisitions.reserve(plan.identity.loops.size());
   for (const auto& loop : plan.identity.loops) {
-    quota.Step();
+
     if (!loop.await) continue;
     const auto& origin = graph.origins[graph.ops[loop.acquisition.value].origin.value];
     acquisitions.emplace_back(origin.original.value_or(origin.pc), loop.protocol);
   }
   std::ranges::sort(acquisitions, [&](const auto& left, const auto& right) {
-    quota.Step();
+
     return left < right;
   });
   quota.Array(plan.delegate_returns, count);
   std::size_t next = 0;
   for (std::uint32_t index = 0; index < graph.ops.size(); ++index) {
-    quota.Step();
+
     const auto* yield = std::get_if<ValueYield>(&graph.ops[index].operation);
     if (!yield || !yield->origin.return_iterator) continue;
     const auto pc = *yield->origin.return_iterator;
     const auto owner = std::lower_bound(acquisitions.begin(), acquisitions.end(), pc,
         [&](const auto& entry, abc::CodeOffset offset) {
-          quota.Step();
+
           return entry.first < offset;
         });
     quota.Require(owner != acquisitions.end() && owner->first == pc &&
@@ -75,7 +70,7 @@ void IndexDelegateReturns(const ValueProgram& graph, const ForOfEvaluationInput&
 }
 
 bool PreservesAwaitedYieldReturn(const ExceptionFlow& flow, const YieldRegion& yield,
-    const ProtocolCloseUnit& action, std::span<const CloseOutcomeLeaving> ports, Quota& quota) {
+    const ProtocolCloseUnit& action, std::span<const CloseOutcomeLeaving> ports, ForOfChecks& quota) {
   if (yield.execution != YieldExecution::kAsynchronous || !yield.return_route || !yield.return_route->completion ||
       !std::holds_alternative<std::monostate>(action.pending.payload)) return false;
   // Generator normalization proves the awaited payload and replaces its VM
@@ -84,7 +79,7 @@ bool PreservesAwaitedYieldReturn(const ExceptionFlow& flow, const YieldRegion& y
   const auto completion = *yield.return_route->completion;
   bool preserves = false;
   for (const auto& port : ports) {
-    quota.Step();
+
     if (port.pending.kind == PendingCompletionKind::kThrow) continue;
     const auto* exit = std::get_if<CompletionCallerExit>(&port.exit);
     if (port.pending != action.pending || !exit || exit->source.value >= flow.nodes.size()) return false;
@@ -99,7 +94,7 @@ bool PreservesAwaitedYieldReturn(const ExceptionFlow& flow, const YieldRegion& y
 }
 
 void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& input,
-    ForOfEvaluationPlan& plan, Quota& quota) {
+    ForOfEvaluationPlan& plan, ForOfChecks& quota) {
   if (!plan.completion_ports || input.input.flow.yields.empty()) return;
   struct Site { abc::CodeOffset branch; OpId yield; };
   std::pmr::vector<Site> sites(&quota.memory);
@@ -108,16 +103,15 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
     return origin.original.value_or(origin.pc);
   };
   for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-    quota.Step(); const auto& op = graph.ops[i];
+    const auto& op = graph.ops[i];
     if (const auto* yield = std::get_if<ValueYield>(&op.operation); yield && op.result &&
         yield->origin.return_route && yield->origin.return_route->completion)
       sites.push_back({yield->origin.return_route->branch, {i}});
   }
   if (sites.empty()) return;
-  std::ranges::sort(sites, [&](auto a, auto b) { quota.Step(); return a.branch < b.branch; });
+  std::ranges::sort(sites, [&](auto a, auto b) { return a.branch < b.branch; });
   const auto& control = input.control;
   for (std::uint32_t index = 0; index < control.units.size(); ++index) {
-    quota.Step();
     const auto* unit = std::get_if<PhaseControlUnit>(&control.units[index]);
     const auto& layout = control.skeleton.nodes[index];
     if (!unit || !layout.arms || layout.decision || !layout.arms->fallthrough) continue;
@@ -129,7 +123,7 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
     if (!test || test->predicate != UnaryOperator::kFalseOrZero || dispatch.use_count != 1) continue;
     const auto pc = original_pc(branch);
     const auto site = std::ranges::lower_bound(sites, pc,
-        [&](auto a, auto b) { quota.Step(); return a < b; }, &Site::branch);
+        [&](auto a, auto b) { return a < b; }, &Site::branch);
     if (site == sites.end() || site->branch != pc) continue;
     const auto return_arm = *layout.arms->fallthrough;
     auto close = return_arm;
@@ -148,7 +142,7 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
       const auto& sites = input.input.flow.yields;
       const auto yield_pc = graph.origins[yield.origin.value].pc;
       const auto normalized = std::ranges::lower_bound(sites, yield_pc,
-          [&](auto a, auto b) { quota.Step(); return a < b; }, &YieldSite::pc);
+          [&](auto a, auto b) { return a < b; }, &YieldSite::pc);
       if (normalized == sites.end() || normalized->pc != yield_pc ||
           normalized->return_test_capture != graph.origins[graph.ops[capture.operation->value].origin.value].pc) continue;
       const auto stored = ImmediateCopyOperand(graph, *capture.operation);
@@ -190,7 +184,7 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
     std::optional<EdgeId> next, returned;
     const auto& block = graph.blocks[unit->block.value];
     for (std::uint32_t offset = 0; offset < block.edge_count; ++offset) {
-      quota.Step(); const EdgeId edge{block.first_edge.value + offset};
+      const EdgeId edge{block.first_edge.value + offset};
       const auto& original = graph.edges[edge.value];
       if (original.kind == FlowEdgeKind::kTaken) {
         const auto destination = graph.phases[original.target.value].operation;
@@ -236,23 +230,23 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
     plan.yield_returns.push_back({site->yield, definition->op, branch, action->protocol,
         close, *continuation, *next, *returned, preparation, preparation_commit, close_entry});
   }
-  std::ranges::sort(plan.yield_returns, [&](auto a, auto b) { quota.Step(); return a < b; },
+  std::ranges::sort(plan.yield_returns, [&](auto a, auto b) { return a < b; },
       &ForOfYieldReturn::branch);
-  quota.Require(std::ranges::is_sorted(plan.yield_returns, [&](auto a, auto b) { quota.Step(); return a < b; },
+  quota.Require(std::ranges::is_sorted(plan.yield_returns, [&](auto a, auto b) { return a < b; },
       &ForOfYieldReturn::yield));
 }
 // absorb_copies: without a port graph, also absorb plain register copies of
 // private close state from the loop body. Optimized code spills that state
 // into handler registers; it is tried only after the stricter plan refuses.
-void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluationPlan& p,Quota& q,bool absorb_copies) {
+void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluationPlan& p,ForOfChecks& q,bool absorb_copies) {
   q.Array(p.operations,g.ops.size());q.Array(p.values,g.values.size());q.Array(p.uses,g.uses.size());
-  for(std::size_t o=0;o<p.operations.size();++o){q.Step();p.operations[o]=p.identity.operations[o];}
+  for(std::size_t o=0;o<p.operations.size();++o){p.operations[o]=p.identity.operations[o];}
   for (const auto& route : p.yield_returns) for (const auto op : {route.predicate, route.branch}) {
-    q.Step(); q.Require(!p.operations[op.value]);
+    q.Require(!p.operations[op.value]);
     p.operations[op.value] = ForOfMember{route.protocol, ForOfRole::kYieldReturnDispatch};
   }
   for (const auto& route : p.yield_returns) if (route.preparation) {
-    q.Step(); q.Require(!p.operations[route.preparation->value]);
+    q.Require(!p.operations[route.preparation->value]);
     p.operations[route.preparation->value] = ForOfMember{route.protocol, ForOfRole::kYieldReturnDispatch};
   }
   std::pmr::vector<std::uint8_t> ordinary(g.values.size(),0,&q.memory);
@@ -260,36 +254,36 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
   std::pmr::vector<std::uint8_t> body_nodes(source.input.flow.nodes.size(),0,&q.memory);
   const auto* ports=source.ownership.Summary().completion_ports.get();
   bool inline_closes=ports!=nullptr;
-  for(const auto& region:source.ownership.Summary().regions)for(const auto& range:region.boundary->protected_ranges){q.Step();if(range.role==ProtectedRangeRole::kLoopBody){inline_closes|=!range.protocol.empty();for(const auto node:range.ordinary){q.Step();q.Require(node.value<body_nodes.size());body_nodes[node.value]=1;}}}
+  for(const auto& region:source.ownership.Summary().regions)for(const auto& range:region.boundary->protected_ranges){if(range.role==ProtectedRangeRole::kLoopBody){inline_closes|=!range.protocol.empty();for(const auto node:range.ordinary){q.Require(node.value<body_nodes.size());body_nodes[node.value]=1;}}}
 
-  const auto keep=[&](ValueId v){q.Step();if(!ordinary[v.value]){ordinary[v.value]=1;pending.push_back(v);}};
+  const auto keep=[&](ValueId v){if(!ordinary[v.value]){ordinary[v.value]=1;pending.push_back(v);}};
   // Observable ordinary uses are roots; pure transport is followed backwards,
   // not promoted to an observation of dead VM state. The success value is an explicit protocol output,
   // not an internal iterator value, including its real body copies/phis.
-  for(const auto& d:p.iteration.definitions){q.Step();keep(d.value);}
+  for(const auto& d:p.iteration.definitions){keep(d.value);}
   // A handler no protocol owns is the user's catch: its payload is a source
   // parameter even when its body holds an inline close copy.
   {
     std::pmr::vector<std::uint8_t> owned(source.regions.regions.size(),0,&q.memory);
     for(const auto& region:source.ownership.Summary().regions)if(region.boundary)
-      for(const auto id:region.boundary->regions){q.Step();if(id.value<owned.size())owned[id.value]=1;}
-    for(std::size_t r=0;r<owned.size();++r){q.Step();
+      for(const auto id:region.boundary->regions){if(id.value<owned.size())owned[id.value]=1;}
+    for(std::size_t r=0;r<owned.size();++r){
       if(!owned[r] && source.regions.regions[r].binding && (source.ownership.Forwarding().regions.empty() || !source.ownership.Forwarding().regions[r]))
         keep(source.regions.regions[r].binding->value);}
   }
   if(ports)for(const auto& loop:p.identity.loops) {
     const auto& acquire=g.ops[loop.acquisition.value];
     for(std::uint32_t u=0;u<acquire.use_count;++u) {
-      q.Step();if(const auto* value=std::get_if<ValueId>(&g.uses[acquire.first_use.value+u].operand))keep(*value);
+      if(const auto* value=std::get_if<ValueId>(&g.uses[acquire.first_use.value+u].operand))keep(*value);
     }
   }
   if(ports)for(const auto& entry:ports->entries) {
-    q.Step();if(entry.original.pending.kind==PendingCompletionKind::kReturn)
+    if(entry.original.pending.kind==PendingCompletionKind::kReturn)
       if(const auto* value=std::get_if<SsaValueId>(&entry.original.pending.payload)) {
         q.Require(value->value<g.input.values.size());keep(g.input.values[value->value]);
       }
   }
-  for(const auto& use:g.uses){q.Step();if(use.life!=ValueLife::kLive)continue;const auto* v=std::get_if<ValueId>(&use.operand);if(!v)continue;
+  for(const auto& use:g.uses){if(use.life!=ValueLife::kLive)continue;const auto* v=std::get_if<ValueId>(&use.operand);if(!v)continue;
     if(const auto* o=std::get_if<OpId>(&use.owner);o && !p.operations[o->value] &&
         (!inline_closes || !CanErasePureOp(g.ops[o->value])) &&
         (source.ownership.Forwarding().operations.empty() || !source.ownership.Forwarding().operations[o->value]))keep(*v);
@@ -297,21 +291,20 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
   {
     std::pmr::vector<SsaValueId> payloads(&q.memory);
     if (ports) for (const auto& entry : ports->entries) {
-      q.Step();
       if (entry.disposition != CompletionPortDisposition::kAction ||
           entry.original.pending.kind != PendingCompletionKind::kReturn) continue;
       if (const auto* payload = std::get_if<SsaValueId>(&entry.original.pending.payload)) payloads.push_back(*payload);
     }
     std::pmr::vector<std::uint8_t> close_nodes(&q.memory);
     for (const auto& item : source.control.units) {
-      q.Step(); const auto* unit = std::get_if<ProtocolCloseUnit>(&item);
+      const auto* unit = std::get_if<ProtocolCloseUnit>(&item);
       if (!unit) continue;
       const auto* payload = std::get_if<SsaValueId>(&unit->pending.payload);
       if (!payload) continue;
       if (close_nodes.empty()) {
-        q.Step(source.input.flow.nodes.size()); close_nodes.resize(source.input.flow.nodes.size());
+        close_nodes.resize(source.input.flow.nodes.size());
         for (const auto& region : source.ownership.Summary().regions) for (const auto& member : region.members) {
-          q.Step(); q.Require(member.node.value < close_nodes.size()); close_nodes[member.node.value] = 1;
+          q.Require(member.node.value < close_nodes.size()); close_nodes[member.node.value] = 1;
         }
       }
       q.Require(unit->entry.source.value < close_nodes.size());
@@ -324,20 +317,17 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     if (!payloads.empty()) {
       // Bind each native payload to an original occurrence. The source use
       // survives even when the VM occurrence only transports private state.
-      q.Step(2 * g.values.size());
       std::pmr::vector<std::optional<UseId>> first_use(g.values.size(), {}, &q.memory);
       std::pmr::vector<std::uint8_t> selected(g.values.size(), 0, &q.memory);
       for (std::uint32_t i = 0; i < g.uses.size(); ++i) {
-        q.Step(); const auto& use = g.uses[i];
+        const auto& use = g.uses[i];
         if (use.life != ValueLife::kLive) continue;
         if (const auto* value = std::get_if<ValueId>(&use.operand); value && !first_use[value->value])
           first_use[value->value] = UseId{i};
       }
-      q.Retain(payloads.size() * sizeof(ForOfNativeOutput));
       p.outputs.reserve(payloads.size());
-      q.Retain((p.outputs.capacity() - payloads.size()) * sizeof(ForOfNativeOutput));
       for (const auto payload : payloads) {
-        q.Step(); q.Require(payload.value < g.input.values.size());
+        q.Require(payload.value < g.input.values.size());
         const auto value = g.input.values[payload.value];
         if (selected[value.value]) continue;
         q.Require(first_use[value.value].has_value());
@@ -350,11 +340,10 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
   // Backwards ordinary liveness stops at protocol events. These boundaries
   // deliver a value once; they never replay their iterator dependencies.
   std::pmr::vector<std::optional<UseId>> first(g.values.size(),{},&q.memory),next(g.uses.size(),{},&q.memory);
-  for(std::uint32_t u=0;u<g.uses.size();++u){q.Step();const auto& use=g.uses[u];if(use.life==ValueLife::kLive)if(const auto* v=std::get_if<ValueId>(&use.owner)){next[u]=first[v->value];first[v->value]=UseId{u};}}
+  for(std::uint32_t u=0;u<g.uses.size();++u){const auto& use=g.uses[u];if(use.life==ValueLife::kLive)if(const auto* v=std::get_if<ValueId>(&use.owner)){next[u]=first[v->value];first[v->value]=UseId{u};}}
   std::pmr::vector<ValueId> close_moves(&q.memory);
   std::size_t move = 0;
   while (!pending.empty() || move < close_moves.size()) {
-    q.Step();
     if (pending.empty()) {
       // A close can own the move while an ordinary phi owns its result.
       // Reuse an already retained, equal SSA value where one exists. Otherwise
@@ -368,7 +357,6 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     const auto& origin = g.values[value.value].origin;
     if (std::holds_alternative<PhiDefinition>(origin)) {
       for (auto use = first[value.value]; use; use = next[use->value]) {
-        q.Step();
         if (const auto* input = std::get_if<ValueId>(&g.uses[use->value].operand)) keep(*input);
       }
     } else if (const auto* def = std::get_if<OpResult>(&origin)) {
@@ -377,7 +365,6 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
       if (owned && !CanErasePureOp(op)) continue;
       if (owned && !ports && !std::holds_alternative<ValueCopy>(op.operation)) continue;
       for (std::uint32_t n = 0; n < op.use_count; ++n) {
-        q.Step();
         const auto* input = std::get_if<ValueId>(&g.uses[op.first_use.value + n].operand);
         if (!input) continue;
         if (owned && !ports) close_moves.push_back(*input);
@@ -386,7 +373,7 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     }
   }
   const auto& forwarding=source.ownership.Forwarding();
-  if(!forwarding.operations.empty())for(std::uint32_t o=0;o<g.ops.size();++o){q.Step();if(forwarding.operations[o]){if(p.operations[o]){q.Require(p.operations[o]->role==ForOfRole::kClose || p.operations[o]->role==ForOfRole::kTransport);continue;}p.operations[o]=ForOfMember{IteratorProtocolId{0},ForOfRole::kForwarded};}}
+  if(!forwarding.operations.empty())for(std::uint32_t o=0;o<g.ops.size();++o){if(forwarding.operations[o]){if(p.operations[o]){q.Require(p.operations[o]->role==ForOfRole::kClose || p.operations[o]->role==ForOfRole::kTransport);continue;}p.operations[o]=ForOfMember{IteratorProtocolId{0},ForOfRole::kForwarded};}}
   // Closed scalar dependencies of close code can be transported without a
   // source variable. Expand only erasure-safe pure definitions/phis; getters,
   // calls and all ordinary body events are never absorbed by this closure.
@@ -399,7 +386,7 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     return def && CanErasePureOp(g.ops[def->op.value]);
   };
   const auto claim=[&](ValueId v,IteratorProtocolId protocol,std::optional<ValueId> phi_neighbor={}) {
-    q.Step();if(ordinary[v.value])return;
+    if(ordinary[v.value])return;
     const auto& origin=g.values[v.value].origin;
     if(std::holds_alternative<EntryDefinition>(origin))return;
     if(const auto* def=std::get_if<OpResult>(&origin);def && !p.operations[def->op.value]) {
@@ -416,25 +403,25 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
          (ports || (phi_neighbor && private_transport(v) && private_transport(*phi_neighbor)))) ||
         p.identity.values[v.value].has_value());return;}
     p.values[v.value]=ForOfMember{protocol,ForOfRole::kClose};queue.push_back({v,protocol});};
-  for(std::uint32_t v=0;v<g.values.size();++v){q.Step();if(p.identity.values[v]){q.Require(!ordinary[v]);p.values[v]=p.identity.values[v];}}
-  const auto inputs=[&](OpId id,IteratorProtocolId protocol){const auto& o=g.ops[id.value];for(std::uint32_t n=0;n<o.use_count;++n){q.Step();if(const auto* v=std::get_if<ValueId>(&g.uses[o.first_use.value+n].operand))claim(*v,protocol);}};
-  for(std::uint32_t o=0;o<g.ops.size();++o){q.Step();if(p.operations[o]){
+  for(std::uint32_t v=0;v<g.values.size();++v){if(p.identity.values[v]){q.Require(!ordinary[v]);p.values[v]=p.identity.values[v];}}
+  const auto inputs=[&](OpId id,IteratorProtocolId protocol){const auto& o=g.ops[id.value];for(std::uint32_t n=0;n<o.use_count;++n){if(const auto* v=std::get_if<ValueId>(&g.uses[o.first_use.value+n].operand))claim(*v,protocol);}};
+  for(std::uint32_t o=0;o<g.ops.size();++o){if(p.operations[o]){
     if(g.ops[o].result)claim(*g.ops[o].result,p.operations[o]->protocol);
     if(p.operations[o]->role!=ForOfRole::kAcquisition)inputs({o},p.operations[o]->protocol);
   }}
   // A protocol handler may discard its pending exception outright (the
   // optimizer drops the dead catch store); that catch value is still private.
   for(const auto& r:source.ownership.Scan().regions) {
-    q.Step();q.Require(r.region.value<source.regions.regions.size());
+    q.Require(r.region.value<source.regions.regions.size());
     if(const auto& b=source.regions.regions[r.region.value].binding)claim(b->value,r.protocol);
   }
-  while(!queue.empty()){q.Step();const auto [v,protocol]=queue.front();queue.pop_front();const auto& origin=g.values[v.value].origin;
+  while(!queue.empty()){const auto [v,protocol]=queue.front();queue.pop_front();const auto& origin=g.values[v.value].origin;
     // Close state can join after an abrupt copy without being read again.
     // Such a phi is private only when the shared backwards liveness proved
     // no ordinary observation. Claim the correlated phi and ALL its inputs;
     // never leave an edge copy from an internal guard into a source symbol.
     for(auto u=inline_closes?g.values[v.value].first_use:std::nullopt;u;u=g.uses[u->value].next) {
-      q.Step();const auto& use=g.uses[u->value];
+      const auto& use=g.uses[u->value];
       if(use.life!=ValueLife::kLive)continue;
       if(const auto* phi=std::get_if<ValueId>(&use.owner))claim(*phi,protocol,v);
       else if(const auto* owner=std::get_if<OpId>(&use.owner);
@@ -451,13 +438,13 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     }
     if(const auto* def=std::get_if<OpResult>(&origin)){
       const auto& op=g.ops[def->op.value];if(!p.operations[def->op.value]){q.Require(CanErasePureOp(op));p.operations[def->op.value]=ForOfMember{protocol,ForOfRole::kTransport};inputs(def->op,protocol);}
-    }else if(std::holds_alternative<PhiDefinition>(origin)){for(auto u=first[v.value];u;u=next[u->value]){q.Step();if(const auto* value=std::get_if<ValueId>(&g.uses[u->value].operand))claim(*value,protocol,v);}}
+    }else if(std::holds_alternative<PhiDefinition>(origin)){for(auto u=first[v.value];u;u=next[u->value]){if(const auto* value=std::get_if<ValueId>(&g.uses[u->value].operand))claim(*value,protocol,v);}}
   }
   for (const auto& route : p.yield_returns) if (route.preparation) {
-    q.Step(); const auto result = g.ops[route.preparation->value].result;
+    const auto result = g.ops[route.preparation->value].result;
     q.Require(result && !ordinary[result->value]);
   }
-  for(std::uint32_t u=0;u<g.uses.size();++u){q.Step();const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;const auto* v=std::get_if<ValueId>(&use.operand);
+  for(std::uint32_t u=0;u<g.uses.size();++u){const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;const auto* v=std::get_if<ValueId>(&use.operand);
     if(const auto* target=std::get_if<ValueId>(&use.owner);target && p.values[target->value]) {
       const auto member=*p.values[target->value];
       if(v && p.values[v->value])q.Require(p.values[v->value]->protocol==member.protocol ||
@@ -511,20 +498,18 @@ std::optional<UseId> TransportInput(const ValueProgram& graph,
   return op.first_use;
 }
 void IndexImplicitClose(const ValueProgram& graph, const ForOfEvaluationInput& source,
-    ForOfEvaluationPlan& plan, Quota& quota) {
+    ForOfEvaluationPlan& plan, ForOfChecks& quota) {
   const auto& regions = source.ownership.Summary().regions;
   if (regions.empty()) return;
   constexpr std::uint8_t kCloseMember = 1U << kMaxNormalSuccessors;
   std::pmr::vector<std::uint8_t> close(source.input.flow.nodes.size(), 0, &quota.memory);
-  quota.Step(close.size());
   for (const auto& region : regions) for (const auto& member : region.members) {
-    quota.Step(); quota.Require(member.node.value < close.size()); close[member.node.value] = kCloseMember;
+    quota.Require(member.node.value < close.size()); close[member.node.value] = kCloseMember;
   }
   // A normal edge retained by the source control can store the entry phi
   // before the native close. Only copies without that placement are private
   // to the close. Reuse the raw-node flags to mark the retained successors.
   for (const auto& arc : source.control.arcs) {
-    quota.Step();
     if (!arc.edge) continue;
     quota.Require(arc.edge->value < graph.edges.size());
     const auto& edge = graph.edges[arc.edge->value];
@@ -538,7 +523,6 @@ void IndexImplicitClose(const ValueProgram& graph, const ForOfEvaluationInput& s
       close[from.value] |= 1U << edge.successor;
   }
   for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
-    quota.Step();
     const auto& use = graph.uses[i];
     const auto* destination = std::get_if<ValueId>(&use.owner);
     if (use.life != ValueLife::kLive || use.role != OperandRole::kPhiInput || !destination) continue;
@@ -564,8 +548,8 @@ void IndexImplicitClose(const ValueProgram& graph, const ForOfEvaluationInput& s
 }
 }  // namespace
 std::variant<std::uint64_t, ForOfIterationFailure> IndexForOfCopySources(
-    const ValueProgram& graph, ForOfEvaluationPlan& plan, SemanticBudget budget) try {
-  Quota quota(budget);
+    const ValueProgram& graph, ForOfEvaluationPlan& plan) try {
+  ForOfChecks quota;
   quota.Require(plan.uses.size() == graph.uses.size() && plan.operations.size() == graph.ops.size() &&
       plan.bindings.size() == graph.values.size() && plan.values.size() == graph.values.size());
   struct Resolution {
@@ -575,7 +559,6 @@ std::variant<std::uint64_t, ForOfIterationFailure> IndexForOfCopySources(
   std::pmr::vector<Resolution> resolved(&quota.memory);
   std::pmr::vector<ValueId> path(&quota.memory);
   for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
-    quota.Step();
     const auto& use = graph.uses[i];
     plan.uses[i].transport_source.reset();
     if (use.life != ValueLife::kLive || use.role != OperandRole::kPhiInput || plan.uses[i].protocol) continue;
@@ -583,14 +566,13 @@ std::variant<std::uint64_t, ForOfIterationFailure> IndexForOfCopySources(
     if (!value) continue;
     auto input = TransportInput(graph, plan, *value);
     if (!input) continue;
-    if (resolved.empty()) { quota.Step(graph.values.size()); resolved.resize(graph.values.size()); }
+    if (resolved.empty()) { resolved.resize(graph.values.size()); }
     auto cursor = *value;
     // Evaluation can alias ordinary register moves after an erased event.
     // Expose the same source before parallel scheduling, including cycles.
     // Cache misses too: many phi inputs can share an ordinary copy chain.
     std::optional<UseId> source;
     for (;;) {
-      quota.Step();
       if (resolved[cursor.value].checked) { source = resolved[cursor.value].source; break; }
       quota.Require(path.size() < graph.values.size());
       path.push_back(cursor);
@@ -604,7 +586,6 @@ std::variant<std::uint64_t, ForOfIterationFailure> IndexForOfCopySources(
     // Stop at the input of the earliest erased move. An ordinary snapshot
     // before it may hold a mutable phi or a handler-local exception.
     while (!path.empty()) {
-      quota.Step();
       const auto copy = path.back();
       path.pop_back();
       const auto op = std::get<OpResult>(graph.values[copy.value].origin).op;
@@ -621,7 +602,7 @@ std::variant<std::uint64_t, ForOfIterationFailure> IndexForOfCopySources(
     }
     plan.uses[i].transport_source = source;
   }
-  return quota.initial - quota.left;
+  return std::uint64_t{};
 } catch (const ForOfIterationFailure& failure) {
   return failure;
 } catch (const std::bad_alloc&) {
@@ -630,17 +611,17 @@ std::variant<std::uint64_t, ForOfIterationFailure> IndexForOfCopySources(
   return ForOfIterationFailure{Error::kResourceLimit};
 }
 std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan(
-    const ValueProgram& g,const ForOfEvaluationInput& i,SemanticBudget budget) {
+    const ValueProgram& g,const ForOfEvaluationInput& i) {
   try{
-    Quota q(budget);ForOfEvaluationPlan p;p.completion_ports=i.ownership.Summary().completion_ports;
-    auto x=IndexForOfIdentities(i.body,g,i.input,i.regions,i.control,i.ownership,i.contract,q.Remaining());
+    ForOfChecks q;ForOfEvaluationPlan p;p.completion_ports=i.ownership.Summary().completion_ports;
+    auto x=IndexForOfIdentities(i.body,g,i.input,i.regions,i.control,i.ownership,i.contract);
     if(const auto* f=std::get_if<ForOfIdentityFailure>(&x))return ForOfIterationFailure{f->kind==ForOfIdentityError::kResourceLimit?Error::kResourceLimit:f->kind==ForOfIdentityError::kWorkLimit?Error::kWorkLimit:f->kind==ForOfIdentityError::kAcquisitionSemantics?Error::kAcquisitionSemantics:Error::kIdentity,{},f->operation};
-    p.identity=std::get<ForOfIdentityIndex>(std::move(x));q.Retain(p.identity.allocated_bytes);q.Step(p.identity.work);
+    p.identity=std::get<ForOfIdentityIndex>(std::move(x));
     const ForOfEvaluationProofs proofs(g, i, p.identity);
-    auto y=proofs.ProveIterations(q.Remaining());if(const auto* f=std::get_if<ForOfIterationFailure>(&y))return *f;
-    p.iteration=std::get<ForOfIterationProof>(std::move(y));q.Retain(p.iteration.allocated_bytes);q.Step(p.iteration.work);
-    auto z=proofs.BuildEvents(p.iteration,q.Remaining());if(const auto* f=std::get_if<ForOfIterationFailure>(&z))return *f;
-    p.events=std::get<ForOfEvents>(std::move(z));q.Retain(p.events.allocated_bytes);q.Step(p.events.work);
+    auto y=proofs.ProveIterations();if(const auto* f=std::get_if<ForOfIterationFailure>(&y))return *f;
+    p.iteration=std::get<ForOfIterationProof>(std::move(y));
+    auto z=proofs.BuildEvents(p.iteration);if(const auto* f=std::get_if<ForOfIterationFailure>(&z))return *f;
+    p.events=std::get<ForOfEvents>(std::move(z));
     IndexDelegateReturns(g,i,p,q);
     IndexYieldReturns(g,i,p,q);
     try{Index(g,i,p,q,false);}
@@ -651,15 +632,14 @@ std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan
     }
     q.Array(p.bindings,g.values.size());
     for(const auto& definition:p.iteration.definitions) {
-      q.Step();q.Require(definition.value.value<p.bindings.size());
+      q.Require(definition.value.value<p.bindings.size());
       auto& owner=p.bindings[definition.value.value];
       q.Require(!owner || *owner==definition.protocol);owner=definition.protocol;
     }
     IndexImplicitClose(g,i,p,q);
-    const auto copies = IndexForOfCopySources(g, p, q.Remaining());
+    const auto copies = IndexForOfCopySources(g, p);
     if (const auto* failure = std::get_if<ForOfIterationFailure>(&copies)) return *failure;
-    q.Step(std::get<std::uint64_t>(copies));
-    p.allocated_bytes=p.identity.allocated_bytes+p.iteration.allocated_bytes+p.events.allocated_bytes+(p.operations.capacity()+p.values.capacity())*sizeof(std::optional<ForOfMember>)+p.uses.capacity()*sizeof(ForOfUseDisposition)+p.bindings.capacity()*sizeof(std::optional<IteratorProtocolId>)+p.outputs.capacity()*sizeof(ForOfNativeOutput)+p.yield_returns.capacity()*sizeof(ForOfYieldReturn)+p.delegate_returns.capacity()*sizeof(ForOfDelegateReturn);p.work=q.initial-q.left;return p;
+    return p;
   }catch(const ForOfIterationFailure& f){return f;}catch(const std::bad_alloc&){return ForOfIterationFailure{Error::kResourceLimit};}catch(const std::length_error&){return ForOfIterationFailure{Error::kResourceLimit};}
 }
 class ForOfEvaluationPublication {
@@ -681,12 +661,8 @@ class ForOfEvaluationPublication {
         input.ownership.MatchesCheckedControl(input.body, graph, input.input, input.regions, input.control);
   }
   static std::shared_ptr<const ForOfEvaluationPlan> Publish(const ValueProgram& graph,
-      const ForOfEvaluationInput& input, ForOfEvaluationPlan plan, std::size_t bytes, bool checked) {
-    analysis::detail::IdfScratch memory(bytes);
-    std::size_t shared_bytes = 0;
-    auto frozen = std::allocate_shared<ForOfEvaluationPlan>(
-        analysis::detail::PrepaidSharedAllocator<ForOfEvaluationPlan>{memory, shared_bytes}, std::move(plan));
-    frozen->allocated_bytes += shared_bytes;
+      const ForOfEvaluationInput& input, ForOfEvaluationPlan plan, bool checked) {
+    auto frozen = std::make_shared<ForOfEvaluationPlan>(std::move(plan));
     if (checked) {
       frozen->sealed_ = frozen.get();
       frozen->graph_ = &graph;
@@ -697,21 +673,18 @@ class ForOfEvaluationPublication {
   }
 };
 std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEvaluationPlan(
-    const ValueProgram& g,const ForOfEvaluationInput& i,const ForOfEvaluationPlan& p,SemanticBudget budget){
+    const ValueProgram& g,const ForOfEvaluationInput& i,const ForOfEvaluationPlan& p){
   // During one tree build the complete evaluation check already verified
   // this exact iterator plan. Emission and lifetime validation still check
   // their own placements without solving its original control again.
   if (i.MatchesTreeIteration(g, p) || ForOfEvaluationPublication::Matches(g, i, p)) {
-    if (!budget.work) return ForOfIterationFailure{Error::kWorkLimit};
     return std::uint64_t{1};
   }
-  auto built=BuildForOfEvaluationPlan(g,i,budget);if(const auto* f=std::get_if<ForOfIterationFailure>(&built))return *f;const auto& e=std::get<ForOfEvaluationPlan>(built);
-  const auto cost=e.outputs.size()+e.operations.size()+e.values.size()+e.uses.size()+e.bindings.size()+e.events.events.size()+e.events.commits.size()+e.events.ports.size()+e.identity.loops.size()+e.iteration.definitions.size()+e.iteration.phis.size()+e.iteration.references.size()+e.iteration.iterations.size()+e.identity.operations.size()+e.identity.values.size()+e.identity.uses.size()+e.identity.canonical.size()+e.yield_returns.size()+e.delegate_returns.size()+1;
-  if(cost>budget.work-e.work)return ForOfIterationFailure{Error::kWorkLimit};
+  auto built=BuildForOfEvaluationPlan(g,i);if(const auto* f=std::get_if<ForOfIterationFailure>(&built))return *f;const auto& e=std::get<ForOfEvaluationPlan>(built);
   if(p.identity.canonical!=e.identity.canonical)return ForOfIterationFailure{Error::kCorrespondence};
   if(p.yield_returns!=e.yield_returns || p.delegate_returns!=e.delegate_returns)return ForOfIterationFailure{Error::kCorrespondence};
   if(p.completion_ports!=e.completion_ports || p.outputs!=e.outputs || p.bindings!=e.bindings || p.operations!=e.operations || p.values!=e.values || p.uses!=e.uses || p.identity.loops!=e.identity.loops || p.identity.operations!=e.identity.operations || p.identity.values!=e.identity.values || p.identity.uses!=e.identity.uses || p.identity.revision!=g.revision || p.identity.cfg_revision!=g.cfg_revision || p.iteration.revision!=g.revision || p.iteration.cfg_revision!=g.cfg_revision || p.iteration.iterations!=e.iteration.iterations || p.iteration.definitions!=e.iteration.definitions || p.iteration.phis!=e.iteration.phis || p.iteration.references!=e.iteration.references || p.events.revision!=g.revision || p.events.cfg_revision!=g.cfg_revision || p.events.events!=e.events.events || p.events.commits!=e.events.commits || p.events.ports!=e.events.ports)return ForOfIterationFailure{Error::kCorrespondence};
-  return e.work+cost;
+  return std::uint64_t{};
 }
 EvaluationFailure ForOfEvaluationFailure(const ValueProgram& g,ForOfIterationFailure f,const CompletionPorts* ports){EvaluationFailure e{f.kind==Error::kResourceLimit?EvaluationError::kResourceLimit:f.kind==Error::kWorkLimit?EvaluationError::kWorkLimit:EvaluationError::kProtocolOperand};e.evaluation.for_of=f.kind;if(ports)e.evaluation.protocol_region=ports->activation;if(f.operation)e.evaluation.location=OperationLocation(g,*f.operation);return e;}
 bool IsForOfTransport(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
@@ -733,45 +706,35 @@ bool IsForOfProjectedUse(const ValueProgram& graph, const EvaluationPlan& plan, 
       std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op);
 }
 std::optional<EvaluationFailure> BuildForOfEvaluation(const ValueProgram& graph,
-    const ForOfEvaluationInput& input, EvaluationPlan& plan, SemanticBudget& left,
+    const ForOfEvaluationInput& input, EvaluationPlan& plan,
     std::shared_ptr<const ForOfEvaluationPlan>* reuse) {
   const auto* ports = input.ownership.Summary().completion_ports.get();
   if (const auto& prepared = input.ownership.CheckedEvaluation();
       prepared && ForOfEvaluationPublication::Matches(graph, input, *prepared)) {
-    if (!left.work) return EvaluationError::kWorkLimit;
-    --left.work;
-    // This allocation is charged to the PhasedBody that owns the receipt.
     plan.for_of = prepared;
     return {};
   }
   if (reuse && *reuse && ForOfEvaluationPublication::Matches(graph, input, **reuse)) {
-    if ((*reuse)->allocated_bytes > left.bytes) return EvaluationError::kResourceLimit;
     plan.for_of = *reuse;
-    left.bytes -= plan.for_of->allocated_bytes;
     return {};
   }
-  auto built = BuildForOfEvaluationPlan(graph, input, left);
+  auto built = BuildForOfEvaluationPlan(graph, input);
   if (const auto* failure = std::get_if<ForOfIterationFailure>(&built))
     return ForOfEvaluationFailure(graph, *failure, ports);
   auto proof = std::get<ForOfEvaluationPlan>(std::move(built));
-  auto work = proof.work;
-  const auto available = left.bytes - proof.allocated_bytes;
   const bool prepared = ForOfEvaluationPublication::Eligible(graph, input);
   if (prepared) {
     // Check the original proposal by the same independent reconstruction used
-    // for untrusted plans. Both copies are budgeted until the comparison ends.
-    const auto verified = VerifyForOfEvaluationPlan(graph, input, proof, {available, left.work - work});
+    // for untrusted plans.
+    const auto verified = VerifyForOfEvaluationPlan(graph, input, proof);
     if (const auto* failure = std::get_if<ForOfIterationFailure>(&verified))
       return ForOfEvaluationFailure(graph, *failure, ports);
-    work += std::get<std::uint64_t>(verified);
   }
-  plan.for_of = ForOfEvaluationPublication::Publish(graph, input, std::move(proof), available, prepared);
-  left.bytes -= plan.for_of->allocated_bytes;
-  left.work -= work;
+  plan.for_of = ForOfEvaluationPublication::Publish(graph, input, std::move(proof), prepared);
   if (prepared && reuse) *reuse = plan.for_of;
   return {};
 }
-std::variant<std::uint64_t,EvaluationFailure> VerifyForOfEvaluation(const ValueProgram& g,const ForOfEvaluationInput* i,const EvaluationPlan& p,SemanticBudget budget){
+std::variant<std::uint64_t,EvaluationFailure> VerifyForOfEvaluation(const ValueProgram& g,const ForOfEvaluationInput* i,const EvaluationPlan& p){
   if (bool(i) != bool(p.for_of)) {
     EvaluationEvidence evidence;
     evidence.obligation = EvaluationObligation::kProtocolContext;
@@ -779,7 +742,6 @@ std::variant<std::uint64_t,EvaluationFailure> VerifyForOfEvaluation(const ValueP
     // The mismatch owns the protocol acquisition, not an invented operand use.
     // Map its real origin even when a caller omitted the immutable proof input.
     for (std::uint32_t op = 0; op < g.ops.size(); ++op) {
-      if (op >= budget.work) return EvaluationError::kWorkLimit;
       if (g.ops[op].life == ValueLife::kLive &&
           IsSyncIteratorAcquire(g.ops[op].operation)) {
         evidence.location = OperationLocation(g, OpId{op});
@@ -788,6 +750,6 @@ std::variant<std::uint64_t,EvaluationFailure> VerifyForOfEvaluation(const ValueP
       }
     }
     return EvaluationFailure{EvaluationError::kOwnership, evidence};
-  }if(!i)return std::uint64_t{0};auto checked=VerifyForOfEvaluationPlan(g,*i,*p.for_of,budget);if(const auto* f=std::get_if<ForOfIterationFailure>(&checked))return ForOfEvaluationFailure(g,*f);return std::get<std::uint64_t>(checked);
+  }if(!i)return std::uint64_t{0};auto checked=VerifyForOfEvaluationPlan(g,*i,*p.for_of);if(const auto* f=std::get_if<ForOfIterationFailure>(&checked))return ForOfEvaluationFailure(g,*f);return std::get<std::uint64_t>(checked);
 }
 }

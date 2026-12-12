@@ -17,38 +17,14 @@ using Error = ValueRewriteError;
 void Require(bool condition, Error error) {
   if (!condition) throw error;
 }
-class RewriteQuota {
- public:
-  explicit RewriteQuota(SemanticBudget budget) : remaining_(budget) {}
-  void Work(std::size_t count = 1) {
-    Require(count <= remaining_.work, Error::kWorkLimit);
-    remaining_.work -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= remaining_.bytes / width, Error::kResourceLimit);
-    remaining_.bytes -= count * width;
-  }
-  template <typename T> void Size(std::vector<T>& items, std::size_t count) {
-    Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-    Admit(count, sizeof(T));
-    Work(count);
-    items.resize(count);
-    if (items.capacity() > count) Admit(items.capacity() - count, sizeof(T));
-  }
-  void Uses(const ValueProgram& graph) {
-    Work(graph.values.size());
-    Work(graph.ops.size());
-    Work(graph.uses.size());
-    Work(graph.uses.size());
-    Work(graph.uses.size());
-    if (const auto error = VerifyValueUses(graph, graph.uses.size()))
-      throw *error == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kShape;
-  }
-  std::uint64_t RemainingWork() const { return remaining_.work; }
-  SemanticBudget Remaining() const { return remaining_; }
- private:
-  SemanticBudget remaining_;
-};
+template <typename T> void Size(std::vector<T>& items, std::size_t count) {
+  Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
+  items.resize(count);
+}
+void Uses(const ValueProgram& graph) {
+  if (const auto error = VerifyValueUses(graph))
+    throw *error == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kShape;
+}
 bool SameEntry(const EntryDefinition& a, const EntryDefinition& b) {
   return std::visit([&](const auto& entry) {
     using T = std::decay_t<decltype(entry)>;
@@ -115,7 +91,7 @@ enum class OriginUse : std::uint8_t { kUnused, kRetained, kElided };
 
 std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
     const ValueProgram& before, const ValueProgram& after,
-    std::span<const ValueId> representatives, SemanticBudget budget) {
+    std::span<const ValueId> representatives) {
   try {
     Require(before.phases.empty() && after.phases.empty(), Error::kEffect);
     Require(before.arguments == after.arguments, Error::kEffect);
@@ -128,31 +104,26 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
         before.input.sites.size() == after.input.sites.size() &&
         before.input.values.size() == after.input.values.size() &&
         representatives.size() == before.values.size(), Error::kShape);
-    RewriteQuota quota{budget};
-    quota.Admit(before.uses.size(), sizeof(std::uint8_t));
-    quota.Uses(before);
-    quota.Uses(after);
+    Uses(before);
+    Uses(after);
     std::vector<std::uint8_t> anchored;
     std::vector<ValueId> pending;
     std::vector<OriginUse> origins;
-    quota.Size(anchored, before.values.size());
-    quota.Size(pending, before.values.size());
-    quota.Size(origins, before.origins.size());
+    Size(anchored, before.values.size());
+    Size(pending, before.values.size());
+    Size(origins, before.origins.size());
     std::size_t count = 0;
     for (std::size_t i = 0; i < before.blocks.size(); ++i) {
-      quota.Work();
       const auto& a = before.blocks[i]; const auto& b = after.blocks[i];
       Require(a.first_op == b.first_op && a.op_count == b.op_count &&
               a.first_edge == b.first_edge && a.edge_count == b.edge_count, Error::kShape);
     }
     for (std::size_t i = 0; i < before.edges.size(); ++i) {
-      quota.Work();
       const auto& a = before.edges[i]; const auto& b = after.edges[i];
       Require(a.source == b.source && a.target == b.target && a.kind == b.kind &&
               a.successor == b.successor, Error::kShape);
     }
     for (std::size_t i = 0; i < before.values.size(); ++i) {
-      quota.Work();
       const auto& a = before.values[i]; const auto& b = after.values[i];
       Require(SameDefinition(a, b) &&
               (a.life != ValueLife::kRemoved || b.life == ValueLife::kRemoved), Error::kDefinition);
@@ -174,19 +145,17 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
     }
     std::optional<PhiEquationInputs> equations;
     for (std::uint32_t i = 0; i < before.values.size(); ++i) {
-      quota.Work();
       const auto root = representatives[i];
       if (root == ValueId{i}) continue;
       const auto* phi = std::get_if<PhiDefinition>(&before.values[i].origin);
       const auto* peer = std::get_if<PhiDefinition>(&before.values[root.value].origin);
       if (!phi || !peer || phi->block != peer->block) continue;
       if (!equations) {
-        auto indexed = IndexPhiEquationInputs(before, quota.Remaining());
+        auto indexed = IndexPhiEquationInputs(before);
         if (const auto* error = std::get_if<ValueSimplifyError>(&indexed))
           throw *error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
               *error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kOperand;
         equations = std::get<PhiEquationInputs>(std::move(indexed));
-        quota.Admit(equations->allocated_bytes, 1); quota.Work(equations->work);
       }
       if (equations->ranges.empty()) continue;
       const auto a = equations->ranges[i], b = equations->ranges[root.value];
@@ -196,7 +165,6 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
       // in a loop the identical equations advance on the same activation.
       bool equal = true;
       for (std::size_t u = 0; u < a.count; ++u) {
-        quota.Work();
         const auto& x = equations->inputs[a.first + u];
         const auto& y = equations->inputs[b.first + u];
         if (x.edge != y.edge || PhiOperandKey(before.uses[x.use.value].operand, representatives) !=
@@ -208,7 +176,6 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
       if (equal) { anchored[i] = 1; pending[count++] = ValueId{i}; }
     }
     for (std::size_t i = 0; i < before.ops.size(); ++i) {
-      quota.Work();
       const auto& a = before.ops[i]; const auto& b = after.ops[i];
       Require(a.operation == b.operation && a.block == b.block && a.order == b.order &&
           a.first_use == b.first_use && a.use_count == b.use_count && a.result == b.result &&
@@ -226,7 +193,6 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
           ? OriginUse::kElided : OriginUse::kRetained;
     }
     for (std::size_t i = 0; i < before.uses.size(); ++i) {
-      quota.Work();
       const auto& a = before.uses[i]; const auto& b = after.uses[i];
       Require(a.owner == b.owner && a.role == b.role && a.purpose == b.purpose &&
           SameIncoming(a.incoming, b.incoming) && SameRead(a.input, b.input) &&
@@ -263,10 +229,8 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
     // lists proves reachability from fixed representatives in O(V+U), even for
     // phi cycles; it does not rerun the optimizer's SCC selection algorithm.
     for (std::size_t i = 0; i < count; ++i) {
-      quota.Work();
       const auto value = pending[i];
       for (auto use = before.values[value.value].first_use; use; use = before.uses[use->value].next) {
-        quota.Work();
         const auto& occurrence = before.uses[use->value];
         std::optional<ValueId> dependent;
         if (const auto* op = std::get_if<OpId>(&occurrence.owner)) dependent = before.ops[op->value].result;
@@ -277,27 +241,23 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
         pending[count++] = *dependent;
       }
     }
-    for (const auto reached : anchored) { quota.Work(); Require(reached != 0, Error::kUnanchored); }
+    for (const auto reached : anchored) { Require(reached != 0, Error::kUnanchored); }
     for (std::size_t i = 0; i < before.origins.size(); ++i) {
-      quota.Work();
       const auto& a = before.origins[i]; const auto& b = after.origins[i];
       const auto disposition = origins[i] == OriginUse::kElided ? OriginDisposition::kElidedPure : a.disposition;
       Require(a.site == b.site && a.pc == b.pc && a.original == b.original &&
               b.disposition == disposition, Error::kOrigin);
     }
     for (std::size_t i = 0; i < before.exceptional_exits.size(); ++i) {
-      quota.Work();
       const auto& a = before.exceptional_exits[i]; const auto& b = after.exceptional_exits[i];
       Require(a.op == b.op && a.origin == b.origin && a.before_throw == b.before_throw &&
               a.handler == b.handler,
               Error::kEffect);
     }
-    quota.Work(before.input.sites.size());
-    quota.Work(before.input.values.size());
     Require(before.input.sites == after.input.sites && before.input.values == after.input.values,
             Error::kOrigin);
     return ValueRewriteProof{before.revision, before.cfg_revision,
-                              budget.work - quota.RemainingWork()};
+                              {}};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

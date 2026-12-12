@@ -19,8 +19,6 @@ struct EnvironmentCounts {
   std::uint64_t allocations = 0;
   std::uint64_t bindings = 0;
   std::uint64_t captured_bindings = 0;
-  std::uint64_t instruction_visits = 0;
-  std::size_t peak_bytes = 0;
   std::map<EnvironmentObstacle, std::uint64_t> obstacles;
   EnvironmentCounts& operator+=(const EnvironmentCounts& other);
 };

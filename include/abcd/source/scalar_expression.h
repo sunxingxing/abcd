@@ -45,16 +45,13 @@ struct ScalarNames {
   std::span<const std::int64_t> parameter_writes{};
   abc::RegisterId first_parameter{};
 };
-// Emits an expression, not a method/record. Referenced names must be declared,
-// initialized, side-effect-free local bindings supplied by the caller. Only
-// strict-safe ASCII identifiers are accepted for names; the separate typed
-// this_binding certificate permits receiver reads. Nothing is silently renamed.
-// Raw binary64 NaNs are rejected rather than discarding payload bits.
-// O(referenced name bytes), fixed scratch; budget/validation failure writes
-// nothing. A stream failure may leave partial output. Inputs must remain
-// stable.
+// Emits an expression, not a method/record. Referenced names must be declared, initialized,
+// side-effect-free local bindings supplied by the caller. Only strict-safe ASCII identifiers are
+// accepted for names; the separate typed this_binding certificate permits receiver reads. Nothing is
+// silently renamed. Raw binary64 NaNs are rejected rather than discarding payload bits. Validation
+// failure writes nothing. A stream failure may leave partial output. Inputs must remain stable.
 [[nodiscard]] std::variant<std::size_t, EmitError> WriteScalarExpression(
     const analysis::ScalarExpression& expression, ScalarNames names,
-    std::ostream& output, EmitBudget budget = {});
+    std::ostream& output);
 }  // namespace abcd::source
 #endif

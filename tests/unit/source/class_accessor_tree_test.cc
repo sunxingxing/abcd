@@ -360,7 +360,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   Check(std::holds_alternative<FileFunction>(loaded));
   std::optional<FileFamily> self_family;
   if (self_initializer) self_family.emplace(std::get<FileFamily>(ReadFunctionFamily(file, header, index, lookup,
-      roles, functions, {0}, identity, {}, nullptr, nullptr, {}, FamilyClassMode::kRetainRoot)));
+      roles, functions, {0}, identity, nullptr, nullptr, {}, FamilyClassMode::kRetainRoot)));
   const auto& creator = self_family ? self_family->members[0].function.Normal() : std::get<FileFunction>(loaded);
   const auto& graph = creator.values.graph; const auto& definitions = creator.values.definitions.sites;
   if (member_name != "value") {
@@ -390,12 +390,12 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       auto wrong = std::vector(prefixes.begin(), prefixes.end()); wrong[0]->capture = analysis::InstructionId{site.value + 1};
       Check(std::get<ScopeError>(rebase(wrong, analysis::CaptureDomain::kLanguage, site)) == ScopeError::kInitialization);
     }
-    const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, {}, IncomingCells::kReject,
+    const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject,
         {}, {}, {}, creator.values.initializers.calls, self_initializer ? analysis::ClosureWrites::kLanguage : analysis::ClosureWrites::kUnknown,
         {}, {}, {}, self_order ? &*self_order : nullptr));
     GlobalScope globals{};
     auto layout = std::make_shared<ClassTree>(std::get<ClassTree>(BuildClassLayout(file, header, index,
-        lookup, roles, classes, creator, call.creation, identity, {}, &call)));
+        lookup, roles, classes, creator, call.creation, identity, &call)));
     auto constants = std::get<TreeConstants>(ResolveTreeConstants(file, header, index, {kCreator}, graph));
     constants.operations[call.creation.value] = layout;
     FunctionSyntax syntax{}; syntax.identity = identity; syntax.method = {kCreator}; syntax.owner = {0};
@@ -406,7 +406,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     const auto parent_flow = std::get<TreeFlow>(VerifyTreeFlow(graph, control, evaluation, source.tree));
     const CaptureTree parent_capture{source.tree, parent_flow};
     auto prepared = BuildClassTree(file, header, index, lookup, roles, functions, classes, creator,
-        call.creation, identity, &globals, {}, &call, {}, RecoveryMode::kCompleteOnly, {37}, self_initializer ? &parent_capture : nullptr);
+        call.creation, identity, &globals, &call, {}, RecoveryMode::kCompleteOnly, {37}, self_initializer ? &parent_capture : nullptr);
     if (const auto* failure = std::get_if<ClassTreeFailure>(&prepared)) {
       std::cerr << "initializer tree failure " << failure->index();
       if (const auto* error = std::get_if<EvaluationFailure>(failure)) std::cerr << " evaluation " << static_cast<unsigned>(error->kind);
@@ -426,7 +426,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
         graph, control, evaluation, source.tree, constants.View()));
     Check(final_semantics.flow.original != nullptr);
     std::ostringstream output;
-    const auto printed = PrintFunctionTree(source.tree, output, {}, {}, &globals, final_semantics.flow.original.get());
+    const auto printed = PrintFunctionTree(source.tree, output, &globals, final_semantics.flow.original.get());
     if (const auto* text = std::get_if<PrintedFunction>(&printed); text && text->incomplete)
       std::cerr << output.str() << '\n';
     if (const auto* error = std::get_if<TreePrintFailure>(&printed))
@@ -448,10 +448,10 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       ++std::get<ClassStaticFields::Body>(layout->initializer->source).tree.method.value; expect_coverage(); std::get<ClassStaticFields::Body>(layout->initializer->source).tree.method = body_method;
       ++layout->initializer->call.method.value; expect_coverage(); --layout->initializer->call.method.value;
       auto staged = std::get<PreparedRecordFamily>(PrepareRecordFamilyTrees(file, header, index,
-          *self_family, {}, lookup, &globals));
+          *self_family, lookup, &globals));
       auto composed = BuildRecordFamilyTrees(file, header, index, std::move(*self_family),
           {source.tree, flow, {}, {}, {}, abc::EntityOffset{kOwner}},
-          staged.classes, {}, nullptr, {}, &lookup, &globals);
+          staged.classes, nullptr, {}, &lookup, &globals);
       if (const auto* failure = std::get_if<FamilyTreeFailure>(&composed)) {
         std::cerr << "self class family failure " << failure->cause.index();
         if (const auto* error = std::get_if<FamilyWriteFailure>(&failure->cause)) std::cerr << " writes " << static_cast<unsigned>(error->kind) << " pc " << (error->pc ? error->pc->value : UINT32_MAX);
@@ -461,7 +461,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       const auto& family = std::get<ConstructedFamily>(composed);
       Check(family.writes && family.writes->stores == 1);
       output.str({}); output.clear();
-      const auto emitted = PrintFunctionTree(family.members[0].tree, output, {}, {}, &globals, family.members[0].flow.original.get());
+      const auto emitted = PrintFunctionTree(family.members[0].tree, output, &globals, family.members[0].flow.original.get());
       Check(std::holds_alternative<PrintedFunction>(emitted) && !std::get<PrintedFunction>(emitted).incomplete);
     }
     Check(unlink(path) == 0); return output.str();
@@ -479,14 +479,14 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     std::optional<TreeFlow> source_flow;
     if (initialized) {
       source_layout = std::make_shared<ClassTree>(std::get<ClassTree>(BuildClassLayout(
-          file, header, index, lookup, roles, classes, creator, class_operation, identity, {}, nullptr, definitions)));
+          file, header, index, lookup, roles, classes, creator, class_operation, identity, nullptr, definitions)));
       auto constants = std::get<TreeConstants>(ResolveTreeConstants(file, header, index, creator.input.Method(), graph));
       constants.operations[class_operation.value] = source_layout;
       FunctionSyntax syntax{}; syntax.identity = identity; syntax.method = creator.input.Method(); syntax.owner = {0};
       syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
       syntax.names = constants.names; syntax.texts = constants.texts;
       const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-      const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, {}, IncomingCells::kReject,
+      const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject,
           {}, {}, {}, {}, analysis::ClosureWrites::kLanguage, definitions));
       source_parent.emplace(std::get<ConstructedFunction>(BuildFunctionTree(graph, control, evaluation,
           std::move(syntax), constants.View())));
@@ -494,7 +494,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     }
     const auto check = [&](const FunctionContext& owner, analysis::InstructionId at, CaptureSite occurrence) {
       auto values = ReadFunctionValues(file, header, index, owner.Position(), identity,
-          InputCaptureMode::kConditional, {}, nullptr, &owner);
+          InputCaptureMode::kConditional, nullptr, &owner);
       Check(std::holds_alternative<FileFunction>(values));
       const auto& child = std::get<FileFunction>(values);
       std::optional<FileFamily> forwarding;
@@ -510,7 +510,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
         FunctionContext nested_owner{std::get<CreationTreeContext>(CreationTreeContext::Resolve(
             file, header, index, lookup, roles, functions, sites.first, identity))};
         auto nested = std::get<FileFunction>(ReadFunctionValues(file, header, index, nested_owner.Position(), identity,
-            InputCaptureMode::kConditional, {}, nullptr, &nested_owner));
+            InputCaptureMode::kConditional, nullptr, &nested_owner));
         auto incoming = std::get<CaptureCells>(BindCaptureCells(index, {child.input, child.values},
             {nested.input, nested.values}, nested_site, binding));
         forwarding.emplace(); forwarding->members.reserve(2);
@@ -526,7 +526,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       auto bound = BindCaptureCells(index, {creator.input, creator.values}, work, at, occurrence);
       const auto read_family = [&](const FileFunction* parent) {
         return ReadFunctionFamily(file, header, index, lookup, roles, functions, owner.Position(),
-            identity, {}, nullptr, &owner, {}, FamilyClassMode::kReject, nullptr, {37}, parent);
+            identity, nullptr, &owner, {}, FamilyClassMode::kReject, nullptr, {37}, parent);
       };
       const auto closed = read_family(nullptr);
       Check(std::holds_alternative<FamilyFileFailure>(closed) &&
@@ -556,54 +556,54 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
             member.function.Body(), root.Graph(), family.Owner(FileFamily::kRoot)));
         const auto control = std::get<ControlPlan>(BuildControlPlan(root.Graph()));
         const auto demands = root.Cells() ? std::span<const CellDemand>(root.Cells()->demands) : std::span<const CellDemand>{};
-        const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(root.Graph(), {}, IncomingCells::kConditional,
+        const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(root.Graph(), IncomingCells::kConditional,
             member.children, {}, demands, {}, analysis::ClosureWrites::kLanguage));
         IncomingCaptureTree incoming{*family.root_capture, {source_parent->tree, *source_flow},
             ClassCaptureAnchor{class_operation, owner}};
         const auto view = syntax.View();
-        auto constructed = BuildFunctionTree(root.Graph(), control, evaluation, std::move(syntax.syntax), view, {}, &incoming);
+        auto constructed = BuildFunctionTree(root.Graph(), control, evaluation, std::move(syntax.syntax), view, &incoming);
         Check(std::holds_alternative<ConstructedFunction>(constructed));
         const auto& tree = std::get<ConstructedFunction>(constructed).tree;
         Check(tree.captures.size() == 1 && tree.captures[0].target.owner == source_parent->tree.owner);
         const auto flow = std::get<TreeFlow>(VerifyTreeFlow(root.Graph(), control, evaluation, tree));
         Check(std::holds_alternative<std::uint64_t>(VerifyCaptureTree(*family.root_capture,
-            incoming.parent, {tree, flow}, {}, &*incoming.class_anchor)));
+            incoming.parent, {tree, flow}, &*incoming.class_anchor)));
         auto changed_tree = tree; ++changed_tree.captures[0].target.symbol.value;
         Check(std::get<CaptureTreeError>(VerifyCaptureTree(*family.root_capture,
-            incoming.parent, {changed_tree, flow}, {}, &*incoming.class_anchor)) == CaptureTreeError::kTarget);
+            incoming.parent, {changed_tree, flow}, &*incoming.class_anchor)) == CaptureTreeError::kTarget);
         ClassCaptureAnchor wrong{{class_operation.value + 1}, owner};
         Check(std::get<CaptureTreeError>(VerifyCaptureTree(*family.root_capture,
-            incoming.parent, {tree, flow}, {}, &wrong)) == CaptureTreeError::kCreation);
+            incoming.parent, {tree, flow}, &wrong)) == CaptureTreeError::kCreation);
         changed_tree = tree;
         const auto capture_name = tree.symbols[tree.captures[0].symbol.value].name;
         changed_tree.names[capture_name.value].append(u"Changed");
         Check(std::get<CaptureTreeError>(VerifyCaptureTree(*family.root_capture,
-            incoming.parent, {changed_tree, flow}, {}, &*incoming.class_anchor)) == CaptureTreeError::kName);
+            incoming.parent, {changed_tree, flow}, &*incoming.class_anchor)) == CaptureTreeError::kName);
         if (const auto* method = owner.ClassSite()) {
           auto& id = source_layout->member_sites[method->property]; const auto saved = id; ++id.value;
           Check(std::get<CaptureTreeError>(VerifyCaptureTree(*family.root_capture,
-              incoming.parent, {tree, flow}, {}, &*incoming.class_anchor)) == CaptureTreeError::kCreation);
+              incoming.parent, {tree, flow}, &*incoming.class_anchor)) == CaptureTreeError::kCreation);
           id = saved;
         }
         // A bound root is not a closed standalone family. Source integration
         // must supply and verify its actual enclosing ClassExpr and symbols.
         auto draft = BuildFileFamilyTrees(file, header, index, std::move(family), owner,
-            {}, nullptr, {}, &lookup);
+            nullptr, {}, &lookup);
         Check(std::holds_alternative<FamilyTreeFailure>(draft) &&
             std::get<FamilyTreeError>(std::get<FamilyTreeFailure>(draft).cause) == FamilyTreeError::kContext);
         auto externally_bound = std::get<FileFamily>(read_family(&creator));
         const ExternalFamilyCapture external{creator, {incoming.parent, class_operation}};
         auto contextual = BuildFileFamilyTrees(file, header, index, std::move(externally_bound), owner,
-            {}, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly, &external);
+            nullptr, {}, &lookup, RecoveryMode::kCompleteOnly, &external);
         Check(std::holds_alternative<ConstructedFamily>(contextual));
         auto& built = std::get<ConstructedFamily>(contextual);
         Check(built.root_capture && built.root_capture->targets.size() == 1 && built.writes);
         auto input_again = std::get<FileFamily>(read_family(&creator));
         const ClassRootWriteInput actual{file, header, lookup, creator, owner, external.source};
-        Check(std::holds_alternative<FamilyWrites>(VerifyFamilyWrites(index, input_again, built, {}, &lookup, &actual)));
-        Check(std::get<FamilyWriteFailure>(VerifyFamilyWrites(index, input_again, built, {}, &lookup)).kind == FamilyWriteError::kCapture);
+        Check(std::holds_alternative<FamilyWrites>(VerifyFamilyWrites(index, input_again, built, &lookup, &actual)));
+        Check(std::get<FamilyWriteFailure>(VerifyFamilyWrites(index, input_again, built, &lookup)).kind == FamilyWriteError::kCapture);
         ++built.root_capture->child_revision.value;
-        Check(std::get<FamilyWriteFailure>(VerifyFamilyWrites(index, input_again, built, {}, &lookup, &actual)).kind == FamilyWriteError::kCapture);
+        Check(std::get<FamilyWriteFailure>(VerifyFamilyWrites(index, input_again, built, &lookup, &actual)).kind == FamilyWriteError::kCapture);
         --built.root_capture->child_revision.value;
         if (owner.ClassSite()) Check(built.writes->captured_stores == 1 && built.writes->creations == 1);
       }
@@ -643,7 +643,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
         creator.body, profile, creator.frame.registers));
     const auto phase_env = std::get<analysis::EnvironmentFlow>(analysis::AnalyzeExceptionEnvironments(phase));
     const auto phase_locals = std::get<analysis::ExceptionLocals>(analysis::ProveExceptionLocals(
-        phase, phase_env, {}, {}, analysis::ClosureWrites::kLanguage));
+        phase, phase_env, {}, analysis::ClosureWrites::kLanguage));
     bool before_found = false, commit_found = false;
     const CaptureUse use{{{0}, {0}}, analysis::CaptureDomain::kLanguage};
     for (std::size_t n = 0; n < phase.nodes.size(); ++n) {
@@ -683,11 +683,11 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       GlobalScope globals{};
       const CaptureTree parent{source_parent->tree, *source_flow};
       auto complete = BuildClassTree(file, header, index, lookup, roles, functions, classes, creator,
-          class_operation, identity, &globals, {}, nullptr, definitions, RecoveryMode::kCompleteOnly, {37}, &parent);
+          class_operation, identity, &globals, nullptr, definitions, RecoveryMode::kCompleteOnly, {37}, &parent);
       Check(std::holds_alternative<ClassTree>(complete));
       *source_layout = std::get<ClassTree>(std::move(complete));
       std::ostringstream detached;
-      const auto detached_result = PrintClassTree(*source_layout, detached, {}, {}, &globals);
+      const auto detached_result = PrintClassTree(*source_layout, detached, &globals);
       Check(std::holds_alternative<TreePrintFailure>(detached_result) &&
           std::get<TreePrintFailure>(detached_result) == TreePrintError::kUnsupportedContext);
       Check(detached.str().empty());
@@ -716,7 +716,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
           sibling.statements[sibling.body.value].origin});
       const auto class_expression = *source_flow->expressions[class_operation.value];
       const auto empty_layout = std::make_shared<ClassTree>(std::get<ClassTree>(BuildClassLayout(
-          file, header, index, lookup, roles, classes, creator, class_operation, identity, {}, nullptr, definitions)));
+          file, header, index, lookup, roles, classes, creator, class_operation, identity, nullptr, definitions)));
       auto& class_node = std::get<ClassExpr>(sibling.expressions[class_expression.value].expression);
       class_node.definition = empty_layout;
       Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(sibling)));
@@ -738,12 +738,12 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       auto constants = std::get<TreeConstants>(ResolveTreeConstants(file, header, index, creator.input.Method(), graph));
       constants.operations[class_operation.value] = source_layout;
       const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-      const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, {}, IncomingCells::kReject,
+      const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject,
           {}, {}, {}, {}, analysis::ClosureWrites::kLanguage, definitions));
       const auto final_semantics = std::get<TreeSemantics>(VerifyTreeSemantics(
           graph, control, evaluation, source_parent->tree, constants.View()));
       Check(final_semantics.flow.original != nullptr);
-      Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(source_parent->tree, output, {}, {}, &globals,
+      Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(source_parent->tree, output, &globals,
           final_semantics.flow.original.get())));
       captured_source = output.str();
     }
@@ -758,15 +758,15 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     });
     Check(prototype_reads.size() == 2); // Original method home plus the new discarded read.
   }
-  auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, definitions, {}, {}, nullptr, prototype_reads);
+  auto evaluated = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, definitions, {}, {}, nullptr, prototype_reads);
   if (const auto* error = std::get_if<EvaluationFailure>(&evaluated)) std::cerr << "evaluation " << static_cast<unsigned>(error->kind) << '\n';
   Check(std::holds_alternative<EvaluationPlan>(evaluated)); const auto& evaluation = std::get<EvaluationPlan>(evaluated);
   GlobalScope globals{};
   auto layout = BuildClassLayout(file, header, index, lookup, roles, classes, creator,
-      definitions.front().creation, identity, {}, nullptr, definitions);
+      definitions.front().creation, identity, nullptr, definitions);
   Check(std::holds_alternative<ClassTree>(layout));
   std::ostringstream pending;
-  Check(std::get<TreePrintFailure>(PrintClassTree(std::get<ClassTree>(layout), pending, {}, {}, &globals)) ==
+  Check(std::get<TreePrintFailure>(PrintClassTree(std::get<ClassTree>(layout), pending, &globals)) ==
       TreePrintError::kUnsupportedContext);
   Check(pending.str().empty());
   auto definition = std::make_shared<ClassTree>(std::get<ClassTree>(std::move(layout)));
@@ -793,7 +793,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     definition->operation = original;
   }
   auto built = BuildClassTree(file, header, index, lookup, roles, functions, classes, creator,
-      definitions.front().creation, identity, &globals, {}, nullptr, definitions, RecoveryMode::kCompleteOnly, {37});
+      definitions.front().creation, identity, &globals, nullptr, definitions, RecoveryMode::kCompleteOnly, {37});
   if (async_method && ordinary_parity != 1) {
     const auto& failure = std::get<ClassTreeFailure>(built);
     const auto& family = std::get<FamilyPrepareFailure>(failure);
@@ -804,7 +804,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   if (input_gap) {
     Check(std::holds_alternative<ClassTreeFailure>(built));
     built = BuildClassTree(file, header, index, lookup, roles, functions, classes, creator,
-        definitions.front().creation, identity, &globals, {}, nullptr, definitions, RecoveryMode::kAllowPartial, {37});
+        definitions.front().creation, identity, &globals, nullptr, definitions, RecoveryMode::kAllowPartial, {37});
   }
   if (const auto* error = std::get_if<ClassTreeFailure>(&built)) std::cerr << "class failure " << error->index() << '\n';
   Check(std::holds_alternative<ClassTree>(built));
@@ -817,7 +817,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     CheckClassNames([&] {
       auto value = std::make_shared<ClassTree>(std::get<ClassTree>(BuildClassTree(file, header, index,
           lookup, roles, functions, classes, creator, definitions.front().creation, identity, &globals,
-          {}, nullptr, definitions, RecoveryMode::kCompleteOnly, next)));
+          nullptr, definitions, RecoveryMode::kCompleteOnly, next)));
       const auto owners = [&](const PreparedFamily& family) {
         for (const auto& member : family.Family().members)
           next.value = std::max(next.value, member.tree.owner.value + 1);
@@ -871,7 +871,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       if (!body) continue;
       auto missing_body = std::move(body); body.reset();
       std::ostringstream rejected;
-      Check(std::get<TreePrintFailure>(PrintClassTree(*definition, rejected, {}, {}, &globals)) ==
+      Check(std::get<TreePrintFailure>(PrintClassTree(*definition, rejected, &globals)) ==
           TreePrintError::kUnsupportedContext);
       Check(rejected.str().empty());
       Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(graph, control, evaluation, syntax, constants.View())));
@@ -887,23 +887,23 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       graph, control, evaluation, std::get<ConstructedFunction>(tree).tree, constants.View()));
   Check(final_semantics.flow.original != nullptr);
   std::ostringstream output;
-  auto printed = PrintFunctionTree(std::get<ConstructedFunction>(tree).tree, output, {}, {}, &globals,
+  auto printed = PrintFunctionTree(std::get<ConstructedFunction>(tree).tree, output, &globals,
       final_semantics.flow.original.get());
   Check(std::holds_alternative<PrintedFunction>(printed));
   Check(std::get<PrintedFunction>(printed).class_members.size() == (input_gap ? 3 : 5));
   Check(std::get<PrintedFunction>(printed).incomplete == input_gap);
   const auto read_family = [&] {
     return std::get<FileFamily>(ReadFunctionFamily(file, header, index, lookup, roles, functions, {0}, identity,
-        {}, nullptr, nullptr, {}, FamilyClassMode::kRetainRoot));
+        nullptr, nullptr, {}, FamilyClassMode::kRetainRoot));
   };
   const auto& root_tree = std::get<ConstructedFunction>(tree).tree;
   const auto& flow = final_semantics.flow;
   const auto assemble = [&](FileFamily family) {
     auto staged = std::get<PreparedRecordFamily>(PrepareRecordFamilyTrees(file, header, index,
-        family, {}, lookup, &globals));
+        family, lookup, &globals));
     return BuildRecordFamilyTrees(file, header, index, std::move(family),
         {root_tree, flow, {}, {}, {}, abc::EntityOffset{kOwner}},
-        staged.classes, {}, nullptr, {}, &lookup, &globals);
+        staged.classes, nullptr, {}, &lookup, &globals);
   };
   auto incomplete = read_family(); incomplete.members[0].classes.pop_back();
   const auto denied_family = assemble(std::move(incomplete));
@@ -912,7 +912,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   if (const auto* error = std::get_if<FamilyTreeFailure>(&composed)) std::cerr << "family failure " << error->cause.index() << '\n';
   Check(std::holds_alternative<ConstructedFamily>(composed));
   std::ostringstream module;
-  auto module_print = PrintModuleFamilyDraft(std::get<ConstructedFamily>(composed), module, {}, {}, &globals);
+  auto module_print = PrintModuleFamilyDraft(std::get<ConstructedFamily>(composed), module, &globals);
   if (parameter) {
     // This fixture is an ordinary function with a real parameter. A module
     // body destination must not discard its signature while printing classes.

@@ -7,14 +7,12 @@
 
 namespace abcd::source {
 namespace {
-struct CheckedSite { analysis::ExceptionNodeId before; std::uint64_t work; };
+struct CheckedSite { analysis::ExceptionNodeId before; };
 std::variant<CheckedSite, CaptureFailure, InputBindingError> CheckSite(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const PhasedBody& parent,
     const PhasedCreationSite& creation,
-    CaptureInput child, const FunctionContext& owner, analysis::SemanticBudget budget) {
-  const std::uint64_t owner_work = 1 + std::bit_width(index.methods.size());
-  if (budget.work < owner_work) return CaptureError::kWorkLimit;
+    CaptureInput child, const FunctionContext& owner) {
   if (parent.Identity() != child.Identity() || !child.MatchesOwner(owner)) return InputBindingError::kIdentity;
   const auto parent_position = lookup.Find(parent.Target());
   if (!parent_position || parent_position->value >= index.methods.size() ||
@@ -45,42 +43,40 @@ std::variant<CheckedSite, CaptureFailure, InputBindingError> CheckSite(
   const auto& phase = graph.phases[op.block.value];
   if (phase.phase != analysis::ExceptionPhase::kBefore || phase.operation != creation.operation ||
       phase.instruction.value != creation.instruction.value) return CaptureError::kCreation;
-  return CheckedSite{phase.input, owner_work};
+  return CheckedSite{phase.input};
 }
 }  // namespace
 InputBindingResult BindPhasedFunctionInputs(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const PhasedBody& parent, const abc::MethodBody& body,
     const analysis::ExceptionLocals& locals, const PhasedCreationSite& creation,
-    CaptureInput child, const FunctionContext& owner, analysis::SemanticBudget budget) {
-  const auto checked = CheckSite(index, lookup, parent, creation, child, owner, budget);
+    CaptureInput child, const FunctionContext& owner) {
+  const auto checked = CheckSite(index, lookup, parent, creation, child, owner);
   if (const auto* error = std::get_if<CaptureFailure>(&checked)) return *error;
   if (const auto* error = std::get_if<InputBindingError>(&checked)) return *error;
-  const auto site = std::get<CheckedSite>(checked); budget.work -= site.work;
+  const auto site = std::get<CheckedSite>(checked);
   const auto input = parent.TreeInput(body);
   const ScopeFacts scopes(ExceptionScopeFacts{input.input.flow, input.input.environments, locals, site.before,
       true});
-  auto built = BuildCapturePlan(scopes, creation.instruction, creation.binding, child.Captures(), budget);
+  auto built = BuildCapturePlan(scopes, creation.instruction, creation.binding, child.Captures());
   if (const auto* error = std::get_if<CaptureFailure>(&built)) return *error;
   auto result = std::get<CapturePlan>(std::move(built));
-  result.work += site.work;
   return result;
 }
 std::variant<std::uint64_t, CaptureFailure, InputBindingError> VerifyPhasedFunctionInputs(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const PhasedBody& parent, const abc::MethodBody& body,
     const analysis::ExceptionLocals& locals, const PhasedCreationSite& creation,
-    CaptureInput child, const FunctionContext& owner, const CapturePlan& plan,
-    analysis::SemanticBudget budget) {
-  const auto checked = CheckSite(index, lookup, parent, creation, child, owner, budget);
+    CaptureInput child, const FunctionContext& owner, const CapturePlan& plan) {
+  const auto checked = CheckSite(index, lookup, parent, creation, child, owner);
   if (const auto* error = std::get_if<CaptureFailure>(&checked)) return *error;
   if (const auto* error = std::get_if<InputBindingError>(&checked)) return *error;
-  const auto site = std::get<CheckedSite>(checked); budget.work -= site.work;
+  const auto site = std::get<CheckedSite>(checked);
   const auto input = parent.TreeInput(body);
   const ScopeFacts scopes(ExceptionScopeFacts{input.input.flow, input.input.environments, locals, site.before,
       true});
-  const auto verified = VerifyCapturePlan(scopes, creation.instruction, creation.binding, child.Captures(), plan, budget);
+  const auto verified = VerifyCapturePlan(scopes, creation.instruction, creation.binding, child.Captures(), plan);
   if (const auto* error = std::get_if<CaptureFailure>(&verified)) return *error;
-  return site.work + std::get<std::uint64_t>(verified);
+  return std::uint64_t{};
 }
 }  // namespace abcd::source

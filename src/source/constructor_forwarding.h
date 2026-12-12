@@ -32,15 +32,13 @@ struct InvocationFrameWrites {
 [[nodiscard]] std::variant<InvocationFrameWrites, DerivedProjectionError>
 InspectInvocationFrame(const analysis::ExceptionFlow&, const analysis::ExceptionSsa&,
     std::span<const std::optional<analysis::ExceptionNodeId>> before,
-    const analysis::ValueProgram&, const FunctionContext&, analysis::SemanticBudget);
+    const analysis::ValueProgram&, const FunctionContext&);
 // Explicit source projection only. Unlike whole-body implicit elision, effects
 // and non-forwarding cycles remain in the body. Original frame writes are not
 // visible in ordinary ValueSuperCall operands and must be proved separately.
 [[nodiscard]] std::variant<ConstructorForwardingProof, DerivedProjectionError>
-ProveConstructorForwarding(const FileFunction&, const FunctionContext&,
-    analysis::SemanticBudget = {}, std::span<const analysis::CapturePreservation> = {});
+ProveConstructorForwarding(const FileFunction&, const FunctionContext&, std::span<const analysis::CapturePreservation> = {});
 [[nodiscard]] std::optional<DerivedProjectionError> VerifyConstructorForwarding(
-    const FileFunction&, const FunctionContext&, const ConstructorForwardingProof&,
-    analysis::SemanticBudget = {}, std::span<const analysis::CapturePreservation> = {});
+    const FileFunction&, const FunctionContext&, const ConstructorForwardingProof&, std::span<const analysis::CapturePreservation> = {});
 }
 #endif

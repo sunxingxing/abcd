@@ -71,12 +71,10 @@ enum class DefaultCandidateError : std::uint8_t {
 // coincidental undefined tests. No old SourceAst or register identity input.
 [[nodiscard]] std::variant<DefaultCandidates, DefaultCandidateError>
 FindDefaultCandidates(const analysis::ValueProgram& graph,
-    const ParameterPlan& parameters, std::uint32_t length,
-    analysis::SemanticBudget budget = {});
+    const ParameterPlan& parameters, std::uint32_t length);
 [[nodiscard]] std::variant<DefaultCandidates, DefaultCandidateError>
 FindParameterExpressionCandidates(const analysis::ValueProgram&,
                                   const ParameterPlan&, std::uint32_t length,
-                                  analysis::SemanticBudget budget = {},
                                   const CellPlan* cells = nullptr);
 }  // namespace abcd::source
 #endif

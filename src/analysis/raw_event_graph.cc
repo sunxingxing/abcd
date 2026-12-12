@@ -15,18 +15,12 @@ std::uint32_t Exit(std::size_t site) {
   return static_cast<std::uint32_t>(site * RawEventGraph::kPhases + 3);
 }
 }
-void RawEventArena::LimitWork(std::uint64_t limit) {
-  if (left_ != initial_) Fail(RawEventError::kCorrespondence);
-  left_ = std::min(left_, limit); initial_ = left_;
-}
-void RawEventArena::WorkLimit() { Fail(RawEventError::kWorkLimit); }
 ExceptionDispatch RawEventGraph::Select(abc::ProfileId profile) {
-  auto selected = BuildExceptionDispatch(body_, profile, {arena_.Available()});
+  auto selected = BuildExceptionDispatch(body_, profile);
   if (auto* e = std::get_if<DispatchFailure>(&selected))
     Fail(e->kind == DispatchError::kResourceLimit ? RawEventError::kResourceLimit : RawEventError::kRegion,
         e->kind == DispatchError::kInvalidBoundary ? std::optional{e->offset} : std::nullopt);
   auto dispatch = std::get<ExceptionDispatch>(std::move(selected));
-  arena_.Retain(dispatch.spans.capacity() * sizeof(DispatchSpan));
   return dispatch;
 }
 void RawEventGraph::Allocate() {
@@ -42,7 +36,7 @@ std::span<const RawEventNode> RawEventGraph::Nodes() const {
 }
 std::size_t RawEventGraph::Site(abc::CodeOffset pc) {
   const auto at = std::lower_bound(body_.instructions.begin(), body_.instructions.end(), pc,
-      [&](const auto& i, auto p) { arena_.Step(); return i.offset < p; });
+      [&](const auto& i, auto p) { return i.offset < p; });
   if (at == body_.instructions.end() || at->offset != pc) Fail(RawEventError::kTarget, pc);
   return static_cast<std::size_t>(at - body_.instructions.begin());
 }
@@ -51,7 +45,6 @@ abc::CodeOffset RawEventGraph::Pc(std::uint32_t node) const {
   return body_.instructions[node / kPhases].offset;
 }
 void RawEventGraph::Add(RawEventNode& node, std::uint32_t target) {
-  arena_.Step();
   if (node.count == node.next.size()) Fail(RawEventError::kCorrespondence);
   node.next[node.count++] = target;
 }
@@ -62,7 +55,7 @@ void RawEventGraph::Connect(const ExceptionDispatch& dispatch, abc::ProfileId pr
   if (state_ != State::kAllocated || nodes_.size() != count * kPhases) Fail(RawEventError::kCorrespondence);
   state_ = State::kConnecting;
   for (std::size_t i = 0; i < count; ++i) {
-    arena_.Step(); const auto& site = body_.instructions[i];
+    const auto& site = body_.instructions[i];
     auto& before = nodes_[i * kPhases];
     auto& commit = nodes_[i * kPhases + 1]; commit.phase = RawEventPhase::kCommit;
     auto& caught = nodes_[i * kPhases + 2]; caught.phase = RawEventPhase::kCatch;
@@ -90,7 +83,7 @@ void RawEventGraph::Connect(const ExceptionDispatch& dispatch, abc::ProfileId pr
     commit.registers.write = before.registers.write; before.registers.write.reset();
     if (exceptional != ExceptionalCompletion::kAlwaysThrow) Add(before, static_cast<std::uint32_t>(i * kPhases + 1));
     if (exceptional != ExceptionalCompletion::kImpossible) {
-      arena_.Step(1 + std::bit_width(dispatch.spans.size())); const auto target = dispatch.Find(site.offset);
+      const auto target = dispatch.Find(site.offset);
       Add(before, target ? static_cast<std::uint32_t>(Site(target->handler_pc) * kPhases + 2) : Exit(i));
     }
     const auto transfer = abc::GetControlTransfer(site.decoded.opcode);

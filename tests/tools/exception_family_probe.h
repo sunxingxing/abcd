@@ -49,7 +49,6 @@ ExceptionFamilyProbe ProbeExceptionFamily(const corpus::AbcFile& file,
     const source::RecordModuleContext& modules, source::ModuleOwnerId module_owner,
     const source::FunctionContext& context, const source::FilePhasedFunction& input,
     const source::EvaluationPlan& evaluation,
-    std::vector<ExceptionChild> children, const abc::MethodLookup& lookup,
-    analysis::SemanticBudget budget);
+    std::vector<ExceptionChild> children, const abc::MethodLookup& lookup);
 }  // namespace abcd::test
 #endif

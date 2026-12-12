@@ -1,10 +1,10 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "prepared_family.h"
 #include "class_inner_scope.h"
 #include "class_tree.h"
-#include "abcd/analysis/detail/prepaid_shared.h"
 
 #include <new>
 #include <stdexcept>
@@ -49,8 +49,9 @@ std::u16string_view PreparedFamily::Name() const { return storage_->context.Name
 MethodRouteReceipt PreparedFamily::Receipt(FamilyId member) const {
   return ConstructionReceipt(storage_->family.members.at(member.value));
 }
-std::size_t PreparedFamily::AllocatedBytes() const { return storage_->allocated_bytes + preparation_bytes_; }
-std::uint64_t PreparedFamily::Work() const { return storage_->work + preparation_work_; }
+std::size_t PreparedFamily::AllocatedBytes() const {
+  return 0;
+}
 namespace {
 using Error = FamilyPrepareError;
 void Require(bool ok, Error error) { if (!ok) throw FamilyPrepareFailure{error}; }
@@ -63,18 +64,6 @@ template<class T, class E> T Take(std::variant<T, E> result) {
   if (auto* value = std::get_if<T>(&result)) return std::move(*value);
   throw FamilyPrepareFailure{std::get<E>(std::move(result))};
 }
-class Budget {
- public:
-  explicit Budget(analysis::SemanticBudget budget) : left_(budget) {}
-  void Account(std::size_t bytes, std::uint64_t work) {
-    Require(bytes <= left_.bytes, Error::kResourceLimit);
-    Require(work <= left_.work, Error::kWorkLimit);
-    left_.bytes -= bytes; left_.work -= work;
-  }
-  analysis::SemanticBudget Left() const { return left_; }
- private:
-  analysis::SemanticBudget left_;
-};
 std::optional<ParentModuleInput> ModuleInputAt(ClassCreator creator,
                                                const FunctionContext& owner) {
   if (creator.Phase()) return {};
@@ -88,15 +77,14 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::PrepareCreate
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites& sites,
     analysis::FunctionSiteId site, RouteInputIdentity identity,
-    FamilyDestination destination, analysis::SemanticBudget allowance) {
+    FamilyDestination destination) {
   try {
     Require(destination.strictness == Strictness::kStrict, Error::kStrictness);
-    Require(allowance.bytes >= sizeof(Storage), Error::kResourceLimit);
-    auto resolution_budget = allowance; resolution_budget.bytes -= sizeof(Storage);
+
     auto context = Take<CreationTreeContext, CreationContextFailure>(CreationTreeContext::Resolve(
-        file, header, index, lookup, roles, sites, site, identity, resolution_budget));
+        file, header, index, lookup, roles, sites, site, identity));
     return Prepare(file, header, index, lookup, roles, sites,
-        FunctionContext{std::move(context)}, destination, allowance);
+        FunctionContext{std::move(context)}, destination);
   } catch (const FamilyPrepareFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
@@ -107,18 +95,16 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::PrepareClass(
     const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& functions,
     const analysis::ClassMethodSites& classes, analysis::ClassSiteId site,
-    RouteInputIdentity identity, FamilyDestination destination,
-    analysis::SemanticBudget allowance, RecoveryMode recovery,
+    RouteInputIdentity identity, FamilyDestination destination, RecoveryMode recovery,
     const ParentModuleInput* modules, ClassCreator creator, const ClassPrivateInstallation* private_class) {
   try {
     Require(destination.strictness == Strictness::kStrict, Error::kStrictness);
-    Require(allowance.bytes >= sizeof(Storage), Error::kResourceLimit);
-    auto resolution_budget = allowance; resolution_budget.bytes -= sizeof(Storage);
+
     auto context = Take<ClassTreeContext, ClassContextFailure>(ClassTreeContext::Resolve(
-        file, header, index, lookup, roles, classes, site, identity, resolution_budget,
+        file, header, index, lookup, roles, classes, site, identity,
         FamilyReadInput(destination.globals).destination));
     return Prepare(file, header, index, lookup, roles, functions,
-        FunctionContext{std::move(context), creator.ModuleDomain()}, destination, allowance, recovery, modules, creator, private_class);
+        FunctionContext{std::move(context), creator.ModuleDomain()}, destination, recovery, modules, creator, private_class);
   } catch (const FamilyPrepareFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
@@ -130,17 +116,15 @@ PreparedFamily::PrepareDefinedMember(
     const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& functions, ClassCreator creator,
     analysis::OpId definition, abc::ClassMethodKind kind,
-    RouteInputIdentity identity, FamilyDestination destination,
-    analysis::SemanticBudget allowance, RecoveryMode recovery, const ClassPrivateInstallation* private_class) {
+    RouteInputIdentity identity, FamilyDestination destination, RecoveryMode recovery, const ClassPrivateInstallation* private_class) {
   try {
-    Require(allowance.bytes >= sizeof(Storage), Error::kResourceLimit);
-    auto resolution = allowance; resolution.bytes -= sizeof(Storage);
+
     auto context = Take<ClassTreeContext, ClassContextFailure>(ClassTreeContext::ResolveDefinedMember(
-        file, header, index, lookup, roles, functions, creator, definition, kind, identity, resolution));
+        file, header, index, lookup, roles, functions, creator, definition, kind, identity));
     FunctionContext owner{std::move(context), creator.ModuleDomain()};
     const auto modules = ModuleInputAt(creator, owner);
     return Prepare(file, header, index, lookup, roles, functions,
-                   std::move(owner), destination, allowance, recovery,
+                   std::move(owner), destination, recovery,
                    modules ? &*modules : nullptr, creator, private_class);
   } catch (const FamilyPrepareFailure& failure) { return failure; }
     catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
@@ -153,18 +137,17 @@ PreparedFamily::PrepareConstructor(
     const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& functions, ClassCreator creator,
     analysis::OpId creation, RouteInputIdentity identity,
-    FamilyDestination destination, analysis::SemanticBudget allowance,
+    FamilyDestination destination,
     RecoveryMode recovery, const ClassPrivateInstallation* private_class) {
   try {
     Require(destination.strictness == Strictness::kStrict, Error::kStrictness);
-    Require(allowance.bytes >= sizeof(Storage), Error::kResourceLimit);
-    auto resolution = allowance; resolution.bytes -= sizeof(Storage);
+
     auto context = Take<ClassTreeContext, ClassContextFailure>(ClassTreeContext::ResolveConstructor(
-        file, header, index, lookup, roles, creator, creation, identity, resolution));
+        file, header, index, lookup, roles, creator, creation, identity));
     FunctionContext owner{std::move(context), creator.ModuleDomain()};
     const auto modules = ModuleInputAt(creator, owner);
     return Prepare(file, header, index, lookup, roles, functions,
-                   std::move(owner), destination, allowance, recovery,
+                   std::move(owner), destination, recovery,
                    modules ? &*modules : nullptr, creator, private_class);
   } catch (const FamilyPrepareFailure& failure) { return failure; }
     catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
@@ -175,7 +158,7 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, FunctionContext root,
-    FamilyDestination destination, analysis::SemanticBudget allowance,
+    FamilyDestination destination,
     RecoveryMode recovery, const ParentModuleInput* root_modules,
     ClassCreator creator, const analysis::ClassMethodSites* class_sites,
     const CaptureStorage* creator_storage, ClassRootBinding root_binding,
@@ -186,13 +169,8 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
         Error::kClassRequirements);
     CheckPlacement(root, destination);
     Require(!file.CheckReadConsistency(), Error::kFileChanged);
-    Budget budget(allowance);
-    budget.Account(sizeof(FamilyPreparation), 0);
     // The active context is stored inline in FamilyPreparation. Its dynamic
     // allocations and work remain a separate charge.
-    const auto embedded = root.ClassContext() ? sizeof(ClassTreeContext) :
-        root.EntryContext() ? sizeof(EntryTreeContext) : sizeof(CreationTreeContext);
-    budget.Account(root.AllocatedBytes() - embedded, root.Work());
     const auto* enclosure = destination.globals ? destination.globals->module_enclosure : nullptr;
     const auto read_input = FamilyReadInput(destination.globals, record_modules);
     const auto* modules = read_input.context;
@@ -208,44 +186,17 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
         Require(record_modules.owner == module_owner &&
             record_modules.context->ForOwner(file, record) == module, Error::kModules);
     }
-    auto read = ReadFunctionFamily(file, header, index, lookup, roles, sites, root.Position(), root.Identity(),
-        budget.Left(), modules, &root, module_owner, class_mode, root_modules, destination.first_owner,
+    auto read = ReadFunctionFamily(file, header, index, lookup, roles, sites, root.Position(), root.Identity(), modules, &root, module_owner, class_mode, root_modules, destination.first_owner,
         creator, class_sites, creator_storage, root_binding,
         read_input.destination, read_input.iterator_surface, read_input.lexical_bindings,
         read_input.sendable_slots ? &*read_input.sendable_slots : nullptr, private_class);
-    if (auto* failed = std::get_if<FamilyFileFailure>(&read)) {
-      if (auto* phase = std::get_if<PhasedFileFailure>(&failed->cause)) {
-        if (auto* input = std::get_if<PhasedInputFailure>(phase)) {
-          input->allocated_bytes += allowance.bytes - budget.Left().bytes;
-          input->work += allowance.work - budget.Left().work;
-        }
-        if (auto* frame = std::get_if<PhasedFlowFailure>(phase); frame && IsOmittablePhasedFrame(*frame)) {
-          frame->allocated_bytes += allowance.bytes - budget.Left().bytes;
-          frame->work += allowance.work - budget.Left().work;
-        }
-      }
-    }
-    if (auto* failed = std::get_if<FamilyFileFailure>(&read))
-      if (auto* phase = std::get_if<PhasedFileFailure>(&failed->cause))
-        if (auto* control = std::get_if<PhasedControlFailure>(phase); control && control->input_gap) {
-          control->input_gap->allocated_bytes += allowance.bytes - budget.Left().bytes;
-          control->input_gap->work += allowance.work - budget.Left().work;
-        }
-    if (auto* failed = std::get_if<FamilyFileFailure>(&read)) {
-      if (auto* normal = std::get_if<FunctionFileFailure>(&failed->cause))
-        if (auto* input = std::get_if<FunctionInputFailure>(normal))
-          if (auto* proof = std::get_if<analysis::SemanticProofFailure>(&input->cause)) {
-            proof->allocated_bytes += allowance.bytes - budget.Left().bytes;
-            proof->work_units += allowance.work - budget.Left().work;
-          }
-    }
     auto input = Take<FileFamily, FamilyFileFailure>(std::move(read));
     auto prepared = Take<FamilyTreeInput, FamilyTreeFailure>(FamilyTreeInput::Prepare(
-        file, header, index, std::move(input), root, budget.Left(), modules, module_owner, &lookup, recovery,
+        file, header, index, std::move(input), root, modules, module_owner, &lookup, recovery,
         creator, creator_storage, destination.globals, class_mode, root_binding));
-    budget.Account(prepared.AllocatedBytes(), prepared.Work());
     FamilyPreparation result(std::move(root), std::move(prepared), recovery,
-        allowance.bytes - budget.Left().bytes, allowance.work - budget.Left().work);
+        0,
+        0);
     result.requirements_only_ = root_binding == ClassRootBinding::kRequirements;
     return result;
   } catch (const FamilyPrepareFailure& failure) { return failure;
@@ -254,13 +205,12 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
 }
 std::variant<FamilyCellCost, FamilyTreeFailure> FamilyPreparation::RebindRequirements(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
-    const abc::MethodLookup& lookup, std::span<const FamilyCellDemand> demands, analysis::SemanticBudget budget) {
-  return input_.RebindRequirements(file, header, index, lookup, demands, budget);
+    const abc::MethodLookup& lookup, std::span<const FamilyCellDemand> demands) {
+  return input_.RebindRequirements(file, header, index, lookup, demands);
 }
 std::variant<FamilyCellCost, FamilyTreeFailure> FamilyPreparation::PlaceClassOwners(
-    FunctionOwnerId first, DescendantClasses&& classes, std::optional<std::uint32_t> family,
-    analysis::SemanticBudget budget) {
-  auto placed = input_.PlaceClassOwners(first, std::move(classes), budget);
+    FunctionOwnerId first, DescendantClasses&& classes, std::optional<std::uint32_t> family) {
+  auto placed = input_.PlaceClassOwners(first, std::move(classes));
   if (std::holds_alternative<FamilyCellCost>(placed)) class_self_family_ = family;
   return placed;
 }
@@ -270,12 +220,11 @@ FamilyPreparation::BindCreator(const corpus::AbcFile& file,
                                const abc::MetadataIndex& index,
                                const abc::MethodLookup& lookup,
                                ClassCreator creator,
-                               const CaptureStorage* storage,
-                               analysis::SemanticBudget budget) {
+                               const CaptureStorage* storage) {
   // This is the only transition out of requirements-only preparation. A real
   // creation and independently rechecked storage binding precede any AST.
   requirements_only_=true;
-  auto bound = input_.BindCreator(file, header, index, lookup, root_, creator, storage, budget);
+  auto bound = input_.BindCreator(file, header, index, lookup, root_, creator, storage);
   if (const auto* error=std::get_if<FamilyTreeFailure>(&bound)) return FamilyPrepareFailure{*error};
   requirements_only_=false;
   return std::get<FamilyCellCost>(bound);
@@ -283,8 +232,7 @@ FamilyPreparation::BindCreator(const corpus::AbcFile& file,
 std::variant<std::pair<FunctionContext, ConstructedFamily>, FamilyPrepareFailure>
 FamilyPreparation::BuildFields(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    FamilyDestination destination, ClassCreator creator, const CaptureStorage* storage,
-    analysis::SemanticBudget budget) && {
+    FamilyDestination destination, ClassCreator creator, const CaptureStorage* storage) && {
   try {
     Require(root_.InitializerSite() && !requirements_only_ &&
         input_.Input().first_owner == destination.first_owner, Error::kPlacement);
@@ -296,7 +244,7 @@ FamilyPreparation::BuildFields(const corpus::AbcFile& file, const abc::Header& h
       external.emplace(ExternalFamilyCapture{creator, *destination.captures, storage,
           destination.class_inner, destination.class_family, destination.class_name});
     auto built = Take<ConstructedFamily, FamilyTreeFailure>(std::move(input_).Build(
-        file, header, index, root_, budget, read_input.context,
+        file, header, index, root_, read_input.context,
         read_input.owner, &lookup, RecoveryMode::kCompleteOnly,
         external ? &*external : nullptr, globals));
     return std::pair{std::move(root_), std::move(built)};
@@ -307,8 +255,7 @@ FamilyPreparation::BuildFields(const corpus::AbcFile& file, const abc::Header& h
 std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    FamilyPreparation preparation, FamilyDestination destination,
-    analysis::SemanticBudget allowance, ClassCreator creator,
+    FamilyPreparation preparation, FamilyDestination destination, ClassCreator creator,
     const CaptureStorage* creator_storage, bool retire_inputs) {
   try {
     Require(!preparation.requirements_only_, Error::kClassRequirements);
@@ -319,7 +266,6 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     CheckPlacement(root, destination);
     Require(input.first_owner == destination.first_owner, Error::kPlacement);
     Require(!file.CheckReadConsistency(), Error::kFileChanged);
-    Budget budget(allowance); budget.Account(sizeof(Storage), 0);
     const auto read_input = FamilyReadInput(destination.globals);
     if (destination.globals && destination.globals->module_enclosure)
       Require(destination.globals->module_enclosure->Identity() == root.Identity(), Error::kModules);
@@ -331,7 +277,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
           destination.class_inner, destination.class_family, destination.class_name});
     }
     auto built=std::move(preparation.input_).Build(
-        file, header, index, root, budget.Left(), read_input.context, read_input.owner, &lookup, recovery,
+        file, header, index, root, read_input.context, read_input.owner, &lookup, recovery,
         external ? &*external : nullptr, destination.globals, destination.class_name,
         retire_inputs);
     if(auto* failure=std::get_if<FamilyTreeFailure>(&built);
@@ -340,7 +286,6 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
         IsOmittablePhasedRefusal(*failure->omission_refusal)) {
       // The earlier omission is already safe independently of this body. Keep
       // it as the published alternative; never publish any failed retry tree.
-      budget.Account(failure->allocated_bytes,failure->work);
       auto earlier=std::visit([](const auto& f){return FamilyFileFailure{PhasedFileFailure{f}};},*failure->omission_refusal);
       earlier.root=root.Target();earlier.method=failure->method;
       if(failure->member.value!=0) {
@@ -351,21 +296,13 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
         earlier.parent=input.members[occurrence.incoming->parent.value].function.Method();
         earlier.creation_pc=occurrence.context->CreationSite()->pc;
       }
-      analysis::detail::IdfScratch memory{budget.Left().bytes};std::size_t bytes=0;
-      budget.Account(0,1);
-      auto retained=std::allocate_shared<FamilyTreeFailure>(
-          analysis::detail::PrepaidSharedAllocator<FamilyTreeFailure>{memory,bytes},std::move(*failure));
-      budget.Account(bytes,0);
-      retained->preparation_cost={preparation.AllocatedBytes(),preparation.Work()};
-      retained->allocated_bytes=allowance.bytes-budget.Left().bytes;
-      retained->work=allowance.work-budget.Left().work;
+      std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();std::size_t bytes=0;
+      auto retained=std::make_shared<FamilyTreeFailure>(std::move(*failure));
       earlier.later_body=std::move(retained);
       return FamilyPrepareFailure{std::move(earlier)};
     }
     auto family=Take<ConstructedFamily,FamilyTreeFailure>(std::move(built));
-    budget.Account(family.allocated_bytes, family.work);
     for (const auto& member : family.members) {
-      budget.Account(0, 1);
       Require(member.tree.strictness == Strictness::kStrict, Error::kStrictness);
       // Creation/phase owners already checked the actual coroutine protocol.
       // Publication preserves those callable kinds; the original plain-only
@@ -406,16 +343,14 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
       }
     }
     const auto enclosure = Take<FamilyEnclosure, FamilyEnclosureFailure>(
-        VerifyFamilyDestination(family, destination.globals, budget.Left(),
+        VerifyFamilyDestination(family, destination.globals,
             ModuleRole::kReader));
     // The destination checker has released its private indexes. The family
     // stays charged to its owner as it is moved into PreparedFamily.
-    budget.Account(0, enclosure.work);
     // The immutable family stores every field of the construction receipt.
     // Validate it against the original occurrence before publishing the owner.
     Require(input.members.size() == family.members.size(), Error::kReceipt);
     for (std::size_t i = 0; i < family.members.size(); ++i) {
-      budget.Account(0, 1);
       const auto& member = family.members[i];
       const auto& original = input.members[i].function;
       Require(original.Identity() == member.tree.identity && original.Method() == member.tree.method &&
@@ -426,7 +361,8 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     // No external pointers or mutable input/SSA products survive this boundary.
     // The factory's actual passes, not FamilyWriteFacts counters, authorize it.
     return PreparedFamily(std::make_unique<const Storage>(Storage{std::move(root), std::move(family),
-        allowance.bytes - budget.Left().bytes, allowance.work - budget.Left().work}));
+        0,
+        0}));
   } catch (const FamilyPrepareFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
@@ -436,36 +372,29 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Prepare(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, FunctionContext root,
-    FamilyDestination destination, analysis::SemanticBudget allowance,
+    FamilyDestination destination,
     RecoveryMode recovery, const ParentModuleInput* root_modules,
     ClassCreator creator, const ClassPrivateInstallation* private_class) {
   try {
     auto input = Take<FamilyPreparation, FamilyPrepareFailure>(FamilyPreparation::Read(file, header, index,
-        lookup, roles, sites, std::move(root), destination, allowance, recovery, root_modules, creator,
+        lookup, roles, sites, std::move(root), destination, recovery, root_modules, creator,
         nullptr, nullptr, ClassRootBinding::kBind, {}, FamilyClassMode::kReject, private_class));
-    const auto bytes = input.AllocatedBytes(); const auto work = input.Work();
-    Budget budget(allowance); budget.Account(bytes, work);
     auto result = Take<PreparedFamily, FamilyPrepareFailure>(Finish(file, header, index, lookup,
-        std::move(input), destination, budget.Left(), creator));
-    // Immediate callers own both phases; split callers account them separately.
-    result.preparation_bytes_ = bytes; result.preparation_work_ = work;
+        std::move(input), destination, creator));
     return result;
   } catch (const FamilyPrepareFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
 }
 std::variant<FamilyEnclosure, FamilyPrepareFailure> PreparedFamily::CheckDestination(
-    FamilyDestination destination, analysis::SemanticBudget budget) const {
+    FamilyDestination destination) const {
   if (destination.strictness != Strictness::kStrict)
     return FamilyPrepareFailure{Error::kStrictness};
   const auto expected = storage_->context.ClassContext() ? FunctionFragment::kClassMember : FunctionFragment::kFunctionExpression;
   if (destination.fragment != expected) return FamilyPrepareFailure{Error::kPlacement};
-  std::uint64_t class_work = 0;
   if (storage_->context.ClassContext() &&
       storage_->context.ModuleDomain() == analysis::ModuleDomain::kSendable) {
     for (const auto& member : storage_->family.members) {
-      if (class_work == budget.work) return FamilyPrepareFailure{Error::kWorkLimit};
-      ++class_work;
       const auto& scope = member.tree.class_scope;
       if (!scope || !scope->Sendable()) continue;
       const auto* cls = destination.sendable_class;
@@ -476,43 +405,34 @@ std::variant<FamilyEnclosure, FamilyPrepareFailure> PreparedFamily::CheckDestina
         return FamilyPrepareFailure{Error::kPlacement};
     }
   }
-  budget.work -= class_work;
-  std::uint64_t capture_work = 0;
   if (storage_->family.root_capture) {
     if (!destination.enclosure) return FamilyPrepareFailure{Error::kPlacement};
     const auto checked = VerifyClassCaptureDestination(*storage_->family.root_capture,
-        storage_->family.members[storage_->family.root.value].tree, *destination.enclosure, storage_->context, budget);
+        storage_->family.members[storage_->family.root.value].tree, *destination.enclosure, storage_->context);
     if (const auto* error = std::get_if<CaptureTreeError>(&checked))
       return FamilyPrepareFailure{*error == CaptureTreeError::kResourceLimit ? Error::kResourceLimit :
           *error == CaptureTreeError::kWorkLimit ? Error::kWorkLimit : Error::kPlacement};
-    capture_work = std::get<std::uint64_t>(checked); budget.work -= capture_work;
   }
-  auto result = VerifyFamilyDestination(storage_->family, destination.globals, budget);
+  auto result = VerifyFamilyDestination(storage_->family, destination.globals);
   if (const auto* failure = std::get_if<FamilyEnclosureFailure>(&result))
     return FamilyPrepareFailure{*failure};
   auto enclosure = std::get<FamilyEnclosure>(std::move(result));
-  enclosure.work += capture_work + class_work;
   return enclosure;
 }
 std::variant<PrintedFamilyDraft, FamilyPrepareFailure, TreePrintFailure> PreparedFamily::PrintDraft(
-    FamilyDestination destination, std::ostream& output,
-    EmitBudget output_budget, analysis::SemanticBudget scratch, std::size_t indent,
+    FamilyDestination destination, std::ostream& output, std::size_t indent,
     const ClassNames* prepared, const ClassKeyWriter* key, ConcurrentReferenceProof* concurrent,
     const PrivateFieldPrintScope* private_fields) const {
   try {
-    auto checked = CheckDestination(destination, scratch);
+    auto checked = CheckDestination(destination);
     if (const auto* failure = std::get_if<FamilyPrepareFailure>(&checked)) return *failure;
     const auto& enclosure = std::get<FamilyEnclosure>(checked);
-    scratch.work -= enclosure.work;
     const auto* member = storage_->context.ClassContext();
     if (!member && indent) return TreePrintError::kUnsupportedContext;
-    auto printed = member ? PrintClassFamilyDraft(storage_->family, *member, output, output_budget,
-                              scratch, destination.globals, indent, prepared, key, concurrent, private_fields)
-                          : PrintFamilyDraft(storage_->family, output, output_budget, scratch, destination.globals);
+    auto printed = member ? PrintClassFamilyDraft(storage_->family, *member, output, destination.globals, indent, prepared, key, concurrent, private_fields)
+                          : PrintFamilyDraft(storage_->family, output, destination.globals);
     if (const auto* failure = std::get_if<TreePrintFailure>(&printed)) return *failure;
     auto result = std::get<PrintedFamilyDraft>(std::move(printed));
-    result.allocated_bytes=std::max(enclosure.allocated_bytes,result.allocated_bytes);
-    result.work += enclosure.work;
     return result;
   }catch(const TreePrintFailure& failure){return failure;}
 

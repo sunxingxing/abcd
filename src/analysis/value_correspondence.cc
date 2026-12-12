@@ -48,35 +48,19 @@ bool MatchesValueLiteral(const ScalarValue& expected, const ValueOperand& actual
     } else return false;
   }, expected);
 }
-std::size_t ImportedValueScratch(std::size_t uses, std::size_t blocks) {
-  constexpr auto kMaxBytes = std::numeric_limits<std::size_t>::max();
-  if (blocks > (kMaxBytes - sizeof(OperandView)) / sizeof(WorkBlockId)) return kMaxBytes;
-  return std::max(uses, sizeof(OperandView) + blocks * sizeof(WorkBlockId));
-}
-
 std::optional<ValueImportFailure> VerifyImportedValues(
     const ValueProgram& graph, const SemanticMethod& method,
-    const SemanticProof& proof, const abc::FrameLayout& frame,
-    SemanticBudget budget) {
+    const SemanticProof& proof, const abc::FrameLayout& frame) {
   using Error = ValueImportError;
   const auto fail = [](Error kind, std::optional<abc::CodeOffset> pc = {}) {
     return std::optional<ValueImportFailure>{{kind, pc}};
   };
   if (!graph.phases.empty()) return fail(Error::kExceptionFlow);
-  if (budget.bytes < ImportedValueScratch(graph.uses.size(), method.flow.blocks.size())) return fail(Error::kResourceLimit);
-  std::uint64_t work = budget.work;
-  const auto take = [&](std::size_t count) {
-    if (count > work) return false;
-    work -= count;
-    return true;
-  };
-  if (!take(graph.values.size()) || !take(graph.ops.size()) ||
-      !take(graph.uses.size())) return fail(Error::kWorkLimit);
   if (graph.arguments != proof.arguments ||
       (graph.arguments && (graph.arguments->frame != frame ||
        !std::holds_alternative<ArgumentWindow>(ArgumentWindow::Build(frame)))))
     return fail(Error::kInputMismatch);
-  if (const auto invalid = VerifyValueUses(graph, budget.bytes))
+  if (const auto invalid = VerifyValueUses(graph))
     return fail(*invalid == ValueGraphError::kResourceLimit
                     ? Error::kResourceLimit : Error::kInvalidGraph);
   if (graph.revision.value != 0 || graph.cfg_revision.value != 0 ||
@@ -91,16 +75,13 @@ std::optional<ValueImportFailure> VerifyImportedValues(
   try { block_map.resize(method.flow.blocks.size()); }
   catch (const std::bad_alloc&) { return fail(Error::kResourceLimit); }
   catch (const std::length_error&) { return fail(Error::kResourceLimit); }
-  if (block_map.capacity() > (budget.bytes - sizeof(OperandView)) / sizeof(WorkBlockId)) return fail(Error::kResourceLimit);
   std::size_t live_blocks = 0, original_site = 0;
   for (std::size_t b = 0; b < method.flow.blocks.size(); ++b) {
-    if (!take(1)) return fail(Error::kWorkLimit);
     const auto& input = method.flow.blocks[b];
     if (input.first_instruction != original_site || input.instruction_count == 0 ||
         input.instruction_count > graph.ops.size() - original_site) return fail(Error::kInvalidGraph);
     const bool live = proof.environments.before[original_site].has_value();
     for (std::size_t i = original_site; i < original_site + input.instruction_count; ++i) {
-      if (!take(1)) return fail(Error::kWorkLimit);
       if (proof.environments.before[i].has_value() != live) return fail(Error::kInputMismatch);
     }
     original_site += input.instruction_count;
@@ -113,7 +94,6 @@ std::optional<ValueImportFailure> VerifyImportedValues(
   if (original_site != graph.ops.size() || live_blocks != graph.blocks.size()) return fail(Error::kInvalidGraph);
   std::size_t edge_index = 0;
   for (std::size_t b = 0; b < method.flow.blocks.size(); ++b) {
-    if (!take(1)) return fail(Error::kWorkLimit);
     const auto& input = method.flow.blocks[b];
     if (!proof.environments.before[input.first_instruction]) continue;
     const auto mapped = block_map[b];
@@ -121,14 +101,12 @@ std::optional<ValueImportFailure> VerifyImportedValues(
     std::size_t end = input.first_instruction + input.instruction_count;
     for (std::size_t next = b + 1; next < method.flow.blocks.size() &&
         !proof.environments.before[method.flow.blocks[next].first_instruction]; ++next) {
-      if (!take(1)) return fail(Error::kWorkLimit);
       end += method.flow.blocks[next].instruction_count;
     }
     if (block.first_op.value != input.first_instruction || block.op_count != end - input.first_instruction ||
         block.first_edge.value != edge_index || block.edge_count != input.successor_count ||
         input.successor_count > input.successors.size()) return fail(Error::kInvalidGraph);
     for (std::uint8_t e = 0; e < input.successor_count; ++e) {
-      if (!take(1)) return fail(Error::kWorkLimit);
       if (edge_index >= graph.edges.size()) return fail(Error::kInvalidGraph);
       const auto& edge = graph.edges[edge_index++];
       const auto target = input.successors[e].target.value;
@@ -139,7 +117,6 @@ std::optional<ValueImportFailure> VerifyImportedValues(
   }
   if (edge_index != graph.edges.size()) return fail(Error::kInvalidGraph);
   for (std::size_t v = 0; v < graph.values.size(); ++v) {
-    if (!take(1)) return fail(Error::kWorkLimit);
     if (graph.values[v].life != ValueLife::kLive ||
         graph.input.values[v].value != v ||
         graph.values[v].domain != proof.values.Facts()[v]) return fail(Error::kInputMismatch);
@@ -164,7 +141,6 @@ std::optional<ValueImportFailure> VerifyImportedValues(
   const auto reads = method.ssa.AllReads();
   bool needs_arguments = false;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    if (!take(1)) return fail(Error::kWorkLimit);
     const auto& op = graph.ops[i];
     const auto& input = method.instructions[i];
     if (std::holds_alternative<SuperForward>(input.operation)) {
@@ -210,17 +186,15 @@ std::optional<ValueImportFailure> VerifyImportedValues(
       if (exit.op.value != i || exit.origin != op.origin || exit.before_throw != op.before_throw || exit.handler)
         return fail(Error::kInputMismatch, input.pc);
     }
-    const auto described = OperandView::Build(input, {budget.bytes, work});
+    const auto described = OperandView::Build(input);
     const auto* plan = std::get_if<OperandView>(&described);
     if (!plan) {
       const auto error = std::get<OperandViewError>(described);
       return fail(error == OperandViewError::kResourceLimit ? Error::kResourceLimit :
           error == OperandViewError::kWorkLimit ? Error::kWorkLimit : Error::kOperandMismatch, input.pc);
     }
-    if (!take(plan->Work())) return fail(Error::kWorkLimit);
     std::size_t actual_count = 0;
     for (std::uint32_t ordinal = 0; ordinal < plan->Count(); ++ordinal) {
-      if (!take(1)) return fail(Error::kWorkLimit);
       const auto operand = plan->At(ordinal);
       if (!operand) return fail(Error::kOperandMismatch, input.pc);
       const auto& expected = *operand;
@@ -247,7 +221,6 @@ std::optional<ValueImportFailure> VerifyImportedValues(
       exit_index != graph.exceptional_exits.size() || read_index != reads.size())
     return fail(Error::kInputMismatch);
   for (const auto& incoming : method.ssa.AllInputs()) {
-    if (!take(1)) return fail(Error::kWorkLimit);
     if (use_index >= graph.uses.size()) return fail(Error::kInvalidPhi);
     const auto& use = graph.uses[use_index++];
     const auto* owner = std::get_if<ValueId>(&use.owner);

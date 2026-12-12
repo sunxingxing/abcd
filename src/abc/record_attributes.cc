@@ -85,8 +85,7 @@ std::optional<AttributeError> CheckWordType(const corpus::AbcFile& file,
 
 PackagingResult DetectFilePackaging(const corpus::AbcFile& file,
                                     const Header& header,
-                                    const MetadataIndex& index,
-                                    StringBudget name_budget) {
+                                    const MetadataIndex& index) {
   if (header.kind != AbcKind::kDynamic || !Supported(header.profile) ||
       !std::holds_alternative<DynamicLayout>(header.layout))
     return AttributeFailure{
@@ -96,7 +95,7 @@ PackagingResult DetectFilePackaging(const corpus::AbcFile& file,
   FilePackaging packaging = FilePackaging::kBundle;
   for (const auto& field : index.fields) {
     const auto name =
-        ReadStringEntity(file, header, field.name_offset, name_budget);
+        ReadStringEntity(file, header, field.name_offset);
     if (const auto* error = std::get_if<MetadataError>(&name))
       return AttributeFailure{AttributeError::kName, field.offset, *error};
     const auto kind = DecodeName(std::get<std::u16string>(name));
@@ -113,8 +112,7 @@ PackagingResult DetectFilePackaging(const corpus::AbcFile& file,
 AttributeResult ReadMergedRecordAttributes(const corpus::AbcFile& file,
                                            const Header& header,
                                            const MetadataIndex& index,
-                                           const RecordInfo& record,
-                                           StringBudget name_budget) {
+                                           const RecordInfo& record) {
   const auto fail = [](AttributeError kind, EntityOffset field) {
     return AttributeFailure{kind, field, std::nullopt};
   };
@@ -133,7 +131,7 @@ AttributeResult ReadMergedRecordAttributes(const corpus::AbcFile& file,
     if (field.owner_offset != record.offset)
       return fail(AttributeError::kOwnerMismatch, field.offset);
     const auto name =
-        ReadStringEntity(file, header, field.name_offset, name_budget);
+        ReadStringEntity(file, header, field.name_offset);
     if (const auto* error = std::get_if<MetadataError>(&name))
       return AttributeFailure{AttributeError::kName, field.offset, *error};
     const auto kind = DecodeName(std::get<std::u16string>(name));
@@ -189,8 +187,7 @@ AttributeResult ReadMergedRecordAttributes(const corpus::AbcFile& file,
 AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
                                            const Header& header,
                                            const MetadataIndex& index,
-                                           BundleDescriptor descriptor,
-                                           StringBudget name_budget) {
+                                           BundleDescriptor descriptor) {
   const auto fail = [](AttributeError kind, EntityOffset field) {
     return AttributeFailure{kind, field, std::nullopt};
   };
@@ -222,7 +219,7 @@ AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
                .subspan(record.first_field, record.field_count)) {
         if (field.owner_offset != record.offset)
           return fail(AttributeError::kOwnerMismatch, field.offset);
-        const auto name = ReadEncodedStringEntity(file, header, field.name_offset, name_budget);
+        const auto name = ReadEncodedStringEntity(file, header, field.name_offset);
         if (const auto* error = std::get_if<MetadataError>(&name))
           return AttributeFailure{AttributeError::kName, field.offset, *error};
         // Pinned VM compares a MUTF-8 byte view whose length is utf16_length.

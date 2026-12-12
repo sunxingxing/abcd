@@ -53,31 +53,28 @@ void Run(const std::filesystem::path& path,
                                      functions, occurrences.first, identity))};
     auto family = Take<FileFamily>(ReadFunctionFamily(
         *file, header, index, lookup, roles, functions,
-        {static_cast<std::uint32_t>(i)}, identity, {}, nullptr, &context));
+        {static_cast<std::uint32_t>(i)}, identity, nullptr, &context));
     const auto& member = family.members.front();
     const auto& parent = member.function.Normal();
     const auto& graph = parent.values.graph;
     const auto& plan = *member.object_descriptors;
     auto syntax = Take<ResolvedSyntax>(ResolveFunctionSyntax(
-        *file, header, index, context, parent.body, graph, {}, {}, {},
+        *file, header, index, context, parent.body, graph, {}, {},
         parent.values.cells ? &*parent.values.cells : nullptr,
         parent.values.environments ? &*parent.values.environments : nullptr,
         &plan));
     auto evaluation = Take<EvaluationPlan>(
-        BuildEvaluationPlan(graph, {}, IncomingCells::kReject, member.children,
+        BuildEvaluationPlan(graph, IncomingCells::kReject, member.children,
                             {}, {}, {}, analysis::ClosureWrites::kLanguage, {},
                             {}, {}, nullptr, {}, {}, nullptr, {}, plan.sites));
     auto constants = syntax.View();
     const auto build = [&](ExpressionConstants input) {
       return BuildExpressionForest(
-          graph, evaluation, context.Frame().parameters, {}, input, {}, {},
+          graph, evaluation, context.Frame().parameters, {}, input, {},
           RecoveryMode::kCompleteOnly, syntax.syntax.names, {}, {},
           context.Callable());
     };
     auto forest = Take<ExpressionForest>(build(constants));
-    test::Check(forest.released_bytes >=
-        graph.ops.size() * sizeof(std::optional<std::size_t>));
-    test::Check(forest.released_bytes < forest.allocated_bytes);
     test::Check(plan.buffers.size() == 1);
     const auto allocation = plan.buffers.front().allocation;
     test::Check(forest.operations[allocation.value].has_value());
@@ -134,8 +131,7 @@ void Run(const std::filesystem::path& path,
     tree.properties = forest.properties;
     tree.closure_captures = forest.closure_captures;
     tree.names = syntax.syntax.names;
-    const auto placements = [&](const FunctionTree& input,
-                                analysis::SemanticBudget limit = {}) {
+    const auto placements = [&](const FunctionTree& input) {
       TreeFlow flow;
       flow.expressions = forest.operations;
       for (const auto& site : plan.sites)
@@ -146,9 +142,8 @@ void Run(const std::filesystem::path& path,
       flow.defined_properties.resize(input.properties.size());
       for (auto cell : forest.bindings.cells) flow.cells.push_back(cell);
       std::vector<std::uint8_t> allocations;
-      TreeCheckBudget budget(limit);
       const auto count = IndexObjectMemberPlacements(graph, evaluation, input,
-                                                     flow, allocations, budget);
+                                                     flow, allocations);
       test::Check(count == input.properties.size() &&
                   allocations[allocation.value]);
       for (const auto& site : plan.sites) {
@@ -158,10 +153,7 @@ void Run(const std::filesystem::path& path,
             test::Check(flow.expressions[method.operation->value] ==
                         forest.operations[method.operation->value]);
       }
-      const auto port_work = budget.Work();
-      const auto ports = IndexObjectInstallationPorts(graph, evaluation, input, flow, budget);
-      if (scale && limit.work == analysis::SemanticBudget{}.work)
-        std::cout << "installation_work=" << budget.Work() - port_work << '\n';
+      const auto ports = IndexObjectInstallationPorts(graph, evaluation, input, flow);
       test::Check(ports.installations.size() == plan.sites.size());
       test::Check(ports.properties.size() == functions_seen);
       for (std::size_t i = 0; i < ports.installations.size(); ++i) {
@@ -173,21 +165,19 @@ void Run(const std::filesystem::path& path,
         for (std::uint32_t j = 1; j < port.count; ++j)
           test::Check(ports.properties[port.first + j - 1] < ports.properties[port.first + j]);
       }
-      if (!scale && limit.work == analysis::SemanticBudget{}.work) {
+      if (!scale) {
         auto absent = flow;
         std::optional<analysis::OpId> method;
         for (const auto& member : plan.sites.front().Methods()) if (member.operation) method = member.operation;
         test::Check(method.has_value());
         absent.expressions[method->value].reset();
-        TreeCheckBudget mutation_budget({});
         bool rejected = false;
-        try { (void)IndexObjectInstallationPorts(graph, evaluation, input, absent, mutation_budget); }
+        try { (void)IndexObjectInstallationPorts(graph, evaluation, input, absent); }
         catch (TreeSemanticError) { rejected = true; }
         test::Check(rejected);
       }
-      const auto placement_work = budget.Work();
-      VerifyObjectPropertyConstants(graph, evaluation, input, flow, constants, budget);
-      if (!scale && limit.work == analysis::SemanticBudget{}.work && name == "create") {
+      VerifyObjectPropertyConstants(graph, evaluation, input, flow, constants);
+      if (!scale && name == "create") {
         // At this boundary TreeFlow has already mapped the trailing data
         // definition. The descriptor check must still account for its prefix.
         auto mixed = input;
@@ -200,8 +190,7 @@ void Run(const std::filesystem::path& path,
         auto combined = flow;
         combined.defined_properties.push_back(1);
         const auto accepts = [&] {
-          TreeCheckBudget check({});
-          try { VerifyObjectPropertyConstants(graph, evaluation, mixed, combined, constants, check); }
+          try { VerifyObjectPropertyConstants(graph, evaluation, mixed, combined, constants); }
           catch (TreeSemanticError) { return false; }
           return true;
         };
@@ -212,16 +201,11 @@ void Run(const std::filesystem::path& path,
         std::swap(mixed.properties[aggregate.properties.first], mixed.properties.back());
         test::Check(!accepts());
       }
-      if (scale && limit.work == analysis::SemanticBudget{}.work)
-        std::cout << "constant_work=" << budget.Work() - placement_work << '\n';
-      return analysis::SemanticBudget{budget.Bytes(), budget.Work()};
     };
-    const auto checked = placements(tree);
-    placements(tree, checked);
-    const auto refused = [&](const FunctionTree& input,
-                             analysis::SemanticBudget limit = {}) {
+    placements(tree);
+    const auto refused = [&](const FunctionTree& input) {
       try {
-        placements(input, limit);
+        placements(input);
         return false;
       } catch (TreeSemanticError) {
         return true;
@@ -231,13 +215,6 @@ void Run(const std::filesystem::path& path,
         return true;
       }
     };
-    auto short_work = checked;
-    --short_work.work;
-    test::Check(refused(tree, short_work));
-    auto short_bytes = checked;
-    --short_bytes.bytes;
-    test::Check(refused(tree, short_bytes));
-    if (scale) std::cout << "placement_work=" << checked.work << '\n';
     const auto getter = std::find_if(
         tree.properties.begin(), tree.properties.end(),
         [](const auto& p) { return p.kind == ObjectPropertyKind::kGetter; });
@@ -325,8 +302,7 @@ void InterleavedInstallationPorts() {
       AccessorDefinition{analysis::OpId{1}, analysis::OpId{2}}, {}});
   TreeFlow flow;
   flow.expressions = {ExprId{0}, ExprId{1}, ExprId{2}, {}};
-  TreeCheckBudget budget({});
-  const auto ports = IndexObjectInstallationPorts(graph, evaluation, tree, flow, budget);
+  const auto ports = IndexObjectInstallationPorts(graph, evaluation, tree, flow);
   test::Check(ports.installations.size() == 1 && ports.installations[0].count == 2);
   test::Check(ports.properties == std::vector<PropertyId>{{0}, {2}});
 }

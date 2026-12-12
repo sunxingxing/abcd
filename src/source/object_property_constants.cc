@@ -39,8 +39,7 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
                                    const EvaluationPlan& evaluation,
                                    const FunctionTree& tree,
                                    const TreeFlow& flow,
-                                   ExpressionConstants constants,
-                                   TreeCheckBudget& budget) {
+                                   ExpressionConstants constants) {
   if (evaluation.object_definitions.empty()) return;
   const auto* plan = constants.object_descriptors;
   Require(plan && plan->MatchesConstants(graph) &&
@@ -49,11 +48,10 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
           constants.operations.size() == graph.ops.size() &&
           flow.expressions.size() == graph.ops.size());
   for (std::size_t i = 0; i < plan->sites.size(); ++i) {
-    budget.Step();
     Require(plan->sites[i] == evaluation.object_definitions[i]);
   }
   const auto verified = VerifyObjectPropertyOrder(
-      plan->state, plan->property_order.events, budget.Remaining());
+      plan->state, plan->property_order.events);
   if (const auto* error = std::get_if<ObjectDescriptorError>(&verified)) {
     if (*error == ObjectDescriptorError::kResourceLimit)
       throw Error::kResourceLimit;
@@ -61,15 +59,12 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
     throw Error::kConstant;
   }
   const auto check = std::get<ObjectPropertyOrderCheck>(verified);
-  budget.Admit(check.allocated_bytes, 1);
-  budget.Step(check.work);
   // One cursor per allocation, not a per-property scan of objects or methods.
   std::vector<std::uint32_t> cursors;
-  budget.Array(cursors, graph.ops.size());
+  cursors.resize(graph.ops.size());
   std::vector<std::uint8_t> seen;
-  budget.Array(seen, graph.ops.size());
+  seen.resize(graph.ops.size());
   for (const auto id : plan->property_order.events) {
-    budget.Step();
     const auto& event = plan->state.events[id.value];
     const auto& descriptor = plan->state.properties[event.property.value];
     const auto allocation = descriptor.allocation;
@@ -90,7 +85,6 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
     const auto property = [&](ObjectPropertyKind kind,
         analysis::PropertyNameSetting naming = analysis::PropertyNameSetting::kNone,
         ObjectPropertyEffect effect = ObjectPropertyEffect::kDefine) -> const DataProperty& {
-      budget.Step();
       auto& cursor = cursors[allocation.value];
       Require(cursor < object->properties.count);
       const auto& actual = tree.properties[object->properties.first + cursor++];
@@ -106,8 +100,6 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
       const auto name = constants.object_keys[event.property.value];
       Require(name.value < constants.name_count &&
               name.value < tree.names.size());
-      budget.Step(tree.names[actual.key->value].size());
-      budget.Step(descriptor.key.size());
       Require(tree.names[actual.key->value] == descriptor.key &&
               tree.names[name.value] == descriptor.key);
       return actual;
@@ -132,7 +124,6 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
           constants.properties[aggregate->first + ordinal->value];
       Require(expected.key.value < constants.name_count &&
               expected.key.value < tree.names.size());
-      budget.Step(tree.names[expected.key.value].size());
       Require(tree.names[expected.key.value] == descriptor.key);
       if (const auto* value = std::get_if<TreeLiteral>(&expected.value)) {
         const auto& actual = property(ObjectPropertyKind::kData);
@@ -148,7 +139,6 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
         const auto binding = std::lower_bound(
             evaluation.functions.begin(), evaluation.functions.end(), key,
             [&](const auto& item, auto sought) {
-              budget.Step();
               return item.Key() < sought;
             });
         const auto* function = std::get_if<FunctionExpr>(
@@ -161,7 +151,6 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
                 function->captures.count <=
                     tree.closure_captures.size() - function->captures.first);
         for (std::size_t c = 0; c < binding->captures.size(); ++c) {
-          budget.Step();
           const auto cell = binding->captures[c];
           Require(cell.value < flow.cells.size() && flow.cells[cell.value] &&
                   tree.closure_captures[function->captures.first + c] ==
@@ -195,14 +184,12 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
     }
   }
   for (std::size_t i = 0; i < seen.size(); ++i) {
-    budget.Step();
     if (!seen[i]) continue;
     const auto& object = std::get<ObjectExpr>(
         tree.expressions[flow.expressions[i]->value].expression);
     // The exact descriptor event prefix was consumed above. Every trailing
     // property must have an independently mapped ordinary definition.
     for (auto j = cursors[i]; j < object.properties.count; ++j) {
-      budget.Step();
       const auto property = object.properties.first + j;
       Require(property < flow.defined_properties.size() &&
           flow.defined_properties[property] &&

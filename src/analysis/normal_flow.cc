@@ -167,29 +167,21 @@ std::optional<FlowFailure> ConnectBlocks(const MethodBody& body,
   return std::nullopt;
 }
 
-FlowResult Build(const MethodBody& body, FlowBudget budget) {
+FlowResult Build(const MethodBody& body) {
   if (body.instructions.empty()) return Failure(FlowError::kEmptyBody);
   if (body.instructions.size() >= std::numeric_limits<std::uint32_t>::max())
     return Failure(FlowError::kResourceLimit);
   std::uint32_t code_bytes = 0;
   if (const auto failure = CheckLayout(body, &code_bytes)) return *failure;
   const auto count = body.instructions.size();
-  if (count + 1 > budget.bytes) return Failure(FlowError::kResourceLimit);
   std::vector<std::uint8_t> marked(count + 1);
-  if (marked.capacity() > budget.bytes)
-    return Failure(FlowError::kResourceLimit);
   if (const auto failure = MarkLeaders(body, code_bytes, marked))
     return *failure;
   const std::size_t blocks = std::count(marked.begin(), marked.end() - 1, true);
-  if (blocks > (budget.bytes - marked.capacity()) / sizeof(FlowBlock))
-    return Failure(FlowError::kResourceLimit);
   NormalFlow graph;
   // Count before reserve: no old/new graph buffers coexist, and untrusted
   // branch density cannot cause unaccounted geometric reallocation peaks.
   graph.blocks.reserve(blocks);
-  if (graph.blocks.capacity() >
-      (budget.bytes - marked.capacity()) / sizeof(FlowBlock))
-    return Failure(FlowError::kResourceLimit);
   std::uint32_t first = 0;
   for (std::uint32_t i = 1; i <= count; ++i) {
     if (!marked[i]) continue;
@@ -209,9 +201,9 @@ FlowResult Build(const MethodBody& body, FlowBudget budget) {
 }
 }  // namespace
 
-FlowResult BuildNormalFlow(const abc::MethodBody& body, FlowBudget budget) {
+FlowResult BuildNormalFlow(const abc::MethodBody& body) {
   try {
-    return Build(body, budget);
+    return Build(body);
   } catch (const std::bad_alloc&) {
     return Failure(FlowError::kResourceLimit);
   }

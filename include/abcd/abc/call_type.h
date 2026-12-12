@@ -15,12 +15,9 @@ struct CallType {
 
 // Requires sorted validated index regions and the same immutable file used
 // to build MethodAnnotations. Reads payloads lazily, preserving encoded order.
-// The budget bounds transient string heap storage; fixed cursor stack storage
-// must also be covered by the caller's process-wide worker admission budget.
 // Historical profiles share container decoding, not proven runtime semantics.
 [[nodiscard]] std::variant<CallType, MetadataError> ReadCallType(
     const corpus::AbcFile& file, const Header& header,
-    const MetadataIndex& index, MethodAnnotations annotations,
-    MetadataBudget budget = {});
+    const MetadataIndex& index, MethodAnnotations annotations);
 }  // namespace abcd::abc
 #endif  // ABCD_ABC_CALL_TYPE_H_

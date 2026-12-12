@@ -13,7 +13,7 @@ bool OrderingBarrier(const FlowEvent& event) {
          event.definition || event.ResetsScopeUnit() || event.ResetsLoopUnit();
 }
 bool VerifyComputedMethodKey(const DataProperty& property, const FlowAction& definition,
-                             const RecoveryFlow& flow, TreeCheckBudget& budget) {
+                             const RecoveryFlow& flow) {
   const auto key = *property.computed_key;
   if (property.kind != ObjectPropertyKind::kMethod || property.key ||
       property.name_setting != analysis::PropertyNameSetting::kPropertyKey ||
@@ -29,7 +29,6 @@ bool VerifyComputedMethodKey(const DataProperty& property, const FlowAction& def
       event.effects->exceptional != effects.exceptional) return false;
   bool normal = false, thrown = false;
   for (auto e=event.outgoing;e;e=flow.edges[*e].outgoing) {
-    budget.Step();
     const auto& edge = flow.edges[*e];
     if (!edge.active) continue;
     if (edge.completion == FlowCompletion::kNormal && edge.to == flow.expressions[property.value.value] && !normal)
@@ -42,26 +41,23 @@ bool VerifyComputedMethodKey(const DataProperty& property, const FlowAction& def
 }
 }  // namespace
 void ResolveObjectInstallationActions(const FunctionTree& tree,
-                                      RecoveryFlow& flow,
-                                      TreeCheckBudget& budget) {
+                                      RecoveryFlow& flow) {
   flow.object_installation_contexts.clear();
   flow.object_installation_ordered.clear();
   if (!flow.original ||
       flow.original->object_installations.installations.empty())
     return;
   const auto& ports = flow.original->object_installations;
-  budget.Array(flow.object_installation_contexts, ports.installations.size());
+  flow.object_installation_contexts.resize(ports.installations.size());
   std::vector<const FlowAggregate*> aggregates;
-  budget.Array(aggregates, tree.expressions.size());
+  aggregates.resize(tree.expressions.size());
   for (const auto& aggregate : flow.aggregates) {
-    budget.Step();
     RequireTree(aggregate.expression.value < aggregates.size() &&
                     !aggregates[aggregate.expression.value],
                 TreeStructureError::kOwnership);
     aggregates[aggregate.expression.value] = &aggregate;
   }
   for (std::size_t i = 0; i < ports.installations.size(); ++i) {
-    budget.Step();
     const auto& port = ports.installations[i];
     RequireTree(port.allocation.value < flow.original->operations.size() &&
                     port.first <= ports.properties.size() &&
@@ -85,7 +81,6 @@ void ResolveObjectInstallationActions(const FunctionTree& tree,
       continue;
     bool complete = true;
     for (std::uint32_t p = 0; p < port.count; ++p) {
-      budget.Step();
       const auto id = ports.properties[port.first + p];
       if (id.value < object->properties.first ||
           id.value - object->properties.first >= object->properties.count ||
@@ -96,7 +91,7 @@ void ResolveObjectInstallationActions(const FunctionTree& tree,
       }
       const auto& property = tree.properties[id.value];
       const auto& action = *flow.property_initializers[id.value];
-      if ((property.computed_key ? port.count != 1 || !VerifyComputedMethodKey(property, action, flow, budget) : !property.key) ||
+      if ((property.computed_key ? port.count != 1 || !VerifyComputedMethodKey(property, action, flow) : !property.key) ||
           property.kind == ObjectPropertyKind::kData ||
           property.effect != ObjectPropertyEffect::kDefine ||
           action.exceptions != aggregate.exceptions ||
@@ -128,35 +123,30 @@ void ResolveObjectInstallationActions(const FunctionTree& tree,
     }
     if (complete) flow.object_installation_contexts[i] = aggregate.exceptions;
   }
-  budget.Array(flow.object_installation_ordered, ports.installations.size());
+  flow.object_installation_ordered.resize(ports.installations.size());
   std::vector<ExecutionAnchor> anchors;
-  budget.Array(anchors, flow.events.size());
+  anchors.resize(flow.events.size());
   for (std::size_t i = 0; i < flow.events.size(); ++i) {
-    budget.Step();
     const auto& event = flow.events[i];
     if (OrderingBarrier(event)) anchors[i] = ExecutionAnchor::kRequired;
   }
   for (const auto& action : flow.property_initializers) {
-    budget.Step();
     if (action) {
       RequireTree(action->before.value < anchors.size(),
                   TreeStructureError::kTarget);
       anchors[action->before.value] = ExecutionAnchor::kRequired;
     }
   }
-  auto analyzed = AnalyzeFlowNextAnchors(flow, anchors, budget.Remaining());
+  auto analyzed = AnalyzeFlowNextAnchors(flow, anchors);
   if (const auto* error = std::get_if<TreeStructureError>(&analyzed))
     throw *error;
   const auto& next = std::get<FlowNextAnchors>(analyzed);
-  budget.Admit(next.allocated_bytes, 1);
-  budget.Step(next.work);
   // One prefix census across properties answers every installation span;
   // overlapping/interleaved groups never trigger repeated graph walks.
   std::vector<std::size_t> failures, observations;
-  budget.Array(failures, tree.properties.size() + 1);
-  budget.Array(observations, tree.properties.size() + 1);
+  failures.resize(tree.properties.size() + 1);
+  observations.resize(tree.properties.size() + 1);
   for (std::size_t p = 0; p < tree.properties.size(); ++p) {
-    budget.Step();
     bool observable = true;
     if (p < flow.property_initializers.size() &&
         flow.property_initializers[p]) {
@@ -170,7 +160,6 @@ void ResolveObjectInstallationActions(const FunctionTree& tree,
   }
   for (const auto& aggregate : flow.aggregates) {
     for (std::uint32_t p = 0; p + 1 < aggregate.properties.count; ++p) {
-      budget.Step();
       const auto id = std::size_t(aggregate.properties.first) + p;
       RequireTree(id + 1 < tree.properties.size(), TreeStructureError::kTarget);
       bool ordered = id + 1 < flow.property_initializers.size() &&
@@ -186,11 +175,9 @@ void ResolveObjectInstallationActions(const FunctionTree& tree,
     }
   }
   for (std::size_t i = 1; i < failures.size(); ++i) {
-    budget.Step();
     failures[i] += failures[i - 1];
   }
   for (std::size_t i = 0; i < ports.installations.size(); ++i) {
-    budget.Step();
     if (!flow.object_installation_contexts[i]) continue;
     const auto& port = ports.installations[i];
     const auto first = ports.properties[port.first].value;
@@ -228,12 +215,10 @@ FlowOriginalAction InstallationAction(const FunctionTree& tree, const RecoveryFl
           *flow.object_installation_contexts[i]};
 }
 }  // namespace
-void ProjectObjectInstallationActions(const FunctionTree& tree, RecoveryFlow& flow,
-                                      TreeCheckBudget& budget) {
+void ProjectObjectInstallationActions(const FunctionTree& tree, RecoveryFlow& flow) {
   if (!flow.original) return;
   const auto& ports = flow.original->object_installations;
   for (std::size_t i = 0; i < ports.installations.size(); ++i) {
-    budget.Step();
     const auto definition = ports.installations[i].definition.value;
     RequireTree(definition < flow.original_actions.size() &&
                     !flow.original_actions[definition],
@@ -241,12 +226,10 @@ void ProjectObjectInstallationActions(const FunctionTree& tree, RecoveryFlow& fl
     flow.original_actions[definition] = InstallationAction(tree, flow, i);
   }
 }
-void VerifyObjectInstallationActions(const FunctionTree& tree, const RecoveryFlow& flow,
-                                     TreeCheckBudget& budget) {
+void VerifyObjectInstallationActions(const FunctionTree& tree, const RecoveryFlow& flow) {
   if (!flow.original) return;
   const auto& ports = flow.original->object_installations;
   for (std::size_t i = 0; i < ports.installations.size(); ++i) {
-    budget.Step();
     RequireTree(i < flow.object_installation_ordered.size() &&
                     flow.object_installation_ordered[i],
                 TreeStructureError::kOwnership);

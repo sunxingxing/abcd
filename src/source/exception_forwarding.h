@@ -46,7 +46,7 @@ struct ExceptionForwarding {
 // may reuse an identity index already derived for this same graph. This query
 // does not authorize handler erasure or control ownership.
 [[nodiscard]] std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
-    const analysis::ValueProgram&, analysis::SemanticBudget = {},
+    const analysis::ValueProgram&,
     std::span<const analysis::ValueId> canonical = {}, ForwardingFrames = ForwardingFrames::kIgnore,
     ForwardingReturns = ForwardingReturns::kIgnore);
 // A forwarding region owns only its handler paths, never protected user ops.
@@ -75,8 +75,7 @@ struct ProtocolForwarding {
 };
 [[nodiscard]] std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     const analysis::ValueProgram&, const ExceptionPlan&, std::span<const analysis::ExceptionNode> original_nodes,
-    std::span<const std::uint8_t> owned_regions, std::span<const std::uint8_t> close_blocks,
-    analysis::SemanticBudget = {}, std::span<const std::uint8_t> retained_regions = {},
+    std::span<const std::uint8_t> owned_regions, std::span<const std::uint8_t> close_blocks, std::span<const std::uint8_t> retained_regions = {},
     std::span<const std::uint8_t> entered_regions = {},
     std::span<const analysis::TryId> loop_bodies = {},
     const CloseCompletionSummary* verified_closes = nullptr);

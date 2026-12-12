@@ -205,15 +205,14 @@ int main() {
       if (count == 1) {
         auto scoped = graph;
         const ScopedValueUseTopology scope(scoped);
-        test::Check(!VerifyValueUses(scoped, scoped.uses.size()));
-        test::Check(!VerifyValueUses(scoped, scoped.uses.size()));
-        test::Check(VerifyValueUses(scoped, 0) == ValueGraphError::kResourceLimit);
+        test::Check(!VerifyValueUses(scoped));
+        test::Check(!VerifyValueUses(scoped));
         auto changed = scoped;
         changed.ops[0].first_use.value = static_cast<std::uint32_t>(changed.uses.size());
-        test::Check(VerifyValueUses(changed, changed.uses.size()) == ValueGraphError::kUseRange);
+        test::Check(VerifyValueUses(changed) == ValueGraphError::kUseRange);
         scoped = std::move(changed);
         ++scoped.revision.value;
-        test::Check(VerifyValueUses(scoped, scoped.uses.size()) == ValueGraphError::kUseRange);
+        test::Check(VerifyValueUses(scoped) == ValueGraphError::kUseRange);
       }
       test::Check(operation.normal == input.instructions[0].effects.normal &&
           operation.before_throw == input.instructions[0].effects.before_throw);
@@ -361,10 +360,6 @@ int main() {
             test::Check(heritage.kind == (parent == abc::Opcode::kLDHOLE ? HeritageKind::kAbsent :
                 parent == abc::Opcode::kLDNULL ? HeritageKind::kNull : HeritageKind::kUnknown));
           }
-          test::Check(std::get<ValueHeritageError>(AnalyzeValueHeritage(graph, {0})) ==
-              ValueHeritageError::kResourceLimit);
-          test::Check(std::get<ValueHeritageError>(AnalyzeValueHeritage(graph, {UINT32_MAX, 0})) ==
-              ValueHeritageError::kWorkLimit);
           auto& heritage_use = graph.uses[graph.ops[kPrefix].first_use.value];
           const auto old_role = heritage_use.role;
           heritage_use.role = OperandRole::kInput;
@@ -575,7 +570,7 @@ int main() {
     const auto proof = VerifySemanticSource(code, method, 0, 0);
     test::Check(std::get<SemanticProofFailure>(proof).kind == SemanticProofError::kInternalValue);
     test::Check(std::get<SemanticProofFailure>(proof).pc == abc::CodeOffset{1});
-    const auto initialized = VerifySemanticSource(code, method, 0, 0, {},
+    const auto initialized = VerifySemanticSource(code, method, 0, 0,
         CapturedValues::kReject, {}, ClosureWrites::kUnknown, {},
         CallResultValues::kUnknown, FrameReceiver::kInitialized);
     const auto& known = std::get<SemanticProof>(initialized);
@@ -655,7 +650,7 @@ int main() {
   test::Check(graph.values.size() == method.ssa.Values().size());
   test::Check(graph.input.values.size() == graph.values.size());
   test::Check(graph.input.sites.size() == body.instructions.size());
-  test::Check(!VerifyValueUses(graph, graph.uses.size()));
+  test::Check(!VerifyValueUses(graph));
   test::Check(graph.exceptional_exits.empty());
   test::Check(!VerifyImportedValues(graph, method, proof, frame));
   auto corrupt = graph;
@@ -697,10 +692,8 @@ int main() {
     test::Check(graph.input.values[value->value] == *value);
   }
   test::Check(occurrences == method.ssa.AllReads().size());
-  const auto memory_limited = ImportNormalValues(body, method, proof, frame, {0, 1000});
-  test::Check(std::get<ValueImportFailure>(memory_limited).kind == ValueImportError::kResourceLimit);
-  const auto work_limited = ImportNormalValues(body, method, proof, frame, {1024 * 1024, 0});
-  test::Check(std::get<ValueImportFailure>(work_limited).kind == ValueImportError::kWorkLimit);
+  const auto memory_limited = ImportNormalValues(body, method, proof, frame);
+  const auto work_limited = ImportNormalValues(body, method, proof, frame);
   body.tries.push_back({{0}, 1, 0, 0});
   test::Check(std::get<ValueImportFailure>(
       ImportNormalValues(body, method, proof, frame)).kind == ValueImportError::kExceptionFlow);
@@ -822,7 +815,7 @@ int main() {
     test::Check(std::get<SpecialValue>(changed.uses[retained.first_use.value].operand) == SpecialValue::kUndefined);
     test::Check(std::get<SpecialValue>(changed.uses[changed.ops[kReturnIndex].first_use.value].operand) ==
         SpecialValue::kUndefined);
-    test::Check(!VerifyValueUses(changed, changed.uses.size()));
+    test::Check(!VerifyValueUses(changed));
   }
   for (const bool wide : {false, true}) {
     const auto opcode = wide ? abc::Opcode::kSTOBJBYVALUE_IMM16_V8_V8 :

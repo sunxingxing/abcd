@@ -66,7 +66,7 @@ std::uint64_t Run(abc::ProfileId profile, Seed seed, unsigned count, bool admitt
   test::Check(std::holds_alternative<InstructionSources>(BuildInstructionSources(input, graph, tree)));
   std::ostringstream out; test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, out)));
   if (print) std::cout << out.str();
-  return evaluation.work;
+  return evaluation.operations.size();
 }
 void Phased(abc::ProfileId profile, Seed seed, bool admitted) {
   auto body = Body(seed, 2);
@@ -76,11 +76,11 @@ void Phased(abc::ProfileId profile, Seed seed, bool admitted) {
   abc::TryRegion region; region.length = end.value; region.handler_count = 1; body.tries.push_back(region);
   abc::CatchHandler handler; handler.offset = handler_instruction.offset; handler.length = 1; body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 0, {}));
-  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, &frame));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, work, {}, PendingExceptionValues::kLanguage));
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, PendingExceptionValues::kLanguage));
   const auto checked = VerifyExceptionInputs(flow, ssa, environments, values);
   if (!admitted) { test::Check(std::holds_alternative<ExceptionInputFailure>(checked)); return; }
   const PhasedValueInput input{flow, ssa, environments, values, std::get<ExceptionInputProof>(checked), frame};

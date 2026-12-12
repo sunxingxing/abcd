@@ -87,13 +87,10 @@ std::uint64_t Check(unsigned form,unsigned count,bool reverse,bool emit) {
   if(form==5) {test::Check(plan.omitted[body[0].value]);test::Check(!plan.statements[body[count+1].value].has_value());}
   else if(form==6)test::Check(plan.omitted[body[0].value]);
   if(count<=1) {
-    test::Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work})));
-    test::Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes-1,plan.work}))==TreeStructureError::kResourceLimit);
-    test::Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work-1}))==TreeStructureError::kWorkLimit);
   }
   std::ostringstream out;test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,out)));
   if(emit)std::cout<<nlohmann::json{{"source",out.str()},{"form",form},{"count",count}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 std::uint64_t Chain(unsigned size,bool cycle,bool observed,bool reverse,bool emit) {
   Fixture f;auto& tree=f.tree;
@@ -127,13 +124,10 @@ std::uint64_t Chain(unsigned size,bool cycle,bool observed,bool reverse,bool emi
   if(!observed)for(const auto statement:writes)test::Check(plan.omitted[statement.value]);
   test::Check(plan.omitted[discarded.value]);
   if(size==2) {
-    test::Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work})));
-    test::Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes-1,plan.work}))==TreeStructureError::kResourceLimit);
-    test::Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work-1}))==TreeStructureError::kWorkLimit);
   }
   std::ostringstream out;test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,out)));
   if(emit)std::cout<<nlohmann::json{{"source",out.str()},{"chain",true},{"size",size},{"cycle",cycle},{"observed",observed}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 
 std::uint64_t EmptyBinding(unsigned form,unsigned count,bool reverse,bool emit) {
@@ -176,13 +170,10 @@ std::uint64_t EmptyBinding(unsigned form,unsigned count,bool reverse,bool emit) 
   test::Check(bool(plan.omitted[declaration.value])==omitted);
   if(inner)test::Check(plan.omitted[inner->value]);
   if(count==0) {
-    test::Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work})));
-    test::Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes-1,plan.work}))==TreeStructureError::kResourceLimit);
-    test::Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work-1}))==TreeStructureError::kWorkLimit);
   }
   std::ostringstream out;test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,out)));
   if(emit)std::cout<<nlohmann::json{{"source",out.str()},{"binding",true},{"form",form},{"count",count}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 
 std::uint64_t DiscardedOperands(unsigned form,unsigned count,bool reverse,bool emit) {
@@ -207,7 +198,7 @@ std::uint64_t DiscardedOperands(unsigned form,unsigned count,bool reverse,bool e
   test::Check(std::holds_alternative<PrintedFunction>(printed));
   test::CheckProjectedRanges(tree,plan,std::get<PrintedFunction>(printed),out.str().size());
   if(emit)std::cout<<nlohmann::json{{"source",out.str()},{"operands",true},{"form",form},{"count",count}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 
 std::uint64_t InitializationReads(unsigned form,unsigned count,bool reverse,bool emit) {
@@ -229,7 +220,7 @@ std::uint64_t InitializationReads(unsigned form,unsigned count,bool reverse,bool
   test::Check(!plan.omitted[early.value]);test::Check(plan.omitted[late.value]);
   std::ostringstream out;test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,out)));
   if(emit)std::cout<<nlohmann::json{{"source",out.str()},{"initialization",true},{"form",form},{"count",count}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 std::uint64_t CompoundCopies(unsigned form,unsigned count,bool reverse,bool emit) {
   Fixture f;auto& tree=f.tree;
@@ -268,13 +259,10 @@ std::uint64_t CompoundCopies(unsigned form,unsigned count,bool reverse,bool emit
   test::Check(plan.aliases[2].has_value()==expected);
   if(expected)test::Check(plan.aliases[2]==SymbolId{source});
   if(!count) {
-    test::Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work})));
-    test::Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes-1,plan.work}))==TreeStructureError::kResourceLimit);
-    test::Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work-1}))==TreeStructureError::kWorkLimit);
   }
   std::ostringstream out;test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,out)));
   if(emit)std::cout<<nlohmann::json{{"source",out.str()},{"copy",true},{"form",form},{"count",count}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 
 std::uint64_t InertStatements(unsigned form,unsigned count,bool reverse,bool wrapped,bool emit) {
@@ -308,7 +296,7 @@ std::uint64_t InertStatements(unsigned form,unsigned count,bool reverse,bool wra
   test::Check(!plan.omitted[declaration.value]);
   std::ostringstream out;test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,out)));
   if(emit)std::cout<<nlohmann::json{{"source",out.str()},{"inert_statement",true},{"form",form},{"count",count}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 
 // Removing a condition with coercion/TDZ, a retained binding, an abrupt
@@ -400,9 +388,6 @@ std::uint64_t InertControls(unsigned form,unsigned count,bool reverse,bool emit)
     test::Check(bool(plan.omitted[control.value])==(form==0||form==6||form==10||form==13));
   }
   if(!count) {
-    test::Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work})));
-    test::Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes-1,plan.work}))==TreeStructureError::kResourceLimit);
-    test::Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work-1}))==TreeStructureError::kWorkLimit);
   }
   std::ostringstream out;const auto printed=PrintFunctionTree(tree,out);test::Check(std::holds_alternative<PrintedFunction>(printed));
   test::CheckProjectedRanges(tree,plan,std::get<PrintedFunction>(printed),out.str().size());
@@ -417,7 +402,7 @@ std::uint64_t InertControls(unsigned form,unsigned count,bool reverse,bool emit)
       if(plan.omitted[boundary->block.value])test::Check(printed_tree.anchors[i]==printed_tree.statements[boundary->block.value].end);
   }
   if(emit)std::cout<<nlohmann::json{{"source",out.str()},{"inert_control",true},{"form",form},{"count",count}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 
 std::uint64_t DiscardedResults(unsigned form,unsigned count,bool reverse,bool emit) {
@@ -447,7 +432,7 @@ std::uint64_t DiscardedResults(unsigned form,unsigned count,bool reverse,bool em
   test::Check(std::holds_alternative<PrintedFunction>(printed));
   test::CheckProjectedRanges(tree,plan,std::get<PrintedFunction>(printed),out.str().size());
   if(emit)std::cout<<nlohmann::json{{"source",out.str()},{"discarded_result",true},{"form",form},{"count",count}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 
 void ScopedCopies(bool reverse,bool emit,bool agreeing) {
@@ -513,9 +498,6 @@ void BindingObligations() {
       const auto result=std::get<BindingElisions>(FindUnusedBindings(flow,demand));
       const bool expected=!observable && (drop_region || (!read && (!write||drop_write)));
       test::Check(result.declarations.size()==std::size_t(expected));
-      test::Check(std::holds_alternative<BindingElisions>(FindUnusedBindings(flow,demand,{result.allocated_bytes,result.work})));
-      test::Check(std::get<TreeStructureError>(FindUnusedBindings(flow,demand,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      test::Check(std::get<TreeStructureError>(FindUnusedBindings(flow,demand,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
   }
 }
 
@@ -577,10 +559,7 @@ void BindingDependencyOracle() {
       demand.definitions.resize(flow.definitions.size());
       const auto result=std::get<BindingElisions>(FindUnusedBindings(flow,demand));
       test::Check(result.declarations.size()==(root?0:size));
-      if(size>=400)test::Check(result.work<previous*3);previous=result.work;
-      test::Check(std::holds_alternative<BindingElisions>(FindUnusedBindings(flow,demand,{result.allocated_bytes,result.work})));
-      test::Check(std::get<TreeStructureError>(FindUnusedBindings(flow,demand,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      test::Check(std::get<TreeStructureError>(FindUnusedBindings(flow,demand,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
+
     }
   }
 }
@@ -590,36 +569,22 @@ template <class Site>
 void DefinitionStorage() {
   for (const auto sites : {200U, 201U, 400U, 800U}) {
     for (const auto stride : {1U, 8U}) {
-      const auto fill = [&](OriginalDefinitions<Site>& table, TreeCheckBudget& budget) {
+      const auto fill = [&](OriginalDefinitions<Site>& table) {
         for (std::uint32_t i = sites; i-- > 0;) {
           if (i % stride) continue;
-          table.Store(Site{i}, {OriginalResultDefinition{{i}, {i}, {i}}, {i}, {i}}, budget);
+          table.Store(Site{i}, {OriginalResultDefinition{{i}, {i}, {i}}, {i}, {i}});
         }
       };
       OriginalDefinitions<Site> table(sites);
-      TreeCheckBudget budget({});
-      test::Check(!table.Find(Site{0}) && budget.ActiveBytes() == 0);
-      fill(table, budget);
+      fill(table);
       for (std::uint32_t i = 0; i < sites; ++i) {
         const auto* definition = table.Find(Site{i});
         if (i % stride) test::Check(!definition);
         else test::Check(definition && definition->binding == SymbolId{i});
       }
       test::Check(!table.Find(Site{sites}));
-      const auto dense_bytes = sites * sizeof(std::optional<OriginalSourceDefinition>);
-      if (stride != 1) test::Check(budget.Bytes() < dense_bytes / 2);
-      test::Check(budget.ActiveBytes() <= dense_bytes && budget.Bytes() <= 2 * dense_bytes);
-      const auto before = budget.ActiveBytes();
-      table.Store(Site{0}, {OriginalCatchDefinition{{0}, {0}}, {sites}, {0}}, budget);
-      test::Check(table.Find(Site{0})->binding == SymbolId{sites} && budget.ActiveBytes() == before);
-      TreeCheckBudget smaller({budget.Bytes() - 1, budget.Work()});
-      OriginalDefinitions<Site> refused(sites);
-      try {
-        fill(refused, smaller);
-        test::Check(false);
-      } catch (TreeStructureError error) {
-        test::Check(error == TreeStructureError::kResourceLimit);
-      }
+      table.Store(Site{0}, {OriginalCatchDefinition{{0}, {0}}, {sites}, {0}});
+  test::Check(table.Find(Site{0}) && table.Find(Site{0})->binding == SymbolId{sites});
     }
   }
 }
@@ -630,14 +595,13 @@ void RequiredStageWrites() {
     RecoveryFlow flow{};OriginalFlow original;flow.original=&original;
     flow.bindings.resize(count*2);flow.events.resize(count*2);flow.discarded.resize(count*2);
     original.definitions=OriginalDefinitions<ExprId>(count);
-    TreeCheckBudget definitions_budget({});
     for(unsigned i=0;i<count*2;++i) {
       flow.bindings[i].exposure=FlowBindingExposure::kPrivate;
       FlowDefinition definition{{i},{i},FlowDefinitionKind::kAssignment};
       definition.write=ExprId{i};definition.value=ExprId{count*2+i};definition.effect=FlowWriteEffect::kInert;
       flow.definitions.push_back(definition);flow.events[i].discarded=DiscardedId{i};flow.discarded[i].statement={i};
       if(i<count) {
-        original.definitions.Store(ExprId{i},{OriginalSavedDefinition{analysis::SpecialValue::kFalse,analysis::OpId{i}},SymbolId{i},ExprId{count*2+i}},definitions_budget);
+        original.definitions.Store(ExprId{i},{OriginalSavedDefinition{analysis::SpecialValue::kFalse,analysis::OpId{i}},SymbolId{i},ExprId{count*2+i}});
         original.exception_stages.push_back({ExprId{i},ExprId{count*2+i},analysis::OpId{i},analysis::OpId{i},analysis::EdgeId{i},analysis::WorkBlockId{i}});
       }
     }
@@ -647,10 +611,7 @@ void RequiredStageWrites() {
     test::Check(plan.writes.size()==count && plan.statements.size()==count);
     for(const auto& write:plan.writes)test::Check(std::get<ExprId>(write.site).value>=count);
     for(const auto statement:plan.statements)test::Check(statement.value>=count);
-    test::Check(std::holds_alternative<DefinitionElisions>(PlanDefinitionElisions(flow,demand,{plan.allocated_bytes,plan.work})));
-    test::Check(std::get<TreeStructureError>(PlanDefinitionElisions(flow,demand,{plan.allocated_bytes-1,plan.work}))==TreeStructureError::kResourceLimit);
-    test::Check(std::get<TreeStructureError>(PlanDefinitionElisions(flow,demand,{plan.allocated_bytes,plan.work-1}))==TreeStructureError::kWorkLimit);
-    if(!reverse) {if(previous&&count>=400)test::Check(plan.work<3*previous);previous=plan.work;}
+
     // An ordinary dead write in the same expression may disappear, but the
     // enclosing statement must survive its required catch save.
     flow.events[count].discarded=DiscardedId{0};
@@ -659,7 +620,7 @@ void RequiredStageWrites() {
     for(const auto statement:shared.statements)test::Check(statement!=StmtId{0});
     auto missing=OriginalDefinitions<ExprId>(count);
     for(unsigned i=1;i<count;++i)
-      missing.Store(ExprId{i},*original.definitions.Find(ExprId{i}),definitions_budget);
+      missing.Store(ExprId{i},*original.definitions.Find(ExprId{i}));
     original.definitions=std::move(missing);
     test::Check(std::get<TreeStructureError>(PlanDefinitionElisions(flow,demand))==TreeStructureError::kOwnership);
   }

@@ -28,6 +28,6 @@ struct LoopEntryProjection {
     const LoopDeclarations&,std::span<const std::optional<BindingInitializer>>,
     std::span<const std::optional<DeclarationCompletion>>,
     std::span<const SourceBindingScope> original_bindings,const SourceScopeProjection&,
-    std::span<const LoopEntryOccurrence>,analysis::SemanticBudget={});
+    std::span<const LoopEntryOccurrence>);
 }
 #endif

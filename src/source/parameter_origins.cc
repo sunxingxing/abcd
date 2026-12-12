@@ -25,19 +25,12 @@ Origin Join(Origin left, Origin right) {
 }
 class Storage {
  public:
-  explicit Storage(std::size_t limit) : bytes(limit) {}
-  void Admit(std::size_t n, std::size_t width) {
-    if (n > bytes / width) throw Error::kResourceLimit;
-    bytes -= n * width;
-  }
   template<class T> void Reserve(std::vector<T>& values, std::size_t n) {
-    Admit(n, sizeof(T)); values.reserve(n);
-    Admit(values.capacity() - n, sizeof(T));
+    values.reserve(n);
   }
   template<class T> void Size(std::vector<T>& values, std::size_t n) {
     Reserve(values, n); values.resize(n);
   }
-  std::size_t bytes;
 };
 struct ParameterFlow {
   std::vector<std::optional<SemanticInstruction>> instructions;
@@ -46,22 +39,20 @@ struct ParameterFlow {
   std::size_t allocated_bytes = 0;
 };
 ParameterFlow BuildParameterFlow(const abc::FrameLayout& frame, const abc::MethodBody& body,
-    abc::ProfileId profile, std::size_t bytes) {
-  Storage storage(bytes);
-  auto normal = BuildNormalFlow(body, {storage.bytes});
+    abc::ProfileId profile) {
+  Storage storage;
+  auto normal = BuildNormalFlow(body);
   const auto* graph = std::get_if<NormalFlow>(&normal);
   if (!graph) {
     if (std::get<FlowFailure>(normal).kind == FlowError::kResourceLimit) throw Error::kResourceLimit;
     throw Error::kUnproven;
   }
-  storage.Admit(graph->blocks.capacity(), sizeof(FlowBlock));
-  auto selected = BuildExceptionDispatch(body, profile, {storage.bytes});
+  auto selected = BuildExceptionDispatch(body, profile);
   const auto* dispatch = std::get_if<ExceptionDispatch>(&selected);
   if (!dispatch) {
     if (std::get<DispatchFailure>(selected).kind == DispatchError::kResourceLimit) throw Error::kResourceLimit;
     throw Error::kUnproven;
   }
-  storage.Admit(dispatch->spans.capacity(), sizeof(DispatchSpan));
   constexpr std::size_t kInstructionPhases = 2;  // Original Before/Commit timing.
   const auto count = body.instructions.size();
   constexpr auto kNodeLimit = std::numeric_limits<std::uint32_t>::max();
@@ -158,18 +149,16 @@ ParameterFlow BuildParameterFlow(const abc::FrameLayout& frame, const abc::Metho
     const auto& node = result.nodes[pending[head].value];
     for (std::size_t e = 0; e < node.successor_count; ++e) mark(node.successors[e].target);
   }
-  result.allocated_bytes = bytes - storage.bytes;
   return result;
 }
 }
 std::variant<ObservedParameters, Error> ObserveParameters(
     const abc::FrameLayout& frame, const abc::MethodBody& body, abc::ProfileId profile,
-    std::span<const ParameterObservation> observations, std::size_t bytes) {
+    std::span<const ParameterObservation> observations) {
   try {
-    Storage storage(bytes);
-    auto projected = BuildParameterFlow(frame, body, profile, storage.bytes);
+    Storage storage;
+    auto projected = BuildParameterFlow(frame, body, profile);
     const auto* flow = &projected;
-    storage.Admit(flow->allocated_bytes, 1);
     constexpr auto kSiteLimit = std::numeric_limits<std::uint32_t>::max();
     if (observations.size() > kSiteLimit || flow->nodes.size() > kSiteLimit - observations.size())
       return Error::kResourceLimit;
@@ -231,8 +220,7 @@ std::variant<ObservedParameters, Error> ObserveParameters(
     }
     // Queries add no definition or language effect. The shared pruned SSA
     // supplies precisely the joins demanded by actual reads and observations.
-    IdfQuota work(std::numeric_limits<std::uint64_t>::max());
-    auto built = RegisterSsa::BuildSites(sites, graph, frame.registers, work, {storage.bytes});
+    auto built = RegisterSsa::BuildSites(sites, graph, frame.registers);
     const auto* ssa = std::get_if<RegisterSsa>(&built);
     if (!ssa) {
       if (const auto* failure = std::get_if<RegisterUseFailure>(&built))
@@ -245,7 +233,6 @@ std::variant<ObservedParameters, Error> ObserveParameters(
         if (*failure == SsaError::kResourceLimit) return Error::kResourceLimit;
       return Error::kUnproven;
     }
-    storage.Admit(ssa->work.peak_bytes, 1);
     const auto values = ssa->Values();
     std::vector<Origin> origins;
     storage.Size(origins, values.size());

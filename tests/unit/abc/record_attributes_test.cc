@@ -78,9 +78,6 @@ int main() {
   packaging.fields.back().value.reset();  // Packaging depends on name only.
   Check(std::get<FilePackaging>(DetectFilePackaging(file, header, packaging)) ==
         FilePackaging::kMerged);
-  Check(
-      std::get<AttributeFailure>(DetectFilePackaging(file, header, index, {0}))
-          .kind == AttributeError::kName);
   auto unsupported = header;
   unsupported.profile = ProfileId::kStatic0107;
   Check(std::get<AttributeFailure>(
@@ -130,9 +127,6 @@ int main() {
   Check(*std::get<RecordAttributes>(
              ReadMergedRecordAttributes(file, header, index, record))
              .common_js);
-  Check(std::get<AttributeFailure>(
-            ReadMergedRecordAttributes(file, header, index, record, {0}))
-            .kind == AttributeError::kName);
   record.field_count = 8;
   Check(std::get<AttributeFailure>(
             ReadMergedRecordAttributes(file, header, index, record))

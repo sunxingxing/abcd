@@ -34,14 +34,13 @@ class DefaultValueProof {
   DefaultValueProof& operator=(DefaultValueProof&&) noexcept = default;
   [[nodiscard]] static std::variant<DefaultValueProof, DefaultProofError> Build(
       const analysis::ValueProgram& graph, const ParameterPlan& parameters,
-      const DefaultCandidates& candidates, std::uint32_t length,
-      analysis::SemanticBudget budget = {});
+      const DefaultCandidates& candidates, std::uint32_t length);
   // Explicit nonliteral path. Scope is checked against the original graph;
   // the residual owner must carry this incoming storage into signature binding.
   [[nodiscard]] static std::variant<DefaultValueProof, DefaultProofError> BuildCaptured(
       const analysis::ValueProgram&, const analysis::ValueEnvironments&,
       const CellPlan&, const ParameterPlan&, const DefaultCandidates&,
-      std::uint32_t length, analysis::SemanticBudget budget = {});
+      std::uint32_t length);
   [[nodiscard]] const std::optional<CapturedDefaultBinding>& Capture() const { return capture_; }
   [[nodiscard]] std::span<const DefaultCandidate> Defaults() const { return defaults_; }
   [[nodiscard]] std::span<const DefaultOpPlacement> Operations() const { return operations_; }
@@ -49,12 +48,11 @@ class DefaultValueProof {
   [[nodiscard]] analysis::IrRevision Revision() const { return revision_; }
   [[nodiscard]] analysis::CfgRevision ControlRevision() const { return cfg_revision_; }
   [[nodiscard]] std::size_t AllocatedBytes() const { return allocated_bytes_; }
-  [[nodiscard]] std::uint64_t Work() const { return work_; }
  private:
   DefaultValueProof() = default;
   static std::variant<DefaultValueProof, DefaultProofError> BuildChecked(
       const analysis::ValueProgram&, const ParameterPlan&, const DefaultCandidates&,
-      std::uint32_t, std::optional<CapturedDefaultBinding>, analysis::SemanticBudget);
+      std::uint32_t, std::optional<CapturedDefaultBinding>);
   std::optional<CapturedDefaultBinding> capture_;
   std::vector<DefaultCandidate> defaults_;
   std::vector<DefaultOpPlacement> operations_;
@@ -62,7 +60,6 @@ class DefaultValueProof {
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_revision_;
   std::size_t allocated_bytes_ = 0;
-  std::uint64_t work_ = 0;
 };
 }  // namespace abcd::source
 #endif

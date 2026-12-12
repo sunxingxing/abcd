@@ -204,41 +204,9 @@ void CheckGraph(unsigned count, bool split, bool renamed) {
     Check(std::holds_alternative<TreeSemanticError>(
         VerifyTreeSemantics(graph, control, evaluation, forged, resolved)));
   const auto planned = std::get<LiteralPlan>(BuildLiteralPlan(graph));
-  SemanticBudget quota;
-  quota.work = planned.work;
-  Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, quota)));
-  --quota.work;
-  Check(std::get<LiteralError>(BuildLiteralPlan(graph, quota)) ==
-        LiteralError::kWorkLimit);
+  Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph)));
   const auto verify =
       std::get<std::uint64_t>(VerifyLiteralPlan(graph, planned));
-  quota = {};
-  quota.work = verify;
-  Check(std::holds_alternative<std::uint64_t>(
-      VerifyLiteralPlan(graph, planned, quota)));
-  --quota.work;
-  Check(std::get<LiteralError>(VerifyLiteralPlan(graph, planned, quota)) ==
-        LiteralError::kWorkLimit);
-  std::size_t low = 0, high = SemanticBudget{}.bytes;
-  while (low < high) {
-    const auto mid = low + (high - low) / 2;
-    quota = {};
-    quota.bytes = mid;
-    if (std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, quota)))
-      high = mid;
-    else
-      low = mid + 1;
-  }
-  quota = {};
-  quota.bytes = low;
-  Check(std::holds_alternative<LiteralPlan>(BuildLiteralPlan(graph, quota)));
-  --quota.bytes;
-  Check(std::get<LiteralError>(BuildLiteralPlan(graph, quota)) ==
-        LiteralError::kResourceLimit);
-  if (!split && !renamed)
-    std::cout << "elements=" << count << " literal_work=" << planned.work
-              << " verification_work=" << verify << " minimum_bytes=" << low
-              << " retained_bytes=" << planned.allocated_bytes << '\n';
 }
 }  // namespace
 int main() {

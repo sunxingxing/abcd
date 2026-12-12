@@ -13,13 +13,11 @@ template<class T> std::size_t Storage(const std::vector<T>& values){return value
 // in a separate component, is where the explicit break actually executes.
 class ForwardTransfers {
  public:
-  ForwardTransfers(ControlGraphView view, std::span<const NestedForwardTransfer> transfers,
-      ControlQuota& quota) {
+  ForwardTransfers(ControlGraphView view, std::span<const NestedForwardTransfer> transfers) {
     if (transfers.empty()) return;
-    quota.Size(targets_, view.NodeCount());
-    quota.Size(exits, transfers.size());
+    targets_.resize(view.NodeCount());
+    exits.resize(transfers.size());
     for (std::size_t i = 0; i < transfers.size(); ++i) {
-      quota.Work();
       const auto& transfer = transfers[i];
       Require(transfer.source.value < targets_.size() && transfer.source != transfer.exit.anchor &&
           transfer.source != transfer.exit.target && !targets_[transfer.source.value]);
@@ -47,23 +45,23 @@ class ForwardTransfers {
 };
 }
 ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const ControlNodeId> entries,
-    ControlQuota& quota, std::span<const NestedForwardTransfer> transfers,
+    std::span<const NestedForwardTransfer> transfers,
     std::optional<ForwardCaptureScopeDemand> scope) {
-  const ForwardTransfers nested(view, transfers, quota);
-  ForwardRegions regions;auto forest=BuildForwardForestLayout(view,entries,quota,nested.exits,scope);
+  const ForwardTransfers nested(view, transfers);
+  ForwardRegions regions;auto forest=BuildForwardForestLayout(view,entries,nested.exits,scope);
   regions.layout=std::move(forest.layout);regions.components=std::move(forest.components);
   const auto size=view.NodeCount(),scopes=regions.layout.scopes.size(),roots=entries.size();
   Require(size+scopes+roots<=std::numeric_limits<std::uint32_t>::max());
   const auto capacity=size+scopes+roots+view.ArcCount()+size;
   Require(capacity<=std::numeric_limits<std::uint32_t>::max());
   ControlPlan plan;plan.view=view.Kind();plan.revision=view.Revision();plan.cfg_revision=view.CfgRevision();
-  quota.Size(plan.nodes,capacity);quota.Size(plan.edges,view.ArcCount());
-  quota.Size(regions.regions,scopes+roots);quota.Size(regions.entries,roots);regions.outer={static_cast<std::uint32_t>(scopes)};
+  plan.nodes.resize(capacity);plan.edges.resize(view.ArcCount());
+  regions.regions.resize(scopes+roots);regions.entries.resize(roots);regions.outer={static_cast<std::uint32_t>(scopes)};
   std::vector<std::optional<ControlId>> tails;std::vector<ForwardScopeId> active;
-  quota.Size(tails,scopes+roots);quota.Size(active,scopes+roots);
-  for(std::uint32_t n=0;n<size;++n){quota.Work();plan.nodes[n].block={n};}
+  tails.resize(scopes+roots);active.resize(scopes+roots);
+  for(std::uint32_t n=0;n<size;++n){plan.nodes[n].block={n};}
   for(std::uint32_t s=0;s<scopes+roots;++s) {
-    quota.Work();const ControlId wrapper{static_cast<std::uint32_t>(size+s)};
+    const ControlId wrapper{static_cast<std::uint32_t>(size+s)};
     const auto first=s>=scopes?regions.components[s-scopes].first:regions.layout.scopes[s].first;
     regions.regions[s].wrapper=wrapper;
     if(s<scopes)regions.regions[s].target=analysis::WorkBlockId{regions.layout.scopes[s].target.value};
@@ -71,7 +69,7 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
     regions.regions[s].prefix=plan.nodes[wrapper.value].block;
     plan.nodes[wrapper.value].synthetic=RegionControl{{s}};
   }
-  for(std::uint32_t c=0;c<roots;++c){quota.Work();regions.entries[c]=regions.regions[scopes+c].wrapper;}
+  for(std::uint32_t c=0;c<roots;++c){regions.entries[c]=regions.regions[scopes+c].wrapper;}
   plan.entry=regions.entries.front();
   std::size_t depth=1,count=size+scopes+roots;active[0]=regions.outer;
   const auto append=[&](ControlId id) {
@@ -88,18 +86,17 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
   // target, so its operations remain owned once outside the labelled block.
   std::size_t component=0;
   for(std::uint32_t at=0;at<size;++at) {
-    quota.Work();
     if(at==regions.components[component].first+regions.components[component].count) {
       Require(depth==1);++component;Require(component<roots);active[0]={static_cast<std::uint32_t>(scopes+component)};
     }const auto id=regions.layout.order[at];
     if(const auto closing=regions.layout.targets[id.value]){Require(depth>1&&active[depth-1]==*closing);--depth;}
     for(auto scope=regions.layout.openings[at];scope;scope=regions.layout.next_opening[scope->value]) {
-      quota.Work();append(regions.regions[scope->value].wrapper);Require(depth<active.size());active[depth++]=*scope;
+      append(regions.regions[scope->value].wrapper);Require(depth<active.size());active[depth++]=*scope;
     }
     append({id.value});auto& node=plan.nodes[id.value];const auto original=view.Node(id);
     if(original.arc_count==analysis::kMaxNormalSuccessors)node.arms=ControlArms{};
     for(std::uint32_t e=0;e<original.arc_count;++e) {
-      quota.Work();const analysis::EdgeId edge{original.first_arc.value+e};const auto target=view.Arc({edge.value}).target;
+      const analysis::EdgeId edge{original.first_arc.value+e};const auto target=view.Arc({edge.value}).target;
       const bool adjacent=at+1<size && regions.layout.order[at+1].value==target.value;
       if(!adjacent) {
         const auto scope=regions.layout.targets[target.value];Require(scope.has_value());
@@ -116,36 +113,33 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
   }
   Require(depth==1);plan.nodes.resize(count);
   for(std::uint32_t e=0;e<view.ArcCount();++e) {
-    quota.Work();const auto edge=view.Arc({e});const auto& owner=plan.nodes[edge.source.value];
+    const auto edge=view.Arc({e});const auto& owner=plan.nodes[edge.source.value];
     const auto placement=owner.arms?(edge.successor?EdgePlacement::kFallthrough:EdgePlacement::kTaken):
         owner.next?EdgePlacement::kNext:EdgePlacement::kJoin;
     plan.edges[e]={{e},{edge.source.value},placement};
   }
   const auto& layout=regions.layout;
-  quota.Admit(1,sizeof(ForwardRegions)+sizeof(std::shared_ptr<const ForwardRegions>)+alignof(std::max_align_t));
-  plan.allocated_bytes=Storage(plan.nodes)+Storage(plan.edges)+Storage(regions.regions)+
-      Storage(regions.components)+Storage(regions.entries)+Storage(layout.order)+Storage(layout.scopes)+Storage(layout.targets)+Storage(layout.openings)+Storage(layout.next_opening)+sizeof(ForwardRegions);
   plan.forward_regions=std::make_shared<ForwardRegions>(std::move(regions));return plan;
 }
 void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeId> entries,
-    const ControlPlan& plan,ControlQuota& quota,std::span<const NestedForwardTransfer> transfers) {
+    const ControlPlan& plan,std::span<const NestedForwardTransfer> transfers) {
   Require(plan.forward_regions && plan.view==view.Kind() &&
       plan.revision==view.Revision() && plan.cfg_revision==view.CfgRevision() &&
       plan.loops.empty() && plan.forwarding.empty() && !plan.switches && plan.edges.size()==view.ArcCount());
   const auto& regions=*plan.forward_regions;const auto& layout=regions.layout;
-  const ForwardTransfers nested(view, transfers, quota);
-  VerifyForwardComponents(view,entries,layout,regions.components,quota,nested.exits);
+  const ForwardTransfers nested(view, transfers);
+  VerifyForwardComponents(view,entries,layout,regions.components,nested.exits);
   const auto size=view.NodeCount(),scopes=layout.scopes.size(),roots=entries.size();
   Require(regions.regions.size()==scopes+roots && regions.entries.size()==roots && regions.outer.value==scopes &&
       plan.entry==regions.regions[scopes].wrapper && plan.nodes.size()>=size+scopes+roots);
   std::vector<std::uint32_t> position;std::vector<std::uint8_t> seen,entered;
-  quota.Size(position,size);quota.Size(seen,plan.nodes.size());quota.Size(entered,scopes+roots);
-  for(std::uint32_t i=0;i<size;++i){quota.Work();position[layout.order[i].value]=i;}
+  position.resize(size);seen.resize(plan.nodes.size());entered.resize(scopes+roots);
+  for(std::uint32_t i=0;i<size;++i){position[layout.order[i].value]=i;}
   struct Visit {std::optional<ControlId> cursor;std::optional<ForwardScopeId> leaving;};
-  std::vector<Visit> pending;quota.Size(pending,plan.nodes.size()+scopes+roots);
+  std::vector<Visit> pending;pending.resize(plan.nodes.size()+scopes+roots);
   std::size_t count=0,rank=0;
   for(std::size_t c=roots;c-- >0;) {
-    quota.Work();Require(regions.entries[c]==regions.regions[scopes+c].wrapper);
+    Require(regions.entries[c]==regions.regions[scopes+c].wrapper);
     pending[count++]={regions.entries[c],{}};
   }
   // A port owns only control transfer. Its exact original edge identity is
@@ -159,14 +153,14 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
   };
   std::optional<ForwardScopeId> active_root;
   while(count) {
-    quota.Work();const auto task=pending[--count];
+    const auto task=pending[--count];
     if(task.leaving) {
       const auto s=task.leaving->value;
       Require(rank==(s>=scopes?regions.components[s-scopes].first+regions.components[s-scopes].count:position[layout.scopes[s].target.value]));continue;
     }
     auto cursor=task.cursor;
     while(cursor) {
-      quota.Work();const auto id=*cursor;Require(id.value<plan.nodes.size() && !seen[id.value]);seen[id.value]=1;
+      const auto id=*cursor;Require(id.value<plan.nodes.size() && !seen[id.value]);seen[id.value]=1;
       const auto& node=plan.nodes[id.value];
       if(const auto* wrapper=std::get_if<RegionControl>(&node.synthetic)) {
         const auto s=wrapper->scope.value;Require(s<scopes+roots && !entered[s]);entered[s]=1;
@@ -192,7 +186,7 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
       const auto original=view.Node({id.value});Require(node.arms.has_value()==(original.arc_count==analysis::kMaxNormalSuccessors));
       bool ends=false;
       for(std::uint32_t e=0;e<original.arc_count;++e) {
-        quota.Work();const analysis::EdgeId edge{original.first_arc.value+e};const auto arc=view.Arc({edge.value});
+        const analysis::EdgeId edge{original.first_arc.value+e};const auto arc=view.Arc({edge.value});
         const auto& placed=plan.edges[edge.value];
         Require(placed.edge==edge && placed.owner==id && placed.placement==(node.arms?
             (e?EdgePlacement::kFallthrough:EdgePlacement::kTaken):node.next?EdgePlacement::kNext:EdgePlacement::kJoin));
@@ -217,24 +211,24 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
     }
   }
   Require(rank==size);
-  for(const auto value:seen){quota.Work();Require(value);}
-  for(const auto value:entered){quota.Work();Require(value);}
+  for(const auto value:seen){Require(value);}
+  for(const auto value:entered){Require(value);}
 }
-ControlPlan BuildForwardControl(const analysis::ValueProgram& graph,ControlQuota& quota) {
+ControlPlan BuildForwardControl(const analysis::ValueProgram& graph) {
   Require(graph.phases.empty());const ControlNodeId entry{0};
   try {
-    if (auto structured = BuildForwardValueRegions(graph, quota)) return std::move(*structured);
+    if (auto structured = BuildForwardValueRegions(graph)) return std::move(*structured);
   } catch (ControlError error) {
     if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
   }
-  return BuildForwardControlView(ControlGraphView(graph),{&entry,1},quota);
+  return BuildForwardControlView(ControlGraphView(graph),{&entry,1});
 }
-void VerifyForwardControl(const analysis::ValueProgram& graph,const ControlPlan& plan,ControlQuota& quota) {
+void VerifyForwardControl(const analysis::ValueProgram& graph,const ControlPlan& plan) {
   Require(graph.phases.empty());const ControlNodeId entry{0};
   if (plan.forward_regions && plan.forward_regions->value_regions) {
-    VerifyForwardValueRegions(graph, plan, quota);
+    VerifyForwardValueRegions(graph, plan);
     return;
   }
-  VerifyForwardControlView(ControlGraphView(graph),{&entry,1},plan,quota);
+  VerifyForwardControlView(ControlGraphView(graph),{&entry,1},plan);
 }
 }

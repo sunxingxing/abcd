@@ -18,17 +18,17 @@ struct ConcurrentMetadata {
 };
 std::variant<ConcurrentMetadata,ConcurrentFailure> ReadConcurrentMetadata(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-    const abc::MethodInfo&, ConcurrentFailure location, analysis::SemanticBudget);
+    const abc::MethodInfo&, ConcurrentFailure location);
 std::optional<ConcurrentFailure> CompleteConcurrentMetadata(
     const corpus::AbcFile&, const abc::Header&, const abc::MethodInfo&,
-    SourceContract, ConcurrentMetadata&, analysis::SemanticBudget);
+    SourceContract, ConcurrentMetadata&);
 std::variant<ConcurrentMetadata,ConcurrentFailure> ReadConcurrentCreation(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodInfo&, const analysis::FunctionCreationSite&,
-    analysis::FunctionSiteId, analysis::SemanticBudget);
+    analysis::FunctionSiteId);
 // Evidence-only entry retained for diagnostic callers; never grants a body.
 ConcurrentFailure InspectConcurrentCreation(const corpus::AbcFile&, const abc::Header&,
     const abc::MetadataIndex&, const abc::MethodInfo&, const analysis::FunctionCreationSite&,
-    analysis::FunctionSiteId, SourceContract, analysis::SemanticBudget);
+    analysis::FunctionSiteId, SourceContract);
 }
 #endif

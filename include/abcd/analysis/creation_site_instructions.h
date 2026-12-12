@@ -48,8 +48,7 @@ class CreationSiteInstructions {
  public:
   CreationSiteInstructions(CreationSiteInstructions&&) noexcept;
   [[nodiscard]] static std::optional<CreationSiteInstructions> Collect(
-      const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-      SemanticBudget budget = {});
+      const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&);
   [[nodiscard]] bool Matches(const corpus::AbcFile&, const abc::Header&,
                              const abc::MetadataIndex&) const;
   [[nodiscard]] std::span<const FunctionSiteInstruction> Functions() const { return functions_; }

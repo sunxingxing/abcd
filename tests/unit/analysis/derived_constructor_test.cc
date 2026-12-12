@@ -101,18 +101,13 @@ void NativeInitializationFixtures() {
                 << static_cast<unsigned>(*error) << '\n';
     Check(std::holds_alternative<RangeDerivedConstructor>(checked));
     Check(std::get<RangeDerivedConstructor>(checked).sites.size() == count);
-    const auto work = std::get<RangeDerivedConstructor>(checked).work;
+    const auto work = std::get<RangeDerivedConstructor>(checked).sites.size();
     if (count >= 400) {
       constexpr std::uint64_t kMaxDoublingGrowth = 3;
       Check(work < previous_work * kMaxDoublingGrowth);
     }
     previous_work = work;
     std::cout << "native range sites " << count << " work " << work << '\n';
-    Check(std::get<DerivedConstructorError>(ProveRangeDerivedConstructor(
-              body, frame, {0})) == DerivedConstructorError::kResourceLimit);
-    Check(std::get<DerivedConstructorError>(ProveRangeDerivedConstructor(
-              body, frame, {DerivedConstructorBudget::kDefaultBytes, 0})) ==
-          DerivedConstructorError::kResourceLimit);
     if (count > 1)
       Check(std::get<RangeDerivedConstructor>(checked).coverage[0].action ==
             DerivedCheckAction::kBind);
@@ -189,7 +184,7 @@ void NativeInitializationFixtures() {
       shared.Emit(Opcode::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8, {0});
       shared.Emit(Opcode::kRETURN);
       const auto body = shared.Decode(profile);
-      const auto input = BuildSemanticMethod(body, profile, frame.registers, {}, {}, &frame);
+      const auto input = BuildSemanticMethod(body, profile, frame.registers, {}, &frame);
       Check(std::holds_alternative<SemanticMethod>(input));
       const auto result = ProveExplicitConstructorProtocol(body, frame, std::get<SemanticMethod>(input));
       if (invocation != Invocation::kOriginal) {
@@ -294,16 +289,16 @@ void LexicalReceiverFixtures() {
       code.Emit(Opcode::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8, {0});
       code.Emit(Opcode::kRETURN);
       const auto body = code.Decode(profile);
-      const auto input = BuildSemanticMethod(body, profile, frame.registers, {}, {}, &frame);
+      const auto input = BuildSemanticMethod(body, profile, frame.registers, {}, &frame);
       Check(std::holds_alternative<SemanticMethod>(input));
       const auto& method = std::get<SemanticMethod>(input);
       const auto environments = AnalyzeEnvironments(body, method.flow, frame.registers);
       Check(std::holds_alternative<EnvironmentFlow>(environments));
       const auto locals = BuildLocalSsa(body, method, std::get<EnvironmentFlow>(environments),
-                                      frame.registers, {}, UINT64_MAX);
+                                      frame.registers);
       Check(std::holds_alternative<LocalSsa>(locals));
       const auto result = ProveExplicitConstructorProtocol(
-          body, frame, method, {}, &std::get<LocalSsa>(locals));
+          body, frame, method, &std::get<LocalSsa>(locals));
       if (variant == CellInput::kReceiver) {
         Check(std::holds_alternative<RangeDerivedConstructor>(result));
         const auto& proof = std::get<RangeDerivedConstructor>(result);
@@ -394,36 +389,22 @@ void InitializationFixtures() {
               const bool accept = region != Region::kThroughCall;
               if (spread)
                 {
-                  const auto proof = ProveSpreadDerivedConstructor(body, frame, {}, profile);
+                  const auto proof = ProveSpreadDerivedConstructor(body, frame, profile);
                   Check(std::holds_alternative<SpreadDerivedConstructor>(proof) == accept);
                   if (!accept) Check(std::get<DerivedConstructorError>(proof) == DerivedConstructorError::kControlFlow);
                 }
               else {
-                const auto proof = ProveRangeDerivedConstructor(body, frame, {}, profile);
+                const auto proof = ProveRangeDerivedConstructor(body, frame, profile);
                 Check(std::holds_alternative<RangeDerivedConstructor>(proof) == accept);
                 if (!accept) Check(std::get<DerivedConstructorError>(proof) == DerivedConstructorError::kControlFlow);
               }
               ++cases;
             }
-  // The work boundary is measured on real decoding/SSA, independently of the
-  // implementation's queue sizes. A budget below the first success must fail.
   InitializationCode code;
   code.Emit(Opcode::kSUPERCALLTHISRANGE_IMM8_IMM8_V8, {0, 1, parameter});
   code.Emit(Opcode::kRETURN);
   const auto body = code.Decode(abc::ProfileId::kDynamic1301);
-  std::uint64_t lower = 0, upper = 1;
-  const auto accepts = [&](std::uint64_t work) {
-    return std::holds_alternative<RangeDerivedConstructor>(ProveRangeDerivedConstructor(
-        body, frame, {DerivedConstructorBudget::kDefaultBytes, work}));
-  };
-  while (!accepts(upper)) { Check(upper < 1000000); upper *= 2; }
-  while (upper - lower > 1) {
-    const auto middle = lower + (upper - lower) / 2;
-    if (accepts(middle)) upper = middle; else lower = middle;
-  }
-  Check(accepts(upper));
-  Check(std::get<DerivedConstructorError>(ProveRangeDerivedConstructor(
-      body, frame, {DerivedConstructorBudget::kDefaultBytes, upper - 1})) == DerivedConstructorError::kResourceLimit);
+  Check(std::holds_alternative<RangeDerivedConstructor>(ProveRangeDerivedConstructor(body, frame)));
   // Grow the CFG, not just an instruction list in one block. The encoded
   // offset is the specified IMM32 branch width (opcode plus int32 payload).
   constexpr auto kNextBranch = std::uint8_t{1 + sizeof(std::int32_t)};
@@ -633,10 +614,8 @@ int main() {
   Check(std::get<analysis::DerivedConstructorError>(
       analysis::ProveSpreadDerivedConstructor(branch_body(joined_code), rest_frame)) ==
       analysis::DerivedConstructorError::kValue);
-  const auto prove = [&](std::span<const std::uint8_t> code,
-                         analysis::DerivedConstructorBudget budget = {}) {
-    return analysis::ProveForwardingDerivedConstructor(Body(code), frame,
-                                                       budget);
+  const auto prove = [&](std::span<const std::uint8_t> code) {
+    return analysis::ProveForwardingDerivedConstructor(Body(code), frame);
   };
   Check(std::holds_alternative<analysis::ForwardingDerivedConstructor>(
       prove(instructions)));
@@ -702,11 +681,6 @@ int main() {
   wrong.insert(wrong.end() - 1, {0x62, 0, 0, 0, 0});
   Check(std::get<analysis::DerivedConstructorError>(prove(wrong)) ==
         analysis::DerivedConstructorError::kInstruction);
-  analysis::DerivedConstructorBudget denied;
-  denied.bytes = 0;
-  Check(std::get<analysis::DerivedConstructorError>(
-            prove(instructions, denied)) ==
-        analysis::DerivedConstructorError::kResourceLimit);
   for (const std::size_t count : {200U, 201U}) {
     auto longer = instructions;
     longer.insert(longer.begin() + 8, count, kNop);

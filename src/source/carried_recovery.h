@@ -8,7 +8,6 @@
 
 namespace abcd::source {
 struct OriginalFlow;
-class TreeCheckBudget;
 enum class CarriedRecoveryKind : std::uint8_t {
   kOrdinary, kStateRead, kPendingRead, kPayload, kWrapper,
   kStore, kRestore, kSeed, kGuard, kTdz,
@@ -26,6 +25,6 @@ struct CarriedRecoveryIndex {
 // Only the exact uses of a private wrapper may receive reduced effects. This
 // rechecks the retained syntax at both correspondence and projection time.
 [[nodiscard]] CarriedRecoveryIndex IndexCarriedRecovery(const FunctionTree&,
-    const OriginalFlow&, TreeCheckBudget&);
+    const OriginalFlow&);
 }  // namespace abcd::source
 #endif

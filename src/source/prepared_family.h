@@ -49,7 +49,7 @@ class FamilyPreparation {
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, const analysis::MethodRoleIndex&,
       const analysis::FunctionCreationSites&, FunctionContext,
-      FamilyDestination, analysis::SemanticBudget, RecoveryMode,
+      FamilyDestination, RecoveryMode,
       const ParentModuleInput*, ClassCreator,
       const analysis::ClassMethodSites* = nullptr,
       const CaptureStorage* creator_storage = nullptr,
@@ -58,15 +58,14 @@ class FamilyPreparation {
       const ClassPrivateInstallation* private_class = nullptr);
   std::variant<FamilyCellCost, FamilyTreeFailure> RebindRequirements(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-      const abc::MethodLookup&, std::span<const FamilyCellDemand>, analysis::SemanticBudget);
+      const abc::MethodLookup&, std::span<const FamilyCellDemand>);
   std::variant<FamilyCellCost, FamilyPrepareFailure> BindCreator(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-      const abc::MethodLookup&, ClassCreator, const CaptureStorage*,
-      analysis::SemanticBudget = {});
+      const abc::MethodLookup&, ClassCreator, const CaptureStorage*);
   std::variant<std::pair<FunctionContext, ConstructedFamily>, FamilyPrepareFailure> BuildFields(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, FamilyDestination, ClassCreator,
-      const CaptureStorage*, analysis::SemanticBudget) &&;
+      const CaptureStorage*) &&;
   bool RequirementsOnly() const { return requirements_only_; }
   const CaptureCells* RootCapture() const {
     const auto& capture = input_.Input().root_capture; return capture ? &*capture : nullptr;
@@ -78,20 +77,18 @@ class FamilyPreparation {
   std::size_t OwnerCount() const { return input_.OwnerCount(); }
   std::optional<std::uint32_t> ClassSelfFamily() const { return class_self_family_; }
   std::variant<FamilyCellCost, FamilyTreeFailure> PlaceClassOwners(
-      FunctionOwnerId, DescendantClasses&&, std::optional<std::uint32_t>, analysis::SemanticBudget);
+      FunctionOwnerId, DescendantClasses&&, std::optional<std::uint32_t>);
   std::size_t AllocatedBytes() const { return bytes_; }
-  std::uint64_t Work() const { return work_; }
  private:
   friend class PreparedFamily;
   FamilyPreparation(FunctionContext root, FamilyTreeInput input, RecoveryMode recovery,
       std::size_t bytes, std::uint64_t work)
-      : root_(std::move(root)), input_(std::move(input)), recovery_(recovery), bytes_(bytes), work_(work) {}
+      : root_(std::move(root)), input_(std::move(input)), recovery_(recovery), bytes_(bytes) {}
   FunctionContext root_;
   FamilyTreeInput input_;
   std::optional<std::uint32_t> class_self_family_;
   RecoveryMode recovery_;
   std::size_t bytes_;
-  std::uint64_t work_;
   bool requirements_only_ = false;
 };
 // Immutable, file-backed preparation, not a record-completion receipt. Factory
@@ -112,7 +109,7 @@ class PreparedFamily {
       const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
       const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites& sites,
       analysis::FunctionSiteId site, RouteInputIdentity identity,
-      FamilyDestination destination, analysis::SemanticBudget budget = {});
+      FamilyDestination destination);
   [[nodiscard]] static std::variant<PreparedFamily, FamilyPrepareFailure>
   PrepareClass(const corpus::AbcFile& file, const abc::Header& header,
                const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
@@ -121,7 +118,6 @@ class PreparedFamily {
                const analysis::ClassMethodSites& classes,
                analysis::ClassSiteId site, RouteInputIdentity identity,
                FamilyDestination destination,
-               analysis::SemanticBudget budget = {},
                RecoveryMode recovery = RecoveryMode::kCompleteOnly,
                const ParentModuleInput* modules = nullptr,
                ClassCreator creator = nullptr, const ClassPrivateInstallation* private_class = nullptr);
@@ -132,7 +128,6 @@ class PreparedFamily {
                      const analysis::FunctionCreationSites&,
                      ClassCreator creator, analysis::OpId creation,
                      RouteInputIdentity, FamilyDestination,
-                     analysis::SemanticBudget budget = {},
                      RecoveryMode recovery = RecoveryMode::kCompleteOnly,
                      const ClassPrivateInstallation* private_class = nullptr);
   [[nodiscard]] static std::variant<PreparedFamily, FamilyPrepareFailure>
@@ -141,14 +136,13 @@ class PreparedFamily {
                        const analysis::MethodRoleIndex&,
                        const analysis::FunctionCreationSites&, ClassCreator,
                        analysis::OpId, abc::ClassMethodKind, RouteInputIdentity,
-                       FamilyDestination, analysis::SemanticBudget = {},
+                       FamilyDestination,
                        RecoveryMode recovery = RecoveryMode::kCompleteOnly,
                        const ClassPrivateInstallation* private_class = nullptr);
   // Preparation storage is already admitted. Returned cost covers this stage only.
   static std::variant<PreparedFamily, FamilyPrepareFailure> Finish(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-      const abc::MethodLookup&, FamilyPreparation, FamilyDestination,
-      analysis::SemanticBudget, ClassCreator,
+      const abc::MethodLookup&, FamilyPreparation, FamilyDestination, ClassCreator,
       const CaptureStorage* creator_storage = nullptr, bool retire_inputs = false);
   [[nodiscard]] const ConstructedFamily& Family() const;
   [[nodiscard]] const RouteInputIdentity& Identity() const;
@@ -162,17 +156,15 @@ class PreparedFamily {
   [[nodiscard]] MethodRouteReceipt Receipt(FamilyId) const;
   // Conservative preparation charge, including released scratch, not RSS.
   [[nodiscard]] std::size_t AllocatedBytes() const;
-  [[nodiscard]] std::uint64_t Work() const;
   [[nodiscard]] std::variant<FamilyEnclosure, FamilyPrepareFailure> CheckDestination(
-      FamilyDestination destination, analysis::SemanticBudget budget = {}) const;
+      FamilyDestination destination) const;
   // Shared printer and original-PC positions, still no executable receipt.
   // Rechecks the actual embedding before writing any bytes. On output failure
   // the caller must discard the partial stream, as with PrintFamilyDraft.
   // Optional preparation is borrowed only during synchronous printing; its
   // exact trees and external context must stay unchanged throughout the call.
   [[nodiscard]] std::variant<PrintedFamilyDraft, FamilyPrepareFailure, TreePrintFailure> PrintDraft(
-      FamilyDestination destination, std::ostream& output,
-      EmitBudget output_budget = {}, analysis::SemanticBudget scratch = {}, std::size_t indent = 0,
+      FamilyDestination destination, std::ostream& output, std::size_t indent = 0,
       const ClassNames* prepared = nullptr, const ClassKeyWriter* key = nullptr,
       ConcurrentReferenceProof* concurrent = nullptr, const PrivateFieldPrintScope* private_fields = nullptr) const;
  private:
@@ -182,14 +174,12 @@ class PreparedFamily {
       const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
       const analysis::MethodRoleIndex& roles,
       const analysis::FunctionCreationSites& sites, FunctionContext context,
-      FamilyDestination destination, analysis::SemanticBudget budget,
+      FamilyDestination destination,
       RecoveryMode recovery = RecoveryMode::kCompleteOnly,
       const ParentModuleInput* modules = nullptr,
       ClassCreator creator = nullptr, const ClassPrivateInstallation* private_class = nullptr);
   explicit PreparedFamily(std::unique_ptr<const Storage> storage);
   std::unique_ptr<const Storage> storage_;
-  std::size_t preparation_bytes_ = 0;
-  std::uint64_t preparation_work_ = 0;
 };
 }  // namespace abcd::source
 #endif

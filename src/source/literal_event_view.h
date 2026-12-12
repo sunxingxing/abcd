@@ -38,15 +38,15 @@ enum class LiteralEventError : std::uint8_t {
 // Does not inspect mutable evaluation placements or invent ownership from them.
 // O(ops + definitions + nested operands + exception exits), prepaid storage.
 [[nodiscard]] LiteralEventView BuildLiteralEventView(
-    const analysis::ValueProgram&, const LiteralPlan&, TreeCheckBudget&);
+    const analysis::ValueProgram&, const LiteralPlan&);
 // Includes independently proved member installations and read/guard pairs.
 // Each original Commit and throw exit remains.
 [[nodiscard]] LiteralEventView BuildLiteralEventView(
-    const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
+    const analysis::ValueProgram&, const EvaluationPlan&);
 // Recomputes from immutable original identities and the independently verified
 // LiteralPlan. The supplied event set, roles, consumers, commits and exits are
 // never used to derive expected ownership. Throws LiteralEventError on mismatch.
 void VerifyLiteralEventView(const analysis::ValueProgram&, const LiteralPlan&,
-    const LiteralEventView&, TreeCheckBudget&);
+    const LiteralEventView&);
 }  // namespace abcd::source
 #endif

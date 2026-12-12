@@ -42,7 +42,7 @@ struct PrivateFieldInitialization {
 // normal return. This does not prove call ownership or relocate other effects.
 [[nodiscard]] std::variant<PrivateFieldInitialization, PrivateFieldInitializationError>
 ProvePrivateFieldInitialization(const abc::MethodBody&, abc::ProfileId, const abc::FrameLayout&,
-    const analysis::PrivateNameWindow&, analysis::CapturedDepth, analysis::SemanticBudget = {});
+    const analysis::PrivateNameWindow&, analysis::CapturedDepth);
 
 enum class InstanceInitializationError : std::uint8_t {
   kPrefix, kLoad, kCall, kReceiver, kAccumulator, kReentry, kDuplicate,
@@ -59,8 +59,7 @@ enum class InstanceInitializationError : std::uint8_t {
 // handler entering from or across the call, and no other load of the slot.
 // Returns the call's instruction index without modifying the source body.
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitialization(
-    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
-    analysis::SemanticBudget = {}, abc::ProfileId = abc::ProfileId::kDynamic2400);
+    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot, abc::ProfileId = abc::ProfileId::kDynamic2400);
 // A complete private class may commute the field call across a prefix with
 // externally visible effects only if the fresh receiver cannot be observed
 // there. The class still has to prove that its field definitions are latent
@@ -83,13 +82,11 @@ struct CapturedBaseInitializer {
   BaseInitializationCall call;
 };
 [[nodiscard]] std::variant<BaseInitializationCall, InstanceInitializationError>
-ProveBaseInstanceInitialization(const abc::MethodBody&, const abc::FrameLayout&, analysis::LexicalSlot,
-    analysis::SemanticBudget, abc::ProfileId, BaseInitializationPrefix);
+ProveBaseInstanceInitialization(const abc::MethodBody&, const abc::FrameLayout&, analysis::LexicalSlot, abc::ProfileId, BaseInitializationPrefix);
 // Reuse the original, unexposed lexical environment of a captured template.
 [[nodiscard]] std::variant<BaseInitializationCall, InstanceInitializationError>
-ProveCapturedBaseInitializer(const abc::MethodBody&, const abc::FrameLayout&,
-    analysis::SemanticBudget, abc::ProfileId, BaseInitializationPrefix,
-    const analysis::EnvironmentFlow&, std::span<const analysis::SemanticInstruction>, std::uint64_t& work);
+ProveCapturedBaseInitializer(const abc::MethodBody&, const abc::FrameLayout&, abc::ProfileId, BaseInitializationPrefix,
+    const analysis::EnvironmentFlow&, std::span<const analysis::SemanticInstruction>);
 [[nodiscard]] bool ApplyBaseInstanceInitialization(abc::MethodBody&, const BaseInitializationCall&);
 // The caller must own a successful FindBaseInstanceInitialization result for
 // this unchanged body and provide the native fields that replace the call.
@@ -97,8 +94,7 @@ ProveCapturedBaseInitializer(const abc::MethodBody&, const abc::FrameLayout&,
 // The existing source owner may erase the pair after proving that it is
 // replaced by native field initialization, before any constructor statement.
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitialization(
-    abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
-    analysis::SemanticBudget = {}, abc::ProfileId = abc::ProfileId::kDynamic2400);
+    abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot, abc::ProfileId = abc::ProfileId::kDynamic2400);
 // Derived class constructor (es2panda: CALLINIT right after each super call).
 // Every direct super call (SUPERCALLTHISRANGE, wide, SUPERCALLSPREAD,
 // SUPERCALLFORWARDALLARGS) must be followed only by register moves of its
@@ -112,11 +108,11 @@ ProveCapturedBaseInitializer(const abc::MethodBody&, const abc::FrameLayout&,
 // steps 9-10) at exactly that point, so each pair becomes NOPs. Returns the
 // the number of projected calls.
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceInitialization(
-    abc::MethodBody& body, analysis::LexicalSlot slot, analysis::SemanticBudget = {});
+    abc::MethodBody& body, analysis::LexicalSlot slot);
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceInitialization(
-    abc::MethodBody&, const abc::FrameLayout&, analysis::LexicalSlot, analysis::SemanticBudget, abc::ProfileId);
+    abc::MethodBody&, const abc::FrameLayout&, analysis::LexicalSlot, abc::ProfileId);
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> ProjectPrivateInstanceInitialization(
     abc::MethodBody&, const abc::FrameLayout&, const PrivateConstructorInitialization&, CallableKind,
-    analysis::LexicalSlot, analysis::SemanticBudget, abc::ProfileId);
+    analysis::LexicalSlot, abc::ProfileId);
 }  // namespace abcd::source
 #endif

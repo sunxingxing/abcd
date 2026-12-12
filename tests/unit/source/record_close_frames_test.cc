@@ -27,8 +27,7 @@ void TerminalEntryFrames() {
   auto original = std::make_shared<OriginalFlow>();
   flow.original = original;
   Check(!VerifyTerminalCloseFrame(binding, flow, {1, module}));
-  TreeCheckBudget budget({});
-  original->iterations.Emplace(budget);
+  original->iterations.Emplace();
   for (const auto frames : {0U, 1U, 2U, 5U}) {
     Check(VerifyTerminalCloseFrame(binding, flow, {frames, module}));
     Check(!VerifyTerminalCloseFrame(binding, flow, {frames, EntryFrameCoverage::kKnownPrefix}));
@@ -74,8 +73,7 @@ struct Family {
     const HostRealmBinding realm{u"closeValue_"};
     GlobalScope scope{};
     scope.realm_binding = &realm;
-    TreeCheckBudget budget({});
-    return RecordCloseFrames::Prove(owners, scope, budget);
+    return RecordCloseFrames::Prove(owners, scope);
   }
 };
 // Both arms supply a copy to a phi. Only the store/load before the transition
@@ -127,8 +125,7 @@ void ReceiverCopies() {
   phases[3].transition_target = phases[3].selected_read = true;
   CloseReceiverUse use{{11}, phi};
   const auto prove = [&] {
-    TreeCheckBudget budget({});
-    return VerifyCloseReceivers(flow, graph, phases, {&transition, 1}, {&use, 1}, budget);
+    return VerifyCloseReceivers(flow, graph, phases, {&transition, 1}, {&use, 1});
   };
   Check(prove());
   graph.uses[1].operand = old;
@@ -204,8 +201,7 @@ void OptionalMarkerBoundary() {
   nullish.statement_omitted_by = {std::nullopt, StmtId{0}, std::nullopt};
   LiveFrameSelection sites{{0}, {{{1}, {0}, LiveFrameCell{{1}, {1}}}}};
   const auto place = [&] {
-    TreeCheckBudget budget({});
-    return PlaceFrameMarkers(tree, flow, sites, nullish, budget);
+    return PlaceFrameMarkers(tree, flow, sites, nullish);
   };
   const auto projected = place();
   Check(projected && projected->statements == std::vector<StmtId>{{0}});
@@ -345,8 +341,8 @@ void RetainFailedFrameRefinement() {
   body.tries = {{protected_start, handler.value - protected_start.value, 0, 1}};
   body.handlers = {{std::nullopt, handler, static_cast<std::uint32_t>(code.size()) - handler.value}};
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, quota));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5));
   const auto renewal = std::get<EnvironmentRenewalFailure>(
       ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded));
   Check(renewal.pc == handler && renewal.frame_join);
@@ -354,8 +350,11 @@ void RetainFailedFrameRefinement() {
   PhasedFlowFailure earlier{PhasedMethodError::kEnvironment,
       EnvironmentFlowFailure{EnvironmentFlowError::kAmbiguousJoin, handler}, method, handler, handler, renewal};
   earlier.allocated_bytes = renewal.frame_join->allocated_bytes;
-  earlier.work = renewal.frame_join->work;
   Check(IsOmittablePhasedFrame(earlier));
+  auto unmeasured = earlier;
+  Check(IsOmittablePhasedFrame(unmeasured));
+  unmeasured.renewal.reset();
+  Check(!IsOmittablePhasedFrame(unmeasured));
   PhasedOmissionRefusal receipt{earlier};
   ConditionalFrameBinding binding{method, handler, 1, false};
   const auto bytes = earlier.allocated_bytes + sizeof(ConditionalFrameBinding);
@@ -363,8 +362,6 @@ void RetainFailedFrameRefinement() {
   const auto reject = ExceptionControlError::kStructure;
   Check(!RetainFrameOmission(receipt, binding, reject, bytes, work));
   binding.ordinary_frame_approximation = handler;
-  Check(!RetainFrameOmission(receipt, binding, ExceptionControlError::kResourceLimit, bytes, work));
-  Check(!RetainFrameOmission(receipt, binding, ExceptionControlError::kWorkLimit, bytes, work));
   ++binding.join.value;
   Check(!RetainFrameOmission(receipt, binding, reject, bytes, work));
   binding.join = handler;
@@ -379,7 +376,6 @@ void RetainFailedFrameRefinement() {
   Check(retained && IsOmittablePhasedFrame(*retained) && retained->later_control_refusal == reject);
   Check(retained->pc == handler && retained->working_pc == handler && retained->method == method);
   Check(retained->renewal->frame_join->frames == renewal.frame_join->frames);
-  Check(retained->allocated_bytes == bytes && retained->work == work);
 }
 
 }  // namespace
@@ -432,17 +428,16 @@ int main() {
     FunctionTree elsewhere{};
     elsewhere.owner = family.trees[1].owner;
     Check(!proof->Find(elsewhere));
-    TreeCheckBudget budget({});
     PrintedFunction fragment{};
-    Check(!proof->AllEmitted({&fragment, 1}, budget));
+    Check(!proof->AllEmitted({&fragment, 1}));
     auto& method = fragment.class_members.emplace_back();
     method.owner = family.trees[1].owner; method.method = family.trees[1].method;
     method.identity = family.trees[1].identity;
-    method.value_revision = family.trees[1].value_revision; method.cfg_revision = family.trees[1].cfg_revision;
     method.bytes = 1;
-    Check(proof->AllEmitted({&fragment, 1}, budget));
+    method.value_revision = family.trees[1].value_revision; method.cfg_revision = family.trees[1].cfg_revision;
+    Check(proof->AllEmitted({&fragment, 1}));
     method.incomplete = true;
-    Check(!proof->AllEmitted({&fragment, 1}, budget));
+    Check(!proof->AllEmitted({&fragment, 1}));
 
     // The immediate sibling only forwards the cell. Its child's store alone
     // must invalidate the closure proof, even if that child escapes.

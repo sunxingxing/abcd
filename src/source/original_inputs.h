@@ -15,8 +15,8 @@ namespace abcd::source {
 // relocating the prefix, then publish one compact, stable expression index.
 class OriginalInputBuilder {
  public:
-  OriginalInputBuilder(OriginalFlow& flow, TreeCheckBudget& budget)
-      : flow_(flow), budget_(budget) {}
+  OriginalInputBuilder(OriginalFlow& flow)
+      : flow_(flow) {}
   OriginalInputBuilder(const OriginalInputBuilder&) = delete;
   OriginalInputBuilder& operator=(const OriginalInputBuilder&) = delete;
 
@@ -26,7 +26,6 @@ class OriginalInputBuilder {
 
  private:
   OriginalFlow& flow_;
-  TreeCheckBudget& budget_;
 
   std::vector<OriginalInput> first_;
   std::optional<std::deque<OriginalInput>> following_;

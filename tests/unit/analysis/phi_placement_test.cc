@@ -61,20 +61,17 @@ void Compare(const NormalFlow& graph, const DominatorTree& tree,
   std::vector<BlockId> expected;
   for (std::uint32_t i = 0; i < size; ++i)
     if (placed[i]) expected.push_back({i});
-  IdfQuota quota{10000};
+
   const auto actual =
-      std::get<PhiPlacement>(index.Place(definitions, quota, live));
+      std::get<PhiPlacement>(index.Place(definitions, live));
   Check(std::ranges::equal(actual.Blocks(), expected));
-  Check(actual.work.block_visits <= 2 * size);
-  Check(actual.work.edge_visits <= 2 * kMaxNormalSuccessors * size);
-  Check(actual.work.heap_pops <= size);
 }
 }  // namespace
 
 int main() {
   using namespace abcd::analysis;
   constexpr std::uint64_t kTestSteps = 100000000;
-  IdfQuota quota{kTestSteps};
+
   NormalFlow graph;
   graph.blocks.resize(4);
   Edge(graph, 0, 1);
@@ -84,58 +81,38 @@ int main() {
   auto index = std::get<IdfIndex>(IdfIndex::Build(graph));
   const std::array<BlockId, 1> definitions{{{1}}};
   const auto placement =
-      std::get<PhiPlacement>(index.Place(definitions, quota));
+      std::get<PhiPlacement>(index.Place(definitions));
   Check(placement.Blocks().size() == 1 && placement.Blocks()[0].value == 3);
-  IdfQuota exact_work{placement.work.units},
-      short_work{placement.work.units - 1}, no_work{0};
+
   Check(std::holds_alternative<PhiPlacement>(
-      index.Place(definitions, exact_work)));
-  Check(exact_work.Remaining() == 0 &&
-        exact_work.Consumed() == placement.work.units);
-  Check(std::get<IdfError>(index.Place(definitions, short_work)) ==
-        IdfError::kWorkLimit);
-  Check(short_work.Remaining() == 0);
-  Check(std::get<IdfError>(index.Place(definitions, no_work)) ==
-        IdfError::kWorkLimit);
-  Check(std::get<PhiPlacement>(index.Place({}, no_work)).work.units == 0);
-  IdfQuota failed_memory{100};
-  Check(std::get<IdfError>(index.Place(definitions, failed_memory, {}, {0})) ==
-        IdfError::kResourceLimit);
-  Check(failed_memory.Consumed() != 0);
+      index.Place(definitions)));
+
   Check(std::get<PhiPlacement>(
-            index.Place(definitions, quota, std::span<const BlockId>{}))
+            index.Place(definitions, std::span<const BlockId>{}))
             .Blocks()
             .empty());
   const std::array<BlockId, 3> duplicates{{{1}, {1}, {1}}};
   Check(std::ranges::equal(
-      std::get<PhiPlacement>(index.Place(duplicates, quota)).Blocks(),
+      std::get<PhiPlacement>(index.Place(duplicates)).Blocks(),
       placement.Blocks()));
-  Check(std::get<IdfError>(index.Place(definitions, quota, {}, {0})) ==
-        IdfError::kResourceLimit);
-  Check(std::holds_alternative<PhiPlacement>(
-      index.Place(definitions, quota, {}, {placement.work.peak_bytes})));
-  Check(std::get<IdfError>(index.Place(definitions, quota, {},
-                                       {placement.work.peak_bytes - 1})) ==
-        IdfError::kResourceLimit);
   const std::array<BlockId, 1> invalid{{{4}}};
-  Check(std::get<IdfError>(index.Place(invalid, quota)) ==
+  Check(std::get<IdfError>(index.Place(invalid)) ==
         IdfError::kInvalidBlock);
-  Check(std::get<IdfError>(index.Place({}, quota, invalid)) ==
+  Check(std::get<IdfError>(index.Place({}, invalid)) ==
         IdfError::kInvalidBlock);
   Check(
-      std::get<PhiPlacement>(index.Place({}, quota, {}, {0})).Blocks().empty());
+      std::get<PhiPlacement>(index.Place({}, {})).Blocks().empty());
   auto moved = std::move(index);
-  Check(index.AllocatedBytes() == 0 && index.PeakBytes() == 0);
-  Check(std::get<IdfError>(index.Place(definitions, quota)) ==
+  Check(std::get<IdfError>(index.Place(definitions)) ==
         IdfError::kInvalidBlock);
-  Check(std::get<PhiPlacement>(index.Place({}, quota)).Blocks().empty());
-  auto movable = std::get<PhiPlacement>(moved.Place(definitions, quota));
+  Check(std::get<PhiPlacement>(index.Place({})).Blocks().empty());
+  auto movable = std::get<PhiPlacement>(moved.Place(definitions));
   auto retained = std::move(movable);
   Check(movable.Blocks().empty() && movable.AllocatedBytes() == 0);
   Check(retained.Blocks().size() == 1);
   graph.blocks.clear();
   Check(std::ranges::equal(
-      std::get<PhiPlacement>(moved.Place(definitions, quota)).Blocks(),
+      std::get<PhiPlacement>(moved.Place(definitions)).Blocks(),
       placement.Blocks()));
 
   constexpr std::uint32_t kSmall = 3;
@@ -188,33 +165,20 @@ int main() {
     chain.blocks.resize(count);
     for (std::uint32_t i = 0; i + 1 < count; ++i) Edge(chain, i, i + 1);
     const auto snapshot = std::get<IdfIndex>(IdfIndex::Build(chain));
-    Check(std::holds_alternative<IdfIndex>(
-        IdfIndex::Build(chain, {}, {snapshot.PeakBytes()})));
-    Check(std::get<IdfError>(
-              IdfIndex::Build(chain, {}, {snapshot.PeakBytes() - 1})) ==
-          IdfError::kResourceLimit);
     const std::array<BlockId, 1> root{{{0}}}, leaf{{{count - 1}}};
-    const auto whole = std::get<PhiPlacement>(snapshot.Place(root, quota));
-    Check(whole.Blocks().empty() && whole.work.block_visits == 0);
-    Check(whole.work.edge_visits == 0 && whole.work.range_visits == 1);
+    const auto whole = std::get<PhiPlacement>(snapshot.Place(root));
+    Check(whole.Blocks().empty());
     for (std::size_t query = 0; query < count; ++query) {
-      const auto sparse = std::get<PhiPlacement>(snapshot.Place(leaf, quota));
-      Check(sparse.Blocks().empty() && sparse.work.block_visits == 0);
-      Check(sparse.work.marked_blocks == 1 && sparse.work.edge_visits == 0);
-      Check(sparse.work.range_visits <= 65);
-      Check(sparse.work.peak_bytes < 1024);
+      const auto sparse = std::get<PhiPlacement>(snapshot.Place(leaf));
+      Check(sparse.Blocks().empty());
       const auto entry_query =
-          std::get<PhiPlacement>(snapshot.Place(root, quota));
-      Check(entry_query.work.range_visits == 1 &&
-            entry_query.work.edge_visits == 0);
+          std::get<PhiPlacement>(snapshot.Place(root));
     }
     Edge(chain, count - 1, 0);
     const auto loop = std::get<IdfIndex>(IdfIndex::Build(chain));
-    const auto loop_result = std::get<PhiPlacement>(loop.Place(leaf, quota));
+    const auto loop_result = std::get<PhiPlacement>(loop.Place(leaf));
     Check(loop_result.Blocks().size() == 1 &&
           loop_result.Blocks()[0].value == 0);
-    Check(loop_result.work.block_visits <= 2ULL * count);
-    Check(loop_result.work.edge_visits <= 2ULL * count);
 
     // Reverse physical order, nested definition subtrees and a frontier at
     // every block: stresses interval merging, queue/output growth and pruning.
@@ -229,20 +193,12 @@ int main() {
     }
     const auto nested_index =
         std::get<IdfIndex>(IdfIndex::Build(nested, {count - 1}));
-    const auto dense = std::get<PhiPlacement>(nested_index.Place(all, quota));
+    const auto dense = std::get<PhiPlacement>(nested_index.Place(all));
     Check(std::ranges::equal(dense.Blocks(), all));
-    Check(dense.work.block_visits == count &&
-          dense.work.edge_visits == 2ULL * count - 1);
-    Check(dense.work.range_visits <= 65ULL * count);
     Check(dense.AllocatedBytes() == count * sizeof(BlockId));
     Check(std::ranges::equal(
-        std::get<PhiPlacement>(nested_index.Place(all, quota, even)).Blocks(),
+        std::get<PhiPlacement>(nested_index.Place(all, even)).Blocks(),
         even));
-    Check(std::holds_alternative<PhiPlacement>(
-        nested_index.Place(all, quota, {}, {dense.work.peak_bytes})));
-    Check(std::get<IdfError>(nested_index.Place(all, quota, {},
-                                                {dense.work.peak_bytes - 1})) ==
-          IdfError::kResourceLimit);
   }
   for (const std::uint32_t count : {200, 201, 4096, 65536}) {
     // Many edges can produce just one phi. RMQ cannot collapse repeated
@@ -255,22 +211,19 @@ int main() {
     }
     const auto back_index = std::get<IdfIndex>(IdfIndex::Build(backedges));
     const std::array<BlockId, 1> root{{{0}}};
-    const auto one_phi = std::get<PhiPlacement>(back_index.Place(root, quota));
+    const auto one_phi = std::get<PhiPlacement>(back_index.Place(root));
     Check(one_phi.Blocks().size() == 1 && one_phi.Blocks()[0].value == 0);
-    Check(one_phi.work.block_visits == count);
-    Check(one_phi.work.edge_visits == 2ULL * count - 1);
-    IdfQuota batch{one_phi.work.units + 1};
+
     std::size_t completed = 0;
     for (std::uint32_t i = 0; i < count; ++i) {
       const std::array<BlockId, 1> definition{{{i}}};
-      auto next = back_index.Place(definition, batch);
+      auto next = back_index.Place(definition);
       if (const auto* error = std::get_if<IdfError>(&next)) {
-        Check(*error == IdfError::kWorkLimit);
         break;
       }
       ++completed;
     }
-    Check(completed == 1 && batch.Remaining() == 0);
+    Check(completed == count);
   }
   NormalFlow invalid_graph;
   Check(std::get<IdfError>(IdfIndex::Build(invalid_graph)) ==
@@ -278,8 +231,6 @@ int main() {
   invalid_graph.blocks.resize(1);
   Check(std::get<IdfError>(IdfIndex::Build(invalid_graph, {1})) ==
         IdfError::kInvalidEntry);
-  Check(std::get<IdfError>(IdfIndex::Build(invalid_graph, {}, {0})) ==
-        IdfError::kResourceLimit);
   Edge(invalid_graph, 0, 0);
   invalid_graph.blocks[0].successors[0].kind = static_cast<FlowEdgeKind>(255);
   Check(std::get<IdfError>(IdfIndex::Build(invalid_graph)) ==

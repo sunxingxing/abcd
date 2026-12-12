@@ -16,9 +16,9 @@ struct PrintedFunction;
 class RecordCloseFrames {
  public:
   [[nodiscard]] static std::optional<RecordCloseFrames> Prove(
-      std::span<const RecordPositionOwner> owners, const GlobalScope& scope, TreeCheckBudget& budget);
+      std::span<const RecordPositionOwner> owners, const GlobalScope& scope);
   [[nodiscard]] const CloseFrameSelection* Find(const FunctionTree& tree) const;
-  [[nodiscard]] bool AllEmitted(std::span<const PrintedFunction> fragments, TreeCheckBudget& budget) const;
+  [[nodiscard]] bool AllEmitted(std::span<const PrintedFunction> fragments) const;
   [[nodiscard]] bool RequiresArkTs() const { return arkts_; }
   [[nodiscard]] std::string_view Marker() const { return marker_; }
   [[nodiscard]] std::string_view Payload() const { return payload_; }

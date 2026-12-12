@@ -36,12 +36,10 @@ struct FunctionValueFailure {
   RouteFailure cause;
   std::optional<std::uint64_t> revision;
 };
-// Shared by closed source preparation and conditional child preparation.
-// Input/body/frame are one unchanged method. Caller keeps FunctionInput for
-// parent-site binding and admits it and body alongside this additional budget.
-// Does not discharge incoming cells or transitive closure writes.
+// Shared by closed source preparation and conditional child preparation. Input/body/frame are one
+// unchanged method.  Does not discharge incoming cells or transitive closure writes.
 [[nodiscard]] std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
     const FunctionInput& input, const abc::MethodBody& body,
-    const abc::FrameLayout& frame, analysis::SemanticBudget budget = {});
+    const abc::FrameLayout& frame);
 }  // namespace abcd::source
 #endif

@@ -342,12 +342,12 @@ void Recovery(bool earlier = false) {
       body.Graph(), control, evaluation, std::move(syntax), names));
   auto& tree = built.tree;
   DefaultSignatureContext context{control, evaluation, &names};
-  Take<DefaultSignatureProof>(BuildDefaultSignature(body, tree, {}, &context));
+  Take<DefaultSignatureProof>(BuildDefaultSignature(body, tree, &context));
   {
     auto other =
         Take<DefaultBody>(DefaultBody::BuildExpressions(g, p, candidates, 0));
     Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(
-              other, tree, {}, &context)) == DefaultSignatureError::kContext);
+              other, tree, &context)) == DefaultSignatureError::kContext);
   }
   auto semantics = Take<TreeSemantics>(
       VerifyTreeSemantics(body.Graph(), control, evaluation, tree, names));
@@ -364,7 +364,7 @@ void Recovery(bool earlier = false) {
   auto flow = Take<RecoveryFlow>(BuildRecoveryFlow(tree, projection));
   {
     auto reused =
-        Take<RecoveryFlow>(BuildRecoveryFlow(tree, projection, {}, flow));
+        Take<RecoveryFlow>(BuildRecoveryFlow(tree, projection, flow));
     Check(reused.parameter_expression_events ==
           flow.parameter_expression_events);
   }
@@ -373,8 +373,7 @@ void Recovery(bool earlier = false) {
                                std::source_location::current()) {
     bool rejected = false;
     try {
-      TreeCheckBudget q({});
-      VerifyParameterExpressionFlow(t, f, q);
+      VerifyParameterExpressionFlow(t, f);
     } catch (TreeStructureError) {
       rejected = true;
     }
@@ -434,14 +433,6 @@ void Recovery(bool earlier = false) {
     x.events[before.value].read = tree.parameters[1].symbol;
     rejects(tree, x);
   }
-  Check(std::holds_alternative<RecoveryFlow>(
-      BuildRecoveryFlow(tree, projection, {flow.allocated_bytes, flow.work})));
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(
-            tree, projection, {flow.allocated_bytes - 1, flow.work})) ==
-        TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(
-            tree, projection, {flow.allocated_bytes, flow.work - 1})) ==
-        TreeStructureError::kWorkLimit);
 }
 void Scale() {
   std::uint64_t previous = 0;
@@ -451,30 +442,10 @@ void Scale() {
     auto d =
         Take<DefaultCandidates>(FindParameterExpressionCandidates(g, p, 0));
     Check(d.values.size() == n);
-    Check(std::holds_alternative<DefaultCandidates>(
-        FindParameterExpressionCandidates(g, p, 0,
-                                          {d.allocated_bytes, d.work})));
-    Check(std::get<DefaultCandidateError>(FindParameterExpressionCandidates(
-              g, p, 0, {d.allocated_bytes - 1, d.work})) ==
-          DefaultCandidateError::kResourceLimit);
-    Check(std::get<DefaultCandidateError>(FindParameterExpressionCandidates(
-              g, p, 0, {d.allocated_bytes, d.work - 1})) ==
-          DefaultCandidateError::kWorkLimit);
     auto proof = Take<ParameterExpressionProof>(
         ParameterExpressionProof::Build(g, p, d, 0));
     auto cost = Take<ParameterExpressionCost>(
         VerifyParameterExpressions(g, p, proof.Evidence()));
-    Check(std::holds_alternative<ParameterExpressionCost>(
-        VerifyParameterExpressions(g, p, proof.Evidence(),
-                                   {cost.allocated_bytes, cost.work})));
-    Check(std::get<ParameterExpressionFailure>(
-              VerifyParameterExpressions(g, p, proof.Evidence(),
-                                         {cost.allocated_bytes - 1, cost.work}))
-              .kind == ParameterExpressionError::kResourceLimit);
-    Check(std::get<ParameterExpressionFailure>(
-              VerifyParameterExpressions(g, p, proof.Evidence(),
-                                         {cost.allocated_bytes, cost.work - 1}))
-              .kind == ParameterExpressionError::kWorkLimit);
     Check(!previous || cost.work < previous * 3);
     previous = cost.work;
     std::cout << n << " defaults bytes=" << cost.allocated_bytes
@@ -491,17 +462,6 @@ void Depth() {
         ParameterExpressionProof::Build(g, p, d, 0));
     auto cost = Take<ParameterExpressionCost>(
         VerifyParameterExpressions(g, p, proof.Evidence()));
-    Check(std::holds_alternative<ParameterExpressionCost>(
-        VerifyParameterExpressions(g, p, proof.Evidence(),
-                                   {cost.allocated_bytes, cost.work})));
-    Check(std::get<ParameterExpressionFailure>(
-              VerifyParameterExpressions(g, p, proof.Evidence(),
-                                         {cost.allocated_bytes - 1, cost.work}))
-              .kind == ParameterExpressionError::kResourceLimit);
-    Check(std::get<ParameterExpressionFailure>(
-              VerifyParameterExpressions(g, p, proof.Evidence(),
-                                         {cost.allocated_bytes, cost.work - 1}))
-              .kind == ParameterExpressionError::kWorkLimit);
     std::cout << "depth " << n << " bytes=" << cost.allocated_bytes
               << " work=" << cost.work << '\n';
   }
@@ -591,7 +551,7 @@ void BufferedArray() {
   for (const auto allocation : {first, second})
     constants[allocation.value] = AggregateConstant{0, std::size(content), AggregateKind::kArray};
   const ExpressionConstants values{constants, 2, 1, {}, content};
-  const auto evaluation = Take<EvaluationPlan>(BuildEvaluationPlan(body.Graph(), {}, IncomingCells::kReject,
+  const auto evaluation = Take<EvaluationPlan>(BuildEvaluationPlan(body.Graph(), IncomingCells::kReject,
       {}, {}, {}, {}, ClosureWrites::kUnknown, {}, {}, {}, nullptr, {},
       {syntax.identity.contract, values, syntax.names}));
   auto tree_result = BuildFunctionTree(body.Graph(), control, evaluation, std::move(syntax), values);
@@ -607,7 +567,7 @@ void BufferedArray() {
   auto constructed = Take<ConstructedFunction>(std::move(tree_result));
   auto& tree = constructed.tree;
   const DefaultSignatureContext signature{control, evaluation, &values};
-  Take<DefaultSignatureProof>(BuildDefaultSignature(body, tree, {}, &signature));
+  Take<DefaultSignatureProof>(BuildDefaultSignature(body, tree, &signature));
   const auto array = std::get<ArrayExpr>(tree.expressions[tree.parameters[0].initializer->value].expression);
   Check(array.buffered == std::size(content) && tree.parameter_expressions->Buffers().size() == 2 &&
       tree.parameter_expressions->BufferData().size() == 1 &&
@@ -616,13 +576,13 @@ void BufferedArray() {
   replaced[1].value = TreeLiteral{source::IntegerLiteral{3}};
   const ExpressionConstants wrong{constants, 2, 1, {}, replaced};
   const DefaultSignatureContext wrong_constants{control, evaluation, &wrong};
-  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, {}, &wrong_constants)));
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, &wrong_constants)));
   auto semantics = Take<TreeSemantics>(VerifyTreeSemantics(body.Graph(), control, evaluation, tree, values));
   for (const bool change_text : {false, true}) {
     auto forged = tree;
     if (change_text) forged.texts[0] = u"changed";
     else std::swap(forged.arguments[array.elements.first], forged.arguments[array.elements.first + 1]);
-    Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, forged, {}, &signature)));
+    Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, forged, &signature)));
   }
   std::vector<std::optional<SymbolId>> aliases(tree.symbols.size());
   std::vector<std::optional<PrimitiveId>> literals(tree.expressions.size());

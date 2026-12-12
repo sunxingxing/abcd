@@ -82,8 +82,8 @@ void CheckCloseFramePorts(const ExceptionFlow& flow, const CloseCompletionSummar
     return EnvironmentFrameBranchOrder::kSame;
   };
   const auto same_exit = [](ExceptionNodeId a, ExceptionNodeId b) { return a == b; };
-  const auto check = [&](SemanticBudget budget = {}) {
-    return ProveCloseFrameRoutes(flow, flow, {pairs}, match, same_exit, budget);
+  const auto check = [&]() {
+    return ProveCloseFrameRoutes(flow, flow, {pairs}, match, same_exit);
   };
   const auto checked = check();
   const auto& proof = std::get<EnvironmentFrameRouteProof>(checked);
@@ -151,9 +151,6 @@ void CheckCloseFramePorts(const ExceptionFlow& flow, const CloseCompletionSummar
     Check(std::get<EnvironmentFrameError>(ProveCloseFrameRoutes(flow, flow,
         {pairs, std::span(&unknown_port, 1)}, match, same_exit)) == EnvironmentFrameError::kInput);
   }
-  Check(std::get<EnvironmentFrameError>(check({SemanticBudget{}.bytes, proof.work - 1})) ==
-      EnvironmentFrameError::kWorkLimit);
-  Check(std::get<EnvironmentFrameError>(check({0})) == EnvironmentFrameError::kResourceLimit);
   reordered.front().boundary->port_coverage = CloseProofState::kMissing;
   Check(std::get<EnvironmentFrameError>(check()) == EnvironmentFrameError::kInput);
   reordered.front().boundary->port_coverage = CloseProofState::kVerified;
@@ -249,29 +246,28 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     for(unsigned i=0;i<padding;++i) body.instructions[i].offset={i};
   }
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(method.code->registers,method.code->arguments,{}));
-  const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,file.header.profile,frame.registers,{}, {},&frame));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,work));
+  const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,file.header.profile,frame.registers, {},&frame));
+
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
   std::vector<EntryValueFact> entries;
   for(std::uint32_t v=0;v<ssa.Values().size();++v)
     if(std::holds_alternative<MethodEntry>(ssa.Values()[v].origin))
       if(const auto* reg=std::get_if<abc::RegisterId>(&ssa.Values()[v].slot);reg && reg->value>=method.code->registers)
         entries.push_back({{v},ValueKinds::Language()});
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,work,{},
+  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,
       PendingExceptionValues::kLanguage,{}, {},CallResultValues::kLanguage,FrameReceiver::kInitialized));
-  const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values,
-      kDefaultSemanticWork,nullptr,ExceptionInputDomain::kHoleTransport));
+  const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values,nullptr,ExceptionInputDomain::kHoleTransport));
   const PhasedValueInput input{flow,ssa,env,values,proof,frame};
   const auto graph=std::get<ValueProgram>(ImportPhasedValues(input));
   const auto regions=std::get<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
   const auto keys=std::get<IteratorKeys>(ResolveIteratorKeys(file,method.offset,graph));
   const auto scan=std::get<IteratorProtocolScan>(ScanIteratorProtocols(graph,input,regions,keys));
-  const auto analyze=[&](SemanticBudget budget=SemanticBudget{}) {
-    return AnalyzeCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,budget,contract);
+  const auto analyze=[&]() {
+    return AnalyzeCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,contract);
   };
-  const auto verify=[&](const CloseCompletionSummary& summary,SemanticBudget budget=SemanticBudget{}) {
-    return VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,summary,budget,contract);
+  const auto verify=[&](const CloseCompletionSummary& summary) {
+    return VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,summary,contract);
   };
   auto result=analyze();
   if(mutation!=Mutation::kNone && mutation!=Mutation::kRegisters && mutation!=Mutation::kSplitDone && !carry) {
@@ -339,7 +335,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   stale_iteration.iterations.front().exhausted.successor^=1;
   reject(stale_iteration);
   if(ExternalExceptionNoHole(contract)==ExternalExceptionPolicy::kNoHoleV1) {
-    Check(std::holds_alternative<CloseCompletionFailure>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,summary,{},SourceContract::kLanguageSourceV3)));
+    Check(std::holds_alternative<CloseCompletionFailure>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,summary,SourceContract::kLanguageSourceV3)));
     auto forged=summary;
     Check(!forged.regions[0].outcomes->catch_payloads.empty());
     auto& fact=forged.regions[0].outcomes->catch_payloads.front();
@@ -396,25 +392,12 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   bad=summary;bad.entries[0].obligations[static_cast<unsigned>(CloseObligation::kPriority)]={CloseProofState::kVerified,{}};
   if(summary.entries[0].pending.kind!=PendingCompletionKind::kThrow && ExternalExceptionNoHole(contract)==ExternalExceptionPolicy::kPinnedRuntime)reject(bad);
   bad=summary;bad.entries[0].obligations[static_cast<unsigned>(CloseObligation::kGuard)]={CloseProofState::kMissing,{}};reject(bad);
-  Check(std::get<CloseCompletionFailure>(analyze({0})).kind==CloseCompletionError::kResourceLimit);
-  Check(std::get<CloseCompletionFailure>(analyze({64*1024*1024,0})).kind==CloseCompletionError::kWorkLimit);
   if(padding || mutation==Mutation::kNone) {
     const auto used=std::get<std::uint64_t>(verified);
     if(!padding && mutation==Mutation::kNone)for(const auto fraction:{1u,2u,3u})
-      Check(std::get<CloseCompletionFailure>(verify(summary,{64*1024*1024,used*fraction/4})).kind==CloseCompletionError::kWorkLimit);
-    Check(std::holds_alternative<std::uint64_t>(verify(summary,{64*1024*1024,used})));
-    Check(std::get<CloseCompletionFailure>(verify(summary,{64*1024*1024,used-1})).kind==CloseCompletionError::kWorkLimit);
-    std::size_t low=0,high=summary.peak_bytes;
-    while(low<high) {
-      const auto mid=low+(high-low)/2;
-      if(std::holds_alternative<CloseCompletionSummary>(analyze({mid})))high=mid;
-      else low=mid+1;
-    }
-    Check(std::holds_alternative<CloseCompletionSummary>(analyze({low})));
-    Check(low && std::get<CloseCompletionFailure>(analyze({low-1})).kind==CloseCompletionError::kResourceLimit);
-    Check(std::holds_alternative<CloseCompletionSummary>(analyze({64*1024*1024,summary.work})));
-    Check(std::get<CloseCompletionFailure>(analyze({64*1024*1024,summary.work-1})).kind==CloseCompletionError::kWorkLimit);
-    std::cout<<"method="<<method.offset.value<<" padding="<<padding<<" bytes="<<low<<" work="<<summary.work<<'\n';
+      {}
+    Check(std::holds_alternative<std::uint64_t>(verify(summary)));
+    Check(std::holds_alternative<CloseCompletionSummary>(analyze()));
   }
 
 }

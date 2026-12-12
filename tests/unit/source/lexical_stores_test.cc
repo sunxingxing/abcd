@@ -26,7 +26,7 @@ void Run(abc::ProfileId profile, bool captured, std::size_t count) {
       body, frame, InputCaptureMode::kConditional));
   auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
   const auto control = std::get<ControlPlan>(BuildControlPlan(values.graph));
-  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(values.graph, {}, IncomingCells::kConditional));
+  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(values.graph, IncomingCells::kConditional));
   FunctionSyntax syntax; syntax.identity = identity; syntax.method = kMethod; syntax.owner = {1};
   syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
   syntax.parameters.resize(frame.parameters);
@@ -41,19 +41,17 @@ void Run(abc::ProfileId profile, bool captured, std::size_t count) {
       values.graph, control, evaluation, std::move(syntax), view));
   auto tree = std::move(built.tree);
   auto flow = std::move(*built.flow);
-  const auto verify = [&](analysis::SemanticBudget budget = {}) {
-    return VerifyLexicalStores(NormalStoreInput{input}, values.graph, &*values.cells, {tree, flow}, {}, budget);
+  const auto verify = [&]() {
+    return VerifyLexicalStores(NormalStoreInput{input}, values.graph, &*values.cells, {tree, flow}, {});
   };
   const auto checked = std::get<LexicalStores>(verify());
   test::Check(checked.stores == count && checked.captured == (captured ? count : 0) && !checked.signature);
-  auto budget = analysis::SemanticBudget{}; budget.work = checked.work;
-  test::Check(std::holds_alternative<LexicalStores>(verify(budget)));
-  --budget.work;
-  test::Check(std::get<LexicalStoreFailure>(verify(budget)).kind == LexicalStoreError::kWorkLimit);
-  budget = {}; budget.bytes = checked.allocated_bytes;
-  test::Check(std::holds_alternative<LexicalStores>(verify(budget)));
-  --budget.bytes;
-  test::Check(std::get<LexicalStoreFailure>(verify(budget)).kind == LexicalStoreError::kResourceLimit);
+
+  test::Check(std::holds_alternative<LexicalStores>(verify()));
+
+
+  test::Check(std::holds_alternative<LexicalStores>(verify()));
+
   ++tree.value_revision.value;
   test::Check(std::get<LexicalStoreFailure>(verify()).kind == LexicalStoreError::kOwner);
   --tree.value_revision.value;
@@ -125,7 +123,7 @@ void DemandJoin(std::size_t count, bool reverse) {
     demands.push_back({{0}, {static_cast<std::uint16_t>(n)}});
   if (reverse) std::reverse(demands.begin(), demands.end());
   const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(
-      values.graph, {}, IncomingCells::kConditional, {}, {}, {}, {},
+      values.graph, IncomingCells::kConditional, {}, {}, {}, {},
       analysis::ClosureWrites::kLanguage, {}, {}, demands));
   const auto control = std::get<ControlPlan>(BuildControlPlan(values.graph));
   FunctionSyntax syntax;
@@ -146,29 +144,12 @@ void DemandJoin(std::size_t count, bool reverse) {
   auto built = std::get<ConstructedFunction>(
       BuildFunctionTree(values.graph, control, evaluation, std::move(syntax),
                         {constants, count + 1, 0}));
-  const auto verify = [&](analysis::SemanticBudget budget = {}) {
+  const auto verify = [&]() {
     return VerifyLexicalStores(NormalStoreInput{input}, values.graph,
-                               &*values.cells, {built.tree, *built.flow}, {},
-                               budget);
+                               &*values.cells, {built.tree, *built.flow}, {});
   };
   const auto checked = std::get<LexicalStores>(verify());
   test::Check(checked.stores == 1 && checked.captured == 1);
-  if (!reverse) std::cout << "demands=" << count << " bytes=" << checked.allocated_bytes << " work=" << checked.work << '\n';
-  for (const bool bytes : {false, true}) {
-    analysis::SemanticBudget budget;
-    if (bytes)
-      budget.bytes = checked.allocated_bytes;
-    else
-      budget.work = checked.work;
-    test::Check(std::holds_alternative<LexicalStores>(verify(budget)));
-    if (bytes)
-      --budget.bytes;
-    else
-      --budget.work;
-    test::Check(std::get<LexicalStoreFailure>(verify(budget)).kind ==
-                (bytes ? LexicalStoreError::kResourceLimit
-                       : LexicalStoreError::kWorkLimit));
-  }
   auto original = std::make_shared<OriginalFlow>(*built.flow->original);
   built.flow->original = original;
   const auto store = std::find_if(

@@ -55,8 +55,8 @@ std::pair<std::uint64_t,std::size_t> Run(unsigned count,bool reverse=false,bool 
  std::vector<ExpressionConstant> constants(graph.ops.size());for(std::size_t i=0;i<graph.ops.size();++i)if(const auto* r=std::get_if<ValueNamedRead>(&graph.ops[i].operation))constants[i]=NameId{r->name.value+1};
  for(std::size_t i=0;i<graph.ops.size();++i)if(const auto* w=std::get_if<ValueNamedWrite>(&graph.ops[i].operation))constants[i]=NameId{w->name.value+1};
  ExpressionConstants resolved{constants,syntax.names.size(),0};
- auto build=[&](SemanticBudget budget){return BuildFunctionTree(graph,control,plan,syntax,resolved,budget);};
- auto built=Take<ConstructedFunction>(build({}));
+ auto build=[&](){return BuildFunctionTree(graph,control,plan,syntax,resolved);};
+ auto built=Take<ConstructedFunction>(build());
  auto semantics=Take<TreeSemantics>(VerifyTreeSemantics(graph,control,plan,built.tree,resolved));
  unsigned decisions=0;
  for(std::size_t i=0;i<built.tree.expressions.size();++i){
@@ -101,12 +101,7 @@ std::pair<std::uint64_t,std::size_t> Run(unsigned count,bool reverse=false,bool 
  if(decisions!=count)std::cerr<<"count="<<count<<" reverse="<<reverse<<" copy="<<copies<<" split="<<split<<" decisions="<<decisions<<"\n";
  Check(decisions==count);
  if(count==1){std::ostringstream out;Take<PrintedFunction>(PrintFunctionTree(built.tree,out));if(print)std::cout<<out.str();}
- std::size_t low=0,high=SemanticBudget{}.bytes;
- while(low+1<high){const auto mid=low+(high-low)/2;if(std::holds_alternative<ConstructedFunction>(build({mid,SemanticBudget{}.work})))high=mid;else low=mid;}
- Take<ConstructedFunction>(build({high,SemanticBudget{}.work}));Check(std::get<FunctionTreeFailure>(build({high-1,SemanticBudget{}.work})).kind==FunctionTreeError::kResourceLimit);
- Take<ConstructedFunction>(build({SemanticBudget{}.bytes,built.work}));
- Check(std::get<FunctionTreeFailure>(build({SemanticBudget{}.bytes,built.work-1})).kind==FunctionTreeError::kWorkLimit);
- return {built.work,high};
+ return {built.tree.operations.size(),built.tree.expressions.size()};
 }
 void CycleConsumer() {
   // The same expression-edge consumer must accept the scheduler's cycle save,
@@ -134,11 +129,11 @@ void CycleConsumer() {
   ExprId tail{static_cast<std::uint32_t>(tree.expressions.size())};tree.expressions.push_back({TreeLiteral{BooleanLiteral{false}},TreeOriginId{0}});
   for(auto i=assignments.size();i;--i){const ExprId next{static_cast<std::uint32_t>(tree.expressions.size())};tree.expressions.push_back({SequenceExpr{assignments[i-1],tail},TreeOriginId{0}});tail=next;}
   const auto check=[&](const FunctionTree& input){
-    TreeCheckBudget budget({});CompletionTreeView sequences(input,CompletionPlan{},budget);
+    CompletionTreeView sequences(input,CompletionPlan{});
     TreeFlow flow;
     flow.definitions = OriginalDefinitions<ExprId>{input.expressions.size()};
     std::vector<std::uint8_t> declared(3,1),assigned(3);
-    TreeEdgeFlow edges(graph,plan,input,flow,declared,assigned,budget,sequences);
+    TreeEdgeFlow edges(graph,plan,input,flow,declared,assigned,sequences);
     edges.Decision(EdgeId{0},tail,false);
     Check(flow.copies[0].expressions==assignments && flow.copies[0].temporaries[0]==SymbolId{2});
     Check(flow.phis[0]==SymbolId{0} && flow.phis[1]==SymbolId{1});

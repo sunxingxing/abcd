@@ -26,9 +26,6 @@ void Run(std::size_t gap, bool physical = false, bool observable = false) {
   if (physical || observable) test::Check(std::holds_alternative<RestOwnershipError>(proof));
   else {
     test::Check(std::holds_alternative<RestOwnership>(proof)); const auto& cost = std::get<RestOwnership>(proof);
-    test::Check(std::holds_alternative<RestOwnership>(ProveRestOwnership(values.graph, body, frame, 0, {cost.allocated_bytes, cost.work})));
-    test::Check(std::get<RestOwnershipError>(ProveRestOwnership(values.graph, body, frame, 0, {cost.allocated_bytes, cost.work - 1})) == RestOwnershipError::kWorkLimit);
-    test::Check(std::get<RestOwnershipError>(ProveRestOwnership(values.graph, body, frame, 0, {0, cost.work})) == RestOwnershipError::kResourceLimit);
   }
 }
 void ProjectedPrefix(bool writes_argument) {
@@ -102,7 +99,7 @@ void Declarations(std::size_t count, Change change = Change::kNone, bool split =
       identity, {}, {}, body, frame, InputCaptureMode::kConditional));
   const auto values =
       std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
-  const auto proof = ProveRestOwnership(values.graph, body, frame, 1, {},
+  const auto proof = ProveRestOwnership(values.graph, body, frame, 1,
                                         nullptr, &*values.environments);
   if (change != Change::kNone) {
     test::Check(std::get<RestOwnershipError>(proof) ==
@@ -116,21 +113,9 @@ void Declarations(std::size_t count, Change change = Change::kNone, bool split =
             << " work=" << cost.work << '\n';
   test::Check(cost.declarations.size() == 1 + 2 * count);
   test::Check(std::holds_alternative<RestOwnership>(VerifyRestOwnership(
-      values.graph, body, frame, 1, cost, {}, &*values.environments)));
-  test::Check(std::get<RestOwnershipError>(VerifyRestOwnership(
-                  values.graph, body, frame, 1, cost,
-                  {cost.allocated_bytes, cost.work}, &*values.environments)) ==
-              RestOwnershipError::kWorkLimit);
+      values.graph, body, frame, 1, cost, &*values.environments)));
   const auto verified = std::get<RestOwnership>(VerifyRestOwnership(
-      values.graph, body, frame, 1, cost, {}, &*values.environments));
-  test::Check(verified.work == cost.work + cost.declarations.size());
-  test::Check(std::holds_alternative<RestOwnership>(VerifyRestOwnership(
-      values.graph, body, frame, 1, cost,
-      {verified.allocated_bytes, verified.work}, &*values.environments)));
-  test::Check(std::get<RestOwnershipError>(VerifyRestOwnership(
-                  values.graph, body, frame, 1, cost,
-                  {verified.allocated_bytes, verified.work - 1},
-                  &*values.environments)) == RestOwnershipError::kWorkLimit);
+      values.graph, body, frame, 1, cost, &*values.environments));
   for (const auto mutation : {0, 1, 2}) {
     auto forged = cost;
     if (mutation == 0)
@@ -139,7 +124,7 @@ void Declarations(std::size_t count, Change change = Change::kNone, bool split =
     if (mutation == 2)
       forged.declarations.push_back(forged.declarations.back());
     test::Check(std::get<RestOwnershipError>(VerifyRestOwnership(
-                    values.graph, body, frame, 1, forged, {},
+                    values.graph, body, frame, 1, forged,
                     &*values.environments)) == RestOwnershipError::kOrder);
   }
   auto forged = values.graph;
@@ -149,20 +134,8 @@ void Declarations(std::size_t count, Change change = Change::kNone, bool split =
       });
   std::get<ValueLexicalStore>(store->operation).address.depth.value = 1;
   test::Check(std::get<RestOwnershipError>(VerifyRestOwnership(
-                  forged, body, frame, 1, cost, {}, &*values.environments)) ==
+                  forged, body, frame, 1, cost, &*values.environments)) ==
               RestOwnershipError::kOrder);
-  test::Check(std::holds_alternative<RestOwnership>(ProveRestOwnership(
-      values.graph, body, frame, 1, {cost.allocated_bytes, cost.work}, nullptr,
-      &*values.environments)));
-  test::Check(
-      std::get<RestOwnershipError>(ProveRestOwnership(
-          values.graph, body, frame, 1, {cost.allocated_bytes - 1, cost.work},
-          nullptr, &*values.environments)) ==
-      RestOwnershipError::kResourceLimit);
-  test::Check(
-      std::get<RestOwnershipError>(ProveRestOwnership(
-          values.graph, body, frame, 1, {cost.allocated_bytes, cost.work - 1},
-          nullptr, &*values.environments)) == RestOwnershipError::kWorkLimit);
 }
 enum class OverwriteChange {
   kNone, kOtherPrefixRead, kRestPrefixRead, kRead, kEscape, kWrongCell, kWrongValue, kMissing, kBypass
@@ -212,8 +185,8 @@ void Overwrites(std::size_t count, bool split = false,
   const auto input = std::get<FunctionInput>(FunctionInput::Build(
       identity, {}, {}, body, frame, InputCaptureMode::kConditional));
   const auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
-  const auto prove = [&](SemanticBudget budget = {}) {
-    return ProveRestOwnership(values.graph, body, frame, 1, budget, nullptr, &*values.environments);
+  const auto prove = [&]() {
+    return ProveRestOwnership(values.graph, body, frame, 1, nullptr, &*values.environments);
   };
   const auto result = prove();
   if (change == OverwriteChange::kRestPrefixRead) {
@@ -228,7 +201,7 @@ void Overwrites(std::size_t count, bool split = false,
   test::Check(std::holds_alternative<RestOwnership>(result));
   const auto& cost = std::get<RestOwnership>(result);
   const auto verify = [&](const RestOwnership& proof) {
-    return VerifyRestOwnership(values.graph, body, frame, 1, proof, {}, &*values.environments);
+    return VerifyRestOwnership(values.graph, body, frame, 1, proof, &*values.environments);
   };
   test::Check(std::holds_alternative<RestOwnership>(verify(cost)));
   if (change == OverwriteChange::kOtherPrefixRead) {
@@ -242,23 +215,8 @@ void Overwrites(std::size_t count, bool split = false,
   }
   std::cout << "overwrites=" << count << " split=" << split << " bytes="
             << cost.allocated_bytes << " work=" << cost.work << '\n';
-  // A nested availability proof can need more scratch than it retains.
-  // Find the admission boundary independently of reported retained bytes.
-  std::size_t insufficient = 0, sufficient = SemanticBudget{}.bytes;
-  while (insufficient + 1 < sufficient) {
-    const auto bytes = insufficient + (sufficient - insufficient) / 2;
-    const auto bounded = prove({bytes, cost.work});
-    if (std::holds_alternative<RestOwnership>(bounded)) {
-      sufficient = bytes;
-    } else {
-      test::Check(std::get<RestOwnershipError>(bounded) == RestOwnershipError::kResourceLimit);
-      insufficient = bytes;
-    }
-  }
-  const auto bounded = prove({sufficient, cost.work});
+  const auto bounded = prove();
   test::Check(std::get<RestOwnership>(bounded).declarations == cost.declarations);
-  test::Check(std::get<RestOwnershipError>(prove({insufficient, cost.work})) == RestOwnershipError::kResourceLimit);
-  test::Check(std::get<RestOwnershipError>(prove({sufficient, cost.work - 1})) == RestOwnershipError::kWorkLimit);
 }
 void IsolatedPrefix(bool writes_argument) {
   const auto wire = [](abc::Opcode opcode) { return static_cast<std::uint8_t>(opcode); };
@@ -278,7 +236,7 @@ void IsolatedPrefix(bool writes_argument) {
       identity, {}, {}, body, frame, InputCaptureMode::kClosed));
   const auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
   const auto prove = [&](Strictness strictness) {
-    return ProveRestOwnership(values.graph, body, frame, 1, {}, nullptr,
+    return ProveRestOwnership(values.graph, body, frame, 1, nullptr,
         nullptr, nullptr, {strictness});
   };
   const auto unproved = prove(Strictness::kSloppy);
@@ -294,7 +252,7 @@ void IsolatedPrefix(bool writes_argument) {
     test::Check(result.declarations.size() == 1 &&
         result.declarations.front().role == RestDeclarationRole::kIsolatedEvaluation);
     test::Check(std::holds_alternative<RestOwnership>(VerifyRestOwnership(
-        values.graph, body, frame, 1, result, {}, nullptr, nullptr, {Strictness::kStrict})));
+        values.graph, body, frame, 1, result, nullptr, nullptr, {Strictness::kStrict})));
   }
 }
 void PrefixReads() {
@@ -341,15 +299,15 @@ void GuardedPrefix(bool caught, bool transport) {
     body.handlers.push_back(handler);
   }
   const auto flow = std::get<ExceptionFlow>(
-      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers, {}, {}, &frame));
-  IdfQuota ssa_work{kDefaultSemanticWork};
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers, {}, &frame));
+
   const auto ssa = std::get<ExceptionSsa>(
-      ExceptionSsa::Build(flow, frame.registers, ssa_work));
+      ExceptionSsa::Build(flow, frame.registers));
   const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto captures = std::get<ExceptionCaptures>(PlanExceptionCaptures(flow, environments));
-  IdfQuota value_work{kDefaultSemanticWork};
+
   const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-      flow, ssa, {}, value_work, {}, PendingExceptionValues::kLanguage,
+      flow, ssa, {}, PendingExceptionValues::kLanguage,
       captures.loads, {}, CallResultValues::kLanguage));
   const auto inputs = std::get<ExceptionInputProof>(
       VerifyExceptionInputs(flow, ssa, environments, values));
@@ -359,7 +317,7 @@ void GuardedPrefix(bool caught, bool transport) {
   const auto guarded = std::get<GuardedReads>(ProveGuardedReads(graph));
   test::Check(guarded.reads.size() == 1 && guarded.reads.front().handler.has_value() == caught);
   const auto prove = [&](const GuardedReads* reads) {
-    return ProveRestOwnership(graph, body, frame, 0, {}, nullptr, &cells, reads);
+    return ProveRestOwnership(graph, body, frame, 0, nullptr, &cells, reads);
   };
   test::Check(std::get<RestOwnershipError>(prove(nullptr)) == RestOwnershipError::kOrder);
   const auto proof = prove(&guarded);
@@ -372,7 +330,7 @@ void GuardedPrefix(bool caught, bool transport) {
   test::Check(result.declarations == std::vector<RestDeclarationEvent>{
       {pair.read, RestDeclarationRole::kGuardedCellLoad}, {pair.guard, RestDeclarationRole::kCellGuard}});
   test::Check(std::holds_alternative<RestOwnership>(VerifyRestOwnership(
-      graph, body, frame, 0, result, {}, &cells, &guarded)));
+      graph, body, frame, 0, result, &cells, &guarded)));
   auto stale = guarded;
   ++stale.revision.value;
   test::Check(std::get<RestOwnershipError>(prove(&stale)) == RestOwnershipError::kOrder);

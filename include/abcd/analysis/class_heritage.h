@@ -13,9 +13,6 @@ struct ClassHeritage {
   HeritageKind kind;
 };
 enum class HeritageError { kFrameRange, kMalformedInstruction, kResourceLimit };
-struct HeritageBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
 // Requires validated decoded body with branch/handler targets. Local constant
 // propagation only: incoming control flow and unknown operations discard facts.
 // Hole means no extends, null means DERIVED, not base (v7.0 RuntimeStubs::
@@ -24,7 +21,6 @@ struct HeritageBudget {
 // O(N + R + E log E) time, O(R + E + C) bounded storage. Epoch invalidation
 // avoids clearing R registers per block or unknown operation.
 [[nodiscard]] std::variant<std::vector<ClassHeritage>, HeritageError>
-ProveClassHeritage(const abc::MethodBody& body, std::uint32_t registers,
-                   HeritageBudget budget = {});
+ProveClassHeritage(const abc::MethodBody& body, std::uint32_t registers);
 }  // namespace abcd::analysis
 #endif

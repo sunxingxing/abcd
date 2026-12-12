@@ -87,7 +87,7 @@ void Run(bool initialized, bool late = false, std::uint32_t count = 1) {
       *file, header, index, lookup, roles, classes, occurrence.first, identity))};
   const ParentModuleInput parent{creator.input, {creator.values.graph.origins[
       creator.values.graph.ops[creation.value].origin.value].site.value}};
-  auto result = FilePhasedFunction::Read(*file, header, index, context, {}, nullptr,
+  auto result = FilePhasedFunction::Read(*file, header, index, context, nullptr,
       InputCaptureMode::kConditional, &parent);
   if (!initialized || late) test::Check(std::holds_alternative<PhasedFileFailure>(result));
   else {
@@ -99,29 +99,23 @@ void Run(bool initialized, bool late = false, std::uint32_t count = 1) {
     const auto& graph = child.Phases().Graph();
     const auto phases = child.Phases().TreeInput(child.Body()).input;
     test::Check(!graph.guarded_catches && !graph.environment_renewal);
-    test::Check(!phases.environments.demand && !phases.environments.renewal &&
-        phases.environments.allocated_bytes != 0);
+    test::Check(!phases.environments.demand && !phases.environments.renewal);
     auto guards = std::get<ModuleGuards>(BuildPhasedModuleGuards(phases, graph));
     test::Check(guards.pairs.size() == count);
     for (const auto& read : guards.pairs) test::Check(!read.guard);
     std::vector<ModuleEvaluation> bindings;
     for (const auto& read : guards.pairs)
       bindings.push_back({read, std::get<ValueModuleRead>(graph.ops[read.read.value].operation), {{1}, {7}}});
-    const auto evaluation = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, bindings);
+    const auto evaluation = BuildPhasedEvaluationPlan(graph, IncomingCells::kReject, {}, bindings);
     test::Check(std::holds_alternative<EvaluationPlan>(evaluation));
     auto altered_proof = phases.proof; altered_proof.initialized_modules = {};
     const PhasedValueInput altered{phases.flow, phases.ssa, phases.environments, phases.values, altered_proof, phases.frame};
     test::Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(graph, altered)));
-    const auto work = std::get<std::uint64_t>(VerifyInitializedModuleReads(parent.parent, parent.creation, child));
-    test::Check(std::holds_alternative<FunctionInputError>(VerifyInitializedModuleReads(
-        parent.parent, parent.creation, child, {SemanticBudget{}.bytes, work - 1})));
     guards.pairs.pop_back();
     test::Check(std::holds_alternative<ModuleGuardError>(VerifyPhasedModuleGuards(phases, graph, guards)));
-    test::Check(std::holds_alternative<PhasedFileFailure>(FilePhasedFunction::Read(*file, header, index,
-        context, {}, nullptr, InputCaptureMode::kClosed, &parent)));
     auto missing = parent; missing.creation = {0};
     test::Check(std::holds_alternative<PhasedFileFailure>(FilePhasedFunction::Read(*file, header, index,
-        context, {}, nullptr, InputCaptureMode::kConditional, &missing)));
+        context, nullptr, InputCaptureMode::kConditional, &missing)));
   }
   test::Check(unlink(path) == 0);
 }

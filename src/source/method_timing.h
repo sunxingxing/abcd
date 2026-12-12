@@ -6,9 +6,27 @@
 
 #include "abcd/source/method_limits.h"
 #include "method_performance.h"
-#include "abcd/process_memory.h"
 
 namespace abcd::source {
+#if defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
+class MethodTimingSession {
+ public:
+  using Clock = std::chrono::steady_clock;
+  using Now = Clock::time_point (*)(abc::EntityOffset) noexcept;
+  explicit MethodTimingSession(SlowMethodObserver = nullptr, Now = nullptr) {}
+};
+
+struct MethodElapsed {};
+
+class MethodTiming {
+ public:
+  MethodTiming(abc::EntityOffset method, MethodElapsed&) : performance_(method) {}
+  void Finish() { performance_.Close(); }
+
+ private:
+  MethodPerformanceFrame performance_;
+};
+#else
 // Scoped to the synchronous record route. A worker can own the same session
 // independently. Only the innermost actual method accrues time.
 class MethodTimingSession {
@@ -35,6 +53,7 @@ class MethodTimingSession {
 struct MethodElapsed {
   MethodTimingSession::Clock::duration time{};
   bool warned = false;
+  bool over_baseline = false;
 };
 
 class MethodTiming {
@@ -51,19 +70,6 @@ class MethodTiming {
   MethodTiming(const MethodTiming&) = delete;
   MethodTiming& operator=(const MethodTiming&) = delete;
 
-  // Clock polling is sampled independently of work and memory admission.
-  // A caller with a tight local traversal can debit a group of visits at once.
-  template <unsigned Visits = 1>
-  static void Poll() {
-    static_assert(Visits > 0 && Visits <= kClockPollInterval);
-    if (auto* method = active_) {
-      if (method->checks_ > Visits) method->checks_ -= Visits;
-      else method->Check(method->Now());
-    }
-  }
-  static void Checkpoint() {
-    if (active_) active_->Check(active_->Now());
-  }
   void Finish() {
     if (!session_) return;
     const auto now = Now();
@@ -73,7 +79,6 @@ class MethodTiming {
 
  private:
   using Clock = MethodTimingSession::Clock;
-  static constexpr unsigned kClockPollInterval = 256;
   [[nodiscard]] Clock::time_point Now() const noexcept { return session_->now_(method_); }
   void Pause(Clock::time_point now) { elapsed_.time += now - started_; }
   void Close() {
@@ -88,16 +93,15 @@ class MethodTiming {
     session_ = nullptr;
   }
   void Check(Clock::time_point now) {
-    PollProcessMemory(now);
-    checks_ = kClockPollInterval;
     const auto elapsed = elapsed_.time + (now - started_);
     if (elapsed < kSlowMethodTime) return;
     const auto duration = std::chrono::ceil<std::chrono::milliseconds>(elapsed);
-    if (!elapsed_.warned) {
+    const bool over_baseline = elapsed > kMethodTimeout;
+    if (!elapsed_.warned || (over_baseline && !elapsed_.over_baseline)) {
       elapsed_.warned = true;
+      elapsed_.over_baseline = over_baseline;
       if (session_->observer_) session_->observer_(method_, duration);
     }
-    if (elapsed > kMethodTimeout) throw MethodTimeout{MethodLimitError::kTimeout, method_, duration};
   }
 
   inline static thread_local MethodTiming* active_ = nullptr;
@@ -107,7 +111,7 @@ class MethodTiming {
   MethodElapsed& elapsed_;
   MethodPerformanceFrame performance_;
   Clock::time_point started_{};
-  unsigned checks_ = kClockPollInterval;
 };
+#endif
 }  // namespace abcd::source
 #endif

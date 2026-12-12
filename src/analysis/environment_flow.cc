@@ -1,9 +1,9 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "abcd/analysis/environment_flow.h"
 #include "phase_environment.h"
-#include "abcd/analysis/detail/idf_scratch.h"
 
 #include <map>
 #include <new>
@@ -13,8 +13,7 @@
 
 namespace abcd::analysis {
 std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeEnvironmentGraph(
-    std::span<const EnvironmentSite> sites, EnvironmentGraph graph,
-    EnvironmentBudget budget, const EnvironmentDemand* demand, detail::EnvironmentPopCheck pop_check) {
+    std::span<const EnvironmentSite> sites, EnvironmentGraph graph, const EnvironmentDemand* demand, detail::EnvironmentPopCheck pop_check) {
   if (sites.size() > UINT32_MAX)
     return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
   std::size_t covered = 0;
@@ -51,11 +50,8 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeEnvironment
                  graph.Size() != sites.size()))
     return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, {}};
   try {
-    std::size_t spent = 0;
     std::size_t pushes = 0, accesses = 0;
-    std::uint64_t visits = 0;
     for (const auto& instruction : sites) {
-      ++visits;
       const auto& operation = instruction.operation;
       if (std::holds_alternative<PushEnvironment>(operation)) {
         ++pushes;
@@ -74,12 +70,9 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeEnvironment
     std::vector<std::uint8_t> unobserved;
     const auto reserve = [&]<class T>(std::vector<T>& storage,
                                       std::size_t count) {
-      if (count > storage.max_size() ||
-          count > (budget.bytes - spent) / sizeof(T))
+      if (count > storage.max_size())
         return false;
       storage.reserve(count);
-      if (storage.capacity() > (budget.bytes - spent) / sizeof(T)) return false;
-      spent += storage.capacity() * sizeof(T);
       return true;
     };
     if (!reserve(entries, graph.Size()) ||
@@ -106,10 +99,9 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeEnvironment
     // This index exists only for the capture view, never for source bindings.
     using Layout = std::pair<EnvironmentRef, std::uint16_t>;
     const auto compare = [&](const Layout& a, const Layout& b) {
-      ++visits;
       return a < b;
     };
-    detail::IdfScratch layout_memory(budget.bytes - spent);
+    std::pmr::memory_resource& layout_memory = *std::pmr::new_delete_resource();
     std::pmr::map<Layout, EnvironmentId, decltype(compare)> layouts(compare, &layout_memory);
     // Flat agreement lattice: unseen -> one environment site -> conflict.
     // A block is scheduled only on the first transition. Matching backedges
@@ -118,7 +110,6 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeEnvironment
     for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
       const auto id = pending[cursor];
       if (demand && unobserved[id.value]) {
-        ++visits;
         const auto bound = *demand->local_pops[id.value];
         const auto& site = sites[id.value];
         const bool pop = std::holds_alternative<PopEnvironment>(site.operation);
@@ -150,7 +141,6 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeEnvironment
       const auto first = graph.First(id.value);
       const auto end = first + graph.InstructionCount(id.value);
       for (std::size_t i = first; i < end; ++i) {
-        ++visits;
         const auto& instruction = sites[i];
         before[i] = current;
         const auto& operation = instruction.operation;
@@ -214,14 +204,12 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeEnvironment
       }
     }
     layouts.clear();
-    auto indexed = EnvironmentIndex::Build(definitions, {budget.bytes - spent});
+    auto indexed = EnvironmentIndex::Build(definitions);
     if (const auto* error = std::get_if<EnvironmentError>(&indexed))
       return EnvironmentFlowFailure{
           EnvironmentFlowError::kBinding, {}, {}, *error};
     auto& environments = std::get<EnvironmentIndex>(indexed);
-    spent += environments.AllocatedBytes();
     for (std::size_t i = 0; i < sites.size(); ++i) {
-      ++visits;
       if (!before[i]) continue;
       const auto& instruction = sites[i];
       const auto& operation = instruction.operation;
@@ -241,9 +229,7 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeEnvironment
     auto result = EnvironmentFlow{std::move(environments),
                            std::move(before),
                            std::move(bindings),
-                           std::move(allocations),
-                           spent,
-                           visits};
+                           std::move(allocations)};
     result.unobserved = std::move(unobserved);
     return result;
   } catch (const std::length_error&) {
@@ -254,25 +240,20 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeEnvironment
 }
 
 std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
-    std::span<const EnvironmentSite> sites, const NormalFlow& graph,
-    EnvironmentBudget budget, const EnvironmentDemand* demand) {
-  return detail::AnalyzeEnvironmentGraph(sites, detail::EnvironmentGraph(graph),
-      budget, demand, detail::EnvironmentPopCheck::kRequireFrame);
+    std::span<const EnvironmentSite> sites, const NormalFlow& graph, const EnvironmentDemand* demand) {
+  return detail::AnalyzeEnvironmentGraph(sites, detail::EnvironmentGraph(graph), demand, detail::EnvironmentPopCheck::kRequireFrame);
 }
 
 std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironments(
     const abc::MethodBody& body, const NormalFlow& graph,
-    std::uint64_t frame_size, EnvironmentBudget budget) {
+    std::uint64_t frame_size) {
   if (!body.tries.empty() || !body.handlers.empty())
     return EnvironmentFlowFailure{EnvironmentFlowError::kExceptionRegions, {}};
-  if (body.instructions.size() > UINT32_MAX ||
-      body.instructions.size() > budget.bytes / sizeof(EnvironmentSite))
+  if (body.instructions.size() > UINT32_MAX)
     return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
   try {
     std::vector<EnvironmentSite> sites;
     sites.reserve(body.instructions.size());
-    if (sites.capacity() > budget.bytes / sizeof(EnvironmentSite))
-      return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
     for (const auto& instruction : body.instructions) {
       const auto lifted = LiftLexicalInstruction(instruction.decoded, frame_size);
       if (const auto* error = std::get_if<LexicalError>(&lifted);
@@ -299,12 +280,7 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironments(
       }, lifted);
       sites.push_back({instruction.offset, operation, std::holds_alternative<SendableClassLoad>(lifted)});
     }
-    const auto retained = sites.capacity() * sizeof(EnvironmentSite);
-    auto result = AnalyzeEnvironmentSites(sites, graph, {budget.bytes - retained});
-    if (auto* flow = std::get_if<EnvironmentFlow>(&result)) {
-      flow->allocated_bytes += retained;
-      flow->instruction_visits += sites.size();
-    }
+    auto result = AnalyzeEnvironmentSites(sites, graph);
     return result;
   } catch (const std::length_error&) {
     return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};

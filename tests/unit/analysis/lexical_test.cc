@@ -92,8 +92,8 @@ void SendableAllocationEdges() {
   body.tries = {region};
   body.handlers = {handler};
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abcd::abc::ProfileId::kDynamic1206, 0));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 0, quota));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 0));
   bool found = false;
   for (std::uint32_t i = 0; i < flow.nodes.size(); ++i) {
     const auto& before = flow.nodes[i];
@@ -139,15 +139,15 @@ void SendableValueImport() {
   body.tries = {region};
   body.handlers = {handler};
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(
-      body, abc::ProfileId::kDynamic1206, frame.registers, {}, {}, &frame));
-  IdfQuota ssa_quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_quota));
+      body, abc::ProfileId::kDynamic1206, frame.registers, {}, &frame));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_quota{kDefaultSemanticWork};
+
   const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-      flow, ssa, {}, value_quota, {}, PendingExceptionValues::kLanguage));
+      flow, ssa, {}, PendingExceptionValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(
-      flow, ssa, environments, values, kDefaultSemanticWork));
+      flow, ssa, environments, values));
   const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
   const auto imported = ImportPhasedValues(input);
   test::Check(std::holds_alternative<ValueProgram>(imported));

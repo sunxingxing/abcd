@@ -1,18 +1,18 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "abcd/analysis/exception_value_flow.h"
 
 #include <algorithm>
 #include <stdexcept>
 #include "value_propagation.h"
-#include "abcd/analysis/detail/prepaid_shared.h"
 #include "abcd/analysis/exception_throw_domain.h"
 
 namespace abcd::analysis {
 std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
     const ExceptionFlow& flow, const ExceptionSsa& ssa,
-    std::span<const EntryValueFact> entries, IdfQuota& quota, IdfBudget budget,
+    std::span<const EntryValueFact> entries,
     PendingExceptionValues pending_values,
     std::span<const ExceptionLoadFact> loads,
     std::span<const ExceptionPendingFact> pending_facts,
@@ -28,22 +28,16 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
     return a && b ? *a == *b : !a && !b;
   };
   try {
-    const auto consumed = quota.Consumed();
-    const auto charge = [&](std::uint64_t units = 1) {
-      if (!quota.Take(units)) throw detail::IdfWorkLimit{};
-    };
     const auto count = ssa.Values().size();
     if (count > UINT32_MAX || flow.nodes.empty() || flow.nodes.size() > UINT32_MAX)
       return invalid();
-    detail::IdfScratch memory{budget.bytes};
-    charge(count + flow.nodes.size() + flow.instructions.size());
+    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
     std::pmr::vector<detail::ValueNode> nodes(count, {}, &memory);
     std::pmr::vector<ValueKinds> facts(count, {}, &memory);
     std::pmr::vector<std::uint8_t> marked(count, 0, &memory);
     std::pmr::vector<LoadSeed> trusted{&memory};
     if (!loads.empty()) trusted.resize(count);
     for (const auto& load : loads) {
-      charge();
       const InstructionId site{load.commit.value};
       if (load.commit.value >= flow.nodes.size())
         return ValueFlowFailure{Error::kInvalidLoadFact, site, {}};
@@ -101,7 +95,6 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
     std::pmr::vector<std::uint8_t> reached(flow.nodes.size(), 0, &memory);
     std::pmr::vector<ExceptionNodeId> pending{&memory};
     for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
-      charge();
       const auto& node = flow.nodes[i];
       if (node.instruction.value >= before.size() || node.successor_count > node.successors.size())
         return invalid();
@@ -113,10 +106,8 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
     pending.push_back({0});
     reached[0] = 1;
     for (std::size_t head = 0; head < pending.size(); ++head) {
-      charge();
       const auto& node = flow.nodes[pending[head].value];
       for (std::size_t e = 0; e < node.successor_count; ++e) {
-        charge();
         const auto target = node.successors[e].target;
         if (target.value >= reached.size()) return invalid();
         if (!reached[target.value]) {
@@ -128,7 +119,6 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
     std::pmr::vector<std::optional<ValueKinds>> pending_kinds{&memory};
     if (!pending_facts.empty()) pending_kinds.resize(flow.nodes.size());
     for (const auto& fact : pending_facts) {
-      charge();
       const InstructionId site{fact.before.value};
       if (fact.before.value >= flow.nodes.size() || fact.kinds.IsEmpty())
         return ValueFlowFailure{Error::kInvalidPendingFact, site, {}};
@@ -140,13 +130,11 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
         return ValueFlowFailure{Error::kDuplicatePendingFact, site, {}};
       pending_kinds[fact.before.value] = fact.kinds;
     }
-    RawEventArena throw_arena{{memory.Available(), quota.Remaining()}};
+    RawEventArena throw_arena;
     std::pmr::vector<ExceptionThrowDomain> throw_domains{throw_arena.Resource()};
     if (throws == ExceptionThrowRefinement::kGuardedNonHole) {
       throw_domains = DeriveExceptionThrowDomains(flow, ssa, throw_arena);
       VerifyExceptionThrowDomains(flow, ssa, throw_domains, throw_arena);
-      charge(throw_arena.Work()); memory.Observe(throw_arena.Peak());
-      memory.Retain(throw_domains.capacity() * sizeof(ExceptionThrowDomain));
     }
     std::shared_ptr<GuardedCatchEvidence> guarded;
     if (throws == ExceptionThrowRefinement::kGuardedCatchPayload) {
@@ -154,27 +142,19 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
           (ssa_owner && ssa_owner.get() != &ssa))
         return invalid();
       std::size_t owner_bytes = 0;
-      guarded = std::allocate_shared<GuardedCatchEvidence>(
-          detail::PrepaidSharedAllocator<GuardedCatchEvidence>{memory, owner_bytes},
-          GuardedCatchEvidence::Key{}, std::move(flow_owner), std::move(ssa_owner),
-          memory, quota.Remaining());
+      guarded = std::make_shared<GuardedCatchEvidence>(GuardedCatchEvidence::Key{}, std::move(flow_owner), std::move(ssa_owner));
       guarded->owner_bytes = owner_bytes;
       guarded->proof = DeriveGuardedCatchPayloads(flow, ssa, guarded->arena);
-      charge(guarded->arena.Work()); memory.Observe(guarded->arena.Peak());
-      memory.Retain(guarded->arena.Peak());
-      RawEventArena verify{{memory.Available(), quota.Remaining()}};
+      RawEventArena verify;
       VerifyGuardedCatchPayloads(flow, ssa, guarded->proof, verify);
-      charge(verify.Work()); memory.Observe(verify.Peak());
     }
     const std::span<const ExceptionThrowDomain> qualified = guarded
         ? std::span<const ExceptionThrowDomain>{guarded->proof.throws} : std::span<const ExceptionThrowDomain>{throw_domains};
     const auto connect = [&](SsaValueId from, SsaValueId to, bool exclude_hole = false) {
-      charge();
       if (from.value >= count || to.value >= count) throw invalid();
       edges.push_back({{from.value}, {to.value}, exclude_hole});
     };
     for (std::size_t i = 0; i < count; ++i) {
-      charge();
       const SsaValueId target{static_cast<std::uint32_t>(i)};
       const auto& value = ssa.Values()[i];
       if (std::holds_alternative<MethodEntry>(value.origin)) {
@@ -236,14 +216,12 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
     }
     std::size_t throw_cursor = 0, constraint_cursor = 0;
     for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
-      charge();
       while (throw_cursor < qualified.size() && qualified[throw_cursor].site.value < i) ++throw_cursor;
       if (guarded) while (constraint_cursor < guarded->proof.constraints.size() &&
           guarded->proof.constraints[constraint_cursor].site.value < i) ++constraint_cursor;
       const auto& node = flow.nodes[i];
       if (!reached[i] || !node.exception) continue;
       for (std::size_t e = 0; e < node.successor_count; ++e) {
-        charge();
         const auto& edge = node.successors[e];
         if (edge.kind != ExceptionArcKind::kException) continue;
         if (flow.nodes[edge.target.value].phase != ExceptionPhase::kCatch) return invalid();
@@ -268,7 +246,6 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
       }
     }
     for (const auto& entry : entries) {
-      charge();
       const auto id = entry.value.value;
       if (id >= count || entry.kinds.IsEmpty() ||
           !std::holds_alternative<MethodEntry>(ssa.Values()[id].origin))
@@ -279,17 +256,12 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
     }
     ExceptionValueFlow result;
     result.guarded_ = std::move(guarded);
-    detail::PropagateValues(nodes, edges, facts, marked, memory, charge, result.work);
-    charge(count);
-    if (count > memory.Available() / sizeof(ValueKinds)) throw std::bad_alloc{};
+    detail::PropagateValues(nodes, edges, facts, marked, memory, result.work);
     if (count) {
       result.facts_ = std::make_unique<ValueKinds[]>(count);
       std::copy(facts.begin(), facts.end(), result.facts_.get());
     }
     result.count_ = count;
-    memory.Observe(result.AllocatedBytes());
-    result.work.peak_bytes = memory.Peak();
-    result.work.units = quota.Consumed() - consumed;
     return result;
   } catch (const ExceptionThrowDomainFailure& failure) {
     return ValueFlowFailure{failure.kind == ExceptionThrowDomainError::kResourceLimit ? Error::kResourceLimit :
@@ -298,7 +270,6 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
   } catch (const RawEventFailure& failure) {
     return ValueFlowFailure{failure.kind == RawEventError::kWorkLimit ? ValueFlowError::kWorkLimit :
         failure.kind == RawEventError::kResourceLimit ? ValueFlowError::kResourceLimit : ValueFlowError::kInvalidSsa, {}, {}};
-  } catch (const detail::IdfWorkLimit&) { return ValueFlowFailure{Error::kWorkLimit, {}, {}};
   } catch (const std::bad_alloc&) { return ValueFlowFailure{Error::kResourceLimit, {}, {}};
   } catch (const std::length_error&) { return ValueFlowFailure{Error::kResourceLimit, {}, {}}; }
 }

@@ -58,8 +58,8 @@ void Computed(std::uint32_t n, bool split) {
   std::vector<ExpressionConstant> constants(g.ops.size());constants[0]=TextId{0};
   const ExpressionConstants resolved{constants,0,1};
   const auto evaluation=std::get<EvaluationPlan>(BuildEvaluationPlan(g));const auto control=std::get<ControlPlan>(BuildControlPlan(g));
-  const auto run=[&](SemanticBudget budget){return BuildFunctionTree(g,control,evaluation,syntax,resolved,budget);};
-  const auto good=std::get<ConstructedFunction>(run({}));
+  const auto run=[&](){return BuildFunctionTree(g,control,evaluation,syntax,resolved);};
+  const auto good=std::get<ConstructedFunction>(run());
   Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(g,control,evaluation,good.tree,resolved)));
   auto wrong=good.tree;
   for(auto& node:wrong.expressions)if(auto* read=std::get_if<MemberExpr>(&node.expression)){read->lookup=PropertyLookup::kObject;break;}
@@ -76,17 +76,12 @@ void Computed(std::uint32_t n, bool split) {
   auto unknown=g;unknown.values[1].domain=ValueKinds::Language();
   unknown.origins[1].original = abc::CodeOffset{25};
   TreeSemanticFailure failure;
-  Check(std::get<TreeSemanticError>(VerifyTreeSemantics(unknown,control,evaluation,good.tree,resolved,{},&failure))==TreeSemanticError::kSuperKeyDomain);
+  Check(std::get<TreeSemanticError>(VerifyTreeSemantics(unknown,control,evaluation,good.tree,resolved,&failure))==TreeSemanticError::kSuperKeyDomain);
   Check(failure.kind == TreeSemanticError::kSuperKeyDomain && failure.location.operation == OpId{1} &&
       failure.location.pc == abc::CodeOffset{25} && failure.location.working_pc == abc::CodeOffset{1} &&
       failure.location.expression &&
       std::holds_alternative<MemberExpr>(good.tree.expressions[failure.location.expression->value].expression));
-  SemanticBudget budget;budget.work=good.work;Check(std::holds_alternative<ConstructedFunction>(run(budget)));--budget.work;
-  Check(std::get<FunctionTreeFailure>(run(budget)).kind==FunctionTreeError::kWorkLimit);
-  std::size_t lo=0,hi=SemanticBudget{}.bytes;
-  while(lo<hi){const auto mid=lo+(hi-lo)/2;budget={};budget.bytes=mid;if(std::holds_alternative<ConstructedFunction>(run(budget)))hi=mid;else lo=mid+1;}
-  budget={};budget.bytes=lo;Check(std::holds_alternative<ConstructedFunction>(run(budget)));--budget.bytes;
-  Check(std::get<FunctionTreeFailure>(run(budget)).kind==FunctionTreeError::kResourceLimit);
+  Check(std::holds_alternative<ConstructedFunction>(run()));
 }
 int main() {
   for(const auto n:{1U,200U,201U,400U,800U})for(const bool split:{false,true})Computed(n,split);
@@ -128,19 +123,12 @@ int main() {
     wrong=tree;
     for(auto& node:wrong.expressions)if(auto* read=std::get_if<ThisExpr>(&node.expression)){++read->owner.value;break;}
     Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph,control,evaluation,wrong,resolved)));
-    SemanticBudget budget; budget.work=std::get<ConstructedFunction>(built).work;
-    Check(std::holds_alternative<ConstructedFunction>(BuildFunctionTree(graph,control,evaluation,syntax,resolved,budget)));
-    --budget.work;
-    Check(std::get<FunctionTreeFailure>(BuildFunctionTree(graph,control,evaluation,syntax,resolved,budget)).kind==FunctionTreeError::kWorkLimit);
-    std::size_t low=0,high=SemanticBudget{}.bytes;
-    while(low<high){const auto middle=low+(high-low)/2;budget={};budget.bytes=middle;
-      if(std::holds_alternative<ConstructedFunction>(BuildFunctionTree(graph,control,evaluation,syntax,resolved,budget)))high=middle;else low=middle+1;
-    }
-    budget={};budget.bytes=low;
-    Check(std::holds_alternative<ConstructedFunction>(BuildFunctionTree(graph,control,evaluation,syntax,resolved,budget)));
-    --budget.bytes;
-    Check(std::get<FunctionTreeFailure>(BuildFunctionTree(graph,control,evaluation,syntax,resolved,budget)).kind==FunctionTreeError::kResourceLimit);
-    budget={};budget.bytes=0;
-    Check(std::get<FunctionTreeFailure>(BuildFunctionTree(graph,control,evaluation,syntax,resolved,budget)).kind==FunctionTreeError::kResourceLimit);
+
+    Check(std::holds_alternative<ConstructedFunction>(BuildFunctionTree(graph,control,evaluation,syntax,resolved)));
+
+
+    Check(std::holds_alternative<ConstructedFunction>(BuildFunctionTree(graph,control,evaluation,syntax,resolved)));
+
+
   }
 }

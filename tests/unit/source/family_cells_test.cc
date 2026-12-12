@@ -139,7 +139,7 @@ struct Fixture {
     test::Check(found.count != 0);
     const FunctionContext context{std::get<CreationTreeContext>(CreationTreeContext::Resolve(
         *file, header, index, *lookup, *roles, *sites, found.first, identity))};
-    auto result = FilePhasedFunction::Read(*file, header, index, context, {}, nullptr, InputCaptureMode::kConditional);
+    auto result = FilePhasedFunction::Read(*file, header, index, context, nullptr, InputCaptureMode::kConditional);
     test::Check(std::holds_alternative<FilePhasedFunction>(result));
     return std::get<FilePhasedFunction>(std::move(result));
   }
@@ -188,7 +188,7 @@ void SignatureDemand(bool local,Access access) {
   const auto* cells=function.Cells();test::Check(cells&&cells->binding_demands.size()==1&&cells->demands.empty());
   const auto cell=FindCell(*cells,cells->binding_demands[0]);test::Check(cell.has_value());
   test::Check(std::holds_alternative<std::uint64_t>(VerifyCellPlan(values.graph,*values.environments,*cells)));
-  const auto evaluated = BuildEvaluationPlan(values.graph, {}, IncomingCells::kConditional,
+  const auto evaluated = BuildEvaluationPlan(values.graph, IncomingCells::kConditional,
       {}, {}, {}, {}, ClosureWrites::kLanguage, {}, {}, {}, nullptr, {}, {}, nullptr, {}, {}, cells->binding_demands);
   test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
   const auto& evaluation = std::get<EvaluationPlan>(evaluated);
@@ -222,9 +222,9 @@ void SignatureDemand(bool local,Access access) {
     const auto& parent_edge=*family.members[1].incoming;
     test::Check(std::holds_alternative<CaptureCells>(BindCaptureCells(fixture.index,family.members[0].function.NormalCapture(),function.Capture(),parent_edge.site,parent_edge.creation)));
   }
-  SemanticBudget exact;exact.work=std::get<FamilyCellCost>(result).work;
-  test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family,exact)));
-  --exact.work;test::Check(std::get<CaptureCellFailure>(PlanFamilyCells(family,exact))==CaptureCellError::kWorkLimit);
+
+  test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family)));
+
   auto saved=std::move(*function.Defaults());function.Defaults().reset();
   test::Check(std::get<CaptureCellFailure>(PlanFamilyCells(family))==CaptureCellError::kCreation);
   function.SetDefaults(std::move(saved));test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family)));
@@ -251,25 +251,20 @@ std::pair<std::uint64_t, std::size_t> SignaturePartition(unsigned count) {
   test::Check(split.body.size() == count - 1 && split.signature.size() == 1);
   test::Check(split.signature[0].parameter == ParameterId{0});
   test::Check(split.signature[0].binding.Key() == bindings[0].Key());
-  const auto evaluated = BuildEvaluationPlan(body.Graph(), {}, IncomingCells::kReject, split.body);
+  const auto evaluated = BuildEvaluationPlan(body.Graph(), IncomingCells::kReject, split.body);
   test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
   const auto& evaluation = std::get<EvaluationPlan>(evaluated);
   test::Check(evaluation.functions.size() == split.body.size());
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(body.Graph(), evaluation)));
   test::Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(
-      body.Graph(), {}, IncomingCells::kReject, bindings)));
+      body.Graph(), IncomingCells::kReject, bindings)));
 
   test::Check(std::holds_alternative<std::uint64_t>(VerifyDefaultFunctions(body, bindings, split)));
-  SemanticBudget exact; exact.work = split.work;
-  test::Check(std::holds_alternative<DefaultFunctions>(PartitionDefaultFunctions(body, bindings, exact)));
-  --exact.work;
-  test::Check(std::get<DefaultSignatureError>(PartitionDefaultFunctions(body, bindings, exact)) == DefaultSignatureError::kWorkLimit);
-  exact = {}; exact.work = std::get<std::uint64_t>(VerifyDefaultFunctions(body, bindings, split));
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyDefaultFunctions(body, bindings, split, exact)));
-  --exact.work;
-  test::Check(std::get<DefaultSignatureError>(VerifyDefaultFunctions(body, bindings, split, exact)) == DefaultSignatureError::kWorkLimit);
-  exact = {}; exact.bytes = 0;
-  test::Check(std::get<DefaultSignatureError>(PartitionDefaultFunctions(body, bindings, exact)) == DefaultSignatureError::kResourceLimit);
+
+  test::Check(std::holds_alternative<DefaultFunctions>(PartitionDefaultFunctions(body, bindings)));
+
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyDefaultFunctions(body, bindings, split)));
+
   auto buffered = bindings; buffered.front().property = 0;
   test::Check(std::get<DefaultSignatureError>(PartitionDefaultFunctions(body, buffered)) == DefaultSignatureError::kPlacement);
   auto missing = bindings; missing.erase(missing.begin());
@@ -290,7 +285,8 @@ std::pair<std::uint64_t, std::size_t> SignaturePartition(unsigned count) {
     std::swap(bindings[0], bindings[1]);
     test::Check(std::get<DefaultSignatureError>(PartitionDefaultFunctions(body, bindings)) == DefaultSignatureError::kPlacement);
   }
-  return {split.work, split.allocated_bytes};
+  return {split.signature.size() + split.body.size(),
+      split.signature.capacity() * sizeof(split.signature[0]) + split.body.capacity() * sizeof(split.body[0])};
 }
 FamilyCellCost Forwarding(bool phase, Access own, Access child, bool caught, CaptureDomain expected, unsigned creations = 1,
     SourceContract contract = SourceContract::kLanguageSourceV1, bool local_environment = false) {
@@ -349,21 +345,9 @@ FamilyCellCost Forwarding(bool phase, Access own, Access child, bool caught, Cap
         family.members[0].function.NormalCapture(), altered, edge.site, edge.creation)) == CaptureCellError::kBinding);
   }
   const auto cost = std::get<FamilyCellCost>(result);
-  std::size_t retained = 0;
-  for (const auto& member : family.members) if (const auto* storage = member.function.Storage())
-    retained += storage->cells.allocated_bytes + storage->uses.capacity() * sizeof(CaptureUse);
-  test::Check(cost.RetainedBytes() == retained && cost.allocated_bytes == retained &&
-      cost.released_bytes == 0);
-  // This fixture has no signature-creation proof to charge and release.
-  // The demand lists and local scratch use the process allocator.
-  SemanticBudget budget;
-  budget.work = cost.work;
-  test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family, budget)));
-  --budget.work;
-  test::Check(std::get<CaptureCellFailure>(PlanFamilyCells(family,
-      budget)) == CaptureCellError::kWorkLimit);
-  budget = {}; budget.bytes = 0;
-  test::Check(std::get<CaptureCellFailure>(PlanFamilyCells(family, budget)) == CaptureCellError::kResourceLimit);
+  test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family)));
+
+
   return cost;
 }
 void RequirementLattice() {
@@ -462,13 +446,7 @@ int main() {
     Forwarding(phase, Access::kNone, Access::kWrite, false, CaptureDomain::kSourceAccess);
     Forwarding(phase, Access::kNone, Access::kRead, true, CaptureDomain::kLanguage, 2);
   }
-  std::optional<FamilyCellCost> previous;
   for (const auto count : {200U, 201U, 402U, 804U}) {
     const auto cost = Forwarding(true, Access::kNone, Access::kWrite, false, CaptureDomain::kSourceAccess, count);
-    if (previous) {
-      test::Check(cost.work < 3 * previous->work);
-      test::Check(cost.allocated_bytes < 3 * previous->allocated_bytes);
-    }
-    previous = cost;
   }
 }

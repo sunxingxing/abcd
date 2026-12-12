@@ -185,7 +185,7 @@ std::uint64_t Entry(unsigned form,unsigned count,bool reverse,bool emit) {
   test::Check(plan.aliases[reverse?tree.symbols.size()-1-last.value:last.value].has_value()==folded);
   for(const auto range:ranges.expressions)test::Check(range.begin<=range.end&&range.end<=output.str().size());for(const auto anchor:ranges.anchors)test::Check(anchor>0&&anchor<=output.str().size());
   if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"entry",form},{"count",count},{"folded",folded},{"strict",!sloppy}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 }
 void CheckEntryInitializers(bool emit) {

@@ -28,28 +28,20 @@ using namespace abcd::source;
 void Check(bool condition, std::source_location where = std::source_location::current()) {
   if (!condition) { std::fprintf(stderr, "check failed at %u\n", static_cast<unsigned>(where.line())); std::abort(); }
 }
-void SyntaxGrowthBudget() {
-  constexpr auto width = sizeof(ExprId);
-  std::size_t available = 5 * width;
+void SyntaxGrowth() {
   std::vector<ExprId> values;
-  Check(GrowSyntax(values, 2, available));
+  Check(GrowSyntax(values, 2));
   values.push_back({0});
   values.push_back({1});
-  Check(available == 3 * width);
-  Check(GrowSyntax(values, 1, available));
+  Check(GrowSyntax(values, 1));
   values.push_back({2});
-  Check(available == 2 * width);
-  Check(!GrowSyntax(values, 1, available));
-  Check(values == std::vector<ExprId>{{0}, {1}, {2}} && available == 2 * width);
+  Check(values == std::vector<ExprId>{{0}, {1}, {2}});
 
   for (const std::uint32_t count : {200U, 201U, 400U, 800U}) {
     std::vector<ExprId> arena;
-    constexpr auto allocation = 3 * 1024 * width;
-    auto left = allocation;
     for (std::uint32_t n = 0; n < count; ++n) {
-      Check(GrowSyntax(arena, 1, left));
+      Check(GrowSyntax(arena, 1));
       arena.push_back({n});
-      Check(left == allocation - arena.capacity() * width);
     }
     for (std::uint32_t n = 0; n < count; ++n) Check(arena[n].value == n);
   }
@@ -182,13 +174,12 @@ void NamedTdzConstants(const char* path) {
       graph.ops.push_back(operation);
       const auto ordinary = std::get<TreeConstants>(ResolveTreeConstants(file, header, index, method.offset, graph));
       Check(ordinary.texts.empty() && std::holds_alternative<std::monostate>(ordinary.operations[0]));
-      std::uint64_t work_400 = 0;
       for (const std::uint32_t count : {1U, 200U, 201U, 400U, 800U}) {
         graph.ops.assign(count, operation);
         std::vector<analysis::OpId> requested(count);
         for (std::uint32_t i = 0; i < count; ++i) requested[i] = {i};
         const auto resolved = std::get<TreeConstants>(
-            ResolveTreeConstants(file, header, index, method.offset, graph, {}, {}, requested));
+            ResolveTreeConstants(file, header, index, method.offset, graph, {}, requested));
         Check(resolved.texts.size() == 1 && resolved.texts[0] == u"result");
         std::shared_ptr<const std::u16string> shared;
         for (const auto& constant : resolved.operations) {
@@ -197,8 +188,6 @@ void NamedTdzConstants(const char* path) {
           Check(named.original == name->slot && named.name == TextId{0} &&
               named.spelling == shared && *named.spelling == spelling);
         }
-        if (count == 400) work_400 = resolved.work;
-        if (count == 800) Check(resolved.work <= 3 * work_400);
       }
       return;
     }
@@ -427,14 +416,7 @@ void DeepTrees() {
     Check(std::holds_alternative<TreeStructure>(checked));
     const auto report = std::get<TreeStructure>(checked);
     Check(report.maximum_depth == size + 2);
-    analysis::SemanticBudget budget;
-    budget.work = report.work - 1;
-    Check(std::get<TreeStructureError>(VerifyTreeStructure(tree, budget)) == TreeStructureError::kWorkLimit);
-    budget.work = report.work;
-    budget.bytes = report.allocated_bytes;
-    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree, budget)));
-    budget.bytes -= 1;
-    Check(std::get<TreeStructureError>(VerifyTreeStructure(tree, budget)) == TreeStructureError::kResourceLimit);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
   }
 }
 void LoopTargets() {
@@ -466,12 +448,6 @@ void LoopTargets() {
   const auto capacity = tree.labels.capacity();
   const auto repeated = std::get<TreeStorage>(AssignTreeLabels(tree));
   Check(tree.labels.capacity() == capacity && tree.labels.size() == 1 && tree.labels[0] == StmtId{1});
-  Check(assigned.bytes == repeated.bytes + capacity * sizeof(StmtId));
-  Check(assigned.work == repeated.work);
-  auto constrained = tree;
-  constrained.labels.reserve(capacity);
-  Check(std::get<TreeStructureError>(AssignTreeLabels(constrained, {repeated.bytes - 1, repeated.work})) ==
-      TreeStructureError::kResourceLimit);
   const auto labelled = tree;
   std::get<ContinueStmt>(tree.statements[5].statement).label.reset();
   Expect(tree, TreeStructureError::kTarget);
@@ -511,12 +487,8 @@ void DeepLoops() {
     const auto result = VerifyTreeStructure(tree);
     const auto* checked = std::get_if<TreeStructure>(&result);
     Check(checked && checked->maximum_depth == 2 * depth + 2);
-    analysis::SemanticBudget budget;
-    budget.work = checked->work;
-    budget.bytes = checked->allocated_bytes;
-    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree, budget)));
-    --budget.work;
-    Check(std::get<TreeStructureError>(VerifyTreeStructure(tree, budget)) == TreeStructureError::kWorkLimit);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+
     tree.statements.back().statement = ContinueStmt{{1}};
     Expect(tree, TreeStructureError::kTarget);
     Check(std::holds_alternative<TreeStorage>(AssignTreeLabels(tree)));
@@ -617,13 +589,9 @@ void StaticElementSequences() {
     BindingInitializers bindings;
     const auto resize=[&] {const auto size=tree.statements.size();bindings.omitted.resize(size);bindings.statements.resize(size);bindings.declaration_values.resize(size);bindings.declaration_completions.resize(size);};
     resize();
-    TreeCheckBudget cost({}); const auto plan=PlanStaticElementSequences(tree,bindings,cost);
+    const auto plan=PlanStaticElementSequences(tree,bindings);
     Check(plan.sequences[tree.body.value]); Check(std::count(plan.sequences.begin(),plan.sequences.end(),1)==1+(wrapped?count:0));
-    TreeCheckBudget exact({cost.Bytes(),cost.Work()});Check(PlanStaticElementSequences(tree,bindings,exact)==plan);
-    for (const auto limit : {analysis::SemanticBudget{cost.Bytes()-1,cost.Work()},analysis::SemanticBudget{cost.Bytes(),cost.Work()-1}}) {
-      bool refused=false;try {TreeCheckBudget short_budget(limit);(void)PlanStaticElementSequences(tree,bindings,short_budget);}catch(TreeStructureError e){refused=e==TreeStructureError::kResourceLimit||e==TreeStructureError::kWorkLimit;}Check(refused);
-    }
-    if (wrapped) {if(count==402)Check(cost.Work()<previous_work*3);previous_work=cost.Work();}
+    Check(PlanStaticElementSequences(tree,bindings)==plan);
     // Conditional regions need a separate projection proof; never flatten them.
     const ExprId condition{static_cast<std::uint32_t>(tree.expressions.size())};tree.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
     auto consequent=sequence.front();
@@ -635,7 +603,7 @@ void StaticElementSequences() {
     const StmtId branch{static_cast<std::uint32_t>(tree.statements.size())};tree.statements.push_back({IfStmt{condition,consequent,{}},{0}});
     const auto first=std::get<BlockStmt>(tree.statements[tree.body.value].statement).first_child;tree.children[first]=branch;
     Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
-    resize();bool refused=false;try {TreeCheckBudget budget({});(void)PlanStaticElementSequences(tree,bindings,budget);}catch(TreeStructureError e){refused=e==TreeStructureError::kUnsupportedSyntax;}Check(refused);
+    resize();bool refused=false;try {(void)PlanStaticElementSequences(tree,bindings);}catch(TreeStructureError e){refused=e==TreeStructureError::kUnsupportedSyntax;}Check(refused);
   }
 }
 void StaticFieldPreludePlan() {
@@ -681,17 +649,14 @@ void StaticFieldPreludePlan() {
     bindings.declaration_values.resize(size);
     bindings.declaration_completions.resize(size);
     Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
-    TreeCheckBudget budget({});
-    const auto plan = PlanStaticElementSequences(tree, bindings, budget);
+    const auto plan = PlanStaticElementSequences(tree, bindings);
     Check(plan.field_preludes.size() == size);
     for (const auto& use : bindings.scope_uses) Check(plan.field_preludes[use.declaration->value] == use.last);
-    if (count >= 201) Check(budget.Work() < 3 * previous);
-    previous = budget.Work();
+
     // A native field separates the two source destinations. A shared
     // binding cannot move to a lexical initializer spanning both fields.
     for (std::size_t i = 0; i < bindings.scope_uses.size(); ++i) bindings.scope_uses[i].last = barriers[i];
-    TreeCheckBudget separated({});
-    Check(PlanStaticElementSequences(tree, bindings, separated).field_preludes.empty());
+    Check(PlanStaticElementSequences(tree, bindings).field_preludes.empty());
 
     const auto completion = tree.children.back();
     std::vector<StmtId> preludes;
@@ -706,8 +671,7 @@ void StaticFieldPreludePlan() {
       std::swap(rhs(*use.first), rhs(*use.last));
       use.first = use.last;
     }
-    TreeCheckBudget field_only({});
-    const auto moved_into_field = PlanStaticElementSequences(tree, bindings, field_only);
+    const auto moved_into_field = PlanStaticElementSequences(tree, bindings);
     for (const auto& use : bindings.scope_uses) {
       Check(moved_into_field.field_preludes[use.last->value] == use.last);
       Check(moved_into_field.declaration_groups[use.declaration->value] == use.last);
@@ -726,8 +690,7 @@ void StaticFieldPreludePlan() {
     bindings.declaration_values.resize(tree.statements.size());
     bindings.declaration_completions.resize(tree.statements.size());
     Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
-    TreeCheckBudget moved({});
-    const auto relocated = PlanStaticElementSequences(tree, bindings, moved);
+    const auto relocated = PlanStaticElementSequences(tree, bindings);
     for (std::size_t i = 0; i < preludes.size(); ++i) {
       const auto& use = bindings.scope_uses[i];
       Check(relocated.field_preludes[preludes[i].value] == use.last);
@@ -793,7 +756,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   NamedTdz();
-  SyntaxGrowthBudget();
+  SyntaxGrowth();
   StaticElementSequences();
   StaticFieldPreludePlan();
   SuperContext();

@@ -29,7 +29,7 @@ struct DefinitionElisions {
 // Dead initializer values retain their lexical completion and required RHS.
 // All value edits use this revision; binding retirement consumes the next.
 [[nodiscard]] std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
-    const RecoveryFlow&,const FlowDemand&,analysis::SemanticBudget = {});
+    const RecoveryFlow&,const FlowDemand&);
 struct BindingElision {
   StmtId statement;
   // Retained RHS GetValue at the original declaration occurrence. Absence
@@ -48,11 +48,11 @@ struct BindingElisions {
 // propagate these dependencies once per edge before removing any declaration.
 // Required RHS evaluation stays. This does not move/share a retained lifetime.
 [[nodiscard]] std::variant<BindingElisions,TreeStructureError> FindUnusedBindings(
-    const RecoveryFlow&,const FlowDemand&,analysis::SemanticBudget = {});
+    const RecoveryFlow&,const FlowDemand&);
 // Retire names using the lexical occurrences that survive this flow's own
 // dead-value proposal. No graph identities or dataflow results escape.
 [[nodiscard]] std::variant<BindingElisions,TreeStructureError> FindUnusedBindings(
-    const RecoveryFlow&,const FlowDemand&,const DefinitionElisions&,analysis::SemanticBudget);
+    const RecoveryFlow&,const FlowDemand&,const DefinitionElisions&);
 struct StorageInitializations {
   std::vector<std::optional<SymbolId>> stores;
   std::vector<std::uint8_t> blocked;
@@ -68,7 +68,6 @@ struct StorageInitializations {
 // With fixed retained roots, removing a mapping leaves every other member's
 // action valid: original liveness and completion proofs are member-local.
 [[nodiscard]] std::variant<StorageInitializations,TreeStructureError> PlanStorageInitializations(
-    const RecoveryFlow&,const FlowLiveness&,const FlowInitializations&,std::span<const std::optional<SymbolId>>,
-    analysis::SemanticBudget = {});
+    const RecoveryFlow&,const FlowLiveness&,const FlowInitializations&,std::span<const std::optional<SymbolId>>);
 }
 #endif

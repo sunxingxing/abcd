@@ -23,7 +23,7 @@ inline void CheckProtocolValues(const source::FunctionTree& tree,const source::O
     order.push_back({i});
     if(const auto* read=std::get_if<SymbolExpr>(&tree.expressions[i].expression))equations[i]=FlowBindingValue{read->symbol};
   }
-  const auto variables=std::get<SourceVariables>(PrepareSourceVariables(tree,{},&original));
+  const auto variables=std::get<SourceVariables>(PrepareSourceVariables(tree,&original));
   const auto& plan=variables.bindings;
   LegacyFlowProjection projection{plan.aliases,plan.literals,plan.replacements,plan.omitted,{},{}};
   projection.loops=&variables.loops;

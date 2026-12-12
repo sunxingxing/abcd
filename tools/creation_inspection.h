@@ -21,13 +21,11 @@ using CreationObstacle =
 struct CreationCounts {
   std::uint64_t method_capture_results = 0;
   std::uint64_t method_capture_failures = 0;
-  std::size_t method_capture_peak_bytes = 0;
   std::map<analysis::MethodCaptureFailure, std::uint64_t> capture_obstacles;
   std::uint64_t capture_summary_methods = 0;
   std::uint64_t capture_summary_failures = 0;
   std::uint64_t capture_unique_slots = 0;
   std::uint64_t capture_access_sites = 0;
-  std::size_t capture_summary_peak_bytes = 0;
   std::uint64_t methods = 0;
   std::uint64_t rejected_methods = 0;
   std::uint64_t sites = 0;

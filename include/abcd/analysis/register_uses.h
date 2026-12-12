@@ -60,13 +60,13 @@ class RegisterUses {
   RegisterUses& operator=(RegisterUses&&) noexcept = default;
   [[nodiscard]] static std::variant<RegisterUses, RegisterUseFailure> Build(
       const abc::MethodBody& body, const NormalFlow& graph,
-      std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget = {},
+      std::uint64_t frame_size,
       std::span<const SemanticInstruction> semantics = {});
   // Graph block instruction ranges index sites, not necessarily ABC instructions.
   // The owner certifies edge/effect semantics; the same bounds checks apply.
   [[nodiscard]] static std::variant<RegisterUses, RegisterUseFailure> BuildSites(
       std::span<const RegisterSite> sites, const NormalFlow& graph,
-      std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget = {});
+      std::uint64_t frame_size);
   [[nodiscard]] std::span<const RegisterBinding> Bindings() const {
     return {bindings_.get(), bindings_ ? count_ : 0};
   }
@@ -82,7 +82,7 @@ class RegisterUses {
   friend class RegisterSsa;
   static std::variant<RegisterUses, RegisterUseFailure> BuildImpl(
       const abc::MethodBody* body, const detail::RegisterFlow& graph,
-      std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget,
+      std::uint64_t frame_size,
       std::span<const SemanticInstruction> semantics,
       std::span<const RegisterSite> sites);
   RegisterUses() = default;

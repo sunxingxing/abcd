@@ -450,14 +450,14 @@ struct ValueProgram {
   // Empty for normal graphs; otherwise one site per block. Phase identity is
   // distinct from instruction/PC identity, especially for Catch definitions.
   std::vector<ValuePhaseSite> phases;
+  std::vector<std::uint32_t> initialized_module_sites;
 };
 enum class ValueGraphError : std::uint8_t {
   kUseLink, kUseOwner, kUseRange, kDefinition, kResourceLimit
 };
 // Structural use-chain verifier only, not dominance/input/effect verification.
-// O(values + uses + ops) time and O(1) scratch. The caller-facing admission
-// remains one byte per use.
+// O(values + uses + ops) time and O(1) scratch.
 [[nodiscard]] std::optional<ValueGraphError> VerifyValueUses(
-    const ValueProgram& program, std::size_t scratch_bytes);
+    const ValueProgram& program);
 }  // namespace abcd::analysis
 #endif

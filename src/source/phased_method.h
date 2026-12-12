@@ -17,8 +17,7 @@ class PhasedMethod {
   PhasedMethod& operator=(PhasedMethod&&) noexcept;
   ~PhasedMethod();
   [[nodiscard]] static std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> Build(
-      const FunctionContext& context, const abc::MethodBody& body,
-      analysis::SemanticBudget budget = {}, const PhasedModuleBinding* modules = nullptr,
+      const FunctionContext& context, const abc::MethodBody& body, const PhasedModuleBinding* modules = nullptr,
       std::span<const analysis::AwaitSite> awaits = {},
       std::span<const abc::CodeOffset> source_pcs = {},
       std::span<const analysis::YieldSite> yields = {},
@@ -27,14 +26,13 @@ class PhasedMethod {
   // Total allowance includes the body's retained storage and recorded work.
   // Missing child ownership still rejects; staged discovery cannot publish.
   [[nodiscard]] static std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> Evaluate(
-      PhasedBody body, analysis::SemanticBudget budget = {});
+      PhasedBody body);
   const analysis::ValueProgram& Graph() const;
   const EvaluationPlan& Evaluation() const;
   const ControlPlan& Control() const;
   const ModuleAliases* Modules() const;
   ExceptionTreeInput TreeInput(const abc::MethodBody& body) const;
   std::size_t AllocatedBytes() const;
-  std::uint64_t Work() const;
  private:
   struct Storage;
   explicit PhasedMethod(std::unique_ptr<const Storage> storage);

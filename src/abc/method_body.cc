@@ -45,20 +45,13 @@ bool DynamicProfile(ProfileId profile) {
 }
 
 template <typename T>
-bool Reserve(std::vector<T>* values, std::size_t required, std::size_t* live,
-             std::size_t limit, std::size_t* peak = nullptr) {
+bool Reserve(std::vector<T>* values, std::size_t required) {
   if (required <= values->capacity()) return true;
   const auto old_capacity = values->capacity();
   if (old_capacity > std::numeric_limits<std::size_t>::max() / 2) return false;
   const auto grown = old_capacity == 0 ? kInitialCapacity : old_capacity * 2;
   const auto requested = std::max(required, grown);
-  // Admission includes the old buffer until reserve completes. Do not reserve
-  // size()+1 repeatedly: that would make many small catch lists quadratic.
-  if (requested > (limit - *live) / sizeof(T)) return false;
   values->reserve(requested);
-  if (values->capacity() > (limit - *live) / sizeof(T)) return false;
-  if (peak) *peak = std::max(*peak, *live + values->capacity() * sizeof(T));
-  *live += (values->capacity() - old_capacity) * sizeof(T);
   return true;
 }
 
@@ -113,8 +106,7 @@ std::optional<BodyFailure> CheckRange(std::uint32_t start, std::uint32_t length,
 
 std::optional<BodyFailure> DecodeExceptions(
     const corpus::AbcFile& file, const CodeInfo& code,
-    std::span<const std::uint64_t> boundaries, MethodBody* body,
-    std::size_t* live, std::size_t limit, std::size_t* peak) {
+    std::span<const std::uint64_t> boundaries, MethodBody* body) {
   // Pinned CodeDataAccessor: try(start,length,count), then
   // catch(type+1,pc,size). Zero type encoding means catch-all. Never reorder
   // these encoded sequences.
@@ -123,7 +115,7 @@ std::optional<BodyFailure> DecodeExceptions(
                         file.Size());
   if (code.try_count > (file.Size() - cursor.Position()) / kCatchPrefixBytes)
     return Failure(BodyError::kMalformedException, code.instruction_bytes);
-  if (body && !Reserve(&body->tries, code.try_count, live, limit, peak))
+  if (body && !Reserve(&body->tries, code.try_count))
     return Failure(BodyError::kResourceLimit);
   std::uint32_t handler_count = 0;
   for (std::uint32_t i = 0; i < code.try_count; ++i) {
@@ -144,7 +136,7 @@ std::optional<BodyFailure> DecodeExceptions(
       return Failure(BodyError::kResourceLimit);
     region.first_handler = handler_count;
     handler_count += region.handler_count;
-    if (body && !Reserve(&body->handlers, handler_count, live, limit, peak))
+    if (body && !Reserve(&body->handlers, handler_count))
       return Failure(BodyError::kResourceLimit);
     for (std::uint32_t j = 0; j < region.handler_count; ++j) {
       CatchHandler handler;
@@ -166,35 +158,33 @@ std::optional<BodyFailure> DecodeExceptions(
 }
 
 BodyResult DecodeBody(const corpus::AbcFile& file, ProfileId profile,
-                      const CodeInfo& code, BodyBudget budget,
+                      const CodeInfo& code, std::uint32_t instruction_count_hint,
                       void* context = nullptr,
-                      bool (*visit)(void*, const BodyInstruction&, std::size_t,
-                                    std::size_t&) = nullptr,
-                      std::size_t* peak = nullptr) {
+                      bool (*visit)(void*, const BodyInstruction&) = nullptr) {
   if (!DynamicProfile(profile)) return Failure(BodyError::kUnsupportedProfile);
   if (const auto error = file.CheckReadConsistency()) return FileFailure(*error);
   if (const auto error = CheckPrefix(file, code)) return *error;
   if (code.instruction_bytes == 0) return Failure(BodyError::kEmptyBody);
-  std::size_t live = 0;
-  std::vector<std::uint8_t> bytes;
-  if (!Reserve(&bytes, code.instruction_bytes, &live, budget.bytes, peak))
-    return Failure(BodyError::kResourceLimit);
-  bytes.resize(code.instruction_bytes);
-  if (const auto error = file.ReadAt(code.instruction_offset.value, bytes))
-    return FileFailure(*error);
+  std::vector<std::uint8_t> buffer;
+  std::span<const std::uint8_t> bytes;
+  if (const auto snapshot = file.Snapshot(); !snapshot.empty()) {
+    bytes = snapshot.subspan(code.instruction_offset.value, code.instruction_bytes);
+  } else {
+    if (!Reserve(&buffer, code.instruction_bytes))
+      return Failure(BodyError::kResourceLimit);
+    buffer.resize(code.instruction_bytes);
+    if (const auto error = file.ReadAt(code.instruction_offset.value, buffer))
+      return FileFailure(*error);
+    bytes = buffer;
+  }
   std::vector<std::uint64_t> boundaries;
   const auto word_count = code.instruction_bytes / kBoundaryBits + 1;
-  if (!Reserve(&boundaries, word_count, &live, budget.bytes, peak))
+  if (!Reserve(&boundaries, word_count))
     return Failure(BodyError::kResourceLimit);
   boundaries.resize(word_count);
   MethodBody body;
-  if (!visit && budget.instruction_count_hint && budget.instruction_count_hint <= code.instruction_bytes &&
-      budget.instruction_count_hint <= (budget.bytes - live) / sizeof(BodyInstruction)) {
-    body.instructions.reserve(budget.instruction_count_hint);
-    if (body.instructions.capacity() > (budget.bytes - live) / sizeof(BodyInstruction))
-      return Failure(BodyError::kResourceLimit);
-    live += body.instructions.capacity() * sizeof(BodyInstruction);
-    if (peak) *peak = std::max(*peak, live);
+  if (!visit && instruction_count_hint <= code.instruction_bytes) {
+    body.instructions.reserve(instruction_count_hint);
   }
   // Census validates branch destinations without retaining decoded operands.
   struct Branch {
@@ -206,7 +196,7 @@ BodyResult DecodeBody(const corpus::AbcFile& file, ProfileId profile,
       static_cast<std::uint64_t>(code.registers) + code.arguments;
   std::uint32_t pc = 0;
   while (pc < code.instruction_bytes) {
-    auto decoded = DecodeInstruction(std::span(bytes).subspan(pc), profile);
+    auto decoded = DecodeInstruction(bytes.subspan(pc), profile);
     if (const auto* error = std::get_if<InstructionError>(&decoded))
       return BodyFailure{BodyError::kInstruction, CodeOffset{pc}, *error, {}};
     const auto& instruction = std::get<DecodedInstruction>(decoded);
@@ -226,15 +216,14 @@ BodyResult DecodeBody(const corpus::AbcFile& file, ProfileId profile,
     }
     if (visit) {
       if (located.branch_target) {
-        if (!Reserve(&branches, branches.size() + 1, &live, budget.bytes))
+        if (!Reserve(&branches, branches.size() + 1))
           return Failure(BodyError::kResourceLimit, pc);
         branches.push_back({located.offset, *located.branch_target});
       }
-      if (!visit(context, located, live, budget.bytes) || live > budget.bytes)
+      if (!visit(context, located))
         return Failure(BodyError::kResourceLimit, pc);
     } else {
-      if (!Reserve(&body.instructions, body.instructions.size() + 1, &live,
-                   budget.bytes, peak))
+      if (!Reserve(&body.instructions, body.instructions.size() + 1))
         return Failure(BodyError::kResourceLimit, pc);
       body.instructions.push_back(std::move(located));
     }
@@ -242,17 +231,19 @@ BodyResult DecodeBody(const corpus::AbcFile& file, ProfileId profile,
     pc += instruction.size;
   }
   MarkBoundary(boundaries, code.instruction_bytes);
+  bytes = {};
+  std::vector<std::uint8_t>().swap(buffer);
   for (const auto& branch : branches)
     if (!IsBoundary(boundaries, branch.target.value))
       return Failure(BodyError::kBranchBoundary, branch.source.value);
+  std::vector<Branch>().swap(branches);
   for (const auto& instruction : body.instructions) {
     if (instruction.branch_target &&
         !IsBoundary(boundaries, instruction.branch_target->value))
       return Failure(BodyError::kBranchBoundary, instruction.offset.value);
   }
   if (const auto error =
-          DecodeExceptions(file, code, boundaries, visit ? nullptr : &body,
-                           &live, budget.bytes, peak))
+          DecodeExceptions(file, code, boundaries, visit ? nullptr : &body))
     return *error;
   if (const auto error = file.CheckReadConsistency()) return FileFailure(*error);
   return body;
@@ -260,25 +251,25 @@ BodyResult DecodeBody(const corpus::AbcFile& file, ProfileId profile,
 }  // namespace
 
 BodyResult DecodeMethodBody(const corpus::AbcFile& file, ProfileId profile,
-                            const CodeInfo& code, BodyBudget budget) {
+                            const CodeInfo& code, std::uint32_t instruction_count_hint) {
   try {
-    if (auto cached = file.Bodies().Find(profile, code, budget.bytes)) {
+    if (auto cached = file.Bodies().Find(profile, code)) {
       if (const auto error = file.CheckReadConsistency()) return FileFailure(*error);
       MethodBody copy = *cached;
       if (const auto error = file.CheckReadConsistency()) return FileFailure(*error);
       return copy;
     }
-    return DecodeBody(file, profile, code, budget);
+    return DecodeBody(file, profile, code, instruction_count_hint);
   } catch (const std::bad_alloc&) {
     return Failure(BodyError::kResourceLimit);
   }
 }
 
 BorrowedBodyResult BorrowMethodBody(const corpus::AbcFile& file, ProfileId profile,
-                                    const CodeInfo& code, BodyBudget budget) {
+                                    const CodeInfo& code, std::uint32_t instruction_count_hint) {
   try {
-    auto result = file.Bodies().Borrow(profile, code, budget.bytes, [&](std::size_t& peak) -> BorrowedBodyResult {
-      auto decoded = DecodeBody(file, profile, code, budget, nullptr, nullptr, &peak);
+    auto result = file.Bodies().Borrow(profile, code, [&]() -> BorrowedBodyResult {
+      auto decoded = DecodeBody(file, profile, code, instruction_count_hint);
       if (const auto* error = std::get_if<BodyFailure>(&decoded)) return *error;
       return std::make_shared<const MethodBody>(std::get<MethodBody>(std::move(decoded)));
     });
@@ -293,10 +284,10 @@ BorrowedBodyResult BorrowMethodBody(const corpus::AbcFile& file, ProfileId profi
 
 std::optional<BodyFailure> detail::VisitMethodInstructions(
     const corpus::AbcFile& file, ProfileId profile, const CodeInfo& code,
-    BodyBudget budget, void* context,
-    bool (*visit)(void*, const BodyInstruction&, std::size_t, std::size_t&)) {
+    void* context,
+    bool (*visit)(void*, const BodyInstruction&)) {
   try {
-    const auto result = DecodeBody(file, profile, code, budget, context, visit);
+    const auto result = DecodeBody(file, profile, code, 0, context, visit);
     if (const auto* error = std::get_if<BodyFailure>(&result)) return *error;
     return {};
   } catch (const std::bad_alloc&) {

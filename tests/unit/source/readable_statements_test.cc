@@ -28,7 +28,7 @@ struct Inputs {
  BindingInitializers b;NullishSyntax n;LoopSyntax l;
  explicit Inputs(const FunctionTree&t){const auto count=t.statements.size();b.statements.resize(count);b.omitted.resize(count);b.statement_values.resize(count);b.declaration_completions.resize(count);b.declaration_values.resize(count);b.replacements.resize(t.expressions.size());b.evaluations.resize(t.expressions.size(),ExpressionEvaluation::kInert);l.tail_starts.resize(count);l.initializer_owners.resize(count);}
 };
-ReadableStatements Plan(const FunctionTree&t,const OriginalFlow* original=nullptr){Inputs in(t);TreeCheckBudget b({});return BuildReadableStatements(t,in.b,in.n,in.l,original,b);}
+ReadableStatements Plan(const FunctionTree&t,const OriginalFlow* original=nullptr){Inputs in(t);return BuildReadableStatements(t,in.b,in.n,in.l,original);}
 std::string Print(const FunctionTree&t){std::ostringstream out;auto p=PrintFunctionTree(t,out);if(const auto* e=std::get_if<TreePrintFailure>(&p))std::cerr<<"print "<<unsigned(e->kind)<<" cause "<<e->cause.index()<<" statements "<<t.statements.size()<<"\n";Check(std::holds_alternative<PrintedFunction>(p));CountingSink sink;std::ostream count(&sink);Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(t,count)));Check(sink.Bytes()==out.str().size());for(const auto&span:std::get<PrintedFunction>(p).statements)Check(span.begin<=span.end&&span.end<=out.str().size());return out.str();}
 FunctionTree Guard(){auto t=Branch();t.children={{1},{2}};t.scopes.resize(2);t.names={u"x"};t.symbols={{{1},{0},BindingKind::kLocal,DeclarationKind::kLet,NameEvidence::kSynthesized,{}}};t.expressions={{SymbolExpr{{0}},{0}},{TreeLiteral{IntegerLiteral{4}},{0}},{AssignmentExpr{SymbolTarget{{0}},{1}},{0}}};t.statements={{BlockStmt{{1},0,2},{0}},{ExpressionStmt{{0}},{0}},{ExpressionStmt{{2}},{0}}};return t;}
 OriginalFlow Certificate(){OriginalFlow o;o.operations.resize(2);for(auto& x:o.operations)x.life=analysis::ValueLife::kLive;o.action_region_members={OriginalActionRegionId{0},OriginalActionRegionId{0}};o.action_regions.push_back({{0},{0},{1},{0},SymbolId{0},{},OriginalReadKind::kCapture});return o;}
@@ -56,8 +56,7 @@ FunctionTree NativeLoopTail() {
 }
 void CheckNativeLoopTail() {
   OriginalFlow original;
-  TreeCheckBudget budget({});
-  original.iterations.Emplace(budget);
+  original.iterations.Emplace();
   const auto tail = NativeLoopTail();
   Check(!Plan(tail, &original).plain_breaks[5]);
   original.iterations->retained_returns.push_back({});
@@ -126,14 +125,12 @@ int main(int argc,char**){
  {auto wrong=o;wrong.action_regions[0].reference={9};Check(Plan(t,&wrong).guards[1]==ReadableGuard::kNoCertificate);}
  {auto wrong=o;wrong.action_region_members[1].reset();Check(Plan(t,&wrong).guards[1]==ReadableGuard::kNoCertificate);}
  {auto x=t;std::get<SymbolTarget>(std::get<AssignmentExpr>(x.expressions[2].expression).target).symbol={1};x.symbols.push_back(x.symbols[0]);Check(Plan(x,&o).guards[1]==ReadableGuard::kBinding);}
- {Inputs in(t);in.b.evaluations[1]=ExpressionEvaluation::kRequired;TreeCheckBudget b({});Check(BuildReadableStatements(t,in.b,in.n,in.l,&o,b).guards[1]==ReadableGuard::kRhsEffect);}
- {Inputs in(t);in.b.literals.resize(1);in.b.literals[0]=PrimitiveId{0};TreeCheckBudget b({});Check(BuildReadableStatements(t,in.b,in.n,in.l,&o,b).guards[1]==ReadableGuard::kProjection);}
- {Inputs in(t);in.b.statements[2]=BindingInitializer{{0},{2},DeclarationKind::kLet};TreeCheckBudget b({});Check(BuildReadableStatements(t,in.b,in.n,in.l,&o,b).guards[1]==ReadableGuard::kProjection);}
+ {Inputs in(t);in.b.evaluations[1]=ExpressionEvaluation::kRequired;Check(BuildReadableStatements(t,in.b,in.n,in.l,&o).guards[1]==ReadableGuard::kRhsEffect);}
+ {Inputs in(t);in.b.literals.resize(1);in.b.literals[0]=PrimitiveId{0};Check(BuildReadableStatements(t,in.b,in.n,in.l,&o).guards[1]==ReadableGuard::kProjection);}
+ {Inputs in(t);in.b.statements[2]=BindingInitializer{{0},{2},DeclarationKind::kLet};Check(BuildReadableStatements(t,in.b,in.n,in.l,&o).guards[1]==ReadableGuard::kProjection);}
  for(unsigned n:{200U,201U,400U,800U}){
-  auto tree=Branch(n);Inputs in(tree);TreeCheckBudget budget({});auto p=BuildReadableStatements(tree,in.b,in.n,in.l,nullptr,budget);
-  TreeCheckBudget exact({budget.Bytes(),budget.Work()});Check(BuildReadableStatements(tree,in.b,in.n,in.l,nullptr,exact)==p);
-  for(bool bytes:{false,true}){bool failed=false;try{TreeCheckBudget small({budget.Bytes()-(bytes?1:0),budget.Work()-(bytes?0:1)});(void)BuildReadableStatements(tree,in.b,in.n,in.l,nullptr,small);}catch(TreeStructureError){failed=true;}Check(failed);}
-  TreeCheckBudget verify({});Check(VerifyReadableStatements(tree,in.b,in.n,in.l,nullptr,p,verify));p.branches[1]=ReadableBranch::kKeep;TreeCheckBudget bad({});Check(!VerifyReadableStatements(tree,in.b,in.n,in.l,nullptr,p,bad));
-  std::cout<<n<<" bytes="<<budget.Bytes()<<" work="<<budget.Work()<<'\n';
+  auto tree=Branch(n);Inputs in(tree);auto p=BuildReadableStatements(tree,in.b,in.n,in.l,nullptr);
+  Check(BuildReadableStatements(tree,in.b,in.n,in.l,nullptr)==p);
+  Check(VerifyReadableStatements(tree,in.b,in.n,in.l,nullptr,p));p.branches[1]=ReadableBranch::kKeep;Check(!VerifyReadableStatements(tree,in.b,in.n,in.l,nullptr,p));
  }
 }

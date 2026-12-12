@@ -59,10 +59,8 @@ enum class ExceptionInputDomain : std::uint8_t { kLanguage, kHoleTransport };
 VerifyExceptionInputs(const ExceptionFlow& flow, const ExceptionSsa& ssa,
                       const EnvironmentFlow& environments,
                       const ExceptionValueFlow& values,
-                      std::uint64_t work = kDefaultSemanticWork,
                       const ArgumentFrameFact* arguments = nullptr,
                       ExceptionInputDomain domain = ExceptionInputDomain::kLanguage,
-                      std::span<const LanguageLoadFact> initialized_modules = {},
-                      std::size_t bytes = SemanticBudget{}.bytes);
+                      std::span<const LanguageLoadFact> initialized_modules = {});
 }  // namespace abcd::analysis
 #endif

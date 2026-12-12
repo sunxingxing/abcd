@@ -15,14 +15,14 @@ struct ModuleUnitCost {std::uint64_t work;std::size_t bytes;};
 inline ModuleUnitCost CheckModuleWrites(const source::FunctionTree& tree,const source::OriginalFlow& original,
     std::span<const analysis::OpId> stores,source::SymbolId from,source::SymbolId to) {
   using namespace source;using namespace analysis;
-  TreeCheckBudget census_budget({});const auto cells=AnalyzeSourceCells(tree,census_budget);
+  const auto cells=AnalyzeSourceCells(tree);
   ModuleUnitCheck(cells.ModuleUnit(from)&&cells.ModuleUnit(to)&&!cells.SameModuleUnit(from,to));
   // Independent census test: two local aliases can denote one enclosing unit.
   // This is only an identity query, not a claim that a mutated tree retains its
   // old raw proof or is an admissible recovery edit.
   auto renamed=tree;
   for(auto& alias:renamed.modules)if(alias.symbol==to)alias.target=*cells.ModuleUnit(from);
-  const auto shared=AnalyzeSourceCells(renamed,census_budget);
+  const auto shared=AnalyzeSourceCells(renamed);
   ModuleUnitCheck(shared.SameModuleUnit(from,to));
   std::vector<std::optional<SymbolId>> aliases(tree.symbols.size());
   std::vector<std::optional<PrimitiveId>> literals(tree.symbols.size());
@@ -59,12 +59,10 @@ inline ModuleUnitCost CheckModuleWrites(const source::FunctionTree& tree,const s
   aliases[from.value]=to;
   auto candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection));check_absent(candidate);
   aliases[from.value].reset();
-  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{},std::move(candidate)));
+  candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));
   for(const auto store:stores)ModuleUnitCheck(candidate.original_actions[store.value].has_value());
-  ModuleUnitCheck(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection,{current.allocated_bytes,current.work})));
-  ModuleUnitCheck(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{current.allocated_bytes-1,current.work}))==TreeStructureError::kResourceLimit);
-  ModuleUnitCheck(std::get<TreeStructureError>(BuildRecoveryFlow(tree,projection,{current.allocated_bytes,current.work-1}))==TreeStructureError::kWorkLimit);
-  return {current.work,current.allocated_bytes};
+  ModuleUnitCheck(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,projection)));
+  return {(current.events.size() + current.edges.size()),(current.events.capacity() * sizeof(current.events[0]) + current.edges.capacity() * sizeof(current.edges[0]))};
 }
 }
 #endif

@@ -62,9 +62,9 @@ constexpr std::array kBinary{
   abc::Opcode::kSTRICTEQ_IMM8_V8};
 std::uint64_t Phased(const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, unsigned count, bool print) {
-  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, &frame));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
     const auto& value = ssa.Values()[i];
@@ -74,7 +74,7 @@ std::uint64_t Phased(const abc::MethodBody& body, const abc::FrameLayout& frame,
       entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
   }
   const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, work, {}, PendingExceptionValues::kLanguage));
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values));
   const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
@@ -101,7 +101,7 @@ std::uint64_t Phased(const abc::MethodBody& body, const abc::FrameLayout& frame,
   test::Check(std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(graph, context, evaluation, tree, resolved)));
   std::ostringstream output; test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
   if (print) std::cout << output.str();
-  return evaluation.work;
+  return evaluation.operations.size();
 }
 std::uint64_t Run(abc::Opcode binary, abc::ProfileId profile, unsigned count, bool print = false, OperandInput operands = OperandInput::kPositive, bool phased = false, bool square = false) {
   const bool negative = operands == OperandInput::kNegative;
@@ -241,7 +241,7 @@ std::uint64_t Run(abc::Opcode binary, abc::ProfileId profile, unsigned count, bo
   test::Check(std::holds_alternative<InstructionSources>(BuildInstructionSources(input, graph, tree)));
   std::ostringstream output; test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
   if (print) std::cout << output.str();
-  return evaluation.work;
+  return evaluation.operations.size();
 }
 }
 int main(int argc, char** argv) {

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/source/class_key_operands.h"
 #include "../../../src/source/phase_evaluation.h"
 #include "../../../src/source/class_key_operands.h"
 #include "analysis/ssa_fixture.h"
@@ -87,9 +88,7 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
       plan.exceptions->staging.push_back(CatchSlotId{0});
     }
   }
-  TreeCheckBudget key_budget({});
-  const ClassKeyOperands class_keys(graph, plan, key_budget);
-  const auto built=BuildPhaseExpressions(graph,plan,{},class_keys);
+  const auto built=BuildPhaseExpressions(graph, plan, ClassKeyOperands(graph, plan));
   test::Check(std::holds_alternative<PhaseEvaluationCost>(built));
   const bool inline_read = boundary == Boundary::kShared || boundary == Boundary::kAfterEffect ||
       boundary == Boundary::kAwaitMultiple || boundary == Boundary::kPhiInput || staged;
@@ -102,7 +101,7 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
   const auto expected = phi ? EvaluationKind::kPhiInput :
       inline_suspension ? EvaluationKind::kInline : EvaluationKind::kRoot;
   test::Check(plan.operations[suspension.value].kind == expected);
-  test::Check(std::holds_alternative<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, plan, {})));
+  test::Check(std::holds_alternative<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, plan)));
   const auto after_use = graph.ops[after.value].first_use;
   if (inline_suspension) {
     test::Check(plan.operations[suspension.value].consumer == after_use);
@@ -111,27 +110,27 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
       auto local_staging = plan;
       local_staging.exception_stage_domain = ExceptionStageDomain::kOriginal;
       test::Check(std::holds_alternative<EvaluationFailure>(
-          VerifyPhaseExpressions(graph, local_staging, {})));
+          VerifyPhaseExpressions(graph, local_staging)));
     }
     if (yield) {
       auto explicit_cleanup = graph;
       auto& origin = std::get<ValueYield>(explicit_cleanup.ops[suspension.value].operation).origin;
       origin.return_route.emplace();
       test::Check(std::holds_alternative<EvaluationFailure>(
-          VerifyPhaseExpressions(explicit_cleanup, plan, {})));
+          VerifyPhaseExpressions(explicit_cleanup, plan)));
     }
   } else {
     auto moved = plan;
     moved.operations[suspension.value] = {EvaluationKind::kInline, after_use, {}};
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, moved, {})));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, moved)));
   }
   // A fabricated fusion across an intervening effect, handler change or extra
   // observation must fail the independent interval/identity/catch equations.
   if(!inline_read) {
     auto altered=plan;altered.operations[read.value]={EvaluationKind::kInline,graph.ops[suspension.value].first_use,{}};
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph,altered,{})));
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph,altered)));
   }
-  return std::get<PhaseEvaluationCost>(built).work;
+  return plan.operations.size();
 }
 }
 int main() {

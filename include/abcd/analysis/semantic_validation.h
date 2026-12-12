@@ -231,7 +231,6 @@ using SemanticProofResult = std::variant<SemanticProof,
 [[nodiscard]] SemanticProofResult VerifySemanticSource(
     const abc::MethodBody& body, const SemanticMethod& method,
     std::uint64_t frame_size, std::uint32_t first_abi_register,
-    SemanticBudget budget = {},
     CapturedValues captures = CapturedValues::kReject,
     std::span<const LanguageLoadFact> initialized_modules = {},
     ClosureWrites closure_writes = ClosureWrites::kUnknown,

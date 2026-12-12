@@ -54,7 +54,7 @@ struct ValueOperandCorrespondenceFailure {
 // source or arrival fails closed.
 [[nodiscard]] std::variant<std::uint64_t, ValueOperandCorrespondenceFailure>
 VerifyValueOperandCorrespondence(const ValueOperandLayout& original, const ValueOperandLayout& lowered,
-    std::span<const ValueOperandPair>, std::span<const ValueSourcePair>, SemanticBudget = {},
+    std::span<const ValueOperandPair>, std::span<const ValueSourcePair>,
     std::span<const ValueJoinPair> = {});
 
 // Consume an already paired route. Compare all operand roles at executed
@@ -67,7 +67,7 @@ VerifyValueOperandCorrespondence(const ValueOperandLayout& original, const Value
 // the route proof.
 [[nodiscard]] std::variant<std::uint64_t, ValueOperandCorrespondenceFailure>
 VerifyFrameRouteOperands(const ValueOperandLayout& original, const ValueOperandLayout& lowered,
-    std::span<const EnvironmentFrameRouteAnchor>, std::span<const ValueSourcePair>, SemanticBudget = {},
+    std::span<const EnvironmentFrameRouteAnchor>, std::span<const ValueSourcePair>,
     std::span<const ValueJoinPair> = {});
 
 }  // namespace abcd::analysis

@@ -27,15 +27,6 @@ constexpr ModuleOwnerId kOwner{7};
 constexpr NameId kFirstName{1};
 constexpr unsigned kByteBits = 8;
 struct Access { ModuleSpace space; std::uint8_t slot; std::uint16_t guard; };
-bool WorkLimit(const ModuleAliasFailure& failure) {
-  if (const auto* error = std::get_if<ModuleAliasError>(&failure.cause)) return *error == ModuleAliasError::kWorkLimit;
-  if (const auto* error = std::get_if<ModuleGuardError>(&failure.cause)) return *error == ModuleGuardError::kWorkLimit;
-  if (const auto* read = std::get_if<ModuleReadFailure>(&failure.cause)) {
-    const auto* error = std::get_if<ModuleReadError>(&read->reason);
-    return error && *error == ModuleReadError::kWorkLimit;
-  }
-  return false;
-}
 
 class Fixture {
  public:
@@ -122,9 +113,9 @@ Function Make(const Fixture& fixture, std::span<const Access> accesses,
   auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
   return {std::move(input), std::move(values)};
 }
-auto Bind(const Fixture& fixture, const Function& function, SemanticBudget budget = {}, NameId name = kFirstName) {
+auto Bind(const Fixture& fixture, const Function& function, NameId name = kFirstName) {
   return BindModuleAliases(*fixture.file, fixture.header, fixture.index, function.input,
-      function.values, *fixture.context, kOwner, name, budget);
+      function.values, *fixture.context, kOwner, name);
 }
 void Run(const Fixture& fixture, std::uint32_t count, bool local) {
   const Access access{local ? ModuleSpace::kLocal : ModuleSpace::kExternal, 0,
@@ -145,7 +136,7 @@ void Run(const Fixture& fixture, std::uint32_t count, bool local) {
   // Real metadata + original pair proofs feed the SAME evaluation/AST route;
   // no manually supplied ModuleEvaluation or ModuleSyntax rows in this slice.
   const auto& graph = function.values.graph;
-  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, bound.evaluations));
+  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject, {}, bound.evaluations));
   const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
   FunctionSyntax syntax{};
   syntax.identity = function.input.Identity(); syntax.method = kMethod; syntax.owner = {1};
@@ -177,12 +168,6 @@ void Run(const Fixture& fixture, std::uint32_t count, bool local) {
     auto changed_plan = evaluation; ++changed_plan.modules[0].target.owner.value;
     test::Check(std::get<ModuleAliasTreeError>(VerifyModuleAliasTree(bound, changed_plan, tree)) == ModuleAliasTreeError::kTarget);
   }
-  SemanticBudget budget; budget.work = bound.work;
-  test::Check(std::holds_alternative<ModuleAliases>(Bind(fixture, function, budget)));
-  --budget.work;
-  test::Check(WorkLimit(std::get<ModuleAliasFailure>(Bind(fixture, function, budget))));
-  budget = {}; budget.bytes = 0;
-  test::Check(std::holds_alternative<ModuleAliasFailure>(Bind(fixture, function, budget)));
   ++function.values.record.value;
   test::Check(std::get<ModuleAliasError>(std::get<ModuleAliasFailure>(Bind(fixture, function)).cause) == ModuleAliasError::kIdentity);
 }
@@ -198,13 +183,12 @@ void Phased(const Fixture& fixture, std::uint32_t count, bool local, bool bad_na
   body.tries.push_back(region); body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 0, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, fixture.header.profile, frame.registers));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   const auto modules = std::get<ExceptionModules>(ProveExceptionModules(flow, ssa));
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {},
-      value_work, {}, PendingExceptionValues::kLanguage, modules.loads));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, PendingExceptionValues::kLanguage, modules.loads));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput phases{flow, ssa, env, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(phases));
@@ -224,7 +208,7 @@ void Phased(const Fixture& fixture, std::uint32_t count, bool local, bool bad_na
   test::Check(aliases.evaluations.size() == count && aliases.aliases.size() == 1);
   test::Check(aliases.names.front() == (local ? fixture.anonymous ? u"defaultValue0" : u"localValue" : u"first"));
   const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(
-      graph, {}, IncomingCells::kReject, {}, aliases.evaluations));
+      graph, IncomingCells::kReject, {}, aliases.evaluations));
   const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, phases));
   const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, phases, regions));
   FunctionSyntax syntax{};
@@ -237,15 +221,12 @@ void Phased(const Fixture& fixture, std::uint32_t count, bool local, bool bad_na
   const auto draft = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(
       graph, {body, phases, regions, control}, evaluation, syntax, {constants, syntax.names.size()}));
   test::Check(std::holds_alternative<std::uint64_t>(VerifyModuleAliasTree(aliases, evaluation, draft.tree)));
-  const auto bind = [&](const PhasedModuleInput& candidate, SemanticBudget budget) {
+  const auto bind = [&](const PhasedModuleInput& candidate) {
     return BindPhasedModuleAliases(*fixture.file, fixture.header, fixture.index, candidate,
-        *fixture.context, kOwner, kFirstName, budget);
+        *fixture.context, kOwner, kFirstName);
   };
-  test::Check(std::holds_alternative<ModuleAliases>(bind(input, {SemanticBudget{}.bytes, aliases.work})));
-  test::Check(WorkLimit(std::get<ModuleAliasFailure>(bind(input, {SemanticBudget{}.bytes, aliases.work - 1}))));
-  test::Check(std::holds_alternative<ModuleAliasFailure>(bind(input, {0})));
   auto wrong = input; ++wrong.record.value;
-  test::Check(std::get<ModuleAliasError>(std::get<ModuleAliasFailure>(bind(wrong, {})).cause) == ModuleAliasError::kIdentity);
+  test::Check(std::get<ModuleAliasError>(std::get<ModuleAliasFailure>(bind(wrong)).cause) == ModuleAliasError::kIdentity);
 }
 }  // namespace
 int main() {
@@ -272,8 +253,6 @@ int main() {
   const auto wrong = Make(fixture, bad_name);
   const auto failed = std::get<ModuleAliasFailure>(Bind(fixture, wrong));
   test::Check(std::get<ModuleAliasError>(failed.cause) == ModuleAliasError::kGuardName && failed.pc == abc::CodeOffset{2});
-  test::Check(std::get<ModuleAliasError>(std::get<ModuleAliasFailure>(Bind(fixture, sibling, {},
-      {std::numeric_limits<std::uint32_t>::max()})).cause) == ModuleAliasError::kResourceLimit);
   auto changed = Make(fixture, accesses);
   ++changed.values.modules.revision.value;
   test::Check(std::get<ModuleGuardError>(std::get<ModuleAliasFailure>(Bind(fixture, changed)).cause) == ModuleGuardError::kRevision);

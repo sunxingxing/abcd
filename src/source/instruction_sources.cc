@@ -13,7 +13,6 @@ using Error = InstructionSourceError;
 void Require(bool ok, Error error) { if (!ok) throw error; }
 class SourceIndex {
  public:
-  explicit SourceIndex(analysis::SemanticBudget budget) : initial_(budget), left_(budget) {}
   InstructionSources Build(const RouteInputIdentity& identity, abc::EntityOffset method,
       std::span<const analysis::SemanticInstruction> instructions, const analysis::ValueProgram& graph,
       const FunctionTree& tree,
@@ -25,7 +24,7 @@ class SourceIndex {
     if (cleanup) {
       Require(!before.empty() && cleanup->Original().instructions.size() == instructions.size(), Error::kIdentity);
       for (std::size_t i = 0; i < instructions.size(); ++i) {
-        Step(); Require(cleanup->Original().instructions[i].offset == instructions[i].pc, Error::kOrigin);
+        Require(cleanup->Original().instructions[i].offset == instructions[i].pc, Error::kOrigin);
         const auto kind = cleanup->Kind({static_cast<std::uint32_t>(i)});
         if (!kind) continue;
         Require(!before[i], Error::kPlacement);
@@ -41,12 +40,11 @@ class SourceIndex {
     }
     InstructionSources result;
     result.input_sites = instructions.size();
-    Array(result.occurrences, graph.ops.size());
+    result.occurrences.resize(graph.ops.size());
     std::vector<std::uint8_t> seen, origins;
     std::vector<std::optional<InstructionTarget>> targets;
-    Array(seen, instructions.size()); Array(origins, graph.origins.size()); Array(targets, graph.ops.size());
+    seen.resize(instructions.size()); origins.resize(graph.origins.size()); targets.resize(graph.ops.size());
     for (const auto& placement : tree.operations) {
-      Step();
       Require(placement.operation.value < graph.ops.size(), Error::kPlacement);
       Require(graph.ops[placement.operation.value].life == analysis::ValueLife::kLive, Error::kPlacement);
       std::visit([&](auto node) {
@@ -55,7 +53,6 @@ class SourceIndex {
       }, placement.node);
     }
     for (const auto& placement : tree.signature) {
-      Step();
       Require(placement.operation.value < graph.ops.size(), Error::kPlacement);
       const auto& op = graph.ops[placement.operation.value];
       Require(op.life == analysis::ValueLife::kRemoved && placement.origin.value == op.origin.value, Error::kPlacement);
@@ -63,7 +60,7 @@ class SourceIndex {
       Set(targets[placement.operation.value], placement.parameter);
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      Step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       Require(op.origin.value < graph.origins.size() && !origins[op.origin.value], Error::kOrigin);
       origins[op.origin.value] = 1;
       const auto& origin = graph.origins[op.origin.value];
@@ -100,9 +97,7 @@ class SourceIndex {
       }
       result.occurrences[i] = {origin.site, {op.origin.value}, *target};
     }
-    for (const auto present : seen) { Step(); Require(present != 0, Error::kCoverage); }
-    result.allocated_bytes = initial_.bytes - left_.bytes;
-    result.work = initial_.work - left_.work;
+    for (const auto present : seen) { Require(present != 0, Error::kCoverage); }
     return result;
   }
  private:
@@ -119,20 +114,12 @@ class SourceIndex {
   static void Check(ParameterId node, const FunctionTree& tree) {
     Require(node.value < tree.parameters.size() && tree.parameters[node.value].initializer, Error::kPlacement);
   }
-  void Step(std::uint64_t count = 1) { Require(count <= left_.work, Error::kWorkLimit); left_.work -= count; }
-  template<class T> void Array(std::vector<T>& values, std::size_t count) {
-    Require(count <= left_.bytes / sizeof(T), Error::kResourceLimit);
-    left_.bytes -= count * sizeof(T); Step(count); values.resize(count);
-    const auto extra = values.capacity() - count;
-    Require(extra <= left_.bytes / sizeof(T), Error::kResourceLimit); left_.bytes -= extra * sizeof(T);
-  }
-  analysis::SemanticBudget initial_, left_;
 };
 }  // namespace
 std::variant<InstructionSources, InstructionSourceError> BuildInstructionSources(
     const FunctionInput& input, const analysis::ValueProgram& graph,
-    const FunctionTree& tree, analysis::SemanticBudget budget, const CleanupBody* cleanup) {
-  try { return SourceIndex(budget).Build(input.Identity(), input.Method(), input.Input().instructions, graph, tree,
+    const FunctionTree& tree, const CleanupBody* cleanup) {
+  try { return SourceIndex{}.Build(input.Identity(), input.Method(), input.Input().instructions, graph, tree,
         input.Proof().environments.before, cleanup);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -140,10 +127,10 @@ std::variant<InstructionSources, InstructionSourceError> BuildInstructionSources
 }
 std::variant<InstructionSources, InstructionSourceError> BuildInstructionSources(
     const PhasedBody& input, const abc::MethodBody& body,
-    const FunctionTree& tree, analysis::SemanticBudget budget) {
+    const FunctionTree& tree) {
   try {
     Require(tree.signature.empty(), Error::kPlacement);
-    return SourceIndex(budget).Build(input.Identity(), input.Target(),
+    return SourceIndex{}.Build(input.Identity(), input.Target(),
         input.TreeInput(body).input.flow.instructions, input.Graph(), tree);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

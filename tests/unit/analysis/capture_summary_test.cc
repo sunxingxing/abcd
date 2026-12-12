@@ -24,26 +24,17 @@ int main() {
   Check(summary.Find({{3}, {1}})->sites == 1);
   Check(!summary.Find({{3}, {0}}));
   Check(!summary.Find({{UINT32_MAX}, {UINT16_MAX}}));
-  Check(std::holds_alternative<CaptureSummary>(
-      CaptureSummary::Build(uses, {summary.PeakBytes()})));
-  Check(std::get<CaptureSummaryError>(
-            CaptureSummary::Build(uses, {summary.PeakBytes() - 1})) ==
-        CaptureSummaryError::kResourceLimit);
-  Check(std::get<CaptureSummaryError>(CaptureSummary::Build(uses, {0})) ==
-        CaptureSummaryError::kResourceLimit);
   const std::vector<BoundLexicalSite> local{{0, {EnvironmentId{0}, {0}}}};
-  Check(std::get<CaptureSummary>(CaptureSummary::Build(local, {0}))
+  Check(std::get<CaptureSummary>(CaptureSummary::Build(local))
             .Uses()
             .empty());
-  Check(std::get<CaptureSummary>(CaptureSummary::Build({}, {0})).PeakBytes() ==
-        0);
   auto moved = std::move(summary);
   Check(summary.Uses().empty() && summary.Sites() == 0 &&
         !summary.Find({{3}, {2}}));
   Check(moved.Find({{3}, {2}})->sites == 2);
   summary = std::move(moved);
   Check(moved.Uses().empty() && moved.Sites() == 0 &&
-        moved.AllocatedBytes() == 0 && moved.PeakBytes() == 0);
+        moved.AllocatedBytes() == 0);
   Check(summary.Find({{3}, {2}})->sites == 2);
   for (const std::uint32_t count : {200U, 201U, 4096U, 65536U}) {
     std::vector<BoundLexicalSite> sites;

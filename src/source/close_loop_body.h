@@ -51,7 +51,7 @@ struct CloseBodyIndex {
 // Return protection stays close code; only the body wrapper receives this role.
 [[nodiscard]] std::variant<CloseProtectedRange, CloseCompletionFailure> ProveCloseLoopBody(
     const analysis::ExceptionFlow&, const ExceptionPlan&, const DerivedClose&,
-    analysis::TryId, analysis::SemanticBudget, bool reverse,
+    analysis::TryId, bool reverse,
     const CloseBodyIndex* index = nullptr);
 }
 #endif

@@ -243,11 +243,8 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
     test::Check(!sites.FindOccurrence({kTarget}, {kCaller}, {pcs[i] + 1}));
   }
   test::Check(!sites.FindOccurrence({kCaller}, {kCaller}, {}));
-  SemanticBudget limited; limited.work = sites.Work();
-  test::Check(std::holds_alternative<FunctionCreationSites>(FunctionCreationSites::Build(file, header, index, lookup, limited)));
-  --limited.work;
-  test::Check(std::get<FunctionSiteError>(std::get<FunctionSiteFailure>(
-      FunctionCreationSites::Build(file, header, index, lookup, limited)).error) == FunctionSiteError::kWorkLimit);
+
+  test::Check(std::holds_alternative<FunctionCreationSites>(FunctionCreationSites::Build(file, header, index, lookup)));
   std::optional<PreparedFamily> retained_family;
   std::string retained_source;
   {
@@ -264,13 +261,13 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       test::Check(std::get<SemanticProofFailure>(
           std::get<FunctionInputFailure>(missing).cause).kind == SemanticProofError::kArgumentOwner);
       const auto owned = FunctionInput::Build(identity, {kTarget}, {kRecord},
-          decoded, context.Frame(), InputCaptureMode::kClosed, {}, &context);
+          decoded, context.Frame(), InputCaptureMode::kClosed, &context);
       test::Check(std::holds_alternative<FunctionInput>(owned));
       test::Check(std::get<FunctionInput>(owned).MatchesOwner(context));
       test::Check(std::get<FunctionInput>(owned).Proof().arguments->frame == context.Frame());
       // A checked input is not yet an executable body or an AST certificate.
       const auto values = ReadFunctionValues(file, header, index, {1}, identity,
-          InputCaptureMode::kClosed, {}, nullptr, &context);
+          InputCaptureMode::kClosed, nullptr, &context);
       test::Check(std::holds_alternative<FileFunction>(values));
       const auto& graph = std::get<FileFunction>(values).values.graph;
       test::Check(graph.arguments && graph.arguments->frame == context.Frame());
@@ -278,7 +275,7 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       test::Check(std::holds_alternative<EvaluationPlan>(evaluation));
       test::Check(std::get<EvaluationPlan>(evaluation).arguments == graph.arguments);
       const auto prepared = PreparedFamily::PrepareCreated(file, header, index, lookup,
-          roles, sites, range.first, identity, {Strictness::kStrict, nullptr});
+          roles, sites, range.first, identity, {});
       test::Check(std::holds_alternative<FamilyPrepareFailure>(prepared));
       if (context.Callable() == CallableKind::kArrow && snapshot_case == SnapshotCase::kReceiver) {
         const auto& failure = std::get<FamilyPrepareFailure>(prepared);
@@ -432,15 +429,15 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       ++changed.file_size;
       test::Check(std::get<FunctionInputError>(std::get<FunctionInputFailure>(
           FunctionInput::Build(changed, {kTarget}, {kRecord}, decoded, context.Frame(),
-              InputCaptureMode::kClosed, {}, &context)).cause) == FunctionInputError::kOwner);
+              InputCaptureMode::kClosed, &context)).cause) == FunctionInputError::kOwner);
       test::Check(std::get<FunctionInputError>(std::get<FunctionInputFailure>(
           FunctionInput::Build(identity, {kCaller}, {kRecord}, decoded, context.Frame(),
-              InputCaptureMode::kClosed, {}, &context)).cause) == FunctionInputError::kOwner);
+              InputCaptureMode::kClosed, &context)).cause) == FunctionInputError::kOwner);
       auto wrong_frame = context.Frame();
       ++wrong_frame.locals;
       test::Check(std::get<FunctionInputError>(std::get<FunctionInputFailure>(
           FunctionInput::Build(identity, {kTarget}, {kRecord}, decoded, wrong_frame,
-              InputCaptureMode::kClosed, {}, &context)).cause) == FunctionInputError::kOwner);
+              InputCaptureMode::kClosed, &context)).cause) == FunctionInputError::kOwner);
       if (count > 1) {
         const FunctionContext other{std::get<CreationTreeContext>(CreationTreeContext::Resolve(
             file, header, index, lookup, roles, sites, {range.first.value + 1}, identity))};
@@ -478,7 +475,7 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       // owners move together, including repeated methods and forwarded cells.
       constexpr FunctionOwnerId first_owner{37};
       const auto shifted = std::get<FileFamily>(ReadFunctionFamily(file, header, index,
-          lookup, roles, sites, {0}, identity, {}, nullptr, nullptr, {},
+          lookup, roles, sites, {0}, identity, nullptr, nullptr, {},
           FamilyClassMode::kReject, nullptr, first_owner));
       test::Check(shifted.members.size() == family.members.size() &&
           shifted.Owner(FileFamily::kRoot) == first_owner);
@@ -487,7 +484,7 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
             FunctionOwnerId{first_owner.value + i * stride + 1} &&
             shifted.members[i * stride + 1].incoming->parent == FileFamily::kRoot);
       const auto boundary = ReadFunctionFamily(file, header, index, lookup, roles,
-          sites, {0}, identity, {}, nullptr, nullptr, {}, FamilyClassMode::kReject,
+          sites, {0}, identity, nullptr, nullptr, {}, FamilyClassMode::kReject,
           nullptr, {std::numeric_limits<std::uint32_t>::max()});
       if (count == 0) test::Check(std::get<FileFamily>(boundary).Owner(FileFamily::kRoot).value ==
           std::numeric_limits<std::uint32_t>::max());
@@ -506,7 +503,7 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
           // former family-wide debit exhausted it even at 200 siblings.
           constexpr std::size_t child_bytes = 2U * 1024 * 1024;
           const auto independent = std::get<FileFamily>(ReadFunctionFamily(
-              file, header, index, lookup, roles, sites, {0}, identity, {child_bytes}));
+              file, header, index, lookup, roles, sites, {0}, identity));
           test::Check(independent.members.size() == family.members.size());
           const auto& children = independent.members[0].children;
           test::Check(children.size() == count);
@@ -551,12 +548,12 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
     }
     if ((child == ChildBody::kEmpty || child == ChildBody::kCell || child == ChildBody::kNestedWriter) && !all_formats) {
       auto shifted_input = std::get<FileFamily>(ReadFunctionFamily(file, header, index,
-          lookup, roles, sites, {1}, identity, {}, nullptr, &context, {},
+          lookup, roles, sites, {1}, identity, nullptr, &context, {},
           FamilyClassMode::kReject, nullptr, {37}));
       const auto shifted = std::get<ConstructedFamily>(BuildFileFamilyTrees(
           file, header, index, std::move(shifted_input), context));
       auto shifted_writes = std::get<FileFamily>(ReadFunctionFamily(file, header, index,
-          lookup, roles, sites, {1}, identity, {}, nullptr, &context, {},
+          lookup, roles, sites, {1}, identity, nullptr, &context, {},
           FamilyClassMode::kReject, nullptr, {37}));
       test::Check(shifted.root == FileFamily::kRoot);
       for (std::size_t i = 0; i < shifted.members.size(); ++i)
@@ -567,7 +564,7 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
         for (const auto& capture : shifted.members[1].tree.captures)
           test::Check(capture.target.owner == FunctionOwnerId{37});
         auto overflow = std::get<FileFamily>(ReadFunctionFamily(file, header, index,
-            lookup, roles, sites, {1}, identity, {}, nullptr, &context, {},
+            lookup, roles, sites, {1}, identity, nullptr, &context, {},
             FamilyClassMode::kReject, nullptr, {37}));
         overflow.first_owner = {std::numeric_limits<std::uint32_t>::max()};
         test::Check(std::get<FamilyTreeError>(std::get<FamilyTreeFailure>(
@@ -583,11 +580,11 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       test::Check(std::holds_alternative<ConstructedFamily>(tree_family));
       const auto& built = std::get<ConstructedFamily>(tree_family);
       auto consumed = std::get<FileFamily>(ReadFunctionFamily(file, header, index,
-          lookup, roles, sites, {1}, identity, {}, nullptr, &context));
+          lookup, roles, sites, {1}, identity, nullptr, &context));
       auto staged = std::get<FamilyTreeInput>(FamilyTreeInput::Prepare(file, header, index,
-          std::move(consumed), context, {}, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly, nullptr));
+          std::move(consumed), context, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly, nullptr));
       const auto retired = std::get<ConstructedFamily>(std::move(staged).Build(file, header,
-          index, context, {}, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly, nullptr,
+          index, context, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly, nullptr,
           nullptr, {}, true));
       test::Check(retired.writes && built.writes && retired.writes->stores == built.writes->stores &&
           retired.writes->captured_stores == built.writes->captured_stores &&
@@ -613,12 +610,9 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       duplicate_source.operations.push_back(duplicate_source.operations.front());
       test::Check(std::get<InstructionSourceError>(BuildInstructionSources(opened_child.input,
           opened_child.values.graph, duplicate_source)) == InstructionSourceError::kPlacement);
-      SemanticBudget source_budget; source_budget.work = root_sources.work;
+
       test::Check(std::holds_alternative<InstructionSources>(BuildInstructionSources(opened_child.input,
-          opened_child.values.graph, built.members[0].tree, source_budget)));
-      --source_budget.work;
-      test::Check(std::get<InstructionSourceError>(BuildInstructionSources(opened_child.input,
-          opened_child.values.graph, built.members[0].tree, source_budget)) == InstructionSourceError::kWorkLimit);
+          opened_child.values.graph, built.members[0].tree)));
       test::Check(built.members.size() == (writer_code ? 2U : 1U) && built.root == FileFamily::kRoot &&
           built.members[0].tree.method == abc::EntityOffset{kTarget} &&
           built.members[0].tree.parameters.size() == parameters);
@@ -628,8 +622,7 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
           lookup, roles, sites, {1}, identity));
       const auto stores = std::get<FamilyWrites>(VerifyFamilyWrites(index, write_inputs, built));
       if (writer_code) {
-        SemanticBudget premature_budget;
-        FamilyWriteCheck premature(index, write_inputs, built.members, premature_budget, &lookup, nullptr);
+        FamilyWriteCheck premature(index, write_inputs, built.members, &lookup, nullptr);
         premature.Check(FileFamily::kRoot);
         bool rejected = false;
         try {
@@ -647,14 +640,9 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
         write_views.push_back({CaptureFunction{member.function.Normal().input, member.function.Normal().values}, edge, member.objects});
       }
       const auto viewed = std::get<FamilyWrites>(VerifyFamilyWrites(index, write_views, built));
-      test::Check(viewed.facts.stores == stores.facts.stores &&
-          viewed.facts.captured_stores == stores.facts.captured_stores &&
-          viewed.facts.creations == stores.facts.creations &&
-          viewed.allocated_bytes == stores.allocated_bytes && viewed.work == stores.work);
-      SemanticBudget write_budget; write_budget.work = stores.work;
-      test::Check(std::holds_alternative<FamilyWrites>(VerifyFamilyWrites(index, write_inputs, built, write_budget)));
-      --write_budget.work;
-      test::Check(std::get<FamilyWriteFailure>(VerifyFamilyWrites(index, write_inputs, built, write_budget)).kind == FamilyWriteError::kWorkLimit);
+      test::Check(viewed.facts.stores == stores.facts.stores && viewed.facts.captured_stores == stores.facts.captured_stores && viewed.facts.creations == stores.facts.creations);
+
+      test::Check(std::holds_alternative<FamilyWrites>(VerifyFamilyWrites(index, write_inputs, built)));
       if (child != ChildBody::kEmpty) {
         auto changed = built;
         const auto& ops = write_inputs.members[0].function.Graph().ops;
@@ -696,7 +684,7 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       test::Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(built, named_output)));
       test::Check(named_output.str().starts_with("({["));
       auto prepared_result = PreparedFamily::PrepareCreated(file, header, index, lookup,
-          roles, sites, range.first, identity, {Strictness::kStrict, nullptr});
+          roles, sites, range.first, identity, {});
       test::Check(std::holds_alternative<PreparedFamily>(prepared_result));
       auto prepared = std::get<PreparedFamily>(std::move(prepared_result));
       test::Check(prepared.Family().members.size() == built.members.size() && prepared.Identity() == identity);
@@ -715,26 +703,16 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       const auto refused = prepared.PrintDraft({Strictness::kSloppy, nullptr}, refused_output);
       test::Check(std::get<FamilyPrepareError>(std::get<FamilyPrepareFailure>(refused).cause) ==
           FamilyPrepareError::kStrictness && refused_output.str().empty());
-      SemanticBudget no_preparation; no_preparation.bytes = 0;
-      const auto not_prepared = PreparedFamily::PrepareCreated(file, header, index, lookup,
-          roles, sites, range.first, identity, {Strictness::kStrict, nullptr}, no_preparation);
-      test::Check(std::get<FamilyPrepareError>(std::get<FamilyPrepareFailure>(not_prepared).cause) ==
-          FamilyPrepareError::kResourceLimit);
+
       if (child == ChildBody::kEmpty && parameters == 0) {
         const auto fresh = [&] {
           return std::get<PreparedFamily>(PreparedFamily::PrepareCreated(file, header, index,
-              lookup, roles, sites, range.first, identity, {Strictness::kStrict, nullptr}));
+              lookup, roles, sites, range.first, identity, {}));
         };
         std::ostringstream failed_output;
-        const auto limited = FamilyEmission::Write(fresh(), {Strictness::kStrict, nullptr},
-            failed_output, {}, {0});
-        test::Check(std::get<TreePrintFailure>(std::get<FamilyEmitFailure>(limited)) == TreePrintError::kOutputLimit);
         const auto overflow = FamilyEmission::Write(fresh(), {Strictness::kStrict, nullptr},
             failed_output, {std::numeric_limits<std::size_t>::max()});
         test::Check(std::get<TreePrintFailure>(std::get<FamilyEmitFailure>(overflow)) == TreePrintError::kOutputLimit);
-        const auto exhausted = FamilyEmission::Write(fresh(), {Strictness::kStrict, nullptr},
-            failed_output, {}, {}, {0, 0});
-        test::Check(std::get<FamilyEmitError>(std::get<FamilyEmitFailure>(exhausted)) == FamilyEmitError::kResourceLimit);
         test::Check(failed_output.str().empty());
       }
       if (deferred_writer && evidence) *evidence << prepared_output.str();
@@ -743,17 +721,11 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       const auto mismatch = BuildFunctionAbi(opened_child.values.graph, built.members[0].tree,
           context.Frame(), static_cast<std::uint32_t>(parameters) + 1);
       test::Check(std::get<FunctionAbiError>(mismatch) == FunctionAbiError::kLength);
-      auto exhausted = std::get<FileFamily>(ReadFunctionFamily(file, header, index,
-          lookup, roles, sites, {1}, identity));
-      SemanticBudget no_bytes; no_bytes.bytes = 0;
-      const auto failure = std::get<FamilyTreeFailure>(BuildFileFamilyTrees(file,
-          header, index, std::move(exhausted), context, no_bytes));
-      test::Check(std::get<FamilyTreeError>(failure.cause) == FamilyTreeError::kResourceLimit);
     }
     constexpr FunctionOwnerId kSyntaxOwner{99};
-    const auto resolve = [&](SemanticBudget budget = {}) {
+    const auto resolve = [&]() {
       return ResolveFunctionSyntax(file, header, index, context, opened_child.body,
-          opened_child.values.graph, kSyntaxOwner, budget);
+          opened_child.values.graph, kSyntaxOwner);
     };
     const auto syntax = std::get<ResolvedSyntax>(resolve());
     test::Check(syntax.syntax.owner == kSyntaxOwner && syntax.syntax.method == context.Target() &&
@@ -770,12 +742,6 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
         syntax.View().text_count == syntax.syntax.texts.size());
     for (const auto& parameter : syntax.syntax.parameters)
       test::Check(!parameter.name && parameter.evidence == NameEvidence::kSynthesized);
-    SemanticBudget syntax_budget; syntax_budget.work = syntax.work;
-    test::Check(std::holds_alternative<ResolvedSyntax>(resolve(syntax_budget)));
-    --syntax_budget.work;
-    test::Check(std::holds_alternative<SyntaxResolutionFailure>(resolve(syntax_budget)));
-    syntax_budget = {}; syntax_budget.bytes = 0;
-    test::Check(std::get<SyntaxResolutionError>(std::get<SyntaxResolutionFailure>(resolve(syntax_budget))) == SyntaxResolutionError::kResourceLimit);
     auto wrong_index = index; ++wrong_index.methods[context.Position().value].offset.value;
     test::Check(std::get<SyntaxResolutionError>(std::get<SyntaxResolutionFailure>(ResolveFunctionSyntax(
         file, header, wrong_index, context, opened_child.body, opened_child.values.graph, kSyntaxOwner))) == SyntaxResolutionError::kContext);
@@ -785,9 +751,7 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
     auto stale = identity; ++stale.file_size;
     test::Check(std::get<FunctionFileError>(std::get<FunctionFileFailure>(ReadFunctionValues(file,
         header, index, {1}, stale, InputCaptureMode::kConditional))) == FunctionFileError::kIdentity);
-    SemanticBudget empty; empty.bytes = 0;
-    test::Check(std::get<FunctionFileError>(std::get<FunctionFileFailure>(ReadFunctionValues(file,
-        header, index, {1}, identity, InputCaptureMode::kConditional, empty))) == FunctionFileError::kResourceLimit);
+
     auto prepared = VerifiedFunction::PrepareCreated(file, header, index, lookup, roles, sites, range.first, identity);
     const bool refuses = child == ChildBody::kCapture || child == ChildBody::kRecursive || child == ChildBody::kNestedWriter ||
         (kind == abc::FunctionKind::kArrow && child == ChildBody::kReceiver);

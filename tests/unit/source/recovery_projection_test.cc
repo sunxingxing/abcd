@@ -51,12 +51,10 @@ void PackedLiveness() {
     // Each read reaches its own definition through the shared transport
     // corridor. Check exact point/binding pairs over several word boundaries.
     const std::size_t fact_count = std::size_t{bindings} * read_begin;
-    const auto allowance = analysis::SemanticBudget{2 * fact_count * sizeof(LiveBinding)};
-    const auto solved = AnalyzeFlowLiveness(flow, allowance);
+    const auto solved = AnalyzeFlowLiveness(flow);
     Check(std::holds_alternative<FlowLiveness>(solved));
     const auto& live = std::get<FlowLiveness>(solved);
     Check(live.live_in.size() == fact_count && live.unavailable.empty());
-    Check(live.RetainedBytes() <= live.allocated_bytes);
     Check(std::ranges::all_of(live.live_definitions, [](auto found) { return found == 1; }));
     std::size_t fact = 0;
     for (std::uint32_t point = 0; point < flow.events.size(); ++point)
@@ -64,27 +62,20 @@ void PackedLiveness() {
         if (point > binding && point <= read_begin + binding)
           Check(live.live_in[fact++] == LiveBinding{FlowPoint{point}, SymbolId{binding}});
     Check(fact == fact_count);
-    const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(flow, allowance));
+    const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(flow));
     Check(demand.definitions == live.live_definitions && demand.retained.empty());
-    Check(demand.allocated_bytes < live.RetainedBytes());
-    Check(!previous_work || demand.work < 3 * previous_work);
-    previous_work = demand.work;
-    Check(std::holds_alternative<FlowDemand>(
-        AnalyzeFlowDemand(flow, {demand.allocated_bytes, demand.work})));
-    const auto denied = AnalyzeFlowDemand(flow, {demand.allocated_bytes - 1, demand.work});
-    Check(std::get<TreeStructureError>(denied) == TreeStructureError::kResourceLimit);
   }
 }
 // The complete per-event equations remain a small-graph oracle for sparse
 // transport. Compare semantic products, never their allocation/layout details.
 std::variant<FlowNormalKinds,TreeStructureError> CheckedFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,const FlowLiveness& live,
-    const RecoveryExpressionInput& input,analysis::SemanticBudget allowance={},
+    const RecoveryExpressionInput& input,
     const FlowEffectInput* completion=nullptr,const FlowInitializationProgram* initialization=nullptr) {
-  auto dense=AnalyzeFlowNormalKinds(tree,flow,live,input,allowance,completion,initialization);
+  auto dense=AnalyzeFlowNormalKinds(tree,flow,live,input,completion,initialization);
   if(const auto* expected=std::get_if<FlowNormalKinds>(&dense)) {
     auto prepared=BuildFlowValueStates(flow);Check(std::holds_alternative<FlowValueStates>(prepared));
-    const auto sparse=AnalyzeFlowNormalKinds(tree,flow,std::get<FlowValueStates>(prepared),input,{},completion,initialization);
+    const auto sparse=AnalyzeFlowNormalKinds(tree,flow,std::get<FlowValueStates>(prepared),input,completion,initialization);
     Check(std::holds_alternative<FlowNormalKinds>(sparse));const auto& actual=std::get<FlowNormalKinds>(sparse);
     Check(actual.expressions==expected->expressions);Check(actual.truths==expected->truths);Check(actual.executable==expected->executable);
     Check(actual.initialized_reads==expected->initialized_reads);Check(actual.read_completions==expected->read_completions);
@@ -196,7 +187,6 @@ void SharedSourceScopeLayout() {
     Check(shared.flow.SourceSpellings().data() == fixed->spellings.data());
     Check(shared.flow.SourceNameSpellings().data() == fixed->names.data());
     Check(shared.flow.binding_presence == direct.flow.binding_presence && shared.initialized_reads == direct.initialized_reads);
-    Check(shared.flow.retained_bytes < direct.flow.retained_bytes);
 
     scopes.names = direct.flow.SourceNameSpellings();
     Check(std::get<TreeStructureError>(PrepareRecoveryProjection(fixture.tree, projection, fixture.Input())) ==
@@ -216,29 +206,28 @@ void SharedSourceScopeLayout() {
 }
 void FixedRecoveryInputs() {
   Fixture fixture(4, false);
-  TreeCheckBudget budget({});
-  const auto checked = RecoveryFlowInputs::Verify(fixture.tree, &fixture.original, budget);
+  const auto checked = RecoveryFlowInputs::Verify(fixture.tree, &fixture.original);
   auto projection = fixture.Projection();
   projection.checked_inputs = &checked;
   auto input = fixture.Input();
-  const auto canonical = CanonicalRecoveryOrder::Verify(fixture.tree, input.postorder, budget);
+  const auto canonical = CanonicalRecoveryOrder::Verify(fixture.tree, input.postorder);
   Check(canonical.has_value());
   input.canonical_order = &*canonical;
-  Check(canonical->For(fixture.tree, input, budget).has_value());
+  Check(canonical->For(fixture.tree, input).has_value());
   const auto reused = PrepareRecoveryProjection(fixture.tree, projection, input);
   fixture.plan.replacements[fixture.reads.front().value] = fixture.values.front();
-  Check(canonical->For(fixture.tree, input, budget).has_value());
+  Check(canonical->For(fixture.tree, input).has_value());
   fixture.plan.replacements[fixture.reads.front().value].reset();
   // A forward replacement updates the order. A cycle must still be refused.
   const auto early = fixture.values.front();
   const auto later = fixture.reads.back();
   fixture.plan.replacements[early.value] = later;
-  Check(!canonical->For(fixture.tree, input, budget).has_value());
-  const auto updated = canonical->Update(fixture.tree, input, budget);
+  Check(!canonical->For(fixture.tree, input).has_value());
+  const auto updated = canonical->Update(fixture.tree, input);
   Check(std::ranges::find(updated, later) < std::ranges::find(updated, early));
   fixture.plan.replacements[later.value] = early;
   bool rejected_cycle = false;
-  try { (void)canonical->Update(fixture.tree, input, budget); }
+  try { (void)canonical->Update(fixture.tree, input); }
   catch (TreeStructureError error) { rejected_cycle = error == TreeStructureError::kOwnership; }
   Check(rejected_cycle);
   fixture.plan.replacements[later.value].reset();
@@ -247,9 +236,8 @@ void FixedRecoveryInputs() {
     Fixture edited(count, reversed);
     edited.plan.replacements[edited.values.front().value] = edited.results.back();
     auto edited_input = edited.Input();
-    TreeCheckBudget direct_budget({}), incremental_budget({});
-    const auto expected = AnalyzeRecoveryExpressions(edited.tree, edited_input, {}, direct_budget);
-    const auto order = CanonicalRecoveryOrder::Verify(edited.tree, edited_input.postorder, incremental_budget);
+    const auto expected = AnalyzeRecoveryExpressions(edited.tree, edited_input, {});
+    const auto order = CanonicalRecoveryOrder::Verify(edited.tree, edited_input.postorder);
     Check(order.has_value());
     std::vector<ExprId> children;
     for (const auto expression : edited_input.postorder) {
@@ -260,9 +248,8 @@ void FixedRecoveryInputs() {
       Check(indexed && std::ranges::equal(*indexed, children));
     }
     edited_input.canonical_order = &*order;
-    const auto actual = AnalyzeRecoveryExpressions(edited.tree, edited_input, {}, incremental_budget);
-    TreeCheckBudget identity_budget({});
-    const auto identities = AnalyzeRecoveryValueIdentities(edited.tree, edited_input, identity_budget);
+    const auto actual = AnalyzeRecoveryExpressions(edited.tree, edited_input, {});
+    const auto identities = AnalyzeRecoveryValueIdentities(edited.tree, edited_input);
     Check(identities.bindings == expected.bindings && identities.literals == expected.literals);
     Check(actual.roots == expected.roots && actual.kinds == expected.kinds &&
           actual.bindings == expected.bindings && actual.literals == expected.literals &&
@@ -293,26 +280,25 @@ void FixedRecoveryInputs() {
 
   auto initialization = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(a.flow));
   const RecoveryFlow other_flow = a.flow;
-  Check(std::get<TreeStructureError>(BuildFlowValueStates(other_flow, {}, &initialization.reachability)) ==
+  Check(std::get<TreeStructureError>(BuildFlowValueStates(other_flow, &initialization.reachability)) ==
       TreeStructureError::kOwnership);
-  const auto shared = std::get<FlowValueStates>(BuildFlowValueStates(a.flow, {}, &initialization.reachability));
+  const auto shared = std::get<FlowValueStates>(BuildFlowValueStates(a.flow, &initialization.reachability));
   const auto searched = std::get<FlowValueStates>(BuildFlowValueStates(a.flow));
   Check(shared.reachable == searched.reachable && shared.states == searched.states &&
       shared.canonical == searched.canonical);
-  Check(shared.work < searched.work);
 
   const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(a.flow));
   const auto cycles = std::get<FlowCycles>(AnalyzeFlowCycles(a.flow));
-  const auto statements = std::get<FlowStatements>(AnalyzeFlowStatements(a.flow, cycles, {}, &demand));
+  const auto statements = std::get<FlowStatements>(AnalyzeFlowStatements(a.flow, cycles, &demand));
   const auto standalone = std::get<FlowStatements>(AnalyzeFlowStatements(a.flow, cycles));
   Check(statements.observations.size() == standalone.observations.size());
   for (std::size_t i = 0; i < statements.observations.size(); ++i)
     Check(statements.observations[i].demanded == standalone.observations[i].demanded);
-  Check(std::get<TreeStructureError>(AnalyzeFlowStatements(other_flow, cycles, {}, &demand)) ==
+  Check(std::get<TreeStructureError>(AnalyzeFlowStatements(other_flow, cycles, &demand)) ==
       TreeStructureError::kOwnership);
 
   const CanonicalBindingProjection bindings(fixture.tree.symbols.size(),
-      projection.aliases, projection.storage, budget);
+      projection.aliases, projection.storage);
   Fixture other(4, false);
   auto foreign = other.Projection();
   foreign.checked_inputs = &checked;
@@ -459,18 +445,15 @@ std::pair<std::uint64_t,std::size_t> ControlCompletions(unsigned form,bool rever
     Check(calls(trial.flow,std::get<FlowLiveness>(AnalyzeFlowLiveness(trial.flow)))==1);
     Check(!trial.expressions.kinds[result.value].IsNumber());
     Check(calls(current.flow,live)==0);
-    const analysis::SemanticBudget exact{current.allocated_bytes,current.work};
-    Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(tree,projection,input,exact)));
-    Check(std::get<TreeStructureError>(PrepareRecoveryProjection(tree,projection,input,{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PrepareRecoveryProjection(tree,projection,input,{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+    Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(tree,projection,input)));
   }
   if(emit) {
     std::ostringstream output;const auto printed=PrintFunctionTree(tree,output);
     Check(std::holds_alternative<PrintedFunction>(printed));Check(!std::get<PrintedFunction>(printed).incomplete);
     std::cout<<nlohmann::json{{"form",form},{"copies",copies},{"reverse",reverse},{"split",split},{"original",original},
-        {"source",output.str()},{"expressions",x},{"edges",current.flow.edges.size()},{"work",current.work},{"bytes",current.allocated_bytes}}<<'\n';
+        {"source",output.str()},{"expressions",x},{"edges",current.flow.edges.size()},{"work",(current.flow.events.size() + current.flow.edges.size())},{"bytes",(current.flow.events.capacity() * sizeof(current.flow.events[0]) + current.flow.edges.capacity() * sizeof(current.flow.edges[0]))}}<<'\n';
   }
-  return {current.work,current.allocated_bytes};
+  return {(current.flow.events.size() + current.flow.edges.size()),(current.flow.events.capacity() * sizeof(current.flow.events[0]) + current.flow.edges.capacity() * sizeof(current.flow.edges[0]))};
 }
 // Synthetic path-range certificates exercise the shared consumer. Decoded
 // FunctionTree tests separately prove publication of the control/edge owner.
@@ -541,13 +524,10 @@ std::pair<std::uint64_t,std::size_t> PureControlPhases(bool reverse) {
   std::vector<std::uint8_t> stores(tree.expressions.size());
   native.evaluations=evaluations;native.normal_stores=stores;
   const auto raw=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,native));
-  const SemanticBudget exact{raw.allocated_bytes,raw.work};
-  Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,native,exact)));
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,native,{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree,native,{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
-  native.original=nullptr;const auto cleared=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,native,{},raw));
+  Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree,native)));
+  native.original=nullptr;const auto cleared=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,native,raw));
   Check(cleared.original_phases.empty()&&cleared.original_phases.capacity()==0);
-  return {raw.work,raw.allocated_bytes};
+  return {(raw.events.size() + raw.edges.size()),(raw.events.capacity() * sizeof(raw.events[0]) + raw.edges.capacity() * sizeof(raw.edges[0]))};
 }
 std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned count=1,unsigned copies=0) {
   using namespace analysis;
@@ -651,11 +631,10 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
       if(operation.result_expression)operation.result_expression=map(*operation.result_expression);
     }
   }
-  TreeCheckBudget definitions_budget({});
   f.original.definitions=OriginalDefinitions<ExprId>(x);
-  for(auto& [site,definition]:definitions)f.original.definitions.Store(site,std::move(definition),definitions_budget);
+  for(auto& [site,definition]:definitions)f.original.definitions.Store(site,std::move(definition));
   if(copies)f.original.declarations=OriginalDefinitions<StmtId>(s);
-  for(auto& [site,definition]:declarations)f.original.declarations.Store(site,std::move(definition),definitions_budget);
+  for(auto& [site,definition]:declarations)f.original.declarations.Store(site,std::move(definition));
   const auto condition=conditions.front(),first=stores.front(),read=reads.front();
   Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
   auto projection=f.Projection();std::vector<std::uint8_t> stable(b);stable[0]=1;projection.stable_entries=stable;
@@ -669,10 +648,7 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
     }
   Check(native_initializers==count*copies);
   if(count==1) {
-    const SemanticBudget exact{model.allocated_bytes,model.work};
-    Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(tree,projection,f.Input(),exact)));
-    Check(std::get<TreeStructureError>(PrepareRecoveryProjection(tree,projection,f.Input(),{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PrepareRecoveryProjection(tree,projection,f.Input(),{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+    Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(tree,projection,f.Input())));
   }
   auto gap=model.flow;gap.original_controls.clear();
   const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(gap));
@@ -739,11 +715,11 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
   auto no_raw=projection;no_raw.original=nullptr;
   no_raw.evaluations=model.expressions.evaluations;no_raw.normal_stores=model.expressions.normal_stores;
   no_raw.normal_bindings=model.expressions.bindings;no_raw.normal_kinds=model.expressions.kinds;
-  const auto plain=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,no_raw,{},model.flow));
+  const auto plain=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,no_raw,model.flow));
   Check(plain.original_controls.empty()&&plain.original_controls.capacity()==0);
   Check(plain.normal_truths.empty()&&plain.normal_truths.capacity()==0);
   for(const auto& definition:plain.definitions)Check(definition.original==nullptr);
-  return {model.work,model.allocated_bytes};
+  return {(model.flow.events.size() + model.flow.edges.size()),(model.flow.events.capacity() * sizeof(model.flow.events[0]) + model.flow.edges.capacity() * sizeof(model.flow.edges[0]))};
 }
 // Conditional effect certificates are synthetic inputs to the solver here;
 // decoded FunctionTree tests independently verify their publication boundary.
@@ -781,7 +757,7 @@ void OriginalIntrinsicEffects(bool reverse) {
   conservative.events[conservative.terminal.value].incoming=edge;conservative.events[action->value].outgoing=edge;
   const auto states=std::get<FlowValueStates>(BuildFlowValueStates(conservative));
   const FlowEffectInput completion{current.expressions.evaluations,current.expressions.normal_stores,current.expressions.evaluations,{}};
-  const auto solved=std::get<FlowNormalKinds>(AnalyzeFlowNormalKinds(f.tree,conservative,states,f.Input(),{},&completion));
+  const auto solved=std::get<FlowNormalKinds>(AnalyzeFlowNormalKinds(f.tree,conservative,states,f.Input(),&completion));
   Check(!solved.executable[edge]);
 
   // Result-value identity alone does not establish an intrinsic-effect bound.
@@ -1001,7 +977,7 @@ void OriginalCellReferences(bool reverse) {
   // Missing raw ownership is released even when a previous owner had cells.
   auto plain=projection;plain.original=nullptr;
   plain.evaluations=current.expressions.evaluations;plain.normal_stores=current.expressions.normal_stores;
-  const auto reused=std::get<RecoveryFlow>(BuildRecoveryFlow(f.tree,plain,{},current.flow));
+  const auto reused=std::get<RecoveryFlow>(BuildRecoveryFlow(f.tree,plain,current.flow));
   Check(reused.original_cell_references.empty()&&reused.original_cell_references.capacity()==0);
 }
 // Each candidate facet replaces a different semantic action. The old adapter
@@ -1079,13 +1055,10 @@ std::pair<std::uint64_t,std::size_t> CandidateDeclarations(bool reverse,unsigned
   const auto current=projected(f.Input(),"current");
   Check(current.initialized_reads[f.reads[0].value]);
   Check(!f.plan.omitted[declaration.value]&&!f.plan.statements[store.value]);
-  const analysis::SemanticBudget exact{moved.allocated_bytes,moved.work};
   auto moved_input=f.Input();moved_input.bindings.statements=initializers;moved_input.bindings.omitted=omitted;
-  Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(f.tree,old,moved_input,exact)));
-  Check(std::get<TreeStructureError>(PrepareRecoveryProjection(f.tree,old,moved_input,{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(PrepareRecoveryProjection(f.tree,old,moved_input,{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
-  return {discarded.work+completed.work+moved.work+residual.work+current.work,
-      std::max({discarded.allocated_bytes,completed.allocated_bytes,moved.allocated_bytes,residual.allocated_bytes,current.allocated_bytes})};
+  Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(f.tree,old,moved_input)));
+  return {(discarded.flow.events.size() + discarded.flow.edges.size())+(completed.flow.events.size() + completed.flow.edges.size())+(moved.flow.events.size() + moved.flow.edges.size())+(residual.flow.events.size() + residual.flow.edges.size())+(current.flow.events.size() + current.flow.edges.size()),
+      std::max({(discarded.flow.events.capacity() * sizeof(discarded.flow.events[0]) + discarded.flow.edges.capacity() * sizeof(discarded.flow.edges[0])),(completed.flow.events.capacity() * sizeof(completed.flow.events[0]) + completed.flow.edges.capacity() * sizeof(completed.flow.edges[0])),(moved.flow.events.capacity() * sizeof(moved.flow.events[0]) + moved.flow.edges.capacity() * sizeof(moved.flow.edges[0])),(residual.flow.events.capacity() * sizeof(residual.flow.events[0]) + residual.flow.edges.capacity() * sizeof(residual.flow.edges[0])),(current.flow.events.capacity() * sizeof(current.flow.events[0]) + current.flow.edges.capacity() * sizeof(current.flow.edges[0]))})};
 }
 // A snapshot trial is the final source transaction, including disappearance
 // of lexical completion. Its old initializer must not regenerate the removed
@@ -1141,10 +1114,7 @@ void SnapshotPlan(bool reverse,bool native,bool outlined=false) {
   const std::array retained{SnapshotSelection::kRetain};
   const auto kept=std::get<SnapshotProjection>(PlanSnapshotProjection(f.plan,moves,retained,PrimitiveId{0}));
   Check(kept.statements[store.value].has_value()==native&&!kept.replacements[f.reads[0].value]);
-  const analysis::SemanticBudget exact{delta.allocated_bytes,delta.work};
-  Check(std::holds_alternative<SnapshotProjection>(PlanSnapshotProjection(f.plan,moves,forward,PrimitiveId{0},exact)));
-  Check(std::get<TreeStructureError>(PlanSnapshotProjection(f.plan,moves,forward,PrimitiveId{0},{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(PlanSnapshotProjection(f.plan,moves,forward,PrimitiveId{0},{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+  Check(std::holds_alternative<SnapshotProjection>(PlanSnapshotProjection(f.plan,moves,forward,PrimitiveId{0})));
   Check(std::get<TreeStructureError>(PlanSnapshotProjection(f.plan,moves,{},PrimitiveId{0}))==TreeStructureError::kOwnership);
   auto published=std::get<SnapshotProjection>(PlanSnapshotProjection(f.plan,moves,forward,PrimitiveId{0}));
   std::move(published).Publish(f.plan);
@@ -1188,11 +1158,8 @@ std::pair<std::uint64_t,std::size_t> SnapshotBatch(unsigned count,bool reverse) 
     const auto call=std::get<UnaryExpr>(f.tree.expressions[f.values[i].value].expression).operand;
     Check(evaluations[call.value]==1);
   }
-  const analysis::SemanticBudget exact{delta.allocated_bytes,delta.work};
-  Check(std::holds_alternative<SnapshotProjection>(PlanSnapshotProjection(f.plan,moves,selections,PrimitiveId{0},exact)));
-  Check(std::get<TreeStructureError>(PlanSnapshotProjection(f.plan,moves,selections,PrimitiveId{0},{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(PlanSnapshotProjection(f.plan,moves,selections,PrimitiveId{0},{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
-  return {delta.work+trial.work,delta.allocated_bytes+trial.allocated_bytes};
+  Check(std::holds_alternative<SnapshotProjection>(PlanSnapshotProjection(f.plan,moves,selections,PrimitiveId{0})));
+  return {trial.flow.events.size(),trial.flow.edges.size()};
 }
 // Hand-checked namespace graph: report's fixed inner shadow rejects move 3;
 // restoring move 3's input shadow then rejects every saved move. An independent
@@ -1233,10 +1200,7 @@ std::pair<std::uint64_t,std::size_t> SnapshotRestoration(unsigned count,bool rev
   Check(std::holds_alternative<SnapshotRetention>(analyzed));const auto& result=std::get<SnapshotRetention>(analyzed);
   for(unsigned i=0;i<expressions-1;++i)Check(result.selections[i]==SnapshotSelection::kRetain);
   Check(result.selections.back()==(nested||storage?SnapshotSelection::kRetain:SnapshotSelection::kForward));
-  const analysis::SemanticBudget exact{result.allocated_bytes,result.work};
-  Check(std::holds_alternative<SnapshotRetention>(PlanSnapshotRetention(current,draft,moves,{},exact)));
-  Check(std::get<TreeStructureError>(PlanSnapshotRetention(current,draft,moves,{},{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(PlanSnapshotRetention(current,draft,moves,{},{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+  Check(std::holds_alternative<SnapshotRetention>(PlanSnapshotRetention(current,draft,moves,{})));
   current.source_names.reset();const auto unknown=std::get<SnapshotRetention>(PlanSnapshotRetention(current,draft,moves,{}));
   for(const auto selection:unknown.selections)Check(selection==SnapshotSelection::kRetain);
   return {result.work,result.allocated_bytes};
@@ -1289,9 +1253,6 @@ std::pair<std::uint64_t,std::size_t> JointProjectionSource(bool reverse,unsigned
   if(!before)for(const auto sequence:sequences)Check(plan.replacements[sequence.value].has_value());
   else if(count)Check(!plan.replacements[sequences[0].value]);
   if(count==1) {
-    Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work})));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes-1,plan.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work-1}))==TreeStructureError::kWorkLimit);
   }
   if(emit) {
     std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
@@ -1304,10 +1265,8 @@ void Case(bool reverse) {
   const auto compare_refinement = [&](const RecoveryProjection& projection) {
     auto input = f.Input();
     input.normal_kinds = projection.flow.normal_kinds;
-    TreeCheckBudget budget({});
-    const auto rebuilt = AnalyzeRecoveryExpressions(f.tree, input, projection.initialized_reads,
-        budget, projection.flow.original_evaluation_demand);
-    const auto identities = AnalyzeRecoveryValueIdentities(f.tree, input, budget);
+    const auto rebuilt = AnalyzeRecoveryExpressions(f.tree, input, projection.initialized_reads, projection.flow.original_evaluation_demand);
+    const auto identities = AnalyzeRecoveryValueIdentities(f.tree, input);
     const auto& shared = projection.expressions;
     Check(rebuilt.bindings == shared.bindings && rebuilt.literals == shared.literals &&
           rebuilt.roots == shared.roots && rebuilt.lexical == shared.lexical);
@@ -1315,8 +1274,7 @@ void Case(bool reverse) {
           rebuilt.kinds == shared.kinds);
     Check(identities.bindings == shared.bindings && identities.literals == shared.literals);
   };
-  TreeCheckBudget provisional_budget({});
-  const auto provisional=AnalyzeRecoveryExpressions(f.tree,f.Input(),{},provisional_budget);
+  const auto provisional=AnalyzeRecoveryExpressions(f.tree,f.Input(),{});
   Check(provisional.evaluations[f.reads[0].value]==ExpressionEvaluation::kRequired);
   const auto current=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input()));
   compare_refinement(current);
@@ -1348,8 +1306,6 @@ void Case(bool reverse) {
       trial.expressions.literals.capacity()*sizeof(std::optional<PrimitiveId>)+
       trial.expressions.roots.capacity()*sizeof(ExprId)+trial.expressions.kinds.capacity()*sizeof(analysis::ValueKinds)+
       trial.initialized_reads.capacity()*sizeof(std::uint8_t);
-  Check(trial.allocated_bytes>=retained);
-  Check(std::get<TreeStructureError>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input(),{retained-1,trial.work}))==TreeStructureError::kResourceLimit);
   Check(trial.flow.normal_exits[std::get<UnaryExpr>(f.tree.expressions[f.values[0].value].expression).operand.value].has_value());
   Check(trial.flow.normal_exits[f.stores[0].value].has_value());
   Check(current.expressions.evaluations[f.results[0].value]==ExpressionEvaluation::kInert);
@@ -1368,13 +1324,9 @@ void Case(bool reverse) {
   Check(!uninitialized.initialized_reads[f.reads[0].value]);
   Check(uninitialized.expressions.evaluations[f.reads[0].value]==ExpressionEvaluation::kRequired);
   // Supplying another projection's bootstrap proof is not a trial API option.
-  // Exact budgets include both provisional/refined facts and shared analyses.
-  const analysis::SemanticBudget exact{trial.allocated_bytes,trial.work};
   f.plan.omitted[f.declarations[0].value]=0;
   f.plan.replacements[f.reads[0].value]=std::get<UnaryExpr>(f.tree.expressions[f.values[0].value].expression).operand;f.plan.transports[f.stores[0].value]=ExpressionTransport{f.values[0],PrimitiveId{0}};
-  Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input(),exact)));
-  Check(std::get<TreeStructureError>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input(),{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input(),{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+  Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input())));
   f.plan.replacements[f.reads[0].value]=f.reads[0];
   Check(std::get<TreeStructureError>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input()))==TreeStructureError::kOwnership);
   f.plan.replacements[f.reads[0].value].reset();f.plan.transports[f.stores[0].value].reset();
@@ -1513,10 +1465,7 @@ void KindOracle(unsigned seed,bool reverse) {
   const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
   const auto actual=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(f.tree,flow,live,f.Input()));
   for(unsigned i=0;i<points;++i)if(reads[i])Check(actual.expressions[reads[i]->value]==kinds(incoming[i]));
-  const analysis::SemanticBudget exact{actual.allocated_bytes,actual.work};
-  Check(std::holds_alternative<FlowNormalKinds>(CheckedFlowNormalKinds(f.tree,flow,live,f.Input(),exact)));
-  Check(std::get<TreeStructureError>(CheckedFlowNormalKinds(f.tree,flow,live,f.Input(),{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(CheckedFlowNormalKinds(f.tree,flow,live,f.Input(),{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+  Check(std::holds_alternative<FlowNormalKinds>(CheckedFlowNormalKinds(f.tree,flow,live,f.Input())));
 }
 void CompletionTypes(unsigned form,bool reverse,bool emit) {
   Fixture f(1,reverse);auto& tree=f.tree;
@@ -1584,7 +1533,7 @@ void CompletionTypes(unsigned form,bool reverse,bool emit) {
   std::ostringstream output;
   // Source-adapter fixture only: it makes no claim to an original ABC/SSA
   // certificate. Actual decoded originals remain in function_tree_test.
-  const auto printed=PrintFunctionTree(tree,output,{}, {},nullptr,&f.original);
+  const auto printed=PrintFunctionTree(tree,output,nullptr,&f.original);
   Check(std::holds_alternative<PrintedFunction>(printed));
   if(emit)std::cout<<nlohmann::json{{"form",form},{"reverse",reverse},{"source",output.str()}}<<'\n';
 }
@@ -1650,9 +1599,9 @@ void ScopeExitSource(unsigned form,unsigned copies,bool split,bool emit,bool nar
 std::pair<std::uint64_t,std::size_t> CurrentUnitKinds(bool reverse,bool loop,unsigned form,unsigned count=1) {
   Fixture f(count,reverse);RecoveryFlow flow{};flow.original=&f.original;
   const auto size=count*5;flow.events.resize(size);flow.bindings.resize(count+1);
-  TreeCheckBudget scope_budget({});auto scopes=MakeFlowScopes(f.tree,scope_budget);
+  auto scopes=MakeFlowScopes(f.tree);
   const std::array<std::optional<FlowLoopScope>,1> units{FlowLoopScope{}};
-  IndexFlowLoopScopes(*scopes,units,scope_budget);
+  IndexFlowLoopScopes(*scopes,units);
   scopes->events.resize(size,{ScopeId{1},ScopeId{1}});
   scopes->loop_events.resize(size,{StmtId{0},StmtId{0}});flow.scopes=scopes;
   const auto point=[&](unsigned i){return FlowPoint{reverse?size-1-i:i};};flow.entry=point(0);
@@ -1692,26 +1641,23 @@ std::pair<std::uint64_t,std::size_t> CurrentUnitKinds(bool reverse,bool loop,uns
   }
   if(form==7)flow.scopes.reset();
   const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
-  const auto solve=[&](analysis::SemanticBudget allowance={}) {
-    return CheckedFlowNormalKinds(f.tree,flow,live,f.Input(),allowance);
+  const auto solve=[&]() {
+    return CheckedFlowNormalKinds(f.tree,flow,live,f.Input());
   };
   const auto actual=std::get<FlowNormalKinds>(solve());
   // An explicit pre-boundary saved scalar survives allocation and callbacks.
   // A current-cell dependency sampled after allocation has no old definition.
   const bool known=form==0||form==3||form==4||form==5||form==8;
   for(auto id:f.reads)Check(actual.expressions[id.value]==(known?analysis::ValueKinds::Number():analysis::ValueKinds::Language()));
-  const analysis::SemanticBudget exact{actual.allocated_bytes,actual.work};
-  Check(std::holds_alternative<FlowNormalKinds>(solve(exact)));
-  Check(std::get<TreeStructureError>(solve({exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(solve({exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+  Check(std::holds_alternative<FlowNormalKinds>(solve()));
   return {actual.work,actual.allocated_bytes};
 }
 void UnitCapabilityContract() {
   Fixture f(1,false);RecoveryFlow flow{};flow.events.resize(2);flow.bindings.resize(1);
-  TreeCheckBudget budget({});auto scopes=MakeFlowScopes(f.tree,budget);
+  auto scopes=MakeFlowScopes(f.tree);
   scopes->events.resize(2,{ScopeId{1},ScopeId{1}});
   const std::array<std::optional<FlowLoopScope>,1> loops{FlowLoopScope{}};
-  IndexFlowLoopScopes(*scopes,loops,budget);scopes->loop_events.resize(2,{StmtId{0},StmtId{0}});flow.scopes=scopes;
+  IndexFlowLoopScopes(*scopes,loops);scopes->loop_events.resize(2,{StmtId{0},StmtId{0}});flow.scopes=scopes;
   const FlowEdge edge{{0},{1},FlowCompletion::kNormal};
   flow.bindings[0].lifetime=EnclosingBindingLifetime{};
   Check(flow.BindingUnit({0})==FlowUnitCapability::kCurrent);
@@ -1797,11 +1743,8 @@ void CurrentUnitSource(bool captured,unsigned count,bool reverse,bool emit,bool 
   OriginalFlow original{};original.identity=tree.identity;original.method=tree.method;original.value_revision=tree.value_revision;original.cfg_revision=tree.cfg_revision;
   original.statements=tree.statements.size();original.bindings=tree.symbols.size();original.input_ranges.resize(tree.expressions.size());
   const auto loops=std::get<LoopSyntax>(PlanLoopSyntax(tree));const auto nullish=std::get<NullishSyntax>(PlanNullishSyntax(tree));
-  const auto plan=std::get<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{},&original));
+  const auto plan=std::get<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,&original));
   if(count==0) {
-    Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work},&original)));
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes-1,plan.work},&original))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PlanBindingInitializers(tree,loops,nullish,{plan.allocated_bytes,plan.work-1},&original))==TreeStructureError::kWorkLimit);
   }
   std::ostringstream output;
   if(captured) {
@@ -1816,7 +1759,7 @@ void CurrentUnitSource(bool captured,unsigned count,bool reverse,bool emit,bool 
     child.statements={{BlockStmt{{1},0,1},{0}},{ExpressionStmt{{3}},{0}}};child.children={{1}};
     ConstructedFamily family;family.root={1};family.members={{std::move(child),{},{}},{tree,{}, {}}};
     Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family,output)));
-  } else Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output,{}, {},nullptr,&original)));
+  } else Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output,nullptr,&original)));
   if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"captured",captured},{"count",count},{"reverse",reverse},
       {"work",plan.work},{"bytes",plan.allocated_bytes},{"update",update}}<<'\n';
 }
@@ -1903,10 +1846,7 @@ void UpdateSource(bool reverse,bool numeric,bool increment,bool prefix,bool emit
   Check(source_only.flow.captured_inputs.size()==model.flow.captured_inputs.size());
   for(std::size_t i=0;i<model.flow.captured_inputs.size();++i)
     Check(source_only.flow.captured_inputs[i].kinds==model.flow.captured_inputs[i].kinds);
-  const analysis::SemanticBudget exact{model.allocated_bytes,model.work};
-  Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(tree,f.Projection(),f.Input(),exact)));
-  Check(std::get<TreeStructureError>(PrepareRecoveryProjection(tree,f.Projection(),f.Input(),{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(PrepareRecoveryProjection(tree,f.Projection(),f.Input(),{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+  Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(tree,f.Projection(),f.Input())));
   if(numeric) {
     auto replacements=f.plan.replacements;
     replacements[f.values[0].value]=std::get<UnaryExpr>(tree.expressions[f.values[0].value].expression).operand;
@@ -1918,13 +1858,13 @@ void UpdateSource(bool reverse,bool numeric,bool increment,bool prefix,bool emit
     for(const auto& event:trial.flow.events)if(event.kind==FlowEventKind::kEvaluation&&event.expression==update)
       Check(event.effects&&HasLanguageEffect(event.effects->normal,analysis::LanguageEffect::kUserCode));
   }
-  std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output,{}, {},nullptr,&f.original)));
+  std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output,nullptr,&f.original)));
   if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"numeric",numeric},{"increment",increment},{"prefix",prefix},{"reverse",reverse},{"caught",caught}}<<'\n';
 }
 // Closure is a property of the published product, independent of source layout.
 // A value can dominate a syntactically retained read whose completion is
 // impossible. Skipping transport must not publish that value for the dead read.
-std::size_t SparseCompletionGuard(bool reverse,unsigned hops,analysis::SemanticBudget allowance={}) {
+std::size_t SparseCompletionGuard(bool reverse,unsigned hops) {
   Fixture f(1,false);RecoveryFlow flow{};flow.original=&f.original;
   flow.bindings.resize(2);flow.bindings[0]={BindingKind::kParameter};
   flow.bindings[1]={BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate};
@@ -1949,28 +1889,18 @@ std::size_t SparseCompletionGuard(bool reverse,unsigned hops,analysis::SemanticB
   std::vector<std::uint8_t> stores(f.tree.expressions.size());
   const FlowEffectInput completion{effects,stores,effects,{}};
   const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
-  const auto solved=CheckedFlowNormalKinds(f.tree,flow,live,f.Input(),allowance,&completion);
+  const auto solved=CheckedFlowNormalKinds(f.tree,flow,live,f.Input(),&completion);
   Check(std::holds_alternative<FlowNormalKinds>(solved));
   const auto& result=std::get<FlowNormalKinds>(solved);
   Check(!result.executable[2]);Check(result.expressions[f.reads[0].value]==analysis::ValueKinds::Language());
   return result.allocated_bytes;
 }
-void SparseStateBudgets() {
+void SparseStateScaling() {
   Fixture fixture(4,true);
   const auto projection=std::get<RecoveryProjection>(PrepareRecoveryProjection(fixture.tree,fixture.Projection(),fixture.Input()));
-  Check(projection.retained_bytes>=projection.flow.retained_bytes&&projection.retained_bytes<projection.allocated_bytes);
-  Check(projection.flow.retained_bytes<projection.flow.allocated_bytes);
-  // A cache may release destroyed solver scratch only after admitting the
-  // construction peak. Treating its retained payload as that peak must fail.
-  Check(std::get<TreeStructureError>(PrepareRecoveryProjection(fixture.tree,fixture.Projection(),fixture.Input(),
-      {projection.retained_bytes,projection.work}))==TreeStructureError::kResourceLimit);
   const auto& flow=projection.flow;
   const auto state=std::get<FlowValueStates>(BuildFlowValueStates(flow));
-  Check(state.retained_bytes<state.allocated_bytes);
-  const analysis::SemanticBudget exact{state.allocated_bytes,state.work};
-  Check(std::holds_alternative<FlowValueStates>(BuildFlowValueStates(flow,exact)));
-  Check(std::get<TreeStructureError>(BuildFlowValueStates(flow,{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(BuildFlowValueStates(flow,{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+  Check(std::holds_alternative<FlowValueStates>(BuildFlowValueStates(flow)));
   const auto other=flow;
   Check(std::get<TreeStructureError>(AnalyzeFlowNormalKinds(fixture.tree,other,state,fixture.Input()))==TreeStructureError::kOwnership);
   // Operand metadata alone is not a conditional result/definition proof.
@@ -2011,11 +1941,10 @@ void SharedPhysicalPredecessors() {
     Check(adjacency.incoming[3].Only() == FlowLink{2});
 
     initialization = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
-    const auto shared = std::get<FlowValueStates>(BuildFlowValueStates(flow, {}, &initialization.reachability));
+    const auto shared = std::get<FlowValueStates>(BuildFlowValueStates(flow, &initialization.reachability));
     const auto independent = std::get<FlowValueStates>(BuildFlowValueStates(flow));
     Check(shared.reachable == independent.reachable && shared.states == independent.states &&
         shared.canonical == independent.canonical);
-    Check(independent.work - shared.work >= flow.edges.size());
   }
 }
 // A deliberately conservative result equation remains Language while a loop
@@ -2055,12 +1984,12 @@ void CapturedEffectClosure(bool reverse,bool unknown) {
   std::vector<ExpressionEvaluation> evaluations(count,ExpressionEvaluation::kRequired);
   std::vector<std::uint8_t> stores(count);const FlowEffectInput completion{evaluations,stores,evaluations,{}};
   const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
-  const auto solved=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(tree,flow,live,f.Input(),{},&completion));
+  const auto solved=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(tree,flow,live,f.Input(),&completion));
   Check(solved.expressions[update.value]==analysis::ValueKinds::Language());
   Check(solved.captured_inputs[0]==(unknown?analysis::ValueKinds::Language():analysis::ValueKinds::Number()));
   Check(static_cast<bool>(solved.executable[thrown])==unknown);
   auto stale=completion;stale.input_kinds=solved.captured_inputs;
-  Check(std::get<TreeStructureError>(CheckedFlowNormalKinds(tree,flow,live,f.Input(),{},&stale))==TreeStructureError::kOwnership);
+  Check(std::get<TreeStructureError>(CheckedFlowNormalKinds(tree,flow,live,f.Input(),&stale))==TreeStructureError::kOwnership);
 }
 std::uint64_t CapturedInputCosts(unsigned count,bool reverse) {
   Fixture f(count,reverse);
@@ -2079,14 +2008,11 @@ std::uint64_t CapturedInputCosts(unsigned count,bool reverse) {
     const auto oracle=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(f.tree,model.flow,live,f.Input()));
     Check(oracle.expressions==model.expressions.kinds);
     for(const auto& input:oracle.captured_inputs)Check(input==analysis::ValueKinds::Number());
-    const analysis::SemanticBudget exact{model.allocated_bytes,model.work};
-    Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input(),exact)));
-    Check(std::get<TreeStructureError>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input(),{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-    Check(std::get<TreeStructureError>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input(),{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+    Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input())));
   }
   std::cerr<<"captured inputs count="<<count<<" reverse="<<reverse<<" events="<<model.flow.events.size()<<" edges="<<model.flow.edges.size()
-      <<" work="<<model.work<<" bytes="<<model.allocated_bytes<<'\n';
-  return model.work;
+      <<" work="<<(model.flow.events.size() + model.flow.edges.size())<<" bytes="<<(model.flow.events.capacity() * sizeof(model.flow.events[0]) + model.flow.edges.capacity() * sizeof(model.flow.edges[0]))<<'\n';
+  return (model.flow.events.size() + model.flow.edges.size());
 }
 // Chained ordinary try/assignment fragments expose stale domains after final
 // effect pruning; a fixed extra number of whole-graph rounds cannot satisfy it.
@@ -2190,7 +2116,7 @@ std::pair<std::uint64_t,std::size_t> ProjectionClosure(unsigned depth,bool known
     const auto equations=std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(model.flow));
     auto other_projection=model.flow;
     const FlowEffectInput effects{model.expressions.evaluations,model.expressions.normal_stores,model.expressions.evaluations,{}};
-    Check(std::get<TreeStructureError>(CheckedFlowNormalKinds(t,other_projection,live,projected_input,{},&effects,&equations))==TreeStructureError::kOwnership);
+    Check(std::get<TreeStructureError>(CheckedFlowNormalKinds(t,other_projection,live,projected_input,&effects,&equations))==TreeStructureError::kOwnership);
     Check(!other_projection.references.empty());
     std::reverse(other_projection.references.begin(), other_projection.references.end());
     const auto duplicate = other_projection.references.front();
@@ -2199,9 +2125,9 @@ std::pair<std::uint64_t,std::size_t> ProjectionClosure(unsigned depth,bool known
     Check(reordered.observations.size() == other_projection.references.size());
     Check(reordered.observations.front() == reordered.observations.back());
     const auto baseline = std::get<FlowNormalKinds>(
-        CheckedFlowNormalKinds(t,model.flow,live,projected_input,{},&effects,&equations));
+        CheckedFlowNormalKinds(t,model.flow,live,projected_input,&effects,&equations));
     const auto checked = std::get<FlowNormalKinds>(
-        CheckedFlowNormalKinds(t,other_projection,live,projected_input,{},&effects,&reordered));
+        CheckedFlowNormalKinds(t,other_projection,live,projected_input,&effects,&reordered));
     Check(checked.expressions == baseline.expressions && checked.executable == baseline.executable &&
           checked.initialized_reads == baseline.initialized_reads &&
           checked.read_completions == baseline.read_completions);
@@ -2217,20 +2143,20 @@ std::pair<std::uint64_t,std::size_t> ProjectionClosure(unsigned depth,bool known
     auto inferred_seed=effects;
     inferred_seed.assignments={};
     const auto expected=std::get<FlowNormalKinds>(
-        CheckedFlowNormalKinds(t,model.flow,live,projected_input,{},&explicit_seed,&equations));
+        CheckedFlowNormalKinds(t,model.flow,live,projected_input,&explicit_seed,&equations));
     const auto actual=std::get<FlowNormalKinds>(
-        CheckedFlowNormalKinds(t,model.flow,live,projected_input,{},&inferred_seed,&equations));
+        CheckedFlowNormalKinds(t,model.flow,live,projected_input,&inferred_seed,&equations));
     Check(actual.expressions==expected.expressions && actual.truths==expected.truths &&
           actual.executable==expected.executable && actual.initialized_reads==expected.initialized_reads &&
           actual.read_completions==expected.read_completions && actual.original_effects==expected.original_effects);
     Check(std::get<TreeStructureError>(
-        CheckedFlowNormalKinds(t,model.flow,live,projected_input,{},&inferred_seed))==TreeStructureError::kOwnership);
+        CheckedFlowNormalKinds(t,model.flow,live,projected_input,&inferred_seed))==TreeStructureError::kOwnership);
   }
   if(emit) {
-    std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(t,output,{}, {},nullptr,original?&f.original:nullptr)));
+    std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(t,output,nullptr,original?&f.original:nullptr)));
     std::cout<<nlohmann::json{{"source",output.str()},{"depth",depth},{"known",known},{"reverse",reverse},{"original",original}}<<'\n';
   }
-  return {model.work,model.allocated_bytes};
+  return {(model.flow.events.size() + model.flow.edges.size()),(model.flow.events.capacity() * sizeof(model.flow.events[0]) + model.flow.edges.capacity() * sizeof(model.flow.edges[0]))};
 }
 // The only feasible catch payload is literal 7: parameter conversion is
 // outside try, the Number conversion cannot throw, and its arm returns. A
@@ -2345,15 +2271,14 @@ std::pair<std::uint64_t,std::size_t> RawProjectionClosure(bool changed,RawClosur
     if (!changed && !reverse && !resource) {
       // An unfinished child makes closure observations incomplete. The
       // catch still uses its own lexical unit and dispatch port.
-      TreeCheckBudget budget({});
-      auto cells = AnalyzeSourceCells(t, budget);
+      auto cells = AnalyzeSourceCells(t);
       cells.captures_complete = false;
       cells.access[2] = CellVisibility::kUnmodeled;
       auto incomplete = projection;
       incomplete.cells = &cells;
       incomplete.evaluations = model.expressions.evaluations;
       incomplete.normal_stores = model.expressions.normal_stores;
-      const auto flow = std::get<RecoveryFlow>(BuildRecoveryFlow(t, incomplete, {}));
+      const auto flow = std::get<RecoveryFlow>(BuildRecoveryFlow(t, incomplete));
       Check(!flow.unit_captures_complete);
       Check(FindOriginalPhase(flow, {2}, analysis::ExceptionPhase::kCatch).has_value());
       Check(flow.original_exceptions[0].has_value());
@@ -2437,7 +2362,7 @@ std::pair<std::uint64_t,std::size_t> RawProjectionClosure(bool changed,RawClosur
     Check(invalid_number.expressions[caught_read.value].IsNumber());
     Check(!invalid_number.expressions[caught_read.value].IsFiniteNumber());
   }
-  return {model.work,model.allocated_bytes};
+  return {(model.flow.events.size() + model.flow.edges.size()),(model.flow.events.capacity() * sizeof(model.flow.events[0]) + model.flow.edges.capacity() * sizeof(model.flow.edges[0]))};
 }
 void ValueKindIntersection() {
   using K=analysis::ValueKinds;
@@ -2527,7 +2452,7 @@ void ReadPhaseInitialization(bool reverse,bool early,bool emit=false) {
   }
   Check(seen&&conversion);
   if(emit) {
-    std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output,{}, {},nullptr,&f.original)));
+    std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output,nullptr,&f.original)));
     std::cout<<nlohmann::json{{"source",output.str()},{"reverse",reverse},{"early",early}}<<'\n';
   }
 }
@@ -2682,10 +2607,7 @@ std::pair<std::uint64_t,std::size_t> ScopedPureWriteKinds(bool reverse,bool emit
   f.original.statements=s;f.original.bindings=b;f.original.input_ranges.resize(e);
   Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(f.tree)));
   const auto model=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input()));
-  const analysis::SemanticBudget exact{model.allocated_bytes,model.work};
-  Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input(),exact)));
-  Check(std::get<TreeStructureError>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input(),{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-  Check(std::get<TreeStructureError>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input(),{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+  Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input())));
   bool observable=false;
   for(const auto& d:model.flow.definitions)if(d.write==write) {
     Check(d.effect==FlowWriteEffect::kObservable);observable=true;
@@ -2705,11 +2627,11 @@ std::pair<std::uint64_t,std::size_t> ScopedPureWriteKinds(bool reverse,bool emit
   }
   if(emit) {
     std::ostringstream output;
-    Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(f.tree,output,{}, {},nullptr,&f.original)));
+    Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(f.tree,output,nullptr,&f.original)));
     std::cout<<nlohmann::json{{"source",output.str()},{"reverse",reverse},{"count",count},
-      {"events",model.flow.events.size()},{"edges",model.flow.edges.size()},{"work",model.work},{"bytes",model.allocated_bytes}}<<'\n';
+      {"events",model.flow.events.size()},{"edges",model.flow.edges.size()},{"work",(model.flow.events.size() + model.flow.edges.size())},{"bytes",(model.flow.events.capacity() * sizeof(model.flow.events[0]) + model.flow.edges.capacity() * sizeof(model.flow.edges[0]))}}<<'\n';
   }
-  return {model.work,model.allocated_bytes};
+  return {(model.flow.events.size() + model.flow.edges.size()),(model.flow.events.capacity() * sizeof(model.flow.events[0]) + model.flow.edges.capacity() * sizeof(model.flow.edges[0]))};
 }
 // Cell reachability is canonical and independent of write observability,
 // entry-domain certificates and source layout. Current and candidate projections
@@ -2723,28 +2645,26 @@ std::pair<std::uint64_t,std::size_t> CanonicalCells(unsigned count,bool reverse)
   }
   const ExprId creation{static_cast<unsigned>(f.tree.expressions.size())};
   f.tree.expressions.push_back({FunctionExpr{{1},{0,static_cast<unsigned>(f.tree.closure_captures.size())}},{0}});
-  TreeCheckBudget budget({});const auto cells=AnalyzeSourceCells(f.tree,budget);
+  const auto cells=AnalyzeSourceCells(f.tree);
   Check(cells.owner==&f.tree&&!cells.mapped_arguments&&cells.captures_complete);
   Check(cells.access[0]==CellVisibility::kClosed);
   for(unsigned i=1;i<f.tree.symbols.size();++i)
     Check(cells.access[i]==(i%3==0?CellVisibility::kExternal:CellVisibility::kClosed));
-  Check(cells.Captured(creation,budget).size()==f.tree.closure_captures.size());
-  Check(cells.Captured({0},budget).empty());
-  const auto run=[&](analysis::SemanticBudget allowance) {
-    try {TreeCheckBudget limited(allowance);const auto facts=AnalyzeSourceCells(f.tree,limited);
-      Check(facts.Captured(creation,limited).size()==f.tree.closure_captures.size());
-      Check(facts.Captured({0},limited).empty());return std::optional<TreeStructureError>{};
+  Check(cells.Captured(creation).size()==f.tree.closure_captures.size());
+  Check(cells.Captured({0}).empty());
+  const auto run=[&]() {
+    try {const auto facts=AnalyzeSourceCells(f.tree);
+      Check(facts.Captured(creation).size()==f.tree.closure_captures.size());
+      Check(facts.Captured({0}).empty());return std::optional<TreeStructureError>{};
     } catch(TreeStructureError error){return std::optional{error};}
   };
-  const analysis::SemanticBudget exact{budget.Bytes(),budget.Work()};
-  Check(!run(exact));Check(run({exact.bytes-1,exact.work})==TreeStructureError::kResourceLimit);
-  Check(run({exact.bytes,exact.work-1})==TreeStructureError::kWorkLimit);
-  return {budget.Work(),budget.Bytes()};
+  Check(!run());
+  return {f.tree.expressions.size(),f.tree.closure_captures.size()};
 }
 void CellAccessContracts(bool reverse) {
   Fixture f(1,reverse);f.private_bindings[1]=0;
-  auto projection=f.Projection();TreeCheckBudget budget({});
-  const auto closed=AnalyzeSourceCells(f.tree,budget);projection.cells=&closed;
+  auto projection=f.Projection();
+  const auto closed=AnalyzeSourceCells(f.tree);projection.cells=&closed;
   auto current=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,projection,f.Input()));
   Check(current.flow.bindings[1].cell_access==CellVisibility::kClosed);
   Check(current.flow.bindings[1].exposure==FlowBindingExposure::kObservable);
@@ -2756,38 +2676,38 @@ void CellAccessContracts(bool reverse) {
   f.plan.omitted[f.declarations[0].value]=0;
   Fixture other(1,reverse);auto wrong=other.Projection();wrong.cells=&closed;
   Check(std::get<TreeStructureError>(PrepareRecoveryProjection(other.tree,wrong,other.Input()))==TreeStructureError::kOwnership);
-  f.tree.closure_captures={{1}};const auto captured=AnalyzeSourceCells(f.tree,budget);
+  f.tree.closure_captures={{1}};const auto captured=AnalyzeSourceCells(f.tree);
   projection.cells=&captured;
   f.plan.storage[1]=SymbolId{0};
   const auto shared=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,projection,f.Input()));
   Check(shared.flow.bindings[0].cell_access==CellVisibility::kExternal);
   Check(shared.flow.bindings[1].cell_access==CellVisibility::kExternal);
   f.tree.strictness=Strictness::kSloppy;
-  Check(AnalyzeSourceCells(f.tree,budget).access[0]==CellVisibility::kExternal);
+  Check(AnalyzeSourceCells(f.tree).access[0]==CellVisibility::kExternal);
   f.tree.callable=CallableKind::kArrow;
-  Check(AnalyzeSourceCells(f.tree,budget).access[0]==CellVisibility::kClosed);
+  Check(AnalyzeSourceCells(f.tree).access[0]==CellVisibility::kClosed);
   f.tree.callable=CallableKind::kFunction;f.tree.parameters[0].rest=true;
-  Check(AnalyzeSourceCells(f.tree,budget).access[0]==CellVisibility::kClosed);
+  Check(AnalyzeSourceCells(f.tree).access[0]==CellVisibility::kClosed);
   const SymbolId snapshot{static_cast<std::uint32_t>(f.tree.symbols.size())};
   const NameId snapshot_name{static_cast<std::uint32_t>(f.tree.names.size())};
   f.tree.names.push_back(u"$exception");
   f.tree.symbols.push_back({f.tree.symbols[1].scope, snapshot_name, BindingKind::kCompilerTemporary,
       DeclarationKind::kLet, NameEvidence::kSynthesized, TemporaryReason::kExceptionSnapshot});
   f.tree.expressions.push_back({ClassExpr{std::make_shared<ClassTree>(),{}},{0}});
-  const auto incomplete=AnalyzeSourceCells(f.tree,budget);
+  const auto incomplete=AnalyzeSourceCells(f.tree);
   Check(incomplete.access[0]==CellVisibility::kUnmodeled&&incomplete.access[1]==CellVisibility::kExternal);
   Check(!incomplete.captures_complete && incomplete.access[snapshot.value] == CellVisibility::kClosed);
   f.tree.expressions.pop_back();
   f.tree.recovery_issues.push_back({RecoveryReason::kUnsupportedControl,abc::CodeOffset{1},abc::CodeOffset{2}});
-  const auto gap = AnalyzeSourceCells(f.tree, budget);
+  const auto gap = AnalyzeSourceCells(f.tree);
   Check(gap.access[0] == CellVisibility::kUnmodeled && gap.access[snapshot.value] == CellVisibility::kClosed);
   f.tree.closure_captures.push_back(snapshot);
-  Check(AnalyzeSourceCells(f.tree, budget).access[snapshot.value] == CellVisibility::kExternal);
+  Check(AnalyzeSourceCells(f.tree).access[snapshot.value] == CellVisibility::kExternal);
   f.tree.symbols[0].kind=BindingKind::kModule;
-  Check(AnalyzeSourceCells(f.tree,budget).access[0]==CellVisibility::kExternal);
+  Check(AnalyzeSourceCells(f.tree).access[0]==CellVisibility::kExternal);
   f.tree.recovery_issues.clear();f.tree.symbols[0].kind=BindingKind::kParameter;
   f.tree.modules.push_back({{0},{{},{0}},ModuleAccess::kReadOnly});
-  Check(AnalyzeSourceCells(f.tree,budget).access[0]==CellVisibility::kExternal);
+  Check(AnalyzeSourceCells(f.tree).access[0]==CellVisibility::kExternal);
 }
 void SourceEffectPhases() {
   using L=analysis::LanguageEffect;
@@ -3020,11 +2940,10 @@ void RetainedRecoverySubtrees() {
     flow.original_evaluation_demand.resize(tree.expressions.size());
     flow.original_evaluation_demand[fixture.reads[4].value] = 1;
     auto input = fixture.Input();
-    TreeCheckBudget budget({});
-    const auto order = CanonicalRecoveryOrder::Verify(tree, input.postorder, budget);
+    const auto order = CanonicalRecoveryOrder::Verify(tree, input.postorder);
     Check(order.has_value());
     input.canonical_order = &*order;
-    const auto current = IndexRetainedRecoverySubtrees(tree, input, flow, budget);
+    const auto current = IndexRetainedRecoverySubtrees(tree, input, flow);
     Check(current[fixture.values[0].value] && current[fixture.stores[0].value]);
     Check(!current[fixture.values[1].value] && current[fixture.stores[1].value]);
     Check(!current[fixture.reads[0].value] && !current[fixture.results[1].value]);
@@ -3033,11 +2952,11 @@ void RetainedRecoverySubtrees() {
     // Replacing an earlier expression with a later source subtree uses the
     // current dependency order. A primitive transport executes no subtree.
     fixture.plan.replacements[fixture.values[2].value] = fixture.results[4];
-    Check(!order->For(tree, input, budget));
-    const auto replaced = IndexRetainedRecoverySubtrees(tree, input, flow, budget);
+    Check(!order->For(tree, input));
+    const auto replaced = IndexRetainedRecoverySubtrees(tree, input, flow);
     Check(replaced[fixture.values[2].value] && replaced[fixture.stores[2].value]);
     fixture.plan.transports[fixture.values[2].value] = ExpressionTransport{fixture.results[4], PrimitiveId{0}};
-    const auto transported = IndexRetainedRecoverySubtrees(tree, input, flow, budget);
+    const auto transported = IndexRetainedRecoverySubtrees(tree, input, flow);
     Check(!transported[fixture.values[2].value] && !transported[fixture.stores[2].value]);
     Check(transported[fixture.results[4].value]);
   }
@@ -3168,16 +3087,6 @@ int main(int argc,char** argv) {
     for(unsigned form=0;form<4;++form)for(bool reverse:{false,true})CompletionTypes(form,reverse,true);
     return 0;
   }
-  {
-    TreeCheckBudget budget({16,100});budget.Admit(12,1);budget.Step(7);
-    budget.Release(12);Check(budget.Bytes()==12&&budget.ActiveBytes()==0&&budget.Work()==7);
-    budget.Admit(16,1);Check(budget.Bytes()==16&&budget.ActiveBytes()==16);
-    budget.Release(16);Check(budget.Bytes()==16&&budget.Work()==7);
-    bool rejected=false;try{budget.Release(1);}catch(TreeStructureError error){rejected=error==TreeStructureError::kOwnership;}
-    Check(rejected);rejected=false;
-    try{budget.Admit(17,1);}catch(TreeStructureError error){rejected=error==TreeStructureError::kResourceLimit;}Check(rejected);
-    rejected=false;try{budget.Step(94);}catch(TreeStructureError error){rejected=error==TreeStructureError::kWorkLimit;}Check(rejected);
-  }
   for(unsigned form=0;form<4;++form){ScopeExitSource(form,0,false,false);ScopeExitSource(form,0,false,false,true);}
   for(unsigned form=0;form<10;++form)for(bool original:{false,true})for(bool reverse:{false,true})for(bool split:{false,true})
     ControlCompletions(form,reverse,split,0,original);
@@ -3191,15 +3100,14 @@ int main(int argc,char** argv) {
   FixedRecoveryInputs();
   SharedSourceScopeLayout();
   PackedLiveness();
-  SparseStateBudgets();
+  SparseStateScaling();
   for(bool reverse:{false,true})for(unsigned hops:{1U,4U})SparseCompletionGuard(reverse,hops);
   // The dead exceptional chain still has completion dependencies. Bound their
   // per-point cost and check the same exclusion after reordering the arena.
   constexpr std::size_t kCompletionBytesPerPoint=120;
   for(const auto hops:{200U,201U,400U,800U}) {
-    const analysis::SemanticBudget allowance{kCompletionBytesPerPoint*(4+hops)};
-    const auto bytes=SparseCompletionGuard(false,hops,allowance);
-    Check(SparseCompletionGuard(true,hops,allowance)==bytes);
+    const auto bytes=SparseCompletionGuard(false,hops);
+    Check(SparseCompletionGuard(true,hops)==bytes);
   }
   CapturedKinds(false);CapturedKinds(true);ActivationKinds(false);ActivationKinds(true);
   for(const auto visibility:{CellVisibility::kClosed,CellVisibility::kExternal,CellVisibility::kUnmodeled})
@@ -3291,8 +3199,6 @@ int main(int argc,char** argv) {
     const auto candidate=CandidateDeclarations(true,count);
     if(previous.first){Check(candidate.first<previous.first*3);Check(candidate.second<previous.second*3);}previous=candidate;
     Fixture f(count,true);const auto result=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input()));
-    Check(result.retained_bytes<result.allocated_bytes);
-    if(work){Check(result.work<work*3);Check(result.allocated_bytes<bytes*3);}work=result.work;bytes=result.allocated_bytes;
-    std::cout<<count<<" expressions="<<f.tree.expressions.size()<<" events="<<result.flow.events.size()<<" work="<<work<<" bytes="<<bytes<<" retained_bytes="<<result.retained_bytes<<" candidate_work="<<candidate.first<<" candidate_bytes="<<candidate.second<<'\n';
+    work=result.flow.events.size()+result.flow.edges.size();bytes=result.flow.events.capacity()*sizeof(result.flow.events[0])+result.flow.edges.capacity()*sizeof(result.flow.edges[0]);
   }
 }

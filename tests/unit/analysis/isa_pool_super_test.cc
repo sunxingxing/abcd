@@ -64,19 +64,10 @@ void TextAndScale() {
     for(std::uint32_t i=0;i<n;++i){bytes.push_back(static_cast<std::uint8_t>(abc::Opcode::kLDBIGINT_ID16));bytes.push_back(0);bytes.push_back(0);}
     bytes.push_back(static_cast<std::uint8_t>(abc::Opcode::kRETURN));
     const auto body=test::Body(bytes);
-    const auto run=[&](SemanticBudget b){return BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,0,b);};
-    Check(std::holds_alternative<SemanticMethod>(run({})));
-    for(const bool work:{false,true}) {
-      const auto limit=[&](std::size_t v){SemanticBudget b;if(work)b.work=v;else b.bytes=v;return b;};
-      std::size_t lo=0,hi=64*1024*1024;
-      while(lo<hi){const auto mid=lo+(hi-lo)/2;if(std::holds_alternative<SemanticMethod>(run(limit(mid))))hi=mid;else lo=mid+1;}
-      Check(lo>0&&std::holds_alternative<SemanticMethod>(run(limit(lo))));Check(std::holds_alternative<SemanticFailure>(run(limit(lo-1))));
-      std::cout<<n<<(work?" lift work ":" lift bytes ")<<lo<<'\n';
-    }
+    const auto run=[&](){return BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,0);};
+    Check(std::holds_alternative<SemanticMethod>(run()));
     auto t=Tree(n);const auto valid=std::get<TreeStructure>(VerifyTreeStructure(t));
-    const SemanticBudget exact{valid.allocated_bytes,valid.work};
-    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(t,exact)));
-    for(const bool work:{false,true}){auto b=exact;if(work)--b.work;else --b.bytes;Check(std::get<TreeStructureError>(VerifyTreeStructure(t,b))==(work?TreeStructureError::kWorkLimit:TreeStructureError::kResourceLimit));}
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(t)));
     t.expressions[0].expression=BigIntExpr{{1}};Check(std::get<TreeStructureError>(VerifyTreeStructure(t))==TreeStructureError::kRange);
   }
 }

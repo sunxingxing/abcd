@@ -51,11 +51,10 @@ struct ForOfEvents {
 [[nodiscard]] std::variant<ForOfEvents,ForOfIterationFailure> BuildForOfEvents(
     const abc::MethodBody&, const analysis::ValueProgram&, const analysis::PhasedValueInput&,
     const ExceptionPlan&, const ExceptionControl&, const VerifiedProtocolRegionOwnership&,
-    SourceContract, const ForOfIdentityIndex&, const ForOfIterationProof&, analysis::SemanticBudget = {});
+    SourceContract, const ForOfIdentityIndex&, const ForOfIterationProof&);
 [[nodiscard]] std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEvents(
     const abc::MethodBody&, const analysis::ValueProgram&, const analysis::PhasedValueInput&,
     const ExceptionPlan&, const ExceptionControl&, const VerifiedProtocolRegionOwnership&,
-    SourceContract, const ForOfIdentityIndex&, const ForOfIterationProof&, const ForOfEvents&,
-    analysis::SemanticBudget = {});
+    SourceContract, const ForOfIdentityIndex&, const ForOfIterationProof&, const ForOfEvents&);
 }
 #endif

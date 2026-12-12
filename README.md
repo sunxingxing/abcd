@@ -63,6 +63,21 @@ artifacts/build/release/abcd --version
 ctest --test-dir artifacts/build/release -R '^abcd_cli_test$' --output-on-failure --no-tests=error
 ```
 
+所有构建默认开启资源诊断。方法耗时和进程峰值内存超出基线时告警并继续执行。
+使用 `--performance-method <十进制方法偏移>` 跟踪单个方法，标准错误流中的
+`method_wall_ns` 表示该方法累计耗时（纳秒）。内存只按进程报告。
+发布时可单独构建关闭诊断的版本。
+
+```sh
+python3 tools/artifacts.py build release-lean --jobs 8 -- \
+  -DABCD_RESOURCE_DIAGNOSTICS=OFF \
+  -DABCD_ISA_ROOT="$deps/runtime-core/isa" \
+  -DABCD_JSON_ROOT="$deps/json"
+```
+
+CMake 会缓存开关。复用同一构建目录时传入 `-DABCD_RESOURCE_DIAGNOSTICS=ON` 可重新开启。
+关闭范围和保留的校验见[资源基线](docs/design/export-timing.md#资源基线)。
+
 [依赖说明](docs/reference/dependencies.md) · [Windows 构建流程](.github/workflows/build-abcd.yml) · [恢复进度](docs/design/source-recovery/status.md) · [本地回归](tests/corpus/README.md)
 
 ## 版权与许可

@@ -11,16 +11,15 @@ namespace abcd::source {
 // This checks algorithm invariants, never selects recoverable input shapes.
 class RecoveryProgress {
  public:
-  RecoveryProgress(std::size_t expressions,std::size_t statements,std::size_t bindings,TreeCheckBudget& budget) {
-    budget.Array(expressions_,expressions);budget.Array(statements_,statements);
-    budget.Array(literals_,bindings);budget.Array(parents_,bindings);budget.Array(ranks_,bindings);
-    for(std::size_t i=0;i<bindings;++i){budget.Step();parents_[i]=SymbolId{static_cast<std::uint32_t>(i)};}
+  RecoveryProgress(std::size_t expressions,std::size_t statements,std::size_t bindings) {
+    expressions_.resize(expressions);statements_.resize(statements);
+    literals_.resize(bindings);parents_.resize(bindings);ranks_.resize(bindings);
+    for(std::size_t i=0;i<bindings;++i){parents_[i]=SymbolId{static_cast<std::uint32_t>(i)};}
   }
   [[nodiscard]] std::uint64_t Witnesses() const {return witnesses_;}
-  void Accept(std::span<const RecoveryChange> changes,bool grammar,TreeCheckBudget& budget) {
+  void Accept(std::span<const RecoveryChange> changes,bool grammar) {
     bool progress=false;
     for(const auto& change:changes) {
-      budget.Step();
       const auto absent=[](const RecoveryValue& value){return std::holds_alternative<std::monostate>(value);};
       const auto terminal=[&] {
         RequireTree(absent(change.before)&&!absent(change.after),TreeStructureError::kOwnership);
@@ -67,7 +66,7 @@ class RecoveryProgress {
           // Representative compression is not another merge. Rank is a DSU
           // cost bound, not a semantic preference based on numeric binding IDs.
           if(const auto* target=std::get_if<SymbolId>(&change.after))
-            progress=Join(std::get<SymbolId>(change.site),*target,budget)||progress;
+            progress=Join(std::get<SymbolId>(change.site),*target)||progress;
           break;
         case RecoveryField::kReadBindings:
           // Production read substitution is occurrence-owned. Slot-indexed
@@ -79,8 +78,7 @@ class RecoveryProgress {
         case RecoveryField::kUndefinedStores:break;
       }
     }
-    // Grammar is an explicitly sealed finite tail. All other nonempty batches
-    // require at least one never-repeated witness; a budget is not termination.
+    // Grammar is an explicitly sealed finite tail. Require a new witness at each step.
     RequireTree(changes.empty()||grammar||progress,TreeStructureError::kOwnership);
   }
  private:
@@ -93,15 +91,15 @@ class RecoveryProgress {
     seen[index]|=bit;
     ++witnesses_;
   }
-  SymbolId Root(SymbolId symbol,TreeCheckBudget& budget) {
+  SymbolId Root(SymbolId symbol) {
     RequireTree(symbol.value<parents_.size(),TreeStructureError::kOwnership);
     auto root=symbol;
-    while(parents_[root.value]!=root){budget.Step();root=parents_[root.value];}
-    while(parents_[symbol.value]!=root){budget.Step();const auto next=parents_[symbol.value];parents_[symbol.value]=root;symbol=next;}
+    while(parents_[root.value]!=root){root=parents_[root.value];}
+    while(parents_[symbol.value]!=root){const auto next=parents_[symbol.value];parents_[symbol.value]=root;symbol=next;}
     return root;
   }
-  bool Join(SymbolId first,SymbolId second,TreeCheckBudget& budget) {
-    auto a=Root(first,budget),b=Root(second,budget);if(a==b)return false;
+  bool Join(SymbolId first,SymbolId second) {
+    auto a=Root(first),b=Root(second);if(a==b)return false;
     if(ranks_[a.value]<ranks_[b.value])std::swap(a,b);
     parents_[b.value]=a;if(ranks_[a.value]==ranks_[b.value])++ranks_[a.value];
     ++witnesses_;

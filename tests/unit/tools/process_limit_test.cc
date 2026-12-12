@@ -17,13 +17,20 @@ void Check(bool value) {
 
 int main() {
   using namespace abcd::tools;
-  abcd::CheckProcessMemory(kProcessMemoryBytes);
-  for (auto peak : {std::optional<std::uint64_t>{}, std::optional<std::uint64_t>{kProcessMemoryBytes + 1}}) {
-    try {
-      abcd::CheckProcessMemory(peak);
-      Check(false);
-    } catch (const abcd::ProcessMemoryFailure& failure) { Check(failure.peak == peak); }
-  }
+  Check(!abcd::CheckProcessMemory(kProcessMemoryBytes));
+  Check(!abcd::CheckProcessMemory(std::nullopt));
+#if defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
+  Check(!abcd::CheckProcessMemory(kProcessMemoryBytes + 1));
+  Check(!abcd::PeakResidentBytes());
+  const auto handler = std::get_new_handler();
+  InstallAllocationFailureMonitor();
+  Check(std::get_new_handler() == handler);
+  nlohmann::json report = nlohmann::json::object();
+  ReportProcessMemory(report, EstablishProcessLimit());
+  Check(report.empty());
+#else
+  Check(abcd::CheckProcessMemory(kProcessMemoryBytes + 1));
+  Check(abcd::CheckProcessMemory(kProcessMemoryBytes + 2));
   InstallAllocationFailureMonitor();
   Check(!AllocationFailureObserved());
   // An ordinary allocation never sets the signal.
@@ -44,7 +51,11 @@ int main() {
   // The report always states whether a limit was established.
   nlohmann::json report;
   ReportProcessMemory(report, EstablishProcessLimit());
+  Check(report.at("memory_baseline_bytes") == kProcessMemoryBytes);
+  Check(report.at("allocation_failure_observed") == true);
+  Check(report.contains("memory_baseline_exceeded"));
   Check(report.contains("process_limit") && report["process_limit"].contains("established"));
+#endif
   std::cout << "process_limit_test: ok\n";
   return EXIT_SUCCESS;
 }

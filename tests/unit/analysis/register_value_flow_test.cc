@@ -41,10 +41,10 @@ void PropertyKeyValues() {
     std::vector<std::uint8_t> bytes(test.code);
     bytes.insert(bytes.end(), {prefix, opcode, op(abc::Opcode::kRETURN)});
     const auto body = Body(bytes);
-    IdfQuota quota{kDefaultSemanticWork};
+
     const auto flow = std::get<NormalFlow>(BuildNormalFlow(body));
-    const auto ssa = std::get<RegisterSsa>(RegisterSsa::Build(body, flow, 0, quota));
-    const auto values = std::get<RegisterValueFlow>(RegisterValueFlow::Build(body, ssa, 0, {}, quota));
+    const auto ssa = std::get<RegisterSsa>(RegisterSsa::Build(body, flow, 0));
+    const auto values = std::get<RegisterValueFlow>(RegisterValueFlow::Build(body, ssa, 0, {}));
     const auto input = *values.At(*ssa.Write({0}));
     if (!test.output) Check(input.IsNumber());
     Check(values.At(*ssa.Write({1})) == test.output.value_or(input));
@@ -72,10 +72,10 @@ int main() {
     const auto op = [](abc::Opcode value) {return static_cast<std::uint8_t>(value);};
     const auto input = Body({op(abc::Opcode::kLDTRUE),op(abc::Opcode::kSTA_V8),0,
         op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kRETURN)});
-    IdfQuota work{UINT64_MAX};
+
     const auto named = std::get<RegisterSsa>(RegisterSsa::Build(input,
-        std::get<NormalFlow>(BuildNormalFlow(input)),1,work));
-    const auto facts = std::get<RegisterValueFlow>(RegisterValueFlow::Build(input,named,1,{},work));
+        std::get<NormalFlow>(BuildNormalFlow(input)),1));
+    const auto facts = std::get<RegisterValueFlow>(RegisterValueFlow::Build(input,named,1,{}));
     for (std::uint32_t i = 0; i < 3; ++i) Check(facts.At(*named.Write({i})) == boolean);
   }
   const auto primitive=ValueKinds::ZeroOrOnePrimitive();
@@ -100,10 +100,10 @@ int main() {
           op(abc::Opcode::kLDTRUE),op(abc::Opcode::kSTA_V8),0,op(abc::Opcode::kJMP_IMM8),5,
           op(mixed ? abc::Opcode::kLDNULL : abc::Opcode::kLDFALSE),op(abc::Opcode::kSTA_V8),0,
           op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kRETURN)});
-      IdfQuota work{UINT64_MAX};
+
       const auto named = std::get<RegisterSsa>(RegisterSsa::Build(input,
-          std::get<NormalFlow>(BuildNormalFlow(input)),2,work));
-      const auto facts = std::get<RegisterValueFlow>(RegisterValueFlow::Build(input,named,2,{},work));
+          std::get<NormalFlow>(BuildNormalFlow(input)),2));
+      const auto facts = std::get<RegisterValueFlow>(RegisterValueFlow::Build(input,named,2,{}));
       Check(facts.At(*named.Write({7})) == (mixed ? primitive : boolean));
       // A loop-carried SCC has an independent Boolean seed and backedge.
       // Null on that backedge weakens the common join without poisoning it.
@@ -112,11 +112,11 @@ int main() {
           op(mixed ? abc::Opcode::kLDNULL : abc::Opcode::kLDFALSE),op(abc::Opcode::kSTA_V8),0,
           op(abc::Opcode::kJMP_IMM8),static_cast<std::uint8_t>(-7),
           op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kRETURN)});
-      IdfQuota loop_work{UINT64_MAX};
+
       const auto loop_ssa = std::get<RegisterSsa>(RegisterSsa::Build(loop,
-          std::get<NormalFlow>(BuildNormalFlow(loop)),2,loop_work));
+          std::get<NormalFlow>(BuildNormalFlow(loop)),2));
       const auto loop_facts = std::get<RegisterValueFlow>(RegisterValueFlow::Build(
-          loop,loop_ssa,2,{},loop_work));
+          loop,loop_ssa,2,{}));
       Check(loop_facts.At(*loop_ssa.Write({7})) == (mixed ? primitive : boolean));
     }
     for (const auto count : {200U,201U,402U,804U}) {
@@ -125,10 +125,10 @@ int main() {
           op(abc::Opcode::kSTA_V8),0,op(abc::Opcode::kJMP_IMM8),2,op(abc::Opcode::kLDA_V8),0});
       bytes.push_back(op(abc::Opcode::kRETURN));
       const auto input = Body(bytes);
-      IdfQuota work{UINT64_MAX};
+
       const auto named = std::get<RegisterSsa>(RegisterSsa::Build(input,
-          std::get<NormalFlow>(BuildNormalFlow(input)),1,work));
-      const auto facts = std::get<RegisterValueFlow>(RegisterValueFlow::Build(input,named,1,{},work));
+          std::get<NormalFlow>(BuildNormalFlow(input)),1));
+      const auto facts = std::get<RegisterValueFlow>(RegisterValueFlow::Build(input,named,1,{}));
       for (std::uint32_t i = 0; i < input.instructions.size(); ++i)
         if (const auto value = named.Write({i})) Check(facts.At(*value) == boolean);
       Check(facts.work.edge_visits <= kValueKindCount * facts.work.dependencies);
@@ -140,8 +140,8 @@ int main() {
       {0x70,0x23,0x64}}) {
     const auto body=Body(bytes);
     const auto method=std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,0));
-    IdfQuota work{UINT64_MAX};
-    const auto facts=std::get<RegisterValueFlow>(RegisterValueFlow::Build(body,method.ssa,0,{},work));
+
+    const auto facts=std::get<RegisterValueFlow>(RegisterValueFlow::Build(body,method.ssa,0,{}));
     Check(facts.At(*method.ssa.Write({1}))==ValueKinds::Unknown());
   }
   {
@@ -153,8 +153,8 @@ int main() {
         0x61, 0, 0x62, 0, 0, 0, 0,
         static_cast<std::uint8_t>(abc::Opcode::kADD2_IMM8_V8), 0, 0, 0x64});
     const auto method = std::get<SemanticMethod>(BuildSemanticMethod(input, abc::ProfileId::kDynamic1206, 1));
-    IdfQuota work{UINT64_MAX};
-    const auto facts = std::get<RegisterValueFlow>(RegisterValueFlow::Build(input, method.ssa, 1, {}, work));
+
+    const auto facts = std::get<RegisterValueFlow>(RegisterValueFlow::Build(input, method.ssa, 1, {}));
     Check(facts.At(*method.ssa.Write({0})) == ValueKinds::Number());
     Check(facts.At(*method.ssa.Write({3})) == ValueKinds::Unknown());
     const auto proof = VerifySemanticSource(input, method, 1, 0);
@@ -163,11 +163,11 @@ int main() {
   }
   const auto body = Body({0x70, 0x61, 0, 0x60, 0, 0x64});
   const auto graph = std::get<NormalFlow>(BuildNormalFlow(body));
-  IdfQuota quota{100000};
+
   const auto ssa =
-      std::get<RegisterSsa>(RegisterSsa::Build(body, graph, 1, quota));
+      std::get<RegisterSsa>(RegisterSsa::Build(body, graph, 1));
   const auto flow = std::get<RegisterValueFlow>(
-      RegisterValueFlow::Build(body, ssa, 1, {}, quota));
+      RegisterValueFlow::Build(body, ssa, 1, {}));
   for (std::uint32_t i = 0; i < 3; ++i)
     Check(flow.At(*ssa.Write({i})) == ValueKinds::Hole());
   for (const auto comparison : {abc::Opcode::kEQ_IMM8_V8, abc::Opcode::kNOTEQ_IMM8_V8,
@@ -180,10 +180,10 @@ int main() {
       bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), 0,
           op(abc::Opcode::kLDUNDEFINED), op(comparison), 0, 0, op(abc::Opcode::kRETURN)});
       const auto input = Body(bytes);
-      IdfQuota work{UINT64_MAX};
+
       const auto renamed = std::get<RegisterSsa>(RegisterSsa::Build(
-          input, std::get<NormalFlow>(BuildNormalFlow(input)), 1, work));
-      const auto kinds = std::get<RegisterValueFlow>(RegisterValueFlow::Build(input, renamed, 1, {}, work));
+          input, std::get<NormalFlow>(BuildNormalFlow(input)), 1));
+      const auto kinds = std::get<RegisterValueFlow>(RegisterValueFlow::Build(input, renamed, 1, {}));
       Check(kinds.At(*renamed.Write({0})) == (environment ? ValueKinds::Environment() : ValueKinds::Hole()));
       Check(kinds.At(*renamed.Write({3})) == (environment ? ValueKinds::Unknown() : ValueKinds::Boolean()));
     }
@@ -194,20 +194,20 @@ int main() {
         {0x63, 5, 0, 0, 0, 0, 0, 0xff, 0x7f, 0x1f, 0, 0x64}}) {
     const auto input = Body(bytes);
     const auto named = std::get<RegisterSsa>(RegisterSsa::Build(
-        input, std::get<NormalFlow>(BuildNormalFlow(input)), 0, quota));
+        input, std::get<NormalFlow>(BuildNormalFlow(input)), 0));
     const auto types = std::get<RegisterValueFlow>(
-        RegisterValueFlow::Build(input, named, 0, {}, quota));
+        RegisterValueFlow::Build(input, named, 0, {}));
     const InstructionId last{bytes.size() == 10 ? 0U : 1U};
     Check(types.At(*named.Write(last)) == ValueKinds::Unknown());
     if (last.value == 1)
       Check(types.At(*named.Write({0})) == ValueKinds::Number());
   }
   const auto analyze = [](const abc::MethodBody& input) {
-    IdfQuota work{UINT64_MAX};
+
     const auto named = std::get<RegisterSsa>(RegisterSsa::Build(
-        input, std::get<NormalFlow>(BuildNormalFlow(input)), 4, work));
+        input, std::get<NormalFlow>(BuildNormalFlow(input)), 4));
     return std::get<RegisterValueFlow>(
-        RegisterValueFlow::Build(input, named, 4, {}, work));
+        RegisterValueFlow::Build(input, named, 4, {}));
   };
   struct Case {
     std::initializer_list<std::uint8_t> code;
@@ -232,11 +232,11 @@ int main() {
         Case{{0x8c, 0, 0, 0, 0, 0x64}, ValueKinds::Language()},
         Case{{0x70, 0xfe, 9, 0, 0, 0x64}, ValueKinds::Hole()}}) {
     const auto input = Body(item.code);
-    IdfQuota work{UINT64_MAX};
+
     const auto named = std::get<RegisterSsa>(RegisterSsa::Build(
-        input, std::get<NormalFlow>(BuildNormalFlow(input)), 4, work));
+        input, std::get<NormalFlow>(BuildNormalFlow(input)), 4));
     const auto kinds = std::get<RegisterValueFlow>(
-        RegisterValueFlow::Build(input, named, 4, {}, work));
+        RegisterValueFlow::Build(input, named, 4, {}));
     for (std::uint32_t i = 0; i < input.instructions.size(); ++i)
       if (const auto value = named.Write({i})) {
         if (kinds.At(*value) != item.kind)
@@ -249,16 +249,16 @@ int main() {
   for (const auto bytes : {std::initializer_list<std::uint8_t>{0,0x23,0x64},
       {0,0x61,0,0x28,0,0,0x64}}) {
     const auto input=Body(bytes);
-    IdfQuota work{UINT64_MAX};
+
     const auto named=std::get<RegisterSsa>(RegisterSsa::Build(input,
-        std::get<NormalFlow>(BuildNormalFlow(input)),4,work));
-    const auto kinds=std::get<RegisterValueFlow>(RegisterValueFlow::Build(input,named,4,{},work));
+        std::get<NormalFlow>(BuildNormalFlow(input)),4));
+    const auto kinds=std::get<RegisterValueFlow>(RegisterValueFlow::Build(input,named,4,{}));
     Check(kinds.At(*named.Write({0}))==ValueKinds::Language());
     Check(kinds.At(*named.Write({static_cast<std::uint32_t>(input.instructions.size()-2)}))==ValueKinds::Boolean());
   }
   const auto cyclic = Body({0x45, 0, 0, 0x4d, 0xfd});
   const auto cyclic_ssa = std::get<RegisterSsa>(RegisterSsa::Build(
-      cyclic, std::get<NormalFlow>(BuildNormalFlow(cyclic)), 1, quota));
+      cyclic, std::get<NormalFlow>(BuildNormalFlow(cyclic)), 1));
   Check(std::holds_alternative<MethodEntry>(cyclic_ssa.Values()[0].origin));
   const std::array atoms{ValueKinds::Language(), ValueKinds::Hole(),
                          ValueKinds::Environment(),
@@ -270,7 +270,7 @@ int main() {
       if (mask & (1U << bit)) kinds = kinds.Join(atoms[bit]);
     const std::array<EntryValueFact, 1> entry{{{{0}, kinds}}};
     const auto inferred = std::get<RegisterValueFlow>(
-        RegisterValueFlow::Build(cyclic, cyclic_ssa, 1, entry, quota));
+        RegisterValueFlow::Build(cyclic, cyclic_ssa, 1, entry));
     for (const auto fact : inferred.Facts()) Check(fact == kinds);
     Check(kinds.IsLanguage() == (mask == 1));
   }
@@ -280,7 +280,7 @@ int main() {
   const std::array<EntryValueFact, 2> duplicate{
       {{{0}, ValueKinds::Language()}, {{0}, ValueKinds::Hole()}}};
   Check(std::get<ValueFlowFailure>(
-            RegisterValueFlow::Build(cyclic, cyclic_ssa, 1, duplicate, quota))
+            RegisterValueFlow::Build(cyclic, cyclic_ssa, 1, duplicate))
             .kind == ValueFlowError::kDuplicateEntryFact);
   for (const EntryValueFact entry :
        {EntryValueFact{{UINT32_MAX}, ValueKinds::Language()},
@@ -288,7 +288,7 @@ int main() {
         {*cyclic_ssa.Write({0}), ValueKinds::Language()}}) {
     Check(std::get<ValueFlowFailure>(
               RegisterValueFlow::Build(cyclic, cyclic_ssa, 1,
-                                       std::span(&entry, 1), quota))
+                                       std::span(&entry, 1)))
               .kind == ValueFlowError::kInvalidEntryFact);
   }
   auto owned = analyze(Body({0x70, 0x64}));
@@ -298,27 +298,14 @@ int main() {
   owned = std::move(moved);
   Check(!moved.At({0}) && !owned.At({UINT32_MAX}));
   Check(owned.Facts().back() == ValueKinds::Hole());
-  const auto malformed = RegisterValueFlow::Build({}, ssa, 1, {}, quota);
+  const auto malformed = RegisterValueFlow::Build({}, ssa, 1, {});
   Check(std::get<ValueFlowFailure>(malformed).kind ==
         ValueFlowError::kInvalidSsa);
-  for (std::uint64_t limit = 0; limit < flow.work.units; ++limit) {
-    IdfQuota limited{limit};
-    Check(std::get<ValueFlowFailure>(
-              RegisterValueFlow::Build(body, ssa, 1, {}, limited))
-              .kind == ValueFlowError::kWorkLimit);
-    Check(limited.Remaining() == 0);
-  }
-  IdfQuota exact{flow.work.units};
+
   Check(std::get<RegisterValueFlow>(
-            RegisterValueFlow::Build(body, ssa, 1, {}, exact,
-                                     {flow.work.peak_bytes}))
+            RegisterValueFlow::Build(body, ssa, 1, {}))
             .AllocatedBytes() == flow.AllocatedBytes());
-  Check(exact.Remaining() == 0);
-  IdfQuota unlimited{UINT64_MAX};
-  Check(std::get<ValueFlowFailure>(
-            RegisterValueFlow::Build(body, ssa, 1, {}, unlimited,
-                                     {flow.work.peak_bytes - 1}))
-            .kind == ValueFlowError::kResourceLimit);
+
   VerifyValueFlow();
   VerifyValueScaling();
 }

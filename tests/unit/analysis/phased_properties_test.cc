@@ -15,15 +15,15 @@ void CheckPhases(std::initializer_list<std::uint8_t> code, bool defines_acc, boo
  abc::TryRegion region;region.length=handler_pc-1;region.handler_count=1;body.tries.push_back(region);
  abc::CatchHandler handler;handler.offset={handler_pc};handler.length=1;body.handlers.push_back(handler);
  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(0,3,{}));
- const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1301,frame.registers,{}, {}, &frame));
- IdfQuota quota{kDefaultSemanticWork};
- const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,quota));
+ const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1301,frame.registers, {}, &frame));
+
+ const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
  std::vector<EntryValueFact> entries;
  for(std::size_t i=0;i<ssa.Values().size();++i)
   if(std::holds_alternative<MethodEntry>(ssa.Values()[i].origin)&&std::holds_alternative<abc::RegisterId>(ssa.Values()[i].slot))
    entries.push_back({{static_cast<std::uint32_t>(i)},ValueKinds::Language()});
  const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
- const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,quota,{},PendingExceptionValues::kLanguage));
+ const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,PendingExceptionValues::kLanguage));
  const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values));
  const PhasedValueInput input{flow,ssa,env,values,proof,frame};
  const auto graph=std::get<ValueProgram>(ImportPhasedValues(input));

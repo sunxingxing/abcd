@@ -111,9 +111,9 @@ class EnvironmentFrames {
   EnvironmentFrames(EnvironmentFrames&&) noexcept = default;
   EnvironmentFrames& operator=(EnvironmentFrames&&) noexcept = default;
   [[nodiscard]] static std::variant<EnvironmentFrames, EnvironmentFrameError>
-  Build(const ExceptionFlow&, SemanticBudget = {});
+  Build(const ExceptionFlow&);
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
-  Verify(const ExceptionFlow&, SemanticBudget = {}) const;
+  Verify(const ExceptionFlow&) const;
 
   [[nodiscard]] static std::optional<EnvironmentFrameOperation> Observe(const SemanticOperation&);
   [[nodiscard]] std::optional<EnvironmentFrameId> Before(ExceptionNodeId phase) const;
@@ -121,7 +121,7 @@ class EnvironmentFrames {
   // Check all reaching operands, including loop-carried phis, after
   // normalizing consumed locals. Does not identify the actual entry object.
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError> VerifyEntryFrames(
-      std::span<const ExceptionNodeId>, SemanticBudget = {}) const;
+      std::span<const ExceptionNodeId>) const;
   // Identity of a known local frame at this use, after normalizing earlier
   // pops. A phi or caller-owned ancestor supplies no allocation witness.
   [[nodiscard]] std::optional<ExceptionNodeId> AllocationBefore(ExceptionNodeId phase) const;
@@ -138,7 +138,7 @@ class EnvironmentFrames {
   // depth equations back to the invocation entry if tails differ. The
   // partition requires independent replay of each observation and binding.
   [[nodiscard]] std::variant<EnvironmentFramePartition, EnvironmentFrameError>
-  NestedExceptionArrivals(const ExceptionFlow&, ExceptionNodeId, SemanticBudget = {}) const;
+  NestedExceptionArrivals(const ExceptionFlow&, ExceptionNodeId) const;
   [[nodiscard]] std::size_t Size() const { return definitions_.size(); }
   [[nodiscard]] std::span<const EnvironmentFrameObservation> Observations() const { return observations_; }
   // Rebase an encoded slot address or a callee's entry-relative capture
@@ -152,8 +152,7 @@ class EnvironmentFrames {
   // A shallower cyclic obligation refuses the proof. This is an absence
   // result, independent of whether a particular environment access is valid.
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
-  VerifyAllocationAbsent(ExceptionNodeId allocation, std::span<const EnvironmentFrameAncestor>,
-      SemanticBudget = {}) const;
+  VerifyAllocationAbsent(ExceptionNodeId allocation, std::span<const EnvironmentFrameAncestor>) const;
   // The caller establishes corresponding dynamic visits to the numbered
   // phases and edges, and a shared invocation entry environment. Each pair
   // then denotes the same allocation instance or entry-relative ancestor.
@@ -161,28 +160,25 @@ class EnvironmentFrames {
   // and definedness of intervening operations require their own proofs.
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
   VerifySelectionProjection(const EnvironmentFrames& projected,
-      std::span<const EnvironmentFrameSelectionPair>, SemanticBudget = {}) const;
+      std::span<const EnvironmentFrameSelectionPair>) const;
   // Same physical graph as VerifySelectionProjection, including the parents
   // and slot capacity of every selected frame.
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
   VerifyAncestorChainProjection(const EnvironmentFrames& projected,
-      std::span<const EnvironmentFrameSelectionPair>, SemanticBudget = {}) const;
+      std::span<const EnvironmentFrameSelectionPair>) const;
   // For independently aligned layouts. Each visited join must cover all its
   // inputs on both sides. The solver checks that each case selects one ancestor
   // on each side, then compares those ancestors under the supplied alignment.
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
   VerifyAlignedSelections(const EnvironmentFrames& projected,
-      std::span<const EnvironmentFrameSelectionPair>, const EnvironmentFrameSelectionAlignment&,
-      SemanticBudget = {}) const;
+      std::span<const EnvironmentFrameSelectionPair>, const EnvironmentFrameSelectionAlignment&) const;
   // Compare each selected frame and every parent, including slot capacity.
   // A creator can use this when a descendant selects deeper ancestors on
   // reentry. The caller owns slot values and the shared ambient environment.
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
   VerifyAlignedAncestorChains(const EnvironmentFrames& projected,
-      std::span<const EnvironmentFrameSelectionPair>, const EnvironmentFrameSelectionAlignment&,
-      SemanticBudget = {}) const;
+      std::span<const EnvironmentFrameSelectionPair>, const EnvironmentFrameSelectionAlignment&) const;
   [[nodiscard]] std::size_t AllocatedBytes() const;
-  [[nodiscard]] std::uint64_t Work() const { return work_; }
 
  private:
   EnvironmentFrames() = default;
@@ -205,15 +201,14 @@ class EnvironmentFrames {
   std::vector<LocalFrame> local_frames_;
   std::optional<EnvironmentIndex> ancestry_;
   std::vector<EnvironmentFrameObservation> observations_;
-  std::uint64_t work_ = 0;
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
-  BuildObservations(const ExceptionFlow&, SemanticBudget);
+  BuildObservations(const ExceptionFlow&);
   [[nodiscard]] std::variant<EnvironmentFrameAncestor, EnvironmentFrameError>
   SelectAncestor(EnvironmentFrameAncestor, CapturedDepth) const;
   enum class SelectionExtent { kFrame, kAncestors };
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
   CompareSelections(const EnvironmentFrames&, std::span<const EnvironmentFrameSelectionPair>,
-      const EnvironmentFrameSelectionAlignment*, SelectionExtent, SemanticBudget) const;
+      const EnvironmentFrameSelectionAlignment*, SelectionExtent) const;
 };
 }  // namespace abcd::analysis
 #endif

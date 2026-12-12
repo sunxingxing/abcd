@@ -79,23 +79,10 @@ void ExecutePlan(const analysis::ValueProgram& graph,const ControlPlan& plan,
   }
 }
 void VerifyPlan(analysis::ValueProgram graph) {
-  const analysis::SemanticBudget budget{};
-  ControlQuota built(budget);const auto plan=BuildForwardControl(graph,built);
+  const auto plan=BuildForwardControl(graph);
   Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
   ExecutePlan(graph,plan);
-  auto exact=budget;exact.bytes-=built.Remaining().bytes;exact.work-=built.RemainingWork();
-  ControlQuota precise(exact);(void)BuildForwardControl(graph,precise);
-  auto short_bytes=exact;--short_bytes.bytes;ControlQuota bytes(short_bytes);
-  Refuses([&]{(void)BuildForwardControl(graph,bytes);},ControlError::kResourceLimit);
-  auto short_work=exact;--short_work.work;ControlQuota work(short_work);
-  Refuses([&]{(void)BuildForwardControl(graph,work);},ControlError::kWorkLimit);
-  ControlQuota checked(budget);VerifyForwardControl(graph,plan,checked);
-  auto verified=budget;verified.bytes-=checked.Remaining().bytes;verified.work-=checked.RemainingWork();
-  ControlQuota verify_exact(verified);VerifyForwardControl(graph,plan,verify_exact);
-  auto verify_bytes=verified;--verify_bytes.bytes;ControlQuota insufficient_bytes(verify_bytes);
-  Refuses([&]{VerifyForwardControl(graph,plan,insufficient_bytes);},ControlError::kResourceLimit);
-  auto verify_work=verified;--verify_work.work;ControlQuota insufficient_work(verify_work);
-  Refuses([&]{VerifyForwardControl(graph,plan,insufficient_work);},ControlError::kWorkLimit);
+  VerifyForwardControl(graph,plan);
   const auto reject=[&](const ControlPlan& bad) {
     const auto result=VerifyControlPlan(graph,bad);
     Check(std::holds_alternative<ControlError>(result) && std::get<ControlError>(result)==ControlError::kInvalidGraph);
@@ -126,9 +113,9 @@ void DeferredStoreOrdering() {
   for (const bool store : {false, true}) {
     vertices[1].lexical_store = store;
     const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, vertices, arcs});
-    ControlQuota build({}), check({});
-    const auto plan = BuildForwardControlView(view, {&entry, 1}, build);
-    VerifyForwardControlView(view, {&entry, 1}, plan, check);
+
+    const auto plan = BuildForwardControlView(view, {&entry, 1});
+    VerifyForwardControlView(view, {&entry, 1}, plan);
     ExecutePlan(graph, plan);
     const auto& order = plan.forward_regions->layout.order;
     const auto position = [&](unsigned id) { return std::ranges::find(order, ControlNodeId{id}); };
@@ -142,8 +129,8 @@ void CaptureScopeOrdering() {
   const ControlNodeId entry{0};
   const analysis::WorkBlockId captures[]{{3}, {2}};
   const ForwardCaptureScopeDemand demand{{1}, captures};
-  ControlQuota built({}), checked({});
-  const auto plan = BuildForwardControlView(view, {&entry, 1}, built, {}, demand);
+
+  const auto plan = BuildForwardControlView(view, {&entry, 1}, {}, demand);
   const auto& layout = plan.forward_regions->layout;
   const auto& order = layout.order;
   const auto declaration = std::ranges::find(order, ControlNodeId{1});
@@ -152,26 +139,26 @@ void CaptureScopeOrdering() {
   Check(layout.targets[1].has_value());
   Check(layout.scopes[layout.targets[1]->value].first <= std::ranges::find(order, ControlNodeId{2}) - order.begin());
   Check(plan.edges.size() == graph.edges.size());
-  VerifyForwardControlView(view, {&entry, 1}, plan, checked);
+  VerifyForwardControlView(view, {&entry, 1}, plan);
   ExecutePlan(graph, plan);
 
   // An original path from declaration to capture must never be reversed.
   const analysis::WorkBlockId conflicting[]{{3}, {4}};
-  ControlQuota cyclic({});
+
   Refuses([&] {
-    (void)BuildForwardControlView(view, {&entry, 1}, cyclic, {}, ForwardCaptureScopeDemand{{1}, conflicting});
+    (void)BuildForwardControlView(view, {&entry, 1}, {}, ForwardCaptureScopeDemand{{1}, conflicting});
   }, ControlError::kCycle);
 
   const auto arms = Graph({{1, 2}, {6, {}}, {3, 4}, {5, {}}, {5, {}}, {6, {}}, {}});
   const ControlGraphView arm_view(arms);
   const analysis::WorkBlockId sibling_captures[]{{2}, {3}, {4}};
-  ControlQuota sibling_build({}), sibling_check({});
-  const auto sibling = BuildForwardControlView(arm_view, {&entry, 1}, sibling_build, {},
+
+  const auto sibling = BuildForwardControlView(arm_view, {&entry, 1}, {},
       ForwardCaptureScopeDemand{{1}, sibling_captures});
   const auto& sibling_order = sibling.forward_regions->layout.order;
   for (const auto capture : sibling_captures)
     Check(std::ranges::find(sibling_order, ControlNodeId{capture.value}) < std::ranges::find(sibling_order, ControlNodeId{1}));
-  VerifyForwardControlView(arm_view, {&entry, 1}, sibling, sibling_check);
+  VerifyForwardControlView(arm_view, {&entry, 1}, sibling);
   ExecutePlan(arms, sibling);
 }
 std::uint64_t Verify(const std::vector<Targets>& targets) {
@@ -189,22 +176,11 @@ std::uint64_t Verify(const std::vector<Targets>& targets) {
     }
   }
   VerifyPlan(std::move(mixed));
-  const analysis::SemanticBudget budget{};ControlQuota quota(budget);
-  const auto layout=BuildForwardLayout(view,{0},quota);
-  auto exact=budget;exact.bytes-=quota.Remaining().bytes;exact.work-=quota.RemainingWork();
-  ControlQuota precisely(exact);Check(BuildForwardLayout(view,{0},precisely)==layout);
-  auto short_bytes=exact;--short_bytes.bytes;ControlQuota bytes(short_bytes);
-  Refuses([&]{(void)BuildForwardLayout(view,{0},bytes);},ControlError::kResourceLimit);
-  auto short_work=exact;--short_work.work;ControlQuota work(short_work);
-  Refuses([&]{(void)BuildForwardLayout(view,{0},work);},ControlError::kWorkLimit);
-  ControlQuota checked(budget);VerifyForwardLayout(view,{0},layout,checked);
-  auto verified=budget;verified.bytes-=checked.Remaining().bytes;verified.work-=checked.RemainingWork();
-  ControlQuota verify_exact(verified);VerifyForwardLayout(view,{0},layout,verify_exact);
-  auto verify_bytes=verified;--verify_bytes.bytes;ControlQuota insufficient_bytes(verify_bytes);
-  Refuses([&]{VerifyForwardLayout(view,{0},layout,insufficient_bytes);},ControlError::kResourceLimit);
-  auto verify_work=verified;--verify_work.work;ControlQuota insufficient_work(verify_work);
-  Refuses([&]{VerifyForwardLayout(view,{0},layout,insufficient_work);},ControlError::kWorkLimit);
-  const auto reject=[&](const ForwardLayout& bad){ControlQuota q(budget);Refuses([&]{VerifyForwardLayout(view,{0},bad,q);},ControlError::kInvalidGraph);};
+
+  const auto layout=BuildForwardLayout(view,{0});
+  Check(BuildForwardLayout(view,{0})==layout);
+  VerifyForwardLayout(view,{0},layout);
+  const auto reject=[&](const ForwardLayout& bad){Refuses([&]{VerifyForwardLayout(view,{0},bad);},ControlError::kInvalidGraph);};
   if(layout.order.size()>1){auto bad=layout;bad.order[1]=bad.order[0];reject(bad);}
   if(!layout.scopes.empty()) {
     auto bad=layout;bad.scopes[0].first=static_cast<std::uint32_t>(targets.size());reject(bad);
@@ -213,14 +189,14 @@ std::uint64_t Verify(const std::vector<Targets>& targets) {
   }
   nlohmann::json output{{"order",nlohmann::json::array()},{"scopes",nlohmann::json::array()},
       {"targets",nlohmann::json::array()},{"openings",nlohmann::json::array()},
-      {"edges",nlohmann::json::array()},{"work",exact.work},{"bytes",exact.bytes}};
+      {"edges",nlohmann::json::array()}};
   for(const auto id:layout.order)output["order"].push_back(id.value);
   for(const auto& scope:layout.scopes)output["scopes"].push_back({scope.first,scope.target.value});
   for(const auto target:layout.targets)output["targets"].push_back(target?nlohmann::json(target->value):nlohmann::json{});
   for(const auto head:layout.openings){auto list=nlohmann::json::array();for(auto id=head;id;id=layout.next_opening[id->value])list.push_back(id->value);output["openings"].push_back(list);}
   for(const auto& block:graph.blocks){auto list=nlohmann::json::array();for(std::uint32_t i=0;i<block.edge_count;++i){const auto e=block.first_edge.value+i;list.push_back({e,graph.edges[e].target.value});}output["edges"].push_back(list);}
   std::cout<<output<<'\n';
-  return exact.work;
+  return layout.order.size();
 }
 std::uint64_t Forest(std::uint32_t count,bool reverse) {
   // Independent diamonds have shared suffixes within each activation, but no
@@ -244,28 +220,18 @@ std::uint64_t Forest(std::uint32_t count,bool reverse) {
   for(std::uint32_t n=0;n<graph.blocks.size();++n)vertices.push_back(original.Node({n}));
   for(std::uint32_t e=0;e<graph.edges.size();++e)arcs.push_back(original.Arc({e}));
   const ControlGraphView view(ControlProjection{graph.revision,graph.cfg_revision,vertices,arcs});
-  const analysis::SemanticBudget budget{};ControlQuota build(budget),check(budget);
-  const auto forest=BuildForwardForestLayout(view,roots,build);
-  VerifyForwardForestLayout(view,roots,forest,check);
+
+  const auto forest=BuildForwardForestLayout(view,roots);
+  VerifyForwardForestLayout(view,roots,forest);
   Check(forest.components.size()==count);
   for(std::uint32_t c=0;c<count;++c) {
     const auto& part=forest.components[c];Check(part.entry==roots[c] && part.first==c*width && part.count==width);
     for(std::uint32_t i=part.first;i<part.first+part.count;++i)
       Check(rename(forest.layout.order[i].value)/width==c);
   }
-  auto exact=budget;exact.work-=build.RemainingWork();exact.bytes-=build.Remaining().bytes;
-  ControlQuota precise(exact);Check(BuildForwardForestLayout(view,roots,precise)==forest);
-  auto short_work=exact;--short_work.work;ControlQuota work(short_work);
-  Refuses([&]{(void)BuildForwardForestLayout(view,roots,work);},ControlError::kWorkLimit);
-  auto short_bytes=exact;--short_bytes.bytes;ControlQuota bytes(short_bytes);
-  Refuses([&]{(void)BuildForwardForestLayout(view,roots,bytes);},ControlError::kResourceLimit);
-  auto verified=budget;verified.work-=check.RemainingWork();verified.bytes-=check.Remaining().bytes;
-  ControlQuota precise_check(verified);VerifyForwardForestLayout(view,roots,forest,precise_check);
-  short_work=verified;--short_work.work;ControlQuota check_work(short_work);
-  Refuses([&]{VerifyForwardForestLayout(view,roots,forest,check_work);},ControlError::kWorkLimit);
-  short_bytes=verified;--short_bytes.bytes;ControlQuota check_bytes(short_bytes);
-  Refuses([&]{VerifyForwardForestLayout(view,roots,forest,check_bytes);},ControlError::kResourceLimit);
-  const auto reject=[&](const ForwardForestLayout& bad){ControlQuota q(budget);Refuses([&]{VerifyForwardForestLayout(view,roots,bad,q);},ControlError::kInvalidGraph);};
+  Check(BuildForwardForestLayout(view,roots)==forest);
+  VerifyForwardForestLayout(view,roots,forest);
+  const auto reject=[&](const ForwardForestLayout& bad){Refuses([&]{VerifyForwardForestLayout(view,roots,bad);},ControlError::kInvalidGraph);};
   {auto bad=forest;--bad.components[0].count;reject(bad);}
   {auto bad=forest;bad.components[0].entry={rename(1)};reject(bad);}
   if(count>1) {
@@ -274,24 +240,12 @@ std::uint64_t Forest(std::uint32_t count,bool reverse) {
     bad=forest;const auto scope=bad.layout.openings[0];Check(scope.has_value());
     bad.layout.scopes[scope->value].target=roots[1];reject(bad);
   }
-  ControlQuota control_build(budget),control_check(budget);
-  const auto plan=BuildForwardControlView(view,roots,control_build);
-  VerifyForwardControlView(view,roots,plan,control_check);
+
+  const auto plan=BuildForwardControlView(view,roots);
+  VerifyForwardControlView(view,roots,plan);
   Check(plan.forward_regions->entries.size()==roots.size());
   for(std::uint32_t c=0;c<count;++c)ExecutePlan(graph,plan,roots[c].value,plan.forward_regions->entries[c]);
-  auto control_exact=budget;control_exact.bytes-=control_build.Remaining().bytes;control_exact.work-=control_build.RemainingWork();
-  ControlQuota control_precise(control_exact);(void)BuildForwardControlView(view,roots,control_precise);
-  auto fewer=control_exact;--fewer.work;ControlQuota control_work(fewer);
-  Refuses([&]{(void)BuildForwardControlView(view,roots,control_work);},ControlError::kWorkLimit);
-  fewer=control_exact;--fewer.bytes;ControlQuota control_bytes(fewer);
-  Refuses([&]{(void)BuildForwardControlView(view,roots,control_bytes);},ControlError::kResourceLimit);
-  auto check_exact=budget;check_exact.bytes-=control_check.Remaining().bytes;check_exact.work-=control_check.RemainingWork();
-  ControlQuota check_precise(check_exact);VerifyForwardControlView(view,roots,plan,check_precise);
-  fewer=check_exact;--fewer.work;ControlQuota insufficient_work(fewer);
-  Refuses([&]{VerifyForwardControlView(view,roots,plan,insufficient_work);},ControlError::kWorkLimit);
-  fewer=check_exact;--fewer.bytes;ControlQuota insufficient_bytes(fewer);
-  Refuses([&]{VerifyForwardControlView(view,roots,plan,insufficient_bytes);},ControlError::kResourceLimit);
-  const auto reject_control=[&](const ControlPlan& bad){ControlQuota q(budget);Refuses([&]{VerifyForwardControlView(view,roots,bad,q);},ControlError::kInvalidGraph);};
+  const auto reject_control=[&](const ControlPlan& bad){Refuses([&]{VerifyForwardControlView(view,roots,bad);},ControlError::kInvalidGraph);};
   {auto bad=plan;bad.nodes[roots[0].value].block=analysis::WorkBlockId{rename(1)};reject_control(bad);}
   {auto bad=plan;bad.view=ControlViewKind::kNormal;reject_control(bad);}
   if(count>1) {
@@ -302,7 +256,7 @@ std::uint64_t Forest(std::uint32_t count,bool reverse) {
       reject_control(bad);break;
     }
   }
-  return exact.work+verified.work+control_exact.work+check_exact.work;
+  return forest.layout.order.size();
 }
 std::uint64_t LoopForward(std::uint32_t count,bool reverse=false) {
   constexpr std::uint32_t width=6;
@@ -318,48 +272,36 @@ std::uint64_t LoopForward(std::uint32_t count,bool reverse=false) {
       if(targets[n][e])renamed[map(n)][e]=map(*targets[n][e]);
     targets=std::move(renamed);
   }
-  const auto graph=Graph(targets);const analysis::SemanticBudget budget{};ControlQuota built(budget),checked(budget);
+  const auto graph=Graph(targets);
   ControlPlan plan;
-  try{plan=BuildLoopForwardControl(graph,built);}catch(ControlError e){std::cerr<<"loop build "<<unsigned(e)<<'\n';throw;}
-  try{VerifyLoopForwardControl(graph,plan,checked);}catch(ControlError e){std::cerr<<"loop verify "<<unsigned(e)<<'\n';throw;}
+  try{plan=BuildLoopForwardControl(graph);}catch(ControlError e){std::cerr<<"loop build "<<unsigned(e)<<'\n';throw;}
+  try{VerifyLoopForwardControl(graph,plan);}catch(ControlError e){std::cerr<<"loop verify "<<unsigned(e)<<'\n';throw;}
   Check(plan.loops.size()==count && plan.forward_regions->entries.size()==count+1);
   Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
-  const auto reject=[&](const ControlPlan& bad){ControlQuota q(budget);Refuses([&]{VerifyLoopForwardControl(graph,bad,q);},ControlError::kInvalidGraph);};
+  const auto reject=[&](const ControlPlan& bad){Refuses([&]{VerifyLoopForwardControl(graph,bad);},ControlError::kInvalidGraph);};
   {auto bad=plan;bad.loops[0].body={bad.loops[0].header.value};reject(bad);}
   {auto bad=plan;bad.nodes[plan.loops[0].wrapper.value].block=analysis::WorkBlockId{static_cast<std::uint32_t>((plan.loops[0].header.value+1)%graph.blocks.size())};reject(bad);}
   {auto bad=plan;bad.edges[0].owner={1};reject(bad);}
-  auto exact=budget;exact.bytes-=built.Remaining().bytes;exact.work-=built.RemainingWork();
-  ControlQuota precise(exact);(void)BuildLoopForwardControl(graph,precise);
-  auto fewer=exact;--fewer.work;ControlQuota work(fewer);
-  Refuses([&]{(void)BuildLoopForwardControl(graph,work);},ControlError::kWorkLimit);
-  fewer=exact;--fewer.bytes;ControlQuota bytes(fewer);
-  Refuses([&]{(void)BuildLoopForwardControl(graph,bytes);},ControlError::kResourceLimit);
-  auto verified=budget;verified.bytes-=checked.Remaining().bytes;verified.work-=checked.RemainingWork();
-  ControlQuota precise_check(verified);VerifyLoopForwardControl(graph,plan,precise_check);
-  fewer=verified;--fewer.work;ControlQuota check_work(fewer);
-  Refuses([&]{VerifyLoopForwardControl(graph,plan,check_work);},ControlError::kWorkLimit);
-  fewer=verified;--fewer.bytes;ControlQuota check_bytes(fewer);
-  Refuses([&]{VerifyLoopForwardControl(graph,plan,check_bytes);},ControlError::kResourceLimit);
   for(std::size_t i=0;i<plan.forward_regions->regions.size();++i)if(!plan.forward_regions->regions[i].prefix) {
     auto bad=plan;auto regions=std::make_shared<ForwardRegions>(*plan.forward_regions);
     regions->regions[i].prefix=plan.loops[0].header;bad.forward_regions=regions;reject(bad);break;
   }
-  return exact.work+verified.work;
+  return graph.edges.size();
 }
 
 void NestedLoopForward() {
   const auto graph=Graph({{1,6},{2,4},{3,5},{2,{}},{5,{}},{0,{}},{}});
-  ControlQuota build({});const auto plan=BuildLoopForwardControl(graph,build);
+  const auto plan=BuildLoopForwardControl(graph);
   Check(plan.loops.size()==2 && std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
   bool mapped=false;
   for(std::uint32_t i=0;i<plan.nodes.size();++i)if(const auto* port=std::get_if<RegionTransfer>(&plan.nodes[i].synthetic))
     if(const auto* loop=std::get_if<LoopId>(&port->source)) {
       mapped=true;auto bad=plan;std::get<RegionTransfer>(bad.nodes[i].synthetic).source=LoopId{static_cast<std::uint32_t>(1-loop->value)};
-      ControlQuota verify({});Refuses([&]{VerifyLoopForwardControl(graph,bad,verify);},ControlError::kInvalidGraph);
+      Refuses([&]{VerifyLoopForwardControl(graph,bad);},ControlError::kInvalidGraph);
     }
   Check(mapped);
-  const auto forever=Graph({{1,{}},{0,{}}});ControlQuota infinite({});
-  const auto no_exit=BuildLoopForwardControl(forever,infinite);
+  const auto forever=Graph({{1,{}},{0,{}}});
+  const auto no_exit=BuildLoopForwardControl(forever);
   Check(no_exit.loops.size()==1 && !no_exit.loops[0].exit && std::holds_alternative<std::uint64_t>(VerifyControlPlan(forever,no_exit)));
 }
 
@@ -384,12 +326,8 @@ void SharedLoopContinuation() {
     targets[side_exit] = {shared, early_return};
     targets[shared] = {finished, {}};
     const auto graph = Graph(targets);
-    ControlQuota build({});
-    const auto before = build.RemainingWork();
-    const auto plan = BuildLoopForwardControl(graph, build);
-    const auto work = before - build.RemainingWork();
-    if (count == 400) work_400 = work;
-    if (count == 800) Check(work_400 && work < 3 * *work_400);
+
+    const auto plan = BuildLoopForwardControl(graph);
     Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, plan)));
     Check(plan.loops.size() == count + 1);
     const auto current = std::ranges::find_if(plan.loops, [](const auto& loop) {
@@ -399,23 +337,23 @@ void SharedLoopContinuation() {
     if (count == 2) {
       auto changed = plan;
       changed.loops[current - plan.loops.begin()].exit = analysis::WorkBlockId{finished};
-      ControlQuota verify({});
-      Refuses([&] { VerifyLoopForwardControl(graph, changed, verify); }, ControlError::kInvalidGraph);
+
+      Refuses([&] { VerifyLoopForwardControl(graph, changed); }, ControlError::kInvalidGraph);
     }
   }
 }
 
 void ForestFailures() {
   const auto shared=Graph({{2,{}},{2,{}},{}});const std::array<ControlNodeId,2> roots{{{0},{1}}};
-  ControlQuota q({});Refuses([&]{(void)BuildForwardForestLayout(ControlGraphView(shared),roots,q);},ControlError::kCrossEntry);
-  const auto separate=Graph({{2,{}},{},{}});ControlQuota initial({}),fresh({});
-  const auto isolated=BuildForwardForestLayout(ControlGraphView(separate),roots,initial);
-  Refuses([&]{VerifyForwardForestLayout(ControlGraphView(shared),roots,isolated,fresh);},ControlError::kInvalidGraph);
-  const auto independent=Graph({{}, {}});ControlQuota duplicate({});
+  Refuses([&]{(void)BuildForwardForestLayout(ControlGraphView(shared),roots);},ControlError::kCrossEntry);
+  const auto separate=Graph({{2,{}},{},{}});
+  const auto isolated=BuildForwardForestLayout(ControlGraphView(separate),roots);
+  Refuses([&]{VerifyForwardForestLayout(ControlGraphView(shared),roots,isolated);},ControlError::kInvalidGraph);
+  const auto independent=Graph({{}, {}});
   const std::array<ControlNodeId,2> repeated{{{0},{0}}};
-  Refuses([&]{(void)BuildForwardForestLayout(ControlGraphView(independent),repeated,duplicate);},ControlError::kInvalidGraph);
-  const auto cycle=Graph({{}, {2,{}},{1,{}}});ControlQuota cyclic({});
-  Refuses([&]{(void)BuildForwardForestLayout(ControlGraphView(cycle),roots,cyclic);},ControlError::kCycle);
+  Refuses([&]{(void)BuildForwardForestLayout(ControlGraphView(independent),repeated);},ControlError::kInvalidGraph);
+  const auto cycle=Graph({{}, {2,{}},{1,{}}});
+  Refuses([&]{(void)BuildForwardForestLayout(ControlGraphView(cycle),roots);},ControlError::kCycle);
 }
 
 void ReadyCorridors() {
@@ -423,8 +361,8 @@ void ReadyCorridors() {
   // label between independent statements on one uninterrupted path.
   const auto graph = Graph({{1, 4}, {2, {}}, {3, {}}, {7, {}},
       {5, {}}, {6, {}}, {7, {}}, {}});
-  ControlQuota build({});
-  const auto layout = BuildForwardLayout(ControlGraphView(graph), {0}, build);
+
+  const auto layout = BuildForwardLayout(ControlGraphView(graph), {0});
   for (std::uint32_t i = 0; i < layout.order.size(); ++i)
     Check(layout.order[i] == ControlNodeId{i});
   Check(!layout.targets[2] && !layout.targets[3] &&
@@ -447,8 +385,8 @@ std::uint64_t NestedForwardExits(std::uint32_t count, bool reverse) {
   const std::array<ControlNodeId, 3> roots{{{rename(0)}, {rename(body)}, {rename(handler)}}};
   std::vector<NestedForwardExit> exits;
   for (auto id = body; id > first; --id) exits.push_back({{rename(wrapper)}, {rename(id - 1)}});
-  ControlQuota build({});
-  const auto forest = BuildForwardForestLayout(view, roots, build, exits);
+
+  const auto forest = BuildForwardForestLayout(view, roots, exits);
   const auto& layout = forest.layout;
   Check(forest.components[0].count == body && forest.components[1].entry == roots[1]);
   Check(forest.components[2].entry == roots[2] && layout.scopes.size() == count);
@@ -458,28 +396,19 @@ std::uint64_t NestedForwardExits(std::uint32_t count, bool reverse) {
     const auto label = layout.targets[rename(i)];
     Check(label && layout.scopes[label->value] == ForwardScope{wrapper, {rename(i)}});
   }
-  ControlQuota verify({});
-  VerifyForwardForestLayout(view, roots, forest, verify, exits);
+
+  VerifyForwardForestLayout(view, roots, forest, exits);
   if (count == 3) {
-    const analysis::SemanticBudget budget{};
-    auto tight_build = budget;
-    tight_build.bytes -= build.Remaining().bytes + 1;
-    ControlQuota build_bytes(tight_build);
-    Refuses([&] { (void)BuildForwardForestLayout(view, roots, build_bytes, exits); }, ControlError::kResourceLimit);
-    auto tight_verify = budget;
-    tight_verify.work -= verify.RemainingWork() + 1;
-    ControlQuota verify_work(tight_verify);
-    Refuses([&] { VerifyForwardForestLayout(view, roots, forest, verify_work, exits); }, ControlError::kWorkLimit);
     auto changed = exits;
     changed.front().anchor = roots[1];
-    ControlQuota checked({});
-    Refuses([&] { VerifyForwardForestLayout(view, roots, forest, checked, changed); }, ControlError::kInvalidGraph);
-    ControlQuota built({});
-    Refuses([&] { (void)BuildForwardForestLayout(view, roots, built, changed); }, ControlError::kCrossEntry);
+
+    Refuses([&] { VerifyForwardForestLayout(view, roots, forest, changed); }, ControlError::kInvalidGraph);
+
+    Refuses([&] { (void)BuildForwardForestLayout(view, roots, changed); }, ControlError::kCrossEntry);
     changed = exits;
     changed.push_back({{rename(first)}, {rename(wrapper)}});
-    ControlQuota cycle({});
-    Refuses([&] { (void)BuildForwardForestLayout(view, roots, cycle, changed); }, ControlError::kCycle);
+
+    Refuses([&] { (void)BuildForwardForestLayout(view, roots, changed); }, ControlError::kCycle);
     // The first destination is adjacent to the wrapper. It still needs a
     // label because control leaves from inside the nested statement.
     auto missing_label = forest;
@@ -494,11 +423,11 @@ std::uint64_t NestedForwardExits(std::uint32_t count, bool reverse) {
       if (label && label->value == 0) label.reset();
       else if (label) --label->value;
     }
-    ControlQuota valid_without_first({});
-    VerifyForwardForestLayout(view, roots, missing_label, valid_without_first,
+
+    VerifyForwardForestLayout(view, roots, missing_label,
         std::span(exits).first(exits.size() - 1));
-    ControlQuota reject_missing_first({});
-    Refuses([&] { VerifyForwardForestLayout(view, roots, missing_label, reject_missing_first, exits); },
+
+    Refuses([&] { VerifyForwardForestLayout(view, roots, missing_label, exits); },
         ControlError::kInvalidGraph);
     nlohmann::json row{{"nested", true}, {"anchor", rename(wrapper)},
         {"order", nlohmann::json::array()}, {"openings", nlohmann::json::array()},
@@ -515,7 +444,7 @@ std::uint64_t NestedForwardExits(std::uint32_t count, bool reverse) {
     }
     std::cout << row << '\n';
   }
-  return analysis::SemanticBudget{}.work - build.RemainingWork();
+  return forest.layout.order.size();
 }
 
 enum class ValueLanding { kAfter, kHeader, kInterior };
@@ -568,9 +497,8 @@ std::uint64_t ScopedValueRegions(std::uint32_t count, bool reverse, bool split,
       NestedForwardTransfer{roots[3], {owner, node(anchor + 3)}}};
   for (const auto& transfer : transfers) vertices[transfer.source.value].termination = ControlTermination::kNormal;
   const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, vertices, links});
-  const analysis::SemanticBudget budget{};
-  ControlQuota build(budget);
-  const auto plan = BuildScopedForwardControl(view, roots, transfers, build);
+
+  const auto plan = BuildScopedForwardControl(view, roots, transfers);
   Check(plan.forward_regions->entries.size() == roots.size());
   const auto bypass = landing == ValueLanding::kInterior ? 1U : 0U;
   Check(LocalForwardValueRegions(*plan.forward_regions).size() == count - bypass);
@@ -581,18 +509,18 @@ std::uint64_t ScopedValueRegions(std::uint32_t count, bool reverse, bool split,
         branch.arms->fallthrough == ControlId{node(head + 2).value} && branch.next &&
         plan.nodes[branch.next->value].block.value == node(head + width - 1).value);
   }
-  ControlQuota verify(budget);
-  VerifyScopedForwardControl(view, roots, transfers, plan, verify);
+
+  VerifyScopedForwardControl(view, roots, transfers, plan);
   if (!bypass) {
     auto changed = transfers;
     changed.front().exit.target = node(2);
-    ControlQuota check(budget);
-    Refuses([&] { VerifyScopedForwardControl(view, roots, changed, plan, check); }, ControlError::kInvalidGraph);
+
+    Refuses([&] { VerifyScopedForwardControl(view, roots, changed, plan); }, ControlError::kInvalidGraph);
     changed.front().exit.target = node(width);
-    ControlQuota join_check(budget);
-    Refuses([&] { VerifyScopedForwardControl(view, roots, changed, plan, join_check); }, ControlError::kInvalidGraph);
+
+    Refuses([&] { VerifyScopedForwardControl(view, roots, changed, plan); }, ControlError::kInvalidGraph);
   }
-  return 2 * budget.work - build.RemainingWork() - verify.RemainingWork();
+  return graph.edges.size();
 }
 
 std::uint64_t ValueRegions(std::uint32_t count, bool reverse) {
@@ -612,9 +540,8 @@ std::uint64_t ValueRegions(std::uint32_t count, bool reverse) {
   auto graph = Graph(targets);
   for (std::uint32_t i = 0; i < count; ++i)
     graph.values.push_back({analysis::PhiDefinition{{index(i * width + 4)}}, {}, {}});
-  const analysis::SemanticBudget budget{};
-  ControlQuota built(budget);
-  const auto plan = BuildForwardControl(graph, built);
+
+  const auto plan = BuildForwardControl(graph);
   Check(plan.forward_regions && plan.forward_regions->value_regions);
   for (std::uint32_t i = 0; i < count; ++i) {
     const auto block = i * width;
@@ -631,7 +558,7 @@ std::uint64_t ValueRegions(std::uint32_t count, bool reverse) {
   auto changed = graph;
   changed.edges[changed.blocks[index(4)].first_edge.value].target = {index(1)};
   Check(std::holds_alternative<ControlError>(VerifyControlPlan(changed, plan)));
-  return budget.work - built.RemainingWork() + std::get<std::uint64_t>(check);
+  return graph.edges.size();
 }
 
 }
@@ -697,11 +624,11 @@ int main() {
     for(std::uint32_t n=0;n+1<size;++n){state=state*1664525u+1013904223u;targets[n]={n+1,n+1+state%(size-n-1)};}
     Verify(targets);
   }
-  const auto cyclic=Graph({{1,{}},{0,{}}});ControlQuota cycle({});
-  Refuses([&]{(void)BuildForwardLayout(ControlGraphView(cyclic),{0},cycle);},ControlError::kCycle);
-  const auto disconnected=Graph({{}, {}});ControlQuota entries({});
-  Refuses([&]{(void)BuildForwardLayout(ControlGraphView(disconnected),{0},entries);},ControlError::kCrossEntry);
-  const auto connected=Graph({{1,{}},{}});ControlQuota input({});
-  const auto layout=BuildForwardLayout(ControlGraphView(connected),{0},input);ControlQuota verify({});
-  Refuses([&]{VerifyForwardLayout(ControlGraphView(disconnected),{0},layout,verify);},ControlError::kInvalidGraph);
+  const auto cyclic=Graph({{1,{}},{0,{}}});
+  Refuses([&]{(void)BuildForwardLayout(ControlGraphView(cyclic),{0});},ControlError::kCycle);
+  const auto disconnected=Graph({{}, {}});
+  Refuses([&]{(void)BuildForwardLayout(ControlGraphView(disconnected),{0});},ControlError::kCrossEntry);
+  const auto connected=Graph({{1,{}},{}});
+  const auto layout=BuildForwardLayout(ControlGraphView(connected),{0});
+  Refuses([&]{VerifyForwardLayout(ControlGraphView(disconnected),{0},layout);},ControlError::kInvalidGraph);
 }

@@ -14,7 +14,7 @@ struct ValueUseTopology {
 };
 
 std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
-    const ValueProgram& program, std::size_t scratch_bytes);
+    const ValueProgram& program);
 
 // A method can lend one immutable graph to its candidate builders and
 // validators. The use proof carries no placement, handler or availability facts.
@@ -33,7 +33,7 @@ class ScopedValueUseTopology {
 
  private:
   friend std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
-      const ValueProgram&, std::size_t);
+      const ValueProgram&);
   inline static thread_local ScopedValueUseTopology* active_ = nullptr;
   static ScopedValueUseTopology* Match(const ValueProgram& program) {
     return active_ && &active_->program_ == &program && active_->revision_ == program.revision &&

@@ -29,8 +29,8 @@ struct FlowStatements {
 // precision without cycle/boundary evidence is conservative. Local jump targets
 // discharge only their owning normal-completion region, independently of shape.
 [[nodiscard]] std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
-    const RecoveryFlow&,analysis::SemanticBudget = {});
+    const RecoveryFlow&);
 [[nodiscard]] std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
-    const RecoveryFlow&, const FlowCycles&, analysis::SemanticBudget = {}, const FlowDemand* = nullptr);
+    const RecoveryFlow&, const FlowCycles&, const FlowDemand* = nullptr);
 }
 #endif

@@ -17,13 +17,10 @@ inline auto LocalCellKey(LocalCell cell) {
 
 // Bind an entry-relative summary at its actual creation. The same slot
 // number in two allocated environments never denotes the same cell.
-template <class Charge>
-bool MarkCaptureWrites(const EnvironmentIndex& index, EnvironmentRef current,
+inline bool MarkCaptureWrites(const EnvironmentIndex& index, EnvironmentRef current,
                        std::span<const CapturedSlot> writes,
-                       std::span<const LocalCell> cells, std::span<std::uint8_t> affected,
-                       Charge charge) {
+                       std::span<const LocalCell> cells, std::span<std::uint8_t> affected) {
   for (const auto& write : writes) {
-    charge();
     const auto resolved = index.ResolveCapture(current, write.depth, write.slot);
     const auto* binding = std::get_if<LexicalBinding>(&resolved);
     if (!binding) return false;
@@ -31,7 +28,7 @@ bool MarkCaptureWrites(const EnvironmentIndex& index, EnvironmentRef current,
     if (!local) continue;
     const LocalCell cell{*local, binding->slot};
     const auto found = std::lower_bound(cells.begin(), cells.end(), cell,
-        [&](auto a, auto b) { charge(); return LocalCellKey(a) < LocalCellKey(b); });
+        [&](auto a, auto b) { return LocalCellKey(a) < LocalCellKey(b); });
     if (found != cells.end() && LocalCellKey(*found) == LocalCellKey(cell))
       affected[found - cells.begin()] = 1;
   }

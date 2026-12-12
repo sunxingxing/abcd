@@ -32,7 +32,6 @@ namespace {
 namespace fs = std::filesystem;
 constexpr std::size_t kSlots = 4096;
 constexpr std::size_t kSlotsPerDirectory = 64;
-constexpr std::size_t kMaxSourceBytes = 512 * 1024;
 constexpr std::size_t kDigestBytes = sizeof(corpus::Sha256::bytes);
 constexpr std::size_t kRecordBytes = sizeof(abc::EntityOffset::value);
 constexpr std::size_t kKeyBytes = kDigestBytes + kRecordBytes + 1;

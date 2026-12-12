@@ -39,7 +39,6 @@ using abcd::corpus::SampleKind;
 
 // Only one index is alive at a time. Leave the rest of the process ceiling for
 // IO, the manifest, output, allocator overhead and transient allocations.
-constexpr std::size_t kIndexMemoryBudget = 256 * 1024 * 1024;
 constexpr int kRequiredArguments = 4;
 constexpr int kRootArgumentWidth = 2;
 
@@ -221,7 +220,7 @@ FileReport IndexFile(const std::filesystem::path& root,
     return report;
   }
   const auto indexed = abcd::abc::BuildMetadataIndex(
-      *file, header, abcd::abc::MetadataBudget{kIndexMemoryBudget});
+      *file, header);
   if (const auto* error = std::get_if<abcd::abc::MetadataError>(&indexed)) {
     report.outcome = IndexOutcome::kMetadataFailure;
     report.metadata_error = *error;
@@ -454,7 +453,7 @@ int RunCorpusInspection(int argc, char** argv, InspectionStage stage) {
   try {
     return Run(argc, argv, stage);
   } catch (const std::bad_alloc&) {
-    std::cerr << "process memory budget exhausted\n";
+    std::cerr << "process memory exhausted\n";
   } catch (const std::exception& error) {
     std::cerr << "corpus inspection failed: " << error.what() << '\n';
   }

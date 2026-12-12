@@ -36,11 +36,11 @@ struct FlowNormalKinds {
 // assignment effects from the checked graph's definitions.
 [[nodiscard]] std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FunctionTree&,const RecoveryFlow&,const FlowLiveness&,
-    const RecoveryExpressionInput&,analysis::SemanticBudget = {},
+    const RecoveryExpressionInput&,
     const FlowEffectInput* completion = nullptr,const FlowInitializationProgram* initialization = nullptr);
 [[nodiscard]] std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FunctionTree&,const RecoveryFlow&,const FlowValueStates&,
-    const RecoveryExpressionInput&,analysis::SemanticBudget = {},
+    const RecoveryExpressionInput&,
     const FlowEffectInput* completion = nullptr,const FlowInitializationProgram* initialization = nullptr);
 }  // namespace abcd::source
 #endif

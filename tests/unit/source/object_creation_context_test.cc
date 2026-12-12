@@ -52,26 +52,18 @@ void Run(const std::filesystem::path& path,
                                     {});
     const auto descriptors = Take<ObjectDescriptorPlan>(
         ReadObjectDescriptors(parent.values.graph, constants));
-    const auto resolve = [&](analysis::SemanticBudget budget = {}) {
+    const auto resolve = [&]() {
       return CreationTreeContext::ResolveObjectMembers(
           *file, header, index, lookup, roles, functions, parent,
-          descriptors.sites, identity, budget);
+          descriptors.sites, identity);
     };
     auto contexts = Take<ObjectCreationContexts>(resolve());
 
     if (scale)
       std::cout << "scale=" << *scale << " work=" << contexts.work << '\n';
     test::Check(contexts.members.size() == (scale ? 2U * *scale : 3U));
-    analysis::SemanticBudget exact;
-    exact.work = contexts.work;
-    test::Check(std::holds_alternative<ObjectCreationContexts>(resolve(exact)));
-    --exact.work;
-    test::Check(std::get<CreationContextError>(
-                    std::get<CreationContextFailure>(resolve(exact)).error) ==
-                CreationContextError::kWorkLimit);
-    ++exact.work;
-    exact.bytes = contexts.allocated_bytes - 1;
-    test::Check(std::holds_alternative<CreationContextFailure>(resolve(exact)));
+    test::Check(std::holds_alternative<ObjectCreationContexts>(resolve()));
+
     auto damaged = descriptors.sites;
     ++damaged.front().order.value;
     test::Check(std::holds_alternative<CreationContextFailure>(
@@ -119,10 +111,10 @@ void Run(const std::filesystem::path& path,
       FunctionContext context{std::move(*member.context)};
       auto child = Take<FileFunction>(ReadFunctionValues(
           *file, header, index, context.Position(), identity,
-          InputCaptureMode::kConditional, {}, nullptr, &context));
+          InputCaptureMode::kConditional, nullptr, &context));
       const auto syntax = Take<ResolvedSyntax>(ResolveFunctionSyntax(
           *file, header, index, context, child.body, child.values.graph,
-          {static_cast<std::uint32_t>(at + 1)}, {}, {},
+          {static_cast<std::uint32_t>(at + 1)}, {},
           child.values.cells ? &*child.values.cells : nullptr,
           child.values.environments ? &*child.values.environments : nullptr));
       test::Check(syntax.syntax.inferred_name &&

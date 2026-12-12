@@ -28,7 +28,7 @@ FunctionTree Tree(unsigned n=1,bool depth=false){
  return t;
 }
 struct Inputs {BindingInitializers b;NullishSyntax n;LoopSyntax l;explicit Inputs(std::size_t count){b.statements.resize(count);b.omitted.resize(count);b.statement_values.resize(count);b.declaration_completions.resize(count);b.declaration_values.resize(count);l.tail_starts.resize(count);l.initializer_owners.resize(count);}};
-BracePlan Plan(const FunctionTree&t){Inputs x(t.statements.size());TreeCheckBudget b({});return BuildBracePlan(t,x.b,x.n,x.l,b);}
+BracePlan Plan(const FunctionTree&t){Inputs x(t.statements.size());return BuildBracePlan(t,x.b,x.n,x.l);}
 std::string Print(const FunctionTree&t){std::ostringstream out;auto p=PrintFunctionTree(t,out);Check(std::holds_alternative<PrintedFunction>(p));CountingSink sink;std::ostream count(&sink);Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(t,count)));Check(sink.Bytes()==out.str().size());
  const auto& positions=std::get<PrintedFunction>(p);
  for(const auto& span:positions.statements)Check(span.begin<=span.end&&span.end<=out.str().size());
@@ -68,8 +68,8 @@ int main(int argc,char**){
   x.children.push_back({3});x.statements.push_back({ContinueStmt{{0},{}},{0}});
   std::get<BlockStmt>(x.statements[1].statement).child_count=2;
   Inputs inputs(x.statements.size());inputs.l.tail_starts[1]=1;
-  const auto reason=[&]{TreeCheckBudget budget({});
-    return BuildBracePlan(x,inputs.b,inputs.n,inputs.l,budget).statements[1];};
+  const auto reason=[&]{
+    return BuildBracePlan(x,inputs.b,inputs.n,inputs.l).statements[1];};
   Check(reason()==BraceReason::kStatementList);
   inputs.b.statements[2]=BindingInitializer{{0},{0},DeclarationKind::kLet};
   Check(reason()==BraceReason::kContent);inputs.b.statements[2].reset();
@@ -77,11 +77,10 @@ int main(int argc,char**){
  }
  for(auto kind:{DeclarationKind::kLet,DeclarationKind::kConst}){auto x=t;x.names={u"x"};x.symbols.push_back({{2},{0},BindingKind::kLocal,kind,NameEvidence::kSynthesized,{}});Check(Plan(x).statements[1]==BraceReason::kBinding);}
  {Inputs x(t.statements.size());x.b.statements[2]=BindingInitializer{{0},{0},DeclarationKind::kLet};
-  TreeCheckBudget budget({});Check(BuildBracePlan(t,x.b,x.n,x.l,budget).statements[1]==BraceReason::kContent);}
+  Check(BuildBracePlan(t,x.b,x.n,x.l).statements[1]==BraceReason::kContent);}
  for(unsigned size:{200U,201U,400U,800U})for(bool depth:{false,true}){
-  auto x=Tree(size,depth);Inputs inputs(x.statements.size());TreeCheckBudget budget({});auto plan=BuildBracePlan(x,inputs.b,inputs.n,inputs.l,budget);
-  TreeCheckBudget exact({budget.Bytes(),budget.Work()});Check(BuildBracePlan(x,inputs.b,inputs.n,inputs.l,exact).statements==plan.statements);
-  for(bool bytes:{false,true}){bool failed=false;try{TreeCheckBudget shortBudget({budget.Bytes()-(bytes?1:0),budget.Work()-(bytes?0:1)});(void)BuildBracePlan(x,inputs.b,inputs.n,inputs.l,shortBudget);}catch(TreeStructureError){failed=true;}Check(failed);}
-  TreeCheckBudget verify({});Check(VerifyBracePlan(x,inputs.b,inputs.n,inputs.l,plan,verify));plan.statements[0]=BraceReason::kStatementList;TreeCheckBudget wrong({});Check(!VerifyBracePlan(x,inputs.b,inputs.n,inputs.l,plan,wrong));
+  auto x=Tree(size,depth);Inputs inputs(x.statements.size());auto plan=BuildBracePlan(x,inputs.b,inputs.n,inputs.l);
+  Check(BuildBracePlan(x,inputs.b,inputs.n,inputs.l).statements==plan.statements);
+  Check(VerifyBracePlan(x,inputs.b,inputs.n,inputs.l,plan));plan.statements[0]=BraceReason::kStatementList;Check(!VerifyBracePlan(x,inputs.b,inputs.n,inputs.l,plan));
  }
 }

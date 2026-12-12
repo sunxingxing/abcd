@@ -164,7 +164,7 @@ int main() {
   auto read_bundle = [&](const auto& owner, const auto& entry,
                          abc::BundleDescriptor descriptor = {}) {
     return source::ReadRecordModuleContext(file, header, bundle, owner,
-        abc::FilePackaging::kBundle, {}, &entry, descriptor);
+        abc::FilePackaging::kBundle, &entry, descriptor);
   };
   const auto bundle_entry = source::BundleSourceEntry::Find(bundle);
   const auto script = read_bundle(entry_record, bundle_entry);

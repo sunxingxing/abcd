@@ -25,11 +25,6 @@ void IdentitiesAndBounds() {
     Check(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision);
     Check(plan.formals.size() == count + 1 && !plan.formals.back().entry);
     for (std::uint32_t i = 0; i < count; ++i) Check(plan.formals[i].entry == ValueId{i});
-    Check(plan.work == std::uint64_t(count) * 2 + 1);
-    Check(std::get<ParameterPlanError>(BuildParameterPlan(graph, count + 1, {0, 0})) ==
-          ParameterPlanError::kResourceLimit);
-    Check(std::get<ParameterPlanError>(BuildParameterPlan(graph, count + 1,
-          {1024 * 1024, plan.work - 1})) == ParameterPlanError::kWorkLimit);
   }
 }
 void DistinctVersions() {

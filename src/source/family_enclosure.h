@@ -45,7 +45,7 @@ struct FamilyEnclosure {
 // Module aliases must agree across owners and cannot hide ancestor locals.
 // Their synthetic scope is not a newly declared binding at child creation.
 [[nodiscard]] std::variant<FamilyEnclosure, FamilyEnclosureFailure> VerifyFamilyEnclosure(
-    const ConstructedFamily& family, analysis::SemanticBudget budget = {});
+    const ConstructedFamily& family);
 // Additionally checks the caller-proven complete destination enclosure. Null
 // admits only a family without global/realm reads, never an assumed empty enclosure.
 // Borrowed sorted indexes follow GlobalScope's contract; recheck on embedding.
@@ -54,7 +54,6 @@ struct FamilyEnclosure {
 // ModuleEnclosure; import spellings alone never authorize a binding.
 // Initializer role applies only to the actual family root; children remain readers.
 [[nodiscard]] std::variant<FamilyEnclosure, FamilyEnclosureFailure> VerifyFamilyDestination(
-    const ConstructedFamily& family, const GlobalScope* scope,
-    analysis::SemanticBudget budget = {}, ModuleRole root_role = ModuleRole::kReader);
+    const ConstructedFamily& family, const GlobalScope* scope, ModuleRole root_role = ModuleRole::kReader);
 }  // namespace abcd::source
 #endif

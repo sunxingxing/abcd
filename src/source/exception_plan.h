@@ -56,15 +56,12 @@ struct ExceptionPlanFailure {
 // identity and dispatch; it is not yet a control tree or executable-source proof.
 // Additional storage O(I+B+E+R), indexing work O(I+B+V+E+R); total work
 // additionally includes the existing phase-availability and region checks.
-// All caller-owned inputs (including the plan for verification) are admitted
-// separately. The grant covers simultaneous additional results and scratch.
 [[nodiscard]] std::variant<ExceptionPlan, ExceptionPlanError, ExceptionPlanFailure> BuildExceptionPlan(
     const abc::MethodBody& body, const analysis::ValueProgram& graph,
-    const analysis::PhasedControlInput& input, analysis::SemanticBudget budget = {},
+    const analysis::PhasedControlInput& input,
     analysis::CatchRegionLayout layout = analysis::CatchRegionLayout::kLexical);
 [[nodiscard]] std::variant<std::uint64_t, ExceptionPlanError> VerifyExceptionPlan(
     const abc::MethodBody& body, const analysis::ValueProgram& graph,
-    const analysis::PhasedControlInput& input, const ExceptionPlan& plan,
-    analysis::SemanticBudget budget = {});
+    const analysis::PhasedControlInput& input, const ExceptionPlan& plan);
 }  // namespace abcd::source
 #endif

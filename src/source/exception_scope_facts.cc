@@ -19,12 +19,6 @@ bool Before(const ExceptionScopeFacts& facts, analysis::InstructionId site) {
       site.value < facts.flow.instructions.size();
 }
 }  // namespace
-std::uint64_t ExceptionScopeFacts::QueryWork() const {
-  constexpr auto kChecks = std::numeric_limits<std::uint32_t>::digits;
-  return 2 * kChecks + std::bit_width(locals.plan.cells.size()) +
-      std::bit_width(locals.capture_scopes.size()) + std::bit_width(locals.deferred_initializations.size()) +
-      std::bit_width(locals.guarded_activations.size());
-}
 bool ExceptionScopeFacts::Matches(analysis::InstructionId site,
     const analysis::CreationBinding& creation) const {
   const auto* ordinary = std::get_if<analysis::OrdinaryCapture>(&creation.capture);

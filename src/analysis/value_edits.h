@@ -27,12 +27,11 @@ enum class ValueEditError : std::uint8_t {
 // Exact primitive of a live, effect-free SSA copy. Source placement still
 // owns availability, materialization and whether an observation can be omitted.
 [[nodiscard]] std::optional<ValueOperand> ImmediateCopyOperand(const ValueProgram&, OpId);
-// Read-only identity through pure register copies: follow live, effect-free
-// single-operand ValueCopy producers to the first non-copy value. Phased graphs
-// keep these copies (their import correspondence forbids edits); simplified
-// normal graphs have none, so this is the identity there. `steps` receives the
-// chain length for the caller's work budget; a malformed graph stops early.
-[[nodiscard]] ValueId CopyRoot(const ValueProgram& graph, ValueId value, std::uint64_t& steps);
+// Read-only identity through pure register copies: follow live, effect-free single-operand ValueCopy
+// producers to the first non-copy value. Phased graphs keep these copies (their import correspondence
+// forbids edits); simplified normal graphs have none, so this is the identity there. Stop early for
+// malformed graphs.
+[[nodiscard]] ValueId CopyRoot(const ValueProgram& graph, ValueId value);
 // Retention sets must be closed under every live operand dependency. Checks
 // this before deleting dead cycles; no transient state escapes the candidate.
 [[nodiscard]] std::optional<ValueEditError> EraseUnmarkedValues(

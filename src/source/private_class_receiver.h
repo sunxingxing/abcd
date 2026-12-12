@@ -30,9 +30,8 @@ struct PrivateClassReceiverProof {
 // fresh class and closes all child capture obligations. Arbitrary RHS effects stay in place; no receiver read, escape,
 // capture, returned value or repeated effect is authorized by this proof.
 std::variant<PrivateClassReceiverProof, PrivateClassReceiverError>
-BuildPrivateClassReceiver(const analysis::ValueProgram&, analysis::SemanticBudget = {});
+BuildPrivateClassReceiver(const analysis::ValueProgram&);
 std::variant<PrivateClassReceiverProof, PrivateClassReceiverError>
-VerifyPrivateClassReceiver(const analysis::ValueProgram&, const PrivateClassReceiver&,
-                           analysis::SemanticBudget = {});
+VerifyPrivateClassReceiver(const analysis::ValueProgram&, const PrivateClassReceiver&);
 }  // namespace abcd::source
 #endif

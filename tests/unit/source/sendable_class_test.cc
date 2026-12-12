@@ -36,7 +36,7 @@ int main(int argc,char** argv) {
   const auto lookup=Take<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
   const auto roles=Take<analysis::MethodRoleIndex>(analysis::MethodRoleIndex::Build(*file,header,index,lookup));
   const auto functions=Take<analysis::FunctionCreationSites>(analysis::FunctionCreationSites::Build(*file,header,index,lookup));
-  auto build=[&](analysis::SemanticBudget b=analysis::SemanticBudget{}){return analysis::ClassMethodSites::Build(*file,header,index,lookup,b);};
+  auto build=[&](){return analysis::ClassMethodSites::Build(*file,header,index,lookup);};
   const auto classes=Take<analysis::ClassMethodSites>(build());
   if (print_named_class) {
     const auto entry = std::ranges::find_if(index.methods, [](const auto& method) { return method.name == "func_main_0"; });
@@ -61,11 +61,7 @@ int main(int argc,char** argv) {
     Check(!printed.incomplete);
     return 0;
   }
-  std::size_t lo=0,hi=analysis::SemanticBudget{}.bytes;
-  while(lo<hi){const auto mid=lo+(hi-lo)/2;if(std::holds_alternative<analysis::ClassMethodSites>(build({mid})))hi=mid;else lo=mid+1;}
-  Check(lo>0 && std::holds_alternative<analysis::ClassMethodSites>(build({lo,classes.Work()})));
-  Check(!std::holds_alternative<analysis::ClassMethodSites>(build({lo-1,classes.Work()})));
-  Check(!std::holds_alternative<analysis::ClassMethodSites>(build({lo,classes.Work()-1})));
+
   auto identity=MakeRouteInputIdentity(hash,header);identity.contract=SourceContract::kLanguageSourceV3;
   std::optional<abc::MethodPosition> entry;
   for(std::size_t i=0;i<index.methods.size();++i)if(index.methods[i].name=="func_main_0")entry=abc::MethodPosition{static_cast<std::uint32_t>(i)};
@@ -119,9 +115,7 @@ int main(int argc,char** argv) {
     const auto& member=tree.members.front()->Family();auto& body=const_cast<FunctionTree&>(member.members[member.root.value].tree);
     const auto method=body.method;++body.method.value;Check(VerifySendableClass(tree,true)->kind==SendableError::kCorrespondence);body.method=method;
   }
-  std::uint64_t proof_work=0;Check(!VerifySendableClass(tree,true,{},&proof_work));Check(proof_work>0);
-  Check(!VerifySendableClass(tree,true,{0,proof_work}));
-  Check(VerifySendableClass(tree,true,{0,proof_work-1})->kind==SendableError::kWorkLimit);
+  Check(!VerifySendableClass(tree,true));
   std::cout<<"fields="<<original->fields.fields.size()<<" instance="<<original->fields.instance_count
-      <<" index_boundary="<<lo<<'/'<<classes.Work()<<" wrong-kind/pool/creator/mask/unfinished mutations rejected\n";
+      <<" wrong-kind/pool/creator/mask/unfinished mutations rejected\n";
 }

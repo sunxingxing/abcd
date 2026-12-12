@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <memory_resource>
 #include "for_of_scope.h"
 
 #include <algorithm>
@@ -9,7 +10,6 @@
 #include <map>
 #include <stdexcept>
 
-#include "../analysis/idf_scratch.h"
 #include "abcd/analysis/dominators.h"
 #include "completion_ports.h"
 #include "for_of_iteration.h"
@@ -19,13 +19,9 @@ using namespace analysis;
 using Error = SinglePassError;
 constexpr std::uint8_t kUnadvanced = 1, kAdvanced = 2, kBound = 4;
 // Resource admission for sparse (scope, node) queries; no semantic nesting cap.
-constexpr std::size_t kScopeQueriesPerNode = 8;
-struct Quota {
-  detail::IdfScratch memory;
-  std::uint64_t initial, left;
+struct ScopeChecks {
+  std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
   SinglePassFailure failure{Error::kInput};
-  explicit Quota(SemanticBudget b)
-      : memory(b.bytes), initial(b.work), left(b.work) {}
   [[noreturn]] void Fail(Error e) {
     failure.kind = e;
     throw failure;
@@ -34,19 +30,11 @@ struct Quota {
   void Need(const T& b, Error e = Error::kCorrespondence) {
     if (!bool(b)) Fail(e);
   }
-  void Step(std::uint64_t n = 1) {
-    if (n > left) Fail(Error::kWorkLimit);
-    left -= n;
-  }
-  SemanticBudget Remaining() const { return {memory.Available(), left}; }
   template <class T>
   void Reserve(std::vector<T>& v, std::size_t n) {
-    Need(n <= UINT32_MAX && n <= memory.Available() / sizeof(T),
+    Need(n <= UINT32_MAX,
          Error::kResourceLimit);
-    Step(n);
-    memory.Retain(n * sizeof(T));
     v.reserve(n);
-    memory.Retain((v.capacity() - n) * sizeof(T));
   }
   template <class T>
   void Array(std::vector<T>& v, std::size_t n) {
@@ -64,11 +52,10 @@ SinglePassScopes Derive(const abc::MethodBody& body, const ValueProgram& g,
                         const ExceptionPlan& regions,
                         const ExceptionControl& legacy,
                         const VerifiedProtocolRegionOwnership& owner,
-                        const ForOfScopeWitness& activation, Quota& q) {
+                        const ForOfScopeWitness& activation, ScopeChecks& q) {
   q.Need(!legacy.single_pass, Error::kActivation);
-  q.memory.Observe(q.memory.Available());
   auto indexed = IndexForOfIdentities(body, g, in, regions, legacy, owner,
-                                      owner.Contract(), q.Remaining());
+                                      owner.Contract());
   const auto* identity = std::get_if<ForOfIdentityIndex>(&indexed);
   if (!identity) {
     const auto e = std::get<ForOfIdentityFailure>(indexed).kind;
@@ -76,8 +63,6 @@ SinglePassScopes Derive(const abc::MethodBody& body, const ValueProgram& g,
            : e == ForOfIdentityError::kWorkLimit   ? Error::kWorkLimit
                                                    : Error::kInput);
   }
-  q.Step(identity->work);
-  q.memory.Retain(identity->allocated_bytes);
   q.Need(activation.protocol.value < identity->loops.size(),
          Error::kActivation);
   const auto& refused = identity->loops[activation.protocol.value];
@@ -94,58 +79,44 @@ SinglePassScopes Derive(const abc::MethodBody& body, const ValueProgram& g,
          Error::kActivation);
   // Re-run the actual old counter before trusting its typed activation. A bare
   // Entry/Advance enum or a different failing protocol is never a retry key.
-  auto activation_grant = q.Remaining();
-  constexpr std::uint64_t kActivationWorkPerInput = 65536;
   const auto dimension =
       std::uint64_t(g.ops.size()) + g.uses.size() + g.edges.size() + 1;
   q.Need(dimension <= UINT32_MAX, Error::kResourceLimit);
-  activation_grant.work =
-      std::min(activation_grant.work, kActivationWorkPerInput * dimension *
-                                          (1 + std::bit_width(dimension)));
-  // The failed legacy counter has no work telemetry. Precharge its bounded
-  // exclusive grant, including the live successful index retained above.
-  q.Step(activation_grant.work);
   auto counted =
       ProveForOfIterations(body, g, in, regions, legacy, owner,
-                           owner.Contract(), *identity, activation_grant);
+                           owner.Contract(), *identity);
   if (const auto* f = std::get_if<ForOfIterationFailure>(&counted)) {
     if (f->kind == ForOfIterationError::kResourceLimit)
       q.Fail(Error::kResourceLimit);
     if (f->kind == ForOfIterationError::kWorkLimit) q.Fail(Error::kWorkLimit);
     q.Need(f->scope && *f->scope == activation, Error::kActivation);
   } else {
-    q.memory.Retain(std::get<ForOfIterationProof>(counted).allocated_bytes);
     q.Need(activation.kind == ForOfScopeWitnessKind::kMissingNaturalLoop,
            Error::kActivation);
   }
   const auto size = in.flow.nodes.size();
-  q.Need(size <= UINT32_MAX / kScopeQueriesPerNode, Error::kResourceLimit);
   std::pmr::vector<std::optional<WorkBlockId>> blocks(size, {}, &q.memory),
       commits(g.ops.size(), {}, &q.memory);
   std::pmr::vector<std::optional<IteratorProtocolId>> acquisitions(size, {},
                                                                    &q.memory);
   for (std::uint32_t b = 0; b < g.phases.size(); ++b) {
-    q.Step();
     const auto& p = g.phases[b];
     q.Need(p.input.value < size && !blocks[p.input.value]);
     blocks[p.input.value] = WorkBlockId{b};
     if (p.phase == ExceptionPhase::kCommit && p.operation)
       commits[p.operation->value] = WorkBlockId{b};
   }
-  auto dominated = BuildExceptionDominators(in.flow, {}, {q.memory.Available(), q.left});
+  auto dominated = BuildExceptionDominators(in.flow, {});
   if (const auto* e = std::get_if<DominatorError>(&dominated))
     q.Fail(*e == DominatorError::kResourceLimit ? Error::kResourceLimit
            : *e == DominatorError::kWorkLimit   ? Error::kWorkLimit
                                                 : Error::kInput);
   const auto& dom = std::get<DominatorTree>(dominated);
-  q.memory.Retain(dom.work.allocated_bytes);
-  q.Step(dom.work.steps + dom.work.eval_steps + dom.work.edge_visits);
   SinglePassScopes out{g.revision, g.cfg_revision, activation};
   q.Array(out.scopes, identity->loops.size());
   q.Array(out.parents, identity->loops.size());
   std::pmr::vector<std::uint32_t> depth(identity->loops.size(), 0, &q.memory);
   for (const auto& l : identity->loops) {
-    q.Step();
     const auto node = g.phases[g.ops[l.acquisition.value].block.value].input;
     q.Need(node.value < size && !acquisitions[node.value]);
     acquisitions[node.value] = l.protocol;
@@ -154,14 +125,12 @@ SinglePassScopes Derive(const abc::MethodBody& body, const ValueProgram& g,
   // exceptional dominator. Dominators containing one point form a chain.
   for (const auto& r : owner.Summary().regions)
     for (const auto& range : r.boundary->protected_ranges) {
-      q.Step();
       if (range.role != ProtectedRangeRole::kLoopBody) continue;
       const auto outer =
           g.phases[g.ops[identity->loops[r.protocol.value].acquisition.value]
                        .block.value]
               .input;
       for (const auto node : range.ordinary) {
-        q.Step();
         if (!acquisitions[node.value] ||
             *acquisitions[node.value] == r.protocol)
           continue;
@@ -176,7 +145,6 @@ SinglePassScopes Derive(const abc::MethodBody& body, const ValueProgram& g,
   const auto& boundaries = owner.Summary().iterations;
   q.Need(boundaries.size() == identity->loops.size());
   for (const auto& l : identity->loops) {
-    q.Step();
     if (l.header) continue;
     q.failure.protocol = l.protocol;
     const auto& b = boundaries[l.protocol.value];
@@ -211,22 +179,19 @@ SinglePassScopes Derive(const abc::MethodBody& body, const ValueProgram& g,
   q.Reserve(out.cuts, owner.Summary().entries.size());
   std::pmr::map<CutKey, std::uint32_t> cuts(&q.memory);
   for (const auto& e : owner.Summary().entries) {
-    q.Step();
     if (!out.scopes[e.protocol.value]) continue;
     cuts.emplace(
         CutKey{e.protocol.value, e.source.source.value, e.source.successor},
         static_cast<std::uint32_t>(out.cuts.size()));
     out.cuts.push_back({e.protocol, e.source, e.pending});
   }
-  q.Reserve(out.coverage, size * kScopeQueriesPerNode);
+  q.Reserve(out.coverage, size);
   q.Reserve(out.step_exits, g.edges.size());
   q.Reserve(out.dead_entries, g.edges.size());
   for (std::uint32_t n = 0; n < size; ++n) {
-    q.Step();
     if (dom.nodes[n].begin) continue;
     const auto& node = in.flow.nodes[n];
     for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-      q.Step();
       if (dom.nodes[node.successors[e].target.value].begin) {
         q.Need(out.dead_entries.size() < out.dead_entries.capacity(),
                Error::kResourceLimit);
@@ -239,11 +204,8 @@ SinglePassScopes Derive(const abc::MethodBody& body, const ValueProgram& g,
   std::pmr::map<Query, std::uint8_t> states(&q.memory);
   std::pmr::deque<Query> pending(&q.memory);
   const auto add = [&](Query key, std::uint8_t bits) {
-    q.Step();
     auto at = states.find(key);
     if (at == states.end()) {
-      q.Need(states.size() < size * kScopeQueriesPerNode,
-             Error::kResourceLimit);
       at = states.emplace(key, 0).first;
       out.coverage.push_back(
           {IteratorProtocolId{key.first}, ExceptionNodeId{key.second}});
@@ -256,7 +218,6 @@ SinglePassScopes Derive(const abc::MethodBody& body, const ValueProgram& g,
   for (const auto& s : out.scopes)
     if (s) add({s->protocol.value, s->entry.value}, kUnadvanced);
   while (!pending.empty()) {
-    q.Step();
     const auto key = pending.front();
     pending.pop_front();
     const auto& s = *out.scopes[key.first];
@@ -287,7 +248,6 @@ SinglePassScopes Derive(const abc::MethodBody& body, const ValueProgram& g,
              Error::kExit);
     }
     for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-      q.Step();
       const CompletionEdge edge{n, e};
       q.failure.edge = edge;
       if (edge == s.exhausted) {
@@ -314,32 +274,18 @@ SinglePassScopes Derive(const abc::MethodBody& body, const ValueProgram& g,
     }
   }
   std::sort(out.coverage.begin(), out.coverage.end(), [&](auto a, auto b) {
-    q.Step();
     return a < b;
   });
   q.Array(out.protection, regions.layout.scopes.size());
   for (std::size_t i = 0; i < out.protection.size(); ++i) {
-    q.Step();
     out.protection[i] = Context(regions.layout.scopes[i]);
   }
   q.Array(out.parents_protection, regions.layout.regions.size());
   q.Array(out.dispatch, regions.layout.regions.size());
   for (std::size_t i = 0; i < out.dispatch.size(); ++i) {
-    q.Step();
     out.parents_protection[i] = Context(regions.layout.regions[i].parent);
     out.dispatch[i] = regions.layout.regions[i].outer_dispatch;
   }
-  out.allocated_bytes =
-      out.scopes.capacity() * sizeof(out.scopes[0]) +
-      out.parents.capacity() * sizeof(out.parents[0]) +
-      out.coverage.capacity() * sizeof(SinglePassMember) +
-      out.cuts.capacity() * sizeof(SinglePassCut) +
-      out.step_exits.capacity() * sizeof(SinglePassStepExit) +
-      out.dead_entries.capacity() * sizeof(CompletionEdge) +
-      (out.protection.capacity() + out.parents_protection.capacity()) *
-          sizeof(SinglePassProtection) +
-      out.dispatch.capacity() * sizeof(out.dispatch[0]);
-  out.work = q.initial - q.left;
   return out;
 }
 }  // namespace
@@ -347,14 +293,12 @@ std::variant<SinglePassScopes, SinglePassFailure> RebuildSinglePassScopes(
     const abc::MethodBody& b, const analysis::ValueProgram& g,
     const analysis::PhasedValueInput& i, const ExceptionPlan& r,
     const ExceptionControl& c, const VerifiedProtocolRegionOwnership& o,
-    const ForOfScopeWitness& a, analysis::SemanticBudget grant) {
+    const ForOfScopeWitness& a) {
   try {
-    Quota q(grant);
-    q.Step();
-    q.memory.Retain(sizeof(SinglePassScopes));
+    ScopeChecks q;
     if (!c.single_pass) return Derive(b, g, i, r, c, o, a, q);
     auto rebuilt =
-        BuildExceptionControl(b, g, i, r, q.Remaining(), &o, c.continuations);
+        BuildExceptionControl(b, g, i, r, &o, c.continuations);
     const auto* legacy = std::get_if<ExceptionControl>(&rebuilt);
     if (!legacy) {
       const auto failure = std::visit(
@@ -373,8 +317,6 @@ std::variant<SinglePassScopes, SinglePassFailure> RebuildSinglePassScopes(
              : failure == ExceptionControlError::kWorkLimit ? Error::kWorkLimit
                                                             : Error::kInput);
     }
-    q.Step(legacy->work);
-    q.memory.Retain(legacy->allocated_bytes);
     return Derive(b, g, i, r, *legacy, o, a, q);
   } catch (const SinglePassFailure& f) {
     return f;
@@ -388,33 +330,26 @@ std::variant<SinglePassScopes, SinglePassFailure> ProveSinglePassScopes(
     const abc::MethodBody& b, const analysis::ValueProgram& g,
     const analysis::PhasedValueInput& i, const ExceptionPlan& r,
     const ExceptionControl& c, const VerifiedProtocolRegionOwnership& o,
-    const ForOfScopeWitness& a, analysis::SemanticBudget grant) {
+    const ForOfScopeWitness& a) {
   if (c.single_pass) return SinglePassFailure{Error::kActivation};
-  return RebuildSinglePassScopes(b, g, i, r, c, o, a, grant);
+  return RebuildSinglePassScopes(b, g, i, r, c, o, a);
 }
 std::variant<std::uint64_t, SinglePassFailure> VerifySinglePassScopes(
     const abc::MethodBody& b, const analysis::ValueProgram& g,
     const analysis::PhasedValueInput& i, const ExceptionPlan& r,
     const ExceptionControl& c, const VerifiedProtocolRegionOwnership& o,
-    const SinglePassScopes& p, analysis::SemanticBudget grant) {
+    const SinglePassScopes& p) {
   try {
-    Quota q(grant);
+    ScopeChecks q;
     auto rebuilt =
-        RebuildSinglePassScopes(b, g, i, r, c, o, p.activation, grant);
+        RebuildSinglePassScopes(b, g, i, r, c, o, p.activation);
     if (const auto* failure = std::get_if<SinglePassFailure>(&rebuilt))
       return *failure;
     auto e = std::get<SinglePassScopes>(std::move(rebuilt));
-    q.Step(e.work);
-    q.memory.Retain(e.allocated_bytes);
-    q.Step(e.scopes.size() + e.parents.size() + e.coverage.size() +
-           e.cuts.size() + e.step_exits.size() + e.dead_entries.size() +
-           e.protection.size() + e.parents_protection.size() +
-           e.dispatch.size());
     q.Need(p.revision == e.revision && p.cfg_revision == e.cfg_revision);
     q.Need(p.parents == e.parents, Error::kParent);
     q.Need(p.scopes.size() == e.scopes.size(), Error::kEntry);
     for (std::size_t n = 0; n < p.scopes.size(); ++n) {
-      q.Step();
       if (p.scopes[n] && e.scopes[n])
         q.Need(p.scopes[n]->enclosing == e.scopes[n]->enclosing,
                Error::kParent);
@@ -428,7 +363,7 @@ std::variant<std::uint64_t, SinglePassFailure> VerifySinglePassScopes(
                p.parents_protection == e.parents_protection &&
                p.dispatch == e.dispatch,
            Error::kProtection);
-    return q.initial - q.left;
+    return std::uint64_t{};
   } catch (const SinglePassFailure& f) {
     return f;
   } catch (const std::bad_alloc&) {

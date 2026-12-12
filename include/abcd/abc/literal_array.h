@@ -58,15 +58,11 @@ struct LiteralFailure {
   LiteralError kind;
   EntityOffset offset;
 };
-struct LiteralBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
 using LiteralResult = std::variant<LiteralArray, LiteralFailure>;
 
 // Read-only consumers can borrow the file's decoded array until the file closes.
 [[nodiscard]] std::variant<const LiteralArray*, LiteralFailure> ReadLiteralArrayView(
-    const corpus::AbcFile& file, const Header& header, EntityOffset offset,
-    LiteralBudget budget = {});
+    const corpus::AbcFile& file, const Header& header, EntityOffset offset);
 
 // A direct entity offset, not a global literal index or regional pool slot.
 // Preserve tag order and raw numeric bits; do not eagerly follow references.
@@ -74,8 +70,7 @@ using LiteralResult = std::variant<LiteralArray, LiteralFailure>;
 // remains responsible for admitting the output capacity.
 [[nodiscard]] LiteralResult ReadLiteralArray(const corpus::AbcFile& file,
                                              const Header& header,
-                                             EntityOffset offset,
-                                             LiteralBudget budget = {});
+                                             EntityOffset offset);
 
 }  // namespace abcd::abc
 #endif  // ABCD_ABC_LITERAL_ARRAY_H_

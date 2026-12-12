@@ -106,27 +106,25 @@ enum class CellError : std::uint8_t {
 // allocation site: repeated activation/iteration still creates fresh cells.
 // Incoming cells remain owner obligations. No initialized/const/hoist claim.
 [[nodiscard]] std::variant<CellPlan, CellError> BuildCellPlan(
-    const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    analysis::SemanticBudget budget = {});
+    const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments);
 [[nodiscard]] std::variant<CellPlan, CellError> BuildDemandedCellPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    std::span<const CellDemand> demands, analysis::SemanticBudget budget = {},
+    std::span<const CellDemand> demands,
     std::span<const IncomingCell> entry_demands = {},
     std::span<const CellStorage> binding_demands = {});
 [[nodiscard]] std::variant<std::uint64_t, CellError> VerifyCellPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    const CellPlan& plan, analysis::SemanticBudget budget = {});
+    const CellPlan& plan);
 // Exception topology only. Initialization/lifetime proofs must independently
 // account for successful Commit and catch; normal certificates do not suffice.
 [[nodiscard]] std::variant<CellPlan, CellError> BuildPhasedCellPlan(
-    const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    analysis::SemanticBudget budget = {});
+    const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments);
 [[nodiscard]] std::variant<CellPlan, CellError> BuildDemandedPhasedCellPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    std::span<const CellDemand> demands, analysis::SemanticBudget budget = {},
+    std::span<const CellDemand> demands,
     std::span<const IncomingCell> entry_demands = {});
 [[nodiscard]] std::variant<std::uint64_t, CellError> VerifyPhasedCellPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    const CellPlan& plan, analysis::SemanticBudget budget = {});
+    const CellPlan& plan);
 }  // namespace abcd::source
 #endif

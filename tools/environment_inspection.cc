@@ -19,8 +19,6 @@ EnvironmentCounts& EnvironmentCounts::operator+=(
   allocations += other.allocations;
   bindings += other.bindings;
   captured_bindings += other.captured_bindings;
-  instruction_visits += other.instruction_visits;
-  peak_bytes = std::max(peak_bytes, other.peak_bytes);
   for (const auto& [error, count] : other.obstacles) obstacles[error] += count;
   return *this;
 }
@@ -46,8 +44,6 @@ void InspectEnvironments(const abc::MethodBody& body,
     if (std::holds_alternative<analysis::CapturedDepth>(
             site.binding.environment))
       ++counts->captured_bindings;
-  counts->instruction_visits += flow.instruction_visits;
-  counts->peak_bytes = std::max(counts->peak_bytes, flow.allocated_bytes);
 }
 
 nlohmann::json SerializeCounts(const EnvironmentCounts& counts) {
@@ -65,8 +61,6 @@ nlohmann::json SerializeCounts(const EnvironmentCounts& counts) {
           {"environment_allocations", counts.allocations},
           {"lexical_bindings", counts.bindings},
           {"captured_bindings", counts.captured_bindings},
-          {"environment_instruction_visits", counts.instruction_visits},
-          {"environment_peak_bytes", counts.peak_bytes},
           {"environment_obstacles", std::move(obstacles)}};
 }
 }  // namespace abcd::tools

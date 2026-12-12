@@ -15,8 +15,5 @@ enum class EmitError {
   kInvalidExpression,
   kNaNPayload
 };
-struct EmitBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
 }  // namespace abcd::source
 #endif

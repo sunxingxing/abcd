@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/source/record_source.h"
+#include "abcd/process_memory.h"
 
 #include <algorithm>
 #include <new>
@@ -21,8 +22,7 @@ RecordSourceResult BuildRecordSource(
     const abc::RecordInfo& record, const RecordModuleContext& context,
     const analysis::MethodRoleIndex& roles,
     const RouteInputIdentity& identity,
-    const analysis::FunctionCreationSites* functions, const analysis::ClassMethodSites* classes,
-    RecordPrintDiagnostics* diagnostics, SlowMethodObserver slow_method,
+    const analysis::FunctionCreationSites* functions, const analysis::ClassMethodSites* classes, SlowMethodObserver slow_method,
     const HostOperationBindings* host, RecordSourceMode mode, RecordPositionOutput positions) {
   using Error = RecordProgramError;
   const auto fail = [](Error kind) { return RecordProgramFailure{kind, {}}; };
@@ -30,7 +30,9 @@ RecordSourceResult BuildRecordSource(
     auto result = fail(kind); AppendFailureCause(result.causes, cause); return result;
   };
   try {
+#if !defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
     PollProcessMemory(std::chrono::steady_clock::now());
+#endif
     if (header.kind != abc::AbcKind::kDynamic ||
         !SupportsRecordProgramProfile(header.profile)) return fail(Error::kProfile);
     if (file.Size() != header.file_size || file.CheckUnchanged())
@@ -74,7 +76,7 @@ RecordSourceResult BuildRecordSource(
                                identity, lookup, roles, functions, classes, host);
     if (!module) return BuildScriptTree(file,header,index,record,context,*position,identity,lookup,roles,functions,classes,host);
     auto result = BuildRecordTree(file, header, index, record, context, *position, identity,
-                           lookup, roles, functions, classes, diagnostics, host, mode, positions);
+                           lookup, roles, functions, classes, host, mode, positions);
     // Enrich a real failed occurrence only. Complete records take no extra
     // planning path, and metadata diagnostics cannot replace the first cause.
     std::visit([&](auto& failed) {

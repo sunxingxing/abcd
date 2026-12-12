@@ -40,8 +40,7 @@ struct PhiFacts {
 };
 class Finder {
  public:
-  Finder(const ValueProgram& graph, const ParameterPlan& parameters,
-         SemanticBudget budget) : graph_(graph), parameters_(parameters), initial_(budget), budget_(budget) {}
+  Finder(const ValueProgram& graph, const ParameterPlan& parameters) : graph_(graph), parameters_(parameters) {}
   DefaultCandidates Find(std::uint32_t length) {
     Require(parameters_.revision == graph_.revision && parameters_.cfg_revision == graph_.cfg_revision,
             Error::kRevision);
@@ -52,21 +51,16 @@ class Finder {
     DefaultCandidates result;
     result.revision = graph_.revision;
     result.cfg_revision = graph_.cfg_revision;
-    Admit(1, sizeof(DefaultCandidates));
     if (length == parameters_.formals.size() || graph_.blocks.empty()) {
-      result.allocated_bytes = initial_.bytes - budget_.bytes;
       return result;
     }
     Array(blocks_, graph_.blocks.size());
     Array(phis_, graph_.values.size());
     Index();
-    Admit(parameters_.formals.size() - length, sizeof(DefaultCandidate));
     result.values.reserve(parameters_.formals.size() - length);
-    Admit(result.values.capacity() - (parameters_.formals.size() - length), sizeof(DefaultCandidate));
     WorkBlockId header{0};
     std::uint32_t next_parameter = length;
     while (header.value < blocks_.size()) {
-      Step();
       if (blocks_[header.value].visited) break;
       blocks_[header.value].visited = true;
       auto candidate = Match(header);
@@ -78,30 +72,21 @@ class Finder {
     }
     if (capture_ && capture_->shape.parameter == next_parameter) result.capture = capture_;
     // Persistent result only; scratch peak was admitted alongside it above.
-    result.allocated_bytes = sizeof(DefaultCandidates) + result.values.capacity() * sizeof(DefaultCandidate);
-    result.work = initial_.work - budget_.work;
     return result;
   }
  private:
-  void Step(std::uint64_t count = 1) {
-    Require(count <= budget_.work, Error::kWorkLimit); budget_.work -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= budget_.bytes / width, Error::kResourceLimit); budget_.bytes -= count * width;
-  }
   template <class T> void Array(std::vector<T>& values, std::size_t count) {
     Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-    Admit(count, sizeof(T)); Step(count); values.resize(count);
-    Admit(values.capacity() - count, sizeof(T));
+    values.resize(count);
   }
   void Index() {
     for (const auto& edge : graph_.edges) {
-      Step(); Require(edge.source.value < blocks_.size() && edge.target.value < blocks_.size());
+      Require(edge.source.value < blocks_.size() && edge.target.value < blocks_.size());
       auto& count = blocks_[edge.target.value].predecessors;
       Require(count < std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit); ++count;
     }
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-      Step(); const auto& op = graph_.ops[i];
+      const auto& op = graph_.ops[i];
       Require(op.block.value < blocks_.size());
       if (op.life == ValueLife::kRemoved && std::holds_alternative<ValueCopy>(op.operation) &&
           op.use_count == 1 && op.first_use.value < graph_.uses.size() &&
@@ -137,7 +122,7 @@ class Finder {
       }
     }
     for (std::size_t i = 0; i < graph_.values.size(); ++i) {
-      Step(); const auto& value = graph_.values[i];
+      const auto& value = graph_.values[i];
       if (value.life != ValueLife::kLive) continue;
       if (const auto* phi = std::get_if<PhiDefinition>(&value.origin)) {
         Require(phi->block.value < blocks_.size());
@@ -146,7 +131,7 @@ class Finder {
       }
     }
     for (std::size_t i = 0; i < graph_.uses.size(); ++i) {
-      Step(); const auto& use = graph_.uses[i];
+      const auto& use = graph_.uses[i];
       if (use.life != ValueLife::kLive) continue;
       if (const auto* phi = std::get_if<ValueId>(&use.owner)) {
         Require(phi->value < phis_.size());
@@ -390,8 +375,6 @@ class Finder {
   }
   const ValueProgram& graph_;
   const ParameterPlan& parameters_;
-  SemanticBudget initial_;
-  SemanticBudget budget_;
   std::vector<BlockFacts> blocks_;
   std::vector<PhiFacts> phis_;
   std::optional<CapturedDefaultCandidate> capture_;
@@ -399,8 +382,8 @@ class Finder {
 }  // namespace
 std::variant<DefaultCandidates, DefaultCandidateError> FindDefaultCandidates(
     const analysis::ValueProgram& graph, const ParameterPlan& parameters,
-    std::uint32_t length, analysis::SemanticBudget budget) {
-  try { return Finder(graph, parameters, budget).Find(length);
+    std::uint32_t length) {
+  try { return Finder(graph, parameters).Find(length);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

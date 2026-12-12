@@ -18,8 +18,8 @@ struct BracePlan {
   std::uint64_t work=0;
 };
 [[nodiscard]] BracePlan BuildBracePlan(const FunctionTree&,const BindingInitializers&,
-    const NullishSyntax&,const LoopSyntax&,TreeCheckBudget&);
+    const NullishSyntax&,const LoopSyntax&);
 [[nodiscard]] bool VerifyBracePlan(const FunctionTree&,const BindingInitializers&,
-    const NullishSyntax&,const LoopSyntax&,const BracePlan&,TreeCheckBudget&);
+    const NullishSyntax&,const LoopSyntax&,const BracePlan&);
 }
 #endif

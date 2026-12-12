@@ -200,8 +200,7 @@ struct BindingInitializers {
 // O(B log(B+1)) name comparisons, plus module sorting and compared text units.
 // No per-symbol CFG or per-read ancestor walk, recursive walk or SSA merge.
 [[nodiscard]] std::variant<BindingInitializers, TreeStructureError>
-PlanBindingInitializers(const FunctionTree&, const LoopSyntax&, const NullishSyntax&,
-    analysis::SemanticBudget budget = {}, const OriginalFlow* original = nullptr,
+PlanBindingInitializers(const FunctionTree&, const LoopSyntax&, const NullishSyntax&, const OriginalFlow* original = nullptr,
     const GeneratorInvocationSyntax* invocation = nullptr);
 }
 #endif

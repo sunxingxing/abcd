@@ -48,10 +48,7 @@ int main() {
   auto graph = ParallelEdges();
   auto verified = VerifyValueFlow(graph);
   const auto* proof = std::get_if<ValueFlowProof>(&verified);
-  Check(proof && proof->revision == graph.revision && proof->work != 0);
-  Check(proof->allocated_bytes != 0);
-  Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(graph, {proof->allocated_bytes, proof->work})));
-  Check(std::get<ValueAvailabilityError>(VerifyValueFlow(graph, {proof->allocated_bytes - 1, proof->work})) == ValueAvailabilityError::kResourceLimit);
+  Check(proof && proof->revision == graph.revision);
   for (const std::size_t value_count : {200, 201, 402}) {
     auto sparse = ParallelEdges();
     while (sparse.values.size() < value_count) {
@@ -60,7 +57,7 @@ int main() {
     }
     const auto checked = VerifyValueFlow(sparse);
     const auto* sparse_proof = std::get_if<ValueFlowProof>(&checked);
-    Check(sparse_proof && sparse_proof->allocated_bytes == proof->allocated_bytes);
+    Check(sparse_proof);
   }
   graph.uses[3].incoming = EdgeId{0};
   Check(std::get<ValueAvailabilityError>(VerifyValueFlow(graph)) == ValueAvailabilityError::kInvalidPhi);
@@ -91,10 +88,4 @@ int main() {
   graph.edges[1].target = {0};
   Check(std::get<ValueAvailabilityError>(VerifyValueFlow(graph)) == ValueAvailabilityError::kUnreachableBlock);
   graph = ParallelEdges();
-  SemanticBudget budget;
-  budget.work = 0;
-  Check(std::get<ValueAvailabilityError>(VerifyValueFlow(graph, budget)) == ValueAvailabilityError::kWorkLimit);
-  budget = {};
-  budget.bytes = 0;
-  Check(std::get<ValueAvailabilityError>(VerifyValueFlow(graph, budget)) == ValueAvailabilityError::kResourceLimit);
 }

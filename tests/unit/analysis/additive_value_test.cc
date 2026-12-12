@@ -30,10 +30,10 @@ abc::MethodBody Arithmetic(std::uint64_t left, std::uint64_t right, abc::Opcode 
   return test::Body(code);
 }
 ValueKinds NormalResult(const abc::MethodBody& body) {
-  IdfQuota quota{UINT64_MAX};
+
   const auto ssa = std::get<RegisterSsa>(RegisterSsa::Build(
-      body, std::get<NormalFlow>(BuildNormalFlow(body)), 1, quota));
-  const auto values = std::get<RegisterValueFlow>(RegisterValueFlow::Build(body, ssa, 1, {}, quota));
+      body, std::get<NormalFlow>(BuildNormalFlow(body)), 1));
+  const auto values = std::get<RegisterValueFlow>(RegisterValueFlow::Build(body, ssa, 1, {}));
   return *values.At(ssa.Reads({static_cast<std::uint32_t>(body.instructions.size() - 1)})[0].value);
 }
 void Phased(const abc::MethodBody& original, bool admitted) {
@@ -52,13 +52,12 @@ void Phased(const abc::MethodBody& original, bool admitted) {
   body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 0, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1206,
-      frame.registers, {}, {}, &frame));
-  IdfQuota quota{UINT64_MAX};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+      frame.registers, {}, &frame));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, quota,
-      {}, PendingExceptionValues::kLanguage));
-  const auto checked = VerifyExceptionInputs(flow, ssa, environments, values, UINT64_MAX);
+  auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, PendingExceptionValues::kLanguage));
+  const auto checked = VerifyExceptionInputs(flow, ssa, environments, values);
   if (!admitted) {
     test::Check(std::get<ExceptionInputFailure>(checked).kind == ExceptionInputError::kInternalValue);
     return;

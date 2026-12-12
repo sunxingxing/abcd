@@ -9,7 +9,6 @@
 namespace abcd::source {
 struct ConstructedFunction;
 struct BindingInitializers;
-class TreeCheckBudget;
 enum class ScriptScopeError : std::uint8_t {
   kContract,
   kOwner,
@@ -45,12 +44,10 @@ struct ScriptScope {
 // same-file script ownership; this pass owns only original global commits.
 std::variant<ScriptScope, ScriptScopeError> BuildScriptScope(
     const analysis::ValueProgram&, const TreeConstants&,
-    abc::EntityOffset record, abc::EntityOffset entry, SourceContract,
-    analysis::SemanticBudget = {});
+    abc::EntityOffset record, abc::EntityOffset entry, SourceContract);
 std::variant<std::uint64_t, ScriptScopeError> VerifyScriptScope(
     const analysis::ValueProgram&, const TreeConstants&, const ScriptScope&,
-    abc::EntityOffset expected_record, SourceContract,
-    analysis::SemanticBudget = {});
+    abc::EntityOffset expected_record, SourceContract);
 struct ScriptPrivateBlock {
   std::uint32_t begin, end;  // Consecutive root child positions.
   std::optional<ExprId> initializer;
@@ -72,15 +69,14 @@ struct ScriptPrivateBlocks {
 // control effects. A single lexical initializer can own the preceding private
 // statements when they produce its value and all transfers stay inside.
 ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree&,
-    const BindingInitializers&, TreeCheckBudget&);
+    const BindingInitializers&);
 // The checked scope is sealed only after original event correspondence and
 // syntax position checks. It is not a generic permission to print declarations.
 class ScriptScopeProof {
  public:
   static std::variant<std::shared_ptr<const ScriptScopeProof>, ScriptScopeError>
   Verify(const analysis::ValueProgram&, const TreeConstants&,
-         const ScriptScope&, ConstructedFunction&, std::span<const abc::MethodInfo>,
-         analysis::SemanticBudget = {});
+         const ScriptScope&, ConstructedFunction&, std::span<const abc::MethodInfo>);
   bool Owns(const FunctionTree&) const;
   bool HasVar(std::u16string_view) const;
   std::size_t AllocatedBytes() const;

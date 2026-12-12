@@ -120,8 +120,7 @@ enum class FunctionBodyMode : std::uint8_t {
 // is caller-admitted. Absent context leaves module binding obligations open.
 [[nodiscard]] std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
-    abc::MethodPosition method, RouteInputIdentity identity, InputCaptureMode mode,
-    analysis::SemanticBudget budget = {}, const RecordModuleContext* modules = nullptr,
+    abc::MethodPosition method, RouteInputIdentity identity, InputCaptureMode mode, const RecordModuleContext* modules = nullptr,
     const FunctionContext* owner = nullptr, const ParentModuleInput* modules_input = nullptr,
     FunctionBodyMode body_mode = FunctionBodyMode::kOriginal,
     const InheritedModuleInput* inherited = nullptr, const abc::MethodLookup* lookup = nullptr,
@@ -131,7 +130,7 @@ enum class FunctionBodyMode : std::uint8_t {
     const ClassPrivateInstallation* private_class = nullptr);
 [[nodiscard]] std::variant<FileFunction, FunctionFileFailure> ReadFunctionCapturePrefix(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, abc::MethodPosition,
-    RouteInputIdentity, analysis::SemanticBudget, const RecordModuleContext*, const FunctionContext&,
+    RouteInputIdentity, const RecordModuleContext*, const FunctionContext&,
     const ParentModuleInput*, const InheritedModuleInput*, const abc::MethodLookup&,
     std::uint32_t instruction_count_hint, const CaptureOccurrence&);
 // A complete cleanup entry may pass these original class installation
@@ -139,7 +138,7 @@ enum class FunctionBodyMode : std::uint8_t {
 // common class projection. No proof is minted for a truncated entry.
 [[nodiscard]] std::variant<std::shared_ptr<const ClassPrivateInstallations>, ClassInitializerError>
 ReadClassPrivateInstallations(const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-    const abc::MethodLookup&, const FileFunction&, analysis::SemanticBudget = {},
+    const abc::MethodLookup&, const FileFunction&,
     std::span<const PrivateEntryInput> = {});
 }  // namespace abcd::source
 #endif

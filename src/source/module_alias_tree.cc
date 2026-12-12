@@ -15,13 +15,8 @@ void Require(bool condition, Error error) { if (!condition) throw error; }
 
 std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
     const ModuleAliases& bindings, const EvaluationPlan& evaluation,
-    const FunctionTree& tree, analysis::SemanticBudget budget, std::span<const ModuleSyntax> additional) {
+    const FunctionTree& tree, std::span<const ModuleSyntax> additional) {
   try {
-    auto work = budget.work;
-    const auto step = [&](std::uint64_t count = 1) {
-      Require(count <= work, Error::kWorkLimit); work -= count;
-    };
-    step();
     Require(tree.identity == bindings.identity && tree.method == bindings.method, Error::kIdentity);
     Require(tree.value_revision == bindings.revision && tree.cfg_revision == bindings.cfg_revision &&
         evaluation.revision == bindings.revision && evaluation.cfg_revision == bindings.cfg_revision, Error::kRevision);
@@ -29,7 +24,6 @@ std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
         tree.modules.size() == bindings.aliases.size() + additional.size() &&
         bindings.names.size() == bindings.aliases.size(), Error::kCoverage);
     for (std::size_t i = 0; i < evaluation.modules.size(); ++i) {
-      step();
       const auto& actual = evaluation.modules[i];
       const auto& expected = bindings.evaluations[i];
       Require(actual.pair == expected.pair && actual.read == expected.read &&
@@ -40,32 +34,25 @@ std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
       Require(tree.module_scope->value < tree.scopes.size() &&
           tree.scopes[tree.module_scope->value].kind == ScopeKind::kModule, Error::kTarget);
     std::vector<ModuleSymbol> writes;
-    Require(bindings.writes.size() <= budget.bytes / sizeof(ModuleSymbol), Error::kResourceLimit);
     writes.reserve(bindings.writes.size());
-    Require(writes.capacity() <= budget.bytes / sizeof(ModuleSymbol), Error::kResourceLimit);
-    budget.bytes -= writes.capacity() * sizeof(ModuleSymbol);
     std::optional<analysis::OpId> previous_write;
     for (const auto& write : bindings.writes) {
-      step();
       Require((!previous_write || *previous_write < write.operation) &&
           write.operation.value < evaluation.operations.size() && !write.binding.initialize &&
           write.binding.target.owner == bindings.owner, Error::kCoverage);
       previous_write = write.operation;
       writes.push_back(write.binding.target);
     }
-    std::sort(writes.begin(), writes.end(), [&](auto a, auto b) { step(); return a < b; });
-    writes.erase(std::unique(writes.begin(), writes.end(), [&](auto a, auto b) { step(); return a == b; }), writes.end());
+    std::sort(writes.begin(), writes.end(), [&](auto a, auto b) { return a < b; });
+    writes.erase(std::unique(writes.begin(), writes.end(), [&](auto a, auto b) { return a == b; }), writes.end());
     std::size_t next_write = 0;
     std::vector<std::size_t> order;
-    Require(tree.modules.size() <= budget.bytes / sizeof(std::size_t), Error::kResourceLimit);
     order.reserve(tree.modules.size());
-    Require(order.capacity() <= budget.bytes / sizeof(std::size_t), Error::kResourceLimit);
-    for (std::size_t i = 0; i < tree.modules.size(); ++i) { step(); order.push_back(i); }
+    for (std::size_t i = 0; i < tree.modules.size(); ++i) { order.push_back(i); }
     std::sort(order.begin(), order.end(), [&](auto a, auto b) {
-      step(); return tree.modules[a].target < tree.modules[b].target;
+      return tree.modules[a].target < tree.modules[b].target;
     });
     for (std::size_t i = 0; i < order.size(); ++i) {
-      step();
       const auto& actual = tree.modules[order[i]];
       Require((i == 0 || tree.modules[order[i - 1]].target < actual.target) &&
           actual.symbol.value < tree.symbols.size(), Error::kTarget);
@@ -113,10 +100,10 @@ std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
       const auto& name = bindings.names[expected.name.value - bindings.first_name.value];
       const auto& spelling = tree.names[symbol.name.value];
       Require(spelling.size() == name.size(), Error::kName);
-      step(name.size()); Require(spelling == name, Error::kName);
+      Require(spelling == name, Error::kName);
     }
     Require(next_write == writes.size(), Error::kCoverage);
-    return budget.work - work;
+    return std::uint64_t{};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

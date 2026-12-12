@@ -49,13 +49,10 @@ inline bool IsExplicitSuperConstruction(const analysis::ValueOperation& operatio
         call->callee == analysis::SuperCalleeSource::kInvocationFunction;
   return std::holds_alternative<analysis::ValueSuperSpread>(operation);
 }
-template <class Step>
-bool CheckDerivedNativeProtocol(const analysis::ValueProgram& graph,
-                                const DerivedNativeProtocol& protocol,
-                                Step step) {
+inline bool CheckDerivedNativeProtocol(const analysis::ValueProgram& graph,
+                                const DerivedNativeProtocol& protocol) {
   const auto sorted = [&](const auto& ids) {
     for (std::size_t i = 0; i < ids.size(); ++i) {
-      step();
       if (ids[i].value >= graph.ops.size() || (i && !(ids[i - 1] < ids[i])))
         return false;
     }
@@ -65,24 +62,20 @@ bool CheckDerivedNativeProtocol(const analysis::ValueProgram& graph,
       !sorted(protocol.reads))
     return false;
   for (const auto id : protocol.implicit_returns) {
-    step();
     if (!std::ranges::binary_search(protocol.returns, id)) return false;
   }
   for (const auto id : protocol.calls) {
-    step();
     const auto& op = graph.ops[id.value];
     if (op.life != analysis::ValueLife::kLive || !IsExplicitSuperConstruction(op.operation))
       return false;
   }
   for (const auto id : protocol.returns) {
-    step();
     if (graph.ops[id.value].life != analysis::ValueLife::kLive ||
         !std::holds_alternative<analysis::ValueReturn>(
             graph.ops[id.value].operation))
       return false;
   }
   for (const auto id : protocol.reads) {
-    step();
     const auto& op = graph.ops[id.value];
     const auto* check = std::get_if<analysis::ValueSuperCheck>(&op.operation);
     if (op.life != analysis::ValueLife::kLive || !check ||
@@ -90,7 +83,6 @@ bool CheckDerivedNativeProtocol(const analysis::ValueProgram& graph,
       return false;
   }
   for (std::size_t i = 0; i < protocol.bindings.size(); ++i) {
-    step();
     const auto binding = protocol.bindings[i];
     if (binding.guard.value >= graph.ops.size() ||
         (i &&
@@ -111,7 +103,6 @@ bool CheckDerivedNativeProtocol(const analysis::ValueProgram& graph,
   }
   std::size_t calls = 0, returns = 0;
   for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-    step();
     const auto& op = graph.ops[i];
     if (op.life != analysis::ValueLife::kLive) continue;
     const auto* call = std::get_if<analysis::ValueSuperCall>(&op.operation);

@@ -152,7 +152,7 @@ std::uint64_t Check(Form form,unsigned count,bool reverse,bool emit) {
   for(const auto range:ranges.expressions)test::Check(range.begin<range.end&&range.end<=output.str().size());
   for(auto anchor:ranges.anchors)test::Check(anchor>0&&anchor<=output.str().size());
   if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"form",static_cast<unsigned>(form)},{"count",count},{"fold",fold},{"reverse",reverse}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 std::uint64_t CaptureEdges(unsigned count) {
   Fixture fixture;auto& tree=fixture.tree;auto child=Child(false);
@@ -178,11 +178,10 @@ std::uint64_t CaptureEdges(unsigned count) {
   const auto loops=std::get<LoopSyntax>(PlanLoopSyntax(tree));test::Check(loops.conditions[loop.value].has_value());
   const auto nullish=std::get<NullishSyntax>(PlanNullishSyntax(tree));
   const auto plan=std::get<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish));
-  const analysis::SemanticBudget exact{plan.allocated_bytes,plan.work};
-  test::Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish,exact)));
+  test::Check(std::holds_alternative<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish)));
   std::ostringstream output;ConstructedFamily family;family.root={0};family.members={{tree,{},{}},{child,{},{}}};
   test::Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family,output)));
-  return plan.work;
+  return plan.statements.size();
 }
 }
 int main(int argc,char**) {

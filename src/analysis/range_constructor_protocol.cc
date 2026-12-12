@@ -4,7 +4,6 @@
 #include "defined_return.h"
 #include <algorithm>
 #include <bit>
-#include <memory_resource>
 #include <set>
 
 #include "abcd/analysis/derived_constructor.h"
@@ -21,46 +20,6 @@ constexpr std::uint32_t kSitesPerInstruction = 2;
 void Require(bool condition, Error error) {
   if (!condition) throw error;
 }
-class Quota : public std::pmr::memory_resource {
- public:
-  explicit Quota(DerivedConstructorBudget budget)
-      : initial(budget), left(budget) {}
-  void Step(std::uint64_t n = 1) {
-    Require(n <= left.work, Error::kResourceLimit);
-    left.work -= n;
-  }
-  void Admit(std::size_t n, std::size_t width = 1) {
-    Require(n <= left.bytes / width, Error::kResourceLimit);
-    left.bytes -= n * width;
-  }
-  template <class T>
-  void Array(std::vector<T>& v, std::size_t n) {
-    Admit(n, sizeof(T));
-    Step(n);
-    v.resize(n);
-    Admit(v.capacity() - n, sizeof(T));
-  }
-  template <class T>
-  void Reserve(std::vector<T>& v, std::size_t n) {
-    Admit(n, sizeof(T));
-    v.reserve(n);
-    Admit(v.capacity() - n, sizeof(T));
-  }
-  DerivedConstructorBudget initial, left;
-
- private:
-  void* do_allocate(std::size_t bytes, std::size_t alignment) override {
-    Admit(bytes);
-    return std::pmr::new_delete_resource()->allocate(bytes, alignment);
-  }
-  void do_deallocate(void* p, std::size_t bytes,
-                     std::size_t alignment) override {
-    std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
-  }
-  bool do_is_equal(const memory_resource& other) const noexcept override {
-    return this == &other;
-  }
-};
 bool Copy(const SemanticInstruction& instruction) {
   const auto* assign = std::get_if<ScalarAssignment>(&instruction.operation);
   return assign && std::holds_alternative<ScalarValue>(assign->expression) &&
@@ -85,19 +44,15 @@ struct EdgeState {
 class Protocol {
  public:
   Protocol(const abc::MethodBody& body, const abc::FrameLayout& frame,
-           abc::ProfileId profile, Quota& quota, const NormalFlow& graph,
+           abc::ProfileId profile, const NormalFlow& graph,
            std::span<const SemanticInstruction> instructions = {},
            const LocalSsa* locals = nullptr)
       : body_(body),
         frame_(frame),
         profile_(profile),
-        quota_(quota),
         graph_(graph),
         instructions_(instructions),
-        locals_(locals),
-        pairs_(&quota),
-        defined_(&quota),
-        owners_(&quota) {}
+        locals_(locals) {}
   RangeDerivedConstructor Run() {
     Require(frame_.this_value && frame_.function && frame_.new_target &&
                 frame_.this_value->value < frame_.registers &&
@@ -117,21 +72,20 @@ class Protocol {
           frame_.this_value != frame_.new_target, Error::kFrame);
     }
     if (!original) {
-      quota_.Array(lifted_, n);
+      lifted_.resize(n);
       instructions_ = lifted_;
     }
     Require(instructions_.size() == n && !graph_.blocks.empty(), Error::kControlFlow);
-    quota_.Array(sites_, n * kSitesPerInstruction);
-    quota_.Array(blocks_, n);
-    quota_.Array(checks_, n);
-    quota_.Array(incoming_, graph_.blocks.size());
-    quota_.Array(at_, n);
-    quota_.Array(edges_, graph_.blocks.size() * kMaxNormalSuccessors);
+    sites_.resize(n * kSitesPerInstruction);
+    blocks_.resize(n);
+    checks_.resize(n);
+    incoming_.resize(graph_.blocks.size());
+    at_.resize(n);
+    edges_.resize(graph_.blocks.size() * kMaxNormalSuccessors);
     const abc::RegisterId receiver{frame_.registers},
         pending{frame_.registers + 1};
     std::size_t calls = 0, checks = 0, returns = 0;
     for (std::uint32_t i = 0; i < n; ++i) {
-      quota_.Step();
       if (!original) {
         auto lifted = LiftSemanticInstruction(body_.instructions[i], profile_,
                                               frame_.registers, &frame_);
@@ -180,16 +134,15 @@ class Protocol {
       sites_[i * kSitesPerInstruction + 1].pc = {i * kSitesPerInstruction + 1};
     }
     Require(calls != 0, Error::kInstruction);
-    quota_.Reserve(proof_.sites, calls);
-    quota_.Reserve(proof_.coverage, checks);
-    quota_.Reserve(proof_.returns, returns);
+    proof_.sites.reserve(calls);
+    proof_.coverage.reserve(checks);
+    proof_.returns.reserve(returns);
     NormalFlow probe_graph;
-    quota_.Array(probe_graph.blocks, graph_.blocks.size());
+    probe_graph.blocks.resize(graph_.blocks.size());
     std::copy(graph_.blocks.begin(), graph_.blocks.end(),
               probe_graph.blocks.begin());
     for (std::uint32_t b = 0; b < graph_.blocks.size(); ++b) {
       const auto& block = graph_.blocks[b];
-      quota_.Step();
       for (std::size_t i = block.first_instruction;
            i < std::size_t(block.first_instruction) + block.instruction_count;
            ++i)
@@ -197,11 +150,9 @@ class Protocol {
       probe_graph.blocks[b].first_instruction *= kSitesPerInstruction;
       probe_graph.blocks[b].instruction_count *= kSitesPerInstruction;
     }
-    IdfQuota work{quota_.left.work};
     auto ssa = RegisterSsa::BuildSites(
         sites_, probe_graph,
-        std::uint64_t(frame_.registers) + kObservationRegisters, work,
-        {quota_.left.bytes});
+        std::uint64_t(frame_.registers) + kObservationRegisters);
     if (const auto* error = std::get_if<RegisterUseFailure>(&ssa))
       throw error->kind == RegisterUseError::kResourceLimit ||
               error->kind == RegisterUseError::kWorkLimit
@@ -218,18 +169,15 @@ class Protocol {
           : Error::kControlFlow;
     if (std::holds_alternative<SsaError>(ssa)) throw Error::kResourceLimit;
     ssa_.emplace(std::get<RegisterSsa>(std::move(ssa)));
-    quota_.Admit(ssa_->AllocatedBytes());
-    quota_.Step(work.Consumed());
     const auto register_count = ssa_->Values().size();
     const auto local_count = locals_ ? locals_->values.Values().size() : 0;
     Require(register_count <= UINT32_MAX &&
                 local_count <= UINT32_MAX - register_count,
             Error::kResourceLimit);
     local_base_ = static_cast<std::uint32_t>(register_count);
-    quota_.Array(roots_, register_count + local_count);
-    quota_.Array(copy_, roots_.size());
+    roots_.resize(register_count + local_count);
+    copy_.resize(roots_.size());
     for (std::uint32_t v = 0; v < roots_.size(); ++v) {
-      quota_.Step();
       roots_[v] = {v};
       if (v >= local_base_) {
         // A local definition denotes the original lexical store's input, not
@@ -267,7 +215,6 @@ class Protocol {
           if (reads.size() == 1) copy_[v] = reads[0].value;
         } else if (locals_ && locals_->PreservesRead({i}) &&
                    std::holds_alternative<LexicalLoad>(instructions_[i].operation)) {
-          quota_.Step(1 + std::bit_width(locals_->values.AllReads().size()));
           const auto local = locals_->values.Reads({i});
           if (local.size() == 1) copy_[v] = LocalId(local[0].value);
         } else if (const auto* check =
@@ -282,15 +229,14 @@ class Protocol {
     // Copy edges are acyclic in valid SSA except through phis. Iterative path
     // compression visits each copy once and never recursively walks the CFG.
     std::vector<std::uint8_t> done;
-    quota_.Array(done, roots_.size());
+    done.resize(roots_.size());
     std::vector<SsaValueId> path;
-    quota_.Reserve(path, roots_.size());
+    path.reserve(roots_.size());
     for (std::uint32_t v = 0; v < roots_.size(); ++v) {
       if (done[v]) continue;
       auto at = SsaValueId{v};
       path.clear();
       while (copy_[at.value] && !done[at.value]) {
-        quota_.Step();
         done[at.value] = 1;
         path.push_back(at);
         at = *copy_[at.value];
@@ -305,20 +251,10 @@ class Protocol {
         done[x.value] = 2;
       }
     }
-    pair_limit_ = roots_.size() + ssa_->AllInputs().size() + ssa_->AllReads().size() +
+    const auto expected_pairs = roots_.size() + ssa_->AllInputs().size() + ssa_->AllReads().size() +
                   (locals_ ? locals_->values.AllInputs().size() : 0);
-    quota_.Reserve(pair_queue_, pair_limit_);
-    quota_.Reserve(proof_.bindings, pair_limit_);
-    // Bound the size of relational equation exploration by its indexed input.
-    // Dense congruence products exhaust this typed work resource rather than
-    // falling back to a quadratic producer/path scan.
-    // Three indexed relations (receiver equality, construction ownership and
-    // return definedness) each admit node/input/queue visits. Denser products
-    // need a different representation, not an unbounded per-query graph walk.
-    constexpr std::uint64_t kEquationVisitsPerInput = 8;
-    Require(pair_limit_ <= UINT64_MAX / kEquationVisitsPerInput,
-            Error::kResourceLimit);
-    equations_ = pair_limit_ * kEquationVisitsPerInput;
+    pair_queue_.reserve(expected_pairs);
+    proof_.bindings.reserve(expected_pairs);
     // Verify every guard operand against the same shadow binding. A failed
     // comparison never licenses an elision, including in unreachable blocks.
     for (std::uint32_t i = 0; i < n; ++i) {
@@ -335,7 +271,6 @@ class Protocol {
       }
       if (const auto* check =
               std::get_if<SuperCheck>(&instructions_[i].operation)) {
-        quota_.Step();
         const auto reads = Reads({i * kSitesPerInstruction});
         Require(reads.size() >= 2, Error::kGuard);
         if (check->kind != SuperCheckKind::kNoop)
@@ -353,7 +288,6 @@ class Protocol {
     CheckPendingCycles();
     BuildRefinements();
     for (std::uint32_t i = 0; i < n; ++i) {
-      quota_.Step();
       const auto& op = instructions_[i].operation;
       if (ExplicitSuper(op))
         proof_.sites.push_back({{i}, body_.instructions[i].offset});
@@ -381,12 +315,6 @@ class Protocol {
             {{i}, static_cast<ReceiverState>(at_[i].receiver)});
       }
     }
-    proof_.allocated_bytes =
-        proof_.sites.capacity() * sizeof(DerivedSuperSite) +
-        proof_.coverage.capacity() * sizeof(DerivedCoverage) +
-        proof_.returns.capacity() * sizeof(DerivedReturnSite) +
-        proof_.bindings.capacity() * sizeof(DerivedBindingSite);
-    proof_.work = quota_.initial.work - quota_.left.work;
     return std::move(proof_);
   }
 
@@ -402,38 +330,27 @@ class Protocol {
     return locals_->values.Values()[v.value - local_base_];
   }
   std::span<const SsaRead> Reads(InstructionId site) {
-    quota_.Step(1 + std::bit_width(ssa_->AllReads().size()));
     return ssa_->Reads(site);
   }
   std::span<const PhiInput> Inputs(SsaValueId value) {
     const bool local = value.value >= local_base_;
     const auto& ssa = local ? locals_->values : *ssa_;
-    quota_.Step(1 + std::bit_width(ssa.AllInputs().size()));
     return ssa.Inputs({value.value - (local ? local_base_ : 0)});
   }
   SsaValueId InputValue(SsaValueId phi, const PhiInput& input) const {
     return phi.value >= local_base_ ? LocalId(input.value) : input.value;
   }
-  void EquationStep() {
-    Require(equations_ != 0, Error::kResourceLimit);
-    --equations_;
-    quota_.Step();
-  }
   void ConstructionOwners(InstructionId guard, SsaValueId value) {
-    std::pmr::vector<SsaValueId> pending(&quota_);
+    std::vector<SsaValueId> pending;
     pending.push_back(value);
     while (!pending.empty()) {
       auto at = Root(pending.back());
       pending.pop_back();
-      EquationStep();
-      quota_.Step(1 + std::bit_width(owners_.size()));
       if (owners_.contains({guard.value, at.value})) continue;
-      Require(owners_.size() < pair_limit_, Error::kResourceLimit);
       owners_.insert({guard.value, at.value});
       const auto& origin = Value(at).origin;
       if (std::holds_alternative<PhiValue>(origin)) {
         for (const auto& input : Inputs(at)) {
-          EquationStep();
           pending.push_back(InputValue(at, input));
         }
         continue;
@@ -458,16 +375,12 @@ class Protocol {
       y = Root(y);
       if (x == y) return;
       if (y < x) std::swap(x, y);
-      EquationStep();
-      quota_.Step(1 + std::bit_width(pairs_.size()));
       if (pairs_.contains({x.value, y.value})) return;
-      Require(pairs_.size() < pair_limit_, Error::kResourceLimit);
       pairs_.insert({x.value, y.value});
       pair_queue_.push_back({x, y});
     };
     add(a, b);
     for (std::size_t cursor = 0; cursor < pair_queue_.size(); ++cursor) {
-      EquationStep();
       const auto [x, y] = pair_queue_[cursor];
       const auto* p = std::get_if<PhiValue>(&Value(x).origin);
       const auto* r = std::get_if<PhiValue>(&Value(y).origin);
@@ -476,7 +389,6 @@ class Protocol {
         const auto left = Inputs(x), right = Inputs(y);
         Require(left.size() == right.size(), Error::kGuard);
         for (std::size_t e = 0; e < left.size(); ++e) {
-          EquationStep();
           Require(left[e].edge.index() == right[e].edge.index(), Error::kGuard);
           if (const auto* edge = std::get_if<SsaEdge>(&left[e].edge)) {
             const auto other = std::get<SsaEdge>(right[e].edge);
@@ -502,15 +414,14 @@ class Protocol {
     // cannot supply the alias already checked against the receiver.
     if (!locals_ || !std::holds_alternative<LexicalLoad>(instruction.operation))
       return false;
-    quota_.Step(1 + std::bit_width(ssa_->Values().size()));
     const auto result = ssa_->Write({i * kSitesPerInstruction});
     return result && copy_[result->value] && copy_[result->value]->value >= local_base_;
   }
   void SolvePaths() {
     std::vector<BlockId> queue;
-    quota_.Reserve(queue, graph_.blocks.size() * 4);
+    queue.reserve(graph_.blocks.size() * 4);
     std::vector<bool> queued;
-    quota_.Array(queued, graph_.blocks.size());
+    queued.resize(graph_.blocks.size());
     incoming_[0] = {kUninitialized, static_cast<std::uint8_t>(Pending::kNone)};
     queue.push_back({0});
     queued[0] = true;
@@ -522,7 +433,6 @@ class Protocol {
       for (std::size_t i = block.first_instruction;
            i < std::size_t(block.first_instruction) + block.instruction_count;
            ++i) {
-        quota_.Step();
         at_[i] = state;
         if (!state.receiver) {
           state.pending = 0;
@@ -561,7 +471,6 @@ class Protocol {
         }
       }
       for (std::size_t e = 0; e < block.successor_count; ++e) {
-        quota_.Step();
         edges_[b.value * kMaxNormalSuccessors + e] = {state.receiver,
                                                       state.pending};
         const auto next = block.successors[e].target;
@@ -587,8 +496,8 @@ class Protocol {
     // cannot be absorbed by native super, even if it has a guarded exit.
     std::vector<std::uint32_t> degree;
     std::vector<BlockId> queue;
-    quota_.Array(degree, graph_.blocks.size());
-    quota_.Reserve(queue, graph_.blocks.size());
+    degree.resize(graph_.blocks.size());
+    queue.reserve(graph_.blocks.size());
     const auto pending = [&](std::size_t b, std::size_t e) {
       const auto state = edges_[b * kMaxNormalSuccessors + e];
       return (state.receiver & kInitialized) &&
@@ -596,7 +505,6 @@ class Protocol {
     };
     for (std::size_t b = 0; b < graph_.blocks.size(); ++b)
       for (std::size_t e = 0; e < graph_.blocks[b].successor_count; ++e) {
-        quota_.Step();
         if (pending(b, e))
           ++degree[graph_.blocks[b].successors[e].target.value];
       }
@@ -605,7 +513,6 @@ class Protocol {
     for (std::size_t h = 0; h < queue.size(); ++h) {
       const auto b = queue[h].value;
       for (std::size_t e = 0; e < graph_.blocks[b].successor_count; ++e) {
-        quota_.Step();
         if (pending(b, e)) {
           const auto target = graph_.blocks[b].successors[e].target;
           if (--degree[target.value] == 0) queue.push_back(target);
@@ -635,13 +542,12 @@ class Protocol {
     std::size_t count = graph_.blocks.size();
     for (const auto& block : graph_.blocks) count += block.successor_count;
     Require(count <= UINT32_MAX, Error::kResourceLimit);
-    quota_.Array(split.blocks, count);
-    quota_.Array(edge_blocks_, edges_.size());
+    split.blocks.resize(count);
+    edge_blocks_.resize(edges_.size());
     std::uint32_t cursor = graph_.blocks.size();
     for (std::uint32_t b = 0; b < graph_.blocks.size(); ++b) {
       split.blocks[b] = graph_.blocks[b];
       for (std::uint8_t e = 0; e < graph_.blocks[b].successor_count; ++e) {
-        quota_.Step();
         const auto edge = graph_.blocks[b].successors[e];
         edge_blocks_[b * kMaxNormalSuccessors + e] = {cursor};
         split.blocks[b].successors[e].target = {cursor};
@@ -650,16 +556,14 @@ class Protocol {
       }
     }
     auto built =
-        BuildNormalDominators(split, {}, {quota_.left.bytes, quota_.left.work});
+        BuildNormalDominators(split, {});
     if (const auto* error = std::get_if<DominatorError>(&built))
       throw *error == DominatorError::kResourceLimit ||
               *error == DominatorError::kWorkLimit
           ? Error::kResourceLimit
           : Error::kControlFlow;
     dominators_ = std::get<DominatorTree>(std::move(built));
-    quota_.Admit(dominators_.work.allocated_bytes);
-    quota_.Step(dominators_.work.steps);
-    quota_.Reserve(refinements_, graph_.blocks.size());
+    refinements_.reserve(graph_.blocks.size());
     for (std::uint32_t b = 0; b < graph_.blocks.size(); ++b) {
       const auto& block = graph_.blocks[b];
       if (block.transfer != abc::ControlTransfer::kBranch) continue;
@@ -694,7 +598,6 @@ class Protocol {
       const auto taken = DefinedBranchTaken(comparison->op, branch->predicate.op);
       if (!taken) continue;
       for (std::uint8_t e = 0; e < block.successor_count; ++e) {
-        quota_.Step();
         if ((block.successors[e].kind == FlowEdgeKind::kTaken) != *taken) continue;
         const auto& interval =
             dominators_.nodes[edge_blocks_[b * kMaxNormalSuccessors + e].value];
@@ -702,25 +605,22 @@ class Protocol {
           refinements_.push_back({*compared, interval.begin, interval.end});
       }
     }
-    IndexDefinedReturns(refinements_, quota_);
+    IndexDefinedReturns(refinements_);
   }
   bool Defined(SsaValueId value, BlockId use) {
     // Batch AND-reachability over value equations and edge refinements. A
     // cyclic phi contributes no new origin; every external contribution must
     // still exclude undefined. Shared memoization prevents per-return walks.
-    std::pmr::vector<std::pair<SsaValueId, BlockId>> pending(&quota_);
+    std::vector<std::pair<SsaValueId, BlockId>> pending;
     pending.push_back({value, use});
     while (!pending.empty()) {
       auto [at, where] = pending.back();
       pending.pop_back();
       at = Root(at);
-      EquationStep();
-      quota_.Step(1 + std::bit_width(defined_.size()));
       if (defined_.contains({at.value, where.value})) continue;
-      Require(defined_.size() < pair_limit_, Error::kResourceLimit);
       defined_.insert({at.value, where.value});
       const auto position = dominators_.nodes[where.value].begin;
-      if (DefinedReturnAt(refinements_, at, position, quota_)) continue;
+      if (DefinedReturnAt(refinements_, at, position)) continue;
       const auto& origin = Value(at).origin;
       if (const auto* site = std::get_if<InstructionValue>(&origin)) {
         if (at.value >= local_base_) return false;
@@ -744,7 +644,6 @@ class Protocol {
       }
       if (std::holds_alternative<PhiValue>(origin)) {
         for (const auto& input : Inputs(at)) {
-          EquationStep();
           const auto* edge = std::get_if<SsaEdge>(&input.edge);
           if (!edge) return false;
           const auto e =
@@ -761,7 +660,6 @@ class Protocol {
   const abc::MethodBody& body_;
   const abc::FrameLayout& frame_;
   abc::ProfileId profile_;
-  Quota& quota_;
   const NormalFlow& graph_;
   std::span<const SemanticInstruction> instructions_;
   const LocalSsa* locals_;
@@ -779,25 +677,20 @@ class Protocol {
   DominatorTree dominators_;
   std::vector<DefinedReturnRange> refinements_;
   std::vector<BlockId> edge_blocks_;
-  std::pmr::set<std::pair<std::uint32_t, std::uint32_t>> pairs_;
-  std::pmr::set<std::pair<std::uint32_t, std::uint32_t>> defined_, owners_;
-  std::uint64_t equations_ = 0;
+  std::set<std::pair<std::uint32_t, std::uint32_t>> pairs_;
+  std::set<std::pair<std::uint32_t, std::uint32_t>> defined_, owners_;
   std::vector<std::pair<SsaValueId, SsaValueId>> pair_queue_;
-  std::size_t pair_limit_ = 0;
   RangeDerivedConstructor proof_;
 };
 }  // namespace
 RangeDerivedConstructorResult ProveRangeConstructorProtocol(
-    const abc::MethodBody& body, const abc::FrameLayout& frame,
-    DerivedConstructorBudget budget, abc::ProfileId profile) {
+    const abc::MethodBody& body, const abc::FrameLayout& frame, abc::ProfileId profile) {
   try {
-    Quota quota(budget);
-    const auto built = BuildNormalFlow(body, {quota.left.bytes});
+    const auto built = BuildNormalFlow(body);
     if (const auto* error = std::get_if<FlowFailure>(&built))
       return error->kind == FlowError::kResourceLimit ? Error::kResourceLimit : Error::kControlFlow;
     const auto& graph = std::get<NormalFlow>(built);
-    quota.Admit(graph.blocks.capacity(), sizeof(FlowBlock));
-    return Protocol(body, frame, profile, quota, graph).Run();
+    return Protocol(body, frame, profile, graph).Run();
   } catch (Error error) {
     return error;
   } catch (const std::bad_alloc&) {
@@ -808,11 +701,10 @@ RangeDerivedConstructorResult ProveRangeConstructorProtocol(
 }
 RangeDerivedConstructorResult ProveExplicitConstructorProtocol(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
-    const SemanticMethod& input, DerivedConstructorBudget budget,
+    const SemanticMethod& input,
     const LocalSsa* locals) {
   try {
-    Quota quota(budget);
-    return Protocol(body, frame, {}, quota, input.flow, input.instructions, locals).Run();
+    return Protocol(body, frame, {}, input.flow, input.instructions, locals).Run();
   } catch (Error error) {
     return error;
   } catch (const std::bad_alloc&) {

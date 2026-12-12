@@ -23,12 +23,11 @@ struct SendableMetadata {
 [[nodiscard]] std::variant<SendableMetadata, SendableFailure> ReadSendableMetadata(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, abc::EntityOffset record, abc::EntityOffset method,
-    abc::CodeOffset, analysis::SemanticBudget = {});
+    abc::CodeOffset);
 // Independently repeats original-input resolution; never grants tree admission.
 [[nodiscard]] std::optional<SendableFailure> VerifySendableMetadata(const SendableMetadata&,
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-    const abc::MethodLookup&, abc::EntityOffset, abc::EntityOffset, abc::CodeOffset,
-    analysis::SemanticBudget = {});
+    const abc::MethodLookup&, abc::EntityOffset, abc::EntityOffset, abc::CodeOffset);
 [[nodiscard]] SharedModuleFailure InspectSharedModule(const RecordModuleContext&,
     const corpus::AbcFile&, abc::EntityOffset, SourceContract);
 }

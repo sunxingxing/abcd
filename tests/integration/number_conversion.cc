@@ -74,19 +74,19 @@ std::uint64_t Run(abc::ProfileId profile, unsigned count, bool print = false, bo
   std::ostringstream output;
   test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
   if (print) std::cout << output.str();
-  return evaluation.work;
+  return evaluation.operations.size();
 }
 void Phased(abc::ProfileId profile, unsigned count, bool legacy, bool print = false) {
   const auto body = Body(count, legacy, true);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 1, {}));
-  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, &frame));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i) if (std::holds_alternative<MethodEntry>(ssa.Values()[i].origin) &&
       std::holds_alternative<abc::RegisterId>(ssa.Values()[i].slot)) entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
   const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, work, {}, PendingExceptionValues::kLanguage));
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values));
   const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));

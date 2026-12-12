@@ -59,14 +59,13 @@ bool PublishedStagedFieldInput(const ValueProgram& graph, const EvaluationPlan& 
 // native nested initializers. Resolve each parent once; storage/PC order is not
 // an ownership proof, and a cycle cannot become an executable source subtree.
 std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
-                         TreeCheckBudget& budget,
                          bool restore_references = false,
                          std::span<std::uint8_t> selected_arms = {}) {
   std::vector<std::optional<OpId>> parents;
   std::vector<OpId> roots, stack;
   std::vector<std::uint8_t> color;
-  budget.Array(parents, graph.ops.size()); budget.Array(roots, graph.ops.size());
-  budget.Array(stack, graph.ops.size()); budget.Array(color, graph.ops.size());
+  parents.resize(graph.ops.size()); roots.resize(graph.ops.size());
+  stack.resize(graph.ops.size()); color.resize(graph.ops.size());
   const auto consumer = [&](UseId use) -> std::optional<OpId> {
     Require(use.value < graph.uses.size());
     const auto& owner = graph.uses[use.value].owner;
@@ -76,7 +75,7 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
   };
   const auto member_owners = EvaluationMemberOwners(plan);
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); const auto& placement = plan.operations[i];
+    const auto& placement = plan.operations[i];
     // A composed staged allocation is the forest's original boundary, not an
     // owned child of the call when rederiving its allocation/definition chain.
     if (i < plan.logical_objects.size() && plan.logical_objects[i]) continue;
@@ -97,19 +96,18 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
   }
   if (restore_references)
     for (const auto call : plan.phase_compositions) {
-      budget.Step();
       if (const auto property = MemberProperty(graph, plan, call))
         parents[property->value].reset();
     }
   for (const auto& module : plan.modules) {
-    budget.Step(); if (module.pair.guard) parents[module.pair.guard->value] = module.pair.read;
+    if (module.pair.guard) parents[module.pair.guard->value] = module.pair.read;
   }
   for (const auto& pair : plan.guarded_reads) {
-    budget.Step(); parents[pair.guard.value] = pair.read;
+    parents[pair.guard.value] = pair.read;
   }
   if (plan.phase_prefix_domain == PhasePrefixDomain::kSelection && plan.cells) {
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); const OpId guard{static_cast<std::uint32_t>(i)};
+      const OpId guard{static_cast<std::uint32_t>(i)};
       if (plan.operations[i].kind != EvaluationKind::kCellGuard) continue;
       const auto input = InitializedCellGuardInput(graph, *plan.cells, guard);
       if (!input) continue;
@@ -118,16 +116,14 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     }
   }
   if (plan.literals) for (const auto& object : plan.literals->objects) {
-    budget.Step();
     // A private array element owns its staged field writes just as a
     // direct object expression does. Project both through the allocation.
     if (object.form != LiteralForm::kExpression && !ArrayOwnsStagedObject(*plan.literals, object)) continue;
     for (std::uint32_t p = 0; p < object.count; ++p) {
-      budget.Step(); parents[plan.literals->definitions[object.first + p].value] = object.allocation;
+      parents[plan.literals->definitions[object.first + p].value] = object.allocation;
     }
   }
   if (const auto* arrays = ArrayInitializations(plan)) for (const auto& array : arrays->arrays) {
-    budget.Step();
     const auto& placement = plan.operations[array.allocation.value];
     if (!placement.consumer) continue;
     const auto& occurrence = graph.uses[placement.consumer->value];
@@ -141,24 +137,22 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     // definition, including through a sealed selection arm. The array replay
     // and the catch checks still own its spreads and private cursors.
     for (const auto& step : std::span(arrays->steps).subspan(array.first, array.count)) {
-      budget.Step();
       auto& parent = parents[step.operation.value];
       Require(!parent || parent == array.allocation);
       parent = array.allocation;
     }
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); if (color[i]) continue;
+    if (color[i]) continue;
     std::size_t depth = 0, at = i;
     while (!color[at]) {
-      budget.Step(); color[at] = 1; stack[depth++] = OpId{static_cast<std::uint32_t>(at)};
+      color[at] = 1; stack[depth++] = OpId{static_cast<std::uint32_t>(at)};
       if (!parents[at]) { roots[at] = OpId{static_cast<std::uint32_t>(at)}; break; }
       Require(parents[at]->value < graph.ops.size()); at = parents[at]->value;
     }
     Require(!parents[at] || color[at] == 2);
     const auto root = roots[at];
     while (depth) {
-      budget.Step();
       const auto node = stack[--depth];
       roots[node.value] = root;
       color[node.value] = 2;
@@ -190,21 +184,20 @@ enum class ObjectMode { kDiscover, kIndexEagerInputs, kVerifyPublished };
 class FieldEffectOrder {
  public:
   FieldEffectOrder(const ValueProgram& graph, const EffectOrder& effects,
-      std::span<const OpId> roots, std::span<const OpId> receiver_guards, TreeCheckBudget& budget)
-      : graph_(graph), effects_(effects), roots_(roots), receiver_guards_(receiver_guards), budget_(budget) {}
+      std::span<const OpId> roots, std::span<const OpId> receiver_guards)
+      : graph_(graph), effects_(effects), roots_(roots), receiver_guards_(receiver_guards) {}
 
   template<class Child>
   bool Follows(OpId previous, OpId field, Child child) {
     const auto& target = graph_.ops[field.value];
     if (!effects_.Before(graph_, previous, target.block, target.order)) return false;
     if (entries_.empty()) {
-      budget_.Array(entries_, graph_.blocks.size());
-      budget_.Array(tails_, graph_.ops.size());
+      entries_.resize(graph_.blocks.size());
+      tails_.resize(graph_.ops.size());
     }
     stack_.clear();
     if (!Follow(After(previous), field)) return false;
     while (!stack_.empty()) {
-      budget_.Step();
       auto& frame = stack_.back();
       auto& visit = State(frame.point);
       if (!frame.entered) {
@@ -214,12 +207,10 @@ class FieldEffectOrder {
         if (!next) {
           const auto first = frame.point.after ? frame.point.after->value + 1 : block.first_op.value;
           for (auto id = first; id < block.first_op.value + block.op_count; ++id) {
-            budget_.Step();
             const auto& op = graph_.ops[id];
             const OpId operation{id};
             if (op.life == ValueLife::kLive && std::holds_alternative<ValueReturn>(op.operation)) return false;
             if (roots_[id] != operation || !HasOrderedEffect(op)) continue;
-            budget_.Step(std::bit_width(receiver_guards_.size()));
             if (std::ranges::binary_search(receiver_guards_, operation)) continue;
             next = operation;
             break;
@@ -233,7 +224,6 @@ class FieldEffectOrder {
         }
         frame.successors = std::span(graph_.edges).subspan(block.first_edge.value, block.edge_count);
         if (std::ranges::none_of(frame.successors, [&](const WorkEdge& edge) {
-              budget_.Step();
               return edge.kind != FlowEdgeKind::kException;
             })) return false;
       }
@@ -270,10 +260,7 @@ class FieldEffectOrder {
   void Push(Point point, OpId field) {
     if (stack_.size() == stack_.capacity()) {
       const auto old = stack_.capacity(), size = old ? old * 2 : 1;
-      budget_.Admit(size, sizeof(Frame));
       stack_.reserve(size);
-      budget_.Admit(stack_.capacity() - size, sizeof(Frame));
-      budget_.Release(old * sizeof(Frame));
     }
     State(point) = {field, false};
     stack_.push_back({point, {}});
@@ -290,13 +277,11 @@ class FieldEffectOrder {
   const ValueProgram& graph_;
   const EffectOrder& effects_;
   std::span<const OpId> roots_, receiver_guards_;
-  TreeCheckBudget& budget_;
   std::vector<Visit> entries_, tails_;
   std::vector<Frame> stack_;
 };
 
-ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
-                       ObjectMode mode = ObjectMode::kDiscover,
+ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, ObjectMode mode = ObjectMode::kDiscover,
                        std::span<const std::uint32_t> member_arguments = {},
                        std::span<const std::pair<OpId, OpId>> native_projections = {},
                        std::pmr::vector<OpId>* immediate_leaves = nullptr) {
@@ -306,7 +291,6 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   if (!plan.literals) return result;
   bool staged = false;
   for (const auto& object : plan.literals->objects) {
-    budget.Step();
     staged |= object.form == LiteralForm::kStatements && !ArrayOwnsStagedObject(*plan.literals, object);
   }
   if (!staged) return result;
@@ -317,9 +301,9 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   // the eventual argument expression. Keep the receiver loads themselves.
   std::vector<std::uint8_t> selected_arms;
   if (!plan.phase_selections.empty() && plan.literals->objects.size() > 1)
-    budget.Array(selected_arms, graph.ops.size());
-  const auto roots = Owners(graph, plan, budget, false, selected_arms);
-  auto built = BuildEffectOrder(graph, budget.Remaining(), roots, {},
+    selected_arms.resize(graph.ops.size());
+  const auto roots = Owners(graph, plan, false, selected_arms);
+  auto built = BuildEffectOrder(graph, roots, {},
                                 plan.receiver_guards);
   if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
     if (*error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;
@@ -327,25 +311,21 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     throw EvaluationError::kInvalidGraph;
   }
   const auto& effects = std::get<EffectOrder>(built);
-  budget.Admit(effects.allocated_bytes, 1); budget.Step(effects.work);
   std::vector<std::optional<OpId>> allocations, catches;
   struct LiteralState { bool rejected = false, expression = false, selected_field = false; };
   std::vector<LiteralState> states;
-  budget.Array(allocations, graph.ops.size()); budget.Array(catches, graph.ops.size());
-  budget.Array(states, graph.ops.size()); budget.Array(selected, graph.ops.size());
-  PhaseBudget phase_budget(budget.Remaining());
-  PhaseCorridors phases(graph, plan, phase_budget, PhaseLiteralIntervals::kExclude);
-  phase_budget.AccountStorage(budget);
+  allocations.resize(graph.ops.size()); catches.resize(graph.ops.size());
+  states.resize(graph.ops.size()); selected.resize(graph.ops.size());
+  PhaseCorridors phases(graph, plan, PhaseLiteralIntervals::kExclude);
   std::vector<std::optional<OpId>> child_fields;
   std::vector<std::uint8_t> multiple, conditional_fields;
   std::vector<std::size_t> pending;
-  budget.Array(child_fields, graph.ops.size());
-  budget.Array(result.operands, graph.ops.size());
-  if (index_members) budget.Array(result.eager_inputs, graph.ops.size());
-  budget.Array(multiple, graph.ops.size());
-  budget.Array(pending, graph.ops.size());
+  child_fields.resize(graph.ops.size());
+  result.operands.resize(graph.ops.size());
+  if (index_members) result.eager_inputs.resize(graph.ops.size());
+  multiple.resize(graph.ops.size());
+  pending.resize(graph.ops.size());
   for (const auto& object : plan.literals->objects) {
-    budget.Step();
     const auto allocation = object.allocation.value;
     if (RetainedLiteralAllocation(plan, object.allocation) || ArrayOwnsStagedObject(*plan.literals, object) ||
         (mode != ObjectMode::kDiscover && !plan.logical_objects[allocation])) continue;
@@ -359,7 +339,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     if (graph.ops[object.allocation.value].exceptional == ExceptionalCompletion::kMayThrow)
       catches[object.allocation.value] = object.allocation;
     for (std::uint32_t p = 0; p < object.count; ++p) {
-      budget.Step(); const auto id = plan.literals->definitions[object.first + p];
+      const auto id = plan.literals->definitions[object.first + p];
       allocations[id.value] = object.allocation;
     }
     selected[object.allocation.value] = plan.literals->definitions[object.first + object.count - 1];
@@ -369,7 +349,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   // complete source tree is proved. Count observations at the canonical
   // value, ignoring only the private construction's own base occurrences.
   for (std::size_t u = 0; u < graph.uses.size(); ++u) {
-    budget.Step(); const auto& use = graph.uses[u];
+    const auto& use = graph.uses[u];
     if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
     const auto* owner = std::get_if<OpId>(&use.owner);
     if (owner && (plan.operations[owner->value].kind == EvaluationKind::kAlias ||
@@ -388,7 +368,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     else input = UseId{static_cast<std::uint32_t>(u)};
   }
   for (std::size_t i = 0; i < result.operands.size(); ++i) {
-    budget.Step(); auto& input = result.operands[i]; if (!input) continue;
+    auto& input = result.operands[i]; if (!input) continue;
     const auto& occurrence = graph.uses[input->value];
     const auto* owner = std::get_if<OpId>(&occurrence.owner);
     if (index_members && !states[i].expression && !multiple[i] &&
@@ -419,13 +399,13 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     // original operand remains the child's consumer (e.g. a call argument).
     child_fields[i] = field;
     if (owner && !selected_arms.empty() && selected_arms[owner->value]) {
-      if (conditional_fields.empty()) budget.Array(conditional_fields, graph.ops.size());
+      if (conditional_fields.empty()) conditional_fields.resize(graph.ops.size());
       conditional_fields[field->value] = 1;
     }
     ++pending[parent->value];
   }
   for (const auto& object : plan.literals->objects) {
-    budget.Step(); const auto i = object.allocation.value;
+    const auto i = object.allocation.value;
     if (states[i].expression && !result.operands[i]) selected[i].reset();
   }
   const auto event_owner = [&](OpId root) -> std::optional<OpId> {
@@ -433,7 +413,6 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     return allocations[root.value];
   };
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step();
     const auto kind = plan.operations[i].kind;
     const auto member = kind == EvaluationKind::kMemberProjection
         ? ObjectInstallationOwner(graph, member_owners, i) : std::nullopt;
@@ -470,7 +449,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   // Prove availability in the existing use census. Selected values and
   // checked nested expressions own their original leaves.
   for (std::size_t u = 0; u < graph.uses.size(); ++u) {
-    budget.Step(); const auto& use = graph.uses[u]; if (use.life != ValueLife::kLive) continue;
+    const auto& use = graph.uses[u]; if (use.life != ValueLife::kLive) continue;
     std::optional<OpId> owner;
     if (const auto* op = std::get_if<OpId>(&use.owner)) {
       const auto kind = plan.operations[op->value].kind;
@@ -506,7 +485,6 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
           plan.operations[producer->op.value] ==
               OpEvaluation{EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses} &&
           ImmediateCopyOperand(graph, producer->op)) {
-        budget.Step(std::bit_width(native_projections.size()));
         const auto slot = std::ranges::lower_bound(native_projections, *allocation, {}, &std::pair<OpId, OpId>::first);
         if (slot != native_projections.end() && slot->first == *allocation) {
           candidate_leaves.emplace_back(*allocation, producer->op);
@@ -519,19 +497,18 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   const auto adjacent = [&](OpId first, OpId next) {
     return effects->after[first.value] == next && effects->before[next.value] == EffectPredecessor{first};
   };
-  FieldEffectOrder field_order(graph, effects, roots, plan.receiver_guards, budget);
+  FieldEffectOrder field_order(graph, effects, roots, plan.receiver_guards);
   // Discover the effect chain for each literal independently. A child span
   // may bridge the two anchors only at an owned operand of that field. The
   // exact successor index visits each such child once in execution order.
   for (const auto& object : plan.literals->objects) {
-    budget.Step(); const auto allocation = object.allocation;
+    const auto allocation = object.allocation;
     if (!selected[allocation.value] || states[allocation.value].expression) continue;
     auto previous = allocation;
     for (std::uint32_t p = 0; p < object.count; ++p) {
-      budget.Step(); const auto definition = plan.literals->definitions[object.first + p];
+      const auto definition = plan.literals->definitions[object.first + p];
       auto next = effects->after[previous.value];
       while (next && child_fields[next->value] == definition && adjacent(previous, *next)) {
-        budget.Step();
         const auto tail = states[next->value].expression ? *next : *selected[next->value];
         if (effects->position[tail.value] <= effects->position[previous.value]) break;
         previous = tail;
@@ -555,9 +532,8 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   // bottom-up. A failed child or unresolved dependency cycle invalidates its
   // containing construction. Each allocation has at most one parent use.
   std::vector<OpId> ready;
-  budget.Array(ready, graph.ops.size());
+  ready.resize(graph.ops.size());
   if (!member_arguments.empty()) for (const auto& selection : plan.phase_selections) {
-    budget.Step();
     if (!selection.input) continue;
     const auto* owner = std::get_if<OpId>(&graph.uses[selection.input->value].owner);
     if (owner) if (const auto allocation = allocations[roots[owner->value].value])
@@ -565,11 +541,11 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   }
   std::size_t count = 0;
   for (const auto& object : plan.literals->objects) {
-    budget.Step(); const auto allocation = object.allocation;
+    const auto allocation = object.allocation;
     if (selected[allocation.value] && !pending[allocation.value]) ready[count++] = allocation;
   }
   for (std::size_t i = 0; i < count; ++i) {
-    budget.Step(); const auto child = ready[i];
+    const auto child = ready[i];
     if (!child_fields[child.value]) continue;
     const auto parent = *allocations[child_fields[child.value]->value];
     if (states[child.value].rejected) states[parent.value].rejected = 1;
@@ -583,7 +559,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     if (!--pending[parent.value]) ready[count++] = parent;
   }
   for (std::size_t i = 0; i < result.operands.size(); ++i) {
-    budget.Step(); auto& input = result.operands[i]; if (!input) continue;
+    auto& input = result.operands[i]; if (!input) continue;
     if (!child_fields[i]) {
       // The object interval has been proved independently of the conditional.
       // Only offer the existing phi occurrence. Selection replay still owns
@@ -595,9 +571,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
           auto& arms = result.phi_arms;
           if (arms.size() == arms.capacity()) {
             const auto old = arms.capacity(), size = old ? old * 2 : 1;
-            budget.Admit(size, sizeof(StagedPhiArm)); arms.reserve(size);
-            budget.Admit(arms.capacity() - size, sizeof(StagedPhiArm));
-            budget.Release(old * sizeof(StagedPhiArm));
+            arms.reserve(size);
           }
           arms.push_back({OpId{static_cast<std::uint32_t>(i)}, *input, placement});
         }
@@ -612,10 +586,9 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     }
   }
   for (std::size_t i = 0; i < selected.size(); ++i) {
-    budget.Step(); if (states[i].rejected || pending[i]) selected[i].reset();
+    if (states[i].rejected || pending[i]) selected[i].reset();
   }
   for (const auto& [allocation, producer] : candidate_leaves) {
-    budget.Step();
     if (selected[allocation.value]) immediate_leaves->push_back(producer);
   }
   if (index_members) {
@@ -623,11 +596,10 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     // event to the outermost construction that contains it. Field-prefix
     // forests are indexed by their separate proof below.
     std::vector<std::optional<OpId>> enclosing;
-    budget.Array(enclosing, graph.ops.size());
-    budget.Array(result.members, graph.ops.size());
-    budget.Array(result.throwers, graph.ops.size());
+    enclosing.resize(graph.ops.size());
+    result.members.resize(graph.ops.size());
+    result.throwers.resize(graph.ops.size());
     while (count) {
-      budget.Step();
       const auto id = ready[--count];
       if (!selected[id.value]) continue;
       if (result.operands[id.value] && child_fields[id.value]) {
@@ -643,17 +615,14 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
       }
     }
     for (std::size_t i = 0; i < roots.size(); ++i) {
-      budget.Step();
       const auto root = roots[i];
       result.members[i] = enclosing[allocations[root.value].value_or(root).value];
     }
   }
-  budget.Step(phase_budget.Cost().work);
-  for(const auto& object:plan.literal_fields.objects){budget.Step();selected[object.allocation.value]=object.last;}
+  for(const auto& object:plan.literal_fields.objects){selected[object.allocation.value]=object.last;}
   if (!plan.literal_fields.nested.empty()) {
     std::size_t next = 0;
     for (const auto& object : plan.literals->objects) {
-      budget.Step();
       const auto id = object.allocation;
       if (plan.literal_fields.nested[next] != id) continue;
       selected[id.value] = plan.literals->definitions[object.first + object.count - 1];
@@ -668,11 +637,11 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
 
 static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralReferences(
     const ValueProgram& graph, const EvaluationPlan& plan,
-    TreeCheckBudget& budget, std::vector<std::optional<OpId>>* members) {
+    std::vector<std::optional<OpId>>* members) {
   std::vector<std::optional<LiteralReferenceView>> result;
   if (plan.literal_arm_inputs.empty() || plan.logical_objects.empty() || !plan.literals) return result;
-  const auto roots = Owners(graph, plan, budget, true);
-  auto checked = BuildEffectOrder(graph, budget.Remaining(), roots);
+  const auto roots = Owners(graph, plan, true);
+  auto checked = BuildEffectOrder(graph, roots);
   if (const auto* e = std::get_if<ValueAvailabilityError>(&checked)) {
     if (*e == ValueAvailabilityError::kResourceLimit)
       throw EvaluationError::kResourceLimit;
@@ -681,34 +650,28 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
     throw EvaluationError::kOwnership;
   }
   const auto& effects = std::get<EffectOrder>(checked);
-  budget.Admit(effects.allocated_bytes, 1);
-  budget.Step(effects.work);
   std::vector<std::optional<OpId>> fields;
   std::vector<std::optional<UseId>> external;
   std::vector<std::uint8_t> invalid, selected;
-  budget.Array(fields, graph.ops.size());
-  budget.Array(external, graph.ops.size());
-  budget.Array(invalid, graph.ops.size());
-  budget.Array(selected, graph.ops.size());
-  budget.Array(result, graph.ops.size());
+  fields.resize(graph.ops.size());
+  external.resize(graph.ops.size());
+  invalid.resize(graph.ops.size());
+  selected.resize(graph.ops.size());
+  result.resize(graph.ops.size());
   std::vector<std::optional<OpId>> local_members;
   auto& owned = members ? *members : local_members;
-  budget.Array(owned, graph.ops.size());
+  owned.resize(graph.ops.size());
   for (auto& member : owned) {
-    budget.Step();
     member.reset();
   }
   for (const auto& object : plan.literals->objects) {
-    budget.Step();
     if (!plan.logical_objects[object.allocation.value]) continue;
     for (std::uint32_t i = 0; i < object.count; ++i) {
-      budget.Step();
       fields[plan.literals->definitions[object.first + i].value] =
           object.allocation;
     }
   }
   for (const auto& selection : plan.phase_selections) {
-    budget.Step();
     if (!selection.input) continue;
     const auto* owner =
         std::get_if<OpId>(&graph.uses[selection.input->value].owner);
@@ -716,7 +679,6 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
       selected[fields[owner->value]->value] = 1;
   }
   for (std::size_t u = 0; u < graph.uses.size(); ++u) {
-    budget.Step();
     const auto& use = graph.uses[u];
     if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
     const auto* owner = std::get_if<OpId>(&use.owner);
@@ -736,7 +698,6 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
     external[origin->op.value] = UseId{static_cast<std::uint32_t>(u)};
   }
   for (const auto& object : plan.literals->objects) {
-    budget.Step();
     const auto allocation = object.allocation;
     if (!selected[allocation.value] || invalid[allocation.value] ||
         !external[allocation.value])
@@ -763,7 +724,6 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
     auto previous = allocation;
     bool ordered = true;
     for (std::uint32_t i = 0; i < object.count; ++i) {
-      budget.Step();
       const auto definition = plan.literals->definitions[object.first + i];
       ordered &=
           effects->after[previous.value] == definition &&
@@ -778,13 +738,10 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
       continue;
     result[allocation.value] = LiteralReferenceView{last, use};
   }
-  PhaseBudget phase_budget(budget.Remaining());
-  PhaseCorridors phases(graph, plan, phase_budget);
-  phase_budget.AccountStorage(budget);
+  PhaseCorridors phases(graph, plan);
   // One pass charges each original forest event once. Source-owner roots also
   // include predicate prefixes, selected arm literals, nested values and calls.
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step();
     const auto root = roots[i];
     const auto allocation =
         fields[root.value] ? fields[root.value] : std::optional{root};
@@ -805,10 +762,9 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
   // separate nested/protocol uses; implicit definition bases are not reads.
   std::vector<PhaseEffectInterval> intervals;
   std::vector<std::uint8_t> consumed;
-  budget.Array(intervals, graph.ops.size());
-  budget.Array(consumed, graph.ops.size());
+  intervals.resize(graph.ops.size());
+  consumed.resize(graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step();
     const OpId id{static_cast<std::uint32_t>(i)};
     intervals[i] = phases.Interval(id);
     if (!owned[i]) continue;
@@ -821,7 +777,6 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
     }
     std::optional<PhaseEffectInterval> children;
     for (std::uint32_t j = 0; j < op.use_count; ++j) {
-      budget.Step();
       const UseId use{op.first_use.value + j};
       const auto& occurrence = graph.uses[use.value];
       if (IsMemberReceiver(graph, plan, occurrence) ||
@@ -862,19 +817,15 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
     }
   }
   for (std::size_t i = 0; i < owned.size(); ++i) {
-    budget.Step();
     if (!owned[i] || i == owned[i]->value) continue;
     if (plan.operations[i].kind == EvaluationKind::kInline && !consumed[i] &&
         !CrossLogicalInline(graph, plan, {static_cast<std::uint32_t>(i)}))
       invalid[owned[i]->value] = 1;
   }
-  budget.Step(phase_budget.Cost().work);
   for (std::size_t i = 0; i < result.size(); ++i) {
-    budget.Step();
     if (invalid[i]) result[i].reset();
   }
   for (auto& member : owned) {
-    budget.Step();
     if (member && !result[member->value]) member.reset();
   }
   return result;
@@ -908,13 +859,11 @@ static bool LiteralExpressionInput(const ValueProgram& graph, const EvaluationPl
 // The expression composer must still consume that entire interval in its
 // original position relative to member lookup, other operands and invocation.
 static void IndexStagedLiteralReferences(
-    const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::vector<std::optional<LiteralReferenceView>>& result,
+    const ValueProgram& graph, const EvaluationPlan& plan, std::vector<std::optional<LiteralReferenceView>>& result,
     std::vector<std::optional<OpId>>& owned) {
   if (plan.logical_objects.empty() || !plan.literals) return;
   bool has_candidate = false;
   for (std::size_t u = 0; u < graph.uses.size(); ++u) {
-    budget.Step();
     const UseId input{static_cast<std::uint32_t>(u)};
     const auto& use = graph.uses[u];
     const bool eager = EagerLiteralInput(graph, plan, input);
@@ -928,20 +877,18 @@ static void IndexStagedLiteralReferences(
     }
   }
   if (!has_candidate) return;
-  const auto objects = Objects(graph, plan, budget, ObjectMode::kIndexEagerInputs);
+  const auto objects = Objects(graph, plan, ObjectMode::kIndexEagerInputs);
   if (objects.members.empty()) return;
   std::vector<std::uint8_t> blocked;
-  budget.Array(blocked, graph.ops.size());
+  blocked.resize(graph.ops.size());
   for (std::size_t i = 0; i < objects.members.size(); ++i) {
-    budget.Step();
     const auto owner = objects.members[i];
     if (owner && !owned.empty() && owned[i] && objects.members[owned[i]->value] != owner)
       blocked[owner->value] = 1;
   }
-  if (result.empty()) budget.Array(result, graph.ops.size());
-  if (owned.empty()) budget.Array(owned, graph.ops.size());
+  if (result.empty()) result.resize(graph.ops.size());
+  if (owned.empty()) owned.resize(graph.ops.size());
   for (std::size_t i = 0; i < objects.members.size(); ++i) {
-    budget.Step();
     const auto id = OpId{static_cast<std::uint32_t>(i)};
     const auto input = objects.eager_inputs[i];
     if (blocked[i] || !objects.ends[i] || !input || !objects.members[i]) {
@@ -951,7 +898,6 @@ static void IndexStagedLiteralReferences(
     if (!result[i]) result[i] = LiteralReferenceView{*objects.ends[i], *input, objects.throwers[i]};
   }
   for (std::size_t i = 0; i < objects.members.size(); ++i) {
-    budget.Step();
     const auto owner = objects.members[i];
     if (owner && !blocked[owner->value]) owned[i] = owner;
   }
@@ -962,41 +908,38 @@ static void IndexStagedLiteralReferences(
 // identities. The composer still checks contiguity, copies and catch state
 // in the invocation's actual operand order.
 static void IndexExpressionLiteralReferences(const ValueProgram& graph, const EvaluationPlan& plan,
-    TreeCheckBudget& budget, std::vector<std::optional<LiteralReferenceView>>& result,
+    std::vector<std::optional<LiteralReferenceView>>& result,
     std::vector<std::optional<OpId>>& owned, bool ordinary = true,
     std::vector<std::optional<OpId>>* nested_intervals = nullptr) {
   if (!plan.literals) return;
   std::vector<std::optional<OpId>> ends;
   if (ordinary) for (const auto& object : plan.literals->objects) {
-    budget.Step();
     const auto i = object.allocation.value;
     if (object.form != LiteralForm::kExpression ||
         (i < plan.literals->nested.size() && plan.literals->nested[i]) ||
         (i < result.size() && result[i])) continue;
-    if (ends.empty()) budget.Array(ends, graph.ops.size());
+    if (ends.empty()) ends.resize(graph.ops.size());
     ends[i] = plan.literals->definitions[object.first + object.count - 1];
   }
   std::vector<std::uint32_t> selected;
   if (const auto* arrays = ArrayInitializations(plan)) for (const auto& array : arrays->arrays) {
-    budget.Step();
     if (!ordinary && !array.selected_inputs) continue;
-    if (ends.empty()) budget.Array(ends, graph.ops.size());
+    if (ends.empty()) ends.resize(graph.ops.size());
     ends[array.allocation.value] = arrays->steps[array.first + array.count - 1].operation;
     if (array.selected_inputs) {
-      if (selected.empty()) budget.Array(selected, graph.ops.size());
+      if (selected.empty()) selected.resize(graph.ops.size());
       selected[array.allocation.value] = array.selected_inputs;
     }
   }
   if (ends.empty()) return;
   // Use the same read/guard ownership as the phase interval verifier. An
   // explicit check inside a field is an original event of that literal.
-  const auto events = BuildLiteralEventView(graph, plan, budget);
+  const auto events = BuildLiteralEventView(graph, plan);
   const auto member_owners = std::span(plan.member_owners);
   std::vector<std::optional<UseId>> arguments;
   std::vector<std::uint8_t> blocked;
-  budget.Array(arguments, graph.ops.size()); budget.Array(blocked, graph.ops.size());
+  arguments.resize(graph.ops.size()); blocked.resize(graph.ops.size());
   for (std::size_t u = 0; u < graph.uses.size(); ++u) {
-    budget.Step();
     const UseId input{static_cast<std::uint32_t>(u)};
     const auto& use = graph.uses[u];
     if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
@@ -1021,9 +964,8 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
     else argument = input;
   }
   std::vector<std::size_t> counts;
-  budget.Array(counts, graph.ops.size());
+  counts.resize(graph.ops.size());
   for (std::size_t i = 0; i < events.events.size(); ++i) {
-    budget.Step();
     if (!events.events[i]) continue;
     const auto allocation = events.events[i]->allocation;
     const auto root = allocation.value;
@@ -1033,7 +975,6 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
     if (owned[i] != enclosing) blocked[root] = 1;
   }
   for (std::size_t i = 0; i < ends.size(); ++i) {
-    budget.Step();
     if (!ends[i] || !counts[i]) continue;
     const auto selections = selected.empty() ? 0 : selected[i];
     if ((!arguments[i] || blocked[i]) && !selections) continue;
@@ -1043,14 +984,13 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
       const auto placement = BeforeResultComposition(plan, i);
       if (placement.kind != EvaluationKind::kInline || placement.consumer != arguments[i]) continue;
     }
-    if (result.empty()) budget.Array(result, graph.ops.size());
+    if (result.empty()) result.resize(graph.ops.size());
     const auto input = blocked[i] ? std::nullopt : arguments[i];
     result[i] = LiteralReferenceView{*ends[i], input, {}, counts[i], selections};
   }
   if (result.empty()) return;
-  if (owned.empty()) budget.Array(owned, graph.ops.size());
+  if (owned.empty()) owned.resize(graph.ops.size());
   for (std::size_t i = 0; i < events.events.size(); ++i) {
-    budget.Step();
     const auto& event = events.events[i];
     if (!event) continue;
     const auto& view = result[event->allocation.value];
@@ -1060,7 +1000,7 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
       if (placement.kind == EvaluationKind::kInline && placement.consumer == view->input) {
         // Keep the enclosing proof's coverage. The inner span, including any
         // selection joins, is replayed through this exact operand occurrence.
-        if (nested_intervals->empty()) budget.Array(*nested_intervals, graph.ops.size());
+        if (nested_intervals->empty()) (*nested_intervals).resize(graph.ops.size());
         (*nested_intervals)[i] = event->allocation;
         continue;
       }
@@ -1071,68 +1011,55 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
 
 std::vector<std::optional<LiteralReferenceView>> IndexLiteralReferences(
     const ValueProgram& graph, const EvaluationPlan& plan,
-    TreeCheckBudget& budget, std::vector<std::optional<OpId>>* members,
+    std::vector<std::optional<OpId>>* members,
     LiteralReferenceDomain domain, std::vector<std::optional<OpId>>* nested_intervals) {
   std::vector<std::optional<OpId>> local;
   auto& owned=members?*members:local;
   if (domain == LiteralReferenceDomain::kNativeExpressions ||
       domain == LiteralReferenceDomain::kNativeWithStagedArguments) {
     std::vector<std::optional<LiteralReferenceView>> result;
-    IndexExpressionLiteralReferences(graph, plan, budget, result, owned);
+    IndexExpressionLiteralReferences(graph, plan, result, owned);
     if (domain == LiteralReferenceDomain::kNativeWithStagedArguments)
-      IndexStagedLiteralReferences(graph, plan, budget, result, owned);
+      IndexStagedLiteralReferences(graph, plan, result, owned);
     return result;
   }
-  auto result=IndexLegacyLiteralReferences(graph,plan,budget,&owned);
-  if(!plan.literal_fields.objects.empty() && result.empty())budget.Array(result,graph.ops.size());
-  if(!plan.literal_fields.objects.empty() && owned.empty())budget.Array(owned,graph.ops.size());
+  auto result=IndexLegacyLiteralReferences(graph,plan,&owned);
+  if(!plan.literal_fields.objects.empty() && result.empty())result.resize(graph.ops.size());
+  if(!plan.literal_fields.objects.empty() && owned.empty())owned.resize(graph.ops.size());
   for(const auto& object:plan.literal_fields.objects){
-    budget.Step();
     result[object.allocation.value]=LiteralReferenceView{object.last,object.argument};
   }
   for(std::size_t i=0;i<plan.literal_fields.members.size();++i){
-    budget.Step();const auto owner=plan.literal_fields.members[i];if(!owner)continue;
+    const auto owner=plan.literal_fields.members[i];if(!owner)continue;
     Require(!owned[i]||owned[i]==owner);owned[i]=owner;
     if(!HasOrderedEffect(graph.ops[i]))continue;
     if(graph.ops[i].exceptional==ExceptionalCompletion::kMayThrow)
       result[owner->value]->thrower=OpId{static_cast<std::uint32_t>(i)};
   }
   if (domain == LiteralReferenceDomain::kEagerArguments) {
-    IndexStagedLiteralReferences(graph, plan, budget, result, owned);
-    IndexExpressionLiteralReferences(graph, plan, budget, result, owned, true, nested_intervals);
+    IndexStagedLiteralReferences(graph, plan, result, owned);
+    IndexExpressionLiteralReferences(graph, plan, result, owned, true, nested_intervals);
   } else if (HasArraySelections(plan))
-    IndexExpressionLiteralReferences(graph, plan, budget, result, owned, false);
+    IndexExpressionLiteralReferences(graph, plan, result, owned, false);
   return result;
 }
 
-static std::size_t ObjectColumnsBytes(const ObjectOperands& objects) {
-  const auto bytes = [](const auto& values) { return values.capacity() * sizeof(values.front()); };
-  return bytes(objects.ends) + bytes(objects.operands) + bytes(objects.members) +
-      bytes(objects.eager_inputs) + bytes(objects.throwers) + bytes(objects.phi_arms);
-}
-static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<const std::pair<OpId, OpId>> required, std::span<const std::uint32_t> member_arguments = {},
+static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, std::span<const std::pair<OpId, OpId>> required, std::span<const std::uint32_t> member_arguments = {},
     std::pmr::vector<OpId>* immediate_leaves = nullptr,
     std::span<const StagedArgumentDemand> staged_arguments = {}) {
-  const auto before = budget.ActiveBytes();
-  std::size_t released = 0;
   std::vector<StagedPhiArm> arms;
   const auto accepted = [&] {
-    auto objects = Objects(graph, plan, budget, ObjectMode::kDiscover, member_arguments, required, immediate_leaves);
+    auto objects = Objects(graph, plan, ObjectMode::kDiscover, member_arguments, required, immediate_leaves);
     auto& selected = objects.ends;
-    released = ObjectColumnsBytes(objects);
     // Objects has dropped its effect, corridor, and dependency checks.
     // Only returned columns belong to this operation.
-    budget.Release(budget.ActiveBytes() - before - released);
     for (const auto& [allocation, last] : required) {
-      budget.Step();
       if (selected.empty() || selected[allocation.value] != last) return false;
     }
     bool any = false;
-    for (const auto& object : selected) { budget.Step(); any |= object.has_value(); }
+    for (const auto& object : selected) { any |= object.has_value(); }
     if (!any) return true;
     for (const auto& object : plan.literals->objects) {
-      budget.Step();
       // Discovery excludes arrays sealed at a retained write. Carry their
       // ends through publication without changing their operand placements.
       if (RetainedLiteralAllocation(plan, object.allocation)) {
@@ -1141,7 +1068,7 @@ static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, Tree
       }
       if (!selected[object.allocation.value]) continue;
       for (std::uint32_t p = 0; p < object.count; ++p) {
-        budget.Step(); const auto id = plan.literals->definitions[object.first + p];
+        const auto id = plan.literals->definitions[object.first + p];
         plan.operations[id.value] = {EvaluationKind::kInitializer, {}, {}};
       }
       if (const auto input = objects.operands[object.allocation.value]) {
@@ -1152,70 +1079,58 @@ static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, Tree
       else if (PhasedLiteralOperand(graph, plan, object.allocation))
         plan.operations[object.allocation.value] = {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
     }
-    released -= selected.capacity() * sizeof(selected.front());
     plan.logical_objects = std::move(selected);
-    released -= objects.phi_arms.capacity() * sizeof(StagedPhiArm);
     arms = std::move(objects.phi_arms);
     return true;
   }();
   // The selected ends have transferred to the plan. Other discovery columns
   // are destroyed, even when no candidate committed.
-  budget.Release(released);
   // The first pass can see a private definition before its construction
   // owns the interval. Revisit the operand proofs once the matching end is
   // published. A still-unproved or already placed argument adds no replay.
   const bool exposed = accepted && !plan.logical_objects.empty() &&
       std::ranges::any_of(staged_arguments, [&](const StagedArgumentDemand& demand) {
-        budget.Step();
         return plan.logical_objects[demand.allocation.value] == demand.last &&
             plan.operations[demand.allocation.value].consumer != demand.input;
       });
   if (!arms.empty() || exposed) {
     for (const auto& arm : arms) {
-      budget.Step();
       plan.operations[arm.allocation.value] = {EvaluationKind::kPhiInput, arm.input, {}};
     }
-    if (!RefreshPhaseSelectionExecutions(graph, plan, budget, true, arms))
+    if (!RefreshPhaseSelectionExecutions(graph, plan, true, arms))
       for (const auto& arm : arms) plan.operations[arm.allocation.value] = arm.original;
   }
-  const auto arm_bytes = arms.capacity() * sizeof(StagedPhiArm);
   std::vector<StagedPhiArm>{}.swap(arms);
-  budget.Release(arm_bytes);
   return accepted;
 }
-bool PublishStagedObjectOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<const std::pair<OpId, OpId>> required, std::pmr::vector<OpId>* immediate_leaves) {
-  return PublishObjects(graph, plan, budget, required, {}, immediate_leaves);
+bool PublishStagedObjectOperands(const ValueProgram& graph, EvaluationPlan& plan, std::span<const std::pair<OpId, OpId>> required, std::pmr::vector<OpId>* immediate_leaves) {
+  return PublishObjects(graph, plan, required, {}, immediate_leaves);
 }
-void BuildPhasedObjectOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
-  PublishObjects(graph, plan, budget, {});
+void BuildPhasedObjectOperands(const ValueProgram& graph, EvaluationPlan& plan) {
+  PublishObjects(graph, plan, {});
 }
-void BuildInitialStagedOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    const InitialPhaseSelections& initial) {
-  PublishObjects(graph, plan, budget, {}, initial.member_arguments, nullptr, initial.staged_arguments);
+void BuildInitialStagedOperands(const ValueProgram& graph, EvaluationPlan& plan, const InitialPhaseSelections& initial) {
+  PublishObjects(graph, plan, {}, initial.member_arguments, nullptr, initial.staged_arguments);
 }
-void VerifyPhasedObjectOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+void VerifyPhasedObjectOperands(const ValueProgram& graph, const EvaluationPlan& plan) {
   // Validate field forests before any of their IDs can index the projection.
-  VerifyLiteralFieldForests(graph, plan, budget);
+  VerifyLiteralFieldForests(graph, plan);
   Require(plan.logical_objects.empty() || plan.logical_objects.size() == graph.ops.size());
   const auto check = [&](bool condition, OpId id) {
     if (!condition) throw EvaluationFailure{EvaluationError::kOwnership,
         EvaluationAt(graph, plan, id, EvaluationObligation::kProjection)};
   };
   for (const auto& object : plan.literal_fields.objects) {
-    budget.Step();
     check(!plan.logical_objects.empty() && plan.logical_objects[object.allocation.value] == object.last,
         object.allocation);
   }
   if (plan.literals) for (const auto& object : plan.literals->objects) {
-    budget.Step();
     const auto allocation = object.allocation;
     if (RetainedLiteralAllocation(plan, allocation)) continue;
     const bool published = (!plan.logical_objects.empty() && plan.logical_objects[allocation.value]) ||
         ArrayOwnsStagedObject(*plan.literals, object);
     if (!published && object.form != LiteralForm::kStatements) continue;
     for (std::uint32_t p = 0; p < object.count; ++p) {
-      budget.Step();
       const auto definition = plan.literals->definitions[object.first + p];
       const auto& placement = plan.operations[definition.value];
       // Unprojected staged writes remain visible to the normal effect and
@@ -1231,13 +1146,11 @@ void VerifyPhasedObjectOperands(const ValueProgram& graph, const EvaluationPlan&
   };
   std::size_t first = 0;
   for (; first < plan.logical_objects.size(); ++first) {
-    budget.Step();
     if (published(first)) break;
   }
   if (first == plan.logical_objects.size()) return;
-  const auto objects = Objects(graph, plan, budget, ObjectMode::kVerifyPublished);
+  const auto objects = Objects(graph, plan, ObjectMode::kVerifyPublished);
   for (std::size_t i = first; i < plan.logical_objects.size(); ++i) {
-    budget.Step();
     if (!published(i)) continue;
     const OpId allocation{static_cast<std::uint32_t>(i)};
     check(!objects.ends.empty() && plan.logical_objects[i] == objects.ends[i], allocation);

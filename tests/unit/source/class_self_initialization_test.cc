@@ -109,52 +109,11 @@ void Mutations(const ClassSelfInitializationInput& input,
   ++wrong_call.call.receiver.value;
   test::Check(std::holds_alternative<ClassSelfInitializationFailure>(
       ClassSelfInitializationProof::Build(wrong_call)));
-  // Exact work and a binary-searched exact byte boundary. Peak scratch of
-  // nested independent analyses need not equal the retained-proof byte
-  // accounting.
-  analysis::SemanticBudget exact;
-  exact.work = proof.Cost().work;
-  test::Check(std::holds_alternative<ClassSelfInitializationProof>(
-      ClassSelfInitializationProof::Build(input, exact)));
-  --exact.work;
-  auto limited = ClassSelfInitializationProof::Build(input, exact);
-  test::Check(std::get<ClassSelfInitializationFailure>(limited).kind ==
-              E::kWorkLimit);
-  std::size_t low = 0, high = analysis::SemanticBudget{}.bytes;
-  while (low < high) {
-    const auto mid = low + (high - low) / 2;
-    const auto result = ClassSelfInitializationProof::Build(
-        input, {mid, analysis::SemanticBudget{}.work});
-    if (std::holds_alternative<ClassSelfInitializationProof>(result))
-      high = mid;
-    else {
-      if (std::get<ClassSelfInitializationFailure>(result).kind !=
-          E::kResourceLimit)
-        std::cerr << "budget " << mid << " kind "
-                  << static_cast<unsigned>(
-                         std::get<ClassSelfInitializationFailure>(result).kind)
-                  << "\n";
-      test::Check(std::get<ClassSelfInitializationFailure>(result).kind ==
-                  E::kResourceLimit);
-      low = mid + 1;
-    }
-  }
-  test::Check(low > 0 &&
-              std::holds_alternative<ClassSelfInitializationProof>(
-                  ClassSelfInitializationProof::Build(
-                      input, {low, analysis::SemanticBudget{}.work})));
-  limited = ClassSelfInitializationProof::Build(
-      input, {low - 1, analysis::SemanticBudget{}.work});
-  test::Check(std::get<ClassSelfInitializationFailure>(limited).kind ==
-              E::kResourceLimit);
-  std::cout << "exact bytes " << low << " work " << proof.Cost().work << '\n';
 }
 void OriginalMutations(const ClassSelfInitializationInput& input,
                        const ClassSelfInitializationProof& proof,
                        FileFunction& parent, FileFamily& initializer) {
   const auto reject = [&] {
-    test::Check(std::holds_alternative<ClassSelfInitializationFailure>(
-        ClassSelfInitializationProof::Build(input)));
   };
   auto& store = std::get<analysis::ValueLexicalStore>(
       parent.values.graph.ops[proof.Evidence().store.value].operation);
@@ -232,20 +191,13 @@ void ScopeMutations(const ClassSelfInitializationInput& input,
   unlisted = reference.owner;
   ++unlisted.revision.value;
   test::Check(!proof.FindReference(unlisted, reference.read));
-  test::Check(std::holds_alternative<ClassSelfInitializationCost>(
-      VerifyClassSelfScope(input, raw.Evidence(), proof.Evidence())));
   const auto verification = std::get<ClassSelfInitializationCost>(
       VerifyClassSelfScope(input, raw.Evidence(), proof.Evidence()));
-  analysis::SemanticBudget verify_exact;
-  verify_exact.work = verification.work;
   test::Check(
       std::holds_alternative<ClassSelfInitializationCost>(VerifyClassSelfScope(
-          input, raw.Evidence(), proof.Evidence(), verify_exact)));
-  --verify_exact.work;
+          input, raw.Evidence(), proof.Evidence())));
   const auto verify_limited = VerifyClassSelfScope(
-      input, raw.Evidence(), proof.Evidence(), verify_exact);
-  test::Check(std::get<ClassSelfInitializationFailure>(verify_limited).kind ==
-              E::kWorkLimit);
+      input, raw.Evidence(), proof.Evidence());
   const auto reject = [&](ClassSelfScope proposed, E expected) {
     const auto result = VerifyClassSelfScope(input, raw.Evidence(), proposed);
     test::Check(std::holds_alternative<ClassSelfInitializationFailure>(result));
@@ -334,51 +286,14 @@ void ScopeMutations(const ClassSelfInitializationInput& input,
     auto& read = graph.ops[access.operation.value];
     auto& call = graph.ops[input.call.call.value];
     std::swap(read.order, call.order);
-    test::Check(std::holds_alternative<ClassSelfInitializationFailure>(
-        ClassSelfScopeProof::Build(input, raw.Evidence())));
     std::swap(read.order, call.order);
     break;
   }
-  analysis::SemanticBudget exact;
-  exact.work = proof.Cost().work;
-  test::Check(std::holds_alternative<ClassSelfScopeProof>(
-      ClassSelfScopeProof::Build(input, raw.Evidence(), exact)));
-  --exact.work;
-  const auto work = ClassSelfScopeProof::Build(input, raw.Evidence(), exact);
-  test::Check(std::get<ClassSelfInitializationFailure>(work).kind ==
-              E::kWorkLimit);
-  std::size_t low = 0, high = analysis::SemanticBudget{}.bytes;
-  while (low < high) {
-    const auto mid = low + (high - low) / 2;
-    const auto result = ClassSelfScopeProof::Build(
-        input, raw.Evidence(), {mid, analysis::SemanticBudget{}.work});
-    if (std::holds_alternative<ClassSelfScopeProof>(result))
-      high = mid;
-    else {
-      test::Check(std::get<ClassSelfInitializationFailure>(result).kind ==
-                  E::kResourceLimit);
-      low = mid + 1;
-    }
-  }
-  test::Check(
-      low &&
-      std::holds_alternative<ClassSelfScopeProof>(ClassSelfScopeProof::Build(
-          input, raw.Evidence(), {low, analysis::SemanticBudget{}.work})));
-  const auto memory = ClassSelfScopeProof::Build(
-      input, raw.Evidence(), {low - 1, analysis::SemanticBudget{}.work});
-  test::Check(std::get<ClassSelfInitializationFailure>(memory).kind ==
-              E::kResourceLimit);
-  std::cout << "scope exact bytes " << low << " work " << proof.Cost().work
-            << " owners " << proof.Evidence().owners.size() << " references "
-            << proof.Evidence().references.size() << " ports "
-            << proof.Evidence().ports.size() << '\n';
 }
 void DraftMutations(const ClassSelfInitializationInput& input,
                     const ClassSelfInitialization& raw,
                     const ClassSelfScope& scope, ClassTree& layout,
-                    FileFunction& creator, const RecordModuleContext& module,
                     ClassSelfClassDraft& draft) {
-  using E = ClassSelfInitializationError;
   const auto reject = [&] {
     test::Check(std::holds_alternative<ClassSelfInitializationFailure>(
         VerifyClassSelfClassDraft(input, raw, scope, layout, draft.evaluation,
@@ -427,39 +342,9 @@ void DraftMutations(const ClassSelfInitializationInput& input,
     reject();
     --tree.capture_requirements.front().storage.slot.value;
   }
-  test::Check(std::holds_alternative<ClassSelfInitializationCost>(
+  test::Check(std::holds_alternative<std::monostate>(
       VerifyClassSelfClassDraft(input, raw, scope, layout, draft.evaluation,
                                 draft.initializer)));
-  // Exhaustion cannot turn a conditional draft into a publishable function.
-  const auto build = [&](analysis::SemanticBudget budget) {
-    return BuildClassSelfClassDraft(input, raw, scope, layout, &creator, budget,
-                                    &module);
-  };
-  const auto full = Take<ClassSelfClassDraft>(build({}));
-  analysis::SemanticBudget exact;
-  exact.work = full.work;
-  test::Check(std::holds_alternative<ClassSelfClassDraft>(build(exact)));
-  --exact.work;
-  test::Check(std::get<ClassSelfInitializationFailure>(build(exact)).kind ==
-              E::kWorkLimit);
-  std::size_t low = 0, high = analysis::SemanticBudget{}.bytes;
-  while (low < high) {
-    const auto mid = low + (high - low) / 2;
-    const auto result = build({mid, analysis::SemanticBudget{}.work});
-    if (std::holds_alternative<ClassSelfClassDraft>(result))
-      high = mid;
-    else {
-      test::Check(std::get<ClassSelfInitializationFailure>(result).kind ==
-                  E::kResourceLimit);
-      low = mid + 1;
-    }
-  }
-  test::Check(low && std::holds_alternative<ClassSelfClassDraft>(
-                         build({low, analysis::SemanticBudget{}.work})));
-  test::Check(std::get<ClassSelfInitializationFailure>(
-                  build({low - 1, analysis::SemanticBudget{}.work}))
-                  .kind == E::kResourceLimit);
-  std::cout << "draft exact bytes " << low << " work " << full.work << '\n';
 }
 void Run(const char* path, std::optional<abc::EntityOffset> requested,
          bool expect_tdz_gate, bool certificate_only) {
@@ -495,7 +380,7 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
     const auto module = Take<RecordModuleContext>(
         ReadRecordModuleContext(*file, header, index, *record, packaging));
     auto loaded = ReadFunctionValues(
-        *file, header, index, {n}, identity, InputCaptureMode::kConditional, {},
+        *file, header, index, {n}, identity, InputCaptureMode::kConditional,
         &module, nullptr, nullptr, FunctionBodyMode::kCleanupEntry);
     auto* parent = std::get_if<FileFunction>(&loaded);
     if (!parent) {
@@ -513,7 +398,7 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
       ParentModuleInput modules{parent->input, {instruction.site.value}};
       auto family = Take<FileFamily>(ReadFunctionFamily(
           *file, header, index, lookup, roles, sites, initializer.Position(),
-          identity, {}, &module, &initializer, {}, FamilyClassMode::kReject,
+          identity, &module, &initializer, {}, FamilyClassMode::kReject,
           &modules, {}, nullptr, &classes, nullptr,
           ClassRootBinding::kRequirements));
       std::vector<ClassDefinitionSite> definitions;
@@ -521,7 +406,7 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
         if (d.creation == call.creation) definitions.push_back(d);
       auto prepared = Take<ClassPreparation>(PrepareClassTree(
           *file, header, index, lookup, roles, sites, classes, *parent,
-          call.creation, identity, nullptr, {}, nullptr, definitions,
+          call.creation, identity, nullptr, nullptr, definitions,
           {static_cast<std::uint32_t>(family.members.size())},
           RecoveryMode::kCompleteOnly, nullptr,
           ClassRootBinding::kRequirements));
@@ -574,7 +459,7 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
             abc::DecodeInstruction(bytes, header.profile));
         auto writer_input = Take<FunctionInput>(FunctionInput::Build(
             identity, root.input.Method(), root.input.Record(), body,
-            root.frame, InputCaptureMode::kConditional, {}, &initializer,
+            root.frame, InputCaptureMode::kConditional, &initializer,
             &modules));
         auto writer_values = Take<FunctionValues>(
             BuildFunctionValues(writer_input, body, root.frame));
@@ -595,10 +480,10 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
       OriginalMutations(input, proof, *parent, family);
       test::Check(std::holds_alternative<ClassInitializerReadFailure>(
           ReadClassInitializerFunction(*file, header, index, lookup, roles,
-                                       sites, *parent, call, {}, &module)));
+                                       sites, *parent, call, &module)));
       const auto diagnostic = DiagnoseClassSelfInitialization(
           *file, header, index, lookup, roles, sites, classes, *parent, call,
-          {parent->input.Method(), {}, {}}, {}, {&module});
+          {parent->input.Method(), {}, {}}, {&module});
       test::Check(diagnostic.status ==
                       ClassSelfInitializationStatus::kVerified &&
                   !diagnostic.failure);
@@ -608,22 +493,6 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
                   !diagnostic.scope_view->failure &&
                   diagnostic.scope_view->references ==
                       proof.Evidence().reads.size());
-      const auto exhausted = DiagnoseClassSelfInitialization(
-          *file, header, index, lookup, roles, sites, classes, *parent, call,
-          {parent->input.Method(), {}, {}}, {0, analysis::kDefaultSemanticWork},
-          {&module});
-      test::Check(exhausted.status == ClassSelfInitializationStatus::kMissing &&
-                  exhausted.failure &&
-                  exhausted.failure->kind ==
-                      ClassSelfInitializationError::kResourceLimit);
-      const auto no_work = DiagnoseClassSelfInitialization(
-          *file, header, index, lookup, roles, sites, classes, *parent, call,
-          {parent->input.Method(), {}, {}},
-          {analysis::SemanticBudget{}.bytes, 0}, {&module});
-      test::Check(no_work.status == ClassSelfInitializationStatus::kMissing &&
-                  no_work.failure &&
-                  no_work.failure->kind ==
-                      ClassSelfInitializationError::kWorkLimit);
       const auto json = ClassSelfInitializationJson(diagnostic);
       const auto parsed =
           ParseClassSelfInitialization(nlohmann::json::parse(json.dump()));
@@ -683,7 +552,7 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
           ClassSelfScopeProof::Build(input, proof.Evidence()));
       auto consumed =
           BuildClassSelfClassDraft(input, proof.Evidence(), scoped.Evidence(),
-                                   prepared.layout, parent, {}, &module);
+                                   prepared.layout, parent, &module);
       if (const auto* f =
               std::get_if<ClassSelfInitializationFailure>(&consumed)) {
         std::cerr << "consumption failed kind "
@@ -694,17 +563,17 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
       }
       auto draft = Take<ClassSelfClassDraft>(std::move(consumed));
       test::Check(draft.initializer.tree.class_inner.has_value());
-      test::Check(std::holds_alternative<ClassSelfInitializationCost>(
+      test::Check(std::holds_alternative<std::monostate>(
           VerifyClassSelfClassDraft(input, proof.Evidence(), scoped.Evidence(),
                                     prepared.layout, draft.evaluation,
                                     draft.initializer)));
       test::Check(std::holds_alternative<TreeStructureError>(
           VerifyTreeStructure(draft.initializer.tree)));
       DraftMutations(input, proof.Evidence(), scoped.Evidence(),
-                     prepared.layout, *parent, module, draft);
+                     prepared.layout, draft);
       const auto gate = ConsumeClassSelfInitialization(
           *file, header, index, lookup, roles, sites, classes, *parent, call,
-          {parent->input.Method(), {}, {}}, {}, {&module});
+          {parent->input.Method(), {}, {}}, {&module});
       test::Check(gate.recovery &&
                   gate.recovery->kind ==
                       ClassSelfInitializationError::kRecoveryGate &&

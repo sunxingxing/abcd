@@ -94,40 +94,7 @@ int main() {
         text.append(count, u'b');
       Check(std::holds_alternative<RegExpLiteralPlan>(
           BuildRegExpLiteral(text, {})));
-      for (bool bytes : {false, true}) {
-        std::uint64_t low = 0, high = 1000000;
-        while (low < high) {
-          auto mid = (low + high) / 2;
-          analysis::SemanticBudget q{};
-          if (bytes)
-            q.bytes = mid;
-          else
-            q.work = mid;
-          if (std::holds_alternative<RegExpLiteralPlan>(
-                  BuildRegExpLiteral(text, {}, q)))
-            high = mid;
-          else
-            low = mid + 1;
-        }
-        analysis::SemanticBudget q{};
-        if (bytes)
-          q.bytes = low;
-        else
-          q.work = low;
-        Check(std::holds_alternative<RegExpLiteralPlan>(
-            BuildRegExpLiteral(text, {}, q)));
-        if (count == 800)
-          std::cout << (depth ? "depth" : "width") << "800 "
-                    << (bytes ? "bytes=" : "work=") << low << '\n';
-        if (bytes)
-          --q.bytes;
-        else
-          --q.work;
-        Check(std::get<RegExpLiteralError>(BuildRegExpLiteral(text, {}, q)) ==
-              (bytes ? RegExpLiteralError::kResourceLimit
-                     : RegExpLiteralError::kWorkLimit));
-      }
     }
   std::cout
-      << "RegExp grammar, flags, source spelling and exact budgets passed\n";
+      << "RegExp grammar, flags, source spelling passed\n";
 }

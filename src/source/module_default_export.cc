@@ -4,7 +4,6 @@
 #include "tree_print_trace.h"
 #include "module_default_export.h"
 
-#include <memory_resource>
 #include <new>
 #include <set>
 #include <stdexcept>
@@ -14,37 +13,15 @@
 namespace abcd::source {
 namespace {
 using Error = TreePrintError;
-// Charge actual container allocation requests, including discarded capacities.
-// This is conservative scratch admission, not a claim of process RSS.
-class ExportScratch final : public std::pmr::memory_resource {
- public:
-  explicit ExportScratch(std::size_t bytes) : remaining_(bytes), initial_(bytes) {}
-  std::size_t Allocated() const { return initial_ - remaining_; }
- private:
-  void* do_allocate(std::size_t bytes, std::size_t alignment) override {
-    if (bytes > remaining_) {PrintByteCharge(bytes,1,remaining_,initial_,initial_-remaining_);throw Error::kResourceLimit;}
-    remaining_ -= bytes;
-    return std::pmr::new_delete_resource()->allocate(bytes, alignment);
-  }
-  void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override {
-    std::pmr::new_delete_resource()->deallocate(pointer, bytes, alignment);
-  }
-  bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
-  std::size_t remaining_, initial_;
-};
 }
 std::variant<DefaultExportCheck, TreePrintFailure> CheckModuleDefaultExport(
     const FunctionTree& root, const ConstructedFamily* family,
-    ModuleDefaultExport candidate, analysis::SemanticBudget budget) {
+    ModuleDefaultExport candidate) {
   TreePrintTrace trace(true);
   TreePrintLocationScope location(root);
   TreePrintSiteScope site(TreePrintSite::kVariableProjection);
   try {
-    ExportScratch scratch(budget.bytes);
-    auto work = budget.work;
-    const auto step = [&](std::uint64_t count = 1) { if (count > work) {PrintCharge(TreePrintBudgetKind::kWork,count,work,budget.work);throw Error::kWorkLimit;} work -= count; };
-    const auto result = [&](bool eligible) { return DefaultExportCheck{eligible, scratch.Allocated(), budget.work - work}; };
-    step();
+    const auto result = [](bool eligible) { return DefaultExportCheck{eligible}; };
     if (family && (family->root.value >= family->members.size() ||
         &family->members[family->root.value].tree != &root)) return result(false);
     if (candidate.declaration.value >= root.statements.size() || root.body.value >= root.statements.size())
@@ -63,7 +40,7 @@ std::variant<DefaultExportCheck, TreePrintFailure> CheckModuleDefaultExport(
         (binding.declaration != DeclarationKind::kLet && binding.declaration != DeclarationKind::kConst)) return result(false);
     bool direct = false;
     for (std::uint32_t i = 0; i < body->child_count; ++i) {
-      step(); direct |= root.children[body->first_child + i] == candidate.declaration;
+      direct |= root.children[body->first_child + i] == candidate.declaration;
     }
     if (!direct) return result(false);
     const auto& initializer = root.expressions[declaration->initializer->value].expression;
@@ -75,14 +52,13 @@ std::variant<DefaultExportCheck, TreePrintFailure> CheckModuleDefaultExport(
       if (!family) return result(false);
       bool owned = false;
       for (const auto& member : family->members) {
-        step(); owned |= member.tree.owner == function->child && member.tree.owner != root.owner &&
+        owned |= member.tree.owner == function->child && member.tree.owner != root.owner &&
             member.tree.inferred_name && member.tree.inferred_name->value < member.tree.names.size();
       }
       if (!owned) return result(false);
     }
     std::size_t local_aliases = 0;
     for (const auto& alias : root.modules) {
-      step();
       // A source symbol cannot also stand for a different runtime slot.
       if (alias.symbol == symbol && alias.target != candidate.binding) return result(false);
       if (alias.target != candidate.binding) continue;
@@ -90,17 +66,17 @@ std::variant<DefaultExportCheck, TreePrintFailure> CheckModuleDefaultExport(
       ++local_aliases;
     }
     if (local_aliases != 1) return result(false);
-    std::pmr::vector<const FunctionTree*> pending(&scratch);
+    std::vector<const FunctionTree*> pending;
     const auto less_tree = [&](const FunctionTree* a, const FunctionTree* b) {
-      step(); return std::less<const FunctionTree*>{}(a, b);
+      return std::less<const FunctionTree*>{}(a, b);
     };
     const auto less_class = [&](const ClassTree* a, const ClassTree* b) {
-      step(); return std::less<const ClassTree*>{}(a, b);
+      return std::less<const ClassTree*>{}(a, b);
     };
-    std::pmr::set<const FunctionTree*, decltype(less_tree)> seen_trees(less_tree, &scratch);
-    std::pmr::set<const ClassTree*, decltype(less_class)> seen_classes(less_class, &scratch);
+    std::set<const FunctionTree*, decltype(less_tree)> seen_trees(less_tree);
+    std::set<const ClassTree*, decltype(less_class)> seen_classes(less_class);
     const auto add_tree = [&](const FunctionTree& tree) {
-      step(); if (seen_trees.insert(&tree).second) pending.push_back(&tree);
+      if (seen_trees.insert(&tree).second) pending.push_back(&tree);
     };
     const auto add_family = [&](const ConstructedFamily& nested) {
       for (const auto& member : nested.members) add_tree(member.tree);
@@ -108,24 +84,23 @@ std::variant<DefaultExportCheck, TreePrintFailure> CheckModuleDefaultExport(
     if (family) add_family(*family); else add_tree(root);
     for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
       const auto& tree = *pending[cursor];
-      step(); if (!tree.recovery_issues.empty()) return result(false);
+      if (!tree.recovery_issues.empty()) return result(false);
       if (&tree != &root) for (const auto& alias : tree.modules) {
-        step(); if (alias.target == candidate.binding) return result(false);
+        if (alias.target == candidate.binding) return result(false);
       }
       for (const auto& capture : tree.captures) {
-        step(); if (capture.target == CapturedSymbol{root.owner, symbol}) return result(false);
+        if (capture.target == CapturedSymbol{root.owner, symbol}) return result(false);
       }
       if (&tree == &root) {
-        for (const auto captured : tree.closure_captures) { step(); if (captured == symbol) return result(false); }
+        for (const auto captured : tree.closure_captures) { if (captured == symbol) return result(false); }
         std::size_t declarations = 0;
         for (const auto& statement : tree.statements) {
-          step(); const auto* node = std::get_if<DeclarationStmt>(&statement.statement);
+          const auto* node = std::get_if<DeclarationStmt>(&statement.statement);
           if (node && node->symbol == symbol) ++declarations;
         }
         if (declarations != 1) return result(false);
       }
       for (const auto& expression : tree.expressions) {
-        step();
         if (&tree == &root) {
           if (const auto* read = std::get_if<SymbolExpr>(&expression.expression); read && read->symbol == symbol) return result(false);
           if (const auto* update = std::get_if<UpdateExpr>(&expression.expression); update && update->symbol == symbol) return result(false);
@@ -136,12 +111,11 @@ std::variant<DefaultExportCheck, TreePrintFailure> CheckModuleDefaultExport(
           if (!node->definition) return result(false);
           if (!seen_classes.insert(node->definition.get()).second) continue;
           const auto& definition = *node->definition;
-          step(definition.members.size() + definition.omissions.size() + definition.definitions.size());
           if (!definition.BodiesPrepared()) return result(false);
           add_family(definition.constructor->Family());
-          for (const auto& member : definition.members) { step(); add_family(member->Family()); }
+          for (const auto& member : definition.members) { add_family(member->Family()); }
           for (const auto& site : definition.definitions) for (const auto& member : site.bodies) {
-            step(); if (member) add_family(member->Family());
+            if (member) add_family(member->Family());
           }
           if (definition.initializer) {
             if (const auto* family = definition.initializer->Family()) add_family(*family);
@@ -156,7 +130,7 @@ std::variant<DefaultExportCheck, TreePrintFailure> CheckModuleDefaultExport(
     }
     return result(true);
   } catch (Error error) { return trace.Capture(error);
-  } catch (const std::bad_alloc&) {PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0);return trace.Capture(Error::kResourceLimit);
-  } catch (const std::length_error&) {PrintCharge(TreePrintBudgetKind::kCapacityOverflow,{},0,0);return trace.Capture(Error::kResourceLimit); }
+  } catch (const std::bad_alloc&) {return trace.Capture(Error::kResourceLimit);
+  } catch (const std::length_error&) {return trace.Capture(Error::kResourceLimit); }
 }
 }

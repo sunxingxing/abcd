@@ -56,13 +56,10 @@ TreeExpression Initializer(const PhasedDefaultLiteral& v,
   return Literal(v, constants, d);
 }
 template <class T>
-void Grow(std::vector<T>& v, std::size_t extra, TreeCheckBudget& q) {
+void Grow(std::vector<T>& v, std::size_t extra) {
   const auto n = v.size() + extra;
   if (n <= v.capacity()) return;
-  q.Admit(n, sizeof(T));
-  q.Step(v.size());
   v.reserve(n);
-  q.Admit(v.capacity() - n, sizeof(T));
 }
 void CheckOwner(const FunctionTree& tree) {
   const auto& owner = *tree.phased_defaults;
@@ -73,15 +70,14 @@ void CheckOwner(const FunctionTree& tree) {
 void BuildPhasedDefaultSignature(
     std::shared_ptr<const PhasedParameterDefaults> owner,
     const analysis::ValueProgram& graph, FunctionTree& tree,
-    const ExpressionConstants& constants, TreeCheckBudget& q) {
+    const ExpressionConstants& constants) {
   Need(owner && !tree.phased_defaults);
   tree.phased_defaults = std::move(owner);
   CheckOwner(tree);
   const auto& c = tree.phased_defaults->Evidence();
   Need(tree.parameters.size() == c.formals);
-  Grow(tree.expressions, c.defaults.size(), q);
+  Grow(tree.expressions, c.defaults.size());
   for (const auto& d : c.defaults) {
-    q.Step();
     Need(d.ordinal < tree.parameters.size() &&
          !tree.parameters[d.ordinal].initializer &&
          d.initializer.value < graph.ops.size());
@@ -97,15 +93,14 @@ void BuildPhasedDefaultSignature(
          !tree.parameters[*c.length_marker].rest);
     const ExprId expression{
         static_cast<std::uint32_t>(tree.expressions.size())};
-    Grow(tree.expressions, 1, q);
+    Grow(tree.expressions, 1);
     tree.expressions.push_back({TreeLiteral{UndefinedLiteral{}},
                                 {graph.ops[0].origin.value}});
     tree.parameters[*c.length_marker].initializer = expression;
   }
-  VerifyPhasedDefaultSignature(tree, q);
+  VerifyPhasedDefaultSignature(tree);
 }
-void VerifyPhasedDefaultSignature(const FunctionTree& tree,
-                                  TreeCheckBudget& q) {
+void VerifyPhasedDefaultSignature(const FunctionTree& tree) {
   if (!tree.phased_defaults) return;
   CheckOwner(tree);
   const auto& owner = *tree.phased_defaults;
@@ -113,7 +108,6 @@ void VerifyPhasedDefaultSignature(const FunctionTree& tree,
   Need(tree.parameters.size() == c.formals);
   std::size_t next = 0;
   for (std::uint32_t i = 0; i < tree.parameters.size(); ++i) {
-    q.Step();
     const auto& p = tree.parameters[i];
     if (c.length_marker == i) {
       Need(p.initializer && p.initializer->value < tree.expressions.size() &&
@@ -183,17 +177,16 @@ void VerifyPhasedDefaultSignature(const FunctionTree& tree,
   Need(next == c.defaults.size());
 }
 void VerifyPhasedDefaultInput(const analysis::ValueProgram& graph,
-                              const FunctionTree& tree, TreeCheckBudget& q) {
+                              const FunctionTree& tree) {
   if (!tree.phased_defaults) return;
-  VerifyPhasedDefaultSignature(tree, q);
+  VerifyPhasedDefaultSignature(tree);
   const auto& source = tree.phased_defaults->Original().Graph();
   Need(graph.ops.size() == source.ops.size() &&
        graph.phases.size() == source.phases.size() &&
        graph.origins.size() == source.origins.size());
   std::vector<std::uint8_t> decisions;
-  q.Array(decisions, graph.ops.size());
+  decisions.resize(graph.ops.size());
   for (const auto& d : tree.phased_defaults->Evidence().defaults) {
-    q.Step();
     decisions[d.decision.value] = 1;
     const auto& op = graph.ops[d.decision.value];
     Need(op.life == analysis::ValueLife::kLive &&
@@ -207,21 +200,18 @@ void VerifyPhasedDefaultInput(const analysis::ValueProgram& graph,
     Need(graph.edges[outgoing.first_edge.value].target ==
          source.edges[d.provided.value].target);
     for (const auto initializer : d.initializer_ops) {
-      q.Step();
       Need(
           graph.ops[initializer.value].life == analysis::ValueLife::kRemoved &&
           graph.phases[graph.ops[initializer.value].block.value].reachability ==
               analysis::PhaseReachability::kUnreachable);
     }
     for (const auto& capture : d.captures) {
-      q.Step();
       Need(capture.initial_store.value < graph.ops.size() &&
            std::holds_alternative<analysis::ValueLexicalStore>(
                graph.ops[capture.initial_store.value].operation));
     }
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    q.Step();
     const auto& op = graph.ops[i];
     const auto& raw = source.ops[i];
     Need(graph.origins[i].site == source.origins[i].site &&
@@ -237,19 +227,16 @@ void VerifyPhasedDefaultInput(const analysis::ValueProgram& graph,
   // An initializer moved into the signature (a fresh allocation) keeps its
   // own exit only in the original; every other exit corresponds in order.
   std::vector<std::uint8_t> moved;
-  q.Array(moved, graph.ops.size());
+  moved.resize(graph.ops.size());
   for (const auto& d : tree.phased_defaults->Evidence().defaults)
     for (const auto initializer : d.initializer_ops) {
-      q.Step();
       moved[initializer.value] = 1;
     }
   std::size_t j = 0;
   for (std::size_t i = 0; i < graph.exceptional_exits.size(); ++i, ++j) {
-    q.Step();
     while (j < source.exceptional_exits.size() &&
            source.exceptional_exits[j].op.value < moved.size() &&
            moved[source.exceptional_exits[j].op.value]) {
-      q.Step();
       ++j;
     }
     Need(j < source.exceptional_exits.size());
@@ -263,21 +250,20 @@ void VerifyPhasedDefaultInput(const analysis::ValueProgram& graph,
            a.handler->dispatch == b.handler->dispatch);
   }
   for (; j < source.exceptional_exits.size(); ++j) {
-    q.Step();
     Need(source.exceptional_exits[j].op.value < moved.size() &&
          moved[source.exceptional_exits[j].op.value]);
   }
 }
 void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
-                                 const RecoveryFlow& flow, TreeCheckBudget& q) {
+                                 const RecoveryFlow& flow) {
   if (!tree.phased_defaults) return;
-  VerifyPhasedDefaultSignature(tree, q);
+  VerifyPhasedDefaultSignature(tree);
   const auto& c = tree.phased_defaults->Evidence();
   Need(flow.original &&
        flow.original->phased_defaults == tree.phased_defaults &&
        flow.parameter_defaults.size() ==
            c.defaults.size() + (c.length_marker ? 1 : 0));
-  const auto boundaries = IndexParameterFlow(tree, flow, q);
+  const auto boundaries = IndexParameterFlow(tree, flow);
   const auto edges =
       [&](FlowPoint from,
           std::initializer_list<std::pair<FlowPoint, FlowCompletion>>
@@ -286,7 +272,6 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
         std::size_t count = 0;
         unsigned seen = 0;
         for (auto at = flow.events[from.value].outgoing; at;) {
-          q.Step();
           Need(*at < flow.edges.size() && count < expected.size());
           const auto& edge = flow.edges[*at];
           Need(edge.from == from);
@@ -308,7 +293,6 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
       };
   const auto check = [&](std::uint32_t ordinal, bool allocation,
                          const FlowParameterDefault& ports) {
-    q.Step();
     Need(ports.parameter.value == ordinal &&
          tree.parameters[ordinal].initializer == ports.initializer);
     for (const auto p : {ports.argument, ports.decision, ports.provided,
@@ -326,7 +310,7 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
       Need(boundaries[ordinal - 1].commit.has_value());
       edges(*boundaries[ordinal - 1].commit, {{ports.argument, FlowCompletion::kNormal}});
     } else {
-      VerifyParameterEntry(flow, ports.argument, q);
+      VerifyParameterEntry(flow, ports.argument);
     }
     if (ordinal + 1 < boundaries.size()) {
       Need(boundaries[ordinal + 1].start.has_value());
@@ -358,7 +342,6 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
     std::size_t outgoing = 0;
     for (auto at = flow.events[action.before.value].outgoing; at;
          at = flow.edges[*at].outgoing) {
-      q.Step();
       Need(*at < flow.edges.size() && ++outgoing <= 2);
     }
     if (allocation && outgoing == 2)

@@ -20,8 +20,7 @@ using namespace analysis;
 void Require(bool value) { if (!value) throw EvaluationError::kOwnership; }
 }
 static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<std::optional<UseId>> root_inputs,
+    const EvaluationPlan& plan, std::span<std::optional<UseId>> root_inputs,
     std::span<std::optional<UseId>> argument_inputs, bool include_literals) {
   Require(root_inputs.empty() || root_inputs.size() == graph.ops.size());
   Require(argument_inputs.empty() || argument_inputs.size() == graph.ops.size());
@@ -30,9 +29,8 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
   std::vector<OpId> roots;
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::pmr::vector<Visit> color(graph.ops.size(), &scratch);
-  budget.Step(parents.size()); budget.Step(color.size()); budget.Array(roots, graph.ops.size());
+  roots.resize(graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step();
     // Arm discovery can borrow a published literal's exact inline use.
     // The original-placement view keeps the allocation as a separate root.
     const bool projected = include_literals && !plan.logical_objects.empty() && plan.logical_objects[i];
@@ -63,7 +61,6 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
     }
   }
   for (const auto& key : plan.class_projection.key_evaluations) {
-    budget.Step();
     const auto placement = BeforeLogicalFusion(graph, plan, key.conversion.value);
     if (placement.kind != EvaluationKind::kInline || placement.consumer != key.key) continue;
     Require(parents[key.conversion.value] == key.definition);
@@ -72,13 +69,12 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
     parents[key.conversion.value] = key.creation;
   }
   if (include_literals && plan.literals) for (const auto& object : plan.literals->objects) {
-    budget.Step();
     if (object.form != LiteralForm::kExpression &&
         (plan.logical_objects.empty() || !plan.logical_objects[object.allocation.value] ||
          (!parents[object.allocation.value] &&
           BeforeResultComposition(plan, object.allocation.value).kind != EvaluationKind::kPhiInput))) continue;
     for (const auto field : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
-      budget.Step(); Require(!parents[field.value] || parents[field.value] == object.allocation);
+      Require(!parents[field.value] || parents[field.value] == object.allocation);
       parents[field.value] = object.allocation;
     }
   }
@@ -88,10 +84,9 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
     if (!argument_inputs.empty()) argument_inputs[guard.value].reset();
   };
   for (const auto& module : plan.modules) {
-    budget.Step(); if (module.pair.guard) checked_read(*module.pair.guard, module.pair.read);
+    if (module.pair.guard) checked_read(*module.pair.guard, module.pair.read);
   }
   for (const auto& pair : plan.guarded_reads) {
-    budget.Step();
     // The standalone checked read can be a retained predicate input. Its
     // guard is part of that one source read even before it is composed.
     if (plan.operations[pair.read.value].kind == EvaluationKind::kInline ||
@@ -102,7 +97,6 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
   }
   if (plan.result_saved && plan.result_saved->selection_prefixes)
     for (const auto& operand : plan.result_saved->composition.operands) {
-      budget.Step();
       const auto input = operand.placement.consumer;
       Require(operand.producer.value < parents.size() && input && input->value < graph.uses.size());
       const auto* owner = std::get_if<OpId>(&graph.uses[input->value].owner);
@@ -112,12 +106,11 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
       parents[operand.producer.value] = *owner;
     }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); if (color[i] != Visit::kUnseen) continue;
+    if (color[i] != Visit::kUnseen) continue;
     std::optional<OpId> pending{OpId{static_cast<std::uint32_t>(i)}}, path;
     // A visited node no longer needs its outgoing owner link. Reverse it to
     // unwind in root-to-leaf order within the same temporary column.
     while (pending && color[pending->value] == Visit::kUnseen) {
-      budget.Step();
       const auto at = *pending;
       pending = parents[at.value];
       Require(!pending || pending->value < graph.ops.size());
@@ -129,7 +122,7 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
     const auto root = pending ? roots[pending->value] : *path;
     auto parent = pending;
     while (path) {
-      budget.Step(); const auto id = *path;
+      const auto id = *path;
       path = parents[id.value];
       roots[id.value] = root; color[id.value] = Visit::kDone;
       if (!root_inputs.empty() && parent && *parent != root)
@@ -142,14 +135,13 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
   return roots;
 }
 std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<std::optional<UseId>> root_inputs,
+    const EvaluationPlan& plan, std::span<std::optional<UseId>> root_inputs,
     std::span<std::optional<UseId>> argument_inputs) {
-  return IndexPhaseRoots(graph, plan, budget, root_inputs, argument_inputs, false);
+  return IndexPhaseRoots(graph, plan, root_inputs, argument_inputs, false);
 }
 std::vector<OpId> IndexPhaseInlineRootsWithLiteralFields(const ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget) {
-  return IndexPhaseRoots(graph, plan, budget, {}, {}, true);
+    const EvaluationPlan& plan) {
+  return IndexPhaseRoots(graph, plan, {}, {}, true);
 }
 OpId PhasePredicateExecutionRoot(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const OpId> roots, OpId operation) {
@@ -161,8 +153,7 @@ OpId PhasePredicateExecutionRoot(const ValueProgram& graph, const EvaluationPlan
   return operation;
 }
 static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, std::span<const OpId> roots, TreeCheckBudget& budget,
-    std::span<const SelectionRegion> regions, const ReferenceArguments* arguments,
+    const EvaluationPlan& plan, std::span<const OpId> roots, std::span<const SelectionRegion> regions, const ReferenceArguments* arguments,
     std::optional<std::span<std::optional<OpId>>> owners, PhasePredicateOwnerIndex retain,
     const DominatorTree* admitted_dominators) {
   Require(roots.size() == graph.ops.size());
@@ -174,14 +165,6 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       plan.phase_prefix_domain == PhasePrefixDomain::kSelection;
   PhasePredicatePrefixes result;
   constexpr auto no_owner = PhasePredicatePrefixes::kNoOwner;
-  const auto index_bytes = [&] {
-    return result.ranges.capacity() * sizeof(result.ranges.front()) +
-        result.operations.capacity() * sizeof(result.operations.front()) +
-        result.argument_arms.capacity() * sizeof(result.argument_arms.front()) +
-        result.owners.capacity() * sizeof(result.owners.front());
-  };
-  const auto before = budget.ActiveBytes();
-  std::size_t retained_order_bytes = 0;
   {
     std::vector<OpId> destinations;
     std::vector<ExecutionAnchor> anchors;
@@ -198,11 +181,11 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       std::vector<std::optional<OpId>> enclosures;
       std::vector<std::optional<PhiOwner>> phi_owners;
       const auto remember_enclosure = [&](OpId root, OpId branch) {
-        if (enclosures.empty()) budget.Array(enclosures, graph.ops.size());
+        if (enclosures.empty()) enclosures.resize(graph.ops.size());
         enclosures[root.value] = branch;
       };
       const auto remember_phi = [&](EdgeId edge, PhiOwner owner) {
-        if (phi_owners.empty()) budget.Array(phi_owners, graph.edges.size());
+        if (phi_owners.empty()) phi_owners.resize(graph.edges.size());
         phi_owners[edge.value] = owner;
       };
       const auto phi_at = [&](EdgeId edge) -> const PhiOwner* {
@@ -219,54 +202,50 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         for (const auto phase : region.condition_phases) {
           const auto& block = graph.blocks[phase.value];
           for (std::uint32_t i = 0; i < block.op_count; ++i) {
-            budget.Step(); const auto& op = graph.ops[block.first_op.value + i];
+            const auto& op = graph.ops[block.first_op.value + i];
             condition_effects |= op.life == ValueLife::kLive && HasOrderedEffect(op);
           }
         }
       }
       if (condition_effects) {
-        budget.Array(conditional, graph.ops.size());
-        const auto retained = budget.ActiveBytes();
+        conditional.resize(graph.ops.size());
         {
-          const auto scalar = IndexPhasePredicatePrefixes(graph, plan, roots, budget);
+          const auto scalar = IndexPhasePredicatePrefixes(graph, plan, roots);
           for (const auto& region : regions) {
             for (std::size_t c = 1; c < region.conditions.size(); ++c) {
-              budget.Step(); const auto range = scalar.ranges[region.conditions[c].branch.value];
+              const auto range = scalar.ranges[region.conditions[c].branch.value];
               for (std::size_t p = 0; p < range.count; ++p) {
-                budget.Step(); conditional[scalar.operations[range.first + p].value] = 1;
+                conditional[scalar.operations[range.first + p].value] = 1;
               }
             }
           }
         }
-        budget.Release(budget.ActiveBytes() - retained);
       }
       // A selection reads its retained inputs in both its predicates and its
       // selected arms. These are one source enclosure, not competing consumers.
       // This index proposes ownership only: PredicatePrefix must still prove the
       // producer executes before the header, and Scope checks every original use.
       for (const auto& region : regions) {
-        budget.Step();
         for (const auto& condition : region.conditions) {
-          budget.Step(); remember_enclosure(roots[condition.branch.value], region.branch);
+          remember_enclosure(roots[condition.branch.value], region.branch);
           if (condition.shared_input) remember_phi(*condition.shared_input, {region.branch, region.merged, false});
         }
         for (const auto* arm : {&region.right, region.consequent ? &*region.consequent : nullptr}) {
-          budget.Step(); if (!arm) continue;
+          if (!arm) continue;
           if (const auto producer = SelectionArmProducer(graph, plan, *arm))
             remember_enclosure(roots[producer->value], region.branch);
         }
         for (const auto input : {region.keep_input, region.evaluate_input}) {
-          budget.Step(); if (input) remember_phi(*input, {region.branch, region.merged, region.copy_arms});
+          if (input) remember_phi(*input, {region.branch, region.merged, region.copy_arms});
         }
       }
-      budget.Array(heads, graph.ops.size()); budget.Array(destinations, graph.ops.size());
-      budget.Step(destinations.size());
+      heads.resize(graph.ops.size()); destinations.resize(graph.ops.size());
       std::fill(destinations.begin(), destinations.end(), no_owner);
-      budget.Array(pending, graph.ops.size()); budget.Array(candidates, graph.ops.size());
-      budget.Array(foreign, graph.ops.size()); budget.Array(queue, graph.ops.size());
-      budget.Array(next, graph.uses.size());
+      pending.resize(graph.ops.size()); candidates.resize(graph.ops.size());
+      foreign.resize(graph.ops.size()); queue.resize(graph.ops.size());
+      next.resize(graph.uses.size());
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        budget.Step(); if (roots[i] != OpId{static_cast<std::uint32_t>(i)}) continue;
+        if (roots[i] != OpId{static_cast<std::uint32_t>(i)}) continue;
         const auto& op = graph.ops[i]; const auto shape = DescribeEvaluation(op.operation);
         // An invocation whose result drives a test can own a selected
         // argument. Its callee and argument interval still need the separate
@@ -279,11 +258,10 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
             BeforeLogicalFusion(graph, plan, i).kind == EvaluationKind::kRoot;
       }
       enum class Demand : std::uint8_t { kNone, kArgument, kOrdered };
-      std::vector<Demand> demands; budget.Array(demands, graph.ops.size());
+      std::vector<Demand> demands; demands.resize(graph.ops.size());
       if (arguments) for (const auto& region : regions) {
-        budget.Step();
         if (!region.complete_phi) continue;
-        const auto* use = ReferenceArguments::SoleUse(graph, region.merged, budget);
+        const auto* use = ReferenceArguments::SoleUse(graph, region.merged);
         if (!use) continue;
         if (arguments->NeedsMemberArgument(graph, plan, *use))
           demands[region.branch.value] = Demand::kArgument;
@@ -304,11 +282,10 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         const auto* value = std::get_if<ValueId>(&operand);
         return value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
       };
-      // The admission pointer records an existing budget charge. Only the
-      // active availability proof establishes dominance for this graph.
+      // Only the active availability proof establishes dominance for this graph.
       const auto* dominators = PhasedAvailabilityScope::Dominators(graph);
       for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-        budget.Step(); const auto& use = graph.uses[i];
+        const auto& use = graph.uses[i];
         if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||
             IsArrayCursorInput(graph, plan, use)) continue;
         const auto* result = definition(use);
@@ -389,10 +366,10 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         ++pending[source.value];
       }
       std::optional<SelectionScopeMeet> scopes;
-      if (!regions.empty()) scopes.emplace(graph.ops.size(), regions, budget);
+      if (!regions.empty()) scopes.emplace(graph.ops.size(), regions);
       for (const auto& region : regions) {
         for (const auto& effect : region.condition_effect_candidates) {
-          budget.Step(); const auto site = effect.operation.value;
+          const auto site = effect.operation.value;
           // A discarded root has no outward value-use edge. Its unique linear
           // test path supplies the proposed destination instead. The same order
           // and scope checks below still govern every published prefix.
@@ -408,7 +385,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       // unresolved cycles and competing owners do not acquire source ownership.
       std::size_t begin = 0, end = 0;
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
+        const OpId id{static_cast<std::uint32_t>(i)};
         if (roots[i] != id) continue;
         if (!candidates[i] || foreign[i] || !pending[i]) {
           if (destinations[i] == no_owner) destinations[i] = id;
@@ -416,9 +393,9 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         }
       }
       while (begin < end) {
-        budget.Step(); const auto target = queue[begin++];
+        const auto target = queue[begin++];
         for (auto link = heads[target.value]; link; link = next[link - 1]) {
-          budget.Step(); const auto* result = definition(graph.uses[link - 1]);
+          const auto* result = definition(graph.uses[link - 1]);
           Require(result);
           const auto source = roots[result->op.value];
           if (!candidates[source.value] || foreign[source.value]) continue;
@@ -431,17 +408,16 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         }
       }
       if (!owners) {
-        budget.Array(result.ranges, graph.ops.size());
-        budget.Array(anchors, graph.ops.size());
+        result.ranges.resize(graph.ops.size());
+        anchors.resize(graph.ops.size());
       }
       if (arguments) for (const auto& region : regions) {
-        budget.Step();
         if (!region.complete_phi) continue;
         // The selected Phi already owns its effectful reads. Its pure consumer
         // must go with them when the Reference needs the whole predicate as one
         // input. The existing enclosure and ordering checks still apply.
         for (auto at = graph.values[region.merged.value].first_use; at; at = graph.uses[at->value].next) {
-          budget.Step(); const auto& use = graph.uses[at->value];
+          const auto& use = graph.uses[at->value];
           if (use.life != ValueLife::kLive) continue;
           const auto* owner = std::get_if<OpId>(&use.owner);
           if (!owner) continue;
@@ -457,14 +433,13 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       // pure dependencies. Pure-only materializations keep their existing binding
       // placement; moving them into a sequence adds syntax without owning an effect.
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        budget.Step(); const auto root = roots[i];
+        const auto root = roots[i];
         const auto destination = destinations[root.value];
         if (!HasOrderedEffect(graph.ops[i]) || pending[root.value] || destination == no_owner ||
             destination == root) continue;
         demands[destination.value] = Demand::kOrdered;
       }
       for (const auto& region : regions) {
-        budget.Step();
         // An inner decision can observe a pure private snapshot on each of its
         // copied edges. Its assignment belongs to the taking path.
         if (region.copy_arms && !region.complete_phi) demands[region.branch.value] = Demand::kOrdered;
@@ -490,7 +465,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
             }
           }
         }
-        budget.Step(); const auto branch = destinations[i];
+        const auto branch = destinations[i];
         if (branch == no_owner || pending[i] || !candidates[i] || foreign[i] ||
             branch == OpId{static_cast<std::uint32_t>(i)} || demands[branch.value] != Demand::kOrdered ||
             !std::holds_alternative<ValueBranch>(graph.ops[branch.value].operation)) {
@@ -517,29 +492,26 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
     }
     // The reverse-use equations are finished. The event-order solver consumes
     // only their destinations and anchors, after their scratch is destroyed.
-    const auto retained = destinations.capacity() * sizeof(destinations.front()) +
-        anchors.capacity() * sizeof(anchors.front()) + index_bytes();
-    budget.Release(budget.ActiveBytes() - before - retained);
     if (count) {
       std::vector<OpId> effect_roots;
       const bool composed = !plan.phase_compositions.empty() || !plan.checked_compositions.empty();
       if (composed || (discharge_cell_guards && plan.cells)) {
-        budget.Array(effect_roots, roots.size()); budget.Step(roots.size());
+        effect_roots.resize(roots.size());
         std::copy(roots.begin(), roots.end(), effect_roots.begin());
       }
       if (composed) {
         std::vector<std::uint8_t> intervals;
-        budget.Array(intervals, roots.size());
+        intervals.resize(roots.size());
         for (const auto* composition : {&plan.phase_compositions, &plan.checked_compositions})
           for (const auto root : *composition) {
-            budget.Step(); Require(root.value < roots.size()); intervals[root.value] = 1;
+            Require(root.value < roots.size()); intervals[root.value] = 1;
           }
         // A composed expression owns the effects of its operands at their
         // original occurrences. A foreign interval must still separate an
         // earlier retained value from a later test, even when its final root
         // is after that test. Contract only trees owned by the predicate here.
         for (std::size_t i = 0; i < roots.size(); ++i) {
-          budget.Step(); const auto root = roots[i];
+          const auto root = roots[i];
           if (intervals[root.value] && anchors[root.value] != ExecutionAnchor::kRequired)
             effect_roots[i] = OpId{static_cast<std::uint32_t>(i)};
         }
@@ -549,7 +521,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       // graph and its exception/cell verifier still retain the guard occurrence.
       if (discharge_cell_guards && plan.cells) {
         for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-          budget.Step(); const OpId guard{static_cast<std::uint32_t>(i)};
+          const OpId guard{static_cast<std::uint32_t>(i)};
           if (plan.operations[i].kind != EvaluationKind::kCellGuard) continue;
           const auto input = InitializedCellGuardInput(graph, *plan.cells, guard);
           if (input) {
@@ -558,7 +530,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
           }
         }
       }
-      auto built = BuildEffectOrder(graph, budget.Remaining(),
+      auto built = BuildEffectOrder(graph,
           effect_roots.empty() ? roots : std::span<const OpId>{effect_roots}, anchors, plan.receiver_guards);
       if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
         if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
@@ -566,25 +538,20 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         throw EvaluationError::kInvalidGraph;
       }
       result.order = std::get<EffectOrder>(std::move(built));
-      retained_order_bytes = result.order.RetainedBytes();
-      if (admitted_dominators && result.order->shared_dominators.get() == admitted_dominators)
-        retained_order_bytes -= result.order->shared_dominator_bytes;
-      budget.Admit(result.order.allocated_bytes, 1); budget.Step(result.order.work);
-      budget.Release(result.order.allocated_bytes - retained_order_bytes);
-      budget.Array(result.operations, count);
-      std::vector<std::uint32_t> cursors; budget.Array(cursors, graph.ops.size());
+      result.operations.resize(count);
+      std::vector<std::uint32_t> cursors; cursors.resize(graph.ops.size());
       std::uint32_t offset = 0;
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        budget.Step(); result.ranges[i].first = cursors[i] = offset; offset += result.ranges[i].count;
+        result.ranges[i].first = cursors[i] = offset; offset += result.ranges[i].count;
       }
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        budget.Step(); if (destinations[i] == no_owner) continue;
+        if (destinations[i] == no_owner) continue;
         result.operations[cursors[destinations[i].value]++] = OpId{static_cast<std::uint32_t>(i)};
       }
       for (const auto range : result.ranges) {
-        budget.Step(); auto first = result.operations.begin() + range.first;
+        auto first = result.operations.begin() + range.first;
         std::sort(first, first + range.count, [&](OpId a, OpId b) {
-          budget.Step(); return result.order->position[a.value] < result.order->position[b.value];
+          return result.order->position[a.value] < result.order->position[b.value];
         });
       }
       // Only proved prefix owners remain in the destination column. The
@@ -593,22 +560,20 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
     }
   }
   // The prefix indexes and order certificate survive their scratch and anchors.
-  budget.Release(budget.ActiveBytes() - before - index_bytes() - retained_order_bytes);
   return result;
 }
 PhasePredicatePrefixes IndexPhasePredicatePrefixes(const ValueProgram& graph,
-    const EvaluationPlan& plan, std::span<const OpId> roots, TreeCheckBudget& budget,
-    std::span<const SelectionRegion> regions, const ReferenceArguments* arguments, PhasePredicateOwnerIndex retain,
+    const EvaluationPlan& plan, std::span<const OpId> roots, std::span<const SelectionRegion> regions, const ReferenceArguments* arguments, PhasePredicateOwnerIndex retain,
     const DominatorTree* admitted_dominators) {
-  return IndexPhasePredicate(graph, plan, roots, budget, regions, arguments, std::nullopt, retain, admitted_dominators);
+  return IndexPhasePredicate(graph, plan, roots, regions, arguments, std::nullopt, retain, admitted_dominators);
 }
 void IndexPhasePredicateOwners(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const OpId> roots, std::span<std::optional<OpId>> owners,
-    TreeCheckBudget& budget, std::span<const SelectionRegion> regions) {
+    std::span<const SelectionRegion> regions) {
   Require(owners.size() == graph.ops.size());
   // Discovery only proposes which operation belongs to each branch. The
   // operand proof independently establishes its effect order and catch.
-  static_cast<void>(IndexPhasePredicate(graph, plan, roots, budget, regions, nullptr, owners,
+  static_cast<void>(IndexPhasePredicate(graph, plan, roots, regions, nullptr, owners,
       PhasePredicateOwnerIndex::kDiscard, nullptr));
 }
 }  // namespace abcd::source

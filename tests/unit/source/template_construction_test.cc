@@ -111,11 +111,10 @@ Fixture Make(std::uint32_t count) {
   for (std::uint32_t i = 0; i < f.aliases.size(); ++i) f.aliases[i] = {i};
   return f;
 }
-bool Proves(const Fixture& f, SemanticBudget grant = {}) {
+bool Proves(const Fixture& f) {
   try {
-    TreeCheckBudget b(grant);
     return BuildTemplateConstructions(f.g, f.aliases,
-                                      SourceContract::kLanguageSourceV7, b)
+                                      SourceContract::kLanguageSourceV7)
                .sites.size() == 1;
   } catch (TreeStructureError) {
     return false;
@@ -181,8 +180,7 @@ int main() {
         {CallExpr{{0}, {0, 2}, CallReference::kValue, {}}, {0}});
     const auto valid = [&]() {
       try {
-        TreeCheckBudget b({});
-        VerifyTemplateCalls(tree, b);
+        VerifyTemplateCalls(tree);
         return true;
       } catch (TreeStructureError) {
         return false;
@@ -204,12 +202,11 @@ int main() {
 
   {
     const auto f = Make(1);
-    TreeCheckBudget budget({});
     auto retained = std::make_shared<OriginalTemplates>();
     retained->input = f.g;
     retained->aliases = f.aliases;
     retained->proof = BuildTemplateConstructions(
-        f.g, f.aliases, SourceContract::kLanguageSourceV7, budget);
+        f.g, f.aliases, SourceContract::kLanguageSourceV7);
     retained->texts = {
         TemplateSiteText{{TemplateQuasiText{u"a", std::u16string{u"a"}}}}};
     FunctionTree tree;
@@ -239,8 +236,7 @@ int main() {
     original.operations[site.call.value].intrinsic_expression = ExprId{2};
     const auto valid = [&]() {
       try {
-        TreeCheckBudget b({});
-        VerifyOriginalTemplates(tree, original, b);
+        VerifyOriginalTemplates(tree, original);
         return true;
       } catch (TreeStructureError) {
         return false;
@@ -264,29 +260,24 @@ int main() {
     const auto f = Make(count);
     Check(Proves(f));
     Check(Proves(Phased(f)));
-    TreeCheckBudget b({});
     const auto proof = BuildTemplateConstructions(
-        f.g, f.aliases, SourceContract::kLanguageSourceV7, b);
+        f.g, f.aliases, SourceContract::kLanguageSourceV7);
     Check(proof.sites[0].quasis.size() == count);
-    TreeCheckBudget verify({});
     Check(VerifyTemplateConstructions(
-        f.g, f.aliases, SourceContract::kLanguageSourceV7, proof, verify));
+        f.g, f.aliases, SourceContract::kLanguageSourceV7, proof));
     auto broken = proof;
     broken.sites[0].quasis[0].raw.value++;
-    TreeCheckBudget v({});
     Check(!VerifyTemplateConstructions(
-        f.g, f.aliases, SourceContract::kLanguageSourceV7, broken, v));
+        f.g, f.aliases, SourceContract::kLanguageSourceV7, broken));
     broken = proof;
     broken.sites[0].events.pop_back();
-    TreeCheckBudget omitted({});
     Check(!VerifyTemplateConstructions(
-        f.g, f.aliases, SourceContract::kLanguageSourceV7, broken, omitted));
+        f.g, f.aliases, SourceContract::kLanguageSourceV7, broken));
     broken = proof;
     broken.sites[0].exceptions[0].handler =
         ValueHandler{{{0}, {0}, {123}}, {0}};
-    TreeCheckBudget caught({});
     Check(!VerifyTemplateConstructions(
-        f.g, f.aliases, SourceContract::kLanguageSourceV7, broken, caught));
+        f.g, f.aliases, SourceContract::kLanguageSourceV7, broken));
     auto wrong = f;
     wrong.g.exceptional_exits.erase(wrong.g.exceptional_exits.begin());
     Check(!Proves(wrong));
@@ -301,60 +292,13 @@ int main() {
     wrong = f;
     wrong.g.ops[3].operation = ValuePropertyWrite{};
     Check(!Proves(wrong));
-    for (bool bytes : {false, true}) {
-      std::uint64_t lo = 0, hi = 100000000;
-      while (lo < hi) {
-        const auto mid = (lo + hi) / 2;
-        SemanticBudget grant{};
-        if (bytes)
-          grant.bytes = mid;
-        else
-          grant.work = mid;
-        if (Proves(f, grant))
-          hi = mid;
-        else
-          lo = mid + 1;
-      }
-      SemanticBudget exact{};
-      if (bytes)
-        exact.bytes = lo;
-      else
-        exact.work = lo;
-      Check(Proves(f, exact));
-      std::cout << count << (bytes ? " bytes=" : " work=") << lo << "\n";
-      if (bytes)
-        --exact.bytes;
-      else
-        --exact.work;
-      Check(!Proves(f, exact));
-    }
   }
   for (auto length : {200U, 201U, 400U, 800U}) {
     std::u16string raw(length, u'a');
-    TreeCheckBudget b({});
-    Check(CookTemplateRaw(raw, b) == raw);
-    const auto bytes = b.Bytes();
-    const auto work = b.Work();
-    TreeCheckBudget exact({bytes, work});
-    Check(CookTemplateRaw(raw, exact) == raw);
-    try {
-      TreeCheckBudget short_bytes({bytes - 1, work});
-      (void)CookTemplateRaw(raw, short_bytes);
-      Check(false);
-    } catch (TreeStructureError e) {
-      Check(e == TreeStructureError::kResourceLimit);
-    }
-    try {
-      TreeCheckBudget short_work({bytes, work - 1});
-      (void)CookTemplateRaw(raw, short_work);
-      Check(false);
-    } catch (TreeStructureError e) {
-      Check(e == TreeStructureError::kWorkLimit);
-    }
+    Check(CookTemplateRaw(raw) == raw);
   }
   const auto cook = [](std::u16string_view raw) {
-    TreeCheckBudget b({});
-    return CookTemplateRaw(raw, b);
+    return CookTemplateRaw(raw);
   };
   Check(cook(u"a\\n\\u0062\\x63\\u{1f600}") == u"a\nbc\U0001f600");
   Check(cook(u"\\`\\${\\\\") == u"`${\\");
@@ -372,5 +316,5 @@ int main() {
     }
   }
   std::cout << "template construction, exception ports, mutations, cooked/raw "
-               "and exact budgets passed\n";
+               "passed\n";
 }

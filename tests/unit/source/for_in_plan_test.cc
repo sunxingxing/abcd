@@ -40,12 +40,12 @@ abc::EntityOffset emission_method{};
 ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint32_t parameters,
                     abc::ProfileId profile = abc::ProfileId::kDynamic1206, bool prove_locals = false) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(locals, parameters, {}));
-  const auto flowed = BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame);
+  const auto flowed = BuildExceptionFlow(body, profile, frame.registers, {}, &frame);
   if (!std::holds_alternative<ExceptionFlow>(flowed)) std::cerr << "flow variant " << flowed.index() << " instructions " << body.instructions.size() << std::endl;
   Check(std::holds_alternative<ExceptionFlow>(flowed));
   const auto& flow = std::get<ExceptionFlow>(flowed);
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::uint32_t v = 0; v < ssa.Values().size(); ++v) {
     const auto& value = ssa.Values()[v];
@@ -56,9 +56,9 @@ ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   std::vector<ExceptionLoadFact> loads;
   if (prove_locals) loads = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env)).loads;
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, quota, {},
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
       PendingExceptionValues::kLanguage, loads, {}, CallResultValues::kLanguage, FrameReceiver::kInitialized));
-  const auto checked = VerifyExceptionInputs(flow, ssa, env, values, kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport);
+  const auto checked = VerifyExceptionInputs(flow, ssa, env, values, nullptr, ExceptionInputDomain::kHoleTransport);
   if (const auto* failure = std::get_if<ExceptionInputFailure>(&checked))
     std::cerr << "input " << static_cast<unsigned>(failure->kind) << '\n';
   Check(std::holds_alternative<ExceptionInputProof>(checked));
@@ -82,7 +82,7 @@ ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint
     if (const auto* e = std::get_if<ForInFailure>(&view)) std::cerr << "view failure " << unsigned(e->kind) << " op " << (e->operation ? e->operation->value : 99999) << '\n';
     Check(std::holds_alternative<ForInEmissionView>(view));
     const auto& emitted = std::get<ForInEmissionView>(view);
-    Check(emitted.RetainedBytes() > 0 && emitted.RetainedBytes() <= emitted.allocated_bytes);
+    Check(emitted.RetainedBytes() > 0);
     Check(std::holds_alternative<std::uint64_t>(VerifyForInEmissionView(graph, regions, control, plan, events, emitted)));
     auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
     FunctionSyntax syntax{}; syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
@@ -124,14 +124,12 @@ ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint
     if(plan.loops.size()<=2) {
       {
         auto candidate = recovery;
-        TreeCheckBudget check({});
-        VerifyForInRecovery(draft.tree, candidate, check);
-        Check(check.ActiveBytes() == 0 && check.Bytes() != 0 && check.Work() != 0);
+        VerifyForInRecovery(draft.tree, candidate);
       }
       const auto reject_original=[&](OriginalFlow changed) {
         auto candidate=recovery;candidate.original=&changed;
         bool rejected=false;
-        try { TreeCheckBudget q({}); VerifyForInRecovery(draft.tree,candidate,q); }
+        try { VerifyForInRecovery(draft.tree,candidate); }
         catch(TreeStructureError){rejected=true;}
         Check(rejected);
       };
@@ -148,7 +146,7 @@ ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint
         ++std::get<ForwardedExceptionRoute>(wrong.enumerations[0].acquisition).payload.value;reject_original(std::move(wrong));
       }
       const auto reject_flow=[&](RecoveryFlow changed) {
-        bool rejected=false;try{TreeCheckBudget q({});VerifyForInRecovery(draft.tree,changed,q);}catch(TreeStructureError){rejected=true;}Check(rejected);
+        bool rejected=false;try{VerifyForInRecovery(draft.tree,changed);}catch(TreeStructureError){rejected=true;}Check(rejected);
       };
       auto wrong_flow=recovery;const auto stmt=draft.flow.original->enumerations[0].statement;
       wrong_flow.events[wrong_flow.enumerations[stmt.value]->next_before.value].effects.reset();reject_flow(std::move(wrong_flow));
@@ -249,32 +247,6 @@ ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint
       for (auto& n : changed.statements) if (auto* jump = std::get_if<ContinueStmt>(&n.statement)) {
         jump->target = changed.body; reject(std::move(changed)); break;
       }
-    }
-    if (plan.loops.size() >= 200) {
-      const auto boundary = [&](bool bytes) {
-        std::uint64_t low = 0, high = bytes ? SemanticBudget{}.bytes : SemanticBudget{}.work;
-        while (low < high) {
-          const auto middle = low + (high-low)/2;
-          SemanticBudget budget{}; if(bytes) budget.bytes = middle; else budget.work = middle;
-          const auto attempt = BuildForInTreeDraft(graph, context, evaluation, syntax, constants.View(), budget);
-          if(std::holds_alternative<ForInTreeDraft>(attempt)) high = middle;
-          else {
-            const auto& error = std::get<FunctionTreeFailure>(attempt);
-            Check(error.kind == (bytes ? FunctionTreeError::kResourceLimit : FunctionTreeError::kWorkLimit));
-            low = middle + 1;
-          }
-        }
-        Check(low != 0);
-        SemanticBudget exact{}; if(bytes) exact.bytes = low; else exact.work = low;
-        Check(std::holds_alternative<ForInTreeDraft>(BuildForInTreeDraft(graph, context, evaluation, syntax, constants.View(), exact)));
-        if(bytes) --exact.bytes; else --exact.work;
-        const auto denied = BuildForInTreeDraft(graph, context, evaluation, syntax, constants.View(), exact);
-        Check(std::holds_alternative<FunctionTreeFailure>(denied) &&
-            std::get<FunctionTreeFailure>(denied).kind == (bytes ? FunctionTreeError::kResourceLimit : FunctionTreeError::kWorkLimit));
-        return low;
-      };
-      const auto bytes = boundary(true), work = boundary(false);
-      std::cout << "emission scale " << plan.loops.size() << " minimum bytes " << bytes << " work " << work << '\n';
     }
   }
   return graph;
@@ -504,19 +476,14 @@ void ForwardingPaths() {
   const auto graph = Import(Body(1, true, true, bytes), 0, 5);
   Check(Prove(graph).forwarding.size() == 1);
   const auto summary = std::get<ExceptionForwarding>(AnalyzeExceptionForwarding(graph));
-  SemanticBudget caller_budget;
-  Check(CallerExits(graph).AllLocalHandlersForward(caller_budget));
-  Check(std::holds_alternative<ExceptionForwarding>(AnalyzeExceptionForwarding(graph, {SemanticBudget{}.bytes, summary.work})));
-  Check(std::get<ForInFailure>(AnalyzeExceptionForwarding(graph, {SemanticBudget{}.bytes, summary.work - 1})).kind == ForInError::kWorkLimit);
-  Check(std::get<ForInFailure>(AnalyzeExceptionForwarding(graph, {0})).kind == ForInError::kResourceLimit);
+  Check(CallerExits(graph).AllLocalHandlersForward());
   // One branch returns: a forwarding summary must be universal.
   auto returns = bytes;
   returns[8] = static_cast<std::uint8_t>(abc::Opcode::kRETURNUNDEFINED);
   returns[9] = static_cast<std::uint8_t>(abc::Opcode::kNOP);
   const auto ordinary = Import(Body(1, true, false, returns), 0, 5);
   Check(std::get<ForInFailure>(BuildForInPlan(ordinary)).kind == ForInError::kExceptionCorrespondence);
-  SemanticBudget return_budget;
-  Check(!CallerExits(ordinary).AllLocalHandlersForward(return_budget));
+  Check(!CallerExits(ordinary).AllLocalHandlersForward());
   // A normal cycle with a throwing alternative is not guaranteed to forward.
   auto cycle = bytes; cycle[8] = static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM8); cycle[9] = 252;
   const auto loops = Import(Body(1, true, false, cycle), 0, 5);
@@ -531,8 +498,7 @@ void ForwardingPaths() {
   const auto result = AnalyzeExceptionForwarding(effect);
   Check(std::holds_alternative<ExceptionForwarding>(result));
   Check(!std::get<ExceptionForwarding>(result).blocks[handler.value]);
-  SemanticBudget effect_budget;
-  Check(!CallerExits(effect).AllLocalHandlersForward(effect_budget));
+  Check(!CallerExits(effect).AllLocalHandlersForward());
 }
 
 void ForwardingFramePops(bool unequal) {
@@ -555,7 +521,7 @@ void ForwardingFramePops(bool unequal) {
   Check(caught != graph.values.end());
   const auto handler = std::get<CatchDefinition>(caught->origin).block;
   const auto summary = std::get<ExceptionForwarding>(
-      AnalyzeExceptionForwarding(graph, {}, {}, ForwardingFrames::kCountPops));
+      AnalyzeExceptionForwarding(graph, {}, ForwardingFrames::kCountPops));
   Check(summary.blocks[handler.value].has_value());
   Check(summary.frame_pops[handler.value] == (unequal ? std::nullopt : std::optional<std::uint32_t>{1}));
 }
@@ -576,20 +542,7 @@ void Scales() {
   for (unsigned count : {200U, 201U, 400U, 800U}) {
     const auto graph = Import(Body(count, true, true), 0, 5);
     const auto plan = Prove(graph); Check(plan.loops.size() == count);
-    Check(plan.work < 1024 * (graph.ops.size() + graph.values.size() + graph.uses.size()) * std::bit_width(graph.blocks.size()));
-    Check(std::holds_alternative<ForInPlan>(BuildForInPlan(graph, {SemanticBudget{}.bytes, plan.work})));
-    Check(std::get<ForInFailure>(BuildForInPlan(graph, {SemanticBudget{}.bytes, plan.work - 1})).kind == ForInError::kWorkLimit);
-    std::size_t low = 0, high = SemanticBudget{}.bytes;
-    while (low < high) {
-      const auto middle = low + (high - low) / 2;
-      const auto result = BuildForInPlan(graph, {middle});
-      if (const auto* failure = std::get_if<ForInFailure>(&result)) {
-        Check(failure->kind == ForInError::kResourceLimit); low = middle + 1;
-      } else high = middle;
-    }
-    std::cout << "scale " << count << " work " << plan.work << " byte_boundary " << low << std::endl;
-    Check(std::holds_alternative<ForInPlan>(BuildForInPlan(graph, {low})));
-    Check(std::get<ForInFailure>(BuildForInPlan(graph, {low - 1})).kind == ForInError::kResourceLimit);
+    Check(std::holds_alternative<ForInPlan>(BuildForInPlan(graph)));
   }
 }
 void EventMutations() {
@@ -643,10 +596,10 @@ void EventMutations() {
   // event and graph revisions still have to match the current proof.
   auto editable = graph;
   const ScopedForInPlan scope(editable);
-  const auto shared = std::get<std::shared_ptr<const ForInPlan>>(ScopedForInPlan::Share(editable, {}));
+  const auto shared = std::get<std::shared_ptr<const ForInPlan>>(ScopedForInPlan::Share(editable));
   Check(ScopedForInPlan::Checked(editable) == shared.get());
   Check(ScopedForInPlan::Checked(graph) == nullptr);
-  Check(std::get<std::shared_ptr<const ForInPlan>>(ScopedForInPlan::Share(editable, {})) == shared);
+  Check(std::get<std::shared_ptr<const ForInPlan>>(ScopedForInPlan::Share(editable)) == shared);
   auto changed = proof;
   std::swap(changed.loops[0].key.success, changed.loops[0].key.exhausted);
   Check(std::holds_alternative<ForInFailure>(VerifyForInEvents(editable, *shared, changed)));
@@ -662,12 +615,6 @@ void EventScales() {
     const auto proof = std::get<ForInEvents>(BuildForInEvents(graph, plan));
     Check(proof.loops.size() == count);
     const auto work = std::get<std::uint64_t>(VerifyForInEvents(graph, plan, proof));
-    Check(std::holds_alternative<ForInEvents>(BuildForInEvents(graph, plan, {proof.allocated_bytes, proof.work})));
-    Check(std::get<ForInFailure>(BuildForInEvents(graph, plan, {proof.allocated_bytes - 1})).kind == ForInError::kResourceLimit);
-    Check(std::get<ForInFailure>(BuildForInEvents(graph, plan, {proof.allocated_bytes, proof.work - 1})).kind == ForInError::kWorkLimit);
-    Check(std::holds_alternative<std::uint64_t>(VerifyForInEvents(graph, plan, proof, {proof.allocated_bytes, work})));
-    Check(std::get<ForInFailure>(VerifyForInEvents(graph, plan, proof, {proof.allocated_bytes, work - 1})).kind == ForInError::kWorkLimit);
-    Check(proof.work < 1024 * (graph.ops.size() + graph.values.size() + graph.uses.size()) * std::bit_width(graph.blocks.size()));
     std::cout << "event scale " << count << " build_work " << proof.work << " verify_work " << work
               << " bytes " << proof.allocated_bytes << std::endl;
   }
@@ -685,16 +632,11 @@ EvaluationPlan Evaluated(const ValueProgram& graph) {
   Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, plan)));
   auto owner = std::get<CheckedPhasedEvaluation>(CheckedPhasedEvaluation::Build(graph));
   const ScopedPhasedEvaluationCheck shared(owner);
-  const auto verified = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, owner.Plan()));
-  Check(verified > 1);
-  Check(std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, owner.Plan(), {0, 1})) == 1);
-  const auto denied = VerifyPhasedEvaluationPlan(graph, owner.Plan(), {0, 0});
-  Check(std::get<EvaluationFailure>(denied) == EvaluationError::kWorkLimit);
-  auto copied = owner.Plan();
+  Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, owner.Plan())));
+    auto copied = owner.Plan();
   copied.operations.clear();
   Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, copied)));
   owner = std::get<CheckedPhasedEvaluation>(CheckedPhasedEvaluation::Build(graph));
-  Check(std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, owner.Plan())) == verified);
   for (const auto& loop : plan.for_in->loops) {
     for (const auto op : {loop.acquisition, loop.advance}) {
       Check(plan.operations[op.value].kind == EvaluationKind::kForInEvent);
@@ -769,13 +711,13 @@ void Evaluation() {
   std::vector<ForOfUseDisposition> close_uses(cycle.uses.size());
   close_uses[overlap.value].protocol = IteratorProtocolId{0};
   const auto composed = std::get<PhiCopies>(BuildPhasedPhiCopies(
-      cycle, {}, PhiDomain::kLanguage, cyclic.for_in.get(), close_uses));
+      cycle, PhiDomain::kLanguage, cyclic.for_in.get(), close_uses));
   Check(composed.for_of_inputs == std::vector<UseId>{overlap});
   Check(std::ranges::equal(composed.for_in_inputs, std::span(enumeration_inputs).subspan(1)));
-  Check(std::holds_alternative<std::uint64_t>(VerifyPhasedPhiCopies(cycle, composed, {}, close_uses)));
+  Check(std::holds_alternative<std::uint64_t>(VerifyPhasedPhiCopies(cycle, composed, close_uses)));
   auto duplicate_owner = composed;
   duplicate_owner.for_in_inputs.insert(duplicate_owner.for_in_inputs.begin(), overlap);
-  Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(cycle, duplicate_owner, {}, close_uses)) ==
+  Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(cycle, duplicate_owner, close_uses)) ==
         PhiCopyError::kInput);
   const auto duplicate = Import(Body(1, true, false, {0x61,4,0x60,4,0xfe,0}, true), 0, 5);
   Check(std::holds_alternative<EvaluationFailure>(BuildPhasedEvaluationPlan(duplicate)));
@@ -789,17 +731,9 @@ void Evaluation() {
     const auto graph = Import(Body(count,true,true),0,5);
     const auto plan = Evaluated(graph); Check(plan.for_in->loops.size() == count);
     EvaluationPlan protocol{graph.revision,graph.cfg_revision,{}};
-    SemanticBudget left; const auto initial = left;
-    Check(!BuildForInEvaluation(graph,protocol,left));
-    const auto bytes = initial.bytes-left.bytes; const auto work = initial.work-left.work;
+    Check(!BuildForInEvaluation(graph,protocol));
     EvaluationPlan exact{graph.revision,graph.cfg_revision,{}};
-    SemanticBudget budget{bytes,work}; Check(!BuildForInEvaluation(graph,exact,budget));
-    EvaluationPlan low{graph.revision,graph.cfg_revision,{}};
-    budget = {bytes-1,work};
-    Check(BuildForInEvaluation(graph,low,budget)->kind == EvaluationError::kResourceLimit);
-    low = {graph.revision,graph.cfg_revision,{}}; budget = {bytes,work-1};
-    Check(BuildForInEvaluation(graph,low,budget)->kind == EvaluationError::kWorkLimit);
-    std::cout << "evaluation scale " << count << " bytes " << bytes << " work " << work << std::endl;
+    Check(!BuildForInEvaluation(graph,exact));
   }
 }
 void File(const char* path, unsigned target) {

@@ -14,7 +14,7 @@ struct LiteralPlan;
 // construction. The caller owns the plan and shares the array's scratch quota.
 using PrepareLiteralFields = std::function<const LiteralPlan&(
     std::span<const std::optional<analysis::OpId>>,
-    std::span<const std::optional<std::uint32_t>>, analysis::SemanticBudget)>;
+    std::span<const std::optional<std::uint32_t>>)>;
 // A cursor is the end of a spread followed by a fixed number of own elements;
 // absent spread means an absolute index. It is not an executable source value.
 struct ArrayCursor {
@@ -69,8 +69,7 @@ struct ArrayInitializationMetadata {
 // Dense constant-prefix length of each buffered array literal (OpId-indexed),
 // decoded from the regional pool exactly as array initialization does.
 [[nodiscard]] std::variant<std::vector<std::optional<std::uint32_t>>, ArrayInitializationError>
-ArrayBufferCounts(const analysis::ValueProgram&, ExpressionConstants, std::span<const std::u16string> names,
-    analysis::SemanticBudget = {});
+ArrayBufferCounts(const analysis::ValueProgram&, ExpressionConstants, std::span<const std::u16string> names);
 struct ArrayInitializationPlan {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
@@ -106,25 +105,21 @@ struct ArrayInitializationPlan {
 // exact must-reach event successors prove each operand and commit in source order.
 [[nodiscard]] std::variant<ArrayInitializationPlan, ArrayInitializationError>
 BuildArrayInitializations(const analysis::ValueProgram&, SourceContract,
-    ExpressionConstants, std::span<const std::u16string> names,
-    analysis::SemanticBudget = {}, const EvaluationPlan* phases = nullptr,
+    ExpressionConstants, std::span<const std::u16string> names, const EvaluationPlan* phases = nullptr,
     EvaluationInputSite* failure = nullptr, const PrepareLiteralFields& fields = {});
 // Structural check with supplied pool facts. Tree semantics must separately
 // check those facts against resolved constants before using its placements.
 [[nodiscard]] std::variant<std::uint64_t, ArrayInitializationError>
-VerifyArrayInitializationStructure(const analysis::ValueProgram&, const ArrayInitializationPlan&,
-    analysis::SemanticBudget = {}, const EvaluationPlan* phases = nullptr);
+VerifyArrayInitializationStructure(const analysis::ValueProgram&, const ArrayInitializationPlan&, const EvaluationPlan* phases = nullptr);
 // Compares the original buffer lengths and property names in place. The
 // caller must already have checked the structure of this exact graph and plan.
 [[nodiscard]] std::variant<std::uint64_t, ArrayInitializationError>
 VerifyArrayInitializationMetadata(const analysis::ValueProgram&, const ArrayInitializationPlan&,
-    SourceContract, ExpressionConstants, std::span<const std::u16string> names,
-    analysis::SemanticBudget = {});
+    SourceContract, ExpressionConstants, std::span<const std::u16string> names);
 // Checks supplied step equations, coverage and use census against the original
 // graph, without trusting owner/cursor/private annotations.
 [[nodiscard]] std::variant<std::uint64_t, ArrayInitializationError>
 VerifyArrayInitializations(const analysis::ValueProgram&, const ArrayInitializationPlan&,
-    SourceContract, ExpressionConstants, std::span<const std::u16string> names,
-    analysis::SemanticBudget = {}, const EvaluationPlan* phases = nullptr);
+    SourceContract, ExpressionConstants, std::span<const std::u16string> names, const EvaluationPlan* phases = nullptr);
 }
 #endif

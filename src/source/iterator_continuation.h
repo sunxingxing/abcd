@@ -107,17 +107,14 @@ struct IteratorContinuationFacts {
   std::vector<std::optional<analysis::TryId>> dispatch;
   std::vector<ExceptionTransfer> transfers;
 };
-class TreeCheckBudget;
 struct OriginalFlow;
 struct OriginalIterations;
 void RetainIteratorContinuationFacts(const ExceptionPlan&,
                                      const VerifiedProtocolRegionOwnership&,
                                      const IteratorContinuationProof&,
-                                     IteratorContinuationFacts&,
-                                     TreeCheckBudget&);
+                                     IteratorContinuationFacts&);
 void VerifyIteratorContinuationRecoveryFacts(const OriginalFlow&,
-                                             const OriginalIterations&,
-                                             TreeCheckBudget&);
+                                             const OriginalIterations&);
 // The real failed census is a necessary activation, not semantic permission.
 // Discovery uses the independently sealed close boundaries and old lexical
 // ownership. It neither changes adjacency nor owns any compiler close member.
@@ -126,12 +123,11 @@ ProveIteratorContinuations(
     const abc::MethodBody&, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&,
     const VerifiedProtocolRegionOwnership&, const ExceptionControl& legacy,
-    const TreeCensusFailure&, analysis::SemanticBudget = {});
+    const TreeCensusFailure&);
 std::variant<std::uint64_t, ForOfPlacementFailure> VerifyIteratorContinuations(
     const abc::MethodBody&, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&,
-    const VerifiedProtocolRegionOwnership&, const IteratorContinuationProof&,
-    analysis::SemanticBudget = {});
+    const VerifiedProtocolRegionOwnership&, const IteratorContinuationProof&);
 // Replayed by operand/recovery consumers against their immutable retained raw
 // inputs, in addition to the full original-phase verifier above.
 struct IteratorContinuationInput {
@@ -144,15 +140,12 @@ struct IteratorContinuationInput {
 // Caller supplies an already admitted quota; no erased std::function
 // allocation. Bounds/identity checks replay against raw immutable values, not
 // builder flags.
-template <class Step>
-bool CheckIteratorContinuationInputs(const IteratorContinuationInput& g,
-                                     const IteratorContinuationProof& p,
-                                     Step&& step) {
+inline bool CheckIteratorContinuationInputs(const IteratorContinuationInput& g,
+                                     const IteratorContinuationProof& p) {
   if (p.revision != g.revision || p.cfg_revision != g.cfg_revision ||
       p.continuations.empty())
     return false;
   for (const auto& c : p.continuations) {
-    step(1);
     if (c.edge.value >= g.edges.size()) return false;
     const auto& e = g.edges[c.edge.value];
     if (e.source.value >= g.phases.size() ||
@@ -165,7 +158,6 @@ bool CheckIteratorContinuationInputs(const IteratorContinuationInput& g,
   }
   std::size_t copy = 0;
   for (std::uint32_t u = 0; u < g.uses.size(); ++u) {
-    step(1);
     const auto& use = g.uses[u];
     if (use.life != analysis::ValueLife::kLive || !use.incoming) continue;
     const auto* edge = std::get_if<analysis::EdgeId>(&*use.incoming);
@@ -201,6 +193,6 @@ inline IteratorContinuationInput ContinuationInput(
 }
 std::vector<LoopExitConstraint> IteratorContinuationConstraints(
     const analysis::ValueProgram&, const ExceptionControl&,
-    const IteratorContinuationProof&, ControlQuota&);
+    const IteratorContinuationProof&);
 }  // namespace abcd::source
 #endif

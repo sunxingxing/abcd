@@ -19,9 +19,9 @@ namespace abcd::source {
 using namespace analysis;
 CloseBoundaryGraph::CloseBoundaryGraph(const abc::MethodBody& body, abc::ProfileId profile,
     const ExceptionFlow& flow, std::uint64_t frame, CompletionReplay replay,
-    const DerivedClose& close, SemanticBudget budget)
-    : body_(body), profile_(profile), flow_(flow), frame_(frame), replay_(replay), admitted_bytes_(budget.bytes),
-      arena_(budget), raw_(body, arena_), flow_raw_(arena_.Resource()), raw_flow_(arena_.Resource()),
+    const DerivedClose& close)
+    : body_(body), profile_(profile), flow_(flow), frame_(frame), replay_(replay),
+      raw_(body, arena_), flow_raw_(arena_.Resource()), raw_flow_(arena_.Resource()),
       reachable_(arena_.Resource()) {
   const auto Require = [&](bool value, CloseOwnershipGap gap = CloseOwnershipGap::kRegionCoverage) {
     if (!value)
@@ -33,9 +33,9 @@ CloseBoundaryGraph::CloseBoundaryGraph(const abc::MethodBody& body, abc::Profile
   flow_raw_.resize(flow.nodes.size());
   reachable_.resize(raw_.Nodes().size());raw_flow_.resize(raw_.Nodes().size());
   for(std::uint32_t n=0;n<flow.nodes.size();++n) {
-    arena_.Step();const auto& node=flow.nodes[n];
+    const auto& node=flow.nodes[n];
     Require(node.instruction.value<flow.instructions.size() && node.successor_count<=node.successors.size());
-    for(std::uint8_t e=0;e<node.successor_count;++e){arena_.Step();Require(node.successors[e].target.value<flow.nodes.size());}
+    for(std::uint8_t e=0;e<node.successor_count;++e){Require(node.successors[e].target.value<flow.nodes.size());}
     const auto phase=node.phase==ExceptionPhase::kBefore?0u:node.phase==ExceptionPhase::kCommit?1u:2u;
     flow_raw_[n]=node.instruction.value*RawEventGraph::kPhases+phase;
     Require(flow_raw_[n]<raw_.Nodes().size());raw_flow_[flow_raw_[n]]=ExceptionNodeId{n};
@@ -43,30 +43,30 @@ CloseBoundaryGraph::CloseBoundaryGraph(const abc::MethodBody& body, abc::Profile
   // Match immutable flow arcs against independently lifted raw dispatch.
   // A normal jump to handler code must not become a Catch entry.
   for(std::uint32_t n=0;n<flow.nodes.size();++n) {
-    arena_.Step();const auto& source=flow.nodes[n];const auto& raw=raw_.Nodes()[flow_raw_[n]];
+    const auto& source=flow.nodes[n];const auto& raw=raw_.Nodes()[flow_raw_[n]];
     Require(flow.instructions[source.instruction.value].pc==body.instructions[source.instruction.value].offset);
     std::array<bool,kMaxNormalSuccessors> matched{};
     for(std::uint8_t j=0;j<raw.count;++j) {
-      arena_.Step();const auto target=raw.next[j];bool found=false;
+      const auto target=raw.next[j];bool found=false;
       if(raw_.Nodes()[target].phase==RawEventPhase::kCallerExit) {
         found=(source.phase==ExceptionPhase::kBefore && source.exception && !source.exception->target) ||
             (source.phase==ExceptionPhase::kCommit && std::holds_alternative<ReturnOperation>(flow.instructions[source.instruction.value].operation));
       } else for(std::uint8_t e=0;e<source.successor_count;++e) {
-        arena_.Step();if(!matched[e] && flow_raw_[source.successors[e].target.value]==target){matched[e]=true;found=true;break;}
+        if(!matched[e] && flow_raw_[source.successors[e].target.value]==target){matched[e]=true;found=true;break;}
       }
       Require(found);
     }
-    for(std::uint8_t e=0;e<source.successor_count;++e){arena_.Step();Require(matched[e]);}
+    for(std::uint8_t e=0;e<source.successor_count;++e){Require(matched[e]);}
   }
   std::pmr::vector<std::uint32_t> todo(arena_.Resource());
   Require(!raw_.Nodes().empty());reachable_[0]=true;todo.push_back(0);
   // This shared traversal proves original dispatch reachability, including
   // exceptions. A dead Commit does not admit an entry to a close.
   for(std::size_t i=0;i<todo.size();++i) {
-    arena_.Step();const auto& node=raw_.Nodes()[todo[i]];
+    const auto& node=raw_.Nodes()[todo[i]];
     Require(!node.unknown,CloseOwnershipGap::kRawFlow);
     for(std::uint8_t j=0;j<node.count;++j) {
-      arena_.Step();const auto next=node.next[j];
+      const auto next=node.next[j];
       if(!reachable_[next]){reachable_[next]=true;todo.push_back(next);}
     }
   }
@@ -79,29 +79,27 @@ bool CloseBoundaryGraph::Matches(const abc::MethodBody& body, abc::ProfileId pro
 namespace {
 struct WorkLess {
   RawEventArena* arena;
-  template<class T> bool operator()(const T& a,const T& b) const {arena->Step();return a<b;}
+  template<class T> bool operator()(const T& a,const T& b) const {return a<b;}
 };
 class Boundary {
  public:
   Boundary(const CloseBoundaryGraph& raw, const ExceptionFlow& flow, const ExceptionPlan& plan,
-      const IteratorProtocolScan& scan, const DerivedClose& close, const CloseCompletionRegion& region,
-      SemanticBudget budget, bool reverse, const CloseBodyIndex* entry_dominators)
-      :flow_(flow),plan_(plan),scan_(scan),c_(close),r_(region),arena_(budget),raw_(raw.Nodes()),
+      const IteratorProtocolScan& scan, const DerivedClose& close, const CloseCompletionRegion& region, bool reverse, const CloseBodyIndex* entry_dominators)
+      :flow_(flow),plan_(plan),scan_(scan),c_(close),r_(region),raw_(raw.Nodes()),
        member_(arena_.Resource()),reachable_(raw.Reachable()),flow_raw_(raw.FlowToRaw()),raw_flow_(raw.RawToFlow()),
        private_(WorkLess{&arena_},arena_.Resource()),reverse_(reverse),entry_dominators_(entry_dominators) {
     const auto n=std::uint64_t(flow.nodes.size())+plan.regions.size()+1;
     Require(n<=UINT32_MAX && plan.layout.regions.size()==plan.regions.size());
-    limit_=std::min(budget.work,4096*n*(1+std::bit_width(n)));arena_.LimitWork(limit_);
     member_.resize(flow.nodes.size());
-    for(const auto& m:r_.members){arena_.Step();Require(m.node.value<member_.size());member_[m.node.value]=true;}
+    for(const auto& m:r_.members){Require(m.node.value<member_.size());member_[m.node.value]=true;}
   }
   CloseBoundaryProof Run() {
     Require(r_.outcomes.has_value());
     Reserve(out_.ports,r_.outcomes->leaving.size());
     std::pmr::set<CompletionExit,WorkLess> cuts(WorkLess{&arena_},arena_.Resource());
-    for(const auto& exit:c_.exits){arena_.Step();cuts.insert(exit);}
+    for(const auto& exit:c_.exits){cuts.insert(exit);}
     for(const auto& port:r_.outcomes->leaving) {
-      arena_.Step();Require(port.entry<c_.entries.size(),CloseOwnershipGap::kPort);
+      Require(port.entry<c_.entries.size(),CloseOwnershipGap::kPort);
       std::visit([&](const auto& exit){Require(exit.source.value<member_.size() && member_[exit.source.value],CloseOwnershipGap::kPort);},port.exit);
       const bool found=cuts.contains(port.exit);
       Require(found,CloseOwnershipGap::kPort);out_.ports.push_back(port);
@@ -109,13 +107,13 @@ class Boundary {
     // This table is the independently recomputed relation cut, not permission
     // for a live edge entering the middle of the close implementation.
     std::pmr::set<CompletionEdge,WorkLess> entries(WorkLess{&arena_},arena_.Resource());
-    for(const auto& e:c_.entries){arena_.Step();entries.insert(e.entry.edge);}
+    for(const auto& e:c_.entries){entries.insert(e.entry.edge);}
     bool entry_ok=true;
     std::pmr::vector<CompletionEdge> dead(arena_.Resource());
     for(std::uint32_t n=0;n<flow_.nodes.size();++n) {
-      arena_.Step();const auto& node=flow_.nodes[n];
+      const auto& node=flow_.nodes[n];
       for(std::uint8_t e=0;e<node.successor_count;++e) {
-        arena_.Step();const CompletionEdge edge{{n},e};const auto target=node.successors[e].target;
+        const CompletionEdge edge{{n},e};const auto target=node.successors[e].target;
         if(!member_[target.value] || member_[n] || entries.contains(edge))continue;
         if(!reachable_[flow_raw_[n]])dead.push_back(edge);
         else {entry_ok=false;Missing(CloseCompletionError::kExternalEntry,CloseOwnershipGap::kRegionCoverage,target,edge);}
@@ -125,16 +123,16 @@ class Boundary {
     out_.entry_coverage=entry_ok?CloseProofState::kVerified:CloseProofState::kMissing;
     bool port_ok=true;
     for(const auto& member:r_.members) {
-      arena_.Step();const auto& node=flow_.nodes[member.node.value];
+      const auto& node=flow_.nodes[member.node.value];
       for(std::uint8_t e=0;e<node.successor_count;++e) {
-        arena_.Step();if(!member_[node.successors[e].target.value] && !cuts.contains(CompletionExit{CompletionEdge{member.node,e}})) {
+        if(!member_[node.successors[e].target.value] && !cuts.contains(CompletionExit{CompletionEdge{member.node,e}})) {
           port_ok=false;Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kPort,member.node,CompletionEdge{member.node,e});
         }
       }
     }
     out_.port_coverage=port_ok?CloseProofState::kVerified:CloseProofState::kMissing;
     Regions();Private();
-    out_.peak_bytes=arena_.Peak();out_.work=arena_.Work();return std::move(out_);
+    return std::move(out_);
   }
  private:
   void Require(bool value,CloseOwnershipGap gap=CloseOwnershipGap::kRegionCoverage) {
@@ -147,8 +145,7 @@ class Boundary {
     if(!out_.missing || key(next)<key(*out_.missing))out_.missing=next;
   }
   template<class T> void Reserve(std::vector<T>& v,std::size_t count) {
-    if(count>arena_.Available()/sizeof(T))throw RawEventFailure{RawEventError::kResourceLimit,{}};
-    arena_.Retain(count*sizeof(T));v.reserve(count);arena_.Retain((v.capacity()-count)*sizeof(T));
+    v.reserve(count);
   }
   InstructionRange RequiredProtection() {
     enum class State : std::uint8_t { kUnseen,kVisiting,kProtected,kTransport };
@@ -158,13 +155,11 @@ class Boundary {
     // Memoize ordinary single-successor tails up to a proved exit cut.
     // A path reaching non-transport again, or cycling, remains protected.
     for(const auto& member:r_.members) {
-      arena_.Step();
       if(!reachable_[flow_raw_[member.node.value]])continue;
       auto node=member.node;
       auto result=State::kProtected;
       path.clear();
       for(;;) {
-        arena_.Step();
         if(!member_[node.value]){result=State::kTransport;break;}
         const auto previous=state[node.value];
         if(previous!=State::kUnseen){if(previous==State::kTransport)result=previous;break;}
@@ -172,7 +167,7 @@ class Boundary {
         if(!IsCloseTransport(flow_,node))break;
         node=flow_.nodes[node.value].successors[0].target;
       }
-      for(const auto site:path){arena_.Step();state[site.value]=result;}
+      for(const auto site:path){state[site.value]=result;}
       if(state[member.node.value]==State::kProtected) {
         const auto instruction=flow_.nodes[member.node.value].instruction;
         range.begin=std::min(range.begin,instruction);
@@ -191,7 +186,6 @@ class Boundary {
     std::pmr::vector<bool> body_wrapper(plan_.regions.size(),false,arena_.Resource());
     std::optional<InstructionId> live_begin,live_end,body_begin,body_end;
     for(const auto& member:r_.members) {
-      arena_.Step();
       const auto site=flow_.nodes[member.node.value].instruction;
       auto& coverage=prefix[site.value+1];
       coverage.members=1;
@@ -201,10 +195,10 @@ class Boundary {
       if(!live_end || *live_end<site)live_end=site;
     }
     for(std::size_t i=1;i<prefix.size();++i){
-      arena_.Step();prefix[i].members+=prefix[i-1].members;prefix[i].observed+=prefix[i-1].observed;
+      prefix[i].members+=prefix[i-1].members;prefix[i].observed+=prefix[i-1].observed;
     }
     for(const auto& region:scan_.regions) {
-      arena_.Step();Require(region.region.value<associated.size());
+      Require(region.region.value<associated.size());
       if(entry_dominators_ && entry_dominators_->completion_ports &&
           entry_dominators_->completion_ports->enclosing_handlers[region.region.value])
         body_wrapper[region.region.value]=true;
@@ -237,18 +231,18 @@ class Boundary {
           (body.begin <= required_protection->begin && required_protection->end <= body.end);
     };
     for(std::uint32_t t=0;t<plan_.layout.regions.size();++t) {
-      arena_.Step();const auto& region=plan_.layout.regions[t];
+      const auto& region=plan_.layout.regions[t];
       // The exception plan proves that inactive rows receive no dispatch.
       // Their raw ranges may overlap close code, but they own no live handler.
       if (region.inactive || (!overlaps(region.body) && !overlaps(region.handler))) continue;
       bool role=false;std::optional<IteratorRegionRole> selected;
       const bool associated_here=associated[t]==Association::kCurrentClose;
       if(associated_here)for(const auto& candidate:scan_.regions) {
-        arena_.Step();if(candidate.protocol!=c_.protocol || candidate.read.operation!=c_.read || candidate.region.value!=t)continue;
+        if(candidate.protocol!=c_.protocol || candidate.read.operation!=c_.read || candidate.region.value!=t)continue;
         switch(candidate.role) {
           case IteratorRegionRole::kReturnProtection:
             for(const auto& member:r_.members) {
-              arena_.Step();const auto& n=flow_.nodes[member.node.value];
+              const auto& n=flow_.nodes[member.node.value];
               if(n.phase==ExceptionPhase::kBefore && member.role==CloseMemberRole::kReturnRead && n.exception &&
                   n.exception->target && n.exception->target->region.value==t &&
                   region.body.begin.value<=n.instruction.value && n.instruction.value<region.body.end.value){role=true;selected=candidate.role;}
@@ -256,7 +250,7 @@ class Boundary {
             break;
           case IteratorRegionRole::kEnclosingHandler:
             for(const auto& e:c_.entries) {
-              arena_.Step();if(e.catcher && flow_.nodes[e.catcher->value].instruction==region.handler.begin &&
+              if(e.catcher && flow_.nodes[e.catcher->value].instruction==region.handler.begin &&
                   e.entry.pending.kind==PendingCompletionKind::kThrow){role=true;selected=candidate.role;}
             }
             break;
@@ -309,7 +303,7 @@ class Boundary {
             if(!required_protection)required_protection=RequiredProtection();
             inline_protection=*required_protection;
             for(const auto& entry:c_.entries) {
-              arena_.Step();const auto kind=entry.entry.pending.kind;
+              const auto kind=entry.entry.pending.kind;
               if(kind==PendingCompletionKind::kThrow || kind==PendingCompletionKind::kNormal) {
                 inline_protection=InstructionRange{};break;
               }
@@ -352,18 +346,15 @@ class Boundary {
       }
       bool covered=true;
       if(*selected==IteratorRegionRole::kEnclosingHandler) {
-        auto body=ProveCloseLoopBody(flow_,plan_,c_,{t},{arena_.Available(),limit_-arena_.Work()},reverse_,entry_dominators_);
+        auto body=ProveCloseLoopBody(flow_,plan_,c_,{t},reverse_,entry_dominators_);
         if(const auto* f=std::get_if<CloseCompletionFailure>(&body))throw *f;
         auto proof=std::get<CloseProtectedRange>(std::move(body));
-        arena_.Observe(proof.peak_bytes);arena_.Step(proof.work);
-        arena_.Retain(proof.ordinary.capacity()*sizeof(ExceptionNodeId)+proof.transport.capacity()*sizeof(ExceptionNodeId)+proof.protocol.capacity()*sizeof(ExceptionNodeId)+
-            (proof.dispatch.capacity()+proof.closed_dispatch.capacity()+proof.exits.capacity())*sizeof(CompletionEdge));
         if(proof.missing) {
           covered=false;Missing(proof.missing->kind,*proof.missing->ownership_gap,proof.missing->node,proof.missing->edge);
           if(out_.missing && !out_.missing->region)out_.missing->region=TryId{t};
         }
         for(const auto n:proof.ordinary) {
-          arena_.Step();if(member_[n.value]){covered=false;Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kBodyRange,n);}
+          if(member_[n.value]){covered=false;Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kBodyRange,n);}
         }
         out_.protected_ranges.push_back(std::move(proof));
       } else out_.protected_ranges.push_back(CloseProtectedRange{TryId{t},ProtectedRangeRole::kCloseCode});
@@ -372,7 +363,7 @@ class Boundary {
       for(const auto range:{region.body,region.handler}) {
         if(*selected==IteratorRegionRole::kEnclosingHandler && range==region.body)continue;
         for(auto i=range.begin.value;i<range.end.value;++i) {
-          arena_.Step();const auto before=i*RawEventGraph::kPhases;
+          const auto before=i*RawEventGraph::kPhases;
           if(reachable_[before] && (!raw_flow_[before] || !member_[raw_flow_[before]->value])) {
             covered=false;
             Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kRegionCoverage,raw_flow_[before]);
@@ -386,7 +377,7 @@ class Boundary {
     out_.region_coverage=region_ok?CloseProofState::kVerified:CloseProofState::kMissing;
   }
   bool Reads(const RegisterEffect& effect,ClosePrivateSlot slot) {
-    for(std::uint8_t i=0;i<effect.read_count;++i){arena_.Step();if(slot.reg){if(const auto* r=std::get_if<abc::RegisterId>(&effect.reads[i]);r && *r==*slot.reg)return true;}
+    for(std::uint8_t i=0;i<effect.read_count;++i){if(slot.reg){if(const auto* r=std::get_if<abc::RegisterId>(&effect.reads[i]);r && *r==*slot.reg)return true;}
       else if(std::holds_alternative<Accumulator>(effect.reads[i]))return true;}
     return slot.reg && effect.range && slot.reg->value>=effect.range->first.value &&
         slot.reg->value-effect.range->first.value<effect.range->count;
@@ -415,7 +406,7 @@ class Boundary {
     // Catch defines acc on exception entry; a normal jump must not receive that kill.
     bool private_ok=true;
     for(const auto& m:r_.members) {
-      arena_.Step();const auto& node=raw_[flow_raw_[m.node.value]];
+      const auto& node=raw_[flow_raw_[m.node.value]];
       if(std::holds_alternative<LexicalStore>(flow_.instructions[flow_.nodes[m.node.value].instruction.value].operation)) {
         private_ok=false;Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kPrivateState,m.node);
       }
@@ -438,7 +429,6 @@ class Boundary {
     std::array<decltype(seen)::value_type*, kCachedWords> recent{};
     std::pmr::vector<State> todo(arena_.Resource());
     const auto add = [&](State state) {
-      arena_.Step();
       const auto& [node, slot, origin] = state;
       const auto block = node / kNodesPerWord;
       const auto register_key = slot.reg ? std::uint64_t{slot.reg->value} + 1 : 0;
@@ -458,7 +448,7 @@ class Boundary {
     // A move carries its source's state, so a spill of a user value and the
     // register a later move overwrites stay clean on the paths leaving close.
     for(const auto& m:r_.members) {
-      arena_.Step();const auto& node=raw_[flow_raw_[m.node.value]];
+      const auto& node=raw_[flow_raw_[m.node.value]];
       if(!node.registers.write)continue;
       ClosePrivateSlot written;
       if(const auto* reg=std::get_if<abc::RegisterId>(&*node.registers.write))written.reg=*reg;
@@ -469,7 +459,7 @@ class Boundary {
       for(std::uint8_t j=0;j<node.count;++j)add({node.next[j],written,origin});
     }
     for(std::size_t i=0;i<todo.size();++i) {
-      arena_.Step();const auto [id,slot,origin]=todo[i];const auto& node=raw_[id];
+      const auto [id,slot,origin]=todo[i];const auto& node=raw_[id];
       if(node.unknown) {private_ok=false;Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kRawFlow);continue;}
       const auto witness=raw_flow_[id];
       if(Reads(node.registers,slot)) {
@@ -485,13 +475,13 @@ class Boundary {
             if(commit.phase==RawEventPhase::kCommit && commit.registers.write) {
               ClosePrivateSlot destination;
               if(const auto* reg=std::get_if<abc::RegisterId>(&*commit.registers.write))destination.reg=*reg;
-              for(std::uint8_t edge=0;edge<commit.count;++edge){arena_.Step();add({commit.next[edge],destination,origin});}
+              for(std::uint8_t edge=0;edge<commit.count;++edge){add({commit.next[edge],destination,origin});}
               transport=true;
             }
           }
         }
         if(!transport && !(witness && member_[witness->value])) {
-          const auto less = [&](const auto& a, const auto& b) { arena_.Step(); return a < b; };
+          const auto less = [&](const auto& a, const auto& b) { return a < b; };
           // Only a surviving observation needs the close membership proof.
           // An enclosing close can read its own restored, verified state.
           const bool protocol_read = witness && entry_dominators_ &&
@@ -510,7 +500,7 @@ class Boundary {
         else if(std::holds_alternative<Accumulator>(*node.registers.write))continue;
       }
       for(std::uint8_t j=0;j<node.count;++j) {
-        arena_.Step();const auto k=reverse_?node.count-j-1:j;add({node.next[k],slot,origin});
+        const auto k=reverse_?node.count-j-1:j;add({node.next[k],slot,origin});
       }
     }
     out_.private_state=private_ok?CloseProofState::kVerified:CloseProofState::kMissing;
@@ -524,25 +514,23 @@ class Boundary {
   std::span<const std::uint32_t> flow_raw_;
   std::span<const std::optional<ExceptionNodeId>> raw_flow_;
   std::pmr::set<ClosePrivateSlot,WorkLess> private_;
-  bool reverse_;const CloseBodyIndex* entry_dominators_;std::uint64_t limit_=0;CloseBoundaryProof out_;
+  bool reverse_;const CloseBodyIndex* entry_dominators_;CloseBoundaryProof out_;
 };
 }
 std::variant<CloseBoundaryProof,CloseCompletionFailure> ProveCloseBoundary(const abc::MethodBody& body,
     abc::ProfileId profile,const ExceptionFlow& flow,std::uint64_t frame,const ExceptionPlan& plan,const IteratorProtocolScan& scan,
-    const DerivedClose& close,const CloseCompletionRegion& region,SemanticBudget budget,bool reverse,const CloseBodyIndex* entry_dominators,
+    const DerivedClose& close,const CloseCompletionRegion& region,bool reverse,const CloseBodyIndex* entry_dominators,
     const CloseBoundaryGraph* shared) {
   try {
     const auto replay = entry_dominators ? entry_dominators->replay : CompletionReplay::kAwaits;
     if (shared) {
       if (!shared->Matches(body, profile, flow, frame, replay))
         return CloseCompletionFailure{CloseCompletionError::kCorrespondence, close.protocol, close.read};
-      return Boundary(*shared, flow, plan, scan, close, region, budget, reverse, entry_dominators).Run();
+      return Boundary(*shared, flow, plan, scan, close, region, reverse, entry_dominators).Run();
     }
-    CloseBoundaryGraph raw(body, profile, flow, frame, replay, close, budget);
-    const auto left = SemanticBudget{budget.bytes - raw.Bytes(), budget.work - raw.Work()};
-    auto proof = Boundary(raw, flow, plan, scan, close, region, left, reverse, entry_dominators).Run();
-    proof.peak_bytes = std::max(raw.Peak(), raw.Bytes() + proof.peak_bytes);
-    proof.work += raw.Work();
+    CloseBoundaryGraph raw(body, profile, flow, frame, replay, close);
+
+    auto proof = Boundary(raw, flow, plan, scan, close, region, reverse, entry_dominators).Run();
     return proof;
   }
   catch(const CloseCompletionFailure& f){return f;}

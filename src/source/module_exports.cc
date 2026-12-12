@@ -37,43 +37,24 @@ const ModuleExports::Alias* ModuleExports::Find(std::u16string_view exported) co
 
 ModuleExportResult BuildModuleExports(const corpus::AbcFile& file,
                                       const abc::Header& header,
-                                      const abc::ModuleInfo& module,
-                                      ModuleExportBudget budget) {
+                                      const abc::ModuleInfo& module) {
   if (header.kind != abc::AbcKind::kDynamic || !Supported(header.profile))
     return ModuleExportError::kProfile;
   try {
-    const auto allowance = budget.bytes;
     const auto count = module.local_exports.size();
-    if (count > budget.bytes / sizeof(ModuleExports::Alias))
-      return ModuleExportError::kResourceLimit;
     ModuleExports result;
     result.aliases_.reserve(count);
-    const auto alias_bytes = result.aliases_.capacity() *
-                             sizeof(ModuleExports::Alias);
-    if (alias_bytes > budget.bytes) return ModuleExportError::kResourceLimit;
-    budget.bytes -= alias_bytes;
-    if (count > budget.bytes / sizeof(std::size_t))
-      return ModuleExportError::kResourceLimit;
     auto& order = result.by_name_;
     order.resize(count);
-    if (order.capacity() > budget.bytes / sizeof(std::size_t))
-      return ModuleExportError::kResourceLimit;
-    budget.bytes -= order.capacity() * sizeof(std::size_t);
     std::u16string previous;
     const auto read_name = [&](abc::EntityOffset offset) -> abc::StringResult {
-      if (previous.capacity() > budget.bytes / sizeof(char16_t))
-        return abc::MetadataError::kResourceLimit;
-      const auto available = budget.bytes - previous.capacity() * sizeof(char16_t);
-      return abc::ReadStringEntity(file, header, offset, {std::min(budget.strings.bytes, available)});
+      return abc::ReadStringEntity(file, header, offset);
     };
     for (const auto& entry : module.local_exports) {
       auto local = read_name(entry.local);
       if (const auto* error = std::get_if<abc::MetadataError>(&local))
         return *error;
       auto& name = std::get<std::u16string>(local);
-      if ((name.capacity() + previous.capacity()) >
-          budget.bytes / sizeof(char16_t))
-        return ModuleExportError::kResourceLimit;
       if (result.aliases_.empty() || name != previous) {
         if (result.slot_count_ > UINT16_MAX) return ModuleExportError::kSlot;
         ++result.slot_count_;
@@ -84,15 +65,7 @@ ModuleExportResult BuildModuleExports(const corpus::AbcFile& file,
       if (const auto* error = std::get_if<abc::MetadataError>(&exported))
         return *error;
       auto& alias = std::get<std::u16string>(exported);
-      if (previous.capacity() + alias.capacity() >
-          budget.bytes / sizeof(char16_t))
-        return ModuleExportError::kResourceLimit;
       result.aliases_.push_back({{slot}, std::move(alias)});
-      const auto retained = result.aliases_.back().exported.capacity() *
-                            sizeof(char16_t);
-      if (retained > budget.bytes)
-        return ModuleExportError::kResourceLimit;
-      budget.bytes -= retained;
     }
     std::iota(order.begin(), order.end(), 0);
     std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
@@ -102,8 +75,6 @@ ModuleExportResult BuildModuleExports(const corpus::AbcFile& file,
       if (result.aliases_[order[i - 1]].exported ==
           result.aliases_[order[i]].exported)
         return ModuleExportError::kDuplicateExport;
-    // The previous local name and decoding scratch die at the call boundary.
-    result.retained_bytes_ = allowance - budget.bytes;
     return result;
   } catch (const std::bad_alloc&) {
     return ModuleExportError::kResourceLimit;

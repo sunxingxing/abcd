@@ -36,28 +36,26 @@ constexpr std::int32_t kLineBase = -4;
 class ScopeReader {
  public:
   ScopeReader(const corpus::AbcFile& file, const Header& header,
-              const DebugInfo& debug, std::uint32_t code_bytes,
-              DebugScopeBudget budget)
+              const DebugInfo& debug, std::uint32_t code_bytes)
       : program_(file, debug.line_program.value, header.file_size),
         pool_(file, debug.constant_pool.value,
               debug.constant_pool.value + debug.constant_pool_bytes),
         file_bytes_(header.file_size),
-        code_bytes_(code_bytes),
-        budget_(budget) {
+        code_bytes_(code_bytes) {
     // Dynamic emitter INVALID_LINE=-1 is serialized as UINT32_MAX. Keep
     // the signed line accumulator so a later delta can recover a real line.
     line_ = std::bit_cast<std::int32_t>(debug.line_start);
   }
   DebugScopes Read() {
     Line(0);
-    Append(scopes_.positions, position_);
-    for (std::size_t event = 0; event < budget_.events; ++event) {
+    scopes_.positions.push_back(position_);
+    for (;;) {
       const auto opcode = Take(program_.U8());
       if (opcode >= kSpecialBase) {
         const auto adjusted = opcode - kSpecialBase;
         Pc(adjusted / kLineRange);
         Line(adjusted % kLineRange + kLineBase);
-        Append(scopes_.positions, position_);
+        scopes_.positions.push_back(position_);
         continue;
       }
       switch (static_cast<DebugOpcode>(opcode)) {
@@ -94,11 +92,10 @@ class ScopeReader {
           break;
         case DebugOpcode::kColumn:
           position_.column = Take(pool_.Uleb());
-          Append(scopes_.positions, position_);
+          scopes_.positions.push_back(position_);
           break;
       }
     }
-    throw DebugScopeError::kResourceLimit;
   }
   EntityOffset Position() const { return {program_.Position()}; }
 
@@ -108,27 +105,6 @@ class ScopeReader {
     if (const auto* error = std::get_if<MetadataError>(&value))
       throw DebugScopeFailure{Position(), *error};
     return std::get<T>(value);
-  }
-  void Charge(std::size_t bytes) {
-    if (bytes > budget_.bytes - spent_) throw DebugScopeError::kResourceLimit;
-    spent_ += bytes;
-  }
-  template <typename T>
-  void Append(std::vector<T>& entries, T value) {
-    if (entries.size() == entries.capacity()) {
-      const auto old = entries.capacity();
-      if (old > (std::numeric_limits<std::size_t>::max() - 1) / 2)
-        throw DebugScopeError::kResourceLimit;
-      const auto target = old * 2 + 1;
-      if (target > (budget_.bytes - spent_) / sizeof(T))
-        throw DebugScopeError::kResourceLimit;
-      // Account for old+new storage during reallocation, not just final size.
-      entries.reserve(target);
-      if (entries.capacity() > (budget_.bytes - spent_) / sizeof(T))
-        throw DebugScopeError::kResourceLimit;
-      Charge((entries.capacity() - old) * sizeof(T));
-    }
-    entries.push_back(std::move(value));
   }
   std::optional<EntityOffset> Reference(bool nullable) {
     const auto value = Take(pool_.Uleb());
@@ -165,15 +141,11 @@ class ScopeReader {
     local.start = position_.pc;
     auto found = active_.find(local.reg);
     if (found == active_.end()) {
-      // Conservative node allowance; process ceiling also includes allocator
-      // overhead. Retain one slot per signed register, not per lifetime.
-      constexpr std::size_t kNodeAllowance = 64;
-      Charge(sizeof(decltype(active_)::value_type) + kNodeAllowance);
       found = active_.emplace(local.reg, std::nullopt).first;
     }
     if (found->second) throw DebugScopeError::kLocalState;
     const auto index = scopes_.locals.size();
-    Append(scopes_.locals, local);
+    scopes_.locals.push_back(local);
     found->second = index;
   }
   void End() {
@@ -187,8 +159,6 @@ class ScopeReader {
   MetadataCursor pool_;
   std::uint32_t file_bytes_;
   std::uint32_t code_bytes_;
-  DebugScopeBudget budget_;
-  std::size_t spent_ = 0;
   DebugPosition position_;
   std::int64_t line_ = 0;
   DebugScopes scopes_;
@@ -213,8 +183,7 @@ bool Supported(ProfileId profile) {
 
 DebugScopeResult ReadDebugScopes(const corpus::AbcFile& file,
                                  const Header& header, const DebugInfo& debug,
-                                 std::uint32_t code_bytes,
-                                 DebugScopeBudget budget) {
+                                 std::uint32_t code_bytes) {
   if (header.kind != AbcKind::kDynamic || !Supported(header.profile) ||
       !std::holds_alternative<DynamicLayout>(header.layout))
     return DebugScopeFailure{debug.line_program,
@@ -227,7 +196,7 @@ DebugScopeResult ReadDebugScopes(const corpus::AbcFile& file,
       debug.constant_pool.value > header.file_size ||
       debug.constant_pool_bytes > header.file_size - debug.constant_pool.value)
     return DebugScopeFailure{debug.line_program, MetadataError::kReference};
-  ScopeReader reader(file, header, debug, code_bytes, budget);
+  ScopeReader reader(file, header, debug, code_bytes);
   try {
     auto scopes = reader.Read();
     if (file.CheckReadConsistency())

@@ -28,7 +28,6 @@ enum class ParameterPlanError : std::uint8_t {
 // Call after import/rewrite verification. A later write or phi is a distinct
 // ValueId and must never silently replace this entry when binding old uses.
 [[nodiscard]] std::variant<ParameterPlan, ParameterPlanError> BuildParameterPlan(
-    const analysis::ValueProgram& graph, std::uint32_t parameter_count,
-    analysis::SemanticBudget budget = {});
+    const analysis::ValueProgram& graph, std::uint32_t parameter_count);
 }  // namespace abcd::source
 #endif

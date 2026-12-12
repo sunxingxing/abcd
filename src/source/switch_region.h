@@ -70,9 +70,7 @@ struct SwitchRegions {
   std::size_t allocated_bytes = 0;
 };
 [[nodiscard]] ControlPlan BuildSwitchControl(const analysis::ValueProgram&,
-                                             const ControlFailure&,
-                                             ControlQuota&);
-void VerifySwitchControl(const analysis::ValueProgram&, const ControlPlan&,
-                         ControlQuota&);
+                                             const ControlFailure&);
+void VerifySwitchControl(const analysis::ValueProgram&, const ControlPlan&);
 }  // namespace abcd::source
 #endif

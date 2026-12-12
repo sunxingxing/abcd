@@ -17,16 +17,10 @@ Forwarding Join(Forwarding left, Forwarding right) {
 }
 }
 std::variant<ImplicitConstructorProof, Error> ProveImplicitConstructor(
-    const FileFunction& function, SemanticBudget budget) {
-  const auto initial = budget;
+    const FileFunction& function) {
   try {
-    const auto step = [&](std::size_t count = 1) {
-      Require(count <= budget.work, Error::kWorkLimit); budget.work -= count;
-    };
     const auto array = [&]<class T>(std::vector<T>& out, std::size_t count) {
-      Require(count <= budget.bytes / sizeof(T), Error::kResourceLimit);
-      out.resize(count); Require(out.capacity() <= budget.bytes / sizeof(T), Error::kResourceLimit);
-      budget.bytes -= out.capacity() * sizeof(T); step(count);
+      out.resize(count);
     };
     const auto& graph = function.values.graph;
     const auto& input = function.input.Input();
@@ -36,7 +30,7 @@ std::variant<ImplicitConstructorProof, Error> ProveImplicitConstructor(
         function.body.tries.empty() && function.body.handlers.empty() && graph.phases.empty());
     std::optional<OpId> first_call;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive) continue;
       const auto* call = std::get_if<ValueSuperCall>(&op.operation);
       if (call && call->source == SuperArgumentSource::kInvocationFrame) {
@@ -47,11 +41,9 @@ std::variant<ImplicitConstructorProof, Error> ProveImplicitConstructor(
       }
     }
     Require(first_call.has_value());
-    auto classified = BuildDerivedValueStates(function, *first_call, {}, budget);
+    auto classified = BuildDerivedValueStates(function, *first_call, {});
     if (const auto* error = std::get_if<Error>(&classified)) throw *error;
     const auto& states = std::get<DerivedValueStates>(classified);
-    Require(states.allocated_bytes <= budget.bytes, Error::kResourceLimit);
-    budget.bytes -= states.allocated_bytes; step(states.work);
     const auto state = [&](const ValueOperand& operand) {
       const auto* value = std::get_if<ValueId>(&operand);
       if (value) { Require(value->value < states.values.size(), Error::kOperand); return states.values[value->value]; }
@@ -66,8 +58,8 @@ std::variant<ImplicitConstructorProof, Error> ProveImplicitConstructor(
     std::vector<std::size_t> indegrees, pending;
     array(indegrees, forwarded.size()); array(pending, forwarded.size());
     for (const auto& block : input.flow.blocks) {
-      step(); for (std::size_t e = 0; e < block.successor_count; ++e) {
-        step(); const auto target = block.successors[e].target.value;
+      for (std::size_t e = 0; e < block.successor_count; ++e) {
+        const auto target = block.successors[e].target.value;
         Require(target < forwarded.size(), Error::kOrigin); ++indegrees[target];
       }
     }
@@ -78,12 +70,12 @@ std::variant<ImplicitConstructorProof, Error> ProveImplicitConstructor(
     Require(!forwarded.empty(), Error::kOrigin);
     forwarded[0] = Forwarding::kBefore;
     for (std::size_t head = 0; head < count; ++head) {
-      step(); const auto b = pending[head]; const auto& block = input.flow.blocks[b];
+      const auto b = pending[head]; const auto& block = input.flow.blocks[b];
       auto paths = forwarded[b]; bool arguments_changed = dirty[b];
       const auto end = std::size_t(block.first_instruction) + block.instruction_count;
       Require(end <= input.instructions.size(), Error::kOrigin);
       for (std::size_t i = block.first_instruction; paths != Forwarding::kUnreachable && i < end; ++i) {
-        step(); const auto& original = input.instructions[i];
+        const auto& original = input.instructions[i];
         const auto site = graph.input.sites[i];
         Require(!site || site->value < graph.ops.size(), Error::kOrigin);
         const ValueOp* op = site ? &graph.ops[site->value] : nullptr;
@@ -114,7 +106,7 @@ std::variant<ImplicitConstructorProof, Error> ProveImplicitConstructor(
         const auto access = abc::GetRegisterAccesses(function.body.instructions[i].decoded, frame.registers);
         const auto* registers = std::get_if<abc::RegisterAccesses>(&access); Require(registers, Error::kOrigin);
         for (std::size_t w = 0; w < registers->count; ++w) {
-          step(); const auto& window = registers->windows[w];
+          const auto& window = registers->windows[w];
           if (window.access == abc::OperandAccess::kRead) continue;
           const auto contains = [&](abc::RegisterId id) { return id.value >= window.first.value && id.value - window.first.value < window.count; };
           const auto parameter_end = std::uint64_t(frame.first_parameter.value) + frame.parameters;
@@ -124,14 +116,14 @@ std::variant<ImplicitConstructorProof, Error> ProveImplicitConstructor(
       }
       Require(paths == Forwarding::kUnreachable || block.successor_count || terminal[b]);
       for (std::size_t e = 0; e < block.successor_count; ++e) {
-        step(); const auto target = block.successors[e].target.value;
+        const auto target = block.successors[e].target.value;
         forwarded[target] = Join(forwarded[target], paths);
         dirty[target] |= paths != Forwarding::kUnreachable && arguments_changed;
         if (!--indegrees[target]) pending[count++] = target;
       }
     }
     Require(count == forwarded.size());
-    return ImplicitConstructorProof{*first_call, initial.work - budget.work, initial.bytes - budget.bytes};
+    return ImplicitConstructorProof{*first_call, {}, {}};
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }

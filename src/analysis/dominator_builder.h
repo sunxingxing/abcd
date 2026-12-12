@@ -66,8 +66,8 @@ struct TransposedDominatorAdjacency {
   }
 };
 
-template<class Adjacency, class Array, class Step>
-void IndexDominatorPredecessors(const Adjacency& graph, bool virtual_exit, Array array, Step step,
+template<class Adjacency, class Array>
+void IndexDominatorPredecessors(const Adjacency& graph, bool virtual_exit, Array array,
     std::vector<std::uint32_t>& offsets, std::vector<BlockId>& incoming,
     std::vector<std::uint32_t>& cursor) {
   const auto count = graph.Size();
@@ -75,11 +75,9 @@ void IndexDominatorPredecessors(const Adjacency& graph, bool virtual_exit, Array
   const auto size = count + virtual_exit;
   const auto visit = [&](auto record, bool validate) {
     for (std::uint32_t from = 0; from < count; ++from) {
-      step();
       if (validate && !graph.Valid(from)) throw DominatorError::kInvalidEdge;
       const auto degree = graph.Count(from);
       for (std::size_t edge = 0; edge < degree; ++edge) {
-        step();
         if constexpr (requires { graph.ValidEdge(from, edge); })
           if (validate && !graph.ValidEdge(from, edge)) throw DominatorError::kInvalidEdge;
         const auto to = graph.Target(from, edge).value;
@@ -87,7 +85,6 @@ void IndexDominatorPredecessors(const Adjacency& graph, bool virtual_exit, Array
         record(from, to);
       }
       if (virtual_exit && HasDominatorExit(graph, from, degree)) {
-        step();
         record(from, count);
       }
     }
@@ -102,7 +99,6 @@ void IndexDominatorPredecessors(const Adjacency& graph, bool virtual_exit, Array
   array(incoming, edges);
   array(cursor, size);
   for (std::size_t node = 0; node < size; ++node) {
-    step();
     cursor[node] = offsets[node];
     offsets[node + 1] += offsets[node];
   }
@@ -122,11 +118,8 @@ class DominatorBuilder {
   };
   static constexpr bool kBidirectional = kLinkedPredecessors || kIndexedPredecessors;
  public:
-  DominatorBuilder(Adjacency graph, BlockId entry,
-                   DominatorBudget budget)
-      : graph_(graph), entry_(entry.value), budget_(budget.bytes),
-        remaining_work_(budget.work) {}
-  [[nodiscard]] std::uint64_t Work() const { return tree_.work.steps; }
+  DominatorBuilder(Adjacency graph, BlockId entry)
+      : graph_(graph), entry_(entry.value) {}
 
   DominatorResult Build() {
     const auto count = graph_.Size();
@@ -139,9 +132,7 @@ class DominatorBuilder {
       if (graph_.EdgeCount() >= kAbsent) return DominatorError::kResourceLimit;
       std::size_t outgoing = 0, incoming = 0;
       for (std::uint32_t node = 0; node < count; ++node) {
-        Step();
         for (auto edge = graph_.FirstOutgoing(node); edge != kAbsent; edge = graph_.NextOutgoing(edge)) {
-          Step();
           ++tree_.work.edge_visits;
           if (outgoing == graph_.EdgeCount() || !graph_.ValidOutgoing(node, edge))
             return DominatorError::kInvalidEdge;
@@ -150,7 +141,6 @@ class DominatorBuilder {
         }
         if constexpr (kLinkedPredecessors) {
           for (auto edge = graph_.FirstIncoming(node); edge != kAbsent; edge = graph_.NextIncoming(edge)) {
-            Step();
             ++tree_.work.edge_visits;
             if (!graph_.ValidIncoming(node, edge)) return DominatorError::kInvalidEdge;
             ++incoming;
@@ -164,11 +154,9 @@ class DominatorBuilder {
       edges = outgoing;
     } else {
       for (std::size_t from=0;from<graph_.Size();++from) {
-        Step();
         if (!graph_.Valid(from))
           return DominatorError::kInvalidEdge;
         for (std::size_t i = 0; i < graph_.Count(from); ++i) {
-          Step();
           ++tree_.work.edge_visits;
           if constexpr (requires { graph_.ValidEdge(from, i); })
             if (!graph_.ValidEdge(from, i)) return DominatorError::kInvalidEdge;
@@ -187,7 +175,6 @@ class DominatorBuilder {
     // With no exit from the entry, self-edges and disconnected components
     // cannot add a reachable node. All edges still passed validation above.
     if (!entry_reaches_other) {
-      Step();
       auto& root = tree_.nodes[entry_];
       root.begin = kFirstTreeStamp;
       root.end = kFirstTreeStamp + 1;
@@ -209,23 +196,10 @@ class DominatorBuilder {
   }
 
  private:
-  void Step(std::size_t count = 1) {
-    if (remaining_work_) {
-      if (count > *remaining_work_) throw DominatorError::kWorkLimit;
-      *remaining_work_ -= count;
-    }
-    tree_.work.steps += count;
-  }
   template <class T>
   bool Allocate(std::vector<T>& values, std::size_t count) {
-    Step(count);
-    auto& spent = tree_.work.allocated_bytes;
-    if (count > values.max_size() || count > (budget_ - spent) / sizeof(T))
-      return false;
-    // Every vector is allocated exactly once; no old/new growing buffers.
+    if (count > values.max_size()) return false;
     values.resize(count);
-    if (values.capacity() > (budget_ - spent) / sizeof(T)) return false;
-    spent += values.capacity() * sizeof(T);
     return true;
   }
 
@@ -245,7 +219,6 @@ class DominatorBuilder {
     };
     stack_[0] = {entry_, first(entry_)};
     while (depth != 0) {
-      Step();
       auto& frame = stack_[depth - 1];
       const auto end = [&] {
         if constexpr (kLinkedSuccessors) return frame.next == kAbsent;
@@ -289,24 +262,19 @@ class DominatorBuilder {
 
   void IndexPredecessors() {
     for (std::uint32_t from=0;from<graph_.Size();++from) {
-      Step();
       VisitSuccessors(from, [&](std::uint32_t to) {
-        Step();
         ++nodes_[to].pred_count;
         ++tree_.work.edge_visits;
       });
     }
     std::uint32_t offset = 0;
     for (auto& node : nodes_) {
-      Step();
       node.pred_begin = offset;
       offset += node.pred_count;
       node.pred_count = 0;
     }
     for (std::uint32_t from = 0; from < graph_.Size(); ++from) {
-      Step();
       VisitSuccessors(from, [&](std::uint32_t to) {
-        Step();
         auto& target = nodes_[to];
         predecessors_[target.pred_begin + target.pred_count++] = from;
         ++tree_.work.edge_visits;
@@ -319,7 +287,6 @@ class DominatorBuilder {
     auto cursor = vertex;
     while (nodes_[cursor].ancestor != kAbsent &&
            nodes_[nodes_[cursor].ancestor].ancestor != kAbsent) {
-      Step();
       path_[length++] = cursor;
       cursor = nodes_[cursor].ancestor;
       ++tree_.work.eval_steps;
@@ -327,7 +294,6 @@ class DominatorBuilder {
     // Reverse the compress recursion. Updating ancestors on descent would lose
     // the minimum-semidominator label on the remaining path.
     while (length != 0) {
-      Step();
       auto& node = nodes_[path_[--length]];
       const auto& ancestor = nodes_[node.ancestor];
       if (nodes_[ancestor.label].semi < nodes_[node.label].semi)
@@ -340,7 +306,6 @@ class DominatorBuilder {
 
   void ComputeParents() {
     for (std::uint32_t i = reachable_ - 1; i != 0; --i) {
-      Step();
       const auto vertex = order_[i];
       auto& node = nodes_[vertex];
       const auto single = [&] {
@@ -359,7 +324,6 @@ class DominatorBuilder {
         node.idom = node.parent;
       } else {
         const auto consider = [&](std::uint32_t pred) {
-          Step();
           ++tree_.work.edge_visits;
           if (nodes_[pred].number != 0)
             node.semi = std::min(node.semi, nodes_[Eval(pred)].semi);
@@ -383,7 +347,6 @@ class DominatorBuilder {
       auto pending = parent.bucket_head;
       parent.bucket_head = kAbsent;
       while (pending != kAbsent) {
-        Step();
         auto& candidate = nodes_[pending];
         const auto label = Eval(pending);
         candidate.idom =
@@ -392,7 +355,6 @@ class DominatorBuilder {
       }
     }
     for (std::uint32_t i = 1; i < reachable_; ++i) {
-      Step();
       auto& node = nodes_[order_[i]];
       if (node.idom != order_[node.semi - 1])
         node.idom = nodes_[node.idom].idom;
@@ -402,7 +364,6 @@ class DominatorBuilder {
 
   void IndexTree() {
     for (std::uint32_t i = reachable_; i > 1; --i) {
-      Step();
       const auto vertex = order_[i - 1];
       auto& node = nodes_[vertex];
       node.child_next = nodes_[node.idom].child_head;
@@ -413,7 +374,6 @@ class DominatorBuilder {
     std::size_t depth = 1;
     stack_[0] = {entry_, nodes_[entry_].child_head};
     while (depth != 0) {
-      Step();
       auto& frame = stack_[depth - 1];
       if (frame.next == kAbsent) {
         tree_.nodes[frame.node].end = stamp;
@@ -429,8 +389,6 @@ class DominatorBuilder {
 
   Adjacency graph_;
   std::uint32_t entry_;
-  std::size_t budget_;
-  std::optional<std::uint64_t> remaining_work_;
   DominatorTree tree_;
   std::vector<std::conditional_t<kBidirectional, DfsNode, IndexedDfsNode>> nodes_;
   std::vector<std::uint32_t> order_, path_, predecessors_;

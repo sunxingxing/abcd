@@ -51,7 +51,7 @@ struct Fixture {
     bytes[276] = 'I';
     bytes[277] = 'I';
   }
-  auto Read(MetadataBudget budget = {}) {
+  auto Read() {
     char path[] = "/tmp/abcd-call-type-XXXXXX";
     const int fd = mkstemp(path);
     Check(fd >= 0);
@@ -62,7 +62,7 @@ struct Fixture {
         std::holds_alternative<std::unique_ptr<abcd::corpus::AbcFile>>(opened));
     auto result =
         ReadCallType(*std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened),
-                     header, index, annotations, budget);
+                     header, index, annotations);
     unlink(path);
     return result;
   }
@@ -119,8 +119,6 @@ int main() {
   Check(std::get<MetadataError>(bad.Read()) ==
         MetadataError::kUnsupportedProfile);
   bad = Fixture{};
-  Check(std::get<MetadataError>(bad.Read({0})) ==
-        MetadataError::kResourceLimit);
   bad = Fixture{};
   bad.annotations.count = UINT32_MAX;
   Check(std::get<MetadataError>(bad.Read()) == MetadataError::kReference);

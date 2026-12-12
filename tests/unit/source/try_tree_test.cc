@@ -157,13 +157,9 @@ void Nested() {
     tree.statements.push_back({ReturnStmt{}, {0}});
     const auto checked = std::get<TreeStructure>(VerifyTreeStructure(tree));
     Check(checked.maximum_depth == 2 * depth + 2);
-    analysis::SemanticBudget budget;
-    budget.bytes = checked.allocated_bytes; budget.work = checked.work;
-    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree, budget)));
-    --budget.work;
-    Check(std::get<TreeStructureError>(VerifyTreeStructure(tree, budget)) == TreeStructureError::kWorkLimit);
-    ++budget.work; --budget.bytes;
-    Check(std::get<TreeStructureError>(VerifyTreeStructure(tree, budget)) == TreeStructureError::kResourceLimit);
+
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+
   }
 }
 FunctionTree MutableCatch() {

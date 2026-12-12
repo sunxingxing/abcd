@@ -29,22 +29,22 @@ CellVisibility JoinCellVisibility(CellVisibility a,CellVisibility b) {
   }
   throw TreeStructureError::kOwnership;
 }
-std::span<const CellCapture> SourceCells::Captured(ExprId creation,TreeCheckBudget& budget) const {
+std::span<const CellCapture> SourceCells::Captured(ExprId creation) const {
   const auto first=std::lower_bound(captures.begin(),captures.end(),creation,
-      [&](const auto& at,ExprId key){budget.Step();return at.creation<key;});
+      [&](const auto& at,ExprId key){return at.creation<key;});
   const auto last=std::upper_bound(first,captures.end(),creation,
-      [&](ExprId key,const auto& at){budget.Step();return key<at.creation;});
+      [&](ExprId key,const auto& at){return key<at.creation;});
   return std::span<const CellCapture>(captures).subspan(first-captures.begin(),last-first);
 }
-SourceCells AnalyzeSourceCells(const FunctionTree& tree,TreeCheckBudget& budget) {
-  if (tree.class_inner) VerifyClassInnerScope(tree, budget);
+SourceCells AnalyzeSourceCells(const FunctionTree& tree) {
+  if (tree.class_inner) VerifyClassInnerScope(tree);
   SourceCells result;result.owner=&tree;bool complete=tree.recovery_issues.empty();
   bool simple=true;
-  for(const auto& parameter:tree.parameters){budget.Step();simple&=!parameter.initializer&&!parameter.rest;}
+  for(const auto& parameter:tree.parameters){simple&=!parameter.initializer&&!parameter.rest;}
   result.mapped_arguments=tree.strictness==Strictness::kSloppy&&!IsArrowCallable(tree.callable)&&simple;
-  budget.Array(result.access,tree.symbols.size());
+  result.access.resize(tree.symbols.size());
   for(std::size_t i=0;i<tree.symbols.size();++i){
-    budget.Step();const auto& symbol=tree.symbols[i];
+    const auto& symbol=tree.symbols[i];
     RequireTree(symbol.scope.value<tree.scopes.size(),TreeStructureError::kScope);
     switch(symbol.kind){
       case BindingKind::kClassInner:
@@ -64,10 +64,10 @@ SourceCells AnalyzeSourceCells(const FunctionTree& tree,TreeCheckBudget& budget)
     RequireTree(symbol.value<result.access.size(),TreeStructureError::kBinding);
     result.access[symbol.value]=CellVisibility::kExternal;
   };
-  for(const auto symbol:tree.closure_captures){budget.Step();exposed(symbol);}
-  if(!tree.modules.empty())budget.Array(result.module_units,tree.symbols.size());
+  for(const auto symbol:tree.closure_captures){exposed(symbol);}
+  if(!tree.modules.empty())result.module_units.resize(tree.symbols.size());
   for(const auto& alias:tree.modules){
-    budget.Step();exposed(alias.symbol);
+    exposed(alias.symbol);
     auto& unit=result.module_units[alias.symbol.value];
     RequireTree(!unit||*unit==alias.target,TreeStructureError::kBinding);unit=alias.target;
   }
@@ -76,13 +76,12 @@ SourceCells AnalyzeSourceCells(const FunctionTree& tree,TreeCheckBudget& budget)
   const auto visit=[&](const auto& capture){
     const auto family=[&](const std::optional<PreparedFamily>& prepared,ExprId creation,
                           const ClassTree& definition){
-      budget.Step();if(!prepared)return;
+      if(!prepared)return;
       const auto& members=prepared->Family();
       RequireTree(members.root.value<members.members.size(),TreeStructureError::kOwnership);
       const auto& child=members.members[members.root.value].tree;
       complete&=child.recovery_issues.empty();
       for(const auto& alias:child.captures){
-        budget.Step();
         RequireTree(alias.symbol.value < child.symbols.size(),TreeStructureError::kBinding);
         if(child.symbols[alias.symbol.value].kind==BindingKind::kClassInner) {
           RequireTree(child.class_scope && alias.target.owner == tree.owner &&
@@ -98,13 +97,13 @@ SourceCells AnalyzeSourceCells(const FunctionTree& tree,TreeCheckBudget& budget)
       }
     };
     for(std::size_t i=0;i<tree.expressions.size();++i){
-      budget.Step();const ExprId id{static_cast<std::uint32_t>(i)};
+      const ExprId id{static_cast<std::uint32_t>(i)};
       const auto& node=tree.expressions[i].expression;
       if(const auto* created=std::get_if<FunctionExpr>(&node)){
         RequireTree(created->captures.first<=tree.closure_captures.size()&&
             created->captures.count<=tree.closure_captures.size()-created->captures.first,TreeStructureError::kOwnership);
         for(const auto symbol:std::span<const SymbolId>(tree.closure_captures).subspan(created->captures.first,created->captures.count)){
-          budget.Step();capture(id,symbol);}
+          capture(id,symbol);}
       }
       if(const auto* created=std::get_if<ClassExpr>(&node)){
         RequireTree(bool(created->definition),TreeStructureError::kOwnership);
@@ -114,13 +113,12 @@ SourceCells AnalyzeSourceCells(const FunctionTree& tree,TreeCheckBudget& budget)
         for(const auto& site:definition.definitions)for(const auto& body:site.bodies)family(body,id,definition);
         if(definition.initializer){
           complete&=definition.initializer->Tree().recovery_issues.empty();
-          for(const auto& alias:definition.initializer->Tree().captures){budget.Step();if(alias.target.owner==tree.owner)capture(id,alias.target.symbol);}
+          for(const auto& alias:definition.initializer->Tree().captures){if(alias.target.owner==tree.owner)capture(id,alias.target.symbol);}
         }
         if (definition.instance_fields) {
           const auto& fields = definition.instance_fields->Tree();
           complete &= fields.recovery_issues.empty();
           for (const auto& alias : fields.captures) {
-            budget.Step();
             if (alias.target.owner == tree.owner) capture(id, alias.target.symbol);
           }
         }
@@ -130,12 +128,11 @@ SourceCells AnalyzeSourceCells(const FunctionTree& tree,TreeCheckBudget& budget)
   RequireTree(tree.expressions.size()<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
   std::size_t count=0;
   visit([&](ExprId,SymbolId){RequireTree(count<std::numeric_limits<std::size_t>::max(),TreeStructureError::kResourceLimit);++count;});
-  budget.Array(result.captures,count);std::size_t next=0;
+  result.captures.resize(count);std::size_t next=0;
   visit([&](ExprId site,SymbolId symbol){exposed(symbol);result.captures[next++]={site,symbol};});
   std::sort(result.captures.begin(),result.captures.end(),
-      [&](const auto& a,const auto& b){budget.Step();return a.creation<b.creation;});
+      [&](const auto& a,const auto& b){return a.creation<b.creation;});
   if (!complete) for (std::size_t i = 0; i < result.access.size(); ++i) {
-    budget.Step();
     // VerifyCaptureTree binds descendants to original lexical cells. An
     // unprepared body cannot acquire a generated temporary; explicit exposure
     // and the canonical storage merge still take precedence.

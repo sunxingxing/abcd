@@ -13,16 +13,11 @@ int Hex(char16_t c) {
 }
 bool Digit(char16_t c) { return c >= u'0' && c <= u'9'; }
 }  // namespace
-std::optional<std::u16string> CookTemplateRaw(std::u16string_view raw,
-                                              TreeCheckBudget& b) {
-  b.Admit(raw.size() + 1, sizeof(char16_t));
+std::optional<std::u16string> CookTemplateRaw(std::u16string_view raw) {
   std::u16string cooked;
   cooked.reserve(raw.size());
-  b.Admit(cooked.capacity() > raw.size() ? cooked.capacity() - raw.size() : 0,
-          sizeof(char16_t));
   bool valid = true;
   for (std::size_t i = 0; i < raw.size(); ++i) {
-    b.Step();
     const auto c = raw[i];
     RequireTree(c != u'`' && c != u'\r' &&
                     !(c == u'$' && i + 1 < raw.size() && raw[i + 1] == u'{'),
@@ -43,7 +38,6 @@ std::optional<std::u16string> CookTemplateRaw(std::u16string_view raw,
       continue;
     }
     RequireTree(++i < raw.size(), kSyntax);
-    b.Step();
     const auto e = raw[i];
     switch (e) {
       case u'\n':
@@ -89,7 +83,6 @@ std::optional<std::u16string> CookTemplateRaw(std::u16string_view raw,
         unsigned n = 0;
         while (i + 1 < raw.size() &&
                (braces ? raw[i + 1] != u'}' : n < count)) {
-          b.Step();
           const auto h = Hex(raw[i + 1]);
           if (h < 0) {
             good = false;
@@ -136,18 +129,16 @@ std::optional<std::u16string> CookTemplateRaw(std::u16string_view raw,
 }
 void VerifyTemplateLiteral(const TemplateObjectExpr& node,
                            std::span<const std::u16string> texts,
-                           SourceContract contract, TreeCheckBudget& b) {
+                           SourceContract contract) {
   RequireTree(TaggedTemplates(contract) && node.quasis && !node.quasis->empty(),
               kSyntax);
   for (const auto& q : *node.quasis) {
-    b.Step();
     RequireTree(q.raw.value < texts.size() &&
                     (!q.cooked || q.cooked->value < texts.size()),
                 kSyntax);
-    const auto actual = CookTemplateRaw(texts[q.raw.value], b);
+    const auto actual = CookTemplateRaw(texts[q.raw.value]);
     RequireTree(actual.has_value() == q.cooked.has_value(), kSyntax);
     if (actual) {
-      b.Step(actual->size());
       RequireTree(*actual == texts[q.cooked->value], kSyntax);
     }
   }

@@ -45,7 +45,7 @@ ValueProgram Make(unsigned n, bool split) {
 void Proof(unsigned n,bool split) {
   const auto g=Make(n,split);
   ArraySourceInput input;input.contract=SourceContract::kLanguageSourceV10;
-  const auto build=[&](SemanticBudget b={}){return BuildEvaluationPlan(g,b,IncomingCells::kReject,{},{},{},{},ClosureWrites::kUnknown,{},{},{},nullptr,{},input);};
+  const auto build=[&](){return BuildEvaluationPlan(g,IncomingCells::kReject,{},{},{},{},ClosureWrites::kUnknown,{},{},{},nullptr,{},input);};
   const auto evaluated=build();Check(std::holds_alternative<EvaluationPlan>(evaluated));
   const auto& e=std::get<EvaluationPlan>(evaluated);
   Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(g,e)));
@@ -65,14 +65,6 @@ void Proof(unsigned n,bool split) {
   Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(g,std::get<ControlPlan>(c),e,wrong,constants)));
   wrong=tree;wrong.expressions[at].expression=TreeLiteral{UndefinedLiteral{}};
   Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(g,std::get<ControlPlan>(c),e,wrong,constants)));
-  for(bool work:{false,true}){
-    std::size_t lo=0,hi=1U<<26;const auto run=[&](std::size_t x){SemanticBudget b;if(work)b.work=x;else b.bytes=x;return build(b);};
-    while(lo<hi){const auto mid=lo+(hi-lo)/2;if(std::holds_alternative<EvaluationPlan>(run(mid)))hi=mid;else lo=mid+1;}
-    Check(lo && std::holds_alternative<EvaluationPlan>(run(lo)));
-    const auto failure=run(lo-1);Check(std::holds_alternative<EvaluationFailure>(failure));
-    Check(std::get<EvaluationFailure>(failure).kind==(work?EvaluationError::kWorkLimit:EvaluationError::kResourceLimit));
-    if(n==800)std::cout<<"dynamic 800 split="<<split<<' '<<(work?"work":"bytes")<<'='<<lo<<'\n';
-  }
 }
 }
 int main(){

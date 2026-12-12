@@ -22,7 +22,7 @@ namespace abcd::source {
 class PhaseSnapshotReads {
  public:
   PhaseSnapshotReads(const analysis::ValueProgram&, const EvaluationPlan&,
-      analysis::WorkBlockId entry, TreeCheckBudget&);
+      analysis::WorkBlockId entry);
   [[nodiscard]] bool Matches(const analysis::ValueProgram& graph, const EvaluationPlan& plan) const {
     return &graph == &graph_ && &plan == &plan_;
   }

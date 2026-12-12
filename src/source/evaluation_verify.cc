@@ -80,23 +80,19 @@ ScopedPhasedEvaluationCheck* ScopedPhasedEvaluationCheck::Find(
 }
 
 std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
-    const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-    analysis::SemanticBudget budget, EvaluationFlow flow, const ForOfEvaluationInput* for_of,
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan, EvaluationFlow flow, const ForOfEvaluationInput* for_of,
     const analysis::ExceptionRegions* exception_regions, ExceptionCopyEmission* pending_emission) {
   if (flow == EvaluationFlow::kNormal && !exception_regions && !for_of &&
       ScopedNormalPlans::Matches(graph, plan)) {
-    if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
   }
   if (flow == EvaluationFlow::kPhased && !exception_regions && !pending_emission &&
       for_of && for_of->MatchesTreeEvaluation(graph, plan)) {
-    if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
   }
   auto* shared_check = flow == EvaluationFlow::kPhased && !exception_regions && !pending_emission
       ? ScopedPhasedEvaluationCheck::Find(graph, plan, for_of) : nullptr;
   if (shared_check && shared_check->Verified()) {
-    if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
   }
   const ScopedExceptionLayout catch_layout(graph,
@@ -129,54 +125,34 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     Require(plan.normal_expressions.empty() || (flow == EvaluationFlow::kNormal &&
         plan.normal_expressions.size() == graph.ops.size()), Error::kOwnership);
     if (graph.environment_renewal) {
-      TreeCheckBudget checked(budget);
-      VerifyRenewalTopologyInput(graph, checked);
-      Require(checked.Work() <= budget.work, Error::kWorkLimit);
-      budget.work -= checked.Work();
+      VerifyRenewalTopologyInput(graph);
     }
-    auto work = budget.work;
-    constexpr unsigned kPollVisits = 32;
-    unsigned visits_until_poll = 1;
-    const auto step = [&](std::size_t count = 1) {
-      if (!--visits_until_poll) {
-        visits_until_poll = kPollVisits;
-        MethodTiming::Poll<kPollVisits>();
-      }
-      Require(count <= work, Error::kWorkLimit); work -= count;
-    };
-    auto bytes = budget.bytes;
     Require(!graph.guarded_catches || graph.guarded_catches->HasOwnedInputs(), Error::kOwnership);
-    const auto admit = [&](std::size_t count, std::size_t width) {
-      Require(count <= bytes / width, Error::kResourceLimit); bytes -= count * width;
-    };
-    const auto protocol = VerifyForInEvaluation(graph, plan, {bytes, work});
+    const auto protocol = VerifyForInEvaluation(graph, plan);
     if (const auto* error = std::get_if<EvaluationFailure>(&protocol)) return *error;
-    step(std::get<std::uint64_t>(protocol));
-    const auto of=VerifyForOfEvaluation(graph,for_of,plan,{bytes,work});
+    const auto of=VerifyForOfEvaluation(graph,for_of,plan);
     if(const auto* error=std::get_if<EvaluationFailure>(&of))return *error;
-    step(std::get<std::uint64_t>(of));
     bool has_template = false, has_notification = false, has_holes = false;
     for (const auto& op : graph.ops) {
-      step();
       has_template |= IsTemplateObject(op);
       has_notification |= std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation);
       has_holes |= std::holds_alternative<analysis::ValueHole>(op.operation);
     }
     Require(has_notification==plan.concurrent.has_value(),Error::kOwnership);
     if(plan.concurrent) {
-      auto checked=VerifyConcurrentCompletion(graph,*plan.concurrent,{bytes,work});
+      auto checked=VerifyConcurrentCompletion(graph,*plan.concurrent);
       if(const auto* failure=std::get_if<ConcurrentFailure>(&checked)) {
         EvaluationFailure e{failure->kind==ConcurrentError::kResourceLimit?Error::kResourceLimit:
             failure->kind==ConcurrentError::kWorkLimit?Error::kWorkLimit:Error::kOwnership};
         e.evaluation.concurrent=*failure;if(failure->operation)e.evaluation.location=OperationLocation(graph,*failure->operation);return e;
-      }step(std::get<std::uint64_t>(checked));
+      }
     }
     std::optional<analysis::GuardedReads> replayed_guards;
     const auto* guarded_evidence = analysis::PhasedAvailabilityScope::GuardedEvidence(graph);
     if (!plan.guarded_reads.empty() || plan.guarded_member_operands) {
       Require(flow == EvaluationFlow::kPhased, Error::kOwnership);
       if (!guarded_evidence) {
-        auto proof = analysis::ProveGuardedReads(graph, {bytes, work});
+        auto proof = analysis::ProveGuardedReads(graph);
         if (const auto* error = std::get_if<analysis::GuardedReadError>(&proof)) {
           if (*error == analysis::GuardedReadError::kResourceLimit) return Error::kResourceLimit;
           if (*error == analysis::GuardedReadError::kWorkLimit) return Error::kWorkLimit;
@@ -185,15 +161,13 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         }
         replayed_guards.emplace(std::get<analysis::GuardedReads>(std::move(proof)));
         guarded_evidence = &*replayed_guards;
-        step(guarded_evidence->work);
-        admit(guarded_evidence->RetainedBytes(), 1);
       }
       const auto& evidence = *guarded_evidence;
       std::size_t found = 0, peers = 0;
       for (std::size_t i = 0; i < plan.guarded_reads.size(); ++i) {
-        step(); const auto& pair = plan.guarded_reads[i];
+        const auto& pair = plan.guarded_reads[i];
         Require(i == 0 || plan.guarded_reads[i - 1].read < pair.read, Error::kOwnership);
-        while (found < evidence.reads.size() && evidence.reads[found].read < pair.read) { step(); ++found; }
+        while (found < evidence.reads.size() && evidence.reads[found].read < pair.read) { ++found; }
         Require(found < evidence.reads.size() && evidence.reads[found] == pair &&
             GuardedPeer(plan, pair.read) == pair.guard && GuardedPeer(plan, pair.guard) == pair.read &&
             GuardedInput(plan, pair.read) && plan.guarded_peers[pair.guard.value]->role == GuardedReadRole::kGuard &&
@@ -210,10 +184,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         Require(CheckedReadPlacement(plan, pair.read).has_value() &&
             guard.kind == EvaluationKind::kGuardedCellRead && !guard.consumer && !guard.temporary, Error::kOwnership);
       }
-      for (const auto& peer : plan.guarded_peers) { step(); peers += peer.has_value(); }
+      for (const auto& peer : plan.guarded_peers) { peers += peer.has_value(); }
       Require(peers == 2 * plan.guarded_reads.size(), Error::kOwnership);
       if (replayed_guards && !plan.guarded_member_operands) {
-        bytes += replayed_guards->RetainedBytes();
         replayed_guards.reset();
         guarded_evidence = nullptr;
       }
@@ -223,14 +196,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         !plan.retained_literal_definitions.empty() || (plan.phis && (plan.phis->has_phi_binding_roots ||
         (plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
          plan.phase_selection_placement != PhaseSelectionPlacement::kStatements)));
-    const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, needs_order ? &dominators : nullptr);
+    const auto availability = CheckEvaluationFlow(graph, flow, needs_order ? &dominators : nullptr);
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
-    step(std::get<std::uint64_t>(availability));
-    admit(dominators.Bytes(), 1);
     Require(plan.holes.has_value() == has_holes, Error::kOwnership);
     if (plan.holes) {
       EvaluationInputSite failure;
-      const auto analyzed = AnalyzeHoleProtocol(graph, {bytes, work}, &failure, plan.for_of ? &*plan.for_of : nullptr);
+      const auto analyzed = AnalyzeHoleProtocol(graph, &failure, plan.for_of ? &*plan.for_of : nullptr);
       const auto* protocol = std::get_if<HoleProtocol>(&analyzed);
       if (!protocol) {
         witness.Edit().plan_cause = std::get<HoleProtocolError>(analyzed);
@@ -248,13 +219,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                   protocol->rethrows == plan.holes->rethrows &&
                   protocol->phi_transport == plan.holes->phi_transport,
               Error::kOwnership);
-      admit(protocol->allocated_bytes, 1);
-      step(protocol->work);
     }
     if (plan.phis) Require(plan.phis->domain == (has_holes && flow == EvaluationFlow::kPhased
         ? PhiDomain::kHoleTransport : PhiDomain::kLanguage), Error::kOwnership);
     for (std::size_t i = 0; i < plan.receiver_guards.size(); ++i) {
-      step(); const auto id = plan.receiver_guards[i];
+      const auto id = plan.receiver_guards[i];
       Require((i == 0 || plan.receiver_guards[i - 1] < id) && id.value < graph.ops.size(), Error::kOwnership);
       const auto& op = graph.ops[id.value];
       Require(op.life == analysis::ValueLife::kLive && !op.result && op.use_count == 1 &&
@@ -266,34 +235,27 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           Error::kOwnership);
     }
     if (plan.derived_protocol)
-      Require(CheckDerivedNativeProtocol(graph, *plan.derived_protocol,
-                                         [&] { step(); }),
+      Require(CheckDerivedNativeProtocol(graph, *plan.derived_protocol),
               Error::kOwnership);
-    auto indexed_modules = IndexModuleEvaluations(graph, plan.modules, {bytes, work});
+    auto indexed_modules = IndexModuleEvaluations(graph, plan.modules);
     if (const auto* error = std::get_if<EvaluationFailure>(&indexed_modules)) return *error;
     auto module_index = std::get<ModuleEvaluationIndex>(std::move(indexed_modules));
-    admit(module_index.allocated_bytes, 1); step(module_index.work);
-    admit(graph.ops.size(), sizeof(std::uint8_t)); step(graph.ops.size());
+
+
     std::vector<std::uint8_t> pinned(graph.ops.size());
-    admit(pinned.capacity() - graph.ops.size(), sizeof(std::uint8_t));
-    admit(graph.ops.size(), sizeof(std::uint8_t));
-    step(graph.ops.size()); step(graph.ops.size());
+
     std::vector<std::uint8_t> literal_allocations(graph.ops.size());
     std::vector<EvaluationUses> visible;
-    admit(literal_allocations.capacity() - graph.ops.size(), sizeof(std::uint8_t));
-    admit(graph.ops.size(), sizeof(std::size_t));
     std::vector<std::size_t> environment_epochs(graph.ops.size());
-    admit(environment_epochs.capacity() - graph.ops.size(), sizeof(std::size_t));
     std::size_t environment_epoch = 0;
     if (plan.sendable_environments) {
       Require(flow == EvaluationFlow::kPhased && !plan.class_projection.sendable_stores.empty(), Error::kOwnership);
-      const auto topology = analysis::VerifyPhasedSendableEnvironments(graph, *plan.sendable_environments, {bytes, work});
+      const auto topology = analysis::VerifyPhasedSendableEnvironments(graph, *plan.sendable_environments);
       if (const auto* error = std::get_if<analysis::ValueEnvironmentError>(&topology))
         return *error == analysis::ValueEnvironmentError::kResourceLimit ? Error::kResourceLimit :
             *error == analysis::ValueEnvironmentError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
-      step(std::get<std::uint64_t>(topology));
     }
-    auto projected = ProjectClassMembers(graph, plan.class_initializers, {bytes, work}, plan.class_definitions,
+    auto projected = ProjectClassMembers(graph, plan.class_initializers, plan.class_definitions,
         plan.self_order ? &*plan.self_order : nullptr, plan.class_prototype_reads, plan.sendable_environments.get(),
         plan.class_projection.sendable_allocation ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit,
         nullptr, PrivateInstallations(plan));
@@ -304,27 +266,23 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     if (plan.sendable_function_storage)
       Require(flow == EvaluationFlow::kPhased && plan.sendable_function_storage->Matches(graph) &&
           !projection.sendable_allocation, Error::kOwnership);
-    admit(projection.allocated_bytes, 1); step(projection.work);
-    step(projection.key_evaluations.size() + projection.sendable_stores.size());
+
     Require(projection.owners == plan.class_projection.owners && projection.prototypes == plan.class_projection.prototypes &&
             projection.key_evaluations == plan.class_projection.key_evaluations &&
             projection.sendable_stores == plan.class_projection.sendable_stores &&
             projection.sendable_allocation == plan.class_projection.sendable_allocation,
         Error::kOwnership);
-    TreeCheckBudget key_budget({bytes, work});
-    const ClassKeyOperands class_keys(graph, plan, key_budget);
-    admit(key_budget.Bytes(), 1); step(key_budget.Work());
-    auto members = ProjectEvaluationMembers(graph, projection.owners, plan.object_definitions,
-        {bytes, work}, guarded_evidence ? guarded_evidence->reads : plan.guarded_reads);
+    const ClassKeyOperands class_keys(graph, plan);
+
+    auto members = ProjectEvaluationMembers(graph, projection.owners, plan.object_definitions, guarded_evidence ? guarded_evidence->reads : plan.guarded_reads);
     if (replayed_guards) {
-      bytes += replayed_guards->RetainedBytes();
       replayed_guards.reset();
     }
     if (const auto* error = std::get_if<MemberDefinitionError>(&members))
       return *error == MemberDefinitionError::kResourceLimit ? Error::kResourceLimit :
           *error == MemberDefinitionError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
     const auto& merged = std::get<MemberDefinitionProjection>(members);
-    admit(merged.allocated_bytes, 1); step(merged.work);
+
     Require(merged.owners == plan.member_owners &&
         merged.guarded_operands == plan.guarded_member_operands, Error::kOwnership);
     const auto projected_op = [&](std::size_t i) {
@@ -352,7 +310,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           IsProjectedComputedObjectMethod(graph, EvaluationMemberOwners(plan), i);
       if (projected && !computed_method && !class_keys.Definition({static_cast<std::uint32_t>(i)})) if (const auto failure = NameSettingRefusal(graph,
           {static_cast<std::uint32_t>(i)}, true)) return *failure;
-      step(); has_definitions |= (!projected || computed_method) && op.life == analysis::ValueLife::kLive &&
+      has_definitions |= (!projected || computed_method) && op.life == analysis::ValueLife::kLive &&
           IsLiteralDefinition(op.operation);
       has_cells |= op.life == analysis::ValueLife::kLive && NeedsCellEvaluation(op.operation);
       if (op.life == analysis::ValueLife::kLive &&
@@ -364,7 +322,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         // Zero or more object-literal methods, in strictly increasing key order.
         for (std::optional<std::uint32_t> last; next_function < plan.functions.size() &&
              plan.functions[next_function].creation.value == i; ++next_function) {
-          step(); const auto property = plan.functions[next_function].property;
+          const auto property = plan.functions[next_function].property;
           Require(property != analysis::kNoLiteralProperty && (!last || *last < property), Error::kOwnership);
           last = property;
         }
@@ -379,7 +337,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       Require(plan.cells->initialization.closure_writes == (plan.functions.empty()
           ? plan.closure_writes : analysis::ClosureWrites::kLanguage), Error::kOwnership);
       EvaluationInputSite failure;
-      const auto checked = VerifiedCellEvaluation::Check(graph, *plan.cells, {bytes, work}, &failure);
+      const auto checked = VerifiedCellEvaluation::Check(graph, *plan.cells, &failure);
       if (const auto* error = std::get_if<CellEvaluationError>(&checked)) {
         witness.Edit().plan_cause = *error;
         witness.Edit().input_check = failure.check; witness.Use(failure.use); witness.Edit().value = failure.value;
@@ -389,13 +347,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         return EvaluationFailure{Error::kUnsupportedOperation, witness.Get()};
       }
       verified_cells = std::get<VerifiedCellEvaluation>(checked);
-      step(verified_cells->Work());
       if (!plan.cells->deferred.empty()) {
         CellEvaluationError failure;
-        const auto declarations = VerifyDeferredCells(graph, *plan.cells, {bytes, work}, &failure);
+        const auto declarations = VerifyDeferredCells(graph, *plan.cells, &failure);
         if (!declarations) throw failure == CellEvaluationError::kResourceLimit ? Error::kResourceLimit :
             failure == CellEvaluationError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
-        step(*declarations);
       }
     }
     const auto for_of_uses = plan.for_of ? std::span<const ForOfUseDisposition>(plan.for_of->uses) :
@@ -405,89 +361,77 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       Require(plan.phis->catch_bindings == CatchPhiBindings::kPreserve ||
           plan.exception_stage_domain == ExceptionStageDomain::kUniform, Error::kOwnership);
       const auto kind = flow == EvaluationFlow::kNormal ? PhiFlow::kNormal : PhiFlow::kPhased;
-      const auto checked = VerifiedPhiCopies::Check(graph, *plan.phis, kind, {bytes, work}, for_of_uses);
+      const auto checked = VerifiedPhiCopies::Check(graph, *plan.phis, kind, for_of_uses);
       if (const auto* error = std::get_if<PhiCopyError>(&checked)) {
         if (*error == PhiCopyError::kResourceLimit) return Error::kResourceLimit;
         if (*error == PhiCopyError::kWorkLimit) return Error::kWorkLimit;
         return Error::kLivePhi;
       }
       verified_phis = std::get<VerifiedPhiCopies>(checked);
-      step(verified_phis->Work());
     }
     const auto* checked_phis = verified_phis ? &*verified_phis : nullptr;
-    const bool has_phi = EvaluationHasLivePhi(graph, step);
+    const bool has_phi = EvaluationHasLivePhi(graph);
     Require(has_phi == plan.phis.has_value(), Error::kLivePhi);
     Require(plan.exceptions.has_value() == (flow == EvaluationFlow::kPhased && has_phi), Error::kLivePhi);
     if (plan.exceptions) {
       const auto projection = plan.for_of ? ExceptionCopyProjection::kForOfProtocol :
           ExceptionCopyProjection::kOriginal;
-      const auto checked = VerifyExceptionCopies(graph, *plan.phis, *plan.exceptions, {bytes, work},
+      const auto checked = VerifyExceptionCopies(graph, *plan.phis, *plan.exceptions,
           for_of_uses, projection, checked_phis);
       if (const auto* error = std::get_if<ExceptionCopyError>(&checked)) {
         if (*error == ExceptionCopyError::kResourceLimit) return Error::kResourceLimit;
         if (*error == ExceptionCopyError::kWorkLimit) return Error::kWorkLimit;
         return Error::kLivePhi;
       }
-      step(std::get<std::uint64_t>(checked));
     }
     {
       const bool verify_module_copies = plan.exceptions && !plan.modules.empty();
       std::vector<analysis::ValueId> retained_identities;
-      const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work}, dominators.Get(), checked_phis,
+      const auto aliases = VerifyEvaluationAliases(graph, plan, dominators.Get(), checked_phis,
           verified_cells ? &*verified_cells : nullptr,
           verify_module_copies && !verified_cells ? &retained_identities : nullptr);
       if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
-      step(std::get<std::uint64_t>(aliases));
       if (verify_module_copies) {
         const auto identities = verified_cells
             ? std::span(verified_cells->Identities(graph, *plan.cells)->canonical)
             : std::span<const analysis::ValueId>(retained_identities);
-        const auto retained_bytes = retained_identities.capacity() * sizeof(analysis::ValueId);
-        admit(retained_bytes, 1);
-        const auto module_copies = VerifyModuleCatchCopies(graph, plan, identities, {bytes, work});
+        const auto module_copies = VerifyModuleCatchCopies(graph, plan, identities);
         if (const auto* error = std::get_if<EvaluationFailure>(&module_copies)) return *error;
-        step(std::get<std::uint64_t>(module_copies));
-        bytes += retained_bytes;
       }
     }
     const auto release_order = [&] {
-      bytes += dominators.Bytes();
       dominators = {};
     };
     if (plan.retained_literal_definitions.empty()) release_order();
-    const auto normalized = VerifyIntegerNaNs(graph, plan, {bytes, work});
+    const auto normalized = VerifyIntegerNaNs(graph, plan);
     if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
-    step(std::get<std::uint64_t>(normalized));
     if (plan.for_of || (plan.phis && !plan.phis->IdentityRoots().empty()) ||
         (flow == EvaluationFlow::kNormal && ArrayInitializations(plan))) {
-      const auto live = VerifyElidedPureEvaluations(graph, plan, {bytes, work});
+      const auto live = VerifyElidedPureEvaluations(graph, plan);
       if (const auto* error = std::get_if<EvaluationFailure>(&live)) return *error;
-      step(std::get<std::uint64_t>(live));
     }
     for (const auto& function : plan.functions) {
-      step();
       for (const auto cell : function.captures) {
-        step(); Require(plan.cells && cell.value < plan.cells->cells.cells.size(), Error::kOwnership);
+        Require(plan.cells && cell.value < plan.cells->cells.cells.size(), Error::kOwnership);
       }
     }
     Require(!has_spread || ArrayInitializations(plan), Error::kOwnership);
     std::vector<std::optional<analysis::OpId>> literal_projection;
     auto projected_literals = EvaluationMemberOwners(plan);
     Require(has_template==bool(plan.templates),Error::kOwnership);
-    if(plan.templates){TreeCheckBudget tpl_budget({bytes,work});Require(VerifyTemplateConstructions(graph,plan.aliases,plan.call_spread_contract,*plan.templates,tpl_budget),Error::kOwnership);admit(tpl_budget.Bytes(),1);step(tpl_budget.Work());
-      admit(graph.ops.size(),sizeof(std::optional<analysis::OpId>));literal_projection.resize(graph.ops.size());
-      for(std::size_t i=0;i<graph.ops.size();++i){step();literal_projection[i]=plan.templates->owners[i]?plan.templates->owners[i]:(EvaluationMemberOwners(plan).empty()?std::nullopt:EvaluationMemberOwners(plan)[i]);}projected_literals=literal_projection;
+    if(plan.templates){Require(VerifyTemplateConstructions(graph,plan.aliases,plan.call_spread_contract,*plan.templates),Error::kOwnership);
+      literal_projection.resize(graph.ops.size());
+      for(std::size_t i=0;i<graph.ops.size();++i){literal_projection[i]=plan.templates->owners[i]?plan.templates->owners[i]:(EvaluationMemberOwners(plan).empty()?std::nullopt:EvaluationMemberOwners(plan)[i]);}projected_literals=literal_projection;
     }
     if (const auto* arrays = ArrayInitializations(plan)) {
       Require(!arrays->arrays.empty(), Error::kOwnership);
-      const auto proof = VerifyArrayInitializationStructure(graph, *arrays, {bytes, work}, &plan);
+      const auto proof = VerifyArrayInitializationStructure(graph, *arrays, &plan);
       if (const auto* error = std::get_if<ArrayInitializationError>(&proof)) return
           *error == ArrayInitializationError::kResourceLimit ? Error::kResourceLimit :
           *error == ArrayInitializationError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
-      step(std::get<std::uint64_t>(proof));
-      admit(graph.ops.size(), sizeof(std::optional<analysis::OpId>)); literal_projection.resize(graph.ops.size());
+      literal_projection.resize(graph.ops.size());
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        step(); literal_projection[i] = arrays->owners[i] ? arrays->owners[i] :
+        literal_projection[i] = arrays->owners[i] ? arrays->owners[i] :
             (TemplateOwned(plan,{static_cast<std::uint32_t>(i)}) ? plan.templates->owners[i] : (EvaluationMemberOwners(plan).empty() ? std::nullopt : EvaluationMemberOwners(plan)[i]));
       }
       projected_literals = literal_projection;
@@ -495,10 +439,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         // Recompute observations of the same verified construction atom;
         // ordinary ownership/order verification, not a consumer whitelist,
         // proves whether its one native expression can be inline.
-        step(); literal_allocations[array.allocation.value] = 1;
+        literal_allocations[array.allocation.value] = 1;
       }
       for (const auto& item : arrays->steps) if (item.value) {
-        step(); const auto operand = ResolveEvaluationOperand(plan, graph.uses[item.value->value].operand);
+        const auto operand = ResolveEvaluationOperand(plan, graph.uses[item.value->value].operand);
         if (const auto* value = std::get_if<analysis::ValueId>(&operand))
           if (const auto* result = std::get_if<analysis::OpResult>(&graph.values[value->value].origin)) pinned[result->op.value] = 1;
       }
@@ -506,8 +450,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     if (plan.literals) {
       EvaluationInputSite failure;
       const auto checked = flow == EvaluationFlow::kPhased ?
-          VerifyPhasedLiteralPlan(graph, *plan.literals, plan, {bytes, work}, module_index.peers, projected_literals, &failure) :
-          VerifyLiteralPlan(graph, *plan.literals, {bytes, work}, module_index.peers, projected_literals, plan.receiver_guards, plan.cells ? &*plan.cells : nullptr, &failure, plan.call_spread_contract);
+          VerifyPhasedLiteralPlan(graph, *plan.literals, plan, module_index.peers, projected_literals, &failure) :
+          VerifyLiteralPlan(graph, *plan.literals, module_index.peers, projected_literals, plan.receiver_guards, plan.cells ? &*plan.cells : nullptr, &failure, plan.call_spread_contract);
       if (const auto* error = std::get_if<LiteralError>(&checked)) {
         witness.Edit().plan_cause = *error;
         witness.Edit().input_check = failure.check; witness.Use(failure.use); witness.Edit().value = failure.value;
@@ -516,15 +460,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         if (*error == LiteralError::kWorkLimit) return EvaluationFailure{Error::kWorkLimit, witness.Get()};
         return EvaluationFailure{Error::kUnsupportedOperation, witness.Get()};
       }
-      step(std::get<std::uint64_t>(checked));
       for (const auto& object : plan.literals->objects) {
-        step();
         if (object.form == LiteralForm::kStatements) continue;
         if (flow == EvaluationFlow::kNormal) literal_allocations[object.allocation.value] = 1;
         else pinned[object.allocation.value] = 1;
       }
       for (const auto id : plan.literals->definitions) {
-        step();
         if (IsStagedLiteral(&*plan.literals, id)) continue;
         const auto rhs = ResolveEvaluationOperand(plan, graph.uses[graph.ops[id.value].first_use.value + 1].operand);
         if (const auto* value = std::get_if<analysis::ValueId>(&rhs))
@@ -533,11 +474,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       }
     }
     {
-      TreeCheckBudget arm_budget({bytes, work});
-      const auto expected = IndexLiteralArmInputs(graph, plan, arm_budget);
+      const auto expected = IndexLiteralArmInputs(graph, plan);
       Require(expected == plan.literal_arm_inputs, Error::kOwnership);
       for (std::size_t i = 0; i < expected.size(); ++i) {
-        arm_budget.Step();
         if (expected[i]) {
           pinned[i] = 0;
           literal_allocations[i] = 1;
@@ -545,48 +484,37 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       }
       // The independent arm proof needs its full peak. Only writes into
       // the existing pin and allocation columns outlive this replay.
-      step(arm_budget.Work());
     }
     // Recompute actual observations after identity projection, including uses
     // transported through phi/copy aliases. Each original use is visited once.
-    TreeCheckBudget use_budget({bytes,work});
-    VerifyAssignmentValues(graph, plan, module_index.peers, use_budget);
+    VerifyAssignmentValues(graph, plan, module_index.peers);
     Require(bool(plan.object_rest) == has_object_rest, Error::kOwnership);
     if (has_object_rest) {
-      TreeCheckBudget rest_budget({bytes, work});
-      Require(VerifyObjectRests(graph, plan, *plan.object_rest, rest_budget), Error::kOwnership);
-      PinObjectRests(plan, pinned, rest_budget);
-      admit(rest_budget.Bytes(), 1);
-      step(rest_budget.Work());
+      Require(VerifyObjectRests(graph, plan, *plan.object_rest), Error::kOwnership);
+      PinObjectRests(plan, pinned);
     }
     visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,EvaluationMemberOwners(plan),
-        plan.cells ? &*plan.cells : nullptr,plan.receiver_guards,use_budget);
-    admit(use_budget.Bytes(),1); step(use_budget.Work());
+        plan.cells ? &*plan.cells : nullptr,plan.receiver_guards);
+
 
     std::vector<std::optional<analysis::UseId>> phi_inputs;
     if (plan.phis) {
-      TreeCheckBudget phi_budget({bytes, work});
       {
-        const auto literal_ends = plan.literals ? IndexPhiLiteralEnds(graph, *plan.literals, phi_budget) :
+        const auto literal_ends = plan.literals ? IndexPhiLiteralEnds(graph, *plan.literals) :
             std::vector<std::optional<analysis::OpId>>{};
         phi_inputs = IndexPhiExpressionInputs(graph, *plan.phis, module_index.peers, literal_ends,
-            phi_budget, plan.aliases, &plan, exception_regions);
+            plan.aliases, &plan, exception_regions);
       }
-      admit(phi_inputs.capacity(), sizeof(std::optional<analysis::UseId>));
-      step(phi_budget.Work());
     }
-    TreeCheckBudget logical_budget({bytes, work});
-    const auto logical_inputs = FindLogicalLeftInputs(graph, plan, logical_budget);
-    admit(logical_budget.Bytes(), 1); step(logical_budget.Work());
-    TreeCheckBudget fusion_budget({bytes, work});
-    VerifyLogicalValues(graph, plan, fusion_budget, &class_keys, dominators.Get(), visible);
+    const auto logical_inputs = FindLogicalLeftInputs(graph, plan);
+
+    VerifyLogicalValues(graph, plan, &class_keys, dominators.Get(), visible);
     release_order();
     // Indexed and computed definitions and object mutations cannot publish as Set
     // statements. The complete native aggregate projection must own every
     // original property commit, including those after a conditional.
     if (plan.literals)
       for (const auto& object : plan.literals->objects) {
-        fusion_budget.Step();
         if (!object.requires_native) continue;
         if (plan.logical_objects.empty() ||
             !plan.logical_objects[object.allocation.value]) {
@@ -600,7 +528,6 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                     plan.literals->definitions[object.first + object.count - 1],
                 Error::kOwnership);
         for (std::uint32_t i = 0; i < object.count; ++i) {
-          fusion_budget.Step();
           Require(plan.operations[plan.literals->definitions[object.first + i]
                                       .value]
                           .kind == EvaluationKind::kInitializer,
@@ -610,20 +537,16 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
 
     // These independent replays borrow the same allowance. Their scratch
     // storage dies before the next proof; only work is cumulative.
-    step(fusion_budget.Work());
-    { TreeCheckBudget numeric({bytes,work});VerifyNumericUpdates(graph,plan,numeric);step(numeric.Work()); }
-    { TreeCheckBudget members({bytes,work});VerifyMemberUpdates(graph,plan,members);step(members.Work()); }
+    { VerifyNumericUpdates(graph,plan);}
+    { VerifyMemberUpdates(graph,plan);}
     ExceptionCopyEmission rebuilt_emission;
     {
-      TreeCheckBudget stages({bytes, work});
       if (pending_emission) {
         // An unpublished placement changes which expression owns a save.
         // Derive and check the replacement here with the same exception
         // proof used for published plans. It stays live through replay.
-        rebuilt_emission = BuildExceptionCopyEmission(graph, plan, stages);
-        admit(rebuilt_emission.AllocatedBytes(), 1);
-      } else VerifyExceptionCopyEmission(graph, plan, stages);
-      step(stages.Work());
+        rebuilt_emission = BuildExceptionCopyEmission(graph, plan);
+      } else VerifyExceptionCopyEmission(graph, plan);
     }
     // Cross-block events are not erased: the independent corridor certificate
     // proves ordered intervals and final throw owners. The forest below must
@@ -638,8 +561,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       return cross(i) && !(flow == EvaluationFlow::kNormal &&
           MemberUpdateAt(plan, {i}));
     };
-    TreeCheckBudget sequence_budget({bytes, work});
-    const EvaluationSequence sequence(graph, plan, sequence_budget);
+    const EvaluationSequence sequence(graph, plan);
     const auto& argument_prefixes = plan.argument_prefixes;
     if (!argument_prefixes.roots.empty()) {
       Require(plan.receiver_uses == ReceiverUses::kMemberReference &&
@@ -647,7 +569,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           argument_prefixes.owners.size() == graph.ops.size(), Error::kOwnership);
       std::size_t count = 0;
       for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-        sequence_budget.Step(); const auto range = argument_prefixes.operands[i];
+        const auto range = argument_prefixes.operands[i];
         if (!range.count) {
           Require(!range.logical_reference, Error::kOwnership);
           continue;
@@ -665,7 +587,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         Require(before.has_value(), Error::kOwnership);
         const auto prefixes = argument_prefixes.For(argument);
         for (std::size_t position = 0; position < prefixes.size(); ++position) {
-          sequence_budget.Step(); const auto prefix = prefixes[position];
+          const auto prefix = prefixes[position];
           Require(prefix.value < graph.ops.size(), Error::kOwnership);
           const auto& root = graph.ops[prefix.value];
           const auto& placement = plan.operations[prefix.value];
@@ -674,14 +596,14 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               (linear_entry ? LinearArgumentEffect(root, placement) : NormalDiscardedExpression(root, placement)) ||
               (flow == EvaluationFlow::kPhased && DiscardedCheckedRead(plan, prefix));
           const bool saved_prefix = !owned && !range.logical_reference &&
-              ((flow == EvaluationFlow::kNormal && ArgumentLiteralSave(graph, plan, argument, sequence_budget) == prefix) ||
+              ((flow == EvaluationFlow::kNormal && ArgumentLiteralSave(graph, plan, argument) == prefix) ||
                (position + 1 < prefixes.size() &&
                 (ArgumentPrefixSnapshot(graph, plan, prefixes[position + 1],
-                  [&](analysis::OpId save) { return save == prefix; }, sequence_budget) ||
+                  [&](analysis::OpId save) { return save == prefix; }) ||
                  (flow == EvaluationFlow::kPhased && ArgumentAssignmentSave(graph, plan, argument) == prefix)))) &&
-              ArgumentSnapshotReadsFollow(graph, plan, prefix, argument, sequence_budget);
+              ArgumentSnapshotReadsFollow(graph, plan, prefix, argument);
           Require(argument_prefixes.owners[prefix.value] == argument &&
-              (owned || saved_prefix || (!range.logical_reference && ReceiverArgumentPrefix(graph, plan, prefixes, position, argument, sequence_budget))) &&
+              (owned || saved_prefix || (!range.logical_reference && ReceiverArgumentPrefix(graph, plan, prefixes, position, argument))) &&
               !LiteralFieldPrefix(plan, prefix) && (flow == EvaluationFlow::kPhased ||
                   range.logical_reference ||
                   (sequence.Before(*before, prefix) && sequence.Before(prefix, *owner))), Error::kOrder);
@@ -689,29 +611,25 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         }
       }
       std::size_t owned = 0;
-      for (const auto& use : argument_prefixes.owners) { sequence_budget.Step(); owned += use.has_value(); }
+      for (const auto& use : argument_prefixes.owners) { owned += use.has_value(); }
       Require(count == argument_prefixes.roots.size() && count == owned, Error::kOwnership);
     } else Require(argument_prefixes.operands.empty() && argument_prefixes.owners.empty(), Error::kOwnership);
     const auto literal_prefixes = flow == EvaluationFlow::kNormal
-        ? IndexNormalLiteralPrefixes(graph, plan, sequence, sequence_budget)
+        ? IndexNormalLiteralPrefixes(graph, plan, sequence)
         : NormalLiteralReplay{};
-    admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
+
     // VerifyLogicalValues already replayed these exact selection operands and
     // literal field forests. Keep its current language-effect cache entry.
     const auto& checked_emission = pending_emission ? rebuilt_emission : plan.exception_emission;
-    const auto expressions = VerifyPhaseExpressionForest(graph, plan, {bytes, work},
+    const auto expressions = VerifyPhaseExpressionForest(graph, plan,
         CheckedPhaseProjection{checked_emission}, class_keys);
     if (const auto* error = std::get_if<EvaluationFailure>(&expressions)) return *error;
     const auto& phase_cost = std::get<PhaseEvaluationCost>(expressions);
-    step(phase_cost.work);
-    admit(graph.ops.size(), sizeof(EvaluationFrame));
-    admit(graph.ops.size(), sizeof(EvaluationVisit));
-    step(graph.ops.size()); step(graph.ops.size());
+
     std::vector<EvaluationFrame> stack(graph.ops.size());
     std::vector<EvaluationVisit> visits(graph.ops.size());
     Require(stack.capacity() <= graph.ops.size() && visits.capacity() <= graph.ops.size(), Error::kResourceLimit);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step();
       const auto& op = graph.ops[i];
       witness.At(plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kPlan);
       const auto& published = plan.operations[i];
@@ -840,7 +758,6 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         if (op.result && !repeated) {
           for (auto use = graph.values[op.result->value].first_use; use;
                use = graph.uses[use->value].next) {
-            step();
             const auto& occurrence = graph.uses[use->value];
             const auto demand = PhiInputDemand(graph, plan, *use);
             if (!demand || !SameCopyValue(*demand, occurrence.operand)) continue;
@@ -960,7 +877,6 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         }
       }
       for (std::uint32_t ordinal = 0; ordinal < op.use_count; ++ordinal) {
-        step();
         const auto& use = graph.uses[op.first_use.value + ordinal];
         if(TemplateHidden(plan,{op.first_use.value+ordinal}))continue;
         if (const auto error = CheckEvaluationUse(graph, use, *shape, ordinal)) return *error;
@@ -971,13 +887,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     std::optional<analysis::OpId> fused_guard;
     for (std::size_t group = 0; group < sequence.Groups(); ++group) {
       const auto end = sequence.End(group);
-      step();
       auto expected = next_op;
       const auto expected_op = [&] { return sequence.At(expected).value; };
       const auto skip_pure = [&] {
         if (expected < end && fused_guard && fused_guard->value == expected_op()) {
           Require(BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kModuleGuard, Error::kOrder);
-          step(); ++expected; fused_guard.reset();
+          ++expected; fused_guard.reset();
         }
         while (expected < end && (TemplateOwned(plan,{expected_op()}) || graph.ops[expected_op()].life != analysis::ValueLife::kLive ||
                                   BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kArrayCursor ||
@@ -999,10 +914,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                                    (cross(module_index.peers[expected_op()]->value) ||
                                     BeforeLogicalFusion(graph, plan, module_index.peers[expected_op()]->value).kind == EvaluationKind::kNestedLiteral)) ||
                                   skip_order(expected_op()) ||
-                                  MemberUpdateIntrinsic(plan,{expected_op()}) || !sequence.Ordered(graph.ops[expected_op()]))) { step(); ++expected; }
+                                  MemberUpdateIntrinsic(plan,{expected_op()}) || !sequence.Ordered(graph.ops[expected_op()]))) { ++expected; }
       };
       for (auto cursor = next_op; cursor < end; ++cursor) {
-        step(); const auto i = sequence.At(cursor).value;
+        const auto i = sequence.At(cursor).value;
         if ((!literal_prefixes.previous_field.empty() && literal_prefixes.previous_field[i]) ||
             (flow == EvaluationFlow::kNormal && argument_prefixes.Owns({i}) &&
                 !argument_prefixes.InLogicalReference(*argument_prefixes.owners[i]))) continue;
@@ -1016,7 +931,6 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         stack[0] = {{static_cast<std::uint32_t>(i)}, 0};
         visits[i] = EvaluationVisit::kActive;
         while (depth != 0) {
-          step();
           auto& frame = stack[depth - 1];
           const auto& op = graph.ops[frame.op.value];
           const EvaluationOperands operands{op, MemberUpdateAt(plan, frame.op)};
@@ -1119,7 +1033,6 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                   Require(guard && sequence.Position(*guard) >= expected && sequence.Position(*guard) < end &&
                       CopyOnlyModuleGuardInterval(graph, frame.op, *guard) &&
                       BeforeLogicalFusion(graph, plan, guard->value).kind == EvaluationKind::kModuleGuard, Error::kOrder);
-                  step(sequence.Position(*guard) - expected);
                   expected = sequence.Position(*guard) + 1;
                 }
               }
@@ -1143,14 +1056,13 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     witness.Reset();
     Require(next_op == graph.ops.size() && !fused_guard, Error::kInvalidGraph);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step();
       witness.At(plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kLiveCoverage);
       Require(graph.ops[i].life != analysis::ValueLife::kLive || visits[i] == EvaluationVisit::kDone,
               Error::kOwnership);
     }
     if (pending_emission) *pending_emission = std::move(rebuilt_emission);
     if (shared_check) shared_check->Publish();
-    return budget.work - work;
+    return std::uint64_t{};
   } catch (TreeStructureError error) {
     // A failed structural proof is not evidence of exhausted memory.
     switch (error) {
@@ -1177,12 +1089,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
   }
 }
 std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationPlan(
-    const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget) {
-  return VerifyEvaluationForFlow(graph, plan, budget, EvaluationFlow::kNormal);
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan) {
+  return VerifyEvaluationForFlow(graph, plan, EvaluationFlow::kNormal);
 }
 std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
-    const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     const ForOfEvaluationInput* for_of, const analysis::ExceptionRegions* exception_regions) {
-  return VerifyEvaluationForFlow(graph, plan, budget, EvaluationFlow::kPhased, for_of, exception_regions);
+  return VerifyEvaluationForFlow(graph, plan, EvaluationFlow::kPhased, for_of, exception_regions);
 }
 }  // namespace abcd::source

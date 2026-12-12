@@ -89,8 +89,7 @@ void CheckSelectionCloseSaves(const ValueProgram& graph, const EvaluationPlan& p
   {
     auto candidate = view;
     const auto region = selection(reads.first(1));
-    TreeCheckBudget budget({});
-    candidate.BindSelectionGuards(graph, plan, std::span{&region, 1}, budget);
+    candidate.BindSelectionGuards(graph, plan, std::span{&region, 1});
     test::Check(save(candidate, 0) == checked);
     test::Check(save(candidate, 1));
     test::Check(candidate.close_stages == view.close_stages);
@@ -101,8 +100,7 @@ void CheckSelectionCloseSaves(const ValueProgram& graph, const EvaluationPlan& p
     auto candidate = view;
     candidate.close_stages.coverage.push_back({ControlId{1}, ControlId{0}, reads[0].guard});
     const auto region = selection(reads.first(1));
-    TreeCheckBudget budget({});
-    candidate.BindSelectionGuards(graph, plan, std::span{&region, 1}, budget);
+    candidate.BindSelectionGuards(graph, plan, std::span{&region, 1});
     test::Check(save(candidate, 0) && save(candidate, 1));
   }
   {
@@ -112,8 +110,7 @@ void CheckSelectionCloseSaves(const ValueProgram& graph, const EvaluationPlan& p
     setup.setup_assignment = 0;
     candidate.step_stages.slots.push_back(setup);
     const auto region = selection(reads.first(1));
-    TreeCheckBudget budget({});
-    candidate.BindSelectionGuards(graph, plan, std::span{&region, 1}, budget);
+    candidate.BindSelectionGuards(graph, plan, std::span{&region, 1});
     test::Check(save(candidate, 0) && save(candidate, 1));
   }
 }
@@ -121,7 +118,7 @@ auto Run(std::size_t count,bool copies=false,bool split=false,bool checked=false
   const auto body=Body(count,copies,split);
   const auto frame=Take<abc::FrameLayout>(abc::BuildFrameLayout(2,1,{}));
   const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1301,frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,quota));
+  const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
   const auto environments=Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto captures=Take<ExceptionCaptures>(PlanExceptionCaptures(flow,environments));
   std::vector<EntryValueFact> entries;
@@ -130,14 +127,14 @@ auto Run(std::size_t count,bool copies=false,bool split=false,bool checked=false
     if(std::holds_alternative<MethodEntry>(value.origin)&&reg&&reg->value>=frame.locals)
       entries.push_back({{static_cast<std::uint32_t>(i)},ValueKinds::Language()});
   }
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,value_work,{},PendingExceptionValues::kLanguage,captures.loads,{},CallResultValues::kLanguage));
+
+  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,PendingExceptionValues::kLanguage,captures.loads,{},CallResultValues::kLanguage));
   const auto proof=Take<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,environments,values));
   const PhasedValueInput input{flow,ssa,environments,values,proof,frame};
   const auto graph=Take<ValueProgram>(ImportPhasedValues(input));
   const auto pairs=Take<GuardedReads>(ProveGuardedReads(graph));
   test::Check(pairs.reads.size()==2*count);
-  const auto plan=Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph,{},IncomingCells::kConditional,{}, {},{}, {},ClosureWrites::kLanguage,{},checked?std::span<const GuardedRead>(pairs.reads):std::span<const GuardedRead>{}));
+  const auto plan=Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph,IncomingCells::kConditional,{}, {},{}, {},ClosureWrites::kLanguage,{},checked?std::span<const GuardedRead>(pairs.reads):std::span<const GuardedRead>{}));
   for(const auto& pair:pairs.reads)test::Check(plan.operations[pair.guard.value].kind==(checked?EvaluationKind::kGuardedCellRead:EvaluationKind::kCellGuard));
   if (count == 1) CheckSelectionCloseSaves(graph, plan, pairs.reads, checked);
   const auto regions=Take<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
@@ -153,7 +150,7 @@ auto Run(std::size_t count,bool copies=false,bool split=false,bool checked=false
   for(std::size_t i=0;i<graph.ops.size();++i)
     if(const auto* read=std::get_if<ValueNamedRead>(&graph.ops[i].operation))constants[i]=NameId{read->name.value+2};
   const ExpressionConstants resolved{constants,syntax.names.size()};
-  const auto build=[&](SemanticBudget budget=SemanticBudget{}){return BuildExceptionFunctionDraft(graph,exceptions,plan,syntax,resolved,budget);};
+  const auto build=[&](){return BuildExceptionFunctionDraft(graph,exceptions,plan,syntax,resolved);};
   const auto built=build();
   if(checked){
     // The guarded decision now has a real native read at the guard Commit.
@@ -181,13 +178,7 @@ auto Run(std::size_t count,bool copies=false,bool split=false,bool checked=false
     }
     auto forged=plan;for(const auto& pair:pairs.reads)forged.operations[pair.guard.value].kind=EvaluationKind::kCellGuard;
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,forged)));
-    test::Check(std::holds_alternative<ExceptionFunctionDraft>(build({SemanticBudget{}.bytes,draft.work})));
-    test::Check(std::get<FunctionTreeFailure>(build({SemanticBudget{}.bytes,draft.work-1})) == FunctionTreeError::kWorkLimit);
-    std::size_t low=0, high=SemanticBudget{}.bytes;
-    while(low+1<high){const auto mid=low+(high-low)/2;if(std::holds_alternative<ExceptionFunctionDraft>(build({mid,SemanticBudget{}.work})))high=mid;else low=mid;}
-    test::Check(std::holds_alternative<ExceptionFunctionDraft>(build({high,SemanticBudget{}.work})));
-    test::Check(std::get<FunctionTreeFailure>(build({high-1,SemanticBudget{}.work})) == FunctionTreeError::kResourceLimit);
-    return std::pair{draft.work,high};
+    return std::pair{draft.tree.operations.size(),draft.tree.expressions.size()};
   }
   if(const auto* failure=std::get_if<FunctionTreeFailure>(&built))std::cerr<<"tree "<<unsigned(failure->kind)<<" count "<<count<<'\n';
   test::Check(std::holds_alternative<ExceptionFunctionDraft>(built));
@@ -217,13 +208,7 @@ auto Run(std::size_t count,bool copies=false,bool split=false,bool checked=false
     forged.cells = std::move(changed_cells);
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,forged)));
   }
-  test::Check(std::holds_alternative<ExceptionFunctionDraft>(build({SemanticBudget{}.bytes,draft.work})));
-  test::Check(std::get<FunctionTreeFailure>(build({SemanticBudget{}.bytes,draft.work-1}))==FunctionTreeError::kWorkLimit);
-  std::size_t low=0,high=SemanticBudget{}.bytes;
-  while(low+1<high){const auto mid=low+(high-low)/2;if(std::holds_alternative<ExceptionFunctionDraft>(build({mid,SemanticBudget{}.work})))high=mid;else low=mid;}
-  test::Check(std::holds_alternative<ExceptionFunctionDraft>(build({high,SemanticBudget{}.work})));
-  test::Check(std::get<FunctionTreeFailure>(build({high-1,SemanticBudget{}.work}))==FunctionTreeError::kResourceLimit);
-  return std::pair{draft.work,high};
+  return std::pair{draft.tree.operations.size(),draft.tree.expressions.size()};
 }
 }
 int main(){

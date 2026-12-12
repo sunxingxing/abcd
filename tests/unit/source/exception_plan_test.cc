@@ -145,15 +145,7 @@ void Control(const abc::MethodBody& body, const ValueProgram& graph,
   }
   const auto work = std::get<std::uint64_t>(checked);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionControl(
-      body, graph, input, regions, control, {SemanticBudget{}.bytes, work})));
-  test::Check(std::get<ExceptionControlError>(VerifyExceptionControl(
-      body, graph, input, regions, control, {SemanticBudget{}.bytes, work - 1})) == ExceptionControlError::kWorkLimit);
-  test::Check(std::holds_alternative<ExceptionControl>(BuildExceptionControl(
-      body, graph, input, regions, {SemanticBudget{}.bytes, control.work})));
-  test::Check(std::get<ExceptionControlError>(BuildExceptionControl(
-      body, graph, input, regions, {SemanticBudget{}.bytes, control.work - 1})) == ExceptionControlError::kWorkLimit);
-  test::Check(std::get<ExceptionControlError>(BuildExceptionControl(
-      body, graph, input, regions, {0})) == ExceptionControlError::kResourceLimit);
+      body, graph, input, regions, control)));
 }
 void Nested(abc::ProfileId profile, std::uint32_t prelude, std::uint32_t depth = 2) {
   std::vector<std::uint8_t> bytes(prelude, static_cast<std::uint8_t>(abc::Opcode::kLDUNDEFINED));
@@ -171,11 +163,11 @@ void Nested(abc::ProfileId profile, std::uint32_t prelude, std::uint32_t depth =
     body.handlers.push_back(handler);
   }
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 1, {}));
-  auto built = BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame);
+  auto built = BuildExceptionFlow(body, profile, frame.registers, {}, &frame);
   test::Check(std::holds_alternative<ExceptionFlow>(built));
   const auto& flow = std::get<ExceptionFlow>(built);
-  IdfQuota quota{kDefaultSemanticWork};
-  auto renamed = ExceptionSsa::Build(flow, frame.registers, quota);
+
+  auto renamed = ExceptionSsa::Build(flow, frame.registers);
   const auto& ssa = std::get<ExceptionSsa>(renamed);
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i)
@@ -184,8 +176,8 @@ void Nested(abc::ProfileId profile, std::uint32_t prelude, std::uint32_t depth =
       entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
   auto bound = AnalyzeExceptionEnvironments(flow);
   const auto& environments = std::get<EnvironmentFlow>(bound);
-  IdfQuota value_quota{kDefaultSemanticWork};
-  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries, value_quota);
+
+  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries);
   const auto& values = std::get<ExceptionValueFlow>(propagated);
   auto checked = VerifyExceptionInputs(flow, ssa, environments, values);
   const auto& proof = std::get<ExceptionInputProof>(checked);
@@ -234,15 +226,6 @@ void Nested(abc::ProfileId profile, std::uint32_t prelude, std::uint32_t depth =
   test::Check(raises == depth && catches == depth);
   const auto verified = VerifyExceptionPlan(body, graph, input, plan);
   test::Check(std::holds_alternative<std::uint64_t>(verified));
-  const auto work = std::get<std::uint64_t>(verified);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionPlan(
-      body, graph, input, plan, {SemanticBudget{}.bytes, work})));
-  test::Check(std::holds_alternative<ExceptionPlanError>(VerifyExceptionPlan(
-      body, graph, input, plan, {SemanticBudget{}.bytes, work - 1})));
-  test::Check(std::holds_alternative<ExceptionPlan>(BuildExceptionPlan(
-      body, graph, input, {SemanticBudget{}.bytes, plan.work})));
-  test::Check(std::holds_alternative<ExceptionPlanError>(BuildExceptionPlan(
-      body, graph, input, {SemanticBudget{}.bytes, plan.work - 1})));
   auto changed = plan;
   changed.regions[0].binding = changed.regions[1].binding;
   test::Check(std::get<ExceptionPlanError>(VerifyExceptionPlan(body, graph, input, changed)) ==
@@ -285,10 +268,6 @@ void Nested(abc::ProfileId profile, std::uint32_t prelude, std::uint32_t depth =
   wrong_graph.origins[0].pc.value += 1;
   test::Check(std::get<ExceptionPlanError>(VerifyExceptionPlan(body, wrong_graph, input, plan)) ==
       ExceptionPlanError::kInput);
-  test::Check(std::get<ExceptionPlanError>(BuildExceptionPlan(body, graph, input, {0})) ==
-      ExceptionPlanError::kResourceLimit);
-  test::Check(std::get<ExceptionPlanError>(BuildExceptionPlan(
-      body, graph, input, {SemanticBudget{}.bytes, 0})) == ExceptionPlanError::kWorkLimit);
 }
 void OldLocal(abc::ProfileId profile, bool normal_handler_entry) {
   std::vector<std::uint8_t> bytes = {
@@ -309,10 +288,10 @@ void OldLocal(abc::ProfileId profile, bool normal_handler_entry) {
   handler.offset = {handler_pc}; handler.length = 3;
   body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 1, {}));
-  auto built = BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame);
+  auto built = BuildExceptionFlow(body, profile, frame.registers, {}, &frame);
   const auto& flow = std::get<ExceptionFlow>(built);
-  IdfQuota quota{kDefaultSemanticWork};
-  auto renamed = ExceptionSsa::Build(flow, frame.registers, quota);
+
+  auto renamed = ExceptionSsa::Build(flow, frame.registers);
   const auto& ssa = std::get<ExceptionSsa>(renamed);
   std::vector<EntryValueFact> entries;
   for (std::size_t v = 0; v < ssa.Values().size(); ++v) {
@@ -323,9 +302,8 @@ void OldLocal(abc::ProfileId profile, bool normal_handler_entry) {
   }
   auto bound = AnalyzeExceptionEnvironments(flow);
   const auto& environments = std::get<EnvironmentFlow>(bound);
-  IdfQuota value_quota{kDefaultSemanticWork};
-  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries, value_quota,
-      {}, PendingExceptionValues::kLanguage);
+
+  auto propagated = ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage);
   const auto& values = std::get<ExceptionValueFlow>(propagated);
   auto checked = VerifyExceptionInputs(flow, ssa, environments, values);
   const auto& proof = std::get<ExceptionInputProof>(checked);
@@ -348,7 +326,6 @@ void OldLocal(abc::ProfileId profile, bool normal_handler_entry) {
   const auto loaded = std::get<ValueId>(graph.uses[graph.ops[5].first_use.value].operand);
   test::Check(loaded == graph.ops[1].result && loaded != graph.ops[3].result);
   test::Check(loaded != plan.regions[0].binding->value);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionPlan(body, graph, input, plan)));
 }
 struct PhiTailRead {
   abc::CodeOffset read;
@@ -385,21 +362,20 @@ void ReceiverReturnForwarding() {
     body.handlers.push_back(handler);
     const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 1, {}));
     const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301,
-        frame.registers, {}, {}, &frame));
-    IdfQuota work{kDefaultSemanticWork};
-    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
+        frame.registers, {}, &frame));
+
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
     std::vector<EntryValueFact> entries;
     for (std::uint32_t i = 0; i < ssa.Values().size(); ++i)
       if (std::holds_alternative<MethodEntry>(ssa.Values()[i].origin)) entries.push_back({{i}, ValueKinds::Language()});
     const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
     const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-        flow, ssa, entries, work, {}, PendingExceptionValues::kLanguage));
+        flow, ssa, entries, PendingExceptionValues::kLanguage));
     const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values));
     const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
     const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
     CallerExits exits(graph, ForwardingReturns::kReceiverChecks);
-    SemanticBudget budget;
-    const auto ports = exits.CallerReceiverReturns(budget);
+    const auto ports = exits.CallerReceiverReturns();
     if (shape != Case::kCopies) {
       test::Check(ports.empty());
       continue;
@@ -416,27 +392,27 @@ void DecodedControl(const abc::MethodBody& body, abc::ProfileId profile,
                     std::optional<std::uint32_t> backedge_pc = {}, bool normalized = false,
                     std::optional<PhiTailRead> phi_tail = {}) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 1, {}));
-  auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame));
+  auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, &frame));
   constexpr std::uint32_t kOriginalPcBase = 1000;
   if (normalized) for (auto& instruction : flow.instructions)
     instruction.origin = abc::CodeOffset{kOriginalPcBase + instruction.pc.value};
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t v = 0; v < ssa.Values().size(); ++v)
     if (std::holds_alternative<MethodEntry>(ssa.Values()[v].origin) &&
         std::holds_alternative<abc::RegisterId>(ssa.Values()[v].slot))
       entries.push_back({{static_cast<std::uint32_t>(v)}, ValueKinds::Language()});
   const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_quota{kDefaultSemanticWork};
+
   const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-      flow, ssa, entries, value_quota, {}, PendingExceptionValues::kLanguage));
+      flow, ssa, entries, PendingExceptionValues::kLanguage));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values));
   const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
   const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
   if (expected) {
-    const auto rejected = BuildExceptionControl(body, graph, input, regions, {}, nullptr, {}, {},
+    const auto rejected = BuildExceptionControl(body, graph, input, regions, nullptr, {}, {},
         TryExitMode::kSingleContinuation);
     if (*expected == ExceptionControlError::kMultipleExits) {
       const auto& failure = std::get<ExceptionControlRegionFailure>(rejected);
@@ -454,8 +430,6 @@ void DecodedControl(const abc::MethodBody& body, abc::ProfileId profile,
       const auto delta = normalized ? kOriginalPcBase : 0;
       test::Check(evidence.body_pc == abc::CodeOffset{evidence.working_body_pc.value + delta});
       test::Check(evidence.handler_pc == abc::CodeOffset{evidence.working_handler_pc.value + delta});
-      test::Check(std::get<ExceptionControlError>(BuildExceptionControl(body, graph, input, regions, {0, kDefaultSemanticWork})) == ExceptionControlError::kResourceLimit);
-      test::Check(std::get<ExceptionControlError>(BuildExceptionControl(body, graph, input, regions, {64 * 1024 * 1024, 0})) == ExceptionControlError::kWorkLimit);
       for (const auto& exit : failure.exits) {
         const auto edge = std::get<EdgeId>(exit.source);
         test::Check(edge.value < graph.edges.size());
@@ -464,13 +438,12 @@ void DecodedControl(const abc::MethodBody& body, abc::ProfileId profile,
         test::Check(exit.pc == flow.instructions[site].origin.value_or(flow.instructions[site].pc));
         test::Check(exit.working_pc == flow.instructions[site].pc);
       }
-      test::Check(std::get<ExceptionControlError>(VerifyExceptionControl(body, graph, input, regions, {}, {},
+      test::Check(std::get<ExceptionControlError>(VerifyExceptionControl(body, graph, input, regions, {},
           nullptr, TryExitMode::kSingleContinuation)) == *expected);
       const auto lexical = BuildExceptionControl(body, graph, input, regions);
       test::Check(std::holds_alternative<ExceptionControl>(lexical));
       const auto& control = std::get<ExceptionControl>(lexical);
       test::Check(control.skeleton.forward_regions != nullptr);
-      test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionControl(body, graph, input, regions, control)));
       auto changed = control;
       std::size_t labelled_exits = 0;
       for (auto& node : changed.skeleton.nodes) {
@@ -491,7 +464,7 @@ void DecodedControl(const abc::MethodBody& body, abc::ProfileId profile,
   } else {
     if (!phi_tail) Control(body, graph, input, regions);
     const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
-    const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject,
+    const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, IncomingCells::kReject,
         {}, {}, {}, {}, ClosureWrites::kUnknown, {}, {}, nullptr, nullptr, {}, {}, {}, {},
         PhaseSelectionPlacement::kExpression, EvaluationPlan::CellCoverage::kAccesses,
         ReceiverUses::kMemberReference, &regions.layout));
@@ -508,7 +481,7 @@ void DecodedControl(const abc::MethodBody& body, abc::ProfileId profile,
         test::Check(legacy.operations[id].kind == EvaluationKind::kPhiInput);
         if (phi_tail->placement == EvaluationKind::kRoot) {
           test::Check(std::holds_alternative<EvaluationFailure>(
-              VerifyPhasedEvaluationPlan(graph, legacy, {}, nullptr, &regions.layout)));
+              VerifyPhasedEvaluationPlan(graph, legacy, nullptr, &regions.layout)));
           misplaced = std::move(legacy);
         }
       }

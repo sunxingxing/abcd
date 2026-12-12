@@ -292,7 +292,7 @@ export function replace() {
   assert.deepEqual(proof(compile(unknownEts,'unknown-again')),proof(unknownAbc));
   for(const n of [200,201,400,800]){
     const file=join(dir,'scale'+n+'.ts');writeFileSync(file,`import library from './dependency.mjs';export class Fields {${Array.from({length:n},(_,i)=>`f${i}: library.Lock;`).join('\n')}constructor(){"use sendable";${Array.from({length:n},(_,i)=>`this.f${i}=new library.Lock();`).join('\n')}}}`);
-    const abc=compile(file,'scale'+n);assert.match(run(unit,[abc]),new RegExp('types='+n+' budget='));
+    const abc=compile(file,'scale'+n);assert.match(run(unit,[abc]),new RegExp('types='+n+'\\\\b'));
     const result=exported(abc,'scale-out'+n);const ets=join(dir,'scale-out'+n+'.ets');writeFileSync(ets,result.text);assert.deepEqual(proof(compile(ets,'scale-again'+n)),proof(abc));
   }
   if(target){
@@ -304,5 +304,5 @@ export function replace() {
   }
   console.log(`${await checkedSendableArguments()} guarded Sendable argument comparisons`);
   await checkCompletedClassSlots();
-  console.log('sendable domain/guard, async member captures, GENERIC spelling, shared table and actual round trips; Node ordinary-call differential; 200/201/400/800 budgets and mutations passed');
+  console.log('sendable domain/guard, async member captures, GENERIC spelling, shared table and actual round trips; Node ordinary-call differential; 200/201/400/800 and mutations passed');
 }finally{rmSync(dir,{recursive:true,force:true});}

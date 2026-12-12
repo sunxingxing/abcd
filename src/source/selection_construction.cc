@@ -6,12 +6,11 @@
 #include "tree_checks.h"
 namespace abcd::source {
 void BindConstructionPrefixes(const analysis::ValueProgram& graph, const ControlPlan& control,
-    std::span<SelectionRegion> regions, TreeCheckBudget& budget) {
+    std::span<SelectionRegion> regions) {
   using namespace analysis;
   bool found = false;
-  for (const auto& region : regions) { budget.Step(); found |= !region.constructions.empty(); }
+  for (const auto& region : regions) { found |= !region.constructions.empty(); }
   if (!found) return;
-  const auto retained = budget.ActiveBytes();
   std::size_t scratch = 0;
   {
   enum class Child : std::uint8_t { kNext, kTaken, kFallthrough, kDecision, kDone };
@@ -22,14 +21,13 @@ void BindConstructionPrefixes(const analysis::ValueProgram& graph, const Control
   std::vector<Frame> stack;
   std::vector<std::pair<std::size_t, OpId>> prefixes;
   std::vector<std::size_t> counts, cursors;
-  budget.Array(owners, control.nodes.size()); budget.Array(branches, graph.ops.size());
-  budget.Array(visited, control.nodes.size()); budget.Array(stack, control.nodes.size());
-  budget.Array(prefixes, regions.size()); budget.Array(counts, regions.size()); budget.Array(cursors, regions.size());
-  scratch = budget.ActiveBytes() - retained;
+  owners.resize(control.nodes.size()); branches.resize(graph.ops.size());
+  visited.resize(control.nodes.size()); stack.resize(control.nodes.size());
+  prefixes.resize(regions.size()); counts.resize(regions.size()); cursors.resize(regions.size());
   for (std::size_t i = 0; i < regions.size(); ++i) {
-    budget.Step(); const auto& region = regions[i]; branches[region.branch.value] = i;
+    const auto& region = regions[i]; branches[region.branch.value] = i;
     for (const auto& arm : region.constructions) {
-      budget.Step(); auto& owner = owners[arm.control.value];
+      auto& owner = owners[arm.control.value];
       RequireTree(!owner || owner == region.branch, TreeStructureError::kOwnership); owner = region.branch;
     }
   }
@@ -40,7 +38,7 @@ void BindConstructionPrefixes(const analysis::ValueProgram& graph, const Control
     if (visited[root.value]) return;
     std::size_t depth = 1; stack[0] = {root, {}};
     while (depth) {
-      budget.Step(); auto& frame = stack[depth - 1]; const auto& node = control.nodes[frame.node.value];
+      auto& frame = stack[depth - 1]; const auto& node = control.nodes[frame.node.value];
       if (frame.child == Child::kNext) {
         RequireTree(!visited[frame.node.value], TreeStructureError::kOwnership);
         visited[frame.node.value] = 1;
@@ -71,31 +69,27 @@ void BindConstructionPrefixes(const analysis::ValueProgram& graph, const Control
     }
   };
   visit(control.entry);
-  for (std::size_t i = 0; i < control.nodes.size(); ++i) { budget.Step(); visit(ControlId{static_cast<std::uint32_t>(i)}); }
+  for (std::size_t i = 0; i < control.nodes.size(); ++i) { visit(ControlId{static_cast<std::uint32_t>(i)}); }
   for (std::size_t i = 0; i < regions.size(); ++i) {
-    budget.Step(); if (!counts[i]) continue;
+    if (!counts[i]) continue;
     auto& target = regions[i].arm_prefixes; cursors[i] = target.size();
-    const auto released = target.capacity() * sizeof(OpId);
     {
-      std::vector<OpId> replacement; budget.Array(replacement, target.size() + counts[i]);
-      budget.Step(target.size()); std::copy(target.begin(), target.end(), replacement.begin()); target.swap(replacement);
+      std::vector<OpId> replacement; replacement.resize(target.size() + counts[i]);
+      std::copy(target.begin(), target.end(), replacement.begin()); target.swap(replacement);
     }
-    budget.Release(released);
   }
   for (std::size_t i = 0; i < count; ++i) {
-    budget.Step(); const auto [owner, branch] = prefixes[i]; regions[owner].arm_prefixes[cursors[owner]++] = branch;
+    const auto [owner, branch] = prefixes[i]; regions[owner].arm_prefixes[cursors[owner]++] = branch;
   }
   }
-  budget.Release(scratch);
 }
 std::vector<std::optional<analysis::ValueId>> IndexOwnedSelectionBranches(
-    const EvaluationPlan& plan, std::span<const SelectionRegion> regions, TreeCheckBudget& budget) {
+    const EvaluationPlan& plan, std::span<const SelectionRegion> regions) {
   std::vector<std::optional<analysis::ValueId>> owned;
-  budget.Array(owned, plan.operations.size());
+  owned.resize(plan.operations.size());
   // Discovery stores contained decisions before their owner. A same-phi child
   // has no separate value-map entry, but its parent still executes its arms.
   for (std::size_t i = regions.size(); i-- > 0;) {
-    budget.Step();
     const auto& region = regions[i];
     const bool direct = plan.logical_values[region.merged.value] == region.branch &&
         plan.operations[region.branch.value].kind == EvaluationKind::kLogicalValue;

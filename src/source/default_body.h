@@ -78,16 +78,14 @@ class DefaultBody {
   DefaultBody& operator=(DefaultBody&&) noexcept = default;
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> Build(
       const analysis::ValueProgram& original, const ParameterPlan& parameters,
-      const DefaultCandidates& candidates, std::uint32_t length,
-      analysis::SemanticBudget budget = {});
+      const DefaultCandidates& candidates, std::uint32_t length);
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildCaptured(
       const analysis::ValueProgram&, const analysis::ValueEnvironments&,
       const CellPlan&, const ParameterPlan&, const DefaultCandidates&,
-      std::uint32_t length, analysis::SemanticBudget budget = {});
+      std::uint32_t length);
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError>
   BuildExpressions(const analysis::ValueProgram&, const ParameterPlan&,
                    const DefaultCandidates&, std::uint32_t length,
-                   analysis::SemanticBudget budget = {},
                    ParameterObjectPlacement = ParameterObjectPlacement::kSignature);
   std::shared_ptr<const ParameterExpressionInput> ExpressionInput() const {
     return expression_input_;
@@ -102,23 +100,23 @@ class DefaultBody {
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildCell(
       const analysis::ValueProgram& original, const analysis::ValueEnvironments& environments,
       const CellPlan& cells, const ParameterPlan& parameters, const CellDefaults& candidates,
-      std::uint32_t length, analysis::SemanticBudget budget = {});
+      std::uint32_t length);
   // Keep a live undefined test in the body and retain its signature length.
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildLengthMarker(
-      const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length,
-      analysis::SemanticBudget budget = {}, const RetainedCellParameterDefault* retained = nullptr);
+      const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length, const RetainedCellParameterDefault* retained = nullptr);
+
   // Bind a removed entry comparison to the inert signature default. The
   // optional original cell plan certifies retained argument-snapshot stores.
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildDeadUndefined(
-      const analysis::ValueProgram&, const ParameterPlan&, std::uint32_t length,
-      analysis::SemanticBudget budget = {}, const CellPlan* cells = nullptr);
+      const analysis::ValueProgram&, const ParameterPlan&, std::uint32_t length, const CellPlan* cells = nullptr);
   // The family may supply original creation bindings where body evaluation
   // still runs at invocation. A default closure must keep its actual cells.
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildCellParameter(
       const analysis::ValueProgram&, const analysis::ValueEnvironments&, const CellPlan&,
-      const ParameterPlan&, std::uint32_t length, analysis::SemanticBudget budget = {},
+      const ParameterPlan&, std::uint32_t length,
       const DefaultCaptureBindings* body_bindings = nullptr,
       std::optional<RetainedCellParameterDefault>* retained = nullptr);
+
   std::shared_ptr<const analysis::ValueProgram> CellParameterOriginal() const { return original_; }
   std::uint32_t FormalCount() const { return formal_count_; }
   std::uint32_t Length() const { return length_; }
@@ -134,7 +132,7 @@ class DefaultBody {
   const SignatureCreation* CreationAt(analysis::InstructionId) const;
   const SignatureCapture* CaptureAt(analysis::InstructionId) const;
   const SignatureCapture* CaptureParameter(std::uint32_t) const;
-  std::variant<CellParameterDefaultCost, CellParameterDefaultFailure> VerifyCellParameterSource(analysis::SemanticBudget) const;
+  std::variant<CellParameterDefaultCost, CellParameterDefaultFailure> VerifyCellParameterSource() const;
   [[nodiscard]] const analysis::ValueProgram& Graph() const { return graph_; }
   // The caller supplies the same original graph used to build this owner.
   // Keep the already admitted input map only for consumers of retained values.
@@ -153,10 +151,9 @@ class DefaultBody {
     return (std::holds_alternative<CellDefaultProof>(proof_) || CellParameters()) ? DefaultStorage::kCell : DefaultStorage::kValue;
   }
   [[nodiscard]] std::size_t AllocatedBytes() const { return allocated_bytes_; }
-  [[nodiscard]] std::uint64_t Work() const { return work_; }
  private:
   static DefaultBody MakeLengthMarker(const analysis::ValueProgram&, std::uint32_t formal_count,
-      std::uint32_t length, analysis::SemanticBudget);
+      std::uint32_t length);
   DefaultBody(analysis::ValueProgram graph,
               std::variant<DefaultValueProof, CellDefaultProof,
                            CellParameterDefaultProof, ParameterExpressionProof, DeadDefaultProof>
@@ -168,8 +165,7 @@ class DefaultBody {
         proof_(std::move(proof)),
         initializers_(std::move(initializers)),
         constant_uses_(std::move(constant_uses)),
-        allocated_bytes_(bytes),
-        work_(work) {}
+        allocated_bytes_(bytes) {}
   analysis::ValueProgram graph_;
   std::variant<DefaultValueProof, CellDefaultProof, CellParameterDefaultProof,
                ParameterExpressionProof, DeadDefaultProof>
@@ -191,7 +187,6 @@ class DefaultBody {
   std::vector<analysis::ValueExceptionalExit> exceptions_;
   std::uint32_t formal_count_ = 0, length_ = 0;
   std::size_t allocated_bytes_;
-  std::uint64_t work_;
 };
 }  // namespace abcd::source
 #endif

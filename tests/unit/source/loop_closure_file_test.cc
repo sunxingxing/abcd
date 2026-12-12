@@ -1404,7 +1404,7 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     auto sites = std::get<analysis::FunctionCreationSites>(analysis::FunctionCreationSites::Build(file, header, index, lookup));
     const FunctionContext owner{std::get<CreationTreeContext>(CreationTreeContext::Resolve(
         file, header, index, lookup, roles, sites, sites.Find({kParent}).first, identity))};
-    auto input = ReadFunctionFamily(file, header, index, lookup, roles, sites, {1}, identity, {}, nullptr, &owner,
+    auto input = ReadFunctionFamily(file, header, index, lookup, roles, sites, {1}, identity, nullptr, &owner,
         {}, FamilyClassMode::kReject, nullptr, {37});
     if (invalid_resumed_state || invalid_throw_copy) {
       const auto* failure = std::get_if<FamilyFileFailure>(&input);
@@ -1447,7 +1447,7 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     }
     test::Check(std::holds_alternative<FileFamily>(input));
     auto built = BuildFileFamilyTrees(file, header, index, std::get<FileFamily>(std::move(input)),
-        owner, {}, nullptr, {}, &lookup);
+        owner, nullptr, {}, &lookup);
     test::Check(std::holds_alternative<ConstructedFamily>(built));
     const auto& family = std::get<ConstructedFamily>(built);
     test::Check(family.members.size() == 3);
@@ -1476,7 +1476,7 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     const HostArgumentSnapshotBinding factory{u"snapshotArguments", ArgumentSnapshotAbi::kV7CurrentSlots};
     GlobalScope globals{}; globals.argument_snapshot_binding = &factory;
     std::ostringstream output;
-    auto printed = PrintFamilyDraft(family, output, {}, {}, &globals);
+    auto printed = PrintFamilyDraft(family, output, &globals);
     test::Check(std::holds_alternative<PrintedFamilyDraft>(printed));
     for (const auto& member : std::get<PrintedFamilyDraft>(printed).members) test::Check(!member.incomplete);
     test::Check(unlink(path) == 0);

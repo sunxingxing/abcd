@@ -76,39 +76,19 @@ struct GroupedArcAdjacency {
   }
 };
 template<class Adjacency>
-DominatorResult BuildPostdominators(Adjacency original, DominatorBudget budget) try {
+DominatorResult BuildPostdominators(Adjacency original) try {
   const auto blocks = original.Size();
   if (blocks >= kAbsent - 1) return DominatorError::kResourceLimit;
-  std::uint64_t work = 0;
-  const auto step = [&](std::size_t amount = 1) {
-    if (budget.work && amount > *budget.work - work) throw DominatorError::kWorkLimit;
-    work += amount;
-  };
-  std::size_t charged = 0, peak = 0;
-  const auto size = [&]<class Item>(std::vector<Item>& data, std::size_t count) {
-    if (count > (budget.bytes - charged) / sizeof(Item)) throw DominatorError::kResourceLimit;
-    step(count);
-    data.resize(count);
-    if (data.capacity() > (budget.bytes - charged) / sizeof(Item)) throw DominatorError::kResourceLimit;
-    charged += data.capacity() * sizeof(Item);
-    peak = std::max(peak, charged);
-  };
+  const auto size = [](auto& data, std::size_t count) { data.resize(count); };
   std::vector<std::uint32_t> offsets;
   std::vector<BlockId> predecessors;
   {
     std::vector<std::uint32_t> cursor;
-    detail::IndexDominatorPredecessors(original, true, size, [&] { step(); },
+    detail::IndexDominatorPredecessors(original, true, size,
                                      offsets, predecessors, cursor);
-    charged -= cursor.capacity() * sizeof(std::uint32_t);
   }
-  DominatorBudget allowance{budget.bytes - charged, budget.work};
-  if (allowance.work) *allowance.work -= work;
   auto result = DominatorBuilder(detail::TransposedDominatorAdjacency<Adjacency>{original, {offsets, predecessors}},
-      {static_cast<std::uint32_t>(blocks)}, allowance).Build();
-  if (auto* tree = std::get_if<DominatorTree>(&result)) {
-    tree->work.steps += work;
-    tree->work.allocated_bytes = std::max(peak, charged + tree->work.allocated_bytes);
-  }
+      {static_cast<std::uint32_t>(blocks)}).Build();
   return result;
 } catch (DominatorError error) { return error; }
   catch (const std::bad_alloc&) { return DominatorError::kResourceLimit; }
@@ -123,39 +103,35 @@ bool DominatorTree::Dominates(BlockId ancestor, BlockId descendant) const {
   return a.begin != 0 && b.begin != 0 && a.begin <= b.begin && b.begin < a.end;
 }
 
-DominatorResult BuildNormalDominators(const NormalFlow& graph, BlockId entry,
-                                      DominatorBudget budget) {
+DominatorResult BuildNormalDominators(const NormalFlow& graph, BlockId entry) {
   try {
-    return DominatorBuilder(NormalAdjacency{graph}, entry, budget).Build();
+    return DominatorBuilder(NormalAdjacency{graph}, entry).Build();
   } catch (DominatorError error) {
     return error;
   } catch (const std::bad_alloc&) {
     return DominatorError::kResourceLimit;
   }
 }
-DominatorResult BuildValueDominators(const ValueProgram& graph, BlockId entry,
-                                     DominatorBudget budget) {
+DominatorResult BuildValueDominators(const ValueProgram& graph, BlockId entry) {
   try {
-    return DominatorBuilder(ValueAdjacency{graph}, entry, budget).Build();
+    return DominatorBuilder(ValueAdjacency{graph}, entry).Build();
   } catch (DominatorError error) {
     return error;
   } catch (const std::bad_alloc&) {
     return DominatorError::kResourceLimit;
   }
 }
-DominatorResult BuildDominators(DominatorAdjacency graph,BlockId entry,DominatorBudget budget) {
-  try {return DominatorBuilder(CompletionAdjacency{graph},entry,budget).Build();}
+DominatorResult BuildDominators(DominatorAdjacency graph,BlockId entry) {
+  try {return DominatorBuilder(CompletionAdjacency{graph},entry).Build();}
   catch(DominatorError error){return error;}
   catch(const std::bad_alloc&){return DominatorError::kResourceLimit;}
 }
-DominatorResult BuildExceptionDominators(const ExceptionFlow& graph, BlockId entry,
-                                         DominatorBudget budget) try {
-  return DominatorBuilder(ExceptionAdjacency{graph}, entry, budget).Build();
+DominatorResult BuildExceptionDominators(const ExceptionFlow& graph, BlockId entry) try {
+  return DominatorBuilder(ExceptionAdjacency{graph}, entry).Build();
 } catch(DominatorError error) { return error; }
   catch(const std::bad_alloc&) { return DominatorError::kResourceLimit; }
 DominatorResult detail::BuildExceptionDominatorsWithIncoming(const ExceptionFlow& graph,
-    std::span<const std::uint32_t> offsets, std::span<const CompletionEdge> edges,
-    DominatorBudget budget) try {
+    std::span<const std::uint32_t> offsets, std::span<const CompletionEdge> edges) try {
   struct IndexedException : ExceptionAdjacency {
     std::span<const std::uint32_t> offsets;
     std::span<const CompletionEdge> edges;
@@ -166,19 +142,19 @@ DominatorResult detail::BuildExceptionDominatorsWithIncoming(const ExceptionFlow
       return edges[offsets[node] + ordinal].source.value;
     }
   };
-  return DominatorBuilder(IndexedException{{graph}, offsets, edges}, {}, budget).Build();
+  return DominatorBuilder(IndexedException{{graph}, offsets, edges}, {}).Build();
 } catch (DominatorError error) { return error; }
   catch (const std::bad_alloc&) { return DominatorError::kResourceLimit; }
 DominatorResult BuildGroupedArcDominators(std::span<const std::uint32_t> offsets,
-    std::span<const std::pair<BlockId, BlockId>> arcs, BlockId entry, DominatorBudget budget) try {
-  return DominatorBuilder(GroupedArcAdjacency{offsets, arcs}, entry, budget).Build();
+    std::span<const std::pair<BlockId, BlockId>> arcs, BlockId entry) try {
+  return DominatorBuilder(GroupedArcAdjacency{offsets, arcs}, entry).Build();
 } catch(DominatorError error) { return error; }
   catch(const std::bad_alloc&) { return DominatorError::kResourceLimit; }
-DominatorResult BuildNormalPostdominators(const NormalFlow& graph, DominatorBudget budget) {
-  return BuildPostdominators(NormalAdjacency{graph}, budget);
+DominatorResult BuildNormalPostdominators(const NormalFlow& graph) {
+  return BuildPostdominators(NormalAdjacency{graph});
 }
-DominatorResult BuildValuePostdominators(const ValueProgram& graph, DominatorBudget budget) {
-  return BuildPostdominators(ValueAdjacency{graph}, budget);
+DominatorResult BuildValuePostdominators(const ValueProgram& graph) {
+  return BuildPostdominators(ValueAdjacency{graph});
 }
 
 bool EdgeDominance::Dominates(const DominatorTree& tree, DominatorEdge edge,
@@ -190,8 +166,7 @@ bool EdgeDominance::Dominates(const DominatorTree& tree, DominatorEdge edge,
 namespace {
 template<class Adjacency>
 std::variant<EdgeDominance, DominatorError> IndexEdgeDominance(
-    Adjacency adjacency, const DominatorTree& tree, BlockId entry,
-    DominatorBudget budget) try {
+    Adjacency adjacency, const DominatorTree& tree, BlockId entry) try {
   const auto count = adjacency.Size();
   if (count == 0) return DominatorError::kEmptyGraph;
   if (count >= kAbsent)
@@ -200,22 +175,11 @@ std::variant<EdgeDominance, DominatorError> IndexEdgeDominance(
       !tree.nodes[entry.value].begin || tree.nodes[entry.value].parent)
     return DominatorError::kInvalidEntry;
   EdgeDominance index;
-  const auto step = [&](std::uint64_t work) {
-    if (budget.work && work > *budget.work - index.work)
-      throw DominatorError::kWorkLimit;
-    index.work += work;
-  };
   std::vector<std::uint8_t> multiple;
   const auto allocate = [&]<class Item>(std::vector<Item>& storage) {
-    if (count > storage.max_size() || count > budget.bytes / sizeof(Item))
+    if (count > storage.max_size())
       throw DominatorError::kResourceLimit;
-    step(count);
     storage.resize(count);
-    if (storage.capacity() > budget.bytes / sizeof(Item))
-      throw DominatorError::kResourceLimit;
-    const auto bytes = storage.capacity() * sizeof(Item);
-    budget.bytes -= bytes;
-    index.allocated_bytes += bytes;
   };
   allocate(index.entry_edges);
   allocate(multiple);
@@ -223,10 +187,8 @@ std::variant<EdgeDominance, DominatorError> IndexEdgeDominance(
   // without the block. Exactly one such edge can dominate the block and its
   // descendants. Other incoming edges only return from inside its subtree.
   for (std::uint32_t from = 0; from < count; ++from) {
-    step(1);
     if (!adjacency.Valid(from)) return DominatorError::kInvalidEdge;
     for (std::uint32_t e = 0; e < adjacency.Count(from); ++e) {
-      step(1);
       if constexpr (requires { adjacency.ValidEdge(from, e); })
         if (!adjacency.ValidEdge(from, e)) return DominatorError::kInvalidEdge;
       const auto target = adjacency.Target(from, e);
@@ -248,17 +210,17 @@ std::variant<EdgeDominance, DominatorError> IndexEdgeDominance(
 catch (const std::bad_alloc&) { return DominatorError::kResourceLimit; }
 }  // namespace
 std::variant<EdgeDominance, DominatorError> BuildEdgeDominance(
-    DominatorAdjacency graph, const DominatorTree& tree, BlockId entry, DominatorBudget budget) {
+    DominatorAdjacency graph, const DominatorTree& tree, BlockId entry) {
   if (graph.successors.size() >= kAbsent) return DominatorError::kResourceLimit;
-  return IndexEdgeDominance(CompletionAdjacency{graph}, tree, entry, budget);
+  return IndexEdgeDominance(CompletionAdjacency{graph}, tree, entry);
 }
 std::variant<EdgeDominance, DominatorError> BuildValueEdgeDominance(
-    const ValueProgram& graph, const DominatorTree& tree, BlockId entry, DominatorBudget budget) {
+    const ValueProgram& graph, const DominatorTree& tree, BlockId entry) {
   if (graph.edges.size() >= kAbsent) return DominatorError::kResourceLimit;
-  return IndexEdgeDominance(ValueAdjacency{graph}, tree, entry, budget);
+  return IndexEdgeDominance(ValueAdjacency{graph}, tree, entry);
 }
 std::variant<EdgeDominance, DominatorError> BuildExceptionEdgeDominance(
-    const ExceptionFlow& graph, const DominatorTree& tree, BlockId entry, DominatorBudget budget) {
-  return IndexEdgeDominance(ExceptionAdjacency{graph}, tree, entry, budget);
+    const ExceptionFlow& graph, const DominatorTree& tree, BlockId entry) {
+  return IndexEdgeDominance(ExceptionAdjacency{graph}, tree, entry);
 }
 }  // namespace abcd::analysis

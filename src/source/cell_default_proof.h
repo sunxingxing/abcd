@@ -22,14 +22,13 @@ class CellDefaultProof {
   [[nodiscard]] static std::variant<CellDefaultProof, CellDefaultProofError> Build(
       const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
       const CellPlan& cells, const ParameterPlan& parameters, const CellDefaults& candidates,
-      std::uint32_t length, analysis::SemanticBudget budget = {});
+      std::uint32_t length);
   std::span<const CellDefault> Defaults() const { return defaults_; }
   std::span<const DefaultOpPlacement> Operations() const { return operations_; }
   analysis::IrRevision Revision() const { return revision_; }
   analysis::CfgRevision ControlRevision() const { return cfg_revision_; }
   analysis::WorkBlockId BodyEntry() const { return body_; }
   std::size_t AllocatedBytes() const { return allocated_bytes_; }
-  std::uint64_t Work() const { return work_; }
  private:
   CellDefaultProof() = default;
   std::vector<CellDefault> defaults_;
@@ -38,7 +37,6 @@ class CellDefaultProof {
   analysis::CfgRevision cfg_revision_;
   analysis::WorkBlockId body_;
   std::size_t allocated_bytes_ = 0;
-  std::uint64_t work_ = 0;
 };
 }  // namespace abcd::source
 #endif

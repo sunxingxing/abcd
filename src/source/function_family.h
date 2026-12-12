@@ -76,7 +76,6 @@ struct CapturedReceiverIdentity {
 // complete child flow. Its body remains incomplete; captured gaps are rejected.
 [[nodiscard]] std::variant<ConstructedFamily, FamilyError> BuildFunctionFamily(
     std::vector<FamilyMember> members, FunctionOwnerId root,
-    analysis::SemanticBudget budget = {},
     std::span<const CapturedReceiverIdentity> receivers = {});
 }  // namespace abcd::source
 #endif

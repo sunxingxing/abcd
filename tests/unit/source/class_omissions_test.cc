@@ -44,6 +44,7 @@ source::MethodTimingSession::Clock::time_point ManualClock(abc::EntityOffset) no
   return manual_now;
 }
 
+#if !defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
 void TimedScopes() {
   using namespace std::chrono_literals;
   const abc::EntityOffset outer{1}, inner{2};
@@ -56,13 +57,11 @@ void TimedScopes() {
     manual_now += 600ms;
     slow_method = inner;
     delay = 2500ms;
-    try {
+    {
       source::MethodTiming child(inner, inner_time);
       manual_now += delay;
       child.Finish();
-      Check(false);
-    } catch (const source::MethodTimeout& failure) {
-      Check(failure.method == inner && failure.elapsed == delay && warnings == 1);
+      Check(inner_time.over_baseline && warnings == 1);
     }
     slow_method = outer;
     delay = 1s;
@@ -71,39 +70,37 @@ void TimedScopes() {
   }
   Check(outer_time.time == 1s && inner_time.time == 2500ms && warnings == 2);
   manual_now += 10s;
-  try {
+  {
     source::MethodTiming retry(outer, outer_time);
     manual_now += 1001ms;
+    delay = 2001ms;
     retry.Finish();
-    Check(false);
-  } catch (const source::MethodTimeout& failure) {
-    Check(failure.method == outer && failure.elapsed == 2001ms && warnings == 2);
+    Check(outer_time.over_baseline && warnings == 3);
   }
 }
 
-void TimedAnalysisPolling() {
+void TimedAnalysisBoundaries(bool finite) {
   using namespace std::chrono_literals;
   constexpr unsigned visits = 256;
   source::MethodElapsed elapsed;
   source::MethodTimingSession session(Warn, ManualClock);
-  source::TreeCheckBudget budget({0, visits * 2});
   slow_method = {1};
   manual_now = {};
   warnings = 0;
   source::MethodTiming timing(slow_method, elapsed);
   delay = 1s;
   manual_now += delay;
-  for (unsigned i = 0; i < visits; ++i) budget.Step();
-  Check(warnings == 1 && budget.Work() == visits);
+  for (unsigned i = 0; i < visits; ++i) {}
+  Check(warnings == 0);
   delay = 2001ms;
   manual_now += 1001ms;
-  try {
-    for (unsigned i = 0; i < visits; ++i) budget.Step();
-    Check(false);
-  } catch (const source::MethodTimeout& failure) {
-    Check(failure.method == slow_method && failure.elapsed == delay && warnings == 1);
-  }
+  for (unsigned visit = 0; visit < visits; ++visit) {}
+  timing.Finish();
+  Check(warnings == 1 && elapsed.over_baseline && elapsed.time == delay);
 }
+
+#endif
+
 
 source::RecordSourceResult Recover(const char* filename, std::string_view delayed_name,
                                   std::chrono::milliseconds elapsed, std::size_t after = 1) {
@@ -155,30 +152,14 @@ void TimedExport(const char* klass, const char* following) {
   Check(!warned.incomplete && warnings == 1 && warned.text.View() == on_time.text.View());
   const auto boundary = Source(Recover(klass, "#ok", 2s));
   Check(!boundary.incomplete && warnings == 1 && boundary.text.View() == on_time.text.View());
-  auto expired = Source(Recover(klass, "#ok", 2001ms));
-  Check(expired.incomplete && warnings == 1 && expired.omitted_members.size() == 1);
-  const auto& gap = expired.omitted_members.front();
-  Check(gap.method == slow_method && gap.elapsed == 2001ms &&
-        std::get<source::MethodLimitError>(gap.cause) == source::MethodLimitError::kTimeout && !gap.pc);
-  Check(expired.text.find("timeout after 2001 ms") != std::string::npos &&
-        expired.text.find("get ok(") == std::string::npos &&
-        expired.text.find("get size(") != std::string::npos &&
-        expired.text.find("get name(") != std::string::npos);
-  nlohmann::json manifest;
-  const source::RecordSourceResult result{std::move(expired)};
-  Check(!tools::RecordFailureIsFatal(result, false));
-  tools::DescribeRecordFailure(result, manifest);
-  const auto& omission = manifest.at("source_omitted_members").at(0);
-  Check(omission.at("class") == "timeout" && omission.at("elapsed_ms") == 2001 &&
-        omission.at("method") == slow_method.value && !omission.contains("pc"));
-  const auto timed_entry = Recover(following, "func_main_0", 2001ms);
-  Check(warnings == 1 && !tools::RecordFailureIsFatal(timed_entry, false));
-  const auto& route = std::get<source::RouteRefusal>(timed_entry).failure;
-  Check(route.failure_class == source::RouteFailureClass::kTimeout &&
-        route.method == slow_method && route.method_timeout &&
-        route.method_timeout->elapsed == 2001ms && !route.pc);
+  const auto slow = Source(Recover(klass, "#ok", 2001ms));
+  Check(!slow.incomplete && warnings == 1 && slow.omitted_members.empty());
+  Check(slow.text.View() == on_time.text.View());
+  const auto timed_entry = Source(Recover(following, "func_main_0", 2001ms));
+  Check(warnings == 1 && !timed_entry.incomplete);
   const auto next = Source(Recover(following, {}, 0ms));
   Check(!next.incomplete && warnings == 0 && !next.text.View().empty());
+  Check(timed_entry.text.View() == next.text.View());
 }
 
 void TimedClosure(const char* fixture) {
@@ -197,40 +178,34 @@ void TimedClosure(const char* fixture) {
     Check(!warned.incomplete && warnings <= 1 && warned.text.View() == included.text.View());
     if (!warnings) continue;
     ++timed_observations;
-    auto result = Recover(fixture, closure, 2001ms, at);
-    Check(!tools::RecordFailureIsFatal(result, false));
-    nlohmann::json manifest;
-    tools::DescribeRecordFailure(result, manifest);
-    const auto recovered = Source(std::move(result));
-    if (!recovered.incomplete || warnings != 1 || recovered.omitted_members.size() != 1)
-      std::cerr << "closure clock observation " << at << '/' << observations << ", warnings " << warnings
-                << ", clock reads " << clock_reads << ", manifest " << manifest.dump() << '\n';
-    Check(recovered.incomplete && warnings == 1 && recovered.omitted_members.size() == 1);
-    const auto& gap = recovered.omitted_members.front();
-    Check(gap.method == slow_method && gap.member != gap.method &&
-          gap.creation_method == gap.member && gap.creation_pc && !gap.pc &&
-          gap.elapsed == 2001ms);
-    const auto& omission = manifest.at("source_omitted_members").at(0);
-    Check(omission.at("class") == "timeout" && omission.at("elapsed_ms") == 2001 &&
-          omission.at("method") == slow_method.value &&
-          omission.at("creation_method") == gap.member.value &&
-          omission.at("creation_pc") == gap.creation_pc->value && !omission.contains("pc"));
-    Check(recovered.text.find("timeout after 2001 ms") != std::string::npos &&
-          recovered.text.find("static forward(") == std::string::npos &&
-          recovered.text.find("static read(") != std::string::npos &&
-          recovered.text.find("as \"probe\"") != std::string::npos);
+    const auto recovered = Source(Recover(fixture, closure, 2001ms, at));
+    Check(!recovered.incomplete && warnings == 1 && recovered.omitted_members.empty());
+    Check(recovered.text.View() == included.text.View());
   }
   Check(timed_observations >= 4);
 }
 }
 int main(int argc, char** argv) {
+
+#if defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
+  if (argc == 4) {
+    for (const auto& [fixture, method] : {
+        std::pair{argv[1], "#ok"}, std::pair{argv[2], "func_main_0"}, std::pair{argv[3], "@1*#"}}) {
+      const auto source = Source(Recover(fixture, method, std::chrono::seconds(3)));
+      Check(!source.incomplete && clock_reads == 0 && warnings == 0);
+    }
+    return 0;
+  }
+#else
+  TimedAnalysisBoundaries(false);
   if (argc == 4) {
     TimedScopes();
-    TimedAnalysisPolling();
+    TimedAnalysisBoundaries(true);
     TimedExport(argv[1], argv[2]);
     TimedClosure(argv[3]);
     return 0;
   }
+#endif
   Check(argc == 1);
   using namespace source;
   PrintedSource source;

@@ -22,7 +22,6 @@ struct ExceptionAdjacency {
 // The producer owns the incoming index for this exact flow. Each physical
 // (source, ordinal) appears once in the row of its target, including Catch.
 DominatorResult BuildExceptionDominatorsWithIncoming(const ExceptionFlow&,
-    std::span<const std::uint32_t> offsets, std::span<const CompletionEdge> edges,
-    DominatorBudget);
+    std::span<const std::uint32_t> offsets, std::span<const CompletionEdge> edges);
 }
 #endif

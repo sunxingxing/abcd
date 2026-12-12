@@ -158,7 +158,7 @@ inline bool HasLateComputedKey(const LiteralPlan* plan, analysis::OpId id) {
 // Direct receiver fields stay ordered statement roots and are excluded from
 // literal ownership. Not AST/publication permission: preserve snapshots and sites.
 [[nodiscard]] std::variant<LiteralPlan, LiteralError> BuildLiteralPlan(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
+    const analysis::ValueProgram& graph,
     std::span<const std::optional<analysis::OpId>> module_guards = {},
     std::span<const std::optional<analysis::OpId>> class_projection = {},
     std::span<const analysis::OpId> receiver_guards = {},
@@ -168,7 +168,6 @@ inline bool HasLateComputedKey(const LiteralPlan* plan, analysis::OpId id) {
 // Checks supplied groups against use chains and fresh flow, without regrouping.
 [[nodiscard]] std::variant<std::uint64_t, LiteralError> VerifyLiteralPlan(
     const analysis::ValueProgram& graph, const LiteralPlan& plan,
-    analysis::SemanticBudget budget = {},
     std::span<const std::optional<analysis::OpId>> module_guards = {},
     std::span<const std::optional<analysis::OpId>> class_projection = {},
     std::span<const analysis::OpId> receiver_guards = {},
@@ -187,13 +186,12 @@ inline bool HasLateComputedKey(const LiteralPlan* plan, analysis::OpId id) {
 // evaluation construction and verification each supply their own fresh index.
 [[nodiscard]] std::variant<LiteralPlan, LiteralError> BuildPhasedLiteralPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    analysis::SemanticBudget budget = {},
     std::span<const std::optional<analysis::OpId>> module_guards = {},
     std::span<const std::optional<analysis::OpId>> projected = {}, EvaluationInputSite* failure = nullptr,
     std::span<const std::optional<std::uint32_t>> buffers = {});
 [[nodiscard]] std::variant<std::uint64_t, LiteralError> VerifyPhasedLiteralPlan(
     const analysis::ValueProgram& graph, const LiteralPlan& plan,
-    const EvaluationPlan& evaluation, analysis::SemanticBudget budget = {},
+    const EvaluationPlan& evaluation,
     std::span<const std::optional<analysis::OpId>> module_guards = {},
     std::span<const std::optional<analysis::OpId>> projected = {}, EvaluationInputSite* failure = nullptr);
 }  // namespace abcd::source

@@ -16,24 +16,6 @@ namespace {
 using Error = FunctionInputError;
 using analysis::ModuleInitializationError;
 using analysis::ModuleInitialization;
-class InputBudget {
- public:
-  explicit InputBudget(analysis::SemanticBudget budget) : remaining_(budget) {}
-  void Admit(std::size_t count, std::size_t width) {
-    if (count > remaining_.bytes / width) throw Error::kResourceLimit;
-    remaining_.bytes -= count * width;
-  }
-  void Step(std::uint64_t count = 1) {
-    if (count > remaining_.work) throw Error::kWorkLimit;
-    remaining_.work -= count;
-  }
-  template <class T> void Reserve(std::vector<T>& items, std::size_t count) {
-    Admit(count, sizeof(T)); items.reserve(count); Admit(items.capacity() - count, sizeof(T));
-  }
-  analysis::SemanticBudget Remaining() const { return remaining_; }
- private:
-  analysis::SemanticBudget remaining_;
-};
 analysis::LocalAccessKind Access(const analysis::SemanticMethod& input, std::uint32_t site) {
   if (site >= input.instructions.size()) throw Error::kCapture;
   const auto& operation = input.instructions[site].operation;
@@ -136,18 +118,18 @@ bool FunctionInput::MatchesOwner(const FunctionContext& owner) const {
 std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
     RouteInputIdentity identity, abc::EntityOffset method, abc::EntityOffset record,
     const abc::MethodBody& body, const abc::FrameLayout& frame,
-    InputCaptureMode mode, analysis::SemanticBudget budget, const FunctionContext* owner,
+    InputCaptureMode mode, const FunctionContext* owner,
     const ParentModuleInput* module_input, analysis::GlobalReadValues globals,
     const InheritedModuleInput* inherited, std::span<const analysis::PrivateFieldSite> private_fields,
     analysis::ModuleReadPolicy module_reads, ModuleStorage module_storage) {
-  return BuildInput(identity, method, record, body, frame, mode, budget, owner, module_input,
+  return BuildInput(identity, method, record, body, frame, mode, owner, module_input,
       globals, inherited, private_fields, {}, module_reads, module_storage);
 }
 
 std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
     RouteInputIdentity identity, abc::EntityOffset method, abc::EntityOffset record,
     const abc::MethodBody& body, const abc::FrameLayout& frame,
-    InputCaptureMode mode, analysis::SemanticBudget budget, const FunctionContext* owner,
+    InputCaptureMode mode, const FunctionContext* owner,
     const ParentModuleInput* module_input, analysis::GlobalReadValues globals,
     const InheritedModuleInput* inherited, std::span<const analysis::PrivateFieldSite> private_fields,
     std::span<const analysis::PrivateInstallationSite> private_installations,
@@ -185,14 +167,12 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
         captures = analysis::CapturedValues::kLanguage; writes = analysis::ClosureWrites::kLanguage; break;
       default: throw Error::kMode;
     }
-    InputBudget quota(budget); quota.Admit(1, sizeof(FunctionInput));
     if (!private_fields.empty()) {
       const auto initializer = owner ? owner->InitializerSite() : std::nullopt;
       const bool private_initializer = initializer && initializer->private_class && owner->CreationSite();
       const auto klass = owner ? owner->PrivateFieldOwner() : std::nullopt;
       if (!klass) throw Error::kOwner;
       for (const auto& access : private_fields) {
-        quota.Step();
         if ((!private_initializer && access.action == analysis::PrivateFieldAction::kDefine) ||
             *klass != std::pair{access.field.creator, access.field.creation})
           throw Error::kOwner;
@@ -204,7 +184,6 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
       // A resolved class-buffer member retains that allocation's wire operands.
       const auto& parent = module_input->parent;
       if (!owner || !parent.IsCreatorOf(*owner, record, module_input->creation)) throw Error::kModuleOwner;
-      quota.Step(parent.ModuleInitializationWork());
       entry_modules = parent.InitializedModulesBefore(module_input->creation);
     }
     if (inherited) {
@@ -212,28 +191,22 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
       entry_modules = inherited->slots;
     }
     auto lifted = analysis::BuildSemanticMethod(body, identity.profile,
-        frame.registers, quota.Remaining(), {}, &frame, private_fields, private_installations);
+        frame.registers, {}, &frame, private_fields, private_installations);
     auto* input = std::get_if<analysis::SemanticMethod>(&lifted);
     if (!input) {
       auto failure = std::get<analysis::SemanticFailure>(lifted);
-      if (failure.kind == analysis::SemanticError::kUnnormalizedGeneratorEntry) {
-        failure.allocated_bytes += budget.bytes - quota.Remaining().bytes;
-        failure.work_units += budget.work - quota.Remaining().work;
-      }
       return FunctionInputFailure{failure, method, failure.pc};
     }
     // Raw lifting preserves the Sendable VM event. Source admission is a
     // separate policy; old contracts keep their original unsupported leaf.
     if (SendableOutput(identity.contract) == SendableOutputPolicy::kNotEnabled)
       for (const auto& instruction : input->instructions) {
-        quota.Step();
         const auto* creation = std::get_if<analysis::ClassCreation>(&instruction.operation);
         if (creation && creation->kind == abc::ClassKind::kSendable)
           return FunctionInputFailure{analysis::SemanticFailure{analysis::SemanticError::kUnsupportedInstruction, instruction.pc}, method, instruction.pc};
       }
     bool module_stores = false;
     for (const auto& instruction : input->instructions) {
-      quota.Step();
       module_stores |= std::holds_alternative<analysis::ModuleStore>(instruction.operation);
       // The module enclosure rechecks the encoded domain and its owner.
       // The local exception depends on the frontend profile or record storage.
@@ -249,50 +222,41 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
     // An initialized entry premise is not a proof across receiver-changing
     // protocols. Super/resume ownership must supply a phase-specific proof.
     for (const auto& instruction : input->instructions) {
-      quota.Step();
       if ((std::holds_alternative<analysis::SuperForward>(instruction.operation) ||
           std::holds_alternative<analysis::SuperRange>(instruction.operation) ||
           std::holds_alternative<analysis::SuperSpread>(instruction.operation)))
         receiver = analysis::FrameReceiver::kUnknown;
     }
-    // The upstream proof budget includes its input method. Do not subtract it
-    // twice; retain that full charge after construction before allocating uses.
-    // Actual count/tail belong to the validated current callable, including
-    // arrows' own VM invocation (not the enclosing source arguments binding).
-    // Legal JS entry values are the existing ABI premise; explicit bytecode
-    // callers must still prove all call operands. Retain owner_ for publication.
+    // Actual count/tail belong to the validated current callable, including arrows' own VM invocation
+    // (not the enclosing source arguments binding). Legal JS entry values are the existing ABI premise;
+    // explicit bytecode callers must still prove all call operands. Retain owner_ for publication.
     const auto arguments = owner && frame.extra_arguments
         ? std::optional{analysis::ArgumentFrameFact{frame}} : std::nullopt;
     std::vector<analysis::LanguageLoadFact> loads;
     std::vector<InputModuleRead> module_reads;
     if (module_input || inherited) {
       const auto guarded = [&](std::size_t i) {
-        quota.Step(std::bit_width(input->flow.blocks.size()) + 1);
         const auto found = std::upper_bound(input->flow.blocks.begin(), input->flow.blocks.end(), i,
             [](auto site, const auto& block) { return site < block.first_instruction; });
         if (found == input->flow.blocks.begin()) return false;
         const auto& block = *std::prev(found);
         const auto& code = input->instructions;
         return analysis::GuardedAfterCopies(i, std::size_t(block.first_instruction) + block.instruction_count,
-            [&](std::size_t k) { quota.Step(); return analysis::AccumulatorCopy(std::get_if<analysis::ScalarAssignment>(&code[k].operation)); },
+            [&](std::size_t k) { return analysis::AccumulatorCopy(std::get_if<analysis::ScalarAssignment>(&code[k].operation)); },
             [&](std::size_t k) { return analysis::AccumulatorGuard(std::get_if<analysis::HoleGuard>(&code[k].operation)); });
       };
       std::size_t count = 0;
       for (std::size_t i = 0; i < input->instructions.size(); ++i) {
-        quota.Step();
         const auto* load = std::get_if<analysis::ModuleLoad>(&input->instructions[i].operation);
         // Preserve the established guarded route where it already applies.
         // Initialization is needed only for a raw read without that pair.
         if (!load || load->space != analysis::ModuleSpace::kLocal || guarded(i)) continue;
-        quota.Step(ModuleSlotSet::kPathWork);
         count += entry_modules.Contains(load->slot);
       }
-      quota.Reserve(loads, count); quota.Reserve(module_reads, count);
+      loads.reserve(count); module_reads.reserve(count);
       for (std::size_t i = 0; i < input->instructions.size(); ++i) {
-        quota.Step();
         const auto* load = std::get_if<analysis::ModuleLoad>(&input->instructions[i].operation);
         if (!load || load->space != analysis::ModuleSpace::kLocal || guarded(i)) continue;
-        quota.Step(ModuleSlotSet::kPathWork + (module_input ? std::bit_width(module_input->parent.module_stores_.size()) : 0) + 1);
         const auto store = module_input ? module_input->parent.ModuleStoreBefore(load->slot, module_input->creation)
                                         : std::optional<analysis::InstructionId>{};
         if (!entry_modules.Contains(load->slot)) continue;
@@ -306,17 +270,13 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
     // This does not initialize the accumulator or any lexical cell.
     const auto frame_locals = abc::HasPinnedRuntimeSemantics(identity.profile)
         ? analysis::FrameLocalInitialization::kUndefined : analysis::FrameLocalInitialization::kUnproved;
-    auto verified = analysis::VerifySemanticSource(body, *input, frame.registers, frame.locals,
-        quota.Remaining(), captures, loads, writes, {}, kSourceCallResults, receiver,
+    auto verified = analysis::VerifySemanticSource(body, *input, frame.registers, frame.locals, captures, loads, writes, {}, kSourceCallResults, receiver,
         arguments ? &*arguments : nullptr, kSourceArithmetic, globals, module_policy, frame_locals);
     auto* proof = std::get_if<analysis::SemanticProof>(&verified);
     if (!proof) {
       auto failure = std::get<analysis::SemanticProofFailure>(verified);
-      failure.allocated_bytes += budget.bytes - quota.Remaining().bytes;
-      failure.work_units += budget.work - quota.Remaining().work;
       return FunctionInputFailure{failure, method, failure.pc};
     }
-    quota.Admit(proof->allocated_bytes, 1);
     // Normal entry dominates all reachable blocks. Its completed Language
     // stores initialize a module slot before later creations; no name/metadata
     // inference, branch-local initialization or per-child parent scan.
@@ -327,26 +287,25 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
         throw Error::kModuleOwner;
       std::size_t store_count = 0;
       for (std::size_t i = 0; i < entry.instruction_count; ++i) {
-        quota.Step(); store_count += std::holds_alternative<analysis::ModuleStore>(input->instructions[i].operation);
+        store_count += std::holds_alternative<analysis::ModuleStore>(input->instructions[i].operation);
       }
-      quota.Reserve(stores, store_count);
+      stores.reserve(store_count);
       for (std::size_t i = 0; i < entry.instruction_count; ++i) {
-        quota.Step();
         if (const auto* store = std::get_if<analysis::ModuleStore>(&input->instructions[i].operation))
           stores.push_back({store->slot, {static_cast<std::uint32_t>(i)}});
       }
       std::sort(stores.begin(), stores.end(), [&](const auto& a, const auto& b) {
-        quota.Step(); return a.slot < b.slot || (a.slot == b.slot && a.instruction < b.instruction);
+        return a.slot < b.slot || (a.slot == b.slot && a.instruction < b.instruction);
       });
       stores.erase(std::unique(stores.begin(), stores.end(), [&](const auto& a, const auto& b) {
-        quota.Step(); return a.slot == b.slot;
+        return a.slot == b.slot;
       }), stores.end());
     }
     ModuleInitialization states;
     // No store can add a slot to an empty incoming set. The owner already
     // checks creation identity and queries an absent snapshot as empty.
     if (module_stores || !entry_modules.Empty()) {
-      auto initialized = analysis::BuildModuleInitialization(*input, entry_modules, quota.Remaining());
+      auto initialized = analysis::BuildModuleInitialization(*input, entry_modules);
       if (const auto* error = std::get_if<ModuleInitializationError>(&initialized)) {
         switch (*error) {
           case ModuleInitializationError::kWorkLimit: throw Error::kWorkLimit;
@@ -355,11 +314,10 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
         }
       }
       states = std::get<ModuleInitialization>(std::move(initialized));
-      quota.Admit(states.allocated_bytes, 1); quota.Step(states.work);
       // The common analysis also answers same-body reads. This owner retains
       // only child-creation snapshots; original read proof lives in SemanticProof.
       std::erase_if(states.states, [&](const auto& state) {
-        quota.Step(); const auto& operation=input->instructions[state.instruction.value].operation;
+        const auto& operation=input->instructions[state.instruction.value].operation;
         return !std::holds_alternative<analysis::FunctionCreation>(operation) &&
             !std::holds_alternative<analysis::ClassCreation>(operation) &&
             !std::holds_alternative<analysis::BufferedObjectCreation>(operation);
@@ -369,9 +327,9 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
     std::vector<InputCaptureAccess> accesses;
     std::size_t count = 0;
     for (const auto& binding : proof->environments.bindings) {
-      quota.Step(); count += std::holds_alternative<analysis::CapturedDepth>(binding.binding.environment);
+      count += std::holds_alternative<analysis::CapturedDepth>(binding.binding.environment);
     }
-    quota.Reserve(uses, count); quota.Reserve(accesses, count);
+    uses.reserve(count); accesses.reserve(count);
     // A captured load is Guarded when, in its own block and on its only path,
     // nothing but effect-free register copies separates it from a Hole guard
     // of the unchanged accumulator. No copy is read and no handler can observe
@@ -380,14 +338,12 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
     const auto guarded_load = [&](std::uint32_t site) {
       if (!body.tries.empty() || !std::holds_alternative<analysis::LexicalLoad>(input->instructions[site].operation))
         return false;
-      quota.Step(std::bit_width(input->flow.blocks.size()) + 1);
       const auto found = std::upper_bound(input->flow.blocks.begin(), input->flow.blocks.end(), site,
           [](auto value, const auto& block) { return value < block.first_instruction; });
       if (found == input->flow.blocks.begin()) return false;
       const auto& block = *std::prev(found);
       const auto end = std::size_t(block.first_instruction) + block.instruction_count;
       for (auto i = std::size_t(site) + 1; i < end; ++i) {
-        quota.Step();
         const auto& instruction = input->instructions[i];
         if (const auto* guard = std::get_if<analysis::HoleGuard>(&instruction.operation))
           return std::holds_alternative<analysis::Accumulator>(guard->value) &&
@@ -402,7 +358,6 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
       return false;
     };
     for (const auto& binding : proof->environments.bindings) {
-      quota.Step();
       const auto* depth = std::get_if<analysis::CapturedDepth>(&binding.binding.environment);
       if (!depth) continue;
       const auto kind = Access(*input, binding.instruction);
@@ -422,7 +377,6 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
     // separate obligations, never evidence that a read was initialized.
     std::size_t read = 0;
     for (std::size_t i = 0; i < uses.size(); ++i) {
-      quota.Step();
       const auto& access = accesses[i];
       if (i != 0 && accesses[i - 1].instruction >= access.instruction) throw Error::kCapture;
       if (access.kind != analysis::LocalAccessKind::kLoad) continue;
@@ -436,12 +390,8 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
           actual.cell.slot.value != expected.slot.value) throw Error::kCapture;
     }
     if (read != proof->captured_reads.size()) throw Error::kCapture;
-    const auto retained = sizeof(FunctionInput) + proof->allocated_bytes +
-        uses.capacity() * sizeof(CaptureUse) + accesses.capacity() * sizeof(InputCaptureAccess) +
-        stores.capacity() * sizeof(EntryModuleStore) + module_reads.capacity() * sizeof(InputModuleRead) +
-        states.allocated_bytes;
     return FunctionInput(identity, method, record, mode, std::move(*input),
-        std::move(*proof), std::move(uses), std::move(accesses), retained, context,
+        std::move(*proof), std::move(uses), std::move(accesses), 0, context,
         std::move(stores), std::move(module_reads), std::move(entry_modules), std::move(states.states));
   } catch (Error error) { return FunctionInputFailure{error};
   } catch (const std::bad_alloc&) { return FunctionInputFailure{Error::kResourceLimit};
@@ -449,29 +399,21 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
 }
 
 std::variant<std::uint64_t, FunctionInputError> VerifyInitializedModuleReads(
-    const FunctionInput& parent, analysis::InstructionId creation, const FunctionInput& child,
-    analysis::SemanticBudget budget) {
+    const FunctionInput& parent, analysis::InstructionId creation, const FunctionInput& child) {
   try {
-    InputBudget quota(budget);
     if (child.InitializedModuleReads().empty() && !child.HasInheritedModules()) return std::uint64_t{0};
     if (!child.HasOwner() || parent.Identity() != child.Identity() || parent.Record() != child.Record() ||
         creation.value >= parent.Input().instructions.size()) throw Error::kModuleOwner;
     const auto& occurrence = parent.Input().instructions[creation.value];
-    const auto edge_work = std::bit_width(parent.module_creations_.size()) + 1;
-    quota.Step(edge_work);
     if (!child.MatchesModuleCreation(parent, creation) ||
         !child.entry_modules_.Same(parent.InitializedModulesBefore(creation))) throw Error::kModuleOwner;
     const auto& entry = parent.Input().flow.blocks.front();
     std::size_t cursor = 0;
-    std::uint64_t work = edge_work;
     for (const auto& fact : child.Proof().module_reads) {
-      quota.Step(); ++work;
       if (fact.proof != analysis::ModuleReadProof::kInitialized) continue;
       const auto premises = child.InitializedModuleReads();
       if (cursor >= premises.size()) throw Error::kModuleOwner;
       const auto& premise = premises[cursor++];
-      const auto cost = std::bit_width(parent.Input().instructions.size()) + 1;
-      quota.Step(cost + ModuleSlotSet::kPathWork); work += cost + ModuleSlotSet::kPathWork;
       const auto store = parent.ModuleStoreBefore(premise.slot, creation);
       if (premise.instruction != fact.instruction || premise.creator != parent.Method() ||
           premise.creation_pc != occurrence.pc || store != premise.store ||
@@ -486,14 +428,13 @@ std::variant<std::uint64_t, FunctionInputError> VerifyInitializedModuleReads(
           premise.store->value >= entry.instruction_count || *premise.store >= creation) throw Error::kModuleOwner;
       const auto* original = std::get_if<analysis::ModuleStore>(&parent.Input().instructions[premise.store->value].operation);
       if (!original || original->slot != premise.slot) throw Error::kModuleOwner;
-      quota.Step(cost); work += cost;
       const auto reads = parent.Input().ssa.Reads(*premise.store);
       if (reads.size() != 1) throw Error::kModuleOwner;
       const auto kinds = parent.Proof().values.At(reads.front().value);
       if (!kinds || !kinds->IsLanguage()) throw Error::kModuleOwner;
     }
     if (cursor != child.InitializedModuleReads().size()) throw Error::kModuleOwner;
-    return work;
+    return std::uint64_t{0};
   } catch (Error error) { return error; }
 }
 
@@ -511,37 +452,28 @@ std::pair<abc::EntityOffset, abc::CodeOffset> InheritedModuleInput::Origin(const
 
 std::variant<std::uint64_t, FunctionInputError> VerifyInheritedModuleReads(
     const ModuleSlotSet& parent_entry, abc::EntityOffset creator, abc::CodeOffset pc,
-    const ModuleSlotSet& child_entry, std::span<const InputModuleRead> premises,
-    analysis::SemanticBudget budget) {
+    const ModuleSlotSet& child_entry, std::span<const InputModuleRead> premises) {
   try {
-    InputBudget quota(budget);
-    quota.Step(ModuleSlotSet::kPathWork);
     if (!child_entry.Same(parent_entry)) throw Error::kModuleOwner;
-    std::uint64_t work = ModuleSlotSet::kPathWork;
     for (const auto& premise : premises) {
-      quota.Step(ModuleSlotSet::kPathWork + 1); work += ModuleSlotSet::kPathWork + 1;
       if (premise.store || premise.creator != creator || premise.creation_pc != pc ||
           !child_entry.Contains(premise.slot)) throw Error::kModuleOwner;
     }
-    return work;
+    return std::uint64_t{0};
   } catch (Error error) { return error; }
 }
 
 InputBindingResult BindFunctionInputs(const abc::MetadataIndex& index, const FunctionInput& parent,
     analysis::InstructionId site, const analysis::CreationBinding& creation,
-    const FunctionInput& child, analysis::SemanticBudget budget) {
-  constexpr std::uint64_t kOwnerCheckWork = 1;
-  if (budget.work < kOwnerCheckWork) return CaptureError::kWorkLimit;
-  budget.work -= kOwnerCheckWork;
+    const FunctionInput& child) {
   if (parent.Identity() != child.Identity() || parent.Record() != child.Record()) return InputBindingError::kIdentity;
   if (child.Mode() != InputCaptureMode::kConditional) return InputBindingError::kMode;
   if (creation.target.position.value >= index.methods.size()) return InputBindingError::kTarget;
   const auto& target = index.methods[creation.target.position.value];
   if (target.offset != child.Method() || target.owner_offset != child.Record()) return InputBindingError::kTarget;
-  auto bound = BuildCapturePlan(ScopeFacts(parent.Input(), parent.Proof()), site, creation, child.Captures(), budget);
+  auto bound = BuildCapturePlan(ScopeFacts(parent.Input(), parent.Proof()), site, creation, child.Captures());
   if (const auto* error = std::get_if<CaptureFailure>(&bound)) return *error;
   auto result = std::get<CapturePlan>(std::move(bound));
-  result.work += kOwnerCheckWork;
   return result;
 }
 }  // namespace abcd::source

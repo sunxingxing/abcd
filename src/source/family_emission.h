@@ -22,7 +22,7 @@ class FamilyEmission {
   FamilyEmission& operator=(FamilyEmission&&) noexcept = default;
   [[nodiscard]] static std::variant<FamilyEmission, FamilyEmitFailure> Write(
       PreparedFamily family, FamilyDestination context, std::ostream& output,
-      GeneratedOffset destination, EmitBudget limit = {}, analysis::SemanticBudget scratch = {});
+      GeneratedOffset destination);
   const PreparedFamily& Family() const { return family_; }
   const PrintedFamilyDraft& Positions() const { return positions_; }
   std::span<const MethodRouteReceipt> Receipts() const { return receipts_; }

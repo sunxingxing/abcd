@@ -17,7 +17,6 @@ enum class ExecutionAnchor : std::uint8_t { kNone, kRequired };
 struct EffectOrderFacts {
   analysis::DominatorTree owned_dominators;
   std::shared_ptr<const analysis::DominatorTree> shared_dominators;
-  std::size_t shared_dominator_bytes = 0;
   [[nodiscard]] const analysis::DominatorTree& Dominators() const {
     return shared_dominators ? *shared_dominators : owned_dominators;
   }
@@ -44,10 +43,10 @@ struct EffectOrderFacts {
 class EffectOrder {
  public:
   EffectOrder() = default;
-  EffectOrder(EffectOrderFacts facts, std::size_t retained_bytes)
-      : facts_(std::move(facts)), retained_bytes_(retained_bytes) {}
-  EffectOrder(std::shared_ptr<const EffectOrderFacts> facts, std::size_t retained_bytes)
-      : facts_(std::move(facts)), retained_bytes_(retained_bytes) {}
+  EffectOrder(EffectOrderFacts facts)
+      : facts_(std::move(facts)) {}
+  EffectOrder(std::shared_ptr<const EffectOrderFacts> facts)
+      : facts_(std::move(facts)) {}
   [[nodiscard]] const EffectOrderFacts* operator->() const {
     if (const auto* shared = std::get_if<std::shared_ptr<const EffectOrderFacts>>(&facts_))
       return shared->get();
@@ -57,30 +56,26 @@ class EffectOrder {
       analysis::WorkBlockId block, std::uint32_t order) const {
     return (*this)->Before(graph, operation, block, order);
   }
-  [[nodiscard]] std::size_t RetainedBytes() const { return retained_bytes_; }
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 
  private:
   std::variant<EffectOrderFacts, std::shared_ptr<const EffectOrderFacts>> facts_;
-  std::size_t retained_bytes_ = 0;
 };
 
 // Lives only while a family member lends an immutable graph. Keep the raw
 // order and the most recent exact order for each kind of projection. This
 // prevents sibling proofs from evicting the common order between retries.
-// Reserve Bytes() for the scope. Readers may outlive a cached entry.
 class ScopedEffectOrder {
  public:
-  ScopedEffectOrder(const analysis::ValueProgram&, std::size_t available_bytes);
+  explicit ScopedEffectOrder(const analysis::ValueProgram&);
   ~ScopedEffectOrder();
   ScopedEffectOrder(const ScopedEffectOrder&) = delete;
   ScopedEffectOrder& operator=(const ScopedEffectOrder&) = delete;
-  [[nodiscard]] std::size_t Bytes() const { return bytes_; }
 
  private:
   friend std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildEffectOrder(
-      const analysis::ValueProgram&, analysis::SemanticBudget,
+      const analysis::ValueProgram&,
       std::span<const analysis::OpId>, std::span<const ExecutionAnchor>,
       std::span<const analysis::OpId>);
   [[nodiscard]] bool Matches(const analysis::ValueProgram&) const;
@@ -89,7 +84,6 @@ class ScopedEffectOrder {
     std::vector<analysis::OpId> owners;
     std::vector<ExecutionAnchor> anchors;
     std::shared_ptr<const EffectOrderFacts> order;
-    std::size_t retained_bytes = 0;
   };
   [[nodiscard]] Entry& Select(Projection);
   inline static thread_local ScopedEffectOrder* active_ = nullptr;
@@ -97,9 +91,6 @@ class ScopedEffectOrder {
   const analysis::IrRevision revision_;
   const analysis::CfgRevision cfg_revision_;
   ScopedEffectOrder* previous_;
-  std::size_t entry_bytes_ = 0;
-  std::size_t entries_limit_ = 0;
-  std::size_t bytes_ = 0;
   std::array<Entry, static_cast<std::size_t>(Projection::kCount)> entries_;
 };
 // Structural execution order only: selected events, not a language-effect
@@ -111,7 +102,7 @@ struct ExecutionAnchorOrder {
 };
 [[nodiscard]] std::variant<ExecutionAnchorOrder, analysis::ValueAvailabilityError>
 BuildExecutionAnchorOrder(const analysis::ValueProgram&,
-    std::span<const ExecutionAnchor>, analysis::SemanticBudget = {});
+    std::span<const ExecutionAnchor>);
 [[nodiscard]] bool HasOrderedEffect(const analysis::ValueOp&);
 // Normal and phased SSA. The original full-flow dominators prove successful
 // availability; effect equations use ordinary edges, while catch dispatch and
@@ -129,7 +120,7 @@ BuildExecutionAnchorOrder(const analysis::ValueProgram&,
 // receiver_guards are sorted sites discharged by the owning receiver proof.
 // Their original anchors and full-flow dominance are retained.
 [[nodiscard]] std::variant<EffectOrder, analysis::ValueAvailabilityError>
-BuildEffectOrder(const analysis::ValueProgram&, analysis::SemanticBudget = {},
+BuildEffectOrder(const analysis::ValueProgram&,
     std::span<const analysis::OpId> execution_owners = {},
     std::span<const ExecutionAnchor> anchors = {},
     std::span<const analysis::OpId> receiver_guards = {});

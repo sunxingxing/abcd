@@ -5,7 +5,6 @@
 #define ABCD_SOURCE_CONCURRENT_REFERENCES_H_
 #include "abcd/source/source_tree.h"
 namespace abcd::source {
-class TreeCheckBudget;
 struct ConcurrentImportAlias {
   abc::ModuleRequestId request;
   ModuleSymbol target;
@@ -22,12 +21,11 @@ class ConcurrentReferenceProof {
     bool observed = false;
   };
   ConcurrentReferenceProof(abc::EntityOffset method, ModuleOwnerId owner,
-      std::span<const abc::ModuleRequestId> requests, std::span<const abc::ModuleRequestId> bindings,
-      TreeCheckBudget&);
+      std::span<const abc::ModuleRequestId> requests, std::span<const abc::ModuleRequestId> bindings);
   ConcurrentReferenceProof(ConcurrentReferenceProof&&) noexcept = default;
   ConcurrentReferenceProof& operator=(ConcurrentReferenceProof&&) noexcept = default;
-  std::optional<ConcurrentFailure> Observe(ModuleSymbol, TreeCheckBudget&);
-  std::optional<ConcurrentFailure> Finish(TreeCheckBudget&) const;
+  std::optional<ConcurrentFailure> Observe(ModuleSymbol);
+  std::optional<ConcurrentFailure> Finish() const;
   std::span<const RequestUse> Uses() const { return requests_; }
   bool Binds(const ConcurrentImportAlias& alias) const {
     return alias.target.owner == owner_ && alias.target.symbol.value < bindings_.size() &&

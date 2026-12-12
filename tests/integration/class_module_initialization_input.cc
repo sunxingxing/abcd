@@ -48,17 +48,15 @@ int main(int argc, char** argv) {
   const auto& target = index.methods[context.Position().value];
   const auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *target.code));
   const auto input = FunctionInput::Build(identity, target.offset, target.owner_offset, body,
-      context.Frame(), InputCaptureMode::kConditional, {}, &context, &module_input);
+      context.Frame(), InputCaptureMode::kConditional, &context, &module_input);
   test::Check(std::holds_alternative<FunctionInput>(input));
   const auto& constructor = std::get<FunctionInput>(input);
   test::Check(constructor.HasInheritedModules() && constructor.InitializedModuleReads().empty());
   const auto edge_work = std::get<std::uint64_t>(VerifyInitializedModuleReads(creator.input, site, constructor));
   test::Check(edge_work != 0);
-  SemanticBudget exact; exact.work = edge_work;
-  test::Check(std::get<std::uint64_t>(VerifyInitializedModuleReads(creator.input, site, constructor, exact)) == edge_work);
-  --exact.work;
-  test::Check(std::get<FunctionInputError>(VerifyInitializedModuleReads(creator.input, site, constructor, exact)) ==
-      FunctionInputError::kWorkLimit);
+
+  test::Check(std::get<std::uint64_t>(VerifyInitializedModuleReads(creator.input, site, constructor)) == edge_work);
+
   test::Check(std::holds_alternative<FunctionInputError>(VerifyInitializedModuleReads(creator.input, {0}, constructor)));
   const auto sites = std::get<FunctionCreationSites>(FunctionCreationSites::Build(file, header, index, lookup));
   const auto occurrence = *sites.FindOccurrence({7754}, {8339}, {39});
@@ -72,7 +70,7 @@ int main(int argc, char** argv) {
   // A closed lexical environment still consumes a verified module edge.
   const auto read_one = test::Body({0x7d, 0, 0x64});
   const auto closed = std::get<FunctionInput>(FunctionInput::Build(identity, arrow.Target(), constructor.Record(),
-      read_one, arrow.Frame(), InputCaptureMode::kClosed, {}, &arrow, &inherited));
+      read_one, arrow.Frame(), InputCaptureMode::kClosed, &arrow, &inherited));
   test::Check(closed.Captures().empty() && closed.Proof().closure_writes == ClosureWrites::kUnknown);
   test::Check(closed.InitializedModuleReads().size() == 1);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyInitializedModuleReads(constructor, creation, closed)));
@@ -82,14 +80,13 @@ int main(int argc, char** argv) {
   const auto packaging = std::get<abc::FilePackaging>(abc::DetectFilePackaging(file, header, index));
   const auto modules = std::get<RecordModuleContext>(ReadRecordModuleContext(file, header, index, *record, packaging));
   auto family = std::get<FileFamily>(ReadFunctionFamily(file, header, index, lookup, roles, sites,
-      context.Position(), identity, {}, &modules, &context, {record->offset.value}, FamilyClassMode::kReject, &module_input));
+      context.Position(), identity, &modules, &context, {record->offset.value}, FamilyClassMode::kReject, &module_input));
   const auto actual = std::find_if(family.members.begin(), family.members.end(),
       [](const auto& member) { return member.function.Method() == abc::EntityOffset{7754}; });
   test::Check(actual != family.members.end() && actual->incoming && !actual->function.Phase());
   test::Check(actual->function.Normal().input.InitializedModuleReads().size() == 2);
   for (const auto& read : actual->function.Normal().input.InitializedModuleReads()) test::Check(!read.store);
-  const auto actual_trees = BuildFileFamilyTrees(file, header, index, std::move(family), context,
-      {}, &modules, {record->offset.value}, &lookup);
+  const auto actual_trees = BuildFileFamilyTrees(file, header, index, std::move(family), context, &modules, {record->offset.value}, &lookup);
   test::Check(std::holds_alternative<ConstructedFamily>(actual_trees));
 
   // Keep the exact real owners but isolate decoded read lowering from the
@@ -101,12 +98,12 @@ int main(int argc, char** argv) {
     code.push_back(0x64);
     const auto reader = test::Body(code);
     const auto child = std::get<FunctionInput>(FunctionInput::Build(identity, arrow.Target(), constructor.Record(),
-        reader, arrow.Frame(), InputCaptureMode::kConditional, {}, &arrow, &inherited));
+        reader, arrow.Frame(), InputCaptureMode::kConditional, &arrow, &inherited));
     test::Check(child.InitializedModuleReads().size() == count && !child.InitializedModuleReads().front().store);
     test::Check(std::holds_alternative<std::uint64_t>(VerifyInitializedModuleReads(constructor, creation, child)));
     const auto values = std::get<FunctionValues>(BuildFunctionValues(child, reader, arrow.Frame()));
     const auto aliases = std::get<ModuleAliases>(BindModuleAliases(file, header, index, child, values, modules, owner));
-    const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(values.graph, {}, IncomingCells::kConditional,
+    const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(values.graph, IncomingCells::kConditional,
         {}, aliases.evaluations, {}, {}, ClosureWrites::kLanguage));
     const auto control = std::get<ControlPlan>(BuildControlPlan(values.graph));
     FunctionSyntax syntax{};
@@ -126,7 +123,7 @@ int main(int argc, char** argv) {
     GlobalScope scope{}; scope.module_enclosure = &enclosure;
     scope.module_local_names = local_names; scope.record_bindings = record_names;
     std::ostringstream output;
-    const auto printed = std::get<PrintedFunction>(PrintFunctionTree(tree, output, {}, {}, &scope));
+    const auto printed = std::get<PrintedFunction>(PrintFunctionTree(tree, output, &scope));
     test::Check(!printed.incomplete);
     if (argc == 3 && count == 1) {
       test::Check(std::string_view(argv[2]) == "--source");
@@ -145,11 +142,11 @@ int main(int argc, char** argv) {
   test::Check(std::holds_alternative<FunctionInputError>(VerifyInitializedModuleReads(late, site, constructor)));
   const ParentModuleInput late_input{late, site};
   const auto late_constructor = std::get<FunctionInput>(FunctionInput::Build(identity, target.offset, target.owner_offset,
-      body, context.Frame(), InputCaptureMode::kConditional, {}, &context, &late_input));
+      body, context.Frame(), InputCaptureMode::kConditional, &context, &late_input));
   const ParentModuleInput uninitialized{late_constructor, creation};
   for (const auto mode : {InputCaptureMode::kConditional, InputCaptureMode::kClosed}) {
     const auto rejected = FunctionInput::Build(identity, arrow.Target(), constructor.Record(), read_one,
-        arrow.Frame(), mode, {}, &arrow, &uninitialized);
+        arrow.Frame(), mode, &arrow, &uninitialized);
     test::Check(std::get<SemanticProofFailure>(std::get<FunctionInputFailure>(rejected).cause).kind == SemanticProofError::kInternalValue);
   }
   auto changed = creator.body;
@@ -161,7 +158,7 @@ int main(int argc, char** argv) {
   test::Check(std::holds_alternative<FunctionInputError>(VerifyInitializedModuleReads(wrong, site, constructor)));
   const ParentModuleInput wrong_input{wrong, site};
   const auto wrong_admission = FunctionInput::Build(identity, target.offset, target.owner_offset,
-      body, context.Frame(), InputCaptureMode::kConditional, {}, &context, &wrong_input);
+      body, context.Frame(), InputCaptureMode::kConditional, &context, &wrong_input);
   test::Check(std::get<FunctionInputError>(std::get<FunctionInputFailure>(wrong_admission).cause) ==
       FunctionInputError::kModuleOwner);
   // A class-root family must discharge the same external edge even if the
@@ -169,19 +166,17 @@ int main(int argc, char** argv) {
   const auto seed = [&](const ParentModuleInput* publication) {
     const auto minimal = test::Body({0x65});
     auto root_input = std::get<FunctionInput>(FunctionInput::Build(identity, target.offset, target.owner_offset,
-        minimal, context.Frame(), InputCaptureMode::kConditional, {}, &context, &module_input));
+        minimal, context.Frame(), InputCaptureMode::kConditional, &context, &module_input));
     auto root_values = std::get<FunctionValues>(BuildFunctionValues(root_input, minimal, context.Frame()));
     FileFamily result;
     result.members.push_back({FamilyFunction{FileFunction{minimal, context.Frame(), std::move(root_input), std::move(root_values)}}, {}, {}});
     if (publication) result.root_modules.emplace(*publication);
     return result;
   };
-  const auto complete = BuildFileFamilyTrees(file, header, index, seed(&module_input), context,
-      {}, &modules, owner, &lookup);
+  const auto complete = BuildFileFamilyTrees(file, header, index, seed(&module_input), context, &modules, owner, &lookup);
   test::Check(std::holds_alternative<ConstructedFamily>(complete) && std::get<ConstructedFamily>(complete).writes.has_value());
   for (const auto* publication : {static_cast<const ParentModuleInput*>(nullptr), &late_input}) {
-    const auto invalid = BuildFileFamilyTrees(file, header, index, seed(publication), context,
-        {}, &modules, owner, &lookup);
+    const auto invalid = BuildFileFamilyTrees(file, header, index, seed(publication), context, &modules, owner, &lookup);
     test::Check(std::get<FamilyWriteFailure>(std::get<FamilyTreeFailure>(invalid).cause).kind == FamilyWriteError::kOwner);
   }
   test::Check(!file.CheckUnchanged());

@@ -58,8 +58,8 @@ void Source(std::uint32_t n,bool computed,bool split) {
   const ExpressionConstants resolved{constants,1,0};
   const auto evaluation=std::get<EvaluationPlan>(BuildEvaluationPlan(g));
   const auto control=std::get<ControlPlan>(BuildControlPlan(g));
-  const auto run=[&](SemanticBudget b){return BuildFunctionTree(g,control,evaluation,syntax,resolved,b);};
-  const auto result=run({});
+  const auto run=[&](){return BuildFunctionTree(g,control,evaluation,syntax,resolved);};
+  const auto result=run();
   if(const auto* f=std::get_if<FunctionTreeFailure>(&result)) {std::cerr<<"super store tree failure "<<static_cast<int>(f->kind)<<'\n';std::abort();}
   const auto& good=std::get<ConstructedFunction>(result);
   Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(g,control,evaluation,good.tree,resolved)));
@@ -79,12 +79,7 @@ void Source(std::uint32_t n,bool computed,bool split) {
     a->value=std::get<MemberTarget>(a->target).base;break;
   }
   Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(g,control,evaluation,wrong,resolved)));
-  SemanticBudget b;b.work=good.work;Check(std::holds_alternative<ConstructedFunction>(run(b)));--b.work;
-  Check(std::get<FunctionTreeFailure>(run(b)).kind==FunctionTreeError::kWorkLimit);
-  std::size_t lo=0,hi=SemanticBudget{}.bytes;
-  while(lo<hi){const auto mid=lo+(hi-lo)/2;b={};b.bytes=mid;if(std::holds_alternative<ConstructedFunction>(run(b)))hi=mid;else lo=mid+1;}
-  b={};b.bytes=lo;Check(std::holds_alternative<ConstructedFunction>(run(b)));--b.bytes;
-  Check(std::get<FunctionTreeFailure>(run(b)).kind==FunctionTreeError::kResourceLimit);
+  Check(std::holds_alternative<ConstructedFunction>(run()));
 }
 int main() {
   static_assert(sizeof(AssignmentExpr)<=sizeof(CallExpr));

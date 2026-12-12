@@ -73,11 +73,10 @@ void CheckResourceHandlerReachability(const std::shared_ptr<const ExceptionFlow>
       flow, ssa, std::move(proof));
   Check(environment.Reachable(read_node.value) == language_throw);
   const auto locals = Take<ExceptionLocals>(ProveExceptionLocals(*flow, environment));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(*flow, *ssa, entries, work,
-      {}, PendingExceptionValues::kLanguage, locals.loads));
-  const auto checked = VerifyExceptionInputs(*flow, *ssa, environment, values,
-      kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport);
+
+  const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(*flow, *ssa, entries,
+      PendingExceptionValues::kLanguage, locals.loads));
+  const auto checked = VerifyExceptionInputs(*flow, *ssa, environment, values, nullptr, ExceptionInputDomain::kHoleTransport);
   if (language_throw || normalized) {
     Check(std::holds_alternative<ExceptionInputProof>(checked));
   } else {
@@ -234,26 +233,26 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
   auto flow_owner = std::make_shared<const ExceptionFlow>(
       Take<ExceptionFlow>(BuildExceptionFlow(body, profile, registers)));
   const auto& flow = *flow_owner;
-  IdfQuota quota{kDefaultSemanticWork};
+
   auto ssa_owner = std::make_shared<const ExceptionSsa>(
-      Take<ExceptionSsa>(ExceptionSsa::Build(flow, registers, quota)));
+      Take<ExceptionSsa>(ExceptionSsa::Build(flow, registers)));
   const auto& ssa = *ssa_owner;
   if (resource_handler != ResourceHandler::kNone) {
     const bool language_throw = resource_handler == ResourceHandler::kSharedWithThrow;
     CheckResourceHandlerReachability(flow_owner, ssa_owner, catch_pc, language_throw);
     const auto projected = std::make_shared<const ExceptionFlow>(Take<ExceptionFlow>(
-        BuildExceptionFlow(body, profile, registers, {}, {}, nullptr, {}, {},
+        BuildExceptionFlow(body, profile, registers, {}, nullptr, {}, {},
             PrivateNameUse::kRejectUnproved, nullptr, {}, {}, LexicalAllocationFailures::kExcluded)));
     const auto& allocation = projected->instructions.front();
     Check(std::holds_alternative<PushEnvironment>(allocation.operation) &&
         allocation.effects.normal == flow.instructions.front().effects.normal &&
         allocation.effects.exceptional == ExceptionalCompletion::kImpossible &&
         allocation.effects.exception_refinement == ExceptionRefinement::kLexicalAllocationResource);
-    IdfQuota projected_work{kDefaultSemanticWork};
+
     const auto projected_ssa = std::make_shared<const ExceptionSsa>(Take<ExceptionSsa>(
-        ExceptionSsa::Build(*projected, registers, projected_work)));
+        ExceptionSsa::Build(*projected, registers)));
     const CompletionRelationInputs replay(body, profile, registers, *projected, *projected_ssa,
-        CompletionReplay::kAwaits, std::nullopt, {});
+        CompletionReplay::kAwaits, std::nullopt);
     Check(!replay.Nodes().empty());
     CheckResourceHandlerReachability(projected, projected_ssa, catch_pc, language_throw);
     return;
@@ -263,9 +262,9 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
     const auto exact = Take<EnvironmentRenewalFailure>(ProveEnvironmentRenewal(flow, ssa, resources));
     Check(exact.kind == EnvironmentRenewalError::kException && exact.pc == catch_pc);
     std::shared_ptr<const EnvironmentDemand> demand;
-    const auto legacy = Take<EnvironmentFlowFailure>(AnalyzeExceptionEnvironments(flow, {}, entry_frames, demand));
+    const auto legacy = Take<EnvironmentFlowFailure>(AnalyzeExceptionEnvironments(flow, entry_frames, demand));
     Check(demand && legacy.kind == EnvironmentFlowError::kAmbiguousJoin);
-    auto projected = ProveEnvironmentRenewal(flow, ssa, resources, {}, demand);
+    auto projected = ProveEnvironmentRenewal(flow, ssa, resources, demand);
     const bool can_pop = suffix == ExceptionalSuffix::kUnobserved ||
         (suffix == ExceptionalSuffix::kAdditionalPop && entry_frames.value);
     if (!can_pop) {
@@ -339,7 +338,7 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
         EnvironmentRenewalError::kCoverage);
   auto environments = Take<EnvironmentFlow>(ProjectRenewedEnvironments(flow, ssa, proof));
   environments.renewal = std::make_shared<const EnvironmentRenewalEvidence>(flow_owner, ssa_owner, proof);
-  auto checked_locals = ProveExceptionLocals(flow, environments, {}, {}, ClosureWrites::kLanguage);
+  auto checked_locals = ProveExceptionLocals(flow, environments, {}, ClosureWrites::kLanguage);
   if (const auto* failure = std::get_if<ExceptionLocalFailure>(&checked_locals))
     std::cerr << "lexical proof " << int(failure->kind) << " at PC " << failure->pc.value << '\n';
   const auto locals = Take<ExceptionLocals>(std::move(checked_locals));
@@ -353,13 +352,12 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
     if (std::holds_alternative<MethodEntry>(ssa.Values()[v].origin) &&
         std::holds_alternative<abc::RegisterId>(ssa.Values()[v].slot))
       entries.push_back({{v}, ValueKinds::Language()});
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage, locals.loads));
+
+  const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, locals.loads));
   const auto saved = ssa.Write(locals.loads[0].commit);
   Check(saved && values.Facts()[saved->value] == ValueKinds::Language().Join(ValueKinds::Hole()));
   const auto inputs = Take<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments,
-      values, kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport));
+      values, nullptr, ExceptionInputDomain::kHoleTransport));
   Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(flow, ssa, environments,
       values)).kind == ExceptionInputError::kInternalValue);
   const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(registers, 0, {}));
@@ -434,9 +432,9 @@ void CheckRestoreBypass(const ExceptionFlow& flow, const EnvironmentRenewal& pro
   const auto second = RestoreCommit(flow, proof.transfers[1]);
   const auto before_second = proof.transfers[1].store;
   const auto prove = [&](const ExceptionFlow& changed) {
-    IdfQuota quota{kDefaultSemanticWork};
+
     const auto ssa = Take<ExceptionSsa>(
-        ExceptionSsa::Build(changed, registers, quota));
+        ExceptionSsa::Build(changed, registers));
     auto result = Take<EnvironmentRenewal>(ProveEnvironmentRenewal(
         changed, ssa, EnvironmentRenewalResources::kExcluded));
     CheckFrontierCounts(changed, result);
@@ -602,8 +600,8 @@ void CheckCarryPlacement(const ExceptionFlow& flow,
   using namespace abcd::source;
   const auto family = proof.carries.front().family;
   const auto evidence = [&](const ExceptionFlow& raw) {
-    IdfQuota quota{kDefaultSemanticWork};
-    auto ssa = Take<ExceptionSsa>(ExceptionSsa::Build(raw, frame.registers, quota));
+
+    auto ssa = Take<ExceptionSsa>(ExceptionSsa::Build(raw, frame.registers));
     auto renewed = Take<EnvironmentRenewal>(ProveEnvironmentRenewal(
         raw, ssa, EnvironmentRenewalResources::kExcluded));
     return std::make_shared<EnvironmentRenewalEvidence>(EnvironmentRenewalEvidence{
@@ -882,13 +880,13 @@ void CheckObservableCarry(const std::filesystem::path& path,
         abc::DecodeMethodBody(*file, header.profile, *method.code));
     if (body.tries.empty()) continue;
     auto flow = Take<ExceptionFlow>(BuildExceptionFlow(
-        body, header.profile, frame.registers, {}, {}, &frame));
+        body, header.profile, frame.registers, {}, &frame));
     const auto legacy = AnalyzeExceptionEnvironments(flow);
     Check(std::get<EnvironmentFlowFailure>(legacy).kind ==
           EnvironmentFlowError::kAmbiguousJoin);
-    IdfQuota quota{kDefaultSemanticWork};
+
     auto ssa =
-        Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+        Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
     auto proof = Take<EnvironmentRenewal>(ProveEnvironmentRenewal(
         flow, ssa, EnvironmentRenewalResources::kExcluded));
     ++matches;
@@ -972,17 +970,17 @@ int main(int argc, char** argv) {
       std::vector<abc::CodeOffset> origins;
       std::vector<AwaitSite> awaits;
       auto normalized = source::ProveAsyncCompletion(
-          body, frame, 64 * 1024 * 1024, &origins, &awaits, header.profile,
+          body, frame, &origins, &awaits, header.profile,
           source::ResourceFailureScope::kExcluded);
       if (auto* b = std::get_if<abc::MethodBody>(&normalized))
         body = std::move(*b);
       else
         continue;
       auto flow = Take<ExceptionFlow>(BuildExceptionFlow(
-          body, header.profile, frame.registers, {}, awaits, &frame));
-      IdfQuota quota{kDefaultSemanticWork};
+          body, header.profile, frame.registers, awaits, &frame));
+
       auto ssa =
-          Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+          Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
       auto legacy = AnalyzeExceptionEnvironments(flow);
       if (std::holds_alternative<EnvironmentFlow>(legacy)) continue;
       Check(std::get<EnvironmentFlowFailure>(legacy).kind ==
@@ -1050,9 +1048,9 @@ int main(int argc, char** argv) {
       rejects(wrong, EnvironmentRenewalError::kActivation);
       const auto prove = [&](const ExceptionFlow& changed,
                              std::uint64_t registers = 0) {
-        IdfQuota work{kDefaultSemanticWork};
+
         auto other = Take<ExceptionSsa>(ExceptionSsa::Build(
-            changed, registers ? registers : frame.registers, work));
+            changed, registers ? registers : frame.registers));
         return ProveEnvironmentRenewal(changed, other,
                                        EnvironmentRenewalResources::kExcluded);
       };
@@ -1230,16 +1228,6 @@ int main(int argc, char** argv) {
       Check(std::holds_alternative<EnvironmentRenewalFailure>(refused_write));
       Check(std::get<EnvironmentRenewalFailure>(refused_write).kind ==
             EnvironmentRenewalError::kInterference);
-      Check(std::get<EnvironmentRenewalFailure>(
-                ProveEnvironmentRenewal(flow, ssa,
-                                        EnvironmentRenewalResources::kExcluded,
-                                        {0, kDefaultSemanticWork}))
-                .kind == EnvironmentRenewalError::kResourceLimit);
-      Check(std::get<EnvironmentRenewalFailure>(
-                ProveEnvironmentRenewal(flow, ssa,
-                                        EnvironmentRenewalResources::kExcluded,
-                                        {64 * 1024 * 1024, 0}))
-                .kind == EnvironmentRenewalError::kWorkLimit);
     }
   if (argc == 1) {
     Check(admitted >= 1 && refused == 0);

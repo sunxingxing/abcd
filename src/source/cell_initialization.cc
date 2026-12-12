@@ -15,20 +15,6 @@ namespace {
 using Error = CellInitializationError;
 enum class InitializationMode { kNormal, kPhased };
 void Require(bool condition, Error error) { if (!condition) throw error; }
-class Quota {
- public:
-  explicit Quota(analysis::SemanticBudget budget) : initial_(budget), left_(budget) {}
-  void Step(std::uint64_t n = 1) { Require(n <= left_.work, Error::kWorkLimit); left_.work -= n; }
-  void Admit(std::size_t n, std::size_t width) { Require(n <= left_.bytes / width, Error::kResourceLimit); left_.bytes -= n * width; }
-  template <class T> void Reserve(std::vector<T>& items, std::size_t n) {
-    Admit(n, sizeof(T)); items.reserve(n); Admit(items.capacity() - n, sizeof(T));
-  }
-  template <class T> void Size(std::vector<T>& items, std::size_t n) { Reserve(items, n); Step(n); items.resize(n); }
-  analysis::SemanticBudget Remaining() const { return left_; }
-  std::uint64_t Work() const { return initial_.work - left_.work; }
- private:
-  analysis::SemanticBudget initial_, left_;
-};
 bool Language(const analysis::ValueProgram& graph, const analysis::ValueOperand& operand) {
   if (const auto* value = std::get_if<analysis::ValueId>(&operand)) return graph.values[value->value].domain.IsLanguage();
   if (const auto* special = std::get_if<analysis::SpecialValue>(&operand)) {
@@ -63,19 +49,18 @@ struct InitializationFlow {
 };
 InitializationFlow Prepare(const analysis::ValueProgram& graph,
     const analysis::ValueEnvironments& environments, const CellPlan& cells,
-    analysis::ClosureWrites writes, Quota& quota, InitializationMode mode) {
+    analysis::ClosureWrites writes, InitializationMode mode) {
   const auto checked = mode == InitializationMode::kPhased
-      ? VerifyPhasedCellPlan(graph, environments, cells, quota.Remaining())
-      : VerifyCellPlan(graph, environments, cells, quota.Remaining());
+      ? VerifyPhasedCellPlan(graph, environments, cells)
+      : VerifyCellPlan(graph, environments, cells);
   if (const auto* error = std::get_if<CellError>(&checked)) {
     if (*error == CellError::kResourceLimit) throw Error::kResourceLimit;
     if (*error == CellError::kWorkLimit) throw Error::kWorkLimit;
     throw Error::kCells;
   }
-  quota.Step(std::get<std::uint64_t>(checked));
   Require(writes == analysis::ClosureWrites::kUnknown || writes == analysis::ClosureWrites::kLanguage, Error::kClosure);
   for (const auto& op : graph.ops) {
-    quota.Step(); if (op.life != analysis::ValueLife::kLive) continue;
+    if (op.life != analysis::ValueLife::kLive) continue;
     const analysis::OpId id{static_cast<std::uint32_t>(&op - graph.ops.data())};
     // Pinned RuntimeCreateObjectHavingMethod may clone methods capturing the
     // current environment. An unresolved buffer is not a pure-data literal.
@@ -91,9 +76,8 @@ InitializationFlow Prepare(const analysis::ValueProgram& graph,
   }
   InitializationFlow result;
   if (mode == InitializationMode::kPhased) {
-    quota.Size(result.commits, graph.ops.size());
+    result.commits.resize(graph.ops.size());
     for (std::uint32_t block = 0; block < graph.blocks.size(); ++block) {
-      quota.Step();
       const auto& phase = graph.phases[block];
       if (phase.phase == analysis::ExceptionPhase::kCommit) {
         Require(phase.operation && !result.commits[phase.operation->value], Error::kCells);
@@ -101,15 +85,13 @@ InitializationFlow Prepare(const analysis::ValueProgram& graph,
       }
     }
   }
-  const auto budget = quota.Remaining();
-  auto built = analysis::BuildValueDominators(graph, {}, {budget.bytes, budget.work});
+  auto built = analysis::BuildValueDominators(graph, {});
   if (const auto* error = std::get_if<analysis::DominatorError>(&built)) {
     if (*error == analysis::DominatorError::kResourceLimit) throw Error::kResourceLimit;
     if (*error == analysis::DominatorError::kWorkLimit) throw Error::kWorkLimit;
     throw Error::kCells;
   }
   result.dominance = std::get<analysis::DominatorTree>(std::move(built));
-  quota.Admit(result.dominance.work.allocated_bytes, 1); quota.Step(result.dominance.work.steps);
   return result;
 }
 bool Before(const analysis::ValueProgram& graph, const InitializationFlow& flow,
@@ -126,15 +108,13 @@ struct Undo { CellId cell; std::optional<analysis::OpId> previous; };
 struct Frame { std::uint32_t end; std::size_t undo; };
 std::variant<std::uint64_t, CellInitializationError> VerifyInitializations(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    const CellPlan& cells, analysis::ClosureWrites writes, const CellInitializations& plan,
-    analysis::SemanticBudget budget, InitializationMode mode) {
+    const CellPlan& cells, analysis::ClosureWrites writes, const CellInitializations& plan, InitializationMode mode) {
   try {
-    Quota quota(budget);
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
     Require(plan.closure_writes == writes && plan.reads.size() == graph.ops.size(), Error::kWitness);
-    const auto dom = Prepare(graph, environments, cells, writes, quota, mode);
+    const auto dom = Prepare(graph, environments, cells, writes, mode);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      quota.Step(); const auto& op = graph.ops[i];
+      const auto& op = graph.ops[i];
       if (op.life != analysis::ValueLife::kLive || !std::holds_alternative<analysis::ValueLexicalLoad>(op.operation)) {
         Require(std::holds_alternative<NotCellRead>(plan.reads[i]), Error::kWitness); continue;
       }
@@ -154,7 +134,7 @@ std::variant<std::uint64_t, CellInitializationError> VerifyInitializations(
       Require(Before(graph, dom, allocation, witness->store) &&
           Before(graph, dom, witness->store, {static_cast<std::uint32_t>(i)}), Error::kUninitialized);
     }
-    return quota.Work();
+    return std::uint64_t{};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
@@ -162,24 +142,23 @@ std::variant<std::uint64_t, CellInitializationError> VerifyInitializations(
 
 std::variant<CellInitializations, CellInitializationError> BuildInitializations(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    const CellPlan& cells, analysis::ClosureWrites writes, analysis::SemanticBudget budget,
+    const CellPlan& cells, analysis::ClosureWrites writes,
     InitializationMode mode) {
   try {
-    Quota quota(budget); const auto dom = Prepare(graph, environments, cells, writes, quota, mode);
-    quota.Admit(1, sizeof(CellInitializations));
-    CellInitializations plan{graph.revision, graph.cfg_revision, writes}; quota.Size(plan.reads, graph.ops.size());
-    std::vector<std::optional<analysis::OpId>> state; quota.Size(state, cells.cells.size());
+    const auto dom = Prepare(graph, environments, cells, writes, mode);
+    CellInitializations plan{graph.revision, graph.cfg_revision, writes}; plan.reads.resize(graph.ops.size());
+    std::vector<std::optional<analysis::OpId>> state; state.resize(cells.cells.size());
     std::vector<std::optional<CellId>> heads, next;
-    quota.Size(heads, graph.ops.size()); quota.Size(next, cells.cells.size());
+    heads.resize(graph.ops.size()); next.resize(cells.cells.size());
     for (std::size_t c = 0; c < cells.cells.size(); ++c) {
-      quota.Step(); if (const auto* allocation = std::get_if<AllocatedCell>(&cells.cells[c].storage)) {
+      if (const auto* allocation = std::get_if<AllocatedCell>(&cells.cells[c].storage)) {
         next[c] = heads[allocation->allocation.value]; heads[allocation->allocation.value] = CellId{static_cast<std::uint32_t>(c)};
       }
     }
-    std::vector<analysis::WorkBlockId> order; quota.Size(order, graph.blocks.size());
+    std::vector<analysis::WorkBlockId> order; order.resize(graph.blocks.size());
     std::size_t reachable = 0;
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-      quota.Step(); const auto begin = dom.dominance.nodes[b].begin;
+      const auto begin = dom.dominance.nodes[b].begin;
       // Fresh phased flow admits only explicit throw's provenance-only dead
       // Commit. It neither executes stores nor introduces a source binding.
       if (begin == 0 && mode == InitializationMode::kPhased) continue;
@@ -188,14 +167,13 @@ std::variant<CellInitializations, CellInitializationError> BuildInitializations(
     }
     order.resize(reachable);
     Require(cells.cells.size() <= std::numeric_limits<std::size_t>::max() - graph.ops.size(), Error::kResourceLimit);
-    std::vector<Undo> undo; quota.Reserve(undo, graph.ops.size() + cells.cells.size());
-    std::vector<Frame> stack; quota.Reserve(stack, graph.blocks.size());
+    std::vector<Undo> undo; undo.reserve(graph.ops.size() + cells.cells.size());
+    std::vector<Frame> stack; stack.reserve(graph.blocks.size());
     const auto set = [&](CellId cell, std::optional<analysis::OpId> value) {
-      quota.Step(); Require(undo.size() < undo.capacity(), Error::kResourceLimit);
+      Require(undo.size() < undo.capacity(), Error::kResourceLimit);
       undo.push_back({cell, state[cell.value]}); state[cell.value] = value;
     };
     const auto apply = [&](analysis::OpId id) {
-      quota.Step();
       for (auto cell = heads[id.value]; cell; cell = next[cell->value]) set(*cell, {});
       if (!cells.operations[id.value]) return;
       const auto cell = *cells.operations[id.value]; const auto& op = graph.ops[id.value];
@@ -206,10 +184,10 @@ std::variant<CellInitializations, CellInitializationError> BuildInitializations(
       else { Require(state[cell.value].has_value(), Error::kUninitialized); plan.reads[id.value] = StoredInitialization{*state[cell.value]}; }
     };
     for (const auto block : order) {
-      quota.Step(); const auto interval = dom.dominance.nodes[block.value];
+      const auto interval = dom.dominance.nodes[block.value];
       while (!stack.empty() && stack.back().end <= interval.begin) {
-        quota.Step(); const auto marker = stack.back().undo; stack.pop_back();
-        while (undo.size() > marker) { quota.Step(); const auto old = undo.back(); undo.pop_back(); state[old.cell.value] = old.previous; }
+        const auto marker = stack.back().undo; stack.pop_back();
+        while (undo.size() > marker) { const auto old = undo.back(); undo.pop_back(); state[old.cell.value] = old.previous; }
       }
       stack.push_back({interval.end, undo.size()});
       if (mode == InitializationMode::kPhased) {
@@ -229,11 +207,9 @@ std::variant<CellInitializations, CellInitializationError> BuildInitializations(
         apply({range.first_op.value + j});
       }
     }
-    const auto checked = VerifyInitializations(graph, environments, cells, writes, plan, quota.Remaining(), mode);
+    const auto checked = VerifyInitializations(graph, environments, cells, writes, plan, mode);
     if (const auto* error = std::get_if<Error>(&checked)) return *error;
-    quota.Step(std::get<std::uint64_t>(checked));
-    plan.allocated_bytes = sizeof(plan) + plan.reads.capacity() * sizeof(CellReadInitialization);
-    plan.work = quota.Work(); return plan;
+    return plan;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
@@ -241,24 +217,22 @@ std::variant<CellInitializations, CellInitializationError> BuildInitializations(
 }  // namespace
 std::variant<CellInitializations, CellInitializationError> BuildCellInitializations(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    const CellPlan& cells, analysis::ClosureWrites writes, analysis::SemanticBudget budget) {
-  return BuildInitializations(graph, environments, cells, writes, budget, InitializationMode::kNormal);
+    const CellPlan& cells, analysis::ClosureWrites writes) {
+  return BuildInitializations(graph, environments, cells, writes, InitializationMode::kNormal);
 }
 std::variant<std::uint64_t, CellInitializationError> VerifyCellInitializations(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    const CellPlan& cells, analysis::ClosureWrites writes, const CellInitializations& plan,
-    analysis::SemanticBudget budget) {
-  return VerifyInitializations(graph, environments, cells, writes, plan, budget, InitializationMode::kNormal);
+    const CellPlan& cells, analysis::ClosureWrites writes, const CellInitializations& plan) {
+  return VerifyInitializations(graph, environments, cells, writes, plan, InitializationMode::kNormal);
 }
 std::variant<CellInitializations, CellInitializationError> BuildPhasedCellInitializations(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    const CellPlan& cells, analysis::ClosureWrites writes, analysis::SemanticBudget budget) {
-  return BuildInitializations(graph, environments, cells, writes, budget, InitializationMode::kPhased);
+    const CellPlan& cells, analysis::ClosureWrites writes) {
+  return BuildInitializations(graph, environments, cells, writes, InitializationMode::kPhased);
 }
 std::variant<std::uint64_t, CellInitializationError> VerifyPhasedCellInitializations(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    const CellPlan& cells, analysis::ClosureWrites writes, const CellInitializations& plan,
-    analysis::SemanticBudget budget) {
-  return VerifyInitializations(graph, environments, cells, writes, plan, budget, InitializationMode::kPhased);
+    const CellPlan& cells, analysis::ClosureWrites writes, const CellInitializations& plan) {
+  return VerifyInitializations(graph, environments, cells, writes, plan, InitializationMode::kPhased);
 }
 }  // namespace abcd::source

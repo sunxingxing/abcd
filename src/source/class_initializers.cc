@@ -31,29 +31,23 @@ std::span<const ClassInstanceInitializer> InstanceInitializersAt(
   return {range.begin(), range.end()};
 }
 std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerCalls(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
-  const auto initial = budget;
+    const analysis::ValueProgram& graph) {
   try {
     Require(graph.ops.size() <= UINT32_MAX && graph.values.size() <= UINT32_MAX, Error::kResourceLimit);
-    const auto step = [&](std::size_t count = 1) {
-      Require(count <= budget.work, Error::kWorkLimit); budget.work -= count;
-    };
-    const auto admit = [&](std::size_t count, std::size_t width) {
-      Require(count <= budget.bytes / width, Error::kResourceLimit); budget.bytes -= count * width;
-    };
-    step(graph.ops.size()); step(graph.values.size()); step(graph.uses.size());
-    admit(graph.uses.size(), sizeof(std::uint8_t));
-    const auto links = VerifyValueUses(graph, graph.uses.size());
+
+    const auto links = VerifyValueUses(graph);
     if (links) return *links == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kInput;
     ClassInitializerCalls result{graph};
     std::size_t methods = 0;
     for (const auto& op : graph.ops) {
-      step(); const auto* method = std::get_if<ValueFunctionCreation>(&op.operation);
+      const auto* method = std::get_if<ValueFunctionCreation>(&op.operation);
       methods += op.life == ValueLife::kLive && method && method->kind == CreationKind::kMethod;
     }
-    admit(methods, sizeof(ClassInitializerCall)); result.calls.reserve(methods);
-    admit(result.calls.capacity() - methods, sizeof(ClassInitializerCall));
-    if (methods) {
+    if (!methods) {
+      return result;
+    }
+    result.calls.reserve(methods);
+    {
       // Common SSA availability validates every actual home/callee occurrence.
       // Numeric operation positions and block membership grant no extra proof.
       // Phased graphs prove the same availability over Before/Commit/Catch.
@@ -65,13 +59,13 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
         }
         std::visit([&](const auto& flow) {
           if constexpr (!std::is_same_v<std::decay_t<decltype(flow)>, ValueAvailabilityError>) {
-            admit(flow.allocated_bytes, 1); step(flow.work);
+
           }
         }, checked);
         return std::nullopt;
       };
-      if (const auto error = graph.phases.empty() ? proved(VerifyValueFlow(graph, budget))
-                                                  : proved(VerifyPhasedValueFlow(graph, budget)))
+      if (const auto error = graph.phases.empty() ? proved(VerifyValueFlow(graph))
+                                                  : proved(VerifyPhasedValueFlow(graph)))
         return *error;
     }
     const auto operand = [&](OpId id, std::uint32_t ordinal, OperandRole role, ReadPurpose purpose) -> const ValueOperand& {
@@ -86,14 +80,14 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
     };
     CallerExits exits(graph);
     const auto CallerExit = [&](OpId op) {
-      try { return exits(op, budget); }
+      try { return exits(op); }
       catch (const ForInFailure& failure) {
         throw failure.kind == ForInError::kResourceLimit ? Error::kResourceLimit :
             failure.kind == ForInError::kWorkLimit ? Error::kWorkLimit : Error::kFlow;
       }
     };
     for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-      step(); const OpId id{i}; const auto& op = graph.ops[i];
+      const OpId id{i}; const auto& op = graph.ops[i];
       const auto* method = std::get_if<ValueFunctionCreation>(&op.operation);
       if (op.life != ValueLife::kLive || !method || method->kind != CreationKind::kMethod) continue;
       Require(method->home_object == HomeObjectInput::kAccumulator && op.result &&
@@ -102,8 +96,7 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
       if (method->length || !home) continue;
       Require(home->value < graph.values.size());
       // Identity is the copy root: phased graphs keep pure register copies.
-      std::uint64_t hops = 0;
-      const auto root = [&](ValueId value) { const auto found = CopyRoot(graph, value, hops); step(hops); hops = 0; return found; };
+      const auto root = [&](ValueId value) { const auto found = CopyRoot(graph, value); return found; };
       const auto class_value = root(*home);
       const auto* origin = std::get_if<OpResult>(&graph.values[class_value.value].origin);
       if (!origin) continue;
@@ -114,7 +107,7 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
       auto first = graph.values[op.result->value].first_use;
       // Phased graphs may route the method through single-use pure copies.
       for (std::size_t hops = 0; first && hops < graph.ops.size() && !graph.phases.empty(); ++hops) {
-        step(); const auto& through = graph.uses[first->value];
+        const auto& through = graph.uses[first->value];
         const auto* copy_id = std::get_if<OpId>(&through.owner);
         if (through.next || !copy_id) break;
         const auto& copy = graph.ops[copy_id->value];
@@ -147,13 +140,13 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
     // Stored instance initializers: home is an actual prototype read of a
     // class creation, and the method's only use is one lexical store. Their
     // constructor projection has no phased exception-port proof yet.
-    if (methods && graph.phases.empty()) {
-      auto reads = FindClassPrototypeReads(graph, budget);
+    if (graph.phases.empty()) {
+      auto reads = FindClassPrototypeReads(graph);
       if (const auto* error = std::get_if<ClassPrototypeError>(&reads))
         return *error == ClassPrototypeError::kResourceLimit ? Error::kResourceLimit :
             *error == ClassPrototypeError::kWorkLimit ? Error::kWorkLimit : Error::kFlow;
       const auto& prototypes = std::get<ClassPrototypeReads>(reads);
-      admit(prototypes.allocated_bytes, 1); step(prototypes.work);
+
       std::size_t count = 0;
       const auto candidate = [&](std::uint32_t i) -> std::optional<ClassInstanceInitializer> {
         const OpId id{i}; const auto& op = graph.ops[i];
@@ -169,7 +162,7 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
         // not the prototype and is admitted only for super-free bodies.
         bool prototype_home = true;
         for (std::size_t hops = 0; origin && hops < graph.ops.size(); ++hops) {
-          step(); const auto& definer = graph.ops[origin->op.value];
+          const auto& definer = graph.ops[origin->op.value];
           if (definer.life != ValueLife::kLive) break;
           const ValueId* base = nullptr;
           if (std::holds_alternative<ValueDefineAccessor>(definer.operation)) {
@@ -182,7 +175,6 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
           origin = base ? std::get_if<OpResult>(&graph.values[base->value].origin) : nullptr;
         }
         if (!origin) return {};
-        step(std::bit_width(prototypes.reads.size()) + 1);
         const auto read = std::lower_bound(prototypes.reads.begin(), prototypes.reads.end(), origin->op,
             [](const auto& item, OpId wanted) { return item.read < wanted; });
         if (read == prototypes.reads.end() || read->read != origin->op) return {};
@@ -196,16 +188,13 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
         if (store.life != ValueLife::kLive || !lexical) return {};
         return ClassInstanceInitializer{read->creation, read->read, id, *store_id, lexical->address, prototype_home};
       };
-      for (std::uint32_t i = 0; i < graph.ops.size(); ++i) { step(); count += candidate(i).has_value(); }
-      admit(count, sizeof(ClassInstanceInitializer)); result.instances.reserve(count);
-      admit(result.instances.capacity() - count, sizeof(ClassInstanceInitializer));
-      for (std::uint32_t i = 0; i < graph.ops.size(); ++i) { step(); if (auto found = candidate(i)) result.instances.push_back(*found); }
+      for (std::uint32_t i = 0; i < graph.ops.size(); ++i) { count += candidate(i).has_value(); }
+      result.instances.reserve(count);
+      for (std::uint32_t i = 0; i < graph.ops.size(); ++i) { if (auto found = candidate(i)) result.instances.push_back(*found); }
       std::sort(result.instances.begin(), result.instances.end(), [&](const auto& a, const auto& b) {
-        step(); return std::pair{a.creation, a.method} < std::pair{b.creation, b.method};
+        return std::pair{a.creation, a.method} < std::pair{b.creation, b.method};
       });
     }
-    result.allocated_bytes = initial.bytes - budget.bytes;
-    result.work = initial.work - budget.work;
     return result;
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }

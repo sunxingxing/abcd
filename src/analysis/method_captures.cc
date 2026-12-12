@@ -12,19 +12,17 @@ MethodCaptures::MethodCaptures(CaptureOrigin origin,
                                EnvironmentIndex&& environments,
                                CaptureSummary&& captures,
                                std::unique_ptr<CreationBinding[]>&& creations,
-                               std::size_t size, std::size_t peak)
+                               std::size_t size)
     : origin_(origin),
       environments_(std::move(environments)),
       captures_(std::move(captures)),
       creations_(std::move(creations)),
-      size_(size),
-      peak_(peak) {}
+      size_(size) {}
 
 std::variant<MethodCaptures, MethodCaptureFailure> MethodCaptures::Build(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    CaptureOrigin origin, const abc::MethodBody& body, EnvironmentFlow&& flow,
-    MethodCaptureBudget budget) {
+    CaptureOrigin origin, const abc::MethodBody& body, EnvironmentFlow&& flow) {
   if (origin.profile != header.profile)
     return MethodCaptureFailure{MethodCaptureError::kContextMismatch};
   if (origin.method.value >= index.methods.size())
@@ -34,11 +32,8 @@ std::variant<MethodCaptures, MethodCaptureFailure> MethodCaptures::Build(
     return MethodCaptureFailure{abc::MethodTargetError::kIndexMismatch};
   if (flow.before.size() != body.instructions.size())
     return MethodCaptureFailure{CreationBindingError::kInvalidFlow};
-  const auto ancestry_bytes = flow.environments.AllocatedBytes();
-  if (ancestry_bytes > budget.bytes)
-    return MethodCaptureFailure{MethodCaptureError::kResourceLimit};
   auto summarized =
-      CaptureSummary::Build(flow.bindings, {budget.bytes - ancestry_bytes});
+      CaptureSummary::Build(flow.bindings);
   if (const auto* error = std::get_if<CaptureSummaryError>(&summarized))
     return MethodCaptureFailure{*error};
   auto& captures = std::get<CaptureSummary>(summarized);
@@ -52,9 +47,6 @@ std::variant<MethodCaptures, MethodCaptureFailure> MethodCaptures::Build(
       ++count;
     }
   }
-  const auto retained = ancestry_bytes + captures.AllocatedBytes();
-  if (count > (budget.bytes - retained) / sizeof(CreationBinding))
-    return MethodCaptureFailure{MethodCaptureError::kResourceLimit};
   try {
     std::unique_ptr<CreationBinding[]> creations;
     if (count) creations = std::make_unique<CreationBinding[]>(count);
@@ -80,8 +72,6 @@ std::variant<MethodCaptures, MethodCaptureFailure> MethodCaptures::Build(
         return MethodCaptureFailure{*error};
       return MethodCaptureFailure{std::get<abc::MethodAttributeError>(bound)};
     }
-    const auto peak = std::max(ancestry_bytes + captures.PeakBytes(),
-                               retained + count * sizeof(CreationBinding));
     // Transfer the ancestry only after every modern reachable site has bound.
     // Queries need no input body, per-instruction flow, file or metadata
     // reader.
@@ -89,8 +79,7 @@ std::variant<MethodCaptures, MethodCaptureFailure> MethodCaptures::Build(
                           std::move(flow.environments),
                           std::move(captures),
                           std::move(creations),
-                          count,
-                          peak};
+                          count};
   } catch (const std::bad_alloc&) {
     return MethodCaptureFailure{MethodCaptureError::kResourceLimit};
   }

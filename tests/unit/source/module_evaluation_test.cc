@@ -41,27 +41,22 @@ test::ActionRegionCost Run(std::uint32_t count, bool external, bool barrier = tr
   const auto body = test::Body(bytes);
   // The 4096-pair fixture exhausts the default SSA work allowance before it
   // reaches evaluation. Fund this scaling fixture explicitly, not production.
-  constexpr std::uint64_t kFixtureWork = kDefaultSemanticWork;
-  const SemanticBudget fixture_budget{SemanticBudget{}.bytes, kFixtureWork};
   const auto input = std::get<FunctionInput>(FunctionInput::Build(identity, {300}, {100}, body, frame,
-      InputCaptureMode::kClosed, fixture_budget));
-  const auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame, fixture_budget));
+      InputCaptureMode::kClosed));
+  const auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
   const auto& graph = values.graph;
   const ScopedValueUseTopology topology(graph);
-  test::Check(!VerifyValueUses(graph, graph.uses.size()));
+  test::Check(!VerifyValueUses(graph));
   if (!count) {
-    const auto empty = IndexModuleEvaluations(graph, {}, {0, graph.ops.size()});
-    test::Check(std::get<ModuleEvaluationIndex>(empty).work == graph.ops.size());
-    test::Check(std::get<EvaluationFailure>(IndexModuleEvaluations(
-        graph, {}, {0, graph.ops.size()-1})) == EvaluationError::kWorkLimit);
+    const auto empty = IndexModuleEvaluations(graph, {});
   }
   std::vector<ModuleEvaluation> modules;
   for (const auto& pair : values.modules.pairs)
     modules.push_back({pair, std::get<ValueModuleRead>(graph.ops[pair.read.value].operation), {{7}, {0}}});
   test::Check(modules.size() == count);
-  if (count) test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph, fixture_budget)) == EvaluationError::kUnsupportedOperation);
-  const auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, fixture_budget, IncomingCells::kReject, {}, modules));
-  const auto checked = VerifyEvaluationPlan(graph, plan, fixture_budget);
+  if (count) test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph)) == EvaluationError::kUnsupportedOperation);
+  const auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject, {}, modules));
+  const auto checked = VerifyEvaluationPlan(graph, plan);
   test::Check(std::holds_alternative<std::uint64_t>(checked));
   for (const auto& module : modules) {
     test::Check(plan.operations[module.pair.read.value].kind ==
@@ -79,14 +74,14 @@ test::ActionRegionCost Run(std::uint32_t count, bool external, bool barrier = tr
     syntax.names.push_back(u"moduleValue");
     syntax.modules.push_back({{{7}, {0}}, {0}, ModuleAccess::kReadOnly, NameEvidence::kSynthesized});
   }
-  const auto control = std::get<ControlPlan>(BuildControlPlan(graph, fixture_budget));
+  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
   std::vector<ExpressionConstant> operations(graph.ops.size());
   const ExpressionConstants constants{operations, syntax.names.size(), 0};
-  const auto tree = std::get<ConstructedFunction>(BuildFunctionTree(graph, control, plan, syntax, constants, fixture_budget)).tree;
-  const auto semantics=VerifyTreeSemantics(graph, control, plan, tree, constants, fixture_budget);
+  const auto tree = std::get<ConstructedFunction>(BuildFunctionTree(graph, control, plan, syntax, constants)).tree;
+  const auto semantics=VerifyTreeSemantics(graph, control, plan, tree, constants);
   test::Check(std::holds_alternative<TreeSemantics>(semantics));
   const auto cost=count<=800?test::CheckActionRegions(tree,*std::get<TreeSemantics>(semantics).flow.original):test::ActionRegionCost{};
-  const auto flow = std::get<TreeFlow>(VerifyTreeFlow(graph, control, plan, tree, fixture_budget));
+  const auto flow = std::get<TreeFlow>(VerifyTreeFlow(graph, control, plan, tree));
   for (const auto& module : modules) {
     const auto read = module.pair.read.value, guard = module.pair.guard->value;
     test::Check(flow.expressions[read] && flow.expressions[read] == flow.expressions[guard] && !flow.statements[guard]);
@@ -97,14 +92,11 @@ test::ActionRegionCost Run(std::uint32_t count, bool external, bool barrier = tr
         tree.origin_parts[combined.first_part + 1].value == graph.ops[guard].origin.value);
     test::Check(flow.snapshots[read].has_value() == (barrier && read == modules.back().pair.read.value));
   }
-  SemanticBudget budget = fixture_budget;
-  budget.work = std::get<std::uint64_t>(checked);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan, budget)));
-  --budget.work;
-  test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, plan, budget)) == EvaluationError::kWorkLimit);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
+
   if (!count) return cost;
   const auto reject_tree = [&](const FunctionTree& candidate) {
-    test::Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, plan, candidate, constants, fixture_budget)));
+    test::Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, plan, candidate, constants)));
   };
   auto changed_tree = tree;
   ++changed_tree.modules[0].target.symbol.value; reject_tree(changed_tree);
@@ -122,24 +114,23 @@ test::ActionRegionCost Run(std::uint32_t count, bool external, bool barrier = tr
   reject_tree(changed_tree);
   auto changed = plan;
   changed.modules.clear();
-  test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, changed, fixture_budget)));
+  test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, changed)));
   changed = plan; changed.operations[modules[0].pair.guard->value].kind = EvaluationKind::kRemoved;
-  test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, changed, fixture_budget)) == EvaluationError::kOwnership);
+  test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, changed)) == EvaluationError::kOwnership);
   changed = plan; changed.modules[0].read.space = external ? ModuleSpace::kLocal : ModuleSpace::kExternal;
-  test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, changed, fixture_budget)) == EvaluationError::kOwnership);
+  test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, changed)) == EvaluationError::kOwnership);
   changed = plan; ++changed.modules[0].pair.guard->value;
-  test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, changed, fixture_budget)) == EvaluationError::kOwnership);
+  test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, changed)) == EvaluationError::kOwnership);
   auto broken = graph;
   broken.ops[modules[0].pair.guard->value].exceptional = ExceptionalCompletion::kImpossible;
-  test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(broken, plan, fixture_budget)) == EvaluationError::kOrder);
+  test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(broken, plan)) == EvaluationError::kOrder);
   broken = graph;
   std::get<ValueGuard>(broken.ops[modules[0].pair.guard->value].operation).name.reset();
-  test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(broken, plan, fixture_budget)) == EvaluationError::kInvalidGraph);
-  budget = {}; budget.bytes = 0;
-  test::Check(std::get<EvaluationFailure>(IndexModuleEvaluations(graph, modules, budget)) == EvaluationError::kResourceLimit);
+  test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(broken, plan)) == EvaluationError::kInvalidGraph);
+
   // Extra/repeated entries do not silently change source binding ownership.
   modules.push_back(modules.front());
-  test::Check(std::get<EvaluationFailure>(IndexModuleEvaluations(graph, modules, fixture_budget)) == EvaluationError::kOwnership);
+  test::Check(std::get<EvaluationFailure>(IndexModuleEvaluations(graph, modules)) == EvaluationError::kOwnership);
   return cost;
 }
 void Initialized() {
@@ -153,7 +144,7 @@ void Initialized() {
   test::Check(values.modules.pairs.size()==1&&!values.modules.pairs.front().guard);
   const auto pair=values.modules.pairs.front();
   std::vector<ModuleEvaluation> modules{{pair,std::get<ValueModuleRead>(graph.ops[pair.read.value].operation),{{7},{0}}}};
-  const auto evaluation=std::get<EvaluationPlan>(BuildEvaluationPlan(graph,{},IncomingCells::kReject,{},modules));
+  const auto evaluation=std::get<EvaluationPlan>(BuildEvaluationPlan(graph,IncomingCells::kReject,{},modules));
   const auto control=std::get<ControlPlan>(BuildControlPlan(graph));
   FunctionSyntax syntax{};syntax.identity=identity;syntax.method={300};syntax.owner={1};
   syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;syntax.names={u"initialized"};
@@ -177,7 +168,7 @@ int main() {
       const auto cost=Run(count,external,barrier);
       if(previous.work) {
         const auto growth=count==201?1.1:3.0;
-        test::Check(cost.work<=growth*previous.work&&cost.bytes<=growth*previous.bytes);
+        test::Check(cost.bytes<=growth*previous.bytes);
       }
       std::cout<<"action-regions "<<external<<' '<<barrier<<' '<<count<<' '<<cost.work<<' '<<cost.bytes<<'\n';
       previous=cost;

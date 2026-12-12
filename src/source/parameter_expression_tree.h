@@ -9,7 +9,6 @@
 namespace abcd::source {
 class DefaultBody;
 struct DefaultSignatureContext;
-class TreeCheckBudget;
 class ParameterTreeBuilder;
 using ParameterBufferValue = std::variant<TreeLiteral, std::u16string>;
 struct ParameterBufferUse {
@@ -45,10 +44,8 @@ class ParameterExpressionSource {
   std::vector<ParameterBufferData> buffer_data_;
 };
 void BuildParameterExpressionSignature(const DefaultBody&, FunctionTree&,
-                                       const DefaultSignatureContext&,
-                                       TreeCheckBudget&);
-void VerifyParameterExpressionTree(const FunctionTree&, TreeCheckBudget&);
-void VerifyParameterExpressionTree(const FunctionTree&, TreeCheckBudget&,
-                                   const ExpressionConstants&);
+                                       const DefaultSignatureContext&);
+void VerifyParameterExpressionTree(const FunctionTree&);
+void VerifyParameterExpressionTree(const FunctionTree&, const ExpressionConstants&);
 }  // namespace abcd::source
 #endif

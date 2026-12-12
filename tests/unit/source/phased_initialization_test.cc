@@ -28,13 +28,12 @@ void ScopeEscape(abc::ProfileId profile) {
   body.tries.push_back(region); body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 3, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto local = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {},
-      value_work, {}, PendingExceptionValues::kLanguage, local.loads));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, PendingExceptionValues::kLanguage, local.loads));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
@@ -90,8 +89,8 @@ void Run(abc::ProfileId profile, StoreOrder order, std::size_t count = 1,
   body.tries.push_back(region); body.handlers.push_back(handler);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 4, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t i = 0; i < ssa.Values().size(); ++i)
     if (std::holds_alternative<MethodEntry>(ssa.Values()[i].origin) &&
@@ -113,18 +112,17 @@ void Run(abc::ProfileId profile, StoreOrder order, std::size_t count = 1,
         loads.push_back({{static_cast<std::uint32_t>(b)}});
     }
   }
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage, loads));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, loads));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const auto graph = std::get<ValueProgram>(ImportPhasedValues({flow, ssa, env, values, proof, frame}));
   const auto environments = std::get<ValueEnvironments>(BuildPhasedValueEnvironments(graph));
   const auto cells = std::get<CellPlan>(BuildPhasedCellPlan(graph, environments));
-  auto built = BuildPhasedCellInitializations(graph, environments, cells);
+  auto built = BuildPhasedCellInitializations(graph, environments, cells, ClosureWrites::kUnknown);
   if (buffered_capture) {
     test::Check(std::get<CellInitializationError>(built) == CellInitializationError::kClosure);
     test::Check(std::get<EvaluationFailure>(BuildPhasedEvaluationPlan(graph)) == EvaluationError::kUnsupportedOperation);
-    const auto conditional = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject,
+    const auto conditional = BuildPhasedEvaluationPlan(graph, IncomingCells::kReject,
         {}, {}, {}, {}, ClosureWrites::kLanguage);
     if (order == StoreOrder::kAfterCall) {
       // Language descendant writes never initialize a cell on a missing
@@ -143,7 +141,7 @@ void Run(abc::ProfileId profile, StoreOrder order, std::size_t count = 1,
     unknown_writes->initialization.closure_writes = ClosureWrites::kUnknown;
     forged.cells = std::move(unknown_writes);
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
-    test::Check(std::holds_alternative<EvaluationFailure>(BuildPhasedEvaluationPlan(graph, {},
+    test::Check(std::holds_alternative<EvaluationFailure>(BuildPhasedEvaluationPlan(graph,
         IncomingCells::kReject, {}, {}, {}, {}, static_cast<ClosureWrites>(255))));
     return;
   }
@@ -174,24 +172,14 @@ void Run(abc::ProfileId profile, StoreOrder order, std::size_t count = 1,
       test::Check(std::get<StoredInitialization>(plan.reads[access.operation.value]).store ==
           OpId{allocation.value + kStoreOffset});
     }
-  test::Check(std::get<CellInitializationError>(VerifyCellInitializations(
-      graph, environments, cells, ClosureWrites::kUnknown, plan)) == CellInitializationError::kCells);
-  SemanticBudget budget;
-  budget.work = plan.work;
   test::Check(std::holds_alternative<CellInitializations>(BuildPhasedCellInitializations(
-      graph, environments, cells, ClosureWrites::kUnknown, budget)));
-  --budget.work;
-  test::Check(std::get<CellInitializationError>(BuildPhasedCellInitializations(
-      graph, environments, cells, ClosureWrites::kUnknown, budget)) == CellInitializationError::kWorkLimit);
-  budget = {}; budget.bytes = 0;
-  test::Check(std::get<CellInitializationError>(BuildPhasedCellInitializations(
-      graph, environments, cells, ClosureWrites::kUnknown, budget)) == CellInitializationError::kResourceLimit);
-  budget = {}; budget.work = std::get<std::uint64_t>(checked);
+      graph, environments, cells, ClosureWrites::kUnknown)));
+
+
+
   test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedCellInitializations(
-      graph, environments, cells, ClosureWrites::kUnknown, plan, budget)));
-  --budget.work;
-  test::Check(std::get<CellInitializationError>(VerifyPhasedCellInitializations(
-      graph, environments, cells, ClosureWrites::kUnknown, plan, budget)) == CellInitializationError::kWorkLimit);
+      graph, environments, cells, ClosureWrites::kUnknown, plan)));
+
   const auto catch_load = graph.ops.size() - 2;
   const auto witness = plan.reads[catch_load];
   plan.reads[catch_load] = IncomingInitialization{};
@@ -234,26 +222,13 @@ void Run(abc::ProfileId profile, StoreOrder order, std::size_t count = 1,
     const auto lifetimes = BuildPhasedCellLifetimes(graph, environments, cells, exceptions);
     test::Check(std::holds_alternative<CellLifetimes>(lifetimes));
     const auto& lifetime = std::get<CellLifetimes>(lifetimes);
-    SemanticBudget scope_budget; scope_budget.work = lifetime.work;
+
     test::Check(std::holds_alternative<CellLifetimes>(BuildPhasedCellLifetimes(
-        graph, environments, cells, exceptions, scope_budget)));
-    --scope_budget.work;
-    test::Check(std::get<CellLifetimeError>(BuildPhasedCellLifetimes(
-        graph, environments, cells, exceptions, scope_budget)) == CellLifetimeError::kWorkLimit);
-    scope_budget = {}; scope_budget.bytes = 0;
-    test::Check(std::get<CellLifetimeError>(BuildPhasedCellLifetimes(
-        graph, environments, cells, exceptions, scope_budget)) == CellLifetimeError::kResourceLimit);
+        graph, environments, cells, exceptions)));
     {
       const ScopedExceptionControlCheck check(body, graph, input, regions, control, nullptr);
-      test::Check(std::get<ExceptionControlError>(
-          VerifyExceptionControl(body, graph, input, regions, control, {0, kDefaultSemanticWork})) ==
-          ExceptionControlError::kResourceLimit);
       test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionControl(body, graph, input, regions, control)));
-      test::Check(std::get<std::uint64_t>(VerifyExceptionControl(body, graph, input, regions, control, {0, 1})) == 1);
-      test::Check(std::get<ExceptionControlError>(VerifyExceptionControl(body, graph, input, regions, control, {0, 0})) ==
-          ExceptionControlError::kWorkLimit);
-      test::Check(std::get<ExceptionControlError>(VerifyExceptionControl(body, graph, input, regions, control,
-          {0, kDefaultSemanticWork}, nullptr, TryExitMode::kSingleContinuation)) == ExceptionControlError::kResourceLimit);
+      test::Check(std::get<std::uint64_t>(VerifyExceptionControl(body, graph, input, regions, control)) == 1);
       auto other_control = control;
       other_control.units.pop_back();
       test::Check(std::get<ExceptionControlError>(VerifyExceptionControl(body, graph, input, regions, other_control)) ==

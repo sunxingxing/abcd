@@ -35,13 +35,9 @@
 namespace abcd::source {
 namespace {
 using Error = ExpressionError;
-// Largest fixed non-call shape: base, computed key, stored value. Calls keep
-// their separately budgeted variable-arity argument storage.
+// Largest fixed non-call shape: base, computed key, stored value.
 constexpr std::size_t kFixedExpressionOperands = 3;
 void Require(bool condition, Error error) { if (!condition) throw error; }
-template <class... T> std::size_t StorageBytes(const std::vector<T>&... columns) {
-  return (std::size_t{0} + ... + (columns.capacity() * sizeof(T)));
-}
 YieldForm TreeYieldForm(analysis::YieldForm form) {
   switch (form) {
     case analysis::YieldForm::kDirect: return YieldForm::kDirect;
@@ -54,28 +50,21 @@ class ForestBuilder {
  public:
   ForestBuilder(const analysis::ValueProgram& graph,
                 const EvaluationPlan& evaluation, FunctionOwnerId owner,
-                ExpressionConstants constants, analysis::SemanticBudget budget,
+                ExpressionConstants constants,
                 BindingPlan bindings, std::span<const ModuleSymbol> modules, RecoveryMode recovery,
                 std::span<const std::u16string> names, std::span<const SelectionRegion> logicals, std::span<const BranchPolarity> polarity,
                 CallableKind callable, analysis::ArithmeticSemantics arithmetic, const ForInEmissionView* enumeration, const ForOfEmissionView* iteration_view, const ForOfEvaluationInput* iteration_input, const ExceptionResultStages* stages,
                 analysis::WorkBlockId entry, std::vector<ExprId>* assignments)
-      : iteration_input_(iteration_input), iteration_view_(iteration_view), enumeration_(enumeration), graph_(graph), evaluation_(evaluation), owner_(owner), constants_(constants),
-        budget_(budget), bytes_(budget.bytes), work_(budget.work), modules_(modules), recovery_(recovery), names_(names), logicals_(logicals), polarity_(polarity), callable_(callable), arithmetic_(arithmetic) {
+      : iteration_input_(iteration_input), iteration_view_(iteration_view), enumeration_(enumeration), graph_(graph), evaluation_(evaluation), owner_(owner), constants_(constants), modules_(modules), recovery_(recovery), names_(names), logicals_(logicals), polarity_(polarity), callable_(callable), arithmetic_(arithmetic) {
     Require(!evaluation.result_saved || stages, Error::kOwnership);
     result_stages_ = stages; result_entry_ = entry; result_assignments_ = assignments;
     Require(polarity.empty() || polarity.size() == graph.ops.size(), Error::kOwnership);
-    Require(bindings.allocated_bytes <= bytes_, Error::kResourceLimit);
-    bytes_ -= bindings.allocated_bytes;
-    Step(bindings.work);
     forest_.bindings = std::move(bindings);
   }
 
   ExpressionForest Build() {
     if (!evaluation_.class_projection.key_evaluations.empty()) {
-      TreeCheckBudget checked({bytes_, work_});
-      class_keys_.emplace(graph_, evaluation_, checked, ClassKeyDiagnostics::kRetain);
-      Admit(checked.Bytes(), 1);
-      Step(checked.Work());
+      class_keys_.emplace(graph_, evaluation_, ClassKeyDiagnostics::kRetain);
     }
     PrepareObjectDescriptors();
     std::vector<std::uint8_t> predicates;
@@ -89,7 +78,6 @@ class ForestBuilder {
       Reserve(predicates, graph_.ops.size()); predicates.resize(graph_.ops.size());
       Reserve(selected_edges, graph_.edges.size()); selected_edges.resize(graph_.edges.size());
       for (const auto& region : logicals_) {
-        Step();
         Require(region.boolean.value < graph_.ops.size() && region.branch.value < graph_.ops.size() &&
             region.boolean != region.branch && region.left.value < graph_.values.size() &&
             region.merged.value < graph_.values.size() &&
@@ -112,7 +100,7 @@ class ForestBuilder {
         };
         for (const auto incoming : {region.keep_input, region.evaluate_input}) select_edge(incoming);
         if (region.HasSharedInputs()) for (const auto& condition : region.conditions) {
-          Step(); select_edge(condition.shared_input);
+          select_edge(condition.shared_input);
         }
         if (evaluation_.operations[region.branch.value].kind == EvaluationKind::kLogicalValue ||
             LiteralFieldPrefix(evaluation_,region.branch)) {
@@ -124,8 +112,8 @@ class ForestBuilder {
         if (!region.consequent) predicates[region.boolean.value] = 1;
         if (region.conditions.empty()) predicates[region.branch.value] = 1;
         if (region.logical) {
-          for (const auto truth : region.logical->truths) { Step(); predicates[truth.value] = 1; }
-          for (const auto& condition : region.conditions) { Step(); predicates[condition.branch.value] = 1; }
+          for (const auto truth : region.logical->truths) { predicates[truth.value] = 1; }
+          for (const auto& condition : region.conditions) { predicates[condition.branch.value] = 1; }
           if (region.logical->shared_right) {
             const auto defer = [&](const SelectionOperand& input) {
               if (const auto* value = std::get_if<analysis::ValueId>(&input)) {
@@ -142,11 +130,10 @@ class ForestBuilder {
     const auto carried_properties = CarriedStoreCount();
     Require(evaluation_.receiver_guards.size() == constants_.receiver_guards.size() &&
         std::equal(evaluation_.receiver_guards.begin(), evaluation_.receiver_guards.end(), constants_.receiver_guards.begin()), Error::kOwnership);
-    Admit(1, sizeof(ExpressionForest));
     const auto ark_spread = CanRecompileArkConstructSpread(constants_.destination);
     auto calls = forest_.bindings.flow == EvaluationFlow::kNormal
-        ? BuildCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations, ark_spread)
-        : BuildPhasedCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations, ark_spread);
+        ? BuildCallPlan(graph_, evaluation_, iteration_input_, constants_.host_operations, ark_spread)
+        : BuildPhasedCallPlan(graph_, evaluation_, iteration_input_, constants_.host_operations, ark_spread);
     auto* call_plan = std::get_if<CallPlan>(&calls);
     if (!call_plan) {
       const auto error = std::get<CallPlanFailure>(calls);
@@ -154,33 +141,32 @@ class ForestBuilder {
       if (error == CallPlanError::kWorkLimit) throw Error::kWorkLimit;
       throw ExpressionFailure{Error::kUnsupportedOperation, error};
     }
-    Admit(call_plan->allocated_bytes, 1); Step(call_plan->work);
+
     forest_.calls = std::move(*call_plan);
     if (result_stages_) {
-      TreeCheckBudget checked({bytes_, work_});
-      result_index_ = IndexExceptionResultStages(graph_, evaluation_, result_entry_, *result_stages_, checked);
-      checked.Array(result_references_, graph_.ops.size());
+      result_index_ = IndexExceptionResultStages(graph_, evaluation_, result_entry_, *result_stages_);
+      result_references_.resize(graph_.ops.size());
       for (const auto& call : forest_.calls.operations) {
-        checked.Step(); if (const auto* member = std::get_if<MemberCall>(&call))
+        if (const auto* member = std::get_if<MemberCall>(&call))
           result_references_[member->property.value] = 1;
       }
-      result_emitter_.emplace(*result_index_, forest_, checked);
-      Admit(checked.Bytes(), 1); Step(checked.Work());
+      result_emitter_.emplace(*result_index_, forest_);
+
       ReservePostfixValues();
     }
     Require(forest_.bindings.symbols.size() <= std::numeric_limits<std::uint32_t>::max() &&
         modules_.size() <= std::numeric_limits<std::uint32_t>::max() - forest_.bindings.symbols.size(), Error::kResourceLimit);
     Reserve(module_order_, modules_.size());
-    for (std::size_t i = 0; i < modules_.size(); ++i) { Step(); module_order_.push_back(i); }
-    std::sort(module_order_.begin(), module_order_.end(), [&](auto a, auto b) { Step(); return modules_[a] < modules_[b]; });
+    for (std::size_t i = 0; i < modules_.size(); ++i) { module_order_.push_back(i); }
+    std::sort(module_order_.begin(), module_order_.end(), [&](auto a, auto b) { return modules_[a] < modules_[b]; });
     for (std::size_t i = 1; i < module_order_.size(); ++i) {
-      Step(); Require(modules_[module_order_[i - 1]] != modules_[module_order_[i]], Error::kBinding);
+      Require(modules_[module_order_[i - 1]] != modules_[module_order_[i]], Error::kBinding);
     }
     constexpr std::size_t kOriginPartsPerOperation = 2;
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
     std::size_t buffered_properties = 0;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-      Step(); const auto& op = graph_.ops[i];
+      const auto& op = graph_.ops[i];
       if (op.life == analysis::ValueLife::kLive &&
           std::holds_alternative<analysis::ValueIterResult>(op.operation)) {
         Require(buffered_properties <= kMaxId - IterResultConstant::kProperties, Error::kResourceLimit);
@@ -200,26 +186,26 @@ class ForestBuilder {
     std::vector<std::uint32_t> array_sizes;
     bool indexed = false;
     for (const auto& call : forest_.calls.operations) {
-      Step(); const auto* construct = std::get_if<ConstructCall>(&call);
+      const auto* construct = std::get_if<ConstructCall>(&call);
       indexed |= construct && construct->constructor && construct->array &&
           evaluation_.operations[construct->array->value].kind == EvaluationKind::kRoot;
     }
     if (indexed) {
-      Reserve(array_sizes, graph_.ops.size()); array_sizes.resize(graph_.ops.size()); Step(graph_.ops.size());
+      Reserve(array_sizes, graph_.ops.size()); array_sizes.resize(graph_.ops.size());
       for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-        Step(); const auto* array = std::get_if<analysis::ValueArrayAllocation>(&graph_.ops[i].operation);
+        const auto* array = std::get_if<analysis::ValueArrayAllocation>(&graph_.ops[i].operation);
         if (!array || !array->literal || graph_.ops[i].life != analysis::ValueLife::kLive) continue;
         const auto* constant = std::get_if<AggregateConstant>(&constants_.operations[i]);
         Require(constant && constant->kind == AggregateKind::kArray, Error::kConstant);
         array_sizes[i] = constant->count;
       }
       if (evaluation_.literals) for (const auto& object : evaluation_.literals->objects) {
-        Step(); if (!std::holds_alternative<analysis::ValueArrayAllocation>(graph_.ops[object.allocation.value].operation)) continue;
+        if (!std::holds_alternative<analysis::ValueArrayAllocation>(graph_.ops[object.allocation.value].operation)) continue;
         Require(object.count <= kMaxId - array_sizes[object.allocation.value], Error::kResourceLimit);
         array_sizes[object.allocation.value] += object.count;
       }
       for (const auto& call : forest_.calls.operations) {
-        Step(); const auto* construct = std::get_if<ConstructCall>(&call);
+        const auto* construct = std::get_if<ConstructCall>(&call);
         if (!construct || !construct->constructor || !construct->array ||
             evaluation_.operations[construct->array->value].kind != EvaluationKind::kRoot) continue;
         Require(array_sizes[construct->array->value] <= kMaxId - indexed_arguments, Error::kResourceLimit);
@@ -228,7 +214,7 @@ class ForestBuilder {
     }
     std::size_t captures = 0;
     for (const auto& function : evaluation_.functions) {
-      Step(); Require(function.captures.size() <= kMaxId - captures, Error::kResourceLimit);
+      Require(function.captures.size() <= kMaxId - captures, Error::kResourceLimit);
       captures += function.captures.size();
     }
     Reserve(forest_.closure_captures, captures);
@@ -236,7 +222,6 @@ class ForestBuilder {
     const auto bundles = evaluation_.phis ? evaluation_.phis->bundles.size() : 0;
     if (evaluation_.phis) {
       for (std::size_t b = 0; b < bundles; ++b) {
-        Step();
         const auto& bundle = evaluation_.phis->bundles[b];
         const bool staged = evaluation_.exceptions &&
             std::holds_alternative<ThrowCopies>(evaluation_.exceptions->placements[b]);
@@ -262,12 +247,11 @@ class ForestBuilder {
     const auto commits = evaluation_.exceptions ? evaluation_.exceptions->commits.size() : 0;
     Require(catch_copies <= kMaxId - copies, Error::kResourceLimit);
     if (std::any_of(logicals_.begin(), logicals_.end(), [&](const auto& region) {
-          Step(); return region.copy_arms;
+          return region.copy_arms;
         })) {
       Reserve(selection_bundles_, graph_.edges.size());
       selection_bundles_.resize(graph_.edges.size());
       for (std::size_t i = 0; i < evaluation_.phis->bundles.size(); ++i) {
-        Step();
         const auto* edge = std::get_if<analysis::EdgeId>(&evaluation_.phis->bundles[i].incoming);
         if (edge) selection_bundles_[edge->value] = i;
       }
@@ -299,7 +283,7 @@ class ForestBuilder {
     forest_.initializations.resize(graph_.ops.size());
     Reserve(forest_.initializers, graph_.ops.size());
     Reserve(objects_, graph_.ops.size());
-    Step(graph_.ops.size()); Step(graph_.ops.size());
+
     forest_.initializers.resize(graph_.ops.size()); objects_.resize(graph_.ops.size());
     const auto defined_properties = evaluation_.literals ? evaluation_.literals->definitions.size() : 0;
     Require(defined_properties <= kMaxId - buffered_properties &&
@@ -310,17 +294,14 @@ class ForestBuilder {
     Reserve(forest_.properties, literal_properties + kPropertiesPerMemberDefinition * evaluation_.object_definitions.size());
     if (evaluation_.literals) {
       for (std::size_t i = 0; i < evaluation_.literals->objects.size(); ++i) {
-        Step();
         const auto& object = evaluation_.literals->objects[i];
         if (object.form == LiteralForm::kExpression || ArrayOwnsStagedObject(*evaluation_.literals, object) ||
             (!evaluation_.logical_objects.empty() && evaluation_.logical_objects[object.allocation.value]))
           objects_[object.allocation.value] = i;
       }
     }
-    if (evaluation_.literals) Require(CheckStagedLiteralNames(*evaluation_.literals, evaluation_.logical_objects, constants_, names_,
-        [&](std::uint64_t count) { Step(count); }, [&](std::size_t count, std::size_t width) { Admit(count, width); }), Error::kConstant);
+    if (evaluation_.literals) Require(CheckStagedLiteralNames(*evaluation_.literals, evaluation_.logical_objects, constants_, names_), Error::kConstant);
     for (const auto& origin : graph_.origins) {
-      Step();
       Require(origin.disposition != analysis::OriginDisposition::kCombined, Error::kOrigin);
       if (analysis::IsElidedOrigin(origin.disposition))
         forest_.origins.emplace_back(ElidedOrigin{origin.site, origin.pc, origin.original});
@@ -328,14 +309,14 @@ class ForestBuilder {
         forest_.origins.emplace_back(OriginalSite{origin.site, origin.pc, origin.original});
     }
     std::vector<DeferredNested> deferred;
-    const auto nested_scratch = NestedTrees(deferred);
+    [[maybe_unused]] const auto nested_scratch = NestedTrees(deferred);
     auto deferred_at = deferred.begin();
     // Dependency-free expressions may precede their consumers in execution
     // while following them in the storage array. Build the verified owned
     // leaves once from their original constants/origins, without replaying an
     // effect, context read or allocation. Their physical visit is then inert.
     for (std::size_t i = 0; i < evaluation_.closed_expressions.size(); ++i) {
-      Step(); if (!evaluation_.closed_expressions[i]) continue;
+      if (!evaluation_.closed_expressions[i]) continue;
       const auto& op = graph_.ops[i];
       Require(IsClosedPureValue(graph_, {static_cast<std::uint32_t>(i)}) &&
           op.origin.value < graph_.origins.size() &&
@@ -343,9 +324,8 @@ class ForestBuilder {
       forest_.operations[i] = Lower({static_cast<std::uint32_t>(i)}, op, {}, {op.origin.value}, constants_.operations[i]);
       Require(forest_.operations[i].has_value(), Error::kUnsupportedOperation);
     }
-    TreeCheckBudget sequence_budget({bytes_, work_});
-    const EvaluationSequence sequence(graph_, evaluation_, sequence_budget);
-    Admit(sequence_budget.Bytes(), 1); Step(sequence_budget.Work());
+    const EvaluationSequence sequence(graph_, evaluation_);
+
     const bool partial = CanRetainPrefix();
     struct Boundary {
       std::size_t operation = 0, expressions = 0, arguments = 0, origins = 0, parts = 0;
@@ -356,10 +336,10 @@ class ForestBuilder {
     // this creates syntax once and never replays the original effects.
     for (std::size_t cursor = 0; cursor < graph_.ops.size(); ++cursor) {
       const auto operation = sequence.At(cursor);
-      Step(); const auto i = operation.value;
+      const auto i = operation.value;
       if (!logical_joins.empty() && logical_joins[i]) LogicalTree(logicals_[*logical_joins[i]]);
       while (deferred_at != deferred.end() && deferred_at->after == operation) {
-        Step(); LowerNested(deferred_at++->operation);
+        LowerNested(deferred_at++->operation);
       }
       if (partial && (!last_consumer || *last_consumer < i))
         boundary = {i, forest_.expressions.size(), forest_.arguments.size(),
@@ -471,7 +451,7 @@ class ForestBuilder {
           if (const auto* increment=std::get_if<MemberIncrement>(&update->operation)) mutation.operation=*increment;
           else { Require(rhs.has_value(),Error::kOwnership); mutation.operation=MemberCompound{std::get<analysis::BinaryOperator>(update->operation),*rhs}; }
           const auto node=Add(mutation,origin);
-          for(const auto& port:update->ports){Step();forest_.operations[port.operation.value]=node;if(port.operation.value!=i)Combine(node,{graph_.ops[port.operation.value].origin.value});}
+          for(const auto& port:update->ports){forest_.operations[port.operation.value]=node;if(port.operation.value!=i)Combine(node,{graph_.ops[port.operation.value].origin.value});}
           return;
         }
         if (HasArraySelections(evaluation_)) {
@@ -489,9 +469,9 @@ class ForestBuilder {
             evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kMemberProjection ||
             evaluation_.operations[i].kind == EvaluationKind::kArrayCursor) return;
         if(const auto* site=TemplateSite(evaluation_,{static_cast<std::uint32_t>(i)})) {
-          TreeCheckBudget tpl_budget({bytes_,work_});auto quasis=std::allocate_shared<std::vector<TemplateQuasi>>(RecoveryAllocator<std::vector<TemplateQuasi>>{tpl_budget});tpl_budget.Array(*quasis,site->quasis.size());
-          for(std::size_t q=0;q<quasis->size();++q){tpl_budget.Step();const auto& source=site->quasis[q];const auto* raw=std::get_if<TextId>(&constants_.operations[source.raw.value]);Require(raw,Error::kConstant);std::optional<TextId> cooked;if(source.cooked){const auto* text=std::get_if<TextId>(&constants_.operations[source.cooked->value]);Require(text,Error::kConstant);cooked=*text;}(*quasis)[q]={*raw,cooked};}
-          Admit(tpl_budget.Bytes(),1);Step(tpl_budget.Work());forest_.operations[i]=Add(TemplateObjectExpr{std::move(quasis)},origin);return;
+          auto quasis=std::make_shared<std::vector<TemplateQuasi>>();(*quasis).resize(site->quasis.size());
+          for(std::size_t q=0;q<quasis->size();++q){const auto& source=site->quasis[q];const auto* raw=std::get_if<TextId>(&constants_.operations[source.raw.value]);Require(raw,Error::kConstant);std::optional<TextId> cooked;if(source.cooked){const auto* text=std::get_if<TextId>(&constants_.operations[source.cooked->value]);Require(text,Error::kConstant);cooked=*text;}(*quasis)[q]={*raw,cooked};}
+          forest_.operations[i]=Add(TemplateObjectExpr{std::move(quasis)},origin);return;
         }
         if (const auto* array = ArrayLiteralFor(evaluation_, {static_cast<std::uint32_t>(i)})) {
           if (!array->composed) forest_.operations[i] = Array(*array, origin);
@@ -512,7 +492,7 @@ class ForestBuilder {
           const auto* binding = std::get_if<ModuleStoreConstant>(&constants_.operations[i]);
           Require(binding && binding->slot == store->slot && op.use_count == 1, Error::kConstant);
           const auto found = std::lower_bound(module_order_.begin(), module_order_.end(), binding->target,
-              [&](auto index, auto target) { Step(); return modules_[index] < target; });
+              [&](auto index, auto target) { return modules_[index] < target; });
           Require(found != module_order_.end() && modules_[*found] == binding->target, Error::kBinding);
           const SymbolId symbol{static_cast<std::uint32_t>(forest_.bindings.symbols.size() + *found)};
           const auto value = Use(op.first_use, origin);
@@ -560,7 +540,6 @@ class ForestBuilder {
           }
           const ArgumentRange arguments{static_cast<std::uint32_t>(forest_.arguments.size()), call->arguments};
           for (std::uint32_t j = 0; j < call->arguments; ++j) {
-            Step();
             Require(forest_.arguments.size() < forest_.arguments.capacity(), Error::kResourceLimit);
             forest_.arguments.push_back(Use(analysis::UseId{op.first_use.value + j}, origin));
           }
@@ -573,7 +552,6 @@ class ForestBuilder {
         if (std::holds_alternative<analysis::ValueArgumentSnapshot>(op.operation)) {
           const ArgumentRange slots{static_cast<std::uint32_t>(forest_.arguments.size()), op.use_count};
           for (std::uint32_t j = 0; j < op.use_count; ++j) {
-            Step();
             Require(forest_.arguments.size() < forest_.arguments.capacity(), Error::kResourceLimit);
             forest_.arguments.push_back(Operand(graph_.uses[op.first_use.value + j].operand, origin));
           }
@@ -604,7 +582,6 @@ class ForestBuilder {
         std::array<ExprId, kFixedExpressionOperands> operands{};
         Require(op.use_count <= operands.size(), Error::kUnsupportedOperation);
         for (std::uint32_t j = 0; j < op.use_count; ++j) {
-          Step();
           operands[j] = Use(analysis::UseId{op.first_use.value + j}, origin);
         }
         forest_.operations[i] =
@@ -622,7 +599,7 @@ class ForestBuilder {
             if ((unary && unary->op == analysis::UnaryOperator::kToPropertyKey) ||
                 std::holds_alternative<analysis::ValueDefineAccessor>(op) ||
                 std::holds_alternative<analysis::ValueComputedOwnWrite>(op)) {
-              if (const auto* placement = class_keys_->Refusal(operation, constants_.destination, work_))
+              if (const auto* placement = class_keys_->Refusal(operation, constants_.destination))
                 throw ExpressionFailure{error, ClassKeyPlacementFailure{operation, *placement}};
             }
           }
@@ -635,7 +612,7 @@ class ForestBuilder {
         forest_.origins.resize(boundary.origins);
         forest_.origin_parts.resize(boundary.parts);
         for (std::size_t omitted = boundary.operation; omitted < forest_.operations.size(); ++omitted) {
-          Step(); forest_.operations[omitted].reset();
+          forest_.operations[omitted].reset();
         }
         forest_.recovery_stop = analysis::OpId{static_cast<std::uint32_t>(boundary.operation)};
         break;
@@ -645,16 +622,15 @@ class ForestBuilder {
     Require(built_functions_ == evaluation_.functions.size(), Error::kOwnership);
     Require(next_module_ == evaluation_.modules.size(), Error::kOwnership);
     for (const auto& region : logicals_) {
-      Step(); if (evaluation_.operations[region.branch.value].kind != EvaluationKind::kLogicalValue) LogicalTree(region);
+      if (evaluation_.operations[region.branch.value].kind != EvaluationKind::kLogicalValue) LogicalTree(region);
     }
     const auto copied = AppendCopyExpressions(
-        graph_, evaluation_, forest_, owner_, callable_, bytes_, work_, selected_edges,
+        graph_, evaluation_, forest_, owner_, callable_, selected_edges,
         result_index_ ? &*result_index_ : nullptr, iteration_view_, enumeration_);
-    if (const auto* error = std::get_if<ExpressionFailure>(&copied)) throw error->kind;
-    Step(std::get<std::uint64_t>(copied));
+    if (copied) throw copied->kind;
     if(iteration_view_) {
       Reserve(forest_.for_of_exits,iteration_view_->closes.size());forest_.for_of_exits.resize(iteration_view_->closes.size());
-      for(std::size_t n=0;n<iteration_view_->closes.size();++n){Step();const auto& close=iteration_view_->closes[n];
+      for(std::size_t n=0;n<iteration_view_->closes.size();++n){const auto& close=iteration_view_->closes[n];
         if(!close || !close->payload || close->yield)continue;
         const auto& edge=graph_.edges[close->edge.value];
         if (!HasExplicitForOfPayload(close->pending.kind, edge.kind == analysis::FlowEdgeKind::kException,
@@ -670,30 +646,20 @@ class ForestBuilder {
       const auto range = result_index_->invocation;
       if (range.count) {
         const TreeOriginId origin{static_cast<std::uint32_t>(forest_.origins.size())};
-        Require(GrowSyntax(forest_.origins, 1, bytes_), Error::kResourceLimit);
+        Require(GrowSyntax(forest_.origins, 1), Error::kResourceLimit);
         forest_.origins.emplace_back(EntryOrigin{});
         Reserve(forest_.invocation_saves, range.count);
         for (std::size_t i = range.first; i < range.first + range.count; ++i) {
           const auto value = Operand(result_index_->writes[i].value, origin);
-          Require(GrowSyntax(forest_.expressions, 1, bytes_), Error::kResourceLimit);
-          TreeCheckBudget checked({bytes_, work_});
-          const auto saved = result_emitter_->EmitInvocation(i, value, origin, checked);
+          Require(GrowSyntax(forest_.expressions, 1), Error::kResourceLimit);
+          const auto saved = result_emitter_->EmitInvocation(i, value, origin);
           forest_.invocation_saves.push_back(saved);
-          Admit(checked.Bytes(), 1); Step(checked.Work());
+
         }
       }
-      TreeCheckBudget checked({bytes_, work_});
-      *result_assignments_ = result_emitter_->Finish(checked);
-      Admit(checked.Bytes(), 1); Step(checked.Work());
+      *result_assignments_ = result_emitter_->Finish();
+
     }
-    forest_.allocated_bytes = budget_.bytes - bytes_;
-    // These columns are owned by Build or its enclosing builder. The caller
-    // admits the construction cost, then keeps only the returned storage.
-    forest_.released_bytes = nested_scratch + StorageBytes(predicates, selected_edges,
-        logical_joins, array_sizes, deferred, objects_, object_sites_, module_order_,
-        selection_indices_, selection_bundles_, selection_tasks_, selection_built_,
-        result_references_, postfix_values_);
-    forest_.work = budget_.work - work_;
     return std::move(forest_);
   }
 
@@ -701,7 +667,6 @@ class ForestBuilder {
   void ReservePostfixValues() {
     const auto& index = *result_index_;
     for (std::size_t i = index.invocation.count; i < index.writes.size(); ++i) {
-      Step();
       const auto update = *index.writes[i].producer;
       if (evaluation_.operations[update.value].kind != EvaluationKind::kPostfixUpdate ||
           index.producers[update.value].first != i) continue;
@@ -711,7 +676,7 @@ class ForestBuilder {
         Reserve(postfix_values_, graph_.ops.size());
         postfix_values_.resize(graph_.ops.size());
       }
-      Require(GrowSyntax(forest_.bindings.symbols, 1, bytes_), Error::kResourceLimit);
+      Require(GrowSyntax(forest_.bindings.symbols, 1), Error::kResourceLimit);
       postfix_values_[source->value] = SymbolId{static_cast<std::uint32_t>(forest_.bindings.symbols.size())};
       forest_.bindings.symbols.emplace_back(PostfixValueBinding{});
     }
@@ -739,13 +704,12 @@ class ForestBuilder {
     forest_.operations[operation.value] = SaveResult(operation, *forest_.operations[operation.value]);
   }
   ExprId SaveResult(analysis::OpId operation, ExprId value) {
-    Require(GrowSyntax(forest_.expressions, result_index_->producers[operation.value].count, bytes_),
+    Require(GrowSyntax(forest_.expressions, result_index_->producers[operation.value].count),
         Error::kResourceLimit);
-    TreeCheckBudget checked({bytes_, work_});
     const auto installed = result_emitter_->Emit(operation,
         value, TreeOriginId{graph_.ops[operation.value].origin.value},
-        result_references_[operation.value] ? ResultStageUse::kReference : ResultStageUse::kValue, checked);
-    Admit(checked.Bytes(), 1); Step(checked.Work());
+        result_references_[operation.value] ? ResultStageUse::kReference : ResultStageUse::kValue);
+
     return installed;
   }
   void LogicalTree(const SelectionRegion& root) {
@@ -753,7 +717,7 @@ class ForestBuilder {
     if (selection_built_[root_index]) return;
     selection_tasks_.push_back(root_index);
     while (!selection_tasks_.empty()) {
-      Step(); const auto index = selection_tasks_.back(); const auto& region = logicals_[index];
+      const auto index = selection_tasks_.back(); const auto& region = logicals_[index];
       std::optional<std::size_t> pending;
       const auto child = [&](const SelectionOperand& input) {
         const auto* nested = std::get_if<SelectionChild>(&input);
@@ -771,7 +735,6 @@ class ForestBuilder {
     }
   }
   void Logical(const SelectionRegion& region) {
-    Step();
     const TreeOriginId boolean_origin{graph_.ops[region.boolean.value].origin.value};
     const TreeOriginId branch_origin{graph_.ops[region.branch.value].origin.value};
     ExprId left;
@@ -790,7 +753,7 @@ class ForestBuilder {
       Require(forest_.operations[branch.value].has_value(), Error::kOwnership);
       auto result = *forest_.operations[branch.value];
       while (prefix_end && condition_prefixes[prefix_end - 1].branch == branch) {
-        Step(); const auto id = condition_prefixes[--prefix_end].operation;
+        const auto id = condition_prefixes[--prefix_end].operation;
         const auto& op = graph_.ops[id.value];
         Require(forest_.operations[id.value].has_value(), Error::kOwnership);
         auto expression = *forest_.operations[id.value];
@@ -810,7 +773,7 @@ class ForestBuilder {
       Require(forest_.operations[last.value].has_value(), Error::kOwnership);
       left = condition(last);
       for (auto i = region.conditions.size() - 1; i != 0; --i) {
-        Step(); const auto branch = region.conditions[i - 1].branch;
+        const auto branch = region.conditions[i - 1].branch;
         Require(forest_.operations[branch.value].has_value(), Error::kOwnership);
         left = Add(LogicalExpr{TreeLogical::kOr, condition(branch), left},
             TreeOriginId{graph_.ops[branch.value].origin.value});
@@ -838,7 +801,7 @@ class ForestBuilder {
     const auto* prefixes = region.original_prefix ? &*region.original_prefix : call ? &call->prefix : nullptr;
     if (prefixes) {
       for (auto i = prefixes->size(); i != 0;) {
-        Step(); const auto id = (*prefixes)[--i]; const auto& op = graph_.ops[id.value];
+        const auto id = (*prefixes)[--i]; const auto& op = graph_.ops[id.value];
         Require(forest_.operations[id.value].has_value(), Error::kOwnership);
         auto prefix = *forest_.operations[id.value];
         const TreeOriginId origin{op.origin.value};
@@ -854,12 +817,11 @@ class ForestBuilder {
     const auto copy_arm = [&](std::optional<analysis::EdgeId> edge) {
       Require(edge && selection_bundles_[edge->value], Error::kOwnership);
       const auto range = AppendSelectedEdgeCopies(graph_, evaluation_, forest_, owner_, callable_,
-          *selection_bundles_[edge->value], bytes_, work_, iteration_view_, enumeration_);
+          *selection_bundles_[edge->value], iteration_view_, enumeration_);
       const auto* symbol = std::get_if<SymbolId>(&forest_.bindings.values[region.merged.value]);
       Require(symbol && range.count, Error::kBinding);
       auto value = Add(SymbolExpr{*symbol}, branch_origin);
       for (std::size_t i = range.count; i != 0; --i) {
-        Step();
         value = Add(SequenceExpr{forest_.edge_assignments[range.first + i - 1], value}, branch_origin);
       }
       return value;
@@ -867,7 +829,7 @@ class ForestBuilder {
     const auto arm = [&](ExprId result, bool consequent) {
       const auto effects = region.ArmEffects(consequent);
       for (std::size_t i = effects.size(); i != 0;) {
-        Step(); const auto effect = effects[--i];
+        const auto effect = effects[--i];
         if (region.copy_arms && !forest_.operations[effect.value] &&
             evaluation_.operations[effect.value].kind == EvaluationKind::kRoot && IsSelectionConstant(graph_, effect))
           LowerNested(effect);
@@ -896,10 +858,9 @@ class ForestBuilder {
         : Combine(Add(LogicalExpr{region.operation, left, right}, boolean_origin), branch_origin);
     if (region.logical) {
       for (const auto truth : region.logical->truths) {
-        Step(); Combine(expression, {graph_.ops[truth.value].origin.value}); forest_.operations[truth.value] = expression;
+        Combine(expression, {graph_.ops[truth.value].origin.value}); forest_.operations[truth.value] = expression;
       }
       for (const auto& condition : region.conditions) {
-        Step();
         if (condition.branch != region.branch) Combine(expression, {graph_.ops[condition.branch.value].origin.value});
         forest_.operations[condition.branch.value] = expression;
       }
@@ -917,14 +878,14 @@ class ForestBuilder {
         };
         leaf(part.right); if (part.consequent) leaf(*part.consequent);
         if (part.branch != region.branch) for (const auto& test : part.tests) {
-          Step(); Combine(expression, {graph_.ops[test.operation.value].origin.value});
+          Combine(expression, {graph_.ops[test.operation.value].origin.value});
           forest_.operations[test.operation.value] = expression;
         }
         forest_.operations[part.branch.value] = expression;
       };
       bind(region);
       for (const auto branch : region.logical->shared_branches) {
-        Step(); const auto index = *selection_indices_[branch.value];
+        const auto index = *selection_indices_[branch.value];
         bind(logicals_[index]); selection_built_[index] = 1;
       }
     }
@@ -939,7 +900,7 @@ class ForestBuilder {
   }
   void Module(std::size_t i, const analysis::ValueOp&, TreeOriginId origin) {
     const auto found_module = std::lower_bound(evaluation_.modules.begin(), evaluation_.modules.end(), i,
-        [&](const auto& entry, auto index) { Step(); return entry.pair.read.value < index; });
+        [&](const auto& entry, auto index) { return entry.pair.read.value < index; });
     Require(found_module != evaluation_.modules.end() && found_module->pair.read.value == i, Error::kBinding);
     ++next_module_;
     const auto& module = *found_module;
@@ -953,7 +914,6 @@ class ForestBuilder {
   SymbolId ModuleReference(ModuleSymbol target) {
     const auto found = std::lower_bound(module_order_.begin(), module_order_.end(), target,
                       [&](auto index, auto target) {
-                        Step();
                         return modules_[index] < target;
                       });
     Require(found != module_order_.end() && modules_[*found] == target, Error::kBinding);
@@ -979,7 +939,6 @@ class ForestBuilder {
         (evaluation_.cells && !evaluation_.cells->cells.cells.empty()) || evaluation_.exceptions ||
         evaluation_.literals || !forest_.bindings.cells.empty()) return false;
     for (const auto& op : graph_.ops) {
-      Step();
       if (std::holds_alternative<analysis::ValueEnvironmentPush>(op.operation) ||
           std::holds_alternative<analysis::ValueEnvironmentPop>(op.operation) ||
           std::holds_alternative<analysis::ValueObjectAllocation>(op.operation)) return false;
@@ -996,7 +955,6 @@ class ForestBuilder {
     if (evaluation_.flow == EvaluationFlow::kPhased) {
       // The actual Before environment has bound every prepared class root.
       // Parent-scope independence alone cannot authorize a phased occurrence.
-      Step();
       Require((**definition).phase_binding &&
                   (**definition)
                       .phase_binding->Matches(
@@ -1020,7 +978,6 @@ class ForestBuilder {
       Require(inputs.size() <= forest_.arguments.capacity() - forest_.arguments.size(), Error::kResourceLimit);
       keys = {static_cast<std::uint32_t>(forest_.arguments.size()), static_cast<std::uint32_t>(inputs.size())};
       for (const auto& key : inputs) {
-        Step();
         const auto expression = forest_.operations[key.conversion.value];
         Require(expression.has_value(), Error::kOwnership);
         forest_.arguments.push_back(*expression);
@@ -1045,15 +1002,14 @@ class ForestBuilder {
     std::vector<std::optional<analysis::OpId>> after;
     Reserve(parents, graph_.ops.size()); parents.resize(graph_.ops.size());
     Reserve(pending, graph_.ops.size()); pending.resize(graph_.ops.size());
-    Step(graph_.ops.size()); Step(graph_.ops.size());
+
     Reserve(ready, graph_.ops.size());
     if (HasArraySelections(evaluation_)) {
       Reserve(after, graph_.ops.size()); after.resize(graph_.ops.size());
-      Step(graph_.ops.size());
     }
     std::size_t count = 0;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-      Step(); if (evaluation_.operations[i].kind != EvaluationKind::kNestedLiteral) continue;
+      if (evaluation_.operations[i].kind != EvaluationKind::kNestedLiteral) continue;
       ++count;
       const auto use = evaluation_.operations[i].consumer;
       Require(use && use->value < graph_.uses.size(), Error::kOwnership);
@@ -1078,11 +1034,11 @@ class ForestBuilder {
       parents[i] = target; ++pending[target.value];
     }
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-      Step(); if (evaluation_.operations[i].kind == EvaluationKind::kNestedLiteral && !pending[i])
+      if (evaluation_.operations[i].kind == EvaluationKind::kNestedLiteral && !pending[i])
         ready.push_back({static_cast<std::uint32_t>(i)});
     }
     for (std::size_t at = 0; at < ready.size(); ++at) {
-      Step(); const auto id = ready[at]; const auto i = id.value;
+      const auto id = ready[at]; const auto i = id.value;
       if (!after.empty()) {
         const auto* arrays = ArrayInitializations(evaluation_);
         if (const auto* array = ArrayLiteralFor(evaluation_, id); array && array->composed) {
@@ -1092,7 +1048,6 @@ class ForestBuilder {
         const auto selected = [&](analysis::OpId owner) {
           const auto& op = graph_.ops[owner.value];
           for (std::uint32_t j = 0; j < op.use_count; ++j) {
-            Step();
             if (SelectedArrayInput(evaluation_, {op.first_use.value + j}))
               after[i] = std::max(after[i], std::optional{owner});
           }
@@ -1102,7 +1057,6 @@ class ForestBuilder {
           const auto& literal = evaluation_.literals->objects[*objects_[i]];
           if (ArrayOwnsStagedObject(*evaluation_.literals, literal))
             for (const auto field : std::span(evaluation_.literals->definitions).subspan(literal.first, literal.count)) {
-              Step();
               selected(field);
             }
         }
@@ -1122,9 +1076,9 @@ class ForestBuilder {
     // Construct syntax after its phi joins and nested values are ready. This
     // ordering never changes the original source execution owner or catch.
     std::sort(deferred.begin(), deferred.end(), [&](const auto& left, const auto& right) {
-      Step(); return std::tie(left.after, left.order) < std::tie(right.after, right.order);
+      return std::tie(left.after, left.order) < std::tie(right.after, right.order);
     });
-    return StorageBytes(parents, pending, ready, after);
+    return 0;
   }
   void LowerNested(analysis::OpId id) {
     const auto i = id.value;
@@ -1144,7 +1098,7 @@ class ForestBuilder {
       std::array<ExprId, kFixedExpressionOperands> operands{};
       Require(op.use_count <= operands.size(), Error::kUnsupportedOperation);
       for (std::uint32_t j = 0; j < op.use_count; ++j) {
-        Step(); operands[j] = Use(analysis::UseId{op.first_use.value + j}, origin);
+        operands[j] = Use(analysis::UseId{op.first_use.value + j}, origin);
       }
       forest_.operations[i] = Lower(id, op, operands, origin, constants_.operations[i]);
     }
@@ -1167,26 +1121,25 @@ class ForestBuilder {
         plan->sites.size() == evaluation_.object_definitions.size() &&
         constants_.object_keys.size() == plan->state.properties.size(), Error::kOwnership);
     for (std::size_t i = 0; i < plan->sites.size(); ++i) {
-      Step(); Require(plan->sites[i] == evaluation_.object_definitions[i], Error::kOwnership);
+      Require(plan->sites[i] == evaluation_.object_definitions[i], Error::kOwnership);
     }
-    auto verified = VerifyObjectPropertyOrder(plan->state, plan->property_order.events, {bytes_, work_});
+    auto verified = VerifyObjectPropertyOrder(plan->state, plan->property_order.events);
     if (const auto* error = std::get_if<ObjectDescriptorError>(&verified)) {
       if (*error == ObjectDescriptorError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == ObjectDescriptorError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kOwnership;
     }
     const auto& check = std::get<ObjectPropertyOrderCheck>(verified);
-    Admit(check.allocated_bytes, 1); Step(check.work);
+
     for (std::size_t i = 0; i < plan->state.properties.size(); ++i) {
-      Step(); const auto name = constants_.object_keys[i];
+      const auto name = constants_.object_keys[i];
       Require(name.value < names_.size(), Error::kConstant);
-      Step(names_[name.value].size());
       Require(names_[name.value] == plan->state.properties[i].key, Error::kConstant);
     }
     Reserve(object_sites_, plan->sites.size());
-    for (std::size_t i = 0; i < plan->sites.size(); ++i) { Step(); object_sites_.push_back(i); }
+    for (std::size_t i = 0; i < plan->sites.size(); ++i) { object_sites_.push_back(i); }
     std::sort(object_sites_.begin(), object_sites_.end(), [&](auto a, auto b) {
-      Step(); const auto& x = plan->sites[a]; const auto& y = plan->sites[b];
+      const auto& x = plan->sites[a]; const auto& y = plan->sites[b];
       return std::pair(x.creation, x.order) < std::pair(y.creation, y.order);
     });
   }
@@ -1194,7 +1147,7 @@ class ForestBuilder {
     const auto* plan = constants_.object_descriptors;
     if (!plan || evaluation_.object_definitions.empty()) return nullptr;
     const auto found = std::lower_bound(plan->buffers.begin(), plan->buffers.end(), allocation,
-        [&](const auto& buffer, auto id) { Step(); return buffer.allocation < id; });
+        [&](const auto& buffer, auto id) { return buffer.allocation < id; });
     return found != plan->buffers.end() && found->allocation == allocation ? &*found : nullptr;
   }
   ExprId DescriptorObject(analysis::OpId allocation, TreeOriginId origin,
@@ -1203,10 +1156,10 @@ class ForestBuilder {
     const auto& state = plan.state;
     const auto& order = plan.property_order.events;
     const auto first = std::lower_bound(order.begin(), order.end(), allocation,
-        [&](auto id, auto sought) { Step(); return state.properties[state.events[id.value].property.value].allocation < sought; });
+        [&](auto id, auto sought) { return state.properties[state.events[id.value].property.value].allocation < sought; });
     const auto start = static_cast<std::uint32_t>(forest_.properties.size());
     for (auto at = first; at != order.end(); ++at) {
-      Step(); const auto& event = state.events[at->value];
+      const auto& event = state.events[at->value];
       const auto& descriptor = state.properties[event.property.value];
       if (descriptor.allocation != allocation) break;
       const auto name = constants_.object_keys[event.property.value];
@@ -1224,7 +1177,6 @@ class ForestBuilder {
         Require(buffer && buffered->value < buffer->count, Error::kConstant);
         auto property = BufferedProperty(allocation, buffered->value,
             constants_.properties[buffer->first + buffered->value], origin);
-        Step(descriptor.key.size());
         Require(property.key && property.key->value < names_.size() && names_[property.key->value] == descriptor.key, Error::kConstant);
         forest_.properties.push_back(std::move(property)); continue;
       }
@@ -1232,7 +1184,7 @@ class ForestBuilder {
       Require(position, Error::kOwnership);
       const auto key = std::pair(allocation, *position);
       const auto found = std::lower_bound(object_sites_.begin(), object_sites_.end(), key,
-          [&](auto index, auto sought) { Step(); const auto& site = plan.sites[index]; return std::pair(site.creation, site.order) < sought; });
+          [&](auto index, auto sought) { const auto& site = plan.sites[index]; return std::pair(site.creation, site.order) < sought; });
       Require(found != object_sites_.end(), Error::kOwnership);
       const auto& site = plan.sites[*found];
       Require(std::pair(site.creation, site.order) == key, Error::kOwnership);
@@ -1251,7 +1203,7 @@ class ForestBuilder {
       }
       forest_.initializers[site.definition.value] = PropertyId{static_cast<std::uint32_t>(forest_.properties.size())};
       for (const auto& method : site.Methods()) {
-        Step(); if (!method.operation) continue;
+        if (!method.operation) continue;
         const auto id = *method.operation; const auto& op = graph_.ops[id.value];
         Require(!forest_.operations[id.value], Error::kOwnership);
         const auto value = Lower(id, op, {}, {op.origin.value}, constants_.operations[id.value]);
@@ -1275,7 +1227,6 @@ class ForestBuilder {
     // Fields after the last checked member installation remain with the same
     // literal proof. All earlier fields were consumed in descriptor order.
     for (const auto definition : definitions) {
-      Step();
       AppendObjectDefinition(definition);
     }
     return Add(ObjectExpr{{start, static_cast<std::uint32_t>(forest_.properties.size()) - start},
@@ -1291,13 +1242,13 @@ class ForestBuilder {
     Require(std::holds_alternative<BufferedMethodConstant>(property.value), Error::kConstant);
     const std::pair key{allocation, ordinal};
     const auto found = std::lower_bound(evaluation_.functions.begin(), evaluation_.functions.end(), key,
-        [&](const FunctionBinding& binding, const auto& sought) { Step(); return binding.Key() < sought; });
+        [&](const FunctionBinding& binding, const auto& sought) { return binding.Key() < sought; });
     Require(found != evaluation_.functions.end() && found->Key() == key && found->child != owner_, Error::kOwnership);
     ++built_functions_;
     const CaptureRange captures{static_cast<std::uint32_t>(forest_.closure_captures.size()),
         static_cast<std::uint32_t>(found->captures.size())};
     for (const auto cell : found->captures) {
-      Step(); Require(cell.value < forest_.bindings.cells.size(), Error::kBinding);
+      Require(cell.value < forest_.bindings.cells.size(), Error::kBinding);
       forest_.closure_captures.push_back(forest_.bindings.cells[cell.value]);
     }
     DataProperty result{property.key, Add(FunctionExpr{found->child, captures}, origin), origin};
@@ -1309,7 +1260,7 @@ class ForestBuilder {
     Require(object != nullptr, Error::kConstant);
     const PropertyRange properties{static_cast<std::uint32_t>(forest_.properties.size()), object->count};
     for (std::uint32_t i = 0; i < object->count; ++i) {
-      Step(); const auto& property = constants_.properties[object->first + i];
+      const auto& property = constants_.properties[object->first + i];
       Require(std::holds_alternative<TreeLiteral>(property.value) || object->kind == AggregateKind::kObject, Error::kConstant);
       forest_.properties.push_back(BufferedProperty(allocation, i, property, origin));
     }
@@ -1329,7 +1280,7 @@ class ForestBuilder {
     auto value = Use({op.first_use.value + (computed ? 2U : 1U)}, field_origin);
     const auto effects = LiteralSelectionsForField(evaluation_, id);
     for (auto effect = effects.rbegin(); effect != effects.rend(); ++effect) {
-      Step(); const auto& selection = effect->selection;
+      const auto& selection = effect->selection;
       const auto branch = selection.branch;
       const TreeOriginId origin{graph_.ops[branch.value].origin.value};
       Require(forest_.operations[branch.value].has_value(), Error::kOwnership);
@@ -1338,7 +1289,7 @@ class ForestBuilder {
       const auto arm = [&](const DiscardedSelectionArm& path) -> std::optional<ExprId> {
         std::optional<ExprId> tail;
         for (auto root = path.roots.rbegin(); root != path.roots.rend(); ++root) {
-          Step(); const auto expression = forest_.operations[root->value];
+          const auto expression = forest_.operations[root->value];
           Require(expression.has_value(), Error::kOwnership);
           tail = tail ? Add(SequenceExpr{*expression, *tail}, origin) : *expression;
         }
@@ -1355,7 +1306,6 @@ class ForestBuilder {
     if (id.value < evaluation_.literal_fields.fields.size()) {
       const auto range = evaluation_.literal_fields.fields[id.value];
       for (std::size_t p = range.count; p; --p) {
-        Step();
         const auto root = evaluation_.literal_fields.prefixes[range.first + p - 1];
         value = Add(SequenceExpr{PrefixExpression(root), value}, field_origin);
       }
@@ -1401,9 +1351,9 @@ class ForestBuilder {
       return names_[name.value];
     };
     if (!names_.empty()) {
-      for (std::uint32_t i = 0; i < prefix; ++i) { Step(); order.push_back(i); }
+      for (std::uint32_t i = 0; i < prefix; ++i) { order.push_back(i); }
       std::sort(order.begin(), order.end(), [&](auto a, auto b) {
-        const auto x = key(a), y = key(b); Step(); Step(x.size()); Step(y.size());
+        const auto x = key(a), y = key(b);
         return x == y ? a < b : x < y;
       });
     }
@@ -1414,7 +1364,7 @@ class ForestBuilder {
     // must not overwrite a relocated RHS. O((P+D) log(P+1)), no per-write scan.
     std::size_t next = 0;
     for (std::uint32_t i = 0; i < object.count; ++i) {
-      Step(); const auto id = evaluation_.literals->definitions[object.first + i];
+      const auto id = evaluation_.literals->definitions[object.first + i];
       const auto* name = std::get_if<NameId>(&constants_.operations[id.value]);
       const bool spread=std::holds_alternative<analysis::ValueCopyProperties>(graph_.ops[id.value].operation);
       const bool computed=std::holds_alternative<analysis::ValueComputedOwnWrite>(graph_.ops[id.value].operation);
@@ -1431,10 +1381,10 @@ class ForestBuilder {
         Require(name->value < names_.size(), Error::kConstant);
         const std::u16string_view sought = names_[name->value];
         const auto found = std::upper_bound(order.begin(), order.end(), sought,
-            [&](auto text, auto index) { const auto other = key(index); Step(); Step(text.size()); Step(other.size()); return text < other; });
+            [&](auto text, auto index) { const auto other = key(index); return text < other; });
         if (found != order.begin()) {
           const auto index = *(found - 1); const auto text = key(index);
-          Step(sought.size()); Step(text.size());
+
           if (text == sought && index >= next) destination = index;
         }
       }
@@ -1446,7 +1396,6 @@ class ForestBuilder {
                               static_cast<std::uint32_t>(writes.size())};
     std::uint32_t next_index = 0, elisions = 0;
     for (std::size_t i = 0; i < writes.size(); ++i) {
-      Step();
       if (!writes[i]) {
         const auto& property = constants_.properties[buffer->first + i];
         forest_.properties.push_back(BufferedProperty(object.allocation, static_cast<std::uint32_t>(i), property, origin));
@@ -1477,14 +1426,14 @@ class ForestBuilder {
       Require(buffer && buffer->kind == AggregateKind::kArray && buffer->count == array.buffered,
           Error::kConstant);
       for (std::uint32_t i = 0; i < array.buffered; ++i) {
-        Step(); const auto* literal = std::get_if<TreeLiteral>(&constants_.properties[buffer->first + i].value);
+        const auto* literal = std::get_if<TreeLiteral>(&constants_.properties[buffer->first + i].value);
         Require(literal != nullptr, Error::kConstant);
         const auto value = Literal(*literal, origin);
         elements.push_back(Add(ArrayElement{ArrayValueElement{value}}, origin));
       }
     }
     for (std::uint32_t i = 0; i < array.count; ++i) {
-      Step(); const auto& step = proof->steps[array.first + i];
+      const auto& step = proof->steps[array.first + i];
       if (!step.value) continue;
       const TreeOriginId site{graph_.ops[step.operation.value].origin.value};
       const auto value = Use(*step.value, site);
@@ -1533,7 +1482,7 @@ class ForestBuilder {
         const auto count = array ? array->properties.count : 0;
         const ArgumentRange arguments{static_cast<std::uint32_t>(forest_.arguments.size()), count};
         for (std::uint32_t i = 0; i < count; ++i) {
-          Step(); const auto base = Operand(graph_.uses[op.first_use.value + 1].operand, origin);
+          const auto base = Operand(graph_.uses[op.first_use.value + 1].operand, origin);
           const auto key = Literal(NumberLiteral{std::bit_cast<std::uint64_t>(static_cast<double>(i))}, origin);
           const auto member = Add(MemberExpr{base, ComputedKey{key}}, origin);
           Require(forest_.arguments.size() < forest_.arguments.capacity(), Error::kResourceLimit);
@@ -1551,13 +1500,11 @@ class ForestBuilder {
     const auto prefix = (member || receiver) ? kMemberPrefix : kValuePrefix;
     const ArgumentRange arguments{static_cast<std::uint32_t>(forest_.arguments.size()), op.use_count - prefix};
     for (std::uint32_t ordinal = prefix; ordinal < op.use_count; ++ordinal) {
-      Step();
       Require(forest_.arguments.size() < forest_.arguments.capacity(), Error::kResourceLimit);
       const analysis::UseId use{op.first_use.value + ordinal};
       auto value = Use(use, origin);
       const auto prefixes = evaluation_.argument_prefixes.For(use);
       for (auto it = prefixes.rbegin(); it != prefixes.rend(); ++it) {
-        Step();
         value = Add(SequenceExpr{PrefixExpression(*it), value}, origin);
       }
       forest_.arguments.push_back(value);
@@ -1581,22 +1528,11 @@ class ForestBuilder {
     if (IsInvocationBinding(forest_.bindings.symbols[symbol->value])) return *expression;
     return Add(AssignmentExpr{SymbolTarget{*symbol}, *expression}, {operation.origin.value});
   }
-  void Step(std::uint64_t count = 1) {
-    Require(count <= work_, Error::kWorkLimit);
-    work_ -= count;
-  }
-  void Admit(std::size_t count, std::size_t width) {
-    Require(count <= bytes_ / width, Error::kResourceLimit);
-    bytes_ -= count * width;
-  }
   template <class T> void Reserve(std::vector<T>& values, std::size_t count) {
-    Admit(count, sizeof(T));
     values.reserve(count);
-    Admit(values.capacity() - count, sizeof(T));
   }
   ExprId Add(TreeExpression expression, TreeOriginId origin) {
-    Step();
-    Require(GrowSyntax(forest_.expressions, 1, bytes_), Error::kResourceLimit);
+    Require(GrowSyntax(forest_.expressions, 1), Error::kResourceLimit);
     const ExprId id{static_cast<std::uint32_t>(forest_.expressions.size())};
     forest_.expressions.push_back({std::move(expression), origin});
     return id;
@@ -1803,7 +1739,6 @@ class ForestBuilder {
     const auto count = [&](std::span<const CellId> cells, bool incoming) {
       std::optional<CellId> previous;
       for (const auto cell : cells) {
-        Step();
         Require((!previous || *previous < cell) && cell.value < plan.cells.size(), Error::kBinding);
         const auto& row = plan.cells[cell.value];
         Require((incoming ? std::holds_alternative<IncomingCell>(row.storage)
@@ -1811,7 +1746,6 @@ class ForestBuilder {
             row.first <= plan.accesses.size() && row.count <= plan.accesses.size() - row.first,
             Error::kBinding);
         for (const auto& access : std::span(plan.accesses).subspan(row.first, row.count)) {
-          Step();
           Require(access.operation.value < evaluation_.operations.size(), Error::kBinding);
           // Payload updates need separately verified loads and stores.
           Require(evaluation_.operations[access.operation.value].kind != EvaluationKind::kCellUpdate,
@@ -1832,7 +1766,7 @@ class ForestBuilder {
     const auto& carried = *constants_.carried_cells;
     const auto contains = [&](std::span<const CellId> cells) {
       return std::binary_search(cells.begin(), cells.end(), *cell,
-          [&](CellId left, CellId right) { Step(); return left < right; });
+          [&](CellId left, CellId right) { return left < right; });
     };
     if (!contains(carried.cells) && !contains(carried.local_slots)) return {};
     return CarriedSlotBinding{CellSymbol(operation), carried.value_key};
@@ -1853,7 +1787,6 @@ class ForestBuilder {
     return EmitCarriedSlotStore(binding, payload, origin, result,
         [&](TreeExpression expression, TreeOriginId site) { return Add(std::move(expression), site); },
         [&](DataProperty property) {
-          Step();
           Require(forest_.properties.size() < forest_.properties.capacity(), Error::kResourceLimit);
           const PropertyId id{static_cast<std::uint32_t>(forest_.properties.size())};
           forest_.properties.push_back(std::move(property));
@@ -1867,10 +1800,10 @@ class ForestBuilder {
     // Operand subtrees may own their own argument ranges. Collect child IDs
     // before appending this window; never retain a range across nested growth.
     std::vector<ExprId> keys;Reserve(keys,rest.keys);
-    for(std::uint32_t k=0;k<rest.keys;++k){Step();keys.push_back(Use({op.first_use.value+k+1},origin));}
+    for(std::uint32_t k=0;k<rest.keys;++k){keys.push_back(Use({op.first_use.value+k+1},origin));}
     Require(keys.size()<=forest_.arguments.capacity()-forest_.arguments.size(),Error::kResourceLimit);
     const ArgumentRange range{static_cast<std::uint32_t>(forest_.arguments.size()),rest.keys};
-    for(auto key:keys){Step();forest_.arguments.push_back(key);}
+    for(auto key:keys){forest_.arguments.push_back(key);}
     return Add(ObjectRestExpr{source,range},origin);
   }
   std::optional<ExprId> Lower(analysis::OpId id, const analysis::ValueOp& op,
@@ -2121,7 +2054,7 @@ class ForestBuilder {
         // Evaluation verification established the sorted, unique creation map.
         const auto found = std::lower_bound(evaluation_.functions.begin(), evaluation_.functions.end(), id,
             [&](const FunctionBinding& binding, analysis::OpId creation) {
-              Step(); return binding.creation < creation;
+              return binding.creation < creation;
             });
         Require(found != evaluation_.functions.end() && found->creation == id && found->child != owner_, Error::kOwnership);
         ++built_functions_;
@@ -2129,7 +2062,7 @@ class ForestBuilder {
         const CaptureRange captures{static_cast<std::uint32_t>(forest_.closure_captures.size()),
             static_cast<std::uint32_t>(function.captures.size())};
         for (const auto cell : function.captures) {
-          Step(); Require(cell.value < forest_.bindings.cells.size(), Error::kBinding);
+          Require(cell.value < forest_.bindings.cells.size(), Error::kBinding);
           forest_.closure_captures.push_back(forest_.bindings.cells[cell.value]);
         }
         return Add(FunctionExpr{function.child, captures}, origin);
@@ -2182,9 +2115,7 @@ class ForestBuilder {
   const EvaluationPlan& evaluation_;
   FunctionOwnerId owner_;
   ExpressionConstants constants_;
-  analysis::SemanticBudget budget_;
-  std::size_t bytes_;
-  std::uint64_t work_;
+
   ExpressionForest forest_;
   std::optional<ClassKeyOperands> class_keys_;
   std::vector<std::optional<std::size_t>> objects_;
@@ -2207,12 +2138,12 @@ class ForestBuilder {
 std::variant<ExpressionForest, ExpressionFailure> BuildForest(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     std::uint32_t parameter_count, FunctionOwnerId owner,
-    ExpressionConstants constants, analysis::SemanticBudget budget, std::span<const ModuleSymbol> modules,
+    ExpressionConstants constants, std::span<const ModuleSymbol> modules,
     EvaluationFlow flow, RecoveryMode recovery, std::span<const std::u16string> names, std::span<const SelectionRegion> logicals, std::span<const BranchPolarity> polarity,
     CallableKind callable, analysis::ArithmeticSemantics arithmetic, ParameterForm parameters, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration, const ForOfEmissionView* iteration_view,
     const ExceptionResultStages* stages = nullptr, analysis::WorkBlockId entry = {}, std::vector<ExprId>* assignments = nullptr) {
-  auto bindings = flow == EvaluationFlow::kNormal ? BuildBindingPlan(graph, evaluation, parameter_count, budget, parameters, enumeration, iteration)
-      : BuildPhasedBindingPlan(graph, evaluation, parameter_count, budget, parameters, enumeration, iteration,
+  auto bindings = flow == EvaluationFlow::kNormal ? BuildBindingPlan(graph, evaluation, parameter_count, parameters, enumeration, iteration)
+      : BuildPhasedBindingPlan(graph, evaluation, parameter_count, parameters, enumeration, iteration,
           iteration_view ? &iteration_view->exit_copies : nullptr);
   if (const auto* error = std::get_if<BindingError>(&bindings)) {
     if (*error == BindingError::kResourceLimit) return Error::kResourceLimit;
@@ -2220,7 +2151,7 @@ std::variant<ExpressionForest, ExpressionFailure> BuildForest(
     return Error::kBinding;
   }
   try {
-    return ForestBuilder(graph, evaluation, owner, constants, budget,
+    return ForestBuilder(graph, evaluation, owner, constants,
                          std::get<BindingPlan>(std::move(bindings)), modules, recovery, names, logicals, polarity, callable, arithmetic, enumeration, iteration_view, iteration, stages, entry, assignments).Build();
   } catch (TreeStructureError error) {
     if (error == TreeStructureError::kWorkLimit) return Error::kWorkLimit;
@@ -2234,26 +2165,23 @@ std::variant<ExpressionForest, ExpressionFailure> BuildForest(
 }  // namespace
 std::variant<ExpressionForest, ExpressionFailure> BuildExpressionForest(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    std::uint32_t parameter_count, FunctionOwnerId owner, ExpressionConstants constants,
-    analysis::SemanticBudget budget, std::span<const ModuleSymbol> modules, RecoveryMode recovery,
+    std::uint32_t parameter_count, FunctionOwnerId owner, ExpressionConstants constants, std::span<const ModuleSymbol> modules, RecoveryMode recovery,
     std::span<const std::u16string> names, std::span<const SelectionRegion> logicals, std::span<const BranchPolarity> polarity, CallableKind callable, analysis::ArithmeticSemantics arithmetic, ParameterForm parameters, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration, const ForOfEmissionView* iteration_view) {
-  return BuildForest(graph, evaluation, parameter_count, owner, constants, budget, modules, EvaluationFlow::kNormal, recovery, names, logicals, polarity, callable, arithmetic, parameters, enumeration, iteration, iteration_view);
+  return BuildForest(graph, evaluation, parameter_count, owner, constants, modules, EvaluationFlow::kNormal, recovery, names, logicals, polarity, callable, arithmetic, parameters, enumeration, iteration, iteration_view);
 }
 std::variant<ExpressionForest, ExpressionFailure> BuildPhasedExpressionForest(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    std::uint32_t parameter_count, FunctionOwnerId owner, ExpressionConstants constants,
-    analysis::SemanticBudget budget, std::span<const ModuleSymbol> modules, RecoveryMode recovery,
+    std::uint32_t parameter_count, FunctionOwnerId owner, ExpressionConstants constants, std::span<const ModuleSymbol> modules, RecoveryMode recovery,
     std::span<const std::u16string> names, std::span<const SelectionRegion> logicals, std::span<const BranchPolarity> polarity, CallableKind callable, analysis::ArithmeticSemantics arithmetic, ParameterForm parameters, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration, const ForOfEmissionView* iteration_view) {
-  return BuildForest(graph, evaluation, parameter_count, owner, constants, budget, modules, EvaluationFlow::kPhased, recovery, names, logicals, polarity, callable, arithmetic, parameters, enumeration, iteration, iteration_view);
+  return BuildForest(graph, evaluation, parameter_count, owner, constants, modules, EvaluationFlow::kPhased, recovery, names, logicals, polarity, callable, arithmetic, parameters, enumeration, iteration, iteration_view);
 }
 std::variant<ResultStagedExpressionForest, ExpressionFailure> BuildResultStagedExpressionForest(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     const ExceptionResultStages& stages, analysis::WorkBlockId entry,
-    std::uint32_t parameter_count, FunctionOwnerId owner, ExpressionConstants constants,
-    analysis::SemanticBudget budget, std::span<const ModuleSymbol> modules, RecoveryMode recovery,
+    std::uint32_t parameter_count, FunctionOwnerId owner, ExpressionConstants constants, std::span<const ModuleSymbol> modules, RecoveryMode recovery,
     std::span<const std::u16string> names, std::span<const SelectionRegion> logicals, std::span<const BranchPolarity> polarity, CallableKind callable, analysis::ArithmeticSemantics arithmetic, ParameterForm parameters, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration, const ForOfEmissionView* iteration_view) {
   ResultStagedExpressionForest result;
-  auto built = BuildForest(graph, evaluation, parameter_count, owner, constants, budget, modules, EvaluationFlow::kPhased, recovery, names, logicals, polarity, callable, arithmetic, parameters, enumeration, iteration, iteration_view, &stages, entry, &result.assignments);
+  auto built = BuildForest(graph, evaluation, parameter_count, owner, constants, modules, EvaluationFlow::kPhased, recovery, names, logicals, polarity, callable, arithmetic, parameters, enumeration, iteration, iteration_view, &stages, entry, &result.assignments);
   if (const auto* failure = std::get_if<ExpressionFailure>(&built)) return *failure;
   result.forest = std::get<ExpressionForest>(std::move(built));
   return result;

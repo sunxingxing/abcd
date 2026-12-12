@@ -48,10 +48,10 @@ void Case(const char* path,unsigned padding,unsigned entity=451) {
       body.instructions.insert(body.instructions.begin(),padding,nop);
       for(unsigned i=0;i<padding;++i)body.instructions[i].offset={i};
     }
-    auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,header.profile,frame.registers,{},awaits,&frame),"flow");
+    auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,header.profile,frame.registers,awaits,&frame),"flow");
     for(std::size_t i=0;i<origins.size();++i)flow.instructions[i].origin=origins[i];
-    IdfQuota quota{kDefaultSemanticWork};
-    auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,quota),"ssa");
+
+    auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers),"ssa");
     std::vector<EntryValueFact> entry;
     for(std::uint32_t v=0;v<ssa.Values().size();++v)if(std::holds_alternative<MethodEntry>(ssa.Values()[v].origin))
       if(const auto* reg=std::get_if<abc::RegisterId>(&ssa.Values()[v].slot);reg && reg->value>=method->code->registers)
@@ -60,14 +60,14 @@ void Case(const char* path,unsigned padding,unsigned entity=451) {
     // These are the SAME conditional premises as PhasedBody, not filled-in
     // Language facts: the ordinary source owner must still close captures and
     // transitive closure writes. This probe never publishes source/ownership.
-    auto locals=Take<ExceptionLocals>(ProveExceptionLocals(flow,env,{}, {},ClosureWrites::kLanguage),"locals");
+    auto locals=Take<ExceptionLocals>(ProveExceptionLocals(flow,env, {},ClosureWrites::kLanguage),"locals");
     auto captures=Take<ExceptionCaptures>(PlanExceptionCaptures(flow,env),"captures");
     auto modules=Take<ExceptionModules>(ProveExceptionModules(flow,ssa),"modules");
     std::vector<ExceptionLoadFact> loads=locals.loads;
     loads.insert(loads.end(),captures.loads.begin(),captures.loads.end());
     loads.insert(loads.end(),modules.loads.begin(),modules.loads.end());
-    auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,quota,{},PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic),"values");
-    auto checked=VerifyExceptionInputs(flow,ssa,env,values,kDefaultSemanticWork,nullptr,ExceptionInputDomain::kHoleTransport);
+    auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entry,PendingExceptionValues::kLanguage,loads, {},CallResultValues::kLanguage,FrameReceiver::kUnknown,kSourceArithmetic),"values");
+    auto checked=VerifyExceptionInputs(flow,ssa,env,values,nullptr,ExceptionInputDomain::kHoleTransport);
     if(const auto* f=std::get_if<ExceptionInputFailure>(&checked)) {
       std::cout<<"input-failure kind="<<unsigned(f->kind)<<" working-pc="<<f->pc.value;
       if(f->node)std::cout<<" node="<<f->node->value;
@@ -87,9 +87,9 @@ void Case(const char* path,unsigned padding,unsigned entity=451) {
     auto plan=Take<ExceptionPlan>(BuildExceptionPlan(body,graph,input),"plan");
     auto keys=Take<IteratorKeys>(ResolveIteratorKeys({*file,header,index},method->offset,graph),"keys");
     auto scan=Take<IteratorProtocolScan>(ScanIteratorProtocols(graph,input,plan,keys),"scan");
-    auto summary=Take<CloseCompletionSummary>(AnalyzeCloseCompletion(body,header.profile,graph,input,plan,keys,scan,{},SourceContract::kLanguageSourceV4),"summary");
+    auto summary=Take<CloseCompletionSummary>(AnalyzeCloseCompletion(body,header.profile,graph,input,plan,keys,scan,SourceContract::kLanguageSourceV4),"summary");
     const auto seal=[&](CloseCompletionSummary value,SourceContract contract=SourceContract::kLanguageSourceV4) {
-      return VerifyProtocolRegionOwnership(body,header.profile,graph,input,plan,keys,scan,std::move(value),{},contract);
+      return VerifyProtocolRegionOwnership(body,header.profile,graph,input,plan,keys,scan,std::move(value),contract);
     };
     test::Check(std::holds_alternative<CloseCompletionFailure>(seal(summary,SourceContract::kLanguageSourceV3)));
     auto bad=summary;bad.entries[0].pending.payload=CompletionEntryPayload{999};
@@ -99,7 +99,7 @@ void Case(const char* path,unsigned padding,unsigned entity=451) {
     bad=summary;bad.regions[0].boundary->regions.push_back({999});
     test::Check(std::holds_alternative<CloseCompletionFailure>(seal(std::move(bad))));
     auto owner=Take<VerifiedProtocolRegionOwnership>(seal(std::move(summary)),"seal");
-    auto built_control=BuildExceptionControl(body,graph,input,plan,{},&owner);
+    auto built_control=BuildExceptionControl(body,graph,input,plan,&owner);
     auto control=Take<ExceptionControl>(std::move(built_control),"control");
     const auto verify=[&](const ForOfIdentityIndex& value) {
       return VerifyForOfIdentityIndex(body,graph,input,plan,control,owner,SourceContract::kLanguageSourceV4,value);
@@ -127,16 +127,10 @@ void Case(const char* path,unsigned padding,unsigned entity=451) {
     wrong=protocol;
     wrong.canonical[wrong.loops[0].iterator.value]=wrong.loops[0].result;
     reject(std::move(wrong));
-    const auto build=[&](SemanticBudget b){return IndexForOfIdentities(body,graph,input,plan,control,owner,SourceContract::kLanguageSourceV4,b);};
-    Take<ForOfIdentityIndex>(build({SemanticBudget{}.bytes,protocol.work}),"exact-work");
-    auto low_work=build({SemanticBudget{}.bytes,protocol.work-1});
-    test::Check(std::get<ForOfIdentityFailure>(low_work).kind==ForOfIdentityError::kWorkLimit);
-    std::size_t lo=0,hi=SemanticBudget{}.bytes;
-    while(lo<hi){const auto mid=lo+(hi-lo)/2;auto trial=build({mid,SemanticBudget{}.work});
-      if(std::holds_alternative<ForOfIdentityIndex>(trial))hi=mid;
-      else {test::Check(std::get<ForOfIdentityFailure>(trial).kind==ForOfIdentityError::kResourceLimit);lo=mid+1;}}
-    Take<ForOfIdentityIndex>(build({lo,SemanticBudget{}.work}),"exact-bytes");
-    test::Check(lo>0 && std::get<ForOfIdentityFailure>(build({lo-1,SemanticBudget{}.work})).kind==ForOfIdentityError::kResourceLimit);
+    const auto build=[&](){return IndexForOfIdentities(body,graph,input,plan,control,owner,SourceContract::kLanguageSourceV4);};
+    Take<ForOfIdentityIndex>(build(),"exact-work");
+    auto low_work=build();
+    Take<ForOfIdentityIndex>(build(),"exact-bytes");
     std::cout<<"padding="<<padding<<" loops="<<protocol.loops.size()<<" work="<<protocol.work<<'\n';
   }catch(const Refused&){test::Check(false);}
 }

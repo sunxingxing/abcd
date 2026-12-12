@@ -15,7 +15,8 @@ import tempfile
 
 
 def main():
-    executable, fixture = (Path(arg).resolve() for arg in sys.argv[1:])
+    executable, fixture = (Path(arg).resolve() for arg in sys.argv[1:3])
+    diagnostics = len(sys.argv) == 3 or sys.argv[3] == "ON"
     env = {**os.environ, "ABCD_DEBUG_ARTIFACTS": "0", "ABCD_CACHE_DIR": "off"}
 
     with tempfile.TemporaryDirectory(prefix="abcd-cli-", dir=Path.cwd()) as work:
@@ -126,9 +127,11 @@ def main():
         assert "--debug-artifacts" in source_only.stderr
         assert (root / "没有源码").is_dir() and not artifacts(root / "没有源码")
         assert not list(root.glob("没有源码.partial.*"))
-        unselected = run("d", unicode_input, "-o", "not-selected", "-j8", "--shard=7/8", "--json", status=3)
+        unselected = run("d", unicode_input, "-o", "not-selected", "-j8", "--shard=7/8",
+                         "--performance-summary", status=3)
         unselected_report = json.loads(unselected.stdout)
         assert unselected_report["recovery"]["selected"] == 0
+        assert unselected_report["performance"]["source_index_builds"] == 0
         assert unselected_report["output"] == "not-selected"
         assert "no records were selected" in unselected.stderr
         assert (root / "not-selected").is_dir() and not artifacts(root / "not-selected")
@@ -174,7 +177,17 @@ def main():
 
         cache = root / "源码 缓存"
         env["ABCD_CACHE_DIR"] = str(cache)
-        cold = json.loads(run("d", unicode_input, "-o", "cold", "-j8", "--json").stdout)
+        cold = json.loads(run("d", unicode_input, "-o", "cold", "-j8", "--performance-summary").stdout)
+        assert cold["performance"]["source_index_builds"] == 1
+        if diagnostics:
+            assert cold["memory_baseline_bytes"] == 1_500_000_000
+            assert not cold["allocation_failure_observed"]
+            if cold["peak_rss_bytes"] is not None:
+                assert cold["memory_baseline_exceeded"] == (cold["peak_rss_bytes"] > cold["memory_baseline_bytes"])
+        else:
+            assert cold.keys().isdisjoint({"memory_baseline_bytes", "memory_baseline_exceeded",
+                                          "allocation_failure_observed", "peak_rss_bytes",
+                                          "process_limit", "address_space_limit_bytes"})
         warm = json.loads(run("d", unicode_input, "-o", "warm", "-j8", "--json").stdout)
         assert cold["record_cache_hits"] == 0 and warm["record_cache_hits"] == 1
         assert cold["recovery"] == warm["recovery"] == new["recovery"]
@@ -183,13 +196,20 @@ def main():
         record, = (row["entity"] for row in manifest["records"] if row.get("source_complete"))
         entities = root / "选择记录.txt"
         entities.write_text(f"{record}\n", encoding="ascii")
-        selected = json.loads(run("d", unicode_input, "-o", "selected", "-j8", "--json",
+        selected = json.loads(run("d", unicode_input, "-o", "selected", "-j8", "--performance-summary",
                                   "--entities", entities).stdout)
+        assert selected["performance"]["source_index_builds"] == 0
         assert selected["record_cache_hits"] == selected["recovery"]["selected"] == 1
         assert artifacts(root / "selected") == artifacts(root / "warm")
         measured_warm = json.loads(run("d", unicode_input, "-o", "measured-warm", "-j8", "--performance-summary").stdout)
         assert measured_warm["record_cache_hits"] == 1
         assert measured_warm["performance"]["record_cache_enabled"]
+        assert measured_warm["performance"]["source_index_builds"] == 0
+        assert measured_warm["performance"]["census_wall_ns"] == 0
+        assert measured_warm["performance"]["source_index_wall_ns"] == 0
+        assert measured_warm["performance"]["cache_prefetched_bytes"] == measured_warm["performance"]["source_bytes"]
+        assert measured_warm["recovery"] == cold["recovery"]
+        assert 0 <= measured_warm["performance"]["cache_open_wall_ns"] <= measured_warm["performance"]["setup_wall_ns"]
         assert not measured_warm["performance"]["slow_records"]
         assert artifacts(root / "measured-warm") == artifacts(root / "warm")
         env["ABCD_CACHE_DIR"] = "off"
@@ -198,11 +218,20 @@ def main():
         slow, = measured["performance"]["slow_records"]
         assert slow["source_stem"] == "completion_ports" and slow["methods"] > 0
         assert slow["recovery_wall_ns"] > 0 and slow["admission"] == "ordinary"
+        assert slow["admission_wait_ns"] is None
+        timing = measured["performance"]
+        assert timing["peak_prepared_source_capacity_bytes"] >= timing["source_bytes"] > 0
+        assert timing["cache_open_wall_ns"] == 0
+        assert timing["source_index_builds"] == 1
+        assert 0 < timing["census_wall_ns"] <= timing["source_index_wall_ns"]
+        assert 0 < timing["source_index_wall_ns"] <= timing["setup_wall_ns"]
+        assert 0 < timing["pipeline_wall_ns"] <= timing["export_wall_ns"] - timing["setup_wall_ns"]
         assert artifacts(root / "measured") == artifacts(root / "warm")
         env["ABCD_CACHE_DIR"] = str(cache)
         cached_record, = cache.rglob("*.record")
         cached_record.write_bytes(cached_record.read_bytes()[:-1])
-        repaired = json.loads(run("d", unicode_input, "-o", "repaired", "-j8", "--json").stdout)
+        repaired = json.loads(run("d", unicode_input, "-o", "repaired", "-j8", "--performance-summary").stdout)
+        assert repaired["performance"]["source_index_builds"] == 1
         assert repaired["record_cache_hits"] == 0
         assert artifacts(root / "repaired") == artifacts(root / "warm")
 

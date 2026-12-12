@@ -10,12 +10,12 @@
 namespace abcd::source {
 struct ModuleEvaluationIndex;
 [[nodiscard]] const analysis::DominatorTree& NormalSelectionDominators(
-    const analysis::ValueProgram&, TreeCheckBudget&, std::optional<analysis::ValueFlowProof>&);
+    const analysis::ValueProgram&, std::optional<analysis::ValueFlowProof>&);
 // Borrow the distinct scalar predicates of a verified short-circuit decision.
 // Their shared ports must include the original entry and exhaust the normal
 // incoming edges. The caller supplies the target's existing incoming census.
 [[nodiscard]] bool OwnsSelectionArmEntries(const analysis::ValueProgram&, analysis::EdgeId,
-    std::uint32_t normal_incoming, std::span<const SelectionCondition>, TreeCheckBudget&);
+    std::uint32_t normal_incoming, std::span<const SelectionCondition>);
 // A census of already native evaluation ownership, not relocation permission.
 // Requires verified normal SSA, evaluation and selection correspondence. The
 // dominated arm must contain exactly the root's native expression events;
@@ -25,11 +25,11 @@ struct ModuleEvaluationIndex;
 class SelectionArmCoverage {
  public:
   SelectionArmCoverage(const analysis::ValueProgram&, const EvaluationPlan&,
-      std::span<const SelectionRegion>, TreeCheckBudget&);
+      std::span<const SelectionRegion>);
   // The normal selection finder owns the module census and the lazy
   // availability proof for this graph across discovery and published replay.
   SelectionArmCoverage(const analysis::ValueProgram&, const EvaluationPlan&,
-      std::span<const SelectionRegion>, TreeCheckBudget&, const ModuleEvaluationIndex&,
+      std::span<const SelectionRegion>, const ModuleEvaluationIndex&,
       std::optional<analysis::ValueFlowProof>&);
   SelectionArmCoverage(const SelectionArmCoverage&) = delete;
   SelectionArmCoverage& operator=(const SelectionArmCoverage&) = delete;
@@ -82,7 +82,6 @@ class SelectionArmCoverage {
   void IndexDominatedOwners();
   std::vector<OwnershipRange> dominated_owners_;
   const analysis::ValueProgram& graph_;
-  TreeCheckBudget& budget_;
   std::optional<analysis::ValueFlowProof> owned_availability_;
   const analysis::DominatorTree* dominators_ = nullptr;
   std::vector<Events> events_;

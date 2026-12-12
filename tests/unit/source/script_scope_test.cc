@@ -62,8 +62,7 @@ void CheckInitializerScope() {
   bindings.storage.resize(tree.symbols.size());
   bindings.aliases.resize(tree.symbols.size());
   const auto verify = [&] {
-    TreeCheckBudget budget(SemanticBudget{});
-    return PlanScriptPrivateBlocks(tree, bindings, budget);
+    return PlanScriptPrivateBlocks(tree, bindings);
   };
   const auto refuse = [&] {
     try {
@@ -113,9 +112,9 @@ int main() {
 
   for (unsigned count : {1, 200, 201, 400, 800}) {
     Fixture input(count);
-    const auto build = [&](SemanticBudget budget = {}) {
+    const auto build = [&]() {
       return BuildScriptScope(input.graph, input.constants, {7}, {42},
-                              SourceContract::kLanguageSourceV9, budget);
+                              SourceContract::kLanguageSourceV9);
     };
     // Hoisted var initialization uses the same declaration/effect certificate;
     // the approved accessor difference must not weaken its use/order census.
@@ -186,29 +185,6 @@ int main() {
               BuildScriptScope(input.graph, input.constants, {7}, {42},
                                SourceContract::kLanguageSourceV8)) ==
           ScriptScopeError::kContract);
-    std::size_t low = 0, high = 1u << 24;
-    while (low < high) {
-      auto mid = low + (high - low) / 2;
-      if (std::holds_alternative<ScriptScope>(
-              build({mid, kDefaultSemanticWork})))
-        high = mid;
-      else
-        low = mid + 1;
-    }
-    Check(low > 0 && std::holds_alternative<ScriptScope>(
-                         build({low, kDefaultSemanticWork})));
-    Check(std::get<ScriptScopeError>(build({low - 1, kDefaultSemanticWork})) ==
-          ScriptScopeError::kResourceLimit);
-    Check(std::holds_alternative<ScriptScope>(BuildScriptScope(vars.graph, vars.constants,
-        {7}, {42}, SourceContract::kLanguageSourceV9, {low, var_scope.work})));
-    Check(std::get<ScriptScopeError>(BuildScriptScope(vars.graph, vars.constants,
-        {7}, {42}, SourceContract::kLanguageSourceV9, {low-1, var_scope.work})) == ScriptScopeError::kResourceLimit);
-    Check(std::get<ScriptScopeError>(BuildScriptScope(vars.graph, vars.constants,
-        {7}, {42}, SourceContract::kLanguageSourceV9, {low, var_scope.work-1})) == ScriptScopeError::kWorkLimit);
-    auto work = scope.work;
-    Check(std::holds_alternative<ScriptScope>(build({1u << 24, work})));
-    Check(std::get<ScriptScopeError>(build({1u << 24, work - 1})) ==
-          ScriptScopeError::kWorkLimit);
-    std::cout << count << " bytes=" << low << " work=" << work << '\n';
+    Check(std::holds_alternative<ScriptScope>(build()));
   }
 }

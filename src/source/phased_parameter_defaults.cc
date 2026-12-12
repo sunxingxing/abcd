@@ -128,72 +128,58 @@ bool Same(const Atom& a, const Atom& b) {
 class Proof {
  public:
   Proof(const PhasedParameterSource& phases, const abc::MethodBody& body,
-        const abc::FrameLayout& frame, std::uint32_t length, SemanticBudget b)
+        const abc::FrameLayout& frame, std::uint32_t length)
       : phases_(phases),
         body_(body),
         g_(phases.Graph()),
         frame_(frame),
-        length_(length),
-        q_(b) {}
+        length_(length) {}
   PhasedParameterCertificate Run() {
     Need(length_ < frame_.parameters && !g_.phases.empty() &&
          g_.ops.size() == body_.instructions.size());
     Need(phases_.input.frame == frame_);
     if (phases_.control) {
       const auto checked = VerifyExceptionControl(body_, g_, phases_.input,
-          phases_.regions, *phases_.control, q_.Remaining(), phases_.protocols);
+          phases_.regions, *phases_.control, phases_.protocols);
       CheckResult(checked);
-      q_.Step(std::get<std::uint64_t>(checked));
     } else {
       const auto checked = VerifyExceptionPlan(body_, g_, phases_.input,
-          phases_.regions, q_.Remaining());
+          phases_.regions);
       CheckResult(checked);
-      q_.Step(std::get<std::uint64_t>(checked));
     }
     c_.formals = frame_.parameters;
     c_.length = length_;
-    auto parameters = BuildParameterPlan(g_, frame_.parameters, q_.Remaining());
+    auto parameters = BuildParameterPlan(g_, frame_.parameters);
     CheckResult(parameters);
     p_ = std::get<ParameterPlan>(std::move(parameters));
-    q_.Admit(p_.allocated_bytes, 1);
-    q_.Step(p_.work);
-    auto ids = AnalyzeValueIdentities(g_, q_.Remaining());
+    auto ids = AnalyzeValueIdentities(g_);
     CheckResult(ids);
     ids_ = std::get<ValueIdentities>(std::move(ids));
-    q_.Admit(ids_.allocated_bytes, 1);
-    q_.Step(ids_.work);
-    auto flow = BuildNormalFlow(body_, {q_.Remaining().bytes});
+    auto flow = BuildNormalFlow(body_);
     CheckResult(flow);
     flow_ = std::get<NormalFlow>(std::move(flow));
-    q_.Admit(flow_.blocks.capacity(), sizeof(FlowBlock));
-    q_.Step(body_.instructions.size() *
-            (1 + std::bit_width(body_.instructions.size())));
-    q_.Array(atoms_, g_.values.size());
-    q_.Array(known_, g_.values.size());
-    q_.Array(visited_, flow_.blocks.size());
-    q_.Array(prefix_, g_.ops.size());
-    q_.Array(defaulted_, frame_.parameters);
-    q_.Array(phi_first_, g_.blocks.size() + 1);
+    atoms_.resize(g_.values.size());
+    known_.resize(g_.values.size());
+    visited_.resize(flow_.blocks.size());
+    prefix_.resize(g_.ops.size());
+    defaulted_.resize(frame_.parameters);
+    phi_first_.resize(g_.blocks.size() + 1);
     for (const auto& v : g_.values) {
-      q_.Step();
       if (const auto* phi = std::get_if<PhiDefinition>(&v.origin))
         ++phi_first_[phi->block.value + 1];
     }
     for (std::size_t i = 1; i < phi_first_.size(); ++i) {
-      q_.Step();
       phi_first_[i] += phi_first_[i - 1];
     }
-    q_.Array(phis_, phi_first_.back());
-    q_.Admit(phi_first_.size(), sizeof(std::uint32_t));
+    phis_.resize(phi_first_.back());
     auto cursors = phi_first_;
     for (std::uint32_t i = 0; i < g_.values.size(); ++i) {
-      q_.Step();
       if (const auto* phi = std::get_if<PhiDefinition>(&g_.values[i].origin))
         phis_[cursors[phi->block.value]++] = {i};
     }
     if (const auto* cells = phases_.cells) {
-      q_.Array(cells_, cells->cells.size());
-      q_.Array(cell_stores_, cells->cells.size());
+      cells_.resize(cells->cells.size());
+      cell_stores_.resize(cells->cells.size());
       for (std::uint32_t i = 0; i < cells_.size(); ++i) cells_[i].value = i;
     }
     Postdominators();
@@ -211,12 +197,9 @@ class Proof {
       // Native initializer evaluation precedes body handlers. Moving an
       // operation that could enter one needs the legacy whole-body proof.
       for (const auto& exit : g_.exceptional_exits) {
-        q_.Step();
         Need(!exit.handler || !prefix_[exit.op.value], Error::kDecision);
       }
     }
-    c_.allocated_bytes = q_.Bytes();
-    c_.work = q_.Work();
     return std::move(c_);
   }
 
@@ -235,7 +218,6 @@ class Proof {
       std::optional<OpId> branch;
       for (std::uint32_t i = b.first_instruction;
            i < b.first_instruction + b.instruction_count; ++i) {
-        q_.Step();
         if (std::holds_alternative<ValueBranch>(g_.ops[i].operation)) {
           branch = OpId{i};
           break;
@@ -289,7 +271,6 @@ class Proof {
         const auto& raw = g_.blocks[commit.value];
         bool have_provided = false, have_missing = false;
         for (std::uint32_t e = 0; e < raw.edge_count; ++e) {
-          q_.Step();
           const EdgeId id{raw.first_edge.value + e};
           const auto kind = g_.edges[id.value].kind;
           if (kind == FlowEdgeKind::kTaken ||
@@ -316,7 +297,6 @@ class Proof {
         try {
         Arm(provided, join, false, d, saved);
         for (const auto& [cell, old] : saved) {
-          q_.Step(1 + std::bit_width(saved.size()));
           provided_cells.emplace(cell, cells_[cell]);
           cells_[cell] = old;
         }
@@ -325,7 +305,6 @@ class Proof {
         std::optional<PhasedDefaultLiteral> fallback;
         for (std::uint32_t k = phi_first_[d.join.value];
              k < phi_first_[d.join.value + 1]; ++k) {
-          q_.Step();
           const auto value = phis_[k];
           std::optional<Atom> first;
           bool different = false;
@@ -371,7 +350,6 @@ class Proof {
           }
         }
         for (const auto& [cell, old] : saved) {
-          q_.Step(2 * (1 + std::bit_width(saved.size())));
           const auto present =
               provided_cells.contains(cell) ? provided_cells.at(cell) : old;
           const auto absent = cells_[cell];
@@ -386,7 +364,6 @@ class Proof {
         }
         if (!fallback)
           for (const auto op : d.initializer_ops) {
-            q_.Step();
             if (g_.ops[op.value].result) {
               const auto a = Resolve(ValueOperand{*g_.ops[op.value].result});
               if (a.kind == AtomKind::kLiteral) {
@@ -409,7 +386,6 @@ class Proof {
         // private-state change. A changed accumulator is allowed only if its
         // SSA value is closed by the final use census below.
         for (const auto op : d.initializer_ops) {
-          q_.Step();
           const auto& operation = g_.ops[op.value];
           if (operation.result) {
             const auto a = Resolve(ValueOperand{*operation.result});
@@ -421,7 +397,6 @@ class Proof {
         if (std::holds_alternative<abc::PoolIndex>(d.literal)) {
           bool found = false;
           for (const auto op : d.initializer_ops) {
-            q_.Step();
             if (const auto* text =
                     std::get_if<ValueString>(&g_.ops[op.value].operation);
                 text && text->string == std::get<abc::PoolIndex>(d.literal)) {
@@ -440,11 +415,9 @@ class Proof {
               c_.defaults.empty() || Generator())
             throw;
           for (const auto& [cell, old] : saved) {
-            q_.Step();
             cells_[cell] = old;
           }
           while (c_.prefix.size() > marked) {
-            q_.Step();
             prefix_[c_.prefix.back().value] = 0;
             c_.prefix.pop_back();
           }
@@ -463,13 +436,11 @@ class Proof {
     // snapshots; never a normal-only liveness approximation.
     std::vector<std::uint8_t> tainted, initialized;
     std::vector<ValueId> queue;
-    q_.Array(tainted, g_.values.size());
-    q_.Array(initialized, g_.values.size());
-    q_.Admit(g_.values.size(), sizeof(ValueId));
+    tainted.resize(g_.values.size());
+    initialized.resize(g_.values.size());
     queue.reserve(g_.values.size());
     for (const auto& d : c_.defaults)
       for (const auto v : d.initialized) {
-        q_.Step();
         initialized[v.value] = 1;
       }
     const auto seed = [&](ValueId v) {
@@ -487,15 +458,12 @@ class Proof {
     }
     for (const auto op : c_.prefix)
       if (g_.ops[op.value].result) {
-        q_.Step();
         const auto a = Resolve(ValueOperand{*g_.ops[op.value].result});
         if (a.kind == AtomKind::kFormal && defaulted_[a.value])
           seed(*g_.ops[op.value].result);
       }
     for (std::size_t head = 0; head < queue.size(); ++head) {
-      q_.Step();
       for (auto at = g_.values[queue[head].value].first_use; at;) {
-        q_.Step();
         const auto& use = g_.uses[at->value];
         at = use.next;
         if (use.life != ValueLife::kLive) continue;
@@ -509,13 +477,11 @@ class Proof {
       }
     }
     for (const auto a : cells_) {
-      q_.Step();
       Need(!(a.kind == AtomKind::kFormal && defaulted_[a.value]),
            Error::kCapture);
     }
     // No external normal or catch entry may enter the moved prologue.
     for (const auto& e : g_.edges) {
-      q_.Step();
       const auto& target = g_.phases[e.target.value];
       const auto& source = g_.phases[e.source.value];
       if (target.operation && prefix_[target.operation->value])
@@ -541,17 +507,13 @@ class Proof {
   void Append(std::vector<T>& v, U&& x) {
     if (v.size() == v.capacity()) {
       const auto n = std::max<std::size_t>(1, v.capacity() * 2);
-      q_.Admit(n, sizeof(T));
-      q_.Step(v.size());
       v.reserve(n);
-      q_.Admit(v.capacity() - n, sizeof(T));
     }
     v.push_back(std::forward<U>(x));
   }
   ValueOperand Operand(OpId op, OperandRole role) {
     const auto& o = g_.ops[op.value];
     for (std::uint32_t i = 0; i < o.use_count; ++i) {
-      q_.Step();
       const auto& u = g_.uses[o.first_use.value + i];
       if (u.role == role) return u.operand;
     }
@@ -597,7 +559,6 @@ class Proof {
     }
   }
   void Replay(OpId op) {
-    q_.Step();
     const auto& site = body_.instructions[op.value];
     const auto& expected =
         phases_.input.flow.instructions[op.value];
@@ -622,7 +583,6 @@ class Proof {
   bool Execute(OpId op, bool initializer, PhasedParameterDefault* d,
                std::pmr::map<std::uint32_t, Atom>* undo = nullptr) {
     const auto& o = g_.ops[op.value];
-    q_.Step();
     if (o.life != ValueLife::kLive) return true;
     const bool push = std::holds_alternative<ValueEnvironmentPush>(o.operation);
     const bool load = std::holds_alternative<ValueLexicalLoad>(o.operation),
@@ -657,7 +617,6 @@ class Proof {
         Set(op, cells_[cell->value]);
       else {
         const auto a = Resolve(Operand(op, OperandRole::kStoredValue));
-        q_.Step(2 * (1 + std::bit_width(cells_.size())));
         if (undo && !undo->contains(cell->value)) {
           undo->emplace(cell->value, cells_[cell->value]);
         }
@@ -668,7 +627,6 @@ class Proof {
           const auto& before = g_.blocks[o.block.value];
           std::optional<WorkBlockId> commit;
           for (std::uint32_t e = 0; e < before.edge_count; ++e) {
-            q_.Step();
             const auto target = g_.edges[before.first_edge.value + e].target;
             if (g_.phases[target.value].phase == ExceptionPhase::kCommit)
               commit = target;
@@ -719,7 +677,6 @@ class Proof {
   void Arm(BlockId at, BlockId join, bool missing, PhasedParameterDefault& d,
            std::pmr::map<std::uint32_t, Atom>& undo) {
     while (at != join) {
-      q_.Step();
       Need(at.value < flow_.blocks.size() && !visited_[at.value],
            Error::kDecision);
       visited_[at.value] = 1;
@@ -734,20 +691,16 @@ class Proof {
   template <class F>
   void ForPhi(ValueId value, F f) {
     for (const auto u : phi_inputs_[value.value]) {
-      q_.Step();
       f(Resolve(g_.uses[u.value].operand), g_.uses[u.value]);
     }
   }
   void Postdominators() {
-    auto built = BuildNormalPostdominators(flow_, {q_.Remaining().bytes, q_.Remaining().work});
+    auto built = BuildNormalPostdominators(flow_);
     CheckResult(built);
     post_ = std::get<DominatorTree>(std::move(built));
-    q_.Admit(post_.work.allocated_bytes, 1);
-    q_.Step(post_.work.steps);
     // Sparse phi input lists. Every use is visited once, not once per default.
-    q_.Array(phi_inputs_, g_.values.size());
+    phi_inputs_.resize(g_.values.size());
     for (std::uint32_t u = 0; u < g_.uses.size(); ++u) {
-      q_.Step();
       if (const auto* v = std::get_if<ValueId>(&g_.uses[u].owner))
         Append(phi_inputs_[v->value], UseId{u});
     }
@@ -757,7 +710,6 @@ class Proof {
   const ValueProgram& g_;
   const abc::FrameLayout& frame_;
   std::uint32_t length_;
-  TreeCheckBudget q_;
 
   ParameterPlan p_;
   ValueIdentities ids_;
@@ -774,10 +726,9 @@ class Proof {
 }  // namespace
 std::variant<PhasedParameterCertificate, PhasedParameterError>
 ProvePhasedParameterDefaults(const PhasedParameterSource& p, const abc::MethodBody& b,
-                             const abc::FrameLayout& f, std::uint32_t l,
-                             SemanticBudget q) {
+                             const abc::FrameLayout& f, std::uint32_t l) {
   try {
-    return Proof(p, b, f, l, q).Run();
+    return Proof(p, b, f, l).Run();
   } catch (Error e) {
     return e;
   } catch (TreeStructureError e) {
@@ -791,27 +742,10 @@ ProvePhasedParameterDefaults(const PhasedParameterSource& p, const abc::MethodBo
 }
 std::variant<std::uint64_t, PhasedParameterError> VerifyPhasedParameterDefaults(
     const PhasedParameterSource& p, const abc::MethodBody& b, const abc::FrameLayout& f,
-    const PhasedParameterCertificate& c, SemanticBudget q) {
-  auto fresh = ProvePhasedParameterDefaults(p, b, f, c.length, q);
+    const PhasedParameterCertificate& c) {
+  auto fresh = ProvePhasedParameterDefaults(p, b, f, c.length);
   if (const auto* e = std::get_if<Error>(&fresh)) return *e;
   const auto& v = std::get<PhasedParameterCertificate>(fresh);
-  auto work = v.work;
-  const auto charge = [&](std::size_t n) {
-    if (n > q.work - work) return false;
-    work += n;
-    return true;
-  };
-  if (!charge(v.prefix.size()) || !charge(c.prefix.size()) ||
-      !charge(v.defaults.size()) || !charge(c.defaults.size()))
-    return Error::kWorkLimit;
-  for (const auto& d : v.defaults)
-    if (!charge(d.initialized.size()) || !charge(d.initializer_ops.size()) ||
-        !charge(d.captures.size()))
-      return Error::kWorkLimit;
-  for (const auto& d : c.defaults)
-    if (!charge(d.initialized.size()) || !charge(d.initializer_ops.size()) ||
-        !charge(d.captures.size()))
-      return Error::kWorkLimit;
   if (v.formals != c.formals || v.defaults.size() != c.defaults.size() ||
       v.prefix != c.prefix || v.length_marker != c.length_marker)
     return Error::kCorrespondence;
@@ -837,25 +771,24 @@ std::variant<std::uint64_t, PhasedParameterError> VerifyPhasedParameterDefaults(
         return Error::kCapture;
     }
   }
-  return work;
+  return std::uint64_t{};
 }
 std::variant<std::shared_ptr<const PhasedParameterDefaults>,
              PhasedParameterError>
 PhasedParameterDefaults::Build(PhasedBody p, abc::MethodBody b,
-                               const abc::FrameLayout& f, std::uint32_t l,
-                               SemanticBudget q) {
+                               const abc::FrameLayout& f, std::uint32_t l) {
   const auto protocol = p.ForOfInput();
   auto proof = ProvePhasedParameterDefaults(p.ParameterSource(),
-      protocol ? protocol->body : b, f, l, q);
+      protocol ? protocol->body : b, f, l);
   if (const auto* e = std::get_if<Error>(&proof)) return *e;
   std::optional<abc::MethodBody> body;
   if (!protocol) body.emplace(std::move(b));
   return Seal(std::move(p), std::move(body), f,
-      std::get<PhasedParameterCertificate>(std::move(proof)), q);
+      std::get<PhasedParameterCertificate>(std::move(proof)));
 }
 std::variant<std::shared_ptr<const PhasedParameterDefaults>, PhasedParameterError>
 PhasedParameterDefaults::Build(std::shared_ptr<PhasedParameterPrelude> prelude,
-    abc::MethodBody body, const abc::FrameLayout& frame, SemanticBudget budget) {
+    abc::MethodBody body, const abc::FrameLayout& frame) {
   // The prelude checked original phases and the prefix's own operations
   // before returning to this reader. The same arenas move straight into
   // the owner. The residual is always a separate body and still undergoes
@@ -863,51 +796,27 @@ PhasedParameterDefaults::Build(std::shared_ptr<PhasedParameterPrelude> prelude,
   if (!prelude || !prelude->Matches(body, frame)) return Error::kCorrespondence;
   auto proof = std::move(prelude->certificate_);
   return Seal(std::shared_ptr<const PhasedParameterPrelude>(std::move(prelude)),
-      std::move(body), frame, std::move(proof), budget);
+      std::move(body), frame, std::move(proof));
 }
 std::variant<std::shared_ptr<const PhasedParameterDefaults>, PhasedParameterError>
 PhasedParameterDefaults::Seal(OriginalInput original, std::optional<abc::MethodBody> body,
-    const abc::FrameLayout& f, PhasedParameterCertificate c, SemanticBudget q) {
+    const abc::FrameLayout& f, PhasedParameterCertificate c) {
   const auto count = c.defaults.size();
-  if (count > (q.work - c.work) / 2) return Error::kWorkLimit;
   try {
-    // The default proof's analysis indexes died on return. Only the
-    // certificate and its source signature storage survive this handoff.
-    TreeCheckBudget allocation(q);
-    const auto retain = [&]<class T>(const std::vector<T>& items) {
-      allocation.Admit(items.capacity(), sizeof(T));
-    };
-    retain(c.defaults);
-    retain(c.prefix);
-    for (const auto& d : c.defaults) {
-      retain(d.initialized);
-      retain(d.initializer_ops);
-      retain(d.captures);
-    }
-    allocation.Admit(1, sizeof(PhasedParameterDefaults));
     auto owner = std::shared_ptr<PhasedParameterDefaults>(
         new PhasedParameterDefaults(std::move(original), std::move(body), f,
-                                    std::move(c)),
-        std::default_delete<PhasedParameterDefaults>{},
-        RecoveryAllocator<PhasedParameterDefaults>{allocation});
-    allocation.Admit(count, sizeof(SignatureConstant));
+                                    std::move(c)));
     owner->strings_.reserve(count);
-    allocation.Admit(owner->strings_.capacity() - count,
-                     sizeof(SignatureConstant));
     for (const auto& d : owner->evidence_.defaults)
       if (const auto* pool = std::get_if<abc::PoolIndex>(&d.literal))
         owner->strings_.push_back({d.initializer, *pool});
-    owner->evidence_.work += 2 * std::uint64_t{count};
-    owner->evidence_.allocated_bytes = allocation.ActiveBytes();
     // The raw body, phases, frame and certificate stay immutable together.
     // Check the certificate before publishing that owner. Residual creation
     // and signature recovery each verify their own correspondence to it.
     if (std::holds_alternative<PhasedBody>(owner->original_)) {
       const auto checked = VerifyPhasedParameterDefaults(owner->Original(),
-          owner->Body(), owner->Frame(), owner->Evidence(),
-          {q.bytes - owner->AllocatedBytes(), q.work - owner->Work()});
+          owner->Body(), owner->Frame(), owner->Evidence());
       if (const auto* error = std::get_if<Error>(&checked)) return *error;
-      owner->evidence_.work += std::get<std::uint64_t>(checked);
     }
     return std::shared_ptr<const PhasedParameterDefaults>(std::move(owner));
   } catch (Error error) {
@@ -928,15 +837,8 @@ PhasedParameterSource PhasedParameterDefaults::Original() const {
 }
 
 std::variant<PhasedParameterResidual, PhasedParameterError>
-PhasedParameterDefaults::Residual(SemanticBudget q) const {
+PhasedParameterDefaults::Residual() const {
   const auto& body = Body();
-  const auto bytes = body.instructions.size() * sizeof(abc::BodyInstruction) +
-                     body.tries.size() * sizeof(abc::TryRegion) +
-                     body.handlers.size() * sizeof(abc::CatchHandler);
-  if (bytes > q.bytes) return Error::kResourceLimit;
-  const auto copying = body.instructions.size() + body.tries.size() +
-                       body.handlers.size() + evidence_.defaults.size();
-  if (copying > q.work) return Error::kWorkLimit;
   try {
     auto result = body;
     const auto& g = Original().Graph();
@@ -977,12 +879,7 @@ PhasedParameterDefaults::Residual(SemanticBudget q) const {
       site.decoded.operands[0].raw_bits =
           static_cast<std::uint64_t>(delta) & mask;
     }
-    const auto retained =
-        result.instructions.capacity() * sizeof(abc::BodyInstruction) +
-        result.tries.capacity() * sizeof(abc::TryRegion) +
-        result.handlers.capacity() * sizeof(abc::CatchHandler);
-    if (retained > q.bytes) return Error::kResourceLimit;
-    return PhasedParameterResidual{std::move(result), retained, copying};
+    return PhasedParameterResidual{std::move(result), {}, {}};
   } catch (const std::bad_alloc&) {
     return Error::kResourceLimit;
   }

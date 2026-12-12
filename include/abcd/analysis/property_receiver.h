@@ -15,9 +15,6 @@ struct PropertyReceiver {
   ReceiverOrigin origin;
 };
 enum class ReceiverError { kFrameRange, kMalformedInstruction, kResourceLimit };
-struct ReceiverBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-};
 // Requires DecodeMethodBody output. Proves only normal-entry prefix identities:
 // stop before any incoming branch/handler target, non-fallthrough or
 // unsupported operation. Unknown is NOT distinct-from-this. Entry this may be a
@@ -28,7 +25,6 @@ struct ReceiverBudget {
 // or has been overwritten.
 [[nodiscard]] std::variant<std::vector<PropertyReceiver>, ReceiverError>
 ProvePropertyReceivers(const abc::MethodBody& body, std::uint32_t registers,
-                       std::optional<abc::RegisterId> entry_this,
-                       ReceiverBudget budget = {});
+                       std::optional<abc::RegisterId> entry_this);
 }  // namespace abcd::analysis
 #endif

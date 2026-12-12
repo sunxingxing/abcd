@@ -61,7 +61,7 @@ struct PhasedClassSites {
   std::uint64_t work = 0;
 };
 std::variant<PhasedClassSites, analysis::ValueHeritageError>
-BuildPhasedClassSites(const analysis::ValueProgram&, analysis::SemanticBudget);
+BuildPhasedClassSites(const analysis::ValueProgram&);
 // Borrowed discriminated creator, never a normal SSA wrapper around phase SSA.
 // Null represents an absent external creator at the existing preparation API.
 class ClassCreator {

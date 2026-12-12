@@ -61,14 +61,13 @@ void Run(std::uint32_t count, bool caught, bool wide, bool external, abc::Profil
   }
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(caught ? 1 : 0, 0, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   const auto modules = std::get<ExceptionModules>(ProveExceptionModules(flow, ssa));
   test::Check(modules.reads.size() == count);
   const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {},
-      value_work, {}, PendingExceptionValues::kLanguage, modules.loads));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, PendingExceptionValues::kLanguage, modules.loads));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values));
   const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
@@ -79,12 +78,11 @@ void Run(std::uint32_t count, bool caught, bool wide, bool external, abc::Profil
   std::vector<ModuleEvaluation> bindings;
   for (const auto& pair : plan.pairs)
     bindings.push_back({pair, std::get<ValueModuleRead>(graph.ops[pair.read.value].operation), {{1}, {0}}});
-  const auto evaluated = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, bindings);
+  const auto evaluated = BuildPhasedEvaluationPlan(graph, IncomingCells::kReject, {}, bindings);
   test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
   const auto& evaluation = std::get<EvaluationPlan>(evaluated);
   if (property) test::Check(evaluation.operations[plan.pairs.back().read.value].kind ==
       (split_handler ? EvaluationKind::kRoot : EvaluationKind::kInline));
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
   if (split_handler) {
     auto forged = evaluation;
     const auto read = plan.pairs.back().read;
@@ -108,9 +106,7 @@ void Run(std::uint32_t count, bool caught, bool wide, bool external, abc::Profil
     }
     const auto verified = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation));
     test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(
-        graph, evaluation, {SemanticBudget{}.bytes, verified})));
-    test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(
-        graph, evaluation, {SemanticBudget{}.bytes, verified - 1})) == EvaluationError::kWorkLimit);
+        graph, evaluation)));
     auto omitted = evaluation;
     omitted.operations[plan.pairs.front().guard->value].kind = EvaluationKind::kRemoved;
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, omitted)));
@@ -119,7 +115,7 @@ void Run(std::uint32_t count, bool caught, bool wide, bool external, abc::Profil
       for (auto& exit : rerouted.exceptional_exits)
         if (exit.op == plan.pairs.front().guard) exit.handler.reset();
       test::Check(std::holds_alternative<EvaluationFailure>(BuildPhasedEvaluationPlan(
-          rerouted, {}, IncomingCells::kReject, {}, bindings)));
+          rerouted, IncomingCells::kReject, {}, bindings)));
     }
     const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
     const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
@@ -162,17 +158,6 @@ void Run(std::uint32_t count, bool caught, bool wide, bool external, abc::Profil
   }
   const auto checked = VerifyPhasedModuleGuards(input, graph, plan);
   test::Check(std::holds_alternative<std::uint64_t>(checked));
-  const auto work = std::get<std::uint64_t>(checked);
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedModuleGuards(
-      input, graph, plan, {SemanticBudget{}.bytes, work})));
-  test::Check(std::holds_alternative<ModuleGuardError>(VerifyPhasedModuleGuards(
-      input, graph, plan, {SemanticBudget{}.bytes, work - 1})));
-  test::Check(std::holds_alternative<ModuleGuards>(BuildPhasedModuleGuards(
-      input, graph, {SemanticBudget{}.bytes, plan.work})));
-  test::Check(std::holds_alternative<ModuleGuardError>(BuildPhasedModuleGuards(
-      input, graph, {SemanticBudget{}.bytes, plan.work - 1})));
-  test::Check(std::get<ModuleGuardError>(BuildPhasedModuleGuards(input, graph,
-      {0, kDefaultSemanticWork})) == ModuleGuardError::kResourceLimit);
   auto changed = plan;
   changed.pairs.pop_back();
   test::Check(std::get<ModuleGuardError>(VerifyPhasedModuleGuards(input, graph, changed)) ==
@@ -196,8 +181,8 @@ void Run(std::uint32_t count, bool caught, bool wide, bool external, abc::Profil
     // Nor may an owner inject a Language fact to bypass that missing pair.
     body.tries.front().length = body.instructions.front().decoded.size;
     const auto split = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-    IdfQuota split_work{kDefaultSemanticWork};
-    const auto split_ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(split, frame.registers, split_work));
+
+    const auto split_ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(split, frame.registers));
     const auto rejected = std::get<ExceptionModules>(ProveExceptionModules(split, split_ssa));
     test::Check(rejected.reads.empty() && rejected.loads.empty());
   }
@@ -258,8 +243,8 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
   const bool branch = recopy || identity || forwarded;
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(branch ? 2 : 1, branch ? 3 : 1, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
-  IdfQuota work{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
+
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
   std::vector<EntryValueFact> entries;
   for (std::size_t v = 0; v < ssa.Values().size(); ++v) {
     const auto& value = ssa.Values()[v];
@@ -269,9 +254,8 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
   }
   const auto modules = std::get<ExceptionModules>(ProveExceptionModules(flow, ssa));
   const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage, modules.loads));
+
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, PendingExceptionValues::kLanguage, modules.loads));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
@@ -281,7 +265,7 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
     const auto read = std::get<ValueModuleRead>(graph.ops[pair.read.value].operation);
     bindings.push_back({pair, read, {{1}, {read.slot.value}}});
   }
-  const auto planned = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, bindings);
+  const auto planned = BuildPhasedEvaluationPlan(graph, IncomingCells::kReject, {}, bindings);
   test::Check(std::holds_alternative<EvaluationPlan>(planned));
   const auto& evaluation = std::get<EvaluationPlan>(planned);
   test::Check(evaluation.exceptions && !evaluation.exceptions->slots.empty());
@@ -317,7 +301,7 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
   }
   test::Check(mutated);
   test::Check(std::get<EvaluationFailure>(BuildPhasedEvaluationPlan(
-      changed, {}, IncomingCells::kReject, {}, bindings)) == EvaluationError::kOrder);
+      changed, IncomingCells::kReject, {}, bindings)) == EvaluationError::kOrder);
   const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
   const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
   FunctionSyntax syntax{};
@@ -335,9 +319,8 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
     const auto property = guards.pairs.front().guard->value + 1;
     constants[property] = NameId{2};
     syntax.names.push_back(u"snapshot");
-    TreeCheckBudget budget({});
-    stages = BuildExceptionResultStages(graph, evaluation, WorkBlockId{0}, budget);
-    const auto index = IndexExceptionResultStages(graph, evaluation, WorkBlockId{0}, stages, budget);
+    stages = BuildExceptionResultStages(graph, evaluation, WorkBlockId{0});
+    const auto index = IndexExceptionResultStages(graph, evaluation, WorkBlockId{0}, stages);
     test::Check(index.producers[first.value - 1].count == 1);
     test::Check(index.producers[repeated.value].count == 0);
     const auto guard = *guards.pairs.front().guard;
@@ -354,7 +337,7 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
     for (auto& write : late.writes)
       if (write.producer == OpId{first.value - 1}) write = {write.slot, repeated_value, repeated, commit};
     bool rejected = false;
-    try { VerifyExceptionResultStages(graph, evaluation, WorkBlockId{0}, late, budget); }
+    try { VerifyExceptionResultStages(graph, evaluation, WorkBlockId{0}, late); }
     catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
     test::Check(rejected);
     context.result_stages.emplace(ResultStageTreeInput{stages, WorkBlockId{0}});

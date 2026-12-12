@@ -13,7 +13,6 @@
 
 #include "abcd/abc/string_entity.h"
 #include "abcd/analysis/coroutine.h"
-#include "abcd/analysis/detail/idf_scratch.h"
 #include "method_timing.h"
 #include "register_copy_facts.h"
 
@@ -85,11 +84,11 @@ class DelegateFlow {
   DelegateFlow(const abc::MethodBody& body, std::size_t begin, std::size_t limit,
       RegisterId state, const abc::FrameLayout& frame, const GeneratorNames& names,
       const ExceptionFlow& flow, const ExceptionDispatch& dispatch,
-      const ExceptionSsa& ssa, std::span<DelegateModeFact> constants, std::size_t bytes,
+      const ExceptionSsa& ssa, std::span<DelegateModeFact> constants,
       YieldExecution execution)
       : body_(body), begin_(begin), limit_(limit), state_(state), frame_(frame),
         names_(names), flow_(flow), dispatch_(dispatch), ssa_(ssa),
-        constants_(constants), execution_(execution), memory_(bytes), visited_(&memory_),
+        constants_(constants), execution_(execution), visited_(&memory_),
         initial_prefix_(&memory_), entry_reads_(&memory_), names_cache_(&memory_),
         tail_rejections_(&memory_) {}
 
@@ -141,7 +140,7 @@ class DelegateFlow {
   const ExceptionSsa& ssa_;
   std::span<DelegateModeFact> constants_;
   YieldExecution execution_;
-  detail::IdfScratch memory_;
+  std::pmr::memory_resource& memory_ = *std::pmr::new_delete_resource();
   std::pmr::set<std::size_t> visited_, initial_prefix_;
   std::pmr::set<RegisterId> entry_reads_;
   std::pmr::map<abc::PoolIndex, Name> names_cache_;
@@ -164,7 +163,6 @@ std::size_t DelegateFlow::At(Offset target) const {
 }
 
 void DelegateFlow::Visit(Path& path) {
-  MethodTiming::Poll();
   Site(path.at);
   Require(path.visited.insert(path.at).second);
   visited_.insert(path.at);
@@ -209,7 +207,6 @@ Value DelegateFlow::OriginalConstant(std::size_t at, RegisterId reg) {
   push(*root);
   Value result = Value::kUnknown;
   for (std::size_t i = 0; i < pending.size(); ++i) {
-    MethodTiming::Poll();
     const auto id = pending[i];
     Value literal = Value::kUnknown;
     if (id != *root && constants_[id.value] != DelegateModeFact::kUnseen) {
@@ -419,7 +416,7 @@ Name DelegateFlow::PropertyName(abc::PoolIndex index) {
       index, abc::PoolEntityKind::kString);
   const auto* reference = std::get_if<abc::PoolReference>(&resolved);
   if (!reference) throw std::get<abc::MetadataError>(resolved);
-  const auto read = abc::ReadStringEntity(names_.file, names_.header, reference->offset, {memory_.Available()});
+  const auto read = abc::ReadStringEntity(names_.file, names_.header, reference->offset);
   const auto* text = std::get_if<std::u16string>(&read);
   if (!text) throw std::get<abc::MetadataError>(read);
   constexpr std::array<std::pair<std::u16string_view, Name>, 5> names{{
@@ -512,12 +509,9 @@ void DelegateFlow::OpenReturn(const Path& path, Value value, bool without_method
     })) + (path.acc == wanted);
   };
   const auto payload = count(value), state = count(Value::kState);
-  if (payload + state > memory_.Available() / sizeof(ScalarSlot))
-    throw Error::kResourceLimit;
   port = DelegateReturnPort{*edge, Site(path.at).offset, {}, pending_await};
   port->payload.reserve(payload);
   port->state.reserve(state);
-  memory_.Retain((port->payload.capacity() + port->state.capacity()) * sizeof(ScalarSlot));
   if (path.acc == value) port->payload.emplace_back(Accumulator{});
   if (path.acc == Value::kState) port->state.emplace_back(Accumulator{});
   for (const auto& [slot, binding] : path.registers) {
@@ -529,7 +523,6 @@ void DelegateFlow::OpenReturn(const Path& path, Value value, bool without_method
 void DelegateFlow::ProveReturnTransport(DelegateReturnPort& port, std::size_t end) {
   std::pmr::vector<RegisterTransportRead> reads(&memory_);
   for (auto i = begin_; i < end; ++i) {
-    MethodTiming::Poll();
     const auto& code = body_.instructions[i].decoded;
     std::optional<ScalarSlot> slot;
     if (port.pending_await) {
@@ -543,18 +536,13 @@ void DelegateFlow::ProveReturnTransport(DelegateReturnPort& port, std::size_t en
     if (slot) reads.push_back({OriginalNode(flow_, i, ExceptionPhase::kBefore), *slot});
   }
   const auto values = ProveRegisterValueTransport(body_, frame_, flow_, ssa_, port.edge, port.payload,
-      begin_, end, reads, memory_.Available());
-  const auto temporary = values.capacity() * sizeof(values.front());
-  memory_.Retain(temporary);
+      begin_, end, reads);
   const auto count = static_cast<std::size_t>(std::ranges::count_if(values, [](const auto& value) {
     return value.has_value();
   }));
-  if (count > memory_.Available() / sizeof(DelegateReturnPort::Use)) throw Error::kResourceLimit;
   port.transported.reserve(count);
-  memory_.Retain(port.transported.capacity() * sizeof(DelegateReturnPort::Use));
   for (std::size_t i = 0; i < reads.size(); ++i)
     if (values[i]) port.transported.push_back({reads[i].before, *values[i]});
-  memory_.Release(temporary);
 }
 
 void DelegateFlow::Return(Path& path, Value value, bool without_method) {
@@ -794,7 +782,6 @@ DelegateReturnTail DelegateFlow::ProveTail(const DelegateReturnPort& port, Compl
 
   std::pmr::vector<RegisterTransportRead> state_reads(&memory_);
   for (auto i = begin_; i < limit_; ++i) {
-    MethodTiming::Poll();
     const auto& code = body_.instructions[i].decoded;
     std::optional<ScalarSlot> state;
     const auto lifted = LiftCoroutineInstruction(code, frame_.registers);
@@ -807,11 +794,8 @@ DelegateReturnTail DelegateFlow::ProveTail(const DelegateReturnPort& port, Compl
   std::pmr::vector<Path::OriginalRead> original(&memory_);
   {
     const auto states = ProveRegisterValueTransport(body_, frame_, flow_, ssa_, port.edge,
-        port.state, begin_, limit_, state_reads, memory_.Available());
-    const auto bytes = states.capacity() * sizeof(states.front());
-    memory_.Retain(bytes);
+        port.state, begin_, limit_, state_reads);
     for (const auto state : states) if (state) original.push_back({*state, Value::kState});
-    memory_.Release(bytes);
   }
   for (const auto& value : port.transported) original.push_back({value.value, Value::kPayload});
   std::ranges::sort(original, {}, &Path::OriginalRead::value);
@@ -828,14 +812,10 @@ DelegateReturnTail DelegateFlow::ProveTail(const DelegateReturnPort& port, Compl
   const auto completion = FinishReturn(tail, Value::kSettlement);
   // Resolve suspends the saved frame. Its terminal caller return may not
   // enter normal source continuation or forward a different value.
-  if (visited_.size() > memory_.Available() / sizeof(Offset)) throw Error::kResourceLimit;
   DelegateReturnTail proof{Site(settlement).offset, Site(completion).offset};
   proof.members.reserve(visited_.size());
-  memory_.Retain(proof.members.capacity() * sizeof(Offset));
   for (auto i : visited_) proof.members.push_back(Site(i).offset);
-  if (tail_rejections_.size() > memory_.Available() / sizeof(CompletionExit)) throw Error::kResourceLimit;
   proof.rejections.assign(tail_rejections_.begin(), tail_rejections_.end());
-  memory_.Retain(proof.rejections.capacity() * sizeof(CompletionExit));
   return proof;
 }
 
@@ -923,7 +903,6 @@ DelegateProofResult DelegateFlow::Prove() {
         (!completed_method_ || completed_method_->entry < continuation_pc));
     if (without_method_) ProveReturnTransport(*without_method_, *continuation_);
     if (completed_method_) ProveReturnTransport(*completed_method_, *continuation_);
-    if (visited_.size() > memory_.Available() / sizeof(std::size_t)) throw Error::kResourceLimit;
     return DelegateOpenReturns{delegate, std::move(without_method_), std::move(completed_method_),
         {visited_.begin(), visited_.end()}};
   }
@@ -936,12 +915,12 @@ std::variant<DelegateReturnTail, FunctionEmitError> ProveDelegateReturnTail(
     const abc::MethodBody& body, std::size_t begin, std::size_t end, abc::RegisterId state,
     const abc::FrameLayout& frame, const GeneratorNames& names, const ExceptionFlow& flow,
     const ExceptionDispatch& dispatch, const ExceptionSsa& ssa, std::span<DelegateModeFact> constants,
-    const DelegateReturnPort& port, CompletionEdge exit, std::size_t bytes) {
+    const DelegateReturnPort& port, CompletionEdge exit) {
   try {
     if (begin >= end || end > body.instructions.size() || constants.size() != ssa.Values().size())
       return Error::kKind;
     return DelegateFlow(body, begin, end, state, frame, names, flow, dispatch, ssa,
-        constants, bytes, YieldExecution::kAsynchronous).ProveTail(port, exit);
+        constants, YieldExecution::kAsynchronous).ProveTail(port, exit);
   } catch (Error error) {
     return error;
   } catch (const std::bad_alloc&) {
@@ -954,9 +933,9 @@ std::variant<DelegateReturnTail, FunctionEmitError> ProveDelegateReturnTail(
 DelegateProofResult ProveGeneratorDelegateFlow(const abc::MethodBody& body, std::size_t begin,
     std::size_t limit, RegisterId state, const abc::FrameLayout& frame, const GeneratorNames& names,
     const ExceptionFlow& flow, const ExceptionDispatch& dispatch, const ExceptionSsa& ssa,
-    std::span<DelegateModeFact> constants, std::size_t bytes, YieldExecution execution) {
+    std::span<DelegateModeFact> constants, YieldExecution execution) {
   try {
-    return DelegateFlow(body, begin, limit, state, frame, names, flow, dispatch, ssa, constants, bytes, execution).Prove();
+    return DelegateFlow(body, begin, limit, state, frame, names, flow, dispatch, ssa, constants, execution).Prove();
   } catch (Error error) {
     return error;
   } catch (abc::MetadataError error) {

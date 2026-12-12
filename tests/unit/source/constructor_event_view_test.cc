@@ -94,7 +94,7 @@ ValueProgram Graph(unsigned count, bool copies = false, bool rename = false,
   const auto method = std::get<SemanticMethod>(
       BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 10));
   const auto proof = VerifySemanticSource(
-      body, method, 6, 4, {}, CapturedValues::kReject, {},
+      body, method, 6, 4, CapturedValues::kReject, {},
       ClosureWrites::kUnknown, {}, CallResultValues::kLanguage);
   Check(std::holds_alternative<SemanticProof>(proof));
   auto graph = std::get<ValueProgram>(
@@ -109,9 +109,8 @@ void Run(unsigned count, bool copies = false, bool rename = false) {
   Check(std::holds_alternative<EvaluationPlan>(built));
   const auto& plan = std::get<EvaluationPlan>(built);
   Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph, plan)));
-  TreeCheckBudget budget({});
-  const auto view = BuildConstructorEventView(graph, plan, budget);
-  VerifyConstructorEventView(graph, plan, view, budget);
+  const auto view = BuildConstructorEventView(graph, plan);
+  VerifyConstructorEventView(graph, plan, view);
   std::size_t invocations = 0, literals = 0;
   for (const auto& event : view.events)
     if (event) {
@@ -119,23 +118,6 @@ void Run(unsigned count, bool copies = false, bool rename = false) {
       literals += event->role == ConstructorEventRole::kLiteral;
     }
   Check(invocations == 2 * count && literals >= 4 * count);
-  const auto limits = SemanticBudget{budget.Bytes(), budget.Work()};
-  for (const auto b : {limits, SemanticBudget{limits.bytes - 1, limits.work},
-                       SemanticBudget{limits.bytes, limits.work - 1}}) {
-    bool pass = false;
-    try {
-      TreeCheckBudget exact(b);
-      const auto v = BuildConstructorEventView(graph, plan, exact);
-      VerifyConstructorEventView(graph, plan, v, exact);
-      pass = true;
-    } catch (TreeStructureError e) {
-      Check(e == TreeStructureError::kResourceLimit ||
-            e == TreeStructureError::kWorkLimit);
-    }
-    Check(pass == (b.bytes == limits.bytes && b.work == limits.work));
-  }
-  std::cout << count << " constructors: " << limits.bytes << " bytes / "
-            << limits.work << " work\n";
   if (count != 1) return;
   const auto first =
       std::find_if(view.events.begin(), view.events.end(), [](const auto& x) {
@@ -189,8 +171,7 @@ void Run(unsigned count, bool copies = false, bool rename = false) {
     }
     bool refused = false;
     try {
-      TreeCheckBudget check({});
-      VerifyConstructorEventView(graph, plan, wrong, check);
+      VerifyConstructorEventView(graph, plan, wrong);
     } catch (ConstructorEventError) {
       refused = true;
     }
@@ -201,9 +182,8 @@ void Run(unsigned count, bool copies = false, bool rename = false) {
   Check(std::holds_alternative<EvaluationPlan>(e));
   const auto& escaped_plan = std::get<EvaluationPlan>(e);
   Check(std::holds_alternative<CallPlan>(BuildCallPlan(escaped, escaped_plan)));
-  TreeCheckBudget escape_budget({});
-  const auto escaped_view = BuildConstructorEventView(escaped, escaped_plan, escape_budget);
-  VerifyConstructorEventView(escaped, escaped_plan, escaped_view, escape_budget);
+  const auto escaped_view = BuildConstructorEventView(escaped, escaped_plan);
+  VerifyConstructorEventView(escaped, escaped_plan, escaped_view);
   std::size_t retained = 0;
   const auto uses = std::span(escaped.uses);
   for (const auto& op : escaped.ops) {

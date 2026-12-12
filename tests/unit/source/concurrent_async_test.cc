@@ -40,53 +40,33 @@ void ReadConcurrentMethods(const char* path, std::size_t grant) {
     const auto descriptor = std::get<RecordModuleContext>(ReadRecordModuleContext(
         *file, header, index, *record, abc::FilePackaging::kMerged));
     const PhasedModuleBinding module{*file, header, index, descriptor, {}};
-    const auto read = [&](SemanticBudget budget) {
-      return FilePhasedFunction::Read(*file, header, index, context, budget, &module);
+    const auto read = [&]() {
+      return FilePhasedFunction::Read(*file, header, index, context, &module);
     };
-    const auto full = std::get<FilePhasedFunction>(read({}));
-    auto bounded = read({grant, kDefaultSemanticWork});
+    const auto full = std::get<FilePhasedFunction>(read());
+    auto bounded = read();
     Check(std::holds_alternative<FilePhasedFunction>(bounded));
     const auto& prepared = std::get<FilePhasedFunction>(bounded);
-    Check(prepared.Work() == full.Work() && prepared.AllocatedBytes() == full.AllocatedBytes());
     const auto& original = prepared.OriginalBody();
     const auto& graph = prepared.Phases().Graph();
-    const auto directive = std::get<ConcurrentDirective>(ProveConcurrentDirective(context, graph, {}, &original));
+    const auto directive = std::get<ConcurrentDirective>(ProveConcurrentDirective(context, graph, &original));
     const auto* evidence = directive.Async();
     Check(evidence != nullptr);
-    const auto verify = [&](std::size_t bytes) {
-      return VerifyConcurrentAsync(*evidence, graph, {bytes, directive.Work()});
-    };
-    const auto work = std::get<std::uint64_t>(verify(SemanticBudget{}.bytes));
-    std::size_t low = 0;
-    std::size_t high = SemanticBudget{}.bytes;
-    while (low < high) {
-      const auto middle = low + (high - low) / 2;
-      if (std::holds_alternative<std::uint64_t>(verify(middle))) high = middle;
-      else low = middle + 1;
-    }
-    // Independent replay and the durable original need grants at disjoint
-    // times. Old copy-first admission needed replay plus its snapshot.
-    const auto tight = std::max(low, directive.AllocatedBytes());
-    Check(tight - low < evidence->allocated_bytes);
-    Check(std::holds_alternative<ConcurrentFailure>(verify(tight - evidence->allocated_bytes)));
-    const auto result = ProveConcurrentDirective(context, graph, {tight, directive.Work()}, &original);
+    const auto work = std::get<std::uint64_t>(VerifyConcurrentAsync(*evidence, graph));
+    const auto result = ProveConcurrentDirective(context, graph, &original);
     Check(std::holds_alternative<ConcurrentDirective>(result));
     const auto& bounded_directive = std::get<ConcurrentDirective>(result);
-    Check(bounded_directive.Work() == directive.Work());
-    Check(bounded_directive.AllocatedBytes() == directive.AllocatedBytes());
-    Check(std::get<std::uint64_t>(VerifyConcurrentAsync(*bounded_directive.Async(), graph, {low, work})) == work);
+    Check(std::get<std::uint64_t>(VerifyConcurrentAsync(*bounded_directive.Async(), graph)) == work);
     auto wrong = graph;
     wrong.origins.front().original.reset();
-    const auto rejected = ProveConcurrentDirective(context, wrong, {tight, directive.Work()}, &original);
+    const auto rejected = ProveConcurrentDirective(context, wrong, &original);
     Check(std::get<ConcurrentFailure>(rejected).kind == ConcurrentError::kCorrespondence);
     if (!prepared.ConcurrentProjection().empty()) {
-      const auto compact = std::get<ConcurrentDirective>(ProveConcurrentDirective(context, graph, {}, &original, &prepared));
-      Check(compact.AllocatedBytes() < directive.AllocatedBytes());
-      Check(compact.Work() < directive.Work());
+      const auto compact = std::get<ConcurrentDirective>(ProveConcurrentDirective(context, graph, &original, &prepared));
       Check(compact.Identity() == context.Identity() && compact.Method() == context.Target());
       Check(compact.Revision() == graph.revision && compact.CfgRevision() == graph.cfg_revision);
       const auto check_sites = [&](const ConcurrentAsyncEvidence& sites, const ValueProgram& input) {
-        return VerifyConcurrentAsync(sites, input, {0, input.ops.size()});
+        return VerifyConcurrentAsync(sites, input);
       };
       const auto* sealed = compact.Async();
       Check(sealed != nullptr);
@@ -100,14 +80,14 @@ void ReadConcurrentMethods(const char* path, std::size_t grant) {
       Check(std::get<ConcurrentFailure>(check_sites(*sealed, wrong)).kind == ConcurrentError::kCorrespondence);
       wrong = graph;
       wrong.revision.value++;
-      Check(std::get<ConcurrentFailure>(ProveConcurrentDirective(context, wrong, {}, &original, &prepared)).kind ==
+      Check(std::get<ConcurrentFailure>(ProveConcurrentDirective(context, wrong, &original, &prepared)).kind ==
             ConcurrentError::kCorrespondence);
       const auto other_original = original;
-      Check(std::get<ConcurrentFailure>(ProveConcurrentDirective(context, graph, {}, &other_original, &prepared)).kind ==
+      Check(std::get<ConcurrentFailure>(ProveConcurrentDirective(context, graph, &other_original, &prepared)).kind ==
             ConcurrentError::kCorrespondence);
       if (other_owner)
         Check(std::get<ConcurrentFailure>(
-            ProveConcurrentDirective(*other_owner, graph, {}, &original, &prepared)).kind ==
+            ProveConcurrentDirective(*other_owner, graph, &original, &prepared)).kind ==
               ConcurrentError::kCorrespondence);
       auto corrupt = *sealed;
       auto& sites = std::get<std::vector<ConcurrentAsyncSite>>(corrupt.input);
@@ -132,32 +112,29 @@ void ReadConcurrentMethods(const char* path, std::size_t grant) {
       TreeFlow flow;
       flow.expressions.resize(graph.ops.size());
       flow.statements.resize(graph.ops.size());
-      TreeCheckBudget retain(SemanticBudget{});
-      const auto original_flow = RetainOriginalFlow(graph, tree, flow, retain);
+      const auto original_flow = RetainOriginalFlow(graph, tree, flow);
       Check(original_flow->concurrent_async && original_flow->concurrent_operations.empty());
-      const auto verify_original = [](const FunctionTree& target, const OriginalFlow& flow, SemanticBudget grant) {
-        TreeCheckBudget budget(grant);
+      const auto verify_original = [](const FunctionTree& target, const OriginalFlow& flow) {
         try {
-          VerifyOriginalConcurrent(target, flow, budget);
+          VerifyOriginalConcurrent(target, flow);
         } catch (TreeStructureError error) { return std::optional{error}; }
         return std::optional<TreeStructureError>{};
       };
-      const SemanticBudget correspondence{0, graph.ops.size()};
-      Check(!verify_original(tree, *original_flow, correspondence));
+      Check(!verify_original(tree, *original_flow));
       auto raw_tree = tree;
       raw_tree.concurrent = directive;
-      Check(!verify_original(raw_tree, *original_flow, {low, work}));
+      Check(!verify_original(raw_tree, *original_flow));
       auto corrupted_flow = *original_flow;
       corrupted_flow.operations.front().block = {static_cast<std::uint32_t>(graph.blocks.size())};
-      Check(verify_original(tree, corrupted_flow, correspondence) == TreeStructureError::kOwnership);
+      Check(verify_original(tree, corrupted_flow) == TreeStructureError::kOwnership);
       corrupted_flow = *original_flow;
       corrupted_flow.operations[live - graph.ops.begin()].concurrent_async =
           site.returned ? ConcurrentAsyncOperation::kReturn : ConcurrentAsyncOperation::kOther;
-      Check(verify_original(tree, corrupted_flow, correspondence) == TreeStructureError::kOwnership);
-      Check(verify_original(raw_tree, corrupted_flow, {low, work}) == TreeStructureError::kOwnership);
+      Check(verify_original(tree, corrupted_flow) == TreeStructureError::kOwnership);
+      Check(verify_original(raw_tree, corrupted_flow) == TreeStructureError::kOwnership);
       corrupted_flow = *original_flow;
       corrupted_flow.cfg_revision.value++;
-      Check(verify_original(tree, corrupted_flow, correspondence) == TreeStructureError::kOwnership);
+      Check(verify_original(tree, corrupted_flow) == TreeStructureError::kOwnership);
       ++reused;
     }
     other_owner.emplace(std::move(context));
@@ -237,23 +214,8 @@ int main(int argc, char** argv) {
     bytes.insert(bytes.end(),{0xfb,0,0x64});
     auto large=test::Body(bytes);
     auto p=std::get<AsyncNotifications>(ProveAsyncNotifications(large,frame,profile));
-    Check(p.work<50*large.instructions.size());
-    Check(std::holds_alternative<AsyncNotifications>(ProveAsyncNotifications(large,frame,profile,{p.allocated_bytes,p.work})));
-    Check(std::get<ConcurrentFailure>(ProveAsyncNotifications(large,frame,profile,{p.allocated_bytes-1,p.work})).kind==ConcurrentError::kResourceLimit);
-    Check(std::get<ConcurrentFailure>(ProveAsyncNotifications(large,frame,profile,{p.allocated_bytes,p.work-1})).kind==ConcurrentError::kWorkLimit);
     auto raw=complete(n);
     const auto normalized=std::get<ConcurrentAsyncBody>(NormalizeConcurrentAsync(raw,frame,profile));
     Check(normalized.body.instructions.size()==2);
-    // Exact delegated-normalizer boundary: locate its minimum byte allowance,
-    // then check that one fewer byte refuses before any uncharged allocation.
-    std::size_t low=0,high=normalized.allocated_bytes;
-    while(low<high) {
-      const auto middle=low+(high-low)/2;
-      auto attempt=NormalizeConcurrentAsync(raw,frame,profile,{middle,normalized.work});
-      if(std::holds_alternative<ConcurrentAsyncBody>(attempt))high=middle;else low=middle+1;
-    }
-    Check(std::holds_alternative<ConcurrentAsyncBody>(NormalizeConcurrentAsync(raw,frame,profile,{low,normalized.work})));
-    Check(!std::holds_alternative<ConcurrentAsyncBody>(NormalizeConcurrentAsync(raw,frame,profile,{low-1,normalized.work})));
-    Check(std::get<ConcurrentFailure>(NormalizeConcurrentAsync(raw,frame,profile,{normalized.allocated_bytes,normalized.work-1})).kind==ConcurrentError::kWorkLimit);
   }
 }

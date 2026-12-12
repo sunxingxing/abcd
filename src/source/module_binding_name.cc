@@ -20,51 +20,33 @@ using Error = ModuleBindingNameError;
 constexpr std::u16string_view kAnonymousPrefix = u"default";
 }
 std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingNames(
-    const corpus::AbcFile& file, const abc::Header& header, const abc::ModuleInfo& module,
-    analysis::SemanticBudget budget) {
+    const corpus::AbcFile& file, const abc::Header& header, const abc::ModuleInfo& module) {
   try {
-    auto bytes = budget.bytes;
-    auto work = budget.work;
-    const auto step = [&](std::size_t count = 1) {
-      if (count > work) throw Error::kWorkLimit;
-      work -= count;
-    };
-    const auto admit = [&](std::size_t count, std::size_t width) {
-      if (count > bytes / width) throw Error::kResourceLimit;
-      bytes -= count * width;
-    };
-    const auto reserve = [&]<class T>(std::vector<T>& values, std::size_t count) {
-      admit(count, sizeof(T)); values.reserve(count);
-      admit(values.capacity() - count, sizeof(T));
-    };
     if (file.Size() != header.file_size || file.CheckReadConsistency()) throw abc::MetadataError::kFileChanged;
     ModuleBindingNames result;
-    reserve(result.locals, module.local_exports.size());
-    reserve(result.evidence, module.local_exports.size());
-    reserve(result.rows, module.local_exports.size());
+    result.locals.reserve(module.local_exports.size());
+    result.evidence.reserve(module.local_exports.size());
+    result.rows.reserve(module.local_exports.size());
     std::vector<abc::EntityOffset> entities;
-    const auto add = [&](abc::EntityOffset entity) { step(); entities.push_back(entity); };
+    const auto add = [&](abc::EntityOffset entity) { entities.push_back(entity); };
     const auto imports = module.imports.size();
-    if (module.namespace_imports.size() > bytes / sizeof(abc::EntityOffset) ||
-        imports > bytes / sizeof(abc::EntityOffset) - module.namespace_imports.size())
+    if (module.namespace_imports.size() > entities.max_size() ||
+        imports > entities.max_size() - module.namespace_imports.size())
       throw Error::kResourceLimit;
     const auto external = imports + module.namespace_imports.size();
-    if (module.local_exports.size() > bytes / sizeof(abc::EntityOffset) ||
-        external > bytes / sizeof(abc::EntityOffset) - module.local_exports.size())
+    if (module.local_exports.size() > entities.max_size() ||
+        external > entities.max_size() - module.local_exports.size())
       throw Error::kResourceLimit;
-    reserve(entities, external + module.local_exports.size());
+    entities.reserve(external + module.local_exports.size());
     for (const auto& entry : module.imports) add(entry.local);
     for (const auto& entry : module.namespace_imports) add(entry.local);
     for (const auto& entry : module.local_exports) add(entry.local);
-    std::sort(entities.begin(), entities.end(), [&](auto a, auto b) { step(); return a < b; });
-    entities.erase(std::unique(entities.begin(), entities.end(), [&](auto a, auto b) {
-      step(); return a == b;
-    }), entities.end());
+    std::sort(entities.begin(), entities.end());
+    entities.erase(std::unique(entities.begin(), entities.end()), entities.end());
     std::vector<std::u16string> decoded;
-    reserve(decoded, entities.size());
+    decoded.reserve(entities.size());
     std::size_t underscores = 0;
     const auto observe = [&](std::u16string_view text) {
-      step(text.size() + 1);
       if (!text.starts_with(kAnonymousPrefix)) return;
       std::size_t count = 0;
       while (kAnonymousPrefix.size() + count < text.size() &&
@@ -72,42 +54,35 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
       underscores = std::max(underscores, count + 1);
     };
     for (const auto entity : entities) {
-      step();
-      auto parsed = abc::ReadStringEntity(file, header, entity, {bytes});
+      auto parsed = abc::ReadStringEntity(file, header, entity);
       if (const auto* error = std::get_if<abc::MetadataError>(&parsed)) throw *error;
       auto text = std::get<std::u16string>(std::move(parsed));
-      admit(text.capacity() + 1, sizeof(char16_t));
       observe(text);
       decoded.push_back(std::move(text));
     }
     // Content equality is interned once as well: two distinct long-name
     // entities alternating in many alias rows must not rescan their text.
     std::vector<std::size_t> order, classes;
-    reserve(order, decoded.size()); reserve(classes, decoded.size());
+    order.reserve(decoded.size()); classes.reserve(decoded.size());
     for (std::size_t i = 0; i < decoded.size(); ++i) { order.push_back(i); classes.push_back(0); }
     std::sort(order.begin(), order.end(), [&](auto a, auto b) {
-      step(std::min(decoded[a].size(), decoded[b].size()) + 1);
       return decoded[a] < decoded[b];
     });
     std::size_t group = 0;
     for (std::size_t i = 0; i < order.size(); ++i) {
-      step();
       if (i) {
         const auto& a = decoded[order[i - 1]];
         const auto& b = decoded[order[i]];
-        step(std::min(a.size(), b.size()) + 1);
         if (a != b) ++group;
       }
       classes[order[i]] = group;
     }
     // Content classes identify the original spellings. Reuse the
     // ordering scratch to claim a unique source spelling for each VM slot.
-    step(order.size());
     std::fill(order.begin(), order.end(), 0);
     bool needs_alias = false;
     const auto spelling = [&](std::size_t id, auto& names, auto& evidence) {
       const auto& text = decoded[id];
-      step(text.size() + 1);
       auto name_evidence = NameEvidence::kSynthesized;
       if (IsSourceIdentifier(std::u16string_view(text))) {
         const bool claimed = std::exchange(order[classes[id]], 1U) != 0;
@@ -119,13 +94,10 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
         names.emplace_back();
         return;
       }
-      admit(text.size() + 1, sizeof(char16_t));
-      auto& copy = names.emplace_back(text);
-      admit(copy.capacity() - text.size(), sizeof(char16_t));
+      names.emplace_back(text);
     };
     const auto entity_index = [&](abc::EntityOffset entity) {
-      const auto found = std::lower_bound(entities.begin(), entities.end(), entity,
-          [&](auto a, auto b) { step(); return a < b; });
+      const auto found = std::lower_bound(entities.begin(), entities.end(), entity);
       return static_cast<std::size_t>(found - entities.begin());
     };
     std::optional<std::size_t> previous;
@@ -135,7 +107,7 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
       previous = id;
       result.rows.push_back(result.locals.size() - 1);
     }
-    reserve(result.imports, external); reserve(result.import_evidence, external);
+    result.imports.reserve(external); result.import_evidence.reserve(external);
     for (const auto& entry : module.imports)
       spelling(entity_index(entry.local), result.imports, result.import_evidence);
     for (const auto& entry : module.namespace_imports)
@@ -144,23 +116,18 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
       // If a metadata name uses this stem, extend it past its longest underscore run.
       // Append the VM slot to distinguish nonadjacent equal sentinel rows.
       const auto prefix_size = kAnonymousPrefix.size() + underscores;
-      admit(prefix_size + 1, sizeof(char16_t));
       std::u16string prefix;
       prefix.reserve(prefix_size);
-      admit(prefix.capacity() - prefix_size, sizeof(char16_t));
       prefix.append(kAnonymousPrefix);
       prefix.append(underscores, u'_');
       const auto synthesize = [&](auto& names, const auto& evidence, std::u16string_view space) {
         for (std::size_t i = 0; i < names.size(); ++i) {
-          step();
           if (evidence[i] == NameEvidence::kMetadata) continue;
           const auto number = std::to_string(i);
           const auto size = prefix.size() + space.size() + number.size();
-          admit(size + 1, sizeof(char16_t));
           std::u16string name; name.reserve(size);
-          admit(name.capacity() - size, sizeof(char16_t));
           name.append(prefix); name.append(space); name.append(number.begin(), number.end());
-          step(name.size()); names[i] = std::move(name);
+          names[i] = std::move(name);
         }
       };
       // Imports and local exports are distinct VM storage, even when their
@@ -170,8 +137,6 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
       synthesize(result.imports, result.import_evidence, u"Import");
     }
     if (file.CheckReadConsistency()) throw abc::MetadataError::kFileChanged;
-    result.allocated_bytes = budget.bytes - bytes;
-    result.work = budget.work - work;
     return result;
   } catch (Error error) { return ModuleBindingNameFailure{error};
   } catch (abc::MetadataError error) { return ModuleBindingNameFailure{error};

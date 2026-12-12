@@ -26,15 +26,12 @@ inline std::optional<bool> DefinedBranchTaken(BinaryOperator comparison, UnaryOp
 
 struct DefinedReturnRange { SsaValueId value; std::uint32_t begin, end; };
 
-template <class Budget>
-void IndexDefinedReturns(std::vector<DefinedReturnRange>& ranges, Budget& budget) {
-  budget.Step(ranges.size() * (1 + std::bit_width(ranges.size())));
+inline void IndexDefinedReturns(std::vector<DefinedReturnRange>& ranges) {
   std::sort(ranges.begin(), ranges.end(), [](const auto& a, const auto& b) {
     return std::pair(a.value, a.begin) < std::pair(b.value, b.begin);
   });
   std::size_t used = 0;
   for (const auto item : ranges) {
-    budget.Step();
     if (used && ranges[used - 1].value == item.value && item.begin <= ranges[used - 1].end)
       ranges[used - 1].end = std::max(ranges[used - 1].end, item.end);
     else ranges[used++] = item;
@@ -42,10 +39,8 @@ void IndexDefinedReturns(std::vector<DefinedReturnRange>& ranges, Budget& budget
   ranges.resize(used);
 }
 
-template <class Budget>
-bool DefinedReturnAt(std::span<const DefinedReturnRange> ranges, SsaValueId value,
-                     std::uint32_t position, Budget& budget) {
-  budget.Step(1 + std::bit_width(ranges.size()));
+inline bool DefinedReturnAt(std::span<const DefinedReturnRange> ranges, SsaValueId value,
+                     std::uint32_t position) {
   const auto next = std::upper_bound(ranges.begin(), ranges.end(), std::pair(value, position),
       [](auto key, const auto& range) { return key < std::pair(range.value, range.begin); });
   return next != ranges.begin() && (next - 1)->value == value && position < (next - 1)->end;

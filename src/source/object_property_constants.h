@@ -13,7 +13,6 @@ namespace abcd::source {
 // and literal values. Neither proof authorizes effect/scope relocation.
 void VerifyObjectPropertyConstants(const analysis::ValueProgram&,
                                    const EvaluationPlan&, const FunctionTree&,
-                                   const TreeFlow&, ExpressionConstants,
-                                   TreeCheckBudget&);
+                                   const TreeFlow&, ExpressionConstants);
 }  // namespace abcd::source
 #endif

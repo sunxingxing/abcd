@@ -4,7 +4,6 @@
 #ifndef ABCD_ANALYSIS_RAW_EVENT_GRAPH_H_
 #define ABCD_ANALYSIS_RAW_EVENT_GRAPH_H_
 
-#include "abcd/analysis/detail/idf_scratch.h"
 #include "abcd/analysis/exception_dispatch.h"
 #include "abcd/analysis/semantic_ir.h"
 #include <memory_resource>
@@ -25,33 +24,9 @@ struct RawEventNode {
   RegisterEffect registers;
   bool unknown = false;
 };
-// Query-local prepaid arena. Borrowers must die before the arena. Retain is
-// conservative external storage accounting; releasing storage and credit are
-// separate operations. This graph grants neither liveness nor control removal.
 class RawEventArena {
  public:
-  explicit RawEventArena(SemanticBudget budget)
-      : memory_(budget.bytes), left_(budget.work), initial_(budget.work) {}
-  std::pmr::memory_resource* Resource() { return &memory_; }
-  std::size_t Available() const { return memory_.Available(); }
-  std::size_t Peak() const { return memory_.Peak(); }
-  void Retain(std::size_t bytes) { memory_.Retain(bytes); }
-  // A delegated proof owns and prepays its scratch; observe that temporary
-  // peak before retaining only its surviving result in this arena.
-  void Observe(std::size_t bytes) { memory_.Observe(bytes); }
-  // Before the first charged operation only; preserves a caller's admission bound.
-  void LimitWork(std::uint64_t limit);
-  // Inline: charged on every comparison of the hot completion relation.
-  void Step(std::uint64_t units = 1) {
-    if (units > left_) [[unlikely]] WorkLimit();
-    left_ -= units;
-  }
-  std::uint64_t Work() const { return initial_ - left_; }
-  std::uint64_t RemainingWork() const { return left_; }
- private:
-  [[noreturn]] static void WorkLimit();
-  detail::IdfScratch memory_;
-  std::uint64_t left_, initial_;
+  std::pmr::memory_resource* Resource() const { return std::pmr::new_delete_resource(); }
 };
 struct RawEventExtensionEffect {
   RegisterEffect registers;

@@ -16,7 +16,7 @@
 
 namespace abcd::analysis {
 RangeDerivedConstructorResult ProveRangeConstructorProtocol(
-    const abc::MethodBody&, const abc::FrameLayout&, DerivedConstructorBudget,
+    const abc::MethodBody&, const abc::FrameLayout&,
     abc::ProfileId);
 namespace {
 enum class Origin : std::uint8_t {
@@ -63,7 +63,7 @@ bool DominatesInstruction(const DominatorTree& tree,
                           : tree.Dominates(source, target);
 }
 std::optional<DerivedConstructorError> ProveSingleInvocation(
-    const NormalFlow& graph, BlockId call, DerivedConstructorBudget& budget) {
+    const NormalFlow& graph, BlockId call) {
   using Error = DerivedConstructorError;
   // Initialization represents one dynamic super invocation. A backward PC is
   // not repetition: follow actual successors once and reject only a cycle
@@ -71,26 +71,14 @@ std::optional<DerivedConstructorError> ProveSingleInvocation(
   // transparent. Normal CFG cannot prove missing exceptional/resume paths.
   if (call.value >= graph.blocks.size()) return Error::kControlFlow;
   const auto count = graph.blocks.size();
-  if (count > budget.bytes / sizeof(std::uint8_t)) return Error::kResourceLimit;
   std::vector<std::uint8_t> seen(count);
-  if (seen.capacity() > budget.bytes / sizeof(std::uint8_t))
-    return Error::kResourceLimit;
-  budget.bytes -= seen.capacity() * sizeof(std::uint8_t);
-  if (count > budget.bytes / sizeof(BlockId)) return Error::kResourceLimit;
   std::vector<BlockId> pending;
   pending.reserve(count);
-  if (pending.capacity() > budget.bytes / sizeof(BlockId))
-    return Error::kResourceLimit;
-  budget.bytes -= pending.capacity() * sizeof(BlockId);
-  if (count > budget.work) return Error::kResourceLimit;
-  budget.work -= count;
   seen[call.value] = 1;
   pending.push_back(call);
   for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
     const auto& block = graph.blocks[pending[cursor].value];
     for (std::size_t e = 0; e < block.successor_count; ++e) {
-      if (budget.work == 0) return Error::kResourceLimit;
-      --budget.work;
       const auto edge = block.successors[e];
       if (edge.kind != FlowEdgeKind::kTaken &&
           edge.kind != FlowEdgeKind::kFallthrough)
@@ -104,15 +92,13 @@ std::optional<DerivedConstructorError> ProveSingleInvocation(
     }
   }
   // Scratch is dead on return; its peak admission remains checked above.
-  budget.bytes += seen.capacity() * sizeof(std::uint8_t) +
-                  pending.capacity() * sizeof(BlockId);
   return {};
 }
 enum class CallForm { kRange, kSpread };
 using InitializationResult = std::variant<abc::CodeOffset, DerivedConstructorError>;
 InitializationResult ProveInitialization(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
-    DerivedConstructorBudget budget, abc::ProfileId profile,
+    abc::ProfileId profile,
     std::span<const CapturePreservation> preserved, CallForm form,
     const LocalSsa* locals) {
   using Error = DerivedConstructorError;
@@ -152,19 +138,11 @@ InitializationResult ProveInitialization(
   }
   if (!super_index) return Error::kInstruction;
   try {
-    const auto built = BuildNormalFlow(body, {budget.bytes});
+    const auto built = BuildNormalFlow(body);
     if (!std::holds_alternative<NormalFlow>(built))
       return Error::kControlFlow;
     const auto& graph = std::get<NormalFlow>(built);
-    const auto graph_bytes = graph.blocks.capacity() * sizeof(FlowBlock);
-    if (graph_bytes > budget.bytes) return Error::kResourceLimit;
-    budget.bytes -= graph_bytes;
-    if (body.instructions.size() > budget.bytes / sizeof(BlockId))
-      return Error::kResourceLimit;
     std::vector<BlockId> blocks(body.instructions.size());
-    if (blocks.capacity() > budget.bytes / sizeof(BlockId))
-      return Error::kResourceLimit;
-    budget.bytes -= blocks.capacity() * sizeof(BlockId);
     for (std::uint32_t block = 0; block < graph.blocks.size(); ++block) {
       const auto& region = graph.blocks[block];
       for (std::size_t i = region.first_instruction;
@@ -172,16 +150,13 @@ InitializationResult ProveInitialization(
                    region.instruction_count; ++i)
         blocks[i] = BlockId{block};
     }
-    if (const auto error = ProveSingleInvocation(graph, blocks[*super_index], budget))
+    if (const auto error = ProveSingleInvocation(graph, blocks[*super_index]))
       return *error;
-    const auto dominators = BuildNormalDominators(graph, {}, {budget.bytes});
+    const auto dominators = BuildNormalDominators(graph, {});
     if (const auto* error = std::get_if<DominatorError>(&dominators))
       return *error == DominatorError::kResourceLimit
                  ? Error::kResourceLimit : Error::kControlFlow;
     const auto& tree = std::get<DominatorTree>(dominators);
-    if (tree.work.allocated_bytes > budget.bytes)
-      return Error::kResourceLimit;
-    budget.bytes -= tree.work.allocated_bytes;
     std::size_t returns = 0;
     for (std::size_t i = 0; i < body.instructions.size(); ++i) {
       const auto opcode = body.instructions[i].decoded.opcode;
@@ -193,9 +168,8 @@ InitializationResult ProveInitialization(
       }
     }
     if (returns == 0) return Error::kReturn;
-    IdfQuota quota{budget.work};
     const auto built_ssa = RegisterSsa::Build(
-        body, graph, frame.registers, quota, {budget.bytes});
+        body, graph, frame.registers);
     if (const auto* error = std::get_if<RegisterUseFailure>(&built_ssa))
       return error->kind == RegisterUseError::kResourceLimit ||
                      error->kind == RegisterUseError::kWorkLimit
@@ -212,20 +186,10 @@ InitializationResult ProveInitialization(
                      *error == SsaError::kWorkLimit
                  ? Error::kResourceLimit : Error::kControlFlow;
     const auto& ssa = std::get<RegisterSsa>(built_ssa);
-    if (ssa.AllocatedBytes() > budget.bytes)
-      return Error::kResourceLimit;
-    budget.bytes -= ssa.AllocatedBytes();
-    budget.work -= quota.Consumed();
     std::optional<LocalSsa> owned_locals;
     if (lexical_loads && !locals) {
-      auto built_locals = BuildLocalSsa(body, graph, ssa, frame.registers, profile,
-                                       {budget.bytes}, budget.work, preserved);
+      auto built_locals = BuildLocalSsa(body, graph, ssa, frame.registers, profile, preserved);
       if (auto* local = std::get_if<LocalSsa>(&built_locals)) {
-        if (local->AllocatedBytes() > budget.bytes ||
-            local->work_units > budget.work)
-          return Error::kResourceLimit;
-        budget.bytes -= local->AllocatedBytes();
-        budget.work -= local->work_units;
         owned_locals.emplace(std::move(*local));
         locals = &*owned_locals;
       } else if (std::get<LocalSsaError>(built_locals) == LocalSsaError::kResourceLimit) {
@@ -242,16 +206,8 @@ InitializationResult ProveInitialization(
     const auto local_id = [&](SsaValueId value) {
       return OriginId{static_cast<std::uint32_t>(register_count + value.value)};
     };
-    if (count > budget.bytes / (sizeof(Node) + sizeof(std::size_t)))
-      return Error::kResourceLimit;
     std::vector<Node> nodes(count);
     std::vector<std::size_t> begin(count + 1);
-    if (nodes.capacity() > budget.bytes / sizeof(Node))
-      return Error::kResourceLimit;
-    budget.bytes -= nodes.capacity() * sizeof(Node);
-    if (begin.capacity() > budget.bytes / sizeof(std::size_t))
-      return Error::kResourceLimit;
-    budget.bytes -= begin.capacity() * sizeof(std::size_t);
     std::size_t edge_limit = count;
     for (std::size_t i = 0; i < register_count; ++i)
       if (std::holds_alternative<PhiValue>(ssa.Values()[i].origin)) {
@@ -268,13 +224,8 @@ InitializationResult ProveInitialization(
         if (inputs.size() > SIZE_MAX - edge_limit) return Error::kResourceLimit;
         edge_limit += inputs.size();
       }
-    if (edge_limit > budget.bytes / sizeof(Edge))
-      return Error::kResourceLimit;
     std::vector<Edge> edges;
     edges.reserve(edge_limit);
-    if (edges.capacity() > budget.bytes / sizeof(Edge))
-      return Error::kResourceLimit;
-    budget.bytes -= edges.capacity() * sizeof(Edge);
     for (std::size_t i = 0; i < register_count; ++i) {
       const auto& value = ssa.Values()[i];
       auto& node = nodes[i];
@@ -342,37 +293,20 @@ InitializationResult ProveInitialization(
     }
     for (std::size_t i = 1; i < begin.size(); ++i)
       begin[i] += begin[i - 1];
-    if (edges.size() > budget.bytes / sizeof(OriginId))
-      return Error::kResourceLimit;
     std::vector<OriginId> targets(edges.size());
-    if (targets.capacity() > budget.bytes / sizeof(OriginId))
-      return Error::kResourceLimit;
-    budget.bytes -= targets.capacity() * sizeof(OriginId);
     constexpr std::size_t kMaxQueuesPerNode = 2;
-    if (count > budget.bytes /
-                    (sizeof(std::size_t) +
-                     kMaxQueuesPerNode * sizeof(OriginId)))
-      return Error::kResourceLimit;
     std::vector<std::size_t> cursor(begin.begin(), begin.end() - 1);
     std::vector<OriginId> pending;
     pending.reserve(count * kMaxQueuesPerNode);
-    if (cursor.capacity() > budget.bytes / sizeof(std::size_t))
-      return Error::kResourceLimit;
-    budget.bytes -= cursor.capacity() * sizeof(std::size_t);
-    if (pending.capacity() > budget.bytes / sizeof(OriginId))
-      return Error::kResourceLimit;
-    budget.bytes -= pending.capacity() * sizeof(OriginId);
     for (const auto edge : edges)
       targets[cursor[edge.source.value]++] = edge.target;
     for (std::size_t i = 0; i < count; ++i)
       if (nodes[i].origin != Origin::kBottom)
         pending.push_back(OriginId{static_cast<std::uint32_t>(i)});
-    std::uint64_t visits = 0;
     for (std::size_t head = 0; head < pending.size(); ++head) {
       const auto source = pending[head];
       for (std::size_t edge = begin[source.value];
            edge < begin[source.value + 1]; ++edge) {
-        if (++visits > budget.work) return Error::kResourceLimit;
         auto& target = nodes[targets[edge].value];
         const auto joined = Join(target.origin, nodes[source.value].origin);
         if (joined == target.origin) continue;
@@ -417,17 +351,16 @@ InitializationResult ProveInitialization(
 }
 }  // namespace
 RangeDerivedConstructorResult ProveRangeDerivedConstructor(
-    const abc::MethodBody& body, const abc::FrameLayout& frame,
-    DerivedConstructorBudget budget, abc::ProfileId profile,
+    const abc::MethodBody& body, const abc::FrameLayout& frame, abc::ProfileId profile,
     std::span<const CapturePreservation> preserved, const SemanticMethod* original,
     const LocalSsa* locals) {
-  const auto result = ProveInitialization(body, frame, budget, profile, preserved, CallForm::kRange, locals);
+  const auto result = ProveInitialization(body, frame, profile, preserved, CallForm::kRange, locals);
   if (const auto* error = std::get_if<DerivedConstructorError>(&result)) {
     if (*error == DerivedConstructorError::kResourceLimit ||
         *error == DerivedConstructorError::kFrame)
       return *error;
-    auto general = original ? ProveExplicitConstructorProtocol(body, frame, *original, budget, locals) :
-                              ProveRangeConstructorProtocol(body, frame, budget, profile);
+    auto general = original ? ProveExplicitConstructorProtocol(body, frame, *original, locals) :
+                              ProveRangeConstructorProtocol(body, frame, profile);
     if (const auto* refused = std::get_if<DerivedConstructorError>(&general);
         refused && *refused != DerivedConstructorError::kResourceLimit)
       return *error;
@@ -442,13 +375,6 @@ RangeDerivedConstructorResult ProveRangeDerivedConstructor(
     returns += site.decoded.opcode == abc::Opcode::kRETURN ||
                site.decoded.opcode == abc::Opcode::kRETURNUNDEFINED;
   }
-  if (budget.bytes < sizeof(DerivedSuperSite) ||
-      guards >
-          (budget.bytes - sizeof(DerivedSuperSite)) / sizeof(DerivedCoverage))
-    return DerivedConstructorError::kResourceLimit;
-  budget.bytes -= sizeof(DerivedSuperSite) + guards * sizeof(DerivedCoverage);
-  if (returns > budget.bytes / sizeof(DerivedReturnSite))
-    return DerivedConstructorError::kResourceLimit;
   try {
     proof.sites.reserve(1);
     proof.coverage.reserve(guards);
@@ -463,10 +389,6 @@ RangeDerivedConstructorResult ProveRangeDerivedConstructor(
           site.decoded.opcode == abc::Opcode::kRETURNUNDEFINED)
         proof.returns.push_back({{i}, ReceiverState::kInitialized});
     }
-    proof.allocated_bytes =
-        proof.sites.capacity() * sizeof(DerivedSuperSite) +
-        proof.returns.capacity() * sizeof(DerivedReturnSite) +
-        proof.coverage.capacity() * sizeof(DerivedCoverage);
     return proof;
   } catch (const std::bad_alloc&) {
     return DerivedConstructorError::kResourceLimit;
@@ -475,10 +397,9 @@ RangeDerivedConstructorResult ProveRangeDerivedConstructor(
   }
 }
 SpreadDerivedConstructorResult ProveSpreadDerivedConstructor(
-    const abc::MethodBody& body, const abc::FrameLayout& frame,
-    DerivedConstructorBudget budget, abc::ProfileId profile,
+    const abc::MethodBody& body, const abc::FrameLayout& frame, abc::ProfileId profile,
     std::span<const CapturePreservation> preserved, const LocalSsa* locals) {
-  const auto result = ProveInitialization(body, frame, budget, profile, preserved, CallForm::kSpread, locals);
+  const auto result = ProveInitialization(body, frame, profile, preserved, CallForm::kSpread, locals);
   if (const auto* error = std::get_if<DerivedConstructorError>(&result)) return *error;
   return SpreadDerivedConstructor{std::get<abc::CodeOffset>(result)};
 }

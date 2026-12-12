@@ -278,7 +278,7 @@ std::uint64_t Check(Form form,unsigned count,bool reverse,bool emit) {
   if(folded)test::Check(ranges[rhs.value].begin<ranges[rhs.value].end);
   if(folded)test::Check(positions.expression_extents[rhs.value]==GeneratedExtent::kSpan);
   if(second_rhs)test::Check(positions.expression_extents[second_rhs->value]==GeneratedExtent::kSpan);
-  if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"form",form},{"count",count},{"folded",folded},{"aliased",aliased}}<<'\n';return plan.work;
+  if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"form",form},{"count",count},{"folded",folded},{"aliased",aliased}}<<'\n';return plan.statements.size();
 }
 // Restoring one rejected move reactivates its shadow for another independent
 // move. A proof for the all-elided draft cannot certify that final subset.
@@ -312,7 +312,7 @@ std::uint64_t RestoredShadow(unsigned count,bool reverse,bool emit) {
   test::Check(!plan.replacements[saved_read.value]&&!plan.replacements[shadow_read.value]);
   std::ostringstream output;test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
   if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"form",54},{"count",count},{"folded",false},{"aliased",false}}<<'\n';
-  return plan.work;
+  return plan.statements.size();
 }
 
 }

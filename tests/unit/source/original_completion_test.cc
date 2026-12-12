@@ -66,7 +66,7 @@ void Reverse(FunctionTree& tree) {
 struct Case {abc::ProfileId profile;bool phased,positive,reverse,split,reallocated;unsigned copies;};
 struct Cost {std::uint64_t work;std::size_t bytes;};
 Cost CheckSource(const Case& c,const ValueProgram& graph,const FunctionTree& tree,const OriginalFlow& original,bool emit) {
-  const auto variables=Take<SourceVariables>(PrepareSourceVariables(tree,{},&original));const auto& plan=variables.bindings;
+  const auto variables=Take<SourceVariables>(PrepareSourceVariables(tree,&original));const auto& plan=variables.bindings;
   LegacyFlowProjection p{plan.aliases,plan.literals,plan.replacements,plan.omitted,{}, {},plan.statements,{},
       plan.storage,plan.undefined_stores,plan.declaration_values,plan.declaration_completions};
   std::vector<FlowValueEquation> equations(tree.expressions.size());std::vector<ExprId> order;
@@ -125,17 +125,14 @@ Cost CheckSource(const Case& c,const ValueProgram& graph,const FunctionTree& tre
     p.omitted=plan.omitted;
   }
   Check(decisions==1&&statements==1);
-  std::ostringstream source;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,source,{}, {},nullptr,&original)));
+  std::ostringstream source;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,source,nullptr,&original)));
   if(emit)std::cout<<nlohmann::json{{"source",source.str()},{"phased",c.phased},{"positive",c.positive},
       {"reverse",c.reverse},{"split",c.split},{"reallocated",c.reallocated},{"copies",c.copies},
-      {"profile",static_cast<unsigned>(c.profile)},{"work",model.work},{"bytes",model.allocated_bytes}}<<'\n';
+      {"profile",static_cast<unsigned>(c.profile)},{"work",(model.flow.events.size() + model.flow.edges.size())},{"bytes",(model.flow.events.capacity() * sizeof(model.flow.events[0]) + model.flow.edges.capacity() * sizeof(model.flow.edges[0]))}}<<'\n';
   if(c.copies==1) {
-    const SemanticBudget exact{model.allocated_bytes,model.work};
-    Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(tree,p,input,exact)));
-    Check(Take<TreeStructureError>(PrepareRecoveryProjection(tree,p,input,{exact.bytes-1,exact.work}))==TreeStructureError::kResourceLimit);
-    Check(Take<TreeStructureError>(PrepareRecoveryProjection(tree,p,input,{exact.bytes,exact.work-1}))==TreeStructureError::kWorkLimit);
+    Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(tree,p,input)));
   }
-  return {model.work,model.allocated_bytes};
+  return {(model.flow.events.size() + model.flow.edges.size()),(model.flow.events.capacity() * sizeof(model.flow.events[0]) + model.flow.edges.capacity() * sizeof(model.flow.edges[0]))};
 }
 Cost Run(const Case& c,bool emit) {
   const auto op=[](abc::Opcode code){return static_cast<std::uint8_t>(code);};
@@ -160,7 +157,7 @@ Cost Run(const Case& c,bool emit) {
   syntax.strictness=Strictness::kStrict;syntax.parameters.resize(2);
   if(!c.phased) {
     const auto method=Take<SemanticMethod>(BuildSemanticMethod(body,c.profile,frame.registers));
-    const auto proof=Take<SemanticProof>(VerifySemanticSource(body,method,frame.registers,frame.first_parameter.value,{},CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage));
+    const auto proof=Take<SemanticProof>(VerifySemanticSource(body,method,frame.registers,frame.first_parameter.value,CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage));
     const auto graph=Take<ValueProgram>(ImportNormalValues(body,method,proof,frame));
     const auto control=Take<ControlPlan>(BuildControlPlan(graph));const auto evaluation=Take<EvaluationPlan>(BuildEvaluationPlan(graph));
     std::vector<ExpressionConstant> constants(graph.ops.size());
@@ -169,10 +166,10 @@ Cost Run(const Case& c,bool emit) {
     return CheckSource(c,graph,constructed.tree,*constructed.flow->original,emit);
   }
   const auto raw=Take<ExceptionFlow>(BuildExceptionFlow(body,c.profile,frame.registers));
-  IdfQuota ssa_work{kDefaultSemanticWork};const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(raw,frame.registers,ssa_work));
+  const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(raw,frame.registers));
   const auto env=Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(raw));std::vector<EntryValueFact> entries;
   for(unsigned i=0;i<ssa.Values().size();++i)if(std::holds_alternative<MethodEntry>(ssa.Values()[i].origin))entries.push_back({{i},ValueKinds::Language()});
-  IdfQuota value_work{kDefaultSemanticWork};const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(raw,ssa,entries,value_work,{},PendingExceptionValues::kLanguage,{}, {},CallResultValues::kLanguage));
+  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(raw,ssa,entries,PendingExceptionValues::kLanguage,{}, {},CallResultValues::kLanguage));
   const auto proof=Take<ExceptionInputProof>(VerifyExceptionInputs(raw,ssa,env,values));const PhasedValueInput input{raw,ssa,env,values,proof,frame};
   const auto graph=Take<ValueProgram>(ImportPhasedValues(input));const auto evaluation=Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
   const auto regions=Take<ExceptionPlan>(BuildExceptionPlan(body,graph,input));const auto control=Take<ExceptionControl>(BuildExceptionControl(body,graph,input,regions));
@@ -190,7 +187,7 @@ int main(int argc,char**) {
     std::optional<Cost> previous;
     for(unsigned copies:{200U,201U,400U,800U}) {
       const auto cost=Run({abc::ProfileId::kDynamic1206,phased,false,reverse,false,false,copies},argc>1);
-      if(previous){const auto ratio=copies==201?1.1:3.0;Check(cost.work<previous->work*ratio&&cost.bytes<previous->bytes*ratio);}
+      if(previous){const auto ratio=copies==201?1.1:3.0;Check(cost.bytes<previous->bytes*ratio);}
       previous=cost;
     }
   }

@@ -31,9 +31,8 @@ bool Same(ValueOperand a, ValueOperand c) {
 }
 class Derive {
  public:
-  Derive(const ValueProgram& g, std::span<const ValueId> aliases,
-         TreeCheckBudget& b)
-      : g(g), aliases(aliases), b(b) {}
+  Derive(const ValueProgram& g, std::span<const ValueId> aliases)
+      : g(g), aliases(aliases) {}
   ValueOperand Resolve(ValueOperand v) const {
     if (auto* id = std::get_if<ValueId>(&v); id && !aliases.empty())
       *id = aliases[id->value];
@@ -99,7 +98,6 @@ class Derive {
   TemplateConstructions Run(SourceContract contract) {
     std::size_t count = 0;
     for (const auto& op : g.ops) {
-      b.Step();
       count += IsTemplateObject(op);
     }
     if (!count) return {};
@@ -108,15 +106,15 @@ class Derive {
         kProof);
     RequireTree(aliases.empty() || aliases.size() == g.values.size(), kProof);
     TemplateConstructions p;
-    b.Array(p.sites, count);
-    b.Array(p.owners, g.ops.size());
-    b.Array(p.hidden, g.uses.size());
+    p.sites.resize(count);
+    p.owners.resize(g.ops.size());
+    p.hidden.resize(g.uses.size());
     std::vector<std::vector<Definition>> definitions;
-    b.Array(definitions, g.ops.size());
+    definitions.resize(g.ops.size());
     // Index every definition once, by the original allocation identity. The
     // sequence is later checked through must-reach edges, never physical PCs.
     std::vector<std::uint32_t> counts;
-    b.Array(counts, g.ops.size());
+    counts.resize(g.ops.size());
     auto defined = [&](OpId id) -> std::optional<std::pair<OpId, Definition>> {
       const auto& op = g.ops[id.value];
       if (op.life != ValueLife::kLive) return {};
@@ -144,28 +142,23 @@ class Derive {
                                   fixed ? fixed->index : Index(Input(id, 1))}};
     };
     for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
-      b.Step();
       if (auto d = defined({i})) ++counts[d->first.value];
     }
     for (std::size_t i = 0; i < counts.size(); ++i) {
-      b.Step();
-      b.Admit(counts[i], sizeof(Definition));
       definitions[i].reserve(counts[i]);
     }
     for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
-      b.Step();
       if (auto d = defined({i}))
         definitions[d->first.value].push_back(d->second);
     }
     std::vector<std::optional<std::uint32_t>> exits;
-    b.Array(exits, g.ops.size());
+    exits.resize(g.ops.size());
     for (std::uint32_t x = 0; x < g.exceptional_exits.size(); ++x) {
-      b.Step();
       const auto& e = g.exceptional_exits[x];
       RequireTree(e.op.value < g.ops.size() && !exits[e.op.value], kProof);
       exits[e.op.value] = x;
     }
-    auto flow = BuildEffectOrder(g, b.Remaining());
+    auto flow = BuildEffectOrder(g);
     if (const auto* e = std::get_if<ValueAvailabilityError>(&flow))
       throw *e == ValueAvailabilityError::kResourceLimit
           ? TreeStructureError::kResourceLimit
@@ -173,14 +166,11 @@ class Derive {
           ? TreeStructureError::kWorkLimit
           : kProof;
     auto order = std::get<EffectOrder>(std::move(flow));
-    b.Admit(order.allocated_bytes, 1);
-    b.Step(order.work);
     std::vector<std::optional<UseId>> first;
-    b.Array(first, g.values.size());
+    first.resize(g.values.size());
     std::vector<std::uint32_t> uses;
-    b.Array(uses, g.values.size());
+    uses.resize(g.values.size());
     for (std::uint32_t u = 0; u < g.uses.size(); ++u) {
-      b.Step();
       const auto& use = g.uses[u];
       if (use.life != ValueLife::kLive) continue;
       const auto* owner = std::get_if<OpId>(&use.owner);
@@ -197,7 +187,6 @@ class Derive {
     }
     std::size_t next = 0;
     for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
-      b.Step();
       OpId id{i};
       const auto& op = g.ops[i];
       if (!IsTemplateObject(op)) continue;
@@ -224,7 +213,6 @@ class Derive {
       auto& pair = definitions[carrier.value];
       RequireTree(pair.size() == 2, kProof);
       std::sort(pair.begin(), pair.end(), [&](const auto& a, const auto& c) {
-        b.Step();
         return a.index < c.index;
       });
       RequireTree(pair[0].index == 0 && pair[1].index == 1, kProof);
@@ -236,19 +224,16 @@ class Derive {
           kProof);
       auto indices = [&](auto& d) {
         std::sort(d.begin(), d.end(), [&](const auto& a, const auto& c) {
-          b.Step();
           return a.index < c.index;
         });
         for (std::uint32_t n = 0; n < d.size(); ++n) {
-          b.Step();
           RequireTree(d[n].index == n, kProof);
         }
       };
       indices(r);
       indices(c);
-      b.Array(site.quasis, r.size());
+      site.quasis.resize(r.size());
       for (std::size_t n = 0; n < r.size(); ++n) {
-        b.Step();
         site.quasis[n] = {*Text(r[n].value, false), Text(c[n].value, true)};
       }
       auto own = [&](OpId event) {
@@ -257,10 +242,8 @@ class Derive {
         p.owners[event.value] = id;
       };
       for (const auto a : {carrier, raw, cooked}) {
-        b.Step();
         own(a);
         for (const auto& d : definitions[a.value]) {
-          b.Step();
           own(d.op);
         }
       }
@@ -270,7 +253,6 @@ class Derive {
       for (const auto a : {carrier, raw, cooked}) {
         auto previous = a;
         for (const auto& d : definitions[a.value]) {
-          b.Step();
           RequireTree(order.Before(g, previous, g.ops[d.op.value].block,
                                    g.ops[d.op.value].order),
                       kProof);
@@ -286,10 +268,8 @@ class Derive {
         cursor = carrier;
       std::size_t events = (raw == cooked ? 2u : 3u) + r.size() +
                            (raw == cooked ? 0 : c.size()) + pair.size();
-      b.Admit(events, sizeof(OpId));
       site.events.reserve(events);
       while (cursor != id) {
-        b.Step();
         RequireTree(site.events.size() < events && p.owners[cursor.value] == id,
                     kProof);
         site.events.push_back(cursor);
@@ -306,10 +286,8 @@ class Derive {
       // existing resource premise. Preserve each raw exception dispatch anyway;
       // recovery must never borrow the tag invocation's handler for these
       // ports.
-      b.Admit(events + 2, sizeof(TemplateExceptionPort));
       site.exceptions.reserve(events + 2);
       const auto exception = [&](OpId event) {
-        b.Step();
         const auto& operation = g.ops[event.value];
         if (operation.exceptional == ExceptionalCompletion::kImpossible) {
           RequireTree(!exits[event.value], kProof);
@@ -333,7 +311,6 @@ class Derive {
     // definition bases, the carrier's two values, and the intrinsic's input.
     // Catch phis, user observations and early escapes are real consumers too.
     for (std::uint32_t u = 0; u < g.uses.size(); ++u) {
-      b.Step();
       const auto& use = g.uses[u];
       if (use.life != ValueLife::kLive) continue;
       auto producer = Producer(use.operand);
@@ -359,7 +336,6 @@ class Derive {
     // Transport copies have no source storage. The alias verifier separately
     // proves their identity; no private value is default-mapped to a JS symbol.
     for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
-      b.Step();
       const auto& op = g.ops[i];
       if (op.life != ValueLife::kLive ||
           !std::holds_alternative<ValueCopy>(op.operation) || !op.result)
@@ -374,7 +350,6 @@ class Derive {
  private:
   const ValueProgram& g;
   std::span<const ValueId> aliases;
-  TreeCheckBudget& b;
 };
 }  // namespace
 bool IsTemplateObject(const analysis::ValueOp& op) {
@@ -384,15 +359,14 @@ bool IsTemplateObject(const analysis::ValueOp& op) {
 }
 TemplateConstructions BuildTemplateConstructions(
     const analysis::ValueProgram& g, std::span<const analysis::ValueId> aliases,
-    SourceContract contract, TreeCheckBudget& b) {
-  return Derive(g, aliases, b).Run(contract);
+    SourceContract contract) {
+  return Derive(g, aliases).Run(contract);
 }
 bool VerifyTemplateConstructions(const analysis::ValueProgram& g,
                                  std::span<const analysis::ValueId> aliases,
                                  SourceContract contract,
-                                 const TemplateConstructions& p,
-                                 TreeCheckBudget& b) {
-  const auto fresh = BuildTemplateConstructions(g, aliases, contract, b);
+                                 const TemplateConstructions& p) {
+  const auto fresh = BuildTemplateConstructions(g, aliases, contract);
   return fresh.sites == p.sites && fresh.owners == p.owners &&
          fresh.hidden == p.hidden;
 }

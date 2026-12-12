@@ -30,7 +30,7 @@ analysis::ValueProgram Import(const std::vector<std::uint8_t>& bytes, std::uint3
   const auto method_result = BuildSemanticMethod(body, profile, locals + 1);
   Check(std::holds_alternative<SemanticMethod>(method_result));
   const auto& method = std::get<SemanticMethod>(method_result);
-  const auto proof_result = VerifySemanticSource(body, method, locals, 1, {}, CapturedValues::kReject,
+  const auto proof_result = VerifySemanticSource(body, method, locals, 1, CapturedValues::kReject,
       {}, ClosureWrites::kUnknown, {}, calls);
   Check(std::holds_alternative<SemanticProof>(proof_result));
   const auto& proof = std::get<SemanticProof>(proof_result);
@@ -280,7 +280,7 @@ std::string ArrayDecision(bool split, bool renamed, bool barrier) {
     if (const auto* field = std::get_if<ValueNamedRead>(&graph.ops[i].operation))
       constants[i] = NameId{field->name.value + 1};
   const ExpressionConstants view{constants, syntax.names.size()};
-  const auto planned = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+  const auto planned = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {},
       ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {syntax.identity.contract, view, syntax.names});
   if (barrier && std::holds_alternative<EvaluationFailure>(planned)) return {};
   Check(std::holds_alternative<EvaluationPlan>(planned));
@@ -386,13 +386,13 @@ std::string ReplayDecision(bool split, bool arm_effects) {
     if (const auto* field = std::get_if<ValueNamedRead>(&graph.ops[i].operation))
       constants[i] = NameId{field->name.value + 1};
   const ExpressionConstants view{constants, syntax.names.size()};
-  const auto evaluation = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+  const auto evaluation = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {},
       ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {syntax.identity.contract, view, syntax.names});
   Check(std::holds_alternative<EvaluationPlan>(evaluation));
   const auto& plan = std::get<EvaluationPlan>(evaluation);
   const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-  TreeCheckBudget budget({});
-  const auto regions = FindSelectionExpressions(graph, control, plan, budget, nullptr, {}, true,
+
+  const auto regions = FindSelectionExpressions(graph, control, plan, nullptr, {}, true,
       ConstructionArmDiscovery::kPublished);
   const auto region = std::ranges::find_if(regions, [](const auto& row) {
     return !row.original_condition_prefixes.empty();
@@ -487,7 +487,7 @@ std::string RetainedJointDecision(bool split, bool late) {
     if (const auto* field = std::get_if<ValueNamedRead>(&graph.ops[i].operation))
       constants[i] = NameId{field->name.value + 1};
   const ExpressionConstants view{constants, syntax.names.size()};
-  const auto evaluation = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+  const auto evaluation = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {},
       ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {syntax.identity.contract, view, syntax.names});
   Check(std::holds_alternative<EvaluationPlan>(evaluation));
   const auto& plan = std::get<EvaluationPlan>(evaluation);
@@ -842,9 +842,8 @@ std::string Source(const analysis::ValueProgram& graph, bool compose = true, con
     }
     Check(checked);
   }
-  TreeCheckBudget decision_budget({});
   bool forwarded_checked = false;
-  for (const auto& region : FindSelectionExpressions(graph, control, evaluation, decision_budget)) {
+  for (const auto& region : FindSelectionExpressions(graph, control, evaluation)) {
     if (region.forwarded && !forwarded_checked) {
       for (std::size_t i = 0; i < tree.expressions.size(); ++i) {
         if (!std::holds_alternative<ConditionalExpr>(tree.expressions[i].expression) ||
@@ -952,12 +951,8 @@ std::string Source(const analysis::ValueProgram& graph, bool compose = true, con
     Check(std::get<InstructionSourceError>(BuildInstructionSources(*input, wrong, tree)) == InstructionSourceError::kOrigin);
     auto duplicate = tree; duplicate.operations.push_back(duplicate.operations.back());
     Check(std::get<InstructionSourceError>(BuildInstructionSources(*input, graph, duplicate)) == InstructionSourceError::kPlacement);
-    analysis::SemanticBudget exact{sources->allocated_bytes, sources->work};
-    Check(std::holds_alternative<InstructionSources>(BuildInstructionSources(*input, graph, tree, exact)));
-    --exact.bytes;
-    Check(std::get<InstructionSourceError>(BuildInstructionSources(*input, graph, tree, exact)) == InstructionSourceError::kResourceLimit);
-    ++exact.bytes; --exact.work;
-    Check(std::get<InstructionSourceError>(BuildInstructionSources(*input, graph, tree, exact)) == InstructionSourceError::kWorkLimit);
+    Check(std::holds_alternative<InstructionSources>(BuildInstructionSources(*input, graph, tree)));
+
   }
   auto family = std::get<ConstructedFamily>(BuildFunctionFamily({{tree, {}, {}}}, tree.owner));
   std::ostringstream output;
@@ -975,8 +970,7 @@ void CallArguments() {
     auto graph = CallDiamond(negate, true);
     const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
     auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
-    TreeCheckBudget budget({});
-    const auto logicals = FindSelectionExpressions(graph, control, evaluation, budget);
+    const auto logicals = FindSelectionExpressions(graph, control, evaluation);
     Check(logicals.size() == 1);
     // A retained-value truth proof may supply the native logical projection
     // over an underlying conditional region. Check the emitted operation.
@@ -996,12 +990,8 @@ void CallArguments() {
       forged.operations[producer.value].consumer = graph.ops[logicals.front().boolean.value].first_use;
       Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
     }
-    SemanticBudget allowance{}; allowance.work = evaluation.work;
-    Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph, allowance)));
-    --allowance.work;
-    Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph, allowance)) == EvaluationError::kWorkLimit);
-    allowance = {}; allowance.bytes = 0;
-    Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph, allowance)) == EvaluationError::kResourceLimit);
+
+    Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph)));
     auto wrong_value = evaluation;
     wrong_value.logical_values[logicals.front().left.value] = logicals.front().branch;
     Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, wrong_value)));
@@ -1064,45 +1054,19 @@ void LogicalLefts() {
     Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
     Check(!abcd::test::HasNumberedName(Source(graph), "value"));
     if (count == 201) {
-      TreeCheckBudget measured({});
-      const auto inputs = FindLogicalLeftInputs(graph, plan, measured);
+      const auto inputs = FindLogicalLeftInputs(graph, plan);
       Check(inputs.size() == graph.ops.size());
-      for (const bool bytes : {false, true}) {
-        TreeCheckBudget limited({measured.Bytes() - (bytes ? 1 : 0), measured.Work() - (bytes ? 0 : 1)});
-        bool rejected = false;
-        try { static_cast<void>(FindLogicalLeftInputs(graph, plan, limited)); }
-        catch (TreeStructureError error) {
-          rejected = true;
-          Check(error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit));
-        }
-        Check(rejected);
-      }
     }
   }
 }
-void SelectionBudget() {
+void SelectionLifetime() {
   const auto graph = Diamond(false, 201);
   const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
   auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
-  TreeCheckBudget budget({});
-  const auto regions = FindSelectionExpressions(graph, control, evaluation, budget);
+  const auto regions = FindSelectionExpressions(graph, control, evaluation);
   Check(regions.size() == 201);
-  TreeCheckBudget census({});
-  Check(budget.ActiveBytes() == SelectionRegionsBytes(regions, census));
-  Check(budget.Bytes() > budget.ActiveBytes());
-  for (const bool bytes : {false, true}) {
-    TreeCheckBudget limited({budget.Bytes() - (bytes ? 1 : 0), budget.Work() - (bytes ? 0 : 1)});
-    bool rejected = false;
-    try { static_cast<void>(FindSelectionExpressions(graph, control, evaluation, limited)); }
-    catch (TreeStructureError error) {
-      rejected = true;
-      Check(error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit));
-    }
-    Check(rejected);
-  }
   evaluation.operations.clear();
-  TreeCheckBudget fresh({});
-  Check(FindSelectionExpressions(graph, control, evaluation, fresh).empty());
+  Check(FindSelectionExpressions(graph, control, evaluation).empty());
 }
 void PhiInputs() {
   using namespace analysis;
@@ -1256,8 +1220,8 @@ int main(int argc, char** argv) {
     }
     if (emit) { std::cout << "]\n"; return 0; }
   }
-  if (argc == 2 && std::string_view(argv[1]) == "--selection-budget") {
-    SelectionBudget();
+  if (argc == 2 && std::string_view(argv[1]) == "--selection-lifetime") {
+    SelectionLifetime();
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--literal-arm") {
@@ -1271,7 +1235,7 @@ int main(int argc, char** argv) {
       Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph, plan)));
       Check(!std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, plan)));
       std::vector<LiteralArmView> proofs;
-      TreeCheckBudget budget({}); LiteralArmIndex index(graph, plan, budget);
+      LiteralArmIndex index(graph, plan);
       for (const auto& object : plan.literals->objects) {
         const auto block = graph.ops[object.allocation.value].block;
         std::optional<EdgeId> entry; std::optional<UseId> phi;
@@ -1287,15 +1251,7 @@ int main(int argc, char** argv) {
         proofs.push_back(std::get<LiteralArmView>(proof));
       }
       Check(proofs.size()==count);
-      const auto bytes=budget.Bytes(); const auto work=budget.Work();
-      for (const auto limits : {SemanticBudget{bytes,work}, SemanticBudget{bytes-1,work}, SemanticBudget{bytes,work-1}}) {
-        bool passed=false;
-        try { TreeCheckBudget exact(limits); LiteralArmIndex repeated(graph,plan,exact);
-          for(const auto& p:proofs) Check(std::holds_alternative<LiteralArmView>(repeated.Prove(p.entry,p.phi)));
-          passed=true;
-        } catch(TreeStructureError e) {Check(e==TreeStructureError::kResourceLimit || e==TreeStructureError::kWorkLimit);}
-        Check(passed==(limits.bytes==bytes && limits.work==work));
-      }
+
       if(count!=1) continue;
       for(unsigned mutation=0;mutation<5;++mutation) {
         auto wrong=proofs.front();
@@ -1305,7 +1261,7 @@ int main(int argc, char** argv) {
         if(mutation==3) ++wrong.events;
         if(mutation==4) ++wrong.phi.value;
         bool rejected=false;
-        try {TreeCheckBudget check({}); LiteralArmIndex independent(graph,plan,check); independent.Verify(wrong);}
+        try {LiteralArmIndex independent(graph,plan); independent.Verify(wrong);}
         catch(LiteralEventError) {rejected=true;}
         Check(rejected);
       }
@@ -1316,21 +1272,21 @@ int main(int argc, char** argv) {
           exit.handler=ValueHandler{}; changed=true; break;
         }
         Check(changed); bool refused=false;
-        try {TreeCheckBudget check({}); LiteralArmIndex independent(caught,plan,check);
+        try {LiteralArmIndex independent(caught,plan);
           const auto result=independent.Prove(proofs.front().entry,proofs.front().phi);
           refused=std::holds_alternative<LiteralArmError>(result);
         } catch(LiteralEventError) {refused=true;}
         Check(refused);
       }
       for(unsigned mutation=0;mutation<3;++mutation) {
-        TreeCheckBudget build({}); auto wrong=BuildLiteralEventView(graph,*plan.literals,build);
+        auto wrong=BuildLiteralEventView(graph,*plan.literals);
         const auto root=proofs.front().allocation.value;
         const auto definition=plan.literals->definitions.front().value;
         if(mutation==0) std::swap(wrong.events[root],wrong.events[definition]);
         if(mutation==1) wrong.events[root]->exception_exit.reset();
         if(mutation==2) wrong.events[definition]=wrong.events[root];
         bool refused=false;
-        try {TreeCheckBudget check({});VerifyLiteralEventView(graph,*plan.literals,wrong,check);}
+        try {VerifyLiteralEventView(graph,*plan.literals,wrong);}
         catch(LiteralEventError) {refused=true;}
         Check(refused);
       }
@@ -1410,8 +1366,7 @@ int main(int argc, char** argv) {
         const auto graph = ForwardedSelection(count, false, profile, &input);
         const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
         const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-        TreeCheckBudget selection_budget({});
-        const auto selections = FindSelectionExpressions(graph, control, evaluation, selection_budget);
+        const auto selections = FindSelectionExpressions(graph, control, evaluation);
         unsigned forwarded = 0;
         for (const auto& selection : selections) {
           if (!selection.forwarded) continue;
@@ -1683,8 +1638,7 @@ int main(int argc, char** argv) {
   const auto raw_predicate = ConditionalDiamond(false, 1, false, true);
   const auto raw_control = std::get<ControlPlan>(BuildControlPlan(raw_predicate));
   const auto raw_evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(raw_predicate));
-  TreeCheckBudget raw_budget({});
-  Check(FindSelectionExpressions(raw_predicate, raw_control, raw_evaluation, raw_budget).empty());
+  Check(FindSelectionExpressions(raw_predicate, raw_control, raw_evaluation).empty());
   Check(!Source(ConditionalCall(true)).empty());
   Check(!Source(ConditionalCall(false)).empty());
   Check(Source(ConditionalLiteralCall()).find(" ? ") != std::string::npos);
@@ -1726,8 +1680,7 @@ int main(int argc, char** argv) {
   Check(!Source(OptionalCall(false)).empty());
   const auto optional_control = std::get<ControlPlan>(BuildControlPlan(optional));
   auto optional_evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(optional));
-  TreeCheckBudget optional_budget({});
-  const auto selected = FindSelectionExpressions(optional, optional_control, optional_evaluation, optional_budget);
+  const auto selected = FindSelectionExpressions(optional, optional_control, optional_evaluation);
   Check(selected.size() == 2 && selected.front().parent && !selected.front().complete_phi && selected.back().complete_phi);
   const auto& partial = selected.front();
   optional_evaluation.logical_values.resize(optional.values.size());
@@ -1824,7 +1777,7 @@ int main(int argc, char** argv) {
   Check(uncomposed.find(" || ") == std::string::npos);
   CallArguments();
   LogicalLefts();
-  SelectionBudget();
+  SelectionLifetime();
   PhiInputs();
   Negatives();
 }

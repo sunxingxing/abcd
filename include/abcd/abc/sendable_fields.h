@@ -23,8 +23,6 @@ struct SendableField {
 struct SendableFields {
   std::vector<SendableField> fields;
   std::uint32_t instance_count = 0;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class SendableFieldError : std::uint8_t {
   kShape, kKey, kMask, kSplit, kResourceLimit, kWorkLimit
@@ -34,13 +32,9 @@ struct SendableFieldFailure {
   std::optional<std::uint32_t> field;
   bool operator==(const SendableFieldFailure&) const = default;
 };
-struct SendableFieldBudget {
-  std::size_t bytes = kProcessMemoryBytes;
-  std::uint64_t work = std::numeric_limits<std::uint64_t>::max();
-};
 // Original field literal, not the member literal. Order and duplicate names are
 // retained; NONE/GENERIC remain representability obligations, not fake types.
 [[nodiscard]] std::variant<SendableFields, SendableFieldFailure> DecodeSendableFields(
-    const LiteralArray&, SendableFieldBudget = {});
+    const LiteralArray&);
 }
 #endif

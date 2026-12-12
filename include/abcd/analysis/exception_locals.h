@@ -93,7 +93,6 @@ struct ExceptionLocalFailure {
 // for phase nodes/edges, lexical accesses, instructions and environments.
 [[nodiscard]] std::variant<ExceptionLocals, ExceptionLocalFailure>
 ProveExceptionLocals(const ExceptionFlow& flow, const EnvironmentFlow& environments,
-                     SemanticBudget budget = {},
                      std::span<const CapturePreservation> preserved = {},
                      ClosureWrites writes = ClosureWrites::kUnknown,
                      SendableStoreScopes sendable = SendableStoreScopes::kOmit);
@@ -102,7 +101,6 @@ ProveExceptionLocals(const ExceptionFlow& flow, const EnvironmentFlow& environme
 [[nodiscard]] std::variant<std::uint64_t, ExceptionLocalFailure>
 VerifyExceptionDeferredInitializations(const ExceptionFlow& flow,
     const EnvironmentFlow& environments, const ExceptionLocals& locals,
-    SemanticBudget budget = {},
     std::span<const CapturePreservation> preserved = {},
     ClosureWrites writes = ClosureWrites::kUnknown,
     SendableStoreScopes sendable = SendableStoreScopes::kOmit);

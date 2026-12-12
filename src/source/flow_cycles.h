@@ -17,10 +17,10 @@ struct FlowCycles {
 // repeat; absence of a graph cycle proves finite traversal only, never that
 // calls/coercions/suspension are inert. No per-region or per-binding graph walk.
 [[nodiscard]] std::variant<FlowCycles,TreeStructureError> AnalyzeFlowCycles(
-    const RecoveryFlow&,analysis::SemanticBudget = {});
+    const RecoveryFlow&);
 [[nodiscard]] std::variant<FlowCycles,TreeStructureError> AnalyzeFlowCycles(
-    const analysis::ValueProgram&,analysis::SemanticBudget = {});
+    const analysis::ValueProgram&);
 [[nodiscard]] std::variant<FlowCycles,TreeStructureError> AnalyzeFlowCycles(
-    const analysis::ExceptionFlow&,analysis::SemanticBudget = {});
+    const analysis::ExceptionFlow&);
 }
 #endif

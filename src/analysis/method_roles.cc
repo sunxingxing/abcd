@@ -25,24 +25,19 @@ T Take(std::variant<V...> value) {
         value);
   return std::get<T>(std::move(value));
 }
-void Admit(std::size_t count, std::size_t width, std::size_t& bytes) {
-  if (count > bytes / width)
-    throw MethodRoleFailure{MethodRoleError::kResourceLimit};
-  bytes -= count * width;
-}
 template <typename Use>
 void Scan(const corpus::AbcFile& file, const abc::Header& header,
-          const abc::MetadataIndex& index, std::size_t bytes, const CreationSiteInstructions* instructions, Use use) {
+          const abc::MetadataIndex& index, const CreationSiteInstructions* instructions, Use use) {
   if (instructions) {
-    for (const auto use_site : instructions->RoleUses())
+    for (const auto& use_site : instructions->RoleUses())
       use(use_site.caller, use_site.slot, use_site.kind);
     return;
   }
   for (const auto& method : index.methods) {
     if (!method.code) continue;
     const auto failure = abc::VisitMethodInstructions(
-        file, header.profile, *method.code, {bytes},
-        [&](const abc::BodyInstruction& instruction, std::size_t, std::size_t&) {
+        file, header.profile, *method.code,
+        [&](const abc::BodyInstruction& instruction) {
           if (!VisitMethodRoleUses(method.offset, instruction.decoded, [&](MethodRoleUse site) {
                 use(site.caller, site.slot, site.kind);
                 return true;
@@ -87,8 +82,7 @@ std::optional<MethodRole> Role(abc::LiteralTag tag) {
 }  // namespace
 std::variant<MethodRoleIndex, MethodRoleFailure> MethodRoleIndex::Build(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    MethodRoleBudget budget, const CreationSiteInstructions* instructions) {
+    const abc::MetadataIndex& index, const abc::MethodLookup& lookup, const CreationSiteInstructions* instructions) {
   try {
     if (header.kind != abc::AbcKind::kDynamic ||
         !std::holds_alternative<abc::DynamicLayout>(header.layout))
@@ -98,19 +92,18 @@ std::variant<MethodRoleIndex, MethodRoleFailure> MethodRoleIndex::Build(
     if (instructions && !instructions->Matches(file, header, index)) instructions = nullptr;
     MethodRoleIndex result;
     result.count_ = index.methods.size();
-    Admit(result.count_, sizeof(MethodRole), budget.bytes);
     result.roles_ = std::make_unique<MethodRole[]>(result.count_);
     // Count literal and constructor references before allocating; no hash table
     // or geometric resize peak. Constructor slots need no retained offset.
     std::size_t count = 0;
-    Scan(file, header, index, budget.bytes, instructions,
-         [&](abc::EntityOffset, abc::PoolIndex, abc::PoolEntityKind) {
-           if (count >= budget.bytes / sizeof(abc::EntityOffset))
-             throw MethodRoleFailure{MethodRoleError::kResourceLimit};
-           ++count;
-         });
-    Admit(count, sizeof(abc::EntityOffset), budget.bytes);
-    auto literals = std::make_unique<abc::EntityOffset[]>(count);
+    if (!instructions) {
+      Scan(file, header, index, nullptr,
+           [&](abc::EntityOffset, abc::PoolIndex, abc::PoolEntityKind kind) {
+             if (kind == abc::PoolEntityKind::kMethod) return;
+             ++count;
+           });
+    }
+    auto literals = count ? std::make_unique<abc::EntityOffset[]>(count) : nullptr;
     const auto mark = [&](abc::EntityOffset target, MethodRole role) {
       const auto position = lookup.Find(target);
       if (!position)
@@ -124,54 +117,43 @@ std::variant<MethodRoleIndex, MethodRoleFailure> MethodRoleIndex::Build(
       else if (recorded != role)
         recorded = MethodRole::kConflict;
     };
-    std::size_t next = 0;
-    Scan(file, header, index, budget.bytes, instructions,
-         [&](abc::EntityOffset method, abc::PoolIndex slot,
-             abc::PoolEntityKind kind) {
-           if (next >= count)
-             throw MethodRoleFailure{abc::MetadataError::kFileChanged};
-           const auto target = Take<abc::PoolReference>(
-                                   abc::ResolvePoolReference(
-                                       file, header, index, method, slot, kind))
-                                   .offset;
-           if (kind == abc::PoolEntityKind::kMethod) {
-             // JitCompilationEnv can copy CLASS_CONSTRUCTOR back to
-             // MethodLiteral. Never certify a constructor target as an
-             // exclusively ordinary method.
-             mark(target, MethodRole::kConstructor);
-           } else
-             literals[next++] = target;
-         });
     // Each literal array is read once, including arrays nested through
-    // kLiteralArray entries (24.0 emits them). Arrays are deduplicated when
-    // enqueued; every retained set node and queue slot is admitted against
-    // the byte budget before it is allocated (node cost bounded by
-    // kVisitedNodeBytes). This scan borrows one file-owned literal at a time.
-    // Its allowance still covers the current entry span and queue growth.
+    // kLiteralArray entries (24.0 emits them). Arrays are deduplicated on enqueue.
     // O((A + E) log A) for A distinct arrays and E nested
     // references; cycles and shared subarrays are visited once.
-    constexpr std::size_t kVisitedNodeBytes = 64;
     std::set<abc::EntityOffset> visited;
     std::vector<abc::EntityOffset> pending;
     const auto enqueue = [&](abc::EntityOffset target) {
       if (visited.count(target)) return;
-      Admit(1, kVisitedNodeBytes + sizeof(abc::EntityOffset), budget.bytes);
       visited.insert(target);
       if (pending.size() == pending.capacity()) {
         const auto grown = pending.empty() ? std::size_t{16} : pending.size() * 2;
-        Admit(grown - pending.capacity(), sizeof(abc::EntityOffset), budget.bytes);
         pending.reserve(grown);
       }
       pending.push_back(target);
     };
-    for (std::size_t i = 0; i < next; ++i) enqueue(literals[i]);
+    std::size_t next = 0;
+    Scan(file, header, index, instructions,
+         [&](abc::EntityOffset method, abc::PoolIndex slot, abc::PoolEntityKind kind) {
+           const auto target = Take<abc::PoolReference>(
+               abc::ResolvePoolReference(file, header, index, method, slot, kind)).offset;
+           if (kind == abc::PoolEntityKind::kMethod) {
+             mark(target, MethodRole::kConstructor);
+           } else if (instructions) {
+             enqueue(target);
+           } else {
+             if (next >= count) throw MethodRoleFailure{abc::MetadataError::kFileChanged};
+             literals[next++] = target;
+           }
+         });
+    if (next != count) return MethodRoleFailure{abc::MetadataError::kFileChanged};
+    for (std::size_t index = 0; index < next; ++index) enqueue(literals[index]);
+    literals.reset();
     while (!pending.empty()) {
       const auto current = pending.back();
       pending.pop_back();
       const auto& literal = *Take<const abc::LiteralArray*>(
-          abc::ReadLiteralArrayView(file, header, current, {budget.bytes}));
-      const auto held = literal.entries.capacity();
-      Admit(held, sizeof(abc::LiteralEntry), budget.bytes);
+          abc::ReadLiteralArrayView(file, header, current));
       for (const auto& entry : literal.entries) {
         if (entry.tag == abc::LiteralTag::kLiteralArray) {
           enqueue(std::get<abc::EntityOffset>(entry.value));
@@ -182,7 +164,6 @@ std::variant<MethodRoleIndex, MethodRoleFailure> MethodRoleIndex::Build(
         const auto target = std::get<abc::EntityOffset>(entry.value);
         mark(target, *role);
       }
-      budget.bytes += held * sizeof(abc::LiteralEntry);
     }
     if (file.CheckUnchanged())
       return MethodRoleFailure{abc::MetadataError::kFileChanged};

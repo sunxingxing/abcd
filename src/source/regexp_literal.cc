@@ -18,22 +18,16 @@ struct Atom {
 };
 class Pattern {
  public:
-  Pattern(std::u16string_view text, analysis::RegExpFlags flags,
-          analysis::SemanticBudget budget)
+  Pattern(std::u16string_view text, analysis::RegExpFlags flags)
       : text_(text),
-        unicode_((flags.bits & analysis::kRegExpUnicode) != 0),
-        left_(budget),
-        initial_(budget) {}
+        unicode_((flags.bits & analysis::kRegExpUnicode) != 0) {}
   RegExpLiteralPlan Run(analysis::RegExpFlags flags) {
     if (flags.bits & ~analysis::kRegExpFlagMask) throw Error::kFlags;
     if (text_.size() > (std::numeric_limits<std::size_t>::max() - 16) / 4)
       throw Error::kResourceLimit;
-    Charge(text_.size() + 1, sizeof(Group));
     stack_.reserve(text_.size() + 1);
-    Charge(stack_.capacity() - (text_.size() + 1), sizeof(Group));
     bool atom = false, quantified = false;
     while (at_ < text_.size()) {
-      Step();
       const auto c = text_[at_++];
       switch (c) {
         case u'(': {
@@ -107,17 +101,14 @@ class Pattern {
     if (text_.size() > (std::numeric_limits<std::size_t>::max() - 16) / 4)
       throw Error::kResourceLimit;
     const auto capacity = 4 * text_.size() + 16;
-    Charge(capacity + 1, 1);
     RegExpLiteralPlan result;
     result.literal.reserve(capacity);
-    Charge(result.literal.capacity() - capacity, 1);
     result.literal.push_back('/');
     if (text_.empty()) result.literal += "(?:)";
     // Match OH7 EscapeRegExpPattern: escape every unescaped slash, including
     // in a class, so the observable .source spelling is preserved too.
     bool escaped = false;
     for (std::size_t i = 0; i < text_.size(); ++i) {
-      Step();
       const auto c = text_[i];
       if (c == u'/' && !escaped) result.literal.push_back('\\');
       if (c == u'\\')
@@ -135,25 +126,13 @@ class Pattern {
     }
     result.literal.push_back('/');
     for (const auto f : analysis::kRegExpFlags) {
-      Step();
       if (flags.bits & f.bit) result.literal.push_back(f.letter);
     }
-    result.allocated_bytes = initial_.bytes - left_.bytes;
-    result.work = initial_.work - left_.work;
     return result;
   }
 
  private:
-  void Charge(std::size_t count, std::size_t width) {
-    if (count > left_.bytes / width) throw Error::kResourceLimit;
-    left_.bytes -= count * width;
-  }
-  void Step() {
-    if (!left_.work) throw Error::kWorkLimit;
-    --left_.work;
-  }
   bool Take(char16_t c) {
-    Step();
     if (at_ < text_.size() && text_[at_] == c) {
       ++at_;
       return true;
@@ -199,7 +178,6 @@ class Pattern {
   std::uint32_t HexDigits(unsigned count) {
     std::uint32_t n = 0;
     for (unsigned i = 0; i < count; ++i) {
-      Step();
       if (at_ == text_.size()) throw Error::kSyntax;
       int x = Hex(text_[at_++]);
       if (x < 0) throw Error::kUnproven;
@@ -208,7 +186,6 @@ class Pattern {
     return n;
   }
   Atom Escape(bool in_class) {
-    Step();
     if (at_ == text_.size()) throw Error::kSyntax;
     const auto c = text_[at_++];
     Literal(c);
@@ -247,7 +224,6 @@ class Pattern {
           std::uint32_t n = 0;
           unsigned digits = 0;
           while (at_ < text_.size() && text_[at_] != u'}') {
-            Step();
             auto x = Hex(text_[at_++]);
             if (x < 0 || ++digits > 6) throw Error::kSyntax;
             n = (n << 4) | unsigned(x);
@@ -260,7 +236,6 @@ class Pattern {
         return {n};
       }
       case u'c': {
-        Step();
         if (at_ == text_.size()) throw Error::kUnproven;
         const auto x = text_[at_++];
         if (!((x >= u'A' && x <= u'Z') || (x >= u'a' && x <= u'z')))
@@ -279,7 +254,6 @@ class Pattern {
     }
   }
   Atom ClassAtom() {
-    Step();
     if (at_ == text_.size()) throw Error::kSyntax;
     const auto c = text_[at_++];
     if (c == u'\\') return Escape(true);
@@ -305,7 +279,6 @@ class Pattern {
     if (at_ == text_.size() || !Digit(text_[at_])) throw Error::kUnproven;
     std::uint32_t n = 0;
     while (at_ < text_.size() && Digit(text_[at_])) {
-      Step();
       auto d = unsigned(text_[at_++] - u'0');
       if (n > (INT32_MAX - d) / 10) throw Error::kUnproven;
       n = 10 * n + d;
@@ -341,16 +314,14 @@ class Pattern {
   }
   std::u16string_view text_;
   bool unicode_;
-  analysis::SemanticBudget left_, initial_;
   std::size_t at_ = 0;
   std::vector<Group> stack_;
 };
 }  // namespace
 std::variant<RegExpLiteralPlan, RegExpLiteralError> BuildRegExpLiteral(
-    std::u16string_view text, analysis::RegExpFlags flags,
-    analysis::SemanticBudget budget) {
+    std::u16string_view text, analysis::RegExpFlags flags) {
   try {
-    return Pattern(text, flags, budget).Run(flags);
+    return Pattern(text, flags).Run(flags);
   } catch (Error e) {
     return e;
   } catch (const std::bad_alloc&) {
@@ -360,9 +331,8 @@ std::variant<RegExpLiteralPlan, RegExpLiteralError> BuildRegExpLiteral(
   }
 }
 bool VerifyRegExpLiteral(std::u16string_view text, analysis::RegExpFlags flags,
-                         const RegExpLiteralPlan& supplied,
-                         analysis::SemanticBudget budget) {
-  auto built = BuildRegExpLiteral(text, flags, budget);
+                         const RegExpLiteralPlan& supplied) {
+  auto built = BuildRegExpLiteral(text, flags);
   const auto* proof = std::get_if<RegExpLiteralPlan>(&built);
   return proof && proof->literal == supplied.literal;
 }

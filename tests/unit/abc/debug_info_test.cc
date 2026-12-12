@@ -21,7 +21,7 @@ void Uleb(std::vector<std::uint8_t>& bytes, std::uint32_t value) {
   } while (value);
 }
 abcd::abc::DebugResult Read(
-    std::vector<std::uint8_t> payload, std::size_t budget = 1024 * 1024,
+    std::vector<std::uint8_t> payload,
     abcd::abc::ProfileId profile = abcd::abc::ProfileId::kDynamic1206,
     abcd::abc::IndexSection table = {1, 64}, std::uint32_t program = 62) {
   using namespace abcd;
@@ -49,7 +49,7 @@ abcd::abc::DebugResult Read(
   layout.line_number_programs = table;
   header.layout = layout;
   // Keep the input unchanged until all lazy reads and identity checks finish.
-  auto result = abc::ReadDebugInfo(file, header, {kDebug}, {budget});
+  auto result = abc::ReadDebugInfo(file, header, {kDebug});
   unlink(path);
   return result;
 }
@@ -62,24 +62,19 @@ int main() {
   Check(info.parameters[0]->value == 60 && !info.parameters[1]);
   Check(info.constant_pool.value == 73 && info.constant_pool_bytes == 2);
   Check(info.line_program.value == 62 && info.end.value == 76);
-  constexpr auto kParameterBytes = 2 * sizeof(std::optional<EntityOffset>);
-  Check(std::holds_alternative<DebugInfo>(Read(payload, kParameterBytes)));
-  Check(std::get<MetadataError>(Read(payload, kParameterBytes - 1)) ==
-        MetadataError::kResourceLimit);
+  Check(std::holds_alternative<DebugInfo>(Read(payload)));
   for (const IndexSection table :
        {IndexSection{1, 65}, {1, 80}, {0, 64}, {100, 64}})
-    Check(std::get<MetadataError>(Read(payload, 1024, ProfileId::kDynamic1206,
+    Check(std::get<MetadataError>(Read(payload, ProfileId::kDynamic1206,
                                        table)) == MetadataError::kIndexRange);
   for (const std::uint32_t program : {0U, 76U, 0xffffffffU})
     Check(std::get<MetadataError>(
-              Read(payload, 1024, ProfileId::kDynamic1206, {1, 64}, program)) ==
+              Read(payload, ProfileId::kDynamic1206, {1, 64}, program)) ==
           MetadataError::kReference);
   for (std::size_t size = 0; size < payload.size(); ++size)
     Check(std::holds_alternative<MetadataError>(
         Read({payload.begin(), payload.begin() + size})));
-  Check(std::get<MetadataError>(Read(payload, 0)) ==
-        MetadataError::kResourceLimit);
-  Check(std::get<MetadataError>(Read(payload, 1024, ProfileId::kUnknown)) ==
+  Check(std::get<MetadataError>(Read(payload, ProfileId::kUnknown)) ==
         MetadataError::kUnsupportedProfile);
   auto invalid = payload;
   invalid.back() = 1;

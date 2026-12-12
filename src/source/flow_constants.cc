@@ -13,7 +13,7 @@ namespace abcd::source {
 namespace {
 std::variant<FlowConstants,TreeStructureError> SolveConstants(
     const RecoveryFlow&,const FlowLiveness&,std::span<const FlowDefinitionValue>,
-    FlowValueEquations,std::span<const TreeLiteral>,std::span<const std::u16string>,analysis::SemanticBudget);
+    FlowValueEquations,std::span<const TreeLiteral>,std::span<const std::u16string>);
 }
 FlowValueEquation FlowValueEquations::operator[](std::size_t i) const {
   RequireTree(i<base.size(),TreeStructureError::kOwnership);
@@ -33,52 +33,49 @@ FlowValueEquation FlowValueEquations::operator[](std::size_t i) const {
   return equation;
 }
 std::variant<FlowConstants,TreeStructureError> AnalyzeFlowConstants(
-    const RecoveryFlow& flow,const FlowLiveness& live,std::span<const FlowDefinitionValue> values,analysis::SemanticBudget allowance) {
-  return AnalyzeFlowConstants(flow,live,values,FlowValueEquations{},{},{},allowance);
+    const RecoveryFlow& flow,const FlowLiveness& live,std::span<const FlowDefinitionValue> values) {
+  return AnalyzeFlowConstants(flow,live,values,FlowValueEquations{},{},{});
 }
 std::variant<FlowConstants,TreeStructureError> AnalyzeFlowConstants(
     const RecoveryFlow& flow,const FlowLiveness& live,std::span<const FlowDefinitionValue> values,
     std::span<const FlowValueEquation> expressions,std::span<const TreeLiteral> primitives,
-    std::span<const std::u16string> texts,analysis::SemanticBudget allowance) {
-  return AnalyzeFlowConstants(flow,live,values,FlowValueEquations{expressions,{},{}},primitives,texts,allowance);
+    std::span<const std::u16string> texts) {
+  return AnalyzeFlowConstants(flow,live,values,FlowValueEquations{expressions,{},{}},primitives,texts);
 }
 std::variant<FlowConstants,TreeStructureError> AnalyzeFlowConstants(
     const RecoveryFlow& flow,const FlowLiveness& live,std::span<const FlowDefinitionValue> values,
     FlowValueEquations expressions,std::span<const TreeLiteral> primitives,
-    std::span<const std::u16string> texts,analysis::SemanticBudget allowance) {
-  if(expressions.completed_reads.empty())return SolveConstants(flow,live,values,expressions,primitives,texts,allowance);
+    std::span<const std::u16string> texts) {
+  if(expressions.completed_reads.empty())return SolveConstants(flow,live,values,expressions,primitives,texts);
   try {
-    TreeCheckBudget budget(allowance);
     RequireTree(expressions.completed_reads.size()==expressions.size(),TreeStructureError::kOwnership);
     // Freeze binding invariants before contextual refinement. They prove all
     // retained definitions/entry demand and survive conservative unreachable
     // incoming facts. A provisional contextual value must never erase that
     // independent stronger proof. Both domains consume the same equations.
     auto initial=SolveConstants(flow,live,values,
-        {expressions.base,expressions.replacements,expressions.bindings,{},expressions.read_values,{},expressions.transports,expressions.read_sources},primitives,texts,budget.Remaining());
+        {expressions.base,expressions.replacements,expressions.bindings,{},expressions.read_values,{},expressions.transports,expressions.read_sources},primitives,texts);
     if(const auto* error=std::get_if<TreeStructureError>(&initial))throw *error;
     auto invariant=std::get<FlowConstants>(std::move(initial));
-    budget.Admit(invariant.allocated_bytes,1);budget.Step(invariant.work);
     const FlowValueEquations refined{expressions.base,expressions.replacements,expressions.bindings,
         expressions.completed_reads,expressions.read_values,invariant.values,expressions.transports,expressions.read_sources};
     bool candidate=false;
     for(const auto& reference:flow.references) {
-      budget.Step();const auto* id=std::get_if<ExprId>(&reference.site);
+      const auto* id=std::get_if<ExprId>(&reference.site);
       if(reference.kind!=FlowReferenceKind::kRead||!id)continue;
       RequireTree(id->value<refined.size()&&reference.binding.value<flow.bindings.size(),TreeStructureError::kOwnership);
       candidate|=expressions.completed_reads[id->value]&&flow.bindings[reference.binding.value].exposure==FlowBindingExposure::kPrivate&&
           std::holds_alternative<FlowBindingValue>(refined[id->value]);
     }
-    if(!candidate){invariant.allocated_bytes=budget.Bytes();invariant.work=budget.Work();return invariant;}
-    auto analyzed=SolveConstants(flow,live,values,refined,primitives,texts,budget.Remaining());
+    if(!candidate){return invariant;}
+    auto analyzed=SolveConstants(flow,live,values,refined,primitives,texts);
     if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
     auto result=std::get<FlowConstants>(std::move(analyzed));
-    budget.Admit(result.allocated_bytes,1);budget.Step(result.work);
-    for(std::size_t i=0;i<result.values.size();++i){budget.Step();if(invariant.values[i])result.values[i]=invariant.values[i];}
+    for(std::size_t i=0;i<result.values.size();++i){if(invariant.values[i])result.values[i]=invariant.values[i];}
     // All-read substitution requires the independent all-definition invariant;
     // contextual primitive/symbolic reads remain occurrence-specific values.
     result.bindings=std::move(invariant.bindings);
-    result.allocated_bytes=budget.Bytes();result.work=budget.Work();return result;
+    return result;
   }catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
@@ -87,9 +84,8 @@ namespace {
 std::variant<FlowConstants,TreeStructureError> SolveConstants(
     const RecoveryFlow& flow,const FlowLiveness& live,std::span<const FlowDefinitionValue> values,
     FlowValueEquations expressions,std::span<const TreeLiteral> primitives,
-    std::span<const std::u16string> texts,analysis::SemanticBudget allowance) {
+    std::span<const std::u16string> texts) {
   try {
-    TreeCheckBudget budget(allowance);
     RequireTree(live.reachable.empty()||live.reachable.size()==flow.events.size(),TreeStructureError::kOwnership);
     const auto reachable=[&](FlowPoint point){
       if(live.reachable.empty())return true;
@@ -109,30 +105,30 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     // node directly. This contracts identities without discarding any operand.
     struct Value {ValueKind kind=ValueKind::kUnresolved;const TreeLiteral* primitive=nullptr;std::optional<PrimitiveId> literal;std::optional<SymbolId> root;};
     const auto bindings=flow.bindings.size();
-    std::vector<std::uint8_t> stable;budget.Array(stable,bindings);
-    for(std::size_t i=0;i<bindings;++i){budget.Step();const auto& source=flow.bindings[i];
+    std::vector<std::uint8_t> stable;stable.resize(bindings);
+    for(std::size_t i=0;i<bindings;++i){const auto& source=flow.bindings[i];
       if(source.stable_entry)RequireTree(source.kind==BindingKind::kParameter||source.kind==BindingKind::kFunctionSelf,TreeStructureError::kBinding);
       stable[i]=source.stable_entry;}
     // A stable entry identity is grounded only while every retained definition
     // is its entry initialization. A body write, even dead or unreachable, may
     // change a binding-valued result and defeats this all-definition invariant.
-    for(const auto& definition:flow.definitions){budget.Step();RequireTree(definition.binding.value<bindings,TreeStructureError::kBinding);
+    for(const auto& definition:flow.definitions){RequireTree(definition.binding.value<bindings,TreeStructureError::kBinding);
       if(definition.kind!=FlowDefinitionKind::kParameter&&definition.kind!=FlowDefinitionKind::kRestParameter&&definition.kind!=FlowDefinitionKind::kFunctionSelf)stable[definition.binding.value]=0;}
-    for(const auto& reference:flow.references){budget.Step();RequireTree(reference.binding.value<bindings,TreeStructureError::kBinding);
+    for(const auto& reference:flow.references){RequireTree(reference.binding.value<bindings,TreeStructureError::kBinding);
       if(reference.kind==FlowReferenceKind::kWrite)stable[reference.binding.value]=0;}
 
     RequireTree(expressions.size()<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
     const auto transfer=[](const FlowValueEquation& equation){return !std::holds_alternative<UnknownFlowValue>(equation)&&!std::holds_alternative<FlowPrimitiveReference>(equation)&&!std::holds_alternative<FlowBindingValue>(equation);};
     std::size_t active=0;
-    for(std::size_t i=0;i<expressions.size();++i){budget.Step();active+=transfer(expressions[i]);}
+    for(std::size_t i=0;i<expressions.size();++i){active+=transfer(expressions[i]);}
     const auto fact_begin=bindings+active;
     RequireTree(fact_begin>=bindings&&fact_begin<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
     const auto binding=[&](SymbolId id){RequireTree(id.value<bindings,TreeStructureError::kOwnership);return ValueId{id.value};};
     std::vector<std::optional<ValueId>> expression_nodes;std::vector<ExprId> equations;
-    budget.Array(expression_nodes,expressions.size());budget.Array(equations,active);
+    expression_nodes.resize(expressions.size());equations.resize(active);
     std::size_t at=0;
     for(std::size_t i=0;i<expressions.size();++i) {
-      budget.Step();const auto equation=expressions[i];
+      const auto equation=expressions[i];
       if(const auto* literal=std::get_if<FlowPrimitiveReference>(&equation))
         RequireTree(literal->primitive.value<primitives.size(),TreeStructureError::kOwnership);
       if(const auto* read=std::get_if<FlowBindingValue>(&equation))expression_nodes[i]=binding(read->binding);
@@ -144,10 +140,9 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     // incoming liveness facts are shared by every consumer; no read x definition
     // product is materialized. Observable cells keep invariant/unknown values.
     std::vector<std::uint8_t> has_value_source;
-    budget.Array(has_value_source,bindings);
+    has_value_source.resize(bindings);
     std::copy(stable.begin(),stable.end(),has_value_source.begin());
     for(std::size_t i=0;i<values.size();++i) {
-      budget.Step();
       // These definitions cannot seed a known value at any occurrence.
       // Keep every potentially grounded copy, choice and captured value.
       if(std::holds_alternative<UnknownFlowValue>(values[i]))continue;
@@ -166,11 +161,11 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       RequireTree(read->binding==reference.binding,TreeStructureError::kOwnership);
       return has_value_source[reference.binding.value] ? std::optional{*id} : std::nullopt;
     };
-    std::vector<std::uint8_t> read_bindings;budget.Array(read_bindings,bindings);
+    std::vector<std::uint8_t> read_bindings;read_bindings.resize(bindings);
     bool occurrence_values=false;
-    for(const auto& reference:flow.references){budget.Step();if(read_site(reference)){read_bindings[reference.binding.value]=1;occurrence_values=true;}}
+    for(const auto& reference:flow.references){if(read_site(reference)){read_bindings[reference.binding.value]=1;occurrence_values=true;}}
     for(const auto& definition:flow.definitions) {
-      budget.Step();if(!definition.input)continue;
+      if(!definition.input)continue;
       RequireTree(definition.input->binding.value<bindings&&definition.input->point.value<flow.events.size(),TreeStructureError::kOwnership);
       if(has_value_source[definition.input->binding.value]&&
           flow.bindings[definition.input->binding.value].exposure==FlowBindingExposure::kPrivate) {
@@ -188,7 +183,7 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       RequireTree(live_facts.size() <= std::numeric_limits<std::uint32_t>::max(), TreeStructureError::kResourceLimit);
       std::optional<LiveBinding> previous;
       for(const auto& fact:live.live_in) {
-        budget.Step();RequireTree(fact.binding.value<bindings&&fact.point.value<flow.events.size()&&(!previous||*previous<fact),TreeStructureError::kOwnership);
+        RequireTree(fact.binding.value<bindings&&fact.point.value<flow.events.size()&&(!previous||*previous<fact),TreeStructureError::kOwnership);
         previous = fact;
         fact_count += selected(fact);
       }
@@ -197,12 +192,11 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       // prefix maps them to lattice numbers without copying selected IDs.
       if (fact_count && std::uint64_t{words} * sizeof(FactWord) <=
               std::uint64_t{fact_count} * sizeof(std::uint32_t))
-        budget.Array(selected_facts, words);
-      else budget.Array(fact_ids, fact_count);
+        selected_facts.resize(words);
+      else fact_ids.resize(fact_count);
       if (fact_count) {
         std::uint32_t next = 0, i = 0;
         for (const auto fact : live.live_in) {
-          budget.Step();
           if (selected_facts.empty()) {
             if (selected(fact)) fact_ids[next++] = i;
           } else {
@@ -216,11 +210,11 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       }
     }
     const PointBindingIndex facts_by_point(std::span<const std::uint32_t>{fact_ids},
-        flow.events.size(), bindings, [&](std::uint32_t id) { return live_facts[id]; }, budget);
+        flow.events.size(), bindings, [&](std::uint32_t id) { return live_facts[id]; });
     const auto find_fact = [&](LiveBinding fact) -> std::optional<std::size_t> {
       if (selected_facts.empty()) return facts_by_point.Find(fact);
       const auto found = live_facts.Find(fact, [&](LiveBinding left, LiveBinding right) {
-        budget.Step(); return left < right;
+        return left < right;
       });
       if (!found) return {};
       const auto& word = selected_facts[*found / word_bits];
@@ -234,7 +228,6 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
         return;
       }
       for (std::size_t i = 0; i < selected_facts.size(); ++i) {
-        budget.Step();
         const auto& word = selected_facts[i];
         auto id = word.before;
         for (auto bits = word.mask; bits; bits &= bits - 1)
@@ -249,13 +242,12 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     constexpr auto representative_bit = std::uint32_t{1} << (std::numeric_limits<std::uint32_t>::digits - 1);
     RequireTree(fact_count < representative_bit, TreeStructureError::kResourceLimit);
     std::vector<std::uint32_t> fact_states;
-    budget.Array(fact_states, fact_count);
-    for (std::uint32_t i = 0; i < fact_states.size(); ++i) { budget.Step(); fact_states[i] = i; }
+    fact_states.resize(fact_count);
+    for (std::uint32_t i = 0; i < fact_states.size(); ++i) { fact_states[i] = i; }
     const auto representative = [&](std::uint32_t at) {
       auto root = at;
-      while (fact_states[root] != root) { budget.Step(); root = fact_states[root]; }
+      while (fact_states[root] != root) { root = fact_states[root]; }
       while (at != root) {
-        budget.Step();
         const auto next = fact_states[at];
         fact_states[at] = root;
         at = next;
@@ -263,12 +255,10 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       return root;
     };
     visit_facts([&](std::uint32_t i, std::size_t live_id) {
-      budget.Step();
       const auto fact = live_facts[live_id];
       if (fact.point == flow.entry) return;
       const FlowEdge* incoming = nullptr;
       for (auto link = flow.events[fact.point.value].incoming; link; link = flow.edges[*link].incoming) {
-        budget.Step();
         const auto& edge = flow.edges[*link];
         if (!reachable(edge.from)) continue;
         if (incoming) { incoming = nullptr; break; }
@@ -282,21 +272,19 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
         fact_states[i] = representative(static_cast<std::uint32_t>(*source));
     });
     for (std::uint32_t i = 0; i < fact_states.size(); ++i) {
-      budget.Step(); fact_states[i] = representative(i);
+      fact_states[i] = representative(i);
     }
     std::uint32_t state_count = 0;
     for (std::uint32_t i = 0; i < fact_states.size(); ++i) {
-      budget.Step();
       if (fact_states[i] == i) fact_states[i] = representative_bit | state_count++;
     }
     for (auto& state : fact_states) {
-      budget.Step();
       if (!(state & representative_bit)) state = fact_states[state] & ~representative_bit;
     }
     const auto read_begin=fact_begin+state_count;std::size_t size=read_begin;
     RequireTree(read_begin>=fact_begin&&read_begin<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
     for(const auto& reference:flow.references) {
-      budget.Step();if(const auto id=read_site(reference)) {
+      if(const auto id=read_site(reference)) {
         auto& node=expression_nodes[id->value];RequireTree(node.has_value(),TreeStructureError::kOwnership);
         if(node->value<bindings) {
           RequireTree(size<std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
@@ -313,7 +301,7 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       const auto fact=live_facts[id];const auto& event=flow.events[fact.point.value];
       if(fact.point==flow.entry||!event.incoming)node(std::optional<ValueId>{});
       for(auto edge=event.incoming;edge;edge=flow.edges[*edge].incoming) {
-        budget.Step();const auto predecessor=flow.edges[*edge].from;if(!reachable(predecessor))continue;const auto defined=flow.events[predecessor.value].definition;
+        const auto predecessor=flow.edges[*edge].from;if(!reachable(predecessor))continue;const auto defined=flow.events[predecessor.value].definition;
         if(flow.TransferBinding(fact.binding,flow.edges[*edge])!=FlowUnitTransfer::kPreserved)node(std::optional<ValueId>{});
         else if(defined&&flow.definitions[defined->value].binding==fact.binding)definition(values[defined->value]);
         else node(fact_node({predecessor,fact.binding}));
@@ -323,7 +311,7 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     const auto retained=[&](std::size_t i){return (flow.definitions[i].kind!=FlowDefinitionKind::kUndefined&&flow.definitions[i].kind!=FlowDefinitionKind::kIterationCopy)||live.live_definitions[i];};
     std::vector<Value> states;std::vector<std::optional<DependencyId>> heads;
     std::vector<std::uint8_t> queued;std::vector<ValueId> pending;std::vector<Dependency> dependencies;
-    budget.Array(states,size);budget.Array(heads,size);budget.Array(queued,size);budget.Array(pending,size);
+    states.resize(size);heads.resize(size);queued.resize(size);pending.resize(size);
     const auto inputs=[&](const auto& equation,const auto& visit) {
       std::visit([&](const auto& value) {
         using T=std::decay_t<decltype(value)>;
@@ -336,18 +324,17 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       },equation);
     };
     std::size_t count=0;
-    const auto count_input=[&](std::optional<ValueId> id){budget.Step();count+=id.has_value();};
-    for(std::size_t i=0;i<values.size();++i){budget.Step();if(retained(i))inputs(values[i],count_input);}
-    for(const auto id:equations){budget.Step();inputs(expressions[id.value],count_input);}
+    const auto count_input=[&](std::optional<ValueId> id){count+=id.has_value();};
+    for(std::size_t i=0;i<values.size();++i){if(retained(i))inputs(values[i],count_input);}
+    for(const auto id:equations){inputs(expressions[id.value],count_input);}
     visit_facts([&](std::uint32_t i, std::size_t live_id) {
-      budget.Step();
       if(fact_states[i]&representative_bit)
         fact_inputs(live_id,count_input,[&](const auto& value){inputs(value,count_input);});
     });
-    for(const auto& reference:flow.references){budget.Step();if(read_site(reference))count_input(fact_node({reference.point,reference.binding}));}
+    for(const auto& reference:flow.references){if(read_site(reference))count_input(fact_node({reference.point,reference.binding}));}
     RequireTree(count<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
-    budget.Array(dependencies,count);std::size_t next=0,ready=0;
-    const auto depend=[&](ValueId source,ValueId target){budget.Step();const DependencyId id{static_cast<std::uint32_t>(next++)};dependencies[id.value]={target,heads[source.value]};heads[source.value]=id;};
+    dependencies.resize(count);std::size_t next=0,ready=0;
+    const auto depend=[&](ValueId source,ValueId target){const DependencyId id{static_cast<std::uint32_t>(next++)};dependencies[id.value]={target,heads[source.value]};heads[source.value]=id;};
     const Value unknown{ValueKind::kUnknown,nullptr,{}};
     const auto read_expression=[&](ExprId id) {
       if(const auto source=expression(id))return states[source->value];
@@ -368,7 +355,7 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       return a;
     };
     const auto update=[&](ValueId id,const Value& value) {
-      budget.Step();auto& current=states[id.value];const auto merged=join(current,value);
+      auto& current=states[id.value];const auto merged=join(current,value);
       if(merged.kind==current.kind&&(merged.kind!=ValueKind::kPrimitive||merged.literal==current.literal)&&
           (merged.kind!=ValueKind::kBinding||merged.root==current.root))return;
       current=merged;if(!queued[id.value]){queued[id.value]=1;pending[ready++]=id;}
@@ -383,28 +370,27 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
         else {static_assert(std::is_same_v<T,UnknownFlowValue>);update(target,unknown);}
       },value);
     };
-    for(std::size_t i=0;i<bindings;++i){budget.Step();if(stable[i])update(binding({static_cast<std::uint32_t>(i)}),{ValueKind::kBinding,nullptr,{},SymbolId{static_cast<std::uint32_t>(i)}});}
-    for(std::size_t i=0;i<values.size();++i){budget.Step();if(retained(i)&&!stable[flow.definitions[i].binding.value])connect_value(values[i],binding(flow.definitions[i].binding));}
+    for(std::size_t i=0;i<bindings;++i){if(stable[i])update(binding({static_cast<std::uint32_t>(i)}),{ValueKind::kBinding,nullptr,{},SymbolId{static_cast<std::uint32_t>(i)}});}
+    for(std::size_t i=0;i<values.size();++i){if(retained(i)&&!stable[flow.definitions[i].binding.value])connect_value(values[i],binding(flow.definitions[i].binding));}
     visit_facts([&](std::uint32_t i, std::size_t live_id) {
-      budget.Step();
       if(!(fact_states[i]&representative_bit))return;
       const ValueId target{static_cast<std::uint32_t>(fact_begin+(fact_states[i]&~representative_bit))};
       fact_inputs(live_id,[&](std::optional<ValueId> source){if(source)depend(*source,target);else update(target,unknown);},
           [&](const FlowDefinitionValue& value){connect_value(value,target);});
     });
     for(const auto& reference:flow.references) {
-      budget.Step();if(const auto id=read_site(reference)) {
+      if(const auto id=read_site(reference)) {
         const auto target=*expression(*id);const auto source=fact_node({reference.point,reference.binding});
         if(source)depend(*source,target);else update(target,unknown);
       }
     }
     for(const auto id:equations) {
-      budget.Step();const auto target=*expression(id);
+      const auto target=*expression(id);
       inputs(expressions[id.value],[&](std::optional<ValueId> source){if(source)depend(*source,target);});
     }
-    for(std::size_t i=0;i<bindings;++i){budget.Step();if(flow.bindings[i].exposure!=FlowBindingExposure::kPrivate&&!stable[i])update(binding({static_cast<std::uint32_t>(i)}),unknown);}
-    for(const auto& fact:live.live_in){budget.Step();if((fact.point==flow.entry||flow.ResetsBinding(fact.binding,fact.point))&&!stable[fact.binding.value])update(binding(fact.binding),unknown);}
-    for(const auto& fact:live.unavailable){budget.Step();if(!stable[fact.binding.value])update(binding(fact.binding),unknown);}
+    for(std::size_t i=0;i<bindings;++i){if(flow.bindings[i].exposure!=FlowBindingExposure::kPrivate&&!stable[i])update(binding({static_cast<std::uint32_t>(i)}),unknown);}
+    for(const auto& fact:live.live_in){if((fact.point==flow.entry||flow.ResetsBinding(fact.binding,fact.point))&&!stable[fact.binding.value])update(binding(fact.binding),unknown);}
+    for(const auto& fact:live.unavailable){if(!stable[fact.binding.value])update(binding(fact.binding),unknown);}
     const auto truth=[&](const TreeLiteral& value){if(const auto* text=std::get_if<TextId>(&value))RequireTree(text->value<texts.size(),TreeStructureError::kOwnership);return PrimitiveTruth(value,texts);};
     const auto evaluate=[&](ValueId id) {
       return std::visit([&](const auto& value)->Value {
@@ -438,16 +424,16 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     };
     // Initialize transfers with terminal operands that have no dependency node.
     // A selected known arm still supplies its value despite an unknown sibling.
-    for(std::size_t i=bindings;i<fact_begin;++i){budget.Step();const ValueId id{static_cast<std::uint32_t>(i)};update(id,evaluate(id));}
+    for(std::size_t i=bindings;i<fact_begin;++i){const ValueId id{static_cast<std::uint32_t>(i)};update(id,evaluate(id));}
     // Flat constant lattice (Wegman/Zadeck value propagation), without changing
     // executable edges. Each node advances bottom->known->unknown at most;
     // a printable identity adds at most one notification. Incremental joins
     // avoid rescanning all definitions when one dependency changes.
     const auto solve=[&] {
       while(ready) {
-        budget.Step();const auto source=pending[--ready];queued[source.value]=0;
+        const auto source=pending[--ready];queued[source.value]=0;
         for(auto edge=heads[source.value];edge;edge=dependencies[edge->value].next) {
-          budget.Step();const auto target=dependencies[edge->value].target;
+          const auto target=dependencies[edge->value].target;
           update(target,target.value<bindings||target.value>=fact_begin?states[source.value]:evaluate(target));
         }
       }
@@ -455,26 +441,26 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     solve();
     // Missing sources poison even a provisionally grounded dependent. Unseeded
     // cycles cannot silently contribute an ignored bottom to a value join.
-    for(std::size_t i=0;i<bindings;++i){budget.Step();if(states[i].kind==ValueKind::kUnresolved)update({static_cast<std::uint32_t>(i)},unknown);}
+    for(std::size_t i=0;i<bindings;++i){if(states[i].kind==ValueKind::kUnresolved)update({static_cast<std::uint32_t>(i)},unknown);}
     solve();
-    for(std::size_t i=bindings;i<size;++i){budget.Step();if(states[i].kind==ValueKind::kUnresolved)update({static_cast<std::uint32_t>(i)},unknown);}
+    for(std::size_t i=bindings;i<size;++i){if(states[i].kind==ValueKind::kUnresolved)update({static_cast<std::uint32_t>(i)},unknown);}
     solve();
-    FlowConstants result;budget.Array(result.values,bindings);budget.Array(result.bindings,bindings);
+    FlowConstants result;result.values.resize(bindings);result.bindings.resize(bindings);
     std::size_t read_count=0,binding_count=0;
-    for(const auto node:expression_nodes){budget.Step();if(node&&node->value>=read_begin&&states[node->value].kind==ValueKind::kPrimitive&&states[node->value].literal)++read_count;}
-    for(const auto node:expression_nodes){budget.Step();if(node&&node->value>=read_begin&&states[node->value].kind==ValueKind::kBinding)++binding_count;}
-    budget.Array(result.reads,read_count);budget.Array(result.binding_reads,binding_count);
+    for(const auto node:expression_nodes){if(node&&node->value>=read_begin&&states[node->value].kind==ValueKind::kPrimitive&&states[node->value].literal)++read_count;}
+    for(const auto node:expression_nodes){if(node&&node->value>=read_begin&&states[node->value].kind==ValueKind::kBinding)++binding_count;}
+    result.reads.resize(read_count);result.binding_reads.resize(binding_count);
     std::size_t read_next=0,binding_next=0;
     for(std::size_t i=0;i<expression_nodes.size();++i) {
-      budget.Step();const auto node=expression_nodes[i];
+      const auto node=expression_nodes[i];
       if(node&&node->value>=read_begin&&states[node->value].kind==ValueKind::kPrimitive&&states[node->value].literal)
         result.reads[read_next++]={{static_cast<std::uint32_t>(i)},*states[node->value].literal};
       else if(node&&node->value>=read_begin&&states[node->value].kind==ValueKind::kBinding)
         result.binding_reads[binding_next++]={{static_cast<std::uint32_t>(i)},*states[node->value].root};
     }
-    for(std::size_t i=0;i<bindings;++i){budget.Step();if(states[i].kind==ValueKind::kPrimitive)result.values[i]=FlowPrimitiveValue{*states[i].primitive,states[i].literal};
+    for(std::size_t i=0;i<bindings;++i){if(states[i].kind==ValueKind::kPrimitive)result.values[i]=FlowPrimitiveValue{*states[i].primitive,states[i].literal};
       else if(states[i].kind==ValueKind::kBinding)result.bindings[i]=states[i].root;}
-    result.allocated_bytes=budget.Bytes();result.work=budget.Work();return result;
+    return result;
   }catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}

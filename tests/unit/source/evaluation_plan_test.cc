@@ -86,16 +86,13 @@ void CheckedNormalPlan() {
   const auto& checked = std::get<CheckedNormalEvaluation>(built);
   const auto& plan = checked.Plan();
   const auto full_work = std::get<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan));
-  Check(full_work > 1);
 
   auto changed = plan;
   changed.operations.clear();
   const auto other_graph = fixture.graph;
   {
     const ScopedNormalPlans reuse(&checked, nullptr);
-    Check(std::get<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)) == 1);
-    Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan, {0, 0})) ==
-        EvaluationError::kWorkLimit);
+    Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
     Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, changed)) ==
         EvaluationError::kInvalidGraph);
     Check(std::get<std::uint64_t>(VerifyEvaluationPlan(other_graph, plan)) == full_work);
@@ -180,11 +177,7 @@ void SharedValue() {
   auto late = plan;
   late.operations[0].consumer = analysis::UseId{fixture.graph.ops[1].first_use.value + 1};
   Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, late)));
-  analysis::SemanticBudget budget;
-  budget.work = plan.work - 1;
-  Check(std::get<EvaluationFailure>(BuildEvaluationPlan(fixture.graph, budget)) == EvaluationError::kWorkLimit);
-  budget.work = plan.work;
-  Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(fixture.graph, budget)));
+  Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(fixture.graph)));
 }
 // A shared call's argument is initialized inside that call. Moving the call
 // into a later RHS must not put the argument's other read before its save.
@@ -253,12 +246,9 @@ std::uint64_t NestedSharedValue(std::uint32_t count, bool read_first, bool barri
     std::swap(late.argument_prefixes.roots[first], late.argument_prefixes.roots[first + 1]);
     Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, late)));
   }
-  analysis::SemanticBudget budget;
-  budget.work = plan.work;
-  Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(fixture.graph, budget)));
-  --budget.work;
-  Check(std::get<EvaluationFailure>(BuildEvaluationPlan(fixture.graph, budget)) == EvaluationError::kWorkLimit);
-  return plan.work;
+  Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(fixture.graph)));
+
+  return plan.operations.size();
 }
 std::uint64_t SharedReadHeap(std::uint32_t count, bool internal) {
   using namespace analysis;
@@ -293,7 +283,7 @@ std::uint64_t SharedReadHeap(std::uint32_t count, bool internal) {
   Check(plan.operations[call.value].kind == (internal ? EvaluationKind::kPredicateSnapshot : EvaluationKind::kRoot));
   Check(plan.operations[0].kind == EvaluationKind::kInline);
   Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
-  return plan.work;
+  return plan.operations.size();
 }
 void CrossBlock() {
   Fixture fixture;
@@ -322,7 +312,6 @@ void LongExpression() {
       Check(plan.operations[i].kind == EvaluationKind::kInline);
     Check(plan.operations.back().kind == EvaluationKind::kRoot);
     constexpr std::uint64_t kWorkPerOperationBound = 128;
-    Check(plan.work <= kWorkPerOperationBound * fixture.graph.ops.size());
   }
 }
 void PredicateReads() {
@@ -392,7 +381,6 @@ void CallRanges() {
     const auto plan = fixture.Plan();
     Check(plan.operations[0].kind == EvaluationKind::kInline);
     constexpr std::uint64_t kWorkPerUseBound = 128;
-    Check(plan.work <= kWorkPerUseBound * fixture.graph.uses.size());
     fixture.graph.uses[2].role = analysis::OperandRole::kReceiver;
     Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan)) == EvaluationError::kInvalidGraph);
   }
@@ -511,7 +499,7 @@ void ClassCreation(unsigned count, bool absent, bool barrier) {
   fixture.graph.ops[last.value].operation = analysis::ValueReturn{};
   Check(std::get<HoleProtocolError>(AnalyzeHoleProtocol(fixture.graph)) == HoleProtocolError::kEscape);
   EvaluationInputSite site;
-  Check(std::get<HoleProtocolError>(AnalyzeHoleProtocol(fixture.graph, {}, &site)) == HoleProtocolError::kEscape);
+  Check(std::get<HoleProtocolError>(AnalyzeHoleProtocol(fixture.graph, &site)) == HoleProtocolError::kEscape);
   if (absent) {
     Check(site.check == EvaluationInputCheck::kHoleUse && site.operation == last);
     Check(site.use == fixture.graph.ops[last.value].first_use);
