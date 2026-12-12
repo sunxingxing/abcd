@@ -47,6 +47,20 @@ function changePendingReturn(abc, output, port) {
   writePatched(output, bytes);
 }
 
+function changeReturnTail(abc, output, tail, changeFlag) {
+  const bytes = readFileSync(abc);
+  if (changeFlag) {
+    const site = tail.settlement;
+    assert.equal(bytes[site], 0xb8); // ASYNCGENERATORRESOLVE state, value, done.
+    assert.notEqual(bytes[site + 1], bytes[site + 3]);
+    bytes[site + 3] = bytes[site + 1];
+  } else {
+    assert.equal(bytes[tail.return], 0x64); // RETURN acc.
+    bytes[tail.return] = 0x65; // RETURNUNDEFINED.
+  }
+  writePatched(output, bytes);
+}
+
 async function trace(run, action, close) {
   const events = [];
   const reason = {};
@@ -189,6 +203,19 @@ try {
         assert.ok(refused, `${label}/O${opt}/${role}`);
         assert.deepEqual(refused[role].uses, []);
         assert.deepEqual(refused[other].uses, routes[0][other].uses);
+        if (label === 'for-await') {
+          const tail = routes[0][role].tail;
+          assert.ok(tail, `${label}/O${opt}/${role} ${JSON.stringify(routes[0][role])}`);
+          assert.equal(tail.rejections, role === 'without_method' ? 4 : 1);
+          for (const [name, changeFlag] of [['flag', true], ['result', false]]) {
+            const changed = abc.replace(/\.abc$/, `-${role}-wrong-terminal-${name}.abc`);
+            changeReturnTail(abc, changed, tail, changeFlag);
+            const [refusedTail] = inspectReturns(changed);
+            assert.ok(refusedTail, `${label}/O${opt}/${role}/${name}`);
+            assert.equal(refusedTail[role].tail, null);
+            assert.deepEqual(refusedTail[other].tail, routes[0][other].tail);
+          }
+        }
       }
       const changed = abc.replace(/\.abc$/, '-foreign-receiver.abc');
       changeReceiver(abc, changed);

@@ -73,8 +73,37 @@ inline void PrintDelegateReturnPorts(const char* path) {
           uses.push_back({{"byte", start + sites[instruction].offset.value},
               {"previous", instruction ? start + sites[instruction - 1].offset.value : 0}});
         }
+        auto tail = nlohmann::json(nullptr);
+        if (found->transported.size() == 1) {
+          // These fixture tails start at the pending await or the final state
+          // update. The production tail proof receives an original close exit.
+          auto entry = flow.nodes[found->transported.front().before.value].instruction.value;
+          if (!found->pending_await) {
+            while (entry > static_cast<std::size_t>(begin - sites.begin()) &&
+                   sites[entry].decoded.opcode != Opcode::kSETGENERATORSTATE_IMM8) --entry;
+          }
+          const auto finish = std::ranges::lower_bound(sites, open->continuation, {},
+              &abc::BodyInstruction::offset);
+          const auto target = source::OriginalNode(flow, entry, ExceptionPhase::kBefore);
+          for (std::uint32_t n = 0; n < flow.nodes.size() && tail.is_null(); ++n) {
+            const auto& predecessor = flow.nodes[n];
+            if (predecessor.phase != ExceptionPhase::kCommit) continue;
+            for (std::uint8_t successor = 0; successor < predecessor.successor_count; ++successor) {
+              if (predecessor.successors[successor].target != target) continue;
+              const auto checked = source::ProveDelegateReturnTail(body, begin - sites.begin(),
+                  finish - sites.begin(), state, frame, names, flow, dispatch, ssa, constants,
+                  *found, {{n}, successor}, SemanticBudget{}.bytes);
+              if (const auto* proof = std::get_if<source::DelegateReturnTail>(&checked)) {
+                const auto start = method.code->instruction_offset.value;
+                tail = {{"settlement", start + proof->settlement.value},
+                    {"return", start + proof->completion.value}, {"rejections", proof->rejections.size()}};
+                break;
+              }
+            }
+          }
+        }
         return {{"entry", found->entry.value}, {"copies", found->payload.size()},
-            {"pending_await", found->pending_await}, {"uses", uses}};
+            {"pending_await", found->pending_await}, {"uses", uses}, {"tail", tail}};
       };
       results.push_back({{"without_method", port(open->without_method)},
           {"completed_method", port(open->completed_method)}});
