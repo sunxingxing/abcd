@@ -195,3 +195,55 @@ for (const [i, fn] of replayed.entries()) {
   }
 }
 console.log(`replayed decision selection: ${replayScenarios} getter/receiver/exception scenarios`);
+
+const retainedJoint = runInNewContext(execFileSync(process.argv[2], ['--retained-joint-sources'], {encoding: 'utf8'}));
+assert.equal(retainedJoint.length, 4);
+function jointReference(ports, late) {
+  const value = ports.first || (ports.observe, ports.second) ? (ports.mark, undefined) : ports.value();
+  const kept = value !== null && (ports.observe, value !== undefined) ? value : (ports.mark, undefined);
+  if (!ports.enabled) return;
+  return late ? ports.accept(ports.test() ? ports.yes() : ports.no(), kept) :
+    ports.accept(kept, ports.test() ? ports.yes() : ports.no());
+}
+function jointTrace(run, first, second, value, enabled, positive, fault, ordinal) {
+  const trace = [];
+  let hits = 0;
+  const event = (name, result) => {
+    trace.push([name]);
+    if (name === fault && ++hits === ordinal) throw error;
+    return result;
+  };
+  const ports = {};
+  for (const [name, result] of Object.entries({first, observe: null, second, mark: null, enabled})) {
+    Object.defineProperty(ports, name, {get() { return event(name, result); }});
+  }
+  for (const [name, result] of Object.entries({value, test: positive, yes: marker, no: hostile, accept: marker})) {
+    Object.defineProperty(ports, name, {get() {
+      return event(name, function(...args) {
+        trace.push(['receiver', this === ports]);
+        for (const arg of args) trace.push(['argument', arg]);
+        return event(name + '-call', result);
+      });
+    }});
+  }
+  try { return {trace, result: run(ports)}; }
+  catch (caught) { return {trace, result: caught}; }
+}
+let jointScenarios = 0;
+for (const [i, fn] of retainedJoint.entries()) {
+  const reference = ports => jointReference(ports, i % 2 === 1);
+  for (const first of [false, true]) for (const second of [false, true]) {
+    for (const value of [undefined, null, false, 0, marker, hostile]) {
+      for (const enabled of [false, true]) for (const positive of [false, true]) {
+        for (const [fault, ordinal] of [[null, 0], ['observe', 2], ['mark', 2],
+          ...['first', 'observe', 'second', 'mark', 'value', 'value-call', 'enabled', 'accept',
+            'test', 'test-call', 'yes', 'yes-call', 'no', 'no-call', 'accept-call'].map(name => [name, 1])]) {
+          compare(jointTrace(fn, first, second, value, enabled, positive, fault, ordinal),
+            jointTrace(reference, first, second, value, enabled, positive, fault, ordinal));
+          ++jointScenarios;
+        }
+      }
+    }
+  }
+}
+console.log(`retained joint decision: ${jointScenarios} keep/receiver/exception scenarios`);
