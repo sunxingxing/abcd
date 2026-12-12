@@ -1026,12 +1026,14 @@ class OperandCheck {
           InputAt(0, assignment.value);
           Store(expression,target->symbol,assignment.value,input(0));
         } else if constexpr (std::is_same_v<T, analysis::ValuePrivateField>) {
+          // Reads, writes and brand checks can all enter IteratorClose.
+          // Bind the original throw port to the private operation itself.
+          original_.operations[i].intrinsic_expression = expression;
           if (operation.action == analysis::PrivateFieldAction::kDefine) {
             const auto& field = Node<FieldDefinitionExpr>(expression);
             RequireMeaning(IsReceiverField(graph_, op, evaluation_.aliases), Error::kOperand);
             const auto* key = std::get_if<analysis::PrivateFieldId>(&field.key);
             RequireMeaning(key && *key == operation.field, Error::kOperator);
-            original_.operations[i].intrinsic_expression = expression;
             InputAt(0, field.receiver);
             InputAt(1, field.value);
             return;
