@@ -31,6 +31,7 @@ enum class Variant {
   kCondition, kConditionCopies, kConditionForeign, kConditionEscape,
   kMixedCondition, kMixedCopies, kMixedSplit, kMixedForeign, kMixedEscape,
   kMixedSpan, kMixedSpanCopies, kMixedSpanSplit,
+  kForwardedArm, kForwardedArmCopies, kForwardedArmEffect,
   kBase, kForeignBefore, kForeignAfterJoin, kCallOutsideTry, kCatchCopies, kUniformCopies,
   kExtraUse,  // The callee value is observed again after the call.
   kSelectionInput,  // One retained getter feeds both predicate and selected arm.
@@ -804,6 +805,8 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
       variant == Variant::kMixedSplit || variant == Variant::kMixedForeign || variant == Variant::kMixedEscape;
   const bool conditional = mixed || variant == Variant::kCondition || variant == Variant::kConditionCopies ||
       variant == Variant::kConditionForeign || variant == Variant::kConditionEscape;
+  const bool forwarded_arm = variant == Variant::kForwardedArm || variant == Variant::kForwardedArmCopies ||
+      variant == Variant::kForwardedArmEffect;
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr std::uint8_t kCallee = 0, kLeft = 1, kArgument = 2, kResult = 3;
   constexpr std::uint8_t kSnapshot = 4;
@@ -843,7 +846,50 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   }
   constexpr auto kIsFalse = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_ISFALSE_PREF_IMM8);
   constexpr unsigned kByteBits = 8;
-  if (conditional) {
+  if (forwarded_arm) {
+    // receiver.f(1, enabled ? (value?.f || 0) : 0). Save the optional
+    // result before testing it, then forward it through the kept arm.
+    const auto jump = [&](abc::Opcode opcode) {
+      const auto pc = bytes.size();
+      bytes.insert(bytes.end(), {op(opcode), 0, 0, 0, 0});
+      return pc;
+    };
+    const auto bind = [&](std::size_t pc, std::size_t target) {
+      const auto distance = static_cast<std::uint32_t>(target - pc);
+      for (unsigned b = 0; b < sizeof(distance); ++b) bytes[pc + 1 + b] = static_cast<std::uint8_t>(distance >> (b * kByteBits));
+    };
+    const auto predicate = [&](std::uint16_t opcode) {
+      bytes.insert(bytes.end(), {static_cast<std::uint8_t>(opcode), static_cast<std::uint8_t>(opcode >> kByteBits), 0});
+      return jump(abc::Opcode::kJNEZ_IMM32);
+    };
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kCondition});
+    const auto disabled = predicate(kIsFalse);
+    const auto missing = [&](abc::Opcode constant) {
+      bytes.insert(bytes.end(), {op(constant), op(abc::Opcode::kSTRICTEQ_IMM8_V8), 0, kX});
+      return jump(abc::Opcode::kJNEZ_IMM32);
+    };
+    const auto undefined = missing(abc::Opcode::kLDUNDEFINED);
+    const auto null = missing(abc::Opcode::kLDNULL);
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kX, op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0});
+    const auto present = jump(abc::Opcode::kJMP_IMM32);
+    bind(undefined, bytes.size()); bind(null, bytes.size());
+    bytes.push_back(op(abc::Opcode::kLDUNDEFINED));
+    bind(present, bytes.size());
+    bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kSnapshot});
+    if (variant == Variant::kForwardedArmEffect) bytes.push_back(op(abc::Opcode::kDEBUGGER));
+    const auto truthy = predicate(static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_ISTRUE_PREF_IMM8));
+    const auto zero = [&] { bytes.insert(bytes.end(), {op(abc::Opcode::kLDAI_IMM32), 0, 0, 0, 0}); };
+    zero();
+    const auto replaced = jump(abc::Opcode::kJMP_IMM32);
+    bind(truthy, bytes.size());
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kSnapshot});
+    if (variant == Variant::kForwardedArmCopies)
+      for (std::uint32_t i = 0; i < chain; ++i)
+        bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kArgument, op(abc::Opcode::kLDA_V8), kArgument});
+    bind(replaced, bytes.size());
+    const auto selected = jump(abc::Opcode::kJMP_IMM32);
+    bind(disabled, bytes.size()); zero(); bind(selected, bytes.size());
+  } else if (conditional) {
     std::vector<std::size_t> branches;
     const auto test = [&] {
       bytes.insert(bytes.end(), {static_cast<std::uint8_t>(kIsFalse), static_cast<std::uint8_t>(kIsFalse >> kByteBits), 0});
@@ -898,7 +944,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     foreign();
     bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kArgument});
   }
-  if ((!conditional && !later_eager) || span) bytes.insert(bytes.end(), {op(abc::Opcode::kADD2_IMM8_V8), 0, kLeft});
+  if ((!conditional && !later_eager && !forwarded_arm) || span) bytes.insert(bytes.end(), {op(abc::Opcode::kADD2_IMM8_V8), 0, kLeft});
   for (std::uint32_t i = 0; variant == Variant::kChain && i < chain; ++i) {
     bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kArgument});
     foreign();
@@ -924,6 +970,8 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     bytes.insert(bytes.end(), {op(abc::Opcode::kCALLARG1_IMM8_V8), 0, kArgument});
   else if (later_eager)
     bytes.insert(bytes.end(), {op(abc::Opcode::kCALLTHIS2_IMM8_V8_V8_V8), 0, kObject, kArgument, kLeft});
+  else if (forwarded_arm)
+    bytes.insert(bytes.end(), {op(abc::Opcode::kCALLTHIS2_IMM8_V8_V8_V8), 0, kObject, kLeft, kArgument});
   else bytes.insert(bytes.end(), {op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8), 0, kObject, kArgument});
   bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kResult});
   if (variant == Variant::kExtraUse)
@@ -975,6 +1023,29 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   test::Check(evaluation.call_route_refusals.size() < graph.ops.size());
   for (std::size_t i = 1; i < evaluation.call_route_refusals.size(); ++i)
     test::Check(evaluation.call_route_refusals[i - 1].call < evaluation.call_route_refusals[i].call);
+  if (forwarded_arm) {
+    const bool accepted = variant != Variant::kForwardedArmEffect;
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
+    test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == accepted);
+    if (accepted) {
+      const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+      const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
+      const ExceptionTreeInput context{body, input, regions, control};
+      std::vector<ExpressionConstant> constants(graph.ops.size());
+      for (std::size_t i = 0; i < graph.ops.size(); ++i)
+        if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) constants[i] = NameId{0};
+      FunctionSyntax syntax{};
+      syntax.callable = CallableKind::kFunction;
+      syntax.strictness = Strictness::kStrict;
+      syntax.names = {u"field"};
+      syntax.parameters.resize(frame.parameters);
+      const auto draft = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(
+          graph, context, evaluation, syntax, {constants, 1}));
+      test::Check(std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(
+          graph, context, evaluation, draft.tree, {constants, 1})));
+    }
+    return evaluation.work;
+  }
   if (later_eager) {
     const bool accepted = variant != Variant::kLaterEagerForeign;
     test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == accepted);
@@ -1371,6 +1442,14 @@ int main(int argc, char** argv) {
   BoundaryCounts();
   StageCounts();
   StageCountsOnExecutablePaths();
+  for (const auto variant : {Variant::kForwardedArm, Variant::kForwardedArmCopies, Variant::kForwardedArmEffect})
+    Run(abc::ProfileId::kDynamic1206, variant, 3);
+  std::uint64_t forwarding_work = 0;
+  for (const auto count : {200U, 201U, 400U}) {
+    const auto work = Run(abc::ProfileId::kDynamic1206, Variant::kForwardedArmCopies, count);
+    if (forwarding_work) test::Check(work < 3 * forwarding_work);
+    forwarding_work = work;
+  }
   for (const auto variant : {Variant::kCondition, Variant::kConditionCopies, Variant::kConditionForeign, Variant::kConditionEscape,
                              Variant::kMixedCondition, Variant::kMixedCopies, Variant::kMixedSplit, Variant::kMixedForeign, Variant::kMixedEscape,
                              Variant::kMixedSpan, Variant::kMixedSpanCopies, Variant::kMixedSpanSplit}) {

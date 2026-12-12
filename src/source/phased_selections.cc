@@ -475,7 +475,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         graph.edges[edge->value].kind != FlowEdgeKind::kException && inputs[edge->value] == at;
   };
   const auto copy_input = [&](UseId output) -> std::optional<UseId> {
-    const auto* value = std::get_if<ValueId>(&graph.uses[output.value].operand);
+    // The original observation still owns this edge. Removed register
+    // aliases can precede it without changing the scheduled copy's result.
+    const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[output.value].operand);
+    const auto* value = std::get_if<ValueId>(&operand);
     const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
     if (!result) return {};
     const auto& copy = graph.ops[result->op.value];
@@ -1072,6 +1075,13 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         if (op.life != ValueLife::kLive) continue;
         if (staged[id.value]) return {};
         if (expected_transport == id) { expected_transport.reset(); continue; }
+        // A checked copy can feed the next decision's kept arm while that
+        // decision tests the same saved value. Its exact incoming use is
+        // checked by owns_forwarding at that decision.
+        if (expected_forwarding && std::holds_alternative<ValueCopy>(op.operation) && op.use_count == 1 &&
+            copied_forwarded_input(op.first_use, id) &&
+            ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand) ==
+                ValueOperand{ResolveEvaluationValue(evaluation, expected_forwarding->first)}) continue;
         const auto kind = evaluation.operations[id.value].kind;
         const auto root = roots[id.value];
         const auto value = graph.ops[root.value].result;
