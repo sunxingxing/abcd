@@ -85,22 +85,71 @@ void InstanceInitializerResultUses() {
   test::Check(std::get<std::size_t>(ProjectDerivedInstanceInitialization(ignored_derived, {3})) == 1);
 
   const PrivateConstructorInitialization captured = DerivedInitializerSlot{{3}};
+  constexpr auto profile = abc::ProfileId::kDynamic2400;
   const auto source_constructor = constructor({byte(Op::kLDUNDEFINED), byte(Op::kRETURN)}, true);
   auto same = source_constructor;
   test::Check(std::get<InstanceInitializationError>(ProjectPrivateInstanceInitialization(
-      same, captured, CallableKind::kBaseConstructor, {3})) == InstanceInitializationError::kCall);
+      same, frame, captured, CallableKind::kBaseConstructor, {3}, {}, profile)) == InstanceInitializationError::kCall);
   test::Check(std::get<InstanceInitializationError>(ProjectPrivateInstanceInitialization(
-      same, captured, CallableKind::kDerivedConstructor, {4})) == InstanceInitializationError::kCall);
+      same, frame, captured, CallableKind::kDerivedConstructor, {4}, {}, profile)) == InstanceInitializationError::kCall);
   auto wrong_receiver = source_constructor;
   auto initializer = std::ranges::find(wrong_receiver.instructions, Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8,
       [](const auto& site) { return site.decoded.opcode; });
   test::Check(initializer != wrong_receiver.instructions.end());
   initializer->decoded.operands[1].raw_bits = 1;
   test::Check(std::get<InstanceInitializationError>(ProjectPrivateInstanceInitialization(
-      wrong_receiver, captured, CallableKind::kDerivedConstructor, {3})) == InstanceInitializationError::kReceiver);
+      wrong_receiver, frame, captured, CallableKind::kDerivedConstructor, {3}, {}, profile)) ==
+      InstanceInitializationError::kReceiver);
   test::Check(initializer->decoded.opcode == Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8);
   test::Check(std::get<std::size_t>(ProjectPrivateInstanceInitialization(
-      same, captured, CallableKind::kDerivedConstructor, {3})) == 1);
+      same, frame, captured, CallableKind::kDerivedConstructor, {3}, {}, profile)) == 1);
+}
+
+void CapturedDerivedInitializerOwnership() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto init = static_cast<std::uint16_t>(Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8);
+  constexpr auto guard = static_cast<std::uint16_t>(Op::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 3,
+      {.this_slot = true, .new_target_slot = true, .function_slot = true}));
+  constexpr auto profile = abc::ProfileId::kDynamic2400;
+  const auto fixture = [&](bool split, bool copy, unsigned depth, abc::RegisterId receiver, bool effect) {
+    std::vector<std::uint8_t> bytes{
+        byte(Op::kNEWLEXENV_IMM8), 1,
+        byte(Op::kLDA_V8), static_cast<std::uint8_t>(frame.this_value->value),
+        byte(Op::kSTLEXVAR_IMM8_IMM8), 0, 0,
+        byte(Op::kLDUNDEFINED), byte(Op::kSTA_V8), 0,
+        byte(Op::kSUPERCALLTHISRANGE_IMM8_IMM8_V8), 0, 0, 0,
+        byte(Op::kSTA_V8), 1, byte(Op::kLDLEXVAR_IMM8_IMM8), 0, 0,
+        static_cast<std::uint8_t>(guard), static_cast<std::uint8_t>(guard >> 8), 1,
+        byte(Op::kLDA_V8), 1, byte(Op::kSTLEXVAR_IMM8_IMM8), 0, 0};
+    if (split) bytes.insert(bytes.end(), {byte(Op::kJMP_IMM8), 2});
+    if (effect) bytes.insert(bytes.end(), {byte(Op::kLDA_V8), 1, byte(Op::kCALLARG0_IMM8), 0});
+    bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM8_IMM8), static_cast<std::uint8_t>(depth), 0});
+    if (copy) bytes.insert(bytes.end(), {byte(Op::kSTA_V8), 2, byte(Op::kLDA_V8), 2});
+    bytes.insert(bytes.end(), {static_cast<std::uint8_t>(init), static_cast<std::uint8_t>(init >> 8), 0,
+        static_cast<std::uint8_t>(receiver.value), byte(Op::kLDA_V8), 1, byte(Op::kRETURN)});
+    return test::Body(bytes);
+  };
+  const auto project = [&](abc::MethodBody& body) {
+    return ProjectDerivedInstanceInitialization(body, frame, {0}, {}, profile);
+  };
+  for (const bool split : {false, true}) for (const bool copy : {false, true}) {
+    auto body = fixture(split, copy, 1, {1}, false);
+    test::Check(std::get<std::size_t>(project(body)) == 1);
+    test::Check(std::ranges::none_of(body.instructions, [](const auto& site) {
+      return site.decoded.opcode == Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8;
+    }));
+    test::Check(std::ranges::count_if(body.instructions, [](const auto& site) {
+      return site.decoded.opcode == Op::kSTLEXVAR_IMM8_IMM8;
+    }) == 2);
+  }
+  auto wrong_cell = fixture(false, false, 0, {1}, false);
+  test::Check(std::get<InstanceInitializationError>(project(wrong_cell)) == InstanceInitializationError::kLoad);
+  auto wrong_receiver = fixture(false, true, 1, {0}, false);
+  test::Check(std::get<InstanceInitializationError>(project(wrong_receiver)) == InstanceInitializationError::kReceiver);
+  auto observed = fixture(false, false, 1, {1}, true);
+  test::Check(std::get<InstanceInitializationError>(project(observed)) == InstanceInitializationError::kPrefix);
 }
 
 void BaseInitializerPrefixControl() {
@@ -1285,6 +1334,7 @@ int main(int argc, char** argv) {
   if (argc == 1) {
     InitializerCreationOrigin();
     InstanceInitializerResultUses();
+    CapturedDerivedInitializerOwnership();
     BaseInitializerPrefixControl();
     for (const auto change : {SendableOrderCase::kDirect, SendableOrderCase::kCopies,
         SendableOrderCase::kWrongValue, SendableOrderCase::kPublished,
