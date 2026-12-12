@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "concurrent_context.h"
+#include "method_timing.h"
+#include "abcd/analysis/semantic_ir.h"
 
 #include <algorithm>
 #include <bit>
@@ -12,13 +14,18 @@ std::variant<ConcurrentMetadata,ConcurrentFailure> ReadConcurrentCreation(
     const analysis::FunctionCreationSite& site,
     analysis::FunctionSiteId occurrence,
     analysis::SemanticBudget budget) {
-  const auto initial_work=budget.work;
   ConcurrentFailure failure;
-  failure.method = method.offset;
-  failure.record = method.owner_offset;
   failure.creator = site.creator;
   failure.creation_pc = site.pc;
   failure.occurrence = occurrence;
+  return ReadConcurrentMetadata(file, header, index, method, failure, budget);
+}
+std::variant<ConcurrentMetadata,ConcurrentFailure> ReadConcurrentMetadata(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    const abc::MethodInfo& method, ConcurrentFailure failure, analysis::SemanticBudget budget) {
+  const auto initial_work=budget.work;
+  failure.method = method.offset;
+  failure.record = method.owner_offset;
   const auto step = [&](std::uint64_t n) {
     if (n > budget.work) return false;
     budget.work -= n;
@@ -124,6 +131,34 @@ std::variant<ConcurrentMetadata,ConcurrentFailure> ReadConcurrentCreation(
   result.module=std::get<abc::ModuleInfo>(std::move(decoded));
   result.requests=std::get<abc::ConcurrentRequests>(std::move(requests));
   return result;
+}
+std::optional<ConcurrentFailure> CompleteConcurrentMetadata(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MethodInfo& method,
+    SourceContract contract, ConcurrentMetadata& metadata, analysis::SemanticBudget budget) {
+  auto failure = metadata.location;
+  const auto fail = [&](ConcurrentError kind) { failure.kind = kind; return failure; };
+  if (ConcurrentOutput(contract) != ConcurrentOutputPolicy::kArkDirectiveV1)
+    return fail(ConcurrentError::kOutputPolicy);
+  if (!metadata.requests.present) return fail(ConcurrentError::kAnnotationPresence);
+  if (!method.code) return fail(ConcurrentError::kOwner);
+  if (metadata.allocated_bytes > budget.bytes) return fail(ConcurrentError::kResourceLimit);
+  if (metadata.work > budget.work) return fail(ConcurrentError::kWorkLimit);
+  const auto body = abc::DecodeMethodBody(file, header.profile, *method.code,
+      {budget.bytes - metadata.allocated_bytes});
+  if (const auto* error = std::get_if<abc::BodyFailure>(&body))
+    return fail(error->kind == abc::BodyError::kResourceLimit ? ConcurrentError::kResourceLimit : ConcurrentError::kPreparationGate);
+  const auto& instructions = std::get<abc::MethodBody>(body).instructions;
+  if (instructions.size() > budget.work - metadata.work) return fail(ConcurrentError::kWorkLimit);
+  metadata.work += instructions.size();
+  for (const auto& instruction : instructions) {
+    MethodTiming::Poll();
+    const auto lifted = analysis::LiftSemanticInstruction(instruction, header.profile,
+        method.code->registers + std::uint64_t(method.code->arguments));
+    const auto* semantic = std::get_if<analysis::SemanticInstruction>(&lifted);
+    if (semantic && std::holds_alternative<analysis::AsyncEnter>(semantic->operation))
+      metadata.asynchronous = true;
+  }
+  return {};
 }
 ConcurrentFailure InspectConcurrentCreation(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index,const abc::MethodInfo& method,

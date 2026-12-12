@@ -5257,6 +5257,10 @@ if(BUILD_TESTING)
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/concurrent_functions.mjs
           $<TARGET_FILE:abc_structure> $<TARGET_FILE:concurrent_roundtrip_probe>
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/concurrent_functions "${ABCD_CONCURRENT_COMPILER}")
+        add_test(NAME concurrent_class_methods_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/concurrent_class_methods.mjs
+          $<TARGET_FILE:abc_structure> $<TARGET_FILE:concurrent_roundtrip_probe>
+          "${ABCD_CONCURRENT_COMPILER}")
       endif()
       if(EXISTS "${ABCD_CONCURRENT_INPUT}" AND EXISTS "${ABCD_CONCURRENT_COMPILER}")
         add_test(NAME sendable_source_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}

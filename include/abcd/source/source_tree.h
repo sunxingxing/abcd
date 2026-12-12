@@ -54,6 +54,10 @@ constexpr bool IsGeneratorCallable(CallableKind kind) {
 constexpr bool IsMethodCallable(CallableKind kind) {
   return kind == CallableKind::kMethod || kind == CallableKind::kAsyncMethod || kind == CallableKind::kGeneratorMethod;
 }
+constexpr bool IsConcurrentCallable(CallableKind kind) {
+  return kind == CallableKind::kFunction || kind == CallableKind::kAsyncFunction ||
+      kind == CallableKind::kMethod || kind == CallableKind::kAsyncMethod;
+}
 // LexicalClass is a family obligation: the actual arrow creation must inherit
 // a class home, and its captured receiver must equal that home's lexical this.
 enum class HomeObjectBinding : std::uint8_t { kNone, kClass, kLexicalClass };

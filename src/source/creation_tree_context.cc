@@ -64,24 +64,10 @@ std::variant<CreationTreeContext, CreationContextFailure> CreationTreeContext::R
         return CreationContextFailure{kind,*failure};
       }
       concurrent.emplace(std::get<ConcurrentMetadata>(std::move(read)));
-      auto fail=[&](ConcurrentError kind,std::optional<abc::CodeOffset> pc={}) {
-        auto evidence=concurrent->location;evidence.kind=kind;evidence.pc=pc;evidence.working_pc=pc;
-        return CreationContextFailure{Error::kKind,evidence};
-      };
-      if(ConcurrentOutput(identity.contract)!=ConcurrentOutputPolicy::kArkDirectiveV1)
-        return fail(ConcurrentError::kOutputPolicy);
-      if(!concurrent->requests.present)return fail(ConcurrentError::kAnnotationPresence);
-      Require(concurrent->allocated_bytes<=budget.bytes && concurrent->work<=budget.work,Error::kResourceLimit);
-      auto body=abc::DecodeMethodBody(file,header.profile,*method.code,{budget.bytes-concurrent->allocated_bytes});
-      if(const auto* error=std::get_if<abc::BodyFailure>(&body))return CreationContextFailure{error->kind==abc::BodyError::kResourceLimit?Error::kResourceLimit:Error::kKind,concurrent->location};
-      const auto& decoded=std::get<abc::MethodBody>(body);
-      Require(decoded.instructions.size()<=budget.work-concurrent->work,Error::kWorkLimit);
-      concurrent->work+=decoded.instructions.size();
-      for(const auto& instruction:decoded.instructions) {
-        auto lifted=analysis::LiftSemanticInstruction(instruction,header.profile,method.code->registers+std::uint64_t(method.code->arguments));
-        const auto* semantic=std::get_if<analysis::SemanticInstruction>(&lifted);
-        if(semantic&&std::holds_alternative<analysis::AsyncEnter>(semantic->operation))
-          concurrent->asynchronous = true;
+      if (const auto failure = CompleteConcurrentMetadata(file, header, method, identity.contract, *concurrent, budget)) {
+        const auto kind = failure->kind == ConcurrentError::kResourceLimit ? Error::kResourceLimit :
+            failure->kind == ConcurrentError::kWorkLimit ? Error::kWorkLimit : Error::kKind;
+        return CreationContextFailure{kind, *failure};
       }
     }
     CallableKind callable;

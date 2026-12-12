@@ -101,8 +101,9 @@ void CheckCallable(const FunctionTree& tree, TreeCheckBudget& budget) {
   }
   if(tree.concurrent)RequireTree(tree.concurrent->Identity()==tree.identity&&tree.concurrent->Method()==tree.method&&
       tree.concurrent->Revision()==tree.value_revision&&tree.concurrent->CfgRevision()==tree.cfg_revision&&
-      (tree.callable==CallableKind::kFunction||tree.callable==CallableKind::kAsyncFunction)&&
-      (tree.callable==CallableKind::kAsyncFunction)==(tree.concurrent->Async()!=nullptr)&&tree.strictness==Strictness::kStrict&&
+      IsConcurrentCallable(tree.callable) && tree.concurrent->Callable()==tree.callable &&
+      (!IsMethodCallable(tree.callable) || tree.home_object==HomeObjectBinding::kClass) &&
+      IsAsyncCallable(tree.callable)==(tree.concurrent->Async()!=nullptr)&&tree.strictness==Strictness::kStrict&&
       ConcurrentOutput(tree.identity.contract)==ConcurrentOutputPolicy::kArkDirectiveV1,Error::kUnsupportedSyntax);
   switch (tree.constructor_form) {
     case ConstructorForm::kExplicit: break;

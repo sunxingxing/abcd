@@ -4,6 +4,7 @@
 #ifndef ABCD_SOURCE_CLASS_TREE_CONTEXT_H_
 #define ABCD_SOURCE_CLASS_TREE_CONTEXT_H_
 
+#include <memory>
 #include <utility>
 
 #include "abcd/abc/call_type.h"
@@ -12,6 +13,7 @@
 #include "abcd/analysis/method_roles.h"
 #include "abcd/source/source_tree.h"
 #include "class_creator.h"
+#include "concurrent_context.h"
 
 namespace abcd::source {
 struct FileFunction;
@@ -56,7 +58,7 @@ struct ClassDefinedMember {
 };
 struct ClassContextFailure {
   std::variant<ClassContextError, abc::MetadataError,
-               abc::MethodAttributeError, abc::FrameError> error;
+               abc::MethodAttributeError, abc::FrameError, ConcurrentFailure> error;
 };
 inline std::optional<unsigned> ClassAccessorArity(abc::ClassMethodKind kind) {
   if (kind == abc::ClassMethodKind::kGetter) return 0;
@@ -144,12 +146,16 @@ class ClassTreeContext {
   [[nodiscard]] std::u16string_view Name() const { return name_; }
   [[nodiscard]] bool ArkLiteralName() const { return ark_literal_name_; }
   [[nodiscard]] CallableKind Callable() const { return callable_; }
+  [[nodiscard]] const ConcurrentMetadata* Concurrent() const { return concurrent_.get(); }
   [[nodiscard]] bool MayHavePrivateGeneratorBody() const {
     return callable_ == CallableKind::kMethod && MemberKind() == abc::ClassMethodKind::kOrdinary &&
         (DefinedMember() || (occurrence_ && Site().creation.kind == abc::ClassKind::kOrdinary));
   }
   [[nodiscard]] Strictness Mode() const { return Strictness::kStrict; }
-  [[nodiscard]] std::size_t AllocatedBytes() const { return sizeof(*this) + (name_.capacity() + 1) * sizeof(char16_t); }
+  [[nodiscard]] std::size_t AllocatedBytes() const {
+    return sizeof(*this) + (name_.capacity() + 1) * sizeof(char16_t) +
+        (concurrent_ ? sizeof(ConcurrentMetadata) + concurrent_->allocated_bytes : 0);
+  }
   [[nodiscard]] std::uint64_t Work() const { return work_; }
   // Constructor only: the creator's stored instance initializer occupies this
   // slot of the class-creation environment (depth 0 at constructor entry).
@@ -169,6 +175,7 @@ class ClassTreeContext {
   abc::FrameLayout frame_;
   CallableKind callable_ = CallableKind::kMethod;
   bool ark_literal_name_ = false;
+  std::unique_ptr<ConcurrentMetadata> concurrent_;
   std::u16string name_;
   std::uint64_t work_ = 0;
 };

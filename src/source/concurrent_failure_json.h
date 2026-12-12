@@ -10,7 +10,12 @@ inline nlohmann::json ConcurrentJson(const ConcurrentFailure& v) {
   nlohmann::json j{{"kind", static_cast<unsigned>(v.kind)},
                    {"method", v.method.value},
                    {"record", v.record.value}};
-  if(v.creator.value) {j["creator"]=v.creator.value;j["occurrence"]=v.occurrence.value;j["creation_pc"]=v.creation_pc.value;}
+  if (v.creator.value) {
+    j["creator"] = v.creator.value;
+    j["creation_pc"] = v.creation_pc.value;
+    if (const auto* function = std::get_if<analysis::FunctionSiteId>(&v.occurrence)) j["occurrence"] = function->value;
+    else j["class_occurrence"] = std::get<analysis::ClassSiteId>(v.occurrence).value;
+  }
   if (v.annotation) j["annotation"] = v.annotation->value;
   if (v.annotation_present) j["annotation_present"] = *v.annotation_present;
   if (v.request_count) j["request_count"] = *v.request_count;
@@ -41,9 +46,15 @@ inline std::optional<ConcurrentFailure> ParseConcurrent(
       !FailureNumber(j, "record", v.record.value))
     return {};
   v.kind = static_cast<ConcurrentError>(kind);
-  if(j.contains("creator")||j.contains("occurrence")||j.contains("creation_pc")) {
-    if(!FailureNumber(j,"creator",v.creator.value)||!v.creator.value||
-        !FailureNumber(j,"occurrence",v.occurrence.value)||!FailureNumber(j,"creation_pc",v.creation_pc.value))return {};
+  const bool function_occurrence = j.contains("occurrence");
+  const bool class_occurrence = j.contains("class_occurrence");
+  if (j.contains("creator") || function_occurrence || class_occurrence || j.contains("creation_pc")) {
+    std::uint32_t occurrence;
+    if (function_occurrence == class_occurrence || !FailureNumber(j, "creator", v.creator.value) || !v.creator.value ||
+        !FailureNumber(j, "creation_pc", v.creation_pc.value) ||
+        !FailureNumber(j, class_occurrence ? "class_occurrence" : "occurrence", occurrence)) return {};
+    if (class_occurrence) v.occurrence = analysis::ClassSiteId{occurrence};
+    else v.occurrence = analysis::FunctionSiteId{occurrence};
   }
   if (!FailureOptionalId(j, "annotation", v.annotation)) return {};
   if(!FailureOptionalId(j,"operation",v.operation)||!FailureOptionalId(j,"returned",v.returned)||

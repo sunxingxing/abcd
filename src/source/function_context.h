@@ -137,7 +137,11 @@ class FunctionContext {
       return analysis::ModuleDomain::kSendable;
     return inherited_module_;
   }
-  const ConcurrentMetadata* Concurrent() const { const auto* context=std::get_if<CreationTreeContext>(&context_);return context?context->Concurrent():nullptr; }
+  const ConcurrentMetadata* Concurrent() const {
+    if (const auto* context = ClassContext()) return context->Concurrent();
+    const auto* context = std::get_if<CreationTreeContext>(&context_);
+    return context ? context->Concurrent() : nullptr;
+  }
   CallableKind Callable() const { return std::visit([](const auto& c) { return c.Callable(); }, context_); }
   Strictness Mode() const { return std::visit([](const auto& c) { return c.Mode(); }, context_); }
   FunctionOccurrence Occurrence() const;
