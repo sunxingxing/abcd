@@ -68,9 +68,9 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       }
     }
     require(!candidates.sites.empty());
-    // Private member effects must form one identity-preserving predecessor
-    // chain rooted at creation. Pure splits/joins/loops are transparent;
-    // branch-skipped installs and intervening effects cannot join this chain.
+    // Private member installations form a predecessor chain rooted at
+    // creation. Object field operands may branch between installations.
+    // Their effects remain on the graph for literal and source verification.
     // Regression: class_initializers_test, class_accessor_tree_source_test.
     struct Corridor { std::optional<OpId> last; std::optional<OpId> tail; };
     admit(graph.ops.size(), sizeof(Corridor));
@@ -366,12 +366,15 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
           ((!op.result && std::holds_alternative<ValueOwnWrite>(op.operation)) ||
            (op.result && mutation));
     };
+    EffectOrder operand_order;
+    const auto* predecessors = &order->before;
     if (receiver == DefinitionReceiver::kObject) {
       // Data properties, spreads and prototype setters can connect member
       // events on the same fresh object. Follow the existing effect chain.
       // Keep these mutations and their inputs in LiteralPlan so it still owns
       // their operand, allocation, effect order and exception verification.
       std::size_t fields = 0;
+      bool joined_operands = false;
       const auto pair_for = [&](OpId read) -> const GuardedRead* {
         if (guarded.empty()) return nullptr;
         const auto pair = std::lower_bound(guarded.begin(), guarded.end(), read,
@@ -383,7 +386,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         if (!HasOrderedEffect(graph.ops[current.value])) return;
         const auto allocation = *result.owners[current.value];
         bool key_expression = false;
-        while (const auto* predecessor = std::get_if<OpId>(&order->before[current.value])) {
+        while (const auto* predecessor = std::get_if<OpId>(&(*predecessors)[current.value])) {
           step();
           if (*predecessor == allocation || owner(predecessor->value)) break;
           const auto& op = graph.ops[predecessor->value];
@@ -431,12 +434,130 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
           private_stores[predecessor->value] = allocation;
           current = *predecessor;
         }
+        joined_operands |= std::holds_alternative<EffectJoin>((*predecessors)[current.value]);
       };
-      for (const auto& site : requested) {
-        const auto* computed = std::get_if<ComputedMemberKey>(&site.key);
-        const auto key = computed ? std::optional{computed->use} : std::nullopt;
-        connect(site.definition, key);
-        for (const auto& method : site.Methods()) if (method.operation) connect(*method.operation, key);
+      const auto connect_members = [&] {
+        for (const auto& site : requested) {
+          const auto* computed = std::get_if<ComputedMemberKey>(&site.key);
+          const auto key = computed ? std::optional{computed->use} : std::nullopt;
+          connect(site.definition, key);
+          for (const auto& method : site.Methods()) if (method.operation) connect(*method.operation, key);
+        }
+      };
+      connect_members();
+      if (joined_operands) {
+        // A branch may compute a field operand before rejoining at its write.
+        // The exact SSA dependencies remain for literal/effect verification.
+        // Only the installation sequence is projected here.
+        const auto reserve = [&]<class T>(std::vector<T>& rows, std::size_t count) {
+          admit(count, sizeof(T));
+          rows.reserve(count);
+          admit(rows.capacity() - count, sizeof(T));
+        };
+        std::vector<std::optional<UseId>> phi_inputs, next_input;
+        reserve(phi_inputs, graph.values.size());
+        reserve(next_input, graph.uses.size());
+        phi_inputs.resize(graph.values.size());
+        next_input.resize(graph.uses.size());
+        for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
+          step();
+          const auto& use = graph.uses[i];
+          const auto* phi = std::get_if<ValueId>(&use.owner);
+          if (!phi || use.life != ValueLife::kLive) continue;
+          next_input[i] = phi_inputs[phi->value];
+          phi_inputs[phi->value] = UseId{i};
+        }
+        std::vector<OpId> operand_destinations;
+        reserve(operand_destinations, graph.ops.size());
+        for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+          step(); operand_destinations.push_back(OpId{i});
+        }
+        // Schedule each live SSA value at most once across all fields, including
+        // shared operands and loop-carried phis. Must-reach order below checks
+        // the candidate destination even when other consumers share the value.
+        std::vector<std::uint8_t> seen;
+        std::vector<ValueId> pending;
+        reserve(seen, graph.values.size()); seen.resize(graph.values.size());
+        reserve(pending, graph.values.size());
+        const auto add = [&](const ValueOperand& operand) {
+          step();
+          if (const auto* value = std::get_if<ValueId>(&operand); value && !seen[value->value]) {
+            seen[value->value] = 1;
+            pending.push_back(*value);
+          }
+        };
+        bool projected = false;
+        for (std::uint32_t i = 0; i < corridors.size(); ++i) {
+          step();
+          if (!corridors[i].last) continue;
+          const OpId allocation{i};
+          const auto& end = graph.ops[corridors[i].last->value];
+          observe(*graph.ops[i].result, [&](UseId, const OperandUse& use) {
+            const auto* field = std::get_if<OpId>(&use.owner);
+            if (!field || use.role != OperandRole::kBase) return;
+            const auto& mutation = graph.ops[field->value];
+            if (!data_definition(mutation) || result.owners[field->value] ||
+                !order.Before(graph, *field, end.block, end.order)) return;
+            const auto& stored = graph.uses[mutation.first_use.value + 1];
+            require(stored.role == OperandRole::kStoredValue && stored.purpose == ReadPurpose::kOperand);
+            pending.clear();
+            add(stored.operand);
+            for (std::size_t next = 0; next < pending.size(); ++next) {
+              step();
+              const auto value = pending[next];
+              const auto& definition = graph.values[value.value];
+              if (std::holds_alternative<PhiDefinition>(definition.origin)) {
+                for (auto input = phi_inputs[value.value]; input; input = next_input[input->value])
+                  add(graph.uses[input->value].operand);
+                continue;
+              }
+              const auto* producer = std::get_if<OpResult>(&definition.origin);
+              if (!producer) continue;
+              const auto id = producer->op;
+              const auto& op = graph.ops[id.value];
+              if (id == allocation || result.owners[id.value] || data_definition(op) ||
+                  !order.Before(graph, allocation, op.block, op.order)) continue;
+              if (HasOrderedEffect(op)) {
+                operand_destinations[id.value] = *field;
+                projected = true;
+                if (const auto* pair = pair_for(id);
+                    pair && order->before[pair->guard.value] == EffectPredecessor{id}) {
+                  operand_destinations[pair->guard.value] = *field;
+                  result.guarded_operands = true;
+                }
+              }
+              for (std::uint32_t u = 0; u < op.use_count; ++u) {
+                const auto& input = graph.uses[op.first_use.value + u];
+                if (input.purpose == ReadPurpose::kOperand && input.role != OperandRole::kHomeObject)
+                  add(input.operand);
+              }
+            }
+          });
+        }
+        if (projected) {
+          auto built = BuildEffectOrder(graph, budget, operand_destinations);
+          if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
+            if (*error == ValueAvailabilityError::kResourceLimit) throw Error::kResourceLimit;
+            if (*error == ValueAvailabilityError::kWorkLimit) throw Error::kWorkLimit;
+            throw Error::kFlow;
+          }
+          operand_order = std::get<EffectOrder>(std::move(built));
+          admit(operand_order.allocated_bytes, 1); step(operand_order.work);
+          // Each skipped effect must lead to its actual consuming write on
+          // every normal path before another retained event. In particular,
+          // the projected order cannot conceal an operand of another field
+          // across this object's member installations.
+          for (std::uint32_t i = 0; i < operand_destinations.size(); ++i) {
+            step();
+            if (const auto field = operand_destinations[i]; field != OpId{i})
+              require(operand_order->after[i] == field, Error::kFlow);
+          }
+          predecessors = &operand_order->before;
+          std::fill(private_stores.begin(), private_stores.end(), std::nullopt);
+          step(private_stores.size());
+          fields = 0;
+          connect_members();
+        }
       }
       if (fields) {
         admit(fields, sizeof(MemberDefinitionProjection::DataDefinition));
@@ -454,11 +575,13 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       step();
       if (!owner(i) || !HasOrderedEffect(graph.ops[i])) continue;
       const auto creation = *owner(i);
-      const auto* predecessor = std::get_if<OpId>(&order->before[i]);
+      const auto* predecessor = std::get_if<OpId>(&(*predecessors)[i]);
       require(predecessor && (*predecessor == creation ||
                               owner(predecessor->value) == creation),
               Error::kFlow);
       require(order.Before(graph, *predecessor, graph.ops[i].block, graph.ops[i].order), Error::kFlow);
+      if (order->before[i] != EffectPredecessor{*predecessor})
+        require(operand_order->after[predecessor->value] == OpId{static_cast<std::uint32_t>(i)}, Error::kFlow);
       require(!successors[predecessor->value], Error::kFlow); successors[predecessor->value] = 1;
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
