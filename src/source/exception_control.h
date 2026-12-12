@@ -81,6 +81,14 @@ struct ExceptionControl {
   // forward scaffolding and transfers owned by a native iterator close.
   std::vector<ControlId> inactive_controls;
   std::vector<ExceptionRegionRole> region_roles;
+  // Lexical enclosure after removing only proven transparent rethrows.
+  // A native protocol owner keeps its scope and separate completion proof.
+  std::vector<std::optional<analysis::CatchScope>> forwarded_enclosures;
+  [[nodiscard]] std::optional<analysis::CatchScope> ForwardedScope(std::optional<analysis::CatchScope> scope) const {
+    if (scope && !forwarded_enclosures.empty() && region_roles[scope->region.value] == ExceptionRegionRole::kForwardedTry)
+      return forwarded_enclosures[scope->region.value];
+    return scope;
+  }
   std::vector<analysis::CloseOutcomeLeaving> protocol_ports;
   std::optional<ControlLoopScopeDemand> loop_scope;
   std::size_t allocated_bytes = 0;

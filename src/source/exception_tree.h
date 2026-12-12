@@ -26,6 +26,12 @@ struct ExceptionTreeInput {
   std::optional<ResultStageTreeInput> result_stages;
   std::optional<abc::CodeOffset> generator_invocation_end;
   bool ark_async_generator_return = false;
+
+  [[nodiscard]] std::optional<analysis::CatchScope> ExpressionCatchScope(const analysis::ValueProgram& graph,
+      analysis::OpId operation) const {
+    const auto site = graph.phases[graph.ops[operation.value].block.value].instruction.value;
+    return control.ForwardedScope(regions.layout.scopes[site]);
+  }
 };
 // The evaluation plan owns normal checkpoints for a committed saved-result
 // composition. Explicit caller input remains authoritative and is compared

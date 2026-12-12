@@ -1672,12 +1672,8 @@ class TreeBuilder {
       Require(!forest_.recovery_stop || id != *forest_.recovery_stop, Error::kOwnership);
       const auto& placement = evaluation_.operations[id.value];
       if (exceptions_) {
-        const auto site = graph_.phases[op.block.value].instruction.value;
-        const auto parent = graph_.phases[graph_.ops[root.value].block.value].instruction.value;
-        const auto& scope = exceptions_->regions.layout.scopes[site];
-        const auto& enclosing = exceptions_->regions.layout.scopes[parent];
-        Require(scope.has_value() == enclosing.has_value() &&
-            (!scope || (scope->region == enclosing->region && scope->part == enclosing->part)), Error::kOwnership, TreeObligation::kCatchScope);
+        Require(exceptions_->ExpressionCatchScope(graph_, id) == exceptions_->ExpressionCatchScope(graph_, root),
+            Error::kOwnership, TreeObligation::kCatchScope);
         // Keep each planned save at its Before entry in the lazy RHS.
         // TreeEdgeFlow checks the original edge, slot and input for both
         // per-throw and shared saves, independent of the enclosing syntax.
@@ -2432,12 +2428,7 @@ class TreeBuilder {
         else if (const auto* selection = DecisionSelection(linear)) {
           // The complete selection already owns its arm/copy events. Keep the
           // binding assignment in this conditional RHS, with its original catch.
-          const auto site = graph_.phases[graph_.ops[selection->branch.value].block.value].instruction.value;
-          const auto owner = graph_.phases[graph_.ops[op.value].block.value].instruction.value;
-          const auto& scope = exceptions_->regions.layout.scopes[site];
-          const auto& enclosing = exceptions_->regions.layout.scopes[owner];
-          Require(scope.has_value() == enclosing.has_value() &&
-              (!scope || (scope->region == enclosing->region && scope->part == enclosing->part)),
+          Require(exceptions_->ExpressionCatchScope(graph_, selection->branch) == exceptions_->ExpressionCatchScope(graph_, op),
               Error::kOwnership, TreeObligation::kCatchScope);
           EmitBranch(selection->branch, linear, path.first_edge, draft, true);
         } else EmitDecisionBlock(linear, draft, op);

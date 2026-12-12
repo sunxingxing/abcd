@@ -523,7 +523,8 @@ std::vector<std::optional<CatchScope>> ProjectExceptionScopes(const ValueProgram
 std::size_t ControlMappingBytes(const ExceptionControl& mapping) {
   return Bytes(mapping.units) + Bytes(mapping.arcs) + Bytes(mapping.regions) +
       Bytes(mapping.inactive_phases) + Bytes(mapping.inactive_controls) +
-      Bytes(mapping.region_roles) + Bytes(mapping.protocol_ports) + Bytes(mapping.iterator_scopes);
+      Bytes(mapping.region_roles) + Bytes(mapping.forwarded_enclosures) +
+      Bytes(mapping.protocol_ports) + Bytes(mapping.iterator_scopes);
 }
 std::size_t ControlTopologyBytes(const ExceptionTopology& topology, ControlQuota& quota) {
   quota.Work(topology.ports.size());
