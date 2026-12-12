@@ -76,7 +76,7 @@ enum class CopyEncoding { kV4, kV8, kV16 };
 enum class BranchEncoding { k8, k16, k32 };
 enum class NextTransfer { kAdjacent, kBackward, kForward };
 enum class ThrowTransport { kNone, kEqual, kDead, kDifferent, kRepeatedWrite };
-enum class AwaitDispatch { kInline, kDetached, kDetachedWithStateCopies };
+enum class AwaitDispatch { kInline, kDetached, kDetachedWithStateCopies, kTaken, kTakenWithStateCopies };
 struct ResumeEncoding {
   BranchEncoding return_mode = BranchEncoding::k8;
   BranchEncoding throw_mode = BranchEncoding::k8;
@@ -1028,12 +1028,15 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
         kCallback = async_generator_yield ? 10 : 4, kCell = async_generator_yield ? 9 : 3;
     const auto completed = static_cast<std::uint8_t>(analysis::GeneratorState::kCompleted);
     const bool detached = resume_encoding.await_dispatch != AwaitDispatch::kInline;
+    const bool negated = resume_encoding.await_dispatch == AwaitDispatch::kTaken;
+    const bool on_true = resume_encoding.await_dispatch == AwaitDispatch::kTakenWithStateCopies;
+    const bool reject_taken = negated || on_true;
     std::vector<std::uint8_t> code{
       Op(abc::Opcode::kCREATEASYNCGENERATOROBJ_V8), static_cast<std::uint8_t>(missing == MissingCell::kAsyncGenCallee ? kLocals + 1 : kLocals),
       Op(abc::Opcode::kSTA_V8), 0, Op(abc::Opcode::kLDUNDEFINED),
       Op(abc::Opcode::kSUSPENDGENERATOR_V8), 0};
     const auto copy_state = [&] {
-      if (resume_encoding.await_dispatch == AwaitDispatch::kDetachedWithStateCopies)
+      if (resume_encoding.await_dispatch == AwaitDispatch::kDetachedWithStateCopies || on_true)
         code.insert(code.end(), {Op(abc::Opcode::kMOV_V8_V8), 5, 0});
     };
     copy_state();
@@ -1047,12 +1050,20 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
       const auto raw = static_cast<std::uint16_t>(opcode);
       code.insert(code.end(), {static_cast<std::uint8_t>(raw), static_cast<std::uint8_t>(raw >> kByteBits)});
     };
-    const auto branch = [&](bool wide = false) {
+    const auto branch = [&](bool wide = false, bool true_branch = false) {
       const auto encoding = wide ? BranchEncoding::k32 : resume_encoding.throw_mode;
       const unsigned width = encoding == BranchEncoding::k8 ? 1 : encoding == BranchEncoding::k16 ? 2 : 4;
       const auto pc = code.size();
-      code.push_back(Op(wide ? abc::Opcode::kJMP_IMM32 : encoding == BranchEncoding::k8 ? abc::Opcode::kJEQZ_IMM8 :
-          encoding == BranchEncoding::k16 ? abc::Opcode::kJEQZ_IMM16 : abc::Opcode::kJEQZ_IMM32));
+      using enum abc::Opcode;
+      auto opcode = kJMP_IMM32;
+      if (!wide) {
+        switch (encoding) {
+          case BranchEncoding::k8: opcode = true_branch ? kJNEZ_IMM8 : kJEQZ_IMM8; break;
+          case BranchEncoding::k16: opcode = true_branch ? kJNEZ_IMM16 : kJEQZ_IMM16; break;
+          case BranchEncoding::k32: opcode = true_branch ? kJNEZ_IMM32 : kJEQZ_IMM32; break;
+        }
+      }
+      code.push_back(Op(opcode));
       code.insert(code.end(), width, 0); return std::pair{pc, width};
     };
     const auto patch = [&](auto edge, std::size_t target) {
@@ -1091,11 +1102,12 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
           Op(abc::Opcode::kSTA_V8), 1, Op(abc::Opcode::kLDA_V8), 0,
           Op(abc::Opcode::kGETRESUMEMODE), Op(abc::Opcode::kSTA_V8), 2,
           Op(abc::Opcode::kLDAI_IMM32), static_cast<std::uint8_t>(analysis::CoroutineResumeMode::kThrow), 0, 0, 0,
-          Op(abc::Opcode::kEQ_IMM8_V8), 0, static_cast<std::uint8_t>(missing == MissingCell::kAsyncGenAwaitMode ? 1 : 2)});
-        const auto normal = branch();
+          Op(negated ? abc::Opcode::kNOTEQ_IMM8_V8 : abc::Opcode::kEQ_IMM8_V8),
+          0, static_cast<std::uint8_t>(missing == MissingCell::kAsyncGenAwaitMode ? 1 : 2)});
+        const auto normal = branch(false, on_true);
         if (detached) {
-          const auto reject = branch(true);
-          patch(normal, code.size());
+          const auto reject = reject_taken ? normal : branch(true);
+          if (!reject_taken) patch(normal, code.size());
           code.insert(code.end(), {Op(abc::Opcode::kLDA_V8), 1});
           const auto next = branch(true);
           patch(reject, code.size());
@@ -1668,7 +1680,8 @@ int main(int argc, char** argv) {
       }
     for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
       for (const bool caught : {false, true}) for (const auto width : {BranchEncoding::k8, BranchEncoding::k16, BranchEncoding::k32})
-        for (const auto dispatch : {AwaitDispatch::kDetached, AwaitDispatch::kDetachedWithStateCopies}) {
+        for (const auto dispatch : {AwaitDispatch::kDetached, AwaitDispatch::kDetachedWithStateCopies,
+                                   AwaitDispatch::kTaken, AwaitDispatch::kTakenWithStateCopies}) {
           ResumeEncoding encoding{width, width};
           encoding.await_dispatch = dispatch;
           const auto source = Emit(profile, ParentShape::kNormal,
@@ -1686,10 +1699,13 @@ int main(int argc, char** argv) {
       std::cout << nlohmann::json{{"source", source}, {"catch_parent", false},
           {"count", count}, {"caught", true}}.dump() << '\n';
     }
-    for (const auto missing : {MissingCell::kAsyncGenAwaitDetachedValue, MissingCell::kAsyncGenAwaitDetachedCatch}) {
-      Emit(abc::ProfileId::kDynamic1206, ParentShape::kNormal, ChildShape::kAsyncGeneratorAwaitCatch,
-          missing, false, 1, CopyEncoding::kV8, 1, YieldFinalizer::kPreserve, detached);
-      std::cout << nlohmann::json{{"rejected", true}}.dump() << '\n';
+    for (const auto dispatch : {AwaitDispatch::kDetachedWithStateCopies, AwaitDispatch::kTakenWithStateCopies}) {
+      detached.await_dispatch = dispatch;
+      for (const auto missing : {MissingCell::kAsyncGenAwaitDetachedValue, MissingCell::kAsyncGenAwaitDetachedCatch}) {
+        Emit(abc::ProfileId::kDynamic1206, ParentShape::kNormal, ChildShape::kAsyncGeneratorAwaitCatch,
+            missing, false, 1, CopyEncoding::kV8, 1, YieldFinalizer::kPreserve, detached);
+        std::cout << nlohmann::json{{"rejected", true}}.dump() << '\n';
+      }
     }
     return 0;
   }
