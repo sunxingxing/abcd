@@ -925,21 +925,24 @@ DelegateProofResult DelegateFlow::Prove() {
   const auto catch_end = Offset{static_cast<std::uint32_t>(std::uint64_t(caught.offset.value) + caught.length)};
   Require(close_end >= region.offset && close_end <= caught.offset &&
       catch_end >= caught.offset && catch_end < continuation_pc);
-  if (without_method_ || completed_method_) {
-    Require((!without_method_ || without_method_->entry < continuation_pc) &&
-        (!completed_method_ || completed_method_->entry < continuation_pc));
-    if (without_method_) ProveReturnTransport(*without_method_, *continuation_);
-    if (completed_method_) ProveReturnTransport(*completed_method_, *continuation_);
-    return DelegateOpenReturns{continuation_pc, std::move(without_method_), std::move(completed_method_)};
-  }
-  Require(visited_.size() == *continuation_ - begin_);
   YieldRegion origin{Site(begin_).offset, Site(*suspend_).offset, Site(*resume_).offset, Site(*result_store_).offset,
       Site(*resume_mode_).offset, Site(*mode_store_).offset, continuation_pc, state_, iterator_,
       result_, mode_, Site(*feedback_).offset, Site(*reject_).offset};
   origin.form = YieldForm::kDelegate;
   origin.execution = execution_;
   origin.private_registers = DelegateErasedDefinitions{};
-  return GeneratorDelegate{origin, begin_, *continuation_, region.offset, close_end, caught.offset, catch_end};
+  const GeneratorDelegate delegate{origin, begin_, *continuation_, region.offset, close_end, caught.offset, catch_end};
+  if (without_method_ || completed_method_) {
+    Require((!without_method_ || without_method_->entry < continuation_pc) &&
+        (!completed_method_ || completed_method_->entry < continuation_pc));
+    if (without_method_) ProveReturnTransport(*without_method_, *continuation_);
+    if (completed_method_) ProveReturnTransport(*completed_method_, *continuation_);
+    if (visited_.size() > memory_.Available() / sizeof(std::size_t)) throw Error::kResourceLimit;
+    return DelegateOpenReturns{delegate, std::move(without_method_), std::move(completed_method_),
+        {visited_.begin(), visited_.end()}};
+  }
+  Require(visited_.size() == *continuation_ - begin_);
+  return delegate;
 }
 }  // namespace
 

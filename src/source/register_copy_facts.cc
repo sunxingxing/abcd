@@ -759,6 +759,46 @@ ProveRegisterValueTransport(const abc::MethodBody& body, const abc::FrameLayout&
   return copies;
 }
 
+std::vector<std::optional<abc::CodeOffset>> ProveIteratorAcquisitions(
+    const abc::MethodBody& body, const abc::FrameLayout& frame, const ExceptionFlow& flow,
+    const ExceptionSsa& ssa, std::span<const RegisterTransportRead> reads, std::size_t bytes) {
+  const auto phase_site = [&](InstructionId site, ExceptionPhase phase) -> std::optional<std::size_t> {
+    if (site.value >= flow.nodes.size()) return {};
+    const auto& node = flow.nodes[site.value];
+    if (node.phase != phase || node.instruction.value >= flow.instructions.size()) return {};
+    return node.instruction.value;
+  };
+  const auto read = [&](std::size_t i) {
+    constexpr std::size_t phases_per_instruction = 2;
+    return ssa.Reads({static_cast<std::uint32_t>(phases_per_instruction * i)});
+  };
+  RawEventArena arena({bytes});
+  using enum TransportOrigin::Kind;
+  const auto values = ssa.Values();
+  const auto origins = CopyOrigins(body, frame.registers, ssa, TransportOrigin{kOther},
+      [&](SsaValueId id) -> std::optional<TransportOrigin> {
+        const auto* write = std::get_if<InstructionValue>(&values[id.value].origin);
+        const auto site = write ? phase_site(write->instruction, ExceptionPhase::kCommit) : std::nullopt;
+        if (site && std::holds_alternative<AcquireIterator>(flow.instructions[*site].operation))
+          return TransportOrigin{kSeed, id};
+        return {};
+      }, JoinTransport, read, phase_site, arena);
+  if (reads.size() > arena.Available() / sizeof(std::optional<abc::CodeOffset>)) throw std::bad_alloc{};
+  std::vector<std::optional<abc::CodeOffset>> result(reads.size());
+  for (std::size_t i = 0; i < reads.size(); ++i) {
+    MethodTiming::Poll();
+    const auto uses = ssa.Reads(reads[i].before);
+    const auto use = std::ranges::find_if(uses, [&](const auto& item) {
+      return FrameSlot(values[item.value.value].slot, frame.registers) == FrameSlot(reads[i].slot, frame.registers);
+    });
+    if (use == uses.end() || origins[use->value.value].kind != kSeed) continue;
+    const auto seed = origins[use->value.value].seed;
+    const auto definition = std::get<InstructionValue>(values[seed.value].origin).instruction;
+    result[i] = flow.instructions[*phase_site(definition, ExceptionPhase::kCommit)].pc;
+  }
+  return result;
+}
+
 std::vector<std::optional<SsaValueId>> ProveRegisterValueTransport(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     const ExceptionFlow& flow, const ExceptionSsa& ssa, CompletionEdge entry,

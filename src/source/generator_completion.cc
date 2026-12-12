@@ -24,6 +24,7 @@
 #include "async_handlers.h"
 #include "coroutine_layout.h"
 #include "generator_async_yield.h"
+#include "generator_delegate_cleanup.h"
 #include "generator_delegate_flow.h"
 #include "register_copy_facts.h"
 #include "../analysis/capture_flow.h"
@@ -1148,6 +1149,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, ResourceFailureScope resources, std::size_t bytes, const GeneratorNames* names,
     GeneratorExecution execution, GeneratorEntry entry,
+    analysis::ExternalExceptionPolicy exceptions,
     std::span<const abc::CodeOffset> redundant = {}) {
   GeneratorCompletionFailure failure;
   try {
@@ -1529,8 +1531,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       return next_acquire;
     };
     struct DeferredDelegate {
-      abc::CodeOffset begin;
-      DelegateOpenReturns returns;
+      abc::CodeOffset begin, continuation, port;
     };
     std::optional<DeferredDelegate> deferred;
     if (names) for (std::size_t i = first; i < handler; ++i) {
@@ -1552,7 +1553,34 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         continue;
       }
       if (auto* open = std::get_if<DelegateOpenReturns>(&parsed)) {
-        deferred = DeferredDelegate{code[i].offset, std::move(*open)};
+        const auto& absent = open->without_method;
+        const auto& returned = open->completed_method;
+        const auto port = absent && returned ? std::min(absent->entry, returned->entry) :
+            absent ? absent->entry : returned->entry;
+        failure = {Error::kKind, Check::kDelegateCleanup, port};
+        Require(asynchronous && async_registers && original_flow);
+        auto available = bytes;
+        const auto keep = [&](std::size_t count, std::size_t element) {
+          if (count > available / element) throw Error::kResourceLimit;
+          available -= count * element;
+        };
+        keep(open->members.capacity(), sizeof(std::size_t));
+        for (const auto* route : {&absent, &returned}) if (*route) {
+          keep((*route)->payload.capacity(), sizeof(analysis::ScalarSlot));
+          keep((*route)->state.capacity(), sizeof(analysis::ScalarSlot));
+          keep((*route)->transported.capacity(), sizeof(DelegateReturnPort::Use));
+        }
+        const auto closure = ProveDelegateCleanup(body, frame, *names, *original_flow, original_dispatch,
+            *async_registers, delegate_constants, *open, code[handler].offset, exceptions, available);
+        if (const auto* error = std::get_if<abc::MetadataError>(&closure)) return *error;
+        if (const auto* error = std::get_if<Error>(&closure); error && *error != Error::kKind) throw *error;
+        if (const auto* proved = std::get_if<DelegateCleanup>(&closure)) {
+          const auto missing = std::ranges::find(proved->covered, 0);
+          const auto pc = missing == proved->covered.end() ? proved->acquisition :
+              code[open->delegate.begin + (missing - proved->covered.begin())].offset;
+          return GeneratorCompletionFailure{Error::kKind, Check::kDelegateOwnership, pc};
+        }
+        deferred = DeferredDelegate{code[i].offset, open->delegate.origin.continuation, port};
         break;
       }
       auto delegate = std::get<GeneratorDelegate>(std::move(parsed));
@@ -1566,11 +1594,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     std::vector<DelegateModeFact>().swap(delegate_constants);
     if (asynchronous) {
       const auto cleanup_failure = [&] {
-        const auto& [continuation, without_method, completed_method] = deferred->returns;
-        const auto port = without_method && completed_method
-            ? std::min(without_method->entry, completed_method->entry)
-            : without_method ? without_method->entry : completed_method->entry;
-        return GeneratorCompletionFailure{Error::kKind, Check::kDelegateCleanup, port};
+        return GeneratorCompletionFailure{Error::kKind, Check::kDelegateCleanup, deferred->port};
       };
       const auto implicit_exit = explicit_exit.value_or(handler - kAsyncExitSize);
       auto found = analysis::FindAwaitRegions(body, profile, frame.registers, bytes,
@@ -1580,7 +1604,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
             ? Check::kAwaitLayout : Check::kProjection;
         failure = {Error::kKind, check, error->pc};
         if (deferred && check == Check::kAwaitLayout && error->pc &&
-            *error->pc >= deferred->begin && *error->pc < deferred->returns.continuation)
+            *error->pc >= deferred->begin && *error->pc < deferred->continuation)
           failure = cleanup_failure();
         throw error->kind == analysis::AwaitRegionError::kResourceLimit ? Error::kResourceLimit : Error::kKind;
       }
@@ -2314,8 +2338,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
 std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> NormalizeGenerator(
     const abc::MethodBody& body, const abc::FrameLayout& frame, abc::ProfileId profile,
     ResourceFailureScope resources, std::size_t bytes, const GeneratorNames* names,
-    GeneratorExecution execution, GeneratorEntry entry) {
-  auto first = NormalizeGeneratorLayout(body, frame, profile, resources, bytes, names, execution, entry);
+    GeneratorExecution execution, GeneratorEntry entry, analysis::ExternalExceptionPolicy exceptions) {
+  auto first = NormalizeGeneratorLayout(body, frame, profile, resources, bytes, names, execution, entry, exceptions);
   const auto* failed = std::get_if<GeneratorCompletionFailure>(&first);
   if (execution != GeneratorExecution::kAsynchronous || !failed || failed->kind != Error::kKind)
     return first;
@@ -2442,7 +2466,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
         Require(moves.size() == redundant.size());
       }
       return NormalizeGeneratorLayout(layout.body, frame, profile, resources, available,
-          names, execution, entry, moves);
+          names, execution, entry, exceptions, moves);
     };
     auto result = verify(*compacted);
     if (const auto* failure = std::get_if<GeneratorCompletionFailure>(&result);
