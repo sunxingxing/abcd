@@ -427,6 +427,44 @@ void Adverse() {
         [&](const auto& e) { return e.op == plan.loops[0].acquisition; })->handler;
   Check(std::get<ForInFailure>(BuildForInPlan(bad)).kind == ForInError::kCatchState);
 }
+void NestedIterationPrefix() {
+  const OpId prefix{0};
+  ValueProgram graph;
+  graph.ops.push_back({ValueCopy{}, {}, 0, {}, 1, ValueId{1},
+      LanguageEffect::kNone, LanguageEffect::kNone, ExceptionalCompletion::kImpossible, {}});
+  auto enumeration = std::make_shared<ForInPlan>();
+  enumeration->loops.resize(1);
+  enumeration->step_prefixes = {1};
+  auto iterator = std::make_shared<ForOfEvaluationPlan>();
+  iterator->operations = {ForOfMember{{0}, ForOfRole::kTransport}};
+  EvaluationPlan evaluation;
+  evaluation.for_in = enumeration;
+  evaluation.for_of = iterator;
+  evaluation.operations.resize(1);
+  evaluation.operations[0].kind = EvaluationKind::kForOfEvent;
+  ForInEmissionView view;
+  view.loops.resize(1);
+
+  const auto accepted = [&] {
+    return std::holds_alternative<std::uint64_t>(VerifyForInCopyState(graph, evaluation, view));
+  };
+  const auto rejected = [&] {
+    const auto checked = VerifyForInCopyState(graph, evaluation, view);
+    const auto* failure = std::get_if<ForInFailure>(&checked);
+    Check(failure && failure->kind == ForInError::kCatchState && failure->operation == prefix);
+  };
+  Check(accepted());
+  graph.ops[0].normal = LanguageEffect::kHeapRead;
+  rejected();
+  graph.ops[0].normal = LanguageEffect::kNone;
+  iterator->operations[0]->role = ForOfRole::kAdvance;
+  rejected();
+  iterator->operations[0].reset();
+  rejected();
+  evaluation.operations[0].kind = EvaluationKind::kAlias;
+  Check(accepted());
+}
+
 void ForwardedCopyState() {
   // The preceding phi verification retains the original read on the
   // rethrow edge, but an identity root needs neither a slot nor a write.
@@ -795,6 +833,7 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--emission") {
     emission_checks = true;
     SinglePass();
+    NestedIterationPrefix();
     ForwardedCopyState();
     for(bool caught : {false,true}) for(bool split : {false,true}) Import(Body(2,caught,split),0,5);
     Import(Body(1,false,false,{0x61,4,0x60,4,0xfe,0},false,true),0,7);
