@@ -26,6 +26,10 @@ bool External(const SemanticInstruction& instruction) {
   return (static_cast<std::uint16_t>(effects) & static_cast<std::uint16_t>(LanguageEffect::kUserCode))!=0;
 }
 }
+bool ExceptionSourceNonHole(const SemanticInstruction& instruction, ExternalExceptionPolicy policy) {
+  return RuntimeError(instruction.operation) ||
+      (policy == ExternalExceptionPolicy::kNoHoleV1 && External(instruction));
+}
 std::pmr::vector<CatchPayloadFact> DeriveCatchPayloadDomains(const ExceptionFlow& flow,
     const ExceptionSsa& ssa, ExternalExceptionPolicy policy, RawEventArena& arena) {
   const auto fail=[](){throw RawEventFailure{RawEventError::kCorrespondence};};
@@ -94,7 +98,7 @@ std::pmr::vector<CatchPayloadFact> DeriveCatchPayloadDomains(const ExceptionFlow
       if(arc.kind!=ExceptionArcKind::kException || node.phase!=ExceptionPhase::kBefore){blocked[target]=1;continue;}
       const auto& op=flow.instructions[node.instruction.value].operation;
       if(const auto* thrown=std::get_if<ThrowOperation>(&op);thrown&&thrown->kind==ThrowKind::kValue)scalar(target,thrown->value,{n});
-      else if(!RuntimeError(op) && !(policy==ExternalExceptionPolicy::kNoHoleV1 && External(flow.instructions[node.instruction.value])))blocked[target]=1;
+      else if(!ExceptionSourceNonHole(flow.instructions[node.instruction.value],policy))blocked[target]=1;
     }
   }
   for(std::uint32_t n=0;n<nn;++n) {
