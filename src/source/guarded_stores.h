@@ -19,10 +19,14 @@ struct GuardedStore {
   analysis::ValueId value;
   analysis::WorkBlockId success;
   std::optional<analysis::ValueHandler> handler;
+  // An observed load still proves the write has passed TDZ. Only a check-only
+  // load can be represented by a native write's own initialization check.
+  analysis::GuardedValueUse read_use = analysis::GuardedValueUse::kObserved;
   bool operator==(const GuardedStore& other) const {
     return read == other.read && guard == other.guard && store == other.store &&
         depth == other.depth && slot.value == other.slot.value && input == other.input &&
-        value == other.value && success == other.success && handler == other.handler;
+        value == other.value && success == other.success && handler == other.handler &&
+        read_use == other.read_use;
   }
 };
 struct GuardedStores {

@@ -20,12 +20,15 @@ std::pair<std::uint64_t, std::size_t> Run(std::size_t count, bool copies, bool s
   test::Check(std::holds_alternative<GuardedReads>(built));
   const auto& plan = std::get<GuardedReads>(built);
   test::Check(plan.reads.size() == count);
+  test::Check(plan.reads.back().use == GuardedValueUse::kObserved);
   test::Check(plan.RetainedBytes() == plan.reads.capacity() * sizeof(GuardedRead));
   test::Check(plan.RetainedBytes() > 0 && plan.RetainedBytes() < plan.peak_bytes);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyGuardedReads(graph, plan)));
   auto changed = plan; changed.reads.front().guard = changed.reads.front().read;
   test::Check(std::get<GuardedReadError>(VerifyGuardedReads(graph, changed)) == GuardedReadError::kCorrespondence);
   changed = plan; changed.reads.pop_back();
+  test::Check(std::get<GuardedReadError>(VerifyGuardedReads(graph, changed)) == GuardedReadError::kCorrespondence);
+  changed = plan; changed.reads.back().use = GuardedValueUse::kCheckOnly;
   test::Check(std::get<GuardedReadError>(VerifyGuardedReads(graph, changed)) == GuardedReadError::kCorrespondence);
   SemanticBudget budget; budget.work = plan.work;
   test::Check(std::holds_alternative<GuardedReads>(ProveGuardedReads(graph, budget)));
@@ -99,6 +102,7 @@ void MixedCatchInput(bool copy_before_guard, bool sendable = false, bool interve
   test::WithCapturedExceptionGraph(body, intervening_effect ? 2 : 1, [&](const auto& graph, const auto&, const auto&) {
     const auto proof = std::get<GuardedReads>(ProveGuardedReads(graph));
     test::Check(proof.reads.size() == (copy_before_guard || intervening_effect ? 0 : 1));
+    if (!proof.reads.empty()) test::Check(proof.reads.front().use == GuardedValueUse::kObserved);
     if (sendable && !proof.reads.empty()) {
       const auto& pair = proof.reads.front();
       test::Check(std::holds_alternative<SendableLoad>(graph.ops[pair.read.value].operation));

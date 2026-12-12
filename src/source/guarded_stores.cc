@@ -73,7 +73,7 @@ GuardedStores BuildGuardedStores(const ValueProgram& graph,
     if (caught != dispatch.Find(store_origin.pc) || caught !=
         (read.handler ? std::optional{read.handler->dispatch} : std::nullopt)) continue;
     result.stores.push_back({read.read, read.guard, id, *depth, to->slot,
-        store.first_use, *value, read.success, read.handler});
+        store.first_use, *value, read.success, read.handler, read.use});
   }
   return result;
 }

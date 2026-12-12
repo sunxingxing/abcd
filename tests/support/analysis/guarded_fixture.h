@@ -12,7 +12,7 @@
 #include "analysis/ssa_fixture.h"
 namespace abcd::test {
 using namespace analysis;
-enum class GuardedStoreCase { kPlain, kEffect, kReset, kOutsideCatch };
+enum class GuardedStoreCase { kPlain, kEffect, kReset, kOutsideCatch, kObserveOldValue };
 enum class GuardedCallCase { kPlain, kForeign, kCatchState, kOutsideCatch, kPureWrapper, kTwoReads, kExtraUse, kSatisfied };
 template<class F> auto WithCapturedExceptionGraph(const abc::MethodBody& body, std::uint32_t registers, F&& inspect,
     std::optional<abc::CodeOffset> sendable_load = {}) {
@@ -76,6 +76,9 @@ template<class F> auto WithGuardedGraph(std::size_t count, bool copies, bool spl
     if (split) { opcode(abc::Opcode::kJMP_IMM8); bytes.push_back(2); }
     opcode(abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16); bytes.insert(bytes.end(), {0, 0});
     if (stores) {
+      if (store_case == GuardedStoreCase::kObserveOldValue) {
+        opcode(abc::Opcode::kSTA_V8); bytes.push_back(0);
+      }
       if (store_case == GuardedStoreCase::kEffect) {
         opcode(abc::Opcode::kLDGLOBAL);
         opcode(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); bytes.insert(bytes.end(), {0, 0, 0});
@@ -87,6 +90,10 @@ template<class F> auto WithGuardedGraph(std::size_t count, bool copies, bool spl
       if (store_case == GuardedStoreCase::kOutsideCatch) outside = static_cast<std::uint32_t>(bytes.size());
       opcode(abc::Opcode::kLDA_V8); bytes.push_back(1);
       opcode(abc::Opcode::kSTLEXVAR_IMM4_IMM4); bytes.push_back(0);
+      if (store_case == GuardedStoreCase::kObserveOldValue) {
+        opcode(abc::Opcode::kLDA_V8); bytes.push_back(0);
+        opcode(abc::Opcode::kRETURN);
+      }
     }
     if (calls) {
       if ((variant == GuardedCallCase::kPureWrapper || pure_wrapper)) { opcode(abc::Opcode::kTYPEOF_IMM8); bytes.push_back(0); }
