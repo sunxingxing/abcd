@@ -82,10 +82,17 @@ bool IsPatternExceptionSave(const FunctionTree& tree, const OriginalFlow& flow,
   const auto* saved = std::get_if<OriginalSavedDefinition>(&definition.origin);
   const auto* entry = saved ? std::get_if<analysis::OpId>(&saved->placement) : nullptr;
   if (!entry || entry->value >= flow.operations.size()) return false;
-  const auto expression = flow.operations[entry->value].expression;
+  const auto& operation = flow.operations[entry->value];
+  const auto expression = operation.expression;
+  if (!expression) return false;
   // A nested acquisition can also occur inside one native pattern. Its
   // snapshot needs the same dominating-value proof as a step or close.
-  return expression && std::holds_alternative<ArrayPatternExpr>(tree.expressions[expression->value].expression);
+  const auto& node = tree.expressions[expression->value].expression;
+  if (std::holds_alternative<ArrayPatternExpr>(node)) return true;
+  const auto* property = std::get_if<MemberExpr>(&node);
+  // This only requests an equality proof for the save. The array surface
+  // independently checks which named reads belong to its yielded element.
+  return property && property->lookup == analysis::PropertyLookup::kObject && std::holds_alternative<NameId>(property->key);
 }
 std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, const FunctionTree* tree, const LegacyFlowProjection* projection, FlowDominanceCache* topology,
     std::span<const FlowCloseFailureArrival> close_failures, std::span<const FlowOptionalId<ExprId>> projected_reads) {

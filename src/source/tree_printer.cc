@@ -3286,8 +3286,12 @@ class TreePrinter {
     const auto& target = targets[index];
     Push(ArrayPatternCursor{at.pattern, at.index + 1});
     if (target.kind == ArrayTargetKind::kClose) { Append("]"); return; }
-    if (at.index && targets[index - 1].kind != ArrayTargetKind::kOpen) Append(", ");
+    if (target.kind == ArrayTargetKind::kCloseObject) { Append("}"); return; }
+    if (at.index && targets[index - 1].kind != ArrayTargetKind::kOpen &&
+        targets[index - 1].kind != ArrayTargetKind::kOpenObject) Append(", ");
     if (target.kind == ArrayTargetKind::kOpen) { Append("["); return; }
+    if (target.kind == ArrayTargetKind::kOpenObject) { Append("{"); return; }
+    if (target.property) { Key(Tree().names[target.property->value]); Append(": "); }
     if (target.fallback) Push(ArrayPatternFallback{&*target.fallback});
     if (target.symbol) {
       const auto& origin = Variables().array_patterns.members[target.statement.value];

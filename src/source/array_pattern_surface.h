@@ -9,7 +9,7 @@
 namespace abcd::source {
 struct OriginalFlow;
 struct ArrayTargetPreparation { StmtId statement; ExprId value; };
-enum class ArrayTargetKind : std::uint8_t { kElement, kOpen, kClose };
+enum class ArrayTargetKind : std::uint8_t { kElement, kOpen, kClose, kOpenObject, kCloseObject };
 struct ArrayPatternTarget {
   StmtId statement;
   // With neither destination the printer supplies private storage to
@@ -17,11 +17,12 @@ struct ArrayPatternTarget {
   std::optional<SymbolId> symbol;
   std::optional<DeclarationKind> declaration;
   std::optional<ExprId> member_assignment;
-  // Present when a private result was delivered by a separate Step statement.
+  // Present when a private Step or field result came from a separate statement.
   std::optional<StmtId> step_statement;
   std::optional<ArrayTargetPreparation> base, key;
   std::optional<TreeLiteral> fallback;
   ArrayTargetKind kind = ArrayTargetKind::kElement;
+  std::optional<NameId> property = {};
 };
 // One certified contiguous run `r = Acquire(e); [t_k =] Step(r)...; Close(r)`
 // of acquisition, target preparations, bindings and close in one block

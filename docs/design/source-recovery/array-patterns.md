@@ -310,6 +310,24 @@ The name plan reserves the generated prefix against existing names in the
 family and its enclosure. Any other run leaves its nodes unprintable (typed
 refusal).
 
+### Object bindings inside an array element
+
+A nested object can consume a Step result through the accumulator or through
+verified temporary transfers. The typed continuation checks each named Get
+receiver against that result and retains its original Get and binding writes.
+The Step proof preserves the cached next method when the continuation reaches
+another Step. If the continuation reaches Close, it can reuse that register
+for the element or a field. Close verification includes the exception from
+each nested Get, with any intervening binding writes accounted for before
+using handler facts. The exit liveness proof still checks the removed writes.
+
+The source projection groups these named reads only when the element storage
+has no other uses, or when a committed replacement supplies its sole read.
+The nested target retains the property order and binding scopes. An
+independent object destructuring after Close remains a separate source
+operation. Computed keys, effectful defaults, empty patterns, and additional
+member assignment effects require their own representation and proofs.
+
 ## Rest element collection
 
 The pinned `destructuring.cpp` `GenRestElement` allocates a fresh array,
