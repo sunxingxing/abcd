@@ -702,17 +702,22 @@ class FlowCheck {
     const auto direct = [&](const ForOfEmissionClose& close) {
       // A staged transfer targets the copy scope first. IterationLoop checks
       // its original enclosing-loop jump after those copies have run.
-      return close.transfer && (close.enclosing_break || labelled_exit(close)) &&
+      return close.transfer && (close.enclosing_transfer || labelled_exit(close)) &&
           !iteration_->exit_copies.Transfer(*close.transfer);
     };
     std::size_t count=0;
     for(const auto& close:iteration_->closes.Rows()){budget_.Step();count+=direct(close);}
-    budget_.Array(flow_.for_of->enclosing_breaks,count);
+    budget_.Array(flow_.for_of->enclosing_transfers,count);
     std::size_t next=0;
     for(std::uint32_t index=0;index<iteration_->closes.size();++index) {
       budget_.Step();
       const auto& close=iteration_->closes[index];
       if(!close || !close->transfer)continue;
+      // The staged continuation is checked and placed by IterationLoop. Its
+      // initial source statement leaves the copy scope before the final jump.
+      if (close->enclosing_transfer && close->enclosing_transfer->kind == LoopTransferKind::kContinue &&
+          iteration_->loops[close->protocol.value].lowering == ForOfLowering::kLanguage && !direct(*close))
+        continue;
       auto& statement=flow_.for_of->closes[index];
       if(close->transfer->value!=index) {
         const auto first=flow_.first_control.value;
@@ -731,17 +736,24 @@ class FlowCheck {
           ? std::holds_alternative<BreakStmt>(syntax)
           : std::holds_alternative<ContinueStmt>(syntax),Error::kPlacement);
       if (direct(*close)) {
+        const auto kind = close->enclosing_transfer ? close->enclosing_transfer->kind : LoopTransferKind::kBreak;
         const auto target = [&] {
           if (const auto* label = labelled_exit(*close)) {
             Require(label->scope.value < regions_.size() && regions_[label->scope.value], Error::kPlacement);
             return *regions_[label->scope.value];
           }
-          const auto owner = *close->enclosing_break;
+          const auto owner = close->enclosing_transfer->loop;
           Require(owner.value < loops_.size() && loops_[owner.value], Error::kPlacement);
-          return LoopBreakTarget(owner, *loops_[owner.value]);
+          return kind == LoopTransferKind::kBreak ? LoopBreakTarget(owner, *loops_[owner.value]) : *loops_[owner.value];
         }();
-        Require(std::get<BreakStmt>(syntax).target==target,Error::kPlacement);
-        flow_.for_of->enclosing_breaks[next++]={{index},*statement,target,tree_.statements[statement->value].origin};
+        if (kind == LoopTransferKind::kBreak) {
+          const auto* jump = std::get_if<BreakStmt>(&syntax);
+          Require(jump && jump->target == target, Error::kPlacement);
+        } else {
+          const auto* jump = std::get_if<ContinueStmt>(&syntax);
+          Require(jump && jump->target == target, Error::kPlacement);
+        }
+        flow_.for_of->enclosing_transfers[next++]={{index},*statement,target,tree_.statements[statement->value].origin,kind};
       }
     }
   }

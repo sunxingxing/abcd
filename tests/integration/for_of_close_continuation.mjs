@@ -53,6 +53,85 @@ async function observe(run, stop, token, fault) {
   }
 }
 
+async function checkLoopTransfers() {
+  const cases = [
+    ['enumeration', 'outer: for (const key in more()) { for (const item of items) { if (test(item, key)) continue outer; effect(item); } done(); }', [0]],
+    ['local-continue', 'for (const key in more()) { for (const item of items) { if (test(item, key)) continue; effect(item); } done(); }', [0, 2]],
+    ['while', 'outer: while (more()) { for (const item of items) { if (test(item)) continue outer; effect(item); } done(); }', [0]],
+    ['nested', 'outer: while (more()) { for (const item of items) { for (const child of item) { if (test(child)) continue outer; effect(child); } done(); } }', [0, 2]],
+  ];
+  function trace(run, name, count, selected, fault) {
+    const events = [], marker = new Error(fault);
+    const visit = (site, ...args) => {
+      events.push([site, ...args]);
+      if (site === fault) throw marker;
+    };
+    const iterable = (site, nested) => ({
+      [Symbol.iterator]() {
+        visit(`${site} acquire`);
+        let index = 0;
+        const iterator = {
+          next() {
+            assert.equal(this, iterator);
+            visit(`${site} advance`, index);
+            if (index === count) return {done: true};
+            ++index;
+            return {value: nested ? iterable('child', false) : index, done: false};
+          },
+          get return() {
+            assert.equal(this, iterator);
+            visit(`${site} lookup`);
+            if (fault === 'absent') return undefined;
+            return function () {
+              assert.equal(this, iterator);
+              visit(`${site} close`);
+              return fault === 'primitive' ? 0 : {};
+            };
+          },
+        };
+        return iterator;
+      },
+    });
+    let round = 0;
+    const more = () => {
+      visit('more', round);
+      return name === 'enumeration' || name === 'local-continue' ? {first: true, second: true} : round++ < 2;
+    };
+    const test = (item, key) => { visit('test', item, key); return item === selected; };
+    try {
+      const value = run(iterable('item', name === 'nested'), more, test, item => visit('effect', item), () => visit('done'));
+      return {events, value};
+    } catch (error) {
+      assert.ok(error === marker || (fault === 'primitive' && error instanceof TypeError));
+      return {events, exception: error === marker ? 'marker' : error.name};
+    }
+  }
+
+  for (const [name, body, levels] of cases) {
+    const code = `export function run(items, more, test, effect, done) { ${body} }`;
+    const input = join(work, `${name}.js`);
+    writeFileSync(input, code);
+    const original = (await import(`data:text/javascript,${encodeURIComponent(code)}`)).run;
+    for (const api of [18, 24]) for (const level of levels) {
+      const label = `${name}-api${api}-O${level}`;
+      const abc = join(work, `${label}.abc`), out = join(work, label);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(out, record.source)))).run;
+      for (const count of [0, 1, 3]) for (const selected of [0, 1, 3]) {
+        for (const fault of ['', 'test', 'item lookup', 'item close', 'child close', 'absent', 'primitive']) {
+          assert.deepEqual(trace(recovered, name, count, selected, fault),
+            trace(original, name, count, selected, fault), `${label}/${count}/${selected}/${fault}`);
+        }
+      }
+    }
+  }
+}
+
 try {
   const input = join(work, 'continuation.js');
   writeFileSync(input, source);
@@ -77,6 +156,7 @@ try {
       }
     }
   }
+  await checkLoopTransfers();
 } finally {
   rmSync(work, {recursive: true, force: true});
 }

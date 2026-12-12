@@ -943,8 +943,11 @@ struct RecoveryFlow {
 void VerifyForOfRecovery(const FunctionTree&,RecoveryFlow&,TreeCheckBudget&,
     std::span<const std::optional<FlowStatementAction>> = {},
     std::span<std::optional<FlowPoint>> relay_targets = {},
-    std::vector<FlowCloseFailureArrival>* close_arrivals = nullptr);
-void VerifyForInRecovery(const FunctionTree&, RecoveryFlow&, TreeCheckBudget&);
+    std::vector<FlowCloseFailureArrival>* close_arrivals = nullptr,
+    std::span<const FlowPoint> repeat_targets = {},
+    std::span<std::optional<FlowPoint>> enumeration_continuations = {});
+void VerifyForInRecovery(const FunctionTree&, RecoveryFlow&, TreeCheckBudget&,
+    std::span<const std::optional<FlowPoint>> enumeration_continuations = {});
 [[nodiscard]] std::variant<TreeStorage,TreeStructureError> VerifyInitialForOfRecovery(const FunctionTree&,const OriginalFlow&,analysis::SemanticBudget = {});
 [[nodiscard]] std::variant<TreeStorage,TreeStructureError> VerifyInitialForInRecovery(
     const FunctionTree&,const OriginalFlow&,analysis::SemanticBudget = {});

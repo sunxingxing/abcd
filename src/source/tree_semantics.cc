@@ -137,7 +137,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       }
       retained.statements=std::move(flow->for_of->statements);
       retained.closes=std::move(flow->for_of->closes);
-      retained.enclosing_breaks=std::move(flow->for_of->enclosing_breaks);
+      retained.enclosing_transfers=std::move(flow->for_of->enclosing_transfers);
       retained.retained_returns=std::move(flow->for_of->retained_returns);
       retained.break_scopes=std::move(flow->for_of->break_scopes);
       const auto copy=[&](auto& to,const auto& from){checked.Array(to,from.size());std::copy(from.begin(),from.end(),to.begin());};
