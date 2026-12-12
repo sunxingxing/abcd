@@ -638,6 +638,103 @@ void StaticElementSequences() {
     resize();bool refused=false;try {TreeCheckBudget budget({});(void)PlanStaticElementSequences(tree,bindings,budget);}catch(TreeStructureError e){refused=e==TreeStructureError::kUnsupportedSyntax;}Check(refused);
   }
 }
+void StaticFieldPreludePlan() {
+  std::uint64_t previous = 0;
+  for (const unsigned count : {1U, 200U, 201U, 400U, 800U}) {
+    auto tree = Minimal();
+    tree.callable = CallableKind::kMethod;
+    tree.expressions.clear();
+    tree.statements.resize(1);
+    tree.children.clear();
+    tree.names.push_back(u"field");
+    BindingInitializers bindings;
+    const auto statement = [&](StmtNode node) {
+      const StmtId id{static_cast<std::uint32_t>(tree.statements.size())};
+      tree.children.push_back(id);
+      tree.statements.push_back(std::move(node));
+      return id;
+    };
+    const auto field = [&](ExprNode value) {
+      const auto first = static_cast<std::uint32_t>(tree.expressions.size());
+      tree.expressions.push_back({ThisExpr{tree.owner}, {0}});
+      tree.expressions.push_back(std::move(value));
+      tree.expressions.push_back({FieldDefinitionExpr{{first}, NameId{0}, {first + 1}}, {0}});
+      return statement({ExpressionStmt{{first + 2}}, {0}});
+    };
+    std::vector<StmtId> barriers;
+    for (unsigned i = 0; i < count; ++i) {
+      const NameId name{static_cast<std::uint32_t>(tree.names.size())};
+      const auto spelling = "snapshot" + std::to_string(i);
+      tree.names.emplace_back(spelling.begin(), spelling.end());
+      const SymbolId symbol{static_cast<std::uint32_t>(tree.symbols.size())};
+      tree.symbols.push_back({tree.body_scope, name, BindingKind::kLocal, DeclarationKind::kLet, NameEvidence::kSynthesized});
+      const auto declaration = statement({DeclarationStmt{symbol, {}}, {0}});
+      const auto first = field({SymbolExpr{symbol}, {0}});
+      barriers.push_back(field({TreeLiteral{UndefinedLiteral{}}, {0}}));
+      bindings.scope_uses.push_back({declaration, first, first});
+    }
+    statement({ReturnStmt{}, {0}});
+    const auto size = tree.statements.size();
+    tree.statements[0].statement = BlockStmt{tree.body_scope, 0, static_cast<std::uint32_t>(tree.children.size())};
+    bindings.omitted.resize(size);
+    bindings.statements.resize(size);
+    bindings.declaration_values.resize(size);
+    bindings.declaration_completions.resize(size);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+    TreeCheckBudget budget({});
+    const auto plan = PlanStaticElementSequences(tree, bindings, budget);
+    Check(plan.field_preludes.size() == size);
+    for (const auto& use : bindings.scope_uses) Check(plan.field_preludes[use.declaration->value] == use.last);
+    if (count >= 201) Check(budget.Work() < 3 * previous);
+    previous = budget.Work();
+    // A native field separates the two source destinations. A shared
+    // binding cannot move to a lexical initializer spanning both fields.
+    for (std::size_t i = 0; i < bindings.scope_uses.size(); ++i) bindings.scope_uses[i].last = barriers[i];
+    TreeCheckBudget separated({});
+    Check(PlanStaticElementSequences(tree, bindings, separated).field_preludes.empty());
+
+    const auto completion = tree.children.back();
+    std::vector<StmtId> preludes;
+    const auto rhs = [&](StmtId at) -> ExprNode& {
+      const auto id = std::get<ExpressionStmt>(tree.statements[at.value].statement).expression;
+      const auto value = std::get<FieldDefinitionExpr>(tree.expressions[id.value].expression).value;
+      return tree.expressions[value.value];
+    };
+    std::vector<StmtId> intervening_fields;
+    for (auto& use : bindings.scope_uses) {
+      intervening_fields.push_back(*use.first);
+      std::swap(rhs(*use.first), rhs(*use.last));
+      use.first = use.last;
+    }
+    TreeCheckBudget field_only({});
+    const auto moved_into_field = PlanStaticElementSequences(tree, bindings, field_only);
+    for (const auto& use : bindings.scope_uses) {
+      Check(moved_into_field.field_preludes[use.last->value] == use.last);
+      Check(moved_into_field.declaration_groups[use.declaration->value] == use.last);
+    }
+    tree.children.clear();
+    for (std::size_t i = 0; i < bindings.scope_uses.size(); ++i) {
+      const auto& use = bindings.scope_uses[i];
+      tree.children.insert(tree.children.end(), {*use.declaration, intervening_fields[i]});
+      preludes.push_back(statement({DebuggerStmt{}, {0}}));
+      tree.children.push_back(*use.last);
+    }
+    tree.children.push_back(completion);
+    tree.statements[0].statement = BlockStmt{tree.body_scope, 0, static_cast<std::uint32_t>(tree.children.size())};
+    bindings.omitted.resize(tree.statements.size());
+    bindings.statements.resize(tree.statements.size());
+    bindings.declaration_values.resize(tree.statements.size());
+    bindings.declaration_completions.resize(tree.statements.size());
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+    TreeCheckBudget moved({});
+    const auto relocated = PlanStaticElementSequences(tree, bindings, moved);
+    for (std::size_t i = 0; i < preludes.size(); ++i) {
+      const auto& use = bindings.scope_uses[i];
+      Check(relocated.field_preludes[preludes[i].value] == use.last);
+      Check(relocated.declaration_groups[use.declaration->value] == preludes[i]);
+    }
+  }
+}
 void StaticUndefinedFields() {
   for (const unsigned count : {1U, 200U, 201U, 402U}) {
     auto tree = Minimal();
@@ -698,6 +795,7 @@ int main(int argc, char** argv) {
   NamedTdz();
   SyntaxGrowthBudget();
   StaticElementSequences();
+  StaticFieldPreludePlan();
   SuperContext();
   YieldContext();
   InferredNames();

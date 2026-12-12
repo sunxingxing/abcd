@@ -32,6 +32,7 @@ const cases = Object.fromEntries(Object.entries(variants).map(([name, body]) =>
   [name, template(body, name === 'inherited' || name === 'leaked')]));
 const externalStore = template(`static a = (saved = ${a}) ?? []; static b = saved;`, false, 'let saved;\n');
 const externalOptionalStore = template('static a = (saved = source.select())?.item; static b = saved;', false, 'let saved;\n');
+const selectedIdentity = Symbol();
 let moduleId = 0;
 
 async function observe(text, left, right, gate, fault) {
@@ -76,7 +77,11 @@ async function observe(text, left, right, gate, fault) {
   const properties = ['ready', 'pending', 'a', 'b'];
   const own = owner => {
     const descriptors = Object.getOwnPropertyDescriptors(owner);
-    return properties.map(key => descriptors[key] && {...descriptors[key]});
+    return properties.map(key => {
+      const descriptor = descriptors[key];
+      if (!descriptor) return undefined;
+      return descriptor.value === selected ? {...descriptor, value: selectedIdentity} : {...descriptor};
+    });
   };
   globalThis[harness] = {source, Base};
   const support = moduleUrl(`export const {source, Base} = globalThis.${harness};\n// ${++moduleId}`);
@@ -84,7 +89,7 @@ async function observe(text, left, right, gate, fault) {
   try {
     const {A} = await import(moduleUrl(text.replaceAll('"./support.js"', JSON.stringify(support))));
     const values = own(A);
-    return {events, values, sameArray: Array.isArray(A.a) && A.a === A.b, leaked: A === exposed};
+    return {events, values, sameValue: Object.is(A.a, A.b), leaked: A === exposed};
   } catch (error) {
     assert.equal(error, thrown);
     return {events, interrupted: true, leaked: exposed && own(exposed)};
@@ -107,11 +112,6 @@ try {
       execFileSync(engine, [`${output}.abc`, output, '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(row => row.source_status !== 2);
-      if (name === 'externalStore' || name === 'externalOptionalStore') {
-        assert.equal(record.source_status, 3, label);
-        assert.equal(record.source_printing.kind, 0, label);
-        continue;
-      }
       assert.equal(record.source_complete, true,
         `${label}: ${JSON.stringify(record.source_printing ?? record.source_failure)}`);
       const recovered = readFileSync(join(output, record.source), 'utf8');

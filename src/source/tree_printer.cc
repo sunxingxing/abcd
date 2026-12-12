@@ -279,6 +279,7 @@ struct BeginFunction {
   ObjectMethodForm method = ObjectMethodForm::kNone;
 };
 struct EndFunction { bool grouped = true; ObjectMethodForm method = ObjectMethodForm::kNone; };
+struct EndStaticField { std::size_t depth; };
 struct BeginGeneratorMethodBody {};
 struct BeginGeneratorContinuation { std::size_t depth; };
 struct EndGeneratorMethodBody {};
@@ -287,7 +288,7 @@ struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishEffects, QuotedKey, ClassSnapshotWrite,
     Statement, EndStatement, ArkAsyncIteratorBody, RestoreAsyncIterator, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, ArrayPatternFallback, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
-    BeginGeneratorContinuation, EndGeneratorMethodBody,
+    BeginGeneratorContinuation, EndGeneratorMethodBody, EndStaticField,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
 struct OwnedAction { std::size_t owner; std::size_t depth; PrintAction action; };
 struct LocatedAnchor { BlockBoundary boundary; AnchorId id; };
@@ -1717,13 +1718,9 @@ class TreePrinter {
     }
     Push(ExpressionOperand{condition, {ExpressionGrammar::kConditionalTest, OperandSide::kLeft, in}, {}, ExpressionObservation::kTruthiness, false, statement_start});
   }
-  void Expression(const FieldDefinitionExpr& node) {
-    if (!StaticBody() || static_scope_) throw Error::kUnsupportedContext;
-    const auto* key = std::get_if<NameId>(&node.key);
-    const auto* private_key = std::get_if<analysis::PrivateFieldId>(&node.key);
-    if (private_key && (!private_scope_ ||
-        private_scope_->owner != PrivateFieldOwner{private_key->creator, private_key->creation}))
-      throw Error::kUnsupportedContext;
+  void Expression(const FieldDefinitionExpr& node, ExprId id) {
+    const bool prelude = static_prelude_field_ == id;
+    if (!StaticBody() || (static_scope_ && !prelude)) throw Error::kUnsupportedContext;
     // Only committed expression replacements can remove the explicit
     // receiver's storage. Native syntax supplies the remaining initialized this.
     auto projected = node.receiver;
@@ -1749,9 +1746,15 @@ class TreePrinter {
     if (!available) throw Error::kUnsupportedContext;
     if (projected != node.receiver || !receiver)
       Push(ProjectedExpression{node.receiver, written_, written_, GeneratedExtent::kBoundary, {}});
-    if (!instance_fields_) Append("static ");
-    if (private_key) Run(PrivateFieldName{private_key->ordinal});
-    else WritePublicFieldName(*key);
+    if (prelude) {
+      Append("return ");
+      Push(EndStaticField{depth_ - 1});
+      // Returning a value from the wrapper does not use field NamedEvaluation.
+      // The ordinary expression projection retains the actual function name.
+      Push(ExpressionOperand{node.value, {ExpressionGrammar::kAssignmentValue}});
+      return;
+    }
+    WriteStaticFieldHead(node);
     const auto* literal = std::get_if<TreeLiteral>(&Tree().expressions[node.value.value].expression);
     if (literal && std::holds_alternative<UndefinedLiteral>(*literal)) {
       // A declaration without an initializer still defines an own undefined
@@ -1763,8 +1766,24 @@ class TreePrinter {
     Append(" = ");
     // Private slot definition stores an already evaluated value. The generated
     // spelling must not become the inferred name of an anonymous class/function.
+    const auto* key = std::get_if<NameId>(&node.key);
     const auto context = key ? NameContext{*key} : NameContext{PrivateFieldInferredName{}};
     Push(ExpressionOperand{node.value, {ExpressionGrammar::kAssignmentValue}, context});
+  }
+  void WriteStaticFieldHead(const FieldDefinitionExpr& node) {
+    if (!instance_fields_) Append("static ");
+    if (const auto* key = std::get_if<analysis::PrivateFieldId>(&node.key)) {
+      if (!private_scope_ || private_scope_->owner != PrivateFieldOwner{key->creator, key->creation})
+        throw Error::kUnsupportedContext;
+      Run(PrivateFieldName{key->ordinal});
+    } else WritePublicFieldName(std::get<NameId>(node.key));
+  }
+  void Run(EndStaticField at) {
+    Append(";\n");
+    Run(Indent{at.depth});
+    Append("})()");
+    static_scope_.reset();
+    static_prelude_field_.reset();
   }
   void WritePublicFieldName(NameId field_name) {
     const auto& name = Tree().names[field_name.value];
@@ -3113,7 +3132,8 @@ class TreePrinter {
           std::is_same_v<std::decay_t<decltype(node)>, MemberMutationExpr>)
         Expression(node, operand.statement_start, operand.context.in);
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, CallExpr>) Expression(node, operand.statement_start);
-      else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, ExplicitReceiverCallExpr>) Expression(node, id);
+      else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, ExplicitReceiverCallExpr> ||
+                         std::is_same_v<std::decay_t<decltype(node)>, FieldDefinitionExpr>) Expression(node, id);
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, GlobalNameExpr> ||
           std::is_same_v<std::decay_t<decltype(node)>, YieldExpr>) Expression(node, operand.context.in);
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, TreeLiteral>) ContextLiteral(node,operand);
@@ -4296,15 +4316,19 @@ class TreePrinter {
       Push(ElideStatement{child}); return;
     }
     if (StaticBody() && !static_declarations_.empty() && static_declarations_[child.value]) return;
-    const bool open_static=elements&&!static_sequences_[child.value]&&static_groups_[child.value]&&static_scope_!=static_groups_[child.value];
-    if(elements&&!static_sequences_[child.value])StaticScope(static_groups_[child.value],at.depth);
     if (elements) {
       const auto* value = std::get_if<ExpressionStmt>(&Tree().statements[child.value].statement);
       const bool field = value && std::holds_alternative<FieldDefinitionExpr>(Tree().expressions[value->expression.value].expression);
       if (static_sequences_[child.value]) { Push(Statement{child, at.depth}); return; }
+      const auto scope = field && !static_field_preludes_.empty() && static_field_preludes_[child.value] == child
+          ? std::optional{child} : static_groups_[child.value];
+      const bool open_static = scope && static_scope_ != scope;
+      if (!field || value->expression != static_prelude_field_) StaticScope(scope, at.depth);
+      const bool closes_prelude = field && value->expression == static_prelude_field_;
+      const auto depth = at.depth + (!field || closes_prelude);
       Push(std::string_view("\n"));
-      Push(Statement{child, at.depth + (field ? 0 : 1)});
-      Push(Indent{at.depth + (field ? 0 : 1)});
+      Push(Statement{child, depth});
+      Push(Indent{depth});
       if(open_static&&!static_declaration_heads_.empty()) {
         for(auto declaration=static_declaration_heads_[static_scope_->value];declaration;declaration=static_declaration_next_[declaration->value]) {
           Step();Push(std::string_view("\n"));Push(Statement{*declaration,at.depth+1});Push(Indent{at.depth+1});
@@ -4326,15 +4350,25 @@ class TreePrinter {
   }
   void StaticScope(std::optional<StmtId> scope,std::size_t depth) {
     if(scope==static_scope_)return;
+    if (static_prelude_field_) throw Error::kUnsupportedContext;
     if(static_scope_){Run(Indent{depth});Append("}\n");}
-    if(scope){Run(Indent{depth});Append("static {\n");}
     static_scope_=scope;
+    if (!scope) return;
+    Run(Indent{depth});
+    const auto field = static_field_preludes_.empty() ? std::nullopt : static_field_preludes_[scope->value];
+    if (field) {
+      const auto& statement = std::get<ExpressionStmt>(Tree().statements[field->value].statement);
+      static_prelude_field_ = statement.expression;
+      WriteStaticFieldHead(std::get<FieldDefinitionExpr>(Tree().expressions[statement.expression.value].expression));
+      Append(" = (() => {\n");
+    } else Append("static {\n");
   }
   void PlanStaticElements() {
     TreeCheckBudget budget(remaining_);
     try {
       auto plan=PlanStaticElementSequences(Tree(),Initializers(),budget);
       static_sequences_=std::move(plan.sequences);static_groups_=std::move(plan.blocks);
+      static_field_preludes_=std::move(plan.field_preludes);
       static_declarations_=std::move(plan.declaration_groups);static_declaration_heads_=std::move(plan.declaration_heads);
       static_declaration_next_=std::move(plan.declaration_next);
     } catch (TreeStructureError error) {
@@ -4647,6 +4681,8 @@ class TreePrinter {
   std::vector<std::optional<StaticReceiver>> static_receivers_;
   std::vector<std::vector<std::optional<SymbolId>>> static_receiver_links_;
   std::optional<StmtId> static_scope_;
+  std::vector<std::optional<StmtId>> static_field_preludes_;
+  std::optional<ExprId> static_prelude_field_;
   std::vector<std::optional<StmtId>> static_declarations_,static_declaration_heads_,static_declaration_next_;
   bool instance_fields_ = false;
   bool initializer_captures_ = false;

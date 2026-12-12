@@ -218,6 +218,77 @@ console.log(JSON.stringify({events, result}));
       await check(Config);
     }
   }
+  const preludeOracle = join(directory, 'prelude-oracle.mjs');
+  writeFileSync(preludeOracle, `
+const mode = process.argv[3];
+const fault = {};
+const events = [];
+let receiver;
+const trace = (name, ...rest) => {
+  events.push([name, ...rest]);
+  if (name === mode) throw fault;
+};
+globalThis.theme = mode === 'null' ? null : {get palette() {
+  trace('palette');
+  return {get accent() { trace('accent'); return 'blue'; }};
+}};
+globalThis.style = {get display() {
+  trace('display');
+  return {get height() { trace('height'); return 7; }};
+}};
+globalThis.parent = mode === 'null' ? undefined : {get first() {
+  trace('first');
+  return {get second() { trace('second'); return {third: 9}; }};
+}};
+globalThis.combine = (a, b) => { trace('combine', a, b); return [a, b]; };
+globalThis.fallback = cls => { receiver = cls; trace('fallback'); return {value: 11}; };
+globalThis.mark = (cls, label = 'after') => { receiver = cls; trace(label, cls.value); return 13; };
+let result;
+try {
+  const {Example} = await import(process.argv[2]);
+  const value = Object.getOwnPropertyDescriptor(Example, 'value');
+  result = {value, keys: Object.keys(Example), receiver: receiver ? receiver === Example : null};
+} catch (error) {
+  if (error !== fault) throw error;
+  result = 'fault';
+}
+console.log(JSON.stringify({events, result}));
+`);
+  for (const [name, fields, faults] of [
+    ['paired', `
+      static value = globalThis.combine(globalThis.theme?.palette?.accent, globalThis.style?.display?.height);
+      static after = globalThis.mark(this);
+    `, ['normal', 'null', 'palette', 'accent', 'display', 'height', 'combine', 'after']],
+    ['nullish', `
+      static value = globalThis.parent?.first?.second?.third ?? globalThis.fallback(this)?.value;
+    `, ['normal', 'null', 'first', 'second']],
+    ['fallback', `
+      static value = globalThis.parent?.first?.second?.missing ?? globalThis.fallback(this)?.value;
+    `, ['normal', 'null', 'first', 'second', 'fallback']],
+    ['precedingField', `
+      static before = globalThis.mark(this, 'before');
+      static value = globalThis.theme?.palette?.accent ?? globalThis.fallback(this);
+      static after = globalThis.mark(this);
+    `, ['normal', 'null', 'before', 'palette', 'accent', 'after']],
+  ]) {
+    const original = join(directory, `prelude-${name}.mjs`);
+    writeFileSync(original, `export class Example { ${fields} }`);
+    for (const level of [0, 2]) {
+      const out = join(directory, `prelude-${name}-O${level}`);
+      const abc = out + '.abc';
+      run(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, original]);
+      run(structure, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const row = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
+      assert.ok(row?.source_complete, JSON.stringify(row));
+      const recovered = join(out, row.source);
+      assert.match(readFileSync(recovered, 'utf8'), /static value = \(\(\) => \{/);
+      for (const fault of faults) {
+        assert.equal(run(process.execPath, [preludeOracle, recovered, fault]),
+          run(process.execPath, [preludeOracle, original, fault]), `${name}/O${level}/${fault}`);
+      }
+    }
+  }
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

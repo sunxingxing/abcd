@@ -12,6 +12,9 @@ struct StaticElements {
   // fields separate runs; transparent lexical sequences do not.
   std::vector<std::optional<StmtId>> blocks;
   std::vector<std::optional<StmtId>> declaration_groups,declaration_heads,declaration_next;
+  // Private bindings shared with the immediately following field belong to
+  // the field's lexical initializer rather than a preceding static block.
+  std::vector<std::optional<StmtId>> field_preludes;
   bool operator==(const StaticElements&) const = default;
 };
 inline StaticElements PlanStaticElementSequences(
@@ -46,6 +49,8 @@ inline StaticElements PlanStaticElementSequences(
       fields[at.id.value]=std::holds_alternative<FieldDefinitionExpr>(tree.expressions[expression->expression.value].expression);
     StatementChildren(tree,at.id,[&](StmtId child){budget.Step();fields[at.id.value]|=fields[child.value];});
   }
+  std::vector<std::optional<StmtId>> field_scopes;
+  if (!bindings.scope_uses.empty()) budget.Array(field_scopes, size);
   std::optional<StmtId> group;std::size_t represented=0;
   count=1;pending[0]={tree.body};
   while(count){
@@ -64,6 +69,8 @@ inline StaticElements PlanStaticElementSequences(
         const auto* expression=std::get_if<ExpressionStmt>(&node);
         if(!expression||!std::holds_alternative<FieldDefinitionExpr>(tree.expressions[expression->expression.value].expression))
           throw TreeStructureError::kUnsupportedSyntax;
+        // A field with no preceding run can own empty declarations itself.
+        if (!field_scopes.empty()) field_scopes[at.id.value] = group.value_or(at.id);
         ++represented;group.reset();
       }else{if(!group)group=at.id;result.blocks[at.id.value]=group;}
     }
@@ -86,17 +93,33 @@ inline StaticElements PlanStaticElementSequences(
       std::reverse(locations.begin()+start,locations.begin()+count);
     }
     budget.Array(result.declaration_groups,size);budget.Array(result.declaration_heads,size);budget.Array(result.declaration_next,size);
+    const auto move_declaration = [&](StmtId declaration, StmtId group) {
+      result.declaration_groups[declaration.value] = group;
+      result.declaration_next[declaration.value] = result.declaration_heads[group.value];
+      result.declaration_heads[group.value] = declaration;
+    };
     for(const auto& use:bindings.scope_uses) {
       budget.Step();if(use.unlocated||!use.declaration||!use.first||!use.last)continue;
-      const auto declaration=*use.declaration;const auto group=owners[use.first->value];
+      const auto declaration=*use.declaration;
+      const auto declaration_group = result.blocks[declaration.value];
+      const auto group=owners[use.first->value];
+      if (bindings.omitted[declaration.value] || !declaration_group ||
+          order[declaration.value] >= order[use.first->value]) continue;
+      const auto prelude = field_scopes[use.last->value];
+      if (prelude && (group == prelude || use.first == use.last) &&
+          (declaration_group == prelude || order[declaration.value] < order[prelude->value])) {
+        if (result.field_preludes.empty()) budget.Array(result.field_preludes, size);
+        result.field_preludes[prelude->value] = *use.last;
+        // The empty private declaration may precede earlier fields. Every
+        // effective use still lies in this initializer's consecutive run.
+        if (declaration_group != prelude) move_declaration(declaration, *prelude);
+        continue;
+      }
       // Only straight-line class-element declarations move. Every actual use
       // must belong to the one destination, after the old activation. No RHS,
       // escaping cell, conditional initialization or cross-field use moves.
-      if(bindings.omitted[declaration.value]||!result.blocks[declaration.value]||!group||group!=owners[use.last->value]||
-          group==result.blocks[declaration.value]||order[declaration.value]>=order[use.first->value])continue;
-      result.declaration_groups[declaration.value]=group;
-      result.declaration_next[declaration.value]=result.declaration_heads[group->value];
-      result.declaration_heads[group->value]=declaration;
+      if(!group||group!=owners[use.last->value]||group==declaration_group)continue;
+      move_declaration(declaration, *group);
     }
   }
   return result;
