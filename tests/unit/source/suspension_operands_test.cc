@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/phase_evaluation.h"
+#include "../../../src/source/class_key_operands.h"
 #include "analysis/ssa_fixture.h"
 #include <iostream>
 
@@ -86,7 +87,9 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
       plan.exceptions->staging.push_back(CatchSlotId{0});
     }
   }
-  const auto built=BuildPhaseExpressions(graph,plan,{});
+  TreeCheckBudget key_budget({});
+  const ClassKeyOperands class_keys(graph, plan, key_budget);
+  const auto built=BuildPhaseExpressions(graph,plan,{},class_keys);
   test::Check(std::holds_alternative<PhaseEvaluationCost>(built));
   const bool inline_read = boundary == Boundary::kShared || boundary == Boundary::kAfterEffect ||
       boundary == Boundary::kAwaitMultiple || boundary == Boundary::kPhiInput || staged;

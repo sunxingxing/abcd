@@ -5,6 +5,7 @@
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/exception_copy_emission.h"
 #include "../../../src/source/phase_evaluation.h"
+#include "../../../src/source/class_key_operands.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/function_values.h"
 #include "../../../src/source/function_tree.h"
@@ -144,7 +145,9 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
   const auto graph=Take<ValueProgram>(ImportPhasedValues(input));
   auto evaluation=Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
   evaluation.exception_stage_domain=ExceptionStageDomain::kUniform;
-  Take<PhaseEvaluationCost>(BuildPhaseExpressions(graph,evaluation,{}));
+  TreeCheckBudget key_budget({});
+  const ClassKeyOperands class_keys(graph, evaluation, key_budget);
+  Take<PhaseEvaluationCost>(BuildPhaseExpressions(graph,evaluation,{},class_keys));
   TreeCheckBudget emission_budget({});
   evaluation.exception_emission=BuildExceptionCopyEmission(graph,evaluation,emission_budget);
   const auto regions=Take<ExceptionPlan>(BuildExceptionPlan(body,graph,input));

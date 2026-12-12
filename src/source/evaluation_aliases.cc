@@ -817,7 +817,12 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
       if(!std::holds_alternative<ValueCopyProperties>(graph.ops[result->op.value].operation))plan.operations[result->op.value].kind = EvaluationKind::kAlias;
     }
     std::vector<std::optional<ValueId>> same_activation;
-    if (plan.phis && plan.phis->catch_bindings == CatchPhiBindings::kEquivalent) {
+    if (plan.phis && plan.exceptions && !plan.exceptions->slots.empty() &&
+        (snapshot_aliases.empty() || plan.phis->catch_bindings == CatchPhiBindings::kEquivalent)) {
+      // The original exceptional schedule can contain multiple reads of the
+      // same private snapshot. Collapse dominated reads before expression
+      // ownership is assigned, so a transport between guard tests cannot
+      // split a native optional call. Each edge still owns its catch write.
       if (!dominators) dominators = PhasedAvailabilityScope::Dominators(graph);
       same_activation = DominatingSnapshots(graph, plan, identities.canonical, dominators, quota);
       snapshot_aliases = same_activation;
@@ -980,10 +985,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
           (identities.canonical[i] != ValueId{static_cast<std::uint32_t>(i)} &&
            plan.aliases[identities.canonical[i].value] == root && SourceIdentityRoot(graph, root)) ||
           (!snapshots.empty() && snapshots[result->op.value] == root)) continue;
-      const bool uniform = plan.exception_stage_domain == ExceptionStageDomain::kUniform;
-      if (!retained && (uniform || SelectionSnapshots(plan))) {
-        const auto domain = SelectionSnapshots(plan) ?
-            (uniform ? SnapshotCopies::kBoth : SnapshotCopies::kSelection) : SnapshotCopies::kException;
+      if (!retained && plan.exceptions) {
+        const auto domain = SelectionSnapshots(plan) ? SnapshotCopies::kBoth : SnapshotCopies::kException;
         retained.emplace(DominatingSnapshots(graph, plan, identities.canonical,
             dominators ? dominators : PhasedAvailabilityScope::Dominators(graph), quota, domain));
       }
