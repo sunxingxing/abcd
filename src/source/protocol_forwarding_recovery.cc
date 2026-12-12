@@ -154,6 +154,10 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
       Need(f.exits[e] && !f.operations[exit.op.value] && relay_count);
       ++closed_dispatch;
     }
+    if (flow.original_exceptions[e] && std::holds_alternative<FlowExcludedCloseFailure>(*flow.original_exceptions[e])) {
+      Need(!composed && !f.operations[exit.op.value]);
+      continue;
+    }
     if(f.operations[exit.op.value]){const auto r=*f.operations[exit.op.value];Need(raw.operations[exit.op.value].forwarding_throw);flow.original_exceptions[e]=FlowForwardedTryDispatch{e,r};}
     else if(f.exits[e]) {
       const auto r=*f.exits[e];Need(exit.handler && targets[r.value]);

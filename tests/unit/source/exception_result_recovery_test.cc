@@ -86,10 +86,11 @@ struct Fixture {
     flow.events[to].incoming = flow.events[from].outgoing = id;
   }
 };
-void Verify(Fixture& fixture, TreeCheckBudget& budget) {
+void Verify(Fixture& fixture, TreeCheckBudget& budget,
+            std::span<const FlowCloseFailureArrival> close_failures = {}) {
   // Normal-result writes have their own count proof; no fake prefix stage is
   // returned for the old before-expression checker.
-  test::Check(VerifyExceptionStageRecovery(fixture.flow, budget).empty());
+  test::Check(VerifyExceptionStageRecovery(fixture.flow, budget, nullptr, nullptr, nullptr, close_failures).empty());
   VerifyExceptionStageCounts(fixture.flow, budget);
 }
 void ConservativeCompletion() {
@@ -442,9 +443,15 @@ void ResourceOnlyStageExclusion() {
   }
 }
 void IteratorCloseResult() {
-  enum class Change { kNone, kMissingPort, kWrongHandler, kBeforeWrite, kOrdinaryStep };
+  enum class Change {
+    kNone, kExcluded, kUnknown, kMissingPort, kWrongHandler, kBeforeWrite,
+    kOrdinaryStep, kExcludedWithEarlierThrow, kTwoArrivals, kEarlierArrival, kUnmodeledArrival, kDirectFailure,
+  };
   for (const auto change : {Change::kNone, Change::kMissingPort, Change::kWrongHandler,
-                            Change::kBeforeWrite, Change::kOrdinaryStep}) {
+                            Change::kBeforeWrite, Change::kOrdinaryStep, Change::kExcluded,
+                            Change::kUnknown, Change::kExcludedWithEarlierThrow,
+                            Change::kTwoArrivals, Change::kEarlierArrival, Change::kUnmodeledArrival,
+                            Change::kDirectFailure}) {
     Fixture fixture(1, false);
     auto& flow = fixture.flow;
     auto& original = fixture.original;
@@ -456,17 +463,49 @@ void IteratorCloseResult() {
     flow.original_exceptions.front() = FlowIterationException{
         IteratorProtocolId{0}, 0, FlowPoint{3}, flow.terminal, FlowIterationFailureKind::kPrivate};
     auto& route = std::get<FlowIterationException>(*flow.original_exceptions.front());
+    std::vector<FlowCloseFailureArrival> close_failures;
     switch (change) {
       case Change::kNone: break;
+      case Change::kExcluded: flow.original_exceptions.front() = FlowExcludedCloseFailure{}; break;
+      case Change::kUnknown: flow.original_exceptions.front().reset(); break;
       case Change::kMissingPort: route.before.reset(); break;
       case Change::kWrongHandler: route.thrown = FlowPoint{5}; break;
       case Change::kBeforeWrite: route.before = FlowPoint{1}; break;
       case Change::kOrdinaryStep: route.kind = FlowIterationFailureKind::kStep; break;
+      case Change::kDirectFailure:
+        flow.original_exceptions.front().reset();
+        close_failures = {{0, FlowPoint{3}}, {0, FlowPoint{4}}};
+        break;
+      case Change::kTwoArrivals:
+      case Change::kEarlierArrival:
+      case Change::kUnmodeledArrival: {
+        route.before.reset();
+        const auto first = change == Change::kUnmodeledArrival ? std::optional<FlowPoint>{} :
+            std::optional{FlowPoint{change == Change::kEarlierArrival ? 1U : 3U}};
+        close_failures = {{0, first}, {0, FlowPoint{4}}};
+        break;
+      }
+      case Change::kExcludedWithEarlierThrow: {
+        flow.original_exceptions.front() = FlowExcludedCloseFailure{};
+        // A second exception at the same handler still needs the saved result.
+        // It cannot borrow an exclusion from an earlier coverage row.
+        auto stage = original.exception_stages.front();
+        stage.operation = stage.entry.value();
+        stage.edge = analysis::EdgeId{1};
+        original.exception_stages.push_back(stage);
+        original.edges.push_back({analysis::WorkBlockId{0}, handler, analysis::FlowEdgeKind::kException, 0});
+        original.exceptional_exits.push_back({stage.operation, {}, analysis::LanguageEffect::kNone,
+            analysis::ValueHandler{{}, handler}});
+        flow.original_exceptions.push_back(FlowOriginalException{FlowPoint{0}, flow.terminal});
+        flow.original_actions[0] = FlowOriginalAction{FlowPoint{0}, FlowPoint{1}, {flow.terminal, {}}};
+        break;
+      }
     }
     bool recovered = false;
-    try { TreeCheckBudget budget({}); Verify(fixture, budget); recovered = true; }
+    try { TreeCheckBudget budget({}); Verify(fixture, budget, close_failures); recovered = true; }
     catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
-    test::Check(recovered == (change == Change::kNone));
+    test::Check(recovered == (change == Change::kNone || change == Change::kExcluded ||
+        change == Change::kTwoArrivals || change == Change::kDirectFailure));
   }
 }
 void Refusals() {

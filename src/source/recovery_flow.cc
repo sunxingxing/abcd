@@ -523,6 +523,7 @@ class FlowBuilder {
     // An enumeration can enter a surrounding iterator's close directly or
     // through a transparent handler. Verify those destinations before their
     // enumeration consumer. The original actions already include its ports.
+    std::vector<FlowCloseFailureArrival> close_arrivals;
     {
       std::vector<std::optional<FlowPoint>> relay_targets;
       if (result.original && result.original->iterations) {
@@ -531,13 +532,17 @@ class FlowBuilder {
           relay_targets.resize(ports->relay_gates.size());
         }
       }
-      VerifyForOfRecovery(tree_,result,budget_,statement_actions_,relay_targets);
+      auto* snapshots = result.original && !result.original->exception_stages.empty() ? &close_arrivals : nullptr;
+      VerifyForOfRecovery(tree_,result,budget_,statement_actions_,relay_targets,snapshots);
       VerifyProtocolForwardingRecovery(tree_,result,budget_,relay_targets);
     }
     VerifyForInRecovery(tree_, result, budget_);
     IndexOriginalEvaluationDemand(result,budget_);
     FlowDominanceCache topology(result, budget_);
-    result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_, &tree_, &projection_, &topology);
+    result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_, &tree_, &projection_, &topology, close_arrivals);
+    const auto close_arrival_bytes = close_arrivals.capacity() * sizeof(FlowCloseFailureArrival);
+    decltype(close_arrivals){}.swap(close_arrivals);
+    budget_.Release(close_arrival_bytes);
     // The expression port builder already runs the same check and publishes
     // its result for this flow. The verifier remains available for edits.
     RequireTree(!tree_.parameter_expressions || !tree_.phased_defaults,
@@ -1274,12 +1279,21 @@ class FlowBuilder {
     }
     Resize(result.original_exceptions,result.original_phases.empty()?0:result.original->exceptional_exits.size());
     Resize(result.original_exception_evaluations,result.original_exceptions.size());
+    const auto close_exclusions = result.original && result.original->iterations ?
+        std::span<const std::uint8_t>(result.original->iterations->view.excluded_close_throws) :
+        std::span<const std::uint8_t>{};
+    RequireTree(close_exclusions.empty() || close_exclusions.size() == result.original_exceptions.size(),
+        Error::kOwnership);
     for(std::size_t i=0;i<result.original_exceptions.size();++i) {
       budget_.Step();auto& route=result.original_exceptions[i];route.reset();
       const auto& exit=result.original->exceptional_exits[i];
       RequireTree(exit.op.value<result.original->operations.size(),Error::kOwnership);
       const auto& operation=result.original->operations[exit.op.value];
       if(operation.life!=analysis::ValueLife::kLive)continue;
+      if (!close_exclusions.empty() && close_exclusions[i]) {
+        route = FlowExcludedCloseFailure{};
+        continue;
+      }
       if (operation.private_array_cursor) {
         route=FlowExcludedArrayCursorFailure{};continue;
       }

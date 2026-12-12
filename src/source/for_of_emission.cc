@@ -1005,9 +1005,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     std::span<const std::optional<IteratorProtocolId>> nearest,
     const ForOfEvaluationPlan& plan, ForOfEmissionView& view,
     std::span<const CloseMembership> close_owners, CloseTransferIndex& close_transfers, Quota& quota) {
-  if (!evaluation.phis) return;
   ValueAvailability availability(graph, quota);
-  const auto& phis = *evaluation.phis;
   const auto normal_boundary = [&](EdgeId id) {
     const auto& edge = graph.edges[id.value];
     return (edge.kind == FlowEdgeKind::kTaken || edge.kind == FlowEdgeKind::kFallthrough) &&
@@ -1022,6 +1020,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     // earlier result save owns a separate coverage relation.
     if (!evaluation.exception_emission.bundles.empty() &&
         evaluation.exception_emission.bundles[bundle]) return false;
+    const auto& phis = *evaluation.phis;
     const auto& copies = phis.bundles[bundle];
     bool local_stage = false;
     bool refine_this_bundle = false;
@@ -1048,9 +1047,9 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
   bool has_copies = false;
   bool has_throw_copies = false;
   bool refine_close_identities = false;
-  for (std::size_t i = 0; i < phis.bundles.size(); ++i) {
+  if (evaluation.phis) for (std::size_t i = 0; i < evaluation.phis->bundles.size(); ++i) {
     quota.Step();
-    const auto& bundle = phis.bundles[i];
+    const auto& bundle = evaluation.phis->bundles[i];
     const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
     if (!edge) continue;
     if (!has_copies) has_copies = !bundle.schedule.steps.empty() && normal_boundary(*edge);
@@ -1058,14 +1057,8 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
       has_throw_copies |= staged_throw(i, *edge, has_copies ? nullptr : &refine_close_identities);
     if (has_copies && has_throw_copies) break;
   }
-  if (!has_copies && !has_throw_copies) {
-    IndexStepStages(graph, evaluation, raw_blocks, plan, bundles, view, availability, quota);
-    return;
-  }
   auto& result = view.exit_copies;
   const auto& control = source.control;
-  if (has_copies) quota.Array(result.edges, graph.edges.size());
-  IndexPhiBundles(graph, phis, bundles, quota);
   const auto original_edge = [&](CompletionEdge edge) -> std::optional<EdgeId> {
     return OriginalCloseEdge(graph, raw_blocks, edge, quota);
   };
@@ -1124,7 +1117,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     // An exception inside a close can enter another close's handler. A
     // boundary test alone misses it. Use every region's proof of the actual
     // Before event, and retain any edge with a possible original outcome.
-    if (has_throw_copies) for (const auto& member : region.members) {
+    for (const auto& member : region.members) {
       quota.Step();
       if (!raw_blocks[member.node.value]) continue;
       const auto& block = graph.blocks[raw_blocks[member.node.value]->value];
@@ -1150,6 +1143,38 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
       if (const auto id = original_edge(port.original)) raw[id->value] = RawExit::kPossible;
     }
   }
+  // A result saved at Commit still has a staging obligation at each feasible
+  // throw. Transport this original-edge exclusion even if the edge has no
+  // local save or copy for the emission pass to place.
+  for (std::size_t i = 0; i < graph.exceptional_exits.size(); ++i) {
+    quota.Step();
+    const auto& exit = graph.exceptional_exits[i];
+    if (!exit.handler) continue;
+    const auto block = graph.ops[exit.op.value].block;
+    if (!view.close_blocks[block.value]) continue;
+    const auto& source_block = graph.blocks[block.value];
+    bool found = false, excluded = true;
+    for (std::uint32_t n = 0; n < source_block.edge_count; ++n) {
+      quota.Step();
+      const auto e = source_block.first_edge.value + n;
+      const auto& edge = graph.edges[e];
+      if (edge.kind != FlowEdgeKind::kException || edge.target != exit.handler->entry) continue;
+      found = true;
+      excluded &= raw[e] == RawExit::kCovered;
+    }
+    if (!found || !excluded) continue;
+    if (view.excluded_close_throws.empty())
+      quota.Array(view.excluded_close_throws, graph.exceptional_exits.size());
+    view.excluded_close_throws[i] = 1;
+  }
+  if (!evaluation.phis) return;
+  if (!has_copies && !has_throw_copies) {
+    IndexStepStages(graph, evaluation, raw_blocks, plan, bundles, view, availability, quota);
+    return;
+  }
+  const auto& phis = *evaluation.phis;
+  if (has_copies) quota.Array(result.edges, graph.edges.size());
+  IndexPhiBundles(graph, phis, bundles, quota);
   for (std::size_t e = 0; e < bundles.size(); ++e) {
     quota.Step();
     if (!bundles[e] || raw[e] != RawExit::kCovered) continue;
@@ -1950,6 +1975,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
   }
   out.allocated_bytes=out.loops.capacity()*sizeof(ForOfEmissionLoop)+out.wrappers.capacity()*sizeof(out.wrappers[0])+out.closes.Bytes()+out.ports.capacity()*sizeof(ForOfClosePort)+out.close_blocks.capacity()+out.forwarding.regions.capacity()*sizeof(out.forwarding.regions[0])+(out.forwarding.blocks.capacity()+out.forwarding.operations.capacity()+out.forwarding.exits.capacity())*sizeof(std::optional<TryId>)+out.forwarding.close_enclosures.capacity()*sizeof(TryId)+out.forwarding.closed_dispatches.capacity()*sizeof(ProtocolForwarding::ClosedDispatch);
   out.allocated_bytes += out.throw_routes.capacity() * sizeof(out.throw_routes[0]) +
+      out.excluded_close_throws.capacity() +
       out.close_stages.entries.capacity() * sizeof(out.close_stages.entries[0]) +
       out.close_stages.assignments.capacity() * sizeof(out.close_stages.assignments[0]) +
       out.close_stages.before.capacity() * sizeof(out.close_stages.before[0]) +
@@ -2052,7 +2078,7 @@ std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEmissionView(
   // Lexical lifetime verification checks the control view with no phi plan.
   // Copy placement is checked only against its additional evaluation input.
   const auto copy_cost = evaluation ? copies.offsets.size() + copies.routes.size() +
-      copies.transfers.size() + copies.edges.size() + view.close_stages.entries.size() +
+      copies.transfers.size() + copies.edges.size() + view.excluded_close_throws.size() + view.close_stages.entries.size() +
       view.close_stages.assignments.size() + view.close_stages.before.size() + view.close_stages.coverage.size() +
       view.close_stages.retained_throws.size() + view.close_stages.transfers.size() + copies.private_slots.size() + copies.private_phis.size() +
       view.step_stages.edges.size() + view.step_stages.slots.size() + view.step_stages.demands.size() +
@@ -2060,6 +2086,8 @@ std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEmissionView(
   if(cost>b.work-actual.work || copy_cost>b.work-actual.work-cost)return ForOfIterationFailure{Error::kWorkLimit};
   if (actual.retained_close_count != view.retained_close_count) return ForOfIterationFailure{Error::kCorrespondence};
   if (evaluation && actual.step_stages != view.step_stages) return ForOfIterationFailure{Error::kCorrespondence};
+  if (evaluation && actual.excluded_close_throws != view.excluded_close_throws)
+    return ForOfIterationFailure{Error::kCorrespondence};
   if(actual.single_pass!=view.single_pass || actual.continuations!=view.continuations || actual.completion_ports!=view.completion_ports || !(actual.forwarding==view.forwarding) || actual.loops!=view.loops || actual.wrappers!=view.wrappers || actual.closes!=view.closes || actual.ports!=view.ports || actual.close_blocks!=view.close_blocks || actual.throw_routes!=view.throw_routes || (evaluation && (actual.exit_copies!=copies || actual.close_stages!=view.close_stages)))return ForOfIterationFailure{Error::kCorrespondence};
   return actual.work+cost+copy_cost;
 }

@@ -12,7 +12,8 @@ inline bool IsUnconditionalExceptionExclusion(const FlowOriginalFailure& route) 
       std::holds_alternative<FlowExcludedArrayCursorFailure>(route) ||
       std::holds_alternative<FlowExcludedReceiverCheckFailure>(route) ||
       std::holds_alternative<FlowExcludedEnumerationTestFailure>(route) ||
-      std::holds_alternative<FlowExcludedYieldReturnTestFailure>(route);
+      std::holds_alternative<FlowExcludedYieldReturnTestFailure>(route) ||
+      std::holds_alternative<FlowExcludedCloseFailure>(route);
 }
 
 // A forwarded raw exit may already be proved impossible under the source

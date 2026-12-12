@@ -345,6 +345,8 @@ struct FlowExcludedReceiverCheckFailure {};
 // Enumeration completion tests use the proved key-or-undefined value domain.
 struct FlowExcludedEnumerationTestFailure {};
 struct FlowExcludedYieldReturnTestFailure {};
+// Verified close relation has no matching exceptional arrival for this edge.
+struct FlowExcludedCloseFailure {};
 // This exclusion is conditional on the current input's provenance. The joint
 // solver carries both its value and completion dependencies into the handler;
 // changing initialization, occurrence or cell identity withdraws raw catch caps.
@@ -354,8 +356,15 @@ struct FlowExcludedGuardFailure {ExprId value;FlowPoint input,target;};
 struct FlowExcludedNumberFailure {ExprId value;std::optional<FlowPoint> input;FlowPoint target;};
 enum class FlowIterationFailureKind : std::uint8_t { kStep, kCloseRead, kCloseCall, kCloseCheck, kPrivate, kCloseAwait };
 struct FlowIterationException {IteratorProtocolId protocol;std::uint32_t original_exit;std::optional<FlowPoint> before;FlowPoint thrown;FlowIterationFailureKind kind=FlowIterationFailureKind::kStep;};
+// Source Before of a checked close activation that reaches this original
+// exceptional exit. Missing entries keep partial port coverage explicit.
+struct FlowCloseFailureArrival {
+  std::uint32_t exit;
+  std::optional<FlowPoint> entry;
+  auto operator<=>(const FlowCloseFailureArrival&) const = default;
+};
 struct FlowForwardedTryDispatch {std::uint32_t exit;analysis::TryId region;};
-using FlowOriginalFailure=std::variant<FlowOriginalException,FlowForwardedException,FlowForwardedTryDispatch,FlowExcludedResourceFailure,FlowExcludedGuardFailure,FlowIterationException,FlowExcludedNumberFailure,FlowExcludedArrayCursorFailure,FlowExcludedEnumerationTestFailure,FlowExcludedReceiverCheckFailure,FlowExcludedYieldReturnTestFailure>;
+using FlowOriginalFailure=std::variant<FlowOriginalException,FlowForwardedException,FlowForwardedTryDispatch,FlowExcludedResourceFailure,FlowExcludedGuardFailure,FlowIterationException,FlowExcludedNumberFailure,FlowExcludedArrayCursorFailure,FlowExcludedEnumerationTestFailure,FlowExcludedReceiverCheckFailure,FlowExcludedYieldReturnTestFailure,FlowExcludedCloseFailure>;
 enum class FlowOriginalRouteCoverage : std::uint8_t {kUnmodeled,kComplete};
 struct FlowReference {
   FlowPoint point;
@@ -933,7 +942,8 @@ struct RecoveryFlow {
 // Recomputed for every recovery proposal, including retained forwarded routes.
 void VerifyForOfRecovery(const FunctionTree&,RecoveryFlow&,TreeCheckBudget&,
     std::span<const std::optional<FlowStatementAction>> = {},
-    std::span<std::optional<FlowPoint>> relay_targets = {});
+    std::span<std::optional<FlowPoint>> relay_targets = {},
+    std::vector<FlowCloseFailureArrival>* close_arrivals = nullptr);
 void VerifyForInRecovery(const FunctionTree&, RecoveryFlow&, TreeCheckBudget&);
 [[nodiscard]] std::variant<TreeStorage,TreeStructureError> VerifyInitialForOfRecovery(const FunctionTree&,const OriginalFlow&,analysis::SemanticBudget = {});
 [[nodiscard]] std::variant<TreeStorage,TreeStructureError> VerifyInitialForInRecovery(
