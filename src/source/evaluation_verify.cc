@@ -673,10 +673,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               (linear_entry ? LinearArgumentEffect(root, placement) : NormalDiscardedExpression(root, placement)) ||
               (flow == EvaluationFlow::kPhased && DiscardedCheckedRead(plan, prefix));
           const bool saved_prefix = !owned && !range.logical_reference &&
-              position + 1 < prefixes.size() &&
-              (ArgumentPrefixSnapshot(graph, plan, prefixes[position + 1],
-                [&](analysis::OpId save) { return save == prefix; }, sequence_budget) ||
-               (flow == EvaluationFlow::kPhased && ArgumentAssignmentSave(graph, plan, argument) == prefix)) &&
+              ((flow == EvaluationFlow::kNormal && ArgumentLiteralSave(graph, plan, argument, sequence_budget) == prefix) ||
+               (position + 1 < prefixes.size() &&
+                (ArgumentPrefixSnapshot(graph, plan, prefixes[position + 1],
+                  [&](analysis::OpId save) { return save == prefix; }, sequence_budget) ||
+                 (flow == EvaluationFlow::kPhased && ArgumentAssignmentSave(graph, plan, argument) == prefix)))) &&
               ArgumentSnapshotReadsFollow(graph, plan, prefix, argument, sequence_budget);
           Require(argument_prefixes.owners[prefix.value] == argument &&
               (owned || saved_prefix || (!range.logical_reference && ReceiverArgumentPrefix(graph, plan, prefixes, position, argument, sequence_budget))) &&

@@ -947,6 +947,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     std::vector<std::uint8_t> blocked_fields;
     std::vector<std::size_t> discarded_start;
     std::vector<analysis::OpId> prefix_end;
+    std::vector<std::optional<analysis::UseId>> first_saved_arguments;
     const auto index_prefix_ends = [&] {
       if (!prefix_end.empty()) return;
       field_budget.Array(discarded_start, graph.ops.size() + 1);
@@ -1156,6 +1157,20 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         if (flow == EvaluationFlow::kNormal && plan.receiver_uses == ReceiverUses::kMemberReference &&
             last_argument_effect && NeedsMemberReference(graph, plan, {index}))
           callee = MemberProperty(graph, plan, {index});
+        if (callee && !field_commits.empty()) {
+          // Index the first direct argument read once, so repeated arguments
+          // cannot trigger a fresh observation walk for the same saved value.
+          for (auto ordinal = op.use_count; ordinal != 0; --ordinal) {
+            field_budget.Step();
+            const analysis::UseId use{op.first_use.value + ordinal - 1};
+            if (!EagerCallArgument(op, graph.uses[use.value])) continue;
+            if (const auto save = ArgumentLiteralSave(graph, plan, use, field_budget)) {
+              if (first_saved_arguments.empty())
+                field_budget.Array(first_saved_arguments, graph.ops.size());
+              first_saved_arguments[save->value] = use;
+            }
+          }
+        }
         std::optional<analysis::OpId> receiver_check;
         std::optional<analysis::UseId> receiver_argument;
         for (std::uint32_t ordinal = op.use_count; ordinal != 0; --ordinal) {
@@ -1165,7 +1180,20 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           if (TemplateHidden(plan, use)) continue;
           if (const auto error = CheckEvaluationUse(graph, occurrence, *shape, ordinal - 1)) return *error;
           own_operand(use);
-          if (!callee || !expected || expected > last_argument_effect || !EagerCallArgument(op, occurrence)) continue;
+          if (!callee || !expected || !EagerCallArgument(op, occurrence)) continue;
+          // The literal's own argument can save it at the suffix boundary
+          // after later argument effects have been accounted for.
+          const auto saved = first_saved_arguments.empty()
+              ? std::nullopt : ArgumentLiteralSave(graph, plan, use, field_budget);
+          const bool first_save = saved && !first_saved_arguments.empty() &&
+              first_saved_arguments[saved->value] == use;
+          const auto at_save = [&](std::uint32_t end) {
+            return first_save && groups[saved->value].count && groups[saved->value].end == end;
+          };
+          const auto prefix_at = [&](std::uint32_t end) {
+            return at_save(end) ? *saved : prefix_end[end];
+          };
+          if (expected > last_argument_effect && !at_save(expected)) continue;
           // Extend the leading argument's prefix for a statement expression
           // and the snapshots around it. A save here cannot move behind a
           // read in an earlier argument. The ordinary discarded suffix still
@@ -1174,15 +1202,15 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           const bool statement_prefix = first_argument && last_argument_store &&
               groups[last_argument_store->value].end <= expected &&
               sequence.Before(*callee, *last_argument_store);
-          const auto root = prefix_end[expected];
+          const auto root = prefix_at(expected);
           if (groups[root.value].end != expected || !groups[root.value].count ||
               !sequence.Before(*callee, root) || !sequence.Before(root, {index})) continue;
           auto& prefixes = plan.argument_prefixes;
           const auto first = prefixes.roots.size();
           std::optional<analysis::OpId> later;
-          while (expected && expected <= last_argument_effect) {
+          while (expected && (expected <= last_argument_effect || at_save(expected))) {
             field_budget.Step();
-            const auto prefix = prefix_end[expected];
+            const auto prefix = prefix_at(expected);
             const auto interval = groups[prefix.value];
             if (interval.end != expected || !interval.count || !sequence.Before(*callee, prefix) ||
                 !sequence.Before(prefix, {index}) || prefixes.Owns(prefix) || LiteralFieldPrefix(plan, prefix)) break;
@@ -1201,6 +1229,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             } else if (!ArgumentWriteEffect(graph, plan, prefix) &&
                 !(statement_prefix ? LinearArgumentEffect(graph.ops[prefix.value], plan.operations[prefix.value]) :
                          NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value])) &&
+                !(at_save(expected) && ArgumentSnapshotReadsFollow(graph, plan, prefix, use, field_budget)) &&
                 !(later && ArgumentPrefixSnapshot(graph, plan, *later,
                     [&](analysis::OpId save) { return save == prefix; }, field_budget) &&
                     ArgumentSnapshotReadsFollow(graph, plan, prefix, use, field_budget))) break;
@@ -1277,6 +1306,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
       next_op = end;
     }
+    const auto saved_argument_bytes = first_saved_arguments.capacity() * sizeof(first_saved_arguments.front());
+    decltype(first_saved_arguments){}.swap(first_saved_arguments);
+    field_budget.Release(saved_argument_bytes);
     admit(field_budget.Bytes(), 1); step(field_budget.Work());
     const auto interval_bytes = groups.capacity() * sizeof(EffectInterval);
     decltype(groups){}.swap(groups);

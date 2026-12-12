@@ -89,8 +89,85 @@ async function checkLiteralUpdates() {
   console.log(`${scenarios} member update literal comparisons`);
 }
 
+async function checkSharedArguments() {
+  const payload = '{ get tag() { return this.value; }, worker: () => 3, value: 1 }';
+  const fixtures = {
+    first: `const earlier = owner.tail(); let saved;
+      return owner.action((saved = ${payload}, owner.observe(saved), owner.inspect(saved), saved), earlier);`,
+    later: `let saved;
+      return owner.action(owner.tail(), (saved = ${payload}, owner.observe(saved), saved));`,
+    repeated: `let saved;
+      return owner.action((saved = ${payload}, owner.observe(saved), saved), saved);`,
+    nested: `let saved;
+      return owner.action((saved = ${payload}, owner.observe(saved), saved), owner.inspect(saved));`,
+    savedBeforeLookup: `const saved = ${payload};
+      owner.observe(saved);
+      return owner.action(saved, owner.tail());`,
+  };
+  function observe(run, replace, failAt) {
+    const events = [];
+    const failure = {};
+    let observed;
+    const step = (...entry) => {
+      events.push(entry);
+      if (events.length === failAt) throw failure;
+    };
+    const target = version => function (...args) {
+      step('invoke', version, this === owner);
+      return args.map(arg => {
+        if (typeof arg !== 'object') return arg;
+        return [arg === observed, arg.tag, arg.worker(), Object.keys(arg)];
+      });
+    };
+    const owner = {
+      get action() { step('lookup'); return target('original'); },
+      tail() { step('earlier argument'); return 42; },
+      observe(arg) {
+        step('observe', this === owner, arg.tag);
+        observed = arg;
+        arg.value = 9;
+        if (replace) Object.defineProperty(owner, 'action', {value: target('replacement')});
+      },
+      inspect(arg) { step('inspect', this === owner, arg === observed, arg.tag); return arg; },
+    };
+    try { return {events, value: run(owner)}; }
+    catch (error) {
+      assert.equal(error, failure);
+      return {events, threw: true};
+    }
+  }
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(fixtures)) {
+    const source = `export function run(owner) { ${body} }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+    const input = join(root, `shared-argument-${name}.js`);
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const output = join(root, `shared-argument-${name}-O${level}`), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${level} ${JSON.stringify(record?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+      for (const replace of [false, true]) {
+        const expected = observe(original, replace, 0);
+        const invoke = expected.events.find(event => event[0] === 'invoke');
+        assert.equal(invoke[1], replace && name === 'savedBeforeLookup' ? 'replacement' : 'original');
+        for (let failAt = 0; failAt <= expected.events.length; ++failAt) {
+          assert.deepEqual(observe(actual, replace, failAt), observe(original, replace, failAt), `${name}/O${level}/${failAt}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} shared argument identity and effect-order comparisons`);
+}
+
 try {
   await checkLiteralUpdates();
+  await checkSharedArguments();
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
