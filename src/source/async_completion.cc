@@ -967,6 +967,31 @@ abc::CodeOffset CoroutineLayout::Original(abc::CodeOffset pc) const {
   return original[it - body.instructions.begin()];
 }
 
+void CoroutineLayout::RebaseOrigins(const CoroutineLayout& input) {
+  for (auto& pc : original) pc = input.Original(pc);
+}
+
+std::optional<CoroutineLayout> NormalizeAwaitBranches(const abc::MethodBody& body,
+    abc::ProfileId profile, std::uint32_t registers, std::size_t bytes) {
+  const auto layout = analysis::FindAwaitBranchLayout(body, profile, registers, bytes);
+  if (layout.edits.empty()) return {};
+  const auto storage = [&](std::size_t count, std::size_t width) {
+    if (count > bytes / width) throw std::bad_alloc{};
+    bytes -= count * width;
+  };
+  storage(layout.edits.capacity(), sizeof(analysis::AwaitBranchEdit));
+  storage(layout.removed.capacity(), sizeof(std::uint8_t));
+  constexpr auto kSiteMaps = sizeof(const analysis::AwaitBranchEdit*) + 2 * sizeof(abc::CodeOffset);
+  constexpr auto kProjectedSite = sizeof(abc::BodyInstruction) + sizeof(abc::CodeOffset);
+  storage(body.instructions.size(), kSiteMaps + kProjectedSite);
+  storage(1, sizeof(abc::CodeOffset));
+  storage(layout.edits.size(), 3 * kProjectedSite);
+  storage(body.tries.size(), sizeof(abc::TryRegion));
+  storage(body.handlers.size(), sizeof(abc::CatchHandler));
+  return Rebuild(body, layout.removed, layout.edits, profile,
+      [](abc::BodyInstruction&) { return true; }, bytes);
+}
+
 std::optional<CoroutineLayout> RewriteStateCopies(const abc::MethodBody& body,
     abc::ProfileId profile, const AsyncStateCopies& proof) {
   if (proof.removed.size() != body.instructions.size() || proof.operands.size() != proof.removed.size() ||
@@ -1034,51 +1059,24 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
     if (empty_try) compacted = DropEmptyTries(body, profile);
     if (moves || resolve_spills)
       if (auto tails = RemoveResolveSpills(compacted ? compacted->body : body, profile, frame.registers)) {
-        if (compacted)
-          for (auto& pc : tails->original) {
-            const auto& code = compacted->body.instructions;
-            const auto found = std::lower_bound(code.begin(), code.end(), pc,
-                [](const auto& site, abc::CodeOffset value) { return site.offset < value; });
-            pc = compacted->original[found - code.begin()];
-          }
+        if (compacted) tails->RebaseOrigins(*compacted);
         compacted = std::move(tails);
       }
     if (moves)
       if (auto promise = NormalizePromiseRegisters(compacted ? compacted->body : body, profile, frame, bytes - scratch)) {
-        if (compacted)
-          for (auto& pc : promise->original) {
-            const auto& code = compacted->body.instructions;
-            const auto found = std::lower_bound(code.begin(), code.end(), pc,
-                [](const auto& site, abc::CodeOffset value) { return site.offset < value; });
-            pc = compacted->original[found - code.begin()];
-          }
+        if (compacted) promise->RebaseOrigins(*compacted);
         compacted = std::move(promise);
       }
     if (waits)
       if (auto spills = RemoveAwaitSpills(compacted ? compacted->body : body, profile,
                                           frame.registers, bytes - scratch)) {
-        if (compacted)
-          for (auto& pc : spills->original) {
-            const auto& code = compacted->body.instructions;
-            const auto found = std::lower_bound(code.begin(), code.end(), pc,
-                [](const auto& site, abc::CodeOffset value) { return site.offset < value; });
-            pc = compacted->original[found - code.begin()];
-          }
+        if (compacted) spills->RebaseOrigins(*compacted);
         compacted = std::move(spills);
       }
-    const auto& base = compacted ? compacted->body : body;
-    const auto layout = waits ? analysis::FindAwaitBranchLayout(base, profile, frame.registers, bytes - scratch)
-                              : analysis::AwaitBranchLayout{};
-    if (!layout.edits.empty())
-      if (auto rebuilt = Rebuild(base, layout.removed, layout.edits, profile,
-          [](abc::BodyInstruction&) { return true; }, bytes - scratch)) {
-        if (compacted)
-          for (auto& pc : rebuilt->original) {
-            const auto& code = compacted->body.instructions;
-            const auto found = std::lower_bound(code.begin(), code.end(), pc,
-                [](const auto& site, abc::CodeOffset value) { return site.offset < value; });
-            pc = compacted->original[found - code.begin()];
-          }
+    if (waits)
+      if (auto rebuilt = NormalizeAwaitBranches(compacted ? compacted->body : body,
+          profile, frame.registers, bytes - scratch)) {
+        if (compacted) rebuilt->RebaseOrigins(*compacted);
         compacted = std::move(rebuilt);
       }
   } catch (const std::bad_alloc&) { return FunctionEmitError::kResourceLimit;

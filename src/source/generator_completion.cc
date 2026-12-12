@@ -1380,7 +1380,9 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       auto found = analysis::FindAwaitRegions(body, profile, frame.registers, bytes,
           explicit_exit ? std::optional{code[*explicit_exit].offset} : std::nullopt);
       if (const auto* error = std::get_if<analysis::AwaitRegionFailure>(&found)) {
-        failure = {Error::kKind, Check::kProjection, error->pc};
+        const auto check = error->kind == analysis::AwaitRegionError::kUnsupportedShape
+            ? Check::kAwaitLayout : Check::kProjection;
+        failure = {Error::kKind, check, error->pc};
         throw error->kind == analysis::AwaitRegionError::kResourceLimit ? Error::kResourceLimit : Error::kKind;
       }
       await_regions = std::get<std::vector<analysis::AwaitRegion>>(std::move(found));
@@ -2093,8 +2095,11 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     GeneratorExecution execution, GeneratorEntry entry) {
   auto first = NormalizeGeneratorLayout(body, frame, profile, resources, bytes, names, execution, entry);
   const auto* failed = std::get_if<GeneratorCompletionFailure>(&first);
-  if (execution != GeneratorExecution::kAsynchronous || !failed || failed->kind != Error::kKind ||
-      (failed->cause != Check::kResumePrefix && failed->cause != Check::kCompletionCatch)) return first;
+  if (execution != GeneratorExecution::kAsynchronous || !failed || failed->kind != Error::kKind)
+    return first;
+  const bool await_layout = failed->cause == Check::kAwaitLayout;
+  if (!await_layout && failed->cause != Check::kResumePrefix && failed->cause != Check::kCompletionCatch)
+    return first;
   const auto& code = body.instructions;
   const auto create = std::ranges::find_if(code, [](const auto& site) {
     return Op(site, Opcode::kCREATEASYNCGENERATOROBJ_V8);
@@ -2105,9 +2110,11 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
   GeneratorCompletionFailure proof_failure{Error::kKind, Check::kOriginalRegisters, create->offset};
   try {
     const auto state = Reg(*(create + 1));
-    // Established source layouts already returned above. An original pure
-    // transport of the state triggers the shared sparse raw-SSA proof.
-    if (!std::ranges::any_of(std::span(code).subspan(enter + 2), [&](const auto& site) {
+    std::vector<abc::CodeOffset> redundant;
+    auto compacted = await_layout ? NormalizeAwaitBranches(body, profile, frame.registers, bytes)
+                                  : [&]() -> std::optional<CoroutineLayout> {
+      // Only an original pure state transport triggers the raw-SSA proof.
+      if (!std::ranges::any_of(std::span(code).subspan(enter + 2), [&](const auto& site) {
           MethodTiming::Poll();
           const auto lifted = analysis::LiftScalarInstruction(site.decoded, frame.registers);
           const auto* assignment = std::get_if<analysis::ScalarAssignment>(&lifted);
@@ -2115,9 +2122,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
           const auto* slot = source ? std::get_if<abc::RegisterId>(source) : nullptr;
           return slot && *slot == state &&
               std::holds_alternative<abc::RegisterId>(assignment->destination);
-        })) return first;
-    std::vector<abc::CodeOffset> redundant;
-    const auto compacted = [&]() -> std::optional<CoroutineLayout> {
+        })) return {};
       const auto copies = [&]() -> std::optional<AsyncStateCopies> {
         analysis::NormalFlow normal;
         const auto original = ReadOriginalFlow(body, frame, profile, bytes, proof_failure, nullptr, &normal);
@@ -2183,22 +2188,49 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       return copies ? RewriteStateCopies(body, profile, *copies) : std::nullopt;
     }();
     if (!compacted) return first;
-    auto available = bytes;
-    const auto keep = [&](std::size_t capacity, std::size_t element) {
-      if (capacity > available / element) throw Error::kResourceLimit;
-      available -= capacity * element;
+    const auto available_after = [&](const CoroutineLayout& layout) {
+      auto available = bytes;
+      const auto keep = [&](std::size_t capacity, std::size_t element) {
+        if (capacity > available / element) throw Error::kResourceLimit;
+        available -= capacity * element;
+      };
+      keep(layout.body.instructions.capacity(), sizeof(abc::BodyInstruction));
+      keep(layout.body.tries.capacity(), sizeof(abc::TryRegion));
+      keep(layout.body.handlers.capacity(), sizeof(abc::CatchHandler));
+      keep(layout.original.capacity(), sizeof(abc::CodeOffset));
+      keep(redundant.capacity(), sizeof(abc::CodeOffset));
+      return available;
     };
-    keep(compacted->body.instructions.capacity(), sizeof(abc::BodyInstruction));
-    keep(compacted->body.tries.capacity(), sizeof(abc::TryRegion));
-    keep(compacted->body.handlers.capacity(), sizeof(abc::CatchHandler));
-    keep(compacted->original.capacity(), sizeof(abc::CodeOffset));
-    keep(redundant.capacity(), sizeof(abc::CodeOffset));
-    auto proven = redundant.begin();
-    for (std::size_t i = 0; i < compacted->original.size() && proven != redundant.end(); ++i)
-      if (compacted->original[i] == *proven) *proven++ = compacted->body.instructions[i].offset;
-    Require(proven == redundant.end());
-    auto result = NormalizeGeneratorLayout(compacted->body, frame, profile, resources, available,
-        names, execution, entry, redundant);
+    const auto verify = [&](const CoroutineLayout& layout) {
+      auto available = available_after(layout);
+      std::vector<abc::CodeOffset> moves;
+      if (!redundant.empty()) {
+        if (redundant.size() > available / sizeof(abc::CodeOffset)) throw Error::kResourceLimit;
+        moves.reserve(redundant.size());
+        if (moves.capacity() > available / sizeof(abc::CodeOffset)) throw Error::kResourceLimit;
+        available -= moves.capacity() * sizeof(abc::CodeOffset);
+        for (std::size_t i = 0; i < layout.original.size(); ++i) {
+          MethodTiming::Poll();
+          if (std::ranges::binary_search(redundant, layout.original[i]))
+            moves.push_back(layout.body.instructions[i].offset);
+        }
+        Require(moves.size() == redundant.size());
+      }
+      return NormalizeGeneratorLayout(layout.body, frame, profile, resources, available,
+          names, execution, entry, moves);
+    };
+    auto result = verify(*compacted);
+    if (const auto* failure = std::get_if<GeneratorCompletionFailure>(&result);
+        !await_layout && failure && failure->kind == Error::kKind && failure->cause == Check::kAwaitLayout) {
+      // State copies can separate a proved await's rejection and normal paths.
+      // After removing the copies, apply the same edge proof as async functions.
+      if (auto branches = NormalizeAwaitBranches(compacted->body, profile, frame.registers,
+          available_after(*compacted))) {
+        branches->RebaseOrigins(*compacted);
+        compacted = std::move(branches);
+        result = verify(*compacted);
+      }
+    }
     const auto original = [&](abc::CodeOffset pc) { return compacted->Original(pc); };
     if (auto* failure = std::get_if<GeneratorCompletionFailure>(&result)) {
       if (failure->pc) failure->pc = original(*failure->pc);

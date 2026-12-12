@@ -16,12 +16,17 @@ struct CoroutineLayout {
   abc::MethodBody body;
   std::vector<abc::CodeOffset> original;
   abc::CodeOffset Original(abc::CodeOffset pc) const;
+  void RebaseOrigins(const CoroutineLayout& input);
 };
 
 // Apply checked state substitutions together with the existing branch and
 // handler rebasing. Caller must still verify the full completion protocol.
 std::optional<CoroutineLayout> RewriteStateCopies(const abc::MethodBody&,
     abc::ProfileId, const AsyncStateCopies&);
+// Apply the shared rejection-path and continuation-edge proof. The caller
+// still verifies the resulting full await protocol and publication boundary.
+std::optional<CoroutineLayout> NormalizeAwaitBranches(const abc::MethodBody&,
+    abc::ProfileId, std::uint32_t registers, std::size_t bytes);
 // Candidate frame moves for the common await reader. Selection never proves
 // erasure; the original topology must prove their input and destination equal.
 std::vector<std::uint8_t> SelectAwaitCopies(const abc::MethodBody&, std::uint32_t registers,
