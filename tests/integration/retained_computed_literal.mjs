@@ -23,7 +23,7 @@ const cases = [
     return result;`, 'loop'],
   ['early-coercion', 'return {[key]: hooks.values[index++], last: hooks.first()};', null],
   ['two-dynamic-keys', 'return {[key]: hooks.values[index++], [hooks.key]: hooks.values[index++]};', null],
-  ['buffered-prefix', 'return {first: hooks.first(), [key]: hooks.values[index++]};', null],
+  ['buffered-prefix', 'return {first: hooks.first(), [key]: hooks.values[index++]};', 'buffered'],
   ['exception-handler', 'try { return {[key]: hooks.values[index++]}; } catch(e) { return [index, e]; }', null],
 ];
 
@@ -44,7 +44,8 @@ function oracle(kind, key, hooks) {
       const value = hooks.values[index++];
       return {[first]: value, last: hooks.first()};
     }
-    const prefix = kind === 'prefix' ? {['prefix' + index]: hooks.first()} : {};
+    const prefix = kind === 'prefix' ? {['prefix' + index]: hooks.first()} :
+      kind === 'buffered' ? {first: hooks.first()} : {};
     if (kind === 'sequence') hooks.tick();
     // Ark DEFINEFIELDBYVALUE converts an evaluated key only after its RHS.
     const value = hooks.values[index++];
@@ -131,6 +132,101 @@ async function checkNestedCatchSnapshots() {
       for (const throwsAt of [0, 1, 2, 3, 4]) {
         assert.deepEqual(observe(restored.run, throwsAt), observe(original.run, throwsAt), stem);
         ++comparisons;
+      }
+    }
+  }
+  return comparisons;
+}
+
+async function checkRetainedObjectMutations() {
+  const cases = [
+    ['final-spread', '{first: input.read(index++), ...input.spread()}'],
+    ['separated-inputs', '{first: input.read(index++), second: (input.tick(), index), ...input.spread()}'],
+    ['selected-prefix', '{first: input.read(flag ? 1 : 2), ...input.spread()}'],
+    ['retained-selection', '{first: input.read(index++), second: (input.tick(), flag ? input.left() : input.right()), ...input.spread()}'],
+    ['final-prototype', '{first: input.read(index++), __proto__: input.spread()}'],
+    ['early-spread', '{first: input.read(index++), ...input.spread(), last: input.tick()}', 'refused'],
+  ];
+  const observe = (create, kind, throwsAt, flag) => {
+    const events = [];
+    const effect = (label, value) => {
+      events.push(label);
+      if (label === throwsAt) throw failure;
+      return value;
+    };
+    const spread = kind === 'proxy' ? new Proxy({
+      get first() { return effect('getter', 15); },
+      ['__proto__']: 22,
+      [symbol]: 23,
+    }, {
+      ownKeys(target) { return effect('ownKeys', Reflect.ownKeys(target)); },
+      getOwnPropertyDescriptor(target, key) {
+        return effect(`descriptor ${String(key)}`, Reflect.getOwnPropertyDescriptor(target, key));
+      },
+      get(target, key, receiver) {
+        return effect(`get ${String(key)}`, Reflect.get(target, key, receiver));
+      },
+    }) : kind;
+    const read = create(5, flag);
+    const objects = new Set();
+    const results = [];
+    for (let run = 0; run < 2; run++) {
+      try {
+        const object = read({
+          read(value) { return effect(`read ${value}`, value); },
+          tick() { return effect('tick', 6); },
+          left() { return effect('left', 7); },
+          right() { return effect('right', 8); },
+          spread() { return effect('spread', spread); },
+        });
+        const prototype = Object.getPrototypeOf(object);
+        const properties = Reflect.ownKeys(object).map(key => [key, Object.getOwnPropertyDescriptor(object, key)]);
+        objects.add(object);
+        results.push({properties, prototype: prototype === Object.prototype ? 'ordinary' :
+          prototype === spread ? 'supplied' : 'unexpected'});
+      } catch (error) {
+        assert.equal(error, failure);
+        results.push('threw');
+      }
+    }
+    return {events, results, identities: objects.size};
+  };
+  let comparisons = 0;
+  for (const [name, literal, expected] of cases) {
+    const reference = `export function create(index, flag) {
+      return function(input) { return ${literal}; };
+    }`;
+    const original = await import('data:text/javascript,' + encodeURIComponent(reference));
+    if (expected === 'refused') {
+      const {events} = observe(original.create, 'proxy', null, true);
+      assert.ok(events.indexOf('getter') < events.indexOf('tick'));
+    }
+    for (const opt of [0, 2]) {
+      const stem = `${name}-O${opt}`;
+      const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
+      writeFileSync(input, reference);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record, stem);
+      if (expected === 'refused') {
+        assert.equal(record.source_status, 3, stem);
+        assert.ok(record.source_failure.causes.some(cause =>
+          cause.domain === 'abcd::source::EvaluationInputCheck' && cause.value === 8), stem);
+        continue;
+      }
+      assert.ok(record.source_complete, `${stem} ${JSON.stringify(record.source_failure)}`);
+      const restored = await import('data:text/javascript,' + encodeURIComponent(readFileSync(join(output, record.source), 'utf8')));
+      for (const kind of ['proxy', null, 8, 'xy']) {
+        for (const at of [null, 'read 5', 'tick', 'left', 'right', 'spread', 'ownKeys', 'descriptor first', 'get first', 'getter']) {
+          for (const flag of [true, false]) {
+            assert.deepEqual(observe(restored.create, kind, at, flag),
+              observe(original.create, kind, at, flag), `${stem} ${kind} ${at} ${flag}`);
+            ++comparisons;
+          }
+        }
       }
     }
   }
@@ -224,6 +320,7 @@ try {
     }
   }
   comparisons += await checkNestedCatchSnapshots();
+  comparisons += await checkRetainedObjectMutations();
   console.log(JSON.stringify({comparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});

@@ -368,6 +368,11 @@ std::vector<analysis::OpId> ScopedExpressionRoots(const analysis::ValueProgram& 
 }
 
 namespace {
+bool StagedNativeObject(const ValueProgram& graph, const ObjectInit& object) {
+  return object.form == LiteralForm::kStatements && object.requires_native &&
+      std::holds_alternative<ValueObjectAllocation>(graph.ops[object.allocation.value].operation);
+}
+
 bool PrivateObjectUse(const ValueProgram& graph, const SelectionIndex& index,
     std::span<const std::optional<OpId>> member_owners, OpId allocation, UseId id, OpId owner) {
   return (index.fields[owner.value] == allocation && id == graph.ops[owner.value].first_use) ||
@@ -3934,6 +3939,19 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, std::sp
   };
   DomainIndex domain_index(graph);
   const auto index = IndexSelections(graph, plan, regions, domain_index, joint_proposals);
+  const auto needs_original_copy = [&](const SelectionRegion& region) {
+    // Keep the original phi copies when a standalone selection feeds a field
+    // whose definition may move to the literal's final commit.
+    const auto& consumer = index.consumers[region.branch.value];
+    const auto use = consumer.InlineUse();
+    const auto field = index.selection_fields[region.branch.value];
+    if (!use || !field || !index.fields[field->value] || consumer.saves_value ||
+        graph.uses[use->value].owner != decltype(OperandUse::owner){*field}) return false;
+    const auto owner = *index.fields[field->value];
+    const auto& literal = plan.literals->objects[*index.objects[owner.value]];
+    return StagedNativeObject(graph, literal) &&
+        *field != plan.literals->definitions[literal.first + literal.count - 1];
+  };
   SelectionDependencies prefixes(graph, regions);
   std::vector<std::optional<std::size_t>> joint_values;
   std::vector<std::uint8_t> route_values;
@@ -4009,13 +4027,13 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, std::sp
     }
     if (!object && !array) {
       // A construction-only use has no independent selection interval.
-      if (index.RequiresConstruction(region.branch)) continue;
+      if (index.RequiresConstruction(region.branch) || needs_original_copy(region)) continue;
       selected.clear(); route.resize(1);
       if (!attempted_chains[region.branch.value]) {
         attempted_chains[region.branch.value] = 1;
         while (const auto next = index.continuations[route.back()->branch.value]) {
           const auto& following = regions[*next];
-          if (index.RequiresConstruction(following.branch) ||
+          if (index.RequiresConstruction(following.branch) || needs_original_copy(following) ||
               !index.consumers[following.branch.value].InlineUse() ||
               (index.consumers[following.branch.value].reference_only && !index.IsScopedContinuation(route.back()->branch)) ||
               attempted_chains[following.branch.value] || !Available(graph, following, used) || !construction_ready(following)) break;
@@ -4313,10 +4331,7 @@ std::vector<std::optional<OpId>> IndexRetainedLiteralCommits(
   if (!plan.literals) return definitions;
   const bool phased = plan.flow == EvaluationFlow::kPhased;
   const auto native_object = [&](const ObjectInit& object) {
-    if (phased || object.form != LiteralForm::kStatements || !object.requires_native) return false;
-    const auto* allocation =
-        std::get_if<ValueObjectAllocation>(&graph.ops[object.allocation.value].operation);
-    return allocation && !allocation->literal;
+    return !phased && StagedNativeObject(graph, object);
   };
   const auto candidate = [&](const ObjectInit& object) {
     const auto& placement = plan.operations[object.allocation.value];
@@ -4398,8 +4413,10 @@ std::vector<std::optional<OpId>> IndexRetainedLiteralCommits(
   };
   const auto movable_object_allocation = [&](OpId id) {
     const auto& op = graph.ops[id.value];
-    // The pinned CREATEEMPTYOBJECT constructs a fresh ordinary object. Its
-    // only possible failure is allocation, outside the source contract.
+    // The pinned CREATEEMPTYOBJECT and CREATEOBJECTWITHBUFFER allocate
+    // ordinary private storage. Cloning the internal buffer dispatches no
+    // language operation. Tree verification restricts relocated buffers to
+    // data constants so member creation cannot move to a new scope.
     return !caught[id.value] && IsSourceContract(plan.call_spread_contract) &&
         kSourceResourceFailures == ResourceFailureScope::kExcluded &&
         op.normal == LanguageEffect::kAllocation &&
@@ -4485,6 +4502,13 @@ std::vector<std::optional<OpId>> IndexRetainedLiteralCommits(
             computed->name_setting != PropertyNameSetting::kNone ||
             (id != last && !CoercionPrimitive(graph, ResolveEvaluationOperand(plan, graph.uses[key.value].operand))) ||
             !input_available(id, key)) { valid = false; break; }
+      } else if (const auto* mutation = std::get_if<ValueCopyProperties>(&op.operation)) {
+        // A retained aggregate executes at its last definition. Keep any
+        // observable property copy at its original site: CopyDataProperties
+        // can invoke proxy traps and getters even on a private target.
+        if (id != last ||
+            (mutation->kind == ObjectMutationKind::kCopyProperties &&
+             !ObjectSpreads(plan.call_spread_contract))) { valid = false; break; }
       } else {
         // RuntimeStOwnByName and RuntimeDefineField both install an enumerable,
         // writable, configurable own data property on this ordinary object.

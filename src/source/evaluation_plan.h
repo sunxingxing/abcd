@@ -432,8 +432,8 @@ struct EvaluationPlan {
   // objects and phased operand composition share the native forest/placement.
   // Original snapshots, external leaves, effects and catches remain checked.
   std::vector<std::optional<analysis::OpId>> logical_objects;
-  // Own-index definitions materialized together at the last commit. Unlike
-  // selection-owned literals, their already evaluated operands stay roots.
+  // Private definitions materialized together at the original final commit.
+  // Earlier operands keep their original evaluations and retained bindings.
   std::vector<std::optional<analysis::OpId>> retained_literal_definitions;
   // Replay each published construction arm at its original entry and phi use.
   // Recheck the whole arm after placement, even if it now also looks ordinary.
