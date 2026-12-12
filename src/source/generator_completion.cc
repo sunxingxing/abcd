@@ -862,14 +862,15 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
       needs_flow |= !accumulator && known->accumulator_read && !(i == first && resume.captures_return_test);
       accumulator |= known->accumulator_write;
       start = *control != abc::ControlTransfer::kFallthrough;
-      // Preserve the pending payload and the generator object. Scratch reads
-      // from the mode register need the original reaching-definition proof.
+      // The preserving tail still reads the pending payload. Source uses
+      // of the generator's frame slot are checked by the original SSA
+      // during projection, including every later resume of the generator.
       for (std::size_t w = 0; w < known->count; ++w) {
         const auto& window = known->windows[w];
         const auto covers = [&](abc::RegisterId slot) {
           return slot.value >= window.first.value && slot.value - window.first.value < window.count;
         };
-        Require(!covers(result) && (!covers(state) || protocol[i] == ProtocolPart::kResume));
+        Require(!covers(result));
         // Nested resume sequences still own independent mode slots. Only a
         // source cleanup may reuse the outer discriminator's register.
         Require(!covers(mode) || mode == state || protocol[i] == ProtocolPart::kSource);
