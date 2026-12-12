@@ -74,6 +74,30 @@ void IndexDelegateReturns(const ValueProgram& graph, const ForOfEvaluationInput&
   quota.Require(next == plan.delegate_returns.size());
 }
 
+bool PreservesAwaitedYieldReturn(const ExceptionFlow& flow, const YieldRegion& yield,
+    const ProtocolCloseUnit& action, std::span<const CloseOutcomeLeaving> ports, Quota& quota) {
+  if (yield.execution != YieldExecution::kAsynchronous || !yield.return_route || !yield.return_route->completion ||
+      !std::holds_alternative<std::monostate>(action.pending.payload)) return false;
+  // Generator normalization proves the awaited payload and replaces its VM
+  // settlement operand with undefined. Only the close's verified exits to
+  // that exact terminal can inherit the native yield's pending payload.
+  const auto completion = *yield.return_route->completion;
+  bool preserves = false;
+  for (const auto& port : ports) {
+    quota.Step();
+    if (port.pending.kind == PendingCompletionKind::kThrow) continue;
+    const auto* exit = std::get_if<CompletionCallerExit>(&port.exit);
+    if (port.pending != action.pending || !exit || exit->source.value >= flow.nodes.size()) return false;
+    const auto& node = flow.nodes[exit->source.value];
+    if (node.phase != ExceptionPhase::kCommit || node.instruction.value >= flow.instructions.size()) return false;
+    const auto& terminal = flow.instructions[node.instruction.value];
+    if (!std::holds_alternative<ReturnOperation>(terminal.operation) ||
+        terminal.origin.value_or(terminal.pc) != completion) return false;
+    preserves = true;
+  }
+  return preserves;
+}
+
 void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& input,
     ForOfEvaluationPlan& plan, Quota& quota) {
   if (!plan.completion_ports || input.input.flow.yields.empty()) return;
@@ -150,9 +174,6 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
     if (!action || action->pending.kind != PendingCompletionKind::kReturn ||
         action->continuation != CloseContinuationPlacement::kOrdinary || control.skeleton.nodes[close.value].next ||
         !std::holds_alternative<CompletionCaller>(action->pending.target)) continue;
-    const auto* payload = std::get_if<SsaValueId>(&action->pending.payload);
-    if (!payload || payload->value >= graph.input.values.size() ||
-        plan.identity.canonical[graph.input.values[payload->value].value] != plan.identity.canonical[yield.result->value]) continue;
     if (close_entry) {
       const auto& original = graph.edges[close_entry->value];
       if (action->entry != CompletionEdge{graph.phases[original.source.value].input, original.successor}) continue;
@@ -184,6 +205,13 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
     const auto rhs = ResumeInteger(graph, plan.identity, graph.uses[predicate.first_use.value + 1].operand);
     if (lhs != static_cast<std::int32_t>(CoroutineResumeMode::kNext) ||
         rhs != static_cast<std::int32_t>(CoroutineResumeMode::kReturn)) continue;
+    const auto* payload = std::get_if<SsaValueId>(&action->pending.payload);
+    const bool same_payload = payload && payload->value < graph.input.values.size() &&
+        plan.identity.canonical[graph.input.values[payload->value].value] == plan.identity.canonical[yield.result->value];
+    if (!same_payload && (action->first_port > control.protocol_ports.size() ||
+        action->port_count > control.protocol_ports.size() - action->first_port ||
+        !PreservesAwaitedYieldReturn(input.input.flow, origin, *action,
+            std::span(control.protocol_ports).subspan(action->first_port, action->port_count), quota))) continue;
     // Mode is the normalized NEXT constant. This comparison cannot invoke
     // numeric coercion or write an external slot. Its sole source read is the
     // dispatch; the independently checked close owns the other completion.
