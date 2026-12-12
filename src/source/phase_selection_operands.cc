@@ -3655,45 +3655,52 @@ class OperandSelections {
     std::map<OpId, std::optional<UseId>> inputs;
     std::vector<OpId> pending;
   };
-  bool OwnsLaterInput(OpId id, OpId consumer, UseId last, InlineOccurrences* occurrences) {
+  std::optional<UseId> LaterInput(OpId id, OpId consumer, UseId last, InlineOccurrences& occurrences) {
     if (roots_[id.value] == roots_[consumer.value] && IsLaterArgument(argument_inputs_[id.value], consumer, last))
-      return true;
+      return argument_inputs_[id.value];
     if (roots_[id.value] != roots_[consumer.value]) {
+      // An array's operand forest can already own a later argument and its
+      // callee. Follow the proved uses to this consumer without proposing a
+      // second placement for those effects.
+      if (NestedLiteralUse(plan_, roots_[id.value])) {
+        const auto input = InlineInput(id, consumer, occurrences);
+        if (IsLaterArgument(input, consumer, last)) return input;
+      }
       // Definitions and nested operands belong to the verified literal
       // allocation. Follow that allocation's existing inline argument edge.
       // The corridor still checks every original event and exception.
       IndexLiteralArguments();
-      if (literal_members_.empty() || !literal_members_[id.value]) return false;
+      if (literal_members_.empty() || !literal_members_[id.value]) return {};
       id = *literal_members_[id.value];
       const auto& literal = (*literal_arguments_)[id.value];
       if (!literal || !literal->input || BeforeLogicalFusion(graph_, plan_, id.value).consumer != literal->input)
-        return false;
+        return {};
     }
     if (roots_[consumer.value] == consumer) {
       const auto input = root_inputs_[id.value];
-      return roots_[id.value] == consumer && input && *input > last;
+      return roots_[id.value] == consumer && input && *input > last ? input : std::nullopt;
     }
-    if (roots_[id.value] != roots_[consumer.value]) return false;
+    if (roots_[id.value] != roots_[consumer.value]) return {};
     auto cursor = corridors_.ModuleGuardRead(id).value_or(id);
     if (const auto peer = GuardedPeer(plan_, id); peer && !GuardedInput(plan_, id))
       cursor = *peer;
     const auto input = InlineInput(cursor, consumer, occurrences);
-    return input && *input > last;
+    return input && *input > last ? input : std::nullopt;
   }
   // An eager consumer has its own operand boundary inside the final root.
-  // Follow the verified inline occurrences to the input of that consumer.
-  std::optional<UseId> InlineInput(OpId cursor, OpId consumer, InlineOccurrences* occurrences) {
-    if (roots_[cursor.value] != roots_[consumer.value]) return {};
+  // Follow verified inline and literal occurrences to its exact input.
+  std::optional<UseId> InlineInput(OpId cursor, OpId consumer, InlineOccurrences& occurrences) {
     std::optional<UseId> input;
-    if (occurrences) occurrences->pending.clear();
-    while (cursor != roots_[cursor.value]) {
-      if (occurrences) {
-        const auto cached = occurrences->inputs.find(cursor);
-        if (cached != occurrences->inputs.end()) { input = cached->second; break; }
-        occurrences->pending.push_back(cursor);
-      }
+    occurrences.pending.clear();
+    while (cursor != consumer) {
+      const auto cached = occurrences.inputs.find(cursor);
+      if (cached != occurrences.inputs.end()) { input = cached->second; break; }
+      occurrences.pending.push_back(cursor);
       const auto placement = BeforeLogicalFusion(graph_, plan_, cursor.value);
-      if (placement.kind != EvaluationKind::kInline || !placement.consumer) break;
+      if (!placement.consumer ||
+          (placement.kind != EvaluationKind::kInline &&
+           !(placement.kind == EvaluationKind::kNestedLiteral &&
+             NestedLiteralUse(plan_, cursor) == placement.consumer))) break;
       const auto* owner = std::get_if<OpId>(&graph_.uses[placement.consumer->value].owner);
       if (!owner) break;
       if (*owner == consumer) { input = placement.consumer; break; }
@@ -3701,8 +3708,8 @@ class OperandSelections {
     }
     // The route has one unchanged target. Share successes and refusals along
     // its existing functional inline-use chain; no edge or path is retained.
-    if (occurrences) for (auto operation : occurrences->pending) {
-      occurrences->inputs.try_emplace(operation, input);
+    for (auto operation : occurrences.pending) {
+      occurrences.inputs.try_emplace(operation, input);
     }
     return input;
   }
@@ -3732,9 +3739,7 @@ class OperandSelections {
     // has no throw dispatch. Its proved execution owner supplies the scope
     // for throwing later operands inside the enclosing expression.
     const auto dispatch = EvaluationMayThrow(graph_, plan_, consumer) ? consumer : execution;
-    std::optional<InlineOccurrences> inline_occurrences;
-    if (eager_argument || !plan_.literal_fields.objects.empty()) inline_occurrences.emplace();
-    auto* occurrences = inline_occurrences ? &*inline_occurrences : nullptr;
+    InlineOccurrences occurrences;
     bool selected_join = false;
     auto ordered = last;
     std::optional<OpId> pending_argument;
@@ -3892,9 +3897,9 @@ class OperandSelections {
         if (Pure(op) && pending_argument != id) continue;
         if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
           return Refuse(consumer, CallRouteGate::kLaterCatch, id);
-        if (!pending_argument && OwnsLaterInput(site, consumer, last, occurrences)) {
-          const auto input = argument_inputs_[site.value];
-          if (IsLaterArgument(input, consumer, last) && !follows(*input))
+        const auto owned_input = pending_argument ? std::nullopt : LaterInput(site, consumer, last, occurrences);
+        if (owned_input) {
+          if (IsLaterArgument(owned_input, consumer, last) && !follows(*owned_input))
             return Refuse(consumer, CallRouteGate::kLaterEvent, id);
           continue;
         }
