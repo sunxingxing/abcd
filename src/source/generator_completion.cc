@@ -658,13 +658,68 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
   }
 }
 
-void VerifyAsyncResumeModes(const abc::MethodBody& body, const analysis::ExceptionFlow& original,
+bool IsScalarTransport(const analysis::ExceptionFlow& original, std::size_t site) {
+  using namespace analysis;
+  const auto* assignment = std::get_if<ScalarAssignment>(&original.instructions[site].operation);
+  const auto* source = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
+  return source && assignment->completion == CompletionEffect::kNormal &&
+      (std::holds_alternative<abc::RegisterId>(*source) || std::holds_alternative<Accumulator>(*source));
+}
+
+// Prove the removed copies together. A copy on a removed resume or close
+// tail cannot establish an equality for another copy on that path.
+std::vector<std::uint8_t> ProveGeneratorTransports(
+    const analysis::NormalFlow& normal, const analysis::ExceptionFlow& original,
+    std::uint32_t registers, std::span<const GeneratorDelegate> delegates,
+    std::span<const std::uint8_t> retained, std::span<const ProtocolPart> protocol,
+    std::span<const std::uint8_t> transport, std::size_t bytes,
+    const YieldProtocol* entry = nullptr, std::span<const YieldProtocol> yields = {}) {
+  const auto size = original.instructions.size();
+  if (size > bytes) throw Error::kResourceLimit;
+  std::vector<std::uint8_t> selected(size);
+  if (selected.capacity() > bytes) throw Error::kResourceLimit;
+  bytes -= selected.capacity();
+  for (const auto& item : delegates) {
+    if (!std::holds_alternative<analysis::DelegateErasedDefinitions>(*item.origin.private_registers)) continue;
+    for (auto i = item.begin; i < item.end; ++i) {
+      MethodTiming::Poll();
+      selected[i] = IsScalarTransport(original, i);
+    }
+  }
+  if (entry) {
+    const auto select_throw = [&](const YieldProtocol& item) {
+      const auto [begin, end] = item.ThrowCopies();
+      for (auto i = begin; i < end; ++i) {
+        MethodTiming::Poll();
+        selected[i] = true;
+      }
+    };
+    select_throw(*entry);
+    for (const auto& item : yields) select_throw(item);
+  }
+  std::vector<std::uint8_t> preserved;
+  if (!retained.empty()) {
+    if (size > bytes) throw Error::kResourceLimit;
+    preserved.resize(size);
+    if (preserved.capacity() > bytes) throw Error::kResourceLimit;
+    bytes -= preserved.capacity();
+    for (std::size_t i = 0; i < size; ++i) {
+      MethodTiming::Poll();
+      preserved[i] = retained[i] && protocol[i] == ProtocolPart::kSource &&
+          (transport.empty() || !transport[i]);
+    }
+  }
+  return ProveRedundantRegisterCopies(normal, original, registers, selected, bytes, preserved);
+}
+
+void VerifyAsyncResumeModes(const abc::MethodBody& body, const abc::FrameLayout& frame,
+    const analysis::ExceptionFlow& original,
     const analysis::ExceptionSsa& ssa, std::span<const AsyncYieldChecks> checks,
     std::span<const AsyncCleanup> cleanups, std::span<const GeneratorDelegate> delegates,
     std::size_t state_store, abc::RegisterId state,
     std::span<const std::uint8_t> retained, std::span<const ProtocolPart> protocol,
     std::span<const std::uint8_t> transport,
-    std::size_t bytes, GeneratorCompletionFailure& failure) {
+    std::size_t bytes, GeneratorCompletionFailure& failure, const analysis::NormalFlow* original_normal) {
   using namespace analysis;
   const auto count = ssa.Values().size();
   if (count > bytes / (sizeof(std::uint8_t) + sizeof(SsaValueId))) throw Error::kResourceLimit;
@@ -673,10 +728,10 @@ void VerifyAsyncResumeModes(const abc::MethodBody& body, const analysis::Excepti
   pending.reserve(count);
   if (visited.capacity() > bytes ||
       pending.capacity() > (bytes - visited.capacity()) / sizeof(SsaValueId)) throw Error::kResourceLimit;
-  enum Fact : std::uint8_t { kReturn = 1, kThrow = 2, kErased = 4, kRetained = 8 };
+  enum Fact : std::uint8_t { kReturn = 1, kThrow = 2, kErased = 4, kRetained = 8, kDelegateCopy = 16 };
   MarkDelegateDefinitions(body, original, ssa, delegates, state,
       ssa.Write(OriginalNode(original, state_store, ExceptionPhase::kCommit)),
-      visited, kErased, failure);
+      visited, kErased | kDelegateCopy, failure);
   const auto erase = [&](std::size_t begin, std::size_t end) {
     for (auto i = begin; i < end; ++i) {
       failure = {Error::kKind, Check::kErasedDefinition, body.instructions[i].offset};
@@ -713,13 +768,24 @@ void VerifyAsyncResumeModes(const abc::MethodBody& body, const analysis::Excepti
     Require(definition.has_value());
     visited[definition->value] |= kErased;
   }
+  std::optional<std::vector<std::uint8_t>> redundant;
+  const auto recover = [&](SsaValueId value, std::size_t site) {
+    if (!original_normal || !(visited[value.value] & kDelegateCopy) || !IsScalarTransport(original, site))
+      return false;
+    if (!redundant) {
+      const auto available = bytes - visited.capacity() - pending.capacity() * sizeof(SsaValueId);
+      redundant.emplace(ProveGeneratorTransports(*original_normal, original, frame.registers, delegates,
+          retained, protocol, transport, available));
+    }
+    return site < redundant->size() && (*redundant)[site] != 0;
+  };
   VerifyRetainedRegisterUses(original, ssa, visited, pending, kRetained,
       [&](std::size_t site, const SsaRead& use) {
         return retained[site] && (transport.empty() || !transport[site]) &&
             !(protocol[site] == ProtocolPart::kNextTransfer &&
                 std::holds_alternative<Accumulator>(ssa.Values()[use.value.value].slot));
       },
-      [&](SsaValueId value) { return visited[value.value] & kErased; }, failure);
+      [&](SsaValueId value) { return visited[value.value] & kErased; }, failure, recover);
 }
 
 // Extended dispatch erases real raw definitions. The shared original graph
@@ -871,9 +937,6 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   }
   MarkDelegateDefinitions(body, original, *ssa, delegates, state, state_definition,
       visited, kErased | kErasedCopyCandidate, failure);
-  const auto projected_delegate = [](const auto& delegate) {
-    return std::holds_alternative<DelegateErasedDefinitions>(*delegate.origin.private_registers);
-  };
   std::optional<std::vector<std::uint8_t>> redundant_copies;
   const auto preserve = [&](SsaValueId value, std::size_t site) {
     if (in_entry_setup(site)) {
@@ -889,56 +952,15 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
       source_entry = std::min(source_entry, site);
       return true;
     }
-    if (!(visited[value.value] & kErasedCopyCandidate) || !original_normal) return false;
-    const auto copy_at = [&](std::size_t instruction) {
-      const auto* assignment = std::get_if<ScalarAssignment>(&original.instructions[instruction].operation);
-      const auto* source = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
-      return source && assignment->completion == CompletionEffect::kNormal &&
-          (std::holds_alternative<abc::RegisterId>(*source) || std::holds_alternative<Accumulator>(*source));
-    };
-    if (!copy_at(site)) return false;
+    if (!(visited[value.value] & kErasedCopyCandidate) || !original_normal || !IsScalarTransport(original, site))
+      return false;
     if (!redundant_copies) {
-      // Handler readers can observe a copy from a delegation or a direct
-      // resume. Check the candidate copies together, only when a removed
-      // definition has a retained observer.
-      const auto size = body.instructions.size();
       const auto available = bytes - visited.capacity() - pending.capacity() * sizeof(SsaValueId);
-      if (size > available) throw Error::kResourceLimit;
-      std::vector<std::uint8_t> selected(size);
-      if (selected.capacity() > available) throw Error::kResourceLimit;
-      for (const auto& item : delegates) {
-        if (!projected_delegate(item)) continue;
-        for (auto i = item.begin; i < item.end; ++i) {
-          MethodTiming::Poll();
-          selected[i] = copy_at(i);
-        }
-      }
       const bool throw_transports = entry.resume.throw_copies ||
           std::ranges::any_of(yields, [](const auto& item) { return item.resume.throw_copies != 0; });
-      std::vector<std::uint8_t> preserved;
-      if (throw_transports) {
-        const auto select_throw = [&](const YieldProtocol& item) {
-          const auto [begin, end] = item.ThrowCopies();
-          for (auto i = begin; i < end; ++i) {
-            MethodTiming::Poll();
-            selected[i] = true;
-          }
-        };
-        select_throw(entry);
-        for (const auto& item : yields) select_throw(item);
-        // A native rejection bypasses every resume commit. A raw copy
-        // erased by normalization cannot establish an equality we need
-        // on that edge. Borrow the existing solver with its projected writes.
-        if (size > available - selected.capacity()) throw Error::kResourceLimit;
-        preserved.resize(size);
-        if (preserved.capacity() > available - selected.capacity()) throw Error::kResourceLimit;
-        for (std::size_t i = 0; i < size; ++i) {
-          MethodTiming::Poll();
-          preserved[i] = retained[i] && protocol[i] == ProtocolPart::kSource;
-        }
-      }
-      redundant_copies.emplace(ProveRedundantRegisterCopies(*original_normal, original, frame.registers,
-          selected, available - selected.capacity() - preserved.capacity(), preserved));
+      const auto visible = throw_transports ? std::span<const std::uint8_t>(retained) : std::span<const std::uint8_t>{};
+      redundant_copies.emplace(ProveGeneratorTransports(*original_normal, original, frame.registers, delegates,
+          visible, protocol, {}, available, throw_transports ? &entry : nullptr, yields));
     }
     return site < redundant_copies->size() && (*redundant_copies)[site] != 0;
   };
@@ -1468,11 +1490,11 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       if (!tried_delegate_registers) {
         tried_delegate_registers = true;
         try {
+          if (!original_flow) original_normal.emplace();
           const analysis::ExceptionSsa* ssa;
           if (asynchronous) {
             ssa = &async_ssa();
           } else {
-            original_normal.emplace();
             const auto& graph = original();
             delegate_registers.emplace(ReadOriginalRegisters(graph, frame, bytes));
             delegate_register_bytes = delegate_registers->AllocatedBytes();
@@ -2047,12 +2069,6 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         verify_resume_registers();
       delegate_registers.reset();
       bytes += delegate_register_bytes;
-      if (original_normal) {
-        const auto normal_bytes = original_normal->blocks.capacity() * sizeof(analysis::FlowBlock);
-        original_normal.reset();
-        original_bytes -= normal_bytes;
-        bytes += normal_bytes;
-      }
       if (asynchronous && (!async_mode_tests.empty() || !bare_exits.empty() || !async_cleanups.empty() ||
                            !delegates.empty() || async_registers)) {
         const auto& graph = original();
@@ -2060,11 +2076,18 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         if (!bare_exits.empty())
           VerifyBareAsyncExits(body, graph, ssa, enter + 1, bare_exits, failure);
         if (!async_mode_tests.empty() || !async_cleanups.empty() || !delegates.empty())
-          VerifyAsyncResumeModes(body, graph, ssa, async_mode_tests, async_cleanups, delegates,
-              enter + 1, state, retained, protocol, pending_transport, bytes, failure);
+          VerifyAsyncResumeModes(body, frame, graph, ssa, async_mode_tests, async_cleanups, delegates,
+              enter + 1, state, retained, protocol, pending_transport, bytes, failure,
+              original_normal ? &*original_normal : nullptr);
         const auto register_bytes = ssa.AllocatedBytes();
         async_registers.reset();
         bytes += register_bytes;
+      }
+      if (original_normal) {
+        const auto normal_bytes = original_normal->blocks.capacity() * sizeof(analysis::FlowBlock);
+        original_normal.reset();
+        original_bytes -= normal_bytes;
+        bytes += normal_bytes;
       }
       bytes += pending_transport.capacity();
       std::vector<std::uint8_t>().swap(pending_transport);
