@@ -294,6 +294,126 @@ async function checkProtectedFinallyCompletion() {
   }
 }
 
+async function checkAwaitedReturnCleanup() {
+  const cleanups = {
+    single: 'await hooks.before();',
+    retained: 'const value = await hooks.before(); hooks.middle(value);',
+    loop: 'for (let iteration = 0; iteration < 2; iteration++) await hooks.before();',
+  };
+  for (const [name, cleanup] of Object.entries(cleanups)) {
+    const source = `export async function* run(hooks) {
+      try { yield hooks.first(); } finally { ${cleanup} }
+      hooks.after();
+    }`;
+    const input = join(root, `await-cleanup-${name}.js`);
+    writeFileSync(input, source);
+    const original = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+    for (const opt of [0, 2]) {
+      const label = `await-cleanup-${name}-O${opt}`, output = join(root, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, input]);
+      const published = record(abc, output);
+      assert.ok(published?.source_complete, `${label} ${JSON.stringify(published?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, published.source)));
+      for (const action of ['next', 'throw', 'return', 'reject-return'])
+        for (const failure of [undefined, 'first']) {
+          assert.deepEqual(await yieldTrace(run, action, failure), await yieldTrace(original, action, failure),
+            `${label}/${action}/${failure}`);
+        }
+      if (name !== 'single') continue;
+
+      const payload = {}, failure = {};
+      let release, entered, count = 0;
+      const ready = new Promise(resolve => { entered = resolve; });
+      const wait = new Promise(resolve => { release = resolve; });
+      const hooks = {
+        first: () => payload,
+        before() { ++count; entered(); return wait; },
+        after() { assert.fail('an injected return must not resume the body'); },
+      };
+      const iterator = run(hooks);
+      assert.deepEqual(await iterator.next(), {value: payload, done: false});
+      let settled = false;
+      const returning = iterator.return(payload).then(value => { settled = true; return value; });
+      const queued = iterator.next();
+      await ready;
+      await Promise.resolve();
+      assert.equal(settled, false);
+      release();
+      assert.deepEqual(await returning, {value: payload, done: true});
+      assert.deepEqual(await queued, {value: undefined, done: true});
+      assert.equal(count, 1);
+      const rejecting = run({...hooks, before() { return ++count === 2 ? Promise.reject(failure) : undefined; }});
+      await rejecting.next();
+      await assert.rejects(rejecting.return(payload), error => error === failure);
+      // Ark protects the first cleanup copy. Its rejected await enters the
+      // exceptional cleanup copy before propagating the original rejection.
+      assert.equal(count, 3);
+
+      if (opt !== 2) continue;
+      const assembly = `${output}.asm`;
+      execFileSync(disassemble, ['--verbose', abc, assembly]);
+      const lines = readFileSync(assembly, 'utf8').split('\n');
+      const awaits = lines.flatMap((line, at) => /^\s*asyncfunctionawaituncaught\s/.test(line) ? [at] : []);
+      const mode = lines.findIndex((line, at) => at > awaits[1] && /^\s*getresumemode\s/.test(line));
+      const slot = Number(lines[mode + 1].match(/^\s*sta v(\d+)\s/)[1]);
+      const property = lines.findIndex((line, at) => at > mode && /\bldobjbyname\b.*"before"/.test(line));
+      assert.ok(mode >= 0 && property > mode && /^\s*lda\s/.test(lines[property - 1]));
+      const bytes = readFileSync(abc);
+      const at = offset(lines[property - 1]);
+      assert.equal(bytes[at], 0x60);
+      bytes[at + 1] = slot;
+      const changed = `${output}-observed-removed-mode.abc`;
+      writePatched(bytes, changed);
+      const rejected = record(changed, `${output}-observed-removed-mode`);
+      assert.equal(rejected.source_status, 3, JSON.stringify(rejected));
+      assert.ok(rejected.source_failure.causes.some(
+        cause => cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 8),
+      JSON.stringify(rejected.source_failure));
+    }
+  }
+}
+
+async function checkIteratorInReturnCleanup() {
+  const label = 'await-cleanup-iterator-O2', input = join(root, `${label}.js`);
+  const output = join(root, label), abc = `${output}.abc`;
+  writeFileSync(input, `export async function* run(hooks) {
+    try { yield hooks.first(); }
+    finally { for await (const item of hooks.items()) { if (hooks.select(item)) break; } }
+    hooks.after();
+  }`);
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+    '--target-api-version=18', '--opt-level=2', `--output=${abc}`, input]);
+  const published = record(abc, output);
+  assert.ok(published?.source_complete, JSON.stringify(published?.source_failure));
+  const {run} = await import(pathToFileURL(join(output, published.source)));
+  const item = {}, payload = {};
+  const events = [];
+  let closeStarted, releaseClose;
+  const started = new Promise(resolve => { closeStarted = resolve; });
+  const waiting = new Promise(resolve => { releaseClose = resolve; });
+  const iterator = {
+    async next() { events.push('next'); return {value: item, done: false}; },
+    return() { events.push('close'); closeStarted(); return waiting; },
+  };
+  const generator = run({
+    first: () => item,
+    items: () => ({[Symbol.asyncIterator]() { events.push('open'); return iterator; }}),
+    select(value) { assert.equal(value, item); events.push('select'); return true; },
+    after() { assert.fail('pending return must exit after asynchronous iterator close'); },
+  });
+  assert.deepEqual(await generator.next(), {value: item, done: false});
+  let settled = false;
+  const returning = generator.return(payload).then(result => { settled = true; return result; });
+  const next = generator.next();
+  await Promise.race([started, returning.then(() => assert.fail('return skipped its iterator cleanup'))]);
+  assert.deepEqual(events, ['open', 'next', 'select', 'close']);
+  assert.equal(settled, false);
+  releaseClose({done: true});
+  assert.deepEqual(await returning, {value: payload, done: true});
+  assert.deepEqual(await next, {value: undefined, done: true});
+}
+
 function rejectBareExitChanges(input, label, assembly) {
   const lines = assembly.split('\n').filter(line => /# offset:/.test(line));
   const complete = lines.findIndex(line => /^\s*setgeneratorstate 0x4\s/.test(line));
@@ -598,6 +718,8 @@ try {
   }
   console.log(`${checkedYields} O0/O2 async generator yield traces and three settlement witnesses`);
   await checkProtectedFinallyCompletion();
+  await checkAwaitedReturnCleanup();
+  await checkIteratorInReturnCleanup();
   await checkProtectedAwaitEndpoint();
   console.log('four protected await traces and two rejected external branch targets');
   await checkSharedYieldContinuation();

@@ -80,6 +80,8 @@ struct CompletionPlan {
   [[nodiscard]] std::size_t RetainedReturnBytes() const;
 };
 enum class CompletionError : std::uint8_t { kInput, kWorkLimit, kResourceLimit, kRetainedContinuation };
+// Native iterator close may already own the complete injected RETURN arm.
+[[nodiscard]] bool NeedsYieldCleanup(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId);
 // Requires the checked phased graph/control/evaluation. Matches return/rethrow
 // cleanup corridors by typed operations, SSA operands and exceptional dispatch.
 // Unsupported completion shapes remain unchanged, never guessed finalizers.

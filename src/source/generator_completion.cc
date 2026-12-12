@@ -87,6 +87,11 @@ struct ResumeRegion {
   bool captures_return_test = false;
   std::size_t throw_copies = 0;
 };
+struct AsyncCleanup {
+  AsyncYieldReturnCorridor sites;
+  std::size_t yield;
+  ResumeRegion resume;
+};
 struct ResumeSlots { abc::RegisterId result, mode; };
 ResumeSlots ResumePrefix(const abc::MethodBody& body, std::size_t begin,
     abc::RegisterId state, const abc::FrameLayout& frame, GeneratorCompletionFailure& failure,
@@ -596,6 +601,7 @@ void VerifyBareAsyncExits(const abc::MethodBody& body, const analysis::Exception
 
 void VerifyAsyncResumeModes(const abc::MethodBody& body, const analysis::ExceptionFlow& original,
     const analysis::ExceptionSsa& ssa, std::span<const AsyncYieldChecks> checks,
+    std::span<const AsyncCleanup> cleanups,
     std::span<const std::uint8_t> retained, std::span<const ProtocolPart> protocol,
     std::size_t bytes, GeneratorCompletionFailure& failure) {
   using namespace analysis;
@@ -624,6 +630,15 @@ void VerifyAsyncResumeModes(const abc::MethodBody& body, const analysis::Excepti
     if (!check.retains_return_test) erase(returns.begin, returns.compare + 1);
     erase(throws.begin, throws.compare + 1);
     erase(check.preparation.front(), check.preparation.back());
+  }
+  // Frame slots may be recycled by nested awaits and by ordinary cleanup.
+  // Only a read of the erased intrinsic mode definition loses its input.
+  for (const auto& cleanup : cleanups) {
+    const auto pc = cleanup.sites.awaited_mode_store;
+    const auto store = std::ranges::lower_bound(body.instructions, pc, {}, &abc::BodyInstruction::offset);
+    Require(store != body.instructions.end() && store->offset == pc);
+    const auto i = static_cast<std::size_t>(store - body.instructions.begin());
+    erase(i, i + 1);
   }
   VerifyRetainedRegisterUses(original, ssa, visited, pending, kRetained,
       [&](std::size_t site, const SsaRead& use) {
@@ -900,7 +915,8 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
 std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size_t begin,
     ResumeRegion& resume, const abc::FrameLayout& frame,
     std::span<const ProtocolPart> protocol, std::size_t bytes,
-    const analysis::ExceptionFlow* original, bool asynchronous = false) {
+    const analysis::ExceptionFlow* original, GeneratorCompletionFailure& failure,
+    bool asynchronous = false) {
   const auto state = resume.origin.state, result = resume.origin.result, mode = resume.origin.resume_mode;
   std::vector<std::uint8_t> retained;
   if (resume.cleanup) {
@@ -963,12 +979,17 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
         const auto covers = [&](abc::RegisterId slot) {
           return slot.value >= window.first.value && slot.value - window.first.value < window.count;
         };
-        Require(!covers(result));
+        if (covers(result)) {
+          failure.pc = site.offset;
+          throw Error::kKind;
+        }
         // Nested resume sequences still own independent mode slots. Only a
         // source cleanup may reuse the outer discriminator's register.
-        Require(!covers(mode) || mode == state || protocol[i] == ProtocolPart::kSource);
-        resume.reads_cleanup_mode |= protocol[i] == ProtocolPart::kSource &&
-            window.access != abc::OperandAccess::kWrite && covers(mode);
+        if (!asynchronous) {
+          Require(!covers(mode) || mode == state || protocol[i] == ProtocolPart::kSource);
+          resume.reads_cleanup_mode |= protocol[i] == ProtocolPart::kSource &&
+              window.access != abc::OperandAccess::kWrite && covers(mode);
+        }
       }
     }
     Require(entry == entries.size() || (entry + 1 == entries.size() && entries.back() == region.return_route->payload));
@@ -1374,7 +1395,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     storage(delegates.capacity(), sizeof(GeneratorDelegate));
     std::vector<analysis::AwaitRegion> await_regions;
     std::vector<AsyncYieldChecks> async_mode_tests;
-    std::vector<AsyncYieldReturnCorridor> async_cleanups;
+    std::vector<AsyncCleanup> async_cleanups;
     if (asynchronous) {
       const auto implicit_exit = explicit_exit.value_or(handler - kAsyncExitSize);
       auto found = analysis::FindAwaitRegions(body, profile, frame.registers, bytes,
@@ -1430,7 +1451,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           auto& origin = yielded->origin;
           for (std::size_t i = yielded->begin; i < yielded->end; ++i) {
             const auto pc = code[i].offset;
-            interior[i] = i != yielded->begin;
+            interior[i] |= i != yielded->begin;
             retained[i] = pc == origin.create || pc == origin.result_store || pc == origin.mode ||
                 pc == origin.mode_store;
             protocol[i] = ProtocolPart::kResume;
@@ -1438,26 +1459,18 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           if (const auto& cleanup = yielded->cleanup) {
             failure = {Error::kKind, Check::kReturnCleanup, code[cleanup->first].offset};
             if (async_cleanups.empty()) {
-              if (yield_count > bytes / sizeof(AsyncYieldReturnCorridor)) throw Error::kResourceLimit;
+              if (yield_count > bytes / sizeof(AsyncCleanup)) throw Error::kResourceLimit;
               async_cleanups.reserve(yield_count);
-              storage(async_cleanups.capacity(), sizeof(AsyncYieldReturnCorridor));
+              storage(async_cleanups.capacity(), sizeof(AsyncCleanup));
             }
+            Require(async_cleanups.empty() || async_cleanups.back().sites.completion < cleanup->first);
             std::fill(retained.begin() + cleanup->test, retained.begin() + cleanup->branch + 1, 1);
+            std::fill(retained.begin() + cleanup->first, retained.begin() + cleanup->settlement, 1);
             std::fill(protocol.begin() + cleanup->first, protocol.begin() + cleanup->settlement, ProtocolPart::kSource);
             auto route = origin;
             route.result = cleanup->awaited_payload;
-            route.resume_mode = cleanup->awaited_mode;
-            ResumeRegion corridor{route, 0, cleanup->settlement - cleanup->first, 0};
-            const auto live = ValidateCleanup(body, cleanup->first, corridor, frame, protocol, bytes, nullptr, true);
-            Require(!corridor.reads_cleanup_mode && !live.empty());
-            for (auto i = cleanup->first; i < cleanup->settlement; ++i)
-              retained[i] = live[i - cleanup->first];
-            if (live.back()) {
-              retained[cleanup->settlement] = retained[cleanup->completion] = 1;
-              async_cleanups.push_back(*cleanup);
-            } else {
-              origin.return_route->completion.reset();
-            }
+            async_cleanups.push_back({*cleanup, result.yields.size(),
+                {route, 0, cleanup->settlement - cleanup->first, 0}});
           }
           if (const auto next = yielded->next_transfer) {
             retained[*next] = 1;
@@ -1469,9 +1482,9 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         for (std::size_t step = 0; step < analysis::kAwaitProtocolInstructions; ++step) {
           const auto pc = code[index + step].offset;
           Require((*region.instructions)[step] == pc);
-          // Continuation is retained but also private to this await's normal
-          // entry. Source branches/handler entries cannot bypass its commits.
-          interior[index + step] = step != 0;
+          // Its resume commits stay sealed. A separate continuation proof
+          // admits independent predecessors after all awaits are classified.
+          interior[index + step] |= step != 0;
           retained[index + step] = pc == region.await || pc == region.result_store || pc == region.mode ||
               pc == region.mode_store || pc == region.continuation;
           protocol[index + step] = ProtocolPart::kResume;
@@ -1665,20 +1678,23 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     // edges on the original graph. A covering try may overlap the corridor
     // without creating an incoming exception from the overlap.
     std::vector<ResumeRegion*> cleanup_owners;
-    if (!asynchronous && body.handlers.size() > 1) {
-      const auto count = static_cast<std::size_t>(std::count_if(yields.begin(), yields.end(),
+    if (body.handlers.size() > 1 || !async_cleanups.empty()) {
+      const auto count = async_cleanups.size() + static_cast<std::size_t>(std::count_if(yields.begin(), yields.end(),
           [](const auto& yield) { return yield.resume.cleanup != 0; }));
       if (count > bytes / sizeof(ResumeRegion*)) throw Error::kResourceLimit;
       cleanup_owners.reserve(count);
       storage(cleanup_owners.capacity(), sizeof(ResumeRegion*));
       for (auto& yield : yields) if (yield.resume.cleanup) cleanup_owners.push_back(&yield.resume);
+      for (auto& cleanup : async_cleanups) cleanup_owners.push_back(&cleanup.resume);
     }
-    const auto cleanup_owner = [&](abc::CodeOffset pc) -> ResumeRegion* {
+    const auto cleanup_predecessor = [&](abc::CodeOffset pc) -> ResumeRegion* {
       const auto after = std::upper_bound(cleanup_owners.begin(), cleanup_owners.end(), pc,
           [](auto target, const auto* resume) { return target < resume->origin.return_route->cleanup; });
-      if (after == cleanup_owners.begin()) return nullptr;
-      auto* owner = *std::prev(after);
-      return pc < owner->origin.return_route->payload ? owner : nullptr;
+      return after == cleanup_owners.begin() ? nullptr : *std::prev(after);
+    };
+    const auto cleanup_owner = [&](abc::CodeOffset pc) -> ResumeRegion* {
+      auto* owner = cleanup_predecessor(pc);
+      return owner && pc < owner->origin.return_route->payload ? owner : nullptr;
     };
     if (!cleanup_owners.empty()) {
       bool has_local_handlers = false;
@@ -1708,6 +1724,24 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         }
       }
     }
+    // AwaitRegion marks every source suspension before cleanup reachability
+    // runs. Intersect with its retained sites so the intrinsic handshakes
+    // stay erased. A local handler uses the same owned exception edges as
+    // synchronous RETURN cleanup.
+    for (auto& cleanup : async_cleanups) {
+      const auto& sites = cleanup.sites;
+      failure = {Error::kKind, Check::kReturnCleanup, code[sites.first].offset};
+      const auto live = ValidateCleanup(body, sites.first, cleanup.resume, frame, protocol, bytes,
+          cleanup.resume.has_local_handler ? &*original_flow : nullptr, failure, true);
+      Require(!live.empty());
+      for (auto i = sites.first; i < sites.settlement; ++i)
+        retained[i] &= live[i - sites.first];
+      if (live.back()) {
+        retained[sites.settlement] = retained[sites.completion] = 1;
+      } else {
+        result.yields[cleanup.yield].origin.return_route->completion.reset();
+      }
+    }
     std::fill(retained.begin() + enter, retained.begin() + first, 0);
     const bool prepared = async_entry && async_entry->suspend > enter + kEntryPrefix;
     if (prepared)
@@ -1723,7 +1757,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       }
       failure = {Error::kKind, Check::kReturnCleanup, resume.origin.suspend};
       const auto cleanup = ValidateCleanup(body, suspend, resume, frame, protocol, bytes,
-          resume.has_local_handler ? &*original_flow : nullptr);
+          resume.has_local_handler ? &*original_flow : nullptr, failure);
       const bool reachable = retained[i];
       const auto protocol_end = suspend + resume.protocol_size;
       // Leave the ordinary continuation to its enclosing region. In nested
@@ -1762,6 +1796,14 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       result.yields.push_back({delegate.origin.create, {}, delegate.origin});
     }
     std::sort(result.yields.begin(), result.yields.end(), [](const auto& a, const auto& b) { return a.origin.create < b.origin.create; });
+    const auto await_continuation = [&](abc::CodeOffset pc) -> const analysis::AwaitRegion* {
+      const auto next = std::ranges::lower_bound(await_regions, pc, {}, &analysis::AwaitRegion::await);
+      return next != await_regions.begin() && std::prev(next)->continuation == pc ? &*std::prev(next) : nullptr;
+    };
+    const auto is_await_boundary = [&](abc::CodeOffset pc) {
+      return await_continuation(pc) ||
+          std::ranges::binary_search(await_regions, pc, {}, &analysis::AwaitRegion::await);
+    };
     if (asynchronous) {
       // A user entry cannot bypass invocation or the retained resume writes.
       // A half-open range can end at a retained ordinary await continuation:
@@ -1773,10 +1815,15 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         failure.pc.reset();
         Require(found != code.end() && found->offset.value == pc);
         failure.pc = found->offset;
-        if (!interior[found - code.begin()]) return;
-        Require(exit && retained[found - code.begin()]);
-        const auto next = std::ranges::lower_bound(await_regions, found->offset, {}, &analysis::AwaitRegion::await);
-        Require(next != await_regions.begin() && std::prev(next)->continuation == found->offset);
+        const auto i = static_cast<std::size_t>(found - code.begin());
+        if (!interior[i]) return;
+        if (const auto* owner = cleanup_predecessor(found->offset); owner && retained[i]) {
+          const auto payload = owner->origin.return_route->payload;
+          if ((exit && found->offset == payload) || (found->offset < payload &&
+              (protocol[i] == ProtocolPart::kSource || is_await_boundary(found->offset)))) return;
+        }
+        Require(exit && retained[i]);
+        Require(await_continuation(found->offset));
       };
       for (std::size_t t = 0; t + 1 < body.tries.size(); ++t) {
         boundary(body.tries[t].offset.value, false);
@@ -1825,6 +1872,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     std::size_t next_protocol = 0;
     std::size_t next_async_cleanup = 0;
     for (std::size_t i = 0; i < handler; ++i) {
+      while (next_async_cleanup < async_cleanups.size() && i > async_cleanups[next_async_cleanup].sites.settlement)
+        ++next_async_cleanup;
       if (!retained[i]) continue;
       failure.pc = code[i].offset;
       const bool yield = next_protocol < result.yields.size() && code[i].offset == result.yields[next_protocol].origin.create;
@@ -1870,8 +1919,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         result.body.instructions.back().decoded = code[handler - 1].decoded;
       // Common completion-tree composition consumes a preserving RETURN
       // marker. Native yield owns the actual awaited payload and settlement.
-      if (next_async_cleanup < async_cleanups.size() && i == async_cleanups[next_async_cleanup].settlement)
-        result.body.instructions.back().decoded = async_cleanups[next_async_cleanup++].load_pending;
+      if (next_async_cleanup < async_cleanups.size() && i == async_cleanups[next_async_cleanup].sites.settlement)
+        result.body.instructions.back().decoded = async_cleanups[next_async_cleanup].sites.load_pending;
       if (protocol[i] == ProtocolPart::kNextTransfer) {
         auto& transfer = result.body.instructions.back();
         ProjectNextTransfer(transfer.decoded);
@@ -1895,6 +1944,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         site.branch_target = result.yields[next_return].origin.continuation;
     }
     Require(!result.body.instructions.empty());
+    std::vector<abc::CodeOffset> await_joins;
     // Selected catch must be identical at the native yield and VM THROW site;
     // result/mode writes lost on native THROW must be dead at handler entry.
     const auto catch_inputs = [&] {
@@ -1919,7 +1969,38 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         if (!bare_exits.empty())
           VerifyBareAsyncExits(body, graph, ssa, enter + 1, bare_exits, failure);
         if (!async_mode_tests.empty())
-          VerifyAsyncResumeModes(body, graph, ssa, async_mode_tests, retained, protocol, bytes - ssa.AllocatedBytes(), failure);
+          VerifyAsyncResumeModes(body, graph, ssa, async_mode_tests, async_cleanups, retained, protocol,
+              bytes - ssa.AllocatedBytes(), failure);
+      }
+      if (!await_regions.empty()) {
+        // The original await proof admits a shared continuation. Verify its
+        // source branch in the same exception context before permitting it to
+        // bypass the normalized wait. Other protected entries remain sealed.
+        std::optional<analysis::ExceptionDispatch> local;
+        for (const auto& site : result.body.instructions) {
+          MethodTiming::Poll();
+          if (!site.branch_target) continue;
+          const auto* awaited = await_continuation(*site.branch_target);
+          if (!awaited) continue;
+          if (!original_flow && !local) {
+            auto built = analysis::BuildExceptionDispatch(body, profile, {bytes});
+            if (const auto* error = std::get_if<analysis::DispatchFailure>(&built)) {
+              if (error->kind == analysis::DispatchError::kResourceLimit) throw Error::kResourceLimit;
+              throw Error::kKind;
+            }
+            local.emplace(std::get<analysis::ExceptionDispatch>(std::move(built)));
+          }
+          const auto& dispatch = local ? *local : original_dispatch;
+          if (dispatch.Find(site.offset) == dispatch.Find(awaited->await)) {
+            const auto dispatch_bytes = local ? local->spans.capacity() * sizeof(analysis::DispatchSpan) : 0;
+            if (dispatch_bytes > bytes || await_joins.size() >= (bytes - dispatch_bytes) / sizeof(abc::CodeOffset))
+              throw Error::kResourceLimit;
+            await_joins.push_back(site.offset);
+            if (await_joins.capacity() > (bytes - dispatch_bytes) / sizeof(abc::CodeOffset))
+              throw Error::kResourceLimit;
+          }
+        }
+        storage(await_joins.capacity(), sizeof(abc::CodeOffset));
       }
       failure = {Error::kKind, Check::kCatchInput, {}};
       // Release SSA before checking catch inputs and reuse its original graph.
@@ -2036,7 +2117,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         result.yields[next_capture++].return_test_capture = {pc};
       site.offset = {pc}; pc += site.decoded.size;
     }
-    Require(next_capture == result.yields.size());
+    Require(next_capture == result.yields.size() && next_await == result.awaits.size() &&
+        next_await_mode == result.awaits.size());
     std::size_t next_owner = 0;
     const analysis::YieldRegion* owner = nullptr;
     for (std::size_t s = 0; s < result.body.instructions.size(); ++s) {
@@ -2063,7 +2145,9 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       const auto original = std::lower_bound(code.begin(), code.end(), target,
           [](const auto& instruction, auto offset) { return instruction.offset < offset; });
       Require(original != code.end() && original->offset == target &&
-          (owned_entry || owned_return || (owned_cleanup && (protocol[original - code.begin()] == ProtocolPart::kSource || target == route->payload)) ||
+          (owned_entry || owned_return || (owned_cleanup && (protocol[original - code.begin()] == ProtocolPart::kSource ||
+              target == route->payload || is_await_boundary(target))) ||
+           (!cleanup_owner(target) && std::ranges::binary_search(await_joins, source)) ||
            !interior[original - code.begin()]));
       const auto found = std::lower_bound(result.source_pcs.begin(), result.source_pcs.end(), target);
       Require(found != result.source_pcs.end() && *found == target);

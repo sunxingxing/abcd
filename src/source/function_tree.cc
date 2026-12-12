@@ -566,6 +566,11 @@ class TreeBuilder {
       // Physical continuations still need an independently recovered source action.
       Fail(Error::kControl, CompletionError::kRetainedContinuation, TreeObligation::kCompletion);
     }
+    if ((iteration_ || enumeration_) && HasYieldCleanup()) {
+      if (!RecoverCompletions()) CheckSemantics();
+      CheckIterationRecovery();
+      return FinishFunction();
+    }
     if(iteration_ && purpose_==TreeBuildPurpose::kFunction) {
       CheckSemantics();
       CheckIterationRecovery();
@@ -710,6 +715,14 @@ class TreeBuilder {
     throw failure;
   }
   mutable TreeFailureEvidence witness_{TreeObligation::kPlacement, {}};
+  bool HasYieldCleanup() {
+    const auto check_work = 1 + std::bit_width(evaluation_.for_of ? evaluation_.for_of->yield_returns.size() : 0);
+    for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
+      Step(check_work);
+      if (NeedsYieldCleanup(graph_, evaluation_, {i})) return true;
+    }
+    return false;
+  }
   bool RecoverCompletions() {
     WitnessScope witness(*this, TreeObligation::kCompletion, {});
     if (!exceptions_) return false;
@@ -724,7 +737,12 @@ class TreeBuilder {
     if (plan.finalizers.empty() && plan.yield_returns.empty() && plan.retained_returns.empty()) return false;
     const auto retained_plan = plan.RetainedReturnBytes();
     Admit(retained_plan, 1);
-    auto assembly = AssemblyFacts(iteration_.has_value());
+    // The checked iterator view is returned by TreeFlow. Enumeration keeps
+    // its original view for final verification because the intermediate flow
+    // does not return that view.
+    if (iteration_) bytes_ += iteration_->allocated_bytes;
+    auto assembly = TreeAssemblyFacts{graph_, control_, evaluation_, exceptions_, logicals_,
+        iteration_ ? &*iteration_ : nullptr, nullptr, nullptr};
     auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_,
         {bytes_, work_}, TreeControlCheck::kReuseInBuild, nullptr, nullptr, nullptr, &assembly);
     iteration_.reset();
@@ -743,7 +761,7 @@ class TreeBuilder {
       throw error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
     }
     Step(recovery.Work()); Admit(recovery.Bytes(), 1);
-    if (flow->for_of && !flow->for_of->retained_close_sites.empty()) {
+    if (flow->for_of) {
       // The AST edit leaves the graph, protocol plan and original edges in
       // place. Lend the same checked iterator view to inverse verification.
       const auto retained = flow->for_of->view.allocated_bytes;
