@@ -718,18 +718,26 @@ void StageCounts() {
         case Route::kSkip: edge({0}, expression); break;
         case Route::kCycle: edge({2}, {2}); break;
       }
-      TreeCheckBudget budget({}); bool accepted = false;
-      try { VerifyExceptionStageCounts(flow, budget); accepted = true; }
-      catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
+      TreeCheckBudget budget({}); const bool accepted = ExceptionStageCountsMatch(flow, budget);
       test::Check(accepted == (route == Route::kOnce || route == Route::kRepeatAll));
+      if (route == Route::kThrow && count == 2) {
+        // A trial may decline a real bypass. A conflicting boundary table
+        // must still report an ownership error before inspecting the routes.
+        flow.stage_boundaries.push_back(flow.stage_boundaries.front());
+        TreeCheckBudget malformed({});
+        bool rejected = false;
+        try { (void)ExceptionStageCountsMatch(flow, malformed); }
+        catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+        test::Check(rejected);
+      }
       if (!accepted) continue;
       if (count >= 400) test::Check(budget.Work() < 3 * previous);
       previous = budget.Work();
-      TreeCheckBudget exact({budget.Bytes(), budget.Work()}); VerifyExceptionStageCounts(flow, exact);
+      TreeCheckBudget exact({budget.Bytes(), budget.Work()}); test::Check(ExceptionStageCountsMatch(flow, exact));
       for (const bool bytes : {false, true}) {
         TreeCheckBudget short_budget({budget.Bytes() - (bytes ? 1 : 0), budget.Work() - (bytes ? 0 : 1)});
         bool rejected = false;
-        try { VerifyExceptionStageCounts(flow, short_budget); }
+        try { (void)ExceptionStageCountsMatch(flow, short_budget); }
         catch (TreeStructureError error) { rejected = error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit); }
         test::Check(rejected);
       }
@@ -766,10 +774,15 @@ void StageCountsOnExecutablePaths() {
                                  {{3}, {1}, Kind::kStage}, {{4}, {1}, Kind::kExpression}};
       }
       TreeCheckBudget budget({});
-      bool accepted = false;
-      try { VerifyExceptionStageCounts(flow, budget); accepted = true; }
-      catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
-      test::Check(accepted == (reach == Reach::kNeither));
+      test::Check(ExceptionStageCountsMatch(flow, budget) == (reach == Reach::kNeither));
+      if (result_stage && reach == Reach::kFirst) {
+        flow.result_stage_boundaries.front().point = flow.terminal;
+        TreeCheckBudget malformed({});
+        bool rejected = false;
+        try { (void)ExceptionStageCountsMatch(flow, malformed); }
+        catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+        test::Check(rejected);
+      }
     }
   }
 }

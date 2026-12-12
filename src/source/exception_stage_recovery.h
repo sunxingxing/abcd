@@ -10,6 +10,8 @@ class FlowDominanceCache;
 [[nodiscard]] std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow&, TreeCheckBudget&,
     const FunctionTree* = nullptr, const LegacyFlowProjection* = nullptr, FlowDominanceCache* = nullptr,
     std::span<const FlowCloseFailureArrival> = {}, std::span<const FlowOptionalId<ExprId>> projected_reads = {});
-void VerifyExceptionStageCounts(const RecoveryFlow&, TreeCheckBudget&);
+// A false result is a changed execution history. Invalid boundary identities
+// and resource failures still throw their original typed errors.
+[[nodiscard]] bool ExceptionStageCountsMatch(const RecoveryFlow&, TreeCheckBudget&);
 }
 #endif

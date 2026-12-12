@@ -487,7 +487,7 @@ RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
   const auto order = PrepareExpressionOrder(tree, input, budget, built_order);
   return AnalyzeOrderedRecoveryExpressions(tree, input, order, initialized, budget, retained);
 }
-std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
+std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> TryPrepareRecoveryProjection(
     const FunctionTree& tree,LegacyFlowProjection projection,const RecoveryExpressionInput& supplied,
     analysis::SemanticBudget allowance) {
   try {
@@ -614,8 +614,10 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
     // checked before it ran; execution count consumes these same-revision
     // solved completions, never raw opcode effects or caller-supplied masks.
     VerifyNumericUpdateRecovery(tree,result.flow,stage_budget);
-    VerifyExceptionStageCounts(result.flow,stage_budget);
+    const bool stages_match = ExceptionStageCountsMatch(result.flow, stage_budget);
     charge(live,stage_budget.Bytes(),stage_budget.Work());
+    if (!stages_match)
+      return UnpairedExceptionStages{peak, budget.Work(), result.flow.events.size(), result.flow.ActiveEdgeCount()};
     result.flow.normal_truths=std::move(domains.truths);
     result.flow.allocated_bytes+=result.flow.normal_truths.capacity()*sizeof(TruthDomains);
     result.flow.retained_bytes+=result.flow.normal_truths.capacity()*sizeof(TruthDomains);
@@ -626,5 +628,13 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
   } catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
+}
+std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
+    const FunctionTree& tree, LegacyFlowProjection projection, const RecoveryExpressionInput& input,
+    analysis::SemanticBudget budget) {
+  auto prepared = TryPrepareRecoveryProjection(tree, projection, input, budget);
+  if (const auto* error = std::get_if<TreeStructureError>(&prepared)) return *error;
+  if (std::holds_alternative<UnpairedExceptionStages>(prepared)) return TreeStructureError::kOwnership;
+  return std::get<RecoveryProjection>(std::move(prepared));
 }
 }  // namespace abcd::source
