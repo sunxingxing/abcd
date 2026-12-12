@@ -165,7 +165,8 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
                   load.exceptional == ExceptionalCompletion::kImpossible && prior == State{StateKind::kEvent, read} &&
                   dom.Dominates({load.block.value}, {op.block.value})) {
                 if (candidates[read.value]) invalid[read.value] = 1;
-                else candidates[read.value] = GuardedRead{read, id, root, *commits[id.value], exit.handler};
+                else candidates[read.value] = GuardedRead{read, id, root, *commits[id.value],
+                    exit.handler, GuardedValueUse::kCheckOnly};
               }
             }
           }
@@ -180,7 +181,7 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
       const auto root = identity.canonical[value->value];
       const auto* result = std::get_if<OpResult>(&graph.values[root.value].origin);
       if (!result || !candidates[result->op.value]) continue;
-      const auto& pair = *candidates[result->op.value];
+      auto& pair = *candidates[result->op.value];
       const auto* owner = std::get_if<OpId>(&use.owner);
       if (owner && *owner == pair.guard) continue;
       if (owner) {
@@ -188,7 +189,10 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
         // Identity transport is not an observation; its eventual uses are
         // checked here too, including every exceptional phi contribution.
         if (!Event(op) && op.result && identity.canonical[op.result->value] == root) continue;
-        if (dom.Dominates({pair.success.value}, {op.block.value})) continue;
+        if (dom.Dominates({pair.success.value}, {op.block.value})) {
+          pair.use = GuardedValueUse::kObserved;
+          continue;
+        }
       }
       if (const auto* phi = std::get_if<ValueId>(&use.owner)) {
         if (identity.canonical[phi->value] == root) continue;
@@ -198,7 +202,10 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
         // including when the transfer goes to a later exception handler.
         const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
         if (edge && edge->value < graph.edges.size() &&
-            dom.Dominates({pair.success.value}, {graph.edges[edge->value].source.value})) continue;
+            dom.Dominates({pair.success.value}, {graph.edges[edge->value].source.value})) {
+          pair.use = GuardedValueUse::kObserved;
+          continue;
+        }
       }
       invalid[pair.read.value] = 1;
     }

@@ -11,7 +11,8 @@ using namespace abcd;
 using namespace abcd::source;
 using namespace abcd::analysis;
 namespace {
-auto Run(std::size_t count, bool copies = false, bool split = false) {
+auto Run(std::size_t count, bool copies = false, bool split = false,
+    test::GuardedStoreCase variant = test::GuardedStoreCase::kPlain) {
   return test::WithGuardedGraph(count,copies,split,false,[&](const auto& graph,const auto& body,const auto&){
     const auto reads=std::get<GuardedReads>(ProveGuardedReads(graph));
     const auto env=std::get<ValueEnvironments>(BuildPhasedValueEnvironments(graph));
@@ -23,8 +24,10 @@ auto Run(std::size_t count, bool copies = false, bool split = false) {
       return std::tuple{proof,budget.Bytes(),budget.Work()};
     };
     const auto [proof,bytes,work]=build();test::Check(proof.stores.size()==count);
+    const auto use = variant == test::GuardedStoreCase::kObserveOldValue ?
+        GuardedValueUse::kObserved : GuardedValueUse::kCheckOnly;
     for (const auto& store : proof.stores)
-      test::Check(proof.Find(graph, store.store) == &store);
+      test::Check(proof.Find(graph, store.store) == &store && store.read_use == use);
     test::Check(!proof.Find(graph, proof.stores.front().read));
     auto stale=proof; ++stale.cfg_revision.value;
     test::Check(!stale.Find(graph, proof.stores.front().store));
@@ -34,6 +37,8 @@ auto Run(std::size_t count, bool copies = false, bool split = false) {
     wrong=proof;wrong.stores.front().input.value++;test::Check(rejected(wrong));
     wrong=proof;wrong.stores.front().value.value++;test::Check(rejected(wrong));
     wrong=proof;wrong.stores.front().handler.reset();test::Check(rejected(wrong));
+    wrong=proof;wrong.stores.front().read_use=use == GuardedValueUse::kCheckOnly ?
+        GuardedValueUse::kObserved : GuardedValueUse::kCheckOnly;test::Check(rejected(wrong));
     wrong=proof;wrong.stores.front().success.value++;test::Check(rejected(wrong));
     wrong=proof;wrong.stores.erase(wrong.stores.begin());test::Check(rejected(wrong));
     wrong=proof;wrong.stores.push_back(proof.stores.front());test::Check(rejected(wrong));
@@ -58,7 +63,7 @@ auto Run(std::size_t count, bool copies = false, bool split = false) {
       try{build(limit);test::Check(false);}catch(TreeStructureError e){test::Check(e==(limit.bytes<bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit));}
     }
     std::cout<<count<<" bytes="<<bytes<<" work="<<work<<'\n';return std::pair{bytes,work};
-  },false,false,test::GuardedCallCase::kPlain,false,true);
+  },false,false,test::GuardedCallCase::kPlain,false,true,variant);
 }
 void FileHandoff(const char* fixture) {
   auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(fixture));
@@ -90,10 +95,13 @@ void FileHandoff(const char* fixture) {
     if (!phased) continue;
     const auto& graph = phased->Phases().Graph();
     const auto& stores = phased->GuardedWrites();
+    const auto& reads = phased->GuardedReads().reads;
     const auto accesses = phased->CaptureAccesses();
     const auto captures = phased->Captures();
     for (const auto& store : stores.stores) {
       test::Check(stores.Find(graph, store.store) == &store);
+      const auto read = std::ranges::lower_bound(reads, store.read, {}, &GuardedRead::read);
+      test::Check(read != reads.end() && read->read == store.read && read->use == store.read_use);
       const auto site = InstructionId{graph.origins[graph.ops[store.store.value].origin.value].site.value};
       const auto capture = std::ranges::lower_bound(accesses, site, {}, &InputCaptureAccess::instruction);
       test::Check(capture != accesses.end() && capture->instruction == site &&
@@ -133,5 +141,6 @@ int main(int argc, char** argv){
     }, false, false, test::GuardedCallCase::kPlain, false, true, variant);
   }
   Run(1);Run(1,true);Run(1,true,true);std::pair<std::size_t,std::uint64_t> previous{};
+  Run(1,true,true,test::GuardedStoreCase::kObserveOldValue);
   for(const auto n:{200U,201U,400U,800U}){const auto cost=Run(n);if(n>200)test::Check(cost.first<3*previous.first&&cost.second<3*previous.second);previous=cost;}
 }

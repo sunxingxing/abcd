@@ -10,6 +10,7 @@ namespace abcd::analysis {
 enum class GuardedReadError : std::uint8_t {
   kInput, kIdentity, kOrder, kEscape, kCatchState, kCorrespondence, kResourceLimit, kWorkLimit
 };
+enum class GuardedValueUse : std::uint8_t { kCheckOnly, kObserved };
 // Evidence for a non-throwing binding read paired with its throwing TDZ
 // check. Source recovery must also prove the binding and its declaration.
 struct GuardedRead {
@@ -17,6 +18,7 @@ struct GuardedRead {
   ValueId value;
   WorkBlockId success;
   std::optional<ValueHandler> handler;
+  GuardedValueUse use = GuardedValueUse::kObserved;
   bool operator==(const GuardedRead&) const = default;
 };
 struct GuardedReads {
