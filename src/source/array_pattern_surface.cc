@@ -257,15 +257,24 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             const auto destination = following < block->child_count ?
                 std::optional{tree.children[block->first_child + following]} : std::nullopt;
             auto next = destination && use.last == destination ? form(*destination) : std::nullopt;
-            if (next && binding_read(next->value) == storage) {
+            if (next) {
+              const auto* inner = next->target && !prepared ?
+                  Pattern(tree, next->value, PatternAction::kAcquire) : nullptr;
               bool destination_ready = false;
-              if (next->member_assignment) {
+              if (inner && binding_read(inner->operand) == storage &&
+                  retained_value(inner->operand, {}) && !frame_marker(member) && !frame_marker(*destination)) {
+                // A retained private Step result can feed a nested acquire
+                // just as a committed replacement can. Its only read is the
+                // iterable operand, after the Step and before any other effect.
+                nested_step = current->value;
+                destination_ready = true;
+              } else if (const bool direct = binding_read(next->value) == storage; direct && next->member_assignment) {
                 const auto& assignment = std::get<AssignmentExpr>(tree.expressions[next->member_assignment->value].expression);
                 const auto& target = std::get<MemberTarget>(assignment.target);
                 const auto* key = std::get_if<ComputedKey>(&target.key);
                 // The member RHS is the private slot's only read, never the base or key.
                 destination_ready = binding_read(target.base) != storage && (!key || binding_read(key->expression) != storage);
-              } else if (next->target && !next->declaration) {
+              } else if (direct && next->target && !next->declaration) {
                 const auto expr = std::get<ExpressionStmt>(tree.statements[destination->value].statement).expression;
                 // The intervening store must commit directly after the step,
                 // before the next advance or any observable iterator close.
@@ -275,7 +284,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
               }
               if (destination_ready) {
                 step_statement = member;
-                next->value = current->value;
+                if (!nested_step) next->value = current->value;
                 current = std::move(next);
                 member = *destination;
                 j = following;

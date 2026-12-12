@@ -17,9 +17,16 @@ const fixtures = {
   // The first iterator must close before the second one is acquired.
   separate: ['const [a,b]=x; const [c,d]=a; return [c,d,b];', [[1,2],3]],
 };
+const guardedFixtures = {
+  saved: ['state=o.begin(); const [a,[b,c]]=o.values(); return o.finish(a,b,c);', [1,[2,3]]],
+  retained: ['const before=o.begin(); const data=o.values(); state=before;\n' +
+    'const [a,[b,c]]=data; return o.finish(a,b,c);', [1,[2,3]]],
+  repeated: ['state=o.begin(); const [a,[b,[c,d]]]=o.values(); return o.finish(a,b,c,d);', [1,[2,[3,4]]]],
+  changed: ['let a,b; const data=o.values(); [state,[a,b]]=data; return o.finish(state,a,b);', [1,[2,3]]],
+};
 const load = async source => (await import('data:text/javascript,' + encodeURIComponent(source))).run;
 
-function observe(run, values, fault, failClose) {
+function observe(run, values, fault, failClose, guarded) {
   const trace = [];
   const errors = new Map();
   const identities = new Map();
@@ -67,7 +74,18 @@ function observe(run, values, fault, failClose) {
     return object;
   }
   try {
-    const result = run(iterable(values, 'outer'));
+    const input = iterable(values, 'outer');
+    const saved = {};
+    identities.set(saved, 'saved object');
+    const result = guarded ? run({
+      begin() { event('begin'); return saved; },
+      values() { event('values'); return input; },
+      finish(...items) { event('finish'); return items; },
+      caught(state, error) {
+        assert.ok(errors.has(error) || error instanceof TypeError);
+        return ['caught', state, errors.get(error) ?? error.name];
+      },
+    }) : run(input);
     const returned = typeof result === 'function' ? result() : result;
     return {trace, result: returned.map(value => identities.get(value) ?? value)};
   } catch (error) {
@@ -77,14 +95,23 @@ function observe(run, values, fault, failClose) {
 }
 
 const work = mkdtempSync(join(process.cwd(), 'abcd-nested-'));
-let comparisons = 0;
+let comparisons = 0, guardedComparisons = 0;
 try {
-  for (const [name, [body, values]] of Object.entries(fixtures)) {
-    const source = 'export function run(x) { ' + body + ' }';
+  for (const [name, [body, values]] of Object.entries({...fixtures, ...guardedFixtures})) {
+    const guarded = Object.hasOwn(guardedFixtures, name);
+    const source = guarded
+      ? 'export function run(o) { let state=0; try { ' + body + ' } catch(error) { return o.caught(state,error); } }'
+      : 'export function run(x) { ' + body + ' }';
     const original = await load(source);
+    if (name === 'changed') {
+      assert.deepEqual(observe(original, values, 'outer.0 call', false, guarded).result, ['caught', 0, 'outer.0 call']);
+      assert.deepEqual(observe(original, values, 'outer.1 acquire', false, guarded).result, ['caught', 1, 'outer.1 acquire']);
+    }
     const path = join(work, name + '.js');
     writeFileSync(path, source);
-    for (const api of [17, 24]) for (const opt of [0, 2]) {
+    // Exercise the changed save where the compiler's exception-control
+    // lowering admits the pattern and reaches source projection.
+    for (const api of [17, 24]) for (const opt of name === 'changed' ? [0] : [0, 2]) {
       const output = join(work, [name, api, opt].join('-'));
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--record-name=' + name,
@@ -95,16 +122,17 @@ try {
       assert.ok(record, JSON.stringify(records));
       const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
       for (const input of [values, [], values.slice(0, 1), [null, []], [[], [1]], [1, [2, []]]]) {
-        const normal = observe(original, input);
+        const normal = observe(original, input, undefined, false, guarded);
         for (const fault of [undefined, ...normal.trace]) for (const failClose of [false, true]) {
-          assert.deepEqual(observe(recovered, input, fault, failClose), observe(original, input, fault, failClose),
+          assert.deepEqual(observe(recovered, input, fault, failClose, guarded), observe(original, input, fault, failClose, guarded),
             JSON.stringify({name, api, opt, input, fault, failClose}));
           ++comparisons;
+          if (guarded) ++guardedComparisons;
         }
       }
     }
   }
-  console.log(comparisons + ' nested pattern behavior comparisons');
+  console.log(`${comparisons} nested pattern behavior comparisons, including ${guardedComparisons} protected patterns`);
 } finally {
   rmSync(work, {recursive: true, force: true});
 }
