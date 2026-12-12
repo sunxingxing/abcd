@@ -25,10 +25,17 @@ enum class DelegateModeFact : std::uint8_t { kUnseen, kUnproved, kReturn, kThrow
 // A source cleanup consumes an original return edge and its pending value.
 // The absent-method arm may still owe the final await of that value.
 struct DelegateReturnPort {
+  struct Use {
+    analysis::ExceptionNodeId before;
+    analysis::SsaValueId value;
+  };
   analysis::CompletionEdge edge;
   abc::CodeOffset entry;
   std::vector<analysis::ScalarSlot> payload;
   bool pending_await = false;
+  // Original uses proved to carry this edge's payload. The surrounding
+  // completion owner still has to check which exits and effects they own.
+  std::vector<Use> transported;
 };
 struct DelegateOpenReturns {
   abc::CodeOffset continuation;

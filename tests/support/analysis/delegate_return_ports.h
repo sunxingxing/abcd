@@ -61,8 +61,19 @@ inline void PrintDelegateReturnPorts(const char* path) {
         const auto& to = flow.nodes[from.successors[found->edge.successor].target.value];
         Check(from.phase == ExceptionPhase::kCommit && to.phase == ExceptionPhase::kBefore &&
             sites[to.instruction.value].offset == found->entry);
+        auto uses = nlohmann::json::array();
+        for (const auto& use : found->transported) {
+          const auto& node = flow.nodes[use.before.value];
+          Check(node.phase == ExceptionPhase::kBefore);
+          const auto reads = ssa.Reads(use.before);
+          Check(std::ranges::find(reads, use.value, &SsaRead::value) != reads.end());
+          const auto instruction = node.instruction.value;
+          const auto start = method.code->instruction_offset.value;
+          uses.push_back({{"byte", start + sites[instruction].offset.value},
+              {"previous", instruction ? start + sites[instruction - 1].offset.value : 0}});
+        }
         return {{"entry", found->entry.value}, {"copies", found->payload.size()},
-            {"pending_await", found->pending_await}};
+            {"pending_await", found->pending_await}, {"uses", uses}};
       };
       results.push_back({{"without_method", port(open->without_method)},
           {"completed_method", port(open->completed_method)}});

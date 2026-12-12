@@ -15,6 +15,7 @@
 #include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/detail/idf_scratch.h"
 #include "method_timing.h"
+#include "register_copy_facts.h"
 
 namespace abcd::source {
 namespace {
@@ -50,6 +51,18 @@ bool IsMode(Value value) {
   return value == Value::kNextMode || value == Value::kThrowMode || value == Value::kReturnMode;
 }
 Value Bool(bool value) { return value ? Value::kTrue : Value::kFalse; }
+
+struct SettlementOperands {
+  RegisterId state, payload, done;
+};
+std::optional<SettlementOperands> GeneratorResolve(const abc::DecodedInstruction& op, std::uint64_t registers) {
+  if (op.opcode != abc::Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8 || op.operand_count != 3) return {};
+  const auto operand = [&](std::size_t i) {
+    Require(op.operands[i].kind == abc::OperandKind::kRegister && op.operands[i].raw_bits < registers);
+    return RegisterId{static_cast<std::uint32_t>(op.operands[i].raw_bits)};
+  };
+  return SettlementOperands{operand(0), operand(1), operand(2)};
+}
 
 struct Path {
   Path(std::size_t at, std::pmr::memory_resource* memory)
@@ -105,6 +118,7 @@ class DelegateFlow {
   void Guard(Path&, Value);
   void Return(Path&, Value, bool without_method = false);
   void OpenReturn(const Path&, Value, bool without_method, bool pending_await);
+  void ProveReturnTransport(DelegateReturnPort&, std::size_t end);
   void Throw(Path&, bool missing, Value reason = Value::kException, bool closing = false);
   void ObserveEffect(Path&, bool close);
   void EnterCatch(Path&);
@@ -461,6 +475,37 @@ void DelegateFlow::OpenReturn(const Path& path, Value value, bool without_method
     if (binding == value) port->payload.emplace_back(slot);
 }
 
+void DelegateFlow::ProveReturnTransport(DelegateReturnPort& port, std::size_t end) {
+  std::pmr::vector<RegisterTransportRead> reads(&memory_);
+  for (auto i = begin_; i < end; ++i) {
+    MethodTiming::Poll();
+    const auto& code = body_.instructions[i].decoded;
+    std::optional<ScalarSlot> slot;
+    if (port.pending_await) {
+      const auto lifted = LiftCoroutineInstruction(code, frame_.registers);
+      if (const auto* wait = std::get_if<CoroutineTransfer>(&lifted);
+          wait && wait->kind == CoroutineTransferKind::kAwait)
+        slot = wait->value;
+    } else if (const auto settle = GeneratorResolve(code, frame_.registers)) {
+      slot = settle->payload;
+    }
+    if (slot) reads.push_back({OriginalNode(flow_, i, ExceptionPhase::kBefore), *slot});
+  }
+  const auto values = ProveRegisterValueTransport(body_, frame_, flow_, ssa_, port.edge, port.payload,
+      begin_, end, reads, memory_.Available());
+  const auto temporary = values.capacity() * sizeof(values.front());
+  memory_.Retain(temporary);
+  const auto count = static_cast<std::size_t>(std::ranges::count_if(values, [](const auto& value) {
+    return value.has_value();
+  }));
+  if (count > memory_.Available() / sizeof(DelegateReturnPort::Use)) throw Error::kResourceLimit;
+  port.transported.reserve(count);
+  memory_.Retain(port.transported.capacity() * sizeof(DelegateReturnPort::Use));
+  for (std::size_t i = 0; i < reads.size(); ++i)
+    if (values[i]) port.transported.push_back({reads[i].before, *values[i]});
+  memory_.Release(temporary);
+}
+
 void DelegateFlow::Return(Path& path, Value value, bool without_method) {
   if (Asynchronous()) {
     // ControlFlowChangeReturn can execute the surrounding loop or finalizer
@@ -570,14 +615,10 @@ void DelegateFlow::Settle(Path& path, Value payload, bool done) {
   Visit(path);
   ++path.at;
   NextEffect(path);
-  const auto& settle = Site(path.at).decoded;
-  Require(settle.opcode == Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8 && settle.operand_count == 3);
-  const auto operand = [&](std::size_t i) {
-    Require(settle.operands[i].kind == abc::OperandKind::kRegister &&
-        settle.operands[i].raw_bits < frame_.registers);
-    return Read(path, ScalarSlot{RegisterId{static_cast<std::uint32_t>(settle.operands[i].raw_bits)}});
-  };
-  Require(operand(0) == Value::kState && operand(1) == payload && operand(2) == Bool(done));
+  const auto settle = GeneratorResolve(Site(path.at).decoded, frame_.registers);
+  Require(settle && Read(path, ScalarSlot{settle->state}) == Value::kState &&
+      Read(path, ScalarSlot{settle->payload}) == payload &&
+      Read(path, ScalarSlot{settle->done}) == Bool(done));
   ObserveEffect(path, false);
   if (!done) {
     Require(!suspend_ || *suspend_ == path.at);
@@ -761,6 +802,8 @@ DelegateProofResult DelegateFlow::Prove() {
   if (without_method_ || completed_method_) {
     Require((!without_method_ || without_method_->entry < continuation_pc) &&
         (!completed_method_ || completed_method_->entry < continuation_pc));
+    if (without_method_) ProveReturnTransport(*without_method_, *continuation_);
+    if (completed_method_) ProveReturnTransport(*completed_method_, *continuation_);
     return DelegateOpenReturns{continuation_pc, std::move(without_method_), std::move(completed_method_)};
   }
   Require(visited_.size() == *continuation_ - begin_);

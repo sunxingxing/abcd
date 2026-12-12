@@ -534,6 +534,12 @@ void PendingValueTransport(PendingCopy variant, unsigned count) {
   const RegisterValueTransport route{1, index(first), index(consumer), index(consumer), {kResult}};
   const auto proof = ProveRegisterValueTransport(body, layout, flow, ssa, std::span{&route, 1},
       SemanticBudget{}.bytes);
+  const CompletionEdge edge{{static_cast<std::uint32_t>(2 * (index(first) - 1) + 1)}, 0};
+  const std::array carriers{ScalarSlot{abc::RegisterId{kPending}}};
+  const RegisterTransportRead read{{static_cast<std::uint32_t>(2 * index(consumer))}, abc::RegisterId{kResult}};
+  const auto isolated = ProveRegisterValueTransport(body, layout, flow, ssa, edge, carriers,
+      index(first), body.instructions.size(), std::span{&read, 1}, SemanticBudget{}.bytes);
+  test::Check(isolated.front().has_value() == (variant != PendingCopy::kOtherOnException));
   if (variant == PendingCopy::kOtherOnException) {
     test::Check(std::get<RegisterTransportFailure>(proof).pc == consumer);
     return;
@@ -542,6 +548,79 @@ void PendingValueTransport(PendingCopy variant, unsigned count) {
   test::Check(std::count(copies.begin(), copies.end(), 1) ==
       count + (variant == PendingCopy::kAccumulator ? 3 : 2));
   test::Check(copies[index(caught)] && !copies[index(reuse) + 1] && !copies[index(call)]);
+}
+
+void PendingValueAtConditionalEntry() {
+  using Op = abc::Opcode;
+  const auto op = [](Op value) { return static_cast<std::uint8_t>(value); };
+  constexpr std::uint8_t kPending = 0, kResult = 1, kFlag = 2;
+  std::vector<std::uint8_t> code{op(Op::kLDA_V8), kFlag, op(Op::kJEQZ_IMM8), 0,
+      op(Op::kLDTRUE), op(Op::kSTA_V8), kPending};
+  const auto jump = code.size();
+  code.insert(code.end(), {op(Op::kJMP_IMM8), 0});
+  const auto alternative = code.size();
+  code[3] = static_cast<std::uint8_t>(alternative - 2);
+  code.insert(code.end(), {op(Op::kLDFALSE), op(Op::kSTA_V8), kPending});
+  const auto join = code.size();
+  code[jump + 1] = static_cast<std::uint8_t>(join - jump);
+  code.insert(code.end(), {op(Op::kMOV_V8_V8), kResult, kPending});
+  const auto consumer = code.size();
+  code.insert(code.end(), {op(Op::kLDA_V8), kResult, op(Op::kRETURN)});
+  const auto body = test::Body(code);
+  const auto layout = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3, 1, {}));
+  const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, abc::ProfileId::kDynamic1206, layout.registers, {}));
+  IdfQuota quota{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, layout.registers, quota));
+  const auto index = [&](std::size_t pc) {
+    return std::ranges::lower_bound(body.instructions, abc::CodeOffset{static_cast<std::uint32_t>(pc)},
+        {}, &abc::BodyInstruction::offset) - body.instructions.begin();
+  };
+  const auto at = index(join);
+  const RegisterTransportRead read{{static_cast<std::uint32_t>(2 * index(consumer))}, abc::RegisterId{kResult}};
+  const CompletionEdge incoming{{static_cast<std::uint32_t>(2 * index(jump) + 1)}, 0};
+  const std::array carriers{ScalarSlot{abc::RegisterId{kPending}}};
+  const auto selected = ProveRegisterValueTransport(body, layout, flow, ssa, incoming, carriers,
+      at, body.instructions.size(), std::span{&read, 1}, SemanticBudget{}.bytes);
+  test::Check(selected.front().has_value());
+  const RegisterValueTransport unconditioned{static_cast<std::size_t>(index(jump) - 1),
+      static_cast<std::size_t>(at), static_cast<std::size_t>(index(consumer)),
+      static_cast<std::size_t>(index(consumer)), {kResult}};
+  const auto merged = ProveRegisterValueTransport(body, layout, flow, ssa, std::span{&unconditioned, 1},
+      SemanticBudget{}.bytes);
+  test::Check(std::holds_alternative<RegisterTransportFailure>(merged));
+}
+
+void PendingValueAfterRepeatedEntry() {
+  using Op = abc::Opcode;
+  const auto op = [](Op code) { return static_cast<std::uint8_t>(code); };
+  constexpr std::uint8_t kPending = 0, kFlag = 1;
+  std::vector<std::uint8_t> code{op(Op::kLDTRUE), op(Op::kSTA_V8), kPending};
+  const auto entry = code.size();
+  code.insert(code.end(), {op(Op::kJMP_IMM8), 0});
+  const auto replace = code.size();
+  code.insert(code.end(), {op(Op::kLDFALSE), op(Op::kSTA_V8), kPending, op(Op::kJMP_IMM8), 0});
+  code.back() = static_cast<std::uint8_t>(entry - (code.size() - 2));
+  const auto join = code.size();
+  code[entry + 1] = static_cast<std::uint8_t>(join - entry);
+  code.insert(code.end(), {op(Op::kLDA_V8), kFlag, op(Op::kJEQZ_IMM8), 0});
+  code.back() = static_cast<std::uint8_t>(replace - (code.size() - 2));
+  const auto use = code.size();
+  code.insert(code.end(), {op(Op::kLDA_V8), kPending, op(Op::kRETURN)});
+  const auto body = test::Body(code);
+  const auto layout = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 1, {}));
+  const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, abc::ProfileId::kDynamic1206, layout.registers, {}));
+  IdfQuota quota{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, layout.registers, quota));
+  const auto index = [&](std::size_t pc) {
+    return std::ranges::lower_bound(body.instructions, abc::CodeOffset{static_cast<std::uint32_t>(pc)},
+        {}, &abc::BodyInstruction::offset) - body.instructions.begin();
+  };
+  const CompletionEdge incoming{{static_cast<std::uint32_t>(2 * index(entry) + 1)}, 0};
+  const RegisterTransportRead read{{static_cast<std::uint32_t>(2 * index(use))}, abc::RegisterId{kPending}};
+  const std::array carriers{ScalarSlot{abc::RegisterId{kPending}}};
+  const auto result = ProveRegisterValueTransport(body, layout, flow, ssa, incoming, carriers,
+      index(entry), body.instructions.size(), std::span{&read, 1}, SemanticBudget{}.bytes);
+  test::Check(!result.front());
 }
 void UnreachableAsyncCopies(std::size_t count, bool throwing) {
   using Op = abc::Opcode;
@@ -840,6 +919,8 @@ int main() {
     AsyncCopyPaths(path);
   PendingValueTransport(PendingCopy::kRegister, 1);
   PendingValueTransport(PendingCopy::kOtherOnException, 1);
+  PendingValueAtConditionalEntry();
+  PendingValueAfterRepeatedEntry();
   for (const auto count : {1U, 200U, 201U, 402U})
     PendingValueTransport(PendingCopy::kAccumulator, count);
   // A real refused relocation must retain its semantic leaf through the file,
