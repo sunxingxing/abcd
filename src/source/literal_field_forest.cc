@@ -1020,6 +1020,24 @@ std::optional<UseId> FirstReceiverArgumentUse(const ValueProgram& graph, const E
   })) return {};
   return first;
 }
+std::optional<OpId> ArgumentAssignmentSave(const ValueProgram& graph, const EvaluationPlan& plan,
+    UseId argument) {
+  if (argument.value >= plan.assignment_values.size() || !plan.assignment_values[argument.value]) return {};
+  const auto assignment = *plan.assignment_values[argument.value];
+  if (assignment.value >= graph.ops.size()) return {};
+  const auto& placement = plan.operations[assignment.value];
+  if (placement.kind != EvaluationKind::kInline || placement.consumer != argument) return {};
+  const auto& operation = graph.ops[assignment.value];
+  const auto shape = DescribeEvaluation(operation.operation);
+  if (!shape || !shape->assignment_result) return {};
+  const auto role = std::ranges::find(shape->roles, *shape->assignment_result);
+  if (role == shape->roles.end()) return {};
+  const UseId input{operation.first_use.value + static_cast<std::uint32_t>(role - shape->roles.begin())};
+  const auto producer = EvaluationProducer(graph, plan, input);
+  if (!producer) return {};
+  const auto& saved = plan.operations[producer->value];
+  return saved.temporary && NormalExpressionRoot(graph.ops[producer->value], saved) ? producer : std::nullopt;
+}
 bool ArgumentSnapshotReadsFollow(const ValueProgram& graph, const EvaluationPlan& plan,
     OpId save, UseId argument, TreeCheckBudget& budget) {
   const auto call = std::get<OpId>(graph.uses[argument.value].owner);

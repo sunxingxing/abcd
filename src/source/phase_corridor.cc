@@ -623,8 +623,9 @@ bool PhaseCorridors::MatchesArgumentPrefix(OpId prior, OpId call, UseId input,
       CheckedPrefixInterval(prefix)) return true;
   TreeCheckBudget uses(budget_.Remaining());
   if (position + 1 < prefixes.size() &&
-      ArgumentPrefixSnapshot(graph_, plan_, prefixes[position + 1],
-          [&](OpId save) { return save == prefix; }, uses) &&
+      (ArgumentPrefixSnapshot(graph_, plan_, prefixes[position + 1],
+          [&](OpId save) { return save == prefix; }, uses) ||
+       ArgumentAssignmentSave(graph_, plan_, input) == prefix) &&
       ArgumentSnapshotReadsFollow(graph_, plan_, prefix, input, uses)) {
     budget_.Step(uses.Work());
     return true;

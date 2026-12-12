@@ -64,3 +64,25 @@ comparison also correctly fails: this feature changes source construction, not
 just grouping. These outcomes must not be called bytecode/token equality passes.
 The generated commands, diffs and complete disassemblies are scratch artifacts
 under `build/review/guarded-finish/fixture-roundtrip-final/`.
+
+## Assignment result used by a member call
+
+`argument-store.js` exercises a saved RHS whose value reaches a member
+argument through an intervening lexical initialization check and write.
+The Node comparison checks lookup before RHS evaluation, RHS failure before
+TDZ, retention of the original member when RHS evaluation replaces it, and
+the captured binding after both successful and throwing invocations.
+
+```sh
+for opt in 0 2; do
+  "$ES2ABC" --module --merge-abc --extension=js --target-api-version=18 --opt-level="$opt" \
+    --record-name=argument-store --source-file=argument-store.js \
+    --output="tests/integration/fixtures/guarded_stores/argument-store-O${opt}.abc" \
+    tests/integration/fixtures/guarded_stores/argument-store.js
+done
+```
+
+```text
+dbcb1dd46fd8d22ece1ff9cdcdaf1e90bdc07a186ba5928243391624279a61b0  argument-store-O0.abc
+10a4f8df309c51b20a0fba89c0d5622b07f7e5e9e0d65b9b3f6915cb1599e657  argument-store-O2.abc
+```
