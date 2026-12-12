@@ -176,16 +176,8 @@ void Reparent(FunctionTree& tree, StmtId id, ScopeId parent) {
   const auto& statement = tree.statements[id.value].statement;
   if (std::holds_alternative<BlockStmt>(statement))
     block(id);
-  else if (const auto* branch = std::get_if<IfStmt>(&statement)) {
-    block(branch->consequent);
-    if (branch->alternate) block(*branch->alternate);
-  } else if (const auto* loop = std::get_if<LoopStmt>(&statement))
-    block(loop->body);
-  else if (const auto* region = std::get_if<TryStmt>(&statement)) {
-    block(region->body);
-    if (region->handler) block(region->handler->body);
-    if (region->finalizer) block(*region->finalizer);
-  }
+  else
+    StatementChildren(tree, id, block);
 }
 bool LeafCompletion(const FunctionTree& tree, StmtId id) {
   const auto& statement = tree.statements[id.value].statement;

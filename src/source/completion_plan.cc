@@ -4,6 +4,7 @@
 #include "completion_plan.h"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -12,6 +13,12 @@
 #include "control_skeleton.h"
 
 namespace abcd::source {
+bool NeedsYieldCleanup(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
+    analysis::OpId id) {
+  const auto* yield = std::get_if<analysis::ValueYield>(&graph.ops[id.value].operation);
+  return yield && yield->origin.return_route &&
+      (!evaluation.for_of || !std::ranges::binary_search(evaluation.for_of->yield_returns, id, {}, &ForOfYieldReturn::yield));
+}
 namespace {
 bool ValueThrowPayload(const analysis::ValueOperation& op){const auto* thrown=std::get_if<analysis::ValueThrow>(&op);return thrown&&thrown->kind==analysis::ThrowKind::kValue;}
 using namespace analysis;
@@ -474,10 +481,10 @@ class CompletionBuilder {
   }
   void YieldReturns(CompletionPlan& plan) {
     bool needed = false;
-    for (const auto& op : graph_.ops) {
-      quota_.Work();
-      const auto* yield = std::get_if<ValueYield>(&op.operation);
-      needed |= yield && yield->origin.return_route.has_value();
+    const auto check_work = 1 + std::bit_width(evaluation_.for_of ? evaluation_.for_of->yield_returns.size() : 0);
+    for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
+      quota_.Work(check_work);
+      needed = NeedsYieldCleanup(graph_, evaluation_, {i});
     }
     if (!needed) return;
     struct Site { abc::CodeOffset pc; OpId operation; };
@@ -497,9 +504,9 @@ class CompletionBuilder {
       Require(at != sites.end() && at->pc == pc); return at->operation;
     };
     for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
-      quota_.Work(); const auto* yield = std::get_if<ValueYield>(&graph_.ops[i].operation);
-      if (!yield || !yield->origin.return_route) continue;
-      const auto& route = *yield->origin.return_route;
+      quota_.Work(check_work);
+      if (!NeedsYieldCleanup(graph_, evaluation_, {i})) continue;
+      const auto& route = *std::get<ValueYield>(graph_.ops[i].operation).origin.return_route;
       const auto branch = find(route.branch);
       const auto completion = route.completion ? std::optional{find(*route.completion)} : std::nullopt;
       Require(std::holds_alternative<ValueBranch>(graph_.ops[branch.value].operation) &&
