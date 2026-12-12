@@ -18,6 +18,7 @@
 #include "abcd/source/function_emit_error.h"
 #include "../../../src/source/tree_structure.h"
 #include "analysis/ssa_fixture.h"
+#include "analysis/delegate_return_ports.h"
 #include "analysis/generator_delegate_fixture.h"
 #include "source/preserved_completions.h"
 
@@ -1586,6 +1587,10 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "--delegate-return-ports") {
+    test::PrintDelegateReturnPorts(argv[2]);
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--yield-throw-copies-json") {
     for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
       for (const auto copy : {CopyEncoding::kV4, CopyEncoding::kV8, CopyEncoding::kV16})

@@ -230,12 +230,6 @@ AsyncInitialResume AsyncEntryResume(const abc::MethodBody& body, std::size_t beg
   Require(!result || !mode || result != mode);
   return {suspend, i, {result, mode}};
 }
-analysis::ExceptionNodeId OriginalNode(const analysis::ExceptionFlow& flow, std::size_t instruction,
-                                      analysis::ExceptionPhase phase) {
-  const auto id = instruction * 2 + (phase == analysis::ExceptionPhase::kCommit);
-  Require(id < flow.nodes.size() && flow.nodes[id].instruction.value == instruction && flow.nodes[id].phase == phase);
-  return {static_cast<std::uint32_t>(id)};
-}
 // HandleCompletion emits its preserving tail even after Compile(finalizer)
 // returned/threw. Reachability is confined to this owned RETURN corridor;
 // external entries are rejected separately. Borrow original instruction edges
@@ -1534,10 +1528,16 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       }
       return next_acquire;
     };
+    struct DeferredDelegate {
+      abc::CodeOffset begin;
+      DelegateOpenReturns returns;
+    };
+    std::optional<DeferredDelegate> deferred;
     if (names) for (std::size_t i = first; i < handler; ++i) {
       if (!acquisition(i)) continue;
       auto parsed = asynchronous ? DelegateProofResult{Error::kKind} :
-          ParseGeneratorDelegate(body, i, state, frame, *names, bytes);
+          std::visit([](auto item) -> DelegateProofResult { return item; },
+              ParseGeneratorDelegate(body, i, state, frame, *names, bytes));
       if (const auto* error = std::get_if<Error>(&parsed); error && *error == Error::kKind) {
         const auto end = limit(i + 1);
         if (const auto* ssa = next_suspend < end ? original_delegate_registers() : nullptr) {
@@ -1551,6 +1551,10 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         if (*error == Error::kResourceLimit) throw *error;
         continue;
       }
+      if (auto* open = std::get_if<DelegateOpenReturns>(&parsed)) {
+        deferred = DeferredDelegate{code[i].offset, std::move(*open)};
+        break;
+      }
       auto delegate = std::get<GeneratorDelegate>(std::move(parsed));
       Require(delegate.end < handler);
       std::fill(interior.begin() + i + 1, interior.begin() + delegate.end, 1);
@@ -1561,6 +1565,13 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     bytes += delegate_constants.capacity() * sizeof(DelegateModeFact);
     std::vector<DelegateModeFact>().swap(delegate_constants);
     if (asynchronous) {
+      const auto cleanup_failure = [&] {
+        const auto& [continuation, without_method, completed_method] = deferred->returns;
+        const auto port = without_method && completed_method
+            ? std::min(without_method->entry, completed_method->entry)
+            : without_method ? without_method->entry : completed_method->entry;
+        return GeneratorCompletionFailure{Error::kKind, Check::kDelegateCleanup, port};
+      };
       const auto implicit_exit = explicit_exit.value_or(handler - kAsyncExitSize);
       auto found = analysis::FindAwaitRegions(body, profile, frame.registers, bytes,
           explicit_exit ? std::optional{code[*explicit_exit].offset} : std::nullopt, interior);
@@ -1568,8 +1579,12 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         const auto check = error->kind == analysis::AwaitRegionError::kUnsupportedShape
             ? Check::kAwaitLayout : Check::kProjection;
         failure = {Error::kKind, check, error->pc};
+        if (deferred && check == Check::kAwaitLayout && error->pc &&
+            *error->pc >= deferred->begin && *error->pc < deferred->returns.continuation)
+          failure = cleanup_failure();
         throw error->kind == analysis::AwaitRegionError::kResourceLimit ? Error::kResourceLimit : Error::kKind;
       }
+      if (deferred) return cleanup_failure();
       await_regions = std::get<std::vector<analysis::AwaitRegion>>(std::move(found));
       storage(await_regions.capacity(), sizeof(analysis::AwaitRegion));
       result.awaits.reserve(await_regions.size()); storage(result.awaits.capacity(), sizeof(analysis::AwaitSite));
@@ -2304,7 +2319,10 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
   const auto* failed = std::get_if<GeneratorCompletionFailure>(&first);
   if (execution != GeneratorExecution::kAsynchronous || !failed || failed->kind != Error::kKind)
     return first;
-  const bool await_layout = failed->cause == Check::kAwaitLayout;
+  const auto needs_await_branches = [](Check check) {
+    return check == Check::kAwaitLayout || check == Check::kDelegateCleanup;
+  };
+  const bool await_layout = needs_await_branches(failed->cause);
   if (!await_layout && failed->cause != Check::kResumePrefix && failed->cause != Check::kCompletionCatch)
     return first;
   const auto& code = body.instructions;
@@ -2428,7 +2446,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     };
     auto result = verify(*compacted);
     if (const auto* failure = std::get_if<GeneratorCompletionFailure>(&result);
-        !await_layout && failure && failure->kind == Error::kKind && failure->cause == Check::kAwaitLayout) {
+        !await_layout && failure && failure->kind == Error::kKind && needs_await_branches(failure->cause)) {
       // State copies can separate a proved await's rejection and normal paths.
       // After removing the copies, apply the same edge proof as async functions.
       if (auto branches = NormalizeAwaitBranches(compacted->body, profile, frame.registers,

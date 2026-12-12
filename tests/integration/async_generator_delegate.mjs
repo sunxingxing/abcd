@@ -6,7 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
-const [structure, compiler, disassemble, build] = process.argv.slice(2);
+const [structure, compiler, disassemble, build, probe] = process.argv.slice(2);
 const temporary = mkdtempSync(join(build, 'async-generator-delegate-'));
 const bodies = {
   discarded: 'yield* hooks.items();',
@@ -18,6 +18,16 @@ const bodies = {
     try { yield* hooks.items(); }
     catch (error) { hooks.report(error, label); backup.finish(label); }`,
 };
+const enclosures = {
+  'for-await': 'for await (const value of input.items()) { yield* value; }',
+  'for-of': 'for (const value of input.items()) { yield* value; }',
+  finally: 'try { yield* input; } finally { cleanup(); }',
+  'awaited-finally': 'try { yield* input; } finally { await cleanup(); }',
+};
+
+function inspectReturns(abc) {
+  return JSON.parse(execFileSync(probe, ['--delegate-return-ports', abc], {encoding: 'utf8'}));
+}
 
 async function trace(run, action, close) {
   const events = [];
@@ -139,6 +149,26 @@ function changeCatchTransport(abc, output) {
 }
 
 try {
+  for (const [label, body] of Object.entries(enclosures)) {
+    const source = join(temporary, `${label}.js`);
+    writeFileSync(source, `export async function* run(input, cleanup) { ${body} }`);
+    for (const opt of [0, 2]) {
+      const abc = join(temporary, `${label}-O${opt}.abc`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, source]);
+      const routes = inspectReturns(abc);
+      assert.equal(routes.length, 1, `${label}/O${opt} ${JSON.stringify(routes)}`);
+      const {without_method: absent, completed_method: completed} = routes[0];
+      assert.ok(absent && completed, JSON.stringify(routes));
+      assert.notEqual(absent.entry, completed.entry);
+      assert.ok(absent.copies > 0 && completed.copies > 0);
+      assert.equal(absent.pending_await, true);
+      assert.equal(completed.pending_await, false);
+      const changed = abc.replace(/\.abc$/, '-foreign-receiver.abc');
+      changeReceiver(abc, changed);
+      assert.deepEqual(inspectReturns(changed), []);
+    }
+  }
   for (const [label, body] of Object.entries(bodies)) {
     const code = `export async function* run(hooks, backup) { ${body} }`;
     const original = (await import('data:text/javascript,' + encodeURIComponent(code))).run;

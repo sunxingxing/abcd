@@ -1,0 +1,74 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#ifndef ABCD_TEST_ANALYSIS_DELEGATE_RETURN_PORTS_H_
+#define ABCD_TEST_ANALYSIS_DELEGATE_RETURN_PORTS_H_
+
+#include <algorithm>
+#include <iostream>
+
+#include <nlohmann/json.hpp>
+
+#include "abcd/abc/method_attributes.h"
+#include "../../../src/analysis/capture_flow.h"
+#include "../../../src/source/generator_delegate_flow.h"
+#include "ssa_fixture.h"
+
+namespace abcd::test {
+inline void PrintDelegateReturnPorts(const char* path) {
+  using namespace analysis;
+  using abc::Opcode;
+  const auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
+  const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = std::get<abc::Header>(
+      abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  auto results = nlohmann::json::array();
+  for (const auto& method : index.methods) {
+    if (!method.code) continue;
+    const auto attributes = abc::DecodeMethodAttributes(method.access_flags, header.profile);
+    const auto* kind = std::get_if<abc::MethodAttributes>(&attributes);
+    if (!kind || kind->kind != abc::FunctionKind::kAsyncGenerator) continue;
+    const auto call = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, method.annotations));
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method.code->registers,
+        method.code->arguments, abc::DecodeCallFlags(call.value)));
+    const auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method.code));
+    const auto& sites = body.instructions;
+    ExceptionDispatch dispatch;
+    const auto flow = std::get<ExceptionFlow>(
+        BuildCaptureFlow(body, header.profile, frame.registers, {}, &frame, &dispatch));
+    IdfQuota quota{kDefaultSemanticWork};
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+    const auto created = std::ranges::find_if(sites, [](const auto& site) {
+      return site.decoded.opcode == Opcode::kCREATEASYNCGENERATOROBJ_V8;
+    });
+    Check(created != sites.end() && created + 1 != sites.end() && (created + 1)->decoded.opcode == Opcode::kSTA_V8);
+    const auto state = abc::RegisterId{static_cast<std::uint32_t>((created + 1)->decoded.operands[0].raw_bits)};
+    const source::GeneratorNames names{*file, header, index, method.offset};
+    std::vector<source::DelegateModeFact> constants(ssa.Values().size());
+    const auto acquire = [](const auto& site) { return site.decoded.opcode == Opcode::kGETASYNCITERATOR_IMM8; };
+    for (auto next = std::find_if(created + 2, sites.end(), acquire); next != sites.end();) {
+      const auto begin = next;
+      next = std::find_if(begin + 1, sites.end(), acquire);
+      const auto proof = source::ProveGeneratorDelegateFlow(body, begin - sites.begin(), next - sites.begin(),
+          state, frame, names, flow, dispatch, ssa, constants, SemanticBudget{}.bytes,
+          YieldExecution::kAsynchronous);
+      const auto* open = std::get_if<source::DelegateOpenReturns>(&proof);
+      if (!open) continue;
+      const auto port = [&](const std::optional<source::DelegateReturnPort>& found) -> nlohmann::json {
+        if (!found) return nullptr;
+        const auto& from = flow.nodes[found->edge.source.value];
+        const auto& to = flow.nodes[from.successors[found->edge.successor].target.value];
+        Check(from.phase == ExceptionPhase::kCommit && to.phase == ExceptionPhase::kBefore &&
+            sites[to.instruction.value].offset == found->entry);
+        return {{"entry", found->entry.value}, {"copies", found->payload.size()},
+            {"pending_await", found->pending_await}};
+      };
+      results.push_back({{"without_method", port(open->without_method)},
+          {"completed_method", port(open->completed_method)}});
+    }
+  }
+  std::cout << results.dump() << '\n';
+}
+}  // namespace abcd::test
+#endif
