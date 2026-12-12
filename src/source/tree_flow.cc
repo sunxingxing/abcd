@@ -3191,6 +3191,21 @@ class FlowCheck {
     // Check actual writes/captures, independently of allocation decisions.
     // Shared storage permits only this operation's save/update/publication;
     // its later SSA reads remain subject to the common operand proof.
+    if (!flow_.postfix_values.empty()) {
+      std::vector<std::uint8_t> permitted;
+      budget_.Array(permitted, tree_.expressions.size());
+      for (const auto& site : flow_.postfix_values) {
+        budget_.Step();
+        const auto& binding = tree_.symbols[site.binding.value];
+        Require(binding.kind == BindingKind::kCompilerTemporary && binding.scope == tree_.body_scope &&
+            binding.declaration == DeclarationKind::kLet && binding.temporary == TemporaryReason::kPostfixValue &&
+            declared_[site.binding.value] && !assigned_[site.binding.value], Error::kSnapshot);
+        assigned_[site.binding.value] = 1;
+        permitted[site.save.value] = permitted[site.read.value] = 1;
+      }
+      PrivateBindingUses(TemporaryReason::kPostfixValue, permitted);
+      budget_.Release(permitted.capacity() * sizeof(decltype(permitted)::value_type));
+    }
     const auto numeric_symbol = [&](SymbolId symbol) {
       return updates[symbol.value].has_value() ||
           tree_.symbols[symbol.value].temporary == TemporaryReason::kNumericUpdate;

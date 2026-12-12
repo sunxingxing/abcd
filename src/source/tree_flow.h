@@ -99,6 +99,11 @@ struct ForOfTreeFlow {
   std::vector<StmtId> break_scopes;
   std::vector<std::optional<StmtId>> exit_skips;
 };
+struct TreePostfixValue {
+  analysis::OpId source, update;
+  ExprId expression, save, read;
+  SymbolId binding;
+};
 struct TreeFlow {
   std::vector<OriginalConcurrentNotification> notifications;
   // Independent typed protocol correspondence. Advance Commit and success-only
@@ -166,6 +171,7 @@ struct TreeFlow {
   std::vector<std::uint8_t> field_snapshot_uses; // Authorized writes and reads of private field RHS snapshots.
   std::optional<ExceptionResultStageIndex> result_stages;
   std::vector<ExprId> result_assignments; // Freshly recovered, physical normal-write order.
+  std::vector<TreePostfixValue> postfix_values;
   std::vector<std::optional<ExprId>> close_assignments; // Checked ForOfCloseStages ordinal.
   std::vector<ExprId> shared_stages; // ExceptionCopyEmission assignment order.
   ForwardedStages forwarded_stages;

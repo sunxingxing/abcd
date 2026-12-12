@@ -2679,6 +2679,9 @@ class OperandCheck {
                     NumericReadOrder::kOriginalSchedule});
             original_.operations[current_.value].completion=OriginalCompletionBoundary::kIntrinsicAction;
             original_.operations[postfix->value].completion=OriginalCompletionBoundary::kIntrinsicAction;
+            // A staged write has an independently checked scratch read for
+            // the new value, whose Commit is the native action's writeback.
+            original_.operations[postfix->value].result_expression = flow_.expressions[postfix->value];
           }
         return sequence.right;
       }

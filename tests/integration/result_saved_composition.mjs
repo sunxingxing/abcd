@@ -61,4 +61,59 @@ for (const replace of [false, true]) {
   }
 }
 assert.ok(negativeDetections.every(count => count > 0));
-console.log(JSON.stringify({cases, negativeDetections}));
+
+const postfixSource = execFileSync(process.argv[2], ['--emit-postfix'], {encoding: 'utf8'});
+const {default: postfix} = await import(`data:text/javascript;base64,${Buffer.from(postfixSource).toString('base64')}`);
+assert.equal(postfix.length, 6);
+function postfixOracle(decrement, initialize, target, second, input) {
+  let saved = initialize();
+  try {
+    const member = target.field;
+    const first = decrement ? input-- : input++;
+    saved = input;
+    Reflect.apply(member, target, [first, second]);
+  } catch {
+    return saved;
+  }
+  return saved;
+}
+function observePostfix(fn, input, fault, replace) {
+  const trace = [];
+  const initial = {initial: true};
+  const step = name => { trace.push(name); if (name === fault) throw failure; };
+  const second = {};
+  const target = {get field() {
+    step('get');
+    if (fault === 'noncallable') return null;
+    return function (first, tail) {
+      trace.push(['arguments', this === target, first, tail === second]);
+      step('call');
+    };
+  }};
+  const operand = {[Symbol.toPrimitive](hint) {
+    trace.push(['hint', hint]);
+    step('convert');
+    if (replace) Object.defineProperty(target, 'field', {value() { trace.push('replacement'); }});
+    return input;
+  }};
+  try {
+    const value = fn(() => { step('initialize'); return initial; }, target, second, operand);
+    return {trace, value: value === initial ? 'initial' : value};
+  } catch (error) {
+    assert.equal(error, failure);
+    return {trace, threw: true};
+  }
+}
+let postfixCases = 0;
+for (const [i, fn] of postfix.entries()) {
+  const oracle = postfixOracle.bind(null, i % 2 === 1);
+  for (const input of [-0, 3, 5n, 2 ** 53, NaN, '8', Symbol('invalid')]) {
+    for (const fault of ['none', 'initialize', 'get', 'convert', 'call', 'noncallable']) {
+      for (const replace of [false, true]) {
+        assert.deepEqual(observePostfix(fn, input, fault, replace), observePostfix(oracle, input, fault, replace));
+        ++postfixCases;
+      }
+    }
+  }
+}
+console.log(JSON.stringify({cases, negativeDetections, postfixCases}));

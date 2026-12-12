@@ -30,10 +30,12 @@ struct CellBinding { CellId cell; };
 struct FunctionSelfBinding {};
 struct HoleTokenBinding {};
 struct UpdateBinding { analysis::OpId producer; };
+struct PostfixValueBinding {};
 struct CatchParameterBinding { analysis::ValueId value; analysis::WorkBlockId block; };
 struct CatchSlotBinding { CatchSlotId slot; };
 using BindingSource = std::variant<ParameterBinding, InvocationRestBinding, SnapshotBinding, PhiBinding, CycleBinding, CellBinding,
-                                   FunctionSelfBinding, CatchParameterBinding, CatchSlotBinding, HoleTokenBinding, UpdateBinding, ForInKeyBinding, ForOfKeyBinding>;
+                                   FunctionSelfBinding, CatchParameterBinding, CatchSlotBinding, HoleTokenBinding, UpdateBinding,
+                                   ForInKeyBinding, ForOfKeyBinding, PostfixValueBinding>;
 // These source bindings already hold invocation-owned values. Loaded mutable
 // cells, phi/cycle locations and effect snapshots never qualify.
 inline bool IsInvocationBinding(const BindingSource& source) {

@@ -27,6 +27,7 @@ bool ValidTemporary(TemporaryReason reason) {
     case TemporaryReason::kInternalSentinel: case TemporaryReason::kNumericUpdate:
     case TemporaryReason::kEnumerationKey: case TemporaryReason::kEnvironmentCarry:
     case TemporaryReason::kDecisionPredicate: case TemporaryReason::kFieldSnapshot:
+    case TemporaryReason::kPostfixValue:
       return true;
   }
   return false;
