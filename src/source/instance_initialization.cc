@@ -727,7 +727,9 @@ std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceIni
     abc::ProfileId profile) {
   auto result = ProjectDerivedInstanceInitialization(body, slot);
   const auto* failure = std::get_if<InstanceInitializationError>(&result);
-  if (failure && (*failure == Error::kCall || *failure == Error::kLoad))
+  // The direct route counts uses by slot number. A second use can be a
+  // different lexical binding, which the captured proof resolves by frame.
+  if (failure && (*failure == Error::kCall || *failure == Error::kLoad || *failure == Error::kDuplicate))
     return ProjectCapturedDerivedInitializer(body, frame, slot, profile);
   return result;
 }
