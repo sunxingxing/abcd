@@ -102,6 +102,93 @@ async function observe(run, failure, stop) {
   }
 }
 
+function recover(path, label, level) {
+  const abc = join(directory, `${label}.abc`);
+  const output = join(directory, label);
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+    `--opt-level=${level}`, `--output=${abc}`, path]);
+  execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+  const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+  const record = records.find(entry => entry.source_status !== 2);
+  assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+  return import(pathToFileURL(join(output, record.source)));
+}
+
+async function checkDecisions() {
+  function observeDecision(make, failure, selected, value) {
+    const trace = [], original = new Error('body'), fault = new Error(failure);
+    const visit = (site, detail) => {
+      trace.push([site, detail]);
+      if (site === failure) throw fault;
+    };
+    const label = error => {
+      assert.ok(error === original || error === fault);
+      return error === original ? 'body' : 'fault';
+    };
+    const input = {[Symbol.iterator]() {
+      visit('acquire');
+      let i = 0;
+      const iterator = {
+        next() { assert.equal(this, iterator); visit('advance', i); return {value: i++, done: i > 2}; },
+        return() { assert.equal(this, iterator); visit('close'); return {}; },
+      };
+      return iterator;
+    }};
+    const cell = {get ok() { visit('read'); return value; }};
+    const probe = item => {
+      visit('probe', item === input ? 'input' : item);
+      if (failure !== 'none') throw original;
+    };
+    const first = x => {
+      if (typeof x === 'number') { visit('item', x); return false; }
+      visit('condition', label(x));
+      return selected;
+    };
+    const done = error => { visit('done', label(error)); return 'done'; };
+    const report = error => { visit('caught', label(error)); return 'caught'; };
+    return {trace, value: make(cell)(input, probe, first, done, report)};
+  }
+
+  let count = 0;
+  for (const [name, outerLoop, effectful] of [
+    ['decision-after-iteration', false, false],
+    ['decision-in-iteration', true, false],
+    ['decision-effectful-handler', false, true],
+  ]) {
+    const relay = effectful ? 'report(error); throw error;' : 'throw error;';
+    const handler = `catch (inner) {
+      if (!first(inner)) { try { if (!read().ok) return false; } catch (error) { ${relay} } }
+      return done(inner);
+    }`;
+    const loopingBody = outerLoop ? `for (const v of items) { try { probe(v); } ${handler} }` :
+      `try { for (const v of items) { if (first(v)) break; probe(v); } } ${handler}`;
+    const body = effectful ? `try { probe(items); } ${handler}` : loopingBody;
+    const tail = effectful ? 'for (const v of items) { if (first(v)) break; }' : '';
+    const source = `export function make(cell) {
+      const read = () => cell;
+      return (items, probe, first, done, report) => {
+        try { ${body} } catch (outer) { return report(outer); }
+        ${tail}
+      };
+    }`;
+    const path = join(directory, `${name}.js`);
+    writeFileSync(path, source);
+    const {make: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+    for (const level of [0, 2]) {
+      const label = `${name}-O${level}`;
+      const {make: recovered} = await recover(path, label, level);
+      for (const failure of ['none', 'body', 'acquire', 'advance', 'condition', 'read', 'done']) {
+        for (const selected of [false, true]) for (const value of [false, true]) {
+          assert.deepEqual(observeDecision(recovered, failure, selected, value),
+            observeDecision(original, failure, selected, value), `${label}/${failure}/${selected}/${value}`);
+          ++count;
+        }
+      }
+    }
+  }
+  return count;
+}
+
 let comparisons = 0;
 try {
   for (const {name, source, levels} of cases) {
@@ -110,15 +197,7 @@ try {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     for (const level of levels) {
       const label = `${name}-O${level}`;
-      const abc = join(directory, `${label}.abc`);
-      const output = join(directory, label);
-      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
-        `--opt-level=${level}`, `--output=${abc}`, path]);
-      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
-      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
-      const record = records.find(entry => entry.source_status !== 2);
-      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
-      const recovered = (await import(pathToFileURL(join(output, record.source)))).run;
+      const {run: recovered} = await recover(path, label, level);
       for (const failure of [undefined, 'open:0', 'open:1', 'work:0', 'work:1', 'reject',
         'cleanup-error', 'read return', 'close iterator', 'pending-and-close', 'throw-undefined']) {
         for (const stop of [undefined, 1]) {
@@ -128,7 +207,7 @@ try {
       }
     }
   }
-  console.log(`${comparisons} catch-state and iterator comparisons`);
+  console.log(`${comparisons} catch-state and iterator comparisons, ${await checkDecisions()} forwarded decision comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

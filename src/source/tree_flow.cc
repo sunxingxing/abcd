@@ -917,12 +917,7 @@ class FlowCheck {
     if (original.life != analysis::ValueLife::kLive) return;
     if (exceptions_) {
       Require(root.has_value(), Error::kControl);
-      const auto site = graph_.phases[original.block.value].instruction.value;
-      const auto owner = graph_.phases[graph_.ops[root->value].block.value].instruction.value;
-      const auto& scope = exceptions_->regions.layout.scopes[site];
-      const auto& enclosing = exceptions_->regions.layout.scopes[owner];
-      Require(scope.has_value() == enclosing.has_value() &&
-          (!scope || (scope->region == enclosing->region && scope->part == enclosing->part)), Error::kPlacement);
+      Require(exceptions_->ExpressionCatchScope(graph_, op) == exceptions_->ExpressionCatchScope(graph_, *root), Error::kPlacement);
       std::uint32_t empty = 0;
       edges_->Stage(op, BlockStmt{}, empty, condition);
     }
@@ -1174,12 +1169,8 @@ class FlowCheck {
             } else DecisionOperation(op, parent, child, &condition, root_predicate, analysis::OpId{at});
           }
           if (exceptions_) if (const auto* selection = DecisionSelection(linear)) {
-            const auto site = graph_.phases[graph_.ops[selection->branch.value].block.value].instruction.value;
-            const auto owner = graph_.phases[graph_.ops[root_predicate.value].block.value].instruction.value;
-            const auto& scope = exceptions_->regions.layout.scopes[site];
-            const auto& enclosing = exceptions_->regions.layout.scopes[owner];
-            Require(scope.has_value() == enclosing.has_value() &&
-                (!scope || (scope->region == enclosing->region && scope->part == enclosing->part)), Error::kPlacement);
+            Require(exceptions_->ExpressionCatchScope(graph_, selection->branch) == exceptions_->ExpressionCatchScope(graph_, root_predicate),
+                Error::kPlacement);
             if (evaluation_.operations[selection->branch.value].kind == EvaluationKind::kLogicalValue) {
               LogicalValue(*selection, parent, child);
             } else {
@@ -2035,7 +2026,7 @@ class FlowCheck {
     if (iteration_ || enumeration_) {
       budget_.Array(retained_parents,exceptions_->regions.layout.regions.size());
       for(const auto r:exceptions_->regions.layout.source_order) {
-        budget_.Step();auto parent=exceptions_->regions.layout.regions[r.value].parent;
+        budget_.Step();auto parent=exceptions_->control.ForwardedScope(exceptions_->regions.layout.regions[r.value].parent);
         if (parent && removed(parent->region)) parent=retained_parents[parent->region.value];
         retained_parents[r.value]=parent;
       }
@@ -2043,8 +2034,7 @@ class FlowCheck {
     const auto check = [&](analysis::OpId operation, ExprId expression) {
       budget_.Step();
       const auto& op = graph_.ops[operation.value];
-      const auto site = graph_.phases[op.block.value].instruction.value;
-      auto expected = exceptions_->regions.layout.scopes[site];
+      auto expected = exceptions_->ExpressionCatchScope(graph_, operation);
       if (expected && removed(expected->region)) expected=retained_parents[expected->region.value];
       const auto syntax_scope = expression_scopes_[expression.value];
       const auto& actual = scopes[syntax_scope.value];

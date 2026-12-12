@@ -170,7 +170,24 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
         actual.close_enclosures.size()+actual.closed_dispatches.size());
     Require(actual==forwarding);
   }
-  for(std::size_t r=0;r<forwarding.regions.size();++r){q.Work();if(forwarding.regions[r]){Require(t.mapping.region_roles[r]==ExceptionRegionRole::kOrdinaryTry);t.mapping.region_roles[r]=ExceptionRegionRole::kForwardedTry;}}
+  bool has_forwarding = false;
+  for (std::size_t r = 0; r < forwarding.regions.size(); ++r) {
+    q.Work();
+    if (!forwarding.regions[r]) continue;
+    Require(t.mapping.region_roles[r] == ExceptionRegionRole::kOrdinaryTry);
+    t.mapping.region_roles[r] = ExceptionRegionRole::kForwardedTry;
+    has_forwarding = true;
+  }
+  if (has_forwarding) {
+    // The universal forwarding proof owns these erased handlers. Resolve a
+    // chain once in parent order for both construction and tree verification.
+    q.Size(t.mapping.forwarded_enclosures, plan.layout.regions.size());
+    for (const auto region : plan.layout.source_order) {
+      q.Work();
+      if (t.mapping.region_roles[region.value] == ExceptionRegionRole::kForwardedTry)
+        t.mapping.forwarded_enclosures[region.value] = t.mapping.ForwardedScope(plan.layout.regions[region.value].parent);
+    }
+  }
   if (plan.layout.requires_forwarding) {
     for (std::size_t r = 0; r < plan.layout.regions.size(); ++r) {
       q.Work();
