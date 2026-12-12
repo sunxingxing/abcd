@@ -37,8 +37,8 @@ std::size_t ControlTopologyBytes(const ExceptionTopology&, ControlQuota&);
 std::vector<std::optional<analysis::CatchScope>> ProjectExceptionScopes(
     const analysis::ValueProgram&, const ExceptionPlan&,
     std::span<const std::uint8_t> retained, ControlQuota&);
-// Only a store certified by the renewal owner requires a declaration prefix.
-void ProjectLexicalStore(const analysis::ValueProgram&, analysis::WorkBlockId, ControlVertex&);
+// Preserve source statement boundaries shared by both phase projections.
+void ProjectPhasePrefix(const analysis::ValueProgram&, analysis::WorkBlockId, ControlVertex&);
 ExceptionTopology ProjectExceptionControl(const analysis::ValueProgram& graph,
     const ExceptionPlan& regions, ControlQuota& quota, TryExitMode,
     std::optional<ControlLoopScopeDemand> loop_scope = {});
