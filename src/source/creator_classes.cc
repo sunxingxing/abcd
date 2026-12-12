@@ -87,7 +87,7 @@ std::variant<CreatorClasses, CreatorClassFailure> DiscoverCreatorClasses(
       auto proof = q.Take<ClassProjection>(ProjectClassMembers(
           creator.Graph(), creator.Initializers(),
           creator.Definitions(), creator.SelfOrder(), {}, creator.SendableEnvironments(),
-          ClassStorageSource::kExplicit, creator.InitializerFacts(), PrivateClassSites(input.private_installations)));
+          ClassStorageSource::kExplicit, creator.InitializerFacts(), PrivateClassSites(creator.PrivateInstallations())));
       result.initialization_projection.emplace(std::move(proof));
     }
     q.Reserve(result.tasks, creator.Classes().size());
@@ -145,7 +145,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClasses(
       projection.emplace(q.Take<ClassProjection>(ProjectClassMembers(
           graph, input.creator.Initializers(),
           input.creator.Definitions(), input.creator.SelfOrder(), {}, input.creator.SendableEnvironments(),
-          ClassStorageSource::kExplicit, input.creator.InitializerFacts(), PrivateClassSites(input.private_installations))));
+          ClassStorageSource::kExplicit, input.creator.InitializerFacts(), PrivateClassSites(input.creator.PrivateInstallations()))));
     }
     q.Require(projection.has_value() == plan.initialization_projection.has_value(), Error::kCreation);
     if (projection) {
@@ -216,16 +216,6 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClasses(
     return CreatorClassCost{};
   });
 }
-static const ClassPrivateInstallation* PrivateClassAt(const ClassPrivateInstallations* installations,
-    analysis::OpId operation, CreatorChecks& quota) {
-  if (!installations) return nullptr;
-  const auto& sites = installations->sites;
-  const auto found = std::ranges::lower_bound(sites, operation, [&](auto a, auto b) {
-    return a < b;
-  }, &ClassPrivateInstallation::Creation);
-  return found != sites.end() && found->Creation() == operation ? &*found : nullptr;
-}
-
 static void BindClassSelfInitializer(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup, ClassCreator creator,
     const CaptureStorage* storage, ClassSelfDeferred& self, CreatorChecks& q) {
@@ -262,7 +252,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
           input.roles,input.functions,input.classes,input.creator,task.operation,input.identity,globals,
           task.initializer,task.definitions,{static_cast<std::uint32_t>(next)},recovery,input.storage,root_binding,
           plan.initialization_projection ? &*plan.initialization_projection : nullptr, modules, class_mode,
-          PrivateClassAt(input.private_installations, task.operation, q), static_fields));
+          input.creator.PrivateClassAt(task.operation), static_fields));
       if (auto* shared = prepared.shared_members) {
         if (root_binding == ClassRootBinding::kBind)
           BindClassSelfInitializer(input.file, input.header, input.index, input.lookup,
@@ -525,7 +515,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
               task.operation};
         }
       }
-      const auto* private_class = PrivateClassAt(input.private_installations, task.operation, q);
+      const auto* private_class = input.creator.PrivateClassAt(task.operation);
       auto completed = BuildClassTree(
           input.file, input.header, input.index, input.lookup, input.roles,
           input.functions, input.classes, input.creator, task.operation,

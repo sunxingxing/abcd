@@ -824,9 +824,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     };
     EvaluationClassInput evaluation_classes{ClassCreator{*function}.InitializerFacts()};
     if (function->cleanup && !record_gap && !function->cleanup->Proof().PrivateNames().empty()) {
-      if (!private_entry || !private_entry->installations)
+      if (!function->private_installations)
         return fail_with(Error::kInitializer, ClassInitializerError::kInput);
-      evaluation_classes.private_installations = private_entry->installations;
+      evaluation_classes.private_installations = function->private_installations;
     }
     std::optional<CreatorClassInput> class_input;
     CreatorClasses creator_classes;
@@ -835,8 +835,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if (!functions || !classes) return fail(Error::kClass);
       class_input.emplace(CreatorClassInput{file,header,index,lookup,roles,*functions,*classes,
           ClassCreator{*function}.AsModuleEntry(),identity,
-          {index.methods[entry.value].offset,family?family->first_owner:syntax.owner,{0}},
-          nullptr, evaluation_classes.private_installations.get()});
+          {index.methods[entry.value].offset,family?family->first_owner:syntax.owner,{0}}});
       auto discovered=DiscoverCreatorClasses(*class_input);
       if(const auto* failure=std::get_if<CreatorClassFailure>(&discovered))
         return class_failure(failure->cause,failure->operation);
@@ -1619,7 +1618,6 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
     if ((refused && refused->failure.method_timeout) ||
         (failed && (failed->kind == RecordProgramError::kFileChanged || failed->kind == RecordProgramError::kRead)))
       return result;
-    private_entry.installations.reset();
     std::vector<PrivateEntryInput>().swap(private_entry.input);
     // The entry graph covered the entire original method. An independently
     // verified prefix has a different boundary and cannot borrow its flow.

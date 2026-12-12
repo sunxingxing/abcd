@@ -22,9 +22,11 @@ struct FunctionInputAccess {
   static std::variant<FunctionInput, FunctionInputFailure> BuildEntry(
       RouteInputIdentity identity, const abc::MethodInfo& method,
       const abc::MethodBody& body, const abc::FrameLayout& frame, InputCaptureMode mode, std::span<const analysis::PrivateInstallationSite> installations,
-      analysis::ModuleReadPolicy module_reads) {
-    return FunctionInput::BuildInput(identity, method.offset, method.owner_offset, body, frame, mode, nullptr, nullptr, analysis::GlobalReadValues::kUnknown, nullptr, {}, installations,
-        module_reads, ModuleStorage::kUnproved);
+      const FunctionContext* owner, const ParentModuleInput* modules, analysis::GlobalReadValues globals,
+      const InheritedModuleInput* inherited, std::span<const analysis::PrivateFieldSite> fields,
+      analysis::ModuleReadPolicy module_reads, ModuleStorage module_storage) {
+    return FunctionInput::BuildInput(identity, method.offset, method.owner_offset, body, frame, mode,
+        owner, modules, globals, inherited, fields, installations, module_reads, module_storage);
   }
 };
 struct ClassPrivateInstallationAccess {
@@ -480,17 +482,19 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
     std::vector<CapturedBaseInitializer> captured_initializers;
     bool module_cleanup = false;
     const bool private_class_entry = body_mode == FunctionBodyMode::kPrivateClassEntry;
-    if (body_mode == FunctionBodyMode::kCleanupEntry || private_class_entry) {
-      module_cleanup = modules && modules->OrdinarySynchronous(file, method.owner_offset);
+    const bool private_creator = body_mode == FunctionBodyMode::kCleanupPrivateCreator;
+    if (body_mode == FunctionBodyMode::kCleanupEntry || private_class_entry || private_creator) {
+      module_cleanup = !private_creator && modules && modules->OrdinarySynchronous(file, method.owner_offset);
       const bool script_cleanup = modules && GlobalScripts(identity.contract) &&
           modules->GlobalScriptOwner(file, method.owner_offset);
-      if (owner || (!module_cleanup && !script_cleanup) || frame.parameters ||
+      if (private_creator ? (!owner || owner->IsModuleEntry() || !private_entry || !lookup) :
+          (owner || (!module_cleanup && !script_cleanup) || frame.parameters ||
           (private_class_entry && (!module_cleanup || modules_input || inherited)) ||
-          method.name != abc::kDefaultEntryMethod) throw Error::kIdentity;
+          method.name != abc::kDefaultEntryMethod)) throw Error::kIdentity;
       const MethodConstants constants(file, header, index, method.offset);
       std::optional<CleanupCaptureContext> captures;
-      if (module_cleanup && lookup) {
-        const bool prove_initializer = private_entry && !modules_input && !inherited &&
+      if ((module_cleanup || private_creator) && lookup) {
+        const bool prove_initializer = private_entry && (private_creator || (!modules_input && !inherited)) &&
             kSourceResourceFailures == ResourceFailureScope::kExcluded;
         captures.emplace(constants, *lookup, prove_initializer ? &captured_initializers : nullptr);
       }
@@ -510,7 +514,8 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
       return FunctionInput::Build(identity,method.offset,method.owner_offset,body,frame,mode,owner,modules_input,globals,inherited,private_fields,module_policy,module_storage);
     };
     const auto try_private_entry = [&]() -> std::optional<decltype(verify_input())> {
-      const bool consider_full_entry = private_entry && module_cleanup && !owner && !modules_input && !inherited &&
+      const bool consider_full_entry = private_entry &&
+          (private_creator || (module_cleanup && !owner && !modules_input && !inherited)) &&
           !cleanup->Proof().PrivateNames().empty();
       if (!private_class_entry && !consider_full_entry) return std::nullopt;
       // CleanupBody::Project detached only the verified cleanup handlers.
@@ -547,7 +552,9 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
       }
       // Explicit probes still diagnose missing premises at their original
       // instructions. Automatic admission requires every private site above.
-      return FunctionInputAccess::BuildEntry(identity, method, body, frame, mode, installations, module_policy);
+      return FunctionInputAccess::BuildEntry(identity, method, body, frame, mode, installations,
+          owner, modules_input, globals, inherited, private_fields, module_policy,
+          private_creator ? module_storage : ModuleStorage::kUnproved);
     };
     auto proven = [&] {
       if (auto candidate = try_private_entry()) return std::move(*candidate);
@@ -626,7 +633,10 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
       proven = std::move(recovered);
     }
     auto input = std::get<FunctionInput>(std::move(proven));
-    if (body_mode == FunctionBodyMode::kSelectReceiverPhase &&
+    const bool check_receiver = body_mode == FunctionBodyMode::kSelectReceiverPhase ||
+        (private_creator && owner->Callable() == CallableKind::kDerivedConstructor &&
+         owner->ClassContext() && !owner->ClassContext()->InstanceInitializer());
+    if (check_receiver &&
         NeedsReceiverPhase(input))
       return FunctionFileFailure{Error::kPhasedReceiver};
     auto prepared = BuildFunctionValues(input, body, frame);

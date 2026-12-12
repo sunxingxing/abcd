@@ -19,6 +19,17 @@ const FilePhasedFunction* ClassCreator::Phase() const {
   const auto p = std::get_if<const FilePhasedFunction*>(&input_);
   return p ? *p : nullptr;
 }
+const ClassPrivateInstallations* ClassCreator::PrivateInstallations() const {
+  const auto* function = Normal();
+  return function ? function->private_installations.get() : nullptr;
+}
+const ClassPrivateInstallation* ClassCreator::PrivateClassAt(analysis::OpId creation) const {
+  const auto* installations = PrivateInstallations();
+  if (!installations) return nullptr;
+  const auto& sites = installations->sites;
+  const auto found = std::ranges::lower_bound(sites, creation, {}, &ClassPrivateInstallation::Creation);
+  return found != sites.end() && found->Creation() == creation && found->Matches(Graph()) ? &*found : nullptr;
+}
 ClassCreator ClassCreator::AsModuleEntry() const {
   ClassCreator result = *this;
   result.module_entry_ = true;

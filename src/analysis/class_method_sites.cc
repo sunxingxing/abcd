@@ -123,13 +123,17 @@ std::variant<ClassMethodSites, ClassSiteFailure> ClassMethodSites::Build(
     if (file.Size() != header.file_size || file.CheckUnchanged())
       return ClassSiteFailure{abc::MetadataError::kFileChanged};
     if (instructions && !instructions->Matches(file, header, index)) instructions = nullptr;
-    std::size_t references_count = 0, sendable_creators_count = 0;
-    std::optional<abc::EntityOffset> previous_sendable_creator;
+    std::size_t references_count = 0, sendable_creators_count = 0, ordinary_creators_count = 0;
+    std::optional<abc::EntityOffset> previous_sendable_creator, previous_ordinary_creator;
     ScanClasses(file, header, index, instructions, [&](auto method, auto, auto creation) {
       ++references_count;
       if (creation.kind == abc::ClassKind::kSendable && previous_sendable_creator != method) {
         previous_sendable_creator = method;
         ++sendable_creators_count;
+      }
+      if (creation.kind == abc::ClassKind::kOrdinary && previous_ordinary_creator != method) {
+        previous_ordinary_creator = method;
+        ++ordinary_creators_count;
       }
     });
     std::vector<ClassReference> references;
@@ -153,6 +157,7 @@ std::variant<ClassMethodSites, ClassSiteFailure> ClassMethodSites::Build(
           index.methods[parent->value].owner_offset == index.methods[child->value].owner_offset;
     };
     result.sendable_creators_.reserve(sendable_creators_count);
+    result.ordinary_creators_.reserve(ordinary_creators_count);
     ScanClasses(file, header, index, instructions, [&](auto method, auto pc, auto creation) {
       if (references.size() == references_count) throw ClassSiteFailure{abc::MetadataError::kFileChanged};
       const auto target = Take<abc::PoolReference>(abc::ResolvePoolReference(
@@ -167,12 +172,19 @@ std::variant<ClassMethodSites, ClassSiteFailure> ClassMethodSites::Build(
         if (creators.size() == sendable_creators_count) throw ClassSiteFailure{abc::MetadataError::kFileChanged};
         creators.push_back(method);
       }
+      auto& ordinary = result.ordinary_creators_;
+      if (creation.kind == abc::ClassKind::kOrdinary && (ordinary.empty() || ordinary.back() != method)) {
+        if (ordinary.size() == ordinary_creators_count) throw ClassSiteFailure{abc::MetadataError::kFileChanged};
+        ordinary.push_back(method);
+      }
     });
-    if (references.size() != references_count || result.sendable_creators_.size() != sendable_creators_count)
+    if (references.size() != references_count || result.sendable_creators_.size() != sendable_creators_count ||
+        result.ordinary_creators_.size() != ordinary_creators_count)
       throw ClassSiteFailure{abc::MetadataError::kFileChanged};
     std::sort(result.sendable_creators_.begin(), result.sendable_creators_.end(), [&](auto a, auto b) {
       return a < b;
     });
+    std::ranges::sort(result.ordinary_creators_);
     std::sort(references.begin(), references.end(), [&](const auto& a, const auto& b) {
       return std::tuple{a.literal, a.creation.kind, a.creator, a.pc} < std::tuple{b.literal, b.creation.kind, b.creator, b.pc};
     });
