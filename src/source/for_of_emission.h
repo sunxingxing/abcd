@@ -224,6 +224,9 @@ struct ForOfEmissionView {
   ForOfEmissionCloses closes;
   std::vector<ForOfClosePort> ports;
   std::vector<std::uint8_t> close_blocks;
+  // Indexed by original exceptional exit. A complete close relation proves
+  // the raw handler edge impossible, independently of any phi copy placement.
+  std::vector<std::uint8_t> excluded_close_throws;
   std::size_t retained_close_count = 0;
   // Port indexed. CompletionPorts already supplies the qualified routes for
   // methods with multiple activation contexts.

@@ -4,6 +4,8 @@
 #include "exception_stage_recovery.h"
 
 #include <algorithm>
+#include <bit>
+#include <limits>
 
 #include "flow_dominance.h"
 #include "flow_motion.h"
@@ -88,7 +90,8 @@ bool IsPatternExceptionSave(const FunctionTree& tree, const OriginalFlow& flow,
   return pattern && pattern->action != analysis::PatternAction::kAcquire;
 }
 std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, TreeCheckBudget& budget,
-    const FunctionTree* tree, const LegacyFlowProjection* projection, FlowDominanceCache* topology) {
+    const FunctionTree* tree, const LegacyFlowProjection* projection, FlowDominanceCache* topology,
+    std::span<const FlowCloseFailureArrival> close_failures) {
   using Error = TreeStructureError;
   const OriginalStageCoverage* current = nullptr;
   const auto need = [&](bool ok) {
@@ -205,11 +208,27 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   struct Expected { LiveBinding query; FlowDefinitionId definition; };
   std::vector<Expected> expected_states;
   std::vector<LiveBinding> state_queries;
-  const auto demand = flow.original->exception_stages.size() + flow.original->close_exception_stages.size() +
+  const auto close_arrivals = [&](std::uint32_t exit) {
+    if (!close_failures.empty()) budget.Step(2 * (1 + std::bit_width(close_failures.size())));
+    return std::ranges::equal_range(close_failures, exit, {}, &FlowCloseFailureArrival::exit);
+  };
+  auto demand = flow.original->exception_stages.size() + flow.original->close_exception_stages.size() +
       flow.original->forwarded_exception_stages.size();
+  if (!close_failures.empty()) for (const auto& stage : flow.original->exception_stages) {
+    budget.Step();
+    need(stage.operation.value < exits.size());
+    const auto exit = exits[stage.operation.value];
+    if (!exit) continue;
+    const auto count = close_arrivals(exit->value).size();
+    if (count > 1) {
+      need(demand <= std::numeric_limits<std::size_t>::max() - (count - 1));
+      demand += count - 1;
+    }
+  }
   budget.Array(expected_states, demand);
   const auto step_demands = (steps ? steps->view.step_stages.demands.size() : 0) +
       (enumeration ? enumeration->plan.demands.size() : 0);
+  need(demand <= std::numeric_limits<std::size_t>::max() - step_demands - pattern_saves.size());
   budget.Array(state_queries, demand + step_demands + pattern_saves.size());
   for (const auto guard : omitted_guards) {
     budget.Step();
@@ -395,15 +414,26 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       before = action->before;
     } else {
       // A result saved at its Commit can be read by an outer handler after a
-      // private close rethrow. Consume the checked close entry instead of
-      // assigning the rethrow an independent source action.
+      // private close failure. Consume every checked close entry instead of
+      // assigning the original exit an independent source action.
       need(normal && exit_index);
       const auto exit = exit_index->value;
+      need(flow.original->exceptional_exits[exit].handler &&
+          flow.original->exceptional_exits[exit].handler->entry == stage.handler);
+      const auto arrivals = close_arrivals(exit);
+      if (!arrivals.empty()) {
+        for (const auto& arrival : arrivals) {
+          budget.Step();
+          need(arrival.entry && order.Dominates(definition.point, *arrival.entry));
+          const LiveBinding query{*arrival.entry, definition.binding};
+          state_queries[state_count] = query;
+          expected_states[state_count++] = {query, *id};
+        }
+        continue;
+      }
       const auto* close = route ? std::get_if<FlowIterationException>(route) : nullptr;
       need(close && close->kind == FlowIterationFailureKind::kPrivate && close->original_exit == exit &&
-          close->before && close->thrown == *handler &&
-          flow.original->exceptional_exits[exit].handler &&
-          flow.original->exceptional_exits[exit].handler->entry == stage.handler);
+          close->thrown == *handler && close->before.has_value());
       before = *close->before;
     }
     need(order.Dominates(definition.point, before));
