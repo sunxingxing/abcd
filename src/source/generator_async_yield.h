@@ -30,9 +30,8 @@ struct AsyncYieldChecks {
   bool retains_return_test = false;
 };
 struct AsyncYieldReturnCorridor {
-  std::size_t test, branch, first, settlement, completion;
-  abc::RegisterId awaited_payload;
-  abc::CodeOffset awaited_mode_store;
+  std::size_t test, branch, first, settlement, resolve, completion;
+  abc::CodeOffset awaited_result_store, awaited_mode_store;
   abc::DecodedInstruction load_pending;
 };
 struct AsyncGeneratorYield {

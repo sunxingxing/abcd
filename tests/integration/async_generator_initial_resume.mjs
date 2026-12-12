@@ -356,21 +356,89 @@ async function checkAwaitedReturnCleanup() {
       const lines = readFileSync(assembly, 'utf8').split('\n');
       const awaits = lines.flatMap((line, at) => /^\s*asyncfunctionawaituncaught\s/.test(line) ? [at] : []);
       const mode = lines.findIndex((line, at) => at > awaits[1] && /^\s*getresumemode\s/.test(line));
-      const slot = Number(lines[mode + 1].match(/^\s*sta v(\d+)\s/)[1]);
+      const resume = lines.findIndex((line, at) => at > awaits[1] && /^\s*resumegenerator\s/.test(line));
       const property = lines.findIndex((line, at) => at > mode && /\bldobjbyname\b.*"before"/.test(line));
-      assert.ok(mode >= 0 && property > mode && /^\s*lda\s/.test(lines[property - 1]));
-      const bytes = readFileSync(abc);
-      const at = offset(lines[property - 1]);
-      assert.equal(bytes[at], 0x60);
-      bytes[at + 1] = slot;
-      const changed = `${output}-observed-removed-mode.abc`;
-      writePatched(bytes, changed);
-      const rejected = record(changed, `${output}-observed-removed-mode`);
-      assert.equal(rejected.source_status, 3, JSON.stringify(rejected));
-      assert.ok(rejected.source_failure.causes.some(
-        cause => cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 8),
-      JSON.stringify(rejected.source_failure));
+      const call = lines.findIndex((line, at) => at > property && /^\s*callthis0\s/.test(line));
+      assert.ok(resume >= 0 && mode > resume && property > mode && call > property);
+      assert.match(lines[property - 1], /^\s*lda\s/);
+      for (const [name, store, read, opcode, operand] of [
+        ['mode', mode, property - 1, 0x60, 1],
+        ['payload', resume, call, 0x2d, 2],
+      ]) {
+        const slot = Number(lines[store + 1].match(/^\s*sta v(\d+)\s/)[1]);
+        const bytes = readFileSync(abc);
+        const at = offset(lines[read]);
+        assert.equal(bytes[at], opcode);
+        bytes[at + operand] = slot;
+        const changed = `${output}-observed-removed-${name}`;
+        writePatched(bytes, `${changed}.abc`);
+        const rejected = record(`${changed}.abc`, changed);
+        assert.equal(rejected.source_status, 3, JSON.stringify(rejected));
+        assert.ok(rejected.source_failure.causes.some(
+          cause => cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 8),
+        JSON.stringify(rejected.source_failure));
+      }
     }
+  }
+}
+
+async function checkPendingReturnCopies() {
+  const base = join(root, 'await-cleanup-pending-copies');
+  const source = `${base}.js`, abc = `${base}.abc`, assembly = `${base}.asm`;
+  writeFileSync(source, `export async function* run(hooks) {
+    try { yield hooks.first(); } finally {
+      const head = 41;
+      await hooks.before();
+      const tail = 42;
+    }
+    hooks.after();
+  }`);
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+    '--opt-level=0', `--output=${abc}`, source]);
+  execFileSync(disassemble, ['--verbose', abc, assembly]);
+  const lines = readFileSync(assembly, 'utf8').split('\n');
+  const head = lines.findIndex(line => /^\s*ldai 0x29\s/.test(line));
+  const tail = lines.findIndex(line => /^\s*ldai 0x2a\s/.test(line));
+  assert.ok(head >= 0 && tail > head);
+  const slot = line => Number(line.match(/^\s*(?:sta|lda) v(\d+)\s/)[1]);
+  const spill = slot(lines[head + 1]), pending = slot(lines[tail + 2]);
+  assert.ok(spill < 16 && pending < 16 && spill !== pending);
+  const [headAt, tailAt] = [offset(lines[head]), offset(lines[tail])];
+  assert.equal(offset(lines[head + 2]) - headAt, 7);
+  assert.equal(offset(lines[tail + 2]) - tailAt, 7);
+  const baseline = record(abc, base);
+  assert.ok(baseline.source_complete, JSON.stringify(baseline.source_failure));
+  const original = (await import(pathToFileURL(join(base, baseline.source)))).run;
+  const move = 0x44, load = 0x60, store = 0x61, truth = 0x02, nop = 0xd5;
+  // Replace two unused initializers with a spill and reload around the await.
+  // Reuse the original slot in between so that omitting either copy changes
+  // the result. The two encodings have identical source-visible effects.
+  for (const [name, save, restore] of [
+    ['register', [move, (pending << 4) | spill, truth, store, pending, nop, nop],
+      [move, (spill << 4) | pending, nop, nop, nop, nop, nop]],
+    ['accumulator', [load, pending, store, spill, truth, store, pending],
+      [load, spill, store, pending, nop, nop, nop]],
+    ['overwritten', [load, pending, store, spill, truth, store, pending],
+      [load, pending, store, pending, nop, nop, nop]],
+  ]) {
+    const bytes = readFileSync(abc), output = `${base}-${name}`;
+    bytes.set(save, headAt);
+    bytes.set(restore, tailAt);
+    writePatched(bytes, `${output}.abc`);
+    const recovered = record(`${output}.abc`, output);
+    if (name === 'overwritten') {
+      assert.equal(recovered.source_status, 3, JSON.stringify(recovered));
+      assert.ok(recovered.source_failure.causes.some(
+        cause => cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 11),
+      JSON.stringify(recovered.source_failure));
+      continue;
+    }
+    assert.ok(recovered.source_complete, JSON.stringify(recovered.source_failure));
+    const {run} = await import(pathToFileURL(join(output, recovered.source)));
+    for (const action of ['next', 'throw', 'return', 'reject-return'])
+      for (const failure of [undefined, 'first', 'before'])
+        assert.deepEqual(await yieldTrace(run, action, failure), await yieldTrace(original, action, failure),
+          `${name}/${action}/${failure}`);
   }
 }
 
@@ -719,6 +787,7 @@ try {
   console.log(`${checkedYields} O0/O2 async generator yield traces and three settlement witnesses`);
   await checkProtectedFinallyCompletion();
   await checkAwaitedReturnCleanup();
+  await checkPendingReturnCopies();
   await checkIteratorInReturnCleanup();
   await checkProtectedAwaitEndpoint();
   console.log('four protected await traces and two rejected external branch targets');

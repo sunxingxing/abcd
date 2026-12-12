@@ -305,14 +305,13 @@ std::optional<RegisterSsa> AsyncStateSsa(const abc::MethodBody& body, abc::Profi
   return {};
 }
 
-template<class Ssa, class ReadBefore, class PhaseSite>
-std::pmr::vector<Origin> AsyncOrigins(const abc::MethodBody& body, std::uint32_t registers,
-                                     const Ssa& ssa, SsaValueId seed,
-                                     ReadBefore read_before, PhaseSite phase_site,
-                                     RawEventArena& arena) {
+template<class Fact, class Ssa, class Seed, class Join, class ReadBefore, class PhaseSite>
+std::pmr::vector<Fact> CopyOrigins(const abc::MethodBody& body, std::uint32_t registers,
+    const Ssa& ssa, Fact ordinary, Seed seed, Join join,
+    ReadBefore read_before, PhaseSite phase_site, RawEventArena& arena) {
   const auto values = ssa.Values();
   auto resource = arena.Resource();
-  std::pmr::vector<Origin> origins(values.size(), Origin::kUnknown, resource);
+  std::pmr::vector<Fact> origins(values.size(), Fact{}, resource);
   constexpr auto kNoEdge = std::numeric_limits<std::size_t>::max();
   struct Edge { std::uint32_t to; std::size_t next; };
   std::pmr::vector<std::size_t> heads(values.size(), kNoEdge, resource);
@@ -331,8 +330,8 @@ std::pmr::vector<Origin> AsyncOrigins(const abc::MethodBody& body, std::uint32_t
     MethodTiming::Poll();
     const auto& value = values[v];
     if (std::holds_alternative<PhiValue>(value.origin)) continue;
-    if (v == seed.value) {
-      origins[v] = Origin::kAsync;
+    if (const auto root = seed(SsaValueId{v})) {
+      origins[v] = *root;
     } else {
       const auto* write = std::get_if<InstructionValue>(&value.origin);
       if (write) {
@@ -345,7 +344,7 @@ std::pmr::vector<Origin> AsyncOrigins(const abc::MethodBody& body, std::uint32_t
           }
         }
       }
-      origins[v] = Origin::kOrdinary;
+      origins[v] = ordinary;
     }
     pending.push_back(v);
   }
@@ -356,13 +355,27 @@ std::pmr::vector<Origin> AsyncOrigins(const abc::MethodBody& body, std::uint32_t
     for (auto e = heads[v]; e != kNoEdge; e = edges[e].next) {
       MethodTiming::Poll();
       const auto to = edges[e].to;
-      const auto merged = Merge(origins[v], origins[to]);
+      const auto merged = join(origins[v], origins[to]);
       if (merged == origins[to]) continue;
       origins[to] = merged;
       pending.push_back(to);
     }
   }
   return origins;
+}
+
+struct TransportOrigin {
+  enum class Kind { kUnknown, kOther, kSeed, kMixed };
+  Kind kind = Kind::kUnknown;
+  SsaValueId seed{};
+  bool operator==(const TransportOrigin&) const = default;
+};
+
+TransportOrigin JoinTransport(TransportOrigin input, TransportOrigin current) {
+  using enum TransportOrigin::Kind;
+  if (current.kind == kUnknown) return input;
+  if (input.kind == kUnknown || input == current) return current;
+  return {kMixed};
 }
 }  // namespace
 
@@ -425,7 +438,11 @@ std::optional<AsyncStateCopies> StateCopyFacts(const abc::MethodBody& body,
   if (!seed || !store) return {};
   const auto size = body.instructions.size();
   RawEventArena arena({bytes});
-  const auto origins = AsyncOrigins(body, frame.registers, ssa, *seed, read_before, phase_site, arena);
+  const auto origins = CopyOrigins(body, frame.registers, ssa, Origin::kOrdinary,
+      [&](SsaValueId value) -> std::optional<Origin> {
+        if (value == *seed) return Origin::kAsync;
+        return {};
+      }, Merge, read_before, phase_site, arena);
   if (origins[store->value] != Origin::kAsync) return {};
 
   AsyncStateCopies result;
@@ -455,7 +472,7 @@ std::optional<AsyncStateCopies> StateCopyFacts(const abc::MethodBody& body,
     const auto i = phase_site(definition->instruction, ExceptionPhase::kCommit);
     if (!i) return {};
     if (*i == enter + 1) continue;
-    // AsyncOrigins permits only the seed and pure copies to define an
+    // CopyOrigins permits only the seed and pure copies to define an
     // instruction value with this identity. The seed writes the accumulator.
     result.removed[*i] = 1;
   }
@@ -665,5 +682,63 @@ std::optional<AsyncStateCopies> ProveAsyncStateCopies(
     if (Exhausted(error)) throw std::bad_alloc{};
     return {};
   }
+}
+
+std::variant<std::vector<std::uint8_t>, RegisterTransportFailure>
+ProveRegisterValueTransport(const abc::MethodBody& body, const abc::FrameLayout& frame,
+    const ExceptionFlow& flow, const ExceptionSsa& ssa,
+    std::span<const RegisterValueTransport> routes, std::size_t bytes) {
+  const auto read = [&](std::size_t i) { return ssa.Reads({static_cast<std::uint32_t>(2 * i)}); };
+  const auto write = [&](std::size_t i) { return ssa.Write({static_cast<std::uint32_t>(2 * i + 1)}); };
+  const auto phase_site = [&](InstructionId site, ExceptionPhase phase) -> std::optional<std::size_t> {
+    if (site.value >= flow.nodes.size()) return {};
+    const auto& node = flow.nodes[site.value];
+    if (node.phase != phase || node.instruction.value >= flow.instructions.size()) return {};
+    return node.instruction.value;
+  };
+  RawEventArena arena({bytes});
+  std::pmr::vector<SsaValueId> seeds(arena.Resource());
+  seeds.reserve(routes.size());
+  for (const auto& route : routes) {
+    MethodTiming::Poll();
+    const auto root = write(route.definition);
+    if (!root) return RegisterTransportFailure{body.instructions[route.definition].offset};
+    seeds.push_back(*root);
+  }
+  std::ranges::sort(seeds);
+  seeds.erase(std::ranges::unique(seeds).begin(), seeds.end());
+  auto next_seed = seeds.begin();
+  using enum TransportOrigin::Kind;
+  const auto origins = CopyOrigins(body, frame.registers, ssa, TransportOrigin{kOther},
+      [&](SsaValueId value) -> std::optional<TransportOrigin> {
+        if (next_seed == seeds.end() || *next_seed != value) return {};
+        ++next_seed;
+        return TransportOrigin{kSeed, value};
+      }, JoinTransport, read, phase_site, arena);
+  if (body.instructions.size() > arena.Available()) throw std::bad_alloc{};
+  std::vector<std::uint8_t> copies(body.instructions.size());
+  arena.Retain(copies.capacity());
+  for (const auto& route : routes) {
+    MethodTiming::Poll();
+    const TransportOrigin pending{kSeed, *write(route.definition)};
+    const auto uses = read(route.consumer);
+    if (!uses.empty()) {
+      const auto use = std::ranges::find_if(uses, [&](const SsaRead& item) {
+        const auto& slot = ssa.Values()[item.value.value].slot;
+        const auto* reg = std::get_if<abc::RegisterId>(&slot);
+        return reg && *reg == route.result;
+      });
+      if (use == uses.end() || origins[use->value.value] != pending)
+        return RegisterTransportFailure{body.instructions[route.consumer].offset};
+    }
+    // The only instruction definitions that inherit a seed are normal
+    // scalar copies. Phis merge all original edges, including catches.
+    for (auto i = route.first; i < route.end; ++i) {
+      MethodTiming::Poll();
+      if (const auto value = write(i); value && origins[value->value] == pending)
+        copies[i] = 1;
+    }
+  }
+  return copies;
 }
 }  // namespace abcd::source
