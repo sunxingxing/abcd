@@ -3293,7 +3293,18 @@ class TreePrinter {
     if (target.kind == ArrayTargetKind::kOpenObject) { Append("{"); return; }
     if (target.property) { Key(Tree().names[target.property->value]); Append(": "); }
     if (target.fallback) Push(ArrayPatternFallback{&*target.fallback});
-    if (target.symbol) {
+    if (const auto& carried = target.carried) {
+      // The private Reference is prepared before the step. Its setter
+      // makes the checked wrapper and publishes it at the original write,
+      // before a later step or IteratorClose can invoke user code.
+      static_assert(kSourceResourceFailures == ResourceFailureScope::kExcluded);
+      Append("({set value("); DiscardedPatternElement(index); Append(") { ");
+      Push(std::string_view("; }}).value"));
+      BeginExpression(carried->write);
+      Name(carried->storage); Append(" = ");
+      BeginExpression(carried->wrapper);
+      Append("["); DiscardedPatternElement(index); Append("]");
+    } else if (target.symbol) {
       const auto& origin = Variables().array_patterns.members[target.statement.value];
       if (const auto* write = std::get_if<ExprId>(&origin)) BeginExpression(*write);
       Name(*target.symbol);
@@ -3449,7 +3460,8 @@ class TreePrinter {
         for (std::uint32_t k = 0; k < pattern.target_count; ++k) {
           const auto index = pattern.first_target + k;
           if (patterns.targets[index].kind != ArrayTargetKind::kElement ||
-              patterns.targets[index].symbol || patterns.targets[index].member_assignment) continue;
+              patterns.targets[index].symbol || patterns.targets[index].member_assignment ||
+              patterns.targets[index].carried) continue;
           if (!first) Append(", ");
           DiscardedPatternElement(index);
           first = false;

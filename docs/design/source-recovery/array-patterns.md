@@ -328,6 +328,22 @@ independent object destructuring after Close remains a separate source
 operation. Computed keys, effectful defaults, empty patterns, and additional
 member assignment effects require their own representation and proofs.
 
+### Carried lexical bindings
+
+The source projection can consume a carried-slot write when the original
+flow certifies the write and the binding plan identifies the element's Step
+as the wrapper's operand. It preserves the assignment in the native pattern
+through a private setter target. Preparing the reference allocates an
+unobservable object under the source contract. Invoking the setter constructs
+the checked one-element array and writes it after the Step and any default,
+before a later Step or Close. This preserves the distinction between an
+uninitialized slot and a slot initialized with undefined.
+
+The projection keeps the original wrapper and write spans. It reserves the
+private parameter with the existing generated binding names. Other captured
+declaration forms and combinations with rest need their own proof of the
+write and any intervening effects.
+
 ## Rest element collection
 
 The pinned `destructuring.cpp` `GenRestElement` allocates a fresh array,

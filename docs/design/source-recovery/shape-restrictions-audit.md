@@ -2777,3 +2777,16 @@ default 执行同一边调度。匹配至续接仍由 kMatchBreak 退出，已�
 参考 [发现规则](../../../src/source/logical_regions.cc)、
 [构造区间](../../../src/source/logical_evaluation.cc) 和
 [行为对照](../../../tests/integration/retained_computed_literal.mjs)。
+
+## 数组解构的循环捕获写入
+
+元素操作数来自绑定计划确认的原取值，写入目标和封装来自原始捕获证明。
+数组解构仍检查现有的操作归属、异常和顺序。源码通过私有 setter 在原
+绑定时点封装并写回，避免下一次推进和关闭观察到过期状态。准备该引用
+只有源码契约排除的分配失败。它不执行用户代码或读取被捕获的值。
+
+单个和多个捕获写入、默认值和不同更新表达式按同一机制处理，不依赖
+寄存器、绑定数量或更新语法。原取值与封装之间仍需有可验证的操作数
+移交。独立保留的词法初始化、跨步骤可观察的其他写入以及带 rest
+的组合均需额外证明。参考 [行为与边界](array-patterns.md#carried-lexical-bindings)
+和 [自建回归](../../../tests/integration/array_pattern_loop.mjs)。

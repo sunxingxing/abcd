@@ -6,6 +6,7 @@
 #include <array>
 #include <bit>
 
+#include "carried_slot.h"
 #include "exception_stage_recovery.h"
 #include "tree_checks.h"
 
@@ -17,6 +18,7 @@ struct StatementForm {
   std::optional<SymbolId> target;
   std::optional<DeclarationKind> declaration;
   std::optional<ExprId> member_assignment = {};
+  std::optional<ArrayPatternCarriedTarget> carried = {};
 };
 const ArrayPatternExpr* Pattern(const FunctionTree& tree, ExprId id) {
   return std::get_if<ArrayPatternExpr>(&tree.expressions[id.value].expression);
@@ -105,6 +107,28 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
     if (!save || At(bindings.evaluations, save->value.value) != ExpressionEvaluation::kInert) return false;
     return std::ranges::binary_search(bindings.repeated_pattern_saves, statement->expression);
   };
+  std::vector<const OriginalCarriedAccess*> carried_stores;
+  if (original) {
+    for (const auto& access : original->carried_accesses) {
+      if (access && access->kind == OriginalCarriedAccessKind::kStore)
+        carried_stores.push_back(&*access);
+    }
+    std::ranges::sort(carried_stores, {}, &OriginalCarriedAccess::expression);
+  }
+  const auto carried_step = [&](ExprId write, SymbolId storage,
+      std::optional<ExprId> transferred) -> std::optional<StatementForm> {
+    const auto entry = std::ranges::lower_bound(carried_stores, write, {}, &OriginalCarriedAccess::expression);
+    if (entry == carried_stores.end() || (*entry)->expression != write || (*entry)->binding != storage)
+      return {};
+    // The original carry proof owns the binding. Recheck the write and its
+    // intrinsic wrapper, then borrow the committed replacement of its value.
+    const auto store = InspectCarriedSlotStore(tree, storage, write,
+        tree.expressions[write.value].origin, CarriedStoreResult::kDiscarded);
+    if (!store) return {};
+    const auto step = retained_value(tree.properties[store->property.value].value, transferred);
+    if (!step || !Pattern(tree, *step, PatternAction::kStep)) return {};
+    return StatementForm{*step, {}, {}, {}, ArrayPatternCarriedTarget{write, store->syntax.wrapper, storage}};
+  };
   // A retained binding at its original statement, with either its original
   // RHS or the exact Step replacement certified by the binding plan.
   const auto form = [&](StmtId id, std::optional<ExprId> transferred = {}, bool object_field = false) -> std::optional<StatementForm> {
@@ -136,6 +160,9 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
     if (initializer && initializer->assignment != expression) return {};
     if (const auto* assignment = std::get_if<AssignmentExpr>(&tree.expressions[expression.value].expression)) {
       const auto* target = std::get_if<SymbolTarget>(&assignment->target);
+      if (target && !initializer && !frame_marker(id) && !carried_stores.empty()) {
+        if (const auto carried = carried_step(expression, target->symbol, transferred)) return carried;
+      }
       const auto value = retained_value(assignment->value, transferred);
       if (!value) return {};
       if (!target) {
@@ -184,6 +211,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       bool constant_binding = false, lexical_declarations = false;
       bool strict_rest = false;
       bool member_targets = false;
+      bool carried_targets = false;
       bool private_initialization = true;
       bool stageable_initialization = true;
       std::uint32_t discard_count = 0;
@@ -422,11 +450,13 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           if (current->target) {
             if (!local_declaration(*current->target, member)) break;
             record_target(*current->target, current->declaration, member);
-          } else if (current->member_assignment) {
+          } else if (current->member_assignment || current->carried) {
             member_targets = assigned = true;
           } else if (!rest) ++discard_count;
           out.targets.push_back({member, current->target, current->declaration,
               current->member_assignment, step_statement, base, key, step->fallback});
+          out.targets.back().carried = current->carried;
+          carried_targets |= current->carried.has_value();
           if (rest) {
             close = member;
             strict_rest = true;
@@ -473,15 +503,16 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         if (declared && !mixed) surface.declaration = mutable_binding ? DeclarationKind::kLet : DeclarationKind::kConst;
         else if (discard_count && !assigned) surface.declaration = DeclarationKind::kConst;
       }
-      out.needs_discard_bindings |= discard_count != 0 || strict_rest;
+      out.needs_discard_bindings |= discard_count != 0 || strict_rest || carried_targets;
       out.statements[acquire.value] = static_cast<std::uint32_t>(out.patterns.size());
       out.patterns.push_back(surface);
       for (std::uint32_t k = first; k < out.targets.size(); ++k) {
         const auto& target = out.targets[k];
         auto& origin = out.members[target.statement.value];
-        // The native target will publish the original member write span.
+        // The native target will publish the original assignment span.
         // Omitting the statement must keep that span and its printed operands.
-        if (target.member_assignment) origin = *target.member_assignment;
+        if (target.carried) origin = target.carried->write;
+        else if (target.member_assignment) origin = *target.member_assignment;
         else origin = FoldedArrayPatternMember{};
         if (const auto step = target.step_statement) {
           out.members[step->value] = FoldedArrayPatternMember{};
