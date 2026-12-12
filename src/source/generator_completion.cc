@@ -570,10 +570,14 @@ void VerifyRetainedRegisterUses(const analysis::ExceptionFlow& flow,
   }
 }
 
+// Pinned JSAsyncGeneratorObject::AsyncGeneratorResolve settles an intrinsic
+// iterator result and returns undefined even if resuming a queued request
+// leaves a pending exception. The interpreter and lowering check the returned
+// tag. With resource failures excluded, a settlement of the proved generator
+// has no local language exception edge, including inside a source try.
 void VerifyBareAsyncExits(const abc::MethodBody& body, const analysis::ExceptionFlow& original,
     const analysis::ExceptionSsa& ssa, std::size_t state_store,
-    abc::CodeOffset completion_catch, std::span<const analysis::CompletedAsyncExit> exits,
-    GeneratorCompletionFailure& failure) {
+    std::span<const analysis::CompletedAsyncExit> exits, GeneratorCompletionFailure& failure) {
   using namespace analysis;
   const auto state_value = ssa.Write(OriginalNode(original, state_store, ExceptionPhase::kCommit));
   Require(state_value.has_value());
@@ -587,11 +591,6 @@ void VerifyBareAsyncExits(const abc::MethodBody& body, const analysis::Exception
       const auto reads = ssa.Reads(OriginalNode(original, exit + step, ExceptionPhase::kBefore));
       Require(std::ranges::find(reads, *state_value, &SsaRead::value) != reads.end());
     }
-    // No user handler can observe the settlement or the temporary values.
-    // The checked private completion catch is removed with the VM protocol.
-    failure = {Error::kKind, Check::kCatchInput, body.instructions[exit + kResolveExit].offset};
-    const auto& port = original.nodes[resolve.value].exception;
-    Require(port && port->target && port->target->handler_pc == completion_catch);
   }
 }
 
@@ -1859,6 +1858,12 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           Require(yield);
       }
       retain(i);
+      // Preserve the completion without an evaluated return operand.
+      if (protocol[i] == ProtocolPart::kAsyncBareReturn) {
+        auto& completion = result.body.instructions.back().decoded;
+        completion.opcode = Opcode::kRETURNUNDEFINED;
+        completion.accumulator_read = false;
+      }
       if (explicit_exit == i)
         result.body.instructions.back().decoded = code[handler - 1].decoded;
       // Common completion-tree composition consumes a preserving RETURN
@@ -1910,7 +1915,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         const auto ssa = ReadOriginalRegisters(graph, frame, bytes);
         if (ssa.AllocatedBytes() > bytes) throw Error::kResourceLimit;
         if (!bare_exits.empty())
-          VerifyBareAsyncExits(body, graph, ssa, enter + 1, code[handler].offset, bare_exits, failure);
+          VerifyBareAsyncExits(body, graph, ssa, enter + 1, bare_exits, failure);
         if (!async_mode_tests.empty())
           VerifyAsyncResumeModes(body, graph, ssa, async_mode_tests, retained, protocol, bytes - ssa.AllocatedBytes(), failure);
       }

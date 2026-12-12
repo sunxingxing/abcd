@@ -156,7 +156,8 @@ ValueOperation Operation(const SemanticOperation& operation, std::optional<abc::
     } else if constexpr (std::is_same_v<T, JumpOperation>) {
       return ValueJump{};
     } else if constexpr (std::is_same_v<T, ReturnOperation>) {
-      return ValueReturn{};
+      const auto* special = std::get_if<SpecialValue>(&op.value);
+      return ValueReturn{special && *special == SpecialValue::kUndefined};
     } else if constexpr (std::is_same_v<T, ThrowOperation>) {
       return ValueThrow{op.kind, op.tdz_name};
     } else if constexpr (std::is_same_v<T, ConcurrentNotification>) {

@@ -175,7 +175,10 @@ struct ValuePropertyDelete { bool operator==(const ValuePropertyDelete&) const =
 struct ValuePropertyRead { PropertyLookup lookup = PropertyLookup::kObject; bool operator==(const ValuePropertyRead&) const = default; };
 struct ValueBranch { UnaryOperator predicate; bool operator==(const ValueBranch&) const = default; };
 struct ValueJump { bool operator==(const ValueJump&) const = default; };
-struct ValueReturn { bool operator==(const ValueReturn&) const = default; };
+struct ValueReturn {
+  bool direct_undefined = false;
+  bool operator==(const ValueReturn&) const = default;
+};
 struct ValueThrow {
   ThrowKind kind = ThrowKind::kValue;
   std::optional<abc::PoolIndex> tdz_name = {};
