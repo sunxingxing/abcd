@@ -12,6 +12,11 @@ namespace {
 using namespace analysis;
 void Require(bool ok, GuardedStoreError error) { if (!ok) throw error; }
 }
+const GuardedStore* GuardedStores::Find(const ValueProgram& graph, OpId store) const {
+  if (graph.revision != revision || graph.cfg_revision != cfg_revision) return nullptr;
+  const auto found = std::ranges::lower_bound(stores, store, {}, &GuardedStore::store);
+  return found != stores.end() && found->store == store ? &*found : nullptr;
+}
 GuardedStores BuildGuardedStores(const ValueProgram& graph,
     const ValueEnvironments& environments, const GuardedReads& reads,
     const ExceptionDispatch& dispatch, TreeCheckBudget& budget) {

@@ -29,6 +29,8 @@ struct GuardedStores {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
   std::vector<GuardedStore> stores; // original store order
+  [[nodiscard]] const GuardedStore* Find(const analysis::ValueProgram&,
+                                         analysis::OpId) const;
 };
 // Freshly verified phased graph/environment/guard inputs and its original
 // dispatch index. Guard Commit -> store is an effect-free must-reach interval;

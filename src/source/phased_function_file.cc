@@ -29,6 +29,7 @@ struct FilePhasedFunction::Storage {
   std::shared_ptr<const PhasedParameterDefaults> parameter_defaults;
   analysis::ExceptionLocals locals;
   analysis::GuardedReads guarded;
+  GuardedStores guarded_stores;
   std::vector<analysis::InstructionId> children;
   InputCaptureMode mode;
   std::vector<CaptureUse> captures;
@@ -181,6 +182,7 @@ void FilePhasedFunction::QualifyLocalFrameCaptures(
   storage_->frame_captures = std::move(captures);
 }
 const analysis::GuardedReads& FilePhasedFunction::GuardedReads() const { return storage_->guarded; }
+const GuardedStores& FilePhasedFunction::GuardedWrites() const { return storage_->guarded_stores; }
 std::span<const analysis::InstructionId> FilePhasedFunction::Children() const { return storage_->children; }
 InputCaptureMode FilePhasedFunction::Mode() const { return storage_->mode; }
 std::span<const CaptureUse> FilePhasedFunction::Captures() const { return storage_->captures; }
@@ -761,7 +763,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
               graph.phases[found->handler->entry.value].input != slot.handler)))
         throw PhasedFileFailure{analysis::GuardedReadError::kCorrespondence};
     }
-    std::vector<std::optional<GuardedStore>> checked_stores;
+    GuardedStores checked_stores{graph.revision, graph.cfg_revision};
     // Every guarded write needs a proved read/guard pair from this graph.
     const bool covered_capture_store = !guarded.reads.empty() && !body.tries.empty() &&
         std::ranges::any_of(input.environments.bindings, [&](const auto& binding) {
@@ -793,15 +795,11 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       const auto& dispatch = std::get<analysis::ExceptionDispatch>(selected);
       TreeCheckBudget checked(left);
       checked.Admit(dispatch.spans.capacity(), sizeof(analysis::DispatchSpan));
-      const auto proof = BuildGuardedStores(phases.Graph(), *phases.CellEnvironments(), guarded, dispatch, checked);
-      VerifyGuardedStores(phases.Graph(), *phases.CellEnvironments(), guarded, dispatch, proof, checked);
-      if (!proof.stores.empty()) {
-        checked.Array(checked_stores, phases.Graph().ops.size());
-        for (const auto& store : proof.stores) { checked.Step(); checked_stores[store.store.value] = store; }
-      }
-      // Dispatch and replay scratch stay in this scope. Only the indexed
-      // store obligations are used by the following capture census.
-      arena(checked_stores); step(checked.Work());
+      checked_stores = BuildGuardedStores(graph, *phases.CellEnvironments(), guarded, dispatch, checked);
+      VerifyGuardedStores(graph, *phases.CellEnvironments(), guarded, dispatch, checked_stores, checked);
+      // Keep only the verified rows. The capture census and later planning
+      // can refer to the same guard, write, value and completion identities.
+      arena(checked_stores.stores); step(checked.Work());
     }
     std::size_t next_guarded = 0;
     // Retain the conditional scope proof once per method. This does NOT
@@ -874,13 +872,16 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       }
       const bool checked = load && working && next_guarded < guarded.reads.size() &&
           guarded.reads[next_guarded].read == *working;
-      const bool checked_store = !load && working && !checked_stores.empty() && checked_stores[working->value].has_value();
+      bool checked_store = false;
+      if (!load && working && !checked_stores.stores.empty()) {
+        step(std::bit_width(checked_stores.stores.size()));
+        checked_store = checked_stores.Find(graph, *working) != nullptr;
+      }
       uses.push_back({{*depth, binding.binding.slot}, checked_store ? analysis::CaptureDomain::kSourceAccess :
           checked && domain == analysis::CaptureDomain::kLanguage ? analysis::CaptureDomain::kGuarded : domain,
           CaptureOrigin{method.offset, instruction.origin.value_or(instruction.pc), instruction.pc}});
       accesses.push_back({before.instruction, load ? analysis::LocalAccessKind::kLoad : analysis::LocalAccessKind::kStore});
     }
-    release(checked_stores);
     analysis::ModuleInitialization states;
     // Empty inherited state with no local stores stays empty on both exits.
     // The checked creation and Before/Commit correspondence remain in Phases.
@@ -902,7 +903,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     }
     if (capture_gap) admit(1, sizeof(Storage::CaptureGap));
     auto storage = std::make_unique<Storage>(Storage{std::move(body), std::move(original), std::move(phases), std::move(parameter_defaults),
-        std::move(locals), std::move(guarded), std::move(children), mode, std::move(uses), std::move(accesses), context.Occurrence(), std::move(entry_modules), std::move(module_reads), method.owner_offset,
+        std::move(locals), std::move(guarded), std::move(checked_stores), std::move(children), mode, std::move(uses), std::move(accesses), context.Occurrence(), std::move(entry_modules), std::move(module_reads), method.owner_offset,
         budget.bytes - left.bytes, budget.work - left.work});
     storage->module_creations = std::move(states.states);
     storage->concurrent_projection = concurrent_projection;

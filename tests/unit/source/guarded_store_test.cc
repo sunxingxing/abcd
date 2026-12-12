@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "analysis/guarded_fixture.h"
+#include "../../../src/source/family_file.h"
 #include "../../../src/source/guarded_stores.h"
+#include "abcd/corpus/abc_file.h"
+#include "abcd/source/source_route.h"
 #include <iostream>
 using namespace abcd;
 using namespace abcd::source;
@@ -20,6 +23,11 @@ auto Run(std::size_t count, bool copies = false, bool split = false) {
       return std::tuple{proof,budget.Bytes(),budget.Work()};
     };
     const auto [proof,bytes,work]=build();test::Check(proof.stores.size()==count);
+    for (const auto& store : proof.stores)
+      test::Check(proof.Find(graph, store.store) == &store);
+    test::Check(!proof.Find(graph, proof.stores.front().read));
+    auto stale=proof; ++stale.cfg_revision.value;
+    test::Check(!stale.Find(graph, proof.stores.front().store));
     const auto rejected=[&](const auto& changed){try{TreeCheckBudget b({});VerifyGuardedStores(graph,env,reads,dispatch,changed,b);return false;}catch(GuardedStoreError){return true;}};
     auto wrong=proof;wrong.stores.front().slot.value++;test::Check(rejected(wrong));
     wrong=proof;wrong.stores.front().depth.value++;test::Check(rejected(wrong));
@@ -52,8 +60,56 @@ auto Run(std::size_t count, bool copies = false, bool split = false) {
     std::cout<<count<<" bytes="<<bytes<<" work="<<work<<'\n';return std::pair{bytes,work};
   },false,false,test::GuardedCallCase::kPlain,false,true);
 }
+void FileHandoff(const char* fixture) {
+  auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(fixture));
+  const auto digest = std::get<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = std::get<abc::Header>(abc::ParseHeader(
+      std::span(digest.prefix).first(digest.prefix_size), digest.size));
+  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  const auto entry = std::ranges::find(index.methods, abc::kDefaultEntryMethod, &abc::MethodInfo::name);
+  test::Check(entry != index.methods.end() && entry->code.has_value());
+  const auto record = std::ranges::find(index.records, entry->owner_offset, &abc::RecordInfo::offset);
+  test::Check(record != index.records.end());
+  const auto pos = abc::MethodPosition{static_cast<std::uint32_t>(entry - index.methods.begin())};
+  const auto identity = MakeRouteInputIdentity(digest, header);
+  const auto packaging = std::get<abc::FilePackaging>(abc::DetectFilePackaging(*file, header, index));
+  const auto modules = std::get<RecordModuleContext>(
+      ReadRecordModuleContext(*file, header, index, *record, packaging));
+  const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
+  const auto roles = std::get<MethodRoleIndex>(MethodRoleIndex::Build(*file, header, index, lookup));
+  const auto sites = std::get<FunctionCreationSites>(FunctionCreationSites::Build(*file, header, index, lookup));
+  const auto call = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, entry->annotations, {}));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(
+      entry->code->registers, entry->code->arguments, abc::DecodeCallFlags(call.value)));
+  const FunctionContext owner{EntryTreeContext{identity, pos, entry->offset, frame}};
+  const auto family = std::get<FileFamily>(ReadFunctionFamily(
+      *file, header, index, lookup, roles, sites, pos, identity, {}, &modules, &owner, {record->offset.value}));
+  std::size_t retained = 0;
+  for (const auto& member : family.members) {
+    const auto* phased = member.function.Phase();
+    if (!phased) continue;
+    const auto& graph = phased->Phases().Graph();
+    const auto& stores = phased->GuardedWrites();
+    const auto accesses = phased->CaptureAccesses();
+    const auto captures = phased->Captures();
+    for (const auto& store : stores.stores) {
+      test::Check(stores.Find(graph, store.store) == &store);
+      const auto site = InstructionId{graph.origins[graph.ops[store.store.value].origin.value].site.value};
+      const auto capture = std::ranges::lower_bound(accesses, site, {}, &InputCaptureAccess::instruction);
+      test::Check(capture != accesses.end() && capture->instruction == site &&
+                  capture->kind == LocalAccessKind::kStore);
+      const auto& access = captures[static_cast<std::size_t>(capture - accesses.begin())];
+      test::Check(access.domain == CaptureDomain::kSourceAccess &&
+                  access.cell.depth == store.depth && access.cell.slot.value == store.slot.value);
+      ++retained;
+    }
+  }
+  test::Check(retained != 0);
 }
-int main(){
+}
+int main(int argc, char** argv){
+  test::Check(argc == 2);
+  FileHandoff(argv[1]);
   for (const auto variant : {test::GuardedStoreCase::kEffect, test::GuardedStoreCase::kReset, test::GuardedStoreCase::kOutsideCatch}) {
     test::WithGuardedGraph(1, false, false, false, [&](const auto& graph, const auto& body, const auto&) {
       const auto reads = std::get<GuardedReads>(ProveGuardedReads(graph));

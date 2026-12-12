@@ -97,6 +97,7 @@ class FilePhasedFunction {
       analysis::SemanticBudget);
   std::span<const CaptureUse> FrameCaptures() const;
   const analysis::GuardedReads& GuardedReads() const;
+  const GuardedStores& GuardedWrites() const;
   std::span<const analysis::InstructionId> Children() const;
   InputCaptureMode Mode() const;
   std::span<const CaptureUse> Captures() const;
