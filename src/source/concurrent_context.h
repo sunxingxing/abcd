@@ -16,6 +16,12 @@ struct ConcurrentMetadata {
   std::size_t allocated_bytes=0;
   std::uint64_t work=0;
 };
+std::variant<ConcurrentMetadata,ConcurrentFailure> ReadConcurrentMetadata(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+    const abc::MethodInfo&, ConcurrentFailure location, analysis::SemanticBudget);
+std::optional<ConcurrentFailure> CompleteConcurrentMetadata(
+    const corpus::AbcFile&, const abc::Header&, const abc::MethodInfo&,
+    SourceContract, ConcurrentMetadata&, analysis::SemanticBudget);
 std::variant<ConcurrentMetadata,ConcurrentFailure> ReadConcurrentCreation(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodInfo&, const analysis::FunctionCreationSite&,

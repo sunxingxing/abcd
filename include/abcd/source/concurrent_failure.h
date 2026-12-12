@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_CONCURRENT_FAILURE_H_
 #include "abcd/abc/concurrent_requests.h"
 #include "abcd/abc/record_attributes.h"
+#include "abcd/analysis/class_method_sites.h"
 #include "abcd/analysis/function_creation_sites.h"
 #include "abcd/analysis/value_ir.h"
 namespace abcd::source {
@@ -17,7 +18,7 @@ enum class ConcurrentError : std::uint8_t {
 struct ConcurrentFailure {
   ConcurrentError kind = ConcurrentError::kPreparationGate;
   abc::EntityOffset method{}, record{}, creator{};
-  analysis::FunctionSiteId occurrence{};
+  std::variant<analysis::FunctionSiteId, analysis::ClassSiteId> occurrence{};
   abc::CodeOffset creation_pc{};
   std::optional<abc::EntityOffset> annotation;
   std::optional<bool> annotation_present;

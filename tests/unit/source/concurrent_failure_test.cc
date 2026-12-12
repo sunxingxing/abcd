@@ -137,6 +137,16 @@ int main() {
     json["annotation_present"] = false;
     Check(!ParseConcurrent(json));
   }
+  ConcurrentFailure member;
+  member.method = {77};
+  member.record = {111};
+  member.creator = {88};
+  member.occurrence = analysis::ClassSiteId{0};
+  RoundTrip(member);
+  auto member_json = ConcurrentJson(member);
+  Check(member_json.contains("class_occurrence") && !member_json.contains("occurrence"));
+  member_json["occurrence"] = 0;
+  Check(!ParseConcurrent(member_json));
   ConcurrentFailure printing;printing.kind=ConcurrentError::kRequestUses;printing.method={77};printing.pc=abc::CodeOffset{0};
   TreePrintFailure output{TreePrintError::kUnsupportedContext};output.concurrent=printing;
   auto refusal=FamilyRouteFailure(FamilyEmitFailure{output});

@@ -40,14 +40,16 @@ std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
     const FunctionContext& owner,const analysis::ValueProgram& graph,analysis::SemanticBudget budget,
     const abc::MethodBody* original,const FilePhasedFunction* phases) {
   try {
-  if(!owner.Concurrent()||(owner.Callable()!=CallableKind::kFunction&&owner.Callable()!=CallableKind::kAsyncFunction)||
+  if(!owner.Concurrent() || !IsConcurrentCallable(owner.Callable()) ||
+      (IsMethodCallable(owner.Callable()) && !owner.ClassSite()) ||
       ConcurrentOutput(owner.Identity().contract)!=ConcurrentOutputPolicy::kArkDirectiveV1) {
     ConcurrentFailure failure;failure.kind=ConcurrentError::kNotificationOwner;failure.method=owner.Target();return failure;
   }
   const auto& metadata=*owner.Concurrent();
-  ConcurrentDirective result{owner.Target(),graph.revision,graph.cfg_revision};result.record_=metadata.location.record;result.identity_=owner.Identity();
+  ConcurrentDirective result{owner.Target(),owner.Callable(),graph.revision,graph.cfg_revision};
+  result.record_=metadata.location.record;result.identity_=owner.Identity();
   std::uint64_t completion_work = 0;
-  if (owner.Callable() == CallableKind::kAsyncFunction) {
+  if (IsAsyncCallable(owner.Callable())) {
     if (!original || !metadata.asynchronous) { auto e=metadata.location; e.kind=ConcurrentError::kAsync; return e; }
     if (phases && (!phases->MatchesOwner(owner) || phases->Record() != metadata.location.record ||
                    &phases->OriginalBody() != original ||

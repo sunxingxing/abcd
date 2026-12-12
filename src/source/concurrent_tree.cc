@@ -11,8 +11,9 @@ void Match(const FunctionTree& tree,analysis::IrRevision revision,analysis::CfgR
   RequireTree(tree.concurrent && tree.concurrent->Identity()==tree.identity&&tree.concurrent->Method()==tree.method &&
       tree.concurrent->Revision()==revision&&tree.concurrent->CfgRevision()==cfg_revision&&
       ConcurrentOutput(tree.identity.contract)==ConcurrentOutputPolicy::kArkDirectiveV1&&
-      (tree.callable==CallableKind::kFunction||tree.callable==CallableKind::kAsyncFunction)&&
-      (tree.callable==CallableKind::kAsyncFunction)==(tree.concurrent->Async()!=nullptr)&&tree.strictness==Strictness::kStrict&&
+      IsConcurrentCallable(tree.callable) && tree.concurrent->Callable()==tree.callable &&
+      (!IsMethodCallable(tree.callable) || tree.home_object==HomeObjectBinding::kClass) &&
+      IsAsyncCallable(tree.callable)==(tree.concurrent->Async()!=nullptr)&&tree.strictness==Strictness::kStrict&&
       tree.captures.empty()&&(!tree.self||tree.self_form!=SelfForm::kCreationBinding),Error::kOwnership);
 }
 ConcurrentCompletion Recompute(const analysis::ValueProgram& graph,TreeCheckBudget& budget) {

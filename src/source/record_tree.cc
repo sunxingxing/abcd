@@ -791,6 +791,18 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           AppendFailureCause(failure.causes,error.kind);
           std::visit([&](auto cause){if constexpr(!std::is_same_v<decltype(cause),std::monostate>)AppendFailureCause(failure.causes,cause);},error.cause);
           return failure;
+        } else if constexpr (std::is_same_v<T, ConcurrentFailure>) {
+          if (error.kind == ConcurrentError::kResourceLimit || error.kind == ConcurrentError::kWorkLimit) {
+            RouteFailure failure{error.kind == ConcurrentError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
+                RouteFailureClass::kWorkLimit, ValueRouteError::kContextStage, error.pc};
+            failure.concurrent = error; failure.method = error.method; failure.working_pc = error.working_pc;
+            CollectFailureCauses(error, failure.causes);
+            return RouteRefusal{failure};
+          }
+          RecordProgramFailure failure{Error::kClass, error.pc};
+          failure.concurrent = error; failure.method = error.method; failure.working_pc = error.working_pc;
+          CollectFailureCauses(error, failure.causes);
+          return failure;
         } else if constexpr (std::is_same_v<T, FamilyPrepareFailure>)
           return RouteRefusal{FamilyRouteFailure(error)};
         else if constexpr (std::is_same_v<T, ClassContextFailure> || std::is_same_v<T, CreationContextFailure>)

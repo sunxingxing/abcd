@@ -74,6 +74,9 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     const auto arity = ClassAccessorArity(occurrence->kind);
     Require(!attributes.sendable && expected_role != Role::kAsyncGenerator &&
         (!arity || attributes.kind == abc::FunctionKind::kNone), Error::kKind);
+    Require(sizeof(ClassTreeContext) <= budget.bytes, Error::kResourceLimit);
+    auto bytes = budget.bytes - sizeof(ClassTreeContext);
+    std::unique_ptr<ConcurrentMetadata> concurrent;
     CallableKind callable;
     switch (attributes.kind) {
       case abc::FunctionKind::kNone:
@@ -86,10 +89,30 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
       case abc::FunctionKind::kGenerator:
         callable = CallableKind::kGeneratorMethod;
         break;
+      case abc::FunctionKind::kConcurrent: {
+        Require(occurrence->kind == abc::ClassMethodKind::kOrdinary &&
+            occurrence->creation.kind == abc::ClassKind::kOrdinary, Error::kKind);
+        Require(sizeof(ConcurrentMetadata) <= bytes, Error::kResourceLimit);
+        bytes -= sizeof(ConcurrentMetadata);
+        ConcurrentFailure location;
+        location.creator = occurrence->creator;
+        location.creation_pc = occurrence->pc;
+        location.occurrence = site;
+        auto read = ReadConcurrentMetadata(file, header, index, method, location, {bytes, work});
+        if (const auto* failure = std::get_if<ConcurrentFailure>(&read)) return ClassContextFailure{*failure};
+        auto& metadata = std::get<ConcurrentMetadata>(read);
+        if (const auto failure = CompleteConcurrentMetadata(file, header, method, identity.contract, metadata, {bytes, work}))
+          return ClassContextFailure{*failure};
+        step(metadata.work);
+        bytes -= metadata.allocated_bytes;
+        // The class buffer still owns installation and the home object. The
+        // same body evidence as a concurrent function distinguishes async.
+        callable = metadata.asynchronous ? CallableKind::kAsyncMethod : CallableKind::kMethod;
+        concurrent = std::make_unique<ConcurrentMetadata>(std::move(metadata));
+        break;
+      }
       default: throw ClassContextFailure{Error::kKind};
     }
-    Require(sizeof(ClassTreeContext) <= budget.bytes, Error::kResourceLimit);
-    auto bytes = budget.bytes - sizeof(ClassTreeContext);
     const auto* key = std::get_if<abc::EntityOffset>(&occurrence->key.value);
     Require(occurrence->key.tag == abc::LiteralTag::kString && key, Error::kName);
     auto name = Take<std::u16string>(abc::ReadStringEntity(file, header, *key, {bytes}));
@@ -126,6 +149,7 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     result.position_ = *position;
     result.frame_ = frame;
     result.callable_ = callable;
+    result.concurrent_ = std::move(concurrent);
     result.name_ = std::move(name);
     result.ark_literal_name_ = ark_literal;
     result.work_ = budget.work - work;
