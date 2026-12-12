@@ -298,9 +298,10 @@ class TreePrinter {
  public:
   TreePrinter(const FunctionTree& tree, std::ostream& output,
               EmitBudget limit, analysis::SemanticBudget scratch, const GlobalScope* scope,
-              const OriginalFlow* original = nullptr, ConcurrentReferenceProof* concurrent = nullptr)
+              const OriginalFlow* original = nullptr, ConcurrentReferenceProof* concurrent = nullptr,
+              const ClassNames* prepared = nullptr)
       : tree_(&tree), original_(original), output_(output), limit_(limit.bytes), initial_(scratch),
-        remaining_(scratch), scope_(scope), inherited_concurrent_(concurrent) {}
+        remaining_(scratch), scope_(scope), inherited_concurrent_(concurrent), enclosing_names_(prepared) {}
   TreePrinter(const VerifiedFunction& function, std::ostream& output,
               EmitBudget limit, analysis::SemanticBudget scratch, const GlobalScope* scope,
               std::span<const std::uint16_t> private_fields = {})
@@ -450,14 +451,14 @@ class TreePrinter {
   PrintedFunction Direct(bool module = false, bool fields = false, std::size_t indent = 0,
       std::optional<ModuleDefaultExport> default_export = {}, bool instance = false,
       bool initializer_captures = false, const analysis::IndexedSendableLiteral* static_types = nullptr,
-      const ClassNames* static_type_names = nullptr, const PrivateFieldPrintScope* private_scope = nullptr) {
+      const PrivateFieldPrintScope* private_scope = nullptr) {
     private_scope_ = private_scope;
     default_export_ = default_export;
     instance_fields_ = instance;
     module_body_ = module || fields;
     static_fields_ = fields;
     static_field_types_ = static_types;
-    static_type_names_ = static_type_names;
+    static_type_names_ = enclosing_names_;
     initializer_captures_ = initializer_captures;
     if (Tree().class_scope && !fields) throw Error::kUnsupportedContext;
     TreePrintCensusScope::Visit(Tree());
@@ -4520,7 +4521,7 @@ class TreePrinter {
       // destination/global/capture checks still run independently above.
       const auto found=enclosing_names_->Lookup(Tree());Step(found.work);
       if(!found.plan||found.plan->original!=Original())throw Error::kUnsupportedContext;
-      if(borrowed_variables_.empty())Array(borrowed_variables_,family_->members.size());
+      if(borrowed_variables_.empty())Array(borrowed_variables_,family_ ? family_->members.size() : 1);
       borrowed_variables_[current_]=found.plan;
     }else {
       if (family_ && family_variables_.empty()) Array(family_variables_, family_->members.size());
@@ -4743,7 +4744,7 @@ static std::variant<PrintedFunction, TreePrintFailure> PrintFields(
     const GlobalScope* scope, std::optional<abc::EntityOffset> record, const OriginalFlow* original, bool instance,
     const CaptureCells* captures, const ClassCaptureDestination* parent, const FunctionContext* owner,
     const analysis::IndexedSendableLiteral* static_types = nullptr,
-    const ClassNames* static_type_names = nullptr, ConcurrentReferenceProof* concurrent = nullptr,
+    const ClassNames* prepared = nullptr, ConcurrentReferenceProof* concurrent = nullptr,
     const PrivateFieldPrintScope* private_scope = nullptr) {
   TreePrintTrace trace;
   TreePrintLocationScope location(tree);
@@ -4773,9 +4774,8 @@ static std::variant<PrintedFunction, TreePrintFailure> PrintFields(
       return Error::kUnsupportedContext;
     }
     budget.work -= verified->work;
-    auto result = TreePrinter(tree, output, limit, budget, scope, original, concurrent)
-        .Direct(false, true, indent, {}, instance, captures != nullptr, static_types, static_type_names,
-            private_scope);
+    auto result = TreePrinter(tree, output, limit, budget, scope, original, concurrent, prepared)
+        .Direct(false, true, indent, {}, instance, captures != nullptr, static_types, private_scope);
     result.work += capture_work + verified->work;
     if (!tree.modules.empty()) result.module_binding = PrintedFunction::ModuleBinding{*record, scope->module_enclosure->Owner()};
     return result;
@@ -5363,11 +5363,12 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         if (!script_host_operations) result.members.push_back({offset, std::move(positions)});
       } else {
         const auto& single = std::get<ClassFieldBody::Body>(body.source);
-        // A standalone initializer owns its own tree and variables, but its
-        // field annotations use the enclosing module's type spelling.
+        // Static fields and capturing instance fields are in the enclosing
+        // name inventory. Borrow its variable projection and capture names.
+        const auto* field_names = instance && !body.Captures() ? nullptr : prepared;
         auto printed = PrintFields(single.tree, output, {limit.bytes - result.bytes}, budget,
             indent + 1, globals, single.record, single.flow.original.get(), instance,
-            body.Captures(), parent, &body.context, static_types, prepared, concurrent,
+            body.Captures(), parent, &body.context, static_types, field_names, concurrent,
             initializer->private_class && private_scope ? &*private_scope : nullptr);
         if (const auto* error = std::get_if<TreePrintFailure>(&printed)) throw *error;
         auto positions = std::get<PrintedFunction>(std::move(printed));
