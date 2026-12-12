@@ -1413,7 +1413,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         if (checked_suffix) BuildMemberUpdates(graph, plan, selection_budget);
         ComposeCheckedCalls(graph, plan, selection_budget);
         if (!checked_suffix) BuildMemberUpdates(graph, plan, selection_budget);
-        if (!MemberUpdates(plan).updates.empty()) ComposePhaseExpressions(graph, plan, selection_budget);
+        if (!MemberUpdates(plan).updates.empty()) {
+          // A native update can supply an earlier operand of a selection
+          // that could not consume its raw Get/Set during initial discovery.
+          if (MemberUpdates(plan).revisit_argument_selections)
+            RefreshPhaseSelectionExecutions(graph, plan, selection_budget, true);
+          ComposePhaseExpressions(graph, plan, selection_budget);
+        }
         const auto compose_references = [&](bool project_native_fields) {
           BuildComposedSelectionOperands(graph, plan, selection_budget);
           // Native fields can supply a complete operand of the enclosing

@@ -49,6 +49,9 @@ struct MemberUpdatePlan {
   std::vector<std::optional<analysis::UseId>> reference_moves;
   std::vector<std::uint8_t> wires;
   std::vector<std::optional<analysis::OpId>> owned;
+  // Scheduling demand only. The selection must still prove the exact
+  // earlier argument, effect interval and exception state.
+  bool revisit_argument_selections = false;
 };
 enum class MemberUpdateError : std::uint8_t {
   kIdentity,

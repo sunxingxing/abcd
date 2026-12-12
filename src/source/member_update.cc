@@ -549,6 +549,19 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
         accounted = phase_budget.Cost().work;
       }
     }
+    if (p.phase_selection_placement != PhaseSelectionPlacement::kStatements)
+      for (std::size_t i = 0; i < out.updates.size(); ++i) {
+        budget.Step();
+        const auto& update = out.updates[i];
+        if (bad[i] || !update.result) continue;
+        const auto& result = g.uses[update.result->value];
+        if (result.owner == decltype(OperandUse::owner){update.call} &&
+            result.role == OperandRole::kArgument &&
+            !corridors.BeforeInSequence(update.write, update.call)) {
+          out.revisit_argument_selections = true;
+          break;
+        }
+      }
   }
   budget.Release(budget.ActiveBytes() - before_corridors);
   std::vector<std::optional<OpId>> root_write;

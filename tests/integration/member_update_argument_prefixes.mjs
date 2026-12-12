@@ -14,9 +14,14 @@ const fixtures = {
   computed: 'return owner.send(first[choose()]++, "tag");',
   multiple: 'return owner.send(first.value++, second.value++, "tag");',
   prefix: 'return owner.send(++first.value, "tag");',
+  selected: 'return owner.send(first.value++, flag ? tail(1) : tail(2));',
+  shortCircuit: 'return owner.send(++first.value, flag && tail(3));',
+  negated: 'return owner.send(first.value++, !flag);',
+  selectedBefore: 'return owner.send(flag ? tail(1) : tail(2), first.value++);',
+  savedBefore: 'const old = first.value++; return owner.send(old, flag ? tail(1) : tail(2));',
 };
 
-function observe(run, value, fault) {
+function observe(run, value, fault, flag) {
   const log = [];
   const marker = {};
   const event = (name, ...args) => {
@@ -48,13 +53,14 @@ function observe(run, value, fault) {
   });
   const choose = () => { event('key'); return 'value'; };
   const report = error => { event('catch', error === marker, error === marker ? null : error.name); };
-  const result = run(owner, counter('first'), counter('second'), choose, report);
+  const tail = value => { event('tail', value); return value; };
+  const result = run(owner, counter('first'), counter('second'), choose, report, flag, tail);
   return {result, log};
 }
 
 try {
   for (const [name, body] of Object.entries(fixtures)) {
-    const code = `export function run(owner, first, second, choose, report) {
+    const code = `export function run(owner, first, second, choose, report, flag, tail) {
       try { ${body} } catch (error) { return report(error); }
     }`;
     const original = await import('data:text/javascript,' + encodeURIComponent(code));
@@ -70,11 +76,13 @@ try {
       const record = records.find(record => record.source_status !== 2);
       assert.ok(record?.source_complete, `${name}/O${level} ${JSON.stringify(record?.source_failure)}`);
       const recovered = await import(pathToFileURL(join(output, record.source)));
-      for (const value of [-0, NaN, '4', 3n, Symbol('invalid')]) {
-        for (const fault of ['none', 'get callee', 'key', 'get first', 'convert first', 'set first',
-          'get second', 'convert second', 'set second', 'original call']) {
-          assert.deepEqual(observe(recovered.run, value, fault), observe(original.run, value, fault),
-            `${name}/O${level}/${String(value)}/${fault}`);
+      for (const flag of [false, true, 0, null, '', {}]) {
+        for (const value of [-0, NaN, '4', 3n, Symbol('invalid')]) {
+          for (const fault of ['none', 'get callee', 'key', 'get first', 'convert first', 'set first',
+            'get second', 'convert second', 'set second', 'tail', 'original call', 'replacement call']) {
+            assert.deepEqual(observe(recovered.run, value, fault, flag), observe(original.run, value, fault, flag),
+              `${name}/O${level}/${String(value)}/${fault}/${String(flag)}`);
+          }
         }
       }
     }
