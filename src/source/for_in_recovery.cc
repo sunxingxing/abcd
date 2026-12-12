@@ -139,6 +139,19 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     Arc(flow,p.key_commit,p.body,FlowCompletion::kNormal,budget);
     for(const auto event:{p.acquire_before,p.next_before,p.key_write}) Arc(flow,event,p.thrown,FlowCompletion::kThrow,budget);
     Need(flow.statement_semantics[original.statement.value]->repeat_point==p.next_before);
+    if (const auto terminal = original.single_pass_break) {
+      const auto* body = std::get_if<BlockStmt>(&tree.statements[syntax->body.value].statement);
+      Need(body && body->child_count && terminal->value < tree.statements.size() &&
+          tree.children[body->first_child + body->child_count - 1] == *terminal);
+      const auto* stop = std::get_if<BreakStmt>(&tree.statements[terminal->value].statement);
+      Need(stop && stop->target == original.exhaustion_scope.value_or(original.statement));
+      auto target = p.exit;
+      if (const auto scope = original.exhaustion_scope) {
+        const auto exit = flow.statement_semantics[scope->value]->normal_exit;
+        Need(exit.has_value()); target = *exit;
+      }
+      Arc(flow, flow.statements[terminal->value], target, FlowCompletion::kJump, budget);
+    }
     const auto definition=flow.events[p.key_commit.value].definition;
     Need(definition && definition->value<flow.definitions.size());
     const auto& key=flow.definitions[definition->value];

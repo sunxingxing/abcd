@@ -26,7 +26,9 @@ struct ForwardedExceptionRoute {
 };
 using EnumerationException = std::variant<PhysicalCatch, ForwardedExceptionRoute>;
 struct ForInEmissionLoop {
-  LoopId loop;
+  // A single acquisition/advance pair can be recovered at its decision
+  // without a physical loop wrapper.
+  std::optional<LoopId> loop;
   ControlId decision;
   std::optional<ControlId> body;
   EnumerationException acquisition;

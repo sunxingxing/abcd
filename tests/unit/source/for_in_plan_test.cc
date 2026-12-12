@@ -281,7 +281,8 @@ ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint
 }
 abc::MethodBody Body(unsigned count, bool caught, bool split = false,
                      std::vector<std::uint8_t> handler_bytes = {0x61, 4, 0x60, 4, 0xfe, 0},
-                     bool repeat_advance = false, bool identity_cycle = false, bool key_cell = false) {
+                     bool repeat_advance = false, bool identity_cycle = false, bool key_cell = false,
+                     ForInExecution execution = ForInExecution::kRepeat) {
   const auto byte = [](abc::Opcode op) { return static_cast<std::uint8_t>(op); };
   std::vector<std::uint8_t> bytes;
   if(key_cell) bytes = {byte(abc::Opcode::kNEWLEXENV_IMM8), 1,
@@ -312,7 +313,8 @@ abc::MethodBody Body(unsigned count, bool caught, bool split = false,
     if (identity_cycle) bytes.insert(bytes.end(), {byte(abc::Opcode::kMOV_V8_V8), 6, 1,
         byte(abc::Opcode::kMOV_V8_V8), 1, 6});
     const auto back = bytes.size();
-    bytes.insert(bytes.end(), {byte(abc::Opcode::kJMP_IMM8), static_cast<std::uint8_t>(header - back)});
+    const auto target = execution == ForInExecution::kOnce ? back + 2 : header;
+    bytes.insert(bytes.end(), {byte(abc::Opcode::kJMP_IMM8), static_cast<std::uint8_t>(target - back)});
     bytes[branch + 1] = static_cast<std::uint8_t>(bytes.size() - branch);
   }
   if(key_cell) bytes.insert(bytes.end(), {byte(abc::Opcode::kLDLEXVAR_IMM4_IMM4), 0, byte(abc::Opcode::kRETURN)});
@@ -344,6 +346,47 @@ ForInPlan Prove(const ValueProgram& graph) {
   Check(std::holds_alternative<ForInEvents>(events));
   Check(std::holds_alternative<std::uint64_t>(VerifyForInEvents(graph, plan, std::get<ForInEvents>(events))));
   return plan;
+}
+void SinglePass() {
+  for (const bool split : {false, true}) {
+    const auto graph = Import(Body(1, false, split, {}, false, false, false, ForInExecution::kOnce), 0, 5);
+    const auto proved = Prove(graph);
+    Check(proved.loops.size() == 1 && proved.loops[0].execution == ForInExecution::kOnce);
+    auto changed = proved;
+    changed.loops[0].execution = ForInExecution::kRepeat;
+    Check(std::holds_alternative<ForInFailure>(VerifyForInPlan(graph, changed)));
+  }
+}
+void ExceptionalRepeat() {
+  using abc::Opcode;
+  const auto byte = [](Opcode op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes{
+      byte(Opcode::kLDA_V8), 0, byte(Opcode::kGETPROPITERATOR), byte(Opcode::kSTA_V8), 1};
+  const auto next = bytes.size();
+  bytes.insert(bytes.end(), {byte(Opcode::kGETNEXTPROPNAME_V8), 1, byte(Opcode::kSTA_V8), 2,
+      byte(Opcode::kLDUNDEFINED), byte(Opcode::kEQ_IMM8_V8), 0, 2});
+  const auto decision = bytes.size();
+  bytes.insert(bytes.end(), {byte(Opcode::kJNEZ_IMM8), 0, byte(Opcode::kLDA_V8), 2});
+  const auto raise = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Opcode::kTHROW_PREF_NONE), 0});
+  const auto raise_end = static_cast<std::uint32_t>(bytes.size());
+  bytes[decision + 1] = static_cast<std::uint8_t>(bytes.size() - decision);
+  bytes.push_back(byte(Opcode::kRETURNUNDEFINED));
+  const auto handler = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Opcode::kJMP_IMM8), static_cast<std::uint8_t>(next - handler)});
+  auto body = test::Body(bytes);
+  body.tries.push_back({{raise}, raise_end - raise, 0, 1});
+  body.handlers.push_back({{}, {handler}, static_cast<std::uint32_t>(bytes.size() - handler)});
+  const auto graph = Import(body, 0, 5);
+  const auto result = BuildForInPlan(graph);
+  // A catch can repeat the same enumerator even though the body has no
+  // normal edge to the step. The proof must not classify this as single-pass.
+  if (const auto* plan = std::get_if<ForInPlan>(&result)) {
+    Check(plan->loops.size() == 1 && plan->loops[0].execution == ForInExecution::kRepeat);
+  } else {
+    const auto kind = std::get<ForInFailure>(result).kind;
+    Check(kind == ForInError::kAdvance || kind == ForInError::kExit);
+  }
 }
 void Mutations() {
   const auto graph = Import(Body(1, true), 0, 5);
@@ -817,6 +860,7 @@ int main(int argc, char** argv) {
   if (argc > 2 && std::string_view(argv[1]) == "--emission-file") { emission_checks = true; File(argv[2], argc > 3 ? static_cast<unsigned>(std::stoul(argv[3])) : 0); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--emission") {
     emission_checks = true;
+    SinglePass();
     ForwardedCopyState();
     for(bool caught : {false,true}) for(bool split : {false,true}) Import(Body(2,caught,split),0,5);
     Import(Body(1,false,false,{0x61,4,0x60,4,0xfe,0},false,true),0,7);
@@ -843,7 +887,7 @@ int main(int argc, char** argv) {
     const auto plan = Prove(graph); Check(plan.loops.size() == 1);
     Check(plan.forwarding.size() == static_cast<unsigned>(caught));
   }
-  Normal(); Mutations(); Adverse(); ForwardingPaths(); Scales();
+  Normal(); SinglePass(); ExceptionalRepeat(); Mutations(); Adverse(); ForwardingPaths(); Scales();
   ForwardingFramePops(false);
   ForwardingFramePops(true);
 }

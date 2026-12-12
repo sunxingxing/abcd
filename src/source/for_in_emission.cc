@@ -248,9 +248,12 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
   for (std::uint32_t i = 0; i < plan.loops.size(); ++i) {
     q.Step(); const auto& loop = plan.loops[i]; const auto& event = events.loops[i];
     q.witness = {ForInError::kCorrespondence, loop.acquisition};
-    q.Require(headers[loop.header.value], ForInError::kExit);
-    const auto id = *headers[loop.header.value];
-    q.Require(!result.wrappers[id.value], ForInError::kExit); result.wrappers[id.value] = i;
+    std::optional<LoopId> id;
+    if (loop.execution == ForInExecution::kRepeat) {
+      id = headers[loop.header.value];
+      q.Require(id && !result.wrappers[id->value], ForInError::kExit);
+      result.wrappers[id->value] = i;
+    }
     const auto branch_block = g.edges[loop.body_edge.value].source;
     q.Require(nodes[branch_block.value], ForInError::kDone);
     const auto decision = *nodes[branch_block.value]; const auto& node = control.skeleton.nodes[decision.value];
@@ -258,8 +261,8 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
     const auto arm = g.edges[loop.body_edge.value].kind == FlowEdgeKind::kTaken ? node.arms->taken : node.arms->fallthrough;
     // An empty selected arm continues at the already-verified join. This is
     // ControlPlan's edge interpretation, not a new follow-selection rule.
-    const auto body = arm ? arm : node.next;
-    q.Require(body, ForInError::kExit);
+    const auto body = arm || !id ? arm : node.next;
+    if (id) q.Require(body, ForInError::kExit);
     EnumerationException exception = PhysicalCatch{event.acquisition.exceptional_exit};
     const auto& exit = g.exceptional_exits[event.acquisition.exceptional_exit.value];
     const auto& advance = g.exceptional_exits[event.advance.exceptional_exit.value];
@@ -276,9 +279,9 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
         ? node.arms->taken : node.arms->fallthrough;
     // A synthetic loop transfer already represents the implicit exhaustion
     // edge. An owned arm may additionally contain original source actions.
-    if (exhausted && std::holds_alternative<LoopTransfer>(control.skeleton.nodes[exhausted->value].synthetic))
+    if (id && exhausted && std::holds_alternative<LoopTransfer>(control.skeleton.nodes[exhausted->value].synthetic))
       exhausted.reset();
-    result.loops.push_back({id, decision, body, exception, true, exhausted});
+    result.loops.push_back({id, decision, body, exception, id.has_value(), exhausted});
   }
   for (const auto& node : control.skeleton.nodes) {
     q.Step(); const auto* transfer = std::get_if<LoopTransfer>(&node.synthetic);
