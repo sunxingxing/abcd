@@ -6,6 +6,9 @@ import {pathToFileURL} from 'node:url';
 
 const sync = await import(pathToFileURL(process.argv[2]).href);
 const async = await import(pathToFileURL(process.argv[3]).href);
+const initial = await import(pathToFileURL(process.argv[4]).href);
+assert.equal(initial.identity(false), undefined);
+assert.equal(initial.identity(true), true);
 const values = [undefined, null, false, 0, -0, NaN, Infinity, 42, 1n, Symbol('value'), {}, []];
 for (const fn of [sync.identity, async.identity]) {
   assert.equal(fn.name, 'identity'); assert.equal(fn.length, 1);

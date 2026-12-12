@@ -67,6 +67,12 @@ std::optional<TreeSemanticError> CheckTreeEntryOperand(const FunctionTree& tree,
     if (parameter->index >= tree.parameters.size()) return Error::kOperand;
     return symbol_is(tree.parameters[parameter->index].symbol);
   }
+  if (std::holds_alternative<analysis::UndefinedLocalEntry>(entry)) {
+    const auto* literal = std::get_if<TreeLiteral>(&syntax);
+    if (!literal) return Error::kOperator;
+    if (!domain.IsLanguage() || !std::holds_alternative<UndefinedLiteral>(*literal)) return Error::kOperand;
+    return {};
+  }
   if (std::holds_alternative<analysis::ReceiverEntry>(entry)) {
     if (tree.callable != CallableKind::kDerivedConstructor) return CheckTreeReceiverOperand(tree.owner, syntax);
     const auto* literal = std::get_if<TreeLiteral>(&syntax);

@@ -1656,6 +1656,7 @@ class ForestBuilder {
         if (const auto* symbol = std::get_if<SymbolId>(&binding))
           return Add(SymbolExpr{*symbol}, origin);
         if (std::holds_alternative<NewTargetEntryBinding>(binding)) return Add(NewTargetExpr{owner_}, origin);
+        if (std::holds_alternative<UndefinedLocalBinding>(binding)) return Literal(UndefinedLiteral{}, origin);
         if (std::holds_alternative<NativeReceiverBinding>(binding)) return Add(ThisExpr{owner_}, origin);
         if (std::holds_alternative<ReceiverEntryBinding>(binding)) {
           // The VM derived entry slot contains undefined until super assigns

@@ -72,10 +72,11 @@ struct ParameterEntry { std::uint32_t index; };
 struct ReceiverEntry {};
 struct CallableEntry {};
 struct NewTargetEntry {};
+struct UndefinedLocalEntry { abc::RegisterId reg; };
 // An unproved VM slot is not a language local initialized to undefined.
 struct UnknownEntry { ScalarSlot slot; };
 using EntryDefinition = std::variant<ParameterEntry, ReceiverEntry,
-    CallableEntry, NewTargetEntry, UnknownEntry>;
+    CallableEntry, NewTargetEntry, UnknownEntry, UndefinedLocalEntry>;
 // Normal graphs define after op; phased graphs define only at Commit entry.
 struct OpResult { OpId op; std::optional<WorkBlockId> commit; };
 struct PhiDefinition { WorkBlockId block; };

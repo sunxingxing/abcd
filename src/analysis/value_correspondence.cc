@@ -14,7 +14,7 @@
 
 namespace abcd::analysis {
 bool MatchesEntryValue(const EntryDefinition& entry, const ScalarSlot& slot,
-                  const abc::FrameLayout& frame) {
+                  const abc::FrameLayout& frame, FrameLocalInitialization frame_locals) {
   const auto* reg = std::get_if<abc::RegisterId>(&slot);
   if (reg) {
     if (reg->value >= frame.registers) return false;
@@ -25,6 +25,10 @@ bool MatchesEntryValue(const EntryDefinition& entry, const ScalarSlot& slot,
         reg->value - frame.first_parameter.value < frame.parameters) {
       const auto* parameter = std::get_if<ParameterEntry>(&entry);
       return parameter && parameter->index == reg->value - frame.first_parameter.value;
+    }
+    if (reg->value < frame.locals && frame_locals == FrameLocalInitialization::kUndefined) {
+      const auto* local = std::get_if<UndefinedLocalEntry>(&entry);
+      return local && local->reg == *reg;
     }
   }
   const auto* unknown = std::get_if<UnknownEntry>(&entry);
@@ -150,7 +154,8 @@ std::optional<ValueImportFailure> VerifyImportedValues(
           !phi || phi->block != block_map[origin->block.value]) return fail(Error::kInvalidPhi);
     } else {
       const auto* entry = std::get_if<EntryDefinition>(&graph.values[v].origin);
-      if (!entry || !MatchesEntryValue(*entry, input.slot, frame)) return fail(Error::kInputMismatch);
+      if (!entry || !MatchesEntryValue(*entry, input.slot, frame, proof.frame_locals))
+        return fail(Error::kInputMismatch);
     }
   }
   std::size_t read_index = 0;

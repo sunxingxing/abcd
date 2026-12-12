@@ -228,6 +228,8 @@ std::variant<BindingPlan, BindingError> BuildBindings(
             plan.values[i] = *plan.self;
         } else if (std::holds_alternative<NewTargetEntry>(*entry) && NativeNewTarget(evaluation.call_spread_contract)) {
           plan.values[i] = NewTargetEntryBinding{};
+        } else if (std::holds_alternative<UndefinedLocalEntry>(*entry)) {
+          plan.values[i] = UndefinedLocalBinding{};
         } else {
           // Unused unsupported ABI entries need no source declaration.
           // Alias verification never roots an alias at an unsupported entry.

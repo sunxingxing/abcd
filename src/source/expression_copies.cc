@@ -192,6 +192,7 @@ class CopyExpressions {
           return Operand(use.operand, origin);
         }
         if (std::holds_alternative<NewTargetEntryBinding>(binding)) return Add(NewTargetExpr{owner_}, origin);
+        if (std::holds_alternative<UndefinedLocalBinding>(binding)) return Add(TreeLiteral{UndefinedLiteral{}}, origin);
         // The derived ABI entry is a value (undefined), whereas native this
         // is a checked read. Phi edges obey the same distinction as operands.
         if (std::holds_alternative<ReceiverEntryBinding>(binding) &&
