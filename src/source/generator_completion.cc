@@ -1918,15 +1918,13 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     }
     failure = {Error::kKind, Check::kProjection, {}};
     std::size_t next_protocol = 0;
-    std::size_t next_async_cleanup = 0;
     for (std::size_t i = 0; i < handler; ++i) {
-      while (next_async_cleanup < async_cleanups.size() && i > async_cleanups[next_async_cleanup].sites.settlement)
-        ++next_async_cleanup;
       if (!retained[i]) continue;
       failure.pc = code[i].offset;
       const bool yield = next_protocol < result.yields.size() && code[i].offset == result.yields[next_protocol].origin.create;
       if (yield) ++next_protocol;
-      const bool private_copy = !pending_transport.empty() && pending_transport[i] == kPendingCopy;
+      const auto transport = pending_transport.empty() ? std::uint8_t{} : pending_transport[i];
+      const bool private_copy = transport == kPendingCopy;
       if (!private_copy && protocol[i] != ProtocolPart::kResume && protocol[i] != ProtocolPart::kNextTransfer) {
         const auto access = abc::GetRegisterAccesses(code[i].decoded, frame.registers);
         const auto* known = std::get_if<abc::RegisterAccesses>(&access); Require(known != nullptr);
@@ -1970,10 +1968,12 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       }
       if (explicit_exit == i)
         result.body.instructions.back().decoded = code[handler - 1].decoded;
-      // Common completion-tree composition consumes a preserving RETURN
-      // marker. Native yield owns the actual awaited payload and settlement.
-      if (next_async_cleanup < async_cleanups.size() && i == async_cleanups[next_async_cleanup].sites.settlement)
-        result.body.instructions.back().decoded = async_cleanups[next_async_cleanup].sites.load_pending;
+      // Completion-tree composition owns this preserving endpoint. Its
+      // placeholder must carry no ordinary frame read: the native yield
+      // settles the actual awaited payload independently of slot reuse.
+      if (transport == kPendingSettlement)
+        result.body.instructions.back().decoded = {
+            .opcode = Opcode::kLDUNDEFINED, .size = code[i].decoded.size, .accumulator_write = true};
       if (protocol[i] == ProtocolPart::kNextTransfer) {
         auto& transfer = result.body.instructions.back();
         ProjectNextTransfer(transfer.decoded);

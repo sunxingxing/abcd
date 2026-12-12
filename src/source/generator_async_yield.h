@@ -32,7 +32,6 @@ struct AsyncYieldChecks {
 struct AsyncYieldReturnCorridor {
   std::size_t test, branch, first, settlement, resolve, completion;
   abc::CodeOffset awaited_result_store, awaited_mode_store;
-  abc::DecodedInstruction load_pending;
 };
 struct AsyncGeneratorYield {
   analysis::YieldRegion origin;
