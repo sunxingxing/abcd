@@ -29,6 +29,7 @@
 #include "literal_reference_view.h"
 #include "logical_evaluation.h"
 #include "logical_regions.h"
+#include "member_update.h"
 #include "phase_composition.h"
 #include "phase_corridor.h"
 #include "phase_predicate_prefix.h"
@@ -3317,6 +3318,7 @@ class OperandSelections {
     std::optional<LiteralPrefix> literal;
     std::optional<OpId> prefix_guard;
     std::optional<OpId> earlier_result, earlier_argument;
+    const MemberUpdate* earlier_update = nullptr;
     std::optional<OpId> chained_consumer;
     std::optional<OpId> saved_root, inline_root;
     const auto saved_roots = plan_.result_saved && plan_.result_saved->selection_prefixes
@@ -3432,7 +3434,7 @@ class OperandSelections {
     };
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
       budget_.Step();
-      if (at == end) return (!literal && !prefix_guard && !earlier_result && !earlier_argument && !saved_root && !inline_root &&
+      if (at == end) return (!literal && !prefix_guard && !earlier_result && !earlier_argument && !earlier_update && !saved_root && !inline_root &&
           (!checked_operand || ordered) && (!sibling_predicates || (*sibling_predicates == count && ordered))) ||
           Refuse(call, CallRouteGate::kPrefixEvent);
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
@@ -3468,6 +3470,31 @@ class OperandSelections {
         // this same selection cannot advance this prefix past its boundary.
         const auto* child = id == branch ? nullptr : Chain(id);
         const bool child_prefix = ChildPrefix(branch, id, end);
+        const auto& member_owners = MemberUpdates(plan_).owned;
+        const auto member = member_owners.empty() ? std::nullopt : member_owners[id.value];
+        if (!earlier_update && member && limit && !literal && !prefix_guard &&
+            !earlier_result && !earlier_argument && !saved_root && !inline_root) {
+          const auto* update = MemberUpdateAt(plan_, *member);
+          if (update && update->first == id && update->call == call && update->result &&
+              *update->result < *limit &&
+              ArgumentOccurrence(update->result, {}) == update->result &&
+              graph_.uses[update->result->value].owner == decltype(OperandUse::owner){call}) {
+            earlier_update = update;
+          }
+        }
+        if (earlier_update) {
+          if (member == earlier_update->write) {
+            if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
+            if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
+              return Refuse(call, CallRouteGate::kPrefixCatch, id);
+            if (id == earlier_update->write) {
+              record(id, *earlier_update->result, true);
+              earlier_update = nullptr;
+            }
+            continue;
+          }
+          if (child || child_prefix || !Pure(op)) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+        }
         if (inline_root == id) inline_root.reset();
         else if (inline_root && (!Pure(op) || child || child_prefix) &&
                  InlinePrefixOwner(site) != *inline_root) {
