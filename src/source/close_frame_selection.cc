@@ -39,7 +39,7 @@ struct SourceRead {
 // Compare the two bits at each actual read across normal and exceptional arcs.
 constexpr unsigned kTransition = 1, kMarker = 2;
 constexpr unsigned kBefore = 1U << 0, kAfter = 1U << (kTransition | kMarker);
-bool TraceMarkers(const ExceptionFlow& flow, std::span<CloseFramePhase> routes,
+bool MarkFrameReturns(const ExceptionFlow& flow, std::span<CloseFramePhase> routes,
                   const OriginalIterations& iteration, const FunctionTree& tree,
                   std::vector<StmtId>& returns) {
   if (iteration.closes.size() != iteration.view.closes.size()) return false;
@@ -61,9 +61,12 @@ bool TraceMarkers(const ExceptionFlow& flow, std::span<CloseFramePhase> routes,
     routes[edge.source.value].marker_edges |= 1U << edge.successor;
     returns.push_back(*stmt);
   }
-  if (returns.empty()) return false;
   std::sort(returns.begin(), returns.end(), [&](auto a, auto b) { return a < b; });
   returns.erase(std::unique(returns.begin(), returns.end()), returns.end());
+  return true;
+}
+
+void TraceMarkers(const ExceptionFlow& flow, std::span<CloseFramePhase> routes) {
   struct Visit { ExceptionNodeId phase; unsigned state; };
   auto& scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<Visit> pending(&scratch);
@@ -92,7 +95,6 @@ bool TraceMarkers(const ExceptionFlow& flow, std::span<CloseFramePhase> routes,
       visit(dest, next);
     }
   }
-  return true;
 }
 
 std::optional<ExceptionNodeId> Commit(const ValueProgram& graph, const ValueOp& op) {
@@ -140,10 +142,41 @@ std::optional<CloseFrameIntrinsic> ReadGlobalFrameIntrinsic(
   return {};
 }
 
+bool ResolveFrameReads(const FilePhasedFunction&, const FunctionTree&, const OriginalFlow&,
+    const CellPlan*, const FrameReadArrivals&, EntryFrameCount, const CaptureCells*,
+    LiveFrameSelection&, std::optional<abc::CodeOffset>&);
+
+FrameReadArrivals CaptureCloseReads(const ExceptionFlow& flow, const EnvironmentCaptureTransitions& trace,
+    std::span<const EnvironmentFrameEdge> transitions, EntryFrameCount frames) {
+  FrameReadArrivals result;
+  std::ranges::set_difference(transitions, trace.neutral, std::back_inserter(result.alternatives));
+  for (const auto& site : trace.sites) {
+    const auto* after = site.after_transition.Fixed();
+    if (!after) continue;
+    const auto* before = site.before_transition.Fixed();
+    const auto& instruction = flow.instructions[flow.nodes[site.phase.value].instruction.value];
+    const auto* load = std::get_if<LexicalLoad>(&instruction.operation);
+    if (!before || !load || load->address.depth.value < before->locals ||
+        load->address.depth.value < after->locals) return {};
+    const auto depth = [&](const CaptureChain& chain) {
+      return std::uint64_t{chain.outer.value} + load->address.depth.value - chain.locals;
+    };
+    const auto ordinary = depth(*before), alternate = depth(*after);
+    if (ordinary == alternate) continue;
+    if (ordinary >= frames.value || alternate > frames.value ||
+        (alternate == frames.value && frames.coverage != EntryFrameCoverage::kModuleChain)) return {};
+    result.reads.push_back({site.phase,
+        {{CapturedDepth{static_cast<std::uint32_t>(ordinary)}, load->address.slot}, {}},
+        {{CapturedDepth{static_cast<std::uint32_t>(alternate)}, load->address.slot}, {}}});
+  }
+  return result;
+}
+
 bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
                    const OriginalFlow& original, std::vector<SourceRead>& reads,
                    CloseFrameSelection& selection, EntryFrameCount frames,
-                   std::optional<abc::CodeOffset>& entry_access) {
+                   std::optional<abc::CodeOffset>& entry_access,
+                   const CellPlan* cells, const CaptureCells* capture) {
   const auto& graph = method.Phases().Graph();
   const auto& flow = method.Phases().TreeInput(method.Body()).input.flow;
   const auto& canonical = original.canonical_values;
@@ -151,9 +184,12 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
       canonical.size() == graph.values.size();
   if (!can_prove_source && frames.coverage != EntryFrameCoverage::kModuleChain) return false;
   auto& scratch = *std::pmr::new_delete_resource();
-  std::pmr::vector<std::optional<OpId>> loads(can_prove_source ? graph.values.size() : 0, {}, &scratch);
-  std::pmr::vector<std::optional<OpId>> phases(can_prove_source ? flow.nodes.size() : 0, {}, &scratch);
-  for (std::uint32_t i = 0; can_prove_source && i < graph.ops.size(); ++i) {
+  std::pmr::vector<CloseFramePhase> routes(flow.nodes.size(), {}, &scratch);
+  if (can_prove_source && !MarkFrameReturns(flow, routes, *original.iterations, tree, selection.returns)) return false;
+  const bool has_return_markers = !selection.returns.empty();
+  std::pmr::vector<std::optional<OpId>> loads(has_return_markers ? graph.values.size() : 0, {}, &scratch);
+  std::pmr::vector<std::optional<OpId>> phases(has_return_markers ? flow.nodes.size() : 0, {}, &scratch);
+  for (std::uint32_t i = 0; has_return_markers && i < graph.ops.size(); ++i) {
     const auto& op = graph.ops[i];
     if (op.life != ValueLife::kLive) continue;
     phases[graph.phases[op.block.value].input.value] = OpId{i};
@@ -166,7 +202,6 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
       loads[value.value] = OpId{i};
     }
   }
-  std::pmr::vector<CloseFramePhase> routes(flow.nodes.size(), {}, &scratch);
   std::pmr::vector<EnvironmentFrameEdge> transitions(&scratch), inactive(&scratch);
   transitions.reserve(tree.conditional_binding_join->arrivals.size());
   for (const auto& arrival : tree.conditional_binding_join->arrivals) {
@@ -200,7 +235,7 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
     const auto& node = flow.nodes[n];
     if (node.phase != ExceptionPhase::kBefore) continue;
     if (EnvironmentFrames::Observe(flow.instructions[node.instruction.value].operation)) observations.push_back({n});
-    if (!can_prove_source || !phases[n]) continue;
+    if (!has_return_markers || !phases[n]) continue;
     const auto& op = graph.ops[phases[n]->value];
     if (!receiver(op)) continue;
     for (const auto& use : std::span(graph.uses).subspan(op.first_use.value, op.use_count)) {
@@ -215,6 +250,7 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
       blocked.push_back(*commit);
     }
   }
+  std::ranges::sort(transitions);
   auto traced = AnalyzeEnvironmentCaptureTransitions(
       flow, transitions, blocked, observations, inactive,
       &method.Phases().TreeInput(method.Body()).input.ssa);
@@ -224,6 +260,16 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
   // lowering has no native iteration or source-cell correspondence.
   entry_access = FindModuleEntryAccess(flow, trace->sites, frames);
   if (!can_prove_source || !trace->exact) return false;
+  const auto read_live = [&] {
+    // Reuse the frozen source port replay to place markers on transfers and
+    // their successful continuations. The raw trace needs no receiver cuts.
+    if (!cuts.empty()) return false;
+    const auto choices = CaptureCloseReads(flow, *trace, transitions, frames);
+    selection.returns.clear();
+    return !choices.reads.empty() && ResolveFrameReads(method, tree, original, cells, choices, frames, capture,
+        selection.live.emplace(), entry_access);
+  };
+  if (!has_return_markers) return read_live();
   // A neutral crossing keeps the first state, so its arc carries no
   // transition. Reuse the list's storage for the actual receiver roots
   // once the marker walk has established which sources can enter.
@@ -238,7 +284,10 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
     routes[edge.source.value].after_inactive_edges |=
         static_cast<std::uint8_t>(1U << edge.ordinal);
   }
-  if (!TraceMarkers(flow, routes, *original.iterations, tree, selection.returns)) return false;
+  TraceMarkers(flow, routes);
+  if (std::ranges::any_of(trace->sites, [&](const auto& site) {
+        return site.after_transition.Fixed() && (routes[site.phase.value].reached & ~(kBefore | kAfter));
+      })) return read_live();
   Reserve(reads, trace->sites.size());
   for (const auto& site : trace->sites) {
     const auto* after = site.after_transition.Fixed();
@@ -260,8 +309,7 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
       return std::uint64_t{chain.outer.value} + addr.depth.value - chain.locals;
     };
     const auto shifted = depth(*after);
-    if (depth(*before) != captured->value || shifted > UINT32_MAX ||
-        (routes[n].reached & ~(kBefore | kAfter))) return false;
+    if (depth(*before) != captured->value || shifted > UINT32_MAX) return false;
     const CapturedSlot selected{{static_cast<std::uint32_t>(shifted)}, addr.slot};
     routes[n].selected_read = true;
     if (auto intrinsic = ReadGlobalFrameIntrinsic(method.Phases().Identity().profile, frames, selected)) {
@@ -700,17 +748,13 @@ std::optional<CloseFrameReplay> ReplayPrivateCloseArrivals(const RecoveryFlow& f
   std::vector<Transfer> transfers;
   Reserve(transfers, tree.statements.size());
   if (!std::ranges::is_sorted(flow.iteration_closes, {}, &FlowIterationClose::entry)) return {};
-  for (std::uint32_t i=0;i<tree.statements.size();++i) {
-    if (!flow.statement_semantics[i] || !flow.statement_semantics[i]->abrupt) continue;
-    const auto& stmt=tree.statements[i];
-    const auto* origin=std::get_if<EdgeOrigin>(&tree.origins[stmt.origin.value]);
-    if (!origin || origin->edge.value>=raw.edges.size()) continue;
-    const auto& edge=raw.edges[origin->edge.value];
-    const CompletionEdge key{raw.phases[edge.source.value].input,edge.successor};
+  const auto bind_transfer = [&](StmtId statement, CompletionEdge key) {
     const auto entry=std::ranges::lower_bound(certificate.entries,key,{},[](const auto& e){return e.original.edge;});
     if (entry==certificate.entries.end() || entry->original.edge!=key || entry->original.pending.kind==PendingCompletionKind::kThrow)
-      continue;
-    const auto action=*flow.statement_semantics[i]->abrupt;
+      return true;
+    if (!flow.statement_semantics[statement.value] || !flow.statement_semantics[statement.value]->abrupt)
+      return true;
+    const auto action=*flow.statement_semantics[statement.value]->abrupt;
     std::optional<std::uint32_t> binding;
     for (auto e=flow.events[action.value].outgoing;e;e=flow.edges[*e].outgoing) {
       const auto& next=flow.edges[*e];
@@ -718,12 +762,34 @@ std::optional<CloseFrameReplay> ReplayPrivateCloseArrivals(const RecoveryFlow& f
       if (!next.active || close==flow.iteration_closes.end() || close->entry!=next.to ||
           close->pending!=entry->original.pending.kind ||
           close->loop!=raw.iterations->statements[entry->protocol.value]) continue;
-      if (binding) return {};
+      if (binding) return false;
       binding=static_cast<std::uint32_t>(close-flow.iteration_closes.begin());
     }
-    if (binding) transfers.push_back({static_cast<std::uint32_t>(entry-certificate.entries.begin()),*binding,{i}});
+    if (binding)
+      transfers.push_back({static_cast<std::uint32_t>(entry-certificate.entries.begin()), *binding, statement});
+    return true;
+  };
+  for (std::uint32_t i=0;i<tree.statements.size();++i) {
+    const auto& stmt=tree.statements[i];
+    const auto* origin=std::get_if<EdgeOrigin>(&tree.origins[stmt.origin.value]);
+    if (!origin || origin->edge.value>=raw.edges.size()) continue;
+    const auto& edge=raw.edges[origin->edge.value];
+    if (!bind_transfer({i}, {raw.phases[edge.source.value].input, edge.successor})) return {};
   }
-  std::ranges::sort(transfers,[&](const auto& a,const auto& b){return a.entry<b.entry;});
+  // The native iterator projection also owns transfer occurrences whose
+  // statement origin is an evaluated value rather than the close entry edge.
+  const auto& iterations = *raw.iterations;
+  for (std::size_t i = 0; i < iterations.closes.size(); ++i) {
+    const auto statement = iterations.closes[i];
+    const auto& close = iterations.view.closes[i];
+    if (statement && close && !close->closed_return && !bind_transfer(*statement, close->entry)) return {};
+  }
+  const auto transfer_key = [](const Transfer& transfer) {
+    return std::tuple{transfer.entry, transfer.close, transfer.statement.value};
+  };
+  std::ranges::sort(transfers, {}, transfer_key);
+  const auto duplicates = std::ranges::unique(transfers, {}, transfer_key);
+  transfers.erase(duplicates.begin(), duplicates.end());
   struct CloseEvidence { std::uint8_t read=0, call=0, check=0; std::uint32_t actions=0; };
   std::vector<CloseEvidence> close_modes;
   close_modes.resize(flow.iteration_closes.size());
@@ -1028,6 +1094,21 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
     before.erase(std::unique(before.begin(),before.end()),before.end());
     for (const auto id : before) { events[flow.statements[id.value].value].leave=true; }
     for (const auto id : returned) { events[flow.statement_semantics[id.value]->abrupt->value].leave=true; }
+    // A break runs the native close before reaching its target's normal
+    // exit. Clear the marker there so subsequent ordinary throws select
+    // the original binding. The flow replay below checks every arrival.
+    for (const auto id : result.transfer_before) {
+      if (const auto* jump = std::get_if<BreakStmt>(&tree.statements[id.value].statement))
+        result.reset_after.push_back(jump->target);
+    }
+    std::ranges::sort(result.reset_after);
+    result.reset_after.erase(std::unique(result.reset_after.begin(), result.reset_after.end()), result.reset_after.end());
+    for (const auto target : result.reset_after) {
+      if (target.value >= flow.statement_semantics.size() || !flow.statement_semantics[target.value]) return {};
+      const auto exit = flow.statement_semantics[target.value]->normal_exit;
+      if (!exit || exit->value >= events.size()) return {};
+      events[exit->value].leave = true;
+    }
   }
   const auto size = std::ranges::count(regions, true, &Region::printed);
   Reserve(result.statements, size);
@@ -1111,11 +1192,11 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
   return result;
 }
 
-void PublishOrdinaryFrameApproximation(FunctionTree& tree) {
+static std::shared_ptr<const ConditionalFrameBinding> OrdinaryFrameApproximation(
+    const FunctionTree& tree, std::optional<abc::CodeOffset> entry_access) {
   const auto& binding = tree.conditional_binding_join;
-  if (!binding || binding->ordinary_frame_approximation || tree.close_frame_selection) return;
   const auto access = binding->frame_slot_range
-      ? std::optional{binding->frame_slot_range->pc} : tree.close_frame_entry_access;
+      ? std::optional{binding->frame_slot_range->pc} : entry_access;
   // The validated tree already binds ordinary lexical cells. Its conditional
   // receipt identifies the remaining physical-frame obligation, including
   // varying states without a single read witness. Keep that distinction in
@@ -1130,7 +1211,13 @@ void PublishOrdinaryFrameApproximation(FunctionTree& tree) {
   assumed->ordinary_frame_approximation = access.value_or(binding->join);
   assumed->approximation_at_join = !access;
   assumed->preserve_ancestry = false;
-  tree.conditional_binding_join = std::move(assumed);
+  return assumed;
+}
+
+void PublishOrdinaryFrameApproximation(FunctionTree& tree) {
+  const auto& binding = tree.conditional_binding_join;
+  if (binding && !binding->ordinary_frame_approximation && !tree.close_frame_selection)
+    tree.conditional_binding_join = OrdinaryFrameApproximation(tree, tree.close_frame_entry_access);
 }
 
 std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePhasedFunction& method,
@@ -1144,9 +1231,11 @@ std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePh
   if (const auto& live = tree.conditional_binding_join->frame_reads) {
     if (!ResolveFrameReads(method, tree, *flow.original, cells, *live, frames, capture, selection.live.emplace(),
             entry_access)) return {};
-  } else if (!ReadSelection(method, tree, *flow.original, reads, selection,
-          frames, entry_access) || !ProveCreatorCells(creator, parent, reads, selection) ||
-      !IndexCloseFrameReads(selection)) return {};
+  } else {
+    if (!ReadSelection(method, tree, *flow.original, reads, selection, frames, entry_access, cells, capture)) return {};
+    if (selection.live) selection.ordinary_fallback = OrdinaryFrameApproximation(tree, entry_access);
+    else if (!ProveCreatorCells(creator, parent, reads, selection) || !IndexCloseFrameReads(selection)) return {};
+  }
   auto proof = std::make_shared<CloseFrameSelection>(std::move(selection));
   return proof;
 }

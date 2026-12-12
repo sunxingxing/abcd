@@ -472,10 +472,10 @@ class TreePrinter {
     Result().fragment = fields ? FunctionFragment::kStaticFields :
         module ? FunctionFragment::kModuleBody : FunctionFragment::kConditionalExpression;
     Result().arkts |= NeedsArkSuperKeys();
-    Result().incomplete = !Tree().recovery_issues.empty() || (Tree().conditional_binding_join && !CloseSelection() &&
-        !Tree().conditional_binding_join->ordinary_frame_approximation);
-    Result().approximate |= Tree().conditional_binding_join &&
-        Tree().conditional_binding_join->ordinary_frame_approximation;
+    const auto* approximate_frame = FrameApproximation();
+    Result().incomplete = !Tree().recovery_issues.empty() ||
+        (Tree().conditional_binding_join && !CloseSelection() && !approximate_frame);
+    Result().approximate |= approximate_frame != nullptr;
     PreparePositionTables();
     PrepareAnchors();
     PrepareClassNames();
@@ -603,10 +603,10 @@ class TreePrinter {
       else if (ProgramBody()) { if(script_body_)CheckScriptBody();else { CheckProgramBody(); CheckDefaultExport(); } }
       Result().fragment = StaticBody() ? FunctionFragment::kStaticFields : Tree().ImplicitConstructor() ? FunctionFragment::kImplicitConstructor : ProgramBody() ? (script_body_ ? FunctionFragment::kScriptBody : FunctionFragment::kModuleBody) :
           ClassRoot() ? FunctionFragment::kClassMember : FunctionFragment::kConditionalExpression;
-      Result().incomplete = !Tree().recovery_issues.empty() || (Tree().conditional_binding_join && !CloseSelection() &&
-          !Tree().conditional_binding_join->ordinary_frame_approximation);
-      Result().approximate |= Tree().conditional_binding_join &&
-          Tree().conditional_binding_join->ordinary_frame_approximation;
+      const auto* approximate_frame = FrameApproximation();
+      Result().incomplete = !Tree().recovery_issues.empty() ||
+          (Tree().conditional_binding_join && !CloseSelection() && !approximate_frame);
+      Result().approximate |= approximate_frame != nullptr;
       if (!Tree().modules.empty() && scope_ && scope_->module_enclosure) {
         if (!family_->members[i].record) throw Error::kUnsupportedContext;
         has_external_binding_ = true;
@@ -1116,6 +1116,12 @@ class TreePrinter {
   const FunctionTree& Tree() const { return family_ ? family_->members[current_].tree : *tree_; }
   const CloseFrameSelection* CloseSelection() const {
     return Tree().close_frame_selection && scope_ && scope_->close_frames ? scope_->close_frames->Find(Tree()) : nullptr;
+  }
+  const ConditionalFrameBinding* FrameApproximation() const {
+    const auto& binding = Tree().conditional_binding_join;
+    if (binding && binding->ordinary_frame_approximation) return binding.get();
+    const auto& selection = Tree().close_frame_selection;
+    return selection && !CloseSelection() ? selection->ordinary_fallback.get() : nullptr;
   }
   bool PreserveNativeSlots() const { return !(scope_ && scope_->close_frames) && !Tree().native_capture_slots.empty(); }
   PrintedFunction& Result() { return family_ ? draft_.members[current_] : result_; }
@@ -2037,7 +2043,8 @@ class TreePrinter {
       close_emissions_[current_].sites.resize(selection->reads.size() + selection->returns.size() +
           (selection->live ? selection->live->reads.size() + Initializers().frame_markers.size() +
               Initializers().frame_resets_before.size() + Initializers().frame_resets_return.size() +
-              Initializers().frame_transfers_before.size() + Initializers().frame_transfers_return.size() : 0));
+              Initializers().frame_transfers_before.size() + Initializers().frame_transfers_return.size() +
+              Initializers().frame_resets_after.size() : 0));
       Result().incomplete |= selection->live && Initializers().frame_markers.empty() &&
           Initializers().frame_transfers_before.empty() && Initializers().frame_transfers_return.empty();
       Result().incomplete |= !selection->returns.empty() && !Initializers().frame_returns_verified;
@@ -2063,8 +2070,8 @@ class TreePrinter {
       for (auto& at : Result().anchors) at = begin;
       Run(EndFunction{start.grouped}); return;
     }
-    if (Tree().conditional_binding_join && Tree().conditional_binding_join->ordinary_frame_approximation) {
-      const auto& binding = *Tree().conditional_binding_join;
+    if (const auto* approximate_frame = FrameApproximation()) {
+      const auto& binding = *approximate_frame;
       Append("/* 近似恢复 (APPROXIMATE): ordinary lexical bindings are assumed after "
              "exceptional frame changes; ");
       Append(binding.approximation_at_join
@@ -4038,13 +4045,23 @@ class TreePrinter {
       const bool reset = MarkedFrameSite(at.id, plan.frame_resets_before, before_offset);
       const bool transfer = MarkedFrameSite(at.id, plan.frame_transfers_before,
           before_offset + plan.frame_resets_before.size() + plan.frame_resets_return.size());
-      if (reset || transfer) {
+      const bool reset_after = MarkedFrameSite(at.id, plan.frame_resets_after,
+          before_offset + plan.frame_resets_before.size() + plan.frame_resets_return.size() +
+          plan.frame_transfers_before.size() + plan.frame_transfers_return.size());
+      if (reset || transfer || reset_after) {
         if (!at.list_item) {
           Append("{\n"); Run(Indent{at.depth + 1});
           Push(std::string_view("}")); Push(Indent{at.depth}); Push(std::string_view("\n"));
           ++at.depth; depth_ = at.depth; at.list_item = true;
         }
-        Append(scope_->close_frames->Marker()); Append(transfer ? " = true;\n" : " = false;\n"); Run(Indent{at.depth});
+        if (reset_after) {
+          Push(std::string_view(" = false;")); Push(scope_->close_frames->Marker());
+          Push(Indent{at.depth}); Push(std::string_view("\n"));
+        }
+        if (reset || transfer) {
+          Append(scope_->close_frames->Marker()); Append(transfer ? " = true;\n" : " = false;\n");
+          Run(Indent{at.depth});
+        }
       }
       const auto it=std::ranges::lower_bound(markers,at.id);
       if (it!=markers.end() && *it==at.id) {

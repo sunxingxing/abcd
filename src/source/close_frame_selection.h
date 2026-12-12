@@ -47,15 +47,20 @@ struct CloseFrameSelection {
   std::vector<CloseFrameRead> reads;
   std::vector<StmtId> returns;
   std::optional<LiveFrameSelection> live;
+  // Used only when the finalized source cannot place the exact frame markers.
+  std::shared_ptr<const ConditionalFrameBinding> ordinary_fallback;
   [[nodiscard]] std::size_t RetainedBytes() const {
     return sizeof(*this) + reads.capacity() * sizeof(CloseFrameRead) +
         returns.capacity() * sizeof(StmtId) + (live ? live->exits.capacity() * sizeof(std::uint32_t) +
-            live->reads.capacity() * sizeof(LiveFrameRead) : 0);
+            live->reads.capacity() * sizeof(LiveFrameRead) : 0) +
+        (ordinary_fallback ? sizeof(ConditionalFrameBinding) +
+            ordinary_fallback->arrivals.capacity() * sizeof(FrameCloseArrival) : 0);
   }
 };
 // Establish the marker's lifetime on the frozen source evaluation graph.
 struct FrameMarkerPlacement {
   std::vector<StmtId> statements, reset_before, reset_return, transfer_before, transfer_return;
+  std::vector<StmtId> reset_after;
 };
 [[nodiscard]] std::optional<FrameMarkerPlacement> PlaceFrameMarkers(
     const FunctionTree&, const RecoveryFlow&, const LiveFrameSelection&, const NullishSyntax&);

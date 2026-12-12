@@ -4188,6 +4188,10 @@ if(BUILD_TESTING)
           "${suspension_references}/runtime_core/common_interfaces")
         target_link_libraries(ark_previewer_oracle PRIVATE "${suspension_runtime}/libark_jsruntime.dylib")
         set_target_properties(ark_previewer_oracle PROPERTIES BUILD_RPATH "${suspension_runtime}")
+        add_test(NAME break_close_frame_ark_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/break_close_frame.mjs
+          $<TARGET_FILE:abc_structure> "${suspension_compiler}"
+          $<TARGET_FILE:ark_previewer_oracle> ${CMAKE_CURRENT_BINARY_DIR})
         if(Python3_Interpreter_FOUND)
           add_test(NAME isa_object_rest_ark_roundtrip_test COMMAND
             ${CMAKE_COMMAND} -E env "ABCD_ISA_BUILD=${CMAKE_CURRENT_BINARY_DIR}"
