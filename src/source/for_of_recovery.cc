@@ -254,6 +254,7 @@ class ClosedThrowTargets {
 };
 }
 void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudget& budget,
+    FlowDominanceCache& topology,
     std::span<const std::optional<FlowStatementAction>> statement_actions,
     std::span<std::optional<FlowPoint>> relay_targets, std::vector<FlowCloseFailureArrival>* close_arrivals,
     std::span<const FlowPoint> repeat_targets, std::span<std::optional<FlowPoint>> enumeration_continuations){
@@ -949,7 +950,11 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   }
   for(std::uint32_t i=0;i<ark_claimed.size();++i) {
     budget.Step();const auto& close=f.iteration_closes[i];
-    Need(!close.guard_bypass || close.pending==PendingCompletionKind::kThrow || ark_claimed[i]);
+    if (!close.guard_bypass || close.pending == PendingCompletionKind::kThrow || ark_claimed[i]) continue;
+    // An enclosing control port may survive syntax layout after all of its
+    // source arrivals were moved to verified native close actions. Count only
+    // closes reachable even with every conservative completion enabled.
+    Need(!topology.For(f, budget).Dominates(f.entry, close.entry));
   }
   std::pmr::vector<std::uint8_t> commits(raw.operations.size(),0,&scratch),roots(native.loops.size(),0,&scratch);
   std::pmr::vector<std::optional<IteratorProtocolId>> binding_values(raw.values.size(),{},&scratch);

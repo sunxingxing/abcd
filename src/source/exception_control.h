@@ -30,6 +30,11 @@ struct TryExitUnit {
 enum class CloseContinuationPlacement : std::uint8_t {
   kOrdinary, kRequiresFinalizer
 };
+struct ProtocolCloseSuccessor {
+  ControlArcId arc;
+  ControlId target;
+  bool operator==(const ProtocolCloseSuccessor&) const = default;
+};
 struct ProtocolCloseUnit {
   IteratorProtocolId protocol;
   analysis::CompletionEdge entry;
@@ -37,6 +42,9 @@ struct ProtocolCloseUnit {
   std::uint32_t first_port = 0, port_count = 0;
   // A source-plan obligation. Physical close outcomes still use pending.
   CloseContinuationPlacement continuation = CloseContinuationPlacement::kOrdinary;
+  // Projected source continuation. The pending completion and its original
+  // outcome edges still own the runtime destination and its copies.
+  std::optional<ProtocolCloseSuccessor> successor;
   bool operator==(const ProtocolCloseUnit&) const = default;
 };
 using ExceptionControlUnit = std::variant<PhaseControlUnit, TryControlUnit, TryExitUnit, ProtocolCloseUnit>;

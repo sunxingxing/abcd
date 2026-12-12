@@ -441,6 +441,19 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
   }
   return {std::move(t), compose_enclosures, std::move(protected_entries)};
 }
+void KeepCloseSuccessors(ExceptionTopology& topology, ControlQuota& quota) {
+  for (std::uint32_t i = 0; i < topology.mapping.units.size(); ++i) {
+    quota.Work();
+    auto* close = std::get_if<ProtocolCloseUnit>(&topology.mapping.units[i]);
+    if (!close || topology.blocks[i].arc_count == 0) continue;
+    const auto& block = topology.blocks[i];
+    const auto arc = block.first_arc;
+    Require(block.arc_count == 1 && arc.value < topology.edges.size());
+    const auto& edge = topology.edges[arc.value];
+    Require(edge.source.value == i);
+    close->successor = ProtocolCloseSuccessor{arc, ControlId{edge.target.value}};
+  }
+}
 }  // namespace
 ExceptionTopology ProjectProtocolControl(const ValueProgram& graph, const ExceptionPlan& regions,
     const PhasedValueInput& input, const VerifiedProtocolRegionOwnership& owner, ControlQuota& quota,
@@ -455,10 +468,12 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& graph, const Except
     auto topology = ComposeOrdinaryEnclosures(std::move(base.topology), regions, graph,
         owner.Summary().iterations, quota, peak_bytes, owner.Summary().completion_ports.get(),
         owner.Forwarding(), std::move(base.protected_entries));
+    KeepCloseSuccessors(topology, quota);
     if (peak_bytes) *peak_bytes = std::max(*peak_bytes, grant.bytes - projection.Remaining().bytes);
     return topology;
   }
   quota.Admit(ControlTopologyBytes(base.topology, quota), 1);
+  KeepCloseSuccessors(base.topology, quota);
   if (peak_bytes) *peak_bytes = grant.bytes - projection.Remaining().bytes;
   return std::move(base.topology);
 }

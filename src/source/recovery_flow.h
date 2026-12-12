@@ -939,8 +939,9 @@ struct RecoveryFlow {
         std::holds_alternative<EnclosingBindingScope>(bindings[binding.value].scope);
   }
 };
+class FlowDominanceCache;
 // Recomputed for every recovery proposal, including retained forwarded routes.
-void VerifyForOfRecovery(const FunctionTree&,RecoveryFlow&,TreeCheckBudget&,
+void VerifyForOfRecovery(const FunctionTree&,RecoveryFlow&,TreeCheckBudget&, FlowDominanceCache&,
     std::span<const std::optional<FlowStatementAction>> = {},
     std::span<std::optional<FlowPoint>> relay_targets = {},
     std::vector<FlowCloseFailureArrival>* close_arrivals = nullptr,
