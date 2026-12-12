@@ -221,6 +221,81 @@ analysis::ValueProgram DecisionCall(unsigned count = 1, bool barrier = false,
   code.push_back(0x64);
   return Import(code, 3, input, profile);
 }
+std::string ArrayDecision(bool split, bool renamed, bool barrier) {
+  using namespace analysis;
+  // The private spread destination and its cursor exist before both tests.
+  // Only the second test evaluates the discarded property read. Both false
+  // paths select the same empty iterable, before the one original spread.
+  constexpr std::uint8_t locals = 3, parameter = locals, selected = 2;
+  const std::uint8_t array = renamed ? 1 : 0, cursor = 1 - array;
+  std::vector<std::uint8_t> code;
+  const auto emit = [&](abc::Opcode opcode, std::initializer_list<std::uint8_t> args = {}) {
+    const auto wire = static_cast<std::uint16_t>(opcode);
+    code.push_back(static_cast<std::uint8_t>(wire));
+    if (wire > UINT8_MAX) code.push_back(static_cast<std::uint8_t>(wire >> 8));
+    code.insert(code.end(), args);
+  };
+  const auto read = [&](std::uint8_t field) {
+    emit(abc::Opcode::kLDA_V8, {parameter});
+    emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16, {0, field, 0});
+  };
+  const auto test = [&](std::uint8_t field) {
+    read(field);
+    emit(abc::Opcode::kCALLRUNTIME_ISFALSE_PREF_IMM8, {0});
+    const auto branch = code.size();
+    emit(abc::Opcode::kJNEZ_IMM8, {0});
+    return branch;
+  };
+  emit(abc::Opcode::kLDAI_IMM32, {0, 0, 0, 0});
+  emit(abc::Opcode::kSTA_V8, {cursor});
+  emit(abc::Opcode::kCREATEEMPTYARRAY_IMM8, {0});
+  emit(abc::Opcode::kSTA_V8, {array});
+  const auto first = test(0);
+  if (barrier) emit(abc::Opcode::kDEBUGGER);
+  read(1);
+  if (split) emit(abc::Opcode::kJMP_IMM8, {2});
+  const auto second = test(2);
+  read(3);
+  emit(abc::Opcode::kSTA_V8, {selected});
+  const auto skip = code.size();
+  emit(abc::Opcode::kJMP_IMM8, {0});
+  for (const auto branch : {first, second})
+    code[branch + 1] = static_cast<std::uint8_t>(code.size() - branch);
+  emit(abc::Opcode::kCREATEEMPTYARRAY_IMM8, {0});
+  emit(abc::Opcode::kSTA_V8, {selected});
+  code[skip + 1] = static_cast<std::uint8_t>(code.size() - skip);
+  emit(abc::Opcode::kLDA_V8, {selected});
+  emit(abc::Opcode::kSTARRAYSPREAD_V8_V8, {array, cursor});
+  emit(abc::Opcode::kLDA_V8, {array});
+  emit(abc::Opcode::kRETURN);
+
+  const auto graph = Import(code, locals);
+  FunctionSyntax syntax{};
+  syntax.callable = CallableKind::kFunction;
+  syntax.strictness = Strictness::kStrict;
+  syntax.names = {u"ports", u"first", u"observe", u"second", u"items"};
+  syntax.parameters = {{NameId{0}, NameEvidence::kDebugRange}};
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  for (std::size_t i = 0; i < graph.ops.size(); ++i)
+    if (const auto* field = std::get_if<ValueNamedRead>(&graph.ops[i].operation))
+      constants[i] = NameId{field->name.value + 1};
+  const ExpressionConstants view{constants, syntax.names.size()};
+  const auto planned = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+      ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {syntax.identity.contract, view, syntax.names});
+  if (barrier && std::holds_alternative<EvaluationFailure>(planned)) return {};
+  Check(std::holds_alternative<EvaluationPlan>(planned));
+  const auto& plan = std::get<EvaluationPlan>(planned);
+  Check(HasArraySelections(plan) == !barrier);
+  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+  const auto built = BuildFunctionTree(graph, control, plan, syntax, view);
+  Check(std::holds_alternative<ConstructedFunction>(built));
+  const auto& tree = std::get<ConstructedFunction>(built).tree;
+  Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, plan, tree, view)));
+  auto family = std::get<ConstructedFamily>(BuildFunctionFamily({{tree, {}, {}}}, tree.owner));
+  std::ostringstream output;
+  Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, output)));
+  return output.str();
+}
 analysis::ValueProgram MemberChain(unsigned count, abc::ProfileId profile,
     std::optional<FunctionInput>* input = nullptr, bool shared = false, bool barrier = false,
     bool wrong_receiver = false) {
@@ -929,6 +1004,20 @@ std::string BooleanDecision(unsigned count, abc::ProfileId profile) {
   return Source(graph,true,&*input,false,count == 0,count == 0);
 }
 int main(int argc, char** argv) {
+  if (argc == 1) {
+    for (const bool split : {false, true}) for (const bool renamed : {false, true})
+      ArrayDecision(split, renamed, false);
+    ArrayDecision(false, false, true);
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--array-decision-sources") {
+    std::cout << '[';
+    for (const bool split : {false, true}) for (const bool renamed : {false, true}) {
+      if (split || renamed) std::cout << ',';
+      std::cout << ArrayDecision(split, renamed, false);
+    }
+    std::cout << "]\n";
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--selection-budget") {
     SelectionBudget();
     return 0;
