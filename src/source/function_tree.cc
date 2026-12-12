@@ -402,6 +402,7 @@ class TreeBuilder {
       Grow(enumeration_drafts_, count); enumeration_drafts_.resize(count);
       Grow(enumeration_parents_, count); enumeration_parents_.resize(count);
       Grow(enumeration_exhaustion_drafts_, count); enumeration_exhaustion_drafts_.resize(count);
+      Grow(enumeration_statements_, count); enumeration_statements_.resize(count);
     }
     if(iteration_) {
       Grow(iteration_drafts_,iteration_->loops.size());iteration_drafts_.resize(iteration_->loops.size());
@@ -512,7 +513,9 @@ class TreeBuilder {
             if (identity.phase == analysis::ExceptionPhase::kCommit && identity.operation) {
               const auto member = evaluation_.for_in->operations[identity.operation->value];
               if (member && member->role == ForInRole::kDecision) {
-                next = enumeration_->loops[member->loop].body; continue;
+                const auto& placement = enumeration_->loops[member->loop];
+                next = placement.loop ? placement.body : following;
+                continue;
               }
             }
           }
@@ -536,8 +539,8 @@ class TreeBuilder {
     if (enumeration_) for (std::uint32_t o = 0; o < graph_.ops.size(); ++o) {
       Step(); if (enumeration_->forwarded_operations[o] && graph_.ops[o].life == analysis::ValueLife::kLive) {
         const auto l = *enumeration_->forwarded_operations[o];
-        Require(loops_[enumeration_->loops[l].loop.value].has_value(), Error::kControl);
-        tree_.operations.push_back({{o}, *loops_[enumeration_->loops[l].loop.value]});
+        Require(enumeration_statements_[l].has_value(), Error::kControl);
+        tree_.operations.push_back({{o}, *enumeration_statements_[l]});
       }
     }
     if(iteration_)for(std::uint32_t o=0;o<graph_.ops.size();++o){Step();if(ForOfOperation(evaluation_,{o}) && !iteration_recorded_[o]) {
@@ -2726,7 +2729,10 @@ class TreeBuilder {
       if (enumeration_) if (const auto member = evaluation_.for_in->operations[phase.operation->value];
           member && member->role == ForInRole::kDecision) {
         const auto& protocol = evaluation_.for_in->loops[member->loop];
-        EmitEdge(protocol.body_edge, draft); return;
+        const auto& placement = enumeration_->loops[member->loop];
+        if (placement.loop) EmitEdge(protocol.body_edge, draft);
+        else EmitNativeEnumeration(member->loop, draft, placement.body);
+        return;
       }
       if(iteration_)if(const auto m=evaluation_.for_of->operations[phase.operation->value];m && m->role==ForOfRole::kDecision){EmitEdge(iteration_->loops[m->protocol.value].success,draft);return;}
       EmitBranch(*phase.operation, node, graph_.blocks[block.value].first_edge, draft);
@@ -2932,7 +2938,7 @@ class TreeBuilder {
   void EmitIterationLoop(std::uint32_t i, std::size_t parent, ControlId body) {
     Require(iteration_drafts_[i] && iteration_parents_[i] && IterationStatement(i),
         Error::kControl);
-    PlaceNativeLoop(*iteration_parents_[i], parent, exhaustion_drafts_[i].value_or(*iteration_drafts_[i]));
+    PlaceNativeLoop(*iteration_parents_[i], parent, drafts_[exhaustion_drafts_[i].value_or(*iteration_drafts_[i])].scope);
     const auto& exits = iteration_->exit_copies;
     const auto first = exits.First(i), end = exits.First(i + 1);
     auto target = parent;
@@ -3041,14 +3047,14 @@ class TreeBuilder {
     const auto member = *evaluation_.for_in->operations[op.value];
     const auto& protocol = evaluation_.for_in->loops[member.loop];
     const auto& placement = enumeration_->loops[member.loop];
-    const auto loop = placement.loop;
+    const auto i = member.loop;
     if (op == protocol.acquisition) {
       if (throw_ranges_[op.value]) {
         const auto& range = forest_.throws[*throw_ranges_[op.value]];
         EmitAssignments(forest_.throw_assignments, range.first, range.count, draft);
       }
       const auto key = std::get_if<SymbolId>(&forest_.bindings.values[protocol.key.value]);
-      Require(key && forest_.operations[op.value] && !loops_[loop.value], Error::kBinding);
+      Require(key && forest_.operations[op.value] && !enumeration_statements_[i], Error::kBinding);
       const TreeOriginId origin{graph_.ops[op.value].origin.value};
       auto parent = drafts_[draft].scope;
       if (placement.NeedsExhaustionScope(HasCopies(protocol.done_edge))) {
@@ -3061,20 +3067,51 @@ class TreeBuilder {
       PushSyntax(tree_.scopes, {ScopeKind::kBlock, parent});
       const auto body = Block(scope, origin);
       const auto statement = Statement(ForInStmt{*forest_.operations[op.value], *key, drafts_[body].statement}, origin);
-      enumeration_drafts_[member.loop] = body; enumeration_parents_[member.loop] = draft; loops_[loop.value] = statement;
+      enumeration_statements_[i] = statement;
+      enumeration_parents_[i] = draft;
+      enumeration_drafts_[i] = body;
+      if (placement.loop) loops_[placement.loop->value] = statement;
+      else {
+        const ScopeId child_scope{static_cast<std::uint32_t>(tree_.scopes.size())};
+        PushSyntax(tree_.scopes, {ScopeKind::kBlock, scope});
+        const auto child = Block(child_scope, origin);
+        enumeration_drafts_[i] = child;
+        Append(body, drafts_[child].statement);
+        const auto finish = enumeration_exhaustion_drafts_[i];
+        const auto target = finish ? drafts_[*finish].statement : statement;
+        Append(body, Statement(BreakStmt{target}, {graph_.ops[protocol.decision.value].origin.value}));
+      }
       // Only private, nonthrowing protocol transport lies before first next
       // (ForInPlan). Emit its phi initialization before the native event; the
       // acquisition's original origin/scope and exception route stay explicit.
     }
-    Require(loops_[loop.value].has_value(), Error::kControl);
-    tree_.operations.push_back({op, *loops_[loop.value]});
+    Require(enumeration_statements_[i].has_value(), Error::kControl);
+    tree_.operations.push_back({op, *enumeration_statements_[i]});
   }
-  void PlaceNativeLoop(std::size_t acquisition, std::size_t wrapper, std::size_t body) {
+  void EmitNativeEnumeration(std::uint32_t i, std::size_t parent, std::optional<ControlId> body) {
+    Require(enumeration_drafts_[i] && enumeration_parents_[i] && enumeration_statements_[i], Error::kControl);
+    const auto& placement = enumeration_->loops[i];
+    const auto& protocol = evaluation_.for_in->loops[i];
+    const auto statement = *enumeration_statements_[i];
+    const auto syntax = std::get<ForInStmt>(tree_.statements[statement.value].statement);
+    const auto scope = enumeration_exhaustion_drafts_[i];
+    const auto outer = scope ? drafts_[*scope].scope :
+        std::get<BlockStmt>(tree_.statements[syntax.body.value].statement).scope;
+    PlaceNativeLoop(*enumeration_parents_[i], parent, outer);
+    if (scope) Append(parent, drafts_[*scope].statement);
+    const auto target = scope.value_or(parent);
+    Append(target, statement);
+    EmitEdge(protocol.done_edge, target);
+    if (placement.exhaustion) PushSyntax(tasks_, {*placement.exhaustion, target});
+    if (!placement.loop) EmitEdge(protocol.body_edge, *enumeration_drafts_[i]);
+    if (body) PushSyntax(tasks_, {*body, *enumeration_drafts_[i]});
+  }
+  void PlaceNativeLoop(std::size_t acquisition, std::size_t wrapper, ScopeId scope) {
     // Protocol analysis proves the acquisition-to-first-step order and the
     // copy/exception consumers retain the raw sites. Unconditional blocks
     // of the same projected path share the activation, not the lexical scope.
     Require(drafts_[acquisition].activation == drafts_[wrapper].activation, Error::kControl);
-    tree_.scopes[drafts_[body].scope.value].parent = drafts_[wrapper].scope;
+    tree_.scopes[scope.value].parent = drafts_[wrapper].scope;
   }
   void EmitRegion(ControlId id, const ControlNode& node,std::size_t draft) {
     Require(control_.forward_regions != nullptr,Error::kControl);
@@ -3127,17 +3164,8 @@ class TreeBuilder {
       }
       if (enumeration_ && enumeration_->wrappers[wrapper->loop.value]) {
         Require(!carried_ || carried_->LoopCells(wrapper->loop).empty(), Error::kBinding);
-        const auto i = *enumeration_->wrappers[wrapper->loop.value];
-        const auto& placement = enumeration_->loops[i];
-        Require(enumeration_drafts_[i] && enumeration_parents_[i], Error::kControl);
-        const auto scope = enumeration_exhaustion_drafts_[i];
-        PlaceNativeLoop(*enumeration_parents_[i], draft, scope.value_or(*enumeration_drafts_[i]));
-        if (scope) Append(draft, drafts_[*scope].statement);
-        const auto target = scope.value_or(draft);
-        Append(target, *loops_[wrapper->loop.value]);
-        EmitEdge(evaluation_.for_in->loops[i].done_edge, target);
-        if (placement.exhaustion) PushSyntax(tasks_, {*placement.exhaustion, target});
-        PushSyntax(tasks_, {loop.body, *enumeration_drafts_[i]}); return;
+        EmitNativeEnumeration(*enumeration_->wrappers[wrapper->loop.value], draft, loop.body);
+        return;
       }
       const auto header = exceptions_ ? ExceptionNodeBlock(*exceptions_, {loop.header.value}) :
           std::optional<analysis::WorkBlockId>{loop.header};
@@ -3352,6 +3380,7 @@ class TreeBuilder {
   std::vector<std::uint8_t> iteration_recorded_;
   std::optional<ForInEmissionView> enumeration_;
   std::vector<std::optional<std::size_t>> enumeration_drafts_, enumeration_parents_, enumeration_exhaustion_drafts_;
+  std::vector<std::optional<StmtId>> enumeration_statements_;
   std::vector<std::optional<std::uint32_t>> switch_entries_, switch_tests_;
   std::vector<std::optional<StmtId>> switch_statements_;
   std::vector<BlockDraft> drafts_;

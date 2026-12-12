@@ -524,32 +524,10 @@ class FlowCheck {
             const auto i = *enumeration_->wrappers[wrapper->loop.value];
             Require(enumeration_statements_[i].has_value() && loops_[wrapper->loop.value].has_value(), Error::kControl);
             const auto statement = *enumeration_statements_[i];
-            const auto& syntax = std::get<ForInStmt>(tree_.statements[statement.value].statement);
-            const auto& placement = enumeration_->loops[i];
-            Require(child < block.child_count && enumeration_scopes_[i] == NativeActivation(block.scope), Error::kSequence);
-            const auto next = sequences_.Child(block.first_child + child++);
-            const auto exhausted = evaluation_.for_in->loops[i].done_edge;
-            if (placement.NeedsExhaustionScope(edges_->HasCopies(exhausted))) {
-              const auto& scope = sequences_.Block(next);
-              Require(tree_.statements[next.value].origin == tree_.statements[statement.value].origin &&
-                  tree_.scopes[scope.scope.value].parent == block.scope && scope.child_count &&
-                  sequences_.Child(scope.first_child) == statement, Error::kSequence);
-              flow_.enumerations[i].exhaustion_scope = next;
-              std::uint32_t after = 1;
-              edges_->Consume(exhausted, scope, after);
-              if (placement.exhaustion) {
-                Require(pending < tasks_.size(), Error::kResourceLimit);
-                tasks_[pending++] = {*placement.exhaustion, next, after};
-              } else Require(after == scope.child_count, Error::kSequence);
-            } else {
-              Require(next == statement, Error::kSequence);
-              edges_->Consume(exhausted, block, child);
-            }
+            EnumerationLoop(i, block, child, pending, control_.loops[wrapper->loop.value].body);
             const auto offset = cursor->value - flow_.first_control.value;
             flow_.enumeration_controls[offset] = EnumerationControl::kLoop;
             flow_.controls[offset] = tree_.statements[statement.value].origin; flow_.control_statements[offset] = statement;
-            Require(pending < tasks_.size(), Error::kResourceLimit);
-            tasks_[pending++] = {control_.loops[wrapper->loop.value].body, syntax.body, 0};
             cursor = node.next; continue;
           }
           Loop(*cursor, block, child, pending);
@@ -592,9 +570,15 @@ class FlowCheck {
         if (enumeration_ && predicate) {
           const auto member = evaluation_.for_in->operations[predicate->value];
           if (member && member->role == ForInRole::kDecision) {
-            RecordNativeExhaustion(node, evaluation_.for_in->loops[member->loop].done_edge,
-                flow_.enumeration_controls);
-            cursor = enumeration_->loops[member->loop].body;
+            const auto& placement = enumeration_->loops[member->loop];
+            if (placement.loop) {
+              RecordNativeExhaustion(node, evaluation_.for_in->loops[member->loop].done_edge,
+                  flow_.enumeration_controls);
+              cursor = placement.body;
+            } else {
+              EnumerationLoop(member->loop, block, child, pending, placement.body);
+              cursor = following;
+            }
             continue;
           }
         }
@@ -2577,6 +2561,55 @@ class FlowCheck {
       flow_.inactive_controls[i - flow_.first_control.value] = 1;
     }
   }
+  void EnumerationLoop(std::uint32_t i, const BlockStmt& block, std::uint32_t& child,
+      std::size_t& pending, std::optional<ControlId> body) {
+    Require(enumeration_statements_[i].has_value(), Error::kControl);
+    const auto statement = *enumeration_statements_[i];
+    const auto& syntax = std::get<ForInStmt>(tree_.statements[statement.value].statement);
+    const auto& placement = enumeration_->loops[i];
+    Require(child < block.child_count && enumeration_scopes_[i] == NativeActivation(block.scope), Error::kSequence);
+    const auto next = sequences_.Child(block.first_child + child++);
+    const auto exhausted = evaluation_.for_in->loops[i].done_edge;
+    if (placement.NeedsExhaustionScope(edges_->HasCopies(exhausted))) {
+      const auto& scope = sequences_.Block(next);
+      Require(tree_.statements[next.value].origin == tree_.statements[statement.value].origin &&
+          tree_.scopes[scope.scope.value].parent == block.scope && scope.child_count &&
+          sequences_.Child(scope.first_child) == statement, Error::kSequence);
+      flow_.enumerations[i].exhaustion_scope = next;
+      std::uint32_t after = 1;
+      edges_->Consume(exhausted, scope, after);
+      if (placement.exhaustion) {
+        Require(pending < tasks_.size(), Error::kResourceLimit);
+        tasks_[pending++] = {*placement.exhaustion, next, after};
+      } else Require(after == scope.child_count, Error::kSequence);
+    } else {
+      Require(next == statement, Error::kSequence);
+      edges_->Consume(exhausted, block, child);
+    }
+    auto statement_body = syntax.body;
+    std::uint32_t body_child = 0;
+    if (!placement.loop) {
+      const auto& wrapper = sequences_.Block(syntax.body);
+      Require(wrapper.child_count == 2, Error::kSequence);
+      statement_body = sequences_.Child(wrapper.first_child);
+      const auto terminal = sequences_.Child(wrapper.first_child + 1);
+      const auto& statement_node = tree_.statements[terminal.value];
+      const auto* stop = std::get_if<BreakStmt>(&statement_node.statement);
+      const auto& protocol = evaluation_.for_in->loops[i];
+      const auto& traversed = sequences_.Block(statement_body);
+      Require(stop && stop->target == flow_.enumerations[i].exhaustion_scope.value_or(statement) &&
+          statement_node.origin.value == graph_.ops[protocol.decision.value].origin.value &&
+          tree_.scopes[traversed.scope.value].parent == wrapper.scope, Error::kSequence);
+      flow_.enumerations[i].single_pass_break = terminal;
+      edges_->Consume(protocol.body_edge, traversed, body_child);
+    }
+    if (body) {
+      Require(pending < tasks_.size(), Error::kResourceLimit);
+      tasks_[pending++] = {*body, statement_body, body_child};
+    } else {
+      Require(body_child == sequences_.Block(statement_body).child_count, Error::kSequence);
+    }
+  }
   void Enumeration(analysis::OpId id, const BlockStmt& block, std::uint32_t& child, bool commit) {
     const auto member = *evaluation_.for_in->operations[id.value];
     const auto& protocol = evaluation_.for_in->loops[member.loop];
@@ -2594,12 +2627,12 @@ class FlowCheck {
       flow_.enumerations[member.loop] = {event, statement, syntax.object, key, block.scope,
           enumeration_->loops[member.loop].acquisition, event.key.success, event.key.exhausted};
       const auto loop = enumeration_->loops[member.loop].loop;
-      Require(!loops_[loop.value], Error::kControl); loops_[loop.value] = statement;
+      if (loop) { Require(!loops_[loop->value], Error::kControl); loops_[loop->value] = statement; }
       // Stage is still checked at the original acquisition, not at the loop's
       // header or a body call. Forwarding never invents catch snapshots.
       edges_->Stage(id, block, child);
     }
-    if (member.role == ForInRole::kDecision && commit)
+    if (member.role == ForInRole::kDecision && commit && enumeration_->loops[member.loop].loop)
       edges_->Consume(event.key.success, block, child);
   }
   void Operations(std::optional<ControlId> cursor,TreeRegion region,const ControlNode& node,

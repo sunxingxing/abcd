@@ -8,12 +8,14 @@
 #include <memory>
 
 namespace abcd::source {
+enum class ForInExecution : std::uint8_t { kRepeat, kOnce };
 struct ForInLoop {
   analysis::OpId acquisition, advance, decision;
   analysis::ValueId enumerator, key;
   analysis::UseId object;
   analysis::WorkBlockId header, body, exit;
   analysis::EdgeId body_edge, done_edge;
+  ForInExecution execution = ForInExecution::kRepeat;
   bool operator==(const ForInLoop&) const = default;
 };
 struct ForInKeyUse {

@@ -320,16 +320,25 @@ class Proof {
     std::pmr::vector<Event> after(g.ops.size(), {}, &q.memory), control_after(g.ops.size(), {}, &q.memory);
     const auto event = Events(false, after); const auto control = Events(true, control_after);
     std::pmr::vector<std::optional<std::uint32_t>> owners(loops.loops.size(), {}, &q.memory);
+    bool single_pass = false;
     for (std::uint32_t l = 0; l < plan.loops.size(); ++l) {
       q.Step(); auto& loop = plan.loops[l]; q.witness = {Error::kAdvance, loop.acquisition, loop.advance};
       q.Require(advances[loop.acquisition.value].has_value(), Error::kAdvance);
-      const auto natural = loops.owners[g.ops[loop.advance.value].block.value]; q.Require(natural.has_value(), Error::kAdvance);
-      q.Require(!owners[natural->value], Error::kAdvance); owners[natural->value] = l;
-      loop.header = {loops.loops[natural->value].header.value};
-      q.Require(!Inside(*natural, g.ops[loop.acquisition.value].block) &&
-          Dominates(Success(loop.acquisition), loop.header), Error::kIdentity);
+      const auto step = g.ops[loop.advance.value].block;
+      auto natural = loops.owners[step.value];
+      if (natural && Inside(*natural, g.ops[loop.acquisition.value].block)) natural.reset();
+      if (natural) {
+        q.Require(!owners[natural->value], Error::kAdvance); owners[natural->value] = l;
+        loop.header = {loops.loops[natural->value].header.value};
+      } else {
+        single_pass = true;
+        loop.execution = ForInExecution::kOnce;
+        loop.header = step;
+      }
+      const auto acquired = Success(loop.acquisition);
+      q.Require(Dominates(acquired, loop.header), Error::kIdentity);
       q.Require(after[loop.acquisition.value] == Event{true, loop.advance}, Error::kAcquisitionOrder);
-      q.Require(event[loop.header.value] == Event{true, loop.advance}, Error::kAdvance);
+      if (natural) q.Require(event[loop.header.value] == Event{true, loop.advance}, Error::kAdvance);
       q.Require(control_after[loop.advance.value].resolved && control_after[loop.advance.value].operation, Error::kDone);
       loop.decision = *control_after[loop.advance.value].operation;
       const auto& branch_op = g.ops[loop.decision.value]; const auto* branch = std::get_if<ValueBranch>(&branch_op.operation);
@@ -356,10 +365,11 @@ class Proof {
         if (done) { loop.done_edge = originals[a]; loop.exit = {arc.target.value}; }
         else { loop.body_edge = originals[a]; loop.body = {arc.target.value}; }
       }
-      q.Require(Inside(*natural, loop.body) && !Inside(*natural, loop.exit), Error::kExit);
+      if (natural) q.Require(Inside(*natural, loop.body) && !Inside(*natural, loop.exit), Error::kExit);
       q.Require(Dominates(Success(loop.advance), branch_op.block), Error::kAdvance);
       MarkCompletionTest(loop);
     }
+    if (single_pass) VerifySinglePassEntries(plan, event);
     for (std::uint32_t e = 0; e < arcs.size(); ++e) {
       q.Step(); if (!loops.backedges[e] || !owners[loops.backedges[e]->value]) continue;
       const auto& loop = plan.loops[*owners[loops.backedges[e]->value]];
@@ -368,6 +378,29 @@ class Proof {
     }
     Uses(plan); Catches(plan); Members(plan); StepPrefixes(plan, after, owners);
     plan.allocated_bytes = q.memory.Peak(); plan.work = q.initial - q.remaining; return plan;
+  }
+  void VerifySinglePassEntries(const ForInPlan& plan, std::span<const Event> event) {
+    // The normal event index defines the cone of transparent paths to each
+    // step. Check all incoming edges, including exceptional ones. The only
+    // way to enter that cone is a new successful acquisition; a completed
+    // step cannot reenter through a catch or a transparent backedge.
+    for (std::uint32_t i = 0; i < g.edges.size(); ++i) {
+      q.Step();
+      const auto& edge = g.edges[i];
+      if (!dom.nodes[edge.source.value].begin) continue;
+      const auto next = event[edge.target.value];
+      if (!next.resolved || !next.operation || !key_loop[next.operation->value]) continue;
+      const auto& loop = plan.loops[*key_loop[next.operation->value]];
+      if (loop.execution != ForInExecution::kOnce) continue;
+      q.witness = {Error::kAdvance, loop.acquisition, loop.advance, {}, {}, {}, EdgeId{i}};
+      const auto acquired = Success(loop.acquisition);
+      // When the first event belongs to another block, this predecessor
+      // contains no event of its own.
+      const bool transparent = edge.source != g.ops[loop.advance.value].block && event[edge.source.value] == next;
+      q.Require(edge.kind != FlowEdgeKind::kException &&
+          ((edge.target == acquired && edge.source == g.ops[loop.acquisition.value].block) ||
+           edge.source == acquired || transparent), Error::kAdvance);
+    }
   }
   void StepPrefixes(ForInPlan& plan, std::span<const Event> after,
       std::span<const std::optional<std::uint32_t>> owners) {

@@ -61,6 +61,7 @@ struct OriginalEnumeration {
   analysis::EdgeId success, exhausted;
   // Explicit breaks leave this scope and bypass the exhaustion-only tail.
   std::optional<StmtId> exhaustion_scope;
+  std::optional<StmtId> single_pass_break;
 };
 struct OriginalEnumerationExit {StmtId statement; std::uint32_t loop; LoopTransferKind kind; TreeOriginId origin;};
 struct OriginalEnumerationInput { std::uint32_t loop; analysis::UseId use; ExprId expression; };
