@@ -331,7 +331,11 @@ struct FlowOriginalAction {FlowPoint before;std::optional<FlowPoint> normal;Flow
 // expression actions. Payload evaluation precedes return/throw endpoints;
 // a normal statement's next point is its own successful completion.
 struct FlowStatementAction {OriginalStatementKind kind;FlowOriginalAction action;};
-struct FlowOriginalException {FlowPoint before,thrown;};
+struct FlowOriginalException {
+  FlowPoint before, thrown;
+  // When present, the native action throws to this private handler first.
+  std::optional<FlowPoint> yield_relay{};
+};
 struct FlowForwardedException {FlowPoint before,thrown; ForInExceptionExitId exit; analysis::WorkBlockId handler; analysis::ValueId payload;};
 // A contract-excluded failure has no physical source throw point. Keeping it
 // distinct from both a mapped route and missing evidence prevents borrowing

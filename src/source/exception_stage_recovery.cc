@@ -411,7 +411,10 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     need(handler.has_value());
     FlowPoint before;
     if (action) {
-      need(action->exceptions.thrown == *handler && !action->exceptions.finalizer);
+      const auto* exception = route ? std::get_if<FlowOriginalException>(route) : nullptr;
+      const bool forwarded = exception && exception->yield_relay == action->exceptions.thrown &&
+          exception->before == action->before && exception->thrown == *handler;
+      need(!action->exceptions.finalizer && (action->exceptions.thrown == *handler || forwarded));
       before = action->before;
     } else {
       // A result saved at its Commit can be read by an outer handler after a
