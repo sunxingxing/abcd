@@ -4,6 +4,7 @@
 #ifndef ABCD_ANALYSIS_NORMALIZED_RAW_SEMANTICS_H_
 #define ABCD_ANALYSIS_NORMALIZED_RAW_SEMANTICS_H_
 #include "abcd/analysis/completion_relation.h"
+#include "capture_flow.h"
 #include "numeric_completion.h"
 #include "semantic_lifter.h"
 namespace abcd::analysis::detail {
@@ -78,10 +79,53 @@ class NormalizedRawSemantics final : public RawEventSemantics {
   bool check_refinements_;
 };
 
+// Match capture's original coroutine exception edges and saved-frame writes.
+// Their register effects are known, but reaching an unprojected VM event is
+// still an unknown observable effect in the completion relation.
+class CapturedRawSemantics final : public RawEventSemantics, public RawEventExtension {
+ public:
+  CapturedRawSemantics(const abc::MethodBody& body, abc::ProfileId profile,
+      std::uint64_t frame, const abc::FrameLayout* layout)
+      : body_(body), frame_(frame), lifter_(profile, frame, {}, layout, {}, {},
+          PrivateNameUse::kObserve) {}
+
+  InstructionLift Lift(const abc::BodyInstruction& site) override { return lifter_.Lift(site); }
+  bool Complete() const override { return lifter_.Complete(); }
+
+  std::optional<RawEventExtensionEffect> Effect(std::size_t instruction) const override {
+    const auto observed = ObserveCoroutine(body_.instructions[instruction], frame_);
+    if (!observed) return {};
+    return RawEventExtensionEffect{observed->effects.normal_registers,
+        observed->effects.exceptional, false, true};
+  }
+
+  bool Resume(std::size_t instruction) const override {
+    // Connect calls this only on a pinned ISA suspend. Async-generator
+    // settlement also saves a frame, with effects owned by ObserveCoroutine.
+    return ObserveCoroutine(body_.instructions[instruction], frame_).has_value();
+  }
+
+  bool SuspensionIsExit() const override { return false; }
+
+ private:
+  const abc::MethodBody& body_;
+  std::uint64_t frame_;
+  SemanticLifter lifter_;
+};
+
 inline void BuildCorrespondingRawEvents(RawEventGraph& raw, abc::ProfileId profile,
-    std::uint64_t frame, const ExceptionFlow& flow, CompletionReplay replay) {
+    std::uint64_t frame, const ExceptionFlow& flow, CompletionReplay replay,
+    const abc::MethodBody& body) {
   const auto dispatch = raw.Select(profile);
   raw.Allocate();
+  if (replay == CompletionReplay::kCapture) {
+    if (!flow.awaits.empty() || !flow.yields.empty() || !flow.patterns.empty() ||
+        flow.has_exception_refinements)
+      throw RawEventFailure{RawEventError::kCorrespondence, {}};
+    CapturedRawSemantics semantics(body, profile, frame, flow.frame ? &*flow.frame : nullptr);
+    raw.Connect(dispatch, profile, frame, &semantics, &semantics);
+    return;
+  }
   const bool all = replay == CompletionReplay::kAllProtocols;
   const bool normalized = all || !flow.awaits.empty();
   const auto refinements = flow.has_exception_refinements

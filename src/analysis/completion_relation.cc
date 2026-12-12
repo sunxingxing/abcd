@@ -310,7 +310,7 @@ CompletionRelationInputs::CompletionRelationInputs(const abc::MethodBody& body,
     : body_(body), profile_(profile), frame_(frame), flow_(flow), ssa_(ssa),
       replay_(replay), policy_(policy), grant_(budget.bytes),
       arena_(budget), raw_(body, arena_), catches_(arena_.Resource()) {
-  detail::BuildCorrespondingRawEvents(raw_, profile, frame, flow, replay);
+  detail::BuildCorrespondingRawEvents(raw_, profile, frame, flow, replay, body);
   if (policy) catches_ = DeriveCatchPayloadDomains(flow, ssa, *policy, arena_);
   entry_dominance_ = BuildEntryDominance(flow, arena_);
   arena_.Retain(entry_dominance_.nodes.capacity() * sizeof(DominatorNode));
@@ -364,7 +364,7 @@ template<bool Outcomes, bool Terminal = false> class Relation {
       nodes_ = shared->Nodes();
       index_ = &shared->Indexed();
     } else {
-      detail::BuildCorrespondingRawEvents(raw_, profile, frame, flow, budget.replay);
+      detail::BuildCorrespondingRawEvents(raw_, profile, frame, flow, budget.replay, body);
       nodes_ = raw_.Nodes();
       owned_index_.emplace(body, flow, ssa, nodes_, arena_);
       index_ = &*owned_index_;
@@ -877,8 +877,8 @@ template<bool Outcomes, bool Terminal = false> class Relation {
       trace.stage=OutcomeStage::kRead;return;
     }
     if(original.phase==ExceptionPhase::kBefore && before==query_.call) {
-      const auto* call=std::get_if<ReceiverCall>(&op);
-      const auto callee=call?Get(Read(original.instruction,Accumulator{}),state.environment):Value{};
+      const auto& call=std::get<ReceiverCall>(op);
+      const auto callee=Get(Read(original.instruction,call.callee),state.environment);
       if(trace.stage!=OutcomeStage::kRead) {
         Unproved(state,CloseOutcomeGap::kRepeatedEvent,node);return;
       }
@@ -945,7 +945,7 @@ template<bool Outcomes, bool Terminal = false> class Relation {
       const bool read=source==query_.read;
       const auto expected=read?OutcomeStage::kEntry:OutcomeStage::kRead;
       if(trace.stage!=expected) {Unproved(state,CloseOutcomeGap::kRepeatedEvent,source);return;}
-      if(!read && Get(Read(node.instruction,Accumulator{}),state.environment).observed!=ObservedValue::kReturnMethod) {
+      if(!read && Get(Read(node.instruction,std::get<ReceiverCall>(op).callee),state.environment).observed!=ObservedValue::kReturnMethod) {
         Unproved(state,CloseOutcomeGap::kUnprovedResult,source);return;
       }
       if(exceptional) {
