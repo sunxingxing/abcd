@@ -1106,7 +1106,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         // Class keys are source operands of the class, but their wire use is
         // the later member install. Keep that occurrence and consume each
         // complete conversion subtree using the ordinary suffix scheduler.
-        const auto keys = class_keys.ForClass({index});
+        const auto keys = flow == EvaluationFlow::kNormal ? class_keys.ForClass({index}) :
+            std::span<const ClassKeyEvaluation>{};
         for (auto it = keys.rbegin(); it != keys.rend(); ++it) {
           step();
           const auto id = it->conversion;
@@ -1406,7 +1407,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
     }
     if (flow == EvaluationFlow::kPhased) {
-      const auto expressions = BuildPhaseExpressions(graph, plan, {bytes, work}, lexical_receiver_checks);
+      const auto expressions = BuildPhaseExpressions(graph, plan, {bytes, work}, class_keys, lexical_receiver_checks);
       if (const auto* error = std::get_if<EvaluationFailure>(&expressions)) return *error;
       // Only argument prefixes outlive corridor scheduling. Its private
       // indexes and provisional expression partition have ended.

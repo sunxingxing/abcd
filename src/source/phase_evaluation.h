@@ -7,6 +7,7 @@
 #include "evaluation_plan.h"
 
 namespace abcd::source {
+class ClassKeyOperands;
 struct PhaseEvaluationCost {
   std::size_t bytes = 0;
   std::uint64_t work = 0;
@@ -15,6 +16,7 @@ struct PhaseEvaluationCost {
 // Discard the candidate plan on failure; original phases/SSA are never edited.
 [[nodiscard]] std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
     const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget,
+    const ClassKeyOperands& class_keys,
     std::span<const analysis::OpId> lexical_receiver_checks = {});
 // Checks proposed forest edges and ordered interval equations independently;
 // does not rerun the builder's choice of which operands to retain as snapshots.
@@ -37,7 +39,7 @@ class CheckedPhaseProjection {
 };
 [[nodiscard]] std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,
-    CheckedPhaseProjection);
+    CheckedPhaseProjection, const ClassKeyOperands&);
 // Source occurrence projection on an already validated graph and alias map.
 // A caller supplying copy_steps requests pure-copy identity and charges its walk.
 [[nodiscard]] bool IsMemberReceiver(const analysis::ValueProgram& graph,

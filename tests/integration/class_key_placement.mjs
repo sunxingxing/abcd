@@ -17,6 +17,7 @@ const cases = [
   {name: 'derived-static-number', derived: true, isStatic: true, numeric: true, ark: true},
   {name: 'derived-static', derived: true, isStatic: true, ark: true},
   {name: 'derived-method', derived: true, isStatic: true, method: true, ark: true},
+  {name: 'derived-method-with-handler', derived: true, isStatic: true, method: true, ark: true, phased: true},
   {name: 'derived-multiple', derived: true, isStatic: true, second: true, ark: true},
 ];
 
@@ -93,13 +94,102 @@ async function observeClassSelf(text, fault, accessor, pair, tag) {
   }
 }
 
+function observeClassNearHandler(make, fault, duplicate) {
+  const events = [];
+  const failure = {};
+  const symbol = Symbol('last');
+  const key = (name, result) => {
+    events.push(`read ${name}`);
+    if (fault === `read ${name}`) throw failure;
+    return {[Symbol.toPrimitive](hint) {
+      events.push(`convert ${name} ${hint}`);
+      if (fault === `convert ${name}`) throw failure;
+      return result;
+    }};
+  };
+  const hooks = {
+    first: () => key('first', duplicate ? 'middle' : 'first'),
+    second: () => key('second', symbol),
+    work() {
+      events.push('work');
+      if (fault === 'work' || fault === 'handler') throw failure;
+    },
+    handle(error) {
+      assert.equal(error, failure);
+      events.push('handler');
+      if (fault === 'handler') throw error;
+    },
+  };
+  try {
+    const type = make(hooks);
+    const instance = new type();
+    const prototype = type.prototype;
+    const names = Reflect.ownKeys(prototype).map(name => name === symbol ? 'symbol' : name);
+    const first = Object.getOwnPropertyDescriptor(prototype, duplicate ? 'middle' : 'first');
+    const last = Object.getOwnPropertyDescriptor(prototype, symbol);
+    return {events, names, first: first.value.name,
+      firstResult: duplicate ? first.value.call(instance) : first.value.call(instance) === instance,
+      last: last.get.name, lastResult: last.get.call(instance) === instance,
+      flags: [first.enumerable, first.configurable, first.writable, last.enumerable, last.configurable]};
+  } catch (error) {
+    assert.equal(error, failure);
+    return {events, threw: true};
+  }
+}
+
+async function checkClassNearHandler() {
+  let comparisons = 0;
+  const handler = 'try { hooks.work(); } catch (error) { hooks.handle(error); }';
+  for (const before of [true, false]) {
+    const kind = before ? 'handler-before-class' : 'handler-after-class';
+    const text = `export function make(hooks) {
+      ${before ? handler : ''}
+      const type = class {
+        [hooks.first()]() { return this; }
+        middle() { return 41; }
+        get [hooks.second()]() { return this; }
+      };
+      ${before ? '' : handler}
+      return type;
+    }`;
+    const input = join(root, kind + '.js');
+    writeFileSync(input, text);
+    const expected = (await asModule(text)).make;
+    for (const optimization of [0, 2]) {
+      const destination = join(root, `${kind}-O${optimization}`);
+      const abc = destination + '.abc';
+      const assembly = compile(input, abc, optimization);
+      assert.match(assembly, /\bcatchall\b/);
+      assert.deepEqual(keyOperations(assembly), [
+        'callruntime.topropertykey', 'callruntime.topropertykey', 'defineclasswithbuffer',
+        'stownbyvaluewithnameset', 'definegettersetterbyvalue']);
+      execFileSync(engine, [abc, destination, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(destination, 'manifest.json'), 'utf8'));
+      const [record] = records.filter(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, JSON.stringify(record?.source_failure));
+      assert.ok(record.source.endsWith('.mjs'));
+      const actual = (await asModule(readFileSync(join(destination, record.source)))).make;
+      for (const fault of [null, 'work', 'handler', 'read first', 'convert first', 'read second', 'convert second']) {
+        for (const duplicate of [false, true]) {
+          assert.deepEqual(observeClassNearHandler(actual, fault, duplicate),
+            observeClassNearHandler(expected, fault, duplicate), `${kind}/O${optimization}/${fault}/${duplicate}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`Computed class keys with adjacent handlers: ${comparisons} behavior comparisons passed`);
+}
+
 try {
-  for (const {name: label, derived, isStatic, numeric, method, second, ark} of cases) {
+  await checkClassNearHandler();
+  for (const {name: label, derived, isStatic, numeric, method, second, ark, phased} of cases) {
     const heritage = derived ? ' extends base()' : '';
     const constructor = derived ? 'constructor() { super(); }' : '';
     const key = numeric ? '+key()' : 'key()';
     const additional = second ? 'get [other()]() { return this; }' : '';
     const text = `export function make(${derived ? 'base, ' : ''}key${second ? ', other' : ''}) {
+      ${phased ? 'try { globalThis.prepare(); } catch (error) { globalThis.handle(error); }' : ''}
       return class${heritage} {
         ${constructor} ${isStatic ? 'static ' : ''}${method ? '' : 'get '}[${key}]() { return this; } ${additional}
       };

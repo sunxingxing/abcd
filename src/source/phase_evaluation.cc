@@ -11,6 +11,7 @@
 #include <new>
 #include <stdexcept>
 #include "checked_read_event.h"
+#include "class_key_operands.h"
 #include "exception_copy_emission.h"
 #include "literal_event_view.h"
 #include "literal_field_forest.h"
@@ -51,7 +52,8 @@ bool Inputs(const ValueOp& op, const OpEvaluation& placement) {
       (PhaseCorridors::Expression(op.operation) ||
        (eager_owner && PhaseCorridors::ConsumesOperands(op.operation)));
 }
-std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget) {
+std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
+    const ClassKeyOperands& class_keys, PhaseBudget& budget) {
   std::vector<OpId> roots;
   budget.Array(roots, graph.ops.size());
   // Every legal edge points to a later operation. Backward substitution gives
@@ -65,7 +67,9 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan, P
     const auto consumer = prefix ? plan.argument_prefixes.owners[i] : placement.consumer;
     const auto require_owner = [&](bool ok) { if (!ok) throw EvaluationFailure{Error::kOwnership, EvaluationAt(graph, plan, roots[i], EvaluationObligation::kPhaseRoot)}; };
     require_owner(consumer && consumer->value < graph.uses.size());
-    const auto* owner = std::get_if<OpId>(&graph.uses[consumer->value].owner);
+    const auto* key = class_keys.Conversion(roots[i]);
+    const auto* owner = key && key->key == *consumer ? &key->creation :
+        std::get_if<OpId>(&graph.uses[consumer->value].owner);
     require_owner(owner && owner->value > i && owner->value < roots.size());
     roots[i] = roots[owner->value];
   }
@@ -213,7 +217,7 @@ void SaveRoot(std::vector<RootPlacementUndo>& undo, OpId operation, const OpEval
 void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& corridors,
     const ExpressionCatches& catches, std::vector<EffectInterval>& intervals, PhaseBudget& budget,
     std::size_t effect_extent, const RetryPartition* retry, std::vector<RootPlacementUndo>* undo,
-    std::span<const OpId> lexical_receiver_checks) {
+    std::span<const OpId> lexical_receiver_checks, const ClassKeyOperands& class_keys) {
   const bool native_prefixes = plan.receiver_uses == ReceiverUses::kMemberReference;
   std::vector<std::optional<OpId>> discarded;
   // Only native References use this index. The end of a composite interval
@@ -246,6 +250,23 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
     if (native_prefixes && intervals[i].count && std::holds_alternative<ValueSuperCheck>(op.operation) &&
         std::ranges::binary_search(lexical_receiver_checks, id) && ReceiverArgumentLoad(graph, plan, id)) {
       if (const auto base = corridors.EffectBase(id)) index_prefix(id, *base + intervals[i].end);
+    }
+    // The key's SSA use is the later member installation. In source its
+    // conversion belongs to the class expression, after the heritage operand.
+    const auto keys = class_keys.ForClass(id);
+    for (auto it = keys.rbegin(); it != keys.rend(); ++it) {
+      budget.Step();
+      const auto producer = it->conversion;
+      const auto child = intervals[producer.value];
+      if ((retry && retry->roots[producer.value] != retry->roots[i]) ||
+          plan.operations[producer.value].kind != EvaluationKind::kRoot ||
+          !child.count || child.end != expected || !corridors.BeforeInSequence(producer, id) ||
+          !catches.SameCatch(producer, id)) break;
+      Require(child.count <= expected, Error::kInvalidGraph);
+      expected -= child.count;
+      intervals[i].count += child.count;
+      if (undo) SaveRoot(*undo, producer, plan.operations[producer.value], graph.ops.size(), budget);
+      plan.operations[producer.value] = {EvaluationKind::kInline, it->key, {}};
     }
     if (IsArrayInitialization(plan, id) || NestedLiteralUse(plan, id) ||
         !Inputs(op, plan.operations[i])) continue;
@@ -402,7 +423,7 @@ bool CrossEvaluationInline(const ValueProgram& graph, const EvaluationPlan& plan
 }
 std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
     const ValueProgram& graph, EvaluationPlan& plan, SemanticBudget allowance,
-    std::span<const OpId> lexical_receiver_checks) {
+    const ClassKeyOperands& class_keys, std::span<const OpId> lexical_receiver_checks) {
   try {
     if (plan.flow != EvaluationFlow::kPhased) return PhaseEvaluationCost{};
     PhaseBudget budget(allowance);
@@ -412,8 +433,9 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
     std::vector<EffectInterval> intervals;
     std::vector<RootPlacementUndo> undo;
     budget.Array(intervals, graph.ops.size());
-    Schedule(graph, plan, corridors, catches, intervals, budget, effect_extent, nullptr, &undo, lexical_receiver_checks);
-    const auto roots = Roots(graph, plan, budget);
+    Schedule(graph, plan, corridors, catches, intervals, budget, effect_extent, nullptr, &undo,
+        lexical_receiver_checks, class_keys);
+    const auto roots = Roots(graph, plan, class_keys, budget);
     std::vector<std::uint8_t> rejected;
     budget.Array(rejected, graph.ops.size());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -439,7 +461,8 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
       if (rejected[roots[i].value]) plan.argument_prefixes.owners[i].reset();
     }
     const RetryPartition retry{roots, rejected};
-    Schedule(graph, plan, corridors, catches, intervals, budget, effect_extent, &retry, nullptr, lexical_receiver_checks);
+    Schedule(graph, plan, corridors, catches, intervals, budget, effect_extent, &retry, nullptr,
+        lexical_receiver_checks, class_keys);
     PublishArgumentPrefixes(graph, plan, budget);
     return budget.Cost();
   } catch (TreeStructureError error) {
@@ -489,7 +512,7 @@ EffectInterval ReplayMemberUpdate(const EvaluationPlan& plan, const MemberUpdate
 enum class ProjectionReplay { kAll, kLiteralFields, kNone };
 std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
     const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance, ProjectionReplay replay,
-    const ExceptionCopyEmission* verified_emission = nullptr) {
+    const ExceptionCopyEmission* verified_emission = nullptr, const ClassKeyOperands* checked_keys = nullptr) {
   try {
     if (plan.flow != EvaluationFlow::kPhased) return PhaseEvaluationCost{};
     TreeCheckBudget selected_budget(allowance);
@@ -511,10 +534,13 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
     // peaks separately while keeping the mask live for the corridor check.
     selected_budget.Release(selected_budget.ActiveBytes() - composed.capacity() * sizeof(composed.front()));
     const auto in_composition = [&](std::size_t op) { return !composed.empty() && composed[op]; };
+    std::optional<ClassKeyOperands> local_keys;
+    if (!checked_keys) local_keys.emplace(graph, plan, selected_budget);
+    const auto& class_keys = checked_keys ? *checked_keys : *local_keys;
     PhaseBudget budget(selected_budget.Remaining());
     PhaseCorridors corridors(graph, plan, budget);
     const ExpressionCatches catches(graph, plan, corridors, budget);
-    const auto roots = Roots(graph, plan, budget);
+    const auto roots = Roots(graph, plan, class_keys, budget);
     std::vector<EffectInterval> intervals;
     std::vector<std::uint8_t> consumed;
     budget.Array(intervals, graph.ops.size()); budget.Array(consumed, graph.ops.size());
@@ -531,8 +557,10 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
         Require(!composed.empty() && composed[i] == kComposedCellPostfixMember, Error::kOwnership);
         continue;
       }
+      const auto keys = class_keys.ForClass(id);
+      const bool eager = Inputs(op, BeforeLogicalFusion(graph, plan, i));
       if (in_composition(i) || MemberUpdateIntrinsic(plan,{static_cast<std::uint32_t>(i)}) || IsArrayInitialization(plan, {static_cast<std::uint32_t>(i)}) ||
-          NestedLiteralUse(plan, id) || !Inputs(op, BeforeLogicalFusion(graph, plan, i))) continue;
+          NestedLiteralUse(plan, id) || (!eager && keys.empty())) continue;
       if (!member_events.empty() && member_events[i] == id) {
         const auto* update = MemberUpdateAt(plan, id);
         Require(update, Error::kOwnership);
@@ -546,7 +574,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
       EffectInterval children;
       // Independent forward equations: proposed ordered child intervals must
       // concatenate without gaps/overlap, then end immediately before this op.
-      for (std::uint32_t ordinal = 0; ordinal < op.use_count; ++ordinal) {
+      for (std::uint32_t ordinal = 0; eager && ordinal < op.use_count; ++ordinal) {
         budget.Step(); const UseId use{op.first_use.value + ordinal};
         const auto prefixes = plan.argument_prefixes.For(use);
         if (!prefixes.empty()) {
@@ -581,6 +609,18 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
             corridors.CanFuse(*producer, id, use), Error::kOrder);
         consumed[producer->value] = 1;
         Require(children.Append(child), Error::kOrder);
+      }
+      for (const auto& key : keys) {
+        budget.Step();
+        const auto producer = key.conversion;
+        const auto& placement = plan.operations[producer.value];
+        const auto interval = intervals[producer.value];
+        if (placement.kind != EvaluationKind::kInline || placement.consumer != key.key ||
+            consumed[producer.value] || !corridors.BeforeInSequence(producer, id) ||
+            !catches.SameCatch(producer, id) || !interval.count || !children.Append(interval))
+          throw EvaluationFailure{Error::kOrder,
+              EvaluationAt(graph, plan, producer, EvaluationObligation::kPhaseConsumption)};
+        consumed[producer.value] = 1;
       }
       if (children.count) {
         Require(children.end == end, Error::kOrder);
@@ -628,7 +668,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest
 
 std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest(
     const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget allowance,
-    CheckedPhaseProjection checked) {
-  return CheckPhaseExpressionForest(graph, plan, allowance, ProjectionReplay::kNone, &checked.Emission());
+    CheckedPhaseProjection checked, const ClassKeyOperands& class_keys) {
+  return CheckPhaseExpressionForest(graph, plan, allowance, ProjectionReplay::kNone, &checked.Emission(), &class_keys);
 }
 }  // namespace abcd::source
