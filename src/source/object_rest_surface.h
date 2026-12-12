@@ -26,6 +26,7 @@ struct ObjectRestSurfaceField {
   ExprId base; MemberKey key;
   std::optional<ObjectRestDefaultSurface> fallback = {};
   std::optional<ObjectRestCellStore> cell_store = {};
+  bool split_key = false;
   bool operator==(const ObjectRestSurfaceField&)const=default;
 };
 struct ObjectRestSurface {
@@ -33,6 +34,7 @@ struct ObjectRestSurface {
   std::vector<ObjectRestSurfaceField> fields;
   ExprId source; ArgumentRange keys;
   bool at_first_read = false;
+  bool uses_ark_keys = false;
   [[nodiscard]] StmtId Anchor() const { return at_first_read ? fields.front().statement : statement; }
 };
 void RetainObjectRests(const analysis::ValueProgram&, const EvaluationPlan&,

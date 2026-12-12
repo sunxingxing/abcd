@@ -1163,7 +1163,8 @@ class TreePrinter {
         if(*error==TreeStructureError::kWorkLimit)throw Error::kWorkLimit;
         throw Error::kUnsupportedContext;
       }
-      if (const auto* original = Original()) Result().arkts |= original->requires_ark_generator;
+      if (const auto* original = Original())
+        Result().arkts |= original->requires_ark_generator || original->requires_ark_rest_keys;
     }
     for(const auto& expression:Tree().expressions) {
       const auto* global=std::get_if<GlobalNameExpr>(&expression.expression);
@@ -3180,6 +3181,12 @@ class TreePrinter {
     Name(node.symbol); Push(std::string_view(";"));
     if (node.initializer) { Append(" = "); Push(ExpressionOperand{*node.initializer, {ExpressionGrammar::kAssignmentValue}, Tree().symbols[node.symbol.value].name}); }
   }
+  void ObjectRestKeySelectorName() {
+    const auto name = Names().object_rest_key_selector;
+    if (!name) throw Error::kUnsupportedContext;
+    Append(kObjectRestKeySelector);
+    Numeric(*name);
+  }
   void Run(ObjectRestCursor at) {
     if(at.index==at.pattern->fields.size()) { Append("...");Name(at.pattern->target);return; }
     const auto& field=at.pattern->fields[at.index];const auto& member=std::get<MemberExpr>(Tree().expressions[field.expression.value].expression);
@@ -3200,7 +3207,21 @@ class TreePrinter {
     Push(SymbolName{field.cell_store ? field.cell_store->target : field.target});
     Push(std::string_view(": "));
     if(const auto* key=std::get_if<NameId>(&member.key))Key(Tree().names[key->value]);
-    else {const auto& rest=std::get<ObjectRestExpr>(Tree().expressions[at.pattern->expression.value].expression);const auto excluded_key=Tree().arguments[rest.keys.first+at.index];
+    else {
+      const auto excluded_key = Tree().arguments[at.pattern->keys.first + at.index];
+      if (field.split_key) {
+        // The pinned Ark frontend evaluates the key first for the raw rest
+        // exclusion and again for the Get. Select the already saved operands
+        // in that order, without evaluating either producer a second time.
+        Append("[("); ObjectRestKeySelectorName(); Append(" = !");
+        ObjectRestKeySelectorName(); Append(") ? ");
+        Push(std::string_view("]"));
+        Push(ExpressionOperand{std::get<ComputedKey>(member.key).expression,
+            {ExpressionGrammar::kAssignmentValue}});
+        Push(std::string_view(" : "));
+        Push(ExpressionOperand{excluded_key, {ExpressionGrammar::kAssignmentValue}});
+        return;
+      }
       // The pinned frontend otherwise excludes an identifier's spelling. A
       // certified private String snapshot is inert to read twice: the value
       // sequence forces the computed-key lowering without repeating its producer.
@@ -3209,6 +3230,12 @@ class TreePrinter {
   }
   void PrintObjectRest(StmtId statement, const ObjectRestSurface& pattern) {
     const auto& rest = std::get<ObjectRestExpr>(Tree().expressions[pattern.expression.value].expression);
+    if (pattern.uses_ark_keys) {
+      Append("{\n"); Run(Indent{depth_ + 1});
+      Append("let "); ObjectRestKeySelectorName(); Append(" = false;\n");
+      Run(Indent{depth_ + 1});
+      Push(std::string_view("}")); Push(Indent{depth_}); Push(std::string_view("\n"));
+    }
     Append("("); Push(std::string_view(");"));
     if (const auto* node = std::get_if<ExpressionStmt>(&Tree().statements[statement.value].statement)) {
       const auto* store = pattern.at_first_read && pattern.fields.front().cell_store

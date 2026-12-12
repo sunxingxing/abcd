@@ -302,7 +302,10 @@ void RetainObjectRests(const analysis::ValueProgram& graph, const EvaluationPlan
       RequireTree(member, kProof);
       field.base = member->base;
       field.key = member->key;
+      field.split_key = proof.fields[j].extraction_key.has_value();
+      surface.uses_ark_keys |= field.split_key;
     }
+    original.requires_ark_rest_keys |= surface.uses_ark_keys;
   }
   defaults.reset();
   VerifyObjectRestSurface(tree,original);
@@ -313,7 +316,11 @@ void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& origin
   if(const auto* error=std::get_if<TreeStructureError>(&structure))throw *error;
   const auto& scopes=std::get<TreeStructure>(structure);
   std::size_t query_count=0;for(const auto& pattern:original.object_rests){RequireTree(query_count<SIZE_MAX&&pattern.fields.size()<=SIZE_MAX-query_count-1,TreeStructureError::kResourceLimit);query_count+=pattern.fields.size()+1;}
-  RequireTree(query_count<=SIZE_MAX/2,TreeStructureError::kResourceLimit);std::vector<TreeScopedReference> queries;queries.resize(2*query_count);std::size_t query=0;
+  const std::size_t references_per_field = original.requires_ark_rest_keys ? 3 : 2;
+  RequireTree(query_count<=SIZE_MAX/references_per_field,TreeStructureError::kResourceLimit);
+  std::vector<TreeScopedReference> queries(references_per_field * query_count);
+  std::size_t query = 0;
+  bool requires_ark = false;
   std::vector<std::uint8_t> consumed,captured;consumed.resize(tree.statements.size());captured.resize(tree.symbols.size());for(auto binding:tree.closure_captures){captured[binding.value]=1;}
   const auto target=[&](SymbolId binding,ScopeId scope){RequireTree(binding.value<tree.symbols.size()&&PrivateTarget(tree,binding)&&!captured[binding.value],kProof);queries[query++]={binding,scope};};
   for (const auto& pattern : original.object_rests) {
@@ -338,6 +345,7 @@ void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& origin
     }
     target(pattern.target, destination);
     std::size_t key_index = 0;
+    bool uses_ark_keys = false;
     for (const auto& field : pattern.fields) {
       if (const auto& store = field.cell_store) {
         RequireTree(pattern.at_first_read && store->statement.value < tree.statements.size() &&
@@ -375,6 +383,11 @@ void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& origin
       }
       const auto* member = std::get_if<MemberExpr>(&tree.expressions[field.expression.value].expression);
       RequireTree(member && member->base == field.base && member->key == field.key, kProof);
+      if (field.split_key) {
+        RequireTree(original.requires_ark_rest_keys && !field.fallback &&
+            std::holds_alternative<ComputedKey>(member->key), kProof);
+        uses_ark_keys = true;
+      }
       if (const auto* computed = std::get_if<ComputedKey>(&member->key)) {
         const auto& operand = tree.expressions[computed->expression.value].expression;
         RequireTree(std::holds_alternative<SymbolExpr>(operand) || std::holds_alternative<TreeLiteral>(operand), kProof);
@@ -384,10 +397,17 @@ void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& origin
           target(read->symbol, destination);
           RequireTree(!captured[read->symbol.value], kProof);
         } else RequireTree(std::holds_alternative<TreeLiteral>(tree.expressions[key.value].expression), kProof);
+        // Only inert reads are moved into the Ark projection. The two
+        // original producers stay at their checked evaluation sites.
+        if (field.split_key)
+          if (const auto snapshot = Read(tree, computed->expression)) target(*snapshot, destination);
       }
       ++key_index;
     }
+    RequireTree(pattern.uses_ark_keys == uses_ark_keys, kProof);
+    requires_ark |= uses_ark_keys;
   }
+  RequireTree(original.requires_ark_rest_keys == requires_ark, kProof);
   queries.resize(query);auto resolved=ResolveTreeReferences(tree,queries);for(auto valid:resolved){RequireTree(valid,kProof);}
 }
 }
