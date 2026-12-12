@@ -1,0 +1,84 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [decompiler, compiler, buildDirectory] = process.argv.slice(2);
+const root = mkdtempSync(join(buildDirectory, 'abcd-member-update-prefixes-'));
+const fixtures = {
+  named: 'return owner.send(first.value++, "tag");',
+  computed: 'return owner.send(first[choose()]++, "tag");',
+  multiple: 'return owner.send(first.value++, second.value++, "tag");',
+  prefix: 'return owner.send(++first.value, "tag");',
+};
+
+function observe(run, value, fault) {
+  const log = [];
+  const marker = {};
+  const event = (name, ...args) => {
+    log.push([name, ...args]);
+    if (name === fault) throw marker;
+  };
+  const callee = label => function (...args) {
+    event(label, this === owner, args);
+    return args;
+  };
+  const owner = {
+    get send() {
+      event('get callee');
+      return callee('original call');
+    },
+  };
+  const counter = label => ({
+    get value() {
+      event('get ' + label);
+      return {[Symbol.toPrimitive](hint) {
+        event('convert ' + label, hint);
+        return value;
+      }};
+    },
+    set value(next) {
+      event('set ' + label, next);
+      Object.defineProperty(owner, 'send', {value: callee('replacement call'), configurable: true});
+    },
+  });
+  const choose = () => { event('key'); return 'value'; };
+  const report = error => { event('catch', error === marker, error === marker ? null : error.name); };
+  const result = run(owner, counter('first'), counter('second'), choose, report);
+  return {result, log};
+}
+
+try {
+  for (const [name, body] of Object.entries(fixtures)) {
+    const code = `export function run(owner, first, second, choose, report) {
+      try { ${body} } catch (error) { return report(error); }
+    }`;
+    const original = await import('data:text/javascript,' + encodeURIComponent(code));
+    const input = join(root, name + '.js');
+    writeFileSync(input, code);
+    for (const level of [0, 2]) {
+      const output = join(root, `${name}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(record => record.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${level} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await import(pathToFileURL(join(output, record.source)));
+      for (const value of [-0, NaN, '4', 3n, Symbol('invalid')]) {
+        for (const fault of ['none', 'get callee', 'key', 'get first', 'convert first', 'set first',
+          'get second', 'convert second', 'set second', 'original call']) {
+          assert.deepEqual(observe(recovered.run, value, fault), observe(original.run, value, fault),
+            `${name}/O${level}/${String(value)}/${fault}`);
+        }
+      }
+    }
+  }
+} finally {
+  rmSync(root, {recursive: true, force: true});
+}

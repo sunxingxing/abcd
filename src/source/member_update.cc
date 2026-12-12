@@ -674,6 +674,8 @@ void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p,
                               update.ports.capacity() * sizeof(MemberUpdatePort);
   }
   p.member_updates = std::move(owned);
+  auto& prefixes = p.argument_prefixes;
+  bool transferred_prefix = false;
   for (const auto& update : MemberUpdates(p).updates) {
     budget.Step();
     p.operations[update.read.value] = {
@@ -694,6 +696,30 @@ void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p,
     // incoming edge still owns the mutation result within that selection.
     p.operations[update.write.value] = {
         AssignmentResultKind(g.uses[update.result->value]), update.result, {}};
+    // A provisional discarded Set can have been attached to a later
+    // argument. The checked native update now executes that same Set at
+    // its original result use as part of the ordered Get/Set interval.
+    if (prefixes.Owns(update.write)) {
+      prefixes.owners[update.write.value].reset();
+      transferred_prefix = true;
+    }
+  }
+  if (transferred_prefix) {
+    std::size_t next = 0;
+    for (auto& range : prefixes.operands) {
+      budget.Step();
+      const auto original = range;
+      range.first = next;
+      for (std::size_t i = original.first; i < original.first + original.count; ++i) {
+        budget.Step();
+        const auto root = prefixes.roots[i];
+        if (prefixes.Owns(root)) prefixes.roots[next++] = root;
+      }
+      range.count = next - range.first;
+      if (!range.count) range.logical_reference = false;
+    }
+    prefixes.roots.resize(next);
+    if (!next) prefixes = {};
   }
   for (std::size_t i = 0; i < MemberUpdates(p).moves.size(); ++i)
     if (MemberUpdates(p).moves[i]) {
