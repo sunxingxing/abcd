@@ -84,8 +84,11 @@ class Analysis {
   }
   void Require(bool ok,Error error) const { if(!ok){auto f=failure_;f.kind=error;throw f;} }
   void At(OpId id) { failure_.location=OperationLocation(g_,id); }
-  void Context(const CellParameterDefault& d) {
-    failure_={};failure_.parameter=d.parameter;failure_.local=d.destination;if(const auto* capture=std::get_if<CellParameterCapture>(&d.source))failure_.outer=capture->identity;At(d.branch);
+  void Context(const CellParameterDefault& d, bool source = true) {
+    failure_={};failure_.parameter=d.parameter;failure_.local=d.destination;
+    if (source)
+      if (const auto* capture = std::get_if<CellParameterCapture>(&d.source)) failure_.outer = capture->identity;
+    At(d.branch);
   }
   void Index() {
     Require(g_.phases.empty(),Error::kCatchState);
@@ -202,7 +205,15 @@ class Analysis {
         continue;
       }
       d.fallback_store = *fallback;
-      const auto use=FindOperand(*fallback,OperandRole::kStoredValue);
+      Require(out.size()<out.capacity(),Error::kParameterIdentity);out.push_back(d);
+    }
+    Step(out.size()*std::bit_width(out.size()+1));std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.parameter<b.parameter;});
+    Require(!out.empty(),Error::kParameterIdentity);return out;
+  }
+  void ResolveSources(std::span<CellParameterDefault> defaults) {
+    for (auto& d : defaults) {
+      Step(); Context(d, false);
+      const auto use=FindOperand(d.fallback_store,OperandRole::kStoredValue);
       const auto producer=Producer(Canon(g_.uses[use.value].operand));
       if(const auto literal=DefaultLiteral(d, use)) {
         d.source=*literal;
@@ -218,23 +229,39 @@ class Analysis {
         Require(Op(capture.read).result&&guards_[Op(capture.read).result->value],Error::kGuard);capture.guard=*guards_[Op(capture.read).result->value];
         d.source=capture;
       }
-      Require(out.size()<out.capacity(),Error::kParameterIdentity);out.push_back(d);
     }
-    Step(out.size()*std::bit_width(out.size()+1));std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.parameter<b.parameter;});
-    Require(!out.empty(),Error::kParameterIdentity);return out;
   }
+
+  void VerifyRetained(const CellParameterDefault& d, std::uint32_t length) {
+    Context(d, false);
+    Require(d.parameter == length, Error::kParameterOrder);
+    VerifyBoundary(d);
+    const auto& local = c_.cells[d.local.value];
+    Require(local.count >= 3 && c_.accesses[local.first].operation == d.initial_store &&
+        c_.accesses[local.first + 1].operation == d.test, Error::kLocalCell);
+    for (std::uint32_t i = 2; i < local.count; ++i) {
+      Step(); const auto& access = c_.accesses[local.first + i];
+      if (access.kind != CellAccessKind::kStore || access.operation == d.fallback_store) continue;
+      Require(dom_.Dominates({d.join.value}, {Op(access.operation).block.value}), Error::kBodyState);
+    }
+    const auto store_block = Op(d.fallback_store).block;
+    const auto missing = g_.edges[d.missing.value].target;
+    Require(store_block != d.join && post_.Dominates({store_block.value}, {missing.value}),
+        Error::kBodyState);
+    bool initialized = false;
+    Walk(missing, d.join, [&](WorkBlockId block) { initialized |= block == store_block; });
+    Require(initialized, Error::kBodyState);
+    Walk(g_.edges[d.provided.value].target, d.join, [&](WorkBlockId block) {
+      Require(block != store_block, Error::kBodyState);
+    });
+  }
+
   void Verify(std::span<const CellParameterDefault> defaults,std::uint32_t length) {
     Require(!defaults.empty()&&defaults.front().parameter==length,Error::kParameterOrder);
     std::optional<WorkBlockId> last_effectful_default;
     for(std::size_t i=0;i<defaults.size();++i) {
       Step();const auto& d=defaults[i];Context(d);
-      Require(d.parameter<p_.formals.size()&&p_.formals[d.parameter].entry==d.entry,Error::kParameterIdentity);
-      Require(d.entry.value<g_.values.size(),Error::kParameterIdentity);
-      const auto* entry=std::get_if<EntryDefinition>(&g_.values[d.entry.value].origin);
-      Require(entry&&std::holds_alternative<ParameterEntry>(*entry)&&std::get<ParameterEntry>(*entry).index==d.parameter,Error::kParameterIdentity);
-      Require(d.local.value<c_.cells.size(),Error::kCorrespondence);
-      const auto* local=std::get_if<AllocatedCell>(&c_.cells[d.local.value].storage);
-      Require(local&&local->allocation==d.destination.allocation&&local->slot.value==d.destination.slot.value,Error::kLocalCell);
+      VerifyBoundary(d);
       const auto* capture=std::get_if<CellParameterCapture>(&d.source);
       const auto* literal=std::get_if<CellParameterLiteral>(&d.source);
       if (!literal) last_effectful_default = d.join;
@@ -245,23 +272,11 @@ class Analysis {
         Require(outer&&outer->depth==capture->identity.depth&&outer->slot.value==capture->identity.slot.value,Error::kOuterBinding);
       }
       if(i)Require(defaults[i-1].parameter<d.parameter&&dom_.Dominates({defaults[i-1].join.value},{Op(d.branch).block.value}),Error::kParameterOrder);
-      Require(d.join.value<g_.blocks.size()&&post_.nodes[Op(d.branch).block.value].parent==BlockId{d.join.value}&&
-          dom_.Dominates({Op(d.branch).block.value},{d.join.value}),Error::kBodyState);
-      const auto& init=Op(d.initial_store);const auto& test=Op(d.test);const auto& read=Op(d.Initializer());const auto& store=Op(d.fallback_store);
-      Require(std::holds_alternative<ValueEnvironmentPush>(Op(d.destination.allocation).operation),Error::kLocalCell);
-      Require(init.exceptional==ExceptionalCompletion::kImpossible&&init.before_throw==LanguageEffect::kNone&&
-          init.normal==(LanguageEffect::kLexicalWrite|LanguageEffect::kEnvironmentRead)&&
-          store.exceptional==ExceptionalCompletion::kImpossible&&store.before_throw==LanguageEffect::kNone&&
-          store.normal==(LanguageEffect::kLexicalWrite|LanguageEffect::kEnvironmentRead),Error::kBodyState);
-      Require(test.exceptional==ExceptionalCompletion::kImpossible&&test.before_throw==LanguageEffect::kNone&&
-          test.normal==(LanguageEffect::kLexicalRead|LanguageEffect::kEnvironmentRead),Error::kLocalCell);
-      Require(std::holds_alternative<ValueLexicalStore>(init.operation)&&c_.operations[d.initial_store.value]==d.local&&
-          Same(Operand(d.initial_store,OperandRole::kStoredValue),d.entry)&&Before(d.destination.allocation,d.initial_store)&&Before(d.initial_store,d.test),Error::kLocalCell);
-      Require(std::holds_alternative<ValueLexicalLoad>(test.operation)&&test.result&&c_.operations[d.test.value]==d.local,Error::kLocalCell);
+      const auto& read = Op(d.Initializer());
+      const auto& store = Op(d.fallback_store);
       if(d.Initializer()!=d.fallback_store)
         Require(read.result.has_value()&&Before(d.Initializer(),d.fallback_store),Error::kBodyState);
       const auto operand=FindOperand(d.fallback_store,OperandRole::kStoredValue);
-      Require(std::holds_alternative<ValueLexicalStore>(store.operation)&&c_.operations[d.fallback_store.value]==d.local,Error::kBodyState);
       if(literal) {
         Require(DefaultLiteral(d, operand)==*literal&&!exit_[d.Initializer().value],Error::kCorrespondence);
       } else {
@@ -299,19 +314,8 @@ class Analysis {
           Require(false,Error::kBodyState);break;
         }
       }
-      const auto& binary=Op(d.comparison);const auto* comparison=std::get_if<ValueBinary>(&binary.operation);
-      Require(comparison&&binary.result&&Pure(binary)&&(comparison->op==BinaryOperator::kStrictEqual||comparison->op==BinaryOperator::kStrictNotEqual),Error::kParameterIdentity);
-      const auto a=Operand(d.comparison,OperandRole::kLeft),b=Operand(d.comparison,OperandRole::kRight);
-      Require((Same(a,*test.result)&&Same(b,SpecialValue::kUndefined))||(Same(b,*test.result)&&Same(a,SpecialValue::kUndefined)),Error::kParameterIdentity);
-      const auto& branch=Op(d.branch);const auto* predicate=std::get_if<ValueBranch>(&branch.operation);
-      Require(predicate&&Pure(branch)&&Same(Operand(d.branch,OperandRole::kCondition),*binary.result)&&Before(d.test,d.comparison)&&Before(d.comparison,d.branch),Error::kParameterIdentity);
-      Require(d.missing.value<g_.edges.size()&&d.provided.value<g_.edges.size()&&d.missing!=d.provided,Error::kParameterIdentity);
-      const bool positive=predicate->predicate==UnaryOperator::kTrueOrNonzeroNumber;
-      Require(positive||predicate->predicate==UnaryOperator::kFalseOrZero,Error::kParameterIdentity);
-      const bool taken=(comparison->op==BinaryOperator::kStrictEqual)==positive;
       for(const auto [edge,missing]:{std::pair{d.missing,true},std::pair{d.provided,false}}) {
         const auto& e=g_.edges[edge.value];failure_.location.edge=edge;
-        Require(e.source==branch.block&&e.kind==((taken==missing)?FlowEdgeKind::kTaken:FlowEdgeKind::kFallthrough),Error::kParameterIdentity);
         Walk(e.target,d.join,[&](WorkBlockId block){
           Require(!region_[block.value],Error::kParameterOrder);region_[block.value]=static_cast<std::uint32_t>(2*i+(missing?1:2));
         });
@@ -404,6 +408,61 @@ class Analysis {
     }
   }
  private:
+  // Both a native initializer and a body-retained default start with the
+  // original parameter, the same allocated cell and an exact missing edge.
+  void VerifyBoundary(const CellParameterDefault& d) {
+    Require(d.parameter < p_.formals.size() && p_.formals[d.parameter].entry == d.entry &&
+        d.entry.value < g_.values.size(), Error::kParameterIdentity);
+    const auto* entry = std::get_if<EntryDefinition>(&g_.values[d.entry.value].origin);
+    const auto* formal = entry ? std::get_if<ParameterEntry>(entry) : nullptr;
+    Require(formal && formal->index == d.parameter, Error::kParameterIdentity);
+    Require(d.local.value < c_.cells.size(), Error::kCorrespondence);
+    const auto* local = std::get_if<AllocatedCell>(&c_.cells[d.local.value].storage);
+    Require(local && local->allocation == d.destination.allocation &&
+        local->slot.value == d.destination.slot.value, Error::kLocalCell);
+    const auto& branch = Op(d.branch);
+    Require(d.join.value < g_.blocks.size() && post_.nodes[branch.block.value].parent == BlockId{d.join.value} &&
+        dom_.Dominates({branch.block.value}, {d.join.value}), Error::kBodyState);
+    const auto& init = Op(d.initial_store);
+    const auto& test = Op(d.test);
+    const auto& store = Op(d.fallback_store);
+    constexpr auto store_effects = LanguageEffect::kLexicalWrite | LanguageEffect::kEnvironmentRead;
+    Require(std::holds_alternative<ValueEnvironmentPush>(Op(d.destination.allocation).operation), Error::kLocalCell);
+    Require(init.exceptional == ExceptionalCompletion::kImpossible && init.before_throw == LanguageEffect::kNone &&
+        init.normal == store_effects && store.exceptional == ExceptionalCompletion::kImpossible &&
+        store.before_throw == LanguageEffect::kNone && store.normal == store_effects, Error::kBodyState);
+    Require(test.exceptional == ExceptionalCompletion::kImpossible && test.before_throw == LanguageEffect::kNone &&
+        test.normal == (LanguageEffect::kLexicalRead | LanguageEffect::kEnvironmentRead), Error::kLocalCell);
+    Require(std::holds_alternative<ValueLexicalStore>(init.operation) && c_.operations[d.initial_store.value] == d.local &&
+        Same(Operand(d.initial_store, OperandRole::kStoredValue), d.entry) &&
+        Before(d.destination.allocation, d.initial_store) && Before(d.initial_store, d.test), Error::kLocalCell);
+    Require(std::holds_alternative<ValueLexicalLoad>(test.operation) && test.result &&
+        c_.operations[d.test.value] == d.local, Error::kLocalCell);
+    Require(std::holds_alternative<ValueLexicalStore>(store.operation) &&
+        c_.operations[d.fallback_store.value] == d.local, Error::kBodyState);
+    const auto& binary = Op(d.comparison);
+    const auto* comparison = std::get_if<ValueBinary>(&binary.operation);
+    Require(comparison && binary.result && Pure(binary) &&
+        (comparison->op == BinaryOperator::kStrictEqual || comparison->op == BinaryOperator::kStrictNotEqual),
+        Error::kParameterIdentity);
+    const auto left = Operand(d.comparison, OperandRole::kLeft);
+    const auto right = Operand(d.comparison, OperandRole::kRight);
+    Require((Same(left, *test.result) && Same(right, SpecialValue::kUndefined)) ||
+        (Same(right, *test.result) && Same(left, SpecialValue::kUndefined)), Error::kParameterIdentity);
+    const auto* predicate = std::get_if<ValueBranch>(&branch.operation);
+    Require(predicate && Pure(branch) && Same(Operand(d.branch, OperandRole::kCondition), *binary.result) &&
+        Before(d.test, d.comparison) && Before(d.comparison, d.branch), Error::kParameterIdentity);
+    Require(d.missing.value < g_.edges.size() && d.provided.value < g_.edges.size() && d.missing != d.provided,
+        Error::kParameterIdentity);
+    const bool positive = predicate->predicate == UnaryOperator::kTrueOrNonzeroNumber;
+    Require(positive || predicate->predicate == UnaryOperator::kFalseOrZero, Error::kParameterIdentity);
+    const bool taken = (comparison->op == BinaryOperator::kStrictEqual) == positive;
+    const auto& missing = g_.edges[d.missing.value];
+    const auto& provided = g_.edges[d.provided.value];
+    Require(missing.source == branch.block && provided.source == branch.block &&
+        missing.kind == (taken ? FlowEdgeKind::kTaken : FlowEdgeKind::kFallthrough) &&
+        provided.kind == (taken ? FlowEdgeKind::kFallthrough : FlowEdgeKind::kTaken), Error::kParameterIdentity);
+  }
   const ValueOp& Op(OpId id){Require(id.value<g_.ops.size(),Error::kCorrespondence);return g_.ops[id.value];}
   static bool Pure(const ValueOp& op){return op.normal==LanguageEffect::kNone&&op.before_throw==LanguageEffect::kNone&&op.exceptional==ExceptionalCompletion::kImpossible;}
   bool Before(OpId a,OpId b){const auto& x=Op(a);const auto& y=Op(b);return x.block==y.block?x.order<y.order:dom_.Dominates({x.block.value},{y.block.value});}
@@ -588,8 +647,34 @@ class Analysis {
 }
 std::variant<CellParameterDefaultProof,CellParameterDefaultFailure> CellParameterDefaultProof::Build(
     const analysis::ValueProgram& g,const analysis::ValueEnvironments& e,const CellPlan& c,
-    const ParameterPlan& p,std::uint32_t length,analysis::SemanticBudget budget) {
-  try {Analysis a(g,e,c,p,budget);a.Index();CellParameterDefaultProof proof;proof.defaults_=a.Discover(length);a.Verify(proof.defaults_,length);proof.cost_=a.Cost();proof.revision_=g.revision;proof.cfg_revision_=g.cfg_revision;return proof;}
+    const ParameterPlan& p,std::uint32_t length,analysis::SemanticBudget budget,
+    std::optional<RetainedCellParameterDefault>* retained) {
+  if (retained) retained->reset();
+  try {
+    Analysis analysis(g,e,c,p,budget);
+    analysis.Index();
+    CellParameterDefaultProof proof;
+    proof.defaults_ = analysis.Discover(length);
+    try {
+      analysis.ResolveSources(proof.defaults_);
+      analysis.Verify(proof.defaults_, length);
+    } catch (const CellParameterDefaultFailure& error) {
+      if (!retained || error.kind == Error::kResourceLimit || error.kind == Error::kWorkLimit)
+        return error;
+      try {
+        analysis.VerifyRetained(proof.defaults_.front(), length);
+        *retained = RetainedCellParameterDefault(g, length, analysis.Cost());
+      } catch (const CellParameterDefaultFailure& rejected) {
+        if (rejected.kind == Error::kResourceLimit || rejected.kind == Error::kWorkLimit) return rejected;
+      }
+      return error;
+    }
+    proof.cost_ = analysis.Cost();
+    proof.revision_ = g.revision;
+    proof.cfg_revision_ = g.cfg_revision;
+    if (retained) *retained = RetainedCellParameterDefault(g, length, proof.cost_);
+    return proof;
+  }
   catch(const CellParameterDefaultFailure& f){return f;}
   catch(const std::bad_alloc&){return CellParameterDefaultFailure{CellParameterDefaultError::kResourceLimit};}
   catch(const std::length_error&){return CellParameterDefaultFailure{CellParameterDefaultError::kResourceLimit};}

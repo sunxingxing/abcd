@@ -57,7 +57,7 @@ constexpr auto kCreationEffects = LanguageEffect::kEnvironmentRead | LanguageEff
     LanguageEffect::kHeapRead | LanguageEffect::kAllocation;
 ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Adverse adverse=Adverse::kNone,bool provided_split=false,bool function=false,bool mixed=false,
     std::optional<TestLiteral> literal={}, std::optional<ValueOperand> local_initializer={},
-    bool hoisted_function = false) {
+    bool hoisted_function = false, bool member_read = false) {
   Builder b;for(std::uint32_t i=0;i<count;++i)b.g.values.push_back({EntryDefinition{ParameterEntry{i}},ValueKinds::Language()});
   const auto locals = static_cast<std::uint16_t>(count + (local_initializer.has_value() || hoisted_function));
   b.Block();const auto environment=b.Op(ValueEnvironmentPush{locals,{}},{},true,LanguageEffect::kEnvironmentWrite);
@@ -105,7 +105,7 @@ ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Advers
     }
     if(b.g.blocks.back().op_count==0)b.Op(ValueNop{});
     if(adverse==Adverse::kDoubleRead)b.Op(ValueLexicalLoad{{{1},{0}}},{},true,LanguageEffect::kLexicalRead|LanguageEffect::kEnvironmentRead);
-    const auto rhs=b.Copy(read,copies);
+    auto rhs=b.Copy(read,copies);
     if(adverse==Adverse::kInitializerObservation)b.Op(ValueGuard{abc::PoolIndex{18}},
         {{OperandRole::kGuardValue,b.Copy(rhs,!std::holds_alternative<ValueId>(rhs))}},false,LanguageEffect::kGuard,true);
     if(split){b.Edge({b.block.value+1},FlowEdgeKind::kFallthrough);b.Block();}
@@ -113,6 +113,8 @@ ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Advers
     if(function_source||literal||adverse==Adverse::kMissingGuard)b.Op(ValueNop{});
     if(split){b.Edge({b.block.value+1},FlowEdgeKind::kFallthrough);b.Block();}
     if(adverse==Adverse::kDuplicateGuard)b.Op(ValueGuard{abc::PoolIndex{17}},{{OperandRole::kGuardValue,rhs}},false,LanguageEffect::kGuard,true);
+    if (member_read) rhs = b.Result(b.Op(ValueNamedRead{{21}}, {{OperandRole::kBase, rhs}}, true,
+        LanguageEffect::kHeapRead | LanguageEffect::kUserCode, true));
     b.Op(ValueLexicalStore{local},{{OperandRole::kStoredValue,rhs}},false,LanguageEffect::kLexicalWrite|LanguageEffect::kEnvironmentRead);
     b.Edge({join},FlowEdgeKind::kFallthrough);b.Block();
   }
@@ -164,6 +166,48 @@ void Variants() {
   for(auto mode:{Adverse::kDuplicateGuard,Adverse::kDoubleRead,Adverse::kProvidedRead,Adverse::kPrefixObservation,Adverse::kMissingGuard,Adverse::kBypass}) {
     auto g=Chain(1,false,true,mode);Input in(g,1);
     Check(std::holds_alternative<CellParameterDefaultFailure>(CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0)));
+  }
+}
+void RetainedMemberDefault() {
+  for (const bool copies : {false, true}) for (const bool split : {false, true}) {
+    auto graph = Chain(1, copies, split, Adverse::kNone, split, false, false, {}, {}, false, true);
+    Input input(graph, 1);
+    std::optional<RetainedCellParameterDefault> retained;
+    const auto proof = CellParameterDefaultProof::Build(graph, input.environments, input.cells,
+        input.parameters, 0, {}, &retained);
+    Check(std::get<CellParameterDefaultFailure>(proof).kind == CellParameterDefaultError::kOuterBinding);
+    Check(retained && retained->Matches(graph, 0));
+    auto residual = DefaultBody::BuildLengthMarker(graph, input.parameters, 0, {}, &*retained);
+    auto& body = std::get<DefaultBody>(residual);
+    const auto signature = body.Signature();
+    Check(signature.Defaults().size() == 1 && signature.Operations().empty());
+    Check(body.Graph().ops.size() == graph.ops.size() && body.Graph().uses.size() == graph.uses.size() &&
+        body.Graph().edges.size() == graph.edges.size() &&
+        body.Graph().exceptional_exits.size() == graph.exceptional_exits.size());
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      const auto& before = graph.ops[i];
+      const auto& after = body.Graph().ops[i];
+      Check(after.operation == before.operation && after.origin == before.origin && after.life == before.life &&
+          after.block == before.block && after.exceptional == before.exceptional);
+    }
+    for (std::size_t i = 0; i < graph.exceptional_exits.size(); ++i) {
+      const auto& before = graph.exceptional_exits[i];
+      const auto& after = body.Graph().exceptional_exits[i];
+      Check(after.op == before.op && after.origin == before.origin &&
+          after.before_throw == before.before_throw && after.handler == before.handler);
+    }
+
+    auto other = graph;
+    Input other_input(other, 1);
+    Check(std::get<DefaultBodyError>(DefaultBody::BuildLengthMarker(other, other_input.parameters,
+        0, {}, &*retained)) == DefaultBodyError::kRevision);
+    // The same initializer effects on the provided edge do not establish a
+    // default, even with matching length metadata and an undefined test.
+    for (auto& op : other.ops) if (auto* branch = std::get_if<ValueBranch>(&op.operation))
+      branch->predicate = UnaryOperator::kFalseOrZero;
+    const auto changed = CellParameterDefaultProof::Build(other, other_input.environments,
+        other_input.cells, other_input.parameters, 0, {}, &retained);
+    Check(std::holds_alternative<CellParameterDefaultFailure>(changed) && !retained);
   }
 }
 void RetainedLocalInitializers() {
@@ -771,4 +815,5 @@ int main(){
   LiteralDefaults();
   RetainedLocalInitializers();
   RetainedHoistedFunction();
+  RetainedMemberDefault();
 static_assert(!std::is_default_constructible_v<CellParameterDefaultProof>);Scale();Variants();FunctionDefaults();CreationResidualMutations();Mutations();Residual();Signature();for(unsigned n:{200U,201U,400U,800U})Signature(n);Json();}

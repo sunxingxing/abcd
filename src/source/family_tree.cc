@@ -2457,6 +2457,7 @@ class FamilyTrees {
           FindDefaultCandidates(values.graph, parameters, length, left_));
       Account(direct);
       std::optional<DefaultBody> projected;
+      std::optional<RetainedCellParameterDefault> retained;
       // Use the literal evidence already retained by the family reader.
       // Moving a buffer that installs a method or accessor would also move
       // its creation/descriptor obligations, which the signature cannot own.
@@ -2543,7 +2544,7 @@ class FamilyTrees {
             const DefaultCaptureBindings body_bindings{*capture_cells, member.children};
             auto joint = DefaultBody::BuildCellParameter(
                 values.graph, *values.environments, *values.cells, parameters,
-                length, left_, IsGeneratorCallable(callable) ? nullptr : &body_bindings);
+                length, left_, IsGeneratorCallable(callable) ? nullptr : &body_bindings, &retained);
             if (const auto* error = std::get_if<DefaultBodyError>(&joint)) {
               if (*error == DefaultBodyError::kResourceLimit ||
                   *error == DefaultBodyError::kWorkLimit)
@@ -2583,7 +2584,8 @@ class FamilyTrees {
           timing.Finish();
           continue;
         }
-        attempt(DefaultBody::BuildLengthMarker(values.graph, parameters, length, left_));
+        attempt(DefaultBody::BuildLengthMarker(values.graph, parameters, length, left_,
+            retained ? &*retained : nullptr));
         if (!projected) {
           timing.Finish();
           continue;

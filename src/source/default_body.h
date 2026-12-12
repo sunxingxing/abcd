@@ -106,7 +106,7 @@ class DefaultBody {
   // Keep a live undefined test in the body and retain its signature length.
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildLengthMarker(
       const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length,
-      analysis::SemanticBudget budget = {});
+      analysis::SemanticBudget budget = {}, const RetainedCellParameterDefault* retained = nullptr);
   // Bind a removed entry comparison to the inert signature default. The
   // optional original cell plan certifies retained argument-snapshot stores.
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildDeadUndefined(
@@ -117,7 +117,8 @@ class DefaultBody {
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildCellParameter(
       const analysis::ValueProgram&, const analysis::ValueEnvironments&, const CellPlan&,
       const ParameterPlan&, std::uint32_t length, analysis::SemanticBudget budget = {},
-      const DefaultCaptureBindings* body_bindings = nullptr);
+      const DefaultCaptureBindings* body_bindings = nullptr,
+      std::optional<RetainedCellParameterDefault>* retained = nullptr);
   std::shared_ptr<const analysis::ValueProgram> CellParameterOriginal() const { return original_; }
   std::uint32_t FormalCount() const { return formal_count_; }
   std::uint32_t Length() const { return length_; }

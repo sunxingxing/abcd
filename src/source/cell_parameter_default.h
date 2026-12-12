@@ -59,6 +59,26 @@ struct CellParameterDefault {
   bool operator==(const CellParameterDefault&) const = default;
 };
 struct CellParameterDefaultCost { std::size_t allocated_bytes = 0; std::uint64_t work = 0; };
+// Evidence for retaining the entire initializer in the body. It certifies
+// the first captured formal's undefined test and conditional store only.
+class RetainedCellParameterDefault {
+ public:
+  bool Matches(const analysis::ValueProgram& graph, std::uint32_t length) const {
+    return owner_ == &graph && revision_ == graph.revision && cfg_revision_ == graph.cfg_revision && length_ == length;
+  }
+  CellParameterDefaultCost Cost() const { return cost_; }
+
+ private:
+  friend class CellParameterDefaultProof;
+  RetainedCellParameterDefault(const analysis::ValueProgram& graph, std::uint32_t length,
+      CellParameterDefaultCost cost)
+      : owner_(&graph), revision_(graph.revision), cfg_revision_(graph.cfg_revision), length_(length), cost_(cost) {}
+  const analysis::ValueProgram* owner_;
+  analysis::IrRevision revision_;
+  analysis::CfgRevision cfg_revision_;
+  std::uint32_t length_;
+  CellParameterDefaultCost cost_;
+};
 // Pure original-IR analysis. A certificate proves only the private initialization
 // relation; signature scope, family binding and publication remain gated.
 class CellParameterDefaultProof {
@@ -67,7 +87,8 @@ class CellParameterDefaultProof {
   CellParameterDefaultProof& operator=(CellParameterDefaultProof&&) noexcept = default;
   static std::variant<CellParameterDefaultProof, CellParameterDefaultFailure> Build(
       const analysis::ValueProgram&, const analysis::ValueEnvironments&, const CellPlan&,
-      const ParameterPlan&, std::uint32_t length, analysis::SemanticBudget = {});
+      const ParameterPlan&, std::uint32_t length, analysis::SemanticBudget = {},
+      std::optional<RetainedCellParameterDefault>* retained = nullptr);
   std::span<const CellParameterDefault> Defaults() const { return defaults_; }
   const CellParameterDefaultCost& Cost() const { return cost_; }
   analysis::IrRevision Revision() const { return revision_; }
