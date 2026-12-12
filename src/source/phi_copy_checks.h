@@ -167,6 +167,13 @@ void CheckPhiCopyLayout(const analysis::ValueProgram& graph, const PhiCopies& pl
 inline bool PhiInput(const analysis::OperandUse& use) {
   return use.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueId>(use.owner);
 }
+// A copy already consumed by the iterator close has no separate enumeration
+// copy, even when it carries an enclosing for-in protocol value.
+inline PhiCopyUse ProtocolPhiUse(analysis::UseId id, std::span<const ForOfUseDisposition> for_of,
+                                 bool for_in) {
+  if (!for_of.empty() && for_of[id.value].protocol) return PhiCopyUse::kForOfProtocol;
+  return for_in ? PhiCopyUse::kForInProtocol : PhiCopyUse::kRetained;
+}
 inline analysis::ValueOperand PhiCopySource(const analysis::ValueProgram& graph,
     analysis::UseId input, std::span<const ForOfUseDisposition> for_of) {
   if (!for_of.empty()) {

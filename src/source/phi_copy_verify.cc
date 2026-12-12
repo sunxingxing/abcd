@@ -12,6 +12,7 @@ void CheckPhiCopyLayout(const analysis::ValueProgram& graph, const PhiCopies& pl
     CopyBudget& budget, std::span<const ForOfUseDisposition> for_of) {
   RequirePhiCopy(plan.inputs.size() == plan.copies.size(), PhiCopyError::kInput);
   RequirePhiCopy(plan.projection.size() == plan.copies.size(),PhiCopyError::kInput);
+  RequirePhiCopy(for_of.empty() || for_of.size() == graph.uses.size(), PhiCopyError::kInput);
   std::shared_ptr<const ForInPlan> protocol;
   if (!plan.for_in_inputs.empty()) {
     auto built = ScopedForInPlan::Share(graph, budget.Remaining());
@@ -22,12 +23,14 @@ void CheckPhiCopyLayout(const analysis::ValueProgram& graph, const PhiCopies& pl
     budget.Admit(protocol->allocated_bytes,1); budget.Step(protocol->work);
     std::size_t at = 0;
     for (std::size_t u = 0; u < graph.uses.size(); ++u) {
-      budget.Step(); if (!PhiInput(graph.uses[u]) || !protocol->uses[u]) continue;
+      budget.Step();
+      if (!PhiInput(graph.uses[u]) ||
+          ProtocolPhiUse({static_cast<std::uint32_t>(u)}, for_of, bool(protocol->uses[u])) !=
+              PhiCopyUse::kForInProtocol) continue;
       RequirePhiCopy(at < plan.for_in_inputs.size() && plan.for_in_inputs[at++].value == u, PhiCopyError::kInput);
     }
     RequirePhiCopy(at == plan.for_in_inputs.size(),PhiCopyError::kInput);
   }
-  RequirePhiCopy(for_of.empty() || for_of.size()==graph.uses.size(),PhiCopyError::kInput);
   std::size_t at_of=0;
   if(!for_of.empty())for(std::uint32_t u=0;u<graph.uses.size();++u){budget.Step();if(!PhiInput(graph.uses[u]) || !for_of[u].protocol)continue;RequirePhiCopy(at_of<plan.for_of_inputs.size() && plan.for_of_inputs[at_of++].value==u,PhiCopyError::kInput);}
   RequirePhiCopy(at_of==plan.for_of_inputs.size(),PhiCopyError::kInput);
@@ -49,14 +52,14 @@ void CheckPhiCopyLayout(const analysis::ValueProgram& graph, const PhiCopies& pl
       seen[input.value] = 1;
       const auto& use = graph.uses[input.value];
       RequirePhiCopy(PhiInput(use) && use.incoming && SameIncoming(*use.incoming, bundle.incoming), PhiCopyError::kInput);
-      const bool of=!for_of.empty() && for_of[input.value].protocol.has_value();
-      const bool consumed = of || (protocol && protocol->uses[input.value].has_value());
+      const auto projection = ProtocolPhiUse(input, for_of, protocol && protocol->uses[input.value]);
+      const bool consumed = projection != PhiCopyUse::kRetained;
       if (!consumed) CheckPhiDomain(graph, use, plan.domain);
       RequirePhiCopy(std::get<analysis::ValueId>(use.owner) == plan.copies[i].destination &&
           SameCopyValue(PhiCopySource(graph, input, for_of), plan.copies[i].source), PhiCopyError::kInput);
       const bool identity = plan.IdentityRoot(plan.copies[i].destination).has_value();
-      RequirePhiCopy(plan.projection[i] == (of ? PhiCopyUse::kForOfProtocol : consumed ? PhiCopyUse::kForInProtocol :
-          identity ? PhiCopyUse::kIdentity : PhiCopyUse::kRetained),PhiCopyError::kInput);
+      RequirePhiCopy(plan.projection[i] == (!consumed && identity ? PhiCopyUse::kIdentity : projection),
+          PhiCopyError::kInput);
       if (!consumed && !identity) {
         effective.push_back(ScheduledPhiCopy(plan.copies[i], plan.IdentityRoots()));
         expression_input = input;

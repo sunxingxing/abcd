@@ -10,6 +10,7 @@
 #include "../../../src/source/tree_constants.h"
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/evaluation_liveness.h"
+#include "../../../src/source/phi_copies.h"
 #include "../../../src/source/for_in_evaluation.h"
 #include "../../../src/source/evaluation_failure_json.h"
 #include "../../../src/source/phase_corridor.h"
@@ -716,6 +717,23 @@ void Evaluation() {
   for (std::size_t i=0;i<cyclic.phis->copies.size();++i)
     if(cycle.values[cyclic.phis->copies[i].destination.value].domain == ValueKinds::PropertyEnumerator())
       Check(cyclic.phis->projection[i] == PhiCopyUse::kForInProtocol);
+  // Exercise the handoff from both protocol proofs to phased phi copies.
+  // A close can consume one occurrence while the other enumeration inputs
+  // still belong to the for-in plan.
+  const auto& enumeration_inputs = cyclic.phis->for_in_inputs;
+  Check(enumeration_inputs.size() > 1);
+  const auto overlap = enumeration_inputs.front();
+  std::vector<ForOfUseDisposition> close_uses(cycle.uses.size());
+  close_uses[overlap.value].protocol = IteratorProtocolId{0};
+  const auto composed = std::get<PhiCopies>(BuildPhasedPhiCopies(
+      cycle, {}, PhiDomain::kLanguage, cyclic.for_in.get(), close_uses));
+  Check(composed.for_of_inputs == std::vector<UseId>{overlap});
+  Check(std::ranges::equal(composed.for_in_inputs, std::span(enumeration_inputs).subspan(1)));
+  Check(std::holds_alternative<std::uint64_t>(VerifyPhasedPhiCopies(cycle, composed, {}, close_uses)));
+  auto duplicate_owner = composed;
+  duplicate_owner.for_in_inputs.insert(duplicate_owner.for_in_inputs.begin(), overlap);
+  Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(cycle, duplicate_owner, {}, close_uses)) ==
+        PhiCopyError::kInput);
   const auto duplicate = Import(Body(1, true, false, {0x61,4,0x60,4,0xfe,0}, true), 0, 5);
   Check(std::holds_alternative<EvaluationFailure>(BuildPhasedEvaluationPlan(duplicate)));
   EvaluationEvidence e;
