@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "abcd/abc/call_type.h"
 #include "abcd/abc/method_attributes.h"
 #include "../../../src/analysis/capture_flow.h"
 #include "../../../src/source/generator_delegate_flow.h"
