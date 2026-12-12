@@ -13,7 +13,8 @@ namespace abcd::source {
 enum class GeneratorCompletionCheck : std::uint8_t {
   kEnvelope, kPrelude, kResumePrefix, kResumeSlots, kResumeDispatch,
   kOriginalRegisters, kModeConstant, kStateDefinition, kErasedDefinition,
-  kCompletionCatch, kYield, kReturnCleanup, kCatchInput, kProjection, kHandlerRebase
+  kCompletionCatch, kYield, kReturnCleanup, kCatchInput, kProjection, kHandlerRebase,
+  kAwaitLayout
 };
 struct GeneratorCompletionFailure {
   FunctionEmitError kind = FunctionEmitError::kKind;
