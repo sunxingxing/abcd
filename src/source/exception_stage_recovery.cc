@@ -23,9 +23,9 @@ using ResultStageBoundary = FlowResultStageBoundary;
 // Result completion and its write may be the SAME flow point: queries see
 // incoming state and definitions commit on outgoing edges. Keep both roles,
 // including several independent completion groups sharing one physical point.
-void VerifyResultStageCounts(const RecoveryFlow& flow, std::vector<ResultStageBoundary>& rows,
+bool ResultStageCountsMatch(const RecoveryFlow& flow, std::vector<ResultStageBoundary>& rows,
     TreeCheckBudget& budget) {
-  if (rows.empty()) return;
+  if (rows.empty()) return true;
   const auto need = [](bool ok) { RequireTree(ok, TreeStructureError::kOwnership); };
   const auto key = [](const auto& row) { return std::pair{row.point, row.result}; };
   std::sort(rows.begin(), rows.end(), [&](const auto& a, const auto& b) { budget.Step(); return key(a) < key(b); });
@@ -66,17 +66,18 @@ void VerifyResultStageCounts(const RecoveryFlow& flow, std::vector<ResultStageBo
     if (!motion.reachable[row.point.value]) continue;
     if (row.write && !row.start) {
       const auto* previous = find(motion.previous[row.point.value], row.result);
-      need(previous && motion.next[previous->point.value] == row.point);
+      if (!previous || motion.next[previous->point.value] != row.point) return false;
     }
     const auto* next = find(motion.next[row.point.value], row.result);
     const bool continues = next && next->write && !next->start && motion.previous[next->point.value] == row.point;
-    if (row.start && !row.write) need(continues);
+    if (row.start && !row.write && !continues) return false;
     if (row.write && !continues) ++ends[row.result.value];
   }
   for (const auto& row : rows) {
     budget.Step();
-    if (row.start && motion.reachable[row.point.value]) need(ends[row.result.value] == 1);
+    if (row.start && motion.reachable[row.point.value] && ends[row.result.value] != 1) return false;
   }
+  return true;
 }
 }  // namespace
 bool IsPatternExceptionSave(const FunctionTree& tree, const OriginalFlow& flow,
@@ -932,14 +933,14 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   }
   return result;
 }
-void VerifyExceptionStageCounts(const RecoveryFlow& flow, TreeCheckBudget& budget) {
+bool ExceptionStageCountsMatch(const RecoveryFlow& flow, TreeCheckBudget& budget) {
   std::vector<ResultStageBoundary> results;
   budget.Array(results, flow.result_stage_boundaries.size());
   for (std::size_t i = 0; i < results.size(); ++i) {
     budget.Step(); results[i] = flow.result_stage_boundaries[i];
   }
-  VerifyResultStageCounts(flow, results, budget);
-  if (flow.stage_boundaries.empty()) return;
+  const bool results_match = ResultStageCountsMatch(flow, results, budget);
+  if (flow.stage_boundaries.empty()) return results_match;
   const auto need = [](bool ok) { RequireTree(ok, TreeStructureError::kOwnership); };
   using BoundaryKind = FlowStageBoundaryKind;
   std::vector<std::optional<FlowStageBoundary>> boundaries;
@@ -965,14 +966,15 @@ void VerifyExceptionStageCounts(const RecoveryFlow& flow, TreeCheckBudget& budge
     if (!motion.reachable[point.value]) continue;
     const auto here = *boundaries[point.value];
     if (here.kind == BoundaryKind::kStage) {
-      const auto next = motion.next[point.value]; need(next.has_value());
-      need(boundaries[next->value] && boundaries[next->value]->root == here.root &&
-          motion.previous[next->value] == point);
+      const auto next = motion.next[point.value];
+      if (!next || !boundaries[next->value] || boundaries[next->value]->root != here.root ||
+          motion.previous[next->value] != point) return false;
     } else {
-      const auto previous = motion.previous[point.value]; need(previous.has_value());
-      need(boundaries[previous->value] && boundaries[previous->value]->root == here.root &&
-          boundaries[previous->value]->kind == BoundaryKind::kStage);
+      const auto previous = motion.previous[point.value];
+      if (!previous || !boundaries[previous->value] || boundaries[previous->value]->root != here.root ||
+          boundaries[previous->value]->kind != BoundaryKind::kStage) return false;
     }
   }
+  return results_match;
 }
 }  // namespace abcd::source

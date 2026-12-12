@@ -91,7 +91,7 @@ void Verify(Fixture& fixture, TreeCheckBudget& budget,
   // Normal-result writes have their own count proof; no fake prefix stage is
   // returned for the old before-expression checker.
   test::Check(VerifyExceptionStageRecovery(fixture.flow, budget, nullptr, nullptr, nullptr, close_failures).empty());
-  VerifyExceptionStageCounts(fixture.flow, budget);
+  RequireTree(ExceptionStageCountsMatch(fixture.flow, budget), TreeStructureError::kOwnership);
 }
 void ConservativeCompletion() {
   Fixture fixture(1, false);
@@ -100,10 +100,8 @@ void ConservativeCompletion() {
   fixture.Link(1, fixture.flow.terminal.value, FlowCompletion::kThrow);
   TreeCheckBudget correspondence({});
   test::Check(VerifyExceptionStageRecovery(fixture.flow, correspondence).empty());
-  bool rejected = false;
-  try { TreeCheckBudget count({}); VerifyExceptionStageCounts(fixture.flow, count); }
-  catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
-  test::Check(rejected);
+  TreeCheckBudget count({});
+  test::Check(!ExceptionStageCountsMatch(fixture.flow, count));
 }
 void SharedResult() {
   Fixture fixture(2, true);
@@ -196,8 +194,7 @@ void EquivalentResultLiterals() {
     try {
       TreeCheckBudget budget({});
       test::Check(VerifyExceptionStageRecovery(fixture.flow, budget, &tree, &projection).empty());
-      VerifyExceptionStageCounts(fixture.flow, budget);
-      accepted = true;
+      accepted = ExceptionStageCountsMatch(fixture.flow, budget);
     } catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
     test::Check(accepted == (change == Change::kNone));
   }

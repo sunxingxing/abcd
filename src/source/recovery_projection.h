@@ -108,6 +108,11 @@ struct RecoveryProjection {
   std::size_t retained_bytes=0;
   std::uint64_t work=0;
 };
+struct UnpairedExceptionStages {
+  std::size_t allocated_bytes;
+  std::uint64_t work;
+  std::size_t nodes, edges;
+};
 // Common provider: conservative proposal -> shared initialization equations
 // and sparse value facts -> joint executable-completion solve -> final effects.
 // Both current and candidate plans use it, with or without original IR.
@@ -118,5 +123,9 @@ struct RecoveryProjection {
 [[nodiscard]] std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
     const FunctionTree&,LegacyFlowProjection,const RecoveryExpressionInput&,
     analysis::SemanticBudget = {});
+// A speculative caller may decline a well-formed projection that changes
+// the exception-stage history. No flow or expression facts escape that trial.
+[[nodiscard]] std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> TryPrepareRecoveryProjection(
+    const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&, analysis::SemanticBudget = {});
 }  // namespace abcd::source
 #endif

@@ -799,7 +799,12 @@ class Initializers {
       }
       auto view=BindingPlanView{plan_};view.statements=statements;view.omitted=omitted;
       view.declaration_values=values;view.declaration_completions=completions;
-      auto trial=BuildProjectedFlow(view,sites);
+      auto prepared = TryBuildProjectedFlow(view, sites);
+      // The previous declaration placement has a committed proof. A new
+      // throw or bypass between a snapshot and its expression rejects this
+      // transaction before any declarations or revision facts are changed.
+      if (!prepared) return;
+      auto& trial = *prepared;
       for(const auto& edit:edits) {
         budget_.Step();
         const auto& binding=trial.flow.bindings[plan_.Storage(edit.initializer.symbol).value];
@@ -1353,6 +1358,13 @@ class Initializers {
   RecoveryProjection BuildProjectedFlow(BindingPlanView candidate,
       std::span<const std::optional<DeclarationSite>> sites,
       std::span<const std::optional<SymbolId>> transported_reads={}) const {
+    auto prepared = TryBuildProjectedFlow(candidate, sites, transported_reads);
+    RequireTree(prepared.has_value(), TreeStructureError::kOwnership);
+    return std::move(*prepared);
+  }
+  std::optional<RecoveryProjection> TryBuildProjectedFlow(BindingPlanView candidate,
+      std::span<const std::optional<DeclarationSite>> sites,
+      std::span<const std::optional<SymbolId>> transported_reads = {}) const {
     RequireAnalysis();
     RequireTree(sites.size() == uses_.size() && checked_inputs_.has_value(), TreeStructureError::kOwnership);
     std::vector<SourceBindingScope> overlay;
@@ -1405,13 +1417,23 @@ class Initializers {
     const RecoveryExpressionInput input{candidate,value_equations_,
         std::span<const ExprId>(completions_).first(completion_count_), original_, {},
         canonical_order_ ? &*canonical_order_ : nullptr};
-    auto prepared=PrepareRecoveryProjection(tree_,projection,input,budget_.Remaining());
+    auto prepared = TryPrepareRecoveryProjection(tree_, projection, input, budget_.Remaining());
     if(const auto* error=std::get_if<TreeStructureError>(&prepared))throw *error;
-    auto result=std::get<RecoveryProjection>(std::move(prepared));
-    ++cost_.projections;cost_.nodes+=result.flow.events.size();cost_.edges+=result.flow.ActiveEdgeCount();
-    budget_.Admit(result.allocated_bytes,1);budget_.Step(result.work);
-    RequireTree(result.retained_bytes<=result.allocated_bytes,TreeStructureError::kOwnership);
-    budget_.Release(result.allocated_bytes-result.retained_bytes);
+    std::optional<RecoveryProjection> result;
+    ++cost_.projections;
+    if (const auto* rejected = std::get_if<UnpairedExceptionStages>(&prepared)) {
+      budget_.Admit(rejected->allocated_bytes, 1); budget_.Step(rejected->work);
+      budget_.Release(rejected->allocated_bytes);
+      cost_.nodes += rejected->nodes;
+      cost_.edges += rejected->edges;
+    } else {
+      auto completed = std::get<RecoveryProjection>(std::move(prepared));
+      cost_.nodes += completed.flow.events.size(); cost_.edges += completed.flow.ActiveEdgeCount();
+      budget_.Admit(completed.allocated_bytes, 1); budget_.Step(completed.work);
+      RequireTree(completed.retained_bytes <= completed.allocated_bytes, TreeStructureError::kOwnership);
+      budget_.Release(completed.allocated_bytes - completed.retained_bytes);
+      result = std::move(completed);
+    }
     // The prepared graph owns all facts it publishes. No borrowed projection
     // span survives; release temporary ownership only after destruction. The
     // cache's charge must not include the joint solver's former peak or these
