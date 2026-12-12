@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <vector>
 #include "../analysis/value_edits.h"
+#include "../analysis/value_phi.h"
 #include "evaluation_flow.h"
 
 namespace abcd::source {
@@ -138,6 +139,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyModuleCatchCopies(
     const auto count = [&](std::optional<std::size_t> bundle) {
       return bundle ? plan.phis->bundles[*bundle].count : 0U;
     };
+    std::optional<ValueIdentities> refined;
     for (const auto& module : plan.modules) {
       if (!module.pair.guard) continue;
       const auto read = module.pair.read, guard = *module.pair.guard;
@@ -164,8 +166,19 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyModuleCatchCopies(
         // when source storage needs distinct names, the raw SSA equations
         // can prove both spills carry the same value of a mutable phi.
         if (load_value && guard_value && identities[load_value->value] == identities[guard_value->value]) continue;
-        Require(SameOperand(SpillRoot(graph, plan, load_source),
-                            SpillRoot(graph, plan, guard_source)), Error::kOrder);
+        if (SameOperand(SpillRoot(graph, plan, load_source), SpillRoot(graph, plan, guard_source))) continue;
+        Require(load_value && guard_value, Error::kOrder);
+        // A unanimous copy or phi can retain the current loop value even
+        // when its component has several independent inputs. Refine the
+        // checked component map once for the method, without changing storage.
+        if (!refined) {
+          auto checked = RefineValueIdentities(graph, identities);
+          if (const auto* error = std::get_if<ValueSimplifyError>(&checked))
+            return *error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
+                *error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
+          refined.emplace(std::get<ValueIdentities>(std::move(checked)));
+        }
+        Require(refined->canonical[load_value->value] == refined->canonical[guard_value->value], Error::kOrder);
       }
     }
     // Guard staging may still execute on normal flow, but a TDZ throw at the
