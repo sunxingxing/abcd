@@ -125,6 +125,137 @@ void CapturedClosePrefix() {
     }
   }
 }
+void CapturedCloseAwait() {
+  using abc::Opcode;
+  const auto op = [](Opcode code) { return static_cast<std::uint8_t>(code); };
+  const auto pref = [](Opcode code) { return static_cast<std::uint8_t>(static_cast<std::uint16_t>(code) >> 8); };
+  constexpr auto throw_value = Opcode::kTHROW_PREF_NONE;
+  constexpr auto check = Opcode::kTHROW_IFNOTOBJECT_PREF_V8;
+  enum class Variant { kReturn, kThrow, kDifferentAwaitInput, kDifferentCheckInput, kLocalHole, kPinnedRuntime };
+  for (const auto variant : {Variant::kReturn, Variant::kThrow,
+                            Variant::kDifferentAwaitInput, Variant::kDifferentCheckInput,
+                            Variant::kLocalHole, Variant::kPinnedRuntime}) {
+    const bool preserve_throw = variant == Variant::kThrow;
+    const auto await_input = static_cast<std::uint8_t>(variant == Variant::kDifferentAwaitInput ? 7 : 6);
+    const auto check_input = static_cast<std::uint8_t>(variant == Variant::kDifferentCheckInput ? 7 : 1);
+    std::vector<std::uint8_t> bytes{op(Opcode::kNOP)};
+    const auto begin = static_cast<std::uint32_t>(bytes.size());
+    if (variant == Variant::kLocalHole) bytes.insert(bytes.end(), {
+        op(Opcode::kLDA_V8), 7, op(Opcode::kJEQZ_IMM8), 5, op(Opcode::kLDHOLE),
+        op(throw_value), pref(throw_value)});
+    const auto load_receiver = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kLDA_V8), 5});
+    const auto read = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0});
+    const auto call = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kCALLTHIS0_IMM8_V8), 0, 5,
+        op(Opcode::kSTA_V8), 6, op(Opcode::kLDA_V8), await_input,
+        op(Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8), 0, op(Opcode::kSUSPENDGENERATOR_V8), 0,
+        op(Opcode::kLDA_V8), 0, op(Opcode::kRESUMEGENERATOR), op(Opcode::kSTA_V8), 1,
+        op(Opcode::kLDA_V8), 0, op(Opcode::kGETRESUMEMODE), op(Opcode::kSTA_V8), 2,
+        op(Opcode::kLDAI_IMM32), 1, 0, 0, 0, op(Opcode::kEQ_IMM8_V8), 0, 2,
+        op(Opcode::kJEQZ_IMM8), 6, op(Opcode::kLDA_V8), 1, op(throw_value), pref(throw_value),
+        op(Opcode::kLDA_V8), 1, op(check), pref(check), check_input});
+    const auto end = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kLDA_V8), 5});
+    const auto continuation = static_cast<std::uint32_t>(bytes.size());
+    if (preserve_throw) bytes.insert(bytes.end(), {op(throw_value), pref(throw_value)});
+    else bytes.push_back(op(Opcode::kRETURN));
+    const auto caught = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kSTA_V8), 4, op(Opcode::kLDHOLE)});
+    const auto comparison = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kNOTEQ_IMM8_V8), 0, 4, op(Opcode::kJEQZ_IMM8), 6, op(Opcode::kLDA_V8),
+        static_cast<std::uint8_t>(preserve_throw ? 5 : 4)});
+    const auto rethrow = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(throw_value), pref(throw_value)});
+    bytes.insert(bytes.end(), {op(Opcode::kLDA_V8), 5});
+    const auto sentinel = static_cast<std::uint32_t>(bytes.size());
+    if (preserve_throw) bytes.insert(bytes.end(), {op(throw_value), pref(throw_value)});
+    else bytes.push_back(op(Opcode::kRETURN));
+    auto body = test::Body(bytes);
+    body.tries = {abc::TryRegion{{begin}, end - begin, 0, 1}};
+    body.handlers = {abc::CatchHandler{{}, {caught}, static_cast<std::uint32_t>(bytes.size()) - caught}};
+    const Fixture f(std::move(body), true);
+    const auto verified_regions = FindAwaitRegions(f.body, kProfile, kFrame, SemanticBudget{}.bytes);
+    Check(std::holds_alternative<std::vector<AwaitRegion>>(verified_regions));
+    const auto& regions = std::get<std::vector<AwaitRegion>>(verified_regions);
+    Check(regions.size() == 1);
+    const auto& region = regions.front();
+    const auto await = f.Node(region.await.value, ExceptionPhase::kBefore);
+    const auto rejected = f.Node(region.reject.value, ExceptionPhase::kBefore);
+    const std::array entries{CompletionEntry{f.Edge(0, 1),
+        {preserve_throw ? PendingCompletionKind::kThrow : PendingCompletionKind::kReturn,
+            f.Read(load_receiver), CompletionCaller{}}}};
+    const auto completion = preserve_throw ? ExceptionPhase::kBefore : ExceptionPhase::kCommit;
+    const std::array exits{CompletionExit{CompletionCallerExit{f.Node(rethrow, ExceptionPhase::kBefore)}},
+        CompletionExit{CompletionCallerExit{f.Node(continuation, completion)}},
+        CompletionExit{CompletionCallerExit{f.Node(sentinel, completion)}},
+        CompletionExit{CompletionCallerExit{f.Node(comparison, ExceptionPhase::kBefore)}}};
+    const CloseOutcomeQuery query{f.Node(read, ExceptionPhase::kBefore), f.Node(call, ExceptionPhase::kBefore),
+        variant == Variant::kPinnedRuntime ? ExternalExceptionPolicy::kPinnedRuntime :
+            ExternalExceptionPolicy::kNoHoleV1, {}, await, &region};
+    const CompletionRelationBudget budget{{}, std::numeric_limits<std::size_t>::max(),
+        CompletionReplay::kCapture};
+    const CompletionRelationInputs inputs(f.body, kProfile, kFrame, f.flow, f.ssa,
+        budget.replay, query.exceptions, {});
+    auto run = [&](CloseOutcomeQuery requested) {
+      return AnalyzeCloseOutcomeRelation(f.body, kProfile, kFrame, f.flow, f.ssa, requested,
+          entries, exits, budget, &inputs);
+    };
+    auto no_region = query;
+    no_region.captured_await = nullptr;
+    const auto unqualified = run(no_region);
+    Check(std::holds_alternative<CompletionRelationFailure>(unqualified));
+    Check(std::get<CompletionRelationFailure>(unqualified).kind == CompletionRelationError::kInput);
+    const auto result = run(query);
+    if (variant == Variant::kDifferentAwaitInput) {
+      Check(std::holds_alternative<CompletionRelationFailure>(result));
+      Check(std::get<CompletionRelationFailure>(result).kind == CompletionRelationError::kUnknownEffect);
+      continue;
+    }
+    if (const auto* failure = std::get_if<CompletionRelationFailure>(&result)) {
+      std::cerr << "Captured close variant " << unsigned(variant) << " failed with " << unsigned(failure->kind);
+      if (failure->node) std::cerr << " at " << f.flow.instructions[f.flow.nodes[failure->node->value].instruction.value].pc.value;
+      std::cerr << '\n';
+      Check(false);
+    }
+    const auto& relation = std::get<CloseOutcomeRelation>(result);
+    Check(std::holds_alternative<CompletionRelationCost>(VerifyCloseOutcomeRelation(
+        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, exits, relation, budget, &inputs)));
+    if (variant == Variant::kPinnedRuntime || variant == Variant::kLocalHole) {
+      Check(std::ranges::any_of(relation.leaving, [](const auto& row) {
+        return row.outcome.gap == CloseOutcomeGap::kSentinelPath;
+      }));
+      Check(std::ranges::any_of(relation.catch_payloads, [](const auto& fact) {
+        return fact.domain == CatchPayloadDomain::kHolePossible;
+      }));
+      if (variant == Variant::kLocalHole) Check(std::ranges::any_of(relation.leaving, [&](const auto& row) {
+        return row.outcome.kind == CloseOutcomeKind::kAwaitReject && row.outcome.event == rejected &&
+            row.outcome.gap == CloseOutcomeGap::kNone;
+      }));
+      continue;
+    }
+    if (variant == Variant::kDifferentCheckInput) {
+      Check(std::ranges::none_of(relation.leaving, [](const auto& row) {
+        return row.outcome.kind == CloseOutcomeKind::kSuccessObject || row.outcome.kind == CloseOutcomeKind::kPrimitiveResult;
+      }));
+      continue;
+    }
+    Check(relation.leaving.size() == 7);
+    Check(std::ranges::count_if(relation.leaving, [&](const auto& row) {
+      return row.outcome.kind == CloseOutcomeKind::kAwaitReject && row.outcome.event == rejected &&
+          row.outcome.exception == CompletionPayload{CompletionExceptionValue{rejected}};
+    }) == 1);
+    for (const auto& row : relation.leaving) {
+      Check(row.outcome.gap == CloseOutcomeGap::kNone);
+      if (preserve_throw || row.outcome.kind == CloseOutcomeKind::kSuccessObject) {
+        Check(row.pending == entries[0].pending);
+      } else {
+        Check(row.pending.kind == PendingCompletionKind::kThrow && row.pending.payload == row.outcome.exception);
+      }
+    }
+  }
+}
 CompletionRelation Run(const Fixture& f, std::span<const CompletionEntry> entries,
     std::span<const CompletionExit> exits, CompletionRelationBudget budget={}) {
   auto result=AnalyzeCompletionRelation(f.body,kProfile,kFrame,f.flow,f.ssa,entries,exits,budget);
@@ -550,5 +681,5 @@ void Scale() {
   }
 }
 }
-int main(){CapturedClosePrefix();Correlation();RefinedCompletions();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
+int main(){CapturedClosePrefix();CapturedCloseAwait();Correlation();RefinedCompletions();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
 

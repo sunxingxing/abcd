@@ -4,6 +4,7 @@
 #include "normalized_raw_semantics.h"
 #include "abcd/analysis/completion_relation.h"
 #include "abcd/analysis/close_outcome_relation.h"
+#include "abcd/analysis/coroutine.h"
 #include "completion_relation_inputs.h"
 #include "completion_values.h"
 #include <algorithm>
@@ -60,7 +61,11 @@ struct PhiArm {
   SsaValueId value;
 };
 struct NoOutcome { auto operator<=>(const NoOutcome&) const = default; };
-enum class OutcomeStage : std::uint8_t { kEntry, kRead, kCalled, kAwaited, kFinished, kFailed, kUnproved };
+enum class OutcomeStage : std::uint8_t { kEntry, kRead, kCalled, kAwaiting, kAwaited, kFinished, kFailed, kUnproved };
+struct CapturedCloseAwait {
+  ExceptionNodeId suspend, resume, mode, branch, reject, continuation;
+  ScalarSlot input;
+};
 struct OutcomeTrace {
   CloseOutcome outcome{CloseOutcomeKind::kUnproved,{},{},CloseOutcomeGap::kNotObserved};
   std::optional<ExceptionNodeId> sentinel;
@@ -390,7 +395,11 @@ template<bool Outcomes, bool Terminal = false> class Relation {
           !std::holds_alternative<NamedRead>(flow_.instructions[read.instruction.value].operation) ||
           !std::holds_alternative<ReceiverCall>(flow_.instructions[call.instruction.value].operation))
         Fail(CompletionRelationError::kInput);
-      if (query_.await) {
+      if (query_.captured_await) {
+        if (budget.replay != CompletionReplay::kCapture || !query_.await)
+          Fail(CompletionRelationError::kInput, query_.await);
+        captured_await_ = BindCapturedAwait(body, frame, *query_.captured_await);
+      } else if (query_.await) {
         if (query_.await->value >= flow_.nodes.size()) Fail(CompletionRelationError::kInput, query_.await);
         const auto& await = flow_.nodes[query_.await->value];
         if (await.phase != ExceptionPhase::kBefore ||
@@ -495,17 +504,72 @@ template<bool Outcomes, bool Terminal = false> class Relation {
     return result;
   }
  private:
+  CapturedCloseAwait BindCapturedAwait(const abc::MethodBody& body, std::uint64_t frame,
+      const AwaitRegion& region) requires(Outcomes) {
+    const auto before = [&](abc::CodeOffset pc) {
+      const auto site = std::ranges::lower_bound(body.instructions, pc, {}, &abc::BodyInstruction::offset);
+      if (site == body.instructions.end() || site->offset != pc)
+        Fail(CompletionRelationError::kInput, query_.await);
+      return *index_->raw_to_flow_[(site - body.instructions.begin()) * kPhases];
+    };
+    const auto await = before(region.await);
+    if (await != query_.await || !region.instructions)
+      Fail(CompletionRelationError::kInput, await);
+    const auto instruction = [&](ExceptionNodeId node) { return flow_.nodes[node.value].instruction.value; };
+    const auto suspend = before(region.suspend), resume = before(region.resume), mode = before(region.mode);
+    const auto branch = before(region.branch), reject = before(region.reject), continuation = before(region.continuation);
+    const auto lifted = [&](ExceptionNodeId node) {
+      return LiftCoroutineInstruction(body.instructions[instruction(node)].decoded, frame);
+    };
+    const auto transfer = lifted(await);
+    const auto* input = std::get_if<CoroutineTransfer>(&transfer);
+    const auto suspended = lifted(suspend);
+    const auto* save = std::get_if<CoroutineTransfer>(&suspended);
+    const auto resumed = lifted(resume), dispatched = lifted(mode);
+    const auto* result = std::get_if<CoroutineRead>(&resumed);
+    const auto* resume_mode = std::get_if<CoroutineRead>(&dispatched);
+    if (!input || input->kind != CoroutineTransferKind::kAwait || !save ||
+        save->kind != CoroutineTransferKind::kSuspend || !result || result->kind != CoroutineReadKind::kResumeValue ||
+        !resume_mode || resume_mode->kind != CoroutineReadKind::kResumeMode ||
+        !std::holds_alternative<BranchOperation>(flow_.instructions[instruction(branch)].operation) ||
+        !ExplicitThrow(flow_.instructions[instruction(reject)].operation))
+      Fail(CompletionRelationError::kInput, await);
+    return {suspend, resume, mode, branch, reject, continuation, input->value};
+  }
+
   void VisitQueue(bool reverse) {
     while (!queue_.empty()) {
       arena_.Step();
       auto state = *(reverse ? queue_.back() : queue_.front());
       if (reverse) queue_.pop_back(); else queue_.pop_front();
       current_ = state.entry;
+      if constexpr (Outcomes) {
+        if (captured_await_ && state.trace.stage == OutcomeStage::kAwaiting) {
+          const auto& phase = flow_.nodes[index_->raw_to_flow_[state.node]->value];
+          if (phase.phase == ExceptionPhase::kCommit &&
+              phase.instruction == flow_.nodes[captured_await_->mode.value].instruction) {
+            // OH7 js_async_function.cpp AwaitFulfilled/AwaitRejected resume
+            // the saved frame with Next/Throw. Keep mode and edge correlated.
+            VisitPhase(state, reverse, CoroutineResumeMode::kNext);
+            VisitPhase(state, reverse, CoroutineResumeMode::kThrow);
+            continue;
+          }
+        }
+      }
+      VisitPhase(state, reverse);
+    }
+  }
+
+  void VisitPhase(State state, bool reverse, std::optional<CoroutineResumeMode> mode = {}) {
       const auto node=*index_->raw_to_flow_[state.node];
       const auto& original=flow_.nodes[node.value];
       const auto& instruction=flow_.instructions[original.instruction.value];
       const auto& op=instruction.operation;
-      if(nodes_[state.node].unknown) Fail(CompletionRelationError::kUnknownEffect,node);
+      if (nodes_[state.node].unknown) {
+        if constexpr (Outcomes) {
+          if (!IsCapturedRelay(state, node)) Fail(CompletionRelationError::kUnknownEffect, node);
+        } else Fail(CompletionRelationError::kUnknownEffect, node);
+      }
       if constexpr (Terminal) {
         // A repeated state must still prove progress. Count traversed phases
         // in the state so a cycle cannot disappear through worklist dedup.
@@ -532,7 +596,15 @@ template<bool Outcomes, bool Terminal = false> class Relation {
           if constexpr(Outcomes) {
             if(query_.read==*index_->raw_to_flow_[original.instruction.value*kPhases])value.observed=ObservedValue::kReturnMethod;
             if(query_.call==*index_->raw_to_flow_[original.instruction.value*kPhases])value.observed=ObservedValue::kReturnResult;
-            if(query_.await==index_->raw_to_flow_[original.instruction.value*kPhases])value.observed=ObservedValue::kAwaitedResult;
+            if (captured_await_) {
+              if (state.trace.stage == OutcomeStage::kAwaiting &&
+                  captured_await_->resume == index_->raw_to_flow_[original.instruction.value * kPhases])
+                value.observed = ObservedValue::kAwaitedResult;
+              if (mode) {
+                value.constant = Constant::kInteger;
+                value.integer = static_cast<std::int32_t>(*mode);
+              }
+            } else if(query_.await==index_->raw_to_flow_[original.instruction.value*kPhases])value.observed=ObservedValue::kAwaitedResult;
           }
           state.environment=values_->Set(state.environment,*write,value);
         }
@@ -575,7 +647,7 @@ template<bool Outcomes, bool Terminal = false> class Relation {
         }
         State next_state=state;
         if constexpr(Outcomes) {
-          if (!ObserveGuardBypass(next_state,exit)) {
+          if (!ObserveGuardBypass(next_state,exit) && !ObserveCapturedAwait(next_state, exit, node)) {
             if(reverse)ObserveByEdge(next_state,exit);else Observe(next_state,exit);
           }
         }
@@ -611,7 +683,8 @@ template<bool Outcomes, bool Terminal = false> class Relation {
             if(next_state.trace.sentinel) {
               outcome.gap=CloseOutcomeGap::kSentinelPath;outcome.uncertain_at=next_state.trace.sentinel;
             }
-            if (query_.await && next_state.trace.stage == OutcomeStage::kCalled) {
+            if (query_.await && (next_state.trace.stage == OutcomeStage::kCalled ||
+                                 next_state.trace.stage == OutcomeStage::kAwaiting)) {
               outcome.gap = CloseOutcomeGap::kMissingAwait;
               outcome.uncertain_at = node;
             }
@@ -623,7 +696,6 @@ template<bool Outcomes, bool Terminal = false> class Relation {
           Arrive(next_state,i);
         }
       }
-    }
   }
   static bool ExplicitThrow(const SemanticOperation& op) {
     const auto* thrown = std::get_if<ThrowOperation>(&op);
@@ -831,17 +903,63 @@ template<bool Outcomes, bool Terminal = false> class Relation {
     return ReturnResultReady(state) && value.observed ==
         (query_.await ? ObservedValue::kAwaitedResult : ObservedValue::kReturnResult);
   }
-  bool AwaitUsesReturnCall(const State& state, InstructionId instruction,
-                          const AwaitValue& await) requires(Outcomes) {
-    return state.trace.stage == OutcomeStage::kCalled &&
-        Scalar(await.input, instruction, state.environment).observed == ObservedValue::kReturnResult;
+  bool AwaitUsesReturnCall(const State& state, ExceptionNodeId node) requires(Outcomes) {
+    if (state.trace.stage != OutcomeStage::kCalled) return false;
+    const auto instruction = flow_.nodes[node.value].instruction;
+    const auto& op = flow_.instructions[instruction.value].operation;
+    const auto input = captured_await_
+        ? Get(Read(instruction, captured_await_->input), state.environment)
+        : Scalar(std::get<AwaitValue>(op).input, instruction, state.environment);
+    return input.observed == ObservedValue::kReturnResult;
   }
+  bool IsCapturedRelay(const State& state, ExceptionNodeId node) const requires(Outcomes) {
+    return captured_await_ && (node == query_.await ||
+        (state.trace.stage == OutcomeStage::kAwaiting && (node == captured_await_->suspend ||
+            node == captured_await_->resume || node == captured_await_->mode)));
+  }
+
+  // Follow the original normal and exceptional phases. Only the verified
+  // await's actual resume result can produce its explicit rejection.
+  bool ObserveCapturedAwait(State& state, const CompletionExit& exit,
+      ExceptionNodeId node) requires(Outcomes) {
+    if (!captured_await_) return false;
+    auto& trace = state.trace;
+    const auto& captured = *captured_await_;
+    const auto& phase = flow_.nodes[node.value];
+    const auto reject = [&] {
+      trace.stage = OutcomeStage::kFailed;
+      trace.outcome = {CloseOutcomeKind::kAwaitReject, node, Exception(state).payload};
+    };
+    if (node == query_.await) {
+      if (!AwaitUsesReturnCall(state, node)) Unproved(state, CloseOutcomeGap::kUnprovedResult, node);
+      else if (IsException(exit)) reject();
+      else trace.stage = OutcomeStage::kAwaiting;
+      return true;
+    }
+    if (trace.stage != OutcomeStage::kAwaiting) return false;
+    if (node == captured.suspend || node == captured.reject) {
+      if (IsException(exit)) {
+        const auto reason = Exception(state).payload;
+        if (node == captured.reject && reason != CompletionPayload{CompletionExceptionValue{node}})
+          Unproved(state, CloseOutcomeGap::kUnprovedResult, node);
+        else reject();
+      }
+      return true;
+    }
+    if (phase.phase != ExceptionPhase::kCommit ||
+        phase.instruction != flow_.nodes[captured.branch.value].instruction) return false;
+    const auto* edge = std::get_if<CompletionEdge>(&exit);
+    if (!edge) Fail(CompletionRelationError::kInput, node);
+    if (phase.successors[edge->successor].target == captured.continuation)
+      trace.stage = OutcomeStage::kAwaited;
+    return true;
+  }
+
   // Both replays start from a raw Before edge. Only its normal Commit can
   // define the resumed value; rejection keeps the exception from this await.
   void ObserveAwait(State& state, const CompletionExit& exit, ExceptionNodeId node) requires(Outcomes) {
     const auto instruction = flow_.nodes[node.value].instruction;
-    const auto& await = std::get<AwaitValue>(flow_.instructions[instruction.value].operation);
-    if (!AwaitUsesReturnCall(state, instruction, await)) {
+    if (!AwaitUsesReturnCall(state, node)) {
       Unproved(state, CloseOutcomeGap::kUnprovedResult, node);
     } else if (IsException(exit)) {
       state.trace.stage = OutcomeStage::kFailed;
@@ -1007,8 +1125,7 @@ template<bool Outcomes, bool Terminal = false> class Relation {
     CloseEventFact fact{node,CloseEventKind::kOther,false};
     if(comparison)fact={node,CloseEventKind::kComparison,true};
     else if (query_.await == node) {
-      fact = {node, CloseEventKind::kReturnAwait, AwaitUsesReturnCall(state,
-          flow_.nodes[node.value].instruction, std::get<AwaitValue>(op))};
+      fact = {node, CloseEventKind::kReturnAwait, AwaitUsesReturnCall(state, node)};
     }
     else if(const auto* check=std::get_if<ObjectCheck>(&op)) {
       fact={node,CloseEventKind::kResultCheck,CheckUsesReturnResult(state, flow_.nodes[node.value].instruction, *check)};
@@ -1031,9 +1148,30 @@ template<bool Outcomes, bool Terminal = false> class Relation {
   }
   Value Exception(const State& state) {
     const auto node=*index_->raw_to_flow_[state.node];const auto instruction=flow_.nodes[node.value].instruction;
-    if(const auto* thrown=std::get_if<ThrowOperation>(&flow_.instructions[instruction.value].operation);thrown&&thrown->kind==ThrowKind::kValue)
-      return Scalar(thrown->value,instruction,state.environment);
-    return {CompletionExceptionValue{node}};
+    if(const auto* thrown=std::get_if<ThrowOperation>(&flow_.instructions[instruction.value].operation);thrown&&thrown->kind==ThrowKind::kValue) {
+      const auto value = Scalar(thrown->value,instruction,state.environment);
+      if constexpr (Outcomes) {
+        if (captured_await_ && node == captured_await_->reject &&
+            value.observed == ObservedValue::kAwaitedResult) {
+          Value rejected{CompletionExceptionValue{node}};
+          // This explicit throw is the verified relay of the incoming
+          // rejection. Other local throws still use only their operand.
+          rejected.non_hole = query_.exceptions == ExternalExceptionPolicy::kNoHoleV1;
+          return rejected;
+        }
+      }
+      return value;
+    }
+    Value raised{CompletionExceptionValue{node}};
+    if constexpr (Outcomes) {
+      if (captured_await_) {
+        const auto policy = query_.exceptions;
+        raised.non_hole = ExceptionSourceNonHole(flow_.instructions[instruction.value], policy) ||
+            (policy == ExternalExceptionPolicy::kNoHoleV1 &&
+             (node == query_.await || node == captured_await_->suspend));
+      }
+    }
+    return raised;
   }
   void Arrive(State state,std::uint8_t successor) {
     const auto from=*index_->raw_to_flow_[state.node];const auto exit=*index_->outgoing_[state.node][successor];
@@ -1065,10 +1203,12 @@ template<bool Outcomes, bool Terminal = false> class Relation {
         const auto fact=std::lower_bound(catch_payloads_.begin(),catch_payloads_.end(),target,
             [](const CatchPayloadFact& f,ExceptionNodeId n){return f.entry<n;});
         arena_.Step();
-        // Opaque payload refinement belongs to this Catch's ALL-source fact,
-        // not a flag inherited from one incoming rethrow path.
-        payload.non_hole=fact!=catch_payloads_.end() && fact->entry==target &&
-            fact->domain==CatchPayloadDomain::kNonHole;
+        // The catch-wide fact covers any arrival here. A certified raw await
+        // replay also retains a fact for THIS selected exception value, even
+        // when another source keeps the catch-wide domain conservative.
+        const bool all_sources = fact != catch_payloads_.end() && fact->entry == target &&
+            fact->domain == CatchPayloadDomain::kNonHole;
+        payload.non_hole = all_sources || (captured_await_ && payload.non_hole);
       }
       root=values_->Set(root,*write,payload);
     }
@@ -1096,6 +1236,7 @@ template<bool Outcomes, bool Terminal = false> class Relation {
   std::span<const CatchPayloadFact> catch_payloads_;
   std::pmr::map<ExceptionNodeId,CloseEventFact,detail::CompletionLess<ExceptionNodeId>> events_;
   CloseOutcomeQuery query_;
+  std::optional<CapturedCloseAwait> captured_await_;
   [[no_unique_address]] std::conditional_t<Terminal, CompletionPayload, NoOutcome> terminal_payload_;
   std::size_t limit_=0, state_count_=0;
   std::uint64_t work_limit_=0;

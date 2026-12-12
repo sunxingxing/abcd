@@ -34,8 +34,12 @@ struct CloseOutcomeQuery {
   // The caller proves the guard's state. Replay proves which entry-qualified
   // paths actually traverse this original arm before any read or call.
   std::optional<CompletionEdge> guard_bypass;
-  // An async return result is observed only after this normalized suspension.
+  // An async return result is observed only after this suspension.
   std::optional<ExceptionNodeId> await;
+  // Capture replay borrows the verified original region from FindAwaitRegions
+  // on this body. The enclosing owner must still prove state identity and
+  // the frame observations required to project the region as source.
+  const AwaitRegion* captured_await = nullptr;
   bool operator==(const CloseOutcomeQuery&) const = default;
 };
 struct CloseOutcomeLeaving {
@@ -82,9 +86,9 @@ struct CloseOutcomeRelation {
 // a result check only on this call's successful result, on that same path.
 // Outcome, entry, payload, target and SSA environment are ONE correlated state.
 // A3d: per-path operand-domain comparison witnesses can discharge an exception
-// edge and resolve concrete Hole equality. Unknown Catch payloads never acquire
-// a non-Hole premise unless the separately supplied exception policy and ALL
-// original dispatch sources establish a CatchPayloadFact. The A2 API is unchanged.
+// edge and resolve concrete Hole equality. Catch-wide facts still account for
+// every original dispatch source. Captured await replay can also retain a
+// policy-qualified fact for the actual incoming exception along a single path.
 // Unknown exceptions/sentinel paths stay unproved; exhaustion refuses the query.
 [[nodiscard]] std::variant<CloseOutcomeRelation, CompletionRelationFailure> AnalyzeCloseOutcomeRelation(
     const abc::MethodBody&, abc::ProfileId, std::uint64_t frame_size,
