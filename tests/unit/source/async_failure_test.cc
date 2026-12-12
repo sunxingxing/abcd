@@ -5,6 +5,8 @@
 #include "../../../src/source/async_failure_json.h"
 #include "../../../tools/record_failure_json.h"
 #include "../../../src/source/async_handlers.h"
+#include "../../../src/source/generator_async_yield.h"
+#include "../../../src/source/generator_completion.h"
 #include "../../../src/source/register_copy_facts.h"
 #include "../../../src/analysis/capture_flow.h"
 #include "../../../src/analysis/yield_catch_graph.h"
@@ -801,6 +803,137 @@ void AwaitModeAcrossRawGeneratorEffects() {
     }
   }
 }
+void BareAsyncGeneratorReturnTransport() {
+  using enum abc::Opcode;
+  enum class Variant {
+    kCopies, kSplit, kRelocated, kWrongState, kWrongPayload, kWrongDone, kWrongResult, kObservable, kSkipUpdate
+  };
+  struct Case { Variant variant; unsigned copies; };
+  constexpr std::uint8_t kState = 0, kPayload = 1, kPayloadCopy = 2, kDone = 3, kDoneCopy = 4,
+      kResult = 5, kResultCopy = 6, kException = 7, kFunction = 8, kInput = 9;
+  const auto op = [](abc::Opcode opcode) { return static_cast<std::uint8_t>(opcode); };
+  const auto completed = static_cast<std::uint8_t>(GeneratorState::kCompleted);
+  const auto layout = std::get<abc::FrameLayout>(abc::BuildFrameLayout(kFunction, 2, {.function_slot = true}));
+  for (const auto [variant, copies] : {Case{Variant::kCopies, 1}, Case{Variant::kSplit, 1}, Case{Variant::kRelocated, 1},
+      Case{Variant::kCopies, 200}, Case{Variant::kCopies, 201}, Case{Variant::kCopies, 402},
+      Case{Variant::kWrongState, 1}, Case{Variant::kWrongPayload, 1}, Case{Variant::kWrongDone, 1},
+      Case{Variant::kWrongResult, 1},
+      Case{Variant::kObservable, 1}, Case{Variant::kSkipUpdate, 1}}) {
+    std::vector<std::uint8_t> bytes{op(kCREATEASYNCGENERATOROBJ_V8), kFunction, op(kSTA_V8), kState};
+    const auto protected_begin = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(kLDUNDEFINED), op(kSUSPENDGENERATOR_V8), kState,
+        op(kLDA_V8), kState, op(kRESUMEGENERATOR), op(kLDA_V8), kState, op(kGETRESUMEMODE),
+        op(kLDA_V8), kInput, op(kJEQZ_IMM16), 0, 0});
+    const auto guard = bytes.size() - 3;
+    const auto entry = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(variant == Variant::kWrongPayload ? kLDTRUE : kLDUNDEFINED), op(kSTA_V8), kPayload});
+    for (unsigned i = 0; i < copies; ++i)
+      bytes.insert(bytes.end(), {op(kMOV_V8_V8), kPayloadCopy, kPayload, op(kMOV_V8_V8), kPayload, kPayloadCopy});
+    if (variant == Variant::kSplit)
+      bytes.insert(bytes.end(), {op(kLDA_V8), kInput, op(kJEQZ_IMM8), 5,
+          op(kMOV_V8_V8), kPayloadCopy, kPayload});
+    if (variant == Variant::kRelocated)
+      bytes.insert(bytes.end(), {op(kJMP_IMM8), 7, op(kMOV_V8_V8), kPayloadCopy, kPayload,
+          op(kJMP_IMM8), 4, op(kJMP_IMM8), static_cast<std::uint8_t>(-5)});
+    bytes.insert(bytes.end(), {op(variant == Variant::kWrongDone ? kLDFALSE : kLDTRUE),
+        op(kSTA_V8), kDone, op(kMOV_V8_V8), kDoneCopy, kDone});
+    if (variant == Variant::kSkipUpdate)
+      bytes.insert(bytes.end(), {op(kLDA_V8), kInput, op(kJEQZ_IMM8), 6});
+    bytes.insert(bytes.end(), {op(kLDA_V8), kState, op(kSETGENERATORSTATE_IMM8), completed});
+    if (variant == Variant::kObservable) bytes.push_back(op(kDEBUGGER));
+    bytes.insert(bytes.end(), {op(kASYNCGENERATORRESOLVE_V8_V8_V8),
+        variant == Variant::kWrongState ? kPayloadCopy : kState, kPayloadCopy, kDoneCopy,
+        op(kSTA_V8), kResult, op(kMOV_V8_V8), kResultCopy, kResult,
+        op(kLDA_V8), variant == Variant::kWrongResult ? kDoneCopy : kResultCopy, op(kRETURN)});
+    const auto fallthrough = bytes.size() - guard;
+    bytes[guard + 1] = static_cast<std::uint8_t>(fallthrough);
+    bytes[guard + 2] = static_cast<std::uint8_t>(fallthrough >> 8);
+    bytes.insert(bytes.end(), {op(kLDUNDEFINED), op(kSTA_V8), kPayload, op(kLDTRUE), op(kSTA_V8), kDone,
+        op(kLDA_V8), kState, op(kSETGENERATORSTATE_IMM8), completed,
+        op(kASYNCGENERATORRESOLVE_V8_V8_V8), kState, kPayload, kDone, op(kRETURN)});
+    const auto handler = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(kSTA_V8), kException, op(kLDA_V8), kState,
+        op(kSETGENERATORSTATE_IMM8), completed, op(kLDA_V8), kException,
+        op(kASYNCGENERATORREJECT_V8), kState, op(kRETURN)});
+    auto body = test::Body(bytes);
+    body.tries = {{{protected_begin}, handler - protected_begin, 0, 1}};
+    body.handlers = {{{}, {handler}, static_cast<std::uint32_t>(bytes.size()) - handler}};
+    const auto result = NormalizeGenerator(body, layout, abc::ProfileId::kDynamic1206,
+        ResourceFailureScope::kExcluded, SemanticBudget{}.bytes, nullptr, GeneratorExecution::kAsynchronous);
+    if (variant == Variant::kCopies || variant == Variant::kSplit || variant == Variant::kRelocated) {
+      const auto* normalized = std::get_if<GeneratorBody>(&result);
+      if (const auto* failure = std::get_if<GeneratorCompletionFailure>(&result))
+        std::cerr << "terminal transport variant " << static_cast<unsigned>(variant)
+                  << " copies " << copies << " check " << static_cast<unsigned>(failure->cause)
+                  << " pc " << failure->pc.value_or(abc::CodeOffset{}).value << '\n';
+      test::Check(normalized != nullptr);
+      const auto at = std::ranges::find(normalized->source_pcs, abc::CodeOffset{entry});
+      test::Check(at != normalized->source_pcs.end());
+      test::Check(normalized->body.instructions[at - normalized->source_pcs.begin()].decoded.opcode == kRETURNUNDEFINED);
+    } else {
+      test::Check(std::holds_alternative<GeneratorCompletionFailure>(result));
+    }
+  }
+}
+void AsyncYieldCopiesAfterThrow() {
+  using enum abc::Opcode;
+  const auto op = [](abc::Opcode opcode) { return static_cast<std::uint8_t>(opcode); };
+  const auto profile = abc::ProfileId::kDynamic1206;
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(8, 0, {}));
+  const auto throwing = static_cast<std::uint8_t>(CoroutineResumeMode::kThrow);
+  const auto returning = static_cast<std::uint8_t>(CoroutineResumeMode::kReturn);
+  const auto completed = static_cast<std::uint8_t>(GeneratorState::kCompleted);
+  const auto prefixed_throw = static_cast<std::uint16_t>(kTHROW_PREF_NONE);
+  for (const bool skip_copies : {false, true}) {
+    std::vector<std::uint8_t> bytes{op(kLDA_V8), 7, op(kJEQZ_IMM16), 0, 0, op(kLDUNDEFINED)};
+    const auto first_await = bytes.size();
+    const auto wait = [&](std::uint8_t result, std::uint8_t mode) {
+      bytes.insert(bytes.end(), {op(kASYNCFUNCTIONAWAITUNCAUGHT_V8), 0,
+          op(kSUSPENDGENERATOR_V8), 0, op(kLDA_V8), 0, op(kRESUMEGENERATOR), op(kSTA_V8), result,
+          op(kLDA_V8), 0, op(kGETRESUMEMODE), op(kSTA_V8), mode,
+          op(kLDAI_IMM32), throwing, 0, 0, 0, op(kEQ_IMM8_V8), 0, mode,
+          op(kJEQZ_IMM8), 6, op(kLDA_V8), result, static_cast<std::uint8_t>(prefixed_throw),
+          static_cast<std::uint8_t>(prefixed_throw >> 8), op(kLDA_V8), result});
+    };
+    wait(5, 4);
+    bytes.insert(bytes.end(), {op(kSTA_V8), 1, op(kLDA_V8), 0,
+        op(kSETGENERATORSTATE_IMM8), static_cast<std::uint8_t>(GeneratorState::kSuspendedYield),
+        op(kLDFALSE), op(kSTA_V8), 4, op(kASYNCGENERATORRESOLVE_V8_V8_V8), 0, 1, 4,
+        op(kLDA_V8), 0, op(kRESUMEGENERATOR), op(kSTA_V8), 3, op(kLDA_V8), 0,
+        op(kGETRESUMEMODE), op(kSTA_V8), 2, op(kLDAI_IMM32), returning, 0, 0, 0,
+        op(kEQ_IMM8_V8), 0, 2, op(kJEQZ_IMM8), 0});
+    const auto not_return = bytes.size() - 2;
+    bytes.insert(bytes.end(), {op(kLDA_V8), 3});
+    wait(3, 2);
+    bytes.insert(bytes.end(), {op(kSTA_V8), 4, op(kLDTRUE), op(kSTA_V8), 5, op(kLDA_V8), 0,
+        op(kSETGENERATORSTATE_IMM8), completed, op(kASYNCGENERATORRESOLVE_V8_V8_V8), 0, 4, 5, op(kRETURN)});
+    bytes[not_return + 1] = static_cast<std::uint8_t>(bytes.size() - not_return);
+    bytes.insert(bytes.end(), {op(kLDAI_IMM32), throwing, 0, 0, 0, op(kEQ_IMM8_V8), 0, 2, op(kJEQZ_IMM8), 0});
+    const auto not_throw = bytes.size() - 2;
+    bytes.insert(bytes.end(), {op(kLDA_V8), 3,
+        static_cast<std::uint8_t>(prefixed_throw), static_cast<std::uint8_t>(prefixed_throw >> 8)});
+    const auto copy = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(kMOV_V8_V8), 6, 6});
+    const auto continuation = skip_copies ? bytes.size() : copy;
+    bytes.insert(bytes.end(), {op(kLDA_V8), 6, op(kRETURN)});
+    constexpr std::size_t external_branch = 2;
+    const auto external_delta = copy - external_branch;
+    bytes[external_branch + 1] = static_cast<std::uint8_t>(external_delta);
+    bytes[external_branch + 2] = static_cast<std::uint8_t>(external_delta >> 8);
+    bytes[not_throw + 1] = static_cast<std::uint8_t>(continuation - not_throw);
+    const auto body = test::Body(bytes);
+    const auto regions = FindAwaitRegions(body, profile, frame.registers, SemanticBudget{}.bytes);
+    const auto* awaits = std::get_if<std::vector<AwaitRegion>>(&regions);
+    test::Check(awaits && awaits->size() == 2);
+    const auto begin = std::ranges::lower_bound(body.instructions, abc::CodeOffset{static_cast<std::uint32_t>(first_await)},
+        {}, &abc::BodyInstruction::offset) - body.instructions.begin();
+    const std::array redundant{abc::CodeOffset{copy}};
+    const auto read = ReadAsyncGeneratorYield(body, begin, {0}, frame, (*awaits)[0], (*awaits)[1], redundant);
+    const auto* yielded = std::get_if<AsyncGeneratorYield>(&read);
+    test::Check(yielded && body.instructions[yielded->end].offset == abc::CodeOffset{copy});
+    test::Check(yielded->origin.continuation.value == continuation && yielded->next_transfer.has_value() == skip_copies);
+  }
+}
 void AsyncYieldCatchPaths() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -913,6 +1046,8 @@ int main() {
     DetachedAwaitRejections(count, count, RejectionRoute::kPrivate, AwaitDispatch::kNotEqualFalse);
   RegisterCopiesAtCatch();
   AwaitModeAcrossRawGeneratorEffects();
+  BareAsyncGeneratorReturnTransport();
+  AsyncYieldCopiesAfterThrow();
   AsyncYieldCatchPaths();
   for (const auto path : {AsyncCopyPath::kJoin, AsyncCopyPath::kLoop, AsyncCopyPath::kMixedValue,
                          AsyncCopyPath::kThrowBeforeCopy})

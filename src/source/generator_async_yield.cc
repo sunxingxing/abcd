@@ -194,10 +194,15 @@ ReadAsyncGeneratorYield(const abc::MethodBody& body, std::size_t begin, abc::Reg
     completion.After(throws.branch);
     const auto load = completion.Index();
     completion.Load(result);
+    const auto reject_site = completion.Index();
     const auto reject = completion.Take(Opcode::kTHROW_PREF_NONE).offset;
-    const auto continuation = completion.AtTarget(*code[throws.branch].branch_target);
-    Require(continuation < code.size());
-    const auto ordinary = completion.Index();
+    // Skip certified redundant copies while recognizing protocol operations.
+    // After the terminal rethrow they belong to the original NEXT/source
+    // continuation, which can also receive independent ordinary entries.
+    const auto ordinary = reject_site + 1;
+    const auto target = *code[throws.branch].branch_target;
+    const auto continuation = index(target);
+    Require(continuation < code.size() && code[continuation].offset == target);
     const auto next_transfer = ordinary == continuation ? std::nullopt : std::optional{throws.branch};
     Require(!next_transfer || continuation < begin || continuation >= ordinary);
     // NEXT can reload the yielded value or overwrite the erased compare

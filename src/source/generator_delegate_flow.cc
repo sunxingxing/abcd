@@ -52,18 +52,6 @@ bool IsMode(Value value) {
 }
 Value Bool(bool value) { return value ? Value::kTrue : Value::kFalse; }
 
-struct SettlementOperands {
-  RegisterId state, payload, done;
-};
-std::optional<SettlementOperands> GeneratorResolve(const abc::DecodedInstruction& op, std::uint64_t registers) {
-  if (op.opcode != abc::Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8 || op.operand_count != 3) return {};
-  const auto operand = [&](std::size_t i) {
-    Require(op.operands[i].kind == abc::OperandKind::kRegister && op.operands[i].raw_bits < registers);
-    return RegisterId{static_cast<std::uint32_t>(op.operands[i].raw_bits)};
-  };
-  return SettlementOperands{operand(0), operand(1), operand(2)};
-}
-
 struct Path {
   Path(std::size_t at, std::pmr::memory_resource* memory)
       : at(at), registers(memory), visited(memory), writes(memory) {}
@@ -549,7 +537,7 @@ void DelegateFlow::ProveReturnTransport(DelegateReturnPort& port, std::size_t en
       if (const auto* wait = std::get_if<CoroutineTransfer>(&lifted);
           wait && wait->kind == CoroutineTransferKind::kAwait)
         slot = wait->value;
-    } else if (const auto settle = GeneratorResolve(code, frame_.registers)) {
+    } else if (const auto settle = LiftGeneratorResolution(code, frame_.registers)) {
       slot = settle->payload;
     }
     if (slot) reads.push_back({OriginalNode(flow_, i, ExceptionPhase::kBefore), *slot});
@@ -673,17 +661,15 @@ void DelegateFlow::AwaitWithThrow(Path& path, Value operand, Value result, bool 
 }
 
 std::size_t DelegateFlow::Settle(Path& path, Value payload, bool done) {
-  using abc::Opcode;
   NextEffect(path);
   const auto& set = Site(path.at).decoded;
   const auto expected = done ? GeneratorState::kCompleted : GeneratorState::kSuspendedYield;
-  Require(set.opcode == Opcode::kSETGENERATORSTATE_IMM8 && set.operand_count == 1 &&
-      set.operands[0].raw_bits == static_cast<std::uint8_t>(expected) &&
+  Require(UpdatesGeneratorState(set, expected) &&
       Read(path, ScalarSlot{Accumulator{}}) == Value::kState);
   Visit(path);
   ++path.at;
   NextEffect(path);
-  const auto settle = GeneratorResolve(Site(path.at).decoded, frame_.registers);
+  const auto settle = LiftGeneratorResolution(Site(path.at).decoded, frame_.registers);
   Require(settle && Read(path, ScalarSlot{settle->state}) == Value::kState &&
       Read(path, ScalarSlot{settle->payload}) == payload &&
       Read(path, ScalarSlot{settle->done}) == Bool(done));
@@ -814,7 +800,7 @@ DelegateReturnTail DelegateFlow::ProveTail(const DelegateReturnPort& port, Compl
     const auto lifted = LiftCoroutineInstruction(code, frame_.registers);
     if (const auto* transfer = std::get_if<CoroutineTransfer>(&lifted)) state = transfer->state;
     else if (const auto* read = std::get_if<CoroutineRead>(&lifted)) state = read->state;
-    else if (const auto settle = GeneratorResolve(code, frame_.registers)) state = settle->state;
+    else if (const auto settle = LiftGeneratorResolution(code, frame_.registers)) state = settle->state;
     else if (code.opcode == abc::Opcode::kSETGENERATORSTATE_IMM8) state = Accumulator{};
     if (state) state_reads.push_back({OriginalNode(flow_, i, ExceptionPhase::kBefore), *state});
   }

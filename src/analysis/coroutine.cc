@@ -58,6 +58,21 @@ CoroutineResult Read(const abc::DecodedInstruction& instruction,
 }
 }  // namespace
 
+std::optional<GeneratorResolution> LiftGeneratorResolution(const abc::DecodedInstruction& instruction,
+                                                            std::uint64_t frame_size) {
+  enum Operand : std::size_t { kState, kPayload, kDone, kCount };
+  if (instruction.opcode != abc::Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8 ||
+      CheckRegisters(instruction, kCount, frame_size)) return {};
+  return GeneratorResolution{Register(instruction, kState), Register(instruction, kPayload),
+      Register(instruction, kDone)};
+}
+
+bool UpdatesGeneratorState(const abc::DecodedInstruction& instruction, GeneratorState state) {
+  return instruction.opcode == abc::Opcode::kSETGENERATORSTATE_IMM8 && instruction.operand_count == 1 &&
+      instruction.operands[0].kind == abc::OperandKind::kImmediate &&
+      instruction.operands[0].raw_bits == static_cast<std::uint8_t>(state);
+}
+
 CoroutineResult LiftCoroutineInstruction(
     const abc::DecodedInstruction& instruction, std::uint64_t frame_size) {
   using abc::Opcode;
