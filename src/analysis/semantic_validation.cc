@@ -43,7 +43,8 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
                                          std::span<const CapturePreservation> preserved,
                                          CallResultValues calls, FrameReceiver receiver,
                                          const ArgumentFrameFact* arguments, ArithmeticSemantics arithmetic, GlobalReadValues globals,
-                                         ModuleReadPolicy module_reads) {
+                                         ModuleReadPolicy module_reads,
+                                         FrameLocalInitialization frame_locals) {
   try {
   if (first_abi_register > frame_size ||
       method.instructions.size() != body.instructions.size() ||
@@ -265,9 +266,9 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
       return Fail(SemanticProofError::kResourceLimit);
     for (std::size_t i = 0; i < method.ssa.Values().size(); ++i) {
       const auto& value = method.ssa.Values()[i];
-      if (std::holds_alternative<MethodEntry>(value.origin) &&
-          std::holds_alternative<abc::RegisterId>(value.slot) &&
-          std::get<abc::RegisterId>(value.slot).value >= first_abi_register)
+      const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+      if (reg && std::holds_alternative<MethodEntry>(value.origin) &&
+          (reg->value >= first_abi_register || frame_locals == FrameLocalInitialization::kUndefined))
         entries.push_back({SsaValueId{static_cast<std::uint32_t>(i)},
                            ValueKinds::Language()});
     }
@@ -352,7 +353,7 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
     return SemanticProof{std::move(*bound),
                          std::move(*analyzed),
                          bytes, std::move(modules), std::move(captured_reads),
-                         std::move(*locals), closure_writes, {}, receiver, argument_inputs.fact, arithmetic};
+                         std::move(*locals), closure_writes, {}, receiver, argument_inputs.fact, arithmetic, frame_locals};
   } catch (const detail::IdfWorkLimit&) {
     return Fail(SemanticProofError::kResourceLimit);
   } catch (const std::bad_alloc&) {

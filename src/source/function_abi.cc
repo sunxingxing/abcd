@@ -356,6 +356,9 @@ class AbiBuilder {
     Require(frame_.new_target && NativeNewTarget(tree_.identity.contract) && !IsArrowCallable(tree_.callable), Error::kEntry);
     result_.new_target=AbiObservation::kFrameIdentity;
   }
+  void Entry(analysis::UndefinedLocalEntry value) {
+    Require(value.reg.value < frame_.locals, Error::kEntry);
+  }
   void Entry(const analysis::UnknownEntry&) { throw Error::kEntry; }
   void Symbol(SymbolId id, bool write) {
     Require(id.value < formals_.size(), Error::kParameter);

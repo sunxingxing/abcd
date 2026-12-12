@@ -14,8 +14,13 @@ execute_process(COMMAND "${ABCD_FIXTURE}" --emit-async
 if(NOT status EQUAL 0)
   message(FATAL_ERROR "async record emission failed")
 endif()
+execute_process(COMMAND "${ABCD_FIXTURE}" --emit-initial-local
+  OUTPUT_FILE "${root}/initial-local.mjs" RESULT_VARIABLE status)
+if(NOT status EQUAL 0)
+  message(FATAL_ERROR "initial local record emission failed")
+endif()
 execute_process(COMMAND "${ABCD_NODE}" "${ABCD_ORACLE}"
-  "${root}/sync.mjs" "${root}/async.mjs"
+  "${root}/sync.mjs" "${root}/async.mjs" "${root}/initial-local.mjs"
   RESULT_VARIABLE status ERROR_VARIABLE error)
 if(NOT status EQUAL 0)
   message(FATAL_ERROR "record function semantics failed: ${error}")

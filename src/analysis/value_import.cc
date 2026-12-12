@@ -47,7 +47,8 @@ class ImportBudget {
   std::size_t bytes_;
   std::uint64_t work_;
 };
-EntryDefinition Entry(const ScalarSlot& slot, const abc::FrameLayout& frame) {
+EntryDefinition Entry(const ScalarSlot& slot, const abc::FrameLayout& frame,
+    FrameLocalInitialization frame_locals) {
   const auto* reg = std::get_if<abc::RegisterId>(&slot);
   if (!reg) return UnknownEntry{slot};
   Require(reg->value < frame.registers, Error::kInputMismatch);
@@ -57,6 +58,8 @@ EntryDefinition Entry(const ScalarSlot& slot, const abc::FrameLayout& frame) {
   if (reg->value >= frame.first_parameter.value &&
       reg->value - frame.first_parameter.value < frame.parameters)
     return ParameterEntry{reg->value - frame.first_parameter.value};
+  if (reg->value < frame.locals && frame_locals == FrameLocalInitialization::kUndefined)
+    return UndefinedLocalEntry{*reg};
   return UnknownEntry{slot};
 }
 ValueOperation Operation(const SemanticOperation& operation, std::optional<abc::CodeOffset> pc) {
@@ -254,8 +257,9 @@ void LinkUse(ValueProgram& graph, OperandUse use) {
 ValueOperation ImportValueOperation(const SemanticOperation& operation, std::optional<abc::CodeOffset> pc) {
   return Operation(operation, pc);
 }
-EntryDefinition ImportEntryValue(const ScalarSlot& slot, const abc::FrameLayout& frame) {
-  return Entry(slot, frame);
+EntryDefinition ImportEntryValue(const ScalarSlot& slot, const abc::FrameLayout& frame,
+    FrameLocalInitialization frame_locals) {
+  return Entry(slot, frame, frame_locals);
 }
 
 std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
@@ -355,7 +359,7 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
     for (std::size_t v = 0; v < values.size(); ++v) {
       quota.Work();
       const auto& value = values[v];
-      ValueDefinition definition{Entry(value.slot, frame), proof.values.Facts()[v], {}};
+      ValueDefinition definition{Entry(value.slot, frame, proof.frame_locals), proof.values.Facts()[v], {}};
       if (const auto* result = std::get_if<InstructionValue>(&value.origin)) {
         Require(result->instruction.value < count, Error::kInputMismatch);
         definition.origin = OpResult{{result->instruction.value}};

@@ -3,6 +3,7 @@
 
 #include "function_input.h"
 #include "module_reads.h"
+#include "abcd/abc/profile_capabilities.h"
 
 #include <new>
 #include <stdexcept>
@@ -300,9 +301,14 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
         module_reads.push_back({site, load->slot, context->creator, context->pc, store});
       }
     }
+    // Pinned v7 runtime: interpreter CALL_PUSH_UNDEFINED and both
+    // AsmInterpreterCall::PushVregs paths initialize the fresh local window.
+    // This does not initialize the accumulator or any lexical cell.
+    const auto frame_locals = abc::HasPinnedRuntimeSemantics(identity.profile)
+        ? analysis::FrameLocalInitialization::kUndefined : analysis::FrameLocalInitialization::kUnproved;
     auto verified = analysis::VerifySemanticSource(body, *input, frame.registers, frame.locals,
         quota.Remaining(), captures, loads, writes, {}, kSourceCallResults, receiver,
-        arguments ? &*arguments : nullptr, kSourceArithmetic, globals, module_policy);
+        arguments ? &*arguments : nullptr, kSourceArithmetic, globals, module_policy, frame_locals);
     auto* proof = std::get_if<analysis::SemanticProof>(&verified);
     if (!proof) {
       auto failure = std::get<analysis::SemanticProofFailure>(verified);

@@ -148,6 +148,7 @@ struct LocalAccessPlan {
            capture_before.capacity() * sizeof(std::optional<InstructionRank>);
   }
 };
+enum class FrameLocalInitialization : std::uint8_t { kUnproved, kUndefined };
 struct SemanticProof {
   EnvironmentFlow environments;
   RegisterValueFlow values;
@@ -165,6 +166,7 @@ struct SemanticProof {
   FrameReceiver receiver = FrameReceiver::kUnknown;
   std::optional<ArgumentFrameFact> arguments;
   ArithmeticSemantics arithmetic = ArithmeticSemantics::kPinnedRuntime;
+  FrameLocalInitialization frame_locals = FrameLocalInitialization::kUnproved;
 };
 enum class SemanticProofError : std::uint8_t {
   kAccumulator,  // Retained serialized value; generic proof now uses SSA.
@@ -190,8 +192,9 @@ using SemanticProofResult = std::variant<SemanticProof,
                                          SemanticProofFailure>;
 
 // Source admission for the unchanged decoded body/semantic method pair.
-// Only ABI register entries are Language; SSA checks every actual read, with
-// unknown local-register/accumulator entries. Local loads require the local
+// ABI register entries are Language. A caller with a proved fresh VM frame
+// may also supply the local-register entry semantics. The accumulator keeps
+// its own domain. Lexical local loads require the local
 // initialization certificate; by default capture creation blocks later loads.
 // Every store must pass the same SSA Language check; no cell defaults to JS
 // undefined.
@@ -238,6 +241,7 @@ using SemanticProofResult = std::variant<SemanticProof,
     const ArgumentFrameFact* arguments = nullptr,
     ArithmeticSemantics arithmetic = ArithmeticSemantics::kPinnedRuntime,
     GlobalReadValues globals = GlobalReadValues::kUnknown,
-    ModuleReadPolicy module_reads = ModuleReadPolicy::kExact);
+    ModuleReadPolicy module_reads = ModuleReadPolicy::kExact,
+    FrameLocalInitialization frame_locals = FrameLocalInitialization::kUnproved);
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_SEMANTIC_VALIDATION_H_

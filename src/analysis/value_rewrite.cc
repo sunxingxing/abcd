@@ -55,6 +55,7 @@ bool SameEntry(const EntryDefinition& a, const EntryDefinition& b) {
     const auto* other = std::get_if<T>(&b);
     if (!other) return false;
     if constexpr (std::is_same_v<T, ParameterEntry>) return entry.index == other->index;
+    else if constexpr (std::is_same_v<T, UndefinedLocalEntry>) return entry.reg == other->reg;
     else if constexpr (std::is_same_v<T, UnknownEntry>) {
       if (entry.slot.index() != other->slot.index()) return false;
       const auto* reg = std::get_if<abc::RegisterId>(&entry.slot);

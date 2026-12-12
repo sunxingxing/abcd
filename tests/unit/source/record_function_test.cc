@@ -69,9 +69,10 @@ int main(int argc, char** argv) {
   constexpr std::uint32_t kEntryCode = 350;
   constexpr std::uint32_t kTargetCode = 400;
   constexpr std::uint32_t kConstructCode = 600;
-  constexpr std::uint32_t kUnknownArgumentCode = 700;
+  constexpr std::uint32_t kInitialArgumentCode = 700;
   constexpr std::uint32_t kAcquireCode = 740;
   constexpr std::uint32_t kReceiverCode = 760;
+  constexpr std::uint32_t kLocalJoinCode = 780;
   constexpr std::uint32_t kName = 500;
   constexpr std::size_t kFixtureBytes = 1024;
   constexpr std::uint32_t kTypes = 800;
@@ -119,11 +120,11 @@ int main(int argc, char** argv) {
             bytes.begin() + kTargetCode);
   std::copy(kConstructBody.begin(), kConstructBody.end(),
             bytes.begin() + kConstructCode);
-  auto unknown_argument = kConstructBody;
-  unknown_argument[0] = 2;
-  unknown_argument[13] = 2;
-  std::copy(unknown_argument.begin(), unknown_argument.end(),
-            bytes.begin() + kUnknownArgumentCode);
+  auto initial_argument = kConstructBody;
+  initial_argument[0] = 2;
+  initial_argument[13] = 2;
+  std::copy(initial_argument.begin(), initial_argument.end(),
+            bytes.begin() + kInitialArgumentCode);
   constexpr auto kAcquire = static_cast<std::uint8_t>(abc::Opcode::kGETITERATOR_IMM8);
   constexpr auto kReceiverCall = static_cast<std::uint8_t>(abc::Opcode::kCALLTHIS0_IMM8_V8);
   constexpr std::uint8_t kThis = 2, kAcquireBytes = 5, kReceiverBytes = 6;
@@ -135,6 +136,14 @@ int main(int argc, char** argv) {
       kLoadRegister, kEntryArguments, kReceiverCall, kEmpty, kThis, kReturn};
   std::copy(acquire_body.begin(), acquire_body.end(), bytes.begin() + kAcquireCode);
   std::copy(receiver_body.begin(), receiver_body.end(), bytes.begin() + kReceiverCode);
+  constexpr auto kJumpIfFalse = static_cast<std::uint8_t>(abc::Opcode::kJEQZ_IMM8);
+  constexpr auto kStoreRegister = static_cast<std::uint8_t>(abc::Opcode::kSTA_V8);
+  constexpr std::uint8_t kLocalJoinBytes = 9, kLocalCount = 1, kStoreSize = 2, kBranchSize = 2;
+  constexpr std::array<std::uint8_t, kCodeHeaderBytes + kLocalJoinBytes> local_join{
+      kLocalCount, kTargetArguments, kLocalJoinBytes, kEmpty,
+      kLoadRegister, kLocalCount + kEntryArguments, kJumpIfFalse, kBranchSize + kStoreSize,
+      kStoreRegister, kEmpty, kLoadRegister, kEmpty, kReturn};
+  std::copy(local_join.begin(), local_join.end(), bytes.begin() + kLocalJoinCode);
   constexpr std::string_view kNameText = "identity";
   bytes[kName] = (kNameText.size() << kStringLengthShift) | kAsciiFlag;
   std::copy(kNameText.begin(), kNameText.end(), bytes.begin() + kName + 1);
@@ -268,17 +277,25 @@ int main(int argc, char** argv) {
   historical_header.profile = abc::ProfileId::kDynamic1206;
   historical_header.version = {12, 0, 6, 0};
   printed(build(historical_header, constructed_index));
-  auto invalid_index = constructed_index;
-  invalid_index.methods[0].code = abc::CodeInfo{
-      {kUnknownArgumentCode}, {kUnknownArgumentCode + kCodeHeaderBytes}, 2,
+  auto initial_argument_index = constructed_index;
+  initial_argument_index.methods[0].code = abc::CodeInfo{
+      {kInitialArgumentCode}, {kInitialArgumentCode + kCodeHeaderBytes}, 2,
       kEntryArguments, kConstructInstructionBytes, 0};
-  // An uninitialized caller register is not silently omitted from new(...).
-  Check(!std::holds_alternative<source::PrintedSource>(build(header, invalid_index)));
+  // The initial local is a supplied undefined argument. Omitting it changes argc.
+  const auto initial_argument_text = printed(build(header, initial_argument_index));
+  Check(initial_argument_text.find("(void 0)") != std::string::npos);
+  auto local_join_index = index;
+  local_join_index.methods[1].code = abc::CodeInfo{
+      {kLocalJoinCode}, {kLocalJoinCode + kCodeHeaderBytes}, kLocalCount,
+      kTargetArguments, kLocalJoinBytes, 0};
+  const auto local_join_text = printed(build(header, local_join_index));
   if (argc == 2 && std::string_view(argv[1]) == "--emit")
     std::cout << source_text;
   if (argc == 2 && std::string_view(argv[1]) == "--emit-async")
     std::cout << async_text;
   if (argc == 2 && std::string_view(argv[1]) == "--emit-constructed")
     std::cout << constructed_text;
+  if (argc == 2 && std::string_view(argv[1]) == "--emit-initial-local")
+    std::cout << local_join_text;
   Check(unlink(path) == 0);
 }

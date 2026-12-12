@@ -66,7 +66,7 @@ std::optional<ValueId> AliasInput(const ValueProgram& graph, const ValueOp& op) 
   // interval. Later copies refer to its immutable SSA result without replay.
   if (const auto* entry = std::get_if<EntryDefinition>(&value.origin)) {
     if (!std::holds_alternative<ParameterEntry>(*entry) && !std::holds_alternative<ReceiverEntry>(*entry) &&
-        !std::holds_alternative<CallableEntry>(*entry)) return {};
+        !std::holds_alternative<CallableEntry>(*entry) && !std::holds_alternative<UndefinedLocalEntry>(*entry)) return {};
   } else if (!std::holds_alternative<OpResult>(value.origin)) return {};
   return source;
 }
@@ -498,7 +498,7 @@ bool SourceIdentityRoot(const analysis::ValueProgram& graph, analysis::ValueId r
   if (value.life != ValueLife::kLive || !value.domain.IsLanguage()) return false;
   if (const auto* entry = std::get_if<EntryDefinition>(&value.origin))
     return std::holds_alternative<ParameterEntry>(*entry) || std::holds_alternative<ReceiverEntry>(*entry) ||
-        std::holds_alternative<CallableEntry>(*entry);
+        std::holds_alternative<CallableEntry>(*entry) || std::holds_alternative<UndefinedLocalEntry>(*entry);
   return std::holds_alternative<OpResult>(value.origin);
 }
 std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& graph,

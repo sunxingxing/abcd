@@ -4,6 +4,7 @@
 #ifndef ABCD_ANALYSIS_VALUE_OPERANDS_H_
 #define ABCD_ANALYSIS_VALUE_OPERANDS_H_
 
+#include "abcd/analysis/semantic_validation.h"
 #include "abcd/analysis/value_ir.h"
 
 namespace abcd::analysis {
@@ -30,9 +31,11 @@ enum class OperandError : std::uint8_t {
     const SemanticInstruction& instruction);
 [[nodiscard]] ValueOperation ImportValueOperation(const SemanticOperation& operation,
     std::optional<abc::CodeOffset> pc = {});
-[[nodiscard]] EntryDefinition ImportEntryValue(const ScalarSlot& slot, const abc::FrameLayout& frame);
+[[nodiscard]] EntryDefinition ImportEntryValue(const ScalarSlot& slot, const abc::FrameLayout& frame,
+    FrameLocalInitialization frame_locals = FrameLocalInitialization::kUnproved);
 [[nodiscard]] bool MatchesEntryValue(const EntryDefinition& entry, const ScalarSlot& slot,
-                                    const abc::FrameLayout& frame);
+    const abc::FrameLayout& frame,
+    FrameLocalInitialization frame_locals = FrameLocalInitialization::kUnproved);
 [[nodiscard]] bool MatchesValueLiteral(const ScalarValue& expected, const ValueOperand& actual);
 }  // namespace abcd::analysis
 #endif

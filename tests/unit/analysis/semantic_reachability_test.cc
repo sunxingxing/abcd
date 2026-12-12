@@ -106,11 +106,40 @@ void BranchPhi(abc::ProfileId profile) {
   test::Check(VerifyImportedValues(graph, method, proof, frame, {scratch - 1, UINT64_MAX}).has_value());
   test::Check(std::holds_alternative<ValueSimplifyStats>(SimplifyValues(graph, graph.revision)));
 }
+void FrameLocals(abc::ProfileId profile, std::uint8_t local) {
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(local + 1, 1, {}));
+  const auto body = test::Body({Wire(abc::Opcode::kMOV_V8_V8), 0, local,
+      Wire(abc::Opcode::kLDA_V8), 0, Wire(abc::Opcode::kRETURN)});
+  const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, profile, frame.registers));
+  const auto verified = [&](const abc::MethodBody& candidate, const SemanticMethod& lifted,
+                            FrameLocalInitialization initialization) {
+    return VerifySemanticSource(candidate, lifted, frame.registers, frame.locals, {},
+        CapturedValues::kReject, {}, ClosureWrites::kUnknown, {}, CallResultValues::kUnknown,
+        FrameReceiver::kUnknown, nullptr, ArithmeticSemantics::kPinnedRuntime,
+        GlobalReadValues::kUnknown, ModuleReadPolicy::kExact, initialization);
+  };
+  const auto unowned = verified(body, method, FrameLocalInitialization::kUnproved);
+  test::Check(std::get<SemanticProofFailure>(unowned).kind == SemanticProofError::kInternalValue);
+  const auto proof = std::get<SemanticProof>(verified(body, method, FrameLocalInitialization::kUndefined));
+  auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
+  test::Check(!VerifyImportedValues(graph, method, proof, frame));
+  const auto value = method.ssa.Reads({0}).front().value;
+  const auto& entry = std::get<EntryDefinition>(graph.values[value.value].origin);
+  test::Check(std::get<UndefinedLocalEntry>(entry).reg == abc::RegisterId{local});
+  graph.values[value.value].origin = EntryDefinition{UnknownEntry{abc::RegisterId{local}}};
+  test::Check(VerifyImportedValues(graph, method, proof, frame).has_value());
+  const auto accumulator = test::Body({Wire(abc::Opcode::kRETURN)});
+  const auto raw = std::get<SemanticMethod>(BuildSemanticMethod(accumulator, profile, frame.registers));
+  const auto opaque = verified(accumulator, raw, FrameLocalInitialization::kUndefined);
+  test::Check(std::get<SemanticProofFailure>(opaque).kind == SemanticProofError::kInternalValue);
+}
 }
 int main() {
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
     {
     BranchPhi(profile);
+    FrameLocals(profile, 0);
+    FrameLocals(profile, 4);
     for (const auto count : {1U, 200U, 201U, 400U})
       for (const bool snapshot : {false, true}) Verify(profile, count, snapshot);
     }
