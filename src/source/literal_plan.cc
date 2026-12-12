@@ -636,10 +636,9 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     }
     staging->Preserve(*value_owners[i], graph.ops.size(), budget);
   }
-  if (staging && !staging->allocations.empty()) {
-    staging->Close(value_owners, budget);
-    throw Error::kObserved;
-  }
+  // Observations, operand order and independent effects can each require
+  // staging in different initializers. Collect their requests against this
+  // same ownership graph before closing the set and rebuilding once.
   // Only needed when a computed definition would move a possible coercion
   // ahead of an inlined RHS. Prove its entire operand tree in the existing
   // postorder visit. External operands are available snapshots checked below.
@@ -683,10 +682,6 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
         if (!inert.empty()) inert[i] &= inert[result->op.value];
       } else Require(result->op.value < value_owners[i]->value, Error::kLateValue);
     }
-  }
-  if (staging && !staging->allocations.empty()) {
-    staging->Close(value_owners, budget);
-    throw Error::kObserved;
   }
   bool class_heritage = false;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
