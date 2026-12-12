@@ -76,11 +76,12 @@ function observe(run, variant, value, failure, replace) {
 }
 
 const scratch = mkdtempSync(join(build, "abcd-predicate-snapshot-order-"));
-function recover(name, input, level) {
+function recover(name, input, level, api) {
   const output = join(scratch, `${name}-${level}`);
   const abc = `${output}.abc`;
   execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${level}`,
-    "--extension=js", `--record-name=${name}`, `--output=${abc}`, input]);
+    "--extension=js", ...(api ? [`--target-api-version=${api}`] : []),
+    `--record-name=${name}`, `--output=${abc}`, input]);
   execFileSync(decompiler, [abc, output, "--debug-artifacts", "--value-source",
     "--language-source", "--workers", "8"]);
   const records = JSON.parse(readFileSync(join(output, "manifest.json"))).records
@@ -187,6 +188,72 @@ async function verifyDeferredSnapshots() {
   return count;
 }
 
+function observePostfix(make, representation, early, failure) {
+  const trace = [];
+  const token = {};
+  const step = (event, ...args) => {
+    trace.push([event, ...args]);
+    if (event === failure) throw token;
+  };
+  const invoke = label => function (value, flag) {
+    step(label, this === owner, value, flag);
+    return flag ? value : 0;
+  };
+  const owner = {
+    get accept() { step("lookup"); return invoke("call"); },
+    argument(flag) { step("argument", flag); return flag; },
+    other(value) { step("other", value); },
+  };
+  const initial = representation === "object" ? {
+    valueOf() {
+      step("conversion");
+      Object.defineProperty(owner, "accept", { value: invoke("replacement") });
+      return 3;
+    },
+  } : representation === "bigint" ? 3n : 3;
+  const call = (run, flag) => {
+    try { trace.push(["result", run(flag)]); }
+    catch (error) { trace.push([error === token ? "token" : error.name]); }
+  };
+  const run = make(owner, fn => { if (early) call(fn, true); }, initial);
+  for (const flag of [true, false, true]) call(run, flag);
+  return trace;
+}
+
+async function verifyPostfixSnapshots() {
+  let count = 0;
+  for (const [name, update, flag] of [
+    ["postfix-snapshot", "counter++", "flag"],
+    ["postfix-next-argument", "counter--", "owner.argument(flag)"],
+  ]) {
+    const input = join(scratch, name + ".mjs");
+    writeFileSync(input, `export function make(owner, expose, initial) {
+      function run(flag) {
+        const result = owner.accept(${update}, ${flag});
+        if (result) owner.other(result);
+        return result;
+      }
+      expose(run);
+      let counter = initial;
+      return run;
+    }`);
+    const original = await import(pathToFileURL(input));
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const recovered = await import(pathToFileURL(recover(`${name}-api${api}`, input, level, api)));
+      assert.deepEqual(observePostfix(recovered.make, "number", true, null).slice(0, 2),
+        [["lookup"], ["ReferenceError"]]);
+      for (const representation of ["number", "bigint", "object"]) for (const early of [false, true])
+        for (const failure of [null, "lookup", "conversion", "argument", "call", "replacement", "other"]) {
+          const args = [representation, early, failure];
+          assert.deepEqual(observePostfix(recovered.make, ...args), observePostfix(original.make, ...args),
+            `${name} API${api} O${level} ${args.join(" ")}`);
+          ++count;
+        }
+    }
+  }
+  return count;
+}
+
 try {
   for (const [name, source] of variants) {
     const input = join(scratch, `${name}.mjs`);
@@ -211,7 +278,8 @@ try {
     }
   }
   const deferred = await verifyDeferredSnapshots();
-  console.log(`predicate_snapshot_order_source_test passed ${960 + deferred} comparisons`);
+  const postfix = await verifyPostfixSnapshots();
+  console.log(`predicate_snapshot_order_source_test passed ${960 + deferred + postfix} comparisons`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
