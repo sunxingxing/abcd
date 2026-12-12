@@ -1611,7 +1611,12 @@ class TreePrinter {
         if (ark_async_iterator_owner_ == current_) Result().arkts = true;
         Append("yield ");
         break;
-      case YieldForm::kDelegate: Append("yield* "); break;
+      case YieldForm::kDelegate:
+        // Ark awaits delegated yield values and forwards a rejected return
+        // payload to the iterator's throw method.
+        if (Tree().callable == CallableKind::kAsyncGenerator) Result().arkts = true;
+        Append("yield* ");
+        break;
     }
     Push(ExpressionOperand{node.operand, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in}});
   }

@@ -770,6 +770,21 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
       if ((next_await_ < awaits_.size() && awaits_[next_await_].pc == site.offset) ||
           (next_mode_ < awaits_.size() && awaits_[next_mode_].mode_pc == site.offset))
         return Fail(SemanticError::kMalformedInstruction, site.offset);
+      if (yielded.origin.form == YieldForm::kDelegate) {
+        const auto opcode = site.decoded.opcode;
+        const bool asynchronous = yielded.origin.execution == YieldExecution::kAsynchronous;
+        const bool acquisition = asynchronous ? opcode == abc::Opcode::kGETASYNCITERATOR_IMM8 :
+            opcode == abc::Opcode::kGETITERATOR_IMM8 || opcode == abc::Opcode::kGETITERATOR_IMM16;
+        if (next_yield_ != next_yield_mode_ || yielded.mode_pc || !yielded.origin.private_registers ||
+            yielded.origin.return_route || yielded.origin.awaited_rejections || !acquisition ||
+            (asynchronous && !std::holds_alternative<DelegateErasedDefinitions>(*yielded.origin.private_registers)))
+          return Fail(SemanticError::kMalformedInstruction, site.offset);
+        ++next_yield_; ++next_yield_mode_;
+        SemanticOperation operation = YieldValue{Accumulator{}, yielded.origin};
+        RegisterEffect registers; registers.reads[registers.read_count++] = Accumulator{}; registers.write = Accumulator{};
+        const auto effects = Effects(operation, registers);
+        return SemanticInstruction{site.offset, std::move(operation), effects};
+      }
       if (yielded.origin.execution == YieldExecution::kAsynchronous) {
         if (yielded.origin.form != YieldForm::kDirect || !yielded.origin.private_registers || !yielded.origin.awaited_rejections ||
             next_yield_ != next_yield_mode_ || !yielded.mode_pc || *yielded.mode_pc <= yielded.pc ||
@@ -786,17 +801,6 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
       }
       if (yielded.origin.execution != YieldExecution::kSynchronous || yielded.origin.awaited_rejections)
         return Fail(SemanticError::kMalformedInstruction, site.offset);
-      if (yielded.origin.form == YieldForm::kDelegate) {
-        if (next_yield_ != next_yield_mode_ || yielded.mode_pc || !yielded.origin.private_registers ||
-            yielded.origin.return_route ||
-            (site.decoded.opcode != abc::Opcode::kGETITERATOR_IMM8 && site.decoded.opcode != abc::Opcode::kGETITERATOR_IMM16))
-          return Fail(SemanticError::kMalformedInstruction, site.offset);
-        ++next_yield_; ++next_yield_mode_;
-        SemanticOperation operation = YieldValue{Accumulator{}, yielded.origin};
-        RegisterEffect registers; registers.reads[registers.read_count++] = Accumulator{}; registers.write = Accumulator{};
-        const auto effects = Effects(operation, registers);
-        return SemanticInstruction{site.offset, std::move(operation), effects};
-      }
       if (yielded.origin.form != YieldForm::kDirect || yielded.origin.private_registers ||
           next_yield_ != next_yield_mode_ || (!yielded.mode_pc || *yielded.mode_pc <= yielded.pc) ||
           (next_yield_ + 1 < yields_.size() && yields_[next_yield_ + 1].pc <= *yielded.mode_pc) ||

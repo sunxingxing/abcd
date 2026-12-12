@@ -52,7 +52,8 @@ bool HasAsyncCompletionCatch(const abc::MethodBody& body,
 }
 
 std::optional<FunctionEmitError> RebaseAsyncHandlers(
-    const abc::MethodBody& original, std::span<const abc::CodeOffset> origins,
+    std::span<const abc::BodyInstruction> instructions, std::span<const abc::TryRegion> tries,
+    std::span<const abc::CatchHandler> handlers, std::span<const abc::CodeOffset> origins,
     abc::MethodBody& source, std::size_t bytes, AsyncCompletionEvidence* evidence,
     std::span<const abc::CodeOffset> removed_copies) {
   const auto failure = [&](AsyncCompletionCheck check, std::optional<abc::CodeOffset> pc = {},
@@ -61,7 +62,7 @@ std::optional<FunctionEmitError> RebaseAsyncHandlers(
       evidence->location.pc = pc; evidence->location.working_pc = working_pc; }
     return FunctionEmitError::kKind;
   };
-  if (original.tries.empty() || original.handlers.empty() ||
+  if (tries.empty() || handlers.empty() ||
       source.instructions.empty() || origins.size() != source.instructions.size())
     return failure(AsyncCompletionCheck::kHandlerInput);
   const auto source_end = std::uint64_t(source.instructions.back().offset.value) +
@@ -69,24 +70,24 @@ std::optional<FunctionEmitError> RebaseAsyncHandlers(
   if (source_end > std::numeric_limits<std::uint32_t>::max())
     return failure(AsyncCompletionCheck::kHandlerRange, origins.back(), source.instructions.back().offset);
   const auto boundary = [&](std::uint64_t pc) -> std::optional<abc::CodeOffset> {
-    for (auto at = std::lower_bound(original.instructions.begin(), original.instructions.end(), pc,
+    for (auto at = std::lower_bound(instructions.begin(), instructions.end(), pc,
              [](const auto& site, std::uint64_t value) { return site.offset.value < value; });
-         at != original.instructions.end() && at->offset.value == pc &&
+         at != instructions.end() && at->offset.value == pc &&
          std::binary_search(removed_copies.begin(), removed_copies.end(), at->offset) &&
-         at + 1 != original.instructions.end(); ++at)
+         at + 1 != instructions.end(); ++at)
       pc = (at + 1)->offset.value;
-    if (pc == original.handlers.back().offset.value)
+    if (pc == handlers.back().offset.value)
       return abc::CodeOffset{static_cast<std::uint32_t>(source_end)};
     const auto retained = std::lower_bound(origins.begin(), origins.end(), pc,
         [](abc::CodeOffset offset, std::uint64_t value) { return offset.value < value; });
     if (retained == origins.end()) return {};
     const auto index = static_cast<std::size_t>(retained - origins.begin());
     if (retained->value != pc) {
-      const auto old = std::lower_bound(original.instructions.begin(),
-          original.instructions.end(), pc, [](const auto& site, std::uint64_t value) {
+      const auto old = std::lower_bound(instructions.begin(),
+          instructions.end(), pc, [](const auto& site, std::uint64_t value) {
             return site.offset.value < value;
           });
-      if (old == original.instructions.end() || old->offset.value != pc ||
+      if (old == instructions.end() || old->offset.value != pc ||
           old->decoded.opcode != abc::Opcode::kASYNCFUNCTIONRESOLVE_V8 ||
           pc + old->decoded.size != retained->value ||
           source.instructions[index].decoded.opcode != abc::Opcode::kRETURN)
@@ -94,8 +95,8 @@ std::optional<FunctionEmitError> RebaseAsyncHandlers(
     }
     return source.instructions[index].offset;
   };
-  const auto try_count = original.tries.size() - kCompletionRegionCount;
-  const auto handler_count = original.handlers.size() - kCompletionHandlerCount;
+  const auto try_count = tries.size() - kCompletionRegionCount;
+  const auto handler_count = handlers.size() - kCompletionHandlerCount;
   if (try_count > bytes / sizeof(abc::TryRegion))
     return FunctionEmitError::kResourceLimit;
   source.tries.reserve(try_count);
@@ -108,7 +109,7 @@ std::optional<FunctionEmitError> RebaseAsyncHandlers(
   if (source.handlers.capacity() > bytes / sizeof(abc::CatchHandler))
     return FunctionEmitError::kResourceLimit;
   for (std::size_t i = 0; i < try_count; ++i) {
-    auto region = original.tries[i];
+    auto region = tries[i];
     const auto begin = boundary(region.offset.value);
     // The VM uses half-open coverage. Preserve a decoded empty range and
     // its handler index, while rejecting collapse of real protection.
@@ -120,7 +121,7 @@ std::optional<FunctionEmitError> RebaseAsyncHandlers(
     source.tries.push_back(region);
   }
   for (std::size_t i = 0; i < handler_count; ++i) {
-    auto handler = original.handlers[i];
+    auto handler = handlers[i];
     const auto begin = boundary(handler.offset.value);
     const auto end = boundary(std::uint64_t(handler.offset.value) + handler.length);
     if (!begin || !end || *end < *begin) return failure(AsyncCompletionCheck::kHandlerBoundary, handler.offset, begin);

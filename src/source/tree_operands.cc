@@ -810,9 +810,15 @@ class OperandCheck {
           const auto& yielded = Node<YieldExpr>(expression);
           RequireMeaning((yielded.form == YieldForm::kDirect && operation.origin.form == analysis::YieldForm::kDirect) ||
               (yielded.form == YieldForm::kDelegate && operation.origin.form == analysis::YieldForm::kDelegate), Error::kOperator);
-          if (tree_.callable == CallableKind::kAsyncGenerator)
+          if (tree_.callable == CallableKind::kAsyncGenerator) {
+            const auto& origin = operation.origin;
+            const bool suspension_proved = yielded.form == YieldForm::kDelegate
+                ? origin.private_registers &&
+                  std::holds_alternative<analysis::DelegateErasedDefinitions>(*origin.private_registers)
+                : origin.awaited_rejections.has_value();
             RequireMeaning(operation.origin.execution == analysis::YieldExecution::kAsynchronous &&
-                operation.origin.awaited_rejections, Error::kOperator);
+                suspension_proved, Error::kOperator);
+          }
           InputAt(0, yielded.operand);
           original_.operations[i].intrinsic_expression=expression;
         } else if constexpr (std::is_same_v<T, analysis::ValueBranch>) {

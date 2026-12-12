@@ -556,13 +556,18 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
 }
 AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profile,
                              std::uint64_t frame_size, std::size_t bytes,
-                             std::optional<abc::CodeOffset> terminal_settlement) {
+                             std::optional<abc::CodeOffset> terminal_settlement,
+                             std::span<const std::uint8_t> delegated) {
   if (!abc::HasPinnedRuntimeSemantics(profile))
     return AwaitRegionFailure{AwaitRegionError::kUnsupportedProfile, {}};
   try {
     const auto sites = std::span(body.instructions);
+    if (!delegated.empty() && delegated.size() != sites.size())
+      return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, {}};
     std::size_t count = 0;
-    for (const auto& site : sites) {
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+      if (!delegated.empty() && delegated[i]) continue;
+      const auto& site = sites[i];
       const auto lifted = LiftCoroutineInstruction(site.decoded, frame_size);
       if (const auto* transfer = std::get_if<CoroutineTransfer>(&lifted);
           transfer && transfer->kind == CoroutineTransferKind::kAwait)
@@ -579,6 +584,7 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
     bytes -= regions.capacity() * sizeof(AwaitRegion);
     ResumeAccumulator accumulator(body, frame_size, bytes);
     for (std::size_t i = 0; i < sites.size(); ++i) {
+      if (!delegated.empty() && delegated[i]) continue;
       const auto lifted = LiftCoroutineInstruction(sites[i].decoded, frame_size);
       const auto* transfer = std::get_if<CoroutineTransfer>(&lifted);
       if (!transfer || transfer->kind != CoroutineTransferKind::kAwait) continue;

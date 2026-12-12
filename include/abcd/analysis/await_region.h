@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <array>
 #include <optional>
+#include <span>
 #include <variant>
 #include <vector>
 
@@ -83,12 +84,13 @@ struct AwaitBranchLayout {
                                             abc::ProfileId profile,
                                             std::uint64_t frame_size,
                                             std::size_t bytes);
-// Generators can separately prove one mode-independent await that consumes
-// the accumulator and settles the request. It is not a source AwaitRegion.
+// Generators can separately prove one terminal settlement and exclude
+// instructions inside verified native delegation before finding source awaits.
 [[nodiscard]] AwaitRegions FindAwaitRegions(const abc::MethodBody& body,
                                             abc::ProfileId profile,
                                             std::uint64_t frame_size,
                                             std::size_t bytes,
-                                            std::optional<abc::CodeOffset> terminal_settlement);
+                                            std::optional<abc::CodeOffset> terminal_settlement,
+                                            std::span<const std::uint8_t> delegated = {});
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_AWAIT_REGION_H_
