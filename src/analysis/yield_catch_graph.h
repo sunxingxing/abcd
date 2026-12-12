@@ -20,7 +20,8 @@ struct OriginalYieldCatchGraph {
   const ExceptionDispatch& dispatch;
   std::span<const std::uint8_t> retained, interior;
   // Verified disjoint terminal intervals in original instruction order.
-  // Entry is allowed only at first; no user catch observes settlement.
+  // Entry is allowed only at first. The proved settlement cannot dispatch a
+  // language exception to a bytecode handler under the source contract.
   std::span<const CompletedAsyncExit> completed_exits = {};
 };
 

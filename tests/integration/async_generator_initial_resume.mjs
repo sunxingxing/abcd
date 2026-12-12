@@ -189,6 +189,12 @@ const yieldBodies = {
     yield hooks.first();
     if (hooks.stop()) return;
     yield hooks.last();`,
+  earlyProtected: `try { if (hooks.stop()) return; hooks.before(); }
+    catch (error) { hooks.catch(error); }
+    hooks.after();`,
+  earlyProtectedMixed: `try { if (hooks.stop()) return; hooks.before(); }
+    catch (error) { hooks.catch(error); }
+    return void 0;`,
 };
 
 async function yieldTrace(run, action, failure, stopAt = 0) {
@@ -217,13 +223,20 @@ async function yieldTrace(run, action, failure, stopAt = 0) {
   let decisions = 0;
   const iterator = run({before: hook('before'), middle: hook('middle'),
     after: hook('after'), first: hook('first'), last: hook('last'),
-    stop() { events.push(['stop', ++decisions]); return decisions === stopAt; },
+    stop() {
+      events.push(['stop', ++decisions]);
+      if (stopAt === -1) throw markers['hook error'];
+      return decisions === stopAt;
+    },
     capture(closure) { captured = closure; events.push(['capture', name(closure())]); },
-    catch(reason, prior) { events.push(['catch', name(reason), name(prior), name(captured())]); },
+    catch(reason, prior) { events.push(['catch', name(reason), name(prior), name(captured?.())]); },
   });
   const observe = request => request.then(({value, done}) => [done, name(value)],
     reason => [true, 'rejected', name(reason)]);
-  const results = [await observe(iterator.next())];
+  const initial = iterator.next();
+  initial.then(() => events.push(['initial settled']), () => events.push(['initial rejected']));
+  queueMicrotask(() => events.push(['queued microtask']));
+  const results = [await observe(initial)];
   if (!results[0][0]) {
     const request = action === 'next' ? iterator.next(markers.next) :
       action === 'throw' ? iterator.throw(markers.injected) :
@@ -250,6 +263,35 @@ function rejectFalseDone(input, label, assembly) {
   assert.ok(rejected.source_failure.causes.some(
     cause => cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 10),
   JSON.stringify(rejected.source_failure));
+}
+
+async function checkProtectedFinallyCompletion() {
+  const source = join(root, 'protected-finally.js');
+  writeFileSync(source, `export async function* run(hooks) {
+    try { if (hooks.stop()) return; hooks.before(); }
+    finally { hooks.cleanup(); }
+    hooks.after();
+  }`);
+  for (const opt of [0, 2]) {
+    const output = join(root, `protected-finally-O${opt}`), abc = `${output}.abc`;
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+      '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, source]);
+    const published = record(abc, output);
+    assert.ok(published?.source_complete, JSON.stringify(published?.source_failure));
+    const {run} = await import(pathToFileURL(join(output, published.source)));
+    const earlyError = {}, handlerError = {};
+    let cleanups = 0;
+    const hooks = {
+      stop: () => true,
+      before() { assert.fail('early return reached the rest of the try'); },
+      cleanup() { throw ++cleanups === 1 ? earlyError : handlerError; },
+      after() { assert.fail('a failed cleanup reached the continuation'); },
+    };
+    // Ark places its first cleanup copy inside the protected region. A failure
+    // reaches the exceptional cleanup and the second failure replaces it.
+    await assert.rejects(run(hooks).next(), error => error === handlerError);
+    assert.equal(cleanups, 2);
+  }
 }
 
 function rejectBareExitChanges(input, label, assembly) {
@@ -527,10 +569,16 @@ try {
         '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, src]);
       const published = record(abc, output);
       assert.ok(published?.source_complete, `${label} ${JSON.stringify(published?.source_failure)}`);
-      const {run} = await import(pathToFileURL(join(output, published.source)));
+      const recovered = join(output, published.source);
+      const text = readFileSync(recovered, 'utf8');
+      if (name.startsWith('early')) assert.match(text, /\breturn;/);
+      const mixed = name === 'earlyProtectedMixed';
+      if (mixed) assert.match(text, /\breturn void 0;/);
+      const {run} = await import(mixed ? 'data:text/javascript,' + encodeURIComponent(text) : pathToFileURL(recovered));
+      const stops = name.startsWith('earlyProtected') ? [-1, 0, 1, 2] : name.startsWith('early') ? [0, 1, 2] : [0];
       for (const action of ['next', 'throw', 'return', 'reject-return'])
         for (const failure of [undefined, 'before', 'first', 'middle', 'after', 'last']) {
-          for (const stopAt of name.startsWith('early') ? [0, 1, 2] : [0]) {
+          for (const stopAt of stops) {
             assert.deepEqual(await yieldTrace(run, action, failure, stopAt),
               await yieldTrace(original.run, action, failure, stopAt), `${label} ${action} ${failure} ${stopAt}`);
             ++checkedYields;
@@ -549,6 +597,7 @@ try {
     }
   }
   console.log(`${checkedYields} O0/O2 async generator yield traces and three settlement witnesses`);
+  await checkProtectedFinallyCompletion();
   await checkProtectedAwaitEndpoint();
   console.log('four protected await traces and two rejected external branch targets');
   await checkSharedYieldContinuation();

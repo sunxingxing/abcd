@@ -431,7 +431,11 @@ struct SwitchCaseStmt {
 };
 // A constructor's bare return reads the receiver at function completion.
 // Retain the original result expression for operand and position validation.
-struct ReturnStmt { std::optional<ExprId> value; bool implicit_receiver = false; };
+struct ReturnStmt {
+  std::optional<ExprId> value;
+  bool implicit_receiver = false;
+  bool without_await = false;
+};
 struct ThrowStmt { ExprId value; };
 struct CatchClause { SymbolId parameter; StmtId body; };
 // All regions own block statements. The handler's catch scope alone binds its

@@ -1603,10 +1603,11 @@ class TreeBuilder {
         tree_.operations.push_back({id, statement});
       } else if (std::holds_alternative<analysis::ValueBranch>(op.operation)) {
         EmitBranch(id, region, block.first_edge, draft);
-      } else if (std::holds_alternative<analysis::ValueReturn>(op.operation)) {
+      } else if (const auto* returned = std::get_if<analysis::ValueReturn>(&op.operation)) {
         const bool implicit = tree_.derived_protocol && std::binary_search(
             tree_.derived_protocol->implicit_returns.begin(), tree_.derived_protocol->implicit_returns.end(), id);
-        const auto statement = Statement(ReturnStmt{expression, implicit}, origin);
+        const bool without_await = tree_.callable == CallableKind::kAsyncGenerator && returned->direct_undefined;
+        const auto statement = Statement(ReturnStmt{expression, implicit, without_await}, origin);
         Append(draft, statement);
         tree_.operations.push_back({id, statement});
       } else if (std::holds_alternative<analysis::ValueThrow>(op.operation)) {

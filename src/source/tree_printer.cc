@@ -3805,7 +3805,7 @@ class TreePrinter {
       const bool transfer = selection->live && MarkedFrameSite(at.id, markers.frame_transfers_return,
           return_offset + markers.frame_resets_return.size() + markers.frame_transfers_before.size());
       if (retained_close || clear || transfer) {
-        if ((clear && (retained_close || transfer)) || node.implicit_receiver || ProgramBody())
+        if ((clear && (retained_close || transfer)) || node.implicit_receiver || node.without_await || ProgramBody())
           throw Error::kUnsupportedContext;
         // Evaluate the original payload exactly once. A throwing key, getter or
         // conversion takes the ordinary catch with the old marker.
@@ -3854,6 +3854,7 @@ class TreePrinter {
       Append(";");
       return;
     }
+    if (node.without_await) throw Error::kUnsupportedContext;
     if (!ProgramBody()) Append("return");
     else if (script_body_ && !node.value) Append("void 0");
     Push(std::string_view(";"));

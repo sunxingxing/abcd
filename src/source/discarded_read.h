@@ -24,14 +24,14 @@ inline std::optional<ExprId> DiscardedInvocationRead(const FunctionTree& tree, S
   if (kind != BindingKind::kParameter && kind != BindingKind::kFunctionSelf) return {};
   return statement->expression;
 }
-// `return void 0;` prints as `return;`: both complete with undefined. Not in
-// async generators, where `return expr` performs Await(expr) (one more job)
-// and a bare `return;` does not. The literal keeps its own zero-width source
-// position. Program bodies print their completion differently.
+// In an async generator only a direct undefined completion can omit the
+// operand. An explicit operand runs Await even when it evaluates to undefined.
+// The omitted literal retains its zero-width source position.
 inline std::optional<ExprId> ElidedUndefinedReturn(const FunctionTree& tree, StmtId id) {
-  if (id.value >= tree.statements.size() || tree.callable == CallableKind::kAsyncGenerator) return {};
+  if (id.value >= tree.statements.size()) return {};
   const auto* returned = std::get_if<ReturnStmt>(&tree.statements[id.value].statement);
   if (!returned || !returned->value || returned->value->value >= tree.expressions.size()) return {};
+  if (tree.callable == CallableKind::kAsyncGenerator && !returned->without_await) return {};
   const auto* literal = std::get_if<TreeLiteral>(&tree.expressions[returned->value->value].expression);
   if (!literal || !std::holds_alternative<UndefinedLiteral>(*literal)) return {};
   return *returned->value;

@@ -2725,13 +2725,15 @@ class FlowCheck {
           } else if (std::holds_alternative<analysis::ValueDebugger>(op.operation)) {
             Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement, Error::kPlacement);
             Require(std::holds_alternative<DebuggerStmt>(syntax), Error::kPlacement);
-          } else if (std::holds_alternative<analysis::ValueReturn>(op.operation)) {
+          } else if (const auto* completion = std::get_if<analysis::ValueReturn>(&op.operation)) {
             Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement, Error::kPlacement);
             const auto* returned = std::get_if<ReturnStmt>(&syntax);
             Require(returned && returned->value, Error::kPlacement);
             const bool implicit = tree_.derived_protocol && std::ranges::binary_search(
                 tree_.derived_protocol->implicit_returns, id);
             Require(returned->implicit_receiver == implicit, Error::kPlacement);
+            Require(returned->without_await == (tree_.callable == CallableKind::kAsyncGenerator &&
+                completion->direct_undefined), Error::kPlacement);
             flow_.expressions[id.value] = *returned->value;
           } else if (const auto deferred = DeferredStore(id); deferred && std::holds_alternative<StmtId>(placement)) {
             Require(std::get<StmtId>(placement) == statement, Error::kPlacement);
