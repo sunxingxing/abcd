@@ -120,9 +120,11 @@ ValueProgram Residual(const ValueProgram& g,const CellParameterDefaultProof& pro
 }
 std::variant<DefaultBody,DefaultBodyError> DefaultBody::BuildCellParameter(const analysis::ValueProgram& g,
     const analysis::ValueEnvironments& env,const CellPlan& cells,const ParameterPlan& parameters,
-    std::uint32_t length,analysis::SemanticBudget budget,const DefaultCaptureBindings* body_bindings){
+    std::uint32_t length,analysis::SemanticBudget budget,const DefaultCaptureBindings* body_bindings,
+    std::optional<RetainedCellParameterDefault>* retained){
   try{
-    Budget q(budget);auto result=CellParameterDefaultProof::Build(g,env,cells,parameters,length,q.left);
+    Budget q(budget);auto result=CellParameterDefaultProof::Build(g,env,cells,parameters,length,q.left,
+        body_bindings ? retained : nullptr);
     if(const auto* e=std::get_if<CellParameterDefaultFailure>(&result))CheckFailure(*e);
     auto proof=std::get<CellParameterDefaultProof>(std::move(result));q.Cost(proof.Cost());
     const auto independent=VerifyCellParameterDefaults(g,env,cells,parameters,length,proof.Defaults(),q.left);

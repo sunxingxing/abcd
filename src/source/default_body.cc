@@ -437,13 +437,24 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildDeadUndefined(
 }
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildLengthMarker(
     const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length,
-    analysis::SemanticBudget budget) {
+    analysis::SemanticBudget budget, const RetainedCellParameterDefault* retained) {
   using namespace analysis;
   try {
     Require(parameters.revision == original.revision && parameters.cfg_revision == original.cfg_revision &&
         length < parameters.formals.size() && !original.ops.empty() && original.phases.empty(), Error::kShape);
     Require(original.ops.size() <= budget.work && original.revision.value < UINT64_MAX &&
         original.cfg_revision.value < UINT64_MAX, Error::kWorkLimit);
+    if (retained) {
+      Require(retained->Matches(original, length), Error::kRevision);
+      const auto cost = retained->Cost();
+      Require(cost.allocated_bytes <= budget.bytes, Error::kResourceLimit);
+      Require(cost.work <= budget.work, Error::kWorkLimit);
+      auto marker = MakeLengthMarker(original, static_cast<std::uint32_t>(parameters.formals.size()),
+          length, {budget.bytes - cost.allocated_bytes, budget.work - cost.work});
+      marker.allocated_bytes_ += cost.allocated_bytes;
+      marker.work_ += cost.work;
+      return marker;
+    }
     // Only a formal the body really tests against undefined has a default; an
     // arity gap alone (an implicit forwarding constructor) is something else.
     const auto entry = parameters.formals[length].entry;
