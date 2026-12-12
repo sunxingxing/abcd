@@ -54,6 +54,7 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   result->edge_controls=std::move(flow.edge_controls);
   result->inactive_regions=std::move(flow.inactive_regions);
   result->exception_regions=std::move(flow.exception_regions);
+  result->yield_throw_relays=std::move(flow.yield_throw_relays);
   copy(result->exceptional_exits,graph.exceptional_exits);copy(result->phases,graph.phases);copy(result->origins,graph.origins);
   bool causes=false;
   for(const auto& exit:graph.exceptional_exits) {

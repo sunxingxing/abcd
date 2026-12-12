@@ -15,6 +15,7 @@
 #include "for_of_emission.h"
 #include "iterator_continuation.h"
 #include "abcd/analysis/exception_regions.h"
+#include <array>
 #include <memory>
 #include <utility>
 namespace abcd::source {
@@ -152,6 +153,17 @@ struct OriginalCloseStageCoverage {
   ExprId assignment;
   // The Before port may belong to a composed expression covering this unit.
   std::optional<analysis::OpId> entry;
+};
+// The verified native yield wrapper clears its private RETURN flag, then
+// rethrows the same caught value. An edited projection must retain these
+// occurrences before borrowing the wrapper's outer exception destination.
+struct OriginalYieldThrowRelay {
+  StmtId wrapper, handler;
+  // Routing syntax owns only the wrapper, resets, rethrow and guard. The
+  // operand and the RETURN cleanup keep their independent source ownership.
+  std::array<StmtId, 12> statements;
+  std::array<ExprId, 7> expressions;
+  SymbolId flag, caught;
 };
 struct OriginalForwardedStageCoverage { ThrowCopies placement; ExprId assignment; };
 struct OriginalEnumerationSteps {
@@ -514,6 +526,7 @@ struct OriginalFlow {
   std::vector<OriginalInputRange> input_ranges;
   OriginalDefinitions<ExprId> definitions;
   std::vector<OriginalStageCoverage> exception_stages;
+  std::vector<OriginalYieldThrowRelay> yield_throw_relays;
   bool has_array_patterns = false;
   std::vector<OriginalCloseStageCoverage> close_exception_stages;
   std::vector<OriginalForwardedStageCoverage> forwarded_exception_stages;

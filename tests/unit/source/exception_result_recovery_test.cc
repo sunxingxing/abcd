@@ -12,9 +12,14 @@ using namespace abcd::source;
 struct Fixture {
   OriginalFlow original;
   RecoveryFlow flow;
-  Fixture(std::uint32_t count, bool coincident) {
+  Fixture(std::uint32_t count, bool coincident, bool relayed = false) {
     flow.original = &original;
     flow.events.resize(count * 6 + 1); flow.terminal = FlowPoint{count * 6};
+    const FlowPoint thrown{relayed ? flow.terminal.value + 1 : flow.terminal.value};
+    if (relayed) {
+      flow.events.emplace_back();
+      Link(thrown.value, flow.terminal.value, FlowCompletion::kThrow);
+    }
     flow.expressions.resize(count * 2); flow.bindings.resize(count);
     flow.original_results.resize(count * 2); flow.original_actions.resize(count * 2);
     flow.original_phases.resize(count * 3 + 1); flow.original_exceptions.resize(count);
@@ -45,7 +50,7 @@ struct Fixture {
       flow.original_phases[before.value] = entry; flow.original_phases[commit.value] = normal;
       flow.original_phases[invoke.value] = query;
       flow.original_results[producer.value] = FlowOriginalResult{input, entry, normal};
-      flow.original_actions[call.value] = FlowOriginalAction{query, FlowPoint{query.value + 1}, {flow.terminal, {}}};
+      flow.original_actions[call.value] = FlowOriginalAction{query, FlowPoint{query.value + 1}, {thrown, {}}};
       original.edges.push_back({invoke, handler, analysis::FlowEdgeKind::kException, 0});
       original.exceptional_exits.push_back({call, {}, analysis::LanguageEffect::kNone, {}});
       original.definitions.Store(assignment, {
@@ -60,7 +65,7 @@ struct Fixture {
       flow.events[write.value].kind = FlowEventKind::kDefinition;
       flow.events[write.value].definition = FlowDefinitionId{i};
       Link(entry.value, flow.terminal.value, FlowCompletion::kThrow);
-      Link(query.value, flow.terminal.value, FlowCompletion::kThrow);
+      Link(query.value, thrown.value, FlowCompletion::kThrow);
     }
     for (auto& definition : flow.definitions)
       definition.original = original.definitions.Find(*definition.write);
@@ -102,6 +107,44 @@ void ConservativeCompletion() {
   test::Check(VerifyExceptionStageRecovery(fixture.flow, correspondence).empty());
   TreeCheckBudget count({});
   test::Check(!ExceptionStageCountsMatch(fixture.flow, count));
+}
+void RelayedResult() {
+  enum class Change { kNone, kWrongAction, kWrongEntry, kWrongHandler, kCleanup, kStaleSnapshot };
+  for (const bool saved : {false, true}) for (const auto change : {Change::kNone, Change::kWrongAction, Change::kWrongEntry,
+                            Change::kWrongHandler, Change::kCleanup, Change::kStaleSnapshot}) {
+    Fixture fixture(1, false, true);
+    auto& action = *fixture.flow.original_actions[1];
+    const auto relay = action.exceptions.thrown;
+    if (saved) {
+      auto& stage = fixture.original.exception_stages.front();
+      stage.entry = stage.operation;
+      stage.after_operands = true;
+      fixture.original.definitions.Find(stage.assignment)->origin =
+          OriginalSavedDefinition{analysis::IntegerLiteral{7}, stage.operation};
+      fixture.flow.expression_owners.resize(fixture.flow.expressions.size());
+      fixture.flow.expression_owners[stage.root.value] = StmtId{0};
+      fixture.flow.events[action.before.value].owner = StmtId{0};
+    }
+    fixture.flow.original_exceptions[0] = FlowOriginalException{
+        change == Change::kWrongAction ? FlowPoint{action.before.value - 1} : action.before,
+        change == Change::kWrongHandler ? relay : fixture.flow.terminal,
+        change == Change::kWrongEntry ? fixture.flow.terminal : relay};
+    if (change == Change::kCleanup) action.exceptions.finalizer = relay;
+    if (change == Change::kStaleSnapshot) {
+      fixture.flow.events[2].definition.reset();
+      fixture.flow.events[4].definition = FlowDefinitionId{0};
+      fixture.flow.definitions[0].point = FlowPoint{4};
+    }
+    bool accepted = false;
+    try {
+      TreeCheckBudget budget({});
+      test::Check(VerifyExceptionStageRecovery(fixture.flow, budget).empty() != saved);
+      test::Check(ExceptionStageCountsMatch(fixture.flow, budget));
+      accepted = true;
+    }
+    catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
+    test::Check(accepted == (change == Change::kNone));
+  }
 }
 void SharedResult() {
   Fixture fixture(2, true);
@@ -589,6 +632,7 @@ void Refusals() {
 int main() {
   Refusals();
   ConservativeCompletion();
+  RelayedResult();
   SharedResult();
   EquivalentResultReads();
   EquivalentResultLiterals();

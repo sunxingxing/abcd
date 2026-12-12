@@ -196,6 +196,7 @@ struct TreeFlow {
   std::vector<StmtId> control_statements; // Same synthetic suffix as controls.
   // Private boolean routing expressions checked by the completion projection.
   std::vector<ExprId> completion_expressions;
+  std::vector<OriginalYieldThrowRelay> yield_throw_relays;
   std::optional<ExprId> hole_initializer;
   std::optional<ForOfTreeFlow> for_of;
   std::shared_ptr<const OriginalFlow> original;

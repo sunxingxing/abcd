@@ -1215,10 +1215,12 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
     const auto& header = lists[enclosure.value]; Require(header.size() == 2);
     const auto* declaration = std::get_if<DeclarationStmt>(&tree.statements[header[0].value].statement);
     const auto* outer = std::get_if<TryStmt>(&tree.statements[header[1].value].statement);
-    Require(declaration && declaration->initializer && outer && !outer->handler && outer->finalizer);
+    Require(declaration && declaration->form == DeclarationForm::kVariable && declaration->initializer &&
+        outer && !outer->handler && outer->finalizer);
     const auto flag = declaration->symbol;
     Require(tree.symbols[flag.value].scope == block(enclosure).scope &&
         tree.symbols[flag.value].kind == BindingKind::kCompilerTemporary &&
+        tree.symbols[flag.value].declaration == DeclarationKind::kLet &&
         tree.symbols[flag.value].temporary == TemporaryReason::kPendingCompletion);
     const auto& body = lists[outer->body.value]; Require(body.size() == 2);
     const auto* inner = std::get_if<TryStmt>(&tree.statements[body.front().value].statement);
@@ -1232,9 +1234,11 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
       Require(assign && std::holds_alternative<SymbolTarget>(assign->target) && std::get<SymbolTarget>(assign->target).symbol == flag);
       boolean(assign->value, false, origin);
       expressions_.push_back(assign->value); expressions_.push_back(root->expression);
+      return std::pair{assign->value, root->expression};
     };
-    clear(body.back());
-    const auto& caught = lists[inner->handler->body.value]; Require(caught.size() == 2); clear(caught.front());
+    const auto [next_value, next_write] = clear(body.back());
+    const auto& caught = lists[inner->handler->body.value]; Require(caught.size() == 2);
+    const auto [throw_value, throw_write] = clear(caught.front());
     const auto* rethrow = std::get_if<ThrowStmt>(&tree.statements[caught.back().value].statement); Require(rethrow != nullptr);
     const auto* caught_value = std::get_if<SymbolExpr>(&tree.expressions[rethrow->value.value].expression);
     Require(caught_value && caught_value->symbol == inner->handler->parameter);
@@ -1287,7 +1291,12 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
     const auto location = *yield_positions[enclosure.value]; lists[location.block.value][location.index] = yielded;
     symbols_.push_back(flag); symbols_.push_back(caught_value->symbol);
     expressions_.insert(expressions_.end(), {*declaration->initializer, rethrow->value, condition->condition});
-    yield_routes_.push_back({route, yielded, recovered.branch, recovered.completion, recovered.cleanup_arm});
+    yield_routes_.push_back({route, yielded, recovered.branch, recovered.completion, recovered.cleanup_arm,
+        {header[1], inner->handler->body,
+         {enclosure, header[0], header[1], outer->body, body.front(), inner->body, body.back(),
+          inner->handler->body, caught.front(), caught.back(), *outer->finalizer, finalizer.front()},
+         {*declaration->initializer, next_value, next_write, throw_value, throw_write,
+          rethrow->value, condition->condition}, flag, caught_value->symbol}});
     for (const auto id : {enclosure, outer->body, inner->body, inner->handler->body, *outer->finalizer, condition->consequent})
       lists[id.value].clear();
   }
@@ -1374,7 +1383,9 @@ void CompletionTreeView::Finish(const analysis::ValueProgram& graph, const Evalu
       budget.Step(); return a.close < b.close;
     });
   }
-  for (const auto& route : yield_routes_) {
+  budget.Array(flow.yield_throw_relays, yield_routes_.size());
+  for (std::size_t i = 0; i < yield_routes_.size(); ++i) {
+    const auto& route = yield_routes_[i];
     budget.Step();
     Require(flow.statements[route.plan.yield.value] == route.yielded &&
         flow.statements[route.plan.branch.value] == route.branch &&
@@ -1384,7 +1395,11 @@ void CompletionTreeView::Finish(const analysis::ValueProgram& graph, const Evalu
         ? std::optional{guard.consequent} : guard.alternate;
     if (route.cleanup_arm) Require(returned == route.cleanup_arm);
     else Require(!returned || std::get<BlockStmt>(tree_.statements[returned->value].statement).child_count == 0);
+    flow.yield_throw_relays[i] = route.throw_relay;
   }
+  std::ranges::sort(flow.yield_throw_relays, [&](const auto& a, const auto& b) {
+    budget.Step(); return a.wrapper < b.wrapper;
+  });
   for (const auto& shared : shared_) {
     budget.Step();
     Require(flow.statements[shared.guard.value] == shared.branch &&

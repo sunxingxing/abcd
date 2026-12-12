@@ -520,6 +520,9 @@ class FlowBuilder {
     result.source_names=std::move(names.index);
     ResolveObjectInstallationActions(tree_, result, budget_);
     ProjectOriginal();
+    const auto yield_throw_bytes = yield_throw_entries_.capacity() * sizeof(YieldThrowEntry);
+    decltype(yield_throw_entries_){}.swap(yield_throw_entries_);
+    budget_.Release(yield_throw_bytes);
     // An enumeration can enter a surrounding iterator's close directly or
     // through a transparent handler. Verify those destinations before their
     // enumeration consumer. The original actions already include its ports.
@@ -878,6 +881,34 @@ class FlowBuilder {
         result.original_actions[allocation.value] = FlowOriginalAction{*start, *end, *exceptions};
       first = last;
     }
+  }
+  void RecordYieldThrowRelay(StmtId wrapper, const Context& context) {
+    if (!result_.original || result_.original->yield_throw_relays.empty()) return;
+    const auto& relays = result_.original->yield_throw_relays;
+    const auto relay = std::ranges::lower_bound(relays, wrapper,
+        [&](auto a, auto b) { budget_.Step(); return a < b; }, &OriginalYieldThrowRelay::wrapper);
+    if (relay == relays.end() || relay->wrapper != wrapper) return;
+    // Only the verified synthetic catch may forward the exception. The
+    // private flag write, payload read and guard must survive this proposal.
+    const auto changed = [](auto values, auto id) { return !values.empty() && bool(values[id.value]); };
+    for (const auto statement : relay->statements) {
+      budget_.Step();
+      if (changed(projection_.omitted, statement) || changed(projection_.initializers, statement) ||
+          changed(projection_.forwarded_values, statement) || changed(projection_.statement_values, statement) ||
+          changed(projection_.undefined_stores, statement) || changed(projection_.declaration_values, statement) ||
+          changed(projection_.declaration_completions, statement) || changed(projection_.loop_declarations, statement)) return;
+    }
+    for (const auto expression : relay->expressions) {
+      budget_.Step();
+      if (changed(projection_.replacements, expression) || changed(projection_.transports, expression) ||
+          changed(projection_.read_literals, expression) || changed(projection_.read_bindings, expression) ||
+          changed(projection_.read_sources, expression)) return;
+    }
+    for (const auto binding : {relay->flag, relay->caught}) {
+      budget_.Step();
+      if (Resolve(binding) != binding || changed(projection_.literals, binding)) return;
+    }
+    Append(yield_throw_entries_, {result_.statements[relay->handler.value], context.Exceptions()});
   }
   void ProjectOriginal() {
     auto& result=result_;
@@ -1291,6 +1322,9 @@ class FlowBuilder {
         std::span<const std::uint8_t>{};
     RequireTree(close_exclusions.empty() || close_exclusions.size() == result.original_exceptions.size(),
         Error::kOwnership);
+    std::ranges::sort(yield_throw_entries_, [&](const auto& a, const auto& b) {
+      budget_.Step(); return a.incoming < b.incoming;
+    });
     for(std::size_t i=0;i<result.original_exceptions.size();++i) {
       budget_.Step();auto& route=result.original_exceptions[i];route.reset();
       const auto& exit=result.original->exceptional_exits[i];
@@ -1359,11 +1393,19 @@ class FlowBuilder {
       if(target)if(const auto input=FindFlowOriginalGuard(result,exit.op)) {
         route=FlowExcludedGuardFailure{input->expression,input->entry,*target};continue;
       }
-      // Same selected handler and completion context are semantic obligations.
-      // An imported region has no finally: a newly projected cleanup cannot
-      // borrow its pending-exception proof. Missing correspondence is a gap.
-      if(before&&target&&action&&action->exceptions.thrown==*target&&!action->exceptions.finalizer)
-        route=FlowOriginalException{*before,*target};
+      // Match the original handler after any checked private rethrow. An
+      // imported region has no finally and cannot enter a different cleanup.
+      if (before && target && action && !action->exceptions.finalizer) {
+        const auto physical = action->exceptions.thrown;
+        if (physical == *target) route = FlowOriginalException{*before, *target};
+        else if (!yield_throw_entries_.empty()) {
+          const auto relay = std::ranges::lower_bound(yield_throw_entries_, physical,
+              [&](auto a, auto b) { budget_.Step(); return a < b; }, &YieldThrowEntry::incoming);
+          if (relay != yield_throw_entries_.end() && relay->incoming == physical &&
+              relay->outside.thrown == *target && !relay->outside.finalizer)
+            route = FlowOriginalException{*before, *target, physical};
+        }
+      }
       if(exit.handler&&!route) {
         RequireTree(exit.handler->entry.value<result.original_handlers.size(),Error::kOwnership);
         result.original_handlers[exit.handler->entry.value]=FlowOriginalRouteCoverage::kUnmodeled;
@@ -2759,6 +2801,7 @@ class FlowBuilder {
         Link(start,Expr(node.value,context.Operand(thrown)));
       }
       else if constexpr(std::is_same_v<T,TryStmt>) {
+        RecordYieldThrowRelay(at.id, context);
         auto normal=context.next,thrown=context.thrown;auto cleanup=context.finalizer;
         auto throw_cleanup=context.throw_cleanup;
         if (retained && retained->wrapper) {
@@ -2804,6 +2847,8 @@ class FlowBuilder {
   const FunctionTree& tree_;LegacyFlowProjection projection_;TreeCheckBudget budget_;
   std::vector<FlowEvent> events_;std::vector<FlowEdge> edges_;
   std::vector<std::optional<FlowStatementAction>> statement_actions_;
+  struct YieldThrowEntry { FlowPoint incoming; FlowExceptionContext outside; };
+  std::vector<YieldThrowEntry> yield_throw_entries_;
   std::vector<std::optional<FlowOriginalAction>> statement_notifications_;
   std::pmr::vector<Point> exits_;std::pmr::vector<Task> tasks_;
   std::vector<FlowOptionalId<Point>> statement_finalizers_;

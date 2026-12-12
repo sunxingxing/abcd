@@ -77,6 +77,7 @@ class CompletionTreeView {
     StmtId yielded, branch;
     std::optional<StmtId> completion;
     std::optional<StmtId> cleanup_arm;
+    OriginalYieldThrowRelay throw_relay;
   };
   std::vector<YieldCorridor> yield_routes_;
 };
