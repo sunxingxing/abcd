@@ -134,6 +134,69 @@ async function decompile(source, name, level, api = 12) {
   return (await import(pathToFileURL(join(output, record.source)))).run;
 }
 
+function observeSavedSpread(run, first, second, fault) {
+  const events = [];
+  const calls = [];
+  const sentinel = Object.freeze({ fault });
+  const event = name => {
+    events.push(name);
+    if (fault === name) throw sentinel;
+  };
+  const iterable = name => ({
+    [Symbol.iterator]() {
+      event(`${name} iterator`);
+      let next = 0;
+      return { next() {
+        event('next');
+        return { done: next++ !== 0, get value() { event('value'); return name; } };
+      } };
+    },
+  });
+  const key = Object.freeze({});
+  let iteration = 0;
+  let replaced = false;
+  const input = {
+    keep() { event('keep'); return iteration++ < 2; },
+    before() { event('before'); },
+    key() { assert.equal(this, input); event('key'); return key; },
+    get slot() { event('slot'); return key; },
+    scan(value, other) {
+      assert.equal(this, input);
+      assert.equal(value, key);
+      assert.equal(other, null);
+      event('scan');
+      replaced = true;
+      return first === 'items' ? iterable('first') : first;
+    },
+    read(value, other) {
+      assert.equal(this, input);
+      assert.equal(value, key);
+      assert.equal(other, null);
+      event('read');
+      return second === 'items' ? iterable('second') : second;
+    },
+    get observe() { event('observe'); },
+    follow(value) { event('follow'); assert.ok(value == null || value[Symbol.iterator]); },
+    fallback(...values) { event('fallback'); calls.push(values); return iterable('fallback'); },
+    get sink() {
+      const name = replaced ? 'replacement' : 'original';
+      event(`get ${name}`);
+      return function (...values) {
+        assert.equal(this, input);
+        event(`call ${name}`);
+        calls.push(values);
+      };
+    },
+  };
+  try {
+    run(input);
+    return { events, calls };
+  } catch (error) {
+    if (error !== sentinel && !(error instanceof TypeError)) throw error;
+    return { events, calls, error: error === sentinel ? 'sentinel' : error.name };
+  }
+}
+
 async function observeOrdinary(run, absent, fault) {
   const events = [];
   const sentinel = Object.freeze({});
@@ -639,6 +702,31 @@ async function checkCapturedSpread() {
 }
 
 try {
+  const firstSelection = '(v = p.scan(p.key(), null)) === null || (p.observe, v === undefined) ? p.read(p.slot, null) : v';
+  const testSaved = 'w !== null && (p.observe, w !== undefined)';
+  const firstTest = testSaved.replace('w !== null', `(w = (${firstSelection})) !== null`);
+  const savedSpreads = {
+    savedKeepEdge: `p.sink(...(${firstTest} ? w : p.fallback()));`,
+    savedFirstUse: `p.sink(...(${firstTest} ? w : p.fallback(w)));`,
+    savedOutside: `w = (${firstSelection}); p.follow(w); p.sink(...(${testSaved} ? w : p.fallback()));`,
+  };
+  for (const [name, body] of Object.entries(savedSpreads)) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export function run(p) { let v, w; while (p.keep()) { p.before(); ${body} } }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, 24);
+      const faults = [null, 'keep', 'before', 'get original', 'get replacement', 'key', 'scan',
+        'observe', 'slot', 'read', 'follow', 'fallback', 'first iterator', 'second iterator',
+        'fallback iterator', 'next', 'value', 'call original', 'call replacement'];
+      for (const first of [null, undefined, 'items']) for (const second of [null, undefined, 'items']) {
+        for (const fault of faults) {
+          assert.deepEqual(observeSavedSpread(emitted, first, second, fault),
+            observeSavedSpread(original, first, second, fault), `${name}-O${level}: ${first} / ${second} / ${fault}`);
+        }
+      }
+    }
+  }
   await checkCapturedSpread();
   await checkDecisionCursors();
   await testLiteralReferences();
