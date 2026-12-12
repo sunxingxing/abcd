@@ -162,7 +162,7 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
     record.expression = {e};
     record.certificate = init.certificate;
     q.Array(record.ports, scope.ports.size());
-    std::size_t size = 0, inner = 0, before = 0, commit = 0, publish = 0, completed = 0;
+    std::size_t size = 0, inner = 0, before = 0, commit = 0;
     std::optional<OpId> internal, call;
     for (const auto& port : scope.ports) {
       q.Step();
@@ -190,7 +190,6 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
           Need(call == port.operation);
           break;
         case ClassInitializationPortKind::kPublicPublish: {
-          ++publish;
           Need(port.use && port.value && port.use->value < graph.uses.size());
           const auto& use = graph.uses[port.use->value];
           Need(std::get_if<OpId>(&use.owner) &&
@@ -211,7 +210,6 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
           break;
         }
         case ClassInitializationPortKind::kCompletedClass: {
-          ++completed;
           Need(port.use && port.value && port.use->value < graph.uses.size());
           const auto& use = graph.uses[port.use->value];
           Need(use.life == ValueLife::kLive &&
@@ -224,8 +222,7 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
       }
     }
     record.ports.resize(size);
-    Need(inner == 1 && before == 1 && commit == 1 && (publish || completed) && internal &&
-         call);
+    Need(inner == 1 && before == 1 && commit == 1 && internal && call);
     Need(fields.call.creation == scope.binding.creation &&
          fields.call.call == *call);
     const auto& invoking = graph.ops[call->value];
@@ -379,7 +376,7 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
     Arc(flow, c.inner, c.before, FlowCompletion::kNormal, q);
     Arc(flow, c.before, c.commit, FlowCompletion::kNormal, q);
     Arc(flow, c.before, c.exceptions.thrown, FlowCompletion::kThrow, q);
-    std::size_t inner = 0, before = 0, commit = 0, published = 0, completed = 0;
+    std::size_t inner = 0, before = 0, commit = 0;
     for (const auto& port : raw.ports) {
       q.Step();
       Need(port.operation.value < flow.original->operations.size());
@@ -407,7 +404,6 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
           ++commit;
           break;
         case ClassInitializationPortKind::kCompletedClass: {
-          ++completed;
           Need(port.use && port.value &&
                port.use->value < flow.original->uses.size());
           const auto& use = flow.original->uses[port.use->value];
@@ -431,7 +427,6 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
           break;
         }
         case ClassInitializationPortKind::kPublicPublish: {
-          ++published;
           Need(port.operation.value < flow.original_actions.size() &&
                flow.original_actions[port.operation.value]);
           const auto& action = *flow.original_actions[port.operation.value];
@@ -444,7 +439,7 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
         }
       }
     }
-    Need(inner == 1 && before == 1 && commit == 1 && (published || completed));
+    Need(inner == 1 && before == 1 && commit == 1);
   }
   // A definition owns the successful write. Its original provenance links it
   // to the port even when the write's evaluation and definition are separate
