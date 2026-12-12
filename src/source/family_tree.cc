@@ -864,7 +864,11 @@ class FamilyTrees {
                              : std::span<const ClassPrototypeRead>{},
             array_source(),
             derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings,
-            cell_coverage, receiver_uses, EvaluationClassInput{}, lexical_receiver_checks));
+            cell_coverage, receiver_uses,
+            function.Normal().private_installations
+                ? EvaluationClassInput{&function.Normal().values.initializers, function.Normal().private_installations}
+                : EvaluationClassInput{},
+            lexical_receiver_checks));
       };
       auto evaluated = [&]() -> EvaluationResult {
         auto attempted = build_evaluation();

@@ -84,6 +84,8 @@ struct FileFunction {
   // It grants no source publication or initialized outer capture.
   std::vector<std::shared_ptr<ClassSelfDeferred>> class_self;
   std::unique_ptr<RecordPrefixGap> record_prefix_gap;
+  // Bound to this function occurrence's graph, including for nested creators.
+  std::shared_ptr<const ClassPrivateInstallations> private_installations;
 };
 enum class FunctionFileError : std::uint8_t {
   kIdentity, kMethod, kChanged, kResourceLimit, kPhasedReceiver
@@ -91,8 +93,8 @@ enum class FunctionFileError : std::uint8_t {
 using FunctionFileFailure = std::variant<FunctionFileError, abc::BodyFailure,
     abc::MetadataError, abc::FrameError, FunctionInputFailure, FunctionValueFailure,
     ModuleReadFailure, CleanupFailure, InstanceInitializationError>;
-// Record-scoped selection. Only a proved full private entry can select it.
-// On a later refusal the record may retry using its existing prefix route.
+// Discovery for one creator. The record loader can observe selection to
+// retry its prefix route, while child functions require a complete proof.
 struct PrivateEntryInput {
   abc::CodeOffset installation;
   PrivateClassSignature signature;
@@ -101,10 +103,10 @@ struct PrivateEntryInput {
 struct PrivateEntryAttempt {
   bool selected = false;
   std::vector<PrivateEntryInput> input;
-  std::shared_ptr<const ClassPrivateInstallations> installations;
 };
 enum class FunctionBodyMode : std::uint8_t {
   kOriginal, kCleanupEntry, kSelectReceiverPhase,
+  kCleanupPrivateCreator,
   // Preserve all entry instructions with proved private installation premises.
   // The resulting values are a draft for class projection, never a receipt.
   kPrivateClassEntry

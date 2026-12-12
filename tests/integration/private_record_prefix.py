@@ -999,6 +999,91 @@ export class Counter extends Parent {{
                 assert trace == ["key", "initialize", 7, "TypeError", 21, 0, "initialize", True], (name, level, trace)
 
 
+def check_nested_private_creator(work):
+    template = """export function createCounter(Parent, seed) {
+  CLASS
+  return Counter;
+}
+"""
+    definition = """class Counter extends Parent {
+    #value = globalThis.initialize(seed);
+    read(receiver) { return receiver.#value; }
+    has(receiver) { return #value in receiver; }
+    EXTRA
+  }"""
+    runner = """import {pathToFileURL} from 'node:url';
+const {createCounter} = await import(pathToFileURL(process.argv[1]));
+const trace = [];
+const fault = {};
+const key = Symbol('member');
+globalThis.nameOfMember = key;
+globalThis.initialize = value => {
+  trace.push(value);
+  if (value === 9) throw fault;
+  return value + 1;
+};
+class Parent { constructor() { trace.push('super'); } }
+const First = createCounter(Parent, 3);
+const Second = createCounter(Parent, 7);
+if (Object.hasOwn(First, key)) trace.push(First[key](), Second[key]());
+const first = new First(), second = new Second();
+trace.push(first.read(first), second.read(second), first.has(first), first.has(second));
+try { first.read(second); } catch (error) { trace.push(error.name); }
+try { new (createCounter(Parent, 9))(); } catch (error) { trace.push(error === fault); }
+console.log(JSON.stringify(trace));
+"""
+    for name, extra in (("instance", ""), ("static", "static [globalThis.nameOfMember]() { return 1; }")):
+        original = work / f"nested-private-{name}.mjs"
+        source = template.replace("CLASS", definition.replace("EXTRA", extra))
+        original.write_text(source, encoding="utf-8")
+        for level in (0, 2):
+            out = original.with_name(f"{original.stem}-O{level}")
+            abc = out.with_suffix(".abc")
+            subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                            f"--opt-level={level}", f"--output={abc}", original],
+                           check=True, capture_output=True, timeout=30)
+            subprocess.run([exporter, abc, out, "--debug-artifacts", "--workers", "8"],
+                           check=True, capture_output=True, timeout=30)
+            records = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["records"]
+            record, = (row for row in records if row["source_status"] != 2)
+            assert record["source_complete"], record
+            recovered = out.with_suffix(".mjs")
+            recovered.write_bytes((out / record["source"]).read_bytes())
+            expected = ([1, 1] if extra else []) + [
+                "super", 3, "super", 7, 4, 8, True, False, "TypeError", "super", 9, True]
+            for module in (original, recovered):
+                trace = json.loads(subprocess.check_output(
+                    ["node", "--input-type=module", "-e", runner, module], timeout=20))
+                assert trace == expected, (name, level, trace)
+
+    # This handler consumes a subclass creation failure. Detaching it as
+    # frame cleanup would change the caller's observable exception behavior.
+    original = work / "nested-private-user-catch.mjs"
+    original.write_text("""export function createCounter(Parent) {
+  try {
+    class Counter extends Parent {
+      #value = 1;
+      read() { return this.#value; }
+    }
+    return Counter;
+  } catch (fault) {
+    return fault;
+  }
+}
+""", encoding="utf-8")
+    for level in (0, 2):
+        out = original.with_name(f"{original.stem}-O{level}")
+        abc = out.with_suffix(".abc")
+        subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                        f"--opt-level={level}", f"--output={abc}", original],
+                       check=True, capture_output=True, timeout=30)
+        subprocess.run([exporter, abc, out, "--debug-artifacts", "--workers", "8"],
+                       check=False, capture_output=True, timeout=30)
+        records = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["records"]
+        record, = (row for row in records if row["source_status"] != 2)
+        assert not record["source_complete"], record
+
+
 def check_reused_private_templates(work):
     disassembler = "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
     access = "receiver === undefined ? this.#data : receiver.#data"
@@ -1099,6 +1184,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     check_captured_private_constructor(work)
     check_derived_private_constructor(work)
     check_private_static_home(work)
+    check_nested_private_creator(work)
     check_reused_private_templates(work)
     for name, source in sources.items():
         original = work / f"{name}.mjs"

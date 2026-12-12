@@ -1125,6 +1125,22 @@ int main(int argc, char** argv) {
     if (heritage == abc::Opcode::kLDHOLE) test::Check(site->base_class && site->base_class->constructor == abc::PoolIndex{1});
     else test::Check(!site->base_class);
   }
+  {
+    auto body = Body(1, Mutation::kPrivateClass, Publication::kAfterPop,
+        ReceiverUse::kLocalMemberStore);
+    const auto installation = body.tries.front().offset;
+    const auto handler = body.handlers.front().offset;
+    body.instructions.erase(std::ranges::lower_bound(body.instructions, handler, {}, &abc::BodyInstruction::offset),
+        body.instructions.end());
+    body.tries.clear();
+    body.handlers.clear();
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5, 0, {}));
+    const auto checked = EnvironmentCleanup::Build(body, abc::ProfileId::kDynamic1301, frame);
+    const auto& proof = std::get<EnvironmentCleanup>(checked);
+    const auto* site = proof.PrivateNamesAt(installation);
+    test::Check(proof.Handlers().empty() && site && site->retained_member);
+    test::Check(site->retained_member->slot == analysis::LexicalSlot{1});
+  }
   for (const auto home : {HomeBase::kPrototype, HomeBase::kConstructor})
   for (const auto use : {ReceiverUse::kNone,ReceiverUse::kLocalMemberStore}) {
     const bool has_member_store = use == ReceiverUse::kLocalMemberStore;

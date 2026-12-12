@@ -762,7 +762,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
 std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
     const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame, const CleanupCaptureContext* captures) {
   try {
-    Require(!body.tries.empty() && !body.handlers.empty(),Error::kNoRegions);
+    Require(body.tries.empty() == body.handlers.empty(),Error::kNoRegions);
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
     Require(body.instructions.size() <= kMaxId && body.handlers.size() <= kMaxId,Error::kResourceLimit);
     // Cleanup proves the handler, not the protected operation's source
@@ -785,6 +785,7 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
       const auto& op = flow.instructions[node.instruction.value].operation;
       private_creations += PrivateInstallation(op) != nullptr;
     }
+    Require(!body.tries.empty() || private_creations,Error::kNoRegions);
     std::optional<EnvironmentFrames> frames;
     std::optional<EnvironmentFlow> environments;
     if (private_creations) {
