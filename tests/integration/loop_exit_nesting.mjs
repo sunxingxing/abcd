@@ -429,6 +429,81 @@ async function compareExhaustionLeavingOuterLoop(directory) {
   return comparisons;
 }
 
+function observeProtectedExits(run, limit, exit, stop, fault) {
+  const error = new Error('protected exit');
+  const log = [];
+  const counts = new Map();
+  const record = (name, thrown) => {
+    assert.ok(log.length < 50);
+    if (thrown !== undefined) assert.equal(thrown, error);
+    log.push([name, thrown === error]);
+    const calls = (counts.get(name) ?? 0) + 1;
+    counts.set(name, calls);
+    if (fault === name) throw error;
+    return calls;
+  };
+  const f = {
+    head: () => record('head') <= limit,
+    exit: () => record('exit') === exit,
+    stop: () => record('stop') === stop,
+    body: () => record('body'),
+    after: () => record('after'),
+    middle: () => record('middle'),
+    caught: thrown => record('caught', thrown),
+    handle: thrown => record('handle', thrown),
+    cleanup: () => record('cleanup'),
+    finish: () => record('finish'),
+  };
+  try {
+    return {log, value: run(Object.fromEntries(Array.from({length: limit}, (_, i) => [i, i])), f)};
+  } catch (thrown) {
+    assert.equal(thrown, error);
+    return {log, thrown: true};
+  }
+}
+
+async function compareProtectedExits(directory) {
+  const inner = {
+    both: 'try { if(f.exit()) break outer; if(f.stop()) break middle; f.body(); } catch(e) { f.caught(e); }',
+    split: 'try { if(f.exit()) break outer; f.body(); } catch(e) { f.caught(e); } if(f.stop()) break middle;',
+    finalizer: 'try { if(f.exit()) break outer; if(f.stop()) break middle; f.body(); } finally { f.cleanup(); }',
+  };
+  let comparisons = 0;
+  for (const [kind, loop] of [['while', 'while (f.head())'], ['enumeration', 'for (const key in items)']]) {
+    for (const [name, body] of Object.entries(inner)) {
+      const source = `export function run(items, f) {
+        outer: { middle: {
+          try { ${loop} { ${body} } f.after(); } catch(e) { f.handle(e); }
+        } f.middle(); }
+        return f.finish();
+      }`;
+      const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+      const input = join(directory, `protected-exit-${kind}-${name}.js`);
+      writeFileSync(input, source);
+      for (const level of [0, 2]) {
+        const label = `protected-exit-${kind}-${name}-O${level}`;
+        const output = join(directory, label);
+        const abc = `${output}.abc`;
+        execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+          `--opt-level=${level}`, `--output=${abc}`, input]);
+        execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+        const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+        const row = records.find(record => record.source_status !== 2);
+        assert.equal(row?.source_complete, true, `${label} ${JSON.stringify(row?.source_failure)}`);
+        const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+        for (const [limit, exit, stop] of [[0, 0, 0], [3, 0, 0], [3, 2, 0], [3, 0, 2]]) {
+          for (const fault of ['', 'head', 'exit', 'stop', 'body', 'cleanup', 'after', 'middle', 'finish']) {
+            assert.deepEqual(observeProtectedExits(recovered, limit, exit, stop, fault),
+              observeProtectedExits(original, limit, exit, stop, fault), `${label} ${limit} ${exit} ${stop} ${fault}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-loop-exit-nesting-'));
 try {
   const source = join(directory, 'oracle.mjs');
@@ -439,6 +514,7 @@ try {
   comparisons += await compareNestedTerminals(directory);
   comparisons += await compareNestedExitPrefixes(directory);
   comparisons += await compareSiblingContinuations(directory);
+  const protectedComparisons = await compareProtectedExits(directory);
   for (const level of [0, 2]) {
     const abc = join(directory, `O${level}.abc`);
     const output = join(directory, `O${level}`);
@@ -455,6 +531,7 @@ try {
     }
   }
   console.log(`${comparisons} loop nesting trace comparisons`);
+  console.log(`${protectedComparisons} protected loop exit trace comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
