@@ -101,8 +101,110 @@ async function observe(run, module, failure, length, stop, failClose = false, oc
   return {result: await run(items, helper), events};
 }
 
+async function checkRetainedIterationArrays() {
+  const first = '(helper.touch(), -(select ? helper.left : helper.right))';
+  const fixtures = {
+    returnArray: `for (const item of items) return [${first}, item];`,
+    shareArray: `for (const item of items) {
+      let saved;
+      emit([(saved = -(select ? helper.left : helper.right)), (helper.observe(saved), item)], item);
+    }`,
+    asyncArray: `for await (const item of items) emit([${first}, item]);`,
+    enumArray: `for (const name in items) emit([${first}, name]);`,
+  };
+  async function observeArray(run, name, select, failAt) {
+    const events = [], values = [{id: 0}, {id: 1}], arrays = new Set();
+    const failure = {};
+    const step = (...event) => {
+      events.push(event);
+      if (events.length === failAt) throw failure;
+    };
+    const iterator = {
+      index: 0,
+      next() {
+        const i = this.index++;
+        step('next', i, this === iterator);
+        return {
+          get done() { step('done', i); return i === values.length; },
+          get value() { step('value', i); return values[i]; },
+        };
+      },
+      return() { step('close', this === iterator); return {}; },
+    };
+    const items = name === 'enumArray' ? {alpha: 1, beta: 2} :
+      { [Symbol.iterator]() { step('acquire'); return iterator; } };
+    const operand = side => {
+      step('read', side);
+      return {[Symbol.toPrimitive](hint) {
+        step('convert', hint);
+        return side === 'left' ? 1 : 2;
+      }};
+    };
+    const helper = {
+      touch() { step('touch'); },
+      observe(value) { step('observe', value); },
+      get left() { return operand('left'); },
+      get right() { return operand('right'); },
+    };
+    const array = value => {
+      assert.equal(Object.getPrototypeOf(value), Array.prototype);
+      assert.equal(value.length, 2);
+      assert.equal(arrays.has(value), false);
+      arrays.add(value);
+      for (const index of [0, 1]) {
+        const {writable, configurable, enumerable} = Object.getOwnPropertyDescriptor(value, index);
+        assert.ok(writable && configurable && enumerable);
+      }
+      if (name === 'enumArray') return [value[0], value[1]];
+      const item = values.indexOf(value[1]);
+      assert.ok(item >= 0);
+      return [value[0], item];
+    };
+    const emit = (value, duplicate) => {
+      if (name === 'shareArray') assert.equal(value[1], duplicate);
+      step('emit', array(value));
+    };
+    try {
+      const result = await run(items, helper, select, emit);
+      return {events, result: result === undefined ? result : array(result)};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {events, threw: true};
+    }
+  }
+  let count = 0;
+  for (const [name, body] of Object.entries(fixtures)) {
+    const code = `export async function run(items, helper, select, emit) { ${body} }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    const source = join(root, `retained-${name}.js`);
+    writeFileSync(source, code);
+    for (const level of [0, 2]) {
+      const label = `retained-${name}-O${level}`;
+      const output = join(root, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const select of [false, true]) {
+        const normal = await observeArray(original, name, select, 0);
+        for (let failAt = 0; failAt <= normal.events.length; ++failAt) {
+          assert.deepEqual(await observeArray(run, name, select, failAt),
+            await observeArray(original, name, select, failAt), `${label} ${select} ${failAt}`);
+          ++count;
+        }
+      }
+    }
+  }
+  console.log(`${count} retained iteration array identity and close comparisons`);
+}
+
 let comparisons = 0;
 try {
+  await checkRetainedIterationArrays();
   const bindingPath = join(root, 'api.mjs');
   writeFileSync(bindingPath, bindings);
   const originalBindings = await import(pathToFileURL(bindingPath));

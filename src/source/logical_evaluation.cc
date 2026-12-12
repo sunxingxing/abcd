@@ -4639,6 +4639,12 @@ std::vector<std::optional<OpId>> IndexRetainedLiteralCommits(
       const auto* value = std::get_if<ValueId>(&operand);
       if (!value) return true;
       if (!ValueAvailableAt(graph, dominators, *value, commit.block, commit.order)) return false;
+      // The retained literal executes at the final write. Its final input
+      // still reads the native iteration binding at the original occurrence.
+      // Earlier fields need separate evidence across the interval they move.
+      if (id == last &&
+          RetainedEvaluationLifetime(graph, plan, *value) == EvaluationStorageLifetime::kIteration)
+        return true;
       if ((!object.indexed_first || id != last) &&
           value->value < plan.logical_values.size() && plan.logical_values[value->value]) {
         const auto branch = *plan.logical_values[value->value];
