@@ -290,11 +290,11 @@ class Composition {
         if (const auto* exit = std::get_if<TryExitUnit>(&t_.mapping.units[immediate.value])) {
           const auto& parent = routes[exit->region.value][Port(exit->region, port.target)];
           continuation = parent.continuation;
-          // A lexically enclosing try can still own the single ordinary
-          // continuation after this transfer leaves a loop. Keep that empty
-          // boundary so direct exits and exits through child tries agree.
+          // Leaving a loop still reaches the enclosing try's ordinary port.
+          // That port either continues through the try wrapper or dispatches
+          // its own label. Skipping it would jump across the protected arm.
           if (parent.abrupt) normal_boundary = parent.normal_boundary;
-          else if (!multiple[exit->region.value]) normal_boundary = immediate;
+          else normal_boundary = immediate;
         }
         Require(!std::holds_alternative<TryExitUnit>(t_.mapping.units[continuation.value]));
         const auto header = headers_[continuation.value];
