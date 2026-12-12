@@ -914,9 +914,52 @@ async function checkHoistedGeneratorClosures() {
   }
 }
 
+async function checkRecycledAwaitCleanupSlots() {
+  const source = `export async function* run(input, report) {
+    try { yield 1; } finally { report(await input); }
+  }`;
+  const input = join(root, 'recycled-await-cleanup.js');
+  writeFileSync(input, source);
+  const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+  async function observe(run, action, thenable) {
+    const history = [];
+    const token = {};
+    const value = thenable ? {get then() {
+      history.push('then getter');
+      return resolve => { history.push('then call'); resolve(2); };
+    }} : 2;
+    const iterator = run(value, item => history.push(['report', item]));
+    const first = await iterator.next();
+    const request = iterator[action](token);
+    const queued = iterator.next();
+    let result;
+    try {
+      const {done, value} = await request;
+      result = [done, value === token ? 'input token' : value];
+    } catch (error) {
+      assert.equal(error, token);
+      result = 'input exception';
+    }
+    return {first, result, queued: await queued, history};
+  }
+  for (const opt of [0, 2]) {
+    const output = join(root, `recycled-await-cleanup-O${opt}`), abc = `${output}.abc`;
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+      `--opt-level=${opt}`, `--output=${abc}`, input]);
+    const published = record(abc, output);
+    assert.ok(published?.source_complete, JSON.stringify(published?.source_failure));
+    const {run} = await import(pathToFileURL(join(output, published.source)));
+    for (const action of ['next', 'return', 'throw'])
+      for (const thenable of [false, true])
+        assert.deepEqual(await observe(run, action, thenable), await observe(original, action, thenable),
+          `O${opt} ${action}, thenable ${thenable}`);
+  }
+}
+
 let comparisons = 0;
 try {
   await checkHoistedGeneratorClosures();
+  await checkRecycledAwaitCleanupSlots();
   await checkThreadedIteratorResume();
   await checkIteratorReturnPayload();
   for (const [name, body] of Object.entries(sources)) {

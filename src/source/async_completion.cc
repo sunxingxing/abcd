@@ -585,6 +585,12 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
   const auto& sites = body.instructions;
   if (sites.empty()) return std::nullopt;
   const auto gone = [&](std::size_t i) { return !removed.empty() && removed[i]; };
+  constexpr auto kComparisonSize = sizeof(std::uint8_t);  // Operand-free LDTRUE/LDFALSE.
+  const auto jumps = [&](const analysis::AwaitBranchEdit& join) {
+    const auto after = *join.insert_after + 1;
+    return !join.fulfilled_comparison || after >= sites.size() || gone(after) ||
+        sites[after].offset != join.continuation;
+  };
   std::vector<const analysis::AwaitBranchEdit*> inserted(sites.size());
   std::size_t added = 0;
   for (std::size_t j = 0; j < joins.size(); ++j) {
@@ -597,7 +603,7 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
       const auto after = *join.insert_after;
       if (after >= sites.size() || gone(after) || inserted[after]) return {};
       inserted[after] = &join;
-      ++added;
+      added += std::size_t{jumps(join)} + join.fulfilled_comparison.has_value();
     }
     if (join.rejection_load) {
       if (!join.insert_after || *join.rejection_load >= sites.size()) return {};
@@ -605,7 +611,11 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
     }
   }
   std::vector<abc::CodeOffset> next(sites.size() + 1);
-  std::vector<abc::CodeOffset> join_jump(sites.size());  // branch -> inserted jump
+  std::vector<abc::CodeOffset> join_entry(sites.size());  // branch -> inserted continuation
+  const auto jump_offset = [&](const analysis::AwaitBranchEdit& join) {
+    return abc::CodeOffset{join_entry[join.branch].value +
+        static_cast<std::uint32_t>(join.fulfilled_comparison ? kComparisonSize : 0)};
+  };
   std::optional<abc::DecodedInstruction> wide_jump;
   std::vector<std::uint8_t> branch_sizes, bridge_sizes;
   const auto bridge = [&](std::size_t branch) -> std::optional<abc::DecodedInstruction> {
@@ -636,9 +646,11 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
         if (join->rejection_load)
           pc += sites[*join->rejection_load].decoded.size + sites[join->reject].decoded.size;
         if (pc > UINT32_MAX) return false;
-        join_jump[join->branch] = abc::CodeOffset{static_cast<std::uint32_t>(pc)};
-        pc += !bridge_sizes.empty() ? bridge_sizes[join->branch] :
-            wide_jump ? wide_jump->size : sites[join->branch].decoded.size;
+        join_entry[join->branch] = abc::CodeOffset{static_cast<std::uint32_t>(pc)};
+        if (join->fulfilled_comparison) pc += kComparisonSize;
+        if (jumps(*join))
+          pc += !bridge_sizes.empty() ? bridge_sizes[join->branch] :
+              wide_jump ? wide_jump->size : sites[join->branch].decoded.size;
       }
     }
     if (pc > UINT32_MAX) return false;
@@ -660,9 +672,9 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
   // exceed the original conditional's width. Widen synthesized jumps together
   // in that case so moving one cannot force another narrow bridge to widen.
   for (const auto& entry : joins) {
-    if (!entry.insert_after) continue;
+    if (!entry.insert_after || !jumps(entry)) continue;
     auto bridge = sites[entry.branch];
-    bridge.offset = join_jump[entry.branch];
+    bridge.offset = jump_offset(entry);
     const auto target = map(entry.continuation.value);
     if (!target) return std::nullopt;
     if (Retarget(bridge, *target)) continue;
@@ -677,7 +689,7 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
   }
   const auto branch_target = [&](std::size_t i, const analysis::AwaitBranchEdit* join) {
     if (!join) return map(sites[i].branch_target->value);
-    return join->insert_after ? std::optional{join_jump[i]} : map(join->continuation.value);
+    return join->insert_after ? std::optional{join_entry[i]} : map(join->continuation.value);
   };
   const auto choose_widths = [&] {
     // An inserted bridge can make an original edge overflow. Compute the
@@ -698,6 +710,7 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
       branch_sizes[i] = sites[i].branch_target && !gone(i) ? widest(sites[i].decoded) : sites[i].decoded.size;
     }
     for (const auto& join : joins) {
+      if (!join.insert_after || !jumps(join)) continue;
       const auto decoded = bridge(join.branch);
       if (!decoded) return false;
       bridge_sizes[join.branch] = widest(*decoded);
@@ -723,11 +736,11 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
       branch_sizes[i] = enough(sites[i].decoded, next[i], *target);
     }
     for (const auto& insertion : joins) {
-      if (!insertion.insert_after) continue;
+      if (!insertion.insert_after || !jumps(insertion)) continue;
       const auto target = map(insertion.continuation.value);
       if (!target) return false;
       bridge_sizes[insertion.branch] =
-          enough(*bridge(insertion.branch), join_jump[insertion.branch], *target);
+          enough(*bridge(insertion.branch), jump_offset(insertion), *target);
     }
     return place();
   };
@@ -773,9 +786,16 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
       out.body.instructions.push_back(load);
       out.body.instructions.push_back(reject);
     }
+    if (insertion->fulfilled_comparison) {
+      const auto opcode = *insertion->fulfilled_comparison ? abc::Opcode::kLDTRUE : abc::Opcode::kLDFALSE;
+      out.body.instructions.push_back({join_entry[insertion->branch],
+          {.opcode = opcode, .size = kComparisonSize, .accumulator_write = true}, {}});
+      out.original.push_back(sites[i].offset);
+    }
+    if (!jumps(*insertion)) continue;
     const auto decoded = bridge(insertion->branch);
     if (!decoded) return {};
-    abc::BodyInstruction jump{join_jump[insertion->branch], *decoded, {}};
+    abc::BodyInstruction jump{jump_offset(*insertion), *decoded, {}};
     const auto target = map(insertion->continuation.value);
     if (!target) return {};
     needs_widening |= !Retarget(jump, *target);
@@ -809,8 +829,10 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
         load.offset.value = site.offset.value + site.decoded.size;
         reject.offset.value = load.offset.value + load.decoded.size;
       }
+      if (insertion->fulfilled_comparison) out.body.instructions[at++].offset = join_entry[insertion->branch];
+      if (!jumps(*insertion)) continue;
       auto& jump = out.body.instructions[at++];
-      jump.offset = join_jump[insertion->branch];
+      jump.offset = jump_offset(*insertion);
       const auto target = map(insertion->continuation.value);
       if (!target || !widen_to(jump.decoded, bridge_sizes[insertion->branch]) || !Retarget(jump, *target)) return {};
     }
@@ -1081,7 +1103,7 @@ std::optional<CoroutineLayout> NormalizeAwaitBranches(const abc::MethodBody& bod
   constexpr auto kProjectedSite = sizeof(abc::BodyInstruction) + sizeof(abc::CodeOffset);
   storage(body.instructions.size(), kSiteMaps + kProjectedSite);
   storage(1, sizeof(abc::CodeOffset));
-  storage(layout.edits.size(), 3 * kProjectedSite);
+  storage(layout.edits.size(), 4 * kProjectedSite);
   storage(body.tries.size(), sizeof(abc::TryRegion));
   storage(body.handlers.size(), sizeof(abc::CatchHandler));
   auto step = layout.edits.begin();
@@ -1094,8 +1116,8 @@ std::optional<CoroutineLayout> NormalizeAwaitBranches(const abc::MethodBody& bod
     auto& opcode = site.decoded.opcode;
     if (step->equality_compare == original) {
       if (opcode != Opcode::kNOTEQ_IMM8_V8) return false;
-      // A proved mode comparison returns Boolean. The normal-region reader
-      // still rejects any success edge that observes the changed Boolean.
+      // The canonical branch uses equality; the fulfilled edge restores the
+      // original Boolean wherever later source execution could observe it.
       opcode = Opcode::kEQ_IMM8_V8;
     }
     if (step->branch == original) {

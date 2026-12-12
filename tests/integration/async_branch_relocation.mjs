@@ -17,6 +17,16 @@ const branchAt = (assembly, width, delta) => assembly.split('\n').some(line => {
   return (encoded << (32 - width) >> (32 - width)) === delta;
 });
 
+function writeAbc(file, bytes) {
+  let low = 1, high = 0;
+  for (const byte of bytes.subarray(12)) {
+    low = (low + byte) % 65521;
+    high = (high + low) % 65521;
+  }
+  bytes.writeUInt32LE(high * 65536 + low, 8);
+  writeFileSync(file, bytes);
+}
+
 async function trace(run, count, condition, failure) {
   const events = [];
   const error = new Error(failure);
@@ -111,14 +121,8 @@ async function checkAwaitInDormantCatch() {
     // On a live path, THROW must still use the rejected value. Change it
     // to the resume mode without changing layout or exception metadata.
     bytes[pc + 1] = slot;
-    let low = 1, high = 0;
-    for (const byte of bytes.subarray(12)) {
-      low = (low + byte) % 65521;
-      high = (high + low) % 65521;
-    }
-    bytes.writeUInt32LE(high * 65536 + low, 8);
     const changed = `${label}-wrong-rejection`;
-    writeFileSync(`${changed}.abc`, bytes);
+    writeAbc(`${changed}.abc`, bytes);
     const original = (await import('data:text/javascript,' + encodeURIComponent(code))).run;
     const exportRecord = (abc, output) => {
       execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
@@ -137,6 +141,47 @@ async function checkAwaitInDormantCatch() {
     for (const flag of [false, true]) for (const fault of [undefined, 'before', 'obtain', 'handle'])
       assert.deepEqual(await observe(run, flag, fault), await observe(original, flag, fault),
         `${name}/${flag}/${fault}`);
+  }
+}
+
+async function checkObservedComparison() {
+  const input = join(directory, 'compare.js');
+  writeFileSync(input, 'export async function run(value) { return await value; }');
+  for (const level of [0, 2]) {
+    const abc = join(directory, `compare-O${level}.abc`);
+    const asm = abc + '.pa';
+    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+      `--opt-level=${level}`, `--output=${abc}`, input]);
+    execFileSync(disassembler, ['--verbose', abc, asm]);
+    const lines = readFileSync(asm, 'utf8').split('\n');
+    const awaitAt = lines.findIndex(line => /^\s*asyncfunctionawaituncaught\s/.test(line));
+    const testAt = lines.findIndex((line, at) => at > awaitAt && /^\s*eq\s/.test(line));
+    const target = lines[testAt + 1].match(/^\s*jeqz (\S+)/)[1];
+    const fulfilled = lines.findIndex(line => line.trim() === target + ':') + 1;
+    assert.match(lines[fulfilled], /^\s*lda\s/);
+    const pc = line => Number.parseInt(line.match(/# offset:\s*0x([\da-f]+)/i)[1], 16);
+    const [comparison, branch, load] = [lines[testAt], lines[testAt + 1], lines[fulfilled]].map(pc);
+    for (const negated of [false, true]) {
+      const bytes = readFileSync(abc);
+      assert.deepEqual([bytes[comparison], bytes[branch], bytes[load]], [0x0f, 0x4f, 0x60]);
+      // Consume the Boolean at the original fulfilled entry. The rejected
+      // edge still reloads and throws the input rejection. Flipping both EQ
+      // and its branch polarity preserves control while changing that Boolean.
+      bytes.fill(0xd5, load, load + 2);
+      if (negated) { bytes[comparison] = 0x10; bytes[branch] = 0x51; }
+      const output = join(directory, `observed-O${level}-${negated}`);
+      writeAbc(output + '.abc', bytes);
+      execFileSync(engine, [output + '.abc', output, '--workers', '8', '--debug-artifacts']);
+      const row = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records.find(entry => entry.source_status !== 2);
+      assert.ok(row?.source_complete, JSON.stringify(row?.source_failure));
+      const {run} = await import(pathToFileURL(join(output, row.source)));
+      const effects = [];
+      assert.equal(await run({then(resolve) { effects.push('fulfilled'); resolve(9); }}), negated);
+      const reason = {};
+      await assert.rejects(run({then(_resolve, reject) { effects.push('rejected'); reject(reason); }}),
+        error => error === reason);
+      assert.deepEqual(effects, ['fulfilled', 'rejected']);
+    }
   }
 }
 
@@ -184,6 +229,7 @@ try {
     }
   }
   await checkAwaitInDormantCatch();
+  await checkObservedComparison();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
