@@ -331,7 +331,8 @@ void DetachedAwaitRejections(std::size_t count, std::size_t forwarders, Rejectio
     if (!reject_taken) patch(condition, pc());
     if (route == RejectionRoute::kLiveAccumulator)
       code.insert(code.end(), {op(Op::kSTA_V8), 4});
-    code.insert(code.end(), {op(Op::kLDA_V8), 1});
+    code.insert(code.end(), {op(Op::kLDA_V8),
+        static_cast<std::uint8_t>(route == RejectionRoute::kLiveAccumulator ? 4 : 1)});
   }
   if (route == RejectionRoute::kSharedWithNormal) normal_jump = jump(Op::kJMP_IMM32);
   code.insert(code.end(), {op(Op::kASYNCFUNCTIONRESOLVE_V8), 0, op(Op::kRETURN)});
@@ -394,7 +395,7 @@ void DetachedAwaitRejections(std::size_t count, std::size_t forwarders, Rejectio
   std::vector<abc::CodeOffset> origins;
   const auto normalized = ProveAsyncCompletion(body, layout, SemanticBudget{}.bytes,
       &origins, &awaits, kProfile, ResourceFailureScope::kExcluded);
-  if (wrong_path || route == RejectionRoute::kLiveAccumulator) {
+  if (wrong_path) {
     const auto* failure = std::get_if<AsyncCompletionFailure>(&normalized);
     test::Check(failure && failure->async.check == AsyncCompletionCheck::kAwaitRegion &&
                 failure->async.location.pc == sites.front());
@@ -421,7 +422,17 @@ void DetachedAwaitRejections(std::size_t count, std::size_t forwarders, Rejectio
     const auto continuation = awaits[i].origin.continuation;
     const auto relay = std::ranges::lower_bound(origins, continuation);
     test::Check(relay != origins.end() && *relay == continuation);
-    const auto target = instructions[relay - origins.begin()].branch_target;
+    auto normal = static_cast<std::size_t>(relay - origins.begin());
+    if (route == RejectionRoute::kLiveAccumulator) {
+      test::Check(edits.edits[i].fulfilled_comparison == negated);
+      test::Check(instructions[normal++].decoded.opcode == (negated ? Op::kLDTRUE : Op::kLDFALSE));
+      if (!instructions[normal].branch_target) {
+        test::Check(instructions[normal].decoded.opcode == Op::kSTA_V8 &&
+                    origins[normal] == normal_destinations[i]);
+        continue;
+      }
+    }
+    const auto target = instructions[normal].branch_target;
     test::Check(target.has_value());
     const auto destination = std::ranges::lower_bound(
         instructions, *target, {}, &abc::BodyInstruction::offset);
@@ -990,6 +1001,80 @@ void AsyncYieldCatchPaths() {
   }
 }
 
+void YieldCatchAwaitCommits() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  constexpr unsigned registers = 8;
+  const abc::CodeOffset yield{1}, next{3}, caught{4};
+  YieldRegion origin{};
+  origin.create = origin.reject = yield;
+  origin.continuation = next;
+  origin.execution = YieldExecution::kAsynchronous;
+  origin.result = {1};
+  origin.resume_mode = {2};
+  origin.awaited_rejections = YieldAwaitRejections{yield, yield};
+  const abc::RegisterId result{3}, mode{4};
+  origin.private_registers = AsyncYieldRegisters{result, mode, result, mode, origin.result,
+      origin.resume_mode, result, mode, result, mode};
+  const std::array certificates{YieldSite{yield, {}, origin}};
+  for (const std::uint8_t slot : {3, 4}) {
+    for (const bool reads_after_rejection : {false, true}) {
+      std::vector<std::uint8_t> code{byte(Op::kLDUNDEFINED), static_cast<std::uint8_t>(kThrow),
+          static_cast<std::uint8_t>(kThrow >> 8), byte(Op::kRETURNUNDEFINED),
+          byte(Op::kSTA_V8), 6, byte(Op::kLDTRUE), byte(Op::kJEQZ_IMM8), 0, byte(Op::kLDUNDEFINED)};
+      const auto from = static_cast<std::uint32_t>(code.size());
+      code.insert(code.end(), {
+          byte(Op::kASYNCFUNCTIONAWAITUNCAUGHT_V8), 0, byte(Op::kSUSPENDGENERATOR_V8), 0,
+          byte(Op::kLDA_V8), 0, byte(Op::kRESUMEGENERATOR), byte(Op::kSTA_V8), 3,
+          byte(Op::kLDA_V8), 0, byte(Op::kGETRESUMEMODE), byte(Op::kSTA_V8), 4,
+          byte(Op::kLDAI_IMM32), static_cast<std::uint8_t>(CoroutineResumeMode::kThrow), 0, 0, 0,
+          byte(Op::kEQ_IMM8_V8), 0, 4, byte(Op::kJEQZ_IMM8), 6, byte(Op::kLDA_V8), 3,
+          static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8),
+          byte(Op::kNOP), byte(Op::kLDA_V8), slot, byte(Op::kRETURN)});
+      // The sibling branch exits; only fulfillment reaches the slot read.
+      code[8] = static_cast<std::uint8_t>(code.size() - 7);
+      code.push_back(byte(Op::kRETURNUNDEFINED));
+      const auto later_catch = static_cast<std::uint32_t>(code.size());
+      if (reads_after_rejection)
+        code.insert(code.end(), {byte(Op::kLDA_V8), slot, byte(Op::kRETURN)});
+      else
+        code.push_back(byte(Op::kRETURNUNDEFINED));
+      const abc::CodeOffset settlement{static_cast<std::uint32_t>(code.size())};
+      const abc::CodeOffset completion{settlement.value + 1};
+      code.insert(code.end(), {byte(Op::kRETURNUNDEFINED), byte(Op::kRETURNUNDEFINED)});
+      auto body = test::Body(code);
+      body.tries = {{yield, 2, 0, 1}, {{from}, later_catch - from, 1, 1}};
+      body.handlers = {{{}, caught, later_catch - caught.value},
+          {{}, {later_catch}, settlement.value - later_catch}};
+      const auto awaits = std::get<std::vector<AwaitRegion>>(
+          FindAwaitRegions(body, profile, registers, SemanticBudget{}.bytes));
+      test::Check(awaits.size() == 1);
+      ExceptionDispatch dispatch;
+      const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, registers, {}, nullptr, &dispatch));
+      std::vector<std::uint8_t> retained(body.instructions.size(), 1), interior(body.instructions.size());
+      const auto& await = awaits.front();
+      for (std::size_t i = 0; i < body.instructions.size(); ++i) {
+        const auto pc = body.instructions[i].offset;
+        interior[i] = pc > await.await && pc < await.continuation;
+        if (interior[i]) retained[i] = pc == await.result_store || pc == await.mode_store;
+      }
+      const auto prove = [&](std::span<const AwaitRegion> proofs) {
+        return ProveYieldCatchInputsWithOriginalGraph(body, certificates, profile, registers, completion,
+            {flow, dispatch, retained, interior}, {}, settlement, proofs);
+      };
+      test::Check(std::holds_alternative<AwaitCatchFailure>(prove({})));
+      const auto proved = prove(awaits);
+      test::Check(std::holds_alternative<AwaitCatchProof>(proved) == !reads_after_rejection);
+      if (reads_after_rejection) {
+        const auto& failure = std::get<AwaitCatchFailure>(proved);
+        test::Check(failure.observation && failure.observation->slot.value == slot);
+      }
+    }
+  }
+}
+
 void RoundTrip(AsyncCompletionFailure error) {
   const auto route=FamilyRouteFailure(FamilyPrepareFailure{FamilyFileFailure{PhasedFileFailure{error}}});
   test::Check(route.async==error.async && route.pc==error.async.location.pc && route.method==error.async.location.method);
@@ -1013,6 +1098,7 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 }
 int main() {
+  YieldCatchAwaitCommits();
   ShortThrowCompletions();
   EmptyTryBoundaries();
   ResolveSpillCopies();

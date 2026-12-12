@@ -66,6 +66,9 @@ struct AwaitBranchEdit {
   std::optional<std::size_t> rejection_load;
   abc::CodeOffset continuation;
   std::optional<std::size_t> equality_compare;
+  // Exact result of the original comparison on the fulfilled edge when
+  // normal execution can read it before overwriting the accumulator.
+  std::optional<bool> fulfilled_comparison;
 };
 struct AwaitBranchLayout {
   std::vector<AwaitBranchEdit> edits;

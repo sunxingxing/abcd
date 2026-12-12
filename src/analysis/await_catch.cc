@@ -34,8 +34,9 @@ struct CatchProbe {
 class CatchRegisterPaths {
  public:
   CatchRegisterPaths(const OriginalYieldCatchGraph& graph, std::size_t bytes, std::uint64_t& work,
-      std::optional<abc::CodeOffset> settlement)
-      : graph_(graph), work_(work), settlement_(settlement), memory_(bytes), checked_(&memory_), pending_(&memory_) {}
+      std::optional<abc::CodeOffset> settlement, std::span<const AwaitRegion> awaits)
+      : graph_(graph), work_(work), settlement_(settlement), awaits_(awaits),
+        memory_(bytes), checked_(&memory_), pending_(&memory_) {}
 
   bool Unobserved(const CatchProbe& probe) {
     const auto& flow = graph_.flow;
@@ -75,7 +76,8 @@ class CatchRegisterPaths {
             (registers.range && probe.slot.value >= registers.range->first.value &&
              probe.slot.value - registers.range->first.value < registers.range->count)) return false;
       } else if (node.phase == ExceptionPhase::kCommit && graph_.retained[instruction] &&
-                 !graph_.interior[instruction] && registers.write && matches(*registers.write)) {
+                 registers.write && matches(*registers.write) &&
+                 (!graph_.interior[instruction] || CommitsAwait(flow.instructions[instruction].pc, probe.slot))) {
         continue;
       }
       for (const auto& edge : std::span(node.successors).first(node.successor_count)) add(edge.target);
@@ -84,9 +86,23 @@ class CatchRegisterPaths {
   }
 
  private:
+  bool CommitsAwait(abc::CodeOffset pc, abc::RegisterId slot) {
+    const auto after = std::upper_bound(awaits_.begin(), awaits_.end(), pc,
+        [&](auto offset, const AwaitRegion& region) { Charge(work_); return offset < region.await; });
+    if (after == awaits_.begin()) return false;
+    const auto& region = *std::prev(after);
+    // An independently certified ordinary await retains these definitions on
+    // fulfillment. Its raw Before edge already reaches the same handler on
+    // rejection, without executing the commits. Other removed protocol writes
+    // cannot kill a probe even if they happen to reuse the same register.
+    return (pc == region.result_store && slot == region.result) ||
+        (pc == region.mode_store && slot == region.resume_mode);
+  }
+
   const OriginalYieldCatchGraph& graph_;
   std::uint64_t& work_;
   std::optional<abc::CodeOffset> settlement_;
+  std::span<const AwaitRegion> awaits_;
   detail::IdfScratch memory_;
   std::pmr::set<CatchFlowState> checked_;
   std::pmr::vector<ExceptionNodeId> pending_;
@@ -515,7 +531,11 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
             if (covered) continue;
           }
           if (use != FirstUse::kRead && original) {
-            if (!paths) paths.emplace(*original, budget.bytes, work, settlement);
+            if (!paths) {
+              if constexpr (std::is_same_v<Certificate, AwaitRegion>)
+                paths.emplace(*original, budget.bytes, work, settlement, regions);
+              else paths.emplace(*original, budget.bytes, work, settlement, awaits);
+            }
             if (paths->Unobserved(probe)) continue;
           }
           auto failure = fail(AwaitCatchError::kObservedRegister, probe.suspension);

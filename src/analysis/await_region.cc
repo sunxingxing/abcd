@@ -76,13 +76,13 @@ AccumulatorUse AccumulatorAccess(const abc::BodyInstruction& site, std::uint64_t
 // Build the shared backwards index only when an entry is transparent.
 class ResumeAccumulator {
  public:
-  ResumeAccumulator(const abc::MethodBody& body, std::uint64_t frame, std::size_t bytes)
-      : body_(body), frame_(frame), bytes_(bytes) {}
-  bool Unobserved(const abc::BodyInstruction& entry) {
+  ResumeAccumulator(const abc::MethodBody& body, std::uint64_t frame)
+      : body_(body), frame_(frame) {}
+  bool Unobserved(const abc::BodyInstruction& entry, std::size_t available) {
     const auto access = AccumulatorAccess(entry, frame_);
     if (access != AccumulatorUse::kTransparent)
       return access == AccumulatorUse::kOverwrite;
-    if (!indexed_) Index();
+    if (!indexed_) Index(available);
     const auto& blocks = flow_.blocks;
     const auto block = std::lower_bound(blocks.begin(), blocks.end(), entry.offset,
         [](const auto& item, auto pc) { return item.begin < pc; });
@@ -96,9 +96,9 @@ class ResumeAccumulator {
   }
 
  private:
-  void Index() {
+  void Index(std::size_t bytes) {
     indexed_ = true;
-    auto built = BuildNormalFlow(body_, {bytes_});
+    auto built = BuildNormalFlow(body_, {bytes});
     if (const auto* failure = std::get_if<FlowFailure>(&built)) {
       if (failure->kind == FlowError::kResourceLimit) throw std::bad_alloc{};
       return;
@@ -108,8 +108,8 @@ class ResumeAccumulator {
     const auto retained = flow_.blocks.capacity() * sizeof(FlowBlock);
     constexpr auto kBlockBytes = sizeof(AccumulatorUse) + 2 * sizeof(std::size_t) +
         (kMaxNormalSuccessors + 1) * sizeof(BlockId);
-    if (retained > bytes_ || bytes_ - retained < sizeof(std::size_t) ||
-        count > (bytes_ - retained - sizeof(std::size_t)) / kBlockBytes)
+    if (retained > bytes || bytes - retained < sizeof(std::size_t) ||
+        count > (bytes - retained - sizeof(std::size_t)) / kBlockBytes)
       throw std::bad_alloc{};
     uses_.resize(count);
     std::vector<std::size_t> starts(count + 1);
@@ -152,7 +152,6 @@ class ResumeAccumulator {
   }
   const abc::MethodBody& body_;
   std::uint64_t frame_;
-  std::size_t bytes_;
   bool indexed_ = false;
   NormalFlow flow_;
   std::vector<AccumulatorUse> uses_;
@@ -497,6 +496,19 @@ AwaitBranchLayout FindAwaitBranchLayout(const abc::MethodBody& body, abc::Profil
   };
   std::optional<RejectionPaths> paths;
   std::optional<ExceptionDispatch> dispatch;
+  ResumeAccumulator accumulator(body, frame_size);
+  const auto fulfilled_comparison = [&](abc::CodeOffset normal, bool negated) -> std::optional<bool> {
+    const auto found = std::ranges::lower_bound(sites, normal, {}, &abc::BodyInstruction::offset);
+    if (found == sites.end() || found->offset != normal) return {};
+    const auto before = accumulator.RetainedBytes();
+    const bool unused = accumulator.Unobserved(*found, available());
+    const auto retained = accumulator.RetainedBytes() - before;
+    if (retained > available()) throw std::bad_alloc{};
+    bytes -= retained;
+    // Equality with THROW is false on the fulfilled edge. A negated original
+    // comparison produced true even when canonicalization replaces it with EQ.
+    return unused ? std::nullopt : std::optional{negated};
+  };
   for (std::size_t i = 0; sites.size() - i >= kStepCount; ++i) {
     const auto matched = MatchDispatch(sites.subspan(i), frame_size);
     if (!matched) continue;
@@ -508,9 +520,11 @@ AwaitBranchLayout FindAwaitBranchLayout(const abc::MethodBody& body, abc::Profil
     if (!matched->reject_taken && RejectsWith(sites.subspan(fallthrough), frame_size, matched->region.result)) {
       const auto end = sites[i + kContinue].offset;
       const bool needs_bridge = normal < sites[i].offset || normal > end;
-      if (compare || needs_bridge)
-        add({branch, needs_bridge ? std::optional{i + kThrow} : std::nullopt,
-            i + kThrow, {}, normal, compare});
+      const auto observed = normal == end || needs_bridge
+          ? fulfilled_comparison(normal, matched->negated_comparison) : std::nullopt;
+      if (compare || needs_bridge || observed)
+        add({branch, needs_bridge || observed ? std::optional{i + kThrow} : std::nullopt,
+            i + kThrow, {}, normal, compare, observed});
       i += kContinue - 1;
       continue;
     }
@@ -541,7 +555,8 @@ AwaitBranchLayout FindAwaitBranchLayout(const abc::MethodBody& body, abc::Profil
     if (catch_target != dispatch->Find(sites[branch].offset) ||
         catch_target != dispatch->Find(sites[load + 1].offset))
       continue;
-    add({branch, branch, load + 1, load, normal, compare});
+    add({branch, branch, load + 1, load, normal, compare,
+        fulfilled_comparison(normal, matched->negated_comparison)});
     paths->Select(reject_entry, load);
     i = branch;
   }
@@ -582,7 +597,7 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
     if (regions.capacity() > bytes / sizeof(AwaitRegion))
       return AwaitRegionFailure{AwaitRegionError::kResourceLimit, {}};
     bytes -= regions.capacity() * sizeof(AwaitRegion);
-    ResumeAccumulator accumulator(body, frame_size, bytes);
+    ResumeAccumulator accumulator(body, frame_size);
     for (std::size_t i = 0; i < sites.size(); ++i) {
       if (!delegated.empty() && delegated[i]) continue;
       const auto lifted = LiftCoroutineInstruction(sites[i].decoded, frame_size);
@@ -590,7 +605,7 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
       if (!transfer || transfer->kind != CoroutineTransferKind::kAwait) continue;
       if (sites[i].offset == terminal_settlement) continue;
       const auto matched = Match(sites.subspan(i), frame_size);
-      if (!matched || !accumulator.Unobserved(sites[i + kContinue]))
+      if (!matched || !accumulator.Unobserved(sites[i + kContinue], bytes))
         return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, sites[i].offset};
       regions.push_back(matched->region);
       if (matched->throw_mode) {
