@@ -72,6 +72,13 @@ struct OutcomeTrace {
   OutcomeStage stage = OutcomeStage::kEntry;
   auto operator<=>(const OutcomeTrace&) const = default;
 };
+struct CapturedReturnTrace : OutcomeTrace {
+  std::optional<CompletionEdge> preserving_exit;
+  std::optional<CompletionExit> raised;
+  CompletionPayload exception;
+  std::uint32_t steps = 0;
+  auto operator<=>(const CapturedReturnTrace&) const = default;
+};
 struct TerminalTrace {
   std::uint32_t steps = 0;
   bool popped = false;
@@ -331,10 +338,11 @@ bool CompletionRelationInputs::Matches(const abc::MethodBody& body, abc::Profile
 }
 
 namespace {
-template<bool Outcomes, bool Terminal = false> class Relation {
+template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class Relation {
   static_assert(!Outcomes || !Terminal);
+  static_assert(!ReplayReturn || Outcomes);
   using Value = std::conditional_t<Outcomes,OutcomeValue,detail::CompletionValue>;
-  using Trace = std::conditional_t<Outcomes, OutcomeTrace,
+  using Trace = std::conditional_t<Outcomes, std::conditional_t<ReplayReturn, CapturedReturnTrace, OutcomeTrace>,
       std::conditional_t<Terminal, TerminalTrace, NoOutcome>>;
   using State = RelationState<Trace>;
   using Leaving = std::conditional_t<Outcomes,CloseOutcomeLeaving,CompletionLeaving>;
@@ -352,7 +360,9 @@ template<bool Outcomes, bool Terminal = false> class Relation {
         queue_(arena_.Resource()),leaving_(detail::CompletionLess<Leaving>{&arena_},arena_.Resource()),
         comparisons_(detail::CompletionLess<NonThrowingComparison>{&arena_},arena_.Resource()),
         owned_payloads_(arena_.Resource()),
-        events_(detail::CompletionLess<ExceptionNodeId>{&arena_},arena_.Resource()),query_(query) {
+        events_(detail::CompletionLess<ExceptionNodeId>{&arena_},arena_.Resource()),query_(query),
+        forwarded_(detail::CompletionLess<CloseForwardedRejection>{&arena_},arena_.Resource()),
+        return_members_(detail::CompletionLess<ExceptionNodeId>{&arena_}, arena_.Resource()) {
     for(const auto size:{body.instructions.size(),flow.nodes.size(),ssa.Values().size(),
         ssa.AllInputs().size(),entries.size(),exits.size()})
       if(size>UINT32_MAX) Fail(CompletionRelationError::kResourceLimit);
@@ -398,13 +408,17 @@ template<bool Outcomes, bool Terminal = false> class Relation {
       if (query_.captured_await) {
         if (budget.replay != CompletionReplay::kCapture || !query_.await)
           Fail(CompletionRelationError::kInput, query_.await);
-        captured_await_ = BindCapturedAwait(body, frame, *query_.captured_await);
+        captured_await_ = BindCapturedAwait(body, frame, *query_.captured_await, *query_.await);
       } else if (query_.await) {
         if (query_.await->value >= flow_.nodes.size()) Fail(CompletionRelationError::kInput, query_.await);
         const auto& await = flow_.nodes[query_.await->value];
         if (await.phase != ExceptionPhase::kBefore ||
             !std::holds_alternative<AwaitValue>(flow_.instructions[await.instruction.value].operation))
           Fail(CompletionRelationError::kInput, query_.await);
+      }
+      if constexpr (ReplayReturn) {
+        if (budget.replay != CompletionReplay::kCapture) Fail(CompletionRelationError::kInput);
+        BindCapturedReturn(body, frame);
       }
       if (const auto bypass = query_.guard_bypass) {
         (void)Edge(CompletionExit{*bypass});
@@ -422,6 +436,17 @@ template<bool Outcomes, bool Terminal = false> class Relation {
     if(expected.arrivals.size()!=supplied.arrivals.size() || expected.leaving.size()!=supplied.leaving.size())
       Fail(CompletionRelationError::kCorrespondence);
     if constexpr(Outcomes) {
+      if(expected.forwarded.size()!=supplied.forwarded.size())Fail(CompletionRelationError::kCorrespondence);
+      for (std::size_t i = 0; i < expected.forwarded.size(); ++i) {
+        arena_.Step();
+        if (expected.forwarded[i] != supplied.forwarded[i]) Fail(CompletionRelationError::kCorrespondence);
+      }
+      if (expected.return_members.size() != supplied.return_members.size())
+        Fail(CompletionRelationError::kCorrespondence);
+      for (std::size_t i = 0; i < expected.return_members.size(); ++i) {
+        arena_.Step();
+        if (expected.return_members[i] != supplied.return_members[i]) Fail(CompletionRelationError::kCorrespondence);
+      }
       if(expected.events.size()!=supplied.events.size())Fail(CompletionRelationError::kCorrespondence);
       for(std::size_t i=0;i<expected.events.size();++i) {
         arena_.Step();if(expected.events[i]!=supplied.events[i])Fail(CompletionRelationError::kCorrespondence);
@@ -499,21 +524,28 @@ template<bool Outcomes, bool Terminal = false> class Relation {
       result.catch_payloads.assign(catch_payloads_.begin(),catch_payloads_.end());
       Reserve(result.events,events_.size());
       for(const auto& [node,fact]:events_){arena_.Step();result.events.push_back(fact);}
+      if constexpr (ReplayReturn) {
+        Reserve(result.forwarded, forwarded_.size());
+        result.forwarded.assign(forwarded_.begin(), forwarded_.end());
+        Reserve(result.return_members, return_members_.size());
+        result.return_members.assign(return_members_.begin(), return_members_.end());
+      }
     }
     result.peak_bytes=arena_.Peak();result.states=state_count_;result.work=arena_.Work();
     return result;
   }
  private:
+  ExceptionNodeId BeforePc(const abc::MethodBody& body, abc::CodeOffset pc) const {
+    const auto site = std::ranges::lower_bound(body.instructions, pc, {}, &abc::BodyInstruction::offset);
+    if (site == body.instructions.end() || site->offset != pc) Fail(CompletionRelationError::kInput);
+    return *index_->raw_to_flow_[(site - body.instructions.begin()) * kPhases];
+  }
+
   CapturedCloseAwait BindCapturedAwait(const abc::MethodBody& body, std::uint64_t frame,
-      const AwaitRegion& region) requires(Outcomes) {
-    const auto before = [&](abc::CodeOffset pc) {
-      const auto site = std::ranges::lower_bound(body.instructions, pc, {}, &abc::BodyInstruction::offset);
-      if (site == body.instructions.end() || site->offset != pc)
-        Fail(CompletionRelationError::kInput, query_.await);
-      return *index_->raw_to_flow_[(site - body.instructions.begin()) * kPhases];
-    };
+      const AwaitRegion& region, ExceptionNodeId expected) requires(Outcomes) {
+    const auto before = [&](abc::CodeOffset pc) { return BeforePc(body, pc); };
     const auto await = before(region.await);
-    if (await != query_.await || !region.instructions)
+    if (await != expected || !region.instructions)
       Fail(CompletionRelationError::kInput, await);
     const auto instruction = [&](ExceptionNodeId node) { return flow_.nodes[node.value].instruction.value; };
     const auto suspend = before(region.suspend), resume = before(region.resume), mode = before(region.mode);
@@ -537,6 +569,55 @@ template<bool Outcomes, bool Terminal = false> class Relation {
     return {suspend, resume, mode, branch, reject, continuation, input->value};
   }
 
+  void BindCapturedReturn(const abc::MethodBody& body, std::uint64_t frame) requires(ReplayReturn) {
+    const auto& tail = *query_.captured_return;
+    if (tail.preserving_exits.empty() || tail.members.empty() || tail.rejections.empty() ||
+        !std::ranges::is_sorted(tail.preserving_exits) || !std::ranges::is_sorted(tail.members) ||
+        !std::ranges::is_sorted(tail.rejections))
+      Fail(CompletionRelationError::kInput);
+    for (const auto& edge : tail.preserving_exits) {
+      arena_.Step();
+      (void)Edge(edge);
+      const auto target = flow_.nodes[edge.source.value].successors[edge.successor].target;
+      if (IsException(edge) || !exits_.contains(edge) ||
+          !std::ranges::binary_search(tail.members, flow_.instructions[flow_.nodes[target.value].instruction.value].pc))
+        Fail(CompletionRelationError::kEntry, edge.source);
+    }
+    for (const auto& exit : tail.rejections) {
+      arena_.Step();
+      (void)Edge(exit);
+      if (!IsException(exit)) Fail(CompletionRelationError::kExit);
+    }
+    return_completion_ = BeforePc(body, tail.completion);
+    const auto handler = BeforePc(body, tail.rejection_handler);
+    return_handler_ = index_->raw_to_flow_[flow_.nodes[handler.value].instruction.value * kPhases +
+        PhaseOffset(ExceptionPhase::kCatch)];
+    if (!return_handler_ || !std::ranges::binary_search(tail.members, tail.completion) ||
+        !std::holds_alternative<ReturnOperation>(flow_.instructions[flow_.nodes[return_completion_.value].instruction.value].operation))
+      Fail(CompletionRelationError::kInput);
+    if (tail.awaited_value) {
+      const auto& awaited = *tail.awaited_value;
+      return_await_ = BindCapturedAwait(body, frame, awaited, BeforePc(body, awaited.await));
+      for (const auto node : {return_await_->suspend, return_await_->resume, return_await_->mode,
+          return_await_->branch, return_await_->reject, return_await_->continuation})
+        if (!std::ranges::binary_search(tail.members, flow_.instructions[flow_.nodes[node.value].instruction.value].pc))
+          Fail(CompletionRelationError::kInput, node);
+    }
+  }
+
+  bool SplitsAwaitMode(const State& state) const requires(Outcomes) {
+    const auto* awaited = captured_await_ && state.trace.stage == OutcomeStage::kAwaiting
+        ? &*captured_await_ : nullptr;
+    if constexpr (ReplayReturn) {
+      if (state.trace.preserving_exit)
+        awaited = !state.trace.raised && return_await_ ? &*return_await_ : nullptr;
+    }
+    if (!awaited) return false;
+    const auto& phase = flow_.nodes[index_->raw_to_flow_[state.node]->value];
+    return phase.phase == ExceptionPhase::kCommit &&
+        phase.instruction == flow_.nodes[awaited->mode.value].instruction;
+  }
+
   void VisitQueue(bool reverse) {
     while (!queue_.empty()) {
       arena_.Step();
@@ -544,16 +625,12 @@ template<bool Outcomes, bool Terminal = false> class Relation {
       if (reverse) queue_.pop_back(); else queue_.pop_front();
       current_ = state.entry;
       if constexpr (Outcomes) {
-        if (captured_await_ && state.trace.stage == OutcomeStage::kAwaiting) {
-          const auto& phase = flow_.nodes[index_->raw_to_flow_[state.node]->value];
-          if (phase.phase == ExceptionPhase::kCommit &&
-              phase.instruction == flow_.nodes[captured_await_->mode.value].instruction) {
-            // OH7 js_async_function.cpp AwaitFulfilled/AwaitRejected resume
-            // the saved frame with Next/Throw. Keep mode and edge correlated.
-            VisitPhase(state, reverse, CoroutineResumeMode::kNext);
-            VisitPhase(state, reverse, CoroutineResumeMode::kThrow);
-            continue;
-          }
+        if (SplitsAwaitMode(state)) {
+          // OH7 js_async_function.cpp AwaitFulfilled/AwaitRejected resume
+          // the saved frame with Next/Throw. Keep mode and edge correlated.
+          VisitPhase(state, reverse, CoroutineResumeMode::kNext);
+          VisitPhase(state, reverse, CoroutineResumeMode::kThrow);
+          continue;
         }
       }
       VisitPhase(state, reverse);
@@ -565,9 +642,22 @@ template<bool Outcomes, bool Terminal = false> class Relation {
       const auto& original=flow_.nodes[node.value];
       const auto& instruction=flow_.instructions[original.instruction.value];
       const auto& op=instruction.operation;
+      bool in_return = false, forwarding = false;
+      if constexpr (ReplayReturn) {
+        in_return = state.trace.preserving_exit.has_value();
+        forwarding = state.trace.raised.has_value();
+        if (in_return) {
+          return_members_.insert(node);
+          if (++state.trace.steps > flow_.nodes.size() || !nodes_[state.node].count)
+            Fail(CompletionRelationError::kExit, node);
+          if (!forwarding && !std::ranges::binary_search(query_.captured_return->members, instruction.pc))
+            Fail(CompletionRelationError::kUnknownEffect, node);
+        }
+      }
       if (nodes_[state.node].unknown) {
         if constexpr (Outcomes) {
-          if (!IsCapturedRelay(state, node)) Fail(CompletionRelationError::kUnknownEffect, node);
+          if (forwarding || (!in_return && !IsCapturedRelay(state, node)))
+            Fail(CompletionRelationError::kUnknownEffect, node);
         } else Fail(CompletionRelationError::kUnknownEffect, node);
       }
       if constexpr (Terminal) {
@@ -600,11 +690,11 @@ template<bool Outcomes, bool Terminal = false> class Relation {
               if (state.trace.stage == OutcomeStage::kAwaiting &&
                   captured_await_->resume == index_->raw_to_flow_[original.instruction.value * kPhases])
                 value.observed = ObservedValue::kAwaitedResult;
-              if (mode) {
-                value.constant = Constant::kInteger;
-                value.integer = static_cast<std::int32_t>(*mode);
-              }
             } else if(query_.await==index_->raw_to_flow_[original.instruction.value*kPhases])value.observed=ObservedValue::kAwaitedResult;
+            if (mode) {
+              value.constant = Constant::kInteger;
+              value.integer = static_cast<std::int32_t>(*mode);
+            }
           }
           state.environment=values_->Set(state.environment,*write,value);
         }
@@ -618,8 +708,15 @@ template<bool Outcomes, bool Terminal = false> class Relation {
         if(const auto* assignment=std::get_if<ScalarAssignment>(&op))
           if(const auto* binary=std::get_if<BinaryExpression>(&assignment->expression))
             comparison=Comparison(*binary,original.instruction,state.environment,state.entry,node);
-        if(comparison)comparisons_.insert(*comparison);
-        Classify(state,node,comparison);
+        if (!in_return) {
+          if (comparison) comparisons_.insert(*comparison);
+          Classify(state,node,comparison);
+        }
+        if (forwarding && !comparison && !ExplicitThrow(op) &&
+            (instruction.effects.normal != LanguageEffect::kNone ||
+             instruction.effects.before_throw != LanguageEffect::kNone ||
+             instruction.effects.exceptional != ExceptionalCompletion::kImpossible))
+          Fail(CompletionRelationError::kUnknownEffect, node);
       }
       const auto& raw_node=nodes_[state.node];
       for(std::uint8_t i=0;i<raw_node.count;++i) {
@@ -632,6 +729,12 @@ template<bool Outcomes, bool Terminal = false> class Relation {
           if(!edge) Fail(CompletionRelationError::kInput,node);
           const auto taken=flow_.nodes[edge->source.value].successors[edge->successor].kind==ExceptionArcKind::kTaken;
           if(taken!=*branch) continue;
+        }
+        if constexpr (ReplayReturn) {
+          if (in_return) {
+            FollowReturnEdge(state, i, exit, node);
+            continue;
+          }
         }
         if constexpr (Terminal) {
           if (std::holds_alternative<CompletionCallerExit>(exit)) {
@@ -689,6 +792,18 @@ template<bool Outcomes, bool Terminal = false> class Relation {
               outcome.uncertain_at = node;
             }
             leaving_.insert({state.entry,exit,pending,outcome});
+            if constexpr (ReplayReturn) {
+              const auto* edge = std::get_if<CompletionEdge>(&exit);
+              if (edge && std::ranges::binary_search(query_.captured_return->preserving_exits, *edge)) {
+                if (pending.kind != PendingCompletionKind::kReturn || pending != incoming ||
+                    outcome.gap != CloseOutcomeGap::kNone ||
+                    (outcome.kind != CloseOutcomeKind::kSuccessObject &&
+                     outcome.kind != CloseOutcomeKind::kMissingOrNullish && !outcome.BypassesGuard()))
+                  Fail(CompletionRelationError::kExit, node);
+                next_state.trace.preserving_exit = *edge;
+                Arrive(next_state, i);
+              }
+            }
           }
           else leaving_.insert({state.entry,exit,pending});
         } else {
@@ -696,6 +811,32 @@ template<bool Outcomes, bool Terminal = false> class Relation {
           Arrive(next_state,i);
         }
       }
+  }
+  void FollowReturnEdge(State state, std::uint8_t successor, const CompletionExit& exit,
+      ExceptionNodeId node) requires(ReplayReturn) {
+    if (IsException(exit)) {
+      const auto exception = Exception(state).payload;
+      if (!state.trace.raised) {
+        if (!std::ranges::binary_search(query_.captured_return->rejections, exit))
+          Fail(CompletionRelationError::kExit, node);
+        state.trace.raised = exit;
+        state.trace.exception = exception;
+      } else if (state.trace.exception != exception) {
+        Fail(CompletionRelationError::kPayload, node);
+      }
+      const auto* edge = std::get_if<CompletionEdge>(&exit);
+      if (!edge) Fail(CompletionRelationError::kExit, node);
+      const auto target = flow_.nodes[edge->source.value].successors[edge->successor].target;
+      if (target == return_handler_) {
+        forwarded_.insert({state.entry, *state.trace.preserving_exit, *state.trace.raised, exit, exception});
+        return;
+      }
+    } else if (std::holds_alternative<CompletionCallerExit>(exit)) {
+      if (state.trace.raised || flow_.nodes[node.value].instruction != flow_.nodes[return_completion_.value].instruction)
+        Fail(CompletionRelationError::kExit, node);
+      return;
+    }
+    Arrive(state, successor);
   }
   static bool ExplicitThrow(const SemanticOperation& op) {
     const auto* thrown = std::get_if<ThrowOperation>(&op);
@@ -1237,6 +1378,11 @@ template<bool Outcomes, bool Terminal = false> class Relation {
   std::pmr::map<ExceptionNodeId,CloseEventFact,detail::CompletionLess<ExceptionNodeId>> events_;
   CloseOutcomeQuery query_;
   std::optional<CapturedCloseAwait> captured_await_;
+  std::optional<CapturedCloseAwait> return_await_;
+  ExceptionNodeId return_completion_;
+  std::optional<ExceptionNodeId> return_handler_;
+  std::pmr::set<CloseForwardedRejection, detail::CompletionLess<CloseForwardedRejection>> forwarded_;
+  std::pmr::set<ExceptionNodeId, detail::CompletionLess<ExceptionNodeId>> return_members_;
   [[no_unique_address]] std::conditional_t<Terminal, CompletionPayload, NoOutcome> terminal_payload_;
   std::size_t limit_=0, state_count_=0;
   std::uint64_t work_limit_=0;
@@ -1297,7 +1443,11 @@ std::variant<CloseOutcomeRelation,CompletionRelationFailure> AnalyzeCloseOutcome
     const ExceptionSsa& ssa,CloseOutcomeQuery query,std::span<const CompletionEntry> entries,
     std::span<const CompletionExit> exits,CompletionRelationBudget budget,
     const CompletionRelationInputs* inputs) {
-  try {return Relation<true>(body,profile,frame,flow,ssa,entries,exits,budget,query,inputs).Run(false);}
+  try {
+    if (query.captured_return)
+      return Relation<true, false, true>(body,profile,frame,flow,ssa,entries,exits,budget,query,inputs).Run(false);
+    return Relation<true>(body,profile,frame,flow,ssa,entries,exits,budget,query,inputs).Run(false);
+  }
   catch(const CompletionRelationFailure& f){return f;}
   catch(const RawEventFailure& f){return RawFailure(f);}
   catch(const std::bad_alloc&){return CompletionRelationFailure{CompletionRelationError::kResourceLimit};}
@@ -1308,7 +1458,11 @@ std::variant<CompletionRelationCost,CompletionRelationFailure> VerifyCloseOutcom
     const ExceptionSsa& ssa,CloseOutcomeQuery query,std::span<const CompletionEntry> entries,
     std::span<const CompletionExit> exits,const CloseOutcomeRelation& relation,
     CompletionRelationBudget budget, const CompletionRelationInputs* inputs) {
-  try {return Relation<true>(body,profile,frame,flow,ssa,entries,exits,budget,query,inputs).Verify(relation);}
+  try {
+    if (query.captured_return)
+      return Relation<true, false, true>(body,profile,frame,flow,ssa,entries,exits,budget,query,inputs).Verify(relation);
+    return Relation<true>(body,profile,frame,flow,ssa,entries,exits,budget,query,inputs).Verify(relation);
+  }
   catch(const CompletionRelationFailure& f){return f;}
   catch(const RawEventFailure& f){return RawFailure(f);}
   catch(const std::bad_alloc&){return CompletionRelationFailure{CompletionRelationError::kResourceLimit};}

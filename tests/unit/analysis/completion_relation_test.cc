@@ -256,6 +256,155 @@ void CapturedCloseAwait() {
     }
   }
 }
+void CapturedReturnForwarding() {
+  using abc::Opcode;
+  const auto op = [](Opcode code) { return static_cast<std::uint8_t>(code); };
+  const auto pref = [](Opcode code) { return static_cast<std::uint8_t>(static_cast<std::uint16_t>(code) >> 8); };
+  constexpr auto throw_value = Opcode::kTHROW_PREF_NONE, check = Opcode::kTHROW_IFNOTOBJECT_PREF_V8;
+  enum class Variant { kForward, kClosedFalse, kUnprovedClosed, kReplaceException, kCycle };
+  struct Case { Variant variant; unsigned copies; bool late_await = false; };
+  for (const auto [variant, copies, late_await] : {Case{Variant::kForward, 0}, Case{Variant::kForward, 0, true},
+      Case{Variant::kForward, 200},
+      Case{Variant::kForward, 201}, Case{Variant::kForward, 402}, Case{Variant::kClosedFalse, 0},
+      Case{Variant::kUnprovedClosed, 0}, Case{Variant::kReplaceException, 0}, Case{Variant::kCycle, 0}}) {
+    const auto closed = variant != Variant::kClosedFalse;
+    std::vector<std::uint8_t> bytes{op(Opcode::kNOP), op(Opcode::kLDA_V8), 5};
+    const auto read = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0});
+    const auto call = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kCALLTHIS0_IMM8_V8), 0, 5, op(Opcode::kSTA_V8), 4});
+    const auto object_check = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(check), pref(check), 4,
+        op(Opcode::kLDTRUE), op(Opcode::kSTA_V8), 3});
+    std::optional<unsigned> comparison;
+    if (variant == Variant::kUnprovedClosed) {
+      bytes.insert(bytes.end(), {op(Opcode::kLDA_V8), 2});
+    } else {
+      // A known comparison establishes the flag during close replay. The
+      // generic entry fallback cannot import this discarded environment.
+      bytes.push_back(op(closed ? Opcode::kLDTRUE : Opcode::kLDFALSE));
+      comparison = static_cast<unsigned>(bytes.size());
+      bytes.insert(bytes.end(), {op(Opcode::kEQ_IMM8_V8), 0, 3});
+    }
+    bytes.insert(bytes.end(), {op(Opcode::kSTA_V8), 6});
+    const auto before_tail = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kLDA_V8), static_cast<std::uint8_t>(late_await ? 5 : 0)});
+    const auto tail = static_cast<std::uint32_t>(bytes.size());
+    if (late_await) bytes.insert(bytes.end(), {
+        op(Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8), 0, op(Opcode::kSUSPENDGENERATOR_V8), 0,
+        op(Opcode::kLDA_V8), 0, op(Opcode::kRESUMEGENERATOR), op(Opcode::kSTA_V8), 1,
+        op(Opcode::kLDA_V8), 0, op(Opcode::kGETRESUMEMODE), op(Opcode::kSTA_V8), 2,
+        op(Opcode::kLDAI_IMM32), 1, 0, 0, 0, op(Opcode::kEQ_IMM8_V8), 0, 2,
+        op(Opcode::kJEQZ_IMM8), 6, op(Opcode::kLDA_V8), 1, op(throw_value), pref(throw_value),
+        op(Opcode::kLDA_V8), 0});
+    bytes.insert(bytes.end(), {op(Opcode::kSETGENERATORSTATE_IMM8), 4});
+    const auto settle = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8), 0,
+        static_cast<std::uint8_t>(late_await ? 1 : 4), 3});
+    const auto returned = static_cast<std::uint32_t>(bytes.size());
+    bytes.push_back(op(Opcode::kRETURN));
+    const auto caught = static_cast<std::uint32_t>(bytes.size());
+    const auto skip = static_cast<std::uint8_t>(variant == Variant::kCycle ? 0 : 6);
+    bytes.insert(bytes.end(), {op(Opcode::kSTA_V8), 4, op(Opcode::kLDA_V8), 6,
+        op(Opcode::kJNEZ_IMM8), skip, op(Opcode::kLDA_V8), 5});
+    const auto repeat = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(Opcode::kCALLARG0_IMM8), 0});
+    for (unsigned i = 0; i < copies; ++i)
+      bytes.insert(bytes.end(), {op(Opcode::kMOV_V8_V8), 7, 4, op(Opcode::kMOV_V8_V8), 4, 7});
+    const auto payload = static_cast<std::uint8_t>(variant == Variant::kReplaceException ? 5 : 4);
+    bytes.insert(bytes.end(), {op(Opcode::kLDA_V8), payload});
+    const auto rethrow = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(throw_value), pref(throw_value)});
+    const auto wrapper = static_cast<std::uint32_t>(bytes.size());
+    bytes.push_back(op(Opcode::kRETURNUNDEFINED));
+    auto body = test::Body(bytes);
+    body.tries = {abc::TryRegion{{tail}, caught - tail, 0, 1},
+                  abc::TryRegion{{caught}, wrapper - caught, 1, 1}};
+    body.handlers = {abc::CatchHandler{{}, {caught}, wrapper - caught},
+                     abc::CatchHandler{{}, {wrapper}, 1}};
+    Fixture f(std::move(body), true);
+    const auto exception_edge = [&](unsigned pc) {
+      const auto before = f.Node(pc, ExceptionPhase::kBefore);
+      const auto arcs = std::span(f.flow.nodes[before.value].successors).first(f.flow.nodes[before.value].successor_count);
+      const auto edge = std::ranges::find(arcs, ExceptionArcKind::kException, &ExceptionArc::kind);
+      Check(edge != arcs.end());
+      return CompletionEdge{before, static_cast<std::uint8_t>(edge - arcs.begin())};
+    };
+    const auto raised = exception_edge(settle);
+    const auto forwarded = exception_edge(rethrow);
+    const std::array preserving{f.Edge(before_tail, tail)};
+    std::vector<abc::CodeOffset> members;
+    for (const auto& site : f.body.instructions)
+      if (site.offset.value >= tail && site.offset.value <= returned) members.push_back(site.offset);
+    std::vector<CompletionExit> rejections{raised};
+    std::vector<CloseForwardedRejection> expected{{0, preserving[0], raised, forwarded,
+        CompletionExceptionValue{raised.source}}};
+    const auto found = FindAwaitRegions(f.body, kProfile, kFrame, SemanticBudget{}.bytes);
+    const auto& awaits = std::get<std::vector<AwaitRegion>>(found);
+    Check(awaits.size() == std::size_t(late_await));
+    if (late_await) {
+      const auto& await = awaits.front();
+      const auto resume_value = f.ssa.Write(f.Node(await.resume.value, ExceptionPhase::kCommit));
+      Check(resume_value.has_value());
+      for (const auto pc : {await.await, await.suspend, await.reject}) {
+        const auto edge = exception_edge(pc.value);
+        rejections.push_back(edge);
+        expected.push_back({0, preserving[0], edge, forwarded,
+            pc == await.reject ? CompletionPayload{*resume_value} : CompletionPayload{CompletionExceptionValue{edge.source}}});
+      }
+    }
+    std::ranges::sort(rejections);
+    std::ranges::sort(expected);
+    const CapturedReturnTail certified{preserving, members, rejections,
+        awaits.empty() ? nullptr : &awaits.front(), {returned}, {wrapper}};
+    std::vector<CompletionExit> exits{preserving[0]};
+    for (const auto pc : {read, call, object_check})
+      exits.push_back(CompletionCallerExit{f.Node(pc, ExceptionPhase::kBefore)});
+    if (comparison) exits.push_back(CompletionCallerExit{f.Node(*comparison, ExceptionPhase::kBefore)});
+    const PendingCompletion pending{PendingCompletionKind::kReturn, f.Read(1), CompletionCaller{}};
+    const std::array entries{CompletionEntry{f.Edge(0, 1), pending}};
+    const CloseOutcomeQuery query{f.Node(read, ExceptionPhase::kBefore), f.Node(call, ExceptionPhase::kBefore),
+        ExternalExceptionPolicy::kPinnedRuntime, {}, {}, nullptr, &certified};
+    const CompletionRelationBudget budget{{}, std::numeric_limits<std::size_t>::max(), CompletionReplay::kCapture};
+    const CompletionRelationInputs inputs(f.body, kProfile, kFrame, f.flow, f.ssa,
+        budget.replay, query.exceptions, {});
+    const auto result = AnalyzeCloseOutcomeRelation(f.body, kProfile, kFrame, f.flow, f.ssa, query,
+        entries, exits, budget, &inputs);
+    if (variant != Variant::kForward) {
+      const auto& refused = std::get<CompletionRelationFailure>(result);
+      if (variant == Variant::kCycle) Check(refused.kind == CompletionRelationError::kExit);
+      else Check(refused.kind == (variant == Variant::kReplaceException ? CompletionRelationError::kPayload :
+              CompletionRelationError::kUnknownEffect));
+      continue;
+    }
+    const auto& proved = std::get<CloseOutcomeRelation>(result);
+    Check(proved.forwarded == expected);
+    Check(std::ranges::binary_search(proved.return_members, f.Node(settle, ExceptionPhase::kBefore)));
+    Check(std::ranges::binary_search(proved.return_members, f.Node(caught, ExceptionPhase::kCatch)));
+    Check(!std::ranges::binary_search(proved.return_members, f.Node(repeat, ExceptionPhase::kBefore)));
+    Check(!std::ranges::binary_search(proved.return_members, f.Node(wrapper, ExceptionPhase::kCatch)));
+    Check(std::holds_alternative<CompletionRelationCost>(VerifyCloseOutcomeRelation(
+        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, exits, proved, budget, &inputs)));
+    auto changed = proved;
+    changed.forwarded.clear();
+    Check(std::holds_alternative<CompletionRelationFailure>(VerifyCloseOutcomeRelation(
+        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, exits, changed, budget, &inputs)));
+    changed = proved;
+    changed.return_members.pop_back();
+    Check(std::holds_alternative<CompletionRelationFailure>(VerifyCloseOutcomeRelation(
+        f.body, kProfile, kFrame, f.flow, f.ssa, query, entries, exits, changed, budget, &inputs)));
+    if (copies == 0) {
+      const std::array detached{CompletionEntry{raised, {PendingCompletionKind::kThrow,
+          CompletionExceptionValue{raised.source}, CompletionCaller{}}}};
+      const std::array exits{CompletionExit{forwarded}, CompletionExit{exception_edge(repeat)}};
+      const auto replay = std::get<CompletionRelation>(AnalyzeCompletionRelation(f.body, kProfile,
+          kFrame, f.flow, f.ssa, detached, exits, budget, &inputs));
+      Check(std::ranges::any_of(replay.leaving, [&](const auto& row) {
+        return row.exit == exits.back() && row.pending.payload != detached[0].pending.payload;
+      }));
+    }
+  }
+}
 CompletionRelation Run(const Fixture& f, std::span<const CompletionEntry> entries,
     std::span<const CompletionExit> exits, CompletionRelationBudget budget={}) {
   auto result=AnalyzeCompletionRelation(f.body,kProfile,kFrame,f.flow,f.ssa,entries,exits,budget);
@@ -681,5 +830,5 @@ void Scale() {
   }
 }
 }
-int main(){CapturedClosePrefix();CapturedCloseAwait();Correlation();RefinedCompletions();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
+int main(){CapturedClosePrefix();CapturedCloseAwait();CapturedReturnForwarding();Correlation();RefinedCompletions();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
 
