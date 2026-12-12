@@ -645,11 +645,13 @@ std::optional<AsyncStateCopies> ProveAsyncStateCopies(
       if (i >= size || site != (phase == ExceptionPhase::kBefore ? Before(i) : Commit(i))) return {};
       return i;
     };
-    return StateCopyFacts(body, frame, enter, state, *ssa,
+    auto proof = StateCopyFacts(body, frame, enter, state, *ssa,
         ssa->Write(Commit(enter)), ssa->Write(Commit(enter + 1)),
         [&](std::size_t i) { return ssa->Reads(Before(i)); }, phase_site,
         [&](std::size_t i) { return unreachable[i] != 0; },
         registers_at, storage.Remaining());
+    if (proof) proof->unreachable = std::move(unreachable);
+    return proof;
   } catch (const RawEventFailure& error) {
     if (Exhausted(error)) throw std::bad_alloc{};
     return {};
