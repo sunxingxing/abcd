@@ -562,6 +562,10 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
 // qualified reads are renamed to the promise register.
 // The layout proof below then runs on that body; offsets it reports are
 // mapped back to the original. Anything unproved leaves the body unchanged.
+struct HandlerLayout {
+  std::vector<abc::TryRegion> tries;
+  std::vector<abc::CatchHandler> handlers;
+};
 // Rebuilds a body with renumbered offsets: drops removed instructions,
 // applies edit to each kept one and materializes each proved resume dispatch.
 // Both layouts jump to the original normal destination after a local
@@ -573,7 +577,8 @@ template <class Edit>
 std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<const std::uint8_t> removed,
                                   std::span<const analysis::AwaitBranchEdit> joins,
                                   abc::ProfileId profile, const Edit& edit,
-                                  std::size_t relocation_bytes = 0) {
+                                  std::size_t relocation_bytes = 0,
+                                  HandlerLayout* handlers = nullptr) {
   const auto& sites = body.instructions;
   if (sites.empty()) return std::nullopt;
   const auto gone = [&](std::size_t i) { return !removed.empty() && removed[i]; };
@@ -798,14 +803,14 @@ std::optional<CoroutineLayout> Rebuild(const abc::MethodBody& body, std::span<co
       if (!target || !widen_to(jump.decoded, bridge_sizes[insertion->branch]) || !Retarget(jump, *target)) return {};
     }
   }
-  out.body.tries = body.tries;
+  out.body.tries = handlers ? std::move(handlers->tries) : body.tries;
   for (auto& region : out.body.tries) {
     const auto begin = map(region.offset.value);
     const auto end = map(std::uint64_t(region.offset.value) + region.length);
     if (!begin || !end) return std::nullopt;
     region.offset = *begin; region.length = end->value - begin->value;
   }
-  out.body.handlers = body.handlers;
+  out.body.handlers = handlers ? std::move(handlers->handlers) : body.handlers;
   for (auto& handler : out.body.handlers) {
     const auto begin = map(handler.offset.value);
     const auto end = map(std::uint64_t(handler.offset.value) + handler.length);
@@ -869,21 +874,19 @@ std::optional<CoroutineLayout> DropEmptyTries(const abc::MethodBody& body, abc::
     dropped_try[r] = 1; dropped_handler[region.first_handler] = 1; any = true;
   }
   if (!any) return std::nullopt;
-  abc::MethodBody trimmed = body;
-  trimmed.handlers.clear();
+  HandlerLayout layout;
   std::vector<std::uint32_t> remap(body.handlers.size());
   for (std::size_t h = 0; h < body.handlers.size(); ++h) {
-    remap[h] = static_cast<std::uint32_t>(trimmed.handlers.size());
-    if (!dropped_handler[h]) trimmed.handlers.push_back(body.handlers[h]);
+    remap[h] = static_cast<std::uint32_t>(layout.handlers.size());
+    if (!dropped_handler[h]) layout.handlers.push_back(body.handlers[h]);
   }
-  trimmed.tries.clear();
   for (std::size_t r = 0; r < body.tries.size(); ++r) {
     if (dropped_try[r]) continue;
     auto region = body.tries[r];
     if (region.handler_count) region.first_handler = remap[region.first_handler];
-    trimmed.tries.push_back(region);
+    layout.tries.push_back(region);
   }
-  return Rebuild(trimmed, removed, {}, profile, [](abc::BodyInstruction&) { return true; });
+  return Rebuild(body, removed, {}, profile, [](abc::BodyInstruction&) { return true; }, 0, &layout);
 }
 // Only sites that can disrupt the existing protocol reader are candidates.
 // Their erasure depends solely on the all-path register equality proof, not
@@ -922,9 +925,85 @@ std::optional<CoroutineLayout> RemoveResolveSpills(const abc::MethodBody& body, 
   if (!any) return std::nullopt;
   return Rebuild(body, removed, {}, profile, [](abc::BodyInstruction&) { return true; });
 }
+std::optional<CoroutineLayout> ApplyStateCopies(const abc::MethodBody& body,
+    abc::ProfileId profile, const AsyncStateCopies& proof, HandlerLayout* handlers) {
+  if (proof.removed.size() != body.instructions.size() || proof.operands.size() != proof.removed.size() ||
+      std::ranges::none_of(proof.removed, [](auto removed) { return removed != 0; })) return {};
+  std::size_t i = 0;
+  return Rebuild(body, proof.removed, {}, profile, [&](abc::BodyInstruction& site) {
+    while (proof.removed[i]) ++i;
+    const auto operands = proof.operands[i++];
+    for (std::size_t k = 0; k < site.decoded.operand_count; ++k) {
+      if (!(operands & (std::uint8_t{1} << k))) continue;
+      auto& operand = site.decoded.operands[k];
+      if (operand.width_bits < std::numeric_limits<std::uint32_t>::digits &&
+          proof.state.value >> operand.width_bits) return false;
+      operand.raw_bits = proof.state.value;
+    }
+    return true;
+  }, 0, handlers);
+}
+// A dead await can still be present in the decoded body because exception
+// metadata alone does not establish entry to its handler. Use the complete
+// original reachability proof, including selected throws and resumes, to
+// remove dormant source instructions before requiring await certificates.
+std::optional<HandlerLayout> OmitUnreachableAwaits(const abc::MethodBody& body,
+    std::size_t first, AsyncStateCopies& proof) {
+  const auto& sites = body.instructions;
+  if (proof.unreachable.size() != sites.size() || body.handlers.empty() || first >= sites.size()) return {};
+  const auto site_at = [&](abc::CodeOffset pc) {
+    return std::ranges::lower_bound(sites, pc, {}, &abc::BodyInstruction::offset);
+  };
+  const auto handler_pc = body.handlers.back().offset;
+  const auto handler = site_at(handler_pc);
+  if (handler == sites.end() || handler->offset != handler_pc || handler - sites.begin() < 2 ||
+      !HasAsyncCompletionCatch(body, sites[first].offset, handler_pc,
+          std::uint64_t(sites.back().offset.value) + sites.back().decoded.size)) return {};
+  // Keep the outer settlement and handler for the normal completion proof,
+  // even when the source path always returns or always throws.
+  auto end = static_cast<std::size_t>(handler - sites.begin());
+  if (sites[end - 1].decoded.opcode == abc::Opcode::kTHROW_PREF_NONE) {
+    --end;
+  } else {
+    if (!IsReturn(sites[end - 1]) || sites[end - 2].decoded.opcode != abc::Opcode::kASYNCFUNCTIONRESOLVE_V8) return {};
+    end -= 2;
+  }
+  bool dead_await = false;
+  for (auto i = first; i < end; ++i) {
+    MethodTiming::Poll();
+    dead_await |= proof.unreachable[i] && sites[i].decoded.opcode == abc::Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8;
+  }
+  if (!dead_await) return {};
+  HandlerLayout layout;
+  layout.tries.reserve(body.tries.size());
+  layout.handlers.reserve(body.handlers.size());
+  std::vector<std::uint32_t> retained(body.handlers.size() + 1);
+  for (std::size_t i = 0; i < body.handlers.size(); ++i) {
+    MethodTiming::Poll();
+    const auto& original = body.handlers[i];
+    const auto entry = site_at(original.offset);
+    if (entry == sites.end() || entry->offset != original.offset) return {};
+    if (i + 1 == body.handlers.size() || !proof.unreachable[entry - sites.begin()])
+      layout.handlers.push_back(original);
+    retained[i + 1] = static_cast<std::uint32_t>(layout.handlers.size());
+  }
+  for (auto region : body.tries) {
+    MethodTiming::Poll();
+    const auto index = retained[region.first_handler];
+    region.handler_count = retained[region.first_handler + region.handler_count] - index;
+    if (!region.handler_count) continue;
+    region.first_handler = index;
+    layout.tries.push_back(region);
+  }
+  for (auto i = first; i < end; ++i) {
+    MethodTiming::Poll();
+    proof.removed[i] |= proof.unreachable[i];
+  }
+  return layout;
+}
 std::optional<CoroutineLayout> NormalizePromiseRegisters(
     const abc::MethodBody& body, abc::ProfileId profile,
-    const abc::FrameLayout& frame, std::size_t bytes) {
+    const abc::FrameLayout& frame, std::size_t bytes, bool require_pruning = false) {
   const auto& sites = body.instructions;
   const auto enter = std::ranges::find_if(sites, [](const auto& site) {
     return site.decoded.opcode == abc::Opcode::kASYNCFUNCTIONENTER;
@@ -932,8 +1011,13 @@ std::optional<CoroutineLayout> NormalizePromiseRegisters(
   abc::RegisterId promise;
   if (enter == sites.end() || enter + 1 == sites.end() ||
       !IsRegister(*(enter + 1), abc::Opcode::kSTA_V8, &promise)) return {};
-  const auto proof = ProveAsyncStateCopies(body, profile, frame, enter - sites.begin(), promise, bytes);
-  return proof ? RewriteStateCopies(body, profile, *proof) : std::nullopt;
+  const auto entry = static_cast<std::size_t>(enter - sites.begin());
+  auto proof = ProveAsyncStateCopies(body, profile, frame, entry, promise, bytes);
+  if (!proof) return {};
+  auto handlers = OmitUnreachableAwaits(body, entry + 2, *proof);
+  if (require_pruning && !handlers) return {};
+  std::vector<std::uint8_t>().swap(proof->unreachable);
+  return ApplyStateCopies(body, profile, *proof, handlers ? &*handlers : nullptr);
 }
 }  // namespace
 
@@ -994,21 +1078,7 @@ std::optional<CoroutineLayout> NormalizeAwaitBranches(const abc::MethodBody& bod
 
 std::optional<CoroutineLayout> RewriteStateCopies(const abc::MethodBody& body,
     abc::ProfileId profile, const AsyncStateCopies& proof) {
-  if (proof.removed.size() != body.instructions.size() || proof.operands.size() != proof.removed.size() ||
-      std::ranges::none_of(proof.removed, [](auto removed) { return removed != 0; })) return {};
-  std::size_t i = 0;
-  return Rebuild(body, proof.removed, {}, profile, [&](abc::BodyInstruction& site) {
-    while (proof.removed[i]) ++i;
-    const auto operands = proof.operands[i++];
-    for (std::size_t k = 0; k < site.decoded.operand_count; ++k) {
-      if (!(operands & (std::uint8_t{1} << k))) continue;
-      auto& operand = site.decoded.operands[k];
-      if (operand.width_bits < std::numeric_limits<std::uint32_t>::digits &&
-          proof.state.value >> operand.width_bits) return false;
-      operand.raw_bits = proof.state.value;
-    }
-    return true;
-  });
+  return ApplyStateCopies(body, profile, proof, nullptr);
 }
 AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
                                      const abc::FrameLayout& frame,
@@ -1055,37 +1125,42 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
   // Compact only the applicable protocol changes. Each rebase composes with
   // the already retained original offsets.
   std::optional<CoroutineLayout> compacted;
-  try {
-    if (empty_try) compacted = DropEmptyTries(body, profile);
-    if (moves || resolve_spills)
-      if (auto tails = RemoveResolveSpills(compacted ? compacted->body : body, profile, frame.registers)) {
-        if (compacted) tails->RebaseOrigins(*compacted);
-        compacted = std::move(tails);
-      }
-    if (moves)
-      if (auto promise = NormalizePromiseRegisters(compacted ? compacted->body : body, profile, frame, bytes - scratch)) {
-        if (compacted) promise->RebaseOrigins(*compacted);
-        compacted = std::move(promise);
-      }
-    if (waits)
-      if (auto spills = RemoveAwaitSpills(compacted ? compacted->body : body, profile,
-                                          frame.registers, bytes - scratch)) {
-        if (compacted) spills->RebaseOrigins(*compacted);
-        compacted = std::move(spills);
-      }
-    if (waits)
-      if (auto rebuilt = NormalizeAwaitBranches(compacted ? compacted->body : body,
-          profile, frame.registers, bytes - scratch)) {
-        if (compacted) rebuilt->RebaseOrigins(*compacted);
-        compacted = std::move(rebuilt);
-      }
-  } catch (const std::bad_alloc&) { return FunctionEmitError::kResourceLimit;
-  } catch (const std::length_error&) { return FunctionEmitError::kResourceLimit; }
-  if (!compacted)
-    return ProveCompletionLayout(body, frame, bytes, source_pcs, awaits, profile, resources);
-  const auto original = [&](abc::CodeOffset pc) { return compacted->Original(pc); };
+  const auto working = [&]() -> const abc::MethodBody& { return compacted ? compacted->body : body; };
+  const auto adopt = [&](std::optional<CoroutineLayout> edit) {
+    if (!edit) return false;
+    if (compacted) edit->RebaseOrigins(*compacted);
+    compacted = std::move(edit);
+    return true;
+  };
+  const auto normalize_awaits = [&] {
+    adopt(RemoveAwaitSpills(working(), profile, frame.registers, bytes - scratch));
+    adopt(NormalizeAwaitBranches(working(), profile, frame.registers, bytes - scratch));
+  };
   std::vector<abc::CodeOffset> pcs;
-  auto result = ProveCompletionLayout(compacted->body, frame, bytes - scratch, &pcs, awaits, profile, resources);
+  const auto prove = [&] {
+    return ProveCompletionLayout(working(), frame, compacted ? bytes - scratch : bytes,
+        compacted ? &pcs : source_pcs, awaits, profile, resources);
+  };
+  AsyncCompletion result;
+  try {
+    if (empty_try) adopt(DropEmptyTries(body, profile));
+    if (moves || resolve_spills) adopt(RemoveResolveSpills(working(), profile, frame.registers));
+    if (moves) adopt(NormalizePromiseRegisters(working(), profile, frame, bytes - scratch));
+    if (waits) normalize_awaits();
+    result = prove();
+    const auto* failure = std::get_if<AsyncCompletionFailure>(&result);
+    // Bodies without promise copies do not normally need the raw frame
+    // proof. An unrecognized await can still be unreachable in such a body.
+    if (!moves && failure && failure->kind == FunctionEmitError::kKind &&
+        failure->async.check == AsyncCompletionCheck::kAwaitRegion &&
+        adopt(NormalizePromiseRegisters(working(), profile, frame, bytes - scratch, true))) {
+      normalize_awaits();
+      result = prove();
+    }
+  } catch (const std::bad_alloc&) { return FunctionEmitError::kResourceLimit; }
+  catch (const std::length_error&) { return FunctionEmitError::kResourceLimit; }
+  if (!compacted) return result;
+  const auto original = [&](abc::CodeOffset pc) { return compacted->Original(pc); };
   if (auto* failure = std::get_if<AsyncCompletionFailure>(&result)) {
     auto& location = failure->async.location.pc;
     if (location) location = original(*location);

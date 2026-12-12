@@ -35,6 +35,9 @@ struct AsyncStateCopies {
   // Bits index the encoded operands proved to read the initial async state,
   // or to establish its initial store. Ordinary uses of reused slots remain.
   std::vector<std::uint8_t> operands;
+  // Present only when the original raw graph was walked, including selected
+  // catch and suspend/resume edges, with all reachable effects understood.
+  std::vector<std::uint8_t> unreachable;
 };
 [[nodiscard]] std::optional<AsyncStateCopies> ProveAsyncStateCopies(
     const abc::MethodBody&, abc::ProfileId, const abc::FrameLayout&,

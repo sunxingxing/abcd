@@ -585,6 +585,78 @@ void UnreachableAsyncCopies(std::size_t count, bool throwing) {
     test::Check(std::ranges::binary_search(origins, abc::CodeOffset{local_catch}));
   }
 }
+void AwaitInDormantCatch(bool backward, bool throwing, bool transport) {
+  using Op = abc::Opcode;
+  const auto op = [](Op value) { return static_cast<std::uint8_t>(value); };
+  std::vector<std::uint8_t> code{op(Op::kASYNCFUNCTIONENTER), op(Op::kSTA_V8), 0};
+  const auto pc = [&] { return static_cast<std::uint32_t>(code.size()); };
+  const auto jump = [&] {
+    const auto at = pc();
+    code.insert(code.end(), {op(Op::kJMP_IMM16), 0, 0});
+    return at;
+  };
+  const auto patch = [&](std::uint32_t at, std::uint32_t target) {
+    const auto delta = static_cast<std::uint16_t>(target - at);
+    code[at + 1] = static_cast<std::uint8_t>(delta);
+    code[at + 2] = static_cast<std::uint8_t>(delta >> 8);
+  };
+  const auto first = pc();
+  if (transport) code.insert(code.end(), {op(Op::kMOV_V8_V8), 5, 0});
+  const auto to_try = backward ? std::optional{jump()} : std::nullopt;
+  const auto bridge = backward ? std::optional{jump()} : std::nullopt;
+  const auto begin = pc();
+  if (to_try) patch(*to_try, begin);
+  code.insert(code.end(), {op(Op::kLDA_V8), 6});
+  if (throwing) code.insert(code.end(), {op(Op::kCALLARG0_IMM8), 0});
+  const auto leave = jump();
+  const auto caught = pc();
+  code.insert(code.end(), {op(Op::kSTA_V8), 3, op(Op::kLDA_V8), 3});
+  const auto waiting = pc();
+  // On a live edge this move changes the receiver used after resume. It
+  // cannot be erased as a redundant spill just to match the await layout.
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  const auto raise = [&] {
+    code.insert(code.end(), {static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8)});
+  };
+  code.insert(code.end(), {op(Op::kASYNCFUNCTIONAWAITUNCAUGHT_V8), 0, op(Op::kMOV_V8_V8), 4, 3,
+      op(Op::kSUSPENDGENERATOR_V8), 0, op(Op::kLDA_V8), 0, op(Op::kRESUMEGENERATOR),
+      op(Op::kSTA_V8), 1, op(Op::kLDA_V8), 0, op(Op::kGETRESUMEMODE), op(Op::kSTA_V8), 2,
+      op(Op::kLDAI_IMM32), static_cast<std::uint8_t>(CoroutineResumeMode::kThrow), 0, 0, 0,
+      op(Op::kEQ_IMM8_V8), 0, 2, op(Op::kJEQZ_IMM8), 6, op(Op::kLDA_V8), 1});
+  raise();
+  code.insert(code.end(), {op(Op::kLDA_V8), 4, op(Op::kCALLARG0_IMM8), 0});
+  const auto handler_exit = jump();
+  const auto nested_catch = pc();
+  code.insert(code.end(), {op(Op::kSTA_V8), 3, op(Op::kLDA_V8), 3});
+  raise();
+  const auto joined = pc();
+  patch(leave, bridge.value_or(joined));
+  if (bridge) patch(*bridge, joined);
+  patch(handler_exit, joined);
+  code.insert(code.end(), {op(Op::kLDTRUE), op(Op::kASYNCFUNCTIONRESOLVE_V8), 0, op(Op::kRETURN)});
+  const auto outer = pc();
+  code.insert(code.end(), {op(Op::kSTA_V8), 3, op(Op::kASYNCFUNCTIONREJECT_V8), 0, op(Op::kRETURN)});
+  auto body = test::Body(code);
+  body.tries = {{{waiting}, handler_exit - waiting, 0, 1}, {{begin}, leave - begin, 1, 1},
+      {{first}, outer - first, 2, 1}};
+  body.handlers = {{{}, {nested_catch}, joined - nested_catch}, {{}, {caught}, nested_catch - caught},
+      {{}, {outer}, pc() - outer}};
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(7, 1, {}));
+  std::vector<abc::CodeOffset> origins;
+  std::vector<AwaitSite> awaits;
+  const auto result = ProveAsyncCompletion(body, frame, SemanticBudget{}.bytes,
+      &origins, &awaits, abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded);
+  if (throwing) {
+    const auto* error = std::get_if<AsyncCompletionFailure>(&result);
+    test::Check(error && error->async.check == AsyncCompletionCheck::kAwaitRegion &&
+        error->async.location.pc == abc::CodeOffset{waiting});
+    return;
+  }
+  const auto& projected = std::get<abc::MethodBody>(result);
+  test::Check(projected.tries.empty() && projected.handlers.empty() && awaits.empty());
+  test::Check(std::ranges::none_of(origins, [&](auto pc) { return pc.value >= caught && pc.value < joined; }));
+  test::Check(std::ranges::binary_search(origins, abc::CodeOffset{joined}));
+}
 void RegisterCopiesAtCatch() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -732,6 +804,10 @@ int main() {
   BackwardAwaitContinuation();
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) UnreachableAsyncCopies(count, false);
   UnreachableAsyncCopies(1, true);
+  AwaitInDormantCatch(false, false, true);
+  AwaitInDormantCatch(true, false, true);
+  AwaitInDormantCatch(true, false, false);
+  AwaitInDormantCatch(false, true, true);
   DetachedAwaitRejections(1, 0, RejectionRoute::kPrivate);
   DetachedAwaitRejections(3, 2, RejectionRoute::kBackward);
   DetachedAwaitRejections(3, 2, RejectionRoute::kSharedWithNormal);
