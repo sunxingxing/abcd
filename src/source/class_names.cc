@@ -7,6 +7,7 @@
 #include "class_inner_scope.h"
 #include "statement_expressions.h"
 #include "expression_children.h"
+#include "original_flow.h"
 #include "tree_checks.h"
 #include "sendable_class.h"
 #include "abcd/source/module_enclosure.h"
@@ -66,6 +67,8 @@ class NamePlan {
       const auto* tree = trees_[i].tree;
       needs_private_generator_ |= tree->generator_invocation_end && !IsGeneratorCallable(tree->callable);
       needs_concurrent_imports_ |= tree->concurrent && !tree->concurrent->Requests().empty();
+      const auto* original = trees_[i].original;
+      needs_rest_key_selector_ |= original && original->requires_ark_rest_keys;
       for (const auto& node : tree->expressions) {
         if (const auto* created = std::get_if<ClassExpr>(&node.expression)) {
           RequireTree(created->definition != nullptr, Error::kBinding);
@@ -76,6 +79,9 @@ class NamePlan {
     // Index both kinds of optional self scope in the same lexical walk. Class
     // candidates form a prefix so class ownership lookup stays independent.
     class_count_ = candidates_.size();
+    for (const auto& plan : supplied_) {
+      needs_rest_key_selector_ |= plan.original && plan.original->requires_ark_rest_keys;
+    }
     if (ownership_ == Ownership::kPrinted) {
       for (auto& view : trees_) {
         const auto& tree = *view.tree;
@@ -95,7 +101,8 @@ class NamePlan {
       for (const auto& plan : supplied_) {
         needs_array_discards_ |= plan.array_patterns.needs_discard_bindings;
       }
-      if (needs_array_discards_ || needs_private_generator_) AssignPrivateNames(result);
+      if (needs_array_discards_ || needs_private_generator_ || needs_rest_key_selector_)
+        AssignPrivateNames(result);
       AssignConcurrentImports(result);
 
       return result;
@@ -205,7 +212,8 @@ class NamePlan {
       std::visit([&](auto at) { Walk(at); }, task);
     }
     ClassNames result;result.scope=scope_;
-    if (ownership_ == Ownership::kPrinted || needs_array_discards_ || needs_private_generator_)
+    if (ownership_ == Ownership::kPrinted || needs_array_discards_ || needs_private_generator_ ||
+        needs_rest_key_selector_)
       AssignPrivateNames(result);
     AssignConcurrentImports(result);
     for (std::size_t i = class_count_; i < candidates_.size(); ++i) {
@@ -430,7 +438,7 @@ class NamePlan {
   void AssignPrivateNames(ClassNames& result) {
     // Reserve names from every destination layer and class body once. The
     // general name planner already visits the same immutable tree inventory.
-    std::vector<std::size_t> sendable, discards, generators, bindings;
+    std::vector<std::size_t> sendable, discards, generators, bindings, rest_keys;
     std::vector<const std::u16string*> generated;
     std::vector<std::u16string_view> source_names;
     const bool check_members = ownership_ == Ownership::kPrinted && class_count_ != 0;
@@ -468,6 +476,8 @@ class NamePlan {
         ReserveNumber(name, kDiscardedPatternElement, '_', discards);
       if (needs_private_generator_)
         ReserveNumber(name, kPrivateGenerator, '_', generators);
+      if (needs_rest_key_selector_)
+        ReserveNumber(name, kObjectRestKeySelector, '\0', rest_keys);
     };
     // Constructors, field initializers and sibling methods have separate name
     // arenas. Reserve their source spellings together, but only adapt generated
@@ -543,7 +553,8 @@ class NamePlan {
       remember(scope_->self_binding);
       if (scope_->module_enclosure)
         for (const auto& name : scope_->module_enclosure->Names()) remember(name);
-      if (check_members || declarations || needs_array_discards_ || needs_private_generator_) {
+      if (check_members || declarations || needs_array_discards_ || needs_private_generator_ ||
+          needs_rest_key_selector_) {
         if (scope_->realm_binding) remember(scope_->realm_binding->name);
         if (scope_->symbol_binding) remember(scope_->symbol_binding->name);
         if (scope_->argument_snapshot_binding) remember(scope_->argument_snapshot_binding->name);
@@ -627,6 +638,12 @@ class NamePlan {
       auto reserved = generators.begin();
       std::size_t name = 0;
       result.private_generator_group = next_name(reserved, generators.end(), name);
+    }
+    if (needs_rest_key_selector_) {
+      sort(rest_keys);
+      auto reserved = rest_keys.begin();
+      std::size_t name = 0;
+      result.object_rest_key_selector = next_name(reserved, rest_keys.end(), name);
     }
     if (!needs_sendable_storage_ && !reference_shadowed) return;
     sort(sendable);
@@ -826,6 +843,7 @@ class NamePlan {
   std::size_t depth_ = 0;
   bool needs_sendable_storage_ = false;
   bool needs_array_discards_ = false;
+  bool needs_rest_key_selector_ = false;
   bool needs_sendable_reference_ = false;
   bool needs_private_generator_ = false;
   bool needs_concurrent_imports_ = false;

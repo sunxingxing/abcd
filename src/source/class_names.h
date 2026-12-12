@@ -14,6 +14,7 @@ inline constexpr std::string_view kSendableStorageNamespace = "ArkStorage";
 inline constexpr std::string_view kSendableReferenceName = "ESObject";
 inline constexpr std::string_view kDiscardedPatternElement = "discardedElement";
 inline constexpr std::string_view kPrivateGenerator = "generator";
+inline constexpr std::string_view kObjectRestKeySelector = "selectRestKey";
 struct ClassNames {
   // Borrow the exact name entry, never a property or metadata spelling that
   // happens to have equal text. The plan lives only as long as its trees.
@@ -49,6 +50,7 @@ struct ClassNames {
   // cannot begin an existing name in any enclosing or descendant scope.
   std::optional<std::size_t> discarded_pattern_group;
   std::optional<std::size_t> private_generator_group;
+  std::optional<std::size_t> object_rest_key_selector;
   // Naming also depends on the caller's immutable external binding context.
   const GlobalScope* scope=nullptr;
   std::size_t allocated_bytes = 0;

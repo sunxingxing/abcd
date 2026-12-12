@@ -4188,6 +4188,14 @@ if(BUILD_TESTING)
           "${suspension_references}/runtime_core/common_interfaces")
         target_link_libraries(ark_previewer_oracle PRIVATE "${suspension_runtime}/libark_jsruntime.dylib")
         set_target_properties(ark_previewer_oracle PROPERTIES BUILD_RPATH "${suspension_runtime}")
+        if(Python3_Interpreter_FOUND)
+          add_test(NAME isa_object_rest_ark_roundtrip_test COMMAND
+            ${CMAKE_COMMAND} -E env "ABCD_ISA_BUILD=${CMAKE_CURRENT_BINARY_DIR}"
+            "ABCD_ISA_BIN=$<TARGET_FILE_DIR:abc_structure>" ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_rest_test.py
+            --ark-oracle $<TARGET_FILE:ark_previewer_oracle>)
+          set_tests_properties(isa_object_rest_ark_roundtrip_test PROPERTIES TIMEOUT 60)
+        endif()
         if(EXISTS "${suspension_sdk}/toolchains/ark_disasm")
           add_test(NAME generator_destination_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_destination.mjs
