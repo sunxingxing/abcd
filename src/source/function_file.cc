@@ -525,13 +525,14 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
       if (private_class) {
         const auto* initializer = private_class->ConstructorInitializer(method.offset);
         if (!initializer) return FunctionFileFailure{InstanceInitializationError::kCall};
-        const auto result = ProjectPrivateInstanceInitialization(body, *initializer, callable,
-            *context->InstanceInitializer(), {bytes, budget.work});
+        const auto result = ProjectPrivateInstanceInitialization(body, frame, *initializer, callable,
+            *context->InstanceInitializer(), {bytes, budget.work}, header.profile);
         if (const auto* error = std::get_if<InstanceInitializationError>(&result)) return FunctionFileFailure{*error};
       } else {
         const auto projected = callable == CallableKind::kBaseConstructor
             ? ProjectInstanceInitialization(body, frame, *context->InstanceInitializer(), {bytes, budget.work}, header.profile)
-            : ProjectDerivedInstanceInitialization(body, *context->InstanceInitializer(), {bytes, budget.work});
+            : ProjectDerivedInstanceInitialization(body, frame, *context->InstanceInitializer(),
+                {bytes, budget.work}, header.profile);
         if (const auto* error = std::get_if<InstanceInitializationError>(&projected)) return FunctionFileFailure{*error};
       }
     }

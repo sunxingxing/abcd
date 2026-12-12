@@ -410,7 +410,69 @@ async function checkCleanupCaptures() {
   return comparisons;
 }
 
+async function checkCapturedFieldInitialization() {
+  const layouts = [
+    ['created-after-super', 'super(target); visit(() => this);'],
+    ['private-until-super', 'const read = () => this; super(target); visit(read);'],
+    ['another-binding', 'visit(() => target); super(target);'],
+    ['published-before-super', 'visit(() => this); super(target);'],
+  ];
+  function observe(Child, fault) {
+    const events = [];
+    const failure = {};
+    const target = {};
+    let capture;
+    const receiver = new Proxy(target, {
+      defineProperty(object, key, descriptor) {
+        events.push(['field', key, capture ? capture() === receiver : null]);
+        if (fault === 'field') throw failure;
+        return Reflect.defineProperty(object, key, descriptor);
+      },
+    });
+    let result;
+    try {
+      result = new Child(receiver, read => {
+        capture = read;
+        events.push(['publish', read() === receiver, target.field]);
+        if (fault === 'publish') throw failure;
+      }) === receiver;
+    } catch (error) {
+      assert.equal(error, failure);
+      result = 'exact failure';
+    }
+    return {events, result, field: Object.getOwnPropertyDescriptor(target, 'field')};
+  }
+  let comparisons = 0;
+  for (const [name, constructor] of layouts) {
+    const code = `
+      class Parent { constructor(target) { return target; } }
+      export class Child extends Parent {
+        field = 5;
+        constructor(target, visit) { ${constructor} }
+      }
+    `;
+    const {Child: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    for (const level of [0, 2]) {
+      const {row, output} = compile(name, level, code, 24);
+      if (name === 'published-before-super') {
+        assert.equal(row.source_status, 3, JSON.stringify(row));
+        assert.ok(row.source_failure.causes.some(cause =>
+          cause.domain.endsWith('InstanceInitializationError') && cause.value === 9));
+        continue;
+      }
+      assert.ok(row.source_complete, `${name}-O${level} ${JSON.stringify(row.source_failure)}`);
+      const {Child: recovered} = await import(pathToFileURL(join(output, row.source)));
+      for (const fault of ['', 'field', 'publish']) {
+        assert.deepEqual(observe(recovered, fault), observe(original, fault), `${name}-O${level} ${fault}`);
+        ++comparisons;
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  console.log(`Captured field initialization: ${await checkCapturedFieldInitialization()} behavior comparisons passed`);
   console.log(`Selected literal receiver: ${await checkReceiverInSelectedLiteral()} behavior comparisons passed`);
   console.log(`Derived capture cleanup: ${await checkCleanupCaptures()} behavior comparisons passed`);
   await checkSelectedReferences();

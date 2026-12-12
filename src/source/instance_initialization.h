@@ -46,7 +46,7 @@ ProvePrivateFieldInitialization(const abc::MethodBody&, abc::ProfileId, const ab
 
 enum class InstanceInitializationError : std::uint8_t {
   kPrefix, kLoad, kCall, kReceiver, kAccumulator, kReentry, kDuplicate,
-  kResourceLimit, kWorkLimit
+  kResourceLimit, kWorkLimit, kReceiverObservation
 };
 // Base class constructor whose class creator stored its instance initializer
 // in depth-0 `slot` of the constructor's closure environment (es2panda
@@ -113,8 +113,10 @@ ProveCapturedBaseInitializer(const abc::MethodBody&, const abc::FrameLayout&,
 // the number of projected calls.
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceInitialization(
     abc::MethodBody& body, analysis::LexicalSlot slot, analysis::SemanticBudget = {});
+[[nodiscard]] std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceInitialization(
+    abc::MethodBody&, const abc::FrameLayout&, analysis::LexicalSlot, analysis::SemanticBudget, abc::ProfileId);
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> ProjectPrivateInstanceInitialization(
-    abc::MethodBody&, const PrivateConstructorInitialization&, CallableKind, analysis::LexicalSlot,
-    analysis::SemanticBudget = {});
+    abc::MethodBody&, const abc::FrameLayout&, const PrivateConstructorInitialization&, CallableKind,
+    analysis::LexicalSlot, analysis::SemanticBudget, abc::ProfileId);
 }  // namespace abcd::source
 #endif

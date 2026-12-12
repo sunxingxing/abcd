@@ -321,7 +321,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       const auto* initializer = private_class->ConstructorInitializer(method.offset);
       const auto slot = class_method->InstanceInitializer();
       Require(initializer && slot, Error::kInitializer);
-      const auto projected = ProjectPrivateInstanceInitialization(body, *initializer, context.Callable(), *slot, left);
+      const auto projected = ProjectPrivateInstanceInitialization(body, frame, *initializer,
+          context.Callable(), *slot, left, header.profile);
       if (const auto* error = std::get_if<InstanceInitializationError>(&projected)) {
         throw *error == InstanceInitializationError::kResourceLimit ? Error::kResourceLimit :
             *error == InstanceInitializationError::kWorkLimit ? Error::kWorkLimit : Error::kInitializer;
