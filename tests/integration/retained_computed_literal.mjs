@@ -145,6 +145,8 @@ async function checkRetainedObjectMutations() {
     ['selected-prefix', '{first: input.read(flag ? 1 : 2), ...input.spread()}'],
     ['retained-selection', '{first: input.read(index++), second: (input.tick(), flag ? input.left() : input.right()), ...input.spread()}'],
     ['final-prototype', '{first: input.read(index++), __proto__: input.spread()}'],
+    ['nested-after-spread', '{...input.spread(), first: flag ? input.left() : input.right(), second: {nested: input.item ?? input.fallback()}, last: input.tick()}'],
+    ['nested-without-spread', '{first: flag ? input.left() : input.right(), second: {nested: input.item ?? input.fallback()}, last: input.tick()}'],
     ['early-spread', '{first: input.read(index++), ...input.spread(), last: input.tick()}', 'refused'],
   ];
   const observe = (create, kind, throwsAt, flag) => {
@@ -177,6 +179,8 @@ async function checkRetainedObjectMutations() {
           tick() { return effect('tick', 6); },
           left() { return effect('left', 7); },
           right() { return effect('right', 8); },
+          get item() { return effect('item', flag ? null : false); },
+          fallback() { return effect('fallback', 9); },
           spread() { return effect('spread', spread); },
         });
         const prototype = Object.getPrototypeOf(object);
@@ -220,7 +224,8 @@ async function checkRetainedObjectMutations() {
       assert.ok(record.source_complete, `${stem} ${JSON.stringify(record.source_failure)}`);
       const restored = await import('data:text/javascript,' + encodeURIComponent(readFileSync(join(output, record.source), 'utf8')));
       for (const kind of ['proxy', null, 8, 'xy']) {
-        for (const at of [null, 'read 5', 'tick', 'left', 'right', 'spread', 'ownKeys', 'descriptor first', 'get first', 'getter']) {
+        for (const at of [null, 'read 5', 'tick', 'left', 'right', 'item', 'fallback',
+          'spread', 'ownKeys', 'descriptor first', 'get first', 'getter']) {
           for (const flag of [true, false]) {
             assert.deepEqual(observe(restored.create, kind, at, flag),
               observe(original.create, kind, at, flag), `${stem} ${kind} ${at} ${flag}`);

@@ -432,7 +432,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (named_field) {
       const auto& objects = evaluation.literals->objects;
       const auto object = std::ranges::lower_bound(objects, origin->op, {}, &ObjectInit::allocation);
-      if (object == objects.end() || object->allocation != origin->op || !object->requires_native) return false;
+      // Discover the field's operand before selecting the whole construction.
+      // A child with ordinary named definitions can belong to a parent's
+      // native initializer. The complete interval still proves that ownership.
+      if (object == objects.end() || object->allocation != origin->op) return false;
     }
     const auto& storage = graph.ops[origin->op.value];
     const auto& at = graph.ops[branch.value];
@@ -443,7 +446,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto& dominators = NormalSelectionDominators(graph, availability);
     return ValueAvailableAt(graph, dominators, *allocation, at.block, at.order);
   };
-  const auto native_field_result = [&](ValueId value, OpId branch) {
+  const auto staged_field_result = [&](ValueId value, OpId branch) {
     if (!staged_fields) return false;
     const auto& used = value_uses[value.value];
     if (!used.use || used.multiple) return false;
@@ -997,7 +1000,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             // obligation. Existing statement-backed values remain available
             // at their verified storage and do not need another projection.
             if (SelectedArrayInput(evaluation, *observation.use) == *merged ||
-                native_field_result(*merged, first.branch)) sibling_suffix = root;
+                staged_field_result(*merged, first.branch)) sibling_suffix = root;
             return sibling_suffix;
           };
           for(std::uint32_t j=0;j<header.op_count;++j) {
@@ -1107,7 +1110,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           const auto* consumer = std::get_if<OpId>(&use->owner);
           const bool callee = use->role == OperandRole::kCallee && consumer;
           if (!references.Contains(*use) && (!callee || MemberProperty(graph, evaluation, *consumer) != OpId{id})) {
-            if (!checked_field_root && enclosing_value && native_field_result(*enclosing_value, first.branch)) {
+            if (!checked_field_root && enclosing_value && staged_field_result(*enclosing_value, first.branch)) {
               const auto root = operand_root(first.merged);
               if (root && output_value(*root) == enclosing_value) field_root = root;
             }
