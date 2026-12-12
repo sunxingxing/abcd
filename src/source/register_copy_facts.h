@@ -22,9 +22,12 @@ namespace abcd::source {
     std::span<const std::uint8_t> selected, std::size_t bytes);
 // Borrow the unchanged original block and phase adjacency. Before exception
 // edges, saved resume effects, and Commit writes come from the original owner.
+// When supplied, preserved is an instruction mask. A write outside it may be
+// omitted by projection, so it cannot establish a new equivalence class.
 [[nodiscard]] std::vector<std::uint8_t> ProveRedundantRegisterCopies(
     const analysis::NormalFlow&, const analysis::ExceptionFlow&,
-    std::uint32_t registers, std::span<const std::uint8_t> selected, std::size_t bytes);
+    std::uint32_t registers, std::span<const std::uint8_t> selected, std::size_t bytes,
+    std::span<const std::uint8_t> preserved = {});
 
 struct AsyncStateCopies {
   abc::RegisterId state;

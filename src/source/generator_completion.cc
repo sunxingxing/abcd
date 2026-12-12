@@ -85,6 +85,7 @@ struct ResumeRegion {
   bool has_local_handler = false;
   bool handler_at_cleanup_entry = false;
   bool captures_return_test = false;
+  std::size_t throw_copies = 0;
 };
 struct ResumeSlots { abc::RegisterId result, mode; };
 ResumeSlots ResumePrefix(const abc::MethodBody& body, std::size_t begin,
@@ -347,8 +348,22 @@ ResumeRegion Resume(const abc::MethodBody& body, std::size_t begin,
   Require(throw_begin - (returns.branch + 1) >= kPreservingTailSize);
   const auto throws = ReadResumeModeTest(body, throw_begin, slots.result, slots.mode,
       frame, analysis::CoroutineResumeMode::kThrow);
-  Require(code.size() - throws.branch >= 1 + kPreservingTailSize);
-  const auto protocol_end = throws.branch + 1 + kPreservingTailSize;
+  // The THROW route may transport frame slots before the preserving load.
+  // The original use and equality proofs decide whether they can disappear.
+  const auto throw_copies = throws.branch + 1;
+  auto throw_payload = throw_copies;
+  for (; throw_payload < code.size(); ++throw_payload) {
+    MethodTiming::Poll();
+    const auto lifted = analysis::LiftScalarInstruction(code[throw_payload].decoded, frame.registers);
+    const auto* assignment = std::get_if<analysis::ScalarAssignment>(&lifted);
+    const auto* source = assignment ? std::get_if<analysis::ScalarValue>(&assignment->expression) : nullptr;
+    const auto* destination = assignment ? std::get_if<abc::RegisterId>(&assignment->destination) : nullptr;
+    if (!source || !destination || assignment->completion != analysis::CompletionEffect::kNormal ||
+        !std::holds_alternative<abc::RegisterId>(*source)) break;
+    Require(destination->value < frame.locals && *destination != slots.result);
+  }
+  Require(code.size() - throw_payload >= kPreservingTailSize);
+  const auto protocol_end = throw_payload + kPreservingTailSize;
   const auto next_pc = *code[throws.branch].branch_target;
   auto next = code.begin() + protocol_end;
   const bool adjacent = next != code.end() && next->offset == next_pc;
@@ -358,7 +373,7 @@ ResumeRegion Resume(const abc::MethodBody& body, std::size_t begin,
     Require(next != code.end() && next->offset == next_pc);
     Require(next < code.begin() + begin || next >= code.begin() + protocol_end);
   }
-  for (const auto i : {throw_begin - kPreservingTailSize, throws.branch + 1})
+  for (const auto i : {throw_begin - kPreservingTailSize, throw_payload})
     Require(Op(code[i], Opcode::kLDA_V8) && Reg(code[i]) == slots.result);
   Require(Op(code[throw_begin - 1], Opcode::kRETURN) && Op(code[protocol_end - 1], Opcode::kTHROW_PREF_NONE));
   analysis::YieldRegion region{{}, code[begin].offset, code[begin + kResume].offset,
@@ -369,10 +384,12 @@ ResumeRegion Resume(const abc::MethodBody& body, std::size_t begin,
   if (cleanup) region.return_route = analysis::YieldReturnRoute{code[returns.branch].offset,
       code[returns.branch + 1].offset, code[throw_begin - kPreservingTailSize].offset, code[throw_begin - 1].offset};
   const bool reload = adjacent && Op(*next, Opcode::kLDA_V8) && Reg(*next) == slots.result;
-  return {region, returns.branch + 1 - begin, cleanup, protocol_end - begin,
+  ResumeRegion resume{region, returns.branch + 1 - begin, cleanup, protocol_end - begin,
       reload ? std::optional{protocol_end} : std::nullopt,
       returns.value_proof, throws.value_proof, reload ? std::nullopt : std::optional{throws.branch - 1},
       adjacent ? std::nullopt : std::optional{throws.branch}};
+  resume.throw_copies = throw_payload - throw_copies;
+  return resume;
 }
 void ProjectNextTransfer(abc::DecodedInstruction& instruction) {
   // ModeTest admits the accumulator-only JEQZ forms. The certified NEXT
@@ -386,7 +403,14 @@ void ProjectNextTransfer(abc::DecodedInstruction& instruction) {
   instruction.conditional = false;
   instruction.accumulator_read = false;
 }
-struct YieldProtocol { std::size_t prefix, suspend; ResumeRegion resume; };
+struct YieldProtocol {
+  std::size_t prefix, suspend;
+  ResumeRegion resume;
+  std::pair<std::size_t, std::size_t> ThrowCopies() const {
+    const auto end = suspend + resume.protocol_size - kPreservingTailSize;
+    return {end - resume.throw_copies, end};
+  }
+};
 analysis::ExceptionFlow ReadOriginalFlow(const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, std::size_t bytes, GeneratorCompletionFailure& failure,
     analysis::ExceptionDispatch* dispatch, analysis::NormalFlow* normal = nullptr) {
@@ -579,7 +603,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     std::span<std::uint8_t> retained, std::span<const ProtocolPart> protocol,
     std::size_t& source_entry, std::size_t bytes, GeneratorCompletionFailure& failure,
     const analysis::ExceptionSsa* shared = nullptr,
-    const analysis::NormalFlow* delegate_normal = nullptr) {
+    const analysis::NormalFlow* original_normal = nullptr) {
   using namespace analysis;
   failure = {Error::kKind, Check::kOriginalRegisters, entry.resume.origin.suspend};
   const auto* flow = &original;
@@ -615,7 +639,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   };
   enum Fact : std::uint8_t {
     kReturnConstant = 1, kThrowConstant = 2, kErased = 4, kRetainedUse = 8,
-    kResumeModeDefinition = 16, kCleanupRead = 32, kErasedDelegate = 64
+    kResumeModeDefinition = 16, kCleanupRead = 32, kErasedCopyCandidate = 64
   };
   const auto queue = [&](SsaValueId id, Fact fact) {
     if (visited[id.value] & fact) return;
@@ -675,6 +699,12 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     };
     erase_tests(item.suspend + kDispatch, resume.return_test);
     erase_tests(item.suspend + resume.return_body + resume.cleanup + kPreservingTailSize, resume.throw_test);
+    const auto [copy_begin, copy_end] = item.ThrowCopies();
+    for (auto i = copy_begin; i < copy_end; ++i) {
+      MethodTiming::Poll();
+      if (const auto id = ssa->Write(node(i, ExceptionPhase::kCommit)))
+        visited[id->value] |= kErased | kErasedCopyCandidate;
+    }
     if (resume.discarded_accumulator) erase(*resume.discarded_accumulator, true);
   };
   verify(entry);
@@ -749,7 +779,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
         // Native yield supplies the same completed value in acc. Every
         // other definition removed by delegation has to be unobservable.
         if (i + 1 == delegate.end && std::holds_alternative<Accumulator>(values[id->value].slot)) continue;
-        visited[id->value] |= kErased | kErasedDelegate;
+        visited[id->value] |= kErased | kErasedCopyCandidate;
       }
     }
   }
@@ -768,7 +798,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
       source_entry = std::min(source_entry, site);
       return true;
     }
-    if (!(visited[value.value] & kErasedDelegate) || !delegate_normal) return false;
+    if (!(visited[value.value] & kErasedCopyCandidate) || !original_normal) return false;
     const auto copy_at = [&](std::size_t instruction) {
       const auto* assignment = std::get_if<ScalarAssignment>(&original.instructions[instruction].operation);
       const auto* source = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
@@ -777,9 +807,9 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     };
     if (!copy_at(site)) return false;
     if (!redundant_copies) {
-      // Coalescing can restore an unchanged source register on several
-      // protected edges. Check every such copy with the existing equality
-      // solver, and only when a removed definition has a retained observer.
+      // Handler readers can observe a copy from a delegation or a direct
+      // resume. Check the candidate copies together, only when a removed
+      // definition has a retained observer.
       const auto size = body.instructions.size();
       const auto available = bytes - visited.capacity() - pending.capacity() * sizeof(SsaValueId);
       if (size > available) throw Error::kResourceLimit;
@@ -792,8 +822,32 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
           selected[i] = copy_at(i);
         }
       }
-      redundant_copies.emplace(ProveRedundantRegisterCopies(*delegate_normal, original, frame.registers,
-          selected, available - selected.capacity()));
+      const bool throw_transports = entry.resume.throw_copies ||
+          std::ranges::any_of(yields, [](const auto& item) { return item.resume.throw_copies != 0; });
+      std::vector<std::uint8_t> preserved;
+      if (throw_transports) {
+        const auto select_throw = [&](const YieldProtocol& item) {
+          const auto [begin, end] = item.ThrowCopies();
+          for (auto i = begin; i < end; ++i) {
+            MethodTiming::Poll();
+            selected[i] = true;
+          }
+        };
+        select_throw(entry);
+        for (const auto& item : yields) select_throw(item);
+        // A native rejection bypasses every resume commit. A raw copy
+        // erased by normalization cannot establish an equality we need
+        // on that edge. Borrow the existing solver with its projected writes.
+        if (size > available - selected.capacity()) throw Error::kResourceLimit;
+        preserved.resize(size);
+        if (preserved.capacity() > available - selected.capacity()) throw Error::kResourceLimit;
+        for (std::size_t i = 0; i < size; ++i) {
+          MethodTiming::Poll();
+          preserved[i] = retained[i] && protocol[i] == ProtocolPart::kSource;
+        }
+      }
+      redundant_copies.emplace(ProveRedundantRegisterCopies(*original_normal, original, frame.registers,
+          selected, available - selected.capacity() - preserved.capacity(), preserved));
     }
     return site < redundant_copies->size() && (*redundant_copies)[site] != 0;
   };
@@ -1426,15 +1480,15 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     std::optional<analysis::ExceptionFlow> original_flow;
     analysis::ExceptionDispatch original_dispatch;
     std::size_t original_bytes = 0;
-    std::optional<analysis::NormalFlow> delegate_normal;
+    std::optional<analysis::NormalFlow> original_normal;
     const auto original = [&]() -> const analysis::ExceptionFlow& {
       if (!original_flow) {
         const auto available = bytes;
         original_flow.emplace(ReadOriginalFlow(body, frame, profile, bytes, failure, &original_dispatch,
-            delegate_normal ? &*delegate_normal : nullptr));
+            original_normal ? &*original_normal : nullptr));
         storage(original_flow->allocated_bytes, 1);
         storage(original_dispatch.spans.capacity(), sizeof(analysis::DispatchSpan));
-        if (delegate_normal) storage(delegate_normal->blocks.capacity(), sizeof(analysis::FlowBlock));
+        if (original_normal) storage(original_normal->blocks.capacity(), sizeof(analysis::FlowBlock));
         original_bytes = available - bytes;
       }
       return *original_flow;
@@ -1446,7 +1500,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     const auto original_delegate_registers = [&]() {
       if (!tried_delegate_registers) {
         tried_delegate_registers = true;
-        delegate_normal.emplace();
+        original_normal.emplace();
         try {
           const auto& graph = original();
           delegate_registers.emplace(ReadOriginalRegisters(graph, frame, bytes));
@@ -1536,6 +1590,9 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           protocol.begin() + suspend + resume.protocol_size, ProtocolPart::kResume);
       yields.push_back({i, suspend, std::move(resume)});
     }
+    if (!original_flow && ((!asynchronous && entry_resume->throw_copies) ||
+        std::ranges::any_of(yields, [](const auto& item) { return item.resume.throw_copies != 0; })))
+      original_normal.emplace();
     // Only an owned handler can enter the otherwise sealed RETURN corridor.
     // Index the already parsed disjoint intervals, and check actual throwing
     // edges on the original graph. A covering try may overlap the corridor
@@ -1670,7 +1727,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     if (entry_resume) {
       const auto collect = [&](const ResumeRegion& resume) {
         needs_original |= resume.origin.resume_mode == state || resume.return_test.has_value() || resume.throw_test.has_value() ||
-            resume.discarded_accumulator.has_value() || resume.reads_cleanup_mode;
+            resume.discarded_accumulator.has_value() || resume.reads_cleanup_mode || resume.throw_copies != 0;
       };
       collect(*entry_resume);
       for (const auto& item : yields) collect(item.resume);
@@ -1683,7 +1740,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       VerifyResumeRegisters(body, frame, graph, enter + 1,
           {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol, source_entry,
           bytes, failure, delegate_registers ? &*delegate_registers : nullptr,
-          delegate_normal ? &*delegate_normal : nullptr);
+          original_normal ? &*original_normal : nullptr);
       verified_resume_registers = true;
     };
     std::optional<GeneratorCompletionFailure> resume_failure;
@@ -1774,9 +1831,9 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         verify_resume_registers();
       delegate_registers.reset();
       bytes += delegate_register_bytes;
-      if (delegate_normal) {
-        const auto normal_bytes = delegate_normal->blocks.capacity() * sizeof(analysis::FlowBlock);
-        delegate_normal.reset();
+      if (original_normal) {
+        const auto normal_bytes = original_normal->blocks.capacity() * sizeof(analysis::FlowBlock);
+        original_normal.reset();
         original_bytes -= normal_bytes;
         bytes += normal_bytes;
       }
