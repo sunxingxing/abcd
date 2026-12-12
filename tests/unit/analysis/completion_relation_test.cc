@@ -104,6 +104,88 @@ void PrivateEffectReplay() {
     }
   }
 }
+void NormalizedPatternReplay() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr abc::RegisterId record{3};
+  constexpr auto slot = static_cast<std::uint8_t>(record.value);
+  for (const auto anchor : {Op::kLDA_V8, Op::kSTA_V8}) {
+    std::vector<std::uint8_t> bytes{byte(Op::kLDA_V8), 0};
+    const auto acquire = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {byte(Op::kGETITERATOR_IMM8), 0});
+    const auto store = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {byte(Op::kSTA_V8), slot});
+    const auto step = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {byte(anchor), slot});
+    const auto close = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {byte(Op::kLDA_V8), slot});
+    const auto returned = static_cast<std::uint32_t>(bytes.size());
+    bytes.push_back(byte(Op::kRETURNUNDEFINED));
+    const auto caught = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {byte(Op::kTHROW_PREF_NONE), 0});
+    auto body = test::Body(bytes);
+    body.tries.push_back({{step}, returned - step, 0, 1});
+    body.handlers.push_back({{}, {caught}, 2});
+    const std::array patterns{PatternSite{{acquire}, PatternAction::kAcquire, record, Op::kGETITERATOR_IMM8},
+        PatternSite{{step}, PatternAction::kStep, record, anchor},
+        PatternSite{{close}, PatternAction::kClose, record, Op::kLDA_V8}};
+    auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, kProfile, kFrame, {}, nullptr, {}, patterns));
+    const Fixture f(std::move(body), std::move(flow));
+    const CompletionExit normal = CompletionCallerExit{f.Node(returned, ExceptionPhase::kCommit)};
+    const CompletionExit abrupt = CompletionCallerExit{f.Node(caught, ExceptionPhase::kBefore)};
+    const std::array entries{CompletionEntry{f.Edge(store, step), {PendingCompletionKind::kNormal, {}, CompletionCaller{}}}};
+    const std::array exits{normal, abrupt};
+    for (const auto replay : {CompletionReplay::kAwaits, CompletionReplay::kAllProtocols}) {
+      const auto proved = AnalyzeCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa, entries, exits, replay);
+      const auto* relation = std::get_if<CompletionRelation>(&proved);
+      Check(relation && relation->leaving.size() == 3);
+      for (const auto pc : {step, close}) {
+        const auto origin = f.Node(pc, ExceptionPhase::kBefore);
+        Check(std::ranges::any_of(relation->leaving, [&](const auto& leaving) {
+          return leaving.exit == abrupt && leaving.pending.kind == PendingCompletionKind::kThrow &&
+              leaving.pending.payload == CompletionPayload{CompletionExceptionValue{origin}};
+        }));
+      }
+      Check(std::holds_alternative<CompletionRelationCost>(VerifyCompletionRelation(f.body, kProfile, kFrame,
+          f.flow, f.ssa, entries, exits, *relation, replay)));
+      const std::array only_normal{normal};
+      const auto incomplete = AnalyzeCompletionRelation(f.body, kProfile, kFrame,
+          f.flow, f.ssa, entries, only_normal, replay);
+      Check(std::get<CompletionRelationFailure>(incomplete).kind == CompletionRelationError::kExit);
+    }
+  }
+}
+void NormalizedYieldReplay() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr abc::CodeOffset anchor{1}, mode{4}, returned{5}, caught{6};
+  auto body = test::Body({byte(Op::kNOP), byte(Op::kCREATEITERRESULTOBJ_V8_V8), 1, 2,
+      byte(Op::kGETRESUMEMODE), byte(Op::kRETURNUNDEFINED), byte(Op::kTHROW_PREF_NONE), 0});
+  body.tries.push_back({anchor, returned.value - anchor.value, 0, 1});
+  body.handlers.push_back({{}, caught, 2});
+  const YieldRegion origin{.create = anchor, .mode = mode, .continuation = returned, .value = {1}};
+  const std::array yields{YieldSite{anchor, mode, origin}};
+  auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, kProfile, kFrame, {}, nullptr, yields));
+  const Fixture f(std::move(body), std::move(flow));
+  const CompletionExit normal = CompletionCallerExit{f.Node(returned.value, ExceptionPhase::kCommit)};
+  const CompletionExit abrupt = CompletionCallerExit{f.Node(caught.value, ExceptionPhase::kBefore)};
+  const std::array entries{CompletionEntry{f.Edge(0, anchor.value), {PendingCompletionKind::kNormal, {}, CompletionCaller{}}}};
+  const std::array exits{normal, abrupt};
+  for (const auto replay : {CompletionReplay::kAwaits, CompletionReplay::kAllProtocols}) {
+    const auto proof = AnalyzeCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa, entries, exits, replay);
+    const auto* relation = std::get_if<CompletionRelation>(&proof);
+    Check(relation && relation->leaving.size() == 2);
+    Check(std::ranges::any_of(relation->leaving, [&](const auto& leaving) {
+      return leaving.exit == abrupt && leaving.pending.kind == PendingCompletionKind::kThrow &&
+          leaving.pending.payload == CompletionPayload{CompletionExceptionValue{f.Node(anchor.value, ExceptionPhase::kBefore)}};
+    }));
+    Check(std::holds_alternative<CompletionRelationCost>(VerifyCompletionRelation(f.body, kProfile, kFrame,
+        f.flow, f.ssa, entries, exits, *relation, replay)));
+  }
+  const auto unnormalized = AnalyzeCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa, entries, exits,
+      CompletionReplay::kCapture);
+  Check(std::get<CompletionRelationFailure>(unnormalized).kind == CompletionRelationError::kInput);
+}
 void CapturedClosePrefix() {
   using abc::Opcode;
   const auto op = [](Opcode code) { return static_cast<std::uint8_t>(code); };
@@ -878,5 +960,5 @@ void Scale() {
   }
 }
 }
-int main(){PrivateEffectReplay();CapturedClosePrefix();CapturedCloseAwait();CapturedReturnForwarding();Correlation();RefinedCompletions();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
+int main(){PrivateEffectReplay();NormalizedYieldReplay();NormalizedPatternReplay();CapturedClosePrefix();CapturedCloseAwait();CapturedReturnForwarding();Correlation();RefinedCompletions();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
 

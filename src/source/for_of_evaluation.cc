@@ -95,7 +95,9 @@ bool PreservesAwaitedYieldReturn(const ExceptionFlow& flow, const YieldRegion& y
 
 void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& input,
     ForOfEvaluationPlan& plan, ForOfChecks& quota) {
-  if (!plan.completion_ports || input.input.flow.yields.empty()) return;
+  if (input.input.flow.yields.empty()) return;
+  // Both control projections can expose a verified native close action.
+  // Match its entry, continuation, and pending payload below.
   struct Site { abc::CodeOffset branch; OpId yield; };
   std::pmr::vector<Site> sites(&quota.memory);
   const auto original_pc = [&](OpId id) {
