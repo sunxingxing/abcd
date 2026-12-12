@@ -179,17 +179,30 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
       if (action->entry != CompletionEdge{graph.phases[original.source.value].input, original.successor}) continue;
     }
     const auto continuation = layout.arms->taken ? layout.arms->taken : layout.next;
-    if (!continuation || (layout.arms->taken && layout.next)) continue;
-    const auto* next_phase = std::get_if<PhaseControlUnit>(&control.units[continuation->value]);
-    if (!next_phase) continue;
-    const auto next_operation = graph.phases[next_phase->block.value].operation;
-    if (!next_operation || original_pc(*next_operation) != origin.continuation) continue;
+    if (!continuation || (layout.arms->taken && layout.next) || continuation->value >= control.skeleton.nodes.size()) continue;
+    const auto* next_phase = continuation->value < control.units.size()
+        ? std::get_if<PhaseControlUnit>(&control.units[continuation->value]) : nullptr;
+    const auto& synthetic = control.skeleton.nodes[continuation->value].synthetic;
+    const auto* loop = std::get_if<LoopTransfer>(&synthetic);
+    const auto* region = std::get_if<RegionTransfer>(&synthetic);
+    const auto* arc = loop ? std::get_if<EdgeId>(&loop->source)
+        : region ? std::get_if<EdgeId>(&region->source) : nullptr;
     std::optional<EdgeId> next, returned;
     const auto& block = graph.blocks[unit->block.value];
     for (std::uint32_t offset = 0; offset < block.edge_count; ++offset) {
       quota.Step(); const EdgeId edge{block.first_edge.value + offset};
       const auto& original = graph.edges[edge.value];
-      if (original.kind == FlowEdgeKind::kTaken && original.target == next_phase->block) next = edge;
+      if (original.kind == FlowEdgeKind::kTaken) {
+        const auto destination = graph.phases[original.target.value].operation;
+        if (!destination || original_pc(*destination) != origin.continuation) continue;
+        // In a structured loop or labelled region the original NEXT edge
+        // can own a transfer instead of a separate destination statement.
+        // Keep that verified transfer and its original edge copies.
+        if ((next_phase && original.target == next_phase->block) ||
+            (arc && arc->value < control.arcs.size() && arc->value < control.skeleton.edges.size() &&
+             control.arcs[arc->value].edge == edge && control.skeleton.edges[arc->value].owner == ControlId{index} &&
+             control.skeleton.edges[arc->value].placement == EdgePlacement::kTaken)) next = edge;
+      }
       if (original.kind == FlowEdgeKind::kFallthrough && (return_block ?
           original.target == *return_block : action->entry == CompletionEdge{phase.input, original.successor})) returned = edge;
     }
