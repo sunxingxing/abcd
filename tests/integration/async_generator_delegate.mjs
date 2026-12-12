@@ -29,6 +29,24 @@ function inspectReturns(abc) {
   return JSON.parse(execFileSync(probe, ['--delegate-return-ports', abc], {encoding: 'utf8'}));
 }
 
+function changePendingReturn(abc, output, port) {
+  assert.equal(port.uses.length, 1, JSON.stringify(port));
+  const [{byte, previous}] = port.uses;
+  const bytes = readFileSync(abc);
+  if (port.pending_await) {
+    assert.equal(bytes[byte], 0xc4); // ASYNCFUNCTIONAWAITUNCAUGHT reads acc.
+    assert.equal(bytes[previous], 0x60); // LDA v8.
+    assert.equal(previous + 2, byte);
+    assert.notEqual(bytes[previous + 1], bytes[byte + 1]);
+    bytes[previous + 1] = bytes[byte + 1];
+  } else {
+    assert.equal(bytes[byte], 0xb8); // ASYNCGENERATORRESOLVE state, value, done.
+    assert.notEqual(bytes[byte + 1], bytes[byte + 2]);
+    bytes[byte + 2] = bytes[byte + 1];
+  }
+  writePatched(output, bytes);
+}
+
 async function trace(run, action, close) {
   const events = [];
   const reason = {};
@@ -164,6 +182,14 @@ try {
       assert.ok(absent.copies > 0 && completed.copies > 0);
       assert.equal(absent.pending_await, true);
       assert.equal(completed.pending_await, false);
+      for (const [role, other] of [['without_method', 'completed_method'], ['completed_method', 'without_method']]) {
+        const changed = abc.replace(/\.abc$/, `-${role}-foreign-payload.abc`);
+        changePendingReturn(abc, changed, routes[0][role]);
+        const [refused] = inspectReturns(changed);
+        assert.ok(refused, `${label}/O${opt}/${role}`);
+        assert.deepEqual(refused[role].uses, []);
+        assert.deepEqual(refused[other].uses, routes[0][other].uses);
+      }
       const changed = abc.replace(/\.abc$/, '-foreign-receiver.abc');
       changeReceiver(abc, changed);
       assert.deepEqual(inspectReturns(changed), []);

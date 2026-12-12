@@ -305,10 +305,17 @@ std::optional<RegisterSsa> AsyncStateSsa(const abc::MethodBody& body, abc::Profi
   return {};
 }
 
-template<class Fact, class Ssa, class Seed, class Join, class ReadBefore, class PhaseSite>
+template<class Fact>
+struct CopyPhiInput {
+  bool from_predecessor = true;
+  std::optional<Fact> from_entry;
+};
+
+template<class Fact, class Ssa, class Seed, class Join, class ReadBefore, class PhaseSite,
+         class SelectPhi = std::nullptr_t>
 std::pmr::vector<Fact> CopyOrigins(const abc::MethodBody& body, std::uint32_t registers,
     const Ssa& ssa, Fact ordinary, Seed seed, Join join,
-    ReadBefore read_before, PhaseSite phase_site, RawEventArena& arena) {
+    ReadBefore read_before, PhaseSite phase_site, RawEventArena& arena, SelectPhi select_phi = nullptr) {
   const auto values = ssa.Values();
   auto resource = arena.Resource();
   std::pmr::vector<Fact> origins(values.size(), Fact{}, resource);
@@ -324,14 +331,22 @@ std::pmr::vector<Fact> CopyOrigins(const abc::MethodBody& body, std::uint32_t re
   };
   for (const auto& input : ssa.AllInputs()) {
     MethodTiming::Poll();
-    link(input.value, input.phi.value);
+    if constexpr (std::is_same_v<SelectPhi, std::nullptr_t>) {
+      link(input.value, input.phi.value);
+    } else {
+      const auto selected = select_phi(input);
+      if (selected.from_predecessor) link(input.value, input.phi.value);
+      if (selected.from_entry)
+        origins[input.phi.value] = join(*selected.from_entry, origins[input.phi.value]);
+    }
   }
   for (std::uint32_t v = 0; v < values.size(); ++v) {
     MethodTiming::Poll();
     const auto& value = values[v];
-    if (std::holds_alternative<PhiValue>(value.origin)) continue;
     if (const auto root = seed(SsaValueId{v})) {
-      origins[v] = *root;
+      origins[v] = join(*root, origins[v]);
+    } else if (std::holds_alternative<PhiValue>(value.origin)) {
+      if (origins[v] == Fact{}) continue;
     } else {
       const auto* write = std::get_if<InstructionValue>(&value.origin);
       if (write) {
@@ -742,5 +757,93 @@ ProveRegisterValueTransport(const abc::MethodBody& body, const abc::FrameLayout&
     }
   }
   return copies;
+}
+
+std::vector<std::optional<SsaValueId>> ProveRegisterValueTransport(
+    const abc::MethodBody& body, const abc::FrameLayout& frame,
+    const ExceptionFlow& flow, const ExceptionSsa& ssa, CompletionEdge entry,
+    std::span<const ScalarSlot> carriers, std::size_t first, std::size_t end,
+    std::span<const RegisterTransportRead> queries, std::size_t bytes) {
+  RawEventArena arena({bytes});
+  if (queries.size() > arena.Available() / sizeof(std::optional<SsaValueId>)) throw std::bad_alloc{};
+  std::vector<std::optional<SsaValueId>> result(queries.size());
+  arena.Retain(result.capacity() * sizeof(result.front()));
+  if (first >= end || end > body.instructions.size() || entry.source.value >= flow.nodes.size())
+    return result;
+  const auto& source = flow.nodes[entry.source.value];
+  if (entry.successor >= source.successor_count) return result;
+  const auto begin = source.successors[entry.successor].target;
+  const auto contains = [&](ExceptionNodeId id) {
+    if (id.value >= flow.nodes.size()) return false;
+    const auto i = flow.nodes[id.value].instruction.value;
+    return i >= first && i < end;
+  };
+  if (!contains(begin) || queries.empty()) return result;
+
+  // Filter phi inputs by reachability after crossing the selected physical
+  // edge, including exception entries. The first arrival and a loop back
+  // through the same edge have different provenance.
+  auto* memory = arena.Resource();
+  std::pmr::vector<std::uint8_t> reached(flow.nodes.size(), 0, memory);
+  {
+    std::pmr::vector<ExceptionNodeId> pending({begin}, memory);
+    reached[begin.value] = 1;
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      MethodTiming::Poll();
+      const auto& from = flow.nodes[pending[i].value];
+      for (const auto& arc : std::span(from.successors).first(from.successor_count)) {
+        if (!contains(arc.target) || reached[arc.target.value]) continue;
+        reached[arc.target.value] = 1;
+        pending.push_back(arc.target);
+      }
+    }
+  }
+  std::pmr::vector<Slot> slots(memory);
+  slots.reserve(carriers.size());
+  for (const auto& slot : carriers) slots.push_back(FrameSlot(slot, frame.registers));
+  std::ranges::sort(slots);
+  const TransportOrigin pending{TransportOrigin::Kind::kSeed};
+  const TransportOrigin ordinary{TransportOrigin::Kind::kOther};
+  const auto values = ssa.Values();
+  const auto at_entry = [&](SsaValueId value) {
+    const auto slot = FrameSlot(values[value.value].slot, frame.registers);
+    return std::ranges::binary_search(slots, slot) ? pending : ordinary;
+  };
+  const auto origins = CopyOrigins(body, frame.registers, ssa, ordinary,
+      [&](SsaValueId id) -> std::optional<TransportOrigin> {
+        const auto& origin = values[id.value].origin;
+        const auto* def = std::get_if<InstructionValue>(&origin);
+        const auto* phi = std::get_if<PhiValue>(&origin);
+        if ((def && reached[def->instruction.value]) || (phi && reached[phi->block.value])) return {};
+        // An SSA use of an outside version still reads that version's slot
+        // on arrival. A copy after entry has its own SSA definition.
+        return at_entry(id);
+      }, JoinTransport,
+      [&](std::size_t i) { return ssa.Reads({static_cast<std::uint32_t>(2 * i)}); },
+      [&](InstructionId id, ExceptionPhase phase) -> std::optional<std::size_t> {
+        const auto& node = flow.nodes[id.value];
+        return node.phase == phase ? std::optional<std::size_t>{node.instruction.value} : std::nullopt;
+      }, arena,
+      [&](const PhiInput& input) -> CopyPhiInput<TransportOrigin> {
+        const auto& phi = std::get<PhiValue>(values[input.phi.value].origin);
+        const auto* edge = std::get_if<SsaEdge>(&input.edge);
+        if (!reached[phi.block.value] || !edge) return {false, {}};
+        const auto initial = edge->source.value == entry.source.value && edge->successor == entry.successor;
+        return {reached[edge->source.value] != 0, initial ? std::optional{at_entry(input.phi)} : std::nullopt};
+      });
+  for (std::size_t i = 0; i < queries.size(); ++i) {
+    MethodTiming::Poll();
+    const auto& query = queries[i];
+    if (!contains(query.before) || !reached[query.before.value] ||
+        flow.nodes[query.before.value].phase != ExceptionPhase::kBefore) continue;
+    for (const auto& use : ssa.Reads(query.before)) {
+      if (FrameSlot(values[use.value.value].slot, frame.registers) == FrameSlot(query.slot, frame.registers) &&
+          origins[use.value.value] == pending) {
+        result[i] = use.value;
+        break;
+      }
+    }
+  }
+  return result;
 }
 }  // namespace abcd::source

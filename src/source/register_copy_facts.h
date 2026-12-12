@@ -6,6 +6,7 @@
 
 #include "abcd/abc/method_body.h"
 #include "abcd/abc/frame_layout.h"
+#include "abcd/analysis/completion_relation.h"
 
 namespace abcd::analysis {
 class ExceptionSsa;
@@ -64,6 +65,21 @@ struct RegisterTransportFailure {
 ProveRegisterValueTransport(const abc::MethodBody&, const abc::FrameLayout&,
     const analysis::ExceptionFlow&, const analysis::ExceptionSsa&,
     std::span<const RegisterValueTransport>, std::size_t bytes);
+
+struct RegisterTransportRead {
+  analysis::ExceptionNodeId before;
+  analysis::ScalarSlot slot;
+};
+// Query the same pure-copy and phi relation after crossing one original edge.
+// The caller proves which slots carry the value on that edge. The half-open
+// instruction range limits this query, and grants no ownership of a later
+// escape or re-entry. An empty element supplies no transport proof.
+[[nodiscard]] std::vector<std::optional<analysis::SsaValueId>> ProveRegisterValueTransport(
+    const abc::MethodBody&, const abc::FrameLayout&,
+    const analysis::ExceptionFlow&, const analysis::ExceptionSsa&,
+    analysis::CompletionEdge entry, std::span<const analysis::ScalarSlot> carriers,
+    std::size_t first, std::size_t end, std::span<const RegisterTransportRead>,
+    std::size_t bytes);
 }  // namespace abcd::source
 
 #endif  // ABCD_SOURCE_REGISTER_COPY_FACTS_H_
