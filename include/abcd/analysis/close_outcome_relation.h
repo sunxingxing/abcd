@@ -28,6 +28,17 @@ struct CloseOutcome {
   }
   auto operator<=>(const CloseOutcome&) const = default;
 };
+// A separately verified coroutine tail on this original body. Keep its close
+// entry environment live until a tail rejection reaches the enclosing
+// async completion handler. This supplies no source-region ownership.
+struct CapturedReturnTail {
+  // Each span is sorted in its original coordinates.
+  std::span<const CompletionEdge> preserving_exits;
+  std::span<const abc::CodeOffset> members;
+  std::span<const CompletionExit> rejections;
+  const AwaitRegion* awaited_value = nullptr;
+  abc::CodeOffset completion, rejection_handler;
+};
 struct CloseOutcomeQuery {
   ExceptionNodeId read, call; // Original Before identities, not source expressions.
   ExternalExceptionPolicy exceptions = ExternalExceptionPolicy::kPinnedRuntime;
@@ -40,6 +51,7 @@ struct CloseOutcomeQuery {
   // on this body. The enclosing owner must still prove state identity and
   // the frame observations required to project the region as source.
   const AwaitRegion* captured_await = nullptr;
+  const CapturedReturnTail* captured_return = nullptr;
   bool operator==(const CloseOutcomeQuery&) const = default;
 };
 struct CloseOutcomeLeaving {
@@ -70,12 +82,23 @@ struct CloseEventFact {
   bool proved;
   auto operator<=>(const CloseEventFact&) const = default;
 };
+struct CloseForwardedRejection {
+  std::uint32_t entry;
+  CompletionEdge preserving_exit;
+  CompletionExit raised, forwarded;
+  CompletionPayload exception;
+  auto operator<=>(const CloseForwardedRejection&) const = default;
+};
 struct CloseOutcomeRelation {
   std::vector<CompletionArrival> arrivals;
   std::vector<CloseOutcomeLeaving> leaving;
   std::vector<NonThrowingComparison> comparisons;
   std::vector<CatchPayloadFact> catch_payloads;
   std::vector<CloseEventFact> events;
+  std::vector<CloseForwardedRejection> forwarded;
+  // Original phases reached after a preserving exit, through the certified
+  // tail and its forwarding corridor. Unrelated entries must still be excluded.
+  std::vector<ExceptionNodeId> return_members;
   std::size_t peak_bytes = 0, states = 0;
   std::uint64_t work = 0;
 };
