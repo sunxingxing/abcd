@@ -66,6 +66,11 @@ struct ForOfYieldReturn {
   std::optional<analysis::EdgeId> preparation_commit, close_entry;
   bool operator==(const ForOfYieldReturn&) const = default;
 };
+struct ForOfDelegateReturn {
+  analysis::OpId yield;
+  IteratorProtocolId protocol;
+  bool operator==(const ForOfDelegateReturn&) const = default;
+};
 struct ForOfEvaluationPlan {
   std::shared_ptr<const CompletionPorts> completion_ports;
   ForOfIdentityIndex identity;
@@ -75,6 +80,7 @@ struct ForOfEvaluationPlan {
   std::vector<ForOfUseDisposition> uses;
   std::vector<ForOfNativeOutput> outputs;
   std::vector<ForOfYieldReturn> yield_returns;
+  std::vector<ForOfDelegateReturn> delegate_returns;
   // Ordinary source binding aliases, separately indexed from private protocol
   // values. Their storage survives a body evaluation, not the whole invocation.
   std::vector<std::optional<IteratorProtocolId>> bindings;

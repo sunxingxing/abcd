@@ -484,21 +484,34 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     budget.Step(matched.size());
     f.frame_returns_verified = verified && std::ranges::find(matched, 0) == matched.end();
   }
-  for (const auto& resume : native.yield_returns) {
-    budget.Step(); const auto& route = resume.route;
-    Need(resume.expression.value < f.actions.size() && f.actions[resume.expression.value] &&
-        route.close.value < bound_closes.size() && !bound_closes[route.close.value] &&
-        route.yield.value < raw.operations.size() && raw.operations[route.yield.value].expression == resume.expression);
-    const auto before = f.actions[resume.expression.value]->before;
+  const auto yield_close = [&](ExprId expression, OpId yield, IteratorProtocolId protocol) {
+    budget.Step();
+    Need(expression.value < f.actions.size() && f.actions[expression.value] &&
+        yield.value < raw.operations.size() && raw.operations[yield.value].expression == expression &&
+        protocol.value < native.statements.size());
+    const auto before = f.actions[expression.value]->before;
     Need(f.events[before.value].kind == FlowEventKind::kSuspend);
     const auto entry = ArcTarget(f, before, FlowCompletion::kResumeReturn, budget);
     Need(entry.value < close_entries.size() && close_entries[entry.value]);
     const auto close = *close_entries[entry.value];
     const auto& action = f.iteration_closes[close];
-    Need(action.loop == native.statements[route.protocol.value] && action.target == f.terminal &&
+    Need(action.loop == native.statements[protocol.value] && action.target == f.terminal &&
         action.pending == PendingCompletionKind::kReturn && !action.guard_bypass);
     Close(f, action, budget);
-    bound_closes[route.close.value] = close;
+    return close;
+  };
+  for (const auto& resume : native.yield_returns) {
+    const auto& route = resume.route;
+    Need(route.close.value < bound_closes.size() && !bound_closes[route.close.value]);
+    bound_closes[route.close.value] = yield_close(resume.expression, route.yield, route.protocol);
+  }
+  for (const auto& resume : native.delegate_returns) {
+    const auto& route = resume.route;
+    const auto close = yield_close(resume.expression, route.yield, route.protocol);
+    const auto& action = f.iteration_closes[close];
+    // The raw closed-return proof routes failures straight to the generator's
+    // rejection with no additional source handler or enclosing close.
+    Need(action.await && action.thrown == f.terminal);
   }
   std::pmr::vector<std::uint8_t> enclosing_jumps(&scratch);
   if (!native.enclosing_transfers.empty()) {

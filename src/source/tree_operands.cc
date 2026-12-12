@@ -810,6 +810,13 @@ class OperandCheck {
           const auto& yielded = Node<YieldExpr>(expression);
           RequireMeaning((yielded.form == YieldForm::kDirect && operation.origin.form == analysis::YieldForm::kDirect) ||
               (yielded.form == YieldForm::kDelegate && operation.origin.form == analysis::YieldForm::kDelegate), Error::kOperator);
+          if (operation.origin.return_iterator) {
+            RequireMeaning(static_cast<bool>(evaluation_.for_of), Error::kOperator);
+            const auto& routes = evaluation_.for_of->delegate_returns;
+            const auto found = std::ranges::lower_bound(routes, current_,
+                [&](auto a, auto b) { budget_.Step(); return a < b; }, &ForOfDelegateReturn::yield);
+            RequireMeaning(found != routes.end() && found->yield == current_, Error::kOperator);
+          }
           if (tree_.callable == CallableKind::kAsyncGenerator) {
             const auto& origin = operation.origin;
             const bool suspension_proved = yielded.form == YieldForm::kDelegate

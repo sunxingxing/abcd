@@ -73,8 +73,10 @@ class CleanupProof {
   Corridor Scan(const DelegateReturnPort&, const AwaitRegion* = nullptr, std::optional<ExceptionNodeId> = {});
   CloseSites Describe(const DelegateReturnPort&);
   AwaitRegion ProveAwait(abc::CodeOffset);
-  void ProvePort(const DelegateReturnPort&, const CloseSites&, std::span<std::uint8_t> covered);
+  void ProvePort(const DelegateReturnPort&, const CloseSites&, std::span<std::uint8_t> covered,
+      std::pmr::vector<CompletionEdge>& replaced);
   void Mark(std::span<std::uint8_t> covered, abc::CodeOffset pc) const;
+  void RecordReplacedExceptions(ExceptionNodeId, std::pmr::vector<CompletionEdge>&) const;
 
   const abc::MethodBody& body_;
   const abc::FrameLayout& frame_;
@@ -184,6 +186,20 @@ void CleanupProof::Mark(std::span<std::uint8_t> covered, abc::CodeOffset pc) con
   if (at != end && at->offset == pc) covered[at - first] = 1;
 }
 
+void CleanupProof::RecordReplacedExceptions(ExceptionNodeId before, std::pmr::vector<CompletionEdge>& replaced) const {
+  const auto& delegate = open_.delegate;
+  const auto& source = flow_.nodes[before.value];
+  const auto at = source.instruction.value;
+  if (source.phase != ExceptionPhase::kBefore || at <= delegate.begin || at >= delegate.end) return;
+  if (std::ranges::binary_search(open_.members, at)) return;
+  for (std::uint8_t i = 0; i < source.successor_count; ++i) {
+    const auto& edge = source.successors[i];
+    if (edge.kind != ExceptionArcKind::kException) continue;
+    const auto target = flow_.nodes[edge.target.value].instruction.value;
+    if (target < delegate.begin || target >= delegate.end) replaced.push_back({before, i});
+  }
+}
+
 CloseSites CleanupProof::Describe(const DelegateReturnPort& port) {
   const auto prefix = Scan(port);
   Require(prefix.read && prefix.await);
@@ -204,7 +220,7 @@ CloseSites CleanupProof::Describe(const DelegateReturnPort& port) {
 }
 
 void CleanupProof::ProvePort(const DelegateReturnPort& port, const CloseSites& sites,
-    std::span<std::uint8_t> covered) {
+    std::span<std::uint8_t> covered, std::pmr::vector<CompletionEdge>& replaced) {
   const auto& corridor = sites.corridor;
   const auto profile = names_.header.profile;
   const auto registers = frame_.registers;
@@ -303,8 +319,26 @@ void CleanupProof::ProvePort(const DelegateReturnPort& port, const CloseSites& s
   verification.resources.bytes -= retained;
   (void)Proof(VerifyCloseOutcomeRelation(body_, profile, registers, flow_, ssa_, query, entries, corridor.exits,
       relation, verification, &*inputs_));
-  for (const auto& event : relation.events) Mark(covered, Site(event.node).pc);
-  for (const auto member : relation.return_members) Mark(covered, Site(member).pc);
+  for (const auto& event : relation.events) {
+    const auto& site = Site(event.node);
+    const auto in_await = std::ranges::find(*sites.awaited.instructions, site.pc) != sites.awaited.instructions->end();
+    const auto* thrown = std::get_if<ThrowOperation>(&site.operation);
+    // Replay checks the explicit rethrow's outcome and payload. A certified
+    // await covers its raw suspension and resume, including resume throws.
+    // Any other observable operation still needs its own source placement.
+    Require((event.proved && event.kind != CloseEventKind::kLexicalScopeExit) ||
+        event.node == corridor.read || event.node == corridor.call ||
+        (in_await && std::holds_alternative<NoOperation>(site.operation)) ||
+        (thrown && thrown->kind == ThrowKind::kValue));
+    Mark(covered, site.pc);
+    // Replay either followed this exception or proved it infeasible at
+    // this position. Raw SSA retains both kinds of original predecessor.
+    RecordReplacedExceptions(event.node, replaced);
+  }
+  for (const auto member : relation.return_members) {
+    Mark(covered, Site(member).pc);
+    RecordReplacedExceptions(member, replaced);
+  }
   for (const auto& edge : relation.leaving) Mark(covered, Site(std::visit([](const auto& e) { return e.source; }, edge.exit)).pc);
 }
 
@@ -323,8 +357,13 @@ DelegateCleanup CleanupProof::Prove() {
   Require(acquisition && *acquisition < delegate.origin.create &&
       std::ranges::all_of(acquisitions, [&](const auto& found) { return found == acquisition; }));
   result.acquisition = *acquisition;
-  ProvePort(*open_.without_method, missing, result.covered);
-  ProvePort(*open_.completed_method, completed, result.covered);
+  std::pmr::vector<CompletionEdge> replaced(arena_.Resource());
+  ProvePort(*open_.without_method, missing, result.covered, replaced);
+  ProvePort(*open_.completed_method, completed, result.covered, replaced);
+  std::ranges::sort(replaced);
+  replaced.erase(std::ranges::unique(replaced).begin(), replaced.end());
+  if (replaced.size() > arena_.Available() / sizeof(CompletionEdge)) throw Error::kResourceLimit;
+  result.replaced_exceptions.assign(replaced.begin(), replaced.end());
   return result;
 }
 }  // namespace

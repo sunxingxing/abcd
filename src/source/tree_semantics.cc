@@ -175,6 +175,17 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       }
       std::ranges::sort(retained.yield_returns, [&](auto a, auto b) { checked.Step(); return a < b; },
           &OriginalYieldClose::expression);
+      checked.Array(retained.delegate_returns, plan.delegate_returns.size());
+      for (std::size_t i = 0; i < plan.delegate_returns.size(); ++i) {
+        checked.Step();
+        const auto route = plan.delegate_returns[i];
+        const auto expression = flow->expressions[route.yield.value];
+        RequireTree(expression && std::holds_alternative<YieldExpr>(tree.expressions[expression->value].expression),
+            TreeStructureError::kOwnership);
+        retained.delegate_returns[i] = {*expression, route};
+      }
+      std::ranges::sort(retained.delegate_returns, [&](auto a, auto b) { checked.Step(); return a < b; },
+          &OriginalDelegateClose::expression);
       copy(retained.binding_values,plan.bindings);
       copy(retained.input_values,graph.input.values);copy(retained.phis,plan.iteration.phis);
       copy(retained.loops,plan.identity.loops);copy(retained.operations,plan.operations);copy(retained.values,plan.values);

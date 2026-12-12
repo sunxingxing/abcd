@@ -12,6 +12,7 @@
 #include "abcd/abc/call_type.h"
 #include "abcd/abc/method_attributes.h"
 #include "../../../src/analysis/capture_flow.h"
+#include "../../../src/source/generator_completion.h"
 #include "../../../src/source/generator_delegate_cleanup.h"
 #include "../../../src/source/generator_delegate_flow.h"
 #include "ssa_fixture.h"
@@ -108,9 +109,27 @@ inline void PrintDelegateReturnPorts(const char* path) {
       };
       const auto cleanup = source::ProveDelegateCleanup(body, frame, names, flow, dispatch, ssa, constants,
           *open, body.handlers.back().offset, ExternalExceptionPolicy::kNoHoleV1, SemanticBudget{}.bytes);
+      auto comparisons = nlohmann::json::array();
+      bool normalized_close = false;
+      if (const auto* proved = std::get_if<source::DelegateCleanup>(&cleanup)) {
+        for (const auto edge : proved->replaced_exceptions) {
+          const auto& raw = sites[flow.nodes[edge.source.value].instruction.value];
+          if (raw.decoded.opcode == Opcode::kEQ_IMM8_V8 || raw.decoded.opcode == Opcode::kNOTEQ_IMM8_V8)
+            comparisons.push_back(method.code->instruction_offset.value + raw.offset.value);
+        }
+        const auto normalized = source::NormalizeGenerator(body, frame, header.profile,
+            source::ResourceFailureScope::kExcluded, SemanticBudget{}.bytes, &names,
+            source::GeneratorExecution::kAsynchronous, source::GeneratorEntry::kNativeFormals,
+            ExternalExceptionPolicy::kNoHoleV1);
+        if (const auto* result = std::get_if<source::GeneratorBody>(&normalized))
+          normalized_close = std::ranges::any_of(result->yields, [&](const auto& site) {
+            return site.origin.return_iterator == proved->acquisition;
+          });
+      }
       results.push_back({{"without_method", port(open->without_method)},
           {"completed_method", port(open->completed_method)},
-          {"close_and_return", std::holds_alternative<source::DelegateCleanup>(cleanup)}});
+          {"close_and_return", std::holds_alternative<source::DelegateCleanup>(cleanup)},
+          {"close_comparisons", comparisons}, {"normalized_close", normalized_close}});
     }
   }
   std::cout << results.dump() << '\n';

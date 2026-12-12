@@ -13,6 +13,10 @@ struct DelegateCleanup {
   // Covered original instructions in the delegate's projection interval.
   // A prefix proof grants no authority over a shared external handler.
   std::vector<std::uint8_t> covered;
+  // Original exception edges that leave the interval on the closed RETURN
+  // paths alone. Replacing those paths removes only these inputs to a
+  // shared catch. The caller still proves the interval has no other entry.
+  std::vector<analysis::CompletionEdge> replaced_exceptions;
 };
 
 // Prove both injected returns against one surrounding iterator acquisition.
