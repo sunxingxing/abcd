@@ -126,16 +126,15 @@ inline void BuildCorrespondingRawEvents(RawEventGraph& raw, abc::ProfileId profi
     raw.Connect(dispatch, profile, frame, &semantics, &semantics);
     return;
   }
-  const bool all = replay == CompletionReplay::kAllProtocols;
   const auto refinements = flow.has_exception_refinements
       ? std::span<const SemanticInstruction>{flow.instructions} : std::span<const SemanticInstruction>{};
   // The raw relation needs the encoded private operation's reads, write and
   // throw edge even when it lies outside the query. The source flow binds its
   // identity separately and preserves those effects when it does so.
   NormalizedRawSemantics semantics(profile, frame, flow.awaits,
-      flow.frame ? &*flow.frame : nullptr,
-      all ? std::span<const YieldSite>{flow.yields} : std::span<const YieldSite>{},
-      all ? std::span<const PatternSite>{flow.patterns} : std::span<const PatternSite>{}, refinements);
+      flow.frame ? &*flow.frame : nullptr, flow.yields, flow.patterns, refinements);
+  // The replay mode selects close obligations. The matching graph must use
+  // every instruction certificate from the already-normalized ExceptionFlow.
   raw.Connect(dispatch, profile, frame, nullptr, &semantics);
 }
 }
