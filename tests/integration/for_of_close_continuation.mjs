@@ -132,6 +132,88 @@ async function checkLoopTransfers() {
   }
 }
 
+async function checkRetainedFinallyWrite() {
+  const variants = {
+    returnLiteral: ['return;', 'true'],
+    returnComputed: ['return;', 'actions.replacement()'],
+    breakLiteral: ['break exit;', 'true'],
+    throwLiteral: ['throw actions.failure;', 'true'],
+  };
+  async function trace(create, count, fault) {
+    const events = [];
+    const failure = new Error('body');
+    const closeFailure = new Error('close');
+    let captured;
+    const items = {[Symbol.asyncIterator]() {
+      events.push('open');
+      let index = 0;
+      return {
+        async next() { events.push(`next:${index}`); return {value: index, done: index++ === count}; },
+        get return() {
+          events.push('lookup');
+          if (fault === 'absent') return undefined;
+          if (fault === 'lookup') throw closeFailure;
+          return async () => {
+            events.push('close');
+            if (fault === 'close') throw closeFailure;
+            return {};
+          };
+        },
+      };
+    }};
+    const actions = {
+      failure,
+      capture(action) { captured = action; },
+      async step(item) { events.push(`step:${item}`); },
+      replacement() { events.push('replacement'); return true; },
+      after() { events.push('after'); },
+    };
+    const action = create(items, actions);
+    assert.equal(action, captured);
+    for (let execution = 0; execution < 2; execution++) {
+      try { events.push(['value', await action()]); }
+      catch (error) {
+        assert.ok(error === failure || error === closeFailure);
+        events.push(['error', error === failure ? 'body' : 'close']);
+      }
+    }
+    return events;
+  }
+  for (const [name, [transfer, rhs]] of Object.entries(variants)) {
+    const code = `export function create(items, actions) {
+      const action = async () => {
+        exit: try {
+          for await (const item of items) {
+            if (!finished) { ${transfer} }
+            await actions.step(item);
+          }
+        } finally { finished = ${rhs}; actions.after(); }
+        return finished;
+      };
+      actions.capture(action);
+      let finished = false;
+      return action;
+    }`;
+    const input = join(work, `${name}.js`);
+    writeFileSync(input, code);
+    const {create: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    for (const level of [0, 2]) {
+      const label = `${name}-O${level}`, out = join(work, label), abc = `${out}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const {create: recovered} = await import(pathToFileURL(join(out, record.source)));
+      for (const count of [0, 1, 2]) for (const fault of ['', 'absent', 'lookup', 'close']) {
+        assert.deepEqual(await trace(recovered, count, fault), await trace(original, count, fault),
+          `${label}/${count}/${fault}`);
+      }
+    }
+  }
+}
+
 try {
   const input = join(work, 'continuation.js');
   writeFileSync(input, source);
@@ -157,6 +239,7 @@ try {
     }
   }
   await checkLoopTransfers();
+  await checkRetainedFinallyWrite();
 } finally {
   rmSync(work, {recursive: true, force: true});
 }
