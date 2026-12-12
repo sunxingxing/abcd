@@ -63,6 +63,10 @@ class CatchRegisterPaths {
       const auto& node = flow.nodes[pending_[i].value];
       const auto instruction = node.instruction.value;
       if (settlement_ && flow.instructions[instruction].pc >= *settlement_) continue;
+      if (!graph_.completed_exits.empty()) {
+        Charge(work_, 1 + std::bit_width(graph_.completed_exits.size()));
+        if (std::ranges::binary_search(graph_.completed_exits, node.instruction, {}, &CompletedAsyncExit::first)) continue;
+      }
       const auto& registers = flow.instructions[instruction].effects.normal_registers;
       if (node.phase == ExceptionPhase::kBefore) {
         // Raw reads are conservative. A protocol commit skipped by native
@@ -157,6 +161,14 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
   try {
     auto work = budget.work;
     const auto charge = [&] { Charge(work); };
+    const auto completed_exits = original ? original->completed_exits : std::span<const CompletedAsyncExit>{};
+    std::size_t lower = 0;
+    for (const auto& exit : completed_exits) {
+      charge();
+      if (exit.first.value < lower || exit.last < exit.first || exit.last.value >= body.instructions.size())
+        return fail(AwaitCatchError::kRegion);
+      lower = std::size_t(exit.last.value) + 1;
+    }
     const auto retain = [&](std::size_t bytes) {
       if (bytes > budget.bytes) throw std::bad_alloc{};
       budget.bytes -= bytes;
@@ -324,6 +336,7 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
         uses.Assign(position(reg->value), position(std::uint64_t(reg->value) + 1), use);
     };
     std::size_t next_probe = 0, suffix_region = regions.size(), suffix_await = awaits.size();
+    auto suffix_exit = completed_exits.size();
     for (auto site = body.instructions.rbegin(); site != body.instructions.rend(); ++site) {
       charge();
       while (suffix_region && site->offset < Start(Region(regions[suffix_region - 1]))) {
@@ -332,6 +345,8 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
       const auto* region = suffix_region ? &Region(regions[suffix_region - 1]) : nullptr;
       while (suffix_await && site->offset < awaits[suffix_await - 1].await) { charge(); --suffix_await; }
       const auto* awaited = suffix_await ? &awaits[suffix_await - 1] : nullptr;
+      const auto index = static_cast<std::size_t>(site.base() - body.instructions.begin() - 1);
+      while (suffix_exit && index < completed_exits[suffix_exit - 1].first.value) { charge(); --suffix_exit; }
       const auto lifted = LiftSemanticInstruction(*site, profile, frame_size);
       const auto* instruction = std::get_if<SemanticInstruction>(&lifted);
       // A closed suffix with no possible reads proves a register dead even
@@ -344,7 +359,8 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
         if (!suffix_target || pc < *suffix_target) suffix_target = pc;
       };
       bool folded_protocol = awaited && site->offset <= awaited->continuation;
-      const bool native_exit = settlement && site->offset >= *settlement;
+      const bool native_exit = (settlement && site->offset >= *settlement) ||
+          (suffix_exit && index <= completed_exits[suffix_exit - 1].last.value);
       if constexpr (std::is_same_v<Certificate, YieldSite>) {
         // Async NEXT may go around independent source code. Only the actual
         // rejected throw ends the owned raw corridor.

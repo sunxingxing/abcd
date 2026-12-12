@@ -8,6 +8,10 @@
 #include "abcd/analysis/exception_flow.h"
 
 namespace abcd::analysis {
+struct CompletedAsyncExit {
+  InstructionId first, last;
+};
+
 // Owned by generator normalization on the same decoded layout used for
 // the yield/await certificates. The masks distinguish ordinary retained
 // writes from protocol commits that native THROW can bypass.
@@ -15,6 +19,9 @@ struct OriginalYieldCatchGraph {
   const ExceptionFlow& flow;
   const ExceptionDispatch& dispatch;
   std::span<const std::uint8_t> retained, interior;
+  // Verified disjoint terminal intervals in original instruction order.
+  // Entry is allowed only at first; no user catch observes settlement.
+  std::span<const CompletedAsyncExit> completed_exits = {};
 };
 
 [[nodiscard]] std::variant<AwaitCatchProof, AwaitCatchFailure>
