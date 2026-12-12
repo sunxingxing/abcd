@@ -296,6 +296,117 @@ std::string ArrayDecision(bool split, bool renamed, bool barrier) {
   Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, output)));
   return output.str();
 }
+std::string ReplayDecision(bool split, bool arm_effects) {
+  using namespace analysis;
+  // The first selection feeds a local predicate. The next selected value
+  // stays materialized, with a test and a separate member read in an argument.
+  enum : std::uint8_t {
+    kFirst, kObserve, kSecond, kMark, kLeft, kRight, kGood, kBad,
+    kOuter, kInner, kMissing, kKey,
+  };
+  constexpr std::uint8_t selected = 0, outer = 1, inner = 2, argument = 3, ports = 4;
+  std::vector<std::uint8_t> code;
+  const auto emit = [&](abc::Opcode opcode, std::initializer_list<std::uint8_t> operands = {}) {
+    const auto wire = static_cast<std::uint16_t>(opcode);
+    code.push_back(static_cast<std::uint8_t>(wire));
+    if (wire > UINT8_MAX) code.push_back(static_cast<std::uint8_t>(wire >> 8));
+    code.insert(code.end(), operands);
+  };
+  const auto read = [&](std::uint8_t property, std::uint8_t object = ports) {
+    emit(abc::Opcode::kLDA_V8, {object});
+    emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16, {0, property, 0});
+  };
+  const auto jump = [&](abc::Opcode opcode) {
+    const auto site = code.size();
+    emit(opcode, {0});
+    return site;
+  };
+  const auto patch = [&](std::size_t site) {
+    Check(code.size() - site <= INT8_MAX);
+    code[site + 1] = static_cast<std::uint8_t>(code.size() - site);
+  };
+  const auto test = [&] {
+    emit(abc::Opcode::kCALLRUNTIME_ISFALSE_PREF_IMM8, {0});
+    return jump(abc::Opcode::kJNEZ_IMM8);
+  };
+  read(kFirst);
+  const auto first = test();
+  read(kObserve);
+  if (split) emit(abc::Opcode::kJMP_IMM8, {2});
+  read(kSecond);
+  const auto second = test();
+  if (arm_effects) read(kMark);
+  read(kLeft);
+  const auto selected_join = jump(abc::Opcode::kJMP_IMM8);
+  patch(first); patch(second);
+  if (arm_effects) read(kMark);
+  read(kRight);
+  patch(selected_join);
+  const auto false_value = test();
+  read(kGood);
+  const auto value_join = jump(abc::Opcode::kJMP_IMM8);
+  patch(false_value);
+  read(kBad);
+  patch(value_join);
+  emit(abc::Opcode::kSTA_V8, {selected});
+  read(kOuter);
+  emit(abc::Opcode::kSTA_V8, {outer});
+  read(kInner);
+  emit(abc::Opcode::kSTA_V8, {inner});
+  emit(abc::Opcode::kLDUNDEFINED);
+  emit(abc::Opcode::kSTRICTEQ_IMM8_V8, {0, selected});
+  const auto has_value = jump(abc::Opcode::kJEQZ_IMM8);
+  read(kMissing);
+  emit(abc::Opcode::kCALLTHIS0_IMM8_V8, {0, ports});
+  const auto argument_join = jump(abc::Opcode::kJMP_IMM8);
+  patch(has_value);
+  read(kKey, selected);
+  patch(argument_join);
+  emit(abc::Opcode::kSTA_V8, {argument});
+  emit(abc::Opcode::kLDA_V8, {inner});
+  emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8, {0, ports, argument});
+  emit(abc::Opcode::kSTA_V8, {argument});
+  emit(abc::Opcode::kLDA_V8, {outer});
+  emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8, {0, ports, argument});
+  emit(abc::Opcode::kRETURN);
+
+  const auto graph = Import(code, ports);
+  FunctionSyntax syntax{};
+  syntax.callable = CallableKind::kFunction;
+  syntax.strictness = Strictness::kStrict;
+  syntax.names = {u"ports", u"first", u"observe", u"second", u"mark", u"left", u"right",
+      u"good", u"bad", u"outer", u"inner", u"missing", u"key"};
+  syntax.parameters = {{NameId{0}, NameEvidence::kDebugRange}};
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  for (std::size_t i = 0; i < graph.ops.size(); ++i)
+    if (const auto* field = std::get_if<ValueNamedRead>(&graph.ops[i].operation))
+      constants[i] = NameId{field->name.value + 1};
+  const ExpressionConstants view{constants, syntax.names.size()};
+  const auto evaluation = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+      ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {syntax.identity.contract, view, syntax.names});
+  Check(std::holds_alternative<EvaluationPlan>(evaluation));
+  const auto& plan = std::get<EvaluationPlan>(evaluation);
+  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+  TreeCheckBudget budget({});
+  const auto regions = FindSelectionExpressions(graph, control, plan, budget, nullptr, {}, true,
+      ConstructionArmDiscovery::kPublished);
+  const auto region = std::ranges::find_if(regions, [](const auto& row) {
+    return !row.original_condition_prefixes.empty();
+  });
+  Check(region != regions.end() && plan.logical_values[region->merged.value] == region->branch);
+  Check(region->arm_effects.empty() != arm_effects);
+  auto forged = plan;
+  forged.operations[region->branch.value].consumer.reset();
+  Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
+  const auto built = BuildFunctionTree(graph, control, plan, syntax, view);
+  Check(std::holds_alternative<ConstructedFunction>(built));
+  const auto& tree = std::get<ConstructedFunction>(built).tree;
+  Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, plan, tree, view)));
+  auto family = std::get<ConstructedFamily>(BuildFunctionFamily({{tree, {}, {}}}, tree.owner));
+  std::ostringstream output;
+  Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, output)));
+  return output.str();
+}
 analysis::ValueProgram MemberChain(unsigned count, abc::ProfileId profile,
     std::optional<FunctionInput>* input = nullptr, bool shared = false, bool barrier = false,
     bool wrong_receiver = false) {
@@ -1017,6 +1128,18 @@ int main(int argc, char** argv) {
     }
     std::cout << "]\n";
     return 0;
+  }
+  if (argc == 1 || (argc == 2 && std::string_view(argv[1]) == "--replayed-decision-sources")) {
+    const bool emit = argc == 2;
+    if (emit) std::cout << '[';
+    for (const bool split : {false, true}) for (const bool arm_effects : {false, true}) {
+      const auto source = ReplayDecision(split, arm_effects);
+      if (emit) {
+        if (split || arm_effects) std::cout << ',';
+        std::cout << source;
+      }
+    }
+    if (emit) { std::cout << "]\n"; return 0; }
   }
   if (argc == 2 && std::string_view(argv[1]) == "--selection-budget") {
     SelectionBudget();
