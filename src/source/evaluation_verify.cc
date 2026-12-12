@@ -470,7 +470,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         step(); Require(plan.cells && cell.value < plan.cells->cells.cells.size(), Error::kOwnership);
       }
     }
-    Require(has_spread == (ArrayInitializations(plan) != nullptr), Error::kOwnership);
+    Require(!has_spread || ArrayInitializations(plan), Error::kOwnership);
     std::vector<std::optional<analysis::OpId>> literal_projection;
     auto projected_literals = EvaluationMemberOwners(plan);
     Require(has_template==bool(plan.templates),Error::kOwnership);
@@ -479,6 +479,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       for(std::size_t i=0;i<graph.ops.size();++i){step();literal_projection[i]=plan.templates->owners[i]?plan.templates->owners[i]:(EvaluationMemberOwners(plan).empty()?std::nullopt:EvaluationMemberOwners(plan)[i]);}projected_literals=literal_projection;
     }
     if (const auto* arrays = ArrayInitializations(plan)) {
+      Require(!arrays->arrays.empty(), Error::kOwnership);
       const auto proof = VerifyArrayInitializationStructure(graph, *arrays, {bytes, work}, &plan);
       if (const auto* error = std::get_if<ArrayInitializationError>(&proof)) return
           *error == ArrayInitializationError::kResourceLimit ? Error::kResourceLimit :

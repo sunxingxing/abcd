@@ -407,6 +407,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     std::vector<EvaluationUses> visible;
     admit(literal_allocations.capacity() - graph.ops.size(), sizeof(std::uint8_t));
     bool has_definitions = false, has_spread = false, has_object_rest = false;
+    bool has_length_write = false;
+    const bool has_constants = array_source.constants.operations.size() == graph.ops.size();
     bool has_cells = !demands.empty() || !entry_demands.empty() || !binding_demands.empty();
     bool has_arguments = false;
     std::size_t next_function = 0;
@@ -416,6 +418,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       has_object_rest |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueObjectRest>(op.operation);
       has_arguments |= shape && shape->NeedsArgumentFrame();
       has_spread |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueArraySpread>(op.operation);
+      has_length_write |= has_constants && op.life == analysis::ValueLife::kLive &&
+          std::holds_alternative<analysis::ValueOwnWrite>(op.operation) &&
+          ArrayLengthOperation(op, array_source.constants.operations[i], array_source.names) == ArrayLengthAccess::kWrite;
       const bool projected = projected_op(i);
       const bool computed_method = projected && ComputedFunctionNames(plan.call_spread_contract) &&
           IsProjectedComputedObjectMethod(graph, EvaluationMemberOwners(plan), i);
@@ -573,7 +578,23 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       admit(tpl_budget.Bytes(), 1);
       step(tpl_budget.Work());
     }
-    if (has_template || has_spread) {
+    const bool construct_arrays = has_spread || (has_length_write &&
+        [&] {
+          for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+            step(); const auto& op = graph.ops[i];
+            if (op.life != analysis::ValueLife::kLive ||
+                !std::holds_alternative<analysis::ValueOwnWrite>(op.operation) ||
+                ArrayLengthOperation(op, array_source.constants.operations[i], array_source.names) !=
+                    ArrayLengthAccess::kWrite) continue;
+            const auto base = ResolveEvaluationOperand(plan, graph.uses[op.first_use.value].operand);
+            const auto* value = std::get_if<analysis::ValueId>(&base);
+            const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
+            if (result && std::holds_alternative<analysis::ValueArrayAllocation>(graph.ops[result->op.value].operation))
+              return true;
+          }
+          return false;
+        }());
+    if (has_template || construct_arrays) {
       admit(graph.ops.size(), sizeof(std::optional<analysis::OpId>));
       literal_projection.resize(graph.ops.size());
       admit(literal_projection.capacity() - graph.ops.size(), sizeof(std::optional<analysis::OpId>));
@@ -609,7 +630,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
       plan.literals = std::get<LiteralPlan>(std::move(built));
     };
-    if (has_spread) {
+    if (construct_arrays) {
       EvaluationInputSite failure;
       const auto prepare_fields = [&](std::span<const std::optional<analysis::OpId>> owners,
           std::span<const std::optional<std::uint32_t>> buffers, analysis::SemanticBudget allowance)
@@ -648,7 +669,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       step(literal_projection.size());
       project_literals({});
     }
-    if (has_definitions || has_spread) {
+    if (has_definitions || construct_arrays) {
       if (!plan.literals) {
         // Buffered prefix lengths for staged definitions. The array proof
         // already owns these when spreads are present.

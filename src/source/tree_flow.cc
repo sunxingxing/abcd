@@ -2140,13 +2140,14 @@ class FlowCheck {
       budget_.Step(); const auto expression = flow_.expressions[array.allocation.value];
       Require(expression.has_value(), Error::kPlacement);
       const auto* syntax = std::get_if<ArrayExpr>(&tree_.expressions[expression->value].expression);
-      Require(syntax && syntax->buffered == array.buffered && syntax->elements.count >= array.buffered, Error::kPlacement);
+      Require(syntax && syntax->buffered == array.buffered && syntax->elements.count >= array.buffered &&
+          syntax->trailing_elisions == array.trailing_elisions, Error::kPlacement);
       ++arrays_seen; std::uint32_t next = array.buffered;
       for (std::uint32_t i = 0; i < array.buffered; ++i) {
         budget_.Step(); const auto id = tree_.arguments[syntax->elements.first + i];
         const auto& node = tree_.expressions[id.value];
         const auto* element = std::get_if<ArrayElement>(&node.expression);
-        Require(element && std::holds_alternative<ArrayValueElement>(element->element) &&
+        Require(element && !element->elisions_before && std::holds_alternative<ArrayValueElement>(element->element) &&
             node.origin.value == graph_.ops[array.allocation.value].origin.value, Error::kPlacement);
       }
       for (std::uint32_t i = 0; i < array.count; ++i) {
@@ -2156,7 +2157,8 @@ class FlowCheck {
             tree_.arguments[syntax->elements.first + next], Error::kPlacement);
         const auto& node = tree_.expressions[tree_.arguments[syntax->elements.first + next++].value];
         const auto* element = std::get_if<ArrayElement>(&node.expression);
-        Require(element && node.origin.value == graph_.ops[step.operation.value].origin.value &&
+        Require(element && element->elisions_before == step.elisions_before &&
+            node.origin.value == graph_.ops[step.operation.value].origin.value &&
             (step.kind == ArrayStepKind::kSpread ? std::holds_alternative<ArraySpreadElement>(element->element) :
                 std::holds_alternative<ArrayValueElement>(element->element)), Error::kPlacement);
       }

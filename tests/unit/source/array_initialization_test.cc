@@ -6,6 +6,7 @@
 #include "abcd/source/tree_printer.h"
 #include <sstream>
 #include <algorithm>
+#include <bit>
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/source/array_initialization.h"
 #include "../../../src/source/array_allocation_motion.h"
@@ -62,6 +63,66 @@ struct Sample {
   std::vector<std::u16string> names{u"length"};
   ExpressionConstants Constants() const { return {constants, names.size()}; }
 };
+void SparseLength() {
+  constexpr auto contract = SourceContract::kLanguageSourceV1;
+  for (const bool split : {false, true}) for (const bool copy : {false, true}) {
+    for (const auto length : {0U, 3U, 5U, UINT32_MAX}) {
+      Fixture f;
+      f.Add(ValueArrayAllocation{}, true, {});
+      f.graph.ops.back().normal = LanguageEffect::kAllocation;
+      const auto array = *f.graph.ops.back().result;
+      auto receiver = array;
+      if (copy) {
+        f.Add(ValueCopy{}, true, {{OperandRole::kInput, array}});
+        receiver = *f.graph.ops.back().result;
+      }
+      f.Add(ValueIndexedWrite{2}, false, {{OperandRole::kBase, receiver},
+          {OperandRole::kStoredValue, abcd::analysis::IntegerLiteral{9}}});
+      f.graph.ops.back().normal = LanguageEffect::kHeapWrite;
+      const auto setter = f.graph.ops.size();
+      f.Add(ValueOwnWrite{OwnWriteKind::kStore, {0}, 0}, false,
+          {{OperandRole::kBase, receiver}, {OperandRole::kStoredValue,
+              Float64Bits{std::bit_cast<std::uint64_t>(static_cast<double>(length))}}});
+      auto& write = f.graph.ops.back();
+      write.normal = write.before_throw = LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
+      write.exceptional = ExceptionalCompletion::kMayThrow;
+      f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, array}});
+      if (split) {
+        for (std::uint32_t i = 0; i < f.graph.ops.size(); ++i) {
+          const bool last = i + 1 == f.graph.ops.size();
+          f.graph.ops[i].block = {i}; f.graph.ops[i].order = 0;
+          f.graph.blocks.push_back({{i}, 1, {i}, static_cast<std::uint8_t>(!last)});
+          if (!last) f.graph.edges.push_back({{i}, {i + 1}, FlowEdgeKind::kFallthrough, 0});
+        }
+      } else {
+        f.graph.blocks = {{{0}, static_cast<std::uint32_t>(f.graph.ops.size()), {0}, 0}};
+      }
+      Sample sample{std::move(f.graph)};
+      sample.constants.resize(sample.graph.ops.size()); sample.constants[setter] = NameId{0};
+      const auto build = [&] {
+        return BuildArrayInitializations(sample.graph, contract, sample.Constants(), sample.names);
+      };
+      const auto result = build();
+      if (length == 0) { Check(std::get<ArrayInitializationError>(result) == ArrayInitializationError::kCursor); continue; }
+      auto plan = std::get<ArrayInitializationPlan>(result);
+      Check(plan.arrays.size() == 1 && plan.steps.size() == 2 && !plan.arrays.front().has_spread);
+      Check(plan.steps.front().elisions_before == 2 && plan.steps.back().kind == ArrayStepKind::kExtend);
+      Check(plan.arrays.front().trailing_elisions == length - 3);
+      const auto verified = [&] {
+        return VerifyArrayInitializations(sample.graph, plan, contract, sample.Constants(), sample.names);
+      };
+      Check(std::holds_alternative<std::uint64_t>(verified()));
+      ++plan.arrays.front().trailing_elisions;
+      Check(std::get<ArrayInitializationError>(verified()) == ArrayInitializationError::kCorrespondence);
+      --plan.arrays.front().trailing_elisions;
+      --plan.steps.front().elisions_before;
+      Check(std::get<ArrayInitializationError>(verified()) == ArrayInitializationError::kCorrespondence);
+      ++plan.steps.front().elisions_before;
+      sample.names[0] = u"other";
+      Check(std::get<ArrayInitializationError>(verified()) == ArrayInitializationError::kCorrespondence);
+    }
+  }
+}
 enum class LengthObservation { kNone, kFinished, kIncremented, kDuringConstruction };
 Sample Make(unsigned count, bool copies=false, bool split=false, bool expose=false, bool late=false,
     LengthObservation observation=LengthObservation::kNone) {
@@ -205,7 +266,7 @@ void Counterexamples() {
   forged = built; forged.arrays[0].allocation = {1}; reject(forged);
   Check(built.arrays[0].has_spread);
   forged = built; forged.arrays[0].has_spread = false; reject(forged);
-  forged = built; forged.metadata.length_reads[2] = 0; reject(forged);
+  forged = built; forged.metadata.lengths[2] = ArrayLengthAccess::kNone; reject(forged);
   forged = built; forged.contract = SourceContract::kLanguageSourceV5; reject(forged);
 
   const auto metadata = [&](const ArrayInitializationPlan& plan) {
@@ -213,7 +274,7 @@ void Counterexamples() {
         original.Constants(), original.names, {0});
   };
   Check(std::holds_alternative<std::uint64_t>(metadata(built)));
-  forged = built; forged.metadata.length_reads[2] = 0;
+  forged = built; forged.metadata.lengths[2] = ArrayLengthAccess::kNone;
   Check(std::get<ArrayInitializationError>(metadata(forged)) == ArrayInitializationError::kCorrespondence);
   forged = built; forged.metadata.buffers[0] = 1;
   Check(std::get<ArrayInitializationError>(metadata(forged)) == ArrayInitializationError::kCorrespondence);
@@ -262,8 +323,8 @@ void Trees() {
       });
       Check(structure > 0 && semantics == structure);
       auto constants = sample.constants;
-      const auto& reads = evaluation.literals->arrays->metadata.length_reads;
-      const auto length = std::find(reads.begin(), reads.end(), std::uint8_t{1});
+      const auto& reads = evaluation.literals->arrays->metadata.lengths;
+      const auto length = std::find(reads.begin(), reads.end(), ArrayLengthAccess::kRead);
       Check(length != reads.end());
       constants[length - reads.begin()] = std::monostate{};
       auto view = sample.Constants();
@@ -852,6 +913,7 @@ int main() {
   Trees();
   Counterexamples();
   LengthObservations();
+  SparseLength();
   constexpr auto contract=SourceContract::kLanguageSourceV1;
   for(unsigned n:{1U,200U,201U,400U,800U}) for(bool split:{false,true}) {
     auto sample=Make(n,true,split);
