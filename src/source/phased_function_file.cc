@@ -258,7 +258,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
     const SendableModuleSlots* sendable_slots, analysis::EntryFrameCount entry_frames,
     std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields,
-    const ClassPrivateInstallation* private_class) {
+    const ClassPrivateInstallation* private_class, const abc::MethodLookup* lookup) {
   try {
     auto left = budget;
     const auto admit = [&](std::size_t count, std::size_t width = 1) {
@@ -333,7 +333,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     const bool raw_generator = class_method && class_method->MayHavePrivateGeneratorBody() &&
         !body.tries.empty() && HasRawGeneratorCreation(body);
     if (native_generator || raw_generator) {
-      const GeneratorNames names{file, header, index, method.offset};
+      const GeneratorNames names{file, header, index, method.offset, lookup};
       auto normalization = NormalizeGenerator(body, frame, header.profile,
           kSourceResourceFailures, left.bytes, &names,
           context.Callable() == CallableKind::kAsyncGenerator ? GeneratorExecution::kAsynchronous : GeneratorExecution::kSynchronous,

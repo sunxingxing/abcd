@@ -858,8 +858,65 @@ async function checkThreadedIteratorResume() {
   }
 }
 
+async function checkHoistedGeneratorClosures() {
+  async function trace(run, stop, reject) {
+    const values = [], effects = [];
+    const failure = {};
+    const observe = (tag, fail = false) => (change, read) => {
+      effects.push([tag, read()]);
+      if (fail) throw failure;
+      values.push({change, read});
+    };
+    const first = run(3, observe('first', reject));
+    const second = run(9, observe('second'));
+    const ignored = run(0, observe('unstarted'));
+    assert.deepEqual(effects, []);
+    assert.deepEqual(await ignored.return('skipped'), {value: 'skipped', done: true});
+    const next = async iterator => {
+      try { return await iterator.next(); }
+      catch (error) { assert.equal(error, failure); return 'observer error'; }
+    };
+    const steps = [await next(first), await next(second)];
+    if (reject) {
+      steps.push(await next(first));
+    } else {
+      assert.notEqual(values[0].read, values[1].read);
+      assert.notEqual(values[0].change, values[1].change);
+      effects.push([values[0].change(4), values[0].read(), values[1].read()]);
+      steps.push(stop ? await first.return('closed') : await first.next(2));
+    }
+    steps.push(await second.next(-1));
+    effects.push(values.map(({read}) => read()));
+    return {steps, effects};
+  }
+  for (const asynchronous of [false, true]) {
+    const name = asynchronous ? 'async-hoisted-closures' : 'sync-hoisted-closures';
+    const code = `export ${asynchronous ? 'async ' : ''}function* run(value, observe) {
+      function change(amount) { value += amount; return read(); }
+      function read() { return value; }
+      observe(change, read);
+      const amount = yield read();
+      yield change(amount);
+    }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    const input = join(root, `${name}.js`);
+    writeFileSync(input, code);
+    for (const opt of [0, 2]) {
+      const output = join(root, `${name}-O${opt}`), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      const published = record(abc, output);
+      assert.ok(published?.source_complete, `${name}-O${opt} ${JSON.stringify(published?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, published.source)));
+      for (const [stop, reject] of [[false, false], [true, false], [false, true]])
+        assert.deepEqual(await trace(run, stop, reject), await trace(original, stop, reject));
+    }
+  }
+}
+
 let comparisons = 0;
 try {
+  await checkHoistedGeneratorClosures();
   await checkThreadedIteratorResume();
   await checkIteratorReturnPayload();
   for (const [name, body] of Object.entries(sources)) {

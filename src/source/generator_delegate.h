@@ -8,12 +8,15 @@
 #include "abcd/abc/metadata_index.h"
 #include "abcd/source/function_emit_error.h"
 
+namespace abcd::abc { class MethodLookup; }
+
 namespace abcd::source {
 struct GeneratorNames {
   const corpus::AbcFile& file;
   const abc::Header& header;
   const abc::MetadataIndex& index;
   abc::EntityOffset method;
+  const abc::MethodLookup* lookup = nullptr;
 };
 struct GeneratorDelegate {
   analysis::YieldRegion origin;

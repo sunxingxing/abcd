@@ -963,7 +963,7 @@ class FamilyReader {
         return FilePhasedFunction::Read(file_, header_, index_, *owner, child_limits_,
             modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_,
             partial_closure ? LexicalBindingMode::kPartialClosure : result_.lexical_bindings,
-            slots, entry_frames, count_hint, private_fields, private_class);
+            slots, entry_frames, count_hint, private_fields, private_class, &lookup_);
       };
       auto read = read_body(sendable);
       if (!sendable) {

@@ -71,7 +71,7 @@ class FilePhasedFunction {
       const SendableModuleSlots* sendable_slots = nullptr,
       analysis::EntryFrameCount entry_frames = {}, std::uint32_t instruction_count_hint = 0,
       std::span<const analysis::PrivateFieldSite> private_fields = {},
-      const ClassPrivateInstallation* private_class = nullptr);
+      const ClassPrivateInstallation* private_class = nullptr, const abc::MethodLookup* lookup = nullptr);
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
       const TreeCensusFailure&, analysis::SemanticBudget);
   std::variant<std::uint64_t, ExceptionControlError> RetryLexicalScope(
