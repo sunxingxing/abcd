@@ -13,6 +13,10 @@ const bodies = {
   consumed: 'const result = yield* hooks.items(); hooks.finish(result);',
   repeated: 'yield* hooks.items(); yield* hooks.items();',
   'with-await': 'await hooks.prepare(); const result = yield* hooks.items(); await hooks.finish(result);',
+  caught: 'try { yield* hooks.items(); } catch (error) { hooks.report(error); }',
+  'caught-with-locals': `const label = hooks.label();
+    try { yield* hooks.items(); }
+    catch (error) { hooks.report(error, label); backup.finish(label); }`,
 };
 
 async function trace(run, action, close) {
@@ -27,6 +31,7 @@ async function trace(run, action, close) {
   };
   const hooks = {
     prepare() { events.push('prepare'); },
+    label() { events.push('label'); return 'retained'; },
     items() {
       assert.equal(this, hooks);
       let first = true;
@@ -64,8 +69,12 @@ async function trace(run, action, close) {
       return {[Symbol.asyncIterator]() { events.push('acquire'); return iterator; }};
     },
     finish(value) { events.push(['finish', value]); },
+    report(error, label) {
+      assert.equal(this, hooks);
+      events.push(['catch', error === reason ? 'reason' : error instanceof TypeError ? 'TypeError' : 'foreign', label]);
+    },
   };
-  const generator = run(hooks);
+  const generator = run(hooks, {finish(value) { events.push(['backup', value]); }});
   assert.deepEqual(events, []);
   const read = pending => pending.then(
     value => [value.done, value.value],
@@ -84,17 +93,18 @@ function exportRecord(abc, output) {
   return manifest.records.find(record => record.source_status !== 2);
 }
 
-function changeReceiver(abc, output) {
+function disassembleFile(abc) {
   const assembly = `${abc}.asm`;
   execFileSync(disassemble, ['--verbose', abc, assembly]);
-  const call = readFileSync(assembly, 'utf8').split('\n')
-    .find(line => /^\s*callthis1\s/.test(line));
-  assert.match(call, /# offset:\s*0x[0-9a-f]+/i);
-  const site = Number.parseInt(call.match(/# offset:\s*0x([0-9a-f]+)/i)[1], 16);
-  const bytes = readFileSync(abc);
-  assert.equal(bytes[site], 0x2e); // CALLTHIS1 imm8, receiver v8, payload v8.
-  assert.notEqual(bytes[site + 2], bytes[site + 3]);
-  bytes[site + 2] = bytes[site + 3]; // Call with the sent value instead of the iterator.
+  return readFileSync(assembly, 'utf8').split('\n');
+}
+
+function offset(line) {
+  assert.match(line, /# offset:\s*0x[0-9a-f]+/i);
+  return Number.parseInt(line.match(/# offset:\s*0x([0-9a-f]+)/i)[1], 16);
+}
+
+function writePatched(output, bytes) {
   let low = 1, high = 0;
   for (const byte of bytes.subarray(12)) {
     low = (low + byte) % 65521;
@@ -104,9 +114,33 @@ function changeReceiver(abc, output) {
   writeFileSync(output, bytes);
 }
 
+function changeReceiver(abc, output) {
+  const call = disassembleFile(abc).find(line => /^\s*callthis1\s/.test(line));
+  const site = offset(call);
+  const bytes = readFileSync(abc);
+  assert.equal(bytes[site], 0x2e); // CALLTHIS1 imm8, receiver v8, payload v8.
+  assert.notEqual(bytes[site + 2], bytes[site + 3]);
+  bytes[site + 2] = bytes[site + 3]; // Call with the sent value instead of the iterator.
+  writePatched(output, bytes);
+}
+
+function changeCatchTransport(abc, output) {
+  const lines = disassembleFile(abc);
+  const begin = lines.findIndex(line => /^\s*getasynciterator\s/.test(line));
+  assert.ok(begin >= 0);
+  const receiver = /^\s*mov\s+(v\d+), a3\s/;
+  const earlier = new Set(lines.slice(0, begin).map(line => line.match(receiver)?.[1]));
+  const copy = lines.slice(begin + 1).find(line => earlier.has(line.match(receiver)?.[1]) && receiver.test(line));
+  const site = offset(copy);
+  const bytes = readFileSync(abc);
+  assert.equal(bytes[site], 0x45); // MOV v8, v8. The register after a3 is a4.
+  bytes[site + 2] += 1; // Only the internal copy now supplies the other argument to catch.
+  writePatched(output, bytes);
+}
+
 try {
   for (const [label, body] of Object.entries(bodies)) {
-    const code = `export async function* run(hooks) { ${body} }`;
+    const code = `export async function* run(hooks, backup) { ${body} }`;
     const original = (await import('data:text/javascript,' + encodeURIComponent(code))).run;
     const input = join(temporary, `${label}.js`);
     writeFileSync(input, code);
@@ -126,10 +160,20 @@ try {
         assert.deepEqual(await trace(run, action, close), await trace(original, action, close),
           `${label}/O${opt}/${action}/${close}`);
       }
-      if (label !== 'discarded') continue;
-      const changed = `${output}-foreign-receiver`;
-      changeReceiver(abc, `${changed}.abc`);
-      assert.equal(exportRecord(`${changed}.abc`, changed).source_status, 3);
+      if (label === 'discarded') {
+        const changed = `${output}-foreign-receiver`;
+        changeReceiver(abc, `${changed}.abc`);
+        assert.equal(exportRecord(`${changed}.abc`, changed).source_status, 3);
+      }
+      if (label === 'caught' && opt === 2) {
+        const changed = `${output}-foreign-catch-receiver`;
+        changeCatchTransport(abc, `${changed}.abc`);
+        const rejected = exportRecord(`${changed}.abc`, changed);
+        assert.equal(rejected.source_status, 3);
+        assert.ok(rejected.source_failure.causes.some(
+          cause => cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 8),
+        JSON.stringify(rejected.source_failure));
+      }
     }
   }
 } finally {
