@@ -959,6 +959,14 @@ bool DiscardedArgumentEffect(const ValueOp& op, const OpEvaluation& placement) {
     return write->lookup == PropertyLookup::kObject;
   return false;
 }
+bool ArgumentWriteEffect(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
+  const auto& op = graph.ops[id.value];
+  const auto& placement = plan.operations[id.value];
+  if (op.result || op.life != ValueLife::kLive || placement != OpEvaluation{EvaluationKind::kRoot} ||
+      (id.value < plan.assignment_consumers.size() && plan.assignment_consumers[id.value])) return false;
+  if (std::holds_alternative<ValueLexicalStore>(op.operation)) return IsLexicalAssignment(plan, id);
+  return DiscardedArgumentEffect(op, placement);
+}
 bool LinearArgumentEffect(const ValueOp& op, const OpEvaluation& placement) {
   return op.result ? NormalExpressionRoot(op, placement) : DiscardedArgumentEffect(op, placement);
 }

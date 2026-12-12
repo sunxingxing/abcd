@@ -620,7 +620,7 @@ bool PhaseCorridors::MatchesArgumentPrefix(OpId prior, OpId call, UseId input,
       plan_.argument_prefixes.owners[prefix.value] == input &&
       BeforeInSequence(prior, prefix) && BeforeInSequence(prefix, call) && !NeedsLocalStage(prefix))) return false;
   if (NormalDiscardedExpression(graph_.ops[prefix.value], plan_.operations[prefix.value]) ||
-      CheckedPrefixInterval(prefix)) return true;
+      ArgumentWriteEffect(graph_, plan_, prefix) || CheckedPrefixInterval(prefix)) return true;
   TreeCheckBudget uses(budget_.Remaining());
   if (position + 1 < prefixes.size() &&
       (ArgumentPrefixSnapshot(graph_, plan_, prefixes[position + 1],

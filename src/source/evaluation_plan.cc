@@ -1193,7 +1193,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
               if (!load.count || load.end + interval.count != expected ||
                   !sequence.Before(*callee, *receiver) || !sequence.Before(*receiver, prefix) ||
                   prefixes.Owns(*receiver) || LiteralFieldPrefix(plan, *receiver)) break;
-            } else if (!(statement_prefix ? LinearArgumentEffect(graph.ops[prefix.value], plan.operations[prefix.value]) :
+            } else if (!ArgumentWriteEffect(graph, plan, prefix) &&
+                !(statement_prefix ? LinearArgumentEffect(graph.ops[prefix.value], plan.operations[prefix.value]) :
                          NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value])) &&
                 !(later && ArgumentPrefixSnapshot(graph, plan, *later,
                     [&](analysis::OpId save) { return save == prefix; }, field_budget) &&
@@ -1247,6 +1248,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         const bool discarded = NormalDiscardedExpression(op, placement);
         const bool argument_effect = cursor < pending_reference_end &&
             (LinearArgumentEffect(op, placement) ||
+             ArgumentWriteEffect(graph, plan, {index}) ||
              (std::holds_alternative<analysis::ValueSuperCheck>(op.operation) &&
               std::ranges::binary_search(lexical_receiver_checks, analysis::OpId{index}) &&
               ReceiverArgumentLoad(graph, plan, {index})));

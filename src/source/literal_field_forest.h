@@ -56,6 +56,8 @@ class SavedLiteralFieldPrefixes {
 bool NormalExpressionRoot(const analysis::ValueOp&, const OpEvaluation&);
 bool NormalDiscardedExpression(const analysis::ValueOp&, const OpEvaluation&);
 bool DiscardedArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
+// Admits an unowned source assignment as an effect with no result obligation.
+bool ArgumentWriteEffect(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId);
 bool LinearArgumentEffect(const analysis::ValueOp&, const OpEvaluation&);
 // A completed assignment can consume its saved RHS after other argument prefixes.
 std::optional<analysis::OpId> ArgumentAssignmentSave(const analysis::ValueProgram&,
