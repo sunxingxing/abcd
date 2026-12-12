@@ -273,6 +273,17 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
     // separately prove its lexical declaration scope and TDZ lifetime; no
     // initialized load is added.
     reserve(result.deferred_initializations, plan.cells.size());
+    const auto retain_guarded = [&](ExceptionCaptureActivation activation) {
+      auto& activations = result.guarded_activations;
+      if (activations.size() == activations.capacity()) {
+        const auto old = activations.capacity();
+        if (old > (budget.bytes - spent) / sizeof(activation) / 2)
+          throw fail(Error::kResourceLimit);
+        reserve(activations, old ? 2 * old : 1);
+        spent -= old * sizeof(activation);
+      }
+      activations.push_back(activation);
+    };
     for (std::size_t i = 0; i < plan.stores.size();) {
       charge(); const auto first = i++;
       while (i < plan.stores.size() && plan.stores[i].cell.value == plan.stores[first].cell.value) { charge(); ++i; }
@@ -297,15 +308,28 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
                                   {commits[site.value]->value}))
           dominates_all = false;
       }
-      if (!dominates_all) continue;
       const auto& store = plan.stores[*chosen];
       const auto owner = plan.cells[store.cell.value].environment.value;
       if (!allocations[owner] || !commits[store.instruction.value]) continue;
       const auto a = allocations[owner]->value, c = commits[store.instruction.value]->value;
       if (!dominance->Dominates({a}, {c})) continue;
       const auto& scope = dominance->nodes[a];
-      if (scope.begin) result.deferred_initializations.push_back(
-          {store.cell, store.instruction, scope.begin, scope.end});
+      if (!scope.begin) continue;
+      if (dominates_all) {
+        result.deferred_initializations.push_back({store.cell, store.instruction, scope.begin, scope.end});
+      } else {
+        // A restored slot has a different lifetime protocol, including
+        // opaque copies of Hole. Ordinary wrapped stores require the original
+        // allocation to own every Commit and must not absorb restores.
+        bool owns_stores = true;
+        for (std::size_t k = first; k < i && owns_stores; ++k) {
+          charge();
+          const auto site = plan.stores[k].instruction;
+          owns_stores = !restores(site) &&
+              dominance->Dominates({a}, {commits[site.value]->value});
+        }
+        if (owns_stores) retain_guarded({store.cell, scope.begin, scope.end});
+      }
     }
     {
       // Dominance is valid on cyclic phase graphs too: allocation dominates
@@ -360,15 +384,18 @@ std::variant<std::uint64_t, ExceptionLocalFailure> VerifyExceptionDeferredInitia
   const auto invalid = ExceptionLocalFailure{ExceptionLocalError::kInvalidEnvironment, {}};
   if (locals.writes != writes || locals.plan.cells.size() != expected.plan.cells.size() ||
       locals.deferred_initializations.size() != expected.deferred_initializations.size() ||
+      locals.guarded_activations.size() != expected.guarded_activations.size() ||
       locals.plan.allocations.size() != expected.plan.allocations.size() ||
       locals.capture_entries.size() != expected.capture_entries.size() ||
       locals.sendable_stores.size() != expected.sendable_stores.size()) return invalid;
   auto work = expected.plan.work_units;
   const auto comparisons = locals.plan.cells.size() + locals.deferred_initializations.size() +
-      locals.plan.allocations.size() + locals.capture_entries.size() + locals.sendable_stores.size();
+      locals.plan.allocations.size() + locals.capture_entries.size() + locals.sendable_stores.size() +
+      locals.guarded_activations.size();
   if (comparisons > budget.work - work) return ExceptionLocalFailure{ExceptionLocalError::kResourceLimit, {}};
   if (locals.plan.allocations != expected.plan.allocations ||
-      locals.capture_entries != expected.capture_entries || locals.sendable_stores != expected.sendable_stores) return invalid;
+      locals.capture_entries != expected.capture_entries || locals.sendable_stores != expected.sendable_stores ||
+      locals.guarded_activations != expected.guarded_activations) return invalid;
   for (std::size_t i = 0; i < locals.plan.cells.size(); ++i) {
     const auto a = locals.plan.cells[i], b = expected.plan.cells[i];
     if (LocalCellKey(a) != LocalCellKey(b)) return invalid;

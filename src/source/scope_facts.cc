@@ -225,9 +225,10 @@ bool ScopeFacts::Matches(analysis::InstructionId site, const CaptureSite& creati
 }
 std::variant<CaptureCell, ScopeError> ScopeFacts::Rebase(analysis::InstructionId site,
     analysis::CapturedSlot capture, analysis::CaptureDomain domain,
-    std::optional<analysis::InstructionId>* deferred) const {
+    std::optional<analysis::InstructionId>* deferred, CaptureStorageForm* storage) const {
+  if (storage) *storage = CaptureStorageForm::kNative;
   if (const auto* normal = std::get_if<NormalScopeFacts>(&input_))
     return normal->Rebase(site, capture, domain, deferred);
-  return std::get<ExceptionScopeFacts>(input_).Rebase(site, capture, domain, deferred);
+  return std::get<ExceptionScopeFacts>(input_).Rebase(site, capture, domain, deferred, storage);
 }
 }  // namespace abcd::source

@@ -479,6 +479,7 @@ struct OriginalFlow {
       environment_renewal;
   std::vector<OriginalCarriedSlot> carried_slots;
   std::vector<OriginalCarriedSeed> carried_seeds;
+  std::vector<CellId> guarded_local_slots;
   std::vector<std::optional<OriginalCarriedAccess>> carried_accesses; // OpId indexed.
   std::size_t statements=0, bindings=0;
   std::vector<OriginalExceptionRegion> exception_regions;

@@ -83,6 +83,7 @@ struct CarriedExpressionCells {
   std::span<const CellId> cells;
   NameId value_key;
   std::span<const CarriedCapture> captures{};
+  std::span<const CellId> local_slots{};
 };
 using ExpressionConstant = std::variant<std::monostate, NameId, TextId, AggregateConstant, IterResultConstant, ModuleStoreConstant, SendableModuleReadConstant, SendableModuleStoreConstant,
     std::shared_ptr<const ClassTree>, std::shared_ptr<const NamedTdzConstant>>;

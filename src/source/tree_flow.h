@@ -159,6 +159,7 @@ struct TreeFlow {
   std::vector<OriginalCarriedSlot> carried_declarations;
   std::vector<OriginalCarriedSeed> carried_seeds;
   std::vector<std::optional<CarriedAccess>> carried_accesses;
+  std::vector<CellId> guarded_local_slots;
   // Actual assignment targets, not regenerated BindingPlan identities.
   std::vector<std::optional<SymbolId>> phis;
   // Indexed by the freshly checked PhiCopies bundle ordinal.

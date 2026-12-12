@@ -172,8 +172,10 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
         const auto domain=use.domain!=analysis::CaptureDomain::kDefined && defaults && occurrence<accesses.size() && defaults->CaptureAt(accesses[occurrence].instruction)
             ? analysis::CaptureDomain::kGuarded : use.domain;
         ++occurrence;
-        strengthened.domain = JoinCaptureRequirement(domain, requirements[cell->value].value_or(domain));
+        const auto descendant = requirements[cell->value].value_or(analysis::CaptureDomain::kGuarded);
+        strengthened.domain = JoinCaptureRequirement(domain, descendant);
         if (strengthened.domain != use.domain) strengthened.source = requirements[cell->value].source;
+        if (descendant != analysis::CaptureDomain::kGuarded) strengthened.read_guard = CaptureReadGuard::kUnproved;
         require(StrengthensCaptureRequirement(domain, strengthened.domain), Error::kBinding);
         storage.uses.push_back(strengthened);
       }
@@ -210,7 +212,13 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
         step(std::bit_width(cells->cells.size()) + 1);
         const auto cell = FindCell(*cells, IncomingCell{use.cell.depth, use.cell.slot});
         require(cell.has_value(), Error::kCoverage);
-        Combine(requirements[cell->value], use.domain, use.source);
+        // The forwarded requirement may use a descendant's real guard.
+        // Keep its direct SourceAccess occurrence and original exception
+        // port unchanged. An unguarded descendant still strengthens the join.
+        const auto domain = use.domain == analysis::CaptureDomain::kSourceAccess &&
+            use.read_guard == CaptureReadGuard::kNamedTdz
+            ? analysis::CaptureDomain::kGuarded : use.domain;
+        Combine(requirements[cell->value], domain, use.source);
       }
       for (std::size_t c = 0; c < cells->cells.size(); ++c) {
         step(); const auto& cell = cells->cells[c];

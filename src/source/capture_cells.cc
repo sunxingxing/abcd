@@ -363,6 +363,35 @@ std::vector<DeferredCellInitialization> Deferred(const CaptureParent& parent, co
   }
   return result;
 }
+std::vector<CellId> GuardedSlots(const CaptureParent& parent, const CapturePlan& input, Quota& quota) {
+  std::vector<CellId> result;
+  std::size_t count = 0;
+  for (const auto& binding : input.bindings) {
+    quota.Step();
+    count += binding.storage == CaptureStorageForm::kGuardedSlot;
+  }
+  if (!count) return result;
+  quota.Size(result, count);
+  std::size_t next = 0;
+  for (const auto& binding : input.bindings) {
+    quota.Step();
+    if (binding.storage != CaptureStorageForm::kGuardedSlot) continue;
+    Require(!binding.deferred &&
+        (binding.domain == analysis::CaptureDomain::kGuarded ||
+            binding.domain == analysis::CaptureDomain::kSourceAccess) &&
+        std::holds_alternative<analysis::LocalCell>(binding.cell), Error::kCell);
+    const auto target = Project(parent, binding.cell, quota);
+    const auto* cell = std::get_if<ParentCell>(&target);
+    Require(cell && parent.cells && cell->cell.value < parent.cells->cells.size() &&
+        std::holds_alternative<AllocatedCell>(parent.cells->cells[cell->cell.value].storage), Error::kCell);
+    result[next++] = cell->cell;
+  }
+  std::sort(result.begin(), result.end(), [&](auto a, auto b) { quota.Step(); return a < b; });
+  result.erase(std::unique(result.begin(), result.end(), [&](auto a, auto b) {
+    quota.Step(); return a == b;
+  }), result.end());
+  return result;
+}
 struct ClassRootPoint { analysis::InstructionId site; CaptureSite creation; };
 ClassRootPoint RootPoint(const corpus::AbcFile& file, const abc::Header& header,
                          const abc::MetadataIndex& index,
@@ -596,6 +625,7 @@ std::variant<std::uint64_t, CaptureCellFailure> VerifyCaptureTargets(
     }
     Require(next == plan.input.bindings.size(), Error::kCoverage);
     Require(plan.deferred == Deferred(parent, plan.input, quota), Error::kBinding);
+    Require(plan.guarded_slots == GuardedSlots(parent, plan.input, quota), Error::kBinding);
     return quota.Work();
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -625,12 +655,14 @@ std::variant<CaptureCells, CaptureCellFailure> BindCaptureTargets(
       plan.targets[i] = {CellId{incoming.first + static_cast<std::uint32_t>(i)}, Rebase(parent, operation, *cell, quota)};
     }
     plan.deferred = Deferred(parent, plan.input, quota);
+    plan.guarded_slots = GuardedSlots(parent, plan.input, quota);
     const auto checked = VerifyCaptureTargets(parent, child, site, creation, plan, quota.Remaining());
     if (const auto* error = std::get_if<CaptureCellFailure>(&checked)) return *error;
     quota.Step(std::get<std::uint64_t>(checked));
     plan.allocated_bytes = sizeof(plan) + plan.input.allocated_bytes +
         plan.targets.capacity() * sizeof(CaptureCellBinding) +
-        plan.deferred.capacity() * sizeof(DeferredCellInitialization);
+        plan.deferred.capacity() * sizeof(DeferredCellInitialization) +
+        plan.guarded_slots.capacity() * sizeof(CellId);
     plan.work = quota.Work();
     return plan;
   } catch (Error error) { return error;

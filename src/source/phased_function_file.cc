@@ -879,7 +879,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       }
       uses.push_back({{*depth, binding.binding.slot}, checked_store ? analysis::CaptureDomain::kSourceAccess :
           checked && domain == analysis::CaptureDomain::kLanguage ? analysis::CaptureDomain::kGuarded : domain,
-          CaptureOrigin{method.offset, instruction.origin.value_or(instruction.pc), instruction.pc}});
+          CaptureOrigin{method.offset, instruction.origin.value_or(instruction.pc), instruction.pc},
+          checked ? CaptureReadGuard::kNamedTdz : CaptureReadGuard::kUnproved});
       accesses.push_back({before.instruction, load ? analysis::LocalAccessKind::kLoad : analysis::LocalAccessKind::kStore});
     }
     analysis::ModuleInitialization states;

@@ -1793,30 +1793,36 @@ class ForestBuilder {
     if (!carried) return 0;
     Require(carried->owner == owner_ && carried->revision == graph_.revision &&
         carried->cfg_revision == graph_.cfg_revision && evaluation_.cells &&
-        evaluation_.cells->incoming == IncomingCells::kConditional && !carried->cells.empty(),
+        (!carried->cells.empty() || !carried->local_slots.empty()) &&
+        (carried->cells.empty() || evaluation_.cells->incoming == IncomingCells::kConditional),
         Error::kBinding);
     Require(carried->value_key.value < names_.size() && carried->value_key.value < constants_.name_count &&
         names_[carried->value_key.value] == u"0", Error::kConstant);
     const auto& plan = evaluation_.cells->cells;
     std::size_t stores = 0;
-    std::optional<CellId> previous;
-    for (const auto cell : carried->cells) {
-      Step();
-      Require((!previous || *previous < cell) && cell.value < plan.cells.size(), Error::kBinding);
-      const auto& row = plan.cells[cell.value];
-      Require(std::holds_alternative<IncomingCell>(row.storage) && row.first <= plan.accesses.size() &&
-          row.count <= plan.accesses.size() - row.first, Error::kBinding);
-      for (const auto& access : std::span(plan.accesses).subspan(row.first, row.count)) {
+    const auto count = [&](std::span<const CellId> cells, bool incoming) {
+      std::optional<CellId> previous;
+      for (const auto cell : cells) {
         Step();
-        Require(access.operation.value < evaluation_.operations.size(), Error::kBinding);
-        // The ordinary compound update modifies the binding itself. A
-        // carried payload instead needs a separate verified read and store.
-        Require(evaluation_.operations[access.operation.value].kind != EvaluationKind::kCellUpdate,
-                Error::kUnsupportedOperation);
-        stores += access.kind == CellAccessKind::kStore;
+        Require((!previous || *previous < cell) && cell.value < plan.cells.size(), Error::kBinding);
+        const auto& row = plan.cells[cell.value];
+        Require((incoming ? std::holds_alternative<IncomingCell>(row.storage)
+                          : std::holds_alternative<AllocatedCell>(row.storage)) &&
+            row.first <= plan.accesses.size() && row.count <= plan.accesses.size() - row.first,
+            Error::kBinding);
+        for (const auto& access : std::span(plan.accesses).subspan(row.first, row.count)) {
+          Step();
+          Require(access.operation.value < evaluation_.operations.size(), Error::kBinding);
+          // Payload updates need separately verified loads and stores.
+          Require(evaluation_.operations[access.operation.value].kind != EvaluationKind::kCellUpdate,
+                  Error::kUnsupportedOperation);
+          stores += access.kind == CellAccessKind::kStore;
+        }
+        previous = cell;
       }
-      previous = cell;
-    }
+    };
+    count(carried->cells, true);
+    count(carried->local_slots, false);
     return stores;
   }
   std::optional<CarriedSlotBinding> CarriedBinding(analysis::OpId operation) {
@@ -1824,8 +1830,11 @@ class ForestBuilder {
     const auto cell = evaluation_.cells->cells.operations[operation.value];
     if (!cell) return {};
     const auto& carried = *constants_.carried_cells;
-    if (!std::binary_search(carried.cells.begin(), carried.cells.end(), *cell,
-        [&](CellId left, CellId right) { Step(); return left < right; })) return {};
+    const auto contains = [&](std::span<const CellId> cells) {
+      return std::binary_search(cells.begin(), cells.end(), *cell,
+          [&](CellId left, CellId right) { Step(); return left < right; });
+    };
+    if (!contains(carried.cells) && !contains(carried.local_slots)) return {};
     return CarriedSlotBinding{CellSymbol(operation), carried.value_key};
   }
   ExprId CarriedGuard(CarriedSlotBinding binding, analysis::OpId guard,

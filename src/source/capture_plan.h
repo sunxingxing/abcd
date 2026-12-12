@@ -8,10 +8,12 @@
 #include "abcd/source/capture_occurrence.h"
 
 namespace abcd::source {
+enum class CaptureReadGuard : std::uint8_t { kUnproved, kNamedTdz };
 struct CaptureUse {
   analysis::CapturedSlot cell;
   analysis::CaptureDomain domain;
   std::optional<CaptureOrigin> source = {};
+  CaptureReadGuard read_guard = CaptureReadGuard::kUnproved;
 };
 struct CaptureBinding {
   CaptureCell cell;
@@ -19,6 +21,7 @@ struct CaptureBinding {
   // Set only for a Guarded use admitted before initialization: the owner's
   // first store of this local cell, which must become its TDZ declaration.
   std::optional<analysis::InstructionId> deferred = {};
+  CaptureStorageForm storage = CaptureStorageForm::kNative;
 };
 struct CapturePlan {
   analysis::InstructionId site;

@@ -9,6 +9,7 @@
 
 namespace abcd::source {
 class FunctionContext;
+enum class CaptureSlotLifetime : std::uint8_t { kRenewed, kAllocated };
 // Static source ownership of a carried slot. Each creation still captures the
 // actual live generation of that binding. Neither this lineage nor the source
 // symbol establishes which generation is current or whether it is initialized.
@@ -17,9 +18,10 @@ struct CarriedCellOrigin {
   CellId cell;
   analysis::EnvironmentId family;
   analysis::LexicalSlot slot;
+  CaptureSlotLifetime lifetime = CaptureSlotLifetime::kRenewed;
   bool operator==(const CarriedCellOrigin& other) const {
     return binding == other.binding && cell == other.cell &&
-        family == other.family && slot.value == other.slot.value;
+        family == other.family && slot.value == other.slot.value && lifetime == other.lifetime;
   }
 };
 struct CarriedCapture {

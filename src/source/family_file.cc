@@ -347,7 +347,11 @@ class FamilyReader {
       const auto inherited = !context.IsSendableFunction() && parent.Phase()
           ? parent.Phase()->ModuleInputBefore(site) : std::nullopt;
       const auto& renewal = parent.Graph().environment_renewal;
-      const bool carried_environment = cursor.carried_environment || (renewal && renewal->CarriedTopology());
+      // A child may forward a slot to a descendant without reading it. Select
+      // the phase reader while the parent still owns the raw capture topology
+      // so every eventual checked read retains its exception port.
+      const bool carried_environment = cursor.carried_environment || (renewal && renewal->CarriedTopology()) ||
+          (parent_phase && !parent_phase->Locals().guarded_activations.empty());
       const auto read_child = [&](std::span<const analysis::PrivateFieldSite> fields) {
         return ReadMethod(target, &context, InputCaptureMode::kConditional,
             module_input ? &*module_input : nullptr, inherited ? &*inherited : nullptr, carried_environment,
