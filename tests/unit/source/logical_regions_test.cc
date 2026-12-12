@@ -296,6 +296,32 @@ std::string ArrayDecision(bool split, bool renamed, bool barrier) {
   Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, output)));
   return output.str();
 }
+struct DecisionBytes {
+  void Emit(abc::Opcode opcode, std::initializer_list<std::uint8_t> operands = {}) {
+    const auto wire = static_cast<std::uint16_t>(opcode);
+    bytes.push_back(static_cast<std::uint8_t>(wire));
+    if (wire > UINT8_MAX) bytes.push_back(static_cast<std::uint8_t>(wire >> 8));
+    bytes.insert(bytes.end(), operands);
+  }
+  void Read(std::uint8_t object, std::uint8_t property) {
+    Emit(abc::Opcode::kLDA_V8, {object});
+    Emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16, {0, property, 0});
+  }
+  std::size_t Jump(abc::Opcode opcode = abc::Opcode::kJMP_IMM8) {
+    const auto site = bytes.size();
+    Emit(opcode, {0});
+    return site;
+  }
+  void Bind(std::size_t site) {
+    Check(bytes.size() - site <= INT8_MAX);
+    bytes[site + 1] = static_cast<std::uint8_t>(bytes.size() - site);
+  }
+  std::size_t Test() {
+    Emit(abc::Opcode::kCALLRUNTIME_ISFALSE_PREF_IMM8, {0});
+    return Jump(abc::Opcode::kJNEZ_IMM8);
+  }
+  std::vector<std::uint8_t> bytes;
+};
 std::string ReplayDecision(bool split, bool arm_effects) {
   using namespace analysis;
   // The first selection feeds a local predicate. The next selected value
@@ -305,72 +331,50 @@ std::string ReplayDecision(bool split, bool arm_effects) {
     kOuter, kInner, kMissing, kKey,
   };
   constexpr std::uint8_t selected = 0, outer = 1, inner = 2, argument = 3, ports = 4;
-  std::vector<std::uint8_t> code;
-  const auto emit = [&](abc::Opcode opcode, std::initializer_list<std::uint8_t> operands = {}) {
-    const auto wire = static_cast<std::uint16_t>(opcode);
-    code.push_back(static_cast<std::uint8_t>(wire));
-    if (wire > UINT8_MAX) code.push_back(static_cast<std::uint8_t>(wire >> 8));
-    code.insert(code.end(), operands);
-  };
-  const auto read = [&](std::uint8_t property, std::uint8_t object = ports) {
-    emit(abc::Opcode::kLDA_V8, {object});
-    emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16, {0, property, 0});
-  };
-  const auto jump = [&](abc::Opcode opcode) {
-    const auto site = code.size();
-    emit(opcode, {0});
-    return site;
-  };
-  const auto patch = [&](std::size_t site) {
-    Check(code.size() - site <= INT8_MAX);
-    code[site + 1] = static_cast<std::uint8_t>(code.size() - site);
-  };
-  const auto test = [&] {
-    emit(abc::Opcode::kCALLRUNTIME_ISFALSE_PREF_IMM8, {0});
-    return jump(abc::Opcode::kJNEZ_IMM8);
-  };
+  DecisionBytes code;
+  const auto read = [&](std::uint8_t property, std::uint8_t object = ports) { code.Read(object, property); };
   read(kFirst);
-  const auto first = test();
+  const auto first = code.Test();
   read(kObserve);
-  if (split) emit(abc::Opcode::kJMP_IMM8, {2});
+  if (split) code.Emit(abc::Opcode::kJMP_IMM8, {2});
   read(kSecond);
-  const auto second = test();
+  const auto second = code.Test();
   if (arm_effects) read(kMark);
   read(kLeft);
-  const auto selected_join = jump(abc::Opcode::kJMP_IMM8);
-  patch(first); patch(second);
+  const auto selected_join = code.Jump();
+  code.Bind(first); code.Bind(second);
   if (arm_effects) read(kMark);
   read(kRight);
-  patch(selected_join);
-  const auto false_value = test();
+  code.Bind(selected_join);
+  const auto false_value = code.Test();
   read(kGood);
-  const auto value_join = jump(abc::Opcode::kJMP_IMM8);
-  patch(false_value);
+  const auto value_join = code.Jump();
+  code.Bind(false_value);
   read(kBad);
-  patch(value_join);
-  emit(abc::Opcode::kSTA_V8, {selected});
+  code.Bind(value_join);
+  code.Emit(abc::Opcode::kSTA_V8, {selected});
   read(kOuter);
-  emit(abc::Opcode::kSTA_V8, {outer});
+  code.Emit(abc::Opcode::kSTA_V8, {outer});
   read(kInner);
-  emit(abc::Opcode::kSTA_V8, {inner});
-  emit(abc::Opcode::kLDUNDEFINED);
-  emit(abc::Opcode::kSTRICTEQ_IMM8_V8, {0, selected});
-  const auto has_value = jump(abc::Opcode::kJEQZ_IMM8);
+  code.Emit(abc::Opcode::kSTA_V8, {inner});
+  code.Emit(abc::Opcode::kLDUNDEFINED);
+  code.Emit(abc::Opcode::kSTRICTEQ_IMM8_V8, {0, selected});
+  const auto has_value = code.Jump(abc::Opcode::kJEQZ_IMM8);
   read(kMissing);
-  emit(abc::Opcode::kCALLTHIS0_IMM8_V8, {0, ports});
-  const auto argument_join = jump(abc::Opcode::kJMP_IMM8);
-  patch(has_value);
+  code.Emit(abc::Opcode::kCALLTHIS0_IMM8_V8, {0, ports});
+  const auto argument_join = code.Jump();
+  code.Bind(has_value);
   read(kKey, selected);
-  patch(argument_join);
-  emit(abc::Opcode::kSTA_V8, {argument});
-  emit(abc::Opcode::kLDA_V8, {inner});
-  emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8, {0, ports, argument});
-  emit(abc::Opcode::kSTA_V8, {argument});
-  emit(abc::Opcode::kLDA_V8, {outer});
-  emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8, {0, ports, argument});
-  emit(abc::Opcode::kRETURN);
+  code.Bind(argument_join);
+  code.Emit(abc::Opcode::kSTA_V8, {argument});
+  code.Emit(abc::Opcode::kLDA_V8, {inner});
+  code.Emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8, {0, ports, argument});
+  code.Emit(abc::Opcode::kSTA_V8, {argument});
+  code.Emit(abc::Opcode::kLDA_V8, {outer});
+  code.Emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8, {0, ports, argument});
+  code.Emit(abc::Opcode::kRETURN);
 
-  const auto graph = Import(code, ports);
+  const auto graph = Import(code.bytes, ports);
   FunctionSyntax syntax{};
   syntax.callable = CallableKind::kFunction;
   syntax.strictness = Strictness::kStrict;
@@ -398,6 +402,105 @@ std::string ReplayDecision(bool split, bool arm_effects) {
   auto forged = plan;
   forged.operations[region->branch.value].consumer.reset();
   Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
+  const auto built = BuildFunctionTree(graph, control, plan, syntax, view);
+  Check(std::holds_alternative<ConstructedFunction>(built));
+  const auto& tree = std::get<ConstructedFunction>(built).tree;
+  Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, plan, tree, view)));
+  auto family = std::get<ConstructedFamily>(BuildFunctionFamily({{tree, {}, {}}}, tree.owner));
+  std::ostringstream output;
+  Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, output)));
+  return output.str();
+}
+std::string RetainedJointDecision(bool split, bool late) {
+  using namespace analysis;
+  // Once saved at the first nullish test, the selected value is read by
+  // the second test and the keep edge. A distinct conditional statement
+  // still separates the receiving phi from its call argument.
+  enum : std::uint8_t {
+    kFirst, kObserve, kSecond, kMark, kValue, kEnabled, kAccept, kTest, kYes, kNo,
+  };
+  constexpr std::uint8_t value = 0, callee = 1, alternative = 2, ports = 3;
+  DecisionBytes code;
+  const auto read = [&](std::uint8_t property) { code.Read(ports, property); };
+  const auto call = [&](std::uint8_t property) {
+    read(property);
+    code.Emit(abc::Opcode::kCALLTHIS0_IMM8_V8, {0, ports});
+  };
+  read(kFirst);
+  code.Emit(abc::Opcode::kCALLRUNTIME_ISTRUE_PREF_IMM8, {0});
+  const auto first = code.Jump(abc::Opcode::kJNEZ_IMM8);
+  read(kObserve);
+  read(kSecond);
+  const auto actual = code.Test();
+  code.Bind(first);
+  read(kMark);
+  code.Emit(abc::Opcode::kLDUNDEFINED);
+  const auto value_join = code.Jump();
+  code.Bind(actual);
+  call(kValue);
+  code.Bind(value_join);
+  code.Emit(abc::Opcode::kSTA_V8, {value});
+  code.Emit(abc::Opcode::kLDNULL);
+  code.Emit(abc::Opcode::kSTRICTNOTEQ_IMM8_V8, {0, value});
+  const auto null = code.Test();
+  read(kObserve);
+  if (split) code.Emit(abc::Opcode::kJMP_IMM8, {2});
+  code.Emit(abc::Opcode::kLDUNDEFINED);
+  code.Emit(abc::Opcode::kSTRICTNOTEQ_IMM8_V8, {0, value});
+  const auto undefined = code.Test();
+  code.Emit(abc::Opcode::kLDA_V8, {value});
+  const auto keep_join = code.Jump();
+  code.Bind(null); code.Bind(undefined);
+  read(kMark);
+  code.Emit(abc::Opcode::kLDUNDEFINED);
+  code.Bind(keep_join);
+  code.Emit(abc::Opcode::kSTA_V8, {value});
+  read(kEnabled);
+  const auto disabled = code.Test();
+  read(kAccept);
+  code.Emit(abc::Opcode::kSTA_V8, {callee});
+  call(kTest);
+  const auto rejected = code.Test();
+  call(kYes);
+  const auto argument_join = code.Jump();
+  code.Bind(rejected);
+  call(kNo);
+  code.Bind(argument_join);
+  code.Emit(abc::Opcode::kSTA_V8, {alternative});
+  code.Emit(abc::Opcode::kLDA_V8, {callee});
+  const auto left = late ? alternative : value;
+  const auto right = late ? value : alternative;
+  code.Emit(abc::Opcode::kCALLTHIS2_IMM8_V8_V8_V8, {0, ports, left, right});
+  code.Emit(abc::Opcode::kRETURN);
+  code.Bind(disabled);
+  code.Emit(abc::Opcode::kRETURNUNDEFINED);
+  const auto graph = Import(code.bytes, ports);
+
+  FunctionSyntax syntax{};
+  syntax.callable = CallableKind::kFunction;
+  syntax.strictness = Strictness::kStrict;
+  syntax.names = {u"ports", u"first", u"observe", u"second", u"mark", u"value",
+      u"enabled", u"accept", u"test", u"yes", u"no"};
+  syntax.parameters = {{NameId{0}, NameEvidence::kDebugRange}};
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  for (std::size_t i = 0; i < graph.ops.size(); ++i)
+    if (const auto* field = std::get_if<ValueNamedRead>(&graph.ops[i].operation))
+      constants[i] = NameId{field->name.value + 1};
+  const ExpressionConstants view{constants, syntax.names.size()};
+  const auto evaluation = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+      ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {syntax.identity.contract, view, syntax.names});
+  Check(std::holds_alternative<EvaluationPlan>(evaluation));
+  const auto& plan = std::get<EvaluationPlan>(evaluation);
+  const auto joint = std::ranges::find_if(plan.joint_selection_uses, [&](const auto& proof) {
+    return !proof.snapshot && proof.predicates.size() == 2 &&
+        !plan.logical_values[std::get<ValueId>(graph.uses[proof.keep.value].owner).value];
+  });
+  Check(joint != plan.joint_selection_uses.end());
+  auto forged = plan;
+  forged.joint_selection_uses[static_cast<std::size_t>(joint - plan.joint_selection_uses.begin())].keep =
+      joint->predicates.front();
+  Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
+  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
   const auto built = BuildFunctionTree(graph, control, plan, syntax, view);
   Check(std::holds_alternative<ConstructedFunction>(built));
   const auto& tree = std::get<ConstructedFunction>(built).tree;
@@ -1136,6 +1239,18 @@ int main(int argc, char** argv) {
       const auto source = ReplayDecision(split, arm_effects);
       if (emit) {
         if (split || arm_effects) std::cout << ',';
+        std::cout << source;
+      }
+    }
+    if (emit) { std::cout << "]\n"; return 0; }
+  }
+  if (argc == 1 || (argc == 2 && std::string_view(argv[1]) == "--retained-joint-sources")) {
+    const bool emit = argc == 2;
+    if (emit) std::cout << '[';
+    for (const bool split : {false, true}) for (const bool late : {false, true}) {
+      const auto source = RetainedJointDecision(split, late);
+      if (emit) {
+        if (split || late) std::cout << ',';
         std::cout << source;
       }
     }

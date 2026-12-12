@@ -1597,7 +1597,12 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto argument = value_uses[merged.value].use;
     const bool published_region = !evaluation.logical_values.empty() &&
         evaluation.logical_values[merged.value] == branch_id;
+    // A published joint observation can save the preceding selection at
+    // this decision while its result still uses the original phi copies.
+    // Reconstruct the receiving decision named by that keep edge so replay
+    // can check its tests and effects without fusing the receiving value.
     const bool proposed = DiscoversCandidates(construction_mode) ||
+        (replaying && value_uses[merged.value].joint_result) ||
         (!evaluation.logical_values.empty() && evaluation.logical_values[merged.value]);
     // A joint value can have found its original arm through a surrounding
     // Reference that has since been placed. Replay its exact published region
