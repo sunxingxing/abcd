@@ -73,6 +73,7 @@ struct Transfer {
   Slot copy = kUntracked;
   std::optional<BlockId> handler;
   bool unknown = false;
+  bool may_be_omitted = false;
 };
 struct BlockState {
   bool reached = false;
@@ -152,8 +153,13 @@ class RegisterCopies {
   void Clear() { std::iota(row_.begin(), row_.end(), Slot{0}); }
   void Apply(std::uint32_t i, const Transfer& transfer) {
     if (transfer.unknown) Clear();
-    else if (transfer.write != kUntracked)
-      row_[transfer.write] = transfer.copy == kUntracked ? slots_ + i : row_[transfer.copy];
+    else if (transfer.write != kUntracked) {
+      // A copy known to preserve its destination does so with or without
+      // its transfer. Otherwise an omitted copy may break either relation.
+      const bool copies = transfer.copy != kUntracked &&
+          (!transfer.may_be_omitted || row_[transfer.write] == row_[transfer.copy]);
+      row_[transfer.write] = copies ? row_[transfer.copy] : slots_ + i;
+    }
   }
   void Seed(BlockId id) {
     auto& state = states_[id.value];
@@ -364,7 +370,7 @@ namespace {
 template<class CopyAt, class TransferAt>
 std::vector<std::uint8_t> RedundantCopies(const NormalFlow& flow, std::uint32_t registers,
     std::span<const std::uint8_t> selected, Storage& storage, CopyAt copy_at,
-    TransferAt transfer_at) {
+    TransferAt transfer_at, std::span<const std::uint8_t> preserved = {}) {
   const auto size = selected.size();
   if (size >= UINT32_MAX || size > storage.Remaining() / (2 * sizeof(Slot))) return {};
   std::vector<Slot> slots;
@@ -389,6 +395,7 @@ std::vector<std::uint8_t> RedundantCopies(const NormalFlow& flow, std::uint32_t 
   for (std::size_t i = 0; i < size; ++i) {
     MethodTiming::Poll();
     Transfer transfer;
+    transfer.may_be_omitted = !preserved.empty() && !preserved[i];
     if (const auto copy = copy_at(i)) {
       transfer.write = dense(copy->destination);
       transfer.copy = dense(copy->source);
@@ -575,8 +582,10 @@ std::vector<std::uint8_t> ProveRedundantRegisterCopies(
 
 std::vector<std::uint8_t> ProveRedundantRegisterCopies(
     const NormalFlow& normal, const ExceptionFlow& flow, std::uint32_t registers,
-    std::span<const std::uint8_t> selected, std::size_t bytes) {
+    std::span<const std::uint8_t> selected, std::size_t bytes,
+    std::span<const std::uint8_t> preserved) {
   if (flow.instructions.size() != selected.size() || selected.size() > flow.nodes.size() / 2 ||
+      (!preserved.empty() && preserved.size() != selected.size()) ||
       normal.blocks.empty() || std::size_t(normal.blocks.back().first_instruction) +
           normal.blocks.back().instruction_count != selected.size()) return {};
   Storage storage(bytes);
@@ -590,7 +599,7 @@ std::vector<std::uint8_t> ProveRedundantRegisterCopies(
     return std::pair{std::optional{flow.instructions[i].effects.normal_registers},
                      edge ? edge->target : std::nullopt};
   };
-  return RedundantCopies(normal, registers, selected, storage, copy_at, transfer_at);
+  return RedundantCopies(normal, registers, selected, storage, copy_at, transfer_at, preserved);
 }
 
 std::optional<AsyncStateCopies> ProveAsyncStateCopies(

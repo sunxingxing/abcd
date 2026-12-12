@@ -7,6 +7,41 @@ import {execFileSync} from 'node:child_process';
 execFileSync(process.argv[2], ['--yield-negative'], {timeout: 60_000});
 execFileSync(process.argv[2], ['--yield-transported-negative'], {timeout: 60_000});
 execFileSync(process.argv[2], ['--yield-catch-paths-negative'], {timeout: 60_000});
+const throwCopyFixtures = execFileSync(process.argv[2], ['--yield-throw-copies-json'], {
+  encoding: 'utf8', timeout: 60_000,
+}).trim().split('\n').map(line => JSON.parse(line));
+assert.equal(throwCopyFixtures.length, 18);
+for (const {source, dead} of throwCopyFixtures) {
+  assert.ok(!source.includes('INCOMPLETE'));
+  const {capture} = await import(`data:text/javascript;base64,${Buffer.from(`export const capture = ${source};`).toString('base64')}`);
+  const cell = {};
+  let entered = false, get;
+  capture(() => !entered && (entered = true), () => cell, child => { get = child; });
+  for (const payload of [undefined, null, false, -0, NaN, Symbol('injected'), {}]) {
+    const yielded = {get then() { assert.fail('sync yield assimilated thenable'); }};
+    for (const request of ['next', 'return', 'throw']) for (const failing of [false, true]) {
+      let calls = 0;
+      const callback = function() {
+        ++calls;
+        assert.equal(this, undefined);
+        if (failing) throw payload;
+        return yielded;
+      };
+      const iterator = get(callback);
+      assert.equal(calls, 0);
+      assert.deepEqual(iterator.next(), failing ?
+        {value: dead ? payload : callback, done: true} : {value: yielded, done: false});
+      if (!failing) {
+        const value = request === 'next' ? cell : request === 'return' || dead ? payload : callback;
+        assert.deepEqual(iterator[request](payload), {value, done: true});
+      }
+      assert.deepEqual(iterator.next(), {value: undefined, done: true});
+      assert.equal(calls, 1);
+    }
+    const early = get(() => assert.fail('early throw entered body'));
+    assert.throws(() => early.throw(payload), error => Object.is(error, payload));
+  }
+}
 const transportedSource = execFileSync(process.argv[2], ['--yield-transported-modes'], {encoding: 'utf8', timeout: 60_000});
 const {functions: transported} = await import(`data:text/javascript;base64,${Buffer.from(transportedSource).toString('base64')}`);
 assert.equal(transported.length, 6);

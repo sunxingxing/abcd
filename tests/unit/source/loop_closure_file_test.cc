@@ -75,6 +75,7 @@ enum class ParentShape { kIteration, kCatch, kNormal, kReceiverCapture, kOuterCa
 enum class CopyEncoding { kV4, kV8, kV16 };
 enum class BranchEncoding { k8, k16, k32 };
 enum class NextTransfer { kAdjacent, kBackward, kForward };
+enum class ThrowTransport { kNone, kEqual, kDead, kDifferent, kRepeatedWrite };
 struct ResumeEncoding {
   BranchEncoding return_mode = BranchEncoding::k8;
   BranchEncoding throw_mode = BranchEncoding::k8;
@@ -84,6 +85,7 @@ struct ResumeEncoding {
   std::uint8_t entry_markers = 0;
   bool late_environment = false;
   NextTransfer next = NextTransfer::kAdjacent;
+  ThrowTransport throw_transport = ThrowTransport::kNone;
 };
 enum class YieldFinalizer { kPreserve, kReturn, kThrow, kDifferentCallee, kDifferentInput, kBodyYield, kSharedBodyYield, kInjectedReturn, kInjectedDifferentCallee, kInjectedCellRead, kInjectedUncaught, kInjectedConditional, kInjectedConditionalUncaught, kInjectedSuspend, kInjectedSuspendUncaught };
 enum class YieldOverride { kNone, kReturn, kThrow };
@@ -466,7 +468,10 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     // FunctionRegScope assigns mandatory/user parameters to v0..v3; the
     // physical ABI inputs follow locals. CopyFunctionArguments connects them.
     const bool shared_body_yield = yield_finally && yield_finalizer == YieldFinalizer::kSharedBodyYield;
-    const std::uint8_t locals = yield_delegate ? test::kDelegateLocals : suspended_return ? 11 : yield_frame_copy ? 9 : shared_body_yield ? 8 : yield_finally ? 6 : resume_encoding.transported_modes ? 7 : 5;
+    const auto throw_transport = resume_encoding.throw_transport;
+    const std::uint8_t locals = yield_delegate ? test::kDelegateLocals : suspended_return ? 11 :
+        yield_frame_copy || throw_transport != ThrowTransport::kNone ? 9 :
+        shared_body_yield ? 8 : yield_finally ? 6 : resume_encoding.transported_modes ? 7 : 5;
     const std::uint8_t state = yield_frame_copy ? 4 : 0, mode = yield_frame_copy ? 5 : 1,
         result = yield_frame_copy ? 6 : 2, value = yield_frame_copy ? 7 : 3, done = yield_frame_copy ? 8 : 4;
     const std::uint8_t function = yield_frame_copy ? 0 : locals, parameter = locals + kImplicitArguments;
@@ -486,21 +491,29 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     const bool private_copy = missing == MissingCell::kYieldPreludeResult || missing == MissingCell::kYieldPreludeMode;
     const std::uint8_t private_slot = missing == MissingCell::kYieldPreludeResult ? 2 : 1;
     if (private_copy) code.insert(code.end(), {Op(abc::Opcode::kMOV_V8_V8), private_slot, 8});
-    const auto copy = [&](std::uint8_t destination, std::uint8_t source) {
+    const auto emit_copy = [&](std::vector<std::uint8_t>& out, std::uint8_t destination, std::uint8_t source) {
       // OH7 ISA MOV formats: low/high v4 nibbles, then little-endian v8/v16.
       constexpr unsigned kNibbleBits = 4;
       switch (copy_encoding) {
         case CopyEncoding::kV4:
-          code.insert(code.end(), {Op(abc::Opcode::kMOV_V4_V4), static_cast<std::uint8_t>(destination | (source << kNibbleBits))});
+          out.insert(out.end(), {Op(abc::Opcode::kMOV_V4_V4), static_cast<std::uint8_t>(destination | (source << kNibbleBits))});
           break;
         case CopyEncoding::kV8:
-          code.insert(code.end(), {Op(abc::Opcode::kMOV_V8_V8), destination, source});
+          out.insert(out.end(), {Op(abc::Opcode::kMOV_V8_V8), destination, source});
           break;
         case CopyEncoding::kV16:
-          code.insert(code.end(), {Op(abc::Opcode::kMOV_V16_V16), destination, 0, source, 0});
+          out.insert(out.end(), {Op(abc::Opcode::kMOV_V16_V16), destination, 0, source, 0});
           break;
       }
     };
+    const auto copy = [&](std::uint8_t destination, std::uint8_t source) { emit_copy(code, destination, source); };
+    constexpr std::uint8_t kThrowSource = 7, kThrowDestination = 8;
+    std::vector<std::uint8_t> throw_moves;
+    if (throw_transport != ThrowTransport::kNone)
+      for (std::uint32_t i = 0; i < copy_count; ++i)
+        emit_copy(throw_moves, kThrowDestination, kThrowSource);
+    if (throw_transport == ThrowTransport::kRepeatedWrite)
+      emit_copy(throw_moves, kThrowDestination, kThrowSource);
     if (yield_frame_copy) {
       copy(0, locals); copy(1, locals + 1); copy(2, locals + 2);
     }
@@ -651,7 +664,8 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
         const auto delta = !returning && back_target
             ? static_cast<std::uint32_t>(std::int64_t(*back_target) - std::int64_t(code.size()))
             : kOpcodeBytes + width + cleanup + kLoadBytes + (wrong_target ? 0 : returning ? kReturnBytes : kThrowBytes) +
-                (forward && !returning ? early_exit.size() : 0);
+                (forward && !returning ? early_exit.size() : 0) +
+                (source_yield && !returning ? throw_moves.size() : 0);
         code.push_back(Op(opcode));
         for (unsigned byte = 0; byte < width; ++byte) code.push_back(static_cast<std::uint8_t>(delta >> (byte * kByteBits)));
       };
@@ -756,6 +770,7 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
         code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), kModeScratch, Op(abc::Opcode::kLDA_V8), kModeScratch});
       code.insert(code.end(), {Op(abc::Opcode::kEQ_IMM8_V8), 0, mode_register});
       branch(resume_encoding.throw_mode, false);
+      if (source_yield) code.insert(code.end(), throw_moves.begin(), throw_moves.end());
       code.insert(code.end(), {
           Op(abc::Opcode::kLDA_V8), result,
           static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> kByteBits)});
@@ -808,6 +823,11 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
           (missing == MissingCell::kDelegateCloseMissing ? 0 : yield_count) + (caught ? 2 : 1));
     }
     if (shared_body_yield) code.insert(code.end(), {Op(abc::Opcode::kLDUNDEFINED), Op(abc::Opcode::kSTA_V8), 6});
+    if (throw_transport != ThrowTransport::kNone) {
+      copy(kThrowSource, parameter);
+      if (throw_transport == ThrowTransport::kEqual) copy(kThrowDestination, kThrowSource);
+      else code.insert(code.end(), {Op(abc::Opcode::kLDNULL), Op(abc::Opcode::kSTA_V8), kThrowDestination});
+    }
     const auto try_begin = static_cast<std::uint32_t>(code.size());
     // The initial handshake overwrites this copy. Keeping it in normalized
     // IR without modeling that handshake would fabricate a source parameter.
@@ -977,7 +997,9 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
       }
       const bool capture = child_shape == ChildShape::kYieldCatchCapture || child_shape == ChildShape::kYieldCatchYield;
       const auto catch_slot = missing == MissingCell::kYieldCatchResult ? 2 :
-          missing == MissingCell::kYieldCatchMode ? 1 : overwrite ? 2 : 3;
+          missing == MissingCell::kYieldCatchMode ? 1 :
+          throw_transport != ThrowTransport::kNone && throw_transport != ThrowTransport::kDead ?
+              kThrowDestination : overwrite ? 2 : 3;
       code.insert(code.end(), {Op(capture ? abc::Opcode::kLDLEXVAR_IMM4_IMM4 : abc::Opcode::kLDA_V8),
           static_cast<std::uint8_t>(capture ? 0 : catch_slot), Op(abc::Opcode::kRETURN)});
     }
@@ -1334,8 +1356,10 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
       std::get<corpus::FileFingerprint>(file.Fingerprint()), header);
   if (child_shape == ChildShape::kAwaitArguments) identity.contract = source::SourceContract::kLanguageSourceV5;  // Pinned ABI oracle.
   const bool invalid_resumed_state = missing == MissingCell::kYieldReturnStateBeforeSuspend;
+  const bool invalid_throw_copy = resume_encoding.throw_transport == ThrowTransport::kDifferent ||
+      resume_encoding.throw_transport == ThrowTransport::kRepeatedWrite;
   if (child_shape == ChildShape::kAwaitArguments || verify_preservation ||
-      cleanup_control == CleanupControl::kLocalCatch || invalid_resumed_state) {
+      cleanup_control == CleanupControl::kLocalCatch || invalid_resumed_state || invalid_throw_copy) {
     using namespace source;
     auto roles = std::get<analysis::MethodRoleIndex>(analysis::MethodRoleIndex::Build(file, header, index, lookup));
     auto sites = std::get<analysis::FunctionCreationSites>(analysis::FunctionCreationSites::Build(file, header, index, lookup));
@@ -1343,12 +1367,14 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
         file, header, index, lookup, roles, sites, sites.Find({kParent}).first, identity))};
     auto input = ReadFunctionFamily(file, header, index, lookup, roles, sites, {1}, identity, {}, nullptr, &owner,
         {}, FamilyClassMode::kReject, nullptr, {37});
-    if (invalid_resumed_state) {
+    if (invalid_resumed_state || invalid_throw_copy) {
       const auto* failure = std::get_if<FamilyFileFailure>(&input);
       test::Check(failure && failure->method == abc::EntityOffset{kGetter});
       const auto* cause = std::get_if<PhasedFileFailure>(&failure->cause);
       const auto* generator = cause ? std::get_if<GeneratorCompletionFailure>(cause) : nullptr;
-      test::Check(generator && generator->cause == GeneratorCompletionCheck::kStateDefinition && generator->pc);
+      const auto expected = invalid_resumed_state ? GeneratorCompletionCheck::kStateDefinition :
+          GeneratorCompletionCheck::kErasedDefinition;
+      test::Check(generator && generator->cause == expected && generator->pc);
       test::Check(unlink(path) == 0);
       return {};
     }
@@ -1522,6 +1548,21 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--yield-throw-copies-json") {
+    for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+      for (const auto copy : {CopyEncoding::kV4, CopyEncoding::kV8, CopyEncoding::kV16})
+        for (const auto transport : {ThrowTransport::kEqual, ThrowTransport::kDead,
+                                     ThrowTransport::kDifferent, ThrowTransport::kRepeatedWrite}) {
+          ResumeEncoding encoding{BranchEncoding::k16, BranchEncoding::k32};
+          encoding.throw_transport = transport;
+          const auto source = Emit(profile, ParentShape::kNormal, ChildShape::kYieldCatch,
+              MissingCell::kNone, false, 1, copy,
+              transport == ThrowTransport::kEqual ? 2 : 1, YieldFinalizer::kPreserve, encoding);
+          if (!source.empty()) std::cout << nlohmann::json{{"source", source},
+              {"dead", transport == ThrowTransport::kDead}}.dump() << '\n';
+        }
+    return 0;
+  }
   if(argc==2&&(std::string_view(argv[1])=="--preserved-delegate-json"||std::string_view(argv[1])=="--preserved-async-yield-json")) {
     const bool delegate=std::string_view(argv[1])=="--preserved-delegate-json";
     for(const auto profile:{abc::ProfileId::kDynamic1202,abc::ProfileId::kDynamic1206,abc::ProfileId::kDynamic1301})
