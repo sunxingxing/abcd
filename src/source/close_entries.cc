@@ -1041,7 +1041,7 @@ class Derivation {
       }
       if(candidate.write)queue.push_back(*Write(*candidate.write));
     }
-    std::optional<ExceptionNodeId> initialized;
+    bool has_state_definition = false;
     for(std::size_t i=0;i<queue.size();++i) {
       q_.Step();const auto id=queue[i];if(value_stamps_[id.value]==stamp)continue;value_stamps_[id.value]=stamp;
       const auto& value=in_.ssa.Values()[id.value];
@@ -1057,17 +1057,20 @@ class Derivation {
       if(slot && deps_[id.value].boolean && LiteralStore(id)) {
         q_.Require(Dominates(acquisition,node),CloseEntryError::kGuard,node);
         if(!*deps_[id.value].boolean) {
-          q_.Require(Dominates(node,advance),CloseEntryError::kGuard,node);
           // Several pure writes of false before the first advance can be
           // harmless; none may reset the live state after iteration starts.
-          initialized=node;
+          q_.Require(Dominates(node,advance),CloseEntryError::kGuard,node);
         } else q_.Require(guard_owner_[node.value]==region.protocol,CloseEntryError::kGuard,node);
+        has_state_definition = true;
       } else {
         q_.Require(copy_[id.value].has_value() && std::holds_alternative<ValueCopy>(g_.ops[Node(node).instruction.value].operation),CloseEntryError::kGuard,node);
         queue.push_back(*copy_[id.value]);
       }
     }
-    q_.Require(!reads_state || initialized.has_value(),CloseEntryError::kGuard,guard.first);
+    // A specialized normal close can read a constant instead of flag
+    // storage. A later handler's SSA definitions may then all be checked
+    // close writes. An unobserved false initializer need not reach that read.
+    q_.Require(!reads_state || has_state_definition,CloseEntryError::kGuard,guard.first);
     // Closed state is private control, not an observable user boolean. Follow
     // real SSA use links through transport/phis to the certified predicates.
     const auto forward=Stamp();

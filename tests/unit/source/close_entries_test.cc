@@ -151,32 +151,40 @@ void GuardedCloseInputs(GuardTransport variant, unsigned copies = 1) {
   }
 }
 enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,kCopyDone,kInitializeDone,kCopyState,kObserveCopiedState,kBackedgeGuard,kSpillReturn,kExposeState };
-enum class ConstantClose { kNone, kExecutes, kExecutesInverted, kBypasses };
+enum class ConstantClose { kNone, kExecutes, kExecutesInverted, kBypasses, kAllExecute, kAllExecuteInverted };
 void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,bool nested=false,unsigned register_shift=0,unsigned copies=0,ConstantClose constant_close=ConstantClose::kNone) {
   auto body=std::get<abc::MethodBody>(abc::DecodeMethodBody(file.file,file.header.profile,*method.code));
+  const bool all_normal_closes = constant_close == ConstantClose::kAllExecute ||
+      constant_close == ConstantClose::kAllExecuteInverted;
   if (constant_close != ConstantClose::kNone) {
-    // Specialize only the normal break gate. The catch close still needs
-    // the actual flag, including the true store from the break close.
-    const auto at = std::ranges::find_if(body.instructions, [](const auto& i) { return i.offset.value == 87; });
-    Check(at != body.instructions.end() && at->decoded.opcode == abc::Opcode::kLDA_V8);
-    const auto opcode = constant_close == ConstantClose::kExecutes ? abc::Opcode::kLDFALSE : abc::Opcode::kLDTRUE;
-    auto replacement = test::Body({static_cast<std::uint8_t>(opcode), static_cast<std::uint8_t>(abc::Opcode::kNOP)}).instructions;
-    replacement[0].offset = {87};
-    replacement[1].offset = {88};
-    if (constant_close == ConstantClose::kExecutesInverted) {
-      auto branch = at + 2;
-      Check(branch->offset.value == 92 && branch->decoded.opcode == abc::Opcode::kJNEZ_IMM8);
-      branch->decoded.opcode = abc::Opcode::kJEQZ_IMM8;
-      // Feed the literal directly into the opposite typed branch predicate.
-      for (unsigned pc = 89; pc < 92; ++pc) {
-        auto nop = replacement[1];
-        nop.offset = {pc};
-        replacement.push_back(nop);
+    const bool invert = constant_close == ConstantClose::kExecutesInverted ||
+        constant_close == ConstantClose::kAllExecuteInverted;
+    const auto specialize = [&](std::uint32_t start, std::uint32_t end) {
+      const auto at = std::ranges::find_if(body.instructions, [&](const auto& i) { return i.offset.value == start; });
+      Check(at != body.instructions.end() && at->decoded.opcode == abc::Opcode::kLDA_V8);
+      const auto opcode = invert || constant_close == ConstantClose::kBypasses ? abc::Opcode::kLDTRUE : abc::Opcode::kLDFALSE;
+      auto replacement = test::Body({static_cast<std::uint8_t>(opcode), static_cast<std::uint8_t>(abc::Opcode::kNOP)}).instructions;
+      replacement[0].offset = {start};
+      replacement[1].offset = {start + 1};
+      if (invert) {
+        auto branch = at + 2;
+        Check(branch->offset.value == end && branch->decoded.opcode == abc::Opcode::kJNEZ_IMM8);
+        branch->decoded.opcode = abc::Opcode::kJEQZ_IMM8;
+        // Feed the literal directly into the opposite typed branch predicate.
+        for (unsigned pc = start + 2; pc < end; ++pc) {
+          auto nop = replacement[1];
+          nop.offset = {pc};
+          replacement.push_back(nop);
+        }
+        body.instructions.insert(body.instructions.erase(at, branch), replacement.begin(), replacement.end());
+      } else {
+        body.instructions.insert(body.instructions.erase(at), replacement.begin(), replacement.end());
       }
-      body.instructions.insert(body.instructions.erase(at, branch), replacement.begin(), replacement.end());
-    } else {
-      body.instructions.insert(body.instructions.erase(at), replacement.begin(), replacement.end());
-    }
+    };
+    specialize(87, 92);
+    // Both normal closes start while open. Only the throw continuation
+    // still reads flag storage, and its predecessors follow a close write.
+    if (all_normal_closes) specialize(178, 183);
   }
   const bool copy_state=mutation==Mutation::kCopyState || mutation==Mutation::kObserveCopiedState;
   if(mutation==Mutation::kSplitDone || mutation==Mutation::kCycleExit || mutation==Mutation::kCopyDone ||
@@ -324,7 +332,8 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   const auto scan=std::get<IteratorProtocolScan>(ScanIteratorProtocols(graph,input,regions,keys));
   auto result=DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan);
   if (constant_close != ConstantClose::kNone) {
-    const bool rejects = constant_close == ConstantClose::kBypasses || mutation == Mutation::kObserveCopiedState;
+    const bool rejects = constant_close == ConstantClose::kBypasses || mutation == Mutation::kObserveCopiedState ||
+        mutation == Mutation::kReset;
     if (const auto* failure = std::get_if<CloseEntryFailure>(&result)) {
       Check(rejects && failure->kind == CloseEntryError::kGuard);
       return;
@@ -347,6 +356,21 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
         [](const auto& leaving) { return leaving.outcome.BypassesGuard(); }));
     Check(completion.entries.front().obligations[static_cast<unsigned>(CloseObligation::kPriority)].state ==
         CloseProofState::kVerified);
+    if (all_normal_closes) {
+      const auto& returning = entries.closes[1];
+      const auto& handler = entries.closes.back();
+      Check(!returning.state_slot && returning.entries.size() == 1 &&
+          returning.entries.front().entry.pending.kind == PendingCompletionKind::kReturn);
+      Check(handler.state_slot.has_value());
+      const auto& return_outcomes = completion.regions[1].outcomes;
+      Check(return_outcomes && !return_outcomes->leaving.empty());
+      Check(std::ranges::none_of(return_outcomes->leaving,
+          [](const auto& leaving) { return leaving.outcome.BypassesGuard(); }));
+      const auto& forwarding = completion.regions.back().outcomes;
+      Check(forwarding && !forwarding->leaving.empty());
+      Check(std::ranges::all_of(forwarding->leaving,
+          [](const auto& leaving) { return leaving.outcome.BypassesGuard(); }));
+    }
     auto forged = entries;
     forged.closes.front().guard_bypass.successor ^= 1;
     Check(std::holds_alternative<CloseEntryFailure>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,forged)));
@@ -577,6 +601,10 @@ int main(int argc,char** argv) {
       Method({*file,header,index},method,0,Mutation::kNone,false,1,0,ConstantClose::kExecutesInverted);
       Method({*file,header,index},method,0,Mutation::kNone,false,0,0,ConstantClose::kBypasses);
       Method({*file,header,index},method,0,Mutation::kObserveCopiedState,false,1,2,ConstantClose::kExecutes);
+      Method({*file,header,index},method,0,Mutation::kNone,false,0,0,ConstantClose::kAllExecute);
+      Method({*file,header,index},method,201,Mutation::kCopyState,false,1,2,ConstantClose::kAllExecuteInverted);
+      Method({*file,header,index},method,0,Mutation::kObserveCopiedState,false,1,2,ConstantClose::kAllExecute);
+      Method({*file,header,index},method,0,Mutation::kReset,false,0,0,ConstantClose::kAllExecute);
       for(unsigned n:{0,200,201}) Method({*file,header,index},method,n,Mutation::kInitializeDone,false,1);
       for(unsigned n:{1,200,201,400,800})
         Method({*file,header,index},method,0,Mutation::kCopyDone,false,1,n);
