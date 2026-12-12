@@ -160,12 +160,28 @@ class Analysis {
       const auto* param=def?std::get_if<ParameterEntry>(def):nullptr;if(!param||param->index<length)continue;
       CellParameterDefault d;d.parameter=param->index;d.entry=*id;d.local={i};d.destination={local->allocation,local->slot};d.initial_store=first.operation;
       const auto& second=c_.accesses[cell.first+1];d.test=second.operation;failure_={};failure_.parameter=d.parameter;failure_.local=d.destination;At(d.test);
-      Require(second.kind==CellAccessKind::kLoad&&g_.ops[d.test.value].result.has_value(),Error::kLocalCell);
+      // Function.length identifies the first default. Later captured
+      // formals may have ordinary reads or writes instead of a default.
+      const bool first_default = d.parameter == length;
+      if (second.kind != CellAccessKind::kLoad || !g_.ops[d.test.value].result) {
+        Require(!first_default, Error::kLocalCell);
+        continue;
+      }
       const auto comparison=load_compare_[g_.ops[d.test.value].result->value];
-      Require(comparison.has_value(),Error::kParameterIdentity);
-      d.comparison=*comparison;Require(compare_branch_[comparison->value].has_value(),Error::kParameterIdentity);d.branch=*compare_branch_[comparison->value];At(d.branch);
+      const auto decision = comparison ? compare_branch_[comparison->value] : std::nullopt;
+      if (!decision) {
+        Require(!first_default, Error::kParameterIdentity);
+        continue;
+      }
+      d.comparison = *comparison;
+      d.branch = *decision;
+      At(d.branch);
       const auto join=post_.nodes[g_.ops[d.branch.value].block.value].parent;
-      Require(join&&join->value<g_.blocks.size(),Error::kBodyState);d.join={join->value};
+      if (!join || join->value >= g_.blocks.size()) {
+        Require(!first_default, Error::kBodyState);
+        continue;
+      }
+      d.join = {join->value};
       const auto& branch=g_.ops[d.branch.value];const auto& block=g_.blocks[branch.block.value];Require(block.edge_count==2,Error::kParameterIdentity);
       const auto* binary=std::get_if<ValueBinary>(&g_.ops[d.comparison.value].operation);
       const auto* predicate=std::get_if<ValueBranch>(&branch.operation);
@@ -181,7 +197,11 @@ class Analysis {
         if(a.kind==CellAccessKind::kStore&&!dom_.Dominates({d.join.value},{g_.ops[a.operation.value].block.value})) {
           Require(!fallback,Error::kBodyState);fallback=a.operation;
         }}
-      Require(fallback.has_value(),Error::kBodyState);d.fallback_store=*fallback;
+      if (!fallback) {
+        Require(!first_default, Error::kBodyState);
+        continue;
+      }
+      d.fallback_store = *fallback;
       const auto use=FindOperand(*fallback,OperandRole::kStoredValue);
       const auto producer=Producer(Canon(g_.uses[use.value].operand));
       if(const auto literal=DefaultLiteral(d, use)) {
