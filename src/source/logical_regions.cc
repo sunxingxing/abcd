@@ -1605,8 +1605,16 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const bool joint_replay = published_region &&
         evaluation.operations[branch_id.value].logical_observations == LogicalObservations::kJoint &&
         !joint_values.empty() && joint_values[merged.value].has_value();
+    const auto& placement = evaluation.operations[branch_id.value];
+    // Discovery may follow a downstream joint candidate to propose this
+    // local selection. That candidate need not be published. Rebuild this
+    // selection at its own exact consumer; the coverage and interval
+    // checks still have to prove all original events at that occurrence.
+    const bool replaying_consumer = replaying && published_region && argument &&
+        !value_uses[merged.value].multiple && placement.kind == EvaluationKind::kLogicalValue &&
+        placement.consumer == argument;
     if (!condition_prefixes.empty()) {
-      if (!proposed || !argument || (!array_operand && !joint_replay &&
+      if (!proposed || !argument || (!array_operand && !joint_replay && !replaying_consumer &&
           !references.ArgumentCall(graph.uses[argument->value]) && !nested_argument(merged))) continue;
       // A comma prefix precedes the complete scalar test. Reuse the arm
       // ownership census on the existing condition blocks when an eager
@@ -1684,7 +1692,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         // Preserve existing statement ownership unless the eager reference
         // route can consume this value, directly or through another region.
         const auto first_effect = arm_effects.size();
-        if (!proposed || !argument || (!joint_replay &&
+        if (!proposed || !argument || (!joint_replay && !replaying_consumer &&
             !references.Contains(graph.uses[argument->value]) && !nested_argument(merged)) ||
             !arm_sequence(arm, input, forwards, shared_entries(arm.entry), arm_effects)) {
           arm_effects.resize(first_effect);

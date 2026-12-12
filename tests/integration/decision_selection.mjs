@@ -131,3 +131,67 @@ for (const fn of recoveredArrays) {
     }
   }
 }
+
+const replayed = runInNewContext(execFileSync(process.argv[2], ['--replayed-decision-sources'], {encoding: 'utf8'}));
+assert.equal(replayed.length, 4);
+function replayReference(ports, armEffects) {
+  const select = side => {
+    if (armEffects) void ports.mark;
+    return ports[side];
+  };
+  const value = (ports.first && (ports.observe, ports.second) ? select('left') : select('right')) ?
+    ports.good : ports.bad;
+  return ports.outer(ports.inner(value === undefined ? ports.missing() : value.key));
+}
+function replayTrace(run, first, second, good, bad, fault) {
+  const events = [];
+  const event = (name, result) => {
+    events.push(name);
+    if (name === fault) throw error;
+    return result;
+  };
+  const present = {get key() { return event('key', marker); }};
+  const absent = {};
+  const ports = {
+    get first() { return event('first', first); },
+    get observe() { return event('observe'); },
+    get second() { return event('second', second); },
+    get mark() { return event('mark'); },
+    get left() { return event('left', true); },
+    get right() { return event('right', false); },
+    get good() { return event('good', good ? present : undefined); },
+    get bad() { return event('bad', bad ? present : undefined); },
+    get outer() { return event('outer', function(value) {
+      assert.equal(this, ports);
+      return event('outer-call', value);
+    }); },
+    get inner() { return event('inner', function(value) {
+      assert.equal(this, ports);
+      return event('inner-call', value);
+    }); },
+    get missing() { return event('missing', function() {
+      assert.equal(this, ports);
+      return event('missing-call', absent);
+    }); },
+  };
+  try { return {events, result: run(ports)}; }
+  catch (caught) { return {events, caught}; }
+}
+let replayScenarios = 0;
+for (const [i, fn] of replayed.entries()) {
+  const reference = ports => replayReference(ports, i % 2 === 1);
+  for (const first of [false, true]) for (const second of [false, true]) {
+    for (const good of [false, true]) for (const bad of [false, true]) {
+      for (const fault of [null, 'first', 'observe', 'second', 'mark', 'left', 'right', 'good', 'bad',
+        'outer', 'inner', 'missing', 'missing-call', 'key', 'inner-call', 'outer-call']) {
+        const actual = replayTrace(fn, first, second, good, bad, fault);
+        const expected = replayTrace(reference, first, second, good, bad, fault);
+        assert.deepEqual(actual.events, expected.events);
+        assert.equal(actual.caught, expected.caught);
+        if (!expected.caught) assert.equal(actual.result === marker, expected.result === marker);
+        ++replayScenarios;
+      }
+    }
+  }
+}
+console.log(`replayed decision selection: ${replayScenarios} getter/receiver/exception scenarios`);
