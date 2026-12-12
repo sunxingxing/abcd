@@ -68,7 +68,7 @@ enum AsyncCatchStep : std::size_t {
   kSaveException, kCatchState, kCatchComplete, kExceptionValue, kRejectExit,
   kCatchReturn, kAsyncCatchSize
 };
-enum class ProtocolPart : std::uint8_t { kSource, kResume, kYieldPrefix, kNextTransfer };
+enum class ProtocolPart : std::uint8_t { kSource, kResume, kYieldPrefix, kNextTransfer, kAsyncBareReturn };
 struct ResumeRegion {
   analysis::YieldRegion origin;
   // The physical protocol end and the NEXT destination can differ. An
@@ -108,6 +108,29 @@ struct AsyncInitialResume {
   std::size_t suspend, continuation;
   std::array<std::optional<abc::RegisterId>, 2> slots;
 };
+bool CompletesAsyncGenerator(std::span<const abc::BodyInstruction> code, std::size_t load,
+    abc::RegisterId state) {
+  if (!Op(code[load], Opcode::kLDA_V8) || Reg(code[load]) != state) return false;
+  const auto& update = code[load + 1].decoded;
+  return update.opcode == Opcode::kSETGENERATORSTATE_IMM8 && update.operand_count == 1 &&
+      update.operands[0].kind == abc::OperandKind::kImmediate &&
+      update.operands[0].raw_bits == static_cast<std::uint8_t>(analysis::GeneratorState::kCompleted);
+}
+
+// The pinned builder uses the same DirectReturn protocol for a bare return
+// and the implicit fallthrough. Its position in the method is irrelevant.
+bool ReadsBareAsyncExit(std::span<const abc::BodyInstruction> code, std::size_t exit,
+    abc::RegisterId state, const abc::FrameLayout& frame) {
+  const auto at = [&](AsyncExitStep step) -> const auto& { return code[exit + step]; };
+  if (!Op(at(kImplicitValue), Opcode::kLDUNDEFINED) || !Op(at(kSaveExitValue), Opcode::kSTA_V8) ||
+      !Op(at(kCanSuspend), Opcode::kLDTRUE) || !Op(at(kSaveCanSuspend), Opcode::kSTA_V8) ||
+      !CompletesAsyncGenerator(code, exit + kExitState, state) ||
+      !Op(at(kResolveExit), Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8) || !Op(at(kExitReturn), Opcode::kRETURN)) return false;
+  const auto value = Reg(at(kSaveExitValue)), flag = Reg(at(kSaveCanSuspend));
+  return value != flag && value != state && flag != state && value.value < frame.locals && flag.value < frame.locals &&
+      Reg(at(kResolveExit)) == state && Reg(at(kResolveExit), 1) == value && Reg(at(kResolveExit), 2) == flag;
+}
+
 // Pinned AsyncGeneratorFunctionBuilder::ExplicitReturn owns an await whose
 // resume value is settled as done regardless of mode. This is a distinct
 // protocol from AwaitRegion and cannot become a source AwaitExpr.
@@ -127,11 +150,7 @@ std::optional<std::size_t> ExplicitAsyncExit(const abc::MethodBody& body, std::s
   const auto done = handler - settlement.size();
   for (std::size_t s = 0; s < settlement.size(); ++s)
     if (!Op(code[done + s], settlement[s])) return {};
-  const auto& update = code[done + kExplicitComplete].decoded;
-  const auto state_update = update.operands[0];
-  if (Reg(code[done + kExplicitState]) != state || update.operand_count != 1 ||
-      state_update.kind != abc::OperandKind::kImmediate ||
-      state_update.raw_bits != static_cast<std::uint8_t>(analysis::GeneratorState::kCompleted)) return {};
+  if (!CompletesAsyncGenerator(code, done + kExplicitState, state)) return {};
   const auto flag = Reg(code[done + kSaveExplicitDone]);
   const auto& resolve = code[done + kResolveExplicit];
   const auto value = Reg(resolve, 1);
@@ -551,15 +570,36 @@ void VerifyRetainedRegisterUses(const analysis::ExceptionFlow& flow,
   }
 }
 
-void VerifyAsyncResumeModes(const abc::MethodBody& body, const abc::FrameLayout& frame,
-    const analysis::ExceptionFlow& original, std::span<const AsyncYieldChecks> checks,
+void VerifyBareAsyncExits(const abc::MethodBody& body, const analysis::ExceptionFlow& original,
+    const analysis::ExceptionSsa& ssa, std::size_t state_store,
+    abc::CodeOffset completion_catch, std::span<const analysis::CompletedAsyncExit> exits,
+    GeneratorCompletionFailure& failure) {
+  using namespace analysis;
+  const auto state_value = ssa.Write(OriginalNode(original, state_store, ExceptionPhase::kCommit));
+  Require(state_value.has_value());
+  for (const auto interval : exits) {
+    MethodTiming::Poll();
+    const auto exit = interval.first.value;
+    const auto resolve = OriginalNode(original, exit + kResolveExit, ExceptionPhase::kBefore);
+    if (ssa.Reads(resolve).empty()) continue;
+    for (auto step : {kExitState, kResolveExit}) {
+      failure = {Error::kKind, Check::kStateDefinition, body.instructions[exit + step].offset};
+      const auto reads = ssa.Reads(OriginalNode(original, exit + step, ExceptionPhase::kBefore));
+      Require(std::ranges::find(reads, *state_value, &SsaRead::value) != reads.end());
+    }
+    // No user handler can observe the settlement or the temporary values.
+    // The checked private completion catch is removed with the VM protocol.
+    failure = {Error::kKind, Check::kCatchInput, body.instructions[exit + kResolveExit].offset};
+    const auto& port = original.nodes[resolve.value].exception;
+    Require(port && port->target && port->target->handler_pc == completion_catch);
+  }
+}
+
+void VerifyAsyncResumeModes(const abc::MethodBody& body, const analysis::ExceptionFlow& original,
+    const analysis::ExceptionSsa& ssa, std::span<const AsyncYieldChecks> checks,
     std::span<const std::uint8_t> retained, std::span<const ProtocolPart> protocol,
     std::size_t bytes, GeneratorCompletionFailure& failure) {
   using namespace analysis;
-  failure = {Error::kKind, Check::kOriginalRegisters, body.instructions[checks.front().preparation.front()].offset};
-  const auto ssa = ReadOriginalRegisters(original, frame, bytes);
-  if (ssa.AllocatedBytes() > bytes) throw Error::kResourceLimit;
-  bytes -= ssa.AllocatedBytes();
   const auto count = ssa.Values().size();
   if (count > bytes / (sizeof(std::uint8_t) + sizeof(SsaValueId))) throw Error::kResourceLimit;
   std::vector<std::uint8_t> visited(count);
@@ -1265,18 +1305,11 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       const auto* count = std::get_if<std::size_t>(&rethrow);
       Require(count && *count == tail.size());
     }
-    const auto complete = [&](std::size_t load) {
-      Require(Op(code[load], Opcode::kLDA_V8) && Reg(code[load]) == state);
-      const auto& site = code[load + 1].decoded;
-      Require(site.opcode == Opcode::kSETGENERATORSTATE_IMM8 && site.operand_count == 1 &&
-          site.operands[0].kind == abc::OperandKind::kImmediate &&
-          site.operands[0].raw_bits == static_cast<std::uint8_t>(analysis::GeneratorState::kCompleted));
-    };
     std::optional<std::size_t> explicit_exit;
     if (asynchronous) {
       Require(handler >= first + kAsyncExitSize && !body.tries.empty() && Op(code[handler], Opcode::kSTA_V8));
       const auto caught = Reg(code[handler]); Require(caught != state && caught.value < frame.locals);
-      complete(handler + kCatchState);
+      Require(CompletesAsyncGenerator(code, handler + kCatchState, state));
       Require(Op(code[handler + kExceptionValue], Opcode::kLDA_V8) && Reg(code[handler + kExceptionValue]) == caught &&
           Op(code[handler + kRejectExit], Opcode::kASYNCGENERATORREJECT_V8) && Reg(code[handler + kRejectExit]) == state &&
           Op(code[handler + kCatchReturn], Opcode::kRETURN));
@@ -1290,14 +1323,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           Require(std::uint64_t(region.offset.value) + region.length <= settle_pc.value);
         }
       } else {
-        const auto exit = handler - kAsyncExitSize;
-        Require(Op(code[exit + kImplicitValue], Opcode::kLDUNDEFINED) && Op(code[exit + kSaveExitValue], Opcode::kSTA_V8) &&
-            Op(code[exit + kCanSuspend], Opcode::kLDTRUE) && Op(code[exit + kSaveCanSuspend], Opcode::kSTA_V8));
-        const auto value = Reg(code[exit + kSaveExitValue]), flag = Reg(code[exit + kSaveCanSuspend]);
-        Require(value != flag && value != state && flag != state && value.value < frame.locals && flag.value < frame.locals);
-        complete(exit + kExitState);
-        Require(Op(code[exit + kResolveExit], Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8) && Reg(code[exit + kResolveExit]) == state &&
-            Reg(code[exit + kResolveExit], 1) == value && Reg(code[exit + kResolveExit], 2) == flag && Op(code[exit + kExitReturn], Opcode::kRETURN));
+        Require(ReadsBareAsyncExit(code, handler - kAsyncExitSize, state, frame));
       }
     }
     // The synchronous completion catch is a proved transparent rethrow. It
@@ -1458,6 +1484,13 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     // private prelude has its own acyclic/closed-entry proof above.
     std::fill(interior.begin() + (enter == frame_copy_end ? 0 : enter),
               interior.begin() + first, 1);
+    const auto retain_bare_exit = [&](std::size_t exit) {
+      std::fill(retained.begin() + exit + kSaveExitValue, retained.begin() + exit + kExitReturn, 0);
+      std::fill(interior.begin() + exit + kSaveExitValue, interior.begin() + exit + kAsyncExitSize, 1);
+      // The source value may also be the continuation of a preceding await.
+      std::fill(protocol.begin() + exit + kSaveExitValue, protocol.begin() + exit + kAsyncExitSize,
+          ProtocolPart::kAsyncBareReturn);
+    };
     if (explicit_exit) {
       std::fill(retained.begin() + *explicit_exit + 1, retained.begin() + handler, 0);
       std::fill(interior.begin() + *explicit_exit + 1, interior.begin() + handler, 1);
@@ -1465,9 +1498,42 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     } else if (asynchronous) {
       // Erase only the implicit VM settlement and keep the actual undefined
       // load and Return as the fallthrough completion.
-      const auto exit = handler - kAsyncExitSize;
-      std::fill(retained.begin() + exit + kSaveExitValue, retained.begin() + exit + kExitReturn, 0);
-      std::fill(interior.begin() + exit + kSaveExitValue, interior.begin() + handler, 1);
+      retain_bare_exit(handler - kAsyncExitSize);
+    }
+    std::vector<analysis::CompletedAsyncExit> bare_exits;
+    const auto capture_bare_exit = [&](std::size_t exit) {
+      bare_exits.push_back({{static_cast<std::uint32_t>(exit)}, {static_cast<std::uint32_t>(exit + kExitReturn)}});
+    };
+    if (asynchronous) {
+      const auto end = explicit_exit.value_or(handler - kAsyncExitSize);
+      for (auto i = first; end - i >= kAsyncExitSize; ++i) {
+        MethodTiming::Poll();
+        if (!retained[i] || !ReadsBareAsyncExit(code, i, state, frame) ||
+            !std::ranges::all_of(std::span(protocol).subspan(i + kSaveExitValue, kAsyncExitSize - kSaveExitValue),
+                [](ProtocolPart part) { return part == ProtocolPart::kSource; })) continue;
+        if (bare_exits.empty()) {
+          if (yield_count > bytes / sizeof(analysis::CompletedAsyncExit)) throw Error::kResourceLimit;
+          bare_exits.reserve(yield_count); storage(bare_exits.capacity(), sizeof(analysis::CompletedAsyncExit));
+        }
+        capture_bare_exit(i);
+        retain_bare_exit(i);
+        i += kAsyncExitSize - 1;
+      }
+      if (!bare_exits.empty()) {
+        if (!explicit_exit) capture_bare_exit(end);
+        // Check original entries, including branches removed with another
+        // coroutine protocol. Only the undefined load can admit an entry.
+        for (const auto& site : code) {
+          MethodTiming::Poll();
+          if (!site.branch_target) continue;
+          const auto at = std::ranges::lower_bound(code, *site.branch_target, {}, &abc::BodyInstruction::offset);
+          if (at != code.end() && at->offset == *site.branch_target &&
+              protocol[at - code.begin()] == ProtocolPart::kAsyncBareReturn) {
+            failure = {Error::kKind, Check::kProjection, site.offset};
+            throw Error::kKind;
+          }
+        }
+      }
     }
     const auto retain = [&](std::size_t i) {
       result.body.instructions.push_back(code[i]); result.source_pcs.push_back(code[i].offset);
@@ -1784,7 +1850,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         }
         const auto control = abc::GetControlTransfer(code[i].decoded.opcode);
         Require(control && *control != abc::ControlTransfer::kSuspend);
-        if (asynchronous && *control == abc::ControlTransfer::kReturn) Require(i == handler - 1);
+        if (asynchronous && *control == abc::ControlTransfer::kReturn)
+          Require(protocol[i] == ProtocolPart::kAsyncBareReturn);
         Require(!Op(code[i], Opcode::kCREATEGENERATOROBJ_V8) && !Op(code[i], Opcode::kRESUMEGENERATOR) &&
             !Op(code[i], Opcode::kGETRESUMEMODE));
         // Only the exact certified create instruction survives as a native yield.
@@ -1837,31 +1904,40 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         original_bytes -= normal_bytes;
         bytes += normal_bytes;
       }
-      if (!async_mode_tests.empty()) {
+      if (!async_mode_tests.empty() || !bare_exits.empty()) {
         const auto& graph = original();
-        VerifyAsyncResumeModes(body, frame, graph, async_mode_tests, retained, protocol, bytes, failure);
+        failure = {Error::kKind, Check::kOriginalRegisters, code[enter].offset};
+        const auto ssa = ReadOriginalRegisters(graph, frame, bytes);
+        if (ssa.AllocatedBytes() > bytes) throw Error::kResourceLimit;
+        if (!bare_exits.empty())
+          VerifyBareAsyncExits(body, graph, ssa, enter + 1, code[handler].offset, bare_exits, failure);
+        if (!async_mode_tests.empty())
+          VerifyAsyncResumeModes(body, graph, ssa, async_mode_tests, retained, protocol, bytes - ssa.AllocatedBytes(), failure);
       }
       failure = {Error::kKind, Check::kCatchInput, {}};
       // Release SSA before checking catch inputs and reuse its original graph.
       const auto implicit_exit = asynchronous
           ? std::optional{code[explicit_exit.value_or(handler - kAsyncExitSize)].offset} : std::nullopt;
       if (implicit_exit && !await_regions.empty()) {
-        auto proof = analysis::ProveAwaitCatchInputs(body, await_regions, profile, frame.registers,
-            code[handler].offset, {bytes}, implicit_exit);
-        if (const auto* error = std::get_if<analysis::AwaitCatchFailure>(&proof);
-            error && error->observation && error->observation->prefix == analysis::CatchInputPrefix::kUnprovedPaths) {
+        const auto with_original_awaits = [&] {
           (void)original();
-          proof = analysis::ProveAwaitCatchInputsWithOriginalGraph(body, await_regions, profile, frame.registers,
-              code[handler].offset, {*original_flow, original_dispatch, retained, interior}, {bytes}, *implicit_exit);
+          return analysis::ProveAwaitCatchInputsWithOriginalGraph(body, await_regions, profile, frame.registers,
+              code[handler].offset, {*original_flow, original_dispatch, retained, interior, bare_exits}, {bytes}, *implicit_exit);
+        };
+        auto proof = bare_exits.empty() ? analysis::ProveAwaitCatchInputs(body, await_regions, profile, frame.registers,
+            code[handler].offset, {bytes}, implicit_exit) : with_original_awaits();
+        if (const auto* error = std::get_if<analysis::AwaitCatchFailure>(&proof);
+            bare_exits.empty() && error && error->observation && error->observation->prefix == analysis::CatchInputPrefix::kUnprovedPaths) {
+          proof = with_original_awaits();
         }
         if (std::holds_alternative<analysis::AwaitCatchFailure>(proof)) return proof;
       }
       const auto with_original = [&] {
         return analysis::ProveYieldCatchInputsWithOriginalGraph(body, result.yields, profile, frame.registers,
-            code[handler].offset, {*original_flow, original_dispatch, retained, interior}, {bytes},
+            code[handler].offset, {*original_flow, original_dispatch, retained, interior, bare_exits}, {bytes},
             implicit_exit, await_regions);
       };
-      if (original_flow && body.handlers.size() > 1 && !result.yields.empty())
+      if (original_flow && (body.handlers.size() > 1 || !bare_exits.empty()) && !result.yields.empty())
         return with_original();
       original_flow.reset();
       original_dispatch = {};

@@ -184,9 +184,14 @@ const yieldBodies = {
     try { latest = yield hooks.first(value); }
     catch (error) { hooks.catch(error, latest); }
     yield hooks.last(latest);`,
+  earlyAwait: 'if (hooks.stop()) return; await hooks.before();',
+  earlyYield: `if (hooks.stop()) { const ignored = hooks.before(); return; }
+    yield hooks.first();
+    if (hooks.stop()) return;
+    yield hooks.last();`,
 };
 
-async function yieldTrace(run, action, failure) {
+async function yieldTrace(run, action, failure, stopAt = 0) {
   const events = [];
   const markers = Object.fromEntries(['before', 'first', 'after', 'last', 'injected',
     'return', 'rejection', 'hook error', 'next'].map(name => [name, {}]));
@@ -209,8 +214,10 @@ async function yieldTrace(run, action, failure) {
     events.push(['call', operation, values.map(name)]);
     return thenable(operation, markers[operation], operation === failure && markers['hook error']);
   };
+  let decisions = 0;
   const iterator = run({before: hook('before'), middle: hook('middle'),
     after: hook('after'), first: hook('first'), last: hook('last'),
+    stop() { events.push(['stop', ++decisions]); return decisions === stopAt; },
     capture(closure) { captured = closure; events.push(['capture', name(closure())]); },
     catch(reason, prior) { events.push(['catch', name(reason), name(prior), name(captured())]); },
   });
@@ -243,6 +250,35 @@ function rejectFalseDone(input, label, assembly) {
   assert.ok(rejected.source_failure.causes.some(
     cause => cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 10),
   JSON.stringify(rejected.source_failure));
+}
+
+function rejectBareExitChanges(input, label, assembly) {
+  const lines = assembly.split('\n').filter(line => /# offset:/.test(line));
+  const complete = lines.findIndex(line => /^\s*setgeneratorstate 0x4\s/.test(line));
+  assert.ok(complete >= 4 && /^\s*asyncgeneratorresolve\s/.test(lines[complete + 1]));
+  const done = lines[complete - 3], save = lines[complete - 4];
+  const branch = lines.slice(0, complete).findLast(line => /^\s*jnez\s/.test(line));
+  assert.match(done, /^\s*ldtrue\s/);
+  assert.match(save, /^\s*sta\s/);
+  assert.ok(branch);
+  const original = readFileSync(input);
+  const branchPc = offset(branch), delta = offset(save) - branchPc;
+  assert.equal(original[branchPc], 0x51); // JNEZ imm8.
+  assert.ok(delta > 0 && delta < 128);
+  for (const [name, at, value] of [
+    ['return-interior-entry', branchPc + 1, delta],
+    ['return-not-done', offset(done), 0x03], // LDFALSE.
+  ]) {
+    const bytes = Buffer.from(original);
+    bytes[at] = value;
+    const altered = join(root, `${label}-${name}.abc`);
+    writePatched(bytes, altered);
+    const rejected = record(altered, join(root, `${label}-${name}`));
+    assert.equal(rejected.source_status, 3, JSON.stringify(rejected));
+    assert.ok(rejected.source_failure.causes.some(cause =>
+      cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 13),
+    JSON.stringify(rejected.source_failure));
+  }
 }
 
 async function checkProtectedAwaitEndpoint() {
@@ -494,18 +530,25 @@ try {
       const {run} = await import(pathToFileURL(join(output, published.source)));
       for (const action of ['next', 'throw', 'return', 'reject-return'])
         for (const failure of [undefined, 'before', 'first', 'middle', 'after', 'last']) {
-          assert.deepEqual(await yieldTrace(run, action, failure),
-            await yieldTrace(original.run, action, failure), `${label} ${action} ${failure}`);
-          ++checkedYields;
+          for (const stopAt of name.startsWith('early') ? [0, 1, 2] : [0]) {
+            assert.deepEqual(await yieldTrace(run, action, failure, stopAt),
+              await yieldTrace(original.run, action, failure, stopAt), `${label} ${action} ${failure} ${stopAt}`);
+            ++checkedYields;
+          }
         }
       if (name === 'separate' && opt === 2) {
         const assembly = `${output}.asm`;
         execFileSync(disassemble, ['--verbose', abc, assembly]);
         rejectFalseDone(abc, label, readFileSync(assembly, 'utf8'));
       }
+      if (name === 'earlyYield' && opt === 0) {
+        const assembly = `${output}.asm`;
+        execFileSync(disassemble, ['--verbose', abc, assembly]);
+        rejectBareExitChanges(abc, label, readFileSync(assembly, 'utf8'));
+      }
     }
   }
-  console.log(`${checkedYields} O0/O2 async generator yield traces and a wrong-settlement witness`);
+  console.log(`${checkedYields} O0/O2 async generator yield traces and three settlement witnesses`);
   await checkProtectedAwaitEndpoint();
   console.log('four protected await traces and two rejected external branch targets');
   await checkSharedYieldContinuation();
