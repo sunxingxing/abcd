@@ -370,6 +370,15 @@ PhaseEffectInterval PhaseCorridors::Interval(OpId op) const {
   if (end < begin) throw EvaluationError::kOrder;
   return {end - begin, end};
 }
+std::optional<PhaseEffectInterval> PhaseCorridors::CheckedPrefixInterval(OpId read) const {
+  if (!DiscardedCheckedRead(plan_, read)) return {};
+  const auto guard = *GuardedPeer(plan_, read);
+  if (!BeforeInSequence(read, guard)) return {};
+  auto interval = Interval(read);
+  const auto check = Interval(guard);
+  if (!interval.count || !check.count || !interval.Append(check)) return {};
+  return interval;
+}
 std::size_t PhaseCorridors::EffectCount(OpId op) const {
   const bool event = IsEvent(op);
   if (!event) return 0;
@@ -610,7 +619,8 @@ bool PhaseCorridors::MatchesArgumentPrefix(OpId prior, OpId call, UseId input,
   if (!(prefix < call && plan_.argument_prefixes.Owns(prefix) &&
       plan_.argument_prefixes.owners[prefix.value] == input &&
       BeforeInSequence(prior, prefix) && BeforeInSequence(prefix, call) && !NeedsLocalStage(prefix))) return false;
-  if (NormalDiscardedExpression(graph_.ops[prefix.value], plan_.operations[prefix.value])) return true;
+  if (NormalDiscardedExpression(graph_.ops[prefix.value], plan_.operations[prefix.value]) ||
+      CheckedPrefixInterval(prefix)) return true;
   TreeCheckBudget uses(budget_.Remaining());
   if (position + 1 < prefixes.size() &&
       ArgumentPrefixSnapshot(graph_, plan_, prefixes[position + 1],

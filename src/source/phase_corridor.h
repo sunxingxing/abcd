@@ -162,6 +162,8 @@ class PhaseCorridors {
   bool IsEvent(analysis::OpId op) const;
   bool IsEvent(analysis::OpId op, const OpEvaluation& placement) const;
   PhaseEffectInterval Interval(analysis::OpId op) const;
+  // A discarded checked read owns the interval through the original guard.
+  std::optional<PhaseEffectInterval> CheckedPrefixInterval(analysis::OpId read) const;
   static bool Aggregate(const analysis::ValueOperation& operation);
   static bool Expression(const analysis::ValueOperation& operation);
   // Eligibility for the expanded eager-argument owner. A bound private read

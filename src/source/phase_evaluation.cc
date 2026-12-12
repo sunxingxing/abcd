@@ -235,6 +235,14 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
     const auto& op = graph.ops[i];
     auto expected = corridors.EffectsBefore(id);
     intervals[i] = corridors.Interval(id);
+    if (native_prefixes) {
+      if (const auto interval = corridors.CheckedPrefixInterval(id)) {
+        if (const auto base = corridors.EffectBase(id)) {
+          intervals[i] = *interval;
+          index_prefix(id, *base + interval->end);
+        }
+      }
+    }
     if (native_prefixes && intervals[i].count && std::holds_alternative<ValueSuperCheck>(op.operation) &&
         std::ranges::binary_search(lexical_receiver_checks, id) && ReceiverArgumentLoad(graph, plan, id)) {
       if (const auto base = corridors.EffectBase(id)) index_prefix(id, *base + intervals[i].end);
@@ -512,6 +520,9 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
       const auto& op = graph.ops[i];
       const auto end = corridors.EffectsBefore(id);
       intervals[i] = corridors.Interval(id);
+      if (plan.argument_prefixes.Owns(id)) {
+        if (const auto interval = corridors.CheckedPrefixInterval(id)) intervals[i] = *interval;
+      }
       if (plan.operations[i].kind == EvaluationKind::kCellUpdate) {
         Require(!composed.empty() && composed[i] == kComposedCellPostfixMember, Error::kOwnership);
         continue;
