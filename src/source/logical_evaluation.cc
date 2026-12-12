@@ -1891,7 +1891,7 @@ class Domain {
         };
         for (auto ordinal = op.use_count; HasInputs(id, field) && ordinal != 0; --ordinal) {
           budget_.Step(); const UseId use{op.first_use.value + ordinal - 1}; const auto& occurrence = graph_.uses[use.value];
-          if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
+          if (InternalReferenceOperand(use, occurrence)) continue;
           const auto after_operand = expected;
           if (!operand(use, occurrence)) return false;
           // An already owned argument prefix runs before the value, including
@@ -2008,7 +2008,7 @@ class Domain {
         };
         for (std::uint32_t ordinal = 0; HasInputs(id, field) && ordinal < op.use_count; ++ordinal) {
           budget_.Step(); const UseId use{op.first_use.value + ordinal}; const auto& occurrence = graph_.uses[use.value];
-          if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
+          if (InternalReferenceOperand(use, occurrence)) continue;
           if (field && occurrence.role == OperandRole::kStoredValue) {
             for (const auto prefix : ReferenceFieldPrefixes(id)) {
               budget_.Step();
@@ -2322,7 +2322,7 @@ class Domain {
         if (!index_.needed[id.value]) continue;
         for (std::uint32_t k = 0; HasInputs(id, field) && k < op.use_count; ++k) {
           budget_.Step(); const UseId use{op.first_use.value + k}; const auto& occurrence = graph_.uses[use.value];
-          if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
+          if (InternalReferenceOperand(use, occurrence)) continue;
           for (const auto prefix : plan_.argument_prefixes.For(use)) {
             budget_.Step();
             Require(prefix.value < graph_.ops.size());
@@ -2341,6 +2341,12 @@ class Domain {
   }
   const WorkBlock& Block(std::size_t index) const {
     return graph_.blocks[index_.order[index].value];
+  }
+  bool InternalReferenceOperand(UseId use, const OperandUse& occurrence) const {
+    // Replay the Get, calculation and Set events in their original order.
+    // The member-update proof already owns the Set's repeated base/key;
+    // treating either as an operand here would evaluate the Reference twice.
+    return MemberUpdateWire(plan_, use) || IsMemberReceiver(graph_, plan_, occurrence);
   }
   bool HasInputs(OpId id, bool field) const {
     // A retained array's final own definition still executes its inline RHS.
