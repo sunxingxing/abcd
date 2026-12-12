@@ -26,6 +26,7 @@
 #include "generator_async_yield.h"
 #include "generator_delegate_cleanup.h"
 #include "generator_delegate_flow.h"
+#include "generator_return_flow.h"
 #include "register_copy_facts.h"
 #include "../analysis/capture_flow.h"
 #include "../analysis/yield_catch_graph.h"
@@ -118,10 +119,7 @@ struct AsyncInitialResume {
 bool CompletesAsyncGenerator(std::span<const abc::BodyInstruction> code, std::size_t load,
     abc::RegisterId state) {
   if (!Op(code[load], Opcode::kLDA_V8) || Reg(code[load]) != state) return false;
-  const auto& update = code[load + 1].decoded;
-  return update.opcode == Opcode::kSETGENERATORSTATE_IMM8 && update.operand_count == 1 &&
-      update.operands[0].kind == abc::OperandKind::kImmediate &&
-      update.operands[0].raw_bits == static_cast<std::uint8_t>(analysis::GeneratorState::kCompleted);
+  return analysis::UpdatesGeneratorState(code[load + 1].decoded, analysis::GeneratorState::kCompleted);
 }
 
 // The pinned builder uses the same DirectReturn protocol for a bare return
@@ -1793,6 +1791,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       retain_bare_exit(handler - kAsyncExitSize);
     }
     std::vector<analysis::CompletedAsyncExit> bare_exits;
+    std::vector<analysis::CompletedAsyncExit> copied_bare_exits;
     const auto capture_bare_exit = [&](std::size_t exit) {
       bare_exits.push_back({{static_cast<std::uint32_t>(exit)}, {static_cast<std::uint32_t>(exit + kExitReturn)}});
     };
@@ -1811,16 +1810,53 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         retain_bare_exit(i);
         i += kAsyncExitSize - 1;
       }
-      if (!bare_exits.empty()) {
-        if (!explicit_exit) capture_bare_exit(end);
+      bool unclaimed_resolution = false;
+      for (auto i = first; i < end; ++i) {
+        MethodTiming::Poll();
+        if (retained[i] && protocol[i] == ProtocolPart::kSource &&
+            Op(code[i], Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8)) {
+          unclaimed_resolution = true;
+          break;
+        }
+      }
+      if (unclaimed_resolution) {
+        const auto& ssa = async_ssa();
+        if (code.size() > bytes) throw Error::kResourceLimit;
+        std::vector<std::uint8_t> selected(code.size());
+        storage(selected.capacity(), sizeof(std::uint8_t));
+        for (auto i = first; i < end; ++i) {
+          MethodTiming::Poll();
+          selected[i] = retained[i] && protocol[i] == ProtocolPart::kSource;
+        }
+        copied_bare_exits = ProveBareAsyncReturnFlows(body, frame, *original_flow, ssa, enter, selected, bytes);
+        storage(copied_bare_exits.capacity(), sizeof(analysis::CompletedAsyncExit));
+        bytes += selected.capacity();
+        for (const auto exit : copied_bare_exits) {
+          const auto begin = exit.first.value;
+          const auto after = std::size_t(exit.last.value) + 1;
+          std::fill(retained.begin() + begin + 1, retained.begin() + after, 0);
+          std::fill(interior.begin() + begin + 1, interior.begin() + after, 1);
+          std::fill(protocol.begin() + begin, protocol.begin() + after, ProtocolPart::kAsyncBareReturn);
+        }
+      }
+      if (!bare_exits.empty() || !copied_bare_exits.empty()) {
+        if (!explicit_exit) {
+          if (bare_exits.empty()) storage(1, sizeof(analysis::CompletedAsyncExit));
+          capture_bare_exit(end);
+        }
         // Check original entries, including branches removed with another
         // coroutine protocol. Only the undefined load can admit an entry.
-        for (const auto& site : code) {
+        for (std::size_t i = 0; i < code.size(); ++i) {
+          const auto& site = code[i];
           MethodTiming::Poll();
           if (!site.branch_target) continue;
           const auto at = std::ranges::lower_bound(code, *site.branch_target, {}, &abc::BodyInstruction::offset);
           if (at != code.end() && at->offset == *site.branch_target &&
-              protocol[at - code.begin()] == ProtocolPart::kAsyncBareReturn) {
+              protocol[at - code.begin()] == ProtocolPart::kAsyncBareReturn && interior[at - code.begin()]) {
+            const analysis::InstructionId target{static_cast<std::uint32_t>(at - code.begin())};
+            const auto owner = std::ranges::lower_bound(copied_bare_exits, target, {}, &analysis::CompletedAsyncExit::last);
+            if (owner != copied_bare_exits.end() && owner->first <= target &&
+                owner->first.value <= i && i <= owner->last.value) continue;
             failure = {Error::kKind, Check::kProjection, site.offset};
             throw Error::kKind;
           }
@@ -2102,7 +2138,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       if (yield) ++next_protocol;
       const auto transport = pending_transport.empty() ? std::uint8_t{} : pending_transport[i];
       const bool private_copy = transport == kPendingCopy;
-      if (!private_copy && protocol[i] != ProtocolPart::kResume && protocol[i] != ProtocolPart::kNextTransfer) {
+      if (!private_copy && protocol[i] != ProtocolPart::kResume && protocol[i] != ProtocolPart::kNextTransfer &&
+          protocol[i] != ProtocolPart::kAsyncBareReturn) {
         const auto access = abc::GetRegisterAccesses(code[i].decoded, frame.registers);
         const auto* known = std::get_if<abc::RegisterAccesses>(&access); Require(known != nullptr);
         for (std::size_t j = 0; j < known->count; ++j) {
@@ -2124,8 +2161,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         }
         const auto control = abc::GetControlTransfer(code[i].decoded.opcode);
         Require(control && *control != abc::ControlTransfer::kSuspend);
-        if (asynchronous && *control == abc::ControlTransfer::kReturn)
-          Require(protocol[i] == ProtocolPart::kAsyncBareReturn);
+        if (asynchronous) Require(*control != abc::ControlTransfer::kReturn);
         Require(!Op(code[i], Opcode::kCREATEGENERATOROBJ_V8) && !Op(code[i], Opcode::kRESUMEGENERATOR) &&
             !Op(code[i], Opcode::kGETRESUMEMODE));
         // Only the exact certified create instruction survives as a native yield.
@@ -2139,9 +2175,9 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       }
       // Preserve the completion without an evaluated return operand.
       if (protocol[i] == ProtocolPart::kAsyncBareReturn) {
-        auto& completion = result.body.instructions.back().decoded;
-        completion.opcode = Opcode::kRETURNUNDEFINED;
-        completion.accumulator_read = false;
+        auto& completion = result.body.instructions.back();
+        completion.decoded = {.opcode = Opcode::kRETURNUNDEFINED, .size = completion.decoded.size};
+        completion.branch_target.reset();
       }
       if (explicit_exit == i)
         result.body.instructions.back().decoded = code[handler - 1].decoded;
@@ -2209,6 +2245,18 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       }
       bytes += pending_transport.capacity();
       std::vector<std::uint8_t>().swap(pending_transport);
+      if (!copied_bare_exits.empty()) {
+        const auto count = bare_exits.size() + copied_bare_exits.size();
+        if (count > bytes / sizeof(analysis::CompletedAsyncExit)) throw Error::kResourceLimit;
+        std::vector<analysis::CompletedAsyncExit> combined;
+        combined.reserve(count);
+        storage(combined.capacity(), sizeof(analysis::CompletedAsyncExit));
+        std::ranges::merge(bare_exits, copied_bare_exits, std::back_inserter(combined), {},
+            &analysis::CompletedAsyncExit::first, &analysis::CompletedAsyncExit::first);
+        bytes += (bare_exits.capacity() + copied_bare_exits.capacity()) * sizeof(analysis::CompletedAsyncExit);
+        bare_exits = std::move(combined);
+        std::vector<analysis::CompletedAsyncExit>().swap(copied_bare_exits);
+      }
       if (!await_regions.empty()) {
         // The original await proof admits a shared continuation. Verify its
         // source branch in the same exception context before permitting it to

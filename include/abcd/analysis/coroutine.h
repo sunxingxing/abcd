@@ -5,6 +5,7 @@
 #define ABCD_ANALYSIS_COROUTINE_H_
 
 #include <cstdint>
+#include <optional>
 #include <variant>
 
 #include "abcd/abc/instruction.h"
@@ -20,6 +21,12 @@ enum class GeneratorState : std::uint8_t {
   kUndefined = 0, kSuspendedStart = 1, kSuspendedYield = 2, kExecuting = 3,
   kCompleted = 4, kAwaitingReturn = 5
 };
+struct GeneratorResolution {
+  abc::RegisterId state, payload, done;
+};
+[[nodiscard]] std::optional<GeneratorResolution> LiftGeneratorResolution(
+    const abc::DecodedInstruction&, std::uint64_t frame_size);
+[[nodiscard]] bool UpdatesGeneratorState(const abc::DecodedInstruction&, GeneratorState);
 enum class CoroutineTransferKind { kAwait, kSuspend, kResolve, kReject };
 struct CoroutineTransfer {
   CoroutineTransferKind kind;

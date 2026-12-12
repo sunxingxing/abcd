@@ -204,7 +204,7 @@ target_sources(abcd_source PRIVATE
 
 )
 target_sources(abcd_source PRIVATE src/source/async_completion.cc src/source/async_handlers.cc src/source/register_copy_facts.cc)
-target_sources(abcd_source PRIVATE src/source/generator_completion.cc src/source/generator_delegate.cc src/source/generator_delegate_flow.cc src/source/generator_delegate_cleanup.cc src/source/generator_async_yield.cc)
+target_sources(abcd_source PRIVATE src/source/generator_completion.cc src/source/generator_delegate.cc src/source/generator_delegate_flow.cc src/source/generator_delegate_cleanup.cc src/source/generator_async_yield.cc src/source/generator_return_flow.cc)
 target_sources(abcd_source PRIVATE src/source/module_binding_name.cc src/source/module_default_export.cc)
 target_sources(abcd_source PRIVATE
 )

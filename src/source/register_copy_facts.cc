@@ -799,6 +799,44 @@ std::vector<std::optional<abc::CodeOffset>> ProveIteratorAcquisitions(
   return result;
 }
 
+std::vector<GeneratorOrigin> ProveGeneratorOrigins(const abc::MethodBody& body, const abc::FrameLayout& frame,
+    const ExceptionFlow& flow, const ExceptionSsa& ssa, std::size_t creation, std::size_t bytes) {
+  const auto phase_site = [&](InstructionId site, ExceptionPhase phase) -> std::optional<std::size_t> {
+    if (site.value >= flow.nodes.size()) return {};
+    const auto& node = flow.nodes[site.value];
+    if (node.phase != phase || node.instruction.value >= flow.instructions.size()) return {};
+    return node.instruction.value;
+  };
+  constexpr std::size_t kPhases = 2; // Original CaptureFlow Before/Commit pair.
+  const auto read = [&](std::size_t i) { return ssa.Reads({static_cast<std::uint32_t>(kPhases * i)}); };
+  RawEventArena arena({bytes});
+  using enum GeneratorOriginKind;
+  const auto values = ssa.Values();
+  const auto origins = CopyOrigins(body, frame.registers, ssa, GeneratorOrigin{kUnknown},
+      [&](SsaValueId id) -> std::optional<GeneratorOrigin> {
+        const auto* write = std::get_if<InstructionValue>(&values[id.value].origin);
+        const auto site = write ? phase_site(write->instruction, ExceptionPhase::kCommit) : std::nullopt;
+        if (!site) return {};
+        if (*site == creation) return GeneratorOrigin{kGenerator};
+        const auto& at = flow.instructions[*site];
+        if (LiftGeneratorResolution(body.instructions[*site].decoded, frame.registers))
+          return GeneratorOrigin{kResolution, {static_cast<std::uint32_t>(*site)}};
+        const auto* scalar = std::get_if<ScalarAssignment>(&at.operation);
+        const auto* value = scalar && scalar->completion == CompletionEffect::kNormal
+            ? std::get_if<ScalarValue>(&scalar->expression) : nullptr;
+        const auto* special = value ? std::get_if<SpecialValue>(value) : nullptr;
+        if (special && *special == SpecialValue::kUndefined) return GeneratorOrigin{kUndefined};
+        if (special && *special == SpecialValue::kTrue) return GeneratorOrigin{kTrue};
+        return {};
+      }, [](GeneratorOrigin incoming, GeneratorOrigin known) {
+        if (known.kind == kUnseen) return incoming;
+        if (incoming.kind == kUnseen || incoming == known) return known;
+        return GeneratorOrigin{kUnknown};
+      }, read, phase_site, arena);
+  if (origins.size() > arena.Available() / sizeof(GeneratorOrigin)) throw std::bad_alloc{};
+  return {origins.begin(), origins.end()};
+}
+
 std::vector<std::optional<SsaValueId>> ProveRegisterValueTransport(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     const ExceptionFlow& flow, const ExceptionSsa& ssa, CompletionEdge entry,

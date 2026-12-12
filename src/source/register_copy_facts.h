@@ -70,6 +70,20 @@ struct RegisterTransportRead {
   analysis::ExceptionNodeId before;
   analysis::ScalarSlot slot;
 };
+enum class GeneratorOriginKind : std::uint8_t { kUnseen, kUnknown, kGenerator, kUndefined, kTrue, kResolution };
+struct GeneratorOrigin {
+  GeneratorOriginKind kind = GeneratorOriginKind::kUnseen;
+  // Only a resolution carries an instruction identity. Two undefined or
+  // true constants agree even when their original definitions differ.
+  analysis::InstructionId resolution{};
+  bool operator==(const GeneratorOrigin&) const = default;
+};
+// Classify original reads through the shared copy/phi solver. A resolution
+// fact identifies its exact native result. It supplies no control proof.
+[[nodiscard]] std::vector<GeneratorOrigin> ProveGeneratorOrigins(
+    const abc::MethodBody&, const abc::FrameLayout&, const analysis::ExceptionFlow&,
+    const analysis::ExceptionSsa&, std::size_t creation, std::size_t bytes);
+
 // Each answer identifies the unique iterator acquisition carried by the
 // read through scalar copies and phis on all original incoming edges.
 [[nodiscard]] std::vector<std::optional<abc::CodeOffset>> ProveIteratorAcquisitions(
