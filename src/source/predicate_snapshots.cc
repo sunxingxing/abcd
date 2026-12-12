@@ -13,6 +13,8 @@
 #include "logical_regions.h"
 #include "evaluation_operands.h"
 #include "module_evaluation.h"
+#include "numeric_update.h"
+#include "phase_corridor.h"
 
 #include <algorithm>
 
@@ -770,17 +772,15 @@ std::size_t Events(const ValueOp& op, OpEvaluation placement) {
   // Domain proofs discharge guards and fold literal/class operations before
   // forest planning. Count the same projected events as the main planner;
   // independently verified native definitions are not standalone writes here.
-  if (placement.kind == EvaluationKind::kCellGuard || placement.kind == EvaluationKind::kModuleGuard ||
-      placement.kind == EvaluationKind::kReceiverGuard || placement.kind == EvaluationKind::kInitializer ||
+  if (placement.kind == EvaluationKind::kModuleGuard || placement.kind == EvaluationKind::kInitializer ||
       placement.kind == EvaluationKind::kNestedLiteral || placement.kind == EvaluationKind::kMemberProjection ||
       // ArrayInitialization independently proves private length/cursor bookkeeping.
       // It is not an additional observable event between the array and its call.
       placement.kind == EvaluationKind::kArrayCursor ||
       // A postfix update (or a captured binding's absorbed load/update/store)
       // happens inside its conversion's own expression, counted there.
-      placement.kind == EvaluationKind::kPostfixUpdate || placement.kind == EvaluationKind::kCellUpdate) return 0;
-  if (std::holds_alternative<ValueModuleRead>(op.operation)) return 2;
-  return OrderedEvaluation(op) || IsEnvironmentState(op.operation);
+      PostfixConstituent(placement.kind) || !PhaseCorridors::Event(op, placement)) return 0;
+  return std::holds_alternative<ValueModuleRead>(op.operation) ? 2 : 1;
 }
 }  // namespace
 bool PhasedGuardedCallee(const ValueProgram& graph, const EvaluationPlan& plan, OpId property, OpId call) {
