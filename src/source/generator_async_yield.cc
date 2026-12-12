@@ -184,6 +184,7 @@ ReadAsyncGeneratorYield(const abc::MethodBody& body, std::size_t begin, abc::Reg
     completion.Take(Opcode::kLDTRUE);
     const auto completed = completion.Store();
     completion.SetState(state, GeneratorState::kCompleted);
+    const auto resolve_site = completion.Index();
     completion.Settle(state, return_payload, completed);
     const auto completion_site = completion.Index();
     completion.Take(Opcode::kRETURN);
@@ -213,7 +214,7 @@ ReadAsyncGeneratorYield(const abc::MethodBody& body, std::size_t begin, abc::Reg
       origin.return_route = YieldReturnRoute{code[returns.branch].offset, code[cleanup_first].offset,
           code[return_start].offset, code[completion_site].offset};
       cleanup = AsyncYieldReturnCorridor{returns.begin, returns.branch, cleanup_first, return_start,
-          completion_site, returned.result, returned.mode_store, code[load].decoded};
+          resolve_site, completion_site, returned.result_store, returned.mode_store, code[load].decoded};
     }
     // Immediate comparisons with no preparation have no erased frame
     // writes. A continuation that immediately overwrites the accumulator

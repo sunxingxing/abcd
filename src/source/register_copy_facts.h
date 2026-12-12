@@ -45,6 +45,22 @@ struct AsyncStateCopies {
     const abc::MethodBody&, const abc::FrameLayout&, std::size_t enter,
     abc::RegisterId state, const analysis::ExceptionFlow&,
     const analysis::ExceptionSsa&, std::size_t bytes);
+
+// Instruction indices in the unchanged body and a register read at the
+// consumer. The caller owns route entry, exit and projection validation.
+struct RegisterValueTransport {
+  std::size_t definition, first, end, consumer;
+  abc::RegisterId result;
+};
+struct RegisterTransportFailure {
+  abc::CodeOffset pc;
+};
+// Identify pure carriers of the specified definition within each disjoint
+// route. Only the caller can decide whether their source-visible uses survive.
+[[nodiscard]] std::variant<std::vector<std::uint8_t>, RegisterTransportFailure>
+ProveRegisterValueTransport(const abc::MethodBody&, const abc::FrameLayout&,
+    const analysis::ExceptionFlow&, const analysis::ExceptionSsa&,
+    std::span<const RegisterValueTransport>, std::size_t bytes);
 }  // namespace abcd::source
 
 #endif  // ABCD_SOURCE_REGISTER_COPY_FACTS_H_

@@ -11,6 +11,7 @@
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/exception_dispatch.h"
+#include "abcd/analysis/exception_ssa.h"
 #include <iostream>
 using namespace abcd;
 using namespace abcd::source;
@@ -485,6 +486,59 @@ void AsyncCopyPaths(AsyncCopyPath path) {
     }
   }
 }
+
+enum class PendingCopy { kRegister, kAccumulator, kOtherOnException };
+void PendingValueTransport(PendingCopy variant, unsigned count) {
+  using Op = abc::Opcode;
+  const auto op = [](Op value) { return static_cast<std::uint8_t>(value); };
+  constexpr std::uint8_t kPending = 0, kSpill = 1, kResult = 2, kCallback = 3;
+  std::vector<std::uint8_t> code{op(Op::kLDA_V8), kCallback, op(Op::kSTA_V8), kPending};
+  const auto pc = [&] { return abc::CodeOffset{static_cast<std::uint32_t>(code.size())}; };
+  const auto first = pc();
+  for (unsigned i = 0; i < count; ++i)
+    code.insert(code.end(), {op(Op::kMOV_V8_V8), kSpill, kPending});
+  const auto reuse = pc();
+  code.insert(code.end(), {op(Op::kLDTRUE), op(Op::kSTA_V8), kPending, op(Op::kLDA_V8), kCallback});
+  const auto call = pc();
+  code.insert(code.end(), {op(Op::kCALLARG0_IMM8), 0});
+  const auto call_end = pc();
+  code.insert(code.end(), {op(Op::kMOV_V8_V8), kResult, kSpill});
+  const auto jump = pc();
+  code.insert(code.end(), {op(Op::kJMP_IMM8), 0});
+  const auto caught = pc();
+  if (variant == PendingCopy::kRegister) {
+    code.insert(code.end(), {op(Op::kMOV_V8_V8), kResult, kSpill});
+  } else {
+    code.insert(code.end(), {op(Op::kLDA_V8), variant == PendingCopy::kAccumulator ? kSpill : kPending,
+                            op(Op::kSTA_V8), kResult});
+  }
+  const auto consumer = pc();
+  code[jump.value + 1] = static_cast<std::uint8_t>(consumer.value - jump.value);
+  code.insert(code.end(), {op(Op::kLDA_V8), kResult, op(Op::kRETURN)});
+  auto body = test::Body(code);
+  body.tries = {{call, call_end.value - call.value, 0, 1}};
+  body.handlers = {{{}, caught, consumer.value - caught.value}};
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  const auto layout = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 1, {}));
+  const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, layout.registers, {}));
+  IdfQuota quota{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, layout.registers, quota));
+  const auto index = [&](abc::CodeOffset offset) {
+    return static_cast<std::size_t>(std::ranges::lower_bound(body.instructions, offset, {},
+        &abc::BodyInstruction::offset) - body.instructions.begin());
+  };
+  const RegisterValueTransport route{1, index(first), index(consumer), index(consumer), {kResult}};
+  const auto proof = ProveRegisterValueTransport(body, layout, flow, ssa, std::span{&route, 1},
+      SemanticBudget{}.bytes);
+  if (variant == PendingCopy::kOtherOnException) {
+    test::Check(std::get<RegisterTransportFailure>(proof).pc == consumer);
+    return;
+  }
+  const auto& copies = std::get<std::vector<std::uint8_t>>(proof);
+  test::Check(std::count(copies.begin(), copies.end(), 1) ==
+      count + (variant == PendingCopy::kAccumulator ? 3 : 2));
+  test::Check(copies[index(caught)] && !copies[index(reuse) + 1] && !copies[index(call)]);
+}
 void UnreachableAsyncCopies(std::size_t count, bool throwing) {
   using Op = abc::Opcode;
   const auto byte = [](Op code) { return static_cast<std::uint8_t>(code); };
@@ -693,6 +747,10 @@ int main() {
   for (const auto path : {AsyncCopyPath::kJoin, AsyncCopyPath::kLoop, AsyncCopyPath::kMixedValue,
                          AsyncCopyPath::kThrowBeforeCopy})
     AsyncCopyPaths(path);
+  PendingValueTransport(PendingCopy::kRegister, 1);
+  PendingValueTransport(PendingCopy::kOtherOnException, 1);
+  for (const auto count : {1U, 200U, 201U, 402U})
+    PendingValueTransport(PendingCopy::kAccumulator, count);
   // A real refused relocation must retain its semantic leaf through the file,
   // family and CLI envelopes; resource leaves keep the file-level convention.
   const auto relocation_body = Body();
