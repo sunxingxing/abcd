@@ -60,7 +60,7 @@ struct Family {
     trees[1].conditional_binding_join = std::make_shared<ConditionalFrameBinding>();
     trees[2].captures.push_back({{1}, {{0}, {0}}});
     trees[3].captures.push_back({{1}, {{2}, {1}}});
-    trees.back().names = {u"frameClosed", u"frameClosed_", u"closeValue"};
+    trees.back().names = {u"frameClosed", u"frameClosed_", u"framePending", u"closeValue"};
     reader.cells.emplace();
     reader.cells->bindings.push_back({{analysis::CapturedDepth{0}, {0}}, {1}, {}});
     reader.operations.resize(1);
@@ -243,6 +243,94 @@ void FrameExceptionEvaluations() {
   original.operations[guard.value].initialized_guard->value = {1};
   flow = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(flow)));
   Check(!flow.original_exceptions[0] && !flow.original_exception_evaluations[0]);
+}
+void ScopedMarkerBoundary() {
+  using namespace analysis;
+  constexpr ScopeId body{0}, inner{1};
+  constexpr SymbolId captured{1};
+  constexpr FlowPoint allocation{0}, initialize{1}, marker{2}, call{3}, normal{4}, handler{5}, read{6}, done{7};
+  FunctionTree tree{};
+  tree.body_scope = body;
+  tree.scopes = {{ScopeKind::kFunctionBody, {}}, {ScopeKind::kBlock, body}};
+  tree.statements.resize(4);
+  tree.statements[3].statement = BlockStmt{};
+  OriginalFlow original{};
+  original.cells.emplace();
+  original.cells->bindings = {{{CapturedDepth{0}, {0}}, {0}, body}, {{EnvironmentId{0}, {0}}, captured, inner}};
+  original.cells->references = {std::nullopt, OriginalCellReference{{0}, CellAccessKind::kLoad, {0}}};
+  original.exceptional_exits = {{{0}}};
+
+  RecoveryFlow flow{};
+  flow.original = &original;
+  flow.linked_edges = true;
+  flow.events.resize(8);
+  auto scopes = MakeFlowScopes(tree);
+  scopes->events = {{body, inner}, {inner, inner}, {inner, inner}, {inner, inner},
+      {inner, body}, {body, body}, {body, body}, {body, body}};
+  flow.scopes = scopes;
+  flow.entry = allocation;
+  flow.terminal = done;
+  flow.bindings.resize(3);
+  flow.bindings[0].lifetime = EnclosingBindingLifetime{};
+  auto& binding = flow.bindings[captured.value];
+  binding.kind = BindingKind::kLocal;
+  binding.declaration = StmtId{2};
+  binding.lifetime = ScopeBindingLifetime{inner, allocation, normal};
+  binding.allocation = allocation;
+  binding.scope = OriginalBindingScope{SourceRegionId{0}};
+  flow.source_regions = {{{0}, {1}}};
+  flow.source_occurrences = {SourcePosition{0}, SourcePosition{1}, SourcePosition{0}, SourcePosition{1}};
+  flow.original_cell_units = {FlowOriginalUnit{{}, EnclosingBindingLifetime{}},
+      FlowOriginalUnit{inner, binding.lifetime, allocation}};
+  flow.original_actions = {FlowOriginalAction{call, normal, {handler}}};
+  flow.original_exceptions = {FlowOriginalException{call, handler}};
+  flow.statements = {marker, read, initialize, handler};
+  flow.statement_semantics.resize(tree.statements.size());
+  flow.statement_semantics[0].emplace().normal_exit = normal;
+  flow.events[allocation.value].kind = FlowEventKind::kEnterScope;
+  flow.events[call.value].owner = StmtId{0};
+  flow.events[handler.value].owner = StmtId{3};
+  flow.events[read.value].kind = FlowEventKind::kRead;
+  flow.events[read.value].read = SymbolId{0};
+  flow.events[read.value].read_completion = FlowReadCompletion::kInitialized;
+  flow.references = {{read, {0}, FlowReferenceKind::kRead, ExprId{0}, {}, StmtId{1}}};
+  flow.original_cell_references = {std::nullopt, FlowReferenceId{0}};
+  flow.normal_kinds = {ValueKinds::Language()};
+  flow.normal_truths = {TruthDomains::All()};
+  const auto edge = [&](FlowPoint from, FlowPoint to, FlowCompletion completion = FlowCompletion::kNormal) {
+    flow.edges.emplace_back(from, to, completion, flow.events[to.value].incoming, flow.events[from.value].outgoing);
+    flow.events[from.value].outgoing = flow.events[to.value].incoming = flow.edges.size() - 1;
+  };
+  edge(allocation, initialize); edge(initialize, marker); edge(marker, call); edge(call, normal); edge(normal, done);
+  edge(call, handler, FlowCompletion::kThrow); edge(handler, read); edge(read, done);
+  edge(call, read); // This read runs before reset, but no exception has selected the pending cell.
+  LiveFrameSelection selection{{0}, {{{1}, {0}, LiveFrameCell{{1}, captured, false, true}}}, true};
+  const auto place = [&] { return PlaceFrameMarkers(tree, flow, selection, NullishSyntax{}); };
+
+  flow.definitions = {{.point=handler, .binding=SymbolId{2}, .kind=FlowDefinitionKind::kCatch,
+      .catch_entry=handler}};
+  flow.events[handler.value].definition = FlowDefinitionId{0};
+  Check(!place()); // Capturing a TDZ cell cannot justify an initialized read.
+  flow.definitions.push_back({.point=initialize, .binding=captured, .kind=FlowDefinitionKind::kInitializer,
+      .declaration=StmtId{2}});
+  flow.events[initialize.value].definition = FlowDefinitionId{1};
+  Check(place().has_value());
+  Check(place()->statements == std::vector<StmtId>{{0}});
+  Check(place()->capture_handlers == std::vector<StmtId>{{3}});
+  edge(allocation, handler, FlowCompletion::kThrow);
+  Check(place().has_value()); // This throw reaches the same catch without a pending cell.
+  edge(marker, handler, FlowCompletion::kThrow);
+  Check(!place()); // An unrelated throw from a marked region cannot commit the cell.
+  flow.edges.back().active = false;
+  auto& cell = std::get<LiveFrameCell>(selection.reads[0].alternate);
+  cell.capture_at_throw = false;
+  Check(!place()); // The cell is out of scope at the catch's original use.
+  cell.capture_at_throw = true;
+  flow.events[read.value].read_completion = FlowReadCompletion::kUnproved;
+  edge(read, done, FlowCompletion::kThrow);
+  Check(place().has_value());
+  binding.allocation = flow.original_cell_units[1]->allocation = call;
+  Check(!place()); // A new activation between capture and throw invalidates the closure.
 }
 // A projected optional call either skips its member or enters the throwing
 // operation. Both normal paths can meet a later shallow-frame throw.
@@ -501,6 +589,7 @@ int main() {
     Check(tree.conditional_binding_join->frame_slot_range.has_value());
   }
   FrameExceptionEvaluations();
+  ScopedMarkerBoundary();
   OptionalMarkerBoundary();
   ReceiverCopies();
   TerminalEntryFrames();
@@ -519,6 +608,7 @@ int main() {
     Check(family.Prove().has_value());
     Check(proof->Find(family.trees[1]) == family.trees[1].close_frame_selection.get());
     Check(proof->Marker() == "frameClosed__" && proof->Payload() == "closeValue__");
+    Check(proof->Pending() == "framePending_");
     FunctionTree elsewhere{};
     elsewhere.owner = family.trees[1].owner;
     Check(!proof->Find(elsewhere));

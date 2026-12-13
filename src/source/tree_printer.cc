@@ -240,6 +240,7 @@ struct Indent { std::size_t depth; };
 struct PropertyKey { MemberKey key; bool optional = false; };
 struct PrivateFieldName { std::uint16_t ordinal; };
 struct SymbolName { SymbolId id; };
+struct FrameMarkerValue { bool marked; };
 struct ClassSnapshotWrite {
   SymbolId symbol;
   std::u16string_view name;
@@ -285,7 +286,7 @@ struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishEffects, QuotedKey, ClassSnapshotWrite,
-    Statement, EndStatement, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
+    Statement, EndStatement, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, FrameMarkerValue, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, ArrayPatternFallback, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody, EndStaticField,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, ArrayCommas, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
@@ -2044,7 +2045,7 @@ class TreePrinter {
           (selection->live ? selection->live->reads.size() + Initializers().frame_markers.size() +
               Initializers().frame_resets_before.size() + Initializers().frame_resets_return.size() +
               Initializers().frame_transfers_before.size() + Initializers().frame_transfers_return.size() +
-              Initializers().frame_resets_after.size() : 0));
+              Initializers().frame_resets_after.size() + Initializers().frame_capture_handlers.size() : 0));
       Result().incomplete |= selection->live && Initializers().frame_markers.empty() &&
           Initializers().frame_transfers_before.empty() && Initializers().frame_transfers_return.empty();
       Result().incomplete |= !selection->returns.empty() && !Initializers().frame_returns_verified;
@@ -2776,6 +2777,24 @@ class TreePrinter {
         break;
     }
   }
+  void Run(FrameMarkerValue mark) {
+    if (!mark.marked) { Append("false"); return; }
+    const auto* selection = CloseSelection();
+    if (!selection || !selection->live || !selection->live->captures_at_throw) { Append("true"); return; }
+    // These private array entries capture cells without reading their value.
+    // Calling the selected reader in the catch preserves the original timing.
+    Append("[");
+    bool first = true;
+    for (const auto& read : selection->live->reads) {
+      if (!first) Append(", ");
+      first = false;
+      const auto* cell = std::get_if<LiveFrameCell>(&read.alternate);
+      if (cell && cell->capture_at_throw) {
+        Append("() => "); Name(cell->symbol);
+      } else Append("void 0");
+    }
+    Append("]");
+  }
   void Run(ExpressionOperand operand) {
     const auto id = operand.id;
     BeginExpression(id);
@@ -2788,7 +2807,11 @@ class TreePrinter {
           // Only the selected native GetValue executes, here in the original
           // catch, after all earlier operands and cleanup callbacks.
           Append("("); Append(scope_->close_frames->Marker()); Append(" ? ");
-          if (const auto* cell = std::get_if<LiveFrameCell>(&it->alternate)) Name(cell->symbol);
+          if (const auto* cell = std::get_if<LiveFrameCell>(&it->alternate)) {
+            if (cell->capture_at_throw) {
+              Append(scope_->close_frames->Marker()); Append("["); Numeric(index); Append("]()");
+            } else Name(cell->symbol);
+          }
           else PrintCloseFrameIntrinsic(std::get<CloseFrameIntrinsic>(it->alternate));
           Append(" : "); Push(std::string_view(")"));
           PrintOriginalExpression({id, {ExpressionGrammar::kAssignmentValue}});
@@ -3092,6 +3115,9 @@ class TreePrinter {
     if (at.id == Tree().body && CloseSelection()) {
       Run(Indent{at.depth + 1});
       Append("let "); Append(scope_->close_frames->Marker()); Append(" = false");
+      if (CloseSelection()->live && CloseSelection()->live->captures_at_throw) {
+        Append(", "); Append(scope_->close_frames->Pending()); Append(" = false");
+      }
       if (!CloseSelection()->returns.empty() || !Initializers().frame_resets_return.empty() ||
           !Initializers().frame_transfers_return.empty()) {
         Append(", "); Append(scope_->close_frames->Payload());
@@ -3099,6 +3125,21 @@ class TreePrinter {
       Append(";\n");
       close_emissions_[current_].declared = true;
       Result().arkts |= !CloseSelection()->returns.empty();
+    }
+    if (const auto* selection = CloseSelection(); selection && selection->live &&
+        selection->live->captures_at_throw) {
+      const auto& plan = Initializers();
+      const auto offset = selection->live->reads.size() + plan.frame_markers.size() +
+          plan.frame_resets_before.size() + plan.frame_resets_return.size() + plan.frame_transfers_before.size() +
+          plan.frame_transfers_return.size() + plan.frame_resets_after.size();
+      if (MarkedFrameSite(at.id, plan.frame_capture_handlers, offset)) {
+        const auto& names = *scope_->close_frames;
+        Run(Indent{at.depth + 1});
+        Append("if ("); Append(names.Pending()); Append(") ");
+        Append(names.Marker()); Append(" = "); Append(names.Pending()); Append(";\n");
+        Run(Indent{at.depth + 1});
+        Append(names.Pending()); Append(" = false;\n");
+      }
     }
     if (PreserveNativeSlots()) {
       const auto& slots = Tree().native_capture_slots[at.id.value];
@@ -3670,6 +3711,11 @@ class TreePrinter {
     Push(ExpressionOperand{comparison.right, {ExpressionGrammar::kExpression}});
     Append("case ");
   }
+  std::string_view FrameWriteMarker() const {
+    const auto* selection = CloseSelection();
+    return selection->live && selection->live->captures_at_throw ?
+        scope_->close_frames->Pending() : scope_->close_frames->Marker();
+  }
   bool MarkedFrameSite(StmtId id, std::span<const StmtId> sites, std::size_t offset) {
     if (sites.empty()) return false;
     const auto found = std::ranges::lower_bound(sites, id);
@@ -3700,7 +3746,8 @@ class TreePrinter {
         // from inheriting the synthetic assignment target's name.
         Append("return ("); Append(plan.Payload()); Append(" = (0, ");
         Push(std::string_view(");")); Push(plan.Payload());
-        Push(clear ? std::string_view(" = false, ") : std::string_view(" = true, ")); Push(plan.Marker()); Push(std::string_view("), "));
+        Push(std::string_view(", ")); Push(FrameMarkerValue{!clear});
+        Push(std::string_view(" = ")); Push(retained_close ? plan.Marker() : FrameWriteMarker()); Push(std::string_view("), "));
         if (node.value) Push(ExpressionOperand{*node.value, {ExpressionGrammar::kAssignmentValue}});
         else Push(std::string_view("void 0"));
         if (retained_close) {
@@ -4071,11 +4118,11 @@ class TreePrinter {
           ++at.depth; depth_ = at.depth; at.list_item = true;
         }
         if (reset_after) {
-          Push(std::string_view(" = false;")); Push(scope_->close_frames->Marker());
+          Push(std::string_view(" = false;")); Push(FrameWriteMarker());
           Push(Indent{at.depth}); Push(std::string_view("\n"));
         }
         if (reset || transfer) {
-          Append(scope_->close_frames->Marker()); Append(transfer ? " = true;\n" : " = false;\n");
+          Append(FrameWriteMarker()); Append(" = "); Run(FrameMarkerValue{transfer}); Append(";\n");
           Run(Indent{at.depth});
         }
       }
@@ -4088,8 +4135,8 @@ class TreePrinter {
         else {
           const auto index=selection->live->reads.size()+static_cast<std::size_t>(it-markers.begin());
           Result().incomplete |= close_emissions_[current_].sites[index]++ != 0;
-          Append(scope_->close_frames->Marker()); Append(" = true;\n"); Run(Indent{at.depth});
-          Push(std::string_view(" = false;")); Push(scope_->close_frames->Marker());
+          Append(FrameWriteMarker()); Append(" = "); Run(FrameMarkerValue{true}); Append(";\n"); Run(Indent{at.depth});
+          Push(std::string_view(" = false;")); Push(FrameWriteMarker());
           Push(Indent{at.depth}); Push(std::string_view("\n"));
         }
       }
