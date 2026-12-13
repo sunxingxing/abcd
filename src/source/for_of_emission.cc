@@ -178,7 +178,7 @@ struct QualifiedCloseRoot {
   ControlId unit;
   std::uint32_t state;
   EdgeId edge;
-  IteratorProtocolId protocol;
+  std::variant<IteratorProtocolId, TryId> dispatch;
 };
 std::pmr::vector<QualifiedCloseRoot> QualifiedCloseRoots(
     const ValueProgram& graph, const ForOfEmissionView& view,
@@ -210,6 +210,16 @@ std::pmr::vector<QualifiedCloseRoot> QualifiedCloseRoots(
       const auto& arc = graph.edges[edge->value];
       quota.Require(arc.kind == FlowEdgeKind::kException && nodes[arc.source.value]);
       roots.push_back({*nodes[arc.source.value], *root, *edge, entry.protocol});
+    }
+    for (const auto& entry : ports.forward_entries) {
+      const auto edge = OriginalCloseEdge(graph, raw_blocks, entry.original, quota);
+      quota.Require(edge.has_value());
+      const auto& arc = graph.edges[edge->value];
+      if (!InForwardedHandler(view, arc.target) || InForwardedHandler(view, arc.source) ||
+          !nodes[arc.source.value]) continue;
+      quota.Require(arc.kind == FlowEdgeKind::kException && !view.close_blocks[arc.source.value]);
+      const auto owner = *view.forwarding.blocks[arc.target.value];
+      roots.push_back({*nodes[arc.source.value], entry.root, *edge, owner});
     }
   }
   return roots;
@@ -313,7 +323,7 @@ std::size_t IndexQualifiedCloseStages(const ValueProgram& graph,
         });
     store(result, unproved);
     if (result.count) result.first -= first_assignment;
-    if (!view.closes[i]) retained.push_back({root.unit, root.edge, root.protocol});
+    if (!view.closes[i]) retained.push_back({root.unit, root.edge, root.dispatch});
   }
   std::sort(retained.begin(), retained.end(), [&](const auto& a, const auto& b) {
     return a.unit < b.unit;
@@ -583,7 +593,12 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
   std::pmr::vector<EdgeId> replaced(&quota.memory);
   std::pmr::vector<std::uint8_t> consumed(graph.uses.size(), 0, &quota.memory);
   struct GroupMember { std::uint32_t group; OpId operation; ControlId unit; };
-  struct CloseGroup { std::optional<ControlId> owner; std::size_t unmatched = 0; };
+  enum class GroupPlacement : std::uint8_t { kUnseen, kProjected, kPrivate };
+  struct CloseGroup {
+    std::optional<ControlId> owner;
+    std::size_t unmatched = 0;
+    GroupPlacement placement = GroupPlacement::kUnseen;
+  };
   std::pmr::vector<CloseGroup> groups(&quota.memory);
   std::pmr::vector<GroupMember> members(&quota.memory);
   const auto& emission = evaluation.exception_emission;
@@ -643,7 +658,14 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     const auto original = stage->edge;
     const bool exit_covered = view.completion_ports ? coverage.CoversExit(original) : covered[original.value];
     const bool entry_covered = view.completion_ports ? coverage.entries[original.value] : entries[original.value];
-    if ((internal && !exit_covered) || (into_private && !entry_covered && !coverage.CoversRelay(original))) {
+    const bool unplaced_entry = into_private && !entry_covered && !coverage.CoversRelay(original);
+    // The forwarding proof owns the original Catch and its payload dispatch.
+    // An ordinary ingress can also carry a private slot into that Catch. Its
+    // uses must all be erased or transported by the census below.
+    const auto site = before[stage->operation.value];
+    const bool private_forwarding_entry = view.completion_ports && entry_covered && !site &&
+        !internal && local_slots && InForwardedHandler(view, edge.target);
+    if ((internal && !exit_covered) || unplaced_entry) {
       // A verified private handler has no public throw port for this edge.
       // The use census must still account for every original snapshot use.
       if (!internal || !into_private || group || !local_slots || entry_covered) return;
@@ -665,10 +687,7 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
       }
     }
     if (group) {
-      // Every member must be a covered source-to-close port. An unplaced
-      // member cannot share a projected save with only part of its group.
-      const auto site = before[stage->operation.value];
-      if (internal || !into_private || !entry_covered || !site) return;
+      if (!private_forwarding_entry && (internal || !into_private || !entry_covered || !site)) return;
       if (groups.empty()) {
         groups.resize(emission.groups.size());
         for (const auto id : emission.bundles) {
@@ -676,9 +695,16 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
         }
       }
       auto& shared = groups[*group];
+      // A physical shared save is retired only as a whole. Projected groups
+      // independently prove every member needs the same public assignments.
+      const auto placement = private_forwarding_entry ? GroupPlacement::kPrivate : GroupPlacement::kProjected;
+      if (shared.placement != GroupPlacement::kUnseen && shared.placement != placement) return;
+      shared.placement = placement;
       --shared.unmatched;
-      if (emission.groups[*group].bundle == b) shared.owner = site->unit;
-      members.push_back({*group, stage->operation, site->unit});
+      if (!private_forwarding_entry) {
+        if (emission.groups[*group].bundle == b) shared.owner = site->unit;
+        members.push_back({*group, stage->operation, site->unit});
+      }
     }
     replaced.push_back(stage->edge);
   }
@@ -718,16 +744,19 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
   const auto same_snapshot = [&](ControlId saved, ControlId use) {
     const auto owner = view.StageEntry(saved);
     const auto covered = view.StageEntry(use);
-    if (owner.protocol != covered.protocol ||
+    if (owner.dispatch != covered.dispatch ||
         graph.edges[owner.edge.value].target != graph.edges[covered.edge.value].target) return false;
     const auto wanted = rows(use);
     return std::ranges::equal(rows(saved), wanted);
   };
+  for (const auto& group : groups) {
+    if (group.placement != GroupPlacement::kUnseen && group.unmatched) return;
+  }
   for (const auto& member : members) {
     const auto& shared = groups[member.group];
-    if (shared.unmatched || !shared.owner) return;
+    if (!shared.owner) return;
     const auto owner = *shared.owner;
-    if (view.StageEntry(member.unit).protocol != view.StageEntry(owner).protocol) return;
+    if (view.StageEntry(member.unit).dispatch != view.StageEntry(owner).dispatch) return;
     const auto& group = emission.groups[member.group];
     if (member.unit == owner) {
       const auto& entry = graph.ops[group.entry.value];
@@ -819,7 +848,7 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     const auto entry = graph.ops[acquisition.value].block;
     const auto use = graph.ops[i].block;
     const auto actual = rows(site);
-    if (wanted.protocol != saved.protocol ||
+    if (wanted.dispatch != saved.dispatch ||
         graph.edges[wanted.edge.value].target != graph.edges[saved.edge.value].target ||
         !availability.Dominators().Dominates({entry.value}, {use.value})) return;
     if (std::ranges::equal(rows(owner), actual)) {

@@ -511,20 +511,29 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
           std::holds_alternative<FlowExcludedGuardFailure>(*failure) ||
           IsUnconditionalExceptionExclusion(*failure)) return {};
       if (!iterations.view.closes[unit.value]) {
+        if (const auto* owner = std::get_if<analysis::TryId>(&close.dispatch)) {
+          const auto* actual = std::get_if<FlowForwardedException>(&*failure);
+          const auto exit = exits[op->value]->value;
+          const auto& forwarding = iterations.view.forwarding.exits;
+          need(actual && actual->exit.value == exit && actual->handler == edge.target &&
+              exit < forwarding.size() && forwarding[exit] == *owner);
+          return actual->before;
+        }
         // Recovery resolves the qualified bypass to the original action's
         // retained handler before checking the reaching definition here.
         const auto* actual = std::get_if<FlowOriginalException>(&*failure);
         need(actual != nullptr);
         return actual->before;
       }
+      const auto protocol = std::get<IteratorProtocolId>(close.dispatch);
       const auto* actual = std::get_if<FlowIterationException>(&*failure);
       need(actual && actual->original_exit == exits[op->value]->value && actual->before);
-      if (actual->protocol != close.protocol) {
+      if (actual->protocol != protocol) {
         // An inner iterator event can fail before its own close is active.
         // Verify the actual exception target enters the certified outer close.
         const auto member = iterations.operations[op->value];
         need(member && member->protocol == actual->protocol && actual->kind == FlowIterationFailureKind::kStep);
-        const auto statement = iterations.statements[close.protocol.value];
+        const auto statement = iterations.statements[protocol.value];
         need(statement.value < flow.iterations.size() && flow.iterations[statement.value]);
         const auto outer = flow.iterations[statement.value]->throw_close;
         need(outer < flow.iteration_closes.size() && actual->thrown == flow.iteration_closes[outer].entry);

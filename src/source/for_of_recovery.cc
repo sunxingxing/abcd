@@ -243,7 +243,8 @@ class ClosedThrowTargets {
 void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceCache& topology,
     std::span<const std::optional<FlowStatementAction>> statement_actions,
     std::span<std::optional<FlowPoint>> relay_targets, std::vector<FlowCloseFailureArrival>* close_arrivals,
-    std::span<const FlowPoint> repeat_targets, std::span<std::optional<FlowPoint>> enumeration_continuations){
+    std::span<const FlowPoint> repeat_targets, std::span<std::optional<FlowPoint>> enumeration_continuations,
+    std::span<std::optional<FlowPoint>> forwarding_targets){
   if(!f.original||!f.original->iterations)return;
   const auto& raw=*f.original;const auto& native=*raw.iterations;
   Need(native.view.close_blocks.size()==raw.blocks.size()&&raw.phases.size()==raw.blocks.size()&&native.operations.size()==raw.operations.size()&&native.values.size()==raw.values.size()&&native.loops.size()==native.statements.size()&&native.view.loops.size()==native.loops.size());
@@ -692,6 +693,23 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
         const auto root = certificate->relay_gates[i].root;
         Need(root < routes.size() && !certificate->qualified[root].executes);
         relay_targets[i] = routes[root];
+      }
+    }
+    if (!forwarding_targets.empty()) {
+      Need(forwarding_targets.size() == raw.exceptional_exits.size());
+      for (const auto& item : certificate->forward_entries) {
+        Need(item.original.source.value < raw_blocks.size() && raw_blocks[item.original.source.value]);
+        const auto source = *raw_blocks[item.original.source.value];
+        const auto& block = raw.blocks[source.value];
+        for (std::size_t i = block.first_edge.value; i < std::size_t(block.first_edge.value) + block.edge_count; ++i) {
+          const auto& arc = raw.edges[i];
+          if (arc.successor != item.original.successor ||
+              !native.view.exit_copies.ReplacesStage(EdgeId{static_cast<std::uint32_t>(i)})) continue;
+          const auto op = raw.phases[source.value].operation;
+          Need(arc.kind == FlowEdgeKind::kException && op && exits[op->value] && item.root < routes.size() &&
+              routes[item.root] && !forwarding_targets[*exits[op->value]]);
+          forwarding_targets[*exits[op->value]] = routes[item.root];
+        }
       }
     }
   }

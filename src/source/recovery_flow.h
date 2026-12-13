@@ -945,7 +945,8 @@ void VerifyForOfRecovery(const FunctionTree&,RecoveryFlow&,FlowDominanceCache&,
     std::span<std::optional<FlowPoint>> relay_targets = {},
     std::vector<FlowCloseFailureArrival>* close_arrivals = nullptr,
     std::span<const FlowPoint> repeat_targets = {},
-    std::span<std::optional<FlowPoint>> enumeration_continuations = {});
+    std::span<std::optional<FlowPoint>> enumeration_continuations = {},
+    std::span<std::optional<FlowPoint>> forwarding_targets = {});
 void VerifyForInRecovery(const FunctionTree&, RecoveryFlow&, std::span<const std::optional<FlowPoint>> enumeration_continuations = {});
 [[nodiscard]] std::variant<TreeStorage,TreeStructureError> VerifyInitialForOfRecovery(const FunctionTree&,const OriginalFlow&);
 [[nodiscard]] std::variant<TreeStorage,TreeStructureError> VerifyInitialForInRecovery(
@@ -1045,6 +1046,8 @@ struct FlowRefinement { std::size_t allocated_bytes=0; std::uint64_t work=0; };
     RecoveryFlow&,const FunctionTree&,std::span<const ExpressionEvaluation>,
     std::span<const std::uint8_t> normal_stores,
     std::span<const std::uint8_t> executable = {});
-void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow&,std::span<const std::optional<FlowPoint>> relay_targets = {});
+void VerifyProtocolForwardingRecovery(const FunctionTree&, RecoveryFlow&,
+    std::span<const std::optional<FlowPoint>> relay_targets = {},
+    std::span<const std::optional<FlowPoint>> forwarding_targets = {});
 }
 #endif

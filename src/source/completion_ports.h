@@ -155,6 +155,11 @@ struct CompletionRelayGate {
   std::uint32_t root;
   bool operator==(const CompletionRelayGate&) const = default;
 };
+struct CompletionForwardEntry {
+  analysis::CompletionEdge original;
+  std::uint32_t root;
+  bool operator==(const CompletionForwardEntry&) const = default;
+};
 // Local outcome proofs and original edge identity establish transitions.
 // This certificate grants no source placement. Control planning owns the
 // single initiating native action and its enclosing iterator route.
@@ -180,6 +185,9 @@ struct CompletionPorts {
   std::vector<CompletionGate> gates;
   std::vector<CompletionClosedNode> closed;
   std::vector<CompletionQualifiedPort> qualified;
+  // Original exceptions entering an inert Catch from outside the close
+  // forest have their own state and do not inherit an earlier close.
+  std::vector<CompletionForwardEntry> forward_entries;
   // Relay premises qualify destinations only. States reached from ordinary
   // completion roots still own the close-copy coverage claims.
   std::size_t ordinary_qualified_count = 0;

@@ -143,12 +143,12 @@ struct ForOfCloseStageCoverage {
   analysis::OpId entry;
   bool operator==(const ForOfCloseStageCoverage&) const = default;
 };
-// A retained throw's Before unit has a verified close-bypass route and
-// can save handler state without introducing an executable close action.
+// A retained throw can save handler state at its original Before unit
+// without introducing a separate executable close action.
 struct ForOfStageEntry {
   ControlId unit;
   analysis::EdgeId edge;
-  IteratorProtocolId protocol;
+  std::variant<IteratorProtocolId, analysis::TryId> dispatch;
   bool operator==(const ForOfStageEntry&) const = default;
 };
 struct ForOfCloseStages {
