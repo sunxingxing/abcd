@@ -14,6 +14,12 @@ const cases = {
   spreadAgain: 'return {...input, code: parseInt(input.code || 0, 10), ...next(), subCode: parseInt(input.subCode || 0, 10)};',
   conditional: 'if (flag) return {...input, code: parseInt(input.code || 0, 10), subCode: parseInt(input.subCode || 0, 10)}; return {...input, code: 0};',
   retained: 'return {...input, code: parseInt(input.code, 10), subCode: parseInt(input.subCode, 10)};',
+  nested: `return {...next({code: flag ? input.code : input.subCode,
+    subCode: flag ? input.subCode : input.code}, input.tail), label: 'result'};`,
+  nestedMember: `return {lead: input.tail, ...receiver.expand({code: flag ? input.code : input.subCode,
+    subCode: flag ? input.subCode : input.code}, input.code), label: 'result'};`,
+  observed: `const args = {code: flag ? input.code : input.subCode, subCode: flag ? input.subCode : input.code};
+    return {...next(args, input.tail), copy: args};`,
   caught: `try { return {...input, code: parseInt(input.code || 0, 10), subCode: parseInt(input.subCode || 0, 10)}; }
     catch (error) { return receiver.fail(error); }`,
 };
@@ -47,11 +53,19 @@ function observe(run, code, subCode, fault, flag) {
     },
   });
   const parse = (value, radix) => step('parse', [value, radix]);
-  const next = () => step('next', {get another() { return step('next getter', 3); }});
+  const next = (...args) => step('next', {
+    ...(args.length ? {payload: args[0], suffix: args[1]} : {}),
+    get another() { return step('next getter', 3); },
+  });
   const receiver = {get parse() {
     return step('member', function(value, radix) {
       assert.equal(this, receiver);
       return parse(value, radix);
+    });
+  }, get expand() {
+    return step('member', function(payload, suffix) {
+      assert.equal(this, receiver);
+      return next(payload, suffix);
     });
   }, fail(error) {
     assert.equal(error, marker);
@@ -62,7 +76,8 @@ function observe(run, code, subCode, fault, flag) {
   try {
     const value = run(input, parse, next, receiver, flag);
     const properties = value && Reflect.ownKeys(value).map(key => [String(key), Object.getOwnPropertyDescriptor(value, key)]);
-    return {properties, events, ordinary: value && Object.getPrototypeOf(value) === Object.prototype};
+    const samePayload = value && Object.hasOwn(value, 'copy') && value.copy === value.payload;
+    return {properties, events, samePayload, ordinary: value && Object.getPrototypeOf(value) === Object.prototype};
   } catch (error) {
     assert.equal(error, marker);
     return {threw: true, events};
@@ -80,6 +95,7 @@ try {
       const {events} = observe(original, 0, '3', undefined);
       assert.deepEqual(events.slice(-6), ['lookup parseInt', 'read code 2', 'parse', 'lookup parseInt', 'read subCode 2', 'parse']);
     }
+    if (name === 'observed') assert.equal(observe(original, '8', '7', undefined, true).samePayload, true);
     const input = join(directory, `${name}.js`);
     writeFileSync(input, source);
     for (const level of [0, 2]) {
@@ -95,7 +111,7 @@ try {
       for (const code of [false, '8', null, undefined]) for (const subCode of [0, NaN, '07', null]) {
         for (const fault of [undefined, 'ownKeys', 'descriptor code', 'getter', 'lookup parseInt', 'read code 2',
           'read subCode 2', 'parse', 'next', 'next getter', 'member']) {
-          for (const flag of name === 'conditional' ? [false, true] : [true]) {
+          for (const flag of name === 'conditional' || name === 'observed' || name.startsWith('nested') ? [false, true] : [true]) {
             assert.deepEqual(observe(recovered, code, subCode, fault, flag), observe(original, code, subCode, fault, flag),
               `${name}/O${level} ${code} ${subCode} ${fault} ${flag}`);
             ++comparisons;

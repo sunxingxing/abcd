@@ -531,9 +531,10 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
   index.group_objects.resize(plan.literals->objects.size());
   index.group_fields.resize(plan.literals->definitions.size());
   // Parent allocations precede child allocations. Resolve each ownership edge
-  // once, rather than walking every child's ancestor chain. The edge must be
-  // the parent's actual stored RHS. A staged array can close at its own final
-  // definition even if there is no single consumer of the finished value.
+  // once, rather than walking every child's ancestor chain. Use the existing
+  // operand index to find the enclosing field of a child's exact consumer.
+  // A staged array can close at its own final definition even if there is no
+  // single consumer of the finished value.
   const auto member_owners = EvaluationMemberOwners(plan);
   const auto published_construction = [&](OpId allocation) {
     return constructions == ConstructionArmDiscovery::kPublished &&
@@ -547,11 +548,13 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
     index.object_consumers[i] = use; index.object_roots[i] = object.allocation;
     if (use) {
       const auto& occurrence = graph.uses[use->value]; const auto* owner = std::get_if<OpId>(&occurrence.owner);
-      const auto parent = owner ? index.fields[owner->value] : std::nullopt;
+      const auto field = owner ? index.expressions[owner->value] : std::nullopt;
+      const auto parent = field ? index.fields[field->value] : std::nullopt;
       // Publishing a selection can connect two previously separate
       // corridors. Replay a sealed child inside the parent only when the
       // published child actually belongs to that native operand.
-      if (parent && parent->value < i && occurrence.role == OperandRole::kStoredValue &&
+      if (parent && parent->value < i &&
+          (occurrence.role == OperandRole::kStoredValue || *field != *owner) &&
           (!published_construction(object.allocation) ||
            (published_construction(*parent) && plan.operations[i].consumer == use)) &&
           (index.object_consumers[parent->value] ||
