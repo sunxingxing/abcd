@@ -635,18 +635,16 @@ class RecoveryFlowInputs {
       const OriginalFlow*);
   [[nodiscard]] bool Matches(const FunctionTree&, const OriginalFlow*) const;
   [[nodiscard]] const std::shared_ptr<const LexicalFlowIndex>& LexicalIndex() const { return lexical_; }
-  [[nodiscard]] std::size_t LexicalIndexBytes() const { return lexical_bytes_; }
  private:
   RecoveryFlowInputs(const FunctionTree& tree, const OriginalFlow* original,
-      std::shared_ptr<const LexicalFlowIndex> lexical, std::size_t lexical_bytes)
+      std::shared_ptr<const LexicalFlowIndex> lexical)
       : tree_(&tree), original_(original), value_(tree.value_revision), cfg_(tree.cfg_revision),
-        lexical_(std::move(lexical)), lexical_bytes_(lexical_bytes) {}
+        lexical_(std::move(lexical)) {}
   const FunctionTree* tree_;
   const OriginalFlow* original_;
   analysis::IrRevision value_;
   analysis::CfgRevision cfg_;
   std::shared_ptr<const LexicalFlowIndex> lexical_;
-  std::size_t lexical_bytes_;
 };
 // Temporary migration adapter, explicitly not the canonical semantic input.
 // Effect summaries bootstrap conservatively and refine from shared flow
