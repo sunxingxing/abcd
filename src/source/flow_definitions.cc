@@ -3,9 +3,8 @@
 
 #include "flow_definitions.h"
 #include "flow_definition_index.h"
-#include "recovery_scratch.h"
 #include <algorithm>
-#include <set>
+#include <vector>
 #include <stdexcept>
 namespace abcd::source {
 std::variant<FlowReadCoverage,TreeStructureError> AnalyzeFlowReadCoverage(
@@ -41,44 +40,53 @@ static std::variant<FlowDefinitions,TreeStructureError> SolveDefinitions(
     std::span<const LiveBinding> queries, const FlowDefinitionIndex* batches) {
   using Error=TreeStructureError;
   try {
-    auto& memory = *std::pmr::new_delete_resource();
-    const auto less=[&](const ReachingDefinition& a,const ReachingDefinition& b){return a<b;};
-    std::pmr::set<ReachingDefinition,decltype(less)> facts(less,&memory),reads(less,&memory);
-    std::pmr::vector<ReachingDefinition> pending(&memory);
-    std::vector<LiveBinding> observed; observed.resize(queries.size());
-    std::copy(queries.begin(), queries.end(), observed.begin());
-    const auto query_less = [&](LiveBinding a, LiveBinding b) { return a < b; };
+    FlowDefinitions result;
+    std::vector<LiveBinding> observed(queries.begin(),queries.end());
+    const auto query_less = [](LiveBinding a, LiveBinding b) { return a < b; };
     std::sort(observed.begin(), observed.end(), query_less);
     for (const auto query : observed) {
       RequireTree(query.point.value < flow.events.size() && query.binding.value < flow.bindings.size(), Error::kOwnership);
       RequireTree(live.live_in.Contains(query, query_less), Error::kOwnership);
     }
-    const auto add=[&](ReachingDefinition fact) {
-      const LiveBinding key{fact.point,flow.definitions[fact.definition.value].binding};
-      if(live.live_in.Contains(key,query_less)&&facts.insert(fact).second)pending.push_back(fact);
-    };
-    for(std::size_t i=0;i<flow.definitions.size();++i) {
-      if(!live.live_definitions[i])continue;
-      const auto& definition=flow.definitions[i];
-      for(auto edge=flow.events[definition.point.value].outgoing;edge;edge=flow.edges[*edge].outgoing) {
-        if(flow.TransferBinding(definition.binding,flow.edges[*edge])!=FlowUnitTransfer::kEnded)
-          add({flow.edges[*edge].to,{static_cast<std::uint32_t>(i)}});
+    // Each definition propagates independently until another write kills
+    // its binding. Drain one worklist at a time so a single point-indexed
+    // stamp replaces the set of all (point, definition) pairs.
+    std::vector<FlowOptionalId<FlowDefinitionId>> visited;
+    std::vector<FlowPoint> pending;
+    for (std::size_t i = 0; i < flow.definitions.size(); ++i) {
+      if (!live.live_definitions[i]) continue;
+      if (visited.empty()) visited.resize(flow.events.size());
+      const FlowDefinitionId id{static_cast<std::uint32_t>(i)};
+      const auto& definition = flow.definitions[i];
+      const auto binding = definition.binding;
+      const auto propagate = [&](const auto& event) {
+        for (auto edge = event.outgoing; edge; edge = flow.edges[*edge].outgoing) {
+          const auto& transfer = flow.edges[*edge];
+          auto& stamp = visited[transfer.to.value];
+          if (stamp == id || flow.TransferBinding(binding, transfer) == FlowUnitTransfer::kEnded)
+            continue;
+          // Liveness is fixed per destination, but an ended edge must not
+          // hide a later incoming edge that still carries the binding.
+          stamp = id;
+          if (live.live_in.Contains({transfer.to, binding}, query_less))
+            pending.push_back(transfer.to);
+        }
+      };
+      propagate(flow.events[definition.point.value]);
+      while (!pending.empty()) {
+        const auto point = pending.back();
+        pending.pop_back();
+        const auto& event = flow.events[point.value];
+        // Reads see incoming state, including on a backedge to the write.
+        if (event.read == binding || (!observed.empty() &&
+            std::binary_search(observed.begin(), observed.end(), LiveBinding{point,binding}, query_less)))
+          result.reads.push_back({point,id});
+        const auto write = batches ? FlowOptionalId<FlowDefinitionId>{batches->Find(point,binding)}
+                                   : event.definition;
+        if (!write || flow.definitions[write->value].binding != binding) propagate(event);
       }
     }
-    while(!pending.empty()) {
-      const auto fact=pending.back();pending.pop_back();
-      const auto binding=flow.definitions[fact.definition.value].binding;
-      const auto& event=flow.events[fact.point.value];
-      if(event.read==binding || std::binary_search(observed.begin(), observed.end(), LiveBinding{fact.point,binding}, query_less))reads.insert(fact);
-      const auto definition=batches?FlowOptionalId<FlowDefinitionId>{batches->Find(fact.point,binding)}:event.definition;
-      if(definition&&flow.definitions[definition->value].binding==binding)continue;
-      for(auto edge=event.outgoing;edge;edge=flow.edges[*edge].outgoing) {
-        if(flow.TransferBinding(binding,flow.edges[*edge])!=FlowUnitTransfer::kEnded)
-          add({flow.edges[*edge].to,fact.definition});
-      }
-    }
-    FlowDefinitions result;result.reads.resize(reads.size());
-    std::copy(reads.begin(),reads.end(),result.reads.begin());
+    std::sort(result.reads.begin(),result.reads.end());
     return result;
   } catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}

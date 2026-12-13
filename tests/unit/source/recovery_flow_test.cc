@@ -7,6 +7,7 @@
 #include "../../../src/source/binding_interference.h"
 #include "../../../src/source/storage_coalescing.h"
 #include "../../../src/source/flow_definitions.h"
+#include "../../../src/source/flow_definition_index.h"
 #include "../../../src/source/flow_constants.h"
 #include "../../../src/source/flow_copies.h"
 #include "../../../src/source/flow_statements.h"
@@ -3836,6 +3837,9 @@ void DefinitionQueries() {
     const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow,queries));
     const auto definitions=std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,live,queries));
     Check(definitions.reads==expected);
+    const FlowDefinitionIndex batches(flow);
+    const auto indexed = std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,live,batches,queries));
+    Check(indexed.reads == expected);
     const auto plain=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
     Check(std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,plain)).reads.empty());
     Check(std::get<TreeStructureError>(AnalyzeFlowDefinitions(flow,plain,queries))==TreeStructureError::kOwnership);
