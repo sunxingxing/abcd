@@ -434,9 +434,8 @@ void SendableReadSchedule() {
         !std::holds_alternative<SendableClassLoad>(op.operation)) continue;
     ++reads;
     const auto shape = DescribeEvaluation(op.operation);
-    const auto source = std::holds_alternative<SendableLoad>(op.operation)
-        ? SourceEvaluation::kDirect : SourceEvaluation::kUnsupported;
-    test::Check(shape && shape->expression && shape->source == source);
+    test::Check(shape && shape->expression && shape->source == SourceEvaluation::kDirect);
+    test::Check(OrderedEvaluation(op));
     test::Check(schedule.operations[i].kind == EvaluationKind::kRoot ||
         schedule.operations[i].kind == EvaluationKind::kInline);
   }

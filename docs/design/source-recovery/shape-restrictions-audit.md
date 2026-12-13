@@ -24,6 +24,17 @@
 
 ## 保留的通用分析记录
 
+## 字面量中的 Sendable 类名读取
+
+数组、对象和调用的求值规划按已有的 `EvaluationShape` 合成有序读取。
+`SendableClassLoad` 与槽读取使用同一求值能力，`PushSendableEnvironment` 仍由
+其环境归属路径处理。类名可否输出独立取决于原始读取的环境祖先、类创建点及
+作用域凭据。树复验核对修订和每处读取来源，拒绝缺少凭据或错误的绑定。
+数组游标、提交、逃逸、接收者、异常顺序和一次性求值继续沿用各自检查。
+无需添加寄存器、基本块或固定字段布局条件。 [求值能力](../../../src/source/evaluation_shape.cc)
+ [发射和校验](../../../src/source/tree_operands.cc) [作用域证明](../../../src/source/class_inner_scope.cc)
+ [行为对照](../../../tests/integration/sendable_class_operands.mjs)
+
 ## 静态成员作为实例初始化器的 home 来源
 
 同一个初始化器的实际 home 可以是类原型、类构造器，或以其中之一为根的成员

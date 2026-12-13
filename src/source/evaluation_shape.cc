@@ -101,15 +101,14 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
     }
     else if constexpr (std::is_same_v<T, analysis::ValueLexicalLoad>) return EvaluationShape{kNoOperands, true};
     else if constexpr (std::is_same_v<T, analysis::ValueModuleRead>) return EvaluationShape{kNoOperands, true};
-    else if constexpr (std::is_same_v<T, analysis::PushSendableEnvironment> ||
-                       std::is_same_v<T, analysis::SendableClassLoad>) {
-      // The schedule retains these original effects. Syntax requires a
-      // separate proof of the native module slot or class-name binding.
+    else if constexpr (std::is_same_v<T, analysis::PushSendableEnvironment>) {
       EvaluationShape shape{kNoOperands, true};
       shape.source = SourceEvaluation::kUnsupported;
       return shape;
-    } else if constexpr (std::is_same_v<T, analysis::SendableLoad>) {
-      // The tree must independently bind this original slot to its source owner.
+    } else if constexpr (std::is_same_v<T, analysis::SendableLoad> ||
+                         std::is_same_v<T, analysis::SendableClassLoad>) {
+      // Compose ordered reads; the tree must independently bind the original
+      // slot or SFunctionEnv to its source symbol.
       return EvaluationShape{kNoOperands, true};
     } else if constexpr (std::is_same_v<T, analysis::SendableStore>) {
       return EvaluationShape{kCellStore, false};
