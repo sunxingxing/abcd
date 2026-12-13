@@ -1216,9 +1216,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       BuildMemberUpdates(graph, plan);
     }
     const ClosedPureOperands closed_operands{visible, pinned};
-    if (flow == EvaluationFlow::kNormal && plan.phis) {
+    std::vector<DiscardedSelection> discarded_selections;
+    if (flow == EvaluationFlow::kNormal && (plan.phis || (plan.literals && !plan.literals->staged.empty()))) {
       witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
-      BuildLogicalValues(graph, plan, module_index.peers, class_keys, closed_operands);
+      discarded_selections = BuildLogicalValues(graph, plan, module_index.peers, class_keys, closed_operands);
     }
     if (flow == EvaluationFlow::kNormal) {
       // Closed pure values need no local storage merely because a block was
@@ -1377,7 +1378,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
     }
     if (flow == EvaluationFlow::kNormal && plan.literals) {
-      BuildRetainedLiteralCommits(graph, plan, visible, nullptr, &class_keys);
+      BuildRetainedLiteralCommits(graph, plan, visible, nullptr, &class_keys, discarded_selections);
+      std::vector<DiscardedSelection>{}.swap(discarded_selections);
     }
     if (plan.literals) {
       // Both flow domains have finished projecting native definitions.

@@ -86,9 +86,9 @@ void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPla
 // The builder starts from a freshly constructed local forest. Its backwards
 // choices are checked by independent forward interval equations; the original
 // local forest, conditional arms and all incoming copies remain checked too.
-void BuildLogicalValues(const analysis::ValueProgram&, EvaluationPlan&, std::span<const std::optional<analysis::OpId>> module_peers, const ClassKeyOperands&, const ClosedPureOperands&);
+std::vector<DiscardedSelection> BuildLogicalValues(const analysis::ValueProgram&, EvaluationPlan&, std::span<const std::optional<analysis::OpId>> module_peers, const ClassKeyOperands&, const ClosedPureOperands&);
 void BuildRetainedLiteralCommits(const analysis::ValueProgram&, EvaluationPlan&, std::span<const EvaluationUses>, const analysis::DominatorTree* = nullptr,
-    const ClassKeyOperands* = nullptr);
+    const ClassKeyOperands* = nullptr, std::span<const DiscardedSelection> = {});
 void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPlan& plan, const ClassKeyOperands* = nullptr, const analysis::DominatorTree* = nullptr,
     std::span<const EvaluationUses> = {});
 struct StagedArgumentDemand {

@@ -235,6 +235,84 @@ async function checkSavedArgumentOperands() {
   return count;
 }
 
+async function checkDiscardedFieldEffects() {
+  const fixtures = [
+    ['and', 'return sink.send({item: (state.ready && state.left, 16)});'],
+    ['or', 'return sink.send({item: (state.ready || state.right, 16)});'],
+    ['both-arms', 'return sink.send({item: (state.ready ? state.left : state.right, 16)});'],
+    ['equal-results', 'return sink.send({item: state.ready && state.left === 1 ? 16 : 16});'],
+    ['with-fields', 'return sink.send({before: state.before, item: (state.ready && state.left, 16), after: state.after});'],
+    ['with-prefix', 'return sink.send({item: (state.before, state.ready && state.left, 16)});'],
+    ['two-effects', 'return sink.send({item: (state.ready && state.left, state.force || state.right, 16)});'],
+    ['kept-result', 'return sink.send({item: state.ready ? state.left : state.right});'],
+    ['before-lookup', 'const item = (state.ready && state.left, 16); return sink.send({item});'],
+  ];
+  const observe = (run, ready, force, throwsAt) => {
+    const events = [];
+    const event = (label, value) => {
+      events.push(label);
+      if (label === throwsAt) throw marker;
+      return value;
+    };
+    const sink = {get send() {
+      return event('lookup', function (value) {
+        assert.equal(this, sink);
+        assert.equal(Object.getPrototypeOf(value), Object.prototype);
+        return event('send', Object.entries(Object.getOwnPropertyDescriptors(value)));
+      });
+    }};
+    const state = {
+      get ready() {
+        Object.defineProperty(sink, 'send', {
+          configurable: true,
+          value: function (value) {
+            assert.equal(this, sink);
+            return event('replacement', Object.entries(Object.getOwnPropertyDescriptors(value)));
+          },
+        });
+        return event('ready', ready);
+      },
+      get force() { return event('force', force); },
+      get left() { return event('left', 1); },
+      get right() { return event('right', 2); },
+      get before() { return event('before', 3); },
+      get after() { return event('after', 4); },
+    };
+    try { return {events, result: run(sink, state)}; }
+    catch (error) {
+      assert.equal(error, marker);
+      return {events, error: throwsAt};
+    }
+  };
+  let count = 0;
+  for (const [name, body] of fixtures) {
+    const text = `export function run(sink, state) { ${body} }`;
+    const original = await moduleOf(text);
+    for (const api of [18, 24]) {
+      for (const opt of [0, 2]) {
+        const stem = `discarded-field-${name}-api${api}-O${opt}`;
+        const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
+        writeFileSync(input, text);
+        execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+          `--target-api-version=${api}`, `--opt-level=${opt}`, `--output=${abc}`, input]);
+        execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+        const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+        const record = records.find(row => row.source_status !== 2);
+        assert.ok(record?.source_complete, `${stem} ${JSON.stringify(record?.source_failure)}`);
+        const restored = await moduleOf(readFileSync(join(output, record.source), 'utf8'));
+        for (const ready of [true, false]) for (const force of [true, false]) {
+          for (const fault of [null, 'lookup', 'ready', 'left', 'right', 'force', 'before', 'after', 'send', 'replacement']) {
+            assert.deepEqual(observe(restored.run, ready, force, fault), observe(original.run, ready, force, fault),
+              `${stem} ready=${ready} force=${force} fault=${fault}`);
+            ++count;
+          }
+        }
+      }
+    }
+  }
+  return count;
+}
+
 let comparisons = 0;
 try {
   for (const [name, body, conditional] of cases) {
@@ -269,7 +347,8 @@ try {
     }
   }
   const savedArgumentComparisons = await checkSavedArgumentOperands();
-  console.log(JSON.stringify({comparisons, savedArgumentComparisons}));
+  const discardedFieldComparisons = await checkDiscardedFieldEffects();
+  console.log(JSON.stringify({comparisons, savedArgumentComparisons, discardedFieldComparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
