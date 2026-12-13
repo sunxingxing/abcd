@@ -23,8 +23,9 @@ using LiteralArmResult = std::variant<LiteralArmView, LiteralArmError>;
 // Phased queries retain Commit availability and the common catch-placement
 // obligations. Self-referencing phase scratch makes the index non-movable. Arm
 // queries are cached by the allocation's unique phi occurrence. Successful
-// dominated ranges are disjoint: each contains exactly one entire forest and
-// no foreign operation. No per-construction whole-CFG traversal.
+// dominated ranges are disjoint: each contains an entire forest or its
+// effect-free completion. Composed array operands independently replay the
+// interior of the forest at their checked selections.
 class LiteralArmIndex {
  public:
   LiteralArmIndex(const analysis::ValueProgram&, const EvaluationPlan&);
@@ -47,6 +48,7 @@ class LiteralArmIndex {
   std::vector<std::uint8_t> escaped_;
   std::vector<std::optional<LiteralArmResult>> cached_;
   std::optional<PhaseCorridors> phases_;
+  bool CoverageEvent(analysis::OpId) const;
   LiteralArmResult Derive(analysis::OpId, analysis::EdgeId, analysis::UseId);
 };
 // Certify private construction occurrences on their original phi edges,

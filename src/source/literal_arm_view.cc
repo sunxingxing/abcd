@@ -61,23 +61,13 @@ LiteralArmIndex::LiteralArmIndex(const ValueProgram& graph, const EvaluationPlan
     phases_.emplace(graph, plan);
   }
   std::size_t total = 0;
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    const auto& op = graph.ops[i];
+  for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
     // Count every literal member in both sides of the coverage equation.
     if (const auto& event = view_.events[i]) {
       ++counts_[event->allocation.value];
       ++total;
-      ++prefix_[dominators.nodes[op.block.value].begin + 1];
-      continue;
     }
-    const OpId id{static_cast<std::uint32_t>(i)};
-    // The loop plan already owns its pure copies. Their edges and any
-    // completion payloads remain subject to independent control checks.
-    if (op.life == ValueLife::kLive && !ControlOnly(op) &&
-        plan.operations[i].kind != EvaluationKind::kAlias &&
-        plan.operations[i].kind != EvaluationKind::kElidedPure &&
-        !IsForOfTransport(graph, plan, id) && !IsForInTransport(graph, plan, id))
-      ++prefix_[dominators.nodes[op.block.value].begin + 1];
+    if (CoverageEvent(OpId{i})) ++prefix_[dominators.nodes[graph.ops[i].block.value].begin + 1];
   }
   for (std::size_t i = 0; i < graph.blocks.size(); ++i) {
     const auto begin = dominators.nodes[i].begin;
@@ -125,6 +115,15 @@ LiteralArmIndex::LiteralArmIndex(const ValueProgram& graph, const EvaluationPlan
     if (origin && counts_[origin->op.value]) observe(origin->op, output.occurrence);
   }
 }
+bool LiteralArmIndex::CoverageEvent(OpId id) const {
+  if (view_.events[id.value]) return true;
+  const auto& op = graph_.ops[id.value];
+  const auto kind = plan_.operations[id.value].kind;
+  // Pure loop transports retain their independently checked control edges.
+  return op.life == ValueLife::kLive && !ControlOnly(op) &&
+      kind != EvaluationKind::kAlias && kind != EvaluationKind::kElidedPure &&
+      !IsForOfTransport(graph_, plan_, id) && !IsForInTransport(graph_, plan_, id);
+}
 LiteralArmResult LiteralArmIndex::Prove(EdgeId entry, UseId phi) {
   if (entry.value >= graph_.edges.size() || phi.value >= graph_.uses.size()) return LiteralArmError::kCorrespondence;
   if (graph_.edges[entry.value].kind == FlowEdgeKind::kException) return LiteralArmError::kCorrespondence;
@@ -164,7 +163,27 @@ LiteralArmResult LiteralArmIndex::Derive(OpId root, EdgeId entry, UseId phi) {
   // Incoming predicates may share one entry block. Dominance seals every
   // interior block and the caller still proves which predicates enter it.
   if (!range.begin || !inside(tail) || inside(join)) return LiteralArmError::kCoverage;
-  if (prefix_[range.end] - prefix_[range.begin] != counts_[root.value]) return LiteralArmError::kCoverage;
+  auto completion = start;
+  const auto* array = phases_ ? ArrayLiteralFor(plan_, root) : nullptr;
+  if (array && array->selected_inputs) {
+    // Composition replays every event and selected input from the allocation
+    // to the final step. This proof owns the rest of the arm, where moving the
+    // array to its phi use must cross no other source event or exceptional save.
+    const auto& steps = ArrayInitializations(plan_)->steps;
+    if (!array->count || array->first > steps.size() || array->count > steps.size() - array->first)
+      return LiteralArmError::kCorrespondence;
+    const auto& final = graph_.ops[steps[array->first + array->count - 1].operation.value];
+    completion = final.block;
+    const auto suffix = dominators.nodes[completion.value];
+    if (!inside(completion) || !dominators.Dominates({completion.value}, {tail.value})) return LiteralArmError::kOrder;
+    if (prefix_[suffix.end] != prefix_[suffix.begin + 1]) return LiteralArmError::kCoverage;
+    const auto& block = graph_.blocks[completion.value];
+    for (auto i = final.order + 1; i < block.op_count; ++i) {
+      if (CoverageEvent({block.first_op.value + i})) return LiteralArmError::kCoverage;
+    }
+  } else if (prefix_[range.end] - prefix_[range.begin] != counts_[root.value]) {
+    return LiteralArmError::kCoverage;
+  }
   std::optional<OpId> thrower;
   for (auto i = first_[root.value]; i < first_[root.value + 1]; ++i) {
     const auto id = members_[i]; const auto& op = graph_.ops[id.value];
@@ -186,36 +205,41 @@ LiteralArmResult LiteralArmIndex::Derive(OpId root, EdgeId entry, UseId phi) {
         return LiteralArmError::kCatchState;
     }
   }
-  // Coverage equality plus membership above proves no foreign operation is
-  // absorbed. Kahn on this disjoint dominated range proves no re-entry/cycle;
-  // every normal path exits on the ORIGINAL phi edge. No layout/PC condition.
-  for (auto p = range.begin; p < range.end; ++p) { indegree_[blocks_[p].value] = 0; }
-  for (auto p = range.begin; p < range.end; ++p) {
+  const auto suffix = dominators.nodes[completion.value];
+  const auto completes = [&](WorkBlockId id) {
+    return dominators.Dominates({completion.value}, {id.value});
+  };
+  // Coverage seals the relevant events. Kahn on the dominated range proves
+  // no re-entry or cycle and one original normal exit. For a composed array,
+  // two completion ranges cannot nest because one would contain the other's
+  // final array event and fail the suffix census above.
+  for (auto p = suffix.begin; p < suffix.end; ++p) { indegree_[blocks_[p].value] = 0; }
+  for (auto p = suffix.begin; p < suffix.end; ++p) {
     const auto& block = graph_.blocks[blocks_[p].value];
     if (!block.edge_count) return LiteralArmError::kCoverage;
     for (std::uint32_t e = 0; e < block.edge_count; ++e) {
       const EdgeId id{block.first_edge.value + e}; const auto& edge = graph_.edges[id.value];
       if (edge.kind == FlowEdgeKind::kException) {
-        if (inside(edge.target)) return LiteralArmError::kCatchState;
+        if (completes(edge.target)) return LiteralArmError::kCatchState;
         continue;
       }
-      if (inside(edge.target)) ++indegree_[edge.target.value];
+      if (completes(edge.target)) ++indegree_[edge.target.value];
       else if (id != *exit) return LiteralArmError::kCoverage;
     }
   }
   std::size_t begin = 0, end = 0;
-  for (auto p = range.begin; p < range.end; ++p) {
+  for (auto p = suffix.begin; p < suffix.end; ++p) {
     const auto b = blocks_[p]; if (!indegree_[b.value]) queue_[end++] = b;
   }
   while (begin < end) {
     const auto& block = graph_.blocks[queue_[begin++].value];
     for (std::uint32_t e = 0; e < block.edge_count; ++e) {
       const auto& edge = graph_.edges[block.first_edge.value + e];
-      if (edge.kind != FlowEdgeKind::kException && inside(edge.target) &&
+      if (edge.kind != FlowEdgeKind::kException && completes(edge.target) &&
           --indegree_[edge.target.value] == 0) queue_[end++] = edge.target;
     }
   }
-  if (end != range.end - range.begin) return LiteralArmError::kOrder;
+  if (end != suffix.end - suffix.begin) return LiteralArmError::kOrder;
   return LiteralArmView{root, *graph_.ops[root.value].result, entry, *exit, phi, counts_[root.value]};
 }
 void LiteralArmIndex::Verify(const LiteralArmView& supplied) {

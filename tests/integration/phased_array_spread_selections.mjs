@@ -301,6 +301,7 @@ async function checkSpreadConstructionArms() {
         return log(`test ${bit}`, Boolean(enabled & bit));
       },
       get label() { return log('label', ':'); },
+      report(error) { return log(error === marker ? 'catch injected' : `catch ${error.name}`, 'caught'); },
     };
     const item = {get value() { return log('item value', 9); }};
     const other = {valueOf() { return log('other conversion', 2); }, get value() { return log('other value', 8); }};
@@ -320,17 +321,18 @@ async function checkSpreadConstructionArms() {
       get values() { return log('values', inputKind === 'nullish' ? undefined : iterable('values')); },
     };
     try {
-      run(owner, input, opts, binding);
-      return {events, calls};
+      return {events, calls, result: run(owner, input, opts, binding)};
     } catch (error) {
       if (error !== marker && !(error instanceof TypeError)) throw error;
       return {events, calls, error: error === marker ? 'injected' : error.name};
     }
   }
-  let comparisons = 0;
-  for (const [name, body] of Object.entries(variants)) {
+  const counts = {ordinary: 0, protected: 0};
+  for (const [variant, body] of Object.entries(variants)) for (const scope of Object.keys(counts)) {
+    const name = `${variant}-${scope}`;
+    const code = scope === 'protected' ? `try { ${body} } catch (error) { return binding.report(error); }` : body;
     const source = join(directory, `${name}.mjs`);
-    writeFileSync(source, `export function run(owner, input, opts, binding) { ${body} }`);
+    writeFileSync(source, `export function run(owner, input, opts, binding) { ${code} }`);
     const original = (await import(pathToFileURL(source))).run;
     for (const api of [18, 24]) for (const level of [0, 2]) {
       const emitted = await decompile(source, name, level, api);
@@ -340,13 +342,13 @@ async function checkSpreadConstructionArms() {
           for (let fault = 0; fault <= normal.events.length; ++fault) {
             assert.deepEqual(observe(emitted, enabled, kind, replace, fault),
               observe(original, enabled, kind, replace, fault), `${name}-${api}-O${level}/${enabled}/${kind}/${replace}/${fault}`);
-            ++comparisons;
+            ++counts[scope];
           }
         }
       }
     }
   }
-  return comparisons;
+  return counts;
 }
 
 function observeSavedSpread(run, first, second, fault) {
@@ -985,7 +987,7 @@ async function checkForwardedArrayCatch() {
 }
 
 try {
-  console.log(`${await checkSpreadConstructionArms()} spread construction arm behavior comparisons`);
+  console.log(`spread construction arm behavior comparisons ${JSON.stringify(await checkSpreadConstructionArms())}`);
   const firstSelection = '(v = p.scan(p.key(), null)) === null || (p.observe, v === undefined) ? p.read(p.slot, null) : v';
   const testSaved = 'w !== null && (p.observe, w !== undefined)';
   const firstTest = testSaved.replace('w !== null', `(w = (${firstSelection})) !== null`);
