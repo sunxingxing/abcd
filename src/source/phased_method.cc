@@ -142,6 +142,7 @@ struct PhasedBody::Storage {
   std::size_t bytes;
   std::uint64_t work;
   std::optional<abc::CodeOffset> generator_invocation_end;
+  std::optional<abc::CodeOffset> signature_invocation_end;
   std::vector<ConstructorReturnPort> constructor_returns;
   analysis::PhasedValueInput Input() const {
     return {*flow, *ssa, environments, values, proof, frame, analysis::FreshFrameLocals(identity.profile)};
@@ -827,7 +828,7 @@ std::optional<ForOfEvaluationInput> PhasedBody::ForOfInput() const {
 PhasedParameterSource PhasedBody::ParameterSource() const {
   return {storage_->identity, storage_->target, storage_->callable, storage_->graph, storage_->Input(),
       storage_->regions, Cells(), &ExceptionControlPlan(),
-      storage_->protocols ? &*storage_->protocols : nullptr};
+      storage_->protocols ? &*storage_->protocols : nullptr, storage_->signature_invocation_end};
 }
 PhasedParameterPrelude::PhasedParameterPrelude(std::unique_ptr<const PhasedBody::Storage> storage,
     const abc::MethodBody& body, PhasedParameterCertificate certificate)
@@ -836,7 +837,8 @@ PhasedParameterPrelude::PhasedParameterPrelude(std::unique_ptr<const PhasedBody:
 PhasedParameterPrelude::~PhasedParameterPrelude() = default;
 PhasedParameterSource PhasedParameterPrelude::Source() const {
   return {storage_->identity, storage_->target, storage_->callable, storage_->graph, storage_->Input(),
-      storage_->regions, storage_->cells ? &*storage_->cells : nullptr};
+      storage_->regions, storage_->cells ? &*storage_->cells : nullptr,
+      nullptr, nullptr, storage_->signature_invocation_end};
 }
 bool PhasedParameterPrelude::Matches(const abc::MethodBody& body, const abc::FrameLayout& frame) const {
   const auto same = [](auto input, const auto& owned) {
@@ -917,7 +919,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     analysis::EntryFrameCount entry_frames, std::optional<abc::CodeOffset> generator_invocation_end,
     std::span<const analysis::PrivateFieldSite> private_fields, bool allow_caller_cleanup,
     bool prepare_parameter_prelude, ConstructorReturnRetry* constructor_returns,
-    const ArrayRestStoreGap* raw_rest, analysis::LexicalAllocationFailures lexical_allocations) {
+    const ArrayRestStoreGap* raw_rest, analysis::LexicalAllocationFailures lexical_allocations,
+    PhasedSignatureInput signature) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -1592,7 +1595,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       }
       std::optional<ValueEnvironments> cell_environments;
       std::optional<CellPlan> cells;
-      if (needs_cells) {
+      if (needs_cells || signature.retained_captures) {
         // Keep working IDs with their owner. Original phase EnvironmentIds are
         // a separate namespace; capture rebasing must use allocation provenance.
         cell_environments = PhaseResult<ValueEnvironments>(BuildPhasedValueEnvironments(
@@ -1725,6 +1728,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                               0,
                                               0,
                                               generator_invocation_end,
+                                              signature.generator_creation,
                                               constructor_returns ? std::move(constructor_returns->ports) :
                                                   std::vector<ConstructorReturnPort>{}});
       };
@@ -1743,7 +1747,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         };
         if (std::ranges::none_of(imported.graph.ops, frame_syntax)) {
           const auto source = PhasedParameterSource{context.Identity(), context.Target(),
-              context.Callable(), imported.graph, input, regions, cells ? &*cells : nullptr};
+              context.Callable(), imported.graph, input, regions, cells ? &*cells : nullptr,
+              nullptr, nullptr, signature.generator_creation};
           auto proposed = ProvePhasedParameterDefaults(source, body, frame, context.Length());
           if (auto* proof = std::get_if<PhasedParameterCertificate>(&proposed); proof && !proof->defaults.empty()) {
             // This is a parameter input only. The residual must build and

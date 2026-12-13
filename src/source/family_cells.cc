@@ -83,11 +83,11 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
       entries=entry_storage;
     }
     const auto* phase = function.Phase();
-    const auto frame_captures = phase ? phase->FrameCaptures() : std::span<const CaptureUse>{};
-    if (!frame_captures.empty()) {
+    const auto retained_captures = phase ? phase->RetainedCaptures() : std::span<const CaptureUse>{};
+    if (!retained_captures.empty()) {
       require(entries.empty(), Error::kBinding);
-      entry_storage.reserve(frame_captures.size());
-      for (const auto& use : frame_captures) {
+      entry_storage.reserve(retained_captures.size());
+      for (const auto& use : retained_captures) {
         entry_storage.push_back({use.cell.depth, use.cell.slot});
       }
       entries = entry_storage;
@@ -134,7 +134,7 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
         Combine(requirements[cell->value], domain,
             CaptureOrigin{function.Method(), location.pc, location.working_pc});
       }
-      for (const auto& use : frame_captures) {
+      for (const auto& use : retained_captures) {
         const auto cell = FindCell(cells, IncomingCell{use.cell.depth, use.cell.slot});
         require(cell.has_value(), Error::kCell);
         Combine(requirements[cell->value], use.domain, use.source);

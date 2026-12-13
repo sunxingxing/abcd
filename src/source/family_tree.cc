@@ -1152,9 +1152,18 @@ class FamilyTrees {
         continue;
       }
       if (phase && phase->ParameterDefaults()) {
+        Require(constructed.flow.has_value(), FamilyTreeError::kContext);
+        const auto* cells = evaluation.cells ? &evaluation.cells->cells : nullptr;
+        for (const auto& entry : phase->ParameterDefaults()->Evidence().defaults) {
+          const auto* capture = std::get_if<SignatureCapture>(&entry.fallback);
+          if (!capture) continue;
+          const auto cell = cells ? FindCell(*cells, capture->storage) : std::nullopt;
+          if (!cell || std::ranges::binary_search(carried_cells, *cell))
+            Fail(PhasedParameterError::kCapture);
+        }
         try {
           BuildPhasedDefaultSignature(phase->ParameterDefaults(), graph,
-                                     constructed.tree, constants);
+              constructed.tree, constants, cells, constructed.flow->cells);
         } catch (TreeStructureError error) {
           if (error == TreeStructureError::kResourceLimit) Fail(PhasedParameterError::kResourceLimit);
           if (error == TreeStructureError::kWorkLimit) Fail(PhasedParameterError::kWorkLimit);

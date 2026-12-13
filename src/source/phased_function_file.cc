@@ -54,7 +54,7 @@ struct FilePhasedFunction::Storage {
     std::shared_ptr<const PhasedOmissionRefusal> original_refusal;
   };
   std::unique_ptr<const CaptureGap> capture_gap;
-  std::vector<CaptureUse> frame_captures{};
+  std::vector<CaptureUse> retained_captures{};
 };
 FilePhasedFunction::FilePhasedFunction(std::unique_ptr<Storage> storage) : storage_(std::move(storage)) {}
 FilePhasedFunction::FilePhasedFunction(FilePhasedFunction&&) noexcept = default;
@@ -117,8 +117,8 @@ std::variant<std::uint64_t, ModulePrefixError> FilePhasedFunction::QualifyCaptur
   plan.unexposed_initializations = proof.module_publications ? Prefixes{} : std::move(proof.initializations);
   return proof.work;
 }
-std::span<const CaptureUse> FilePhasedFunction::FrameCaptures() const {
-  return storage_->frame_captures;
+std::span<const CaptureUse> FilePhasedFunction::RetainedCaptures() const {
+  return storage_->retained_captures;
 }
 void FilePhasedFunction::QualifyLocalFrameCaptures(
     const ClassCreator& creator, analysis::OpId creation) {
@@ -159,7 +159,11 @@ void FilePhasedFunction::QualifyLocalFrameCaptures(
     captures.push_back({{incoming.depth, incoming.slot}, domain,
         CaptureOrigin{Phases().Target(), origin.original.value_or(origin.pc), origin.pc}});
   }
-  storage_->frame_captures = std::move(captures);
+  if (storage_->retained_captures.empty())
+    storage_->retained_captures = std::move(captures);
+  else
+    storage_->retained_captures.insert(storage_->retained_captures.end(),
+        captures.begin(), captures.end());
 }
 const analysis::GuardedReads& FilePhasedFunction::GuardedReads() const { return storage_->guarded; }
 const GuardedStores& FilePhasedFunction::GuardedWrites() const { return storage_->guarded_stores; }
@@ -277,6 +281,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     std::vector<analysis::YieldSite> yields;
     bool concurrent_projection = false;
     std::optional<abc::CodeOffset> generator_invocation_end;
+    PhasedSignatureInput signature;
     bool generator_parameter_writes = false;
     bool ark_async_generator_return = false;
     const auto* class_method = context.ClassContext();
@@ -310,6 +315,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       } else {
         if (const auto* error = std::get_if<abc::MetadataError>(&normalization)) throw PhasedFileFailure{*error};
         auto normalized = std::get<GeneratorBody>(std::move(normalization));
+        if (native_generator) signature.generator_creation = normalized.creation;
         if (raw_generator || normalized.requires_formal_projection) generator_invocation_end = normalized.creation;
         generator_parameter_writes = normalized.writes_parameters;
         ark_async_generator_return = normalized.ark_explicit_return;
@@ -443,7 +449,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
           analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
           carry, iterator_surface, lexical_bindings, slot_inputs, entry_frames, generator_invocation_end,
           private_fields, allow_caller_cleanup, prepare_parameter_prelude, returns,
-          rest_store_gap ? &*rest_store_gap : nullptr, lexical_allocations);
+          rest_store_gap ? &*rest_store_gap : nullptr, lexical_allocations, signature);
     };
     const auto build_phases = [&](bool allow_caller_cleanup, bool prepare_parameter_prelude = false,
                                   ConstructorReturnRetry* returns = nullptr) {
@@ -553,12 +559,16 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       analyzed = build_phases(false);
     }
     std::shared_ptr<const PhasedParameterDefaults> parameter_defaults;
+    const auto residual_body = [&] {
+      signature.retained_captures = std::ranges::any_of(parameter_defaults->Evidence().defaults,
+          [](const auto& entry) { return std::holds_alternative<SignatureCapture>(entry.fallback); });
+      return Take<PhasedParameterResidual>(parameter_defaults->Residual()).body;
+    };
     if (auto* prelude = std::get_if<std::shared_ptr<PhasedParameterPrelude>>(&analyzed)) {
       concurrent_projection = false;
       parameter_defaults = Take<std::shared_ptr<const PhasedParameterDefaults>>(
           PhasedParameterDefaults::Build(std::move(*prelude), std::move(body), frame));
-      auto residual = Take<PhasedParameterResidual>(parameter_defaults->Residual());
-      body = std::move(residual.body);
+      body = residual_body();
       analyzed = build_phases(false);
     }
     if (auto* failure = std::get_if<PhasedControlFailure>(&analyzed)) {
@@ -608,8 +618,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
                                         context.Length()));
       // The native protocol owns its immutable body snapshot. When the
       // certificate uses that input, Build has destroyed the supplied copy.
-      auto residual = Take<PhasedParameterResidual>(parameter_defaults->Residual());
-      body = std::move(residual.body);
+      body = residual_body();
       phases = Take<PhasedBody>(build_phases(false));
     }
     if (generator_parameter_writes) {
@@ -778,6 +787,18 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     storage->module_creations = std::move(states.states);
     storage->concurrent_projection = concurrent_projection;
     storage->ark_async_generator_return = ark_async_generator_return;
+    if (storage->parameter_defaults) {
+      const auto& original = storage->parameter_defaults->Original().Graph();
+      for (const auto& entry : storage->parameter_defaults->Evidence().defaults) {
+        if (const auto* capture = std::get_if<SignatureCapture>(&entry.fallback)) {
+          const auto& origin = original.origins[original.ops[capture->read.value].origin.value];
+          storage->retained_captures.push_back({{capture->storage.depth, capture->storage.slot},
+              analysis::CaptureDomain::kGuarded,
+              CaptureOrigin{method.offset, origin.original.value_or(origin.pc), origin.pc},
+              CaptureReadGuard::kNamedTdz});
+        }
+      }
+    }
     if (capture_gap) storage->capture_gap = std::make_unique<const Storage::CaptureGap>(std::move(*capture_gap));
     return FilePhasedFunction(std::move(storage));
   } catch (GuardedStoreError error) { return PhasedFileFailure{error};

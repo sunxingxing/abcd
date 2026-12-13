@@ -14,10 +14,13 @@ namespace abcd::source {
 // The completion region/handler must be last in file order. Earlier regions
 // and every referenced handler stay inside its protected body. This is not a
 // license to erase user catches or to reorder overlapping dispatch regions.
+// covered_end may precede the handler when the caller has verified that the
+// intervening instructions cannot throw.
 bool HasAsyncCompletionCatch(const abc::MethodBody& body,
                              abc::CodeOffset begin,
                              abc::CodeOffset handler,
-                             std::uint64_t code_end);
+                             std::uint64_t code_end,
+                             std::optional<abc::CodeOffset> covered_end = {});
 
 // Requires HasAsyncCompletionCatch and matching sorted original-PC provenance.
 // Retains only user regions/handlers, mapping exact retained boundaries or a

@@ -1237,10 +1237,19 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         environment_site = enter;
         deferred_environment = *fresh;
       } else if (address) {
-        Require(address->depth.value == 0);
-        if (environment) Require(address->slot.value < environment->slots);
-        else if (!highest_private_slot || highest_private_slot->value < address->slot.value)
-          highest_private_slot = address->slot;
+        const auto* active = environment ? environment :
+            deferred_environment ? &*deferred_environment : nullptr;
+        if (native_formals && load && (!active || address->depth.value != 0)) {
+          // An invocation read from the enclosing chain must be consumed
+          // by the signature proof. A native generator body resumes later.
+          formal_projection = true;
+        } else if (active) {
+          Require(address->depth.value == 0 && address->slot.value < active->slots);
+        } else {
+          Require(address->depth.value == 0);
+          if (!highest_private_slot || highest_private_slot->value < address->slot.value)
+            highest_private_slot = address->slot;
+        }
       } else if (!ordinary) {
         const bool inert = semantic->effects.normal == analysis::LanguageEffect::kNone &&
             semantic->effects.before_throw == analysis::LanguageEffect::kNone &&
@@ -1304,8 +1313,10 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
             state = EnvironmentEntry::kPresent;
           } else if (state == EnvironmentEntry::kAbsent || state == EnvironmentEntry::kMixed) {
             const auto access = analysis::LiftLexicalInstruction(code[site].decoded, frame.registers);
-            Require(!std::holds_alternative<analysis::LexicalLoad>(access) &&
-                !std::holds_alternative<analysis::LexicalStore>(access));
+            Require(!std::holds_alternative<analysis::LexicalStore>(access) &&
+                (!std::holds_alternative<analysis::LexicalLoad>(access) ||
+                    (native_formals && state == EnvironmentEntry::kAbsent)));
+            formal_projection |= std::holds_alternative<analysis::LexicalLoad>(access);
           }
         }
         successors(site, [&](std::size_t target) {
@@ -1428,8 +1439,27 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         catch_begin = body.tries.back().offset;
     }
     failure.pc = code[handler].offset;
+    std::optional<abc::CodeOffset> covered_end;
+    if (!asynchronous && !body.tries.empty()) {
+      const auto& outer = body.tries.back();
+      const auto end = std::uint64_t(outer.offset.value) + outer.length;
+      if (end < code[handler].offset.value) {
+        const auto stop = code.begin() + handler;
+        const auto first = std::lower_bound(code.begin(), stop, end,
+            [](const auto& site, auto pc) { return site.offset.value < pc; });
+        Require(first != stop && first->offset.value == end);
+        // Optimized resume paths can leave nonthrowing instructions after
+        // the protected range. Preserve their edges and check the whole gap.
+        for (auto at = first; at != stop; ++at) {
+          const auto lifted = analysis::LiftSemanticInstruction(*at, profile, frame.registers, &frame);
+          const auto* semantic = std::get_if<analysis::SemanticInstruction>(&lifted);
+          Require(semantic && semantic->effects.exceptional == analysis::ExceptionalCompletion::kImpossible);
+        }
+        covered_end = first->offset;
+      }
+    }
     Require(HasAsyncCompletionCatch(body, catch_begin, code[handler].offset,
-            std::uint64_t(code.back().offset.value) + code.back().decoded.size));
+            std::uint64_t(code.back().offset.value) + code.back().decoded.size, covered_end));
     // RETURN cleanup stays in the common graph; tree composition must route it
     // on native RETURN. Do not erase it or treat it as a normal resume effect.
     const auto yield_count = static_cast<std::size_t>(std::count_if(code.begin(), code.end(),

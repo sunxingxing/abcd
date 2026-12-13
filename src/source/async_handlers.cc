@@ -21,15 +21,17 @@ bool Inside(abc::CodeOffset offset, std::uint32_t length,
 bool HasAsyncCompletionCatch(const abc::MethodBody& body,
                              abc::CodeOffset begin,
                              abc::CodeOffset handler,
-                             std::uint64_t code_end) {
+                             std::uint64_t code_end,
+                             std::optional<abc::CodeOffset> covered_end) {
   if (body.tries.empty() || body.handlers.empty() ||
       code_end > std::numeric_limits<std::uint32_t>::max())
     return false;
   const auto& outer = body.tries.back();
   const auto& caught = body.handlers.back();
   const auto user_handlers = body.handlers.size() - kCompletionHandlerCount;
-  if (outer.offset != begin ||
-      std::uint64_t(outer.offset.value) + outer.length != handler.value ||
+  const auto end = covered_end.value_or(handler);
+  if (outer.offset != begin || end < begin || end > handler ||
+      std::uint64_t(outer.offset.value) + outer.length != end.value ||
       outer.first_handler != user_handlers ||
       outer.handler_count != kCompletionHandlerCount || caught.type ||
       caught.offset != handler ||
@@ -39,14 +41,14 @@ bool HasAsyncCompletionCatch(const abc::MethodBody& body,
     return false;
   for (std::size_t i = 0; i + kCompletionRegionCount < body.tries.size(); ++i) {
     const auto& region = body.tries[i];
-    if (!Inside(region.offset, region.length, begin, handler) ||
+    if (!Inside(region.offset, region.length, begin, end) ||
         region.first_handler > user_handlers ||
         region.handler_count > user_handlers - region.first_handler)
       return false;
   }
   for (std::size_t i = 0; i < user_handlers; ++i) {
     const auto& user = body.handlers[i];
-    if (!Inside(user.offset, user.length, begin, handler)) return false;
+    if (!Inside(user.offset, user.length, begin, end)) return false;
   }
   return true;
 }
