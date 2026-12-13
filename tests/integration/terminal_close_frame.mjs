@@ -18,6 +18,12 @@ const body = `
   return false;
 `;
 const source = `export class Subject { test(left, right) { ${body} } }`;
+const definedMethods = [
+  ['defined-quoted', `export class Subject { ["test"](left, right) { ${body} } }`,
+    Subject => new Subject()],
+  ['defined-static', `const key = () => "test";
+    export class Subject { static [key()](left, right) { ${body} } }`, Subject => Subject],
+];
 const observed = `export class Subject {
   test(left, right, observe) { try { ${body} } catch (error) { observe(error); throw error; } }
 }`;
@@ -87,6 +93,14 @@ const observedClosure = isAsync => `let tag = 'initial';
 const otherSlot = `let earlier = 'earlier';
   export function readEarlier() { return earlier; }
   ${observedClosure(false)}`;
+const definedOtherSlot = `let earlier = 'earlier', tag = 'initial';
+  export function readEarlier() { return earlier; }
+  export function setTag(value) { tag = value; }
+  export class Subject {
+    ["test"](left, right, observe) {
+      try { ${body} } catch (error) { observe(tag, error); }
+    }
+  }`;
 const caughtLoop = (items, result) => `for (const row of ${items}) {
   try {
     const other = right.find(value => value.id === row.id);
@@ -252,6 +266,7 @@ function traceIndependentHandlers(Subject, modes) {
 }
 
 let comparisons = 0;
+let definedComparisons = 0;
 let closureComparisons = 0;
 let handlerComparisons = 0;
 let entryComparisons = 0;
@@ -271,6 +286,21 @@ try {
         const expected = await trace((left, right) => new original().test(left, right), mode, mismatch);
         assert.deepEqual(actual, expected, `${api} O${level} ${mode}`);
         ++comparisons;
+      }
+    }
+    for (const [name, text, receiver] of definedMethods) {
+      const {out, record} = exportRecord(name, text, api, level);
+      assert.equal(record.source_complete, true, `${name} API ${api} O${level}`);
+      assert.equal(record.source_conditional_bindings, undefined);
+      const originalMethod = receiver((await load(text)).Subject);
+      const restoredMethod = receiver((await load(readFileSync(join(out, record.source), 'utf8'))).Subject);
+      for (const mismatch of [false, true]) {
+        for (const mode of ['exhausted', 'object', 'absent', 'noncallable', 'getter', 'call', 'primitive', 'body', 'both']) {
+          assert.deepEqual(await trace((left, right) => restoredMethod.test(left, right), mode, mismatch),
+            await trace((left, right) => originalMethod.test(left, right), mode, mismatch),
+            `${name} API ${api} O${level} ${mode}`);
+          ++definedComparisons;
+        }
       }
     }
     const {out: observedOut, record: observedRecord} = exportRecord('observer', observed, api, level);
@@ -308,12 +338,14 @@ try {
         ++closureComparisons;
       }
     }
-    const alternateSlot = exportRecord('other-slot', otherSlot, api, level).record;
-    assert.equal(alternateSlot.source_complete, false, JSON.stringify(alternateSlot));
-    const [conditional, ...extra] = alternateSlot.source_conditional_bindings ?? [];
-    assert.ok(conditional && !extra.length && conditional.frame_binding_candidates > 0);
-    assert.ok(conditional.frame_close_arrivals.some(row => row.kind === 'close_failure'));
-    assert.ok(conditional.frame_entry_access_pc > conditional.pc);
+    for (const [name, text] of [['other-slot', otherSlot], ['defined-other-slot', definedOtherSlot]]) {
+      const alternateSlot = exportRecord(name, text, api, level).record;
+      assert.equal(alternateSlot.source_complete, false, JSON.stringify(alternateSlot));
+      const [conditional, ...extra] = alternateSlot.source_conditional_bindings ?? [];
+      assert.ok(conditional && !extra.length && conditional.frame_binding_candidates > 0);
+      assert.ok(conditional.frame_close_arrivals.some(row => row.kind === 'close_failure'));
+      assert.ok(conditional.frame_entry_access_pc > conditional.pc);
+    }
     for (const protectedBody of [false, true]) {
       const name = protectedBody ? 'sendable-protected' : 'sendable-prefix';
       const text = sendable(protectedBody);
@@ -468,9 +500,10 @@ try {
   }
   console.log(`${factoryComparisons} nested closure close-path comparisons`);
   console.log(`${externalSlotComparisons} external creator slot boundary comparisons`);
+  console.log(`${definedComparisons} defined method close-path comparisons`);
   console.log(`${comparisons} terminal-close and ${closureComparisons} checked closure-path comparisons, ` +
     `${handlerComparisons} independent-handler comparisons, eight complete ArkTS closure outputs, ` +
-    `${observerComparisons} handler observer comparisons, four unsupported alternate slots, ${entryComparisons} module entry comparisons, ` +
+    `${observerComparisons} handler observer comparisons, eight unsupported alternate slots, ${entryComparisons} module entry comparisons, ` +
     `and ${sendableComparisons} Sendable class binding comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
