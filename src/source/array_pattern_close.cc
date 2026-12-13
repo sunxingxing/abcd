@@ -107,7 +107,7 @@ class CloseReplay {
       ArrayCloseInput input, bool rest = false)
       : body_(body), frame_(frame), names_(names), dispatch_(dispatch), input_(input), rest_(rest),
         slots_(&memory_), visited_(&memory_),
-        writes_(&memory_), changed_(&memory_), normal_writes_(&memory_),
+        writes_(&memory_), normal_writes_(&memory_), abrupt_writes_(&memory_),
         regions_(&memory_), names_cache_(&memory_), exit_differences_(&memory_), restores_(&memory_) {}
 
   ArrayCloseProof Prove() {
@@ -146,8 +146,8 @@ class CloseReplay {
     }
     ArrayCloseProof proof{fold_end, detached ? continuation_jump_ : std::nullopt};
     proof.regions.assign(regions_.begin(), regions_.end());
-    proof.removed_writes.assign(changed_.begin(), changed_.end());
     proof.normal_writes.assign(normal_writes_.begin(), normal_writes_.end());
+    proof.abrupt_writes.assign(abrupt_writes_.begin(), abrupt_writes_.end());
     proof.exit_differences.assign(exit_differences_.begin(), exit_differences_.end());
     proof.restores.assign(restores_.begin(), restores_.end());
     if (!numbers_.empty()) {
@@ -292,8 +292,7 @@ class CloseReplay {
         restores_.insert({reg, before.external, after.external, normal});
         continue;
       }
-      changed_.insert(reg);
-      if (normal) normal_writes_.insert(reg);
+      (normal ? normal_writes_ : abrupt_writes_).insert(reg);
     }
   }
   std::optional<std::size_t> Raise(abc::CodeOffset pc, Kind error) {
@@ -521,7 +520,7 @@ class CloseReplay {
   std::pmr::memory_resource& memory_ = *std::pmr::new_delete_resource();
   std::pmr::map<abc::RegisterId, Value> slots_;
   std::pmr::set<std::size_t> visited_;
-  std::pmr::set<abc::RegisterId> writes_, changed_, normal_writes_;
+  std::pmr::set<abc::RegisterId> writes_, normal_writes_, abrupt_writes_;
   std::pmr::set<std::size_t> regions_;
   std::pmr::set<std::uint32_t> names_cache_;
   std::pmr::vector<ArrayCloseExitDifference> exit_differences_;
