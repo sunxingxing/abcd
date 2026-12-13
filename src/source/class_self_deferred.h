@@ -36,9 +36,6 @@ struct ClassSelfDeferred {
   ClassSelfOrder order;
   std::vector<ClassSelfOuterBinding> bindings;
   std::optional<TreeFlow> flow;
-  ClassSelfInitializationCost enclosure_cost;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   std::optional<ConstructedFamily> family;
   FamilyModuleInput read_input;
   std::shared_ptr<const std::vector<std::u16string>> member_names;
@@ -49,13 +46,13 @@ struct ClassSelfDeferred {
     return Owners(0, initializer_family.members.size());
   }
 };
-std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
+std::variant<std::monostate, ClassSelfInitializationFailure>
 VerifyDeferredClassSelf(const corpus::AbcFile&, const abc::Header&,
                         const abc::MetadataIndex&, const abc::MethodLookup&,
                         const analysis::MethodRoleIndex&,
                         const analysis::ClassMethodSites&, ClassCreator,
                         const ClassSelfDeferred&);
-std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
+std::variant<std::monostate, ClassSelfInitializationFailure>
 VerifyClassSelfEnclosure(const corpus::AbcFile&, const abc::Header&,
                          const abc::MetadataIndex&, const abc::MethodLookup&,
                          const analysis::MethodRoleIndex&,

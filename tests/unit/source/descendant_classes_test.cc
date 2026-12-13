@@ -66,7 +66,7 @@ int main(int argc,char**argv){
   for(auto& node:trees.members[0].tree.expressions)if(auto* c=std::get_if<ClassExpr>(&node.expression))definition=std::const_pointer_cast<ClassTree>(c->definition);
   Check(definition && definition->DraftPrepared());
   plan.tasks[0].tree=definition;
-  Take<CreatorClassCost>(VerifyFinishedClassOwners(plan,first));
+  Take<std::monostate>(VerifyFinishedClassOwners(plan,first));
   const auto creator=definition->creation.creator;++definition->creation.creator.value;
   Check(std::holds_alternative<FamilyWriteFailure>(VerifyFamilyWrites(index,source,trees,&lookup)));
   definition->creation.creator=creator;

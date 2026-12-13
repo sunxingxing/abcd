@@ -257,8 +257,6 @@ ClassSelfOrder::BindInitialization(
         return Error::kWorkLimit;
       return Error::kInput;
     }
-    const auto cost = std::get<ClassSelfInitializationCost>(verified);
-    // Verification uses the same allowance and leaves no owned storage.
     const ClassCreator creator = original.creator;
     const auto& graph = creator.Graph();
     const auto cell =

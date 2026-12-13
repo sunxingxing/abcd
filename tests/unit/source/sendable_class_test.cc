@@ -49,8 +49,8 @@ int main(int argc,char** argv) {
         identity, {entry->offset, {0}, {0}}};
     auto plan = Take<CreatorClasses>(DiscoverCreatorClasses(input));
     Check(plan.tasks.size() == 1);
-    Take<CreatorClassCost>(PrepareCreatorClasses(input, plan, nullptr, {10}, RecoveryMode::kCompleteOnly));
-    Take<CreatorClassCost>(FinishCreatorClasses(input, plan, nullptr, {10}, nullptr, RecoveryMode::kCompleteOnly));
+    Take<std::monostate>(PrepareCreatorClasses(input, plan, nullptr, {10}, RecoveryMode::kCompleteOnly));
+    Take<std::monostate>(FinishCreatorClasses(input, plan, nullptr, {10}, nullptr, RecoveryMode::kCompleteOnly));
     auto& tree = *plan.tasks.front().tree;
     Check(tree.sendable_needs_name);
     Check(!VerifySendableClass(tree, true));
@@ -70,7 +70,7 @@ int main(int argc,char** argv) {
   const CreatorClassInput input{*file,header,index,lookup,roles,functions,classes,function,identity,{index.methods[entry->value].offset,{0},{0}}};
   auto plan=Take<CreatorClasses>(DiscoverCreatorClasses(input));
   Check(plan.tasks.size()==1);
-  Take<CreatorClassCost>(VerifyCreatorClasses(input,plan));
+  Take<std::monostate>(VerifyCreatorClasses(input,plan));
   auto& tree=*plan.tasks.front().tree;Check(tree.sendable!=nullptr);
   Check(!VerifySendableClass(tree,false));
   const auto original=tree.sendable;
@@ -100,8 +100,8 @@ int main(int argc,char** argv) {
   const auto contract=tree.identity.contract;tree.identity.contract=SourceContract::kLanguageSourceV2;
   Check(VerifySendableClass(tree,false)->kind==SendableError::kOutputPolicy);tree.identity.contract=contract;
   Check(VerifySendableClass(tree,true)->kind==SendableError::kPreparationGate);
-  Take<CreatorClassCost>(PrepareCreatorClasses(input,plan,nullptr,{10},RecoveryMode::kCompleteOnly));
-  Take<CreatorClassCost>(FinishCreatorClasses(input,plan,nullptr,{10},nullptr,RecoveryMode::kCompleteOnly));
+  Take<std::monostate>(PrepareCreatorClasses(input,plan,nullptr,{10},RecoveryMode::kCompleteOnly));
+  Take<std::monostate>(FinishCreatorClasses(input,plan,nullptr,{10},nullptr,RecoveryMode::kCompleteOnly));
   Check(!VerifySendableClass(tree,true));
   const auto& family=tree.constructor->Family();
   auto& root=const_cast<FunctionTree&>(family.members[family.root.value].tree);

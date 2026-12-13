@@ -100,11 +100,10 @@ std::variant<FamilyEmission, FamilyEmitFailure> FamilyEmission::Write(
       if (positions.members[i].fragment == FunctionFragment::kConditionalExpression)
         positions.members[i].fragment = FunctionFragment::kFunctionExpression;
     }
-    std::size_t bytes = 0;
     if (positions.bytes > std::numeric_limits<std::size_t>::max() - destination.byte)
       return FamilyEmitFailure{TreePrintFailure{TreePrintError::kOutputLimit}};
     const GeneratedRange range{destination.byte, destination.byte + positions.bytes};
-    return FamilyEmission(std::move(family), std::move(positions), std::move(receipts), range, bytes);
+    return FamilyEmission(std::move(family), std::move(positions), std::move(receipts), range);
   } catch (const FamilyEmitFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyEmitFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return FamilyEmitFailure{Error::kResourceLimit}; }

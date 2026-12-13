@@ -308,7 +308,7 @@ class TreePrinter {
               ConcurrentReferenceProof* concurrent = nullptr, const PrivateFieldPrintScope* private_scope = nullptr)
       : family_(&family), class_root_(member), class_key_(key), output_(output), scope_(scope), private_scope_(private_scope),
         inherited_concurrent_(concurrent), enclosing_names_(prepared) {}
-  ClassKeyOutput PrintClassKey(ExprId expression, std::size_t offset) {
+  std::size_t PrintClassKey(ExprId expression, std::size_t offset) {
     const auto& key = std::get<UnaryExpr>(Tree().expressions[expression.value].expression);
     if (key.operation != TreeUnary::kClassKey || offset > std::numeric_limits<std::size_t>::max() - written_)
       throw Error::kUnsupportedContext;
@@ -322,7 +322,7 @@ class TreePrinter {
     Push(std::string_view("]"));
     Push(ExpressionOperand{key.operand, {ExpressionGrammar::kAssignmentValue}});
     Drain(pending);
-    const ClassKeyOutput result{written_ - start, {}, {}};
+    const auto result = written_ - start;
     written_ = saved_written;
     current_ = saved_owner;
     depth_ = saved_depth;
@@ -2115,8 +2115,7 @@ class TreePrinter {
       if (IsGeneratorCallable(Tree().callable)) Append("*");
       AccessorPrefix(class_root_->MemberKind());
       if (class_key_) {
-        const auto rendered = class_key_->write(class_key_->context, written_);
-        written_ += rendered.bytes;
+        written_ += class_key_->write(class_key_->context, written_);
       } else if (class_root_->ArkLiteralName()) {
         if (!scope_ || !scope_->module_enclosure ||
             !IsModuleFamilyDestination(scope_->family_destination))

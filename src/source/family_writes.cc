@@ -43,7 +43,7 @@ class WriteCheck {
     for (std::size_t i = 0; i < count; ++i) VerifyMember(i);
     for (std::size_t i = 0; i < count; ++i) VerifyBarriers(i);
     CheckCoverage();
-    return {facts_, 0, 0};
+    return {facts_};
   }
   void Prepare(bool incremental = false) {
     const auto count = std::visit([](auto input) -> std::size_t {

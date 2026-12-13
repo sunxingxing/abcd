@@ -57,8 +57,6 @@ struct PhasedClassSites {
   std::vector<ClassInitializerCall> initializers;
   // Member installations (accessors, out-of-buffer methods), same condition.
   std::vector<ClassDefinitionSite> definitions;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 std::variant<PhasedClassSites, analysis::ValueHeritageError>
 BuildPhasedClassSites(const analysis::ValueProgram&);

@@ -18,8 +18,6 @@ struct ClassSelfStore {
 };
 struct ClassSelfStores {
   std::vector<ClassSelfStore> stores;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class ClassSelfError : std::uint8_t {
   kInput,

@@ -824,7 +824,7 @@ ClassSelfInitializationProof::Build(const ClassSelfInitializationInput& input) {
     return q.failure;
   }
 }
-std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
+std::variant<std::monostate, ClassSelfInitializationFailure>
 VerifyClassSelfInitialization(const ClassSelfInitializationInput& input,
                               const ClassSelfInitialization& proposed,
                               ClassSelfInstallations* retained) {
@@ -879,7 +879,7 @@ VerifyClassSelfInitialization(const ClassSelfInitializationInput& input,
         Error::kCatchState);
     q.Require(expected.owners == proposed.owners, Error::kCorrespondence);
     if (retained) *retained = std::move(installs);
-    return ClassSelfInitializationCost{};
+    return std::monostate{};
   } catch (const ClassSelfInitializationFailure& failure) {
     return failure;
   } catch (const std::bad_alloc&) {

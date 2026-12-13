@@ -225,8 +225,6 @@ struct ClassTree {
   std::vector<ClassDefinitionTree> definitions;
   std::optional<ClassStaticFields> initializer;
   std::optional<ClassInstanceFields> instance_fields;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   [[nodiscard]] bool BodiesPrepared() const;
   [[nodiscard]] bool DraftPrepared() const;
 };
@@ -258,12 +256,10 @@ struct ClassPreparation {
   std::vector<Body> bodies;
   RecoveryMode recovery = RecoveryMode::kCompleteOnly;
   std::uint64_t next_owner = 0;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   std::size_t initializer_owners = 0;
   bool static_field_family = false;
   bool instance_field_family = false;
-  // This occurrence's creator retains these inputs and their memory admission.
+  // This occurrence's creator retains these inputs.
   // The final class consumes them only after sealing the original class scope.
   ClassSelfDeferred* shared_members = nullptr;
   std::span<Body> MemberBodies();
@@ -313,10 +309,6 @@ struct PrintedClassTree {
   std::optional<PrintedFunction> initializer;
   std::optional<PrintedFunction> instance_fields;
   std::size_t bytes = 0;
-  std::size_t allocated_bytes = 0;
-  std::size_t retained_bytes = 0;
-  std::size_t enclosing_key_bytes = 0;
-  std::uint64_t work = 0;
   bool incomplete = false;
   bool approximate = false;
   bool arkts = false;

@@ -24,8 +24,6 @@ struct ClassPrototypeRead {
 };
 struct ClassPrototypeReads {
   std::vector<ClassPrototypeRead> reads;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class ClassPrototypeError : std::uint8_t { kFlow, kResourceLimit, kWorkLimit };
 // Fresh availability and use verification precede the common copy/phi SCC

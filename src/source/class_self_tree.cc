@@ -58,7 +58,7 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput& input,
                           std::optional<FunctionOwnerId> syntax_owner) {
   DraftCheck check(input);
   try {
-    check.Take<ClassSelfInitializationCost>(
+    check.Take<std::monostate>(
         VerifyClassSelfScope(input, raw, scope),
         Error::kCorrespondence);
     check.Require(
@@ -285,7 +285,7 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
                   layout.identity == input.creator.Identity() &&
                   IsSourceIdentifier(std::u16string_view{layout.name}),
               Error::kOccurrence);
-    check.Take<ClassSelfInitializationCost>(
+    check.Take<std::monostate>(
         VerifyClassSelfScope(input, raw, scope),
         Error::kCorrespondence);
     std::vector<CellDemand> demands;

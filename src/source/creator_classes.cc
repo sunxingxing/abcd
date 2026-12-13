@@ -110,7 +110,7 @@ std::variant<CreatorClasses, CreatorClassFailure> DiscoverCreatorClasses(
     return result;
   });
 }
-std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClasses(
+std::variant<std::monostate, CreatorClassFailure> VerifyCreatorClasses(
     const CreatorClassInput& input, const CreatorClasses& plan) {
   return Run([&](CreatorChecks& q) {
     const auto& graph = input.creator.Graph();
@@ -213,7 +213,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClasses(
       q.Require(next<seen.size() && seen[next++]==*q.operation,Error::kCreation);
     }
     q.Require(next==seen.size(),Error::kCreation);
-    return CreatorClassCost{};
+    return std::monostate{};
   });
 }
 static const ClassPrivateInstallation* PrivateClassAt(const ClassPrivateInstallations* installations,
@@ -248,7 +248,7 @@ static void BindClassSelfInitializer(const corpus::AbcFile& file, const abc::Hea
   root = std::move(cells);
 }
 
-std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
+std::variant<std::monostate, CreatorClassFailure> PrepareCreatorClasses(
     const CreatorClassInput& input, CreatorClasses& plan, const GlobalScope* globals,
     FunctionOwnerId first_owner, RecoveryMode recovery,
     ClassRootBinding root_binding, FamilyModuleInput modules, FamilyClassMode class_mode,
@@ -271,16 +271,15 @@ std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
             *shared, globals);
         if (const auto* error = std::get_if<FamilyTreeFailure>(&names))
           throw CreatorClassFailure{ClassTreeFailure{FamilyPrepareFailure{*error}}, task.operation};
-        const auto cost = std::get<CreatorClassCost>(names);
       }
       const ClassOwnerRange range{next,prepared.next_owner};
       q.Require(ValidClassOwnerRange(range,next),Error::kCreation);
       task.owners=range;next=range.end;task.preparation.emplace(std::move(prepared));
     }
-    return CreatorClassCost{};
+    return std::monostate{};
   });
 }
-std::variant<CreatorClassCost, CreatorClassFailure> CollectCreatorClassDemands(
+std::variant<std::monostate, CreatorClassFailure> CollectCreatorClassDemands(
     const CreatorClassInput& input, const CreatorClasses& plan, FamilyId creator,
     std::vector<FamilyCellDemand>& demands) {
   return Run([&](CreatorChecks& q) {
@@ -339,10 +338,10 @@ std::variant<CreatorClassCost, CreatorClassFailure> CollectCreatorClassDemands(
             use.source ? use.source : std::optional<CaptureOrigin>{{context.Target(), {}, {}}}}});
       }
     });
-    return CreatorClassCost{};
+    return std::monostate{};
   });
 }
-std::variant<CreatorClassCost, CreatorClassFailure> BindCreatorClasses(
+std::variant<std::monostate, CreatorClassFailure> BindCreatorClasses(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     ClassCreator creator, const CaptureStorage* storage, CreatorClasses& plan) {
@@ -373,10 +372,10 @@ std::variant<CreatorClassCost, CreatorClassFailure> BindCreatorClasses(
         task.preparation->layout.phase_binding = task.tree->phase_binding;
       }
     }
-    return CreatorClassCost{};
+    return std::monostate{};
   });
 }
-std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClassOwners(
+std::variant<std::monostate, CreatorClassFailure> VerifyCreatorClassOwners(
     const CreatorClasses& plan, FunctionOwnerId first) {
   return Run([&](CreatorChecks& q) {
     std::uint64_t next=first.value;
@@ -399,10 +398,10 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClassOwners(
       next += prepared.initializer_owners;
       q.Require(next==task.owners->end && next==prepared.next_owner,Error::kCreation);
     }
-    return CreatorClassCost{};
+    return std::monostate{};
   });
 }
-std::variant<CreatorClassCost, CreatorClassFailure> VerifyFinishedClassOwners(
+std::variant<std::monostate, CreatorClassFailure> VerifyFinishedClassOwners(
     const CreatorClasses& plan, FunctionOwnerId first) {
   return Run([&](CreatorChecks& q) {
     std::uint64_t next=first.value;
@@ -453,10 +452,10 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyFinishedClassOwners(
       for(auto value:seen){q.Require(value!=OwnerOccupancy::kUnused,Error::kCreation);}
       next=range.end;
     }
-    return CreatorClassCost{};
+    return std::monostate{};
   });
 }
-std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
+std::variant<std::monostate, CreatorClassFailure> FinishCreatorClasses(
     const CreatorClassInput& input, CreatorClasses& plan, const GlobalScope* globals,
     FunctionOwnerId first_owner,const CaptureTree* parent,RecoveryMode recovery) {
   return Run([&](CreatorChecks& q) {
@@ -579,9 +578,8 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
     if (!plan.enclosing_owner_check) {
       const auto owners = VerifyFinishedClassOwners(plan, first_owner);
       if (const auto* failure = std::get_if<CreatorClassFailure>(&owners)) throw *failure;
-      const auto cost = std::get<CreatorClassCost>(owners);
     }
-    return CreatorClassCost{};
+    return std::monostate{};
   });
 }
 }

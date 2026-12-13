@@ -195,7 +195,7 @@ class Preparation {
     }), names->end());
     return names;
   }
-  CreatorClassCost SharedMembers(DescendantClasses& result, ClassSelfDeferred& shared) {
+  std::monostate SharedMembers(DescendantClasses& result, ClassSelfDeferred& shared) {
     const auto first = result.references.size();
     for (const auto& body : shared.members.bodies) {
       References(result, std::get<FamilyPreparation>(body));
@@ -281,7 +281,7 @@ class Preparation {
     while(!pending.empty()){
       owner=pending.back();pending.pop_back();operation=family.members[owner.value].classes.front().creation;const auto input=Input();
       auto plan=Take<CreatorClasses>(DiscoverCreatorClasses(input));
-      Take<CreatorClassCost>(VerifyCreatorClasses(input,plan));
+      Take<std::monostate>(VerifyCreatorClasses(input,plan));
       for(const auto& task:plan.tasks){operation=task.operation;
       }
       if(next>UINT32_MAX)throw FamilyTreeFailure{owner,FamilyTreeError::kResourceLimit};
@@ -310,15 +310,15 @@ class Preparation {
         task_start = prepared.next_owner;
         task.preparation.emplace(std::move(prepared));
       }
-      Take<CreatorClassCost>(CollectCreatorClassDemands(input, plan, owner, demands));
-      Take<CreatorClassCost>(VerifyCreatorClassOwners(plan,{static_cast<std::uint32_t>(next)}));
+      Take<std::monostate>(CollectCreatorClassDemands(input, plan, owner, demands));
+      Take<std::monostate>(VerifyCreatorClassOwners(plan,{static_cast<std::uint32_t>(next)}));
       if(!plan.tasks.empty())next=plan.tasks.back().owners->end;
       result.creators[owner.value].emplace(std::move(plan));
     }
     result.owner_end=next;
     return result;
   }
-  CreatorClassCost Bind(DescendantClasses& classes) {
+  std::monostate Bind(DescendantClasses& classes) {
     for (std::size_t i = 0; i < classes.creators.size(); ++i) {
       auto& plan = classes.creators[i];
       if (!plan) continue;
@@ -343,10 +343,10 @@ class Preparation {
     }
     return {};
   }
-  CreatorClassCost Finish(FamilyId id,CreatorClasses& plan,const CaptureTree& parent){
+  std::monostate Finish(FamilyId id,CreatorClasses& plan,const CaptureTree& parent){
     owner=id;const auto input=Input();Require(!plan.tasks.empty() && plan.tasks.front().owners,FamilyCreationCheck::kClassCompletion);
     const auto first=plan.tasks.front().owners->begin;Require(first<=UINT32_MAX,FamilyCreationCheck::kClassCompletion);
-    return Take<CreatorClassCost>(FinishCreatorClasses(input,plan,globals,{static_cast<std::uint32_t>(first)},&parent,recovery));
+    return Take<std::monostate>(FinishCreatorClasses(input,plan,globals,{static_cast<std::uint32_t>(first)},&parent,recovery));
   }
  private:
   const corpus::AbcFile& file;const abc::Header& header;const abc::MetadataIndex& index;const abc::MethodLookup& lookup;
@@ -360,13 +360,13 @@ std::variant<DescendantClasses,FamilyTreeFailure> PrepareDescendantClasses(const
   catch(const FamilyTreeFailure& e){return e;}catch(const std::bad_alloc&){return FamilyTreeFailure{{0},FamilyTreeError::kResourceLimit};}
   catch(const std::length_error&){return FamilyTreeFailure{{0},FamilyTreeError::kResourceLimit};}
 }
-std::variant<CreatorClassCost,FamilyTreeFailure> BindDescendantClasses(const corpus::AbcFile& f,const abc::Header& h,
+std::variant<std::monostate,FamilyTreeFailure> BindDescendantClasses(const corpus::AbcFile& f,const abc::Header& h,
     const abc::MetadataIndex& i,const abc::MethodLookup& l,const FileFamily& family,DescendantClasses& classes){
   try{return Preparation(f,h,i,l,family,nullptr,RecoveryMode::kCompleteOnly).Bind(classes);}
   catch(const FamilyTreeFailure& e){return e;}catch(const std::bad_alloc&){return FamilyTreeFailure{{0},FamilyTreeError::kResourceLimit};}
   catch(const std::length_error&){return FamilyTreeFailure{{0},FamilyTreeError::kResourceLimit};}
 }
-std::variant<CreatorClassCost,FamilyTreeFailure> FinishDescendantClasses(const corpus::AbcFile& f,const abc::Header& h,
+std::variant<std::monostate,FamilyTreeFailure> FinishDescendantClasses(const corpus::AbcFile& f,const abc::Header& h,
     const abc::MetadataIndex& i,const abc::MethodLookup& l,const FileFamily& family,FamilyId owner,CreatorClasses& plan,
     const GlobalScope* globals,const CaptureTree& parent,RecoveryMode recovery){
   if(owner.value>=family.members.size())return FamilyTreeFailure{owner,FamilyTreeError::kParent};
@@ -374,10 +374,10 @@ std::variant<CreatorClassCost,FamilyTreeFailure> FinishDescendantClasses(const c
   catch(const FamilyTreeFailure& e){return e;}catch(const std::bad_alloc&){return FamilyTreeFailure{owner,FamilyTreeError::kResourceLimit};}
   catch(const std::length_error&){return FamilyTreeFailure{owner,FamilyTreeError::kResourceLimit};}
 }
-std::variant<CreatorClassCost, FamilyTreeFailure> PrepareClassSelfMemberNames(
+std::variant<std::monostate, FamilyTreeFailure> PrepareClassSelfMemberNames(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, ClassSelfDeferred& shared, const GlobalScope* globals) {
-  if (shared.nested.roots.empty()) return CreatorClassCost{};
+  if (shared.nested.roots.empty()) return std::monostate{};
   try {
     DescendantClasses names;
     return Preparation(file, header, index, lookup, shared.initializer_family, globals,

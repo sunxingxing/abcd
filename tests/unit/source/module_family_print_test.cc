@@ -388,8 +388,8 @@ void NameScale() {
     std::ostringstream repeated;
     Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, repeated)));
     Check(repeated.str() == output.str());
-    std::cout << nlohmann::json{{"count", count}, {"work", ranges.work},
-        {"allocated", ranges.allocated_bytes}, {"source", output.str()}} << '\n';
+    Check(ranges.bytes == output.str().size());
+    std::cout << nlohmann::json{{"count", count}, {"source", output.str()}} << '\n';
   }
 }
 enum class TailCase { kBare, kLiteral, kValue, kCall, kSequence, kEarly, kNested, kFinallyReturn, kSuspend };

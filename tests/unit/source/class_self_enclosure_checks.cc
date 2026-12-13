@@ -191,7 +191,7 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
     return VerifyClassSelfEnclosure(file, header, index, lookup, roles, classes,
                                     creator, p, *layout, owner, parent, nullptr);
   };
-  const auto full = Take<ClassSelfInitializationCost>(verify());
+  Take<std::monostate>(verify());
   const auto reject = [&] {
     Check(std::holds_alternative<ClassSelfInitializationFailure>(verify()));
   };
@@ -233,11 +233,7 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
       ClassSelfPortKind::kPublicCommit;
   reject();
   p.members.layout.class_self->ports.front() = port;
-  Take<ClassSelfInitializationCost>(verify());
-  Take<ClassSelfInitializationCost>(verify());
-
-  Take<ClassSelfInitializationCost>(
-      verify());
+  Take<std::monostate>(verify());
   {
     VerifyClassInnerScope(p.initializer.tree);
     VerifyClassInnerScope(p.initializer.tree);

@@ -51,8 +51,6 @@ struct ClassNames {
   std::optional<std::size_t> private_generator_group;
   // Naming also depends on the caller's immutable external binding context.
   const GlobalScope* scope=nullptr;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   [[nodiscard]] Use Lookup(const ClassTree&) const;
   struct Variables {const SourceVariables* plan;};
   [[nodiscard]] Variables Lookup(const FunctionTree&) const;

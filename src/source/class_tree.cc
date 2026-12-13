@@ -299,7 +299,6 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassLayout(
             throw ClassTreeFailure{Error::kWorkLimit};
           throw ClassTreeFailure{Error::kCreation};
         }
-        const auto cost = std::get<ClassSelfInitializationCost>(checked);
       }
       tree.initializer_site = *initializer;
     }
@@ -622,8 +621,6 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         if (tree_failure && tree_failure->first_owner) {
           if (tree_failure->first_owner->value != next_owner)
             throw ClassTreeFailure{Error::kMember};
-          std::pmr::memory_resource& scratch = *std::pmr::new_delete_resource();
-          std::size_t bytes = 0;
           gap.later_body = std::make_shared<FamilyTreeFailure>(*tree_failure);
           next_owner += tree_failure->reserved_owners;
         }

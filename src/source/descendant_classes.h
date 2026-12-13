@@ -13,8 +13,6 @@ struct DescendantClasses {
   // One immutable index for nested member families. Any name used in this
   // class subtree is unavailable as a generated binding in its builders.
   std::shared_ptr<const std::vector<std::u16string>> ambient_names;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   std::uint64_t owner_end = 0;
 };
 // Prepare storage and capture links before a record adapter builds its entry
@@ -37,14 +35,14 @@ CollectRecordEntryDeferredCells(const FileFamily*, const CreatorClasses&);
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const FileFamily&, bool entry, const GlobalScope*,
     RecoveryMode, std::vector<FamilyCellDemand>&);
-[[nodiscard]] std::variant<CreatorClassCost, FamilyTreeFailure> BindDescendantClasses(
+[[nodiscard]] std::variant<std::monostate, FamilyTreeFailure> BindDescendantClasses(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const FileFamily&, DescendantClasses&);
-[[nodiscard]] std::variant<CreatorClassCost, FamilyTreeFailure> FinishDescendantClasses(
+[[nodiscard]] std::variant<std::monostate, FamilyTreeFailure> FinishDescendantClasses(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const FileFamily&, FamilyId, CreatorClasses&,
     const GlobalScope*, const CaptureTree&, RecoveryMode);
-[[nodiscard]] std::variant<CreatorClassCost, FamilyTreeFailure> PrepareClassSelfMemberNames(
+[[nodiscard]] std::variant<std::monostate, FamilyTreeFailure> PrepareClassSelfMemberNames(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, ClassSelfDeferred&, const GlobalScope*);
 }
