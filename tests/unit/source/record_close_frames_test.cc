@@ -278,8 +278,8 @@ void OptionalMarkerBoundary() {
   original.operations[2].first_use = {0};
   original.operations[2].use_count = 1;
   original.operations[2].evidence.Edit().number_identity = OriginalNumberIdentity{{0}, {1}};
-  original.uses.emplace_back(analysis::OpId{2}, analysis::OperandRole::kInput,
-      analysis::ReadPurpose::kOperand, analysis::IntegerLiteral{7});
+  original.uses.emplace_back(analysis::OperandUse{analysis::OpId{2}, analysis::OperandRole::kInput,
+      analysis::ReadPurpose::kOperand, analysis::IntegerLiteral{7}});
   original.exceptional_exits.push_back({{2}});
   flow.original_actions[2].reset();
   flow.expressions = {{5}, {2}};

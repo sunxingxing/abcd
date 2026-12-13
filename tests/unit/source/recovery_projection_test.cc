@@ -2847,7 +2847,7 @@ void CheckCarriedRecovery() {
   guard.normal = guard.before_throw = LanguageEffect::kGuard;
   guard.exceptional = ExceptionalCompletion::kMayThrow;
   guard.use_count = 1;
-  original.uses.push_back({OpId{1}, OperandRole::kGuardValue, ReadPurpose::kOperand, ValueId{0}});
+  original.uses.emplace_back(OperandUse{OpId{1}, OperandRole::kGuardValue, ReadPurpose::kOperand, ValueId{0}});
   auto& store = original.operations[2];
   store.block = {4};
   store.expression = write;

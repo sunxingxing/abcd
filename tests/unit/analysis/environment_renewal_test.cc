@@ -533,7 +533,7 @@ abcd::source::OriginalFlow TransportInput(
     op.block = {i};
     op.first_use = {static_cast<std::uint32_t>(source.uses.size())};
     for (const auto& read : ssa.Reads({i})) {
-      source.uses.push_back({site, OperandRole::kStoredValue,
+      source.uses.emplace_back(OperandUse{site, OperandRole::kStoredValue,
           ReadPurpose::kOperand, ValueId{read.value.value}, {},
           InputRead{{site.value}, read.ordinal}});
       ++op.use_count;
@@ -561,7 +561,7 @@ ValueProgram WorkingTransportInput(const abcd::source::OriginalFlow& retained) {
   ValueProgram graph;
   graph.environment_renewal = retained.environment_renewal;
   graph.values = retained.values;
-  graph.uses = retained.uses;
+  for (const auto& use : retained.uses) graph.uses.push_back(use.Expand());
   graph.phases = retained.phases;
   graph.origins = retained.origins;
   const auto& raw = *graph.environment_renewal->flow;

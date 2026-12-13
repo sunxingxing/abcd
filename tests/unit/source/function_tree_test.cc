@@ -2416,7 +2416,45 @@ void PointOrderedBindingFacts() {
 }
 
 }  // namespace
+void RetainedOperandUses() {
+  using namespace analysis;
+  OperandUse raw{OpId{7}, OperandRole::kArgument, ReadPurpose::kProtocol,
+                 Float64Bits{0x8000000000000000ULL}, {}, InputRead{{13}, 5}};
+  const OriginalUse stored(raw);
+  raw.input.reset();
+  const auto expanded = stored.Expand();
+  Check(expanded.owner == raw.owner && expanded.role == raw.role &&
+        expanded.purpose == raw.purpose && expanded.operand == raw.operand &&
+        expanded.input && expanded.input->site == InputSiteId{13} &&
+        expanded.input->ordinal == 5 && !expanded.incoming);
+  Check(!OriginalUse(raw).Input() && !OriginalUse(raw).Incoming());
+
+  OperandUse phi{ValueId{3}, OperandRole::kPhiInput, ReadPurpose::kOperand,
+                 ValueId{1}, EdgeId{9}, {}, UseId{0}, UseId{4}};
+  const OriginalUse saved(phi);
+  phi.incoming = MethodEntryKey{};
+  auto restored = saved.Expand();
+  Check(restored.previous == phi.previous && restored.next == phi.next &&
+        restored.incoming && std::get<EdgeId>(*restored.incoming) == EdgeId{9});
+  restored.incoming.reset();
+  Check(std::get<EdgeId>(*saved.Incoming()) == EdgeId{9});
+  phi.previous.reset();
+  phi.next.reset();
+  phi.life = ValueLife::kRemoved;
+  const auto entry = OriginalUse(phi).Expand();
+  Check(!entry.previous && !entry.next && entry.life == ValueLife::kRemoved &&
+        entry.incoming && std::holds_alternative<MethodEntryKey>(*entry.incoming));
+  phi.input = InputRead{{1}, 0};
+  try {
+    (void)OriginalUse(phi);
+    Check(false);
+  } catch (TreeStructureError error) {
+    Check(error == TreeStructureError::kOwnership);
+  }
+}
+
 int main(int argc,char** argv) {
+  RetainedOperandUses();
   if (argc == 1) PointOrderedBindingFacts();
   for(const auto profile:{abc::ProfileId::kDynamic1202,abc::ProfileId::kDynamic1206,abc::ProfileId::kDynamic1301})
     // Four pinned lexical allocation encodings, including named metadata and

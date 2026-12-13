@@ -81,7 +81,10 @@ void VerifyOriginalConcurrent(const FunctionTree& tree,const OriginalFlow& origi
   RequireTree(original.concurrent_operations.size()==original.operations.size(),Error::kOwnership);
   analysis::ValueProgram graph;graph.revision=original.value_revision;graph.cfg_revision=original.cfg_revision;
   auto copy=[&](auto& into,const auto& from){into.resize(from.size());std::copy(from.begin(),from.end(),into.begin());};
-  copy(graph.values,original.values);copy(graph.uses,original.uses);copy(graph.blocks,original.blocks);
+  copy(graph.values,original.values);
+  graph.uses.reserve(original.uses.size());
+  for (const auto& use : original.uses) graph.uses.push_back(use.Expand());
+  copy(graph.blocks,original.blocks);
   copy(graph.edges,original.edges);copy(graph.exceptional_exits,original.exceptional_exits);copy(graph.origins,original.origins);copy(graph.phases,original.phases);
   graph.ops.resize(original.operations.size());
   for(std::size_t i=0;i<graph.ops.size();++i) {

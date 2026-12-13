@@ -94,7 +94,7 @@ void VerifyIteratorContinuationRecoveryFacts(const OriginalFlow& raw,
                     copy.transfer == facts.transfers[copy.edge.value],
                 TreeStructureError::kOwnership);
   }
-  const IteratorContinuationInput input{raw.value_revision, raw.cfg_revision,
+  const IteratorContinuationInput<OriginalUse> input{raw.value_revision, raw.cfg_revision,
                                         raw.edges, raw.phases, raw.uses};
   RequireTree(CheckIteratorContinuationInputs(
                   input, p),

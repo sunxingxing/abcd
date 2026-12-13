@@ -384,13 +384,14 @@ bool MatchesPhase(const Graph& original, const ExceptionFlow& raw,
 
 // The builder and the independent OriginalFlow check share use identity and
 // definition checks. They resolve phase coordinates through different owners.
+template <class Use>
 struct WorkingTransportView {
   std::span<const ValueDefinition> values;
-  std::span<const OperandUse> uses;
+  std::span<const Use> uses;
   std::span<const ValuePhaseSite> phases;
 };
-template <class Op>
-bool SavedDefinition(WorkingTransportView view, std::span<const Op> operations,
+template <class Op, class Use>
+bool SavedDefinition(WorkingTransportView<Use> view, std::span<const Op> operations,
                      const EnvironmentRenewalEvidence& renewal,
                      SsaValueId raw_id, ValueId value) {
   if (raw_id.value >= renewal.ssa->Values().size() || value.value >= view.values.size())
@@ -411,8 +412,8 @@ bool SavedDefinition(WorkingTransportView view, std::span<const Op> operations,
   return input && output && MatchesPhase(view, raw, output->block, {input->block.value});
 }
 
-template <class Op>
-UseId RestoreOperand(WorkingTransportView view, const Op& store, const ExceptionFlow& raw,
+template <class Op, class Use>
+UseId RestoreOperand(WorkingTransportView<Use> view, const Op& store, const ExceptionFlow& raw,
                      const CarryLoopTransfer& t, OpId op, ValueId saved) {
   const auto site = raw.nodes[t.restore_before.value].instruction;
   Need(store.first_use.value <= view.uses.size() &&
@@ -421,7 +422,10 @@ UseId RestoreOperand(WorkingTransportView view, const Op& store, const Exception
   std::optional<UseId> found;
   for (std::uint32_t i = 0; i < store.use_count; ++i) {
     const UseId id{store.first_use.value + i};
-    const auto& use = view.uses[id.value];
+    const auto& use = [&]() -> decltype(auto) {
+      if constexpr (std::is_same_v<Use, OriginalUse>) return view.uses[id.value].Expand();
+      else return view.uses[id.value];
+    }();
     if (!use.input || use.input->site.value != site.value ||
         use.input->ordinal != t.saved_ordinal) continue;
     const auto* value = std::get_if<ValueId>(&use.operand);
@@ -443,7 +447,7 @@ class WorkingTransport {
 
   CarryWorkingTransport Run() {
     const auto& raw = *renewal_.flow;
-    const WorkingTransportView view{original_.values, original_.uses, original_.phases};
+    const WorkingTransportView<OriginalUse> view{original_.values, original_.uses, original_.phases};
     // The phased importer verifies a stable SSA ValueId for every original
     // SSA value. Retention keeps those definitions and the exact InputRead
     // occurrences; source expression folding cannot replace either identity.
@@ -588,7 +592,7 @@ std::variant<CarryWorkingTransport, CarryPlacementFailure> BindCarryWorkingTrans
     Need(graph.environment_renewal && graph.environment_renewal->flow &&
          graph.environment_renewal->ssa, Error::kInput);
     const auto& renewal = *graph.environment_renewal;
-    const WorkingTransportView view{graph.values, graph.uses, graph.phases};
+    const WorkingTransportView<OperandUse> view{graph.values, graph.uses, graph.phases};
     CarryWorkingTransport result;
     result.transfers.resize(placement.transfers.size());
     for (std::size_t i = 0; i < placement.transfers.size(); ++i) {

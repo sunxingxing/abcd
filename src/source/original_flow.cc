@@ -48,7 +48,9 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   const auto copy=[&](auto& target,const auto& input) {
     target.resize(input.size());std::copy(input.begin(),input.end(),target.begin());
   };
-  copy(result->values,graph.values);copy(result->uses,graph.uses);
+  copy(result->values,graph.values);
+  result->uses.reserve(graph.uses.size());
+  for (const auto& use : graph.uses) result->uses.emplace_back(use);
   copy(result->blocks,graph.blocks);copy(result->edges,graph.edges);
   result->edge_controls=std::move(flow.edge_controls);
   result->inactive_regions=std::move(flow.inactive_regions);

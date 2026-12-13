@@ -130,17 +130,19 @@ std::variant<std::uint64_t, ForOfPlacementFailure> VerifyIteratorContinuations(
     const VerifiedProtocolRegionOwnership&, const IteratorContinuationProof&);
 // Replayed by operand/recovery consumers against their immutable retained raw
 // inputs, in addition to the full original-phase verifier above.
+template <class Use>
 struct IteratorContinuationInput {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
   std::span<const analysis::WorkEdge> edges;
   std::span<const analysis::ValuePhaseSite> phases;
-  std::span<const analysis::OperandUse> uses;
+  std::span<const Use> uses;
 };
 // Caller supplies an already admitted quota; no erased std::function
 // allocation. Bounds/identity checks replay against raw immutable values, not
 // builder flags.
-inline bool CheckIteratorContinuationInputs(const IteratorContinuationInput& g,
+template <class Use>
+inline bool CheckIteratorContinuationInputs(const IteratorContinuationInput<Use>& g,
                                      const IteratorContinuationProof& p) {
   if (p.revision != g.revision || p.cfg_revision != g.cfg_revision ||
       p.continuations.empty())
@@ -159,8 +161,15 @@ inline bool CheckIteratorContinuationInputs(const IteratorContinuationInput& g,
   std::size_t copy = 0;
   for (std::uint32_t u = 0; u < g.uses.size(); ++u) {
     const auto& use = g.uses[u];
-    if (use.life != analysis::ValueLife::kLive || !use.incoming) continue;
-    const auto* edge = std::get_if<analysis::EdgeId>(&*use.incoming);
+    if (use.life != analysis::ValueLife::kLive) continue;
+    const auto* incoming = [&] {
+      if constexpr (std::is_same_v<Use, analysis::OperandUse>)
+        return use.incoming ? &*use.incoming : nullptr;
+      else
+        return use.Incoming();
+    }();
+    if (!incoming) continue;
+    const auto* edge = std::get_if<analysis::EdgeId>(incoming);
     const auto* destination = std::get_if<analysis::ValueId>(&use.owner);
     if (!edge || !destination) continue;
     if (copy == p.copies.size()) return false;
@@ -187,7 +196,7 @@ inline bool CheckIteratorContinuationInputs(const IteratorContinuationInput& g,
   }
   return copy == p.copies.size();
 }
-inline IteratorContinuationInput ContinuationInput(
+inline IteratorContinuationInput<analysis::OperandUse> ContinuationInput(
     const analysis::ValueProgram& g) {
   return {g.revision, g.cfg_revision, g.edges, g.phases, g.uses};
 }

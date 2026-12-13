@@ -485,6 +485,40 @@ struct OriginalSuperReceiver {
   ExprId base;
   analysis::UseId occurrence;
 };
+// A verified occurrence belongs to an operation or a phi. Only operations
+// can carry an input read and only phis can carry an incoming edge. Keep
+// the editable graph independent so it can still represent invalid edits.
+struct OriginalUse {
+  analysis::ValueOperand operand;
+  decltype(analysis::OperandUse::owner) owner;
+  std::variant<std::monostate, analysis::InputRead, analysis::IncomingKey> source;
+  std::optional<analysis::UseId> previous;
+  std::optional<analysis::UseId> next;
+  analysis::OperandRole role;
+  analysis::ReadPurpose purpose;
+  analysis::ValueLife life;
+
+  explicit OriginalUse(const analysis::OperandUse& use)
+      : operand(use.operand), owner(use.owner), previous(use.previous), next(use.next),
+        role(use.role), purpose(use.purpose), life(use.life) {
+    RequireTree(!use.input || !use.incoming, TreeStructureError::kOwnership);
+    if (use.input) source = *use.input;
+    if (use.incoming) source = *use.incoming;
+  }
+  const analysis::IncomingKey* Incoming() const {
+    return std::get_if<analysis::IncomingKey>(&source);
+  }
+  const analysis::InputRead* Input() const {
+    return std::get_if<analysis::InputRead>(&source);
+  }
+  analysis::OperandUse Expand() const {
+    analysis::OperandUse use{owner, role, purpose, operand, {}, {}, previous, next, life};
+    if (auto* input = Input()) use.input = *input;
+    if (auto* incoming = Incoming()) use.incoming = *incoming;
+    return use;
+  }
+};
+
 struct OriginalFlow {
   std::shared_ptr<const PhasedParameterDefaults> phased_defaults;
   std::vector<ExprId> derived_bindings;
@@ -536,7 +570,7 @@ struct OriginalFlow {
   std::vector<OriginalEnumerationInput> enumeration_inputs;
   std::vector<OriginalEnumerationExit> enumeration_exits;
   std::vector<analysis::ValueDefinition> values;
-  std::vector<analysis::OperandUse> uses;
+  std::vector<OriginalUse> uses;
   std::vector<OriginalOperation> operations;
   std::vector<OriginalActionRegion> action_regions;
   ObjectInstallationPorts object_installations;

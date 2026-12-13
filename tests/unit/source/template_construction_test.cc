@@ -225,7 +225,7 @@ int main() {
     original.cfg_revision = f.g.cfg_revision;
     original.blocks = f.g.blocks;
     original.edges = f.g.edges;
-    original.uses = f.g.uses;
+    for (const auto& use : f.g.uses) original.uses.emplace_back(use);
     original.exceptional_exits = f.g.exceptional_exits;
     for (const auto& op : f.g.ops)
       original.operations.push_back({op.block, op.first_use, op.use_count,
@@ -251,7 +251,7 @@ int main() {
     original.exceptional_exits = f.g.exceptional_exits;
     original.uses[0].role = OperandRole::kCallee;
     Check(!valid());
-    original.uses = f.g.uses;
+    for (const auto& use : f.g.uses) original.uses.emplace_back(use);
     retained->proof.sites[0].exceptions.pop_back();
     Check(!valid());
   }

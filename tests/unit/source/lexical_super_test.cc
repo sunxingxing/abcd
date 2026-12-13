@@ -105,8 +105,8 @@ int main() {
   original.method = derived.method;
   original.value_revision = derived.value_revision;
   original.cfg_revision = derived.cfg_revision;
-  original.uses.emplace_back(analysis::OpId{0}, analysis::OperandRole::kBase,
-      analysis::ReadPurpose::kOperand, analysis::ValueId{0});
+  original.uses.emplace_back(analysis::OperandUse{analysis::OpId{0}, analysis::OperandRole::kBase,
+      analysis::ReadPurpose::kOperand, analysis::ValueId{0}});
   original.operations.push_back({.first_use = {0}, .use_count = 1, .life = analysis::ValueLife::kLive,
       .intrinsic_expression = ExprId{3}});
   original.super_receivers.push_back({{3}, {2}, {0}});
