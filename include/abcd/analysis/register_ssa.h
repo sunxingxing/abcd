@@ -124,6 +124,10 @@ class RegisterSsa {
   [[nodiscard]] std::span<const SsaRead> Reads(InstructionId instruction) const;
   // Sorted by instruction then operand ordinal.
   [[nodiscard]] std::span<const SsaRead> AllReads() const;
+  // Instruction order, with at most one register write per instruction.
+  [[nodiscard]] std::span<const SsaWrite> AllWrites() const {
+    return {writes_.get(), writes_ ? write_count_ : 0};
+  }
   [[nodiscard]] std::span<const PhiInput> AllInputs() const {
     return {inputs_.get(), inputs_ ? input_count_ : 0};
   }

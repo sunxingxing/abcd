@@ -26,6 +26,8 @@ void Verify(abc::ProfileId profile, std::size_t count, bool snapshot) {
   auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, profile, frame.registers, {}, &frame));
   test::Check(method.ssa.Write({0}).has_value());
   test::Check(!method.ssa.Write(dead) && method.ssa.Reads(dead).empty());
+  const auto writes = method.ssa.AllWrites();
+  test::Check(writes.size() == 1 && writes.front().instruction == InstructionId{0});
   const ArgumentFrameFact arguments{frame};
   const auto prove = [&] { return VerifySemanticSource(body, method, frame.registers, frame.locals,
       CapturedValues::kReject, {}, ClosureWrites::kUnknown, {}, CallResultValues::kUnknown,
@@ -82,6 +84,17 @@ void BranchPhi(abc::ProfileId profile) {
   const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, profile, frame.registers));
   const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, frame.registers, frame.locals));
   test::Check(method.flow.blocks.size() == 5 && !proof.environments.before[4] && !proof.environments.before[5]);
+  const auto writes = method.ssa.AllWrites();
+  test::Check(writes.size() == 3 && writes[0].instruction == InstructionId{0} &&
+              writes[1].instruction == InstructionId{2} && writes[2].instruction == InstructionId{6});
+  // The live write after the dead predecessor must still match its slot.
+  auto altered = method.instructions;
+  altered[6].effects.normal_registers.write = abc::RegisterId{0};
+  const auto mismatch = RegisterValueFlow::BuildWithLanguageLoads(
+      body, method.ssa, frame.registers, {}, {}, altered);
+  const auto* failure = std::get_if<ValueFlowFailure>(&mismatch);
+  test::Check(failure && failure->kind == ValueFlowError::kInvalidSemantics &&
+              failure->instruction == InstructionId{6});
   auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
   test::Check(graph.blocks.size() == 4 && graph.blocks[1].op_count == 4);
   test::Check(!VerifyImportedValues(graph, method, proof, frame));
