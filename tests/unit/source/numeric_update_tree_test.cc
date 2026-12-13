@@ -139,7 +139,6 @@ struct Fixture {
       test::Check(std::holds_alternative<ExceptionFunctionDraft>(built));
       tree = std::get<ExceptionFunctionDraft>(built).tree;
       original = std::get<ExceptionFunctionDraft>(built).flow->original;
-      work = std::get<ExceptionFunctionDraft>(built).work;
       const auto valid = [&](const FunctionTree& candidate) {
         return std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(
             graph, context, evaluation, candidate, {constants, 2}));
@@ -162,7 +161,6 @@ struct Fixture {
     prepare_constants();
     auto built = BuildFunctionTree(graph, control, evaluation, std::move(syntax), {constants, 2});
     test::Check(std::holds_alternative<ConstructedFunction>(built));
-    work = std::get<ConstructedFunction>(built).work;
     original = std::get<ConstructedFunction>(built).flow->original;
     tree = std::get<ConstructedFunction>(std::move(built)).tree;
     test::Check(Valid(tree)); Mutations([&](const FunctionTree& candidate) { return Valid(candidate); });
@@ -408,7 +406,6 @@ struct Fixture {
         try { VerifyNumericUpdateRecovery(tree, bypass); }
         catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
         test::Check(rejected);
-        std::uint64_t previous_work = 0;
         for (const auto count : {200U, 201U, 400U}) {
           auto repeated = current.flow;
           repeated.references.insert(repeated.references.end(), count, *result_read);
@@ -562,7 +559,7 @@ struct Fixture {
   std::vector<ExpressionConstant> constants;
   FunctionTree tree;
   std::shared_ptr<const OriginalFlow> original;
-  std::uint64_t work = 0, relation_work = 0;
+  std::uint64_t relation_work = 0;
 };
 std::string PrintUpdateSyntax(bool decrement, UpdateResult result) {
   // Syntax-only native Number/BigInt/coercion coverage, not imported ABC
@@ -604,13 +601,12 @@ int main(int argc, char** argv) {
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
     for (const bool phased : {false, true})
       for (const bool decrement : {false, true}) {
-        std::uint64_t previous = 0, previous_relation = 0;
+        std::uint64_t previous_relation = 0;
         for (const auto count : {1U, 2U, 200U, 201U, 400U}) {
           const Fixture fixture(decrement, count, phased, 0, profile);
           if (count == 400) { test::Check(fixture.relation_work < previous_relation * 3); }
           if (!emit) std::cout << "relations " << phased << "/" << decrement << "/" << count << " work=" << fixture.relation_work << '\n';
           previous_relation = fixture.relation_work;
-          previous = fixture.work;
           if (emit && count <= 2) std::cout << "{count:" << count << ",decrement:" << decrement
               << ",caught:" << phased << ",seed:7,fn:" << fixture.Print() << "},\n";
         }

@@ -123,8 +123,6 @@ bool DecisionStatementRegion(const ControlPlan& plan, ControlId at, DecisionPref
 // callable/family admission and every later projection still reverify.
 struct ForInTreeDraft {
   FunctionTree tree;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   TreeFlow flow;
 };
 [[nodiscard]] std::variant<ForInTreeDraft, FunctionTreeFailure> BuildForInTreeDraft(
@@ -133,8 +131,6 @@ struct ForInTreeDraft {
 // Unpublished: TreeFlow only. No OriginalFlow/recovery or publication factory.
 struct ForOfTreeDraft {
   FunctionTree tree;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
   TreeFlow flow;
 };
 std::variant<ForOfTreeDraft,FunctionTreeFailure> BuildForOfTreeDraft(
@@ -146,12 +142,9 @@ std::variant<ForOfTreeDraft,FunctionTreeFailure> BuildForOfTreeDraft(
 // No VerifiedFunction or source receipt follows from this draft alone.
 struct ExceptionFunctionDraft {
   FunctionTree tree;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   std::optional<TreeFlow> flow;
   std::optional<BindingPlan> class_bindings;
   std::vector<std::optional<ExprId>> class_expressions;
-  std::size_t released_bytes = 0; // Function-only builder scratch included in allocated_bytes.
 };
 [[nodiscard]] std::variant<ExceptionFunctionDraft, FunctionTreeFailure>
 BuildExceptionFunctionDraft(const analysis::ValueProgram& graph,

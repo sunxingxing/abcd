@@ -189,7 +189,7 @@ std::optional<std::string> Source(unsigned count, Form form, abc::ProfileId prof
     Check(checked);
     }
   }
-  work = std::get<ConstructedFunction>(built).work + std::get<TreeSemantics>(meaning).work;
+  work = tree.expressions.size() + tree.statements.size();
   if (form == Form::kBarrier && count == 1) {
     unsigned comparisons = 0, branches = 0;
     bool assignment = false, order = false;

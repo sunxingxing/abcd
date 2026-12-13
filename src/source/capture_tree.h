@@ -6,6 +6,8 @@
 
 #include "capture_cells.h"
 #include "tree_flow.h"
+#include <algorithm>
+#include <functional>
 
 namespace abcd::source {
 class FunctionContext;
@@ -46,16 +48,36 @@ struct CaptureTree {
   bool module_entry = false;
 };
 // Resolve a creation in a verified parent without treating moved signature
-// operations as body evaluations. O(log(defaults)), constant scratch; adds work
-// to examined. Sealed original defaults own the sorted occurrence index.
+// operations as body evaluations. Sealed original defaults own the sorted
+// occurrence index. Lookup uses logarithmic comparisons and constant scratch.
+template<class Less = std::less<>>
 [[nodiscard]] std::optional<ExprId> FunctionCreationExpression(
-    CaptureTree, analysis::OpId, std::uint64_t* examined);
+    CaptureTree parent, analysis::OpId operation, Less less = {}) {
+  const auto& flow = parent.flow;
+  const auto body = operation.value < flow.expressions.size() ? flow.expressions[operation.value] : std::nullopt;
+  if (!flow.original || !flow.original->parameter_defaults) return body;
+  const auto& source = *flow.original->parameter_defaults;
+  const auto at = std::lower_bound(source.creation_entries.begin(), source.creation_entries.end(), operation,
+      [&](std::size_t index, analysis::OpId wanted) {
+        return index < source.entries.size() && less(source.entries[index].proof.Initializer(), wanted);
+      });
+  if (at == source.creation_entries.end()) return body;
+  if (*at >= source.entries.size()) return std::nullopt;
+  const auto& entry = source.entries[*at];
+  if (entry.proof.Initializer() != operation) return body;
+  const auto* function = std::get_if<CellParameterFunction>(&entry.proof.source);
+  if (body || !function || !std::holds_alternative<OriginalParameterFunction>(entry.source) ||
+      entry.proof.parameter >= parent.tree.parameters.size()) return std::nullopt;
+  const auto& parameter = parent.tree.parameters[entry.proof.parameter];
+  if (parameter.symbol != entry.parameter || parameter.initializer != entry.initializer || parameter.rest)
+    return std::nullopt;
+  return entry.initializer;
+}
 // The FunctionExpr creating child at a creation operation's own expression:
 // that expression itself, or one method property of its object literal (the
-// literal evaluates its methods at the same position). Adds the properties
-// examined to *examined; null if no such single expression exists.
+// literal evaluates its methods at the same position). Reject ambiguous matches.
 [[nodiscard]] inline const FunctionExpr* CreationFunctionExpr(const FunctionTree& tree,
-    ExprId expression, FunctionOwnerId child, std::uint64_t* examined) {
+    ExprId expression, FunctionOwnerId child) {
   if (expression.value >= tree.expressions.size()) return nullptr;
   const auto& node = tree.expressions[expression.value].expression;
   if (const auto* function = std::get_if<FunctionExpr>(&node))
@@ -66,7 +88,6 @@ struct CaptureTree {
       object->properties.count > tree.properties.size() - object->properties.first) return nullptr;
   const FunctionExpr* found = nullptr;
   for (std::uint32_t p = 0; p < object->properties.count; ++p) {
-    ++*examined;
     const auto& property = tree.properties[object->properties.first + p];
     if (property.kind == ObjectPropertyKind::kData || property.value.value >= tree.expressions.size()) continue;
     const auto* function = std::get_if<FunctionExpr>(&tree.expressions[property.value.value].expression);
@@ -113,8 +134,6 @@ struct IncomingCaptureTree {
 };
 struct CarriedCaptures {
   std::vector<CarriedCapture> rows;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Given the unchanged verified parent flow and creator-site cell proof,
 // propagate only the carried bindings captured at this creation. Incoming

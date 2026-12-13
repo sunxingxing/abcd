@@ -47,7 +47,7 @@ void Emit(const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t loc
     std::optional<ScopeKind> cell_scope = {}, std::size_t expected_loops = 1,
     bool expect_finalizer = false, std::optional<ExpectedCompletion> expected_completions = {},
     CompositionStage stage = CompositionStage::kSource, std::size_t finalizer_count = 1,
-    std::span<const AwaitSite> awaits = {}, bool reject_decision = false, std::uint64_t* draft_work = nullptr);
+    std::span<const AwaitSite> awaits = {}, bool reject_decision = false);
 
 void YieldReturnDecisionBoundary() {
   // One arm skips the yield and shares the resumed NEXT destination. The
@@ -325,7 +325,7 @@ void LoopCarried(abc::ProfileId profile, std::ostream* output) {
 void Emit(const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t locals,
     std::uint32_t parameters, bool staging, std::ostream* output, std::optional<ScopeKind> cell_scope,
     std::size_t expected_loops, bool expect_finalizer, std::optional<ExpectedCompletion> expected_completions,
-    CompositionStage stage, std::size_t finalizer_count, std::span<const AwaitSite> awaits, bool reject_decision, std::uint64_t* draft_work) {
+    CompositionStage stage, std::size_t finalizer_count, std::span<const AwaitSite> awaits, bool reject_decision) {
   const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(locals, parameters, {}));
   const auto flow = Take<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, awaits, &frame));
 
@@ -480,7 +480,6 @@ void Emit(const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t loc
   if (const auto* error = std::get_if<FunctionTreeFailure>(&built))
     std::cerr << "loop-carried tree error " << static_cast<unsigned>(error->kind) << '\n';
   test::Check(std::holds_alternative<ExceptionFunctionDraft>(built));
-  if (draft_work) *draft_work = std::get<ExceptionFunctionDraft>(built).work;
   const auto& tree = std::get<ExceptionFunctionDraft>(built).tree;
   if (!awaits.empty()) {
     auto changed = tree;
@@ -1511,10 +1510,8 @@ int main(int argc, char** argv) {
               abc::CatchHandler handler; handler.offset = {length}; handler.length = 1;
               body.tries = {region}; body.handlers = {handler};
             }
-            const auto variant = static_cast<std::size_t>(select_false) * 2 + static_cast<std::size_t>(caught);
-            std::uint64_t work = 0;
             Emit(body, profile, 0, 4, false, &std::cout, {}, 0, false, ExpectedCompletion{0, 0},
-                CompositionStage::kSource, 1, {}, false, &work);
+                CompositionStage::kSource, 1, {}, false);
           }
       }
     std::cout << "];\n"; return 0;

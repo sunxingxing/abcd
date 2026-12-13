@@ -42,7 +42,7 @@ struct PhasedCaptureGap {
   std::optional<FrameSlotRangeEvidence> slot_range;
   bool approximate_from_join = false;
 };
-// Preserve the exact failed input proof and consumed analysis work. A checked
+// Preserve the exact failed input proof. A checked
 // frame selection can explain an omission; it does not certify a source body.
 struct PhasedFlowFailure {
   PhasedMethodError kind;
@@ -53,8 +53,6 @@ struct PhasedFlowFailure {
   std::optional<abc::CodeOffset> pc, working_pc;
   std::optional<analysis::EnvironmentRenewalFailure> renewal;
   std::shared_ptr<const analysis::FramedValueProgram> framed_values;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   std::vector<FrameCloseArrival> frame_close_arrivals;
   std::shared_ptr<const analysis::ExceptionBindingView> frame_bindings;
   std::vector<CloseCaptureDemand> close_capture_demands;
@@ -69,8 +67,6 @@ struct PhasedFlowFailure {
 };
 struct PhasedInputFailure {
   analysis::ExceptionInputFailure cause;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   // Working coordinate retained alongside cause.pc (already mapped to original).
   std::optional<abc::CodeOffset> working_site;
 };
@@ -98,7 +94,6 @@ class ConstructorReturnRetry {
   friend class FilePhasedFunction;
   std::vector<ConstructorReturnPort> ports;
   std::shared_ptr<analysis::ExceptionFlow> unpublished_flow;
-  std::uint64_t work = 0;
 };
 struct PhasedControlFailure {
   PhasedMethodError kind;
@@ -109,8 +104,6 @@ struct PhasedControlFailure {
   // the surrounding partial class. Never grants a body or new omission kind.
   std::optional<PhasedInputFailure> input_gap;
   std::optional<CompletionPortFailure> completion_ports_failure;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   // Present only for the file owner that can replay the same instructions
   // with the proved caller-only dispatch projected out of the working body.
   bool retry_caller_cleanup = false;
@@ -127,7 +120,7 @@ bool IsOmittablePhasedControl(const PhasedControlFailure&);
 bool IsOmittablePhasedFrame(const PhasedFlowFailure&);
 bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal&);
 [[nodiscard]] std::optional<PhasedFlowFailure> RetainFrameOmission(PhasedOmissionRefusal&,
-    const ConditionalFrameBinding&, ExceptionControlError, std::size_t bytes, std::uint64_t work);
+    const ConditionalFrameBinding&, ExceptionControlError);
 enum class IteratorSurface : std::uint8_t { kNative, kAllowHost };
 enum class LexicalBindingMode : std::uint8_t { kStrict, kPartialMember, kDraft, kPartialClosure };
 // Owns original exception analyses and the checked working body before child
@@ -195,7 +188,6 @@ class PhasedBody {
   std::optional<ForOfEvaluationInput> ForOfInput() const;
   ExceptionTreeInput TreeInput(const abc::MethodBody& body) const;
   PhasedParameterSource ParameterSource() const;
-  std::size_t AllocatedBytes() const;
  private:
   friend class PhasedParameterPrelude;
   friend class FilePhasedFunction;

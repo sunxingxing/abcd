@@ -30,10 +30,9 @@ std::variant<CaptureAliases, CaptureTreeError> BindCaptureAliases(
       const auto checked = VerifyClassCaptureAnchor(cells, parent, *class_anchor);
       if (const auto* error = std::get_if<Error>(&checked)) throw *error;
     } else {
-      std::uint64_t examined = 0;
-      const auto expression = FunctionCreationExpression(parent, cells.creation, &examined);
-      Require(expression.has_value(), Error::kCreation); examined = 0;
-      const auto* creation = CreationFunctionExpr(tree, *expression, child, &examined);
+      const auto expression = FunctionCreationExpression(parent, cells.creation);
+      Require(expression.has_value(), Error::kCreation);
+      const auto* creation = CreationFunctionExpr(tree, *expression, child);
       Require(creation != nullptr, Error::kCreation);
       range = creation->captures;
       Require(range.first <= tree.closure_captures.size() && range.count <= tree.closure_captures.size() - range.first &&

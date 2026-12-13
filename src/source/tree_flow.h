@@ -19,7 +19,7 @@ struct SelectionRegion;
 class TreeBuilder;
 // Facts proved from the immutable plan before assembling syntax. Only the
 // synchronous builder can issue this handoff; the checker still proves the
-// actual AST independently. Storage charges transfer with the views.
+// actual AST independently.
 class TreeAssemblyFacts {
  public:
   [[nodiscard]] bool Matches(const analysis::ValueProgram&, const ControlPlan&,
@@ -200,12 +200,6 @@ struct TreeFlow {
   std::optional<ExprId> hole_initializer;
   std::optional<ForOfTreeFlow> for_of;
   std::shared_ptr<const OriginalFlow> original;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
-  // The admission peak includes checked tree input and verifier scratch.
-  // Only the tree input and surviving proof need to remain charged on return.
-  std::size_t released_bytes = 0;
-  [[nodiscard]] std::size_t RetainedBytes() const { return allocated_bytes - released_bytes; }
 };
 // Requires admitted/verified input IR. Checks actual tree sequences and arm ownership against normal
 // ControlPlan and EvaluationPlan. Does not yet prove expression operands/operators, input constants, or

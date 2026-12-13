@@ -519,7 +519,6 @@ class TreeBuilder {
     if (class_input_) {
       Require(!iteration_ || !iteration_->retained_close_count, Error::kControl);
       return {std::move(tree_),
-              0, 0,
               {},
               std::move(forest_.bindings),
               std::move(forest_.operations)};
@@ -612,8 +611,7 @@ class TreeBuilder {
     compact_arena(tree_.arguments);
   }
   ExceptionFunctionDraft FinishFunction() {
-    return {std::move(tree_), 0, 0,
-            std::move(flow_), {}, {}, 0};
+    return {std::move(tree_), std::move(flow_), {}, {}};
   }
   // A scoped witness prevents nested emission from leaking a stale PC/owner.
   // It is fixed-size stack state; no indexing or admission decisions change.
@@ -3291,8 +3289,7 @@ std::variant<ConstructedFunction, FunctionTreeFailure> BuildFunctionTree(
   try {
     auto draft = TreeBuilder(graph, control, evaluation, std::move(syntax), constants, incoming,
                        nullptr, recovery, TreeBuildPurpose::kFunction, nullptr, admitted_environments).Build();
-    return ConstructedFunction{std::move(draft.tree), draft.allocated_bytes, draft.work,
-                               std::move(draft.flow), draft.released_bytes};
+    return ConstructedFunction{std::move(draft.tree), std::move(draft.flow)};
   } catch (Error error) { return error;
   } catch (const FunctionTreeFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -3338,9 +3335,7 @@ BuildClassInitializerTreeDraft(const analysis::ValueProgram& graph,
     if (!built.class_bindings) return Error::kBinding;
     return ClassInitializerTreeDraft{
         std::move(built.tree), std::move(*built.class_bindings),
-        std::move(built.class_expressions),
-        0,
-        0};
+        std::move(built.class_expressions)};
   } catch (Error e) {
     return e;
   } catch (const FunctionTreeFailure& f) {
@@ -3387,7 +3382,7 @@ std::variant<ForInTreeDraft, FunctionTreeFailure> BuildForInTreeDraft(
   try {
     auto built = TreeBuilder(graph, exceptions.control.skeleton, evaluation,
         std::move(syntax), constants, nullptr, &exceptions).Build();
-    return ForInTreeDraft{std::move(built.tree), built.allocated_bytes, built.work, std::move(*built.flow)};
+    return ForInTreeDraft{std::move(built.tree), std::move(*built.flow)};
   } catch (Error error) { return error;
   } catch (const FunctionTreeFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -3399,7 +3394,7 @@ std::variant<ForOfTreeDraft,FunctionTreeFailure> BuildForOfTreeDraft(
   if(!evaluation.for_of)return Error::kControl;
   try {
     auto built=TreeBuilder(graph,exceptions.control.skeleton,evaluation,std::move(syntax),constants,nullptr,&exceptions,RecoveryMode::kCompleteOnly,TreeBuildPurpose::kForOfDraft).Build();
-    return ForOfTreeDraft{std::move(built.tree),built.allocated_bytes,built.work,std::move(*built.flow)};
+    return ForOfTreeDraft{std::move(built.tree), std::move(*built.flow)};
   } catch(Error e){return e;}catch(const FunctionTreeFailure& f){return f;}
   catch(const std::bad_alloc&){return Error::kResourceLimit;}catch(const std::length_error&){return Error::kResourceLimit;}
 }

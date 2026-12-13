@@ -58,8 +58,6 @@ struct PhasedCapturePrefixes {
   // Unique writes dominating all possible module observations. Family
   // qualification must still close foreign writes and prove stored values.
   std::optional<SendableModuleInitialization> sendable;
-  std::uint64_t work = 0;
-  std::size_t bytes = 0;
   bool module_publications = false;
 };
 // Qualify original phase dominance against potential observations of private

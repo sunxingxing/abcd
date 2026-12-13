@@ -689,6 +689,6 @@ std::variant<std::uint64_t, CarryPlacementFailure> VerifyCarryLoopPlacement(
     const CarryLoopPlacement& placement) {
   const auto result = BindCarryLoopTransport(tree, original, loop, placement);
   if (const auto* error = std::get_if<CarryPlacementFailure>(&result)) return *error;
-  return std::get<CarryWorkingTransport>(result).work;
+  return std::uint64_t{0};
 }
 }  // namespace abcd::source

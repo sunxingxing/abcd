@@ -1053,8 +1053,7 @@ class FamilyTrees {
             }
           }
           auto draft = Take<ExceptionFunctionDraft,FunctionTreeFailure>(std::move(result));
-          return {std::move(draft.tree), draft.allocated_bytes, draft.work,
-                  std::move(draft.flow), draft.released_bytes};
+          return {std::move(draft.tree), std::move(draft.flow)};
         }
         return Take<ConstructedFunction, FunctionTreeFailure>(BuildFunctionTree(graph, control,
             evaluation, std::move(syntax.syntax), constants, incoming ? &*incoming : nullptr,

@@ -54,8 +54,6 @@ struct PhasedParameterCertificate {
   // No default moved: the body keeps its own `x === undefined` tests. This
   // formal is written `= undefined` only so the function's `length` is kept.
   std::optional<std::uint32_t> length_marker;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // The prefix needs the original imported values, cell identities and
 // protection layout. Executable control is available to legacy callers only.
@@ -80,7 +78,6 @@ class PhasedParameterPrelude {
  public:
   ~PhasedParameterPrelude();
   PhasedParameterSource Source() const;
-  std::size_t AllocatedBytes() const;
 
  private:
   friend class PhasedBody;
@@ -107,8 +104,6 @@ std::variant<std::uint64_t, PhasedParameterError> VerifyPhasedParameterDefaults(
 // Only decisions change; instruction IDs, byte offsets and catch ports do not.
 struct PhasedParameterResidual {
   abc::MethodBody body;
-  std::size_t allocated_bytes;
-  std::uint64_t work;
 };
 class PhasedParameterDefaults {
  public:
@@ -119,7 +114,6 @@ class PhasedParameterDefaults {
   std::span<const SignatureConstant> SignatureConstants() const { return strings_; }
   std::variant<PhasedParameterResidual, PhasedParameterError> Residual(
       ) const;
-  std::size_t AllocatedBytes() const { return evidence_.allocated_bytes; }
 
  private:
   // The file reader passes the same decoded input used to build the phases.

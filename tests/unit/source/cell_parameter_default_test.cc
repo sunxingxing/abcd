@@ -655,9 +655,10 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool
   Check(std::holds_alternative<DefaultSignatureProof>(RetainParameterDefaults(body, tree, flow, context)));
   for (const auto& binding : partition.signature) {
     std::uint64_t examined = 0;
-    const auto located = FunctionCreationExpression({tree, flow}, binding.binding.creation, &examined);
+    const auto located = FunctionCreationExpression({tree, flow}, binding.binding.creation,
+        [&](auto actual, auto wanted) { ++examined; return actual < wanted; });
     Check(located == tree.parameters[binding.parameter.value].initializer);
-    Check(examined <= 2 + std::bit_width(partition.signature.size()));
+    Check(examined > 0 && examined <= std::bit_width(partition.signature.size()));
     CaptureCells cells{}; cells.identity = tree.identity; cells.parent = tree.method;
     cells.parent_revision = tree.value_revision; cells.parent_cfg = tree.cfg_revision;
     cells.creation = binding.binding.creation;
@@ -668,10 +669,9 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool
     Check(std::get<CaptureAliases>(aliases).aliases.size() == binding.binding.captures.size());
   }
   auto duplicated_flow = flow; duplicated_flow.expressions[first.binding.creation.value] = expression;
-  std::uint64_t examined = 0;
-  Check(!FunctionCreationExpression({tree, duplicated_flow}, first.binding.creation, &examined));
+  Check(!FunctionCreationExpression({tree, duplicated_flow}, first.binding.creation));
   auto wrong_signature = tree; wrong_signature.parameters[first.parameter.value].initializer.reset();
-  Check(!FunctionCreationExpression({wrong_signature, flow}, first.binding.creation, &examined));
+  Check(!FunctionCreationExpression({wrong_signature, flow}, first.binding.creation));
   const auto invalid_index = [&](const OriginalParameterDefaults& defaults) {
     try { VerifyParameterDefaultInput(tree, defaults); }
     catch (TreeStructureError) { return true; } return false;
