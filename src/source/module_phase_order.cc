@@ -139,7 +139,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyModuleCatchCopies(
     const auto count = [&](std::optional<std::size_t> bundle) {
       return bundle ? plan.phis->bundles[*bundle].count : 0U;
     };
+    const auto identity_error = [](ValueSimplifyError error) {
+      return error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
+          error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
+    };
     std::optional<ValueIdentities> refined;
+    bool compared_parallel_phis = false;
     for (const auto& module : plan.modules) {
       if (!module.pair.guard) continue;
       const auto read = module.pair.read, guard = *module.pair.guard;
@@ -174,9 +179,17 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyModuleCatchCopies(
         if (!refined) {
           auto checked = RefineValueIdentities(graph, identities);
           if (const auto* error = std::get_if<ValueSimplifyError>(&checked))
-            return *error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
-                *error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
+            return identity_error(*error);
           refined.emplace(std::get<ValueIdentities>(std::move(checked)));
+        }
+        if (refined->canonical[load_value->value] != refined->canonical[guard_value->value] &&
+            !compared_parallel_phis) {
+          // Different live phis can carry the same value on every incoming
+          // edge. Reuse the edge-aligned proof without merging source slots.
+          std::vector<std::uint8_t> joined(refined->canonical.size());
+          auto checked = CoalesceValuePhis(graph, refined->canonical, joined);
+          if (const auto* error = std::get_if<ValueSimplifyError>(&checked)) return identity_error(*error);
+          compared_parallel_phis = true;
         }
         Require(refined->canonical[load_value->value] == refined->canonical[guard_value->value], Error::kOrder);
       }

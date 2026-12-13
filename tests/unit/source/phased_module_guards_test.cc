@@ -187,19 +187,33 @@ void Run(std::uint32_t count, bool caught, bool wide, bool external, abc::Profil
     test::Check(rejected.reads.empty() && rejected.loads.empty());
   }
 }
-enum class SnapshotSource { kOriginal, kRecopiedPhi, kIdentityPhi, kForwardedPhi, kCyclicPhi, kChangedPhi };
+enum class SnapshotSource {
+  kOriginal, kRecopiedPhi, kIdentityPhi, kForwardedPhi, kCyclicPhi, kChangedPhi,
+  kParallelPhis, kDifferentParallelPhis
+};
 void Snapshots(abc::ProfileId profile, std::ostream* output,
                SnapshotSource input_source = SnapshotSource::kOriginal, bool split = false) {
   const bool recopy = input_source == SnapshotSource::kRecopiedPhi;
   const bool identity = input_source == SnapshotSource::kIdentityPhi;
   const bool forwarded = input_source == SnapshotSource::kForwardedPhi;
-  const bool changes_value = input_source == SnapshotSource::kChangedPhi;
-  const bool cyclic = input_source == SnapshotSource::kCyclicPhi || changes_value;
+  const bool different_parallel = input_source == SnapshotSource::kDifferentParallelPhis;
+  const bool parallel = input_source == SnapshotSource::kParallelPhis || different_parallel;
+  const bool cyclic = input_source == SnapshotSource::kCyclicPhi || input_source == SnapshotSource::kChangedPhi;
+  const bool changes_value = input_source == SnapshotSource::kChangedPhi || different_parallel;
   constexpr auto kGuard = abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16;
   constexpr unsigned kByteBits = 8;
   const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
   std::vector<std::uint8_t> body_bytes;
-  if (identity) {
+  if (parallel) {
+    // The two registers have separate, non-unanimous phis. Each branch
+    // carries the same input to both phis unless one corresponding arm differs.
+    body_bytes = {op(abc::Opcode::kLDA_V8), 2, op(abc::Opcode::kJEQZ_IMM8), 8,
+        op(abc::Opcode::kMOV_V4_V4), 0x30, op(abc::Opcode::kMOV_V4_V4), 0x31,
+        op(abc::Opcode::kJMP_IMM8), static_cast<std::uint8_t>(split ? 8 : 6),
+        op(abc::Opcode::kMOV_V4_V4), 0x40, op(abc::Opcode::kMOV_V4_V4),
+        static_cast<std::uint8_t>(different_parallel ? 0x31 : 0x41)};
+    if (split) body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kJMP_IMM8), 2});
+  } else if (identity) {
     // Distinct stores join in v0, but both incoming definitions carry v3.
     // At the guard v0 instead holds a new copy of v3 from the read corridor.
     body_bytes = {op(abc::Opcode::kLDA_V8), 2, op(abc::Opcode::kJEQZ_IMM8), 6,
@@ -258,7 +272,7 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
   }
   const auto protected_pc = static_cast<std::uint32_t>(body_bytes.size());
   body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kLDEXTERNALMODULEVAR_IMM8), 0});
-  if (recopy || identity || forwarded || cyclic)
+  if (recopy || identity || forwarded || cyclic || parallel)
     body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kMOV_V4_V4),
         static_cast<std::uint8_t>(identity ? 0x30 : 0x10)});
   body_bytes.insert(body_bytes.end(), {
@@ -275,7 +289,7 @@ void Snapshots(abc::ProfileId profile, std::ostream* output,
   abc::CatchHandler handler; handler.offset = {handler_pc};
   handler.length = static_cast<std::uint32_t>(body_bytes.size()) - handler_pc;
   body.tries.push_back(region); body.handlers.push_back(handler);
-  const bool branch = recopy || identity || forwarded || cyclic;
+  const bool branch = recopy || identity || forwarded || cyclic || parallel;
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(branch ? 2 : 1, cyclic ? 5 : branch ? 3 : 1, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
 
@@ -426,6 +440,14 @@ int main(int argc, char** argv) {
                        abc::ProfileId::kDynamic1301})
     for (bool split : {false, true})
       Snapshots(profile, emit ? &std::cout : nullptr, SnapshotSource::kCyclicPhi, split);
+  if (emit) std::cout << "];\n";
+  if (emit) std::cout << "export const parallelSnapshots = [\n";
+  for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
+                       abc::ProfileId::kDynamic1301})
+    for (bool split : {false, true}) {
+      Snapshots(profile, emit ? &std::cout : nullptr, SnapshotSource::kParallelPhis, split);
+      Snapshots(profile, nullptr, SnapshotSource::kDifferentParallelPhis, split);
+    }
   if (emit) std::cout << "];\n";
   if (emit) std::cout << "export const properties = [\n";
   for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
