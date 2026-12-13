@@ -543,8 +543,9 @@ void BindingDependencyOracle() {
         }
         test::Check(at==result.declarations.size());
       }
-  for(bool root:{false,true}) {
-    std::uint64_t previous=0;
+  // A chain tests propagation depth. A fan-out forces a growing adjacency
+  // list for one owner, including duplicate edges and a cycle to the root.
+  for(bool root:{false,true}) for(bool fan_out:{false,true}) {
     for(unsigned size:{200U,201U,400U,800U}) {
       RecoveryFlow flow{};FlowDemand demand;
       for(unsigned i=0;i<size;++i) {
@@ -554,12 +555,27 @@ void BindingDependencyOracle() {
         demand.retained.push_back(0);const auto point=FlowPoint{static_cast<unsigned>(flow.events.size())};
         flow.events.emplace_back();flow.events.back().definition=FlowDefinitionId{i};flow.events.back().discarded=DiscardedId{i};
         flow.definitions.push_back({point,SymbolId{i},FlowDefinitionKind::kInitializer,{},ExprId{i},StmtId{i}});
-        if(i+1<size) {flow.events.emplace_back();flow.events.back().read=SymbolId{i+1};flow.events.back().discarded=DiscardedId{i};}
+        if (i + 1 < size) {
+          const auto owner = fan_out ? 0U : i;
+          flow.events.emplace_back();
+          flow.events.back().read = SymbolId{i + 1};
+          flow.events.back().discarded = DiscardedId{owner};
+          if (fan_out) {
+            flow.events.emplace_back();
+            flow.events.back().read = SymbolId{i + 1};
+            flow.events.back().discarded = DiscardedId{owner};
+          }
+        } else if (fan_out) {
+          flow.events.emplace_back();
+          flow.events.back().read = SymbolId{0};
+          flow.events.back().discarded = DiscardedId{i};
+        }
       }
       demand.definitions.resize(flow.definitions.size());
       const auto result=std::get<BindingElisions>(FindUnusedBindings(flow,demand));
       test::Check(result.declarations.size()==(root?0:size));
-
+      for (unsigned i = 0; i < result.declarations.size(); ++i)
+        test::Check(result.declarations[i].statement == StmtId{i});
     }
   }
 }
