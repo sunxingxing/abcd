@@ -50,6 +50,18 @@ int main() {
         move.windows[0].access == OperandAccess::kWrite &&
         move.windows[1].first.value == 10 &&
         move.windows[1].access == OperandAccess::kRead);
+  auto malformed = Decode({0x44, 0xa3});
+  malformed.operand_count = malformed.operands.size() + 1;
+  Check(std::get<RegisterAccessError>(GetRegisterAccesses(malformed, 11)) ==
+        RegisterAccessError::kMalformedInstruction);
+  malformed = Decode({0x73, 0, 2, 10});
+  --malformed.operand_count;  // missing the range base
+  Check(std::get<RegisterAccessError>(GetRegisterAccesses(malformed, 13)) ==
+        RegisterAccessError::kMalformedInstruction);
+  malformed = Decode({0xfd, 0x05, 0, 0, 1});
+  malformed.operands[0].raw_bits = 65536;
+  Check(std::get<RegisterAccessError>(GetRegisterAccesses(malformed, 65538)) ==
+        RegisterAccessError::kInvalidCount);
   // callrange's encoded base is not read when the argument count is zero.
   auto instruction = Decode({0x73, 0, 0, 10});
   auto accesses =

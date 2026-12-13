@@ -87,6 +87,23 @@ void Run(bool initialized, bool late = false, std::uint32_t count = 1) {
       *file, header, index, lookup, roles, classes, occurrence.first, identity))};
   const ParentModuleInput parent{creator.input, {creator.values.graph.origins[
       creator.values.graph.ops[creation.value].origin.value].site.value}};
+  // Exercise ordinary entry facts against the same parent, without the catch.
+  const auto ordinary = FunctionInput::Build(identity, {kReader}, creator.input.Record(),
+      test::Body(std::span(reader).first(reader.size() - 1)), context.Frame(),
+      InputCaptureMode::kConditional, &context, &parent);
+  if (initialized && !late) {
+    const auto& child = std::get<FunctionInput>(ordinary);
+    const auto reads = child.InitializedModuleReads();
+    test::Check(reads.size() == count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+      test::Check(reads[i].instruction == InstructionId{i} &&
+                  reads[i].store == InstructionId{1} && reads[i].creator == creator.input.Method());
+    }
+    test::Check(std::holds_alternative<std::uint64_t>(
+        VerifyInitializedModuleReads(parent.parent, parent.creation, child)));
+  } else {
+    test::Check(std::holds_alternative<FunctionInputFailure>(ordinary));
+  }
   auto result = FilePhasedFunction::Read(*file, header, index, context, nullptr,
       InputCaptureMode::kConditional, &parent);
   if (!initialized || late) test::Check(std::holds_alternative<PhasedFileFailure>(result));
