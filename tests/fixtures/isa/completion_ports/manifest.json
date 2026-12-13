@@ -679,8 +679,8 @@
    ],
    "profile": 6,
    "refusal": {
-    "domain": "abcd::source::TreeCensusError",
-    "value": 1
+    "domain": "abcd::source::TreeObligation",
+    "value": 17
    }
   },
   {
@@ -702,8 +702,8 @@
    ],
    "profile": 6,
    "refusal": {
-    "domain": "abcd::source::TreeCensusError",
-    "value": 1
+    "domain": "abcd::source::TreeObligation",
+    "value": 17
    }
   },
   {
@@ -725,8 +725,8 @@
    ],
    "profile": 6,
    "refusal": {
-    "domain": "abcd::source::TreeCensusError",
-    "value": 1
+    "domain": "abcd::source::TreeObligation",
+    "value": 17
    }
   },
   {
@@ -748,8 +748,8 @@
    ],
    "profile": 6,
    "refusal": {
-    "domain": "abcd::source::TreeCensusError",
-    "value": 1
+    "domain": "abcd::source::TreeObligation",
+    "value": 17
    }
   }
  ],

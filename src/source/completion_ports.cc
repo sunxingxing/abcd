@@ -476,9 +476,11 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
       throw failure;
     }
     for (const auto& m : r.members) {
-    Need(m.role != CloseMemberRole::kUnproved, Error::kCoverage);
-    out.members.push_back({m.node, r.protocol, r.read,m.role});
-  }}
+      Need(m.role != CloseMemberRole::kUnproved, Error::kCoverage);
+      const auto role = m.infeasible ? CloseMemberRole::kInfeasible : m.role;
+      out.members.push_back({m.node, r.protocol, r.read, role});
+    }
+  }
   std::sort(out.members.begin(), out.members.end(), [&](const auto& a, const auto& b) { return a < b; });
   out.members.erase(std::unique(out.members.begin(), out.members.end()), out.members.end());
   // One immutable instruction-range index serves every body query. Do not
@@ -585,16 +587,19 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
       auto& entry=out.entries[e];
       if(incoming[e]){entry.disposition=CompletionPortDisposition::kContinuation;continue;}
       const auto& node=input.flow.nodes[source.value];
-      bool comparison=false,infeasible=false;
+      const bool exceptional_before = node.phase == ExceptionPhase::kBefore &&
+          node.successors[entry.original.edge.successor].kind == ExceptionArcKind::kException;
+      bool comparison = false;
+      // An unlinked raw port may still be feasible under another close's
+      // entry states when structural membership is shared.
       for(auto it=found;it!=out.members.end() && it->node==source;++it) {
-        comparison|=it->role==CloseMemberRole::kComparison;
-        infeasible|=it->role==CloseMemberRole::kInfeasible;
+        const bool nonthrowing = exceptional_before && it->role == CloseMemberRole::kComparison;
+        if (!nonthrowing && it->role != CloseMemberRole::kInfeasible)
+          throw CompletionPortFailure{Error::kCoverage, entry.original.edge};
+        comparison |= nonthrowing;
       }
-      if(comparison && node.phase==ExceptionPhase::kBefore &&
-          node.successors[entry.original.edge.successor].kind==ExceptionArcKind::kException)
-        entry.disposition=CompletionPortDisposition::kExcludedComparison;
-      else if(infeasible)entry.disposition=CompletionPortDisposition::kInfeasible;
-      else throw CompletionPortFailure{Error::kCoverage,entry.original.edge};
+      entry.disposition = comparison ? CompletionPortDisposition::kExcludedComparison :
+                                      CompletionPortDisposition::kInfeasible;
     } else if (out.entries[e].disposition != CompletionPortDisposition::kClosedThrow &&
         relay.OnlyContinuation(static_cast<std::uint32_t>(e))) {
       out.entries[e].disposition = CompletionPortDisposition::kContinuation;

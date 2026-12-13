@@ -70,6 +70,9 @@ enum class CloseMemberRole : std::uint8_t {
 struct CloseMember {
   analysis::ExceptionNodeId node;
   CloseMemberRole role;
+  // The original Before event has no state in the relational replay. Keep
+  // its structural role for the consumers that validate the close layout.
+  bool infeasible = false;
   bool operator==(const CloseMember&) const = default;
 };
 struct CloseCompletionEntry {
