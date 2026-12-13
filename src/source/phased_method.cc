@@ -1159,7 +1159,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                   const bool partial = lexical_bindings == LexicalBindingMode::kPartialMember &&
                       context.ClassContext() && !context.ClassContext()->Constructor() && failure.pc;
                   const bool partial_closure = lexical_bindings == LexicalBindingMode::kPartialClosure;
-                  if (!failure.frame_close_arrivals.empty() || partial || partial_closure) {
+                  const bool check_exact_reads = lexical_bindings == LexicalBindingMode::kStrict && failure.pc;
+                  if (!failure.frame_close_arrivals.empty() || partial || partial_closure || check_exact_reads) {
                     try {
                       std::optional<FrameReadArrivals> reads;
                       const bool module_class_gap = partial && entry_frames.coverage == EntryFrameCoverage::kModuleChain;
@@ -1206,7 +1207,10 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           (*capture_gap)->slot_range.has_value();
                       const bool partial_binding = partial ||
                           (partial_closure && (!failure.frame_close_arrivals.empty() || out_of_range_read));
-                      const bool bind = partial_binding || lexical_bindings == LexicalBindingMode::kDraft;
+                      // A strict family can carry concrete alternate reads to
+                      // source verification, where their physical cells are bound.
+                      const bool exact_binding = check_exact_reads && reads && !reads->reads.empty();
+                      const bool bind = partial_binding || exact_binding || lexical_bindings == LexicalBindingMode::kDraft;
                       if (candidate && !bind)
                         failure.frame_bindings = std::make_shared<const ExceptionBindingView>(std::move(*candidate));
                       if (candidate && (!bind || (partial_closure && !reads)) &&
@@ -1275,7 +1279,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                       }
 
                       if (candidate && bind) {
-                        if (partial_binding) {
+                        if (partial_binding || exact_binding) {
                           auto condition = std::make_shared<ConditionalFrameBinding>(
                               ConditionalFrameBinding{context.Target(), *failure.pc, candidate->Bindings().size(),
                                   // A live choice names each already bound cell directly. The legacy

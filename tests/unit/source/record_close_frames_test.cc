@@ -11,6 +11,7 @@
 #include "../../../src/source/tree_flow.h"
 #include "abcd/source/exception_region_failure.h"
 #include "analysis/ssa_fixture.h"
+#include <array>
 
 using namespace abcd;
 using namespace abcd::source;
@@ -150,6 +151,98 @@ void ReceiverCopies() {
   Check(prove()); // A dead phi input still names a reachable Before phase.
   phases[3].inactive_edges = 0;
   Check(!prove());
+}
+void FrameExceptionEvaluations() {
+  using namespace analysis;
+  FunctionTree tree{};
+  tree.parameter_scope = {0};
+  tree.body_scope = {1};
+  tree.scopes = {{ScopeKind::kParameters, {}}, {ScopeKind::kFunctionBody, ScopeId{0}}};
+  tree.names = {u"binding"};
+  tree.symbols = {{{1}, {0}, BindingKind::kModule, DeclarationKind::kLet, NameEvidence::kMetadata, {}}};
+  tree.modules = {{{0}, {{0}, {0}}}};
+  tree.origins = {OriginalSite{{0}, {0}}};
+  tree.expressions = {{SymbolExpr{{0}}, {0}}};
+  tree.statements = {{BlockStmt{{1}, 0, 1}, {0}}, {ReturnStmt{ExprId{0}}, {0}}};
+  tree.children = {{1}};
+  auto selection = std::make_shared<CloseFrameSelection>();
+  selection->live = LiveFrameSelection{{0}, {}};
+  tree.close_frame_selection = selection;
+
+  OriginalFlow original{};
+  original.statements = tree.statements.size();
+  original.bindings = tree.symbols.size();
+  original.input_ranges.resize(tree.expressions.size());
+  constexpr OpId read{0}, guard{1};
+  original.operations.resize(2);
+  original.operations[read.value].block = {0};
+  original.operations[guard.value].block = {1};
+  original.operations[guard.value].exceptional = ExceptionalCompletion::kMayThrow;
+  original.phases = {{{0}, {0}, ExceptionPhase::kBefore, read},
+      {{1}, {1}, ExceptionPhase::kBefore, guard}, {{2}, {1}, ExceptionPhase::kCommit, guard}};
+  original.action_regions = {{{0}, read, guard, read, SymbolId{0}, WorkBlockId{2}}};
+  original.action_region_members = {OriginalActionRegionId{0}, OriginalActionRegionId{0}};
+  original.exceptional_exits = {{guard}};
+  std::array<std::optional<SymbolId>, 1> aliases{};
+  std::array<std::optional<PrimitiveId>, 1> literals{};
+  std::array<std::optional<ExprId>, 1> replacements{};
+  std::array<std::uint8_t, 2> omitted{};
+  const std::array evaluations{ExpressionEvaluation::kRequired};
+  const std::array<std::uint8_t, 1> stores{1};
+  LegacyFlowProjection projection{aliases, literals, replacements, omitted, evaluations, stores};
+  projection.original = &original;
+  RecoveryFlow flow;
+  for (const bool split : {false, true}) {
+    if (split) {
+      original.phases.insert(original.phases.begin() + 1, {{3}, {0}, ExceptionPhase::kCommit});
+      original.operations[guard.value].block = {2};
+      original.action_regions[0].commit = WorkBlockId{3};
+    }
+    flow = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(flow)));
+    Check(!flow.original_actions[guard.value]);
+    const auto& route = std::get<FlowOriginalException>(*flow.original_exceptions[0]);
+    Check(flow.original_regions[0] && route.before == flow.original_regions[0]->before);
+    Check(flow.original_exception_evaluations[0] == route.before);
+    IndexOriginalEvaluationDemand(flow);
+    Check(flow.original_evaluation_demand == std::vector<std::uint8_t>{1});
+  }
+  tree.close_frame_selection.reset();
+  flow = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(flow)));
+  Check(flow.original_exceptions[0] && !flow.original_exception_evaluations[0]);
+  tree.close_frame_selection = std::move(selection);
+  original.action_regions[0].reference.reset();
+  flow = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(flow)));
+  Check(!flow.original_exceptions[0] && !flow.original_exception_evaluations[0]);
+
+  // A guard with a verified initialized captured read uses the same demand
+  // channel. A different raw value cannot inherit that physical read.
+  tree.modules.clear();
+  tree.capture_scope = ScopeId{2};
+  tree.scopes.push_back({ScopeKind::kCaptures, {}});
+  tree.scopes[0].parent = tree.capture_scope;
+  tree.symbols[0].scope = *tree.capture_scope;
+  tree.symbols[0].kind = BindingKind::kCapture;
+  tree.owner = {1};
+  tree.captures = {{{0}, {{0}, {0}}}};
+  original.action_regions.clear();
+  original.action_region_members.clear();
+  original.cells.emplace();
+  original.cells->bindings.push_back({{CapturedDepth{0}, {0}}, {0}, *tree.capture_scope});
+  original.cells->references = {OriginalCellReference{{0}, CellAccessKind::kLoad, {0}}, {}};
+  original.values.push_back({OpResult{read}, ValueKinds::Language(), {}});
+  original.operations[read.value].result = ValueId{0};
+  original.operations[read.value].result_expression = ExprId{0};
+  original.operations[read.value].intrinsic_expression = ExprId{0};
+  original.operations[guard.value].initialized_guard = OriginalInitializedGuard{read, {0}};
+  flow = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(flow)));
+  Check(flow.original_exceptions[0].has_value());
+  const auto& excluded = std::get<FlowExcludedGuardFailure>(*flow.original_exceptions[0]);
+  Check(flow.original_exception_evaluations[0] == excluded.input);
+  IndexOriginalEvaluationDemand(flow);
+  Check(flow.original_evaluation_demand == std::vector<std::uint8_t>{1});
+  original.operations[guard.value].initialized_guard->value = {1};
+  flow = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(flow)));
+  Check(!flow.original_exceptions[0] && !flow.original_exception_evaluations[0]);
 }
 // A projected optional call either skips its member or enters the throwing
 // operation. Both normal paths can meet a later shallow-frame throw.
@@ -407,6 +500,7 @@ int main() {
     Check(tree.conditional_binding_join->ordinary_frame_approximation == abc::CodeOffset{19});
     Check(tree.conditional_binding_join->frame_slot_range.has_value());
   }
+  FrameExceptionEvaluations();
   OptionalMarkerBoundary();
   ReceiverCopies();
   TerminalEntryFrames();
