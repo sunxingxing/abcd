@@ -91,9 +91,11 @@ struct ReferenceArguments {
                 TreeStructureError::kOwnership);
     calls.resize(graph.ops.size()); arguments.resize(graph.ops.size());
     value_roots.resize(graph.values.size());
+    bool has_member = false;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       if (!member_calls.empty()) {
         calls[i] = member_calls[i];
+        has_member |= calls[i] != 0;
         continue;
       }
       const auto property = MemberProperty(graph, evaluation, OpId{static_cast<std::uint32_t>(i)});
@@ -101,6 +103,28 @@ struct ReferenceArguments {
       const auto placement = BeforeLogicalFusion(graph, evaluation, property->value);
       calls[i] = domain == ReferenceArgumentCalls::kAllMembers ||
           (placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kCrossRegionValue);
+      has_member |= calls[i] != 0;
+    }
+    // Without a member argument, sealed literal or staged indexed array,
+    // no parent link can propagate a nonzero root. Keep the dense zero
+    // columns for callers that index operations and phi results directly.
+    if (!has_member && evaluation.literal_fields.objects.empty() && !evaluation.literals) {
+      // This index is also built before independent placement validation.
+      // Keep the checks for consumer IDs that would otherwise be followed.
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        const auto& current = evaluation.operations[i];
+        const auto placement = BeforeLogicalFusion(graph, evaluation, i);
+        if (i < evaluation.assignment_consumers.size() && evaluation.assignment_consumers[i]) {
+          RequireTree(evaluation.assignment_consumers[i]->value < graph.uses.size(), TreeStructureError::kOwnership);
+        } else if (evaluation.flow == EvaluationFlow::kNormal &&
+                   current.kind == EvaluationKind::kPredicateSnapshot && current.consumer) {
+          RequireTree(current.consumer->value < graph.uses.size(), TreeStructureError::kOwnership);
+        } else if ((placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kPhiInput ||
+                    placement.kind == EvaluationKind::kNestedLiteral) && placement.consumer) {
+          RequireTree(placement.consumer->value < graph.uses.size(), TreeStructureError::kOwnership);
+        }
+      }
+      return;
     }
     {
       using Node = std::variant<OpId, ValueId>;

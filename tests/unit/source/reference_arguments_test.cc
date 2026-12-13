@@ -137,6 +137,25 @@ void Escape() {
   Check(!index.arguments[allocation.value] && !index.arguments[f.leaf.value]);
   Check(index.arguments[f.allocations.back().value] == f.call.value+1);
 }
+void NoArgumentRoots() {
+  Fixture f(0, false);
+  f.plan.literals.reset();
+  std::vector<std::uint8_t> calls(f.graph.ops.size());
+  const ReferenceArguments empty(f.graph, f.plan, calls);
+  Check(empty.arguments.size() == f.graph.ops.size());
+  Check(empty.value_roots.size() == f.graph.values.size());
+  for (const auto& use : f.graph.uses) Check(!empty.Contains(use));
+  auto& placement = f.plan.operations[f.leaf.value];
+  placement.kind = EvaluationKind::kPhiInput;
+  placement.consumer = UseId{static_cast<std::uint32_t>(f.graph.uses.size())};
+  bool rejected = false;
+  try {
+    const ReferenceArguments invalid(f.graph, f.plan, calls);
+  } catch (TreeStructureError error) {
+    rejected = error == TreeStructureError::kOwnership;
+  }
+  Check(rejected);
+}
 void EffectSnapshot() {
   Fixture f(3, true);
   const auto callee = std::get<ValueId>(f.graph.uses[f.graph.ops[f.call.value].first_use.value].operand);
@@ -257,7 +276,7 @@ void IndexedArrayCall(bool member, bool enclosing) {
 }
 }
 int main() {
-  Scale(false); Scale(true); Escape(); EffectSnapshot(); ComposedLiteralArgument();
+  Scale(false); Scale(true); Escape(); NoArgumentRoots(); EffectSnapshot(); ComposedLiteralArgument();
   IndexedArrayCall(true, false); IndexedArrayCall(false, false); IndexedArrayCall(true, true);
   for (const bool spread : {false, true}) {
     ArrayArgument(spread, false);

@@ -345,7 +345,8 @@ PhaseEffectInterval PhaseCorridors::Interval(OpId op) const {
   // A verified pair consumes both original events once. The source update
   // remains separate in raw effect coordinates; only its native owner spans it.
   if (const auto update = PostfixUpdateOf(graph_, plan_, op)) last = *update;
-  const auto end = EffectsBefore(last) + EffectCount(last), begin = EffectsBefore(op);
+  const auto begin = EffectsBefore(op);
+  const auto end = (last == op ? begin : EffectsBefore(last)) + EffectCount(last);
   if (end < begin) throw EvaluationError::kOrder;
   return {end - begin, end};
 }

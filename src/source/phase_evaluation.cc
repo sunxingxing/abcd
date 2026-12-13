@@ -219,8 +219,9 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
     const OpId id{static_cast<std::uint32_t>(i)};
     if (retry && !retry->rejected[retry->roots[i].value]) continue;
     const auto& op = graph.ops[i];
-    auto expected = corridors.EffectsBefore(id);
     intervals[i] = corridors.Interval(id);
+    // Capture the original start before folding prefixes or child effects.
+    auto expected = intervals[i].end - intervals[i].count;
     if (native_prefixes) {
       if (const auto interval = corridors.CheckedPrefixInterval(id)) {
         if (const auto base = corridors.EffectBase(id)) {
@@ -521,8 +522,8 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const OpId id{static_cast<std::uint32_t>(i)};
       const auto& op = graph.ops[i];
-      const auto end = corridors.EffectsBefore(id);
       intervals[i] = corridors.Interval(id);
+      const auto end = intervals[i].end - intervals[i].count;
       if (plan.argument_prefixes.Owns(id)) {
         if (const auto interval = corridors.CheckedPrefixInterval(id)) intervals[i] = *interval;
       }
