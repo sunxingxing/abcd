@@ -959,7 +959,11 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
   for(const auto root:roots){Need(root);}
   for(std::size_t v=0;v<binding_values.size();++v){Need(binding_values[v]==native.binding_values[v]);}
   for(const auto& phi:native.phis){Need(phi.protocol.value<native.loops.size()&&phi.phi.value<raw.values.size()&&phi.input.value<raw.uses.size()&&phi.edge.value<raw.edges.size());
-    const auto& use=raw.uses[phi.input.value];Need(use.life==ValueLife::kLive&&std::get_if<ValueId>(&use.owner)&&std::get<ValueId>(use.owner)==phi.phi&&std::get_if<ValueId>(&use.operand)&&std::get<ValueId>(use.operand)==phi.value&&use.incoming&&std::get_if<EdgeId>(&*use.incoming)&&std::get<EdgeId>(*use.incoming)==phi.edge);
+    const auto& use = raw.uses[phi.input.value];
+    const auto* edge = std::get_if<EdgeId>(use.Incoming());
+    Need(use.life == ValueLife::kLive && std::get_if<ValueId>(&use.owner) &&
+         std::get<ValueId>(use.owner) == phi.phi && std::get_if<ValueId>(&use.operand) &&
+         std::get<ValueId>(use.operand) == phi.value && edge && *edge == phi.edge);
   }
   // Retain close phases as typed protocol correspondence. No interior Catch
   // or VM result lends a fabricated source point or expression to a consumer.
