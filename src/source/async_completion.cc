@@ -161,12 +161,25 @@ bool RebaseBranches(const abc::MethodBody& original,
   }
   return true;
 }
+bool HasAwait(const abc::MethodBody& body, std::uint64_t registers) {
+  using abc::Opcode;
+  for (const auto& site : body.instructions) {
+    if (site.decoded.opcode != Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8 &&
+        site.decoded.opcode != Opcode::kDEPRECATED_ASYNCFUNCTIONAWAITUNCAUGHT_PREF_V8_V8)
+      continue;
+    const auto lifted = analysis::LiftCoroutineInstruction(site.decoded, registers);
+    const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&lifted);
+    if (transfer && transfer->kind == analysis::CoroutineTransferKind::kAwait) return true;
+  }
+  return false;
+}
+
 AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
                                      const abc::FrameLayout& frame,
                                      std::vector<abc::CodeOffset>* source_pcs,
                                      std::vector<analysis::AwaitSite>* awaits,
                                      abc::ProfileId profile,
-                                     ResourceFailureScope resources) {
+                                     ResourceFailureScope resources, bool has_await) {
   using abc::Opcode;
   const auto& sites = body.instructions;
   using Check = AsyncCompletionCheck;
@@ -341,14 +354,7 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
     return fail(Check::kCompletionCatch, handler);
   try {
   std::vector<analysis::AwaitRegion> regions;
-  const bool has_await = awaits && std::any_of(sites.begin(), sites.end(),
-      [&](const auto& site) {
-        const auto lifted = analysis::LiftCoroutineInstruction(
-            site.decoded, frame.registers);
-        const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&lifted);
-        return transfer && transfer->kind == analysis::CoroutineTransferKind::kAwait;
-      });
-  if (has_await) {
+  if (awaits && has_await) {
     auto found = analysis::FindAwaitRegions(body, profile, frame.registers);
     if (const auto* failure = std::get_if<analysis::AwaitRegionFailure>(&found)) {
       AsyncCompletionFailure result{Check::kAwaitRegion, failure->pc}; result.cause = failure->kind;
@@ -1081,13 +1087,10 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
       if (state && *state != promise) { moves = true; break; }
     }
   }
-  const bool waits = std::any_of(sites.begin(), sites.end(), [&](const auto& site) {
-    const auto lifted = analysis::LiftCoroutineInstruction(site.decoded, frame.registers);
-    const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&lifted);
-    return transfer && transfer->kind == analysis::CoroutineTransferKind::kAwait; });
+  const bool waits = HasAwait(body, frame.registers);
   const bool empty_try = std::any_of(body.tries.begin(), body.tries.end(), [](const auto& region) { return region.length == 0; });
   if (!moves && !resolve_spills && !waits && !empty_try)
-    return ProveCompletionLayout(body, frame, source_pcs, awaits, profile, resources);
+    return ProveCompletionLayout(body, frame, source_pcs, awaits, profile, resources, waits);
   // Compact only the applicable protocol changes. Each rebase composes with
   // the already retained original offsets.
   std::optional<CoroutineLayout> compacted;
@@ -1104,8 +1107,10 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
   };
   std::vector<abc::CodeOffset> pcs;
   const auto prove = [&] {
+    // Compaction can drop an unreachable await or change its state register.
+    const bool has_await = compacted ? awaits && HasAwait(working(), frame.registers) : waits;
     return ProveCompletionLayout(working(), frame,
-        compacted ? &pcs : source_pcs, awaits, profile, resources);
+        compacted ? &pcs : source_pcs, awaits, profile, resources, has_await);
   };
   AsyncCompletion result;
   try {

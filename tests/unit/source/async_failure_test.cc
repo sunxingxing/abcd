@@ -1202,6 +1202,39 @@ int main() {
   const auto raw_await = test::Body({static_cast<std::uint8_t>(abc::Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8), 0});
   const auto shape = std::get<AwaitRegionFailure>(FindAwaitRegions(raw_await, abc::ProfileId::kDynamic1206, 4));
   test::Check(shape.kind == AwaitRegionError::kUnsupportedShape && shape.pc == abc::CodeOffset{0});
+  // A valid transfer with no suspension sequence must reach region validation.
+  // A bad state register must follow the ordinary body failure path instead.
+  for (bool legacy : {false, true}) {
+    auto candidate = Body();
+
+    constexpr auto old = static_cast<std::uint16_t>(
+        abc::Opcode::kDEPRECATED_ASYNCFUNCTIONAWAITUNCAUGHT_PREF_V8_V8);
+    const auto old_await = test::Body({static_cast<std::uint8_t>(old),
+                                       static_cast<std::uint8_t>(old >> 8), 0, 1});
+    const auto& transfer = (legacy ? old_await : raw_await).instructions.front();
+    const auto extra = transfer.decoded.size;
+    for (std::size_t i = 3; i < candidate.instructions.size(); ++i)
+      candidate.instructions[i].offset.value += extra;
+    candidate.tries.front().length += extra;
+    candidate.handlers.front().offset.value += extra;
+    // Preserve LDUNDEFINED as the accumulator input to the await.
+    auto& site = *candidate.instructions.insert(candidate.instructions.begin() + 3, transfer);
+    site.offset = {4};
+    std::vector<AwaitSite> sites;
+    const auto prove = [&] {
+      return ProveAsyncCompletion(candidate, frame, nullptr, &sites,
+          abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded);
+    };
+    const auto failure = std::get<AsyncCompletionFailure>(prove());
+    test::Check(failure.async.check == AsyncCompletionCheck::kAwaitRegion &&
+                failure.async.location.pc == site.offset && sites.empty());
+    site.decoded.operands[0].raw_bits = frame.registers;
+    const auto invalid = std::get<AsyncCompletionFailure>(prove());
+    const auto without_sites = std::get<AsyncCompletionFailure>(Run(candidate));
+    test::Check(invalid.async.check != AsyncCompletionCheck::kAwaitRegion &&
+                invalid.async.check == without_sites.async.check &&
+                invalid.async.location.pc == without_sites.async.location.pc && sites.empty());
+  }
   // A real normalized boundary has distinct original/working coordinates.
   auto original = Body();
   auto normalized = std::get<abc::MethodBody>(Run(original));
