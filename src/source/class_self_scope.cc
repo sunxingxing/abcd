@@ -53,7 +53,6 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   auto verified = VerifyClassSelfInitialization(input, raw, &installs);
   if (const auto* f = std::get_if<ClassSelfInitializationFailure>(&verified))
     throw *f;
-  const auto cost = std::get<ClassSelfInitializationCost>(verified);
   q.failure.initializer = raw.initializer;
   q.failure.allocation = raw.allocation;
   q.failure.store = raw.store;
@@ -446,7 +445,7 @@ ClassSelfScopeProof::Build(const ClassSelfInitializationInput& input,
     return q.failure;
   }
 }
-std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
+std::variant<std::monostate, ClassSelfInitializationFailure>
 VerifyClassSelfScope(const ClassSelfInitializationInput& input,
                      const ClassSelfInitialization& raw,
                      const ClassSelfScope& proposed) {
@@ -464,7 +463,7 @@ VerifyClassSelfScope(const ClassSelfInitializationInput& input,
     q.Require(fresh.cleanup == proposed.cleanup &&
                   fresh.initializer_exception == proposed.initializer_exception,
               Error::kCatchState);
-    return ClassSelfInitializationCost{};
+    return std::monostate{};
   } catch (const ClassSelfInitializationFailure& f) {
     return f;
   } catch (const std::bad_alloc&) {

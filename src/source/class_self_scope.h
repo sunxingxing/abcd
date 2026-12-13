@@ -86,7 +86,6 @@ class ClassSelfScopeProof {
   static std::variant<ClassSelfScopeProof, ClassSelfInitializationFailure>
   Build(const ClassSelfInitializationInput&, const ClassSelfInitialization&);
   const ClassSelfScope& Evidence() const { return evidence_; }
-  const ClassSelfInitializationCost& Cost() const { return cost_; }
   // Unlisted owners and stale revisions retain the ordinary internal-value
   // refusal. This cannot resolve by method entity, spelling or CellId alone.
   const ClassInnerReference* FindReference(const ClassSelfFamilyStamp&,
@@ -95,9 +94,8 @@ class ClassSelfScopeProof {
  private:
   ClassSelfScopeProof() = default;
   ClassSelfScope evidence_;
-  ClassSelfInitializationCost cost_;
 };
-std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
+std::variant<std::monostate, ClassSelfInitializationFailure>
 VerifyClassSelfScope(const ClassSelfInitializationInput&,
                      const ClassSelfInitialization&, const ClassSelfScope&);
 }  // namespace abcd::source

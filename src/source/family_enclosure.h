@@ -20,8 +20,6 @@ struct FamilyEnclosureFailure {
 };
 struct FamilyEnclosure {
   std::size_t global_reads = 0;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   std::size_t module_reads = 0;
   std::size_t realm_reads = 0;
   std::size_t symbol_reads = 0;

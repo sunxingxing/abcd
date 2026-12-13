@@ -177,7 +177,6 @@ void TreeBinding(const FunctionValues& parent, const FunctionValues& child,
     test::Check(std::get<FamilyError>(BuildFunctionFamily(std::move(duplicate), outer.owner)) == FamilyError::kOwner);
     auto unbound = members; unbound[0].incoming.reset();
     test::Check(std::get<FamilyError>(BuildFunctionFamily(std::move(unbound), outer.owner)) == FamilyError::kCapture);
-    test::Check(family.work == 0 && family.allocated_bytes == 0);
   }
 
   test::Check(std::holds_alternative<std::uint64_t>(VerifyCaptureTree(cells,

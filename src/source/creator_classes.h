@@ -49,8 +49,6 @@ struct CreatorClasses {
   std::vector<CreatorClassTask> tasks;
   // One combined original-graph proof per creator, never one CFG scan per class.
   std::optional<ClassProjection> initialization_projection;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   // Attached plans are checked by the enclosing creation's complete owner
   // census. Rewalking their descendants at each level is quadratic in depth.
   bool enclosing_owner_check = false;
@@ -59,35 +57,31 @@ struct CreatorClassFailure {
   ClassTreeFailure cause;
   std::optional<analysis::OpId> operation;
 };
-struct CreatorClassCost {
-  std::size_t allocated_bytes;
-  std::uint64_t work;
-};
 [[nodiscard]] std::variant<CreatorClasses, CreatorClassFailure> DiscoverCreatorClasses(
     const CreatorClassInput&);
 // Re-resolves original pool identities and checks complete occurrence coverage.
 // Discovery is not capture/declaration/barrier fulfilment or printing permission.
-[[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClasses(
+[[nodiscard]] std::variant<std::monostate, CreatorClassFailure> VerifyCreatorClasses(
     const CreatorClassInput&, const CreatorClasses&);
-[[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
+[[nodiscard]] std::variant<std::monostate, CreatorClassFailure> PrepareCreatorClasses(
     const CreatorClassInput&, CreatorClasses&, const GlobalScope*, FunctionOwnerId,
     RecoveryMode,
     ClassRootBinding root_binding = ClassRootBinding::kBind,
     FamilyModuleInput modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject,
     StaticFieldInput static_fields = StaticFieldInput::kAutomatic);
-[[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
+[[nodiscard]] std::variant<std::monostate, CreatorClassFailure> FinishCreatorClasses(
     const CreatorClassInput&, CreatorClasses&, const GlobalScope*, FunctionOwnerId,
     const CaptureTree*, RecoveryMode);
-[[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClassOwners(
+[[nodiscard]] std::variant<std::monostate, CreatorClassFailure> VerifyCreatorClassOwners(
     const CreatorClasses&, FunctionOwnerId);
-[[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> CollectCreatorClassDemands(
+[[nodiscard]] std::variant<std::monostate, CreatorClassFailure> CollectCreatorClassDemands(
     const CreatorClassInput&, const CreatorClasses&, FamilyId,
     std::vector<FamilyCellDemand>&);
-[[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure>
+[[nodiscard]] std::variant<std::monostate, CreatorClassFailure>
 BindCreatorClasses(const corpus::AbcFile&, const abc::Header&,
                    const abc::MetadataIndex&, const abc::MethodLookup&,
                    ClassCreator, const CaptureStorage*, CreatorClasses&);
-[[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> VerifyFinishedClassOwners(
+[[nodiscard]] std::variant<std::monostate, CreatorClassFailure> VerifyFinishedClassOwners(
     const CreatorClasses&, FunctionOwnerId);
 // Allocation-free validation used at preparation and final construction.
 [[nodiscard]] bool ValidClassOwnerRange(ClassOwnerRange range, std::uint64_t expected);

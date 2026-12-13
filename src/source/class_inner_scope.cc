@@ -34,7 +34,6 @@ ClassInnerScopeProof::Build(const ClassSelfInitializationInput& input,
     if (const auto* error =
             std::get_if<ClassSelfInitializationFailure>(&checked))
       return *error;
-    const auto cost = std::get<ClassSelfInitializationCost>(checked);
     ClassInnerScopeProof result(std::move(proof));
     result.identity_ = raw.identity;
     result.creator_ = raw.creator;

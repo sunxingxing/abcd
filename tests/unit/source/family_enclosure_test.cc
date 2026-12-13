@@ -115,7 +115,6 @@ void PropertyFunctionNames() {
 }
 
 void Bounds() {
-  std::uint64_t previous = 0;
   for (const auto count : {200U, 201U, 402U, 804U}) {
     auto family = Chain(count);
     for (auto& member : family.members) {
@@ -124,12 +123,7 @@ void Bounds() {
       member.tree.children = {{2}, {1}};
     }
     const auto checked = std::get<FamilyEnclosure>(VerifyFamilyEnclosure(family));
-    Check(checked.global_reads == 1);
-
-    previous = checked.work;
-
-    Check(std::holds_alternative<FamilyEnclosure>(VerifyFamilyEnclosure(family)));
-
+    Check(checked.global_reads == 1 && checked.module_reads == 0);
 
     family.members[0].tree.names.back() = u"target";
     Expect(family, FamilyEnclosureError::kShadowedGlobal);
@@ -265,17 +259,12 @@ void ModuleScopes() {
   entry.modules.push_back({{0}, {{0}, {0}}, ModuleAccess::kMutable, true});
   entry.statements[0].statement = BlockStmt{{1}, 0, 2}; entry.children = {{2}, {1}};
   Check(std::get<FamilyEnclosure>(VerifyFamilyEnclosure(initialized)).module_reads == 1);
-  std::uint64_t previous = 0;
   for (const auto count : {200U, 201U, 402U, 804U}) {
     auto nested = Chain(count);
     for (std::size_t i = 0; i < nested.members.size(); ++i)
       ModuleAlias(nested.members[i].tree, i + 1 == nested.members.size());
     checked = std::get<FamilyEnclosure>(VerifyFamilyEnclosure(nested));
-    Check(checked.module_reads == 1 && (!previous || checked.work < previous * 3));
-    previous = checked.work;
-
-    Check(std::holds_alternative<FamilyEnclosure>(VerifyFamilyEnclosure(nested)));
-
+    Check(checked.module_reads == 1 && checked.global_reads == 0);
   }
 }
 }  // namespace

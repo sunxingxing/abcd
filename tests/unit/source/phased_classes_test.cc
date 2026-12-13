@@ -72,7 +72,7 @@ int main(int argc, char** argv) {
                                   {method.offset, family.first_owner, {0}},
                                   family.members.front().function.Storage()};
     auto plan = Take<CreatorClasses>(DiscoverCreatorClasses(input));
-    Take<CreatorClassCost>(VerifyCreatorClasses(input, plan));
+    Take<std::monostate>(VerifyCreatorClasses(input, plan));
     Check(plan.tasks.size() == 1 &&
           plan.tasks.front().tree->phase_point.has_value());
     const auto point = *plan.tasks.front().tree->phase_point;
@@ -102,7 +102,7 @@ int main(int argc, char** argv) {
     ++plan.tasks.front().tree->phase_point->original.value;
     refused();
     plan.tasks.front().tree->phase_point = point;
-    Take<CreatorClassCost>(VerifyCreatorClasses(input, plan));
+    Take<std::monostate>(VerifyCreatorClasses(input, plan));
     const auto no_bytes = DiscoverCreatorClasses(input);
     const auto no_work =
         DiscoverCreatorClasses(input);

@@ -288,7 +288,7 @@ void AvoidCaptureShadowing(FunctionTree& tree, EnclosureCheck& q) {
   }
 }
 }  // namespace
-std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
+std::variant<std::monostate, ClassSelfInitializationFailure>
 VerifyDeferredClassSelf(const corpus::AbcFile& f, const abc::Header& h,
                         const abc::MetadataIndex& i, const abc::MethodLookup& l,
                         const analysis::MethodRoleIndex& roles,
@@ -298,11 +298,11 @@ VerifyDeferredClassSelf(const corpus::AbcFile& f, const abc::Header& h,
   try {
     const auto families = Families(p, q);
     const auto input = Input(f, h, i, l, roles, classes, creator, p, families);
-    q.Take<ClassSelfInitializationCost>(
+    q.Take<std::monostate>(
         VerifyClassSelfScope(input, p.initialization.Evidence(),
                              p.scope.Evidence()),
         Error::kCorrespondence);
-    return ClassSelfInitializationCost{};
+    return std::monostate{};
   } catch (const ClassSelfInitializationFailure& e) {
     return e;
   } catch (const std::bad_alloc&) {
@@ -313,7 +313,7 @@ VerifyDeferredClassSelf(const corpus::AbcFile& f, const abc::Header& h,
     return q.failure;
   }
 }
-std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
+std::variant<std::monostate, ClassSelfInitializationFailure>
 VerifyClassSelfEnclosure(
     const corpus::AbcFile& f, const abc::Header& h, const abc::MetadataIndex& i,
     const abc::MethodLookup& l, const analysis::MethodRoleIndex& roles,
@@ -325,7 +325,7 @@ VerifyClassSelfEnclosure(
   try {
     const auto families = Families(p, q);
     const auto input = Input(f, h, i, l, roles, classes, creator, p, families);
-    q.Take<ClassSelfInitializationCost>(
+    q.Take<std::monostate>(
         VerifyClassSelfScope(input, p.initialization.Evidence(),
                              p.scope.Evidence()),
         Error::kCorrespondence);
@@ -382,7 +382,7 @@ VerifyClassSelfEnclosure(
         Error::kCorrespondence);
     const auto structure = q.Take<TreeStructure>(
         VerifyTreeStructure(parent.tree), Error::kName);
-    return ClassSelfInitializationCost{};
+    return std::monostate{};
   } catch (const ClassSelfInitializationFailure& e) {
     return e;
   } catch (const std::bad_alloc&) {
@@ -406,7 +406,7 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
   try {
     const auto families = Families(p, q);
     const auto input = Input(f, h, i, l, roles, classes, creator, p, families);
-    q.Take<ClassSelfInitializationCost>(
+    q.Take<std::monostate>(
         VerifyClassSelfScope(input, p.initialization.Evidence(),
                              p.scope.Evidence()),
         Error::kCorrespondence);
@@ -529,7 +529,7 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     for (const auto& binding : p.bindings)
       initialization.outer.push_back(binding.target);
     layout.class_self.emplace(std::move(initialization));
-    q.Take<ClassSelfInitializationCost>(
+    q.Take<std::monostate>(
         VerifyClassSelfEnclosure(f, h, i, l, roles, classes, creator, p, layout,
                                  syntax_owner, parent, storage),
         Error::kCorrespondence);
@@ -615,7 +615,6 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     result.recovery->location = OperationLocation(
         creator.Graph(), p.initialization.Evidence().call.call,
         creator.Method());
-    p.enclosure_cost = ClassSelfInitializationCost{};
     return result;
   } catch (const ClassSelfInitializationFailure& e) {
     result.recovery = e;
@@ -633,7 +632,6 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     result.recovery = q.failure;
     result.recovery->kind = Error::kResourceLimit;
   }
-  p.enclosure_cost = ClassSelfInitializationCost{};
   return result;
 }
 }  // namespace abcd::source

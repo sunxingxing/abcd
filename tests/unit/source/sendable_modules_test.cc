@@ -28,8 +28,8 @@ int main(int argc,char** argv){
   auto function=Take<FileFunction>(ReadFunctionValues(*file,header,index,*entry,identity,InputCaptureMode::kConditional,&context));
   CreatorClassInput input{*file,header,index,lookup,roles,functions,classes,function,identity,{index.methods[entry->value].offset,{0},{0}}};
   auto plan=Take<CreatorClasses>(DiscoverCreatorClasses(input));Check(plan.tasks.size()==1);
-  Take<CreatorClassCost>(PrepareCreatorClasses(input,plan,&globals,{10},RecoveryMode::kCompleteOnly));
-  Take<CreatorClassCost>(FinishCreatorClasses(input,plan,&globals,{10},nullptr,RecoveryMode::kCompleteOnly));auto& tree=*plan.tasks[0].tree;
+  Take<std::monostate>(PrepareCreatorClasses(input,plan,&globals,{10},RecoveryMode::kCompleteOnly));
+  Take<std::monostate>(FinishCreatorClasses(input,plan,&globals,{10},nullptr,RecoveryMode::kCompleteOnly));auto& tree=*plan.tasks[0].tree;
   Check(!tree.sendable_types.empty());Check(!VerifySendableClass(tree,true));
   const auto proof=Take<SendableTypeCost>(VerifySendableTypes(tree));
   auto original=tree.sendable_types;auto wrong=[&]{Check(std::holds_alternative<SendableFailure>(VerifySendableTypes(tree)));tree.sendable_types=original;};

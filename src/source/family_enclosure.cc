@@ -220,7 +220,8 @@ class EnclosureCheck {
         name_.reset();
       }
     }
-    return {globals, 0, 0, module_reads, realm_reads, symbol_reads, argument_snapshots};
+    return {.global_reads = globals, .module_reads = module_reads, .realm_reads = realm_reads,
+            .symbol_reads = symbol_reads, .argument_snapshots = argument_snapshots};
   }
  private:
   void Merge(std::vector<BindingInterval>& bindings) {

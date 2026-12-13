@@ -173,7 +173,6 @@ void FilePreparation(const char* path) {
   };
   auto prepared=Take<ClassPreparation>(prepare());
   Check(prepared.next_owner>37 && prepared.bodies.size()==3);
-  Check(prepared.work == 0 && prepared.allocated_bytes == 0);
   std::vector<DeferredCellInitialization> expected;
   for(const auto& body:prepared.bodies) {
     const auto& residual=std::get<FamilyPreparation>(body);

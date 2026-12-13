@@ -113,7 +113,7 @@ class ClassFamilyInputs {
                                             : ClassCreator{function.Normal()};
       auto& plan = *checked.plan_;
       failure_.location = OperationLocation(checked.Graph(), plan.tasks.front().operation, creator.Method());
-      const auto cost = Take<CreatorClassCost>(BindCreatorClasses(
+      Take<std::monostate>(BindCreatorClasses(
           file_, header_, index_, lookup_, creator, function.Storage(), plan));
     }
     const auto count = inputs_.size() - direct_roots_;
@@ -181,9 +181,9 @@ class ClassFamilyInputs {
           creator, creator.Identity(), {family.members.front().function.Method(), family.first_owner,
               {static_cast<std::uint32_t>(m)}}, function.Storage()};
       auto discovered = Take<CreatorClasses>(DiscoverCreatorClasses(input));
-      auto verified = Take<CreatorClassCost>(VerifyCreatorClasses(input, discovered));
+      Take<std::monostate>(VerifyCreatorClasses(input, discovered));
       Require(next_owner_ <= UINT32_MAX, Error::kResourceLimit);
-      auto prepared = Take<CreatorClassCost>(PrepareCreatorClasses(input, discovered, globals_,
+      Take<std::monostate>(PrepareCreatorClasses(input, discovered, globals_,
           {static_cast<std::uint32_t>(next_owner_)}, recovery_,
           ClassRootBinding::kRequirements, modules_, FamilyClassMode::kRetainDescendants,
           StaticFieldInput::kFamily));

@@ -27,17 +27,15 @@ class FamilyEmission {
   const PrintedFamilyDraft& Positions() const { return positions_; }
   std::span<const MethodRouteReceipt> Receipts() const { return receipts_; }
   GeneratedRange Destination() const { return destination_; }
-  std::size_t AllocatedBytes() const { return allocated_bytes_; }
  private:
   FamilyEmission(PreparedFamily family, PrintedFamilyDraft positions,
-      std::vector<MethodRouteReceipt> receipts, GeneratedRange destination, std::size_t bytes)
+      std::vector<MethodRouteReceipt> receipts, GeneratedRange destination)
       : family_(std::move(family)), positions_(std::move(positions)), receipts_(std::move(receipts)),
-        destination_(destination), allocated_bytes_(bytes) {}
+        destination_(destination) {}
   PreparedFamily family_;
   PrintedFamilyDraft positions_;
   std::vector<MethodRouteReceipt> receipts_;
   GeneratedRange destination_;
-  std::size_t allocated_bytes_;
 };
 }  // namespace abcd::source
 #endif

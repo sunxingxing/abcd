@@ -200,9 +200,9 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
     test::Check(std::holds_alternative<CreatorClasses>(discovered));
     auto plan = std::get<CreatorClasses>(std::move(discovered));
     const GlobalScope globals{};
-    test::Check(std::holds_alternative<CreatorClassCost>(PrepareCreatorClasses(
+    test::Check(std::holds_alternative<std::monostate>(PrepareCreatorClasses(
         input, plan, &globals, {0}, RecoveryMode::kCompleteOnly)));
-    test::Check(std::holds_alternative<CreatorClassCost>(BindCreatorClasses(
+    test::Check(std::holds_alternative<std::monostate>(BindCreatorClasses(
         *class_file.file, class_file.header, class_file.index, lookup, creator, nullptr, plan)));
     test::Check(plan.tasks.size() == 1);
     definition = plan.tasks[0].tree;
@@ -343,7 +343,7 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
         lookup, roles, functions, classes, ClassCreator{*phase_creator}, identity,
         {{ClassFile::kCaller}, {0}, {0}}};
     const GlobalScope globals{};
-    test::Check(std::holds_alternative<CreatorClassCost>(FinishCreatorClasses(
+    test::Check(std::holds_alternative<std::monostate>(FinishCreatorClasses(
         class_input, *class_plan, &globals, {0}, &parent, RecoveryMode::kCompleteOnly)));
     tree = draft.tree;
   } else {

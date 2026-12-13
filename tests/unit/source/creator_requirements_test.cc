@@ -50,7 +50,7 @@ void Run(const std::filesystem::path& path,std::size_t count,SourceContract cont
       {owner.Method(),{0},{0}}};
   Check(owner.Capture().OriginalInput().Captures().empty()); // Pure forwarding: no local lexical access.
   auto plan=Take<CreatorClasses>(DiscoverCreatorClasses(input));
-  Take<CreatorClassCost>(PrepareCreatorClasses(input,plan,nullptr,{1},RecoveryMode::kCompleteOnly,ClassRootBinding::kRequirements));
+  Take<std::monostate>(PrepareCreatorClasses(input,plan,nullptr,{1},RecoveryMode::kCompleteOnly,ClassRootBinding::kRequirements));
   Check(plan.tasks.size()==count);
   std::vector<FamilyCellDemand> demands;
   ++plan.occurrence.member.value;
@@ -58,7 +58,7 @@ void Run(const std::filesystem::path& path,std::size_t count,SourceContract cont
   --plan.occurrence.member.value;
   Check(std::holds_alternative<CreatorClassFailure>(CollectCreatorClassDemands(input,plan,{1},demands)));
   Check(demands.empty());
-  Take<CreatorClassCost>(CollectCreatorClassDemands(input,plan,{0},demands));
+  Take<std::monostate>(CollectCreatorClassDemands(input,plan,{0},demands));
   Check(!demands.empty());
   // No creator storage has been allocated for its incoming slot yet. A class
   // member requiring that slot must not bind against the raw FileFunction.
@@ -67,7 +67,7 @@ void Run(const std::filesystem::path& path,std::size_t count,SourceContract cont
   Check(owner.Storage() && !owner.Capture().Input().Captures().empty());
   Check(owner.Capture().OriginalInput().Captures().empty());
   for(const auto& use:owner.Capture().Input().Captures()) Check(use.domain==demands.front().demand.domain);
-  Take<CreatorClassCost>(BindCreatorClasses(*file,header,index,lookup,owner.Normal(),owner.Storage(),plan));
+  Take<std::monostate>(BindCreatorClasses(*file,header,index,lookup,owner.Normal(),owner.Storage(),plan));
   bool incoming=false,self=false;
   for(const auto& task:plan.tasks) for(const auto& body:task.preparation->bodies) {
     const auto& prepared=std::get<FamilyPreparation>(body);
@@ -82,14 +82,14 @@ void Run(const std::filesystem::path& path,std::size_t count,SourceContract cont
   }
   Check(incoming && !self);
   std::cout<<path.filename().string()<<" contract="<<static_cast<unsigned>(contract)<<" collect/cells/bind ";
-  CheckResult<CreatorClassCost>([&]() {
+  CheckResult<std::monostate>([&]() {
     std::vector<FamilyCellDemand> collected;
     return CollectCreatorClassDemands(input, plan, {0}, collected);
   });
   CheckResult<std::monostate>([&](){return PlanFamilyCells(family,demands);});
   // A failed planning attempt is not a committed family. Restore its full view.
   Take<std::monostate>(PlanFamilyCells(family,demands));
-  CheckResult<CreatorClassCost>([&](){return BindCreatorClasses(*file,header,index,lookup,owner.Normal(),owner.Storage(),plan);});
+  CheckResult<std::monostate>([&](){return BindCreatorClasses(*file,header,index,lookup,owner.Normal(),owner.Storage(),plan);});
   std::cout<<'\n';
   auto forged=*owner.Storage();++forged.cells.revision.value;
   Check(std::holds_alternative<CreatorClassFailure>(BindCreatorClasses(*file,header,index,lookup,owner.Normal(),&forged,plan)));
@@ -99,7 +99,7 @@ void Run(const std::filesystem::path& path,std::size_t count,SourceContract cont
   Check(std::holds_alternative<CaptureCellFailure>(PlanFamilyCells(family,changed)));
   // Requirements-only input is never accepted by the publication constructor.
   auto unfinished=Take<CreatorClasses>(DiscoverCreatorClasses(input));
-  Take<CreatorClassCost>(PrepareCreatorClasses(input,unfinished,nullptr,{1},RecoveryMode::kCompleteOnly,ClassRootBinding::kRequirements));
+  Take<std::monostate>(PrepareCreatorClasses(input,unfinished,nullptr,{1},RecoveryMode::kCompleteOnly,ClassRootBinding::kRequirements));
   auto& body=std::get<FamilyPreparation>(unfinished.tasks.front().preparation->bodies.front());
   const FamilyDestination destination{Strictness::kStrict,nullptr,FunctionFragment::kClassMember,{1}};
   auto rejected=PreparedFamily::Finish(*file,header,index,lookup,std::move(body),destination,&owner.Normal(),owner.Storage());

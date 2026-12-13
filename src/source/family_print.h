@@ -13,14 +13,10 @@ class ConcurrentReferenceProof;
 struct ClassNames;
 // A computed header belongs to the creator's expression tree. The member printer supplies the output
 // position.
-struct ClassKeyOutput {
-  std::size_t bytes, allocated_bytes;
-  std::uint64_t work;
-};
 struct ClassKeyWriter {
   analysis::UseId use;
   void* context;
-  ClassKeyOutput (*write)(void*, std::size_t);
+  std::size_t (*write)(void*, std::size_t);
 };
 // Borrowed from the declarations of the exact enclosing class.
 struct PrivateFieldPrintScope {
@@ -31,12 +27,6 @@ struct PrintedFamilyDraft {
   std::vector<PrintedFunction> members;
   std::vector<GeneratedRange> functions;
   std::size_t bytes = 0;
-  std::size_t allocated_bytes = 0;
-  std::size_t retained_bytes = 0;
-  // A computed member key runs on the enclosing printer. Its charge follows
-  // the caller until that printer returns.
-  std::size_t enclosing_key_bytes = 0;
-  std::uint64_t work = 0;
   HostOperationSet host_operations;
 };
 enum class FamilyPositionRetention { kRetain, kWhilePrinting };

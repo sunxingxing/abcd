@@ -42,7 +42,6 @@ class ClassInnerScopeProof {
   void Project(FunctionTree&, const analysis::ValueProgram&, const CellPlan*,
                const TreeFlow&, std::u16string_view) const;
   const ClassSelfFamilyStamp& Owner() const { return owner_; }
-  ClassSelfInitializationCost Cost() const { return cost_; }
   RouteInputIdentity Identity() const { return identity_; }
   abc::EntityOffset Creator() const { return creator_; }
   abc::EntityOffset Initializer() const { return owner_.method; }
@@ -77,7 +76,6 @@ class ClassInnerScopeProof {
   std::size_t site_count_ = 0;
   std::vector<Read> reads_;
   std::vector<SignatureRead> signature_reads_;
-  ClassSelfInitializationCost cost_;
 };
 void VerifyClassInnerScope(const FunctionTree&);
 }  // namespace abcd::source

@@ -123,10 +123,6 @@ struct ClassSelfInitialization {
            owners == other.owners && nested_roots == other.nested_roots;
   }
 };
-struct ClassSelfInitializationCost {
-  std::size_t bytes = 0;
-  std::uint64_t work = 0;
-};
 // Raw initialization/capture/write evidence only. Source scope and recovery
 // remain separate gates. Never interpret this as a source binding receipt.
 class ClassSelfInitializationProof {
@@ -139,12 +135,10 @@ class ClassSelfInitializationProof {
                       ClassSelfInitializationFailure>
   Build(const ClassSelfInitializationInput&);
   const ClassSelfInitialization& Evidence() const { return evidence_; }
-  const ClassSelfInitializationCost& Cost() const { return cost_; }
 
  private:
   ClassSelfInitializationProof() = default;
   ClassSelfInitialization evidence_;
-  ClassSelfInitializationCost cost_;
 };
 // Passed directly from fresh verification to the scope check on the same
 // creator graph. Never accept installation claims from proposed evidence.
@@ -161,7 +155,7 @@ struct ClassSelfInstallations {
 };
 // Fresh immutable inputs supply all storage/capture/guard and cleanup facts.
 // Proposed membership and plan-local CellIds never establish correspondence.
-std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
+std::variant<std::monostate, ClassSelfInitializationFailure>
 VerifyClassSelfInitialization(const ClassSelfInitializationInput&,
                               const ClassSelfInitialization&,
                               ClassSelfInstallations* = nullptr);

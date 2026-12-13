@@ -27,8 +27,6 @@ struct FamilyWriteFailure {
 };
 struct FamilyWrites {
   FamilyWriteFacts facts;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 struct PhasedFamilyInput {
   const PhasedBody& function;

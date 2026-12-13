@@ -42,9 +42,8 @@ void Run(const std::filesystem::path& path,unsigned count,bool depth) {
   const CreatorClassInput input{*file,header,index,lookup,roles,functions,classes,function,identity,{index.methods[entry->value].offset,{0},{depth?count:1}}};
   auto plan=Take<CreatorClasses>(DiscoverCreatorClasses(input));
   Check(plan.tasks.size()==(depth?1:count));
-  const auto cost=Take<CreatorClassCost>(VerifyCreatorClasses(input,plan));
   Check(std::holds_alternative<CreatorClasses>(DiscoverCreatorClasses(input)));
-  Check(std::holds_alternative<CreatorClassCost>(VerifyCreatorClasses(input,plan)));
+  Check(std::holds_alternative<std::monostate>(VerifyCreatorClasses(input,plan)));
   ++plan.occurrence.member.value;
   Check(std::holds_alternative<CreatorClassFailure>(VerifyCreatorClasses(input,plan)));
   --plan.occurrence.member.value;
@@ -76,8 +75,8 @@ void Run(const std::filesystem::path& path,unsigned count,bool depth) {
   const auto literal=operation.literal;++operation.literal.value;
   Check(std::holds_alternative<CreatorClassFailure>(DiscoverCreatorClasses(input)));
   operation.literal=literal;
-  Take<CreatorClassCost>(PrepareCreatorClasses(input,plan,nullptr,{31},RecoveryMode::kCompleteOnly));
-  const auto owners=Take<CreatorClassCost>(VerifyCreatorClassOwners(plan,{31}));
+  Take<std::monostate>(PrepareCreatorClasses(input,plan,nullptr,{31},RecoveryMode::kCompleteOnly));
+  Take<std::monostate>(VerifyCreatorClassOwners(plan,{31}));
   if(!depth) {
     const auto range=plan.tasks[1].owners;plan.tasks[1].owners=plan.tasks[0].owners;
     Check(std::holds_alternative<CreatorClassFailure>(VerifyCreatorClassOwners(plan,{31})));
@@ -87,10 +86,10 @@ void Run(const std::filesystem::path& path,unsigned count,bool depth) {
   if (!depth && count == 200) {
     const auto finish = [&]() {
       auto fresh = Take<CreatorClasses>(DiscoverCreatorClasses(input));
-      Take<CreatorClassCost>(PrepareCreatorClasses(input, fresh, nullptr, {31}, RecoveryMode::kCompleteOnly));
+      Take<std::monostate>(PrepareCreatorClasses(input, fresh, nullptr, {31}, RecoveryMode::kCompleteOnly));
       return FinishCreatorClasses(input, fresh, nullptr, {31}, nullptr, RecoveryMode::kCompleteOnly);
     };
-    const auto report = Take<CreatorClassCost>(finish());
+    Take<std::monostate>(finish());
   }
   // Exercise the production explicit family work stack, not a hand-built task list.
   const auto packaging=Take<abc::FilePackaging>(abc::DetectFilePackaging(*file,header,index));
@@ -114,8 +113,7 @@ void Run(const std::filesystem::path& path,unsigned count,bool depth) {
   Check(prepared.owner_end==read_family.members.size()+(depth?1:count));
   auto& prepared_plan=*prepared.creators[creator_id];
   Check(std::holds_alternative<CreatorClassFailure>(VerifyFinishedClassOwners(prepared_plan,{static_cast<std::uint32_t>(read_family.members.size())})));
-  std::cout<<(depth?"depth":"width")<<count<<" tasks="<<plan.tasks.size()<<" discovery="<<plan.allocated_bytes<<'/'<<plan.work
-      <<" verify="<<cost.allocated_bytes<<'/'<<cost.work<<'\n';
+  std::cout<<(depth?"depth":"width")<<count<<" tasks="<<plan.tasks.size()<<'\n';
 }
 }
 int main(int argc,char**argv) {

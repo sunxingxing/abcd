@@ -144,7 +144,7 @@ void OriginalMutations(const ClassSelfInitializationInput& input,
   // original guard. Keep the same proof and retain the guard counterexamples.
   requirement.domain = analysis::CaptureDomain::kSourceAccess;
   function.SetStorage(std::move(strengthened));
-  test::Check(std::holds_alternative<ClassSelfInitializationCost>(
+  test::Check(std::holds_alternative<std::monostate>(
       VerifyClassSelfInitialization(input, proof.Evidence())));
   auto& guard = graph.ops[read.guard.value];
   const auto original = guard.operation;
@@ -172,7 +172,7 @@ void OriginalMutations(const ClassSelfInitializationInput& input,
   parent.cleanup.reset();
   reject();
   parent.cleanup = std::move(cleanup);
-  test::Check(std::holds_alternative<ClassSelfInitializationCost>(
+  test::Check(std::holds_alternative<std::monostate>(
       VerifyClassSelfInitialization(input, proof.Evidence())));
 }
 void ScopeMutations(const ClassSelfInitializationInput& input,
@@ -191,13 +191,9 @@ void ScopeMutations(const ClassSelfInitializationInput& input,
   unlisted = reference.owner;
   ++unlisted.revision.value;
   test::Check(!proof.FindReference(unlisted, reference.read));
-  const auto verification = std::get<ClassSelfInitializationCost>(
-      VerifyClassSelfScope(input, raw.Evidence(), proof.Evidence()));
   test::Check(
-      std::holds_alternative<ClassSelfInitializationCost>(VerifyClassSelfScope(
+      std::holds_alternative<std::monostate>(VerifyClassSelfScope(
           input, raw.Evidence(), proof.Evidence())));
-  const auto verify_limited = VerifyClassSelfScope(
-      input, raw.Evidence(), proof.Evidence());
   const auto reject = [&](ClassSelfScope proposed, E expected) {
     const auto result = VerifyClassSelfScope(input, raw.Evidence(), proposed);
     test::Check(std::holds_alternative<ClassSelfInitializationFailure>(result));
@@ -431,7 +427,7 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
       }
       test::Check(std::holds_alternative<ClassSelfInitializationProof>(result));
       const auto& proof = std::get<ClassSelfInitializationProof>(result);
-      test::Check(std::holds_alternative<ClassSelfInitializationCost>(
+      test::Check(std::holds_alternative<std::monostate>(
           VerifyClassSelfInitialization(input, proof.Evidence())));
       // Valid raw-body mutation: store the initialized receiver into the self
       // cell instead of loading it. Even an idempotent write cannot certify a
