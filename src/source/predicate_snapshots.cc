@@ -17,6 +17,7 @@
 #include "phase_corridor.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace abcd::source {
 namespace {
@@ -194,8 +195,8 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
   struct Frame { OpId operation; std::uint32_t prefix = 0; std::size_t next = 0; };
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::vector<Frame> stack; std::vector<Visit> visits; std::vector<UseId> ordered;
-  stack.resize(graph.ops.size()); visits.resize(graph.ops.size());
-  ordered.resize(graph.uses.size());
+  stack.reserve(graph.ops.size()); visits.resize(graph.ops.size());
+  ordered.reserve(graph.uses.size());
   const ProjectedChildren children(graph, plan, regions, completed);
   const auto placement_at = [&](std::size_t i) {
     return projected ? plan.operations[i] : BeforeLogicalFusion(graph, plan, i);
@@ -219,12 +220,11 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
         std::holds_alternative<OpId>(graph.uses[placement.consumer->value].owner) &&
         selection_at(*placement.consumer) == op;
   };
-  const auto enter = [&](OpId child, std::size_t& depth) {
-    Require(visits[child.value] == Visit::kUnseen && depth < stack.size());
+  const auto enter = [&](OpId child) {
+    Require(visits[child.value] == Visit::kUnseen && stack.size() < graph.ops.size());
     visits[child.value] = Visit::kActive;
-    stack[depth++] = {child, 0};
+    stack.push_back({child});
   };
-  std::size_t used = 0;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const OpId root{static_cast<std::uint32_t>(i)};
     // A verified module guard is part of its paired read. Its raw SSA
@@ -233,9 +233,9 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
     if (graph.ops[i].life != ValueLife::kLive || owned(root) || children.Attached(root) ||
         LocalArgumentOwner(plan, root)) continue;
     check = {root, EvaluationObligation::kDuplicateVisit, {}, {}};
-    std::size_t depth = 0; enter(root, depth);
-    while (depth) {
-      auto& frame = stack[depth - 1]; const auto& op = graph.ops[frame.operation.value];
+    enter(root);
+    while (!stack.empty()) {
+      auto& frame = stack.back(); const auto& op = graph.ops[frame.operation.value];
       const EvaluationOperands operands{op, MemberUpdateAt(plan, frame.operation)};
       if (frame.next >= operands.Size()) {
         const auto keys = class_keys ? class_keys->ForClass(frame.operation) : std::span<const ClassKeyEvaluation>{};
@@ -245,12 +245,12 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
           check = {key.conversion, EvaluationObligation::kOperandOwnership, {}, {}};
           const auto placement = placement_at(key.conversion.value);
           Require(placement.kind == EvaluationKind::kInline && placement.consumer == key.key);
-          enter(key.conversion, depth);
+          enter(key.conversion);
         } else {
           const auto owned_children = children.Children(frame.operation);
           const auto child = ordinal - keys.size();
-          if (child < owned_children.size()) enter(owned_children[child], depth);
-          else { visits[frame.operation.value] = Visit::kDone; --depth; }
+          if (child < owned_children.size()) enter(owned_children[child]);
+          else { visits[frame.operation.value] = Visit::kDone; stack.pop_back(); }
         }
         continue;
       }
@@ -261,7 +261,7 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
       if (frame.prefix < prefixes.size()) {
         const auto prefix = prefixes[frame.prefix++];
         Require(prefix.value < graph.ops.size() && LocalArgumentOwner(plan, prefix) == use);
-        enter(prefix, depth);
+        enter(prefix);
         continue;
       }
       // A certified native initializer owns its base. This wire does not
@@ -279,11 +279,11 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
         const auto placement = placement_at(source->value);
         if (placement.consumer == use && owned(*source) && visits[source->value] != Visit::kDone) {
           check = {*source, EvaluationObligation::kDuplicateVisit, use, frame.operation};
-          enter(*source, depth);
+          enter(*source);
           continue;
         }
       }
-      Require(used < ordered.size()); ordered[used++] = use; ++frame.next; frame.prefix = 0;
+      Require(ordered.size() < graph.uses.size()); ordered.push_back(use); ++frame.next; frame.prefix = 0;
     }
   }
   const bool have_prefixes = plan.flow == EvaluationFlow::kNormal && !plan.argument_prefixes.roots.empty();
@@ -296,7 +296,7 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
     check = {id, EvaluationObligation::kLiveCoverage, {}, {}};
     Require(visits[i] == Visit::kDone);
   }
-  ordered.resize(used); return ordered;
+  return ordered;
 }
 // Maintain the eager reads outside each proposed expression component. A
 // nested save may move with its owner only while all those reads remain after
@@ -307,12 +307,12 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
 // storage. Heap right spines are logarithmic; no per-value ancestor walks.
 class SnapshotReads {
  public:
-  SnapshotReads(const ValueProgram& graph, const EvaluationPlan& plan, const ClassKeyOperands* class_keys)
+  SnapshotReads(const ValueProgram& graph, const EvaluationPlan& plan, const ClassKeyOperands* class_keys,
+      std::vector<UseId> ordered)
       : graph_(graph) {
     parents_.resize(graph.ops.size()); sizes_.resize(graph.ops.size());
     heaps_.resize(graph.ops.size()); first_.resize(graph.ops.size());
     next_.resize(graph.uses.size()); nodes_.resize(graph.uses.size());
-    const auto ordered = OrderedUses(graph, plan, class_keys);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       parents_[i] = OpId{static_cast<std::uint32_t>(i)}; sizes_[i] = 1;
     }
@@ -474,7 +474,7 @@ bool Corridor(const ValueProgram& graph, std::span<const std::uint32_t> incoming
   return false;
 }
 std::vector<Candidate> Candidates(const ValueProgram& graph,
-    const EvaluationPlan& plan, const ClassKeyOperands* class_keys) {
+    const EvaluationPlan& plan, std::span<const UseId> ordered) {
   std::vector<Candidate> first;
   first.resize(graph.ops.size());
   std::vector<std::uint32_t> incoming;
@@ -490,7 +490,6 @@ std::vector<Candidate> Candidates(const ValueProgram& graph,
   // The first actual eager occurrence acquires initialization; later reads
   // retain its binding. Cross-block ownership remains the documented legacy
   // fast-path gap; this change does not expand that admission condition.
-  const auto ordered = OrderedUses(graph, plan, class_keys);
   for (const auto occurrence : ordered) {
     const auto& use = graph.uses[occurrence.value];
     const auto* owner = std::get_if<OpId>(&use.owner);
@@ -780,12 +779,15 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, st
   }
   EvaluationEvidence witness;
   const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
-  const auto candidates = Candidates(graph, plan, class_keys);
+  // Candidate discovery and read indexing observe the same placements.
+  // Transfer the order to the index constructor so it expires before edits.
+  auto ordered = OrderedUses(graph, plan, class_keys);
+  const auto candidates = Candidates(graph, plan, ordered);
   bool any = false; for (const auto& candidate : candidates) { any |= candidate.consumer.has_value(); }
   if (!any) return;
   std::vector<std::uint8_t> retained;
   if (plan.object_rest) { retained.resize(graph.ops.size()); PinObjectRests(plan, retained); }
-  SnapshotReads reads(graph, plan, class_keys);
+  SnapshotReads reads(graph, plan, class_keys, std::move(ordered));
   std::vector<Interval> intervals; intervals.resize(graph.ops.size());
   bool blocked_snapshot = false;
   for (const auto& block : graph.blocks) {
@@ -927,7 +929,7 @@ void CommitPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, c
   bool any = false;
   for (const auto& placement : plan.operations) { any |= placement.kind == EvaluationKind::kPredicateSnapshot; }
   if (!any) return;
-  const auto candidates = Candidates(graph, plan, class_keys);
+  const auto candidates = Candidates(graph, plan, OrderedUses(graph, plan, class_keys));
   std::vector<OpId> rejected; rejected.resize(graph.ops.size()); std::size_t count = 0;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const auto& actual = plan.operations[i];
@@ -986,7 +988,7 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     if (original_snapshot(i)) blocks[graph.ops[i].block.value] = 1;
   }
-  const auto candidates = Candidates(graph, plan, class_keys);
+  const auto candidates = Candidates(graph, plan, OrderedUses(graph, plan, class_keys));
   std::vector<Interval> intervals; std::vector<std::uint8_t> consumed, needed;
   intervals.resize(graph.ops.size()); consumed.resize(graph.ops.size());
   needed.resize(graph.ops.size());
