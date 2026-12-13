@@ -26,18 +26,14 @@ class FunctionEmission {
   [[nodiscard]] const PrintedFunction& Positions() const { return positions_; }
   [[nodiscard]] GeneratedRange Destination() const { return destination_; }
   [[nodiscard]] const MethodRouteReceipt& Receipt() const { return receipt_; }
-  [[nodiscard]] std::size_t AllocatedBytes() const { return allocated_bytes_; }
+  // Compute retained position storage only on request. Saturates at SIZE_MAX.
+  [[nodiscard]] std::size_t AllocatedBytes() const;
  private:
-  FunctionEmission(VerifiedFunction function, PrintedFunction positions,
-                   GeneratedRange destination, MethodRouteReceipt receipt,
-                   std::size_t allocated_bytes)
-      : function_(std::move(function)), positions_(std::move(positions)),
-        destination_(destination), receipt_(receipt), allocated_bytes_(allocated_bytes) {}
+  FunctionEmission(VerifiedFunction&& function, PrintedFunction&& positions, GeneratedRange destination);
   VerifiedFunction function_;
   PrintedFunction positions_;
   GeneratedRange destination_;
   MethodRouteReceipt receipt_;
-  std::size_t allocated_bytes_ = 0;
 };
 }  // namespace abcd::source
 #endif

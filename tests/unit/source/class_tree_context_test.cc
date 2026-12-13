@@ -45,7 +45,7 @@ static_assert(!std::is_copy_constructible_v<VerifiedFunction>);
 static_assert(!std::is_copy_constructible_v<FunctionEmission>);
 static_assert(!std::is_copy_constructible_v<FamilyEmission>);
 static_assert(!std::is_constructible_v<FunctionEmission, VerifiedFunction,
-                                     PrintedFunction, GeneratedRange, MethodRouteReceipt, std::size_t>);
+                                     PrintedFunction, GeneratedRange>);
 static_assert(!std::is_constructible_v<VerifiedFunction, FunctionTree>);
 static_assert(std::is_same_v<decltype(std::declval<VerifiedFunction&>().Tree()),
                              const FunctionTree&>);
@@ -1505,6 +1505,19 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     const auto end = emission.Destination().begin + span.end;
     Check(begin < end && end <= emission.Destination().end);
   }
+  const auto& rows = emission.Positions();
+  const auto expected_bytes = sizeof(FunctionEmission) + emission.Function().AllocatedBytes() +
+      (rows.parameters.capacity() + rows.expressions.capacity() + rows.properties.capacity() +
+       rows.statements.capacity()) * sizeof(GeneratedRange) + rows.anchors.capacity() * sizeof(std::size_t) +
+      (rows.expression_extents.capacity() + rows.property_extents.capacity() +
+       rows.statement_extents.capacity()) * sizeof(GeneratedExtent);
+  Check(emission.AllocatedBytes() == expected_bytes);
+  auto moved = std::get<FunctionEmission>(std::move(segment));
+  Check(moved.AllocatedBytes() == expected_bytes && moved.Destination().end == composed.view().size());
+  std::ostringstream overflow;
+  Check(std::get<TreePrintFailure>(WriteClassMethod(shape, fresh(), overflow,
+      GeneratedOffset{std::numeric_limits<std::size_t>::max() - output.view().size() + 1})) ==
+      TreePrintError::kOutputLimit);
   auto mismatched = shape;
   mismatched.member.target.value++;
   Check(std::get<FunctionEmitError>(WriteClassMethod(mismatched, fresh(), denied, {})) == FunctionEmitError::kCreation);

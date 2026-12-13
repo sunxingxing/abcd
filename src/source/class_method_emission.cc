@@ -48,10 +48,18 @@ FunctionEmissionResult WriteClassMethod(const ClassMethod& method,
   return std::get<TreePrintFailure>(emitted);
 }
 
+FunctionEmission::FunctionEmission(VerifiedFunction&& function, PrintedFunction&& positions,
+                                   GeneratedRange destination)
+    : function_(std::move(function)), positions_(std::move(positions)),
+      destination_(destination), receipt_(function_.Receipt()) {
+  receipt_.stage = SourceStage::kPrinted;
+  receipt_.coverage = Coverage::kComplete;
+}
+
 std::variant<FunctionEmission, TreePrintFailure> FunctionEmission::Write(
     VerifiedFunction function, std::ostream& output, GeneratedOffset destination, const GlobalScope* scope) {
-  if (ValidateRouteReceipt(function.Receipt()) ||
-      function.Receipt().stage != SourceStage::kTreeVerified)
+  const auto& receipt = function.Receipt();
+  if (ValidateRouteReceipt(receipt) || receipt.stage != SourceStage::kTreeVerified)
     return TreePrintError::kUnsupportedContext;
   if (destination.byte == std::numeric_limits<std::size_t>::max()) return TreePrintError::kOutputLimit;
   auto printed = PrintFunctionTree(function, output, scope);
@@ -60,30 +68,25 @@ std::variant<FunctionEmission, TreePrintFailure> FunctionEmission::Write(
   if (positions->bytes > std::numeric_limits<std::size_t>::max() - destination.byte)
     return TreePrintError::kOutputLimit;
   const GeneratedRange range{destination.byte, destination.byte + positions->bytes};
-  auto receipt = function.Receipt();
-  receipt.stage = SourceStage::kPrinted;
-  receipt.coverage = Coverage::kComplete;
-  std::size_t owned = sizeof(FunctionEmission);
-  const auto add = [&](std::size_t count, std::size_t width) {
-    if (count > (std::numeric_limits<std::size_t>::max() - owned) / width) return false;
-    owned += count * width;
+  return FunctionEmission{std::move(function), std::move(*positions), range};
+}
+
+std::size_t FunctionEmission::AllocatedBytes() const {
+  constexpr auto limit = std::numeric_limits<std::size_t>::max();
+  std::size_t owned = sizeof(*this);
+  const auto function_bytes = function_.AllocatedBytes();
+  if (function_bytes > limit - owned) return limit;
+  owned += function_bytes;
+  const auto add = [&](const auto& rows) {
+    const auto width = sizeof(rows.front());
+    if (rows.capacity() > (limit - owned) / width) return false;
+    owned += rows.capacity() * width;
     return true;
   };
-  if (!add(function.AllocatedBytes(), 1) ||
-      !add(positions->parameters.capacity(), sizeof(GeneratedRange)) ||
-      !add(positions->expressions.capacity(), sizeof(GeneratedRange)) ||
-      !add(positions->properties.capacity(), sizeof(GeneratedRange)) ||
-      !add(positions->statements.capacity(), sizeof(GeneratedRange)) ||
-      !add(positions->anchors.capacity(), sizeof(std::size_t)) ||
-      !add(positions->expression_extents.capacity(), sizeof(GeneratedExtent)) ||
-      !add(positions->property_extents.capacity(), sizeof(GeneratedExtent)) ||
-      !add(positions->statement_extents.capacity(), sizeof(GeneratedExtent)))
-  {
-    TreePrintFailure failure{TreePrintError::kResourceLimit};
-    failure.site=TreePrintSite::kPublication;failure.written_bytes=positions->bytes;
-    failure.location.method=function.Tree().method;failure.owner=function.Tree().owner;
-    return failure;
-  }
-  return FunctionEmission{std::move(function), std::move(*positions), range, receipt, owned};
+  if (!add(positions_.parameters) || !add(positions_.expressions) ||
+      !add(positions_.properties) || !add(positions_.statements) ||
+      !add(positions_.anchors) || !add(positions_.expression_extents) ||
+      !add(positions_.property_extents) || !add(positions_.statement_extents)) return limit;
+  return owned;
 }
 }  // namespace abcd::source
