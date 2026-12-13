@@ -180,6 +180,85 @@ void CheckStagedCall(StagedCall form) {
   }
 }
 
+enum class ContinuationEffect { kRetained, kNoArgument, kChangedCallee, kObservedResult };
+std::size_t CheckContinuationEffects(unsigned count, ContinuationEffect kind) {
+  Syntax syntax(1, false, false, false, false);
+  auto& tree = syntax.tree;
+  tree.statements.clear(); tree.children.clear(); tree.expressions.clear(); tree.arguments.clear();
+  tree.scopes.resize(2);
+  tree.names.insert(tree.names.end(), {u"method", u"intermediate", u"result"});
+  const SymbolId method{3}, intermediate{4}, result{5};
+  for (std::uint32_t name = 4; name < 7; ++name)
+    tree.symbols.push_back({{1}, {name}, BindingKind::kCompilerTemporary, DeclarationKind::kLet,
+        NameEvidence::kSynthesized, TemporaryReason::kCrossRegionValue});
+  const auto read = [&](SymbolId symbol) { return syntax.E(SymbolExpr{symbol}); };
+  const auto undefined = [&] { return syntax.E(TreeLiteral{UndefinedLiteral{}}); };
+  const auto assign = [&](SymbolId symbol, ExprId value) {
+    return syntax.S(ExpressionStmt{syntax.E(AssignmentExpr{SymbolTarget{symbol}, value})});
+  };
+  const auto guard = [&](ExprId input, SymbolId name) {
+    auto nil = syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, input, syntax.E(TreeLiteral{NullLiteral{}})});
+    auto missing = syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, read(name), undefined()});
+    return syntax.E(LogicalExpr{TreeLogical::kOr, nil, missing});
+  };
+  const auto formation = syntax.E(AssignmentExpr{SymbolTarget{method}, syntax.E(MemberExpr{read({0}), NameId{3}})});
+  const auto condition = guard(formation, method);
+  const auto absent = syntax.B({assign(result, undefined())});
+  const auto next_condition = guard(read(intermediate), intermediate);
+  const auto missing = syntax.B({assign(result, undefined())});
+  const auto present = syntax.B({assign(result, syntax.E(MemberExpr{read(intermediate), NameId{3}}))});
+  const auto next = syntax.S(IfStmt{next_condition, missing, present});
+  const ScopeId taken_scope{static_cast<std::uint32_t>(tree.scopes.size())};
+  tree.scopes.push_back({ScopeKind::kBlock, ScopeId{1}});
+  for (const auto child : {missing, present})
+    tree.scopes[std::get<BlockStmt>(tree.statements[child.value].statement).scope.value].parent = taken_scope;
+  const auto first = static_cast<std::uint32_t>(tree.children.size());
+  std::vector<ExprId> effects;
+  for (unsigned i = 0; i < count; ++i) {
+    const auto effect = syntax.E(CallExpr{read({2}), {}, CallReference::kValue});
+    effects.push_back(effect);
+    tree.children.push_back(syntax.S(ExpressionStmt{effect}));
+  }
+  if (kind == ContinuationEffect::kChangedCallee) tree.children.push_back(assign(method, read({1})));
+  if (kind != ContinuationEffect::kNoArgument) tree.arguments.push_back(read({1}));
+  const auto call = syntax.E(CallExpr{read(method), {0, static_cast<std::uint32_t>(tree.arguments.size())},
+      CallReference::kGuardedMember});
+  tree.children.push_back(assign(intermediate, call));
+  tree.children.push_back(next);
+  const auto taken = syntax.S(BlockStmt{taken_scope, first, static_cast<std::uint32_t>(tree.children.size()) - first});
+  const auto root = syntax.S(IfStmt{condition, absent, taken});
+  const auto body = static_cast<std::uint32_t>(tree.children.size());
+  for (const auto symbol : {method, intermediate, result}) tree.children.push_back(syntax.S(DeclarationStmt{symbol, {}}));
+  tree.children.push_back(root);
+  tree.children.push_back(syntax.S(ReturnStmt{read(kind == ContinuationEffect::kObservedResult ? intermediate : result)}));
+  tree.body = syntax.S(BlockStmt{{1}, body, 5});
+  Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+  const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(tree));
+  const auto& choice = plan.statement_projections[root.value];
+  if (kind != ContinuationEffect::kRetained) {
+    Check(!choice);
+    return 0;
+  }
+  Check(choice.has_value());
+  const auto& composition = std::get<OptionalContinuationSyntax>(*choice);
+  const auto& prefix = std::get<OptionalCallSyntax>(composition.prefix);
+  Check(prefix.call == call && prefix.effects.has_value());
+  std::vector<NullishEffectId> remaining{*prefix.effects};
+  std::vector<ExprId> retained;
+  while (!remaining.empty()) {
+    const auto effect = remaining.back(); remaining.pop_back();
+    if (const auto* sequence = std::get_if<NullishEffectSequence>(&plan.effects[effect.value])) {
+      remaining.push_back(sequence->second); remaining.push_back(sequence->first);
+    } else {
+      const auto expression = std::get<NullishExpressionEffect>(plan.effects[effect.value]).expression;
+      Check(!plan.Omission(expression));
+      retained.push_back(expression);
+    }
+  }
+  Check(retained == effects);
+  return plan.effects.size();
+}
+
 enum class CopyHistory { kSame, kSourceChanged, kTargetChanged, kConditionalSave, kCapturedTarget };
 void CheckRepeatedExpressionSave(CopyHistory history, bool continuation) {
   Syntax syntax(1, false, false, false, false);
@@ -260,6 +339,15 @@ int main(int argc, char**) {
       SaveInterference::kTargetWrite,SaveInterference::kConditionalSave})CheckGuardedSave(interference);
   for (const auto form : {StagedCall::kArgument, StagedCall::kChangedMethod, StagedCall::kNoArgument})
     CheckStagedCall(form);
+  for (const auto form : {ContinuationEffect::kNoArgument, ContinuationEffect::kChangedCallee,
+      ContinuationEffect::kObservedResult}) CheckContinuationEffects(1, form);
+  CheckContinuationEffects(1, ContinuationEffect::kRetained);
+  auto effects = CheckContinuationEffects(200, ContinuationEffect::kRetained);
+  for (const auto count : {201U, 400U}) {
+    const auto current = CheckContinuationEffects(count, ContinuationEffect::kRetained);
+    Check(current < 3 * effects);
+    effects = current;
+  }
   for (const auto copy : {CopyHistory::kSame, CopyHistory::kSourceChanged, CopyHistory::kTargetChanged,
       CopyHistory::kConditionalSave, CopyHistory::kCapturedTarget})
     for (const bool continuation : {false, true}) CheckRepeatedExpressionSave(copy, continuation);
