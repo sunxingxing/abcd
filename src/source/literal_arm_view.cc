@@ -94,6 +94,11 @@ LiteralArmIndex::LiteralArmIndex(const ValueProgram& graph, const EvaluationPlan
   }
   // The only external observation must be this original phi edge. LiteralPlan
   // separately proves nested use identities, no escape and definition order.
+  const auto observe = [&](OpId root, UseId occurrence) {
+    auto& previous = external_[root.value];
+    if (previous && *previous != occurrence) escaped_[root.value] = 1;
+    previous = occurrence;
+  };
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
     const auto& use = graph.uses[i];
     if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
@@ -109,8 +114,15 @@ LiteralArmIndex::LiteralArmIndex(const ValueProgram& graph, const EvaluationPlan
     const auto root = origin->op;
     if (const auto* owner = std::get_if<OpId>(&use.owner);
         owner && view_.events[owner->value] && view_.events[owner->value]->allocation == root) continue;
-    if (external_[root.value]) escaped_[root.value] = 1;
-    external_[root.value] = UseId{static_cast<std::uint32_t>(i)};
+    observe(root, UseId{static_cast<std::uint32_t>(i)});
+  }
+  if (plan.for_of) for (const auto& output : plan.for_of->outputs) {
+    // A native completion can read the value independently of the surviving
+    // phi edge, even if its physical transport was removed from source.
+    const auto operand = ResolveEvaluationOperand(plan, ValueOperand{output.value});
+    const auto* value = std::get_if<ValueId>(&operand);
+    const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+    if (origin && counts_[origin->op.value]) observe(origin->op, output.occurrence);
   }
 }
 LiteralArmResult LiteralArmIndex::Prove(EdgeId entry, UseId phi) {

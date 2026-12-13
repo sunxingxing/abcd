@@ -295,6 +295,27 @@ void DirectArms() {
       wrong.literal_arm_inputs.clear();
       test::Check(std::holds_alternative<EvaluationFailure>(
           VerifyPhasedEvaluationPlan(graph, wrong)));
+
+      if (count == 1) {
+        // Borrow the native-output census at the arm proof boundary. An
+        // independent completion may observe a value through a private use.
+        const auto selected = std::ranges::find_if(arms, [](const auto& use) { return use.has_value(); });
+        const auto index = static_cast<std::size_t>(selected - arms.begin());
+        const auto value = *graph.ops[index].result;
+        const auto phi = **selected;
+        auto native = std::make_shared<ForOfEvaluationPlan>();
+        auto with_completion = plan;
+        with_completion.for_of = native;
+        native->outputs.push_back({value, phi});
+        test::Check(IndexLiteralArmInputs(graph, with_completion) == arms);
+        auto use = graph.values[value.value].first_use;
+        while (use == phi) use = graph.uses[use->value].next;
+        test::Check(use.has_value());
+        native->outputs.front().occurrence = *use;
+        auto expected = arms;
+        expected[index].reset();
+        test::Check(IndexLiteralArmInputs(graph, with_completion) == expected);
+      }
     }
   }
 }
