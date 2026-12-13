@@ -71,9 +71,9 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     // executable completions widen. Resolve aliases and overrides once for
     // dependency construction and every later worklist visit.
     std::vector<FlowValueEquation> equations;
-    equations.resize(expressions);
+    equations.reserve(expressions);
     for (std::uint32_t i = 0; i < expressions; ++i) {
-      equations[i] = ProjectedRecoveryEquation(input, ExprId{i});
+      equations.push_back(ProjectedRecoveryEquation(input, ExprId{i}));
     }
     std::vector<K> values,entries,original_results;
     std::vector<TruthDomains> truths;
@@ -86,7 +86,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     catch_values.resize(caught?flow.definitions.size():0);catch_entries.resize(caught?events:0);
     catch_roots.resize(caught);std::size_t root_count=0;
     std::size_t next_catch=expressions+facts;
-    for(std::size_t i=0;i<flow.definitions.size();++i) {
+    if(caught)for(std::size_t i=0;i<flow.definitions.size();++i) {
       if(flow.definitions[i].kind!=FlowDefinitionKind::kCatch)continue;
       const auto entry=flow.definitions[i].catch_entry;
       if(entry)RequireTree(entry->value<events,Error::kOwnership);
@@ -97,7 +97,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         catch_roots[root_count++]={static_cast<std::uint32_t>(i)};
       }
     }
-    values.resize(value_count);heads.resize(count);queued.resize(count);pending.resize(count);
+    values.resize(value_count);heads.resize(count);queued.resize(count);pending.reserve(count);
     truths.resize(value_count);
     occurrences.resize(expressions);entries.resize(flow.bindings.size());
     changed.resize(count);original_entries.resize(flow.bindings.size());
@@ -434,14 +434,28 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         guard={};
       }
     };
-    // Emit rows in source order once. Segmented storage keeps their indices
-    // stable and avoids copying live rows on growth. Charge blocks and their
-    // index tables to the same peak as the worklist and its other inputs.
-    auto& equation_memory = *std::pmr::new_delete_resource();
-    std::pmr::deque<Dependency> dependencies(&equation_memory);
-    std::pmr::deque<Constant> constants(&equation_memory);
+    // Keep row IDs stable without moving existing dependencies at joins.
+    // A power-of-two block lets propagation use shifts and masks for lookup.
+    class Dependencies {
+     public:
+      std::size_t size() const {return size_;}
+      Dependency& Append(Dependency row) {
+        if(size_%kRows==0)blocks_.emplace_back().reserve(kRows);
+        ++size_;
+        return blocks_.back().emplace_back(std::move(row));
+      }
+      const Dependency& operator[](std::size_t index) const {
+        return blocks_[index/kRows][index%kRows];
+      }
+     private:
+      enum : std::size_t {kRows=128};
+      std::vector<std::vector<Dependency>> blocks_;
+      std::size_t size_=0;
+    };
+    Dependencies dependencies;
+    std::deque<Constant> constants;
     struct Invalidation {NodeId target;Guard guard;FlowLink next;};
-    std::pmr::deque<Invalidation> invalidations(&equation_memory);
+    std::deque<Invalidation> invalidations;
     std::vector<FlowLink> guarded,constant_heads,invalidation_heads,incoming;
     std::vector<std::uint8_t> propagated_invalidation;propagated_invalidation.resize(count);
     incoming.resize(value_count);invalidation_heads.resize(completion?flow.edges.size():0);
@@ -464,8 +478,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       if(flow.edges[edge].completion!=FlowCompletion::kConservativeCleanup)
         effect_demand[flow.edges[edge].from.value]=1;
     };
-    std::size_t ready=0;
-    const auto enqueue=[&](NodeId id){if(!queued[id.value]){queued[id.value]=1;pending[ready++]=id;}};
+    const auto enqueue=[&](NodeId id){if(!queued[id.value]){queued[id.value]=1;pending.push_back(id);}};
     const auto invalidate=[&](NodeId id){if(!changed[id.value]){changed[id.value]=1;enqueue(id);}};
     const auto update=[&](NodeId id,NormalValueDomain incoming) {
       auto& value=values[id.value];auto& truth=truths[id.value];
@@ -482,7 +495,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       observe_user_code();
       const FlowLink id{dependencies.size()};
       const auto definition_link=definition?FlowLink(definition->value):FlowLink{};
-      auto& row = dependencies.emplace_back(Dependency{source,target,definition_link,heads[source.value],{},{},guard,kind});
+      auto& row = dependencies.Append(Dependency{source,target,definition_link,heads[source.value],{},{},guard,kind});
       heads[source.value]=id;
       if(kind==DependencyKind::kValue||kind==DependencyKind::kNumeric) {
         RequireTree(target.value<value_count,Error::kOwnership);
@@ -712,8 +725,8 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     };
     if(completion){reached[flow.entry.value]=1;enqueue(event_node(flow.entry));}
     const auto solve=[&] {
-      while(ready) {
-        const auto source=pending[--ready];queued[source.value]=0;
+      while(!pending.empty()) {
+        const auto source=pending.back();pending.pop_back();queued[source.value]=0;
         const bool withdraw=changed[source.value]&&!propagated_invalidation[source.value];
         if(withdraw) {
           propagated_invalidation[source.value]=1;
@@ -853,11 +866,17 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     if(initialization)for(std::size_t i=0;i<flow.references.size();++i) {
       if(!reached[flow.references[i].point.value])publish_initialization(i,InitializationState::kInitialized);
     }
-    FlowNormalKinds result;result.expressions.resize(expressions);
-    std::copy_n(values.begin(),expressions,result.expressions.begin());
-    result.truths.resize(expressions);std::copy_n(truths.begin(),expressions,result.truths.begin());
     for(std::size_t i=0;i<captured_nodes.size();++i) {
       captured_values[i]=captured_nodes[i]?values[captured_nodes[i]->value]:K::Language();
+    }
+    FlowNormalKinds result;
+    // Keep only the expression prefix after reading the captured facts.
+    if(value_count==expressions) {
+      result.expressions=std::move(values);
+      result.truths=std::move(truths);
+    } else {
+      result.expressions.assign(values.begin(),values.begin()+expressions);
+      result.truths.assign(truths.begin(),truths.begin()+expressions);
     }
     result.captured_inputs=std::move(captured_values);
     if(completion) {
