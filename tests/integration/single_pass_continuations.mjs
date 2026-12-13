@@ -18,9 +18,40 @@ const wrappedHandlers = depth => {
     return result;
   }`;
 };
+const forwardBranches = (name, depth, terminal) => {
+  let body = "result = visit(item); if (options.leave) break resume;";
+  for (let level = 0; level < depth; ++level) {
+    const leave = level === 0 ? "if (options.bypassCatch) break resume;" : "";
+    body = `try { ${body} } catch (error) { visit('caught ${level}'); visit(error); ${leave} }`;
+  }
+  return `export function ${name}(options, items, visit) {
+    let result;
+    if (options.prelude) visit('prefix'); else visit('other prefix');
+    if (options.take) {
+      scan: for (const item of items) {
+        resume: { ${body} visit('normal'); }
+        ${terminal}
+      }
+    }
+    visit('tail');
+    return result;
+  }`;
+};
 const source = `
 ${wrappedHandlers(2)}
 ${wrappedHandlers(3)}
+${forwardBranches('forwardReturn', 1, `
+    if (!options.stop) { visit('stay'); throw options.error; }
+    visit('leave'); return visit('early');
+`)}
+${forwardBranches('forwardNested', 2, `
+    if (!options.stop) { visit('stay'); throw options.error; }
+    visit('leave'); break scan;
+`)}
+${forwardBranches('forwardBreak', 1, `
+    if (options.stop) break scan;
+    else { visit('stay'); break scan; }
+`)}
 export function wrappedTryExit(take, alternate, items, visit) {
   let result;
   for (const item of items) {
@@ -268,6 +299,11 @@ async function observe(fn, take, alternate, empty, failure, name) {
     return events.length;
   };
   try {
+    if (name.startsWith('forward')) {
+      const options = {take, prelude: alternate, leave: !alternate,
+        bypassCatch: alternate, stop: !alternate, error: 'terminal error'};
+      return {result: fn(options, items, visit), events};
+    }
     if (name.startsWith('indexed')) {
       const rows = [iterable('', empty), iterable('second ', alternate)];
       const skip = value => {
@@ -279,6 +315,7 @@ async function observe(fn, take, alternate, empty, failure, name) {
     return {result: await fn(take, alternate, items, visit), events};
   } catch (error) {
     if (name === 'indexedThrow' && error === 'item') return {threw: error, events};
+    if (name.startsWith('forward') && error === 'terminal error') return {threw: error, events};
     if (!thrown.has(error))
       assert.ok(error instanceof TypeError && faults.some(fault => fault?.endsWith('primitive close')));
     return {threw: describe(error), events};
@@ -302,7 +339,11 @@ try {
     assert.deepEqual(Object.keys(actual), Object.keys(original));
     let count = 0;
     for (const name of Object.keys(original)) {
-      const failures = name.startsWith('wrapped')
+      const failures = name.startsWith('forward')
+        ? [undefined, 'acquire', 'next', 'prefix', 'other prefix', 'item', 'normal', 'stay',
+          'leave', 'early', 'get return', 'return', 'primitive close', 'tail',
+          ['item', 'caught 0'], ['item', 'caught 0', 'caught 1'], ['stay', 'return']]
+        : name.startsWith('wrapped')
         ? [undefined, 'acquire', 'next', 'before', 'item', 'normal', 'after', 'get return', 'return',
           'primitive close', ['item', 'handler 1'], ['item', 'handler 1', 'handler 2']]
         : name.startsWith('close')

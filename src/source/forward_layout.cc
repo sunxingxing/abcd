@@ -39,9 +39,59 @@ class NestedExitIndex {
   std::span<const NestedForwardExit> exits_;
   std::vector<std::size_t> first_, next_;
 };
+
+class GroupReady {
+ public:
+  GroupReady(std::size_t size, ForwardOrderGroups order) : order_(order) {
+    if (order_.offsets.empty()) return;
+    Require(order_.offsets.size() == size + 1 && order_.offsets.front() == 0 &&
+        std::is_sorted(order_.offsets.begin(), order_.offsets.end()) &&
+        order_.offsets.back() == order_.groups.size());
+    for (auto group : order_.groups) Require(group.value < order_.count);
+    groups_.resize(order_.count);
+    taken_.resize(size);
+    links_.reserve(order_.groups.size());
+  }
+
+  void Add(ControlNodeId node) {
+    for (auto id : order_.At(node)) {
+      auto& group = groups_[id.value];
+      const auto link = static_cast<std::uint32_t>(links_.size());
+      links_.push_back({node, {}});
+      if (group.last) links_[*group.last].next = link;
+      else group.first = link;
+      group.last = link;
+    }
+  }
+
+  std::optional<ControlNodeId> Prefer(ControlNodeId previous) {
+    for (auto id : order_.At(previous)) {
+      auto& group = groups_[id.value];
+      while (group.first) {
+        const auto& link = links_[*group.first];
+        group.first = link.next;
+        if (!group.first) group.last.reset();
+        if (!Taken(link.node)) return link.node;
+      }
+    }
+    return {};
+  }
+
+  void Take(ControlNodeId node) { if (!taken_.empty()) taken_[node.value] = 1; }
+  bool Taken(ControlNodeId node) const { return !taken_.empty() && taken_[node.value]; }
+
+ private:
+  struct Link { ControlNodeId node; std::optional<std::uint32_t> next; };
+  struct Queue { std::optional<std::uint32_t> first, last; };
+  ForwardOrderGroups order_;
+  std::vector<Queue> groups_;
+  std::vector<Link> links_;
+  std::vector<std::uint8_t> taken_;
+};
 }
 ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
-    std::span<const ControlNodeId> entries,std::span<const NestedForwardExit> exits, std::optional<ForwardCaptureScopeDemand> scope) {
+    std::span<const ControlNodeId> entries,std::span<const NestedForwardExit> exits,
+    std::optional<ForwardCaptureScopeDemand> scope, ForwardOrderGroups groups) {
   const auto size=graph.NodeCount();
   Require(size && size<std::numeric_limits<std::uint32_t>::max() && !entries.empty() && entries.size()<=size);
   ForwardForestLayout forest;auto& result=forest.layout;
@@ -93,21 +143,48 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   {
     std::vector<ControlNodeId> ready;
     ready.resize(size);
+    GroupReady grouped(size, groups);
     std::size_t head = 0, tail = 0;
+    const auto enqueue = [&](ControlNodeId target) {
+      Require(tail < ready.size());
+      ready[tail++] = target;
+      grouped.Add(target);
+    };
     // Drain each component separately. Follow a newly ready sole successor
     // before other queued paths, so a linear execution path does not acquire
     // synthetic lexical blocks between an initializer and its uses.
     for (std::uint32_t c = 0; c < entries.size(); ++c) {
       const auto begin = ordered;
       std::optional<ControlNodeId> next = entries[c];
+      std::optional<ControlNodeId> previous;
       std::size_t suspended = 0;
-      while (next || head < tail) {
+      while (true) {
+        while (head < tail && grouped.Taken(ready[head])) ++head;
+        while (head < tail && grouped.Taken(ready[tail - 1])) --tail;
+        if (!next && head == tail) break;
         // A sibling label can close around a deferred store before its
         // dominated reads. Drain only paths unlocked after the store first.
         // An outside join still waits for every predecessor. This ordering
         // neither hoists a declaration nor certifies its lifetime.
-        if (!next && tail == suspended) suspended = 0;
-        const auto id = next ? *next : suspended ? ready[--tail] : ready[head++];
+        if (!next && tail <= suspended) suspended = 0;
+        std::optional<ControlNodeId> preferred;
+        if (previous) {
+          const auto current = groups.At(*previous);
+          const auto upcoming = next ? groups.At(*next) : std::span<const ForwardOrderGroup>{};
+          // Finish a ready continuation of the innermost active group before
+          // draining a sibling or an outside join. Parents are eligible when
+          // the inner group has no ready work. All inputs still wait for their
+          // original and nested predecessors. Each queue link is examined once.
+          if (!current.empty() && std::ranges::find(upcoming, current.front()) == upcoming.end())
+            preferred = grouped.Prefer(*previous);
+        }
+        if (preferred) {
+          if (next) enqueue(*next);
+          suspended = 0;
+        }
+        const auto id = preferred ? *preferred : next ? *next : suspended ? ready[--tail] : ready[head++];
+        grouped.Take(id);
+        previous = id;
         next.reset();
         Require(ordered < size);
         const bool captures_declaration = scope && position[id.value] == queued_capture;
@@ -121,10 +198,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           assigned = c;
           if (--incoming[target.value]) return;
           if (continuation) next = target;
-          else {
-            Require(tail < ready.size());
-            ready[tail++] = target;
-          }
+          else enqueue(target);
         };
         for (std::uint32_t i = 0; i < node.arc_count; ++i) {
           visit(graph.Arc({node.first_arc.value + i}).target, node.arc_count == 1);
