@@ -10,7 +10,7 @@
 - `census_wall_ns` 统计创建指令扫描耗时，已包含在 `source_index_wall_ns` 中。跳过源码索引时为 0，扫描失败后的各索引独立回退耗时只计入外层。
 - `cache_probe_wall_ns` 是 setup 内顺序预读缓存和确认辅助记录的耗时。`cache_prefetched_bytes` 是预读成功的源码长度合计，不是额外常驻内存，移交后与流水线统计有重叠。
 - `cache_open_wall_ns`（成功启用缓存时）和 `source_index_wall_ns`（角色、函数和类索引）是 setup 的子集。前者不含逐记录读写。
-- `slow_records[].admission_wait_ns` 为 null 表示未测量，不能当作零等待。worker 的等待及错峰准备时间为累计值，可跨线程重叠。
+- `record_schedule` 为 `input_order`。每个工作线程完成交接后领取下一条选中记录。输出等待时间按线程累加，可能相互重叠。
 - `peak_output_bytes` 是队列准入权重峰值，可能包含强制按序移交的哨兵值。`peak_prepared_source_capacity_bytes` 是按调度锁下登记和释放统计的源码容量峰值，包含等待入队、排队及写出中的已准备结果，不含诊断、分析临时对象和分配器开销。两者都不能替代进程 RSS。
 
 ## 资源基线
@@ -64,7 +64,7 @@ abcd tests/fixtures/isa/completion_ports/ports-O0.abc out --value-source --perfo
 
 ## 复用边界
 
-大记录的准备名额在结果超过队列准入额度时保留到写出并释放结果后，包括等待移交的时间。调试映射与拒绝证据也按直接移交处理。普通记录和可排队的大记录不延长名额持有时间。`peak_staggered_handoffs` 是保留名额的结果数峰值，`peak_staggered_workers` 只统计计算中的大记录，两项的峰值不一定同时出现。
+所有工作线程共用一个领取游标。记录在筛选后保持 ABC 的原始顺序。工作线程领取后独立反编译，开始和完成时间受操作系统调度影响。源码队列的容量控制只作用于交接。
 
 方法解码在前缀和范围校验后直接借用文件快照。流式路径的指令缓冲区在指令扫描后释放，分支暂存表在边界校验后释放。方法角色分析拿到同一文件的指令普查时直接按引用去重入队，不另建逐引用的偏移数组；回退读取先收集字面量偏移，构建队列后释放。
 

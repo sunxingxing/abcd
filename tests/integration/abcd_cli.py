@@ -214,11 +214,11 @@ def main():
         assert artifacts(root / "measured-warm") == artifacts(root / "warm")
         env["ABCD_CACHE_DIR"] = "off"
         measured = json.loads(run("d", unicode_input, "-o", "measured", "-j8", "--performance-summary").stdout)
+        assert measured["performance"]["record_schedule"] == "input_order"
         assert not measured["performance"]["record_cache_enabled"]
         slow, = measured["performance"]["slow_records"]
         assert slow["source_stem"] == "completion_ports" and slow["methods"] > 0
-        assert slow["recovery_wall_ns"] > 0 and slow["admission"] == "ordinary"
-        assert slow["admission_wait_ns"] is None
+        assert slow["recovery_wall_ns"] > 0
         timing = measured["performance"]
         assert timing["peak_prepared_source_capacity_bytes"] >= timing["source_bytes"] > 0
         assert timing["cache_open_wall_ns"] == 0

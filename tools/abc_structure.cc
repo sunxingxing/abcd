@@ -304,44 +304,12 @@ bool WritePositionMaps(const std::filesystem::path& root, const std::filesystem:
 // `--entities FILE`: export only the listed record entities (decimal, one
 // per line), for quick re-checks of a known subset.
 struct Shard { std::size_t index = 0, count = 1; std::vector<std::uint32_t> entities; };
-enum class RecordAdmission : std::uint8_t { kOrdinary, kStaggered };
-
-std::string_view AdmissionName(RecordAdmission admission) {
-  switch (admission) {
-    case RecordAdmission::kOrdinary: return "ordinary";
-    case RecordAdmission::kStaggered: return "staggered";
-  }
-  std::terminate();
-}
-
 struct RecordTiming {
   abc::EntityOffset entity;
   std::string_view source_stem;
   std::uint32_t methods = 0;
-  RecordAdmission admission = RecordAdmission::kOrdinary;
   std::int64_t recovery_ns = 0;
 };
-
-// Large families retain prepared inputs while their trees are assembled.
-// These metadata thresholds bound overlap within the shared worker pool.
-RecordAdmission ClassifyRecordAdmission(const abc::MetadataIndex& index,
-                                        const abc::RecordInfo& record) {
-  constexpr std::size_t kLargeRecordMethods = 512;
-  constexpr std::uint64_t kLargeRecordCodeBytes = 64 * 1024;
-  if (record.method_count >= kLargeRecordMethods) return RecordAdmission::kStaggered;
-  std::uint64_t code_bytes = 0;
-  for (const auto& method : std::span(index.methods).subspan(record.first_method, record.method_count)) {
-    if (!method.code) continue;
-    code_bytes += method.code->instruction_bytes;
-    if (code_bytes >= kLargeRecordCodeBytes) return RecordAdmission::kStaggered;
-  }
-  return RecordAdmission::kOrdinary;
-}
-
-bool CanOverlapStaggeredRecord() {
-  const auto peak = PeakResidentBytes();
-  return peak && *peak < tools::kProcessMemoryBytes / 2;
-}
 
 int Export(const std::filesystem::path& input,
            std::filesystem::path output, SourceMode mode, source::SourceContract contract,
@@ -393,15 +361,11 @@ int Export(const std::filesystem::path& input,
   const auto indexed = abc::BuildMetadataIndex(file, *header);
   const auto* index = std::get_if<abc::MetadataIndex>(&indexed);
   if (!index) return Fail(ExportError::kIndex);
-  struct SelectedRecord {
-    std::size_t index;
-    RecordAdmission admission = RecordAdmission::kOrdinary;
-  };
-  std::vector<SelectedRecord> selected;
+  std::vector<std::size_t> selected;
   for (std::size_t i = shard.index; i < index->records.size();) {
     if (shard.entities.empty() || std::binary_search(shard.entities.begin(), shard.entities.end(),
                                                      index->records[i].offset.value))
-      selected.push_back({i});
+      selected.push_back(i);
     if (index->records.size() - i <= shard.count) break;
     i += shard.count;
   }
@@ -482,8 +446,8 @@ int Export(const std::filesystem::path& input,
   bool verified_hit = false;
   if (probe_cache) {
     prefetched.reserve(selected.size());
-    for (const auto& selection : selected) {
-      const auto& record = index->records[selection.index];
+    for (const auto selection : selected) {
+      const auto& record = index->records[selection];
       if (bundle_context && bundle_owner != record.offset) {
         prefetched.emplace_back();
       } else if (!record.method_count && !bundle_context) {
@@ -597,19 +561,8 @@ int Export(const std::filesystem::path& input,
   PhaseTotals phases;
   std::size_t source_bytes = 0;
   const auto workers = static_cast<unsigned>(std::min<std::size_t>(requested_workers, selected.size()));
-  std::vector<std::size_t> staggered;
-  if (workers > 1 && build_indexes && !file_failure && !source_paths.empty()) {
-    for (std::size_t ordinal = prefetched.size(); ordinal < selected.size(); ++ordinal) {
-      auto& selection = selected[ordinal];
-      const auto& record = index->records[selection.index];
-      if (!std::holds_alternative<structure::RecordPath>(source_paths[selection.index]) ||
-          (bundle_context && bundle_owner != record.offset)) continue;
-      selection.admission = ClassifyRecordAdmission(*index, record);
-      if (selection.admission == RecordAdmission::kStaggered) staggered.push_back(ordinal);
-    }
-  }
   auto prepare = [&](std::size_t ordinal) -> PreparedRecord {
-    const auto i = selected[ordinal].index;
+    const auto i = selected[ordinal];
     const auto& record = index->records[i];
     if (!emit_source || file_failure || source_paths.empty() ||
         !std::holds_alternative<structure::RecordPath>(source_paths[i])) return std::monostate{};
@@ -709,7 +662,7 @@ int Export(const std::filesystem::path& input,
   const bool reorder = debug_artifacts && emit_source && workers > 1;
   if (reorder && !rows.Reorder(output, selected.size())) return Fail(ExportError::kOutput);
   auto write = [&](std::size_t ordinal, const PreparedRecord& prepared) {
-    const auto record_index = selected[ordinal].index;
+    const auto record_index = selected[ordinal];
     const auto& record = index->records[record_index];
     if (const auto code = process_failed(record.offset.value)) return *code;
     const auto* program = std::get_if<RecoveredProgram>(&prepared);
@@ -842,7 +795,7 @@ int Export(const std::filesystem::path& input,
           const auto fastest = std::ranges::min_element(slow_records, {}, &RecordTiming::recovery_ns);
           if (program->recovery_ns > fastest->recovery_ns)
             *fastest = {record.offset, source_record_path->stem, record.method_count,
-                        selected[ordinal].admission, program->recovery_ns};
+                        program->recovery_ns};
         }
         switch (program->language) {
           case SourceLanguage::kModule: break;
@@ -945,8 +898,7 @@ int Export(const std::filesystem::path& input,
                                            : tools::RecordWriteOrder::kCompletion;
   const auto pipeline_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
   if (const auto status = tools::ExportRecords(selected.size(), workers,
-          prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order,
-          staggered, CanOverlapStaggeredRecord)) return status;
+          prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order)) return status;
   const auto pipeline_ns = performance_summary ? ElapsedNs(pipeline_start) : 0;
   if (const auto code = process_failed(0)) return *code;
   const auto skipped = selected.size() - written - incomplete - approximate;
@@ -984,8 +936,7 @@ int Export(const std::filesystem::path& input,
     for (const auto& record : slow_records) {
       if (!record.recovery_ns) break;
       timings.push_back({{"entity", record.entity.value}, {"source_stem", record.source_stem},
-          {"methods", record.methods}, {"admission", AdmissionName(record.admission)},
-          {"recovery_wall_ns", record.recovery_ns}, {"admission_wait_ns", nullptr}});
+          {"methods", record.methods}, {"recovery_wall_ns", record.recovery_ns}});
     }
     report_fields["performance"] = {{"sha256", Hex(hash->sha256)},
         {"workers", workers}, {"setup_wall_ns", setup_ns}, {"export_wall_ns", ElapsedNs(started)},
@@ -996,11 +947,7 @@ int Export(const std::filesystem::path& input,
         {"pipeline_wall_ns", pipeline_ns},
         {"record_cache_enabled", source_cache.has_value()},
         {"source_bytes", source_bytes}, {"phases", phases.Report()}, {"slow_records", std::move(timings)},
-        {"staggered_records", staggered.size()},
-        {"peak_staggered_workers", pipeline.peak_staggered_workers},
-        {"peak_staggered_handoffs", pipeline.peak_staggered_handoffs},
-        {"staggered_prepare_wall_ns", pipeline.staggered_prepare_wall_ns},
-        {"worker_dispatch_wait_ns", pipeline.worker_dispatch_wait_ns},
+        {"record_schedule", "input_order"},
         {"worker_window_wait_ns", pipeline.worker_window_wait_ns},
         {"worker_output_wait_ns", pipeline.worker_output_wait_ns},
         {"writer_input_wait_ns", pipeline.writer_input_wait_ns}, {"writer_work_ns", pipeline.writer_work_ns},

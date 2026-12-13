@@ -19,6 +19,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 namespace {
 void Check(bool value) {
@@ -68,149 +69,45 @@ void CheckManifestRows() {
   Check(std::filesystem::remove(staging));
 }
 
-void CheckStaggeredRecordsDoNotParkOrdinaryWorkers(bool overlap) {
+// Hold the first workers in prepare. The remaining worker must take the
+// entire suffix in input order, even when publishing in completion order.
+void CheckNextAvailableWorker(abcd::tools::RecordWriteOrder order) {
   using namespace abcd::tools;
-  constexpr std::array<std::size_t, kMaxRecordWorkers> staggered{0, 1, 2, 3, 4, 5, 6, 7};
-  const unsigned staggered_workers = overlap ? 2 : 1;
-  const auto can_overlap = overlap ? +[] { return true; } : +[] { return false; };
-  for (const std::size_t count : {200U, 201U}) {
-    std::promise<void> last_ordinary, second_staggered;
-    const auto ordinary_written = last_ordinary.get_future().share();
-    auto second_started = second_staggered.get_future();
-    std::atomic<unsigned> running_staggered = 0;
-    std::vector<bool> written(count);
-    RecordPipelineMetrics metrics;
-    const auto prepare = [&](std::size_t ordinal) {
-      if (ordinal < staggered.size()) {
-        Check(running_staggered.fetch_add(1) < staggered_workers);
-        if (overlap && ordinal == 1) second_staggered.set_value();
-        if (ordinal < staggered_workers)
-          Check(ordinary_written.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
-        if (overlap && ordinal == 0)
-          Check(second_started.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
-        --running_staggered;
-      }
-      return ordinal;
-    };
-    const auto write = [&](std::size_t ordinal, std::size_t prepared) {
-      Check(ordinal == prepared && !written[ordinal]);
-      written[ordinal] = true;
-      if (ordinal == count - 1) last_ordinary.set_value();
-      return 0;
-    };
-    // With two workers an early second large claim would park both workers.
-    Check(ExportRecords(count, 2, prepare, [](std::size_t) { return RecordCharge{1, 1}; }, write,
-                        &metrics, RecordWriteOrder::kCompletion, staggered, can_overlap) == 0);
-    Check(std::ranges::all_of(written, [](bool value) { return value; }));
-    Check(metrics.staggered_prepare_wall_ns > 0);
-    Check(metrics.peak_staggered_workers == staggered_workers);
-    Check(metrics.peak_staggered_handoffs == 0);
-  }
-}
-
-void CheckLateLargeRecordStartsWithOrdinaryWork() {
-  using namespace abcd::tools;
-  constexpr std::size_t count = 201;
-  constexpr std::array<std::size_t, 1> staggered{count - 1};
-  std::promise<void> large, ordinary;
-  auto large_started = large.get_future().share();
-  auto ordinary_started = ordinary.get_future();
-  std::vector<bool> written(count);
+  constexpr std::size_t workers = 4, count = 12;
+  std::latch first_batch(workers);
+  std::promise<void> suffix_done;
+  auto done = suffix_done.get_future().share();
+  std::thread::id available;
+  std::size_t next = workers;
+  std::array<bool, count> written{};
   const auto prepare = [&](std::size_t ordinal) {
-    if (ordinal == staggered.front()) {
-      large.set_value();
-      Check(ordinary_started.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    if (ordinal < workers) first_batch.arrive_and_wait();
+    if (ordinal == 1) {
+      available = std::this_thread::get_id();
+    } else if (ordinal < workers) {
+      Check(done.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
     } else {
-      if (ordinal == 0) ordinary.set_value();
-      Check(large_started.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+      Check(available == std::this_thread::get_id() && ordinal == next++);
+      if (ordinal + 1 == count) suffix_done.set_value();
     }
     return ordinal;
   };
-  const auto write = [&](std::size_t ordinal, std::size_t result) {
-    Check(ordinal == result && !written[ordinal]);
+  Check(ExportRecords(count, workers, prepare, [](std::size_t) {
+    return RecordCharge{1, 1};
+  }, [&](std::size_t ordinal, std::size_t result) {
+    Check(result == ordinal && !written[ordinal]);
     written[ordinal] = true;
     return 0;
-  };
-  Check(ExportRecords(count, 2, prepare, [](std::size_t) { return RecordCharge{1, 1}; },
-                      write, nullptr, RecordWriteOrder::kCompletion, staggered) == 0);
-  Check(std::ranges::all_of(written, [](bool value) { return value; }));
-}
-
-void CheckStaggeredWorkerReuse() {
-  using namespace abcd::tools;
-  constexpr std::array<std::size_t, 6> large{1, 4, 7, 10, 13, 16};
-  std::array<std::thread::id, 21> prepared_by{};
-  const auto prepare = [&](std::size_t ordinal) {
-    prepared_by[ordinal] = std::this_thread::get_id();
-    return ordinal;
-  };
-  auto charge = [&](std::size_t ordinal) {
-    return RecordCharge{std::ranges::binary_search(large, ordinal) ? kQueuedSourceBytes + 1 : 1, 1};
-  };
-  const auto write = [](std::size_t ordinal, std::size_t result) {
-    Check(ordinal == result);
-    return 0;
-  };
-  Check(ExportRecords(prepared_by.size(), 4, prepare, charge, write, nullptr,
-                      RecordWriteOrder::kCompletion, large) == 0);
-  for (auto ordinal : large) Check(prepared_by[ordinal] == prepared_by[large.front()]);
-  std::size_t next = 0;
-  Check(ExportRecords(prepared_by.size(), 1, prepare, charge,
-                      [&](std::size_t ordinal, std::size_t) {
-                        Check(ordinal == next++);
-                        return 0;
-                      }, nullptr, RecordWriteOrder::kCompletion, large) == 0);
-  Check(next == prepared_by.size());
-}
-
-void CheckOversizedHandoff(bool overlap) {
-  using namespace abcd::tools;
-  constexpr std::array<std::size_t, kMaxRecordWorkers> staggered{0, 1, 2, 3, 4, 5, 6, 7};
-  constexpr std::size_t capacity = kQueuedSourceBytes + 1;
-  const auto can_overlap = overlap ? +[] { return true; } : +[] { return false; };
-  std::atomic<unsigned> held = 0;
-  const unsigned limit = overlap ? 2 : 1;
-  RecordPipelineMetrics metrics;
-  const auto prepare = [&](std::size_t ordinal) {
-    Check(++held <= limit);
-    return ordinal;
-  };
-  const auto charge = [](std::size_t) { return RecordCharge{capacity, capacity}; };
-  const auto write = [&](std::size_t ordinal, std::size_t result) {
-    Check(result == ordinal);
-    --held;
-    return 0;
-  };
-  Check(ExportRecords(staggered.size(), kMaxRecordWorkers, prepare, charge, write,
-                      &metrics, RecordWriteOrder::kCompletion, staggered, can_overlap) == 0);
-  Check(held == 0 && metrics.peak_prepared_source_capacity <= capacity * limit);
-  Check(metrics.peak_staggered_handoffs >= 1 && metrics.peak_staggered_handoffs <= limit);
-}
-
-void CheckStaggeredPrepareFailure() {
-  using namespace abcd::tools;
-  constexpr std::array<std::size_t, kMaxRecordWorkers> staggered{0, 1, 2, 3, 4, 5, 6, 7};
-  try {
-    ExportRecords(staggered.size(), kMaxRecordWorkers, [](std::size_t) -> std::size_t {
-      throw std::runtime_error("staggered record");
-    }, [](std::size_t) { return RecordCharge{1, 1}; }, [](std::size_t, std::size_t) { return 0; },
-        nullptr, RecordWriteOrder::kCompletion, staggered);
-    Check(false);
-  } catch (const std::runtime_error& error) {
-    Check(std::string_view(error.what()) == "staggered record");
-  }
+  }, nullptr, order) == 0);
+  Check(next == count);
+  for (bool present : written) Check(present);
 }
 }  // namespace
 
 int main() {
-  CheckLateLargeRecordStartsWithOrdinaryWork();
   CheckManifestRows();
-  CheckStaggeredRecordsDoNotParkOrdinaryWorkers(false);
-  CheckStaggeredRecordsDoNotParkOrdinaryWorkers(true);
-  CheckStaggeredPrepareFailure();
-  CheckStaggeredWorkerReuse();
-  CheckOversizedHandoff(false);
-  CheckOversizedHandoff(true);
+  CheckNextAvailableWorker(abcd::tools::RecordWriteOrder::kInput);
+  CheckNextAvailableWorker(abcd::tools::RecordWriteOrder::kCompletion);
   using namespace abcd::tools;
   constexpr unsigned workers = kMaxRecordWorkers;
   constexpr std::size_t records = 201;
