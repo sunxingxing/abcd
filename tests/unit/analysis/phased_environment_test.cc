@@ -2052,6 +2052,57 @@ void CheckCaptureLayoutJoin(std::uint8_t other_slots, std::uint8_t selected_slot
               outer.slot == LexicalSlot{2});
   test::Check(summary.bindings.back().binding.environment == local.environment);
 }
+
+void CheckCaptureLexicalAllocationFailure(abc::ProfileId profile, bool language_failure) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const std::array<std::uint8_t, 6> property{byte(Op::kLDA_V8), 0,
+      byte(Op::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0};
+  std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1};
+  const abc::CodeOffset first{static_cast<std::uint32_t>(bytes.size())};
+  bytes.insert(bytes.end(), property.begin(), property.end());
+  bytes.push_back(byte(Op::kPOPLEXENV));
+  if (language_failure) bytes.insert(bytes.end(), property.begin(), property.end());
+  const abc::CodeOffset allocation{static_cast<std::uint32_t>(bytes.size())};
+  bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1});
+  bytes.insert(bytes.end(), property.begin(), property.end());
+  bytes.insert(bytes.end(), {byte(Op::kPOPLEXENV), byte(Op::kRETURNUNDEFINED)});
+  const abc::CodeOffset handler{static_cast<std::uint32_t>(bytes.size())};
+  // Both language exceptions arrive with a local frame above the capture.
+  // The original allocation failure can instead reach this access before
+  // installing that frame. A real language throw in the gap must still count.
+  bytes.insert(bytes.end(), {byte(Op::kSTLEXVAR_IMM4_IMM4), 1, byte(Op::kRETURN)});
+  auto body = test::Body(bytes);
+  body.tries.push_back({first, handler.value - first.value, 0, 1});
+  body.handlers.push_back({{}, handler, static_cast<std::uint32_t>(bytes.size()) - handler.value});
+  for (const auto resources : {LexicalAllocationFailures::kObservable, LexicalAllocationFailures::kExcluded}) {
+    const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, 1,
+        nullptr, nullptr, PrivateNameUse::kObserve, nullptr, resources));
+    const auto summary = AnalyzeCaptureEnvironmentBindings(flow);
+    const auto excluded = resources == LexicalAllocationFailures::kExcluded;
+    bool allocation_arc = false;
+    std::size_t language_arcs = 0;
+    for (const auto& node : flow.nodes) {
+      const auto& instruction = flow.instructions[node.instruction.value];
+      for (const auto edge : std::span(node.successors).first(node.successor_count)) {
+        if (edge.kind != ExceptionArcKind::kException) continue;
+        if (instruction.pc == allocation) allocation_arc = true;
+        if (std::holds_alternative<NamedRead>(instruction.operation)) ++language_arcs;
+      }
+    }
+    test::Check(allocation_arc != excluded && language_arcs == (language_failure ? 3U : 2U));
+    if (!excluded || language_failure) {
+      const auto* failure = std::get_if<EnvironmentFlowFailure>(&summary);
+      test::Check(failure && failure->kind == EnvironmentFlowError::kAmbiguousJoin && failure->offset == handler);
+    } else {
+      const auto& capture = std::get<CaptureEnvironmentBindings>(summary);
+      test::Check(capture.bindings.size() == 1);
+      const auto& site = capture.bindings.front();
+      test::Check(flow.instructions[flow.nodes[site.instruction].instruction.value].pc == handler &&
+          site.binding.environment == EnvironmentRef{CapturedDepth{0}} && site.binding.slot == LexicalSlot{0});
+    }
+  }
+}
 }  // namespace
 // A listed transition that arrives with the target's first-state chain keeps
 // that state. The other crossing starts the second state on its own.
@@ -2850,6 +2901,8 @@ int main() {
   CheckCaptureLayoutJoin(2, 1);
   CheckCaptureLayoutJoin(1, 0);
   CheckCaptureLayoutJoin(2, 2);
+  for (const auto profile : {abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+    for (const bool language_failure : {false, true}) CheckCaptureLexicalAllocationFailure(profile, language_failure);
   CheckAllocationAbsenceAtJoin();
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckSlotWriterProvenance(padding);
   CheckFrameEntryAndParallelEdges();
