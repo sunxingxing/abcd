@@ -8,6 +8,7 @@
 #include "evaluation_liveness.h"
 #include "evaluation_sequence.h"
 #include "module_evaluation.h"
+#include "phase_corridor.h"
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -30,6 +31,27 @@ struct Observations {
 bool InvocationInput(const ValueProgram& graph, const EvaluationPlan& plan, ValueId value) {
   return std::holds_alternative<EntryDefinition>(graph.values[value.value].origin) &&
       RetainedEvaluationLifetime(graph, plan, value) == EvaluationStorageLifetime::kInvocation;
+}
+bool SameAssignmentProtection(const ValueProgram& graph, OpId store, const OperandUse& use) {
+  const auto* layout = ScopedExceptionLayout::Find(graph);
+  if (!layout) return true;
+  const auto consumer = [&]() -> std::optional<WorkBlockId> {
+    if (const auto* op = std::get_if<OpId>(&use.owner)) {
+      if (op->value >= graph.ops.size()) return {};
+      return graph.ops[op->value].block;
+    }
+    const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+    if (!edge || edge->value >= graph.edges.size()) return {};
+    return graph.edges[edge->value].source;
+  }();
+  const auto producer = graph.ops[store.value].block;
+  if (!consumer || producer.value >= graph.phases.size() || consumer->value >= graph.phases.size()) return false;
+  const auto from = graph.phases[producer.value].instruction.value;
+  const auto to = graph.phases[consumer->value].instruction.value;
+  // Assignment-result ownership includes the write itself. A use in another
+  // protected scope still observes the original RHS, but cannot host the write.
+  return from < layout->scopes.size() && to < layout->scopes.size() &&
+      layout->scopes[from] == layout->scopes[to];
 }
 bool AssignmentAvailable(const ValueProgram& graph, OpId store, UseId consumer,
                          std::optional<EffectOrder>& order) {
@@ -200,6 +222,7 @@ void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan,
     const auto& item = counts[v]; if (!item.Proposed()) continue;
     const auto store = std::get<OpId>(graph.uses[item.store->value].owner);
     if (!rejected.empty() && rejected[store.value] == item.consumer) continue;
+    if (!SameAssignmentProtection(graph, store, graph.uses[item.consumer->value])) continue;
     const auto* consumer = std::get_if<OpId>(&graph.uses[item.consumer->value].owner);
     if (plan.flow == EvaluationFlow::kNormal && consumer && InvocationInput(graph, plan, {v})) {
       // A captured store can dominate a conditional read of its input. It
@@ -230,7 +253,8 @@ void VerifyAssignmentValues(const ValueProgram& graph, const EvaluationPlan& pla
     const auto* value = std::get_if<ValueId>(&input); Require(value && value->value < counts.size());
     const auto& item = counts[value->value];
     Require(item.Proposed() && item.consumer == UseId{static_cast<std::uint32_t>(u)} &&
-        graph.uses[item.store->value].owner == decltype(OperandUse::owner){store});
+        graph.uses[item.store->value].owner == decltype(OperandUse::owner){store} &&
+        SameAssignmentProtection(graph, store, graph.uses[u]));
     const auto& placement = plan.operations[store.value];
     Require(plan.assignment_consumers[store.value] == item.consumer &&
         placement.kind == AssignmentResultKind(graph.uses[u]) &&
