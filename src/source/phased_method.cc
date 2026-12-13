@@ -136,6 +136,7 @@ struct PhasedBody::Storage {
   std::optional<VerifiedProtocolRegionOwnership> protocols;
   std::optional<abc::MethodBody> protocol_body;
   std::shared_ptr<ConditionalFrameBinding> conditional_binding_join;
+  std::optional<analysis::CapturedDepth> physical_sendable_class_ancestor;
   std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
   std::size_t bytes;
   std::uint64_t work;
@@ -378,6 +379,34 @@ std::optional<analysis::ExceptionBindingView> RepresentativeBindings(
       refusal->pc = site->origin.value_or(site->pc);
   }
   return {};
+}
+
+std::optional<analysis::CapturedDepth> ProvePhysicalSendableClassAncestor(
+    const analysis::EnvironmentFrames& frames, const analysis::EnvironmentFlow& representative) {
+  using namespace analysis;
+  std::vector<EnvironmentFrameAncestor> selections;
+  std::optional<CapturedDepth> entry;
+  for (const auto& site : frames.Observations()) {
+    const auto* load = std::get_if<SendableClassLoad>(&site.operation);
+    if (!load) continue;
+    if (site.phase.value >= representative.before.size() || !representative.before[site.phase.value]) return {};
+    const auto selected = representative.environments.Ancestor(*representative.before[site.phase.value], load->depth);
+    const auto* selected_frame = std::get_if<EnvironmentRef>(&selected);
+    const auto* depth = selected_frame ? std::get_if<CapturedDepth>(selected_frame) : nullptr;
+    if (!depth || (entry && entry != *depth)) return {};
+    entry = *depth;
+    selections.push_back(site.ancestor);
+  }
+  if (!entry) return {};
+  // The declaration view proposes an address. The original SSA checks that
+  // address on every arrival before we retire its observations.
+  const auto verified = frames.VerifyEntryAncestors(selections, *entry);
+  if (const auto* failure = std::get_if<EnvironmentFrameError>(&verified)) {
+    if (*failure == EnvironmentFrameError::kResourceLimit) throw Error::kResourceLimit;
+    if (*failure == EnvironmentFrameError::kWorkLimit) throw Error::kWorkLimit;
+    return {};
+  }
+  return entry;
 }
 
 std::optional<analysis::ExceptionBindingView> BindCloseArrivals(
@@ -745,6 +774,9 @@ PhasedBody& PhasedBody::operator=(PhasedBody&&) noexcept = default;
 PhasedBody::~PhasedBody() = default;
 const analysis::ValueProgram& PhasedBody::Graph() const { return storage_->graph; }
 std::shared_ptr<const ConditionalFrameBinding> PhasedBody::ConditionalBindingJoin() const { return storage_->conditional_binding_join; }
+std::optional<analysis::CapturedDepth> PhasedBody::PhysicalSendableClassAncestor() const {
+  return storage_->physical_sendable_class_ancestor;
+}
 void PhasedBody::RecordCloseSlotRange(FrameSlotRangeEvidence range) {
   const auto& join = storage_->conditional_binding_join;
   // The creator resolves the diagnostic before its family publishes the
@@ -1056,6 +1088,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     };
     std::shared_ptr<ConditionalFrameBinding> conditional_binding_join;
     std::shared_ptr<PhasedOmissionRefusal> frame_omission_refusal;
+    std::optional<CapturedDepth> physical_sendable_class_ancestor;
     const auto prepare_environments = [&]() -> std::variant<EnvironmentFlow, PhasedFlowFailure> {
       const auto& ssa = *ssa_owner;
       std::shared_ptr<const EnvironmentDemand> unresolved_demand;
@@ -1266,6 +1299,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           }
           if (const auto* draft = std::get_if<EnvironmentFlow>(&environment_result)) {
             if (conditional_binding_join && error->frame_join) {
+              if (const auto& physical = error->frame_join->frames) {
+                physical_sendable_class_ancestor = ProvePhysicalSendableClassAncestor(*physical, *draft);
+              }
               if (IsOmittablePhasedFrame(failure)) {
                 // Preserve the already-checked frame omission for this member.
                 // The conditional import has no source lifetime proof yet.
@@ -1686,6 +1722,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                               std::move(protocols),
                                               std::move(protocol_body),
                                               conditional_binding_join,
+                                              physical_sendable_class_ancestor,
                                               std::move(omission_refusal),
                                               0,
                                               0,

@@ -24,6 +24,16 @@
 
 ## 保留的通用分析记录
 
+## 异常帧合流中的 Sendable 类身份
+
+代表性声明环境只提出调用入口的祖先地址。原帧 SSA 沿每个可达 Phi 输入
+归一化选择，普通局部前缀按既有祖先索引跳过。不同地址输入和改变同一
+Phi 祖先位置的循环依赖不能证明固定身份。每个已发现的 Phi 只检查一次，
+保留的是已校验的入口深度。类树还核对原指令、工作阶段、实际创建点和
+构造器或成员对应的 `SFunctionEnv`。闭包创建处的父链识别、动态词法槽
+读取和关闭失败后的终止证明仍各有边界。 [祖先校验](../../../src/analysis/environment_frame_projection.cc)
+ [类作用域](../../../src/source/class_inner_scope.cc) [阶段反例](../../../tests/unit/analysis/phased_environment_test.cc)
+
 ## 字面量中的 Sendable 类名读取
 
 数组、对象和调用的求值规划按已有的 `EvaluationShape` 合成有序读取。
