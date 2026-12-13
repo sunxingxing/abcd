@@ -40,9 +40,25 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
   const bool expression = view != SelectionRoots::kPurePredicate;
   const bool published = view == SelectionRoots::kPublishedInitializer;
   const bool initializer = view == SelectionRoots::kCandidateInitializer;
+  std::vector<std::uint8_t> native_members;
+  if (initializer && plan.literals) {
+    for (const auto& object : plan.literals->objects) {
+      if (!object.requires_native) continue;
+      if (native_members.empty()) native_members.resize(graph.ops.size());
+      // A named field belongs to the same construction as its spread or
+      // computed sibling. Its eager RHS may own a selection through a call.
+      for (const auto id : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
+        native_members[id.value] = 1;
+      }
+    }
+  }
   const auto field = [&](OpId id) {
     return published ? plan.operations[id.value].kind == EvaluationKind::kInitializer
-                     : initializer && NativeStagedField(graph, plan, id);
+                     : !native_members.empty() && native_members[id.value];
+  };
+  const auto field_input = [&](OpId id, OperandRole role) {
+    return role == OperandRole::kStoredValue ||
+        (role == OperandRole::kKey && IsComputedDataDefinition(graph.ops[id.value].operation));
   };
   std::vector<std::optional<OpId>> roots;
   roots.resize(graph.ops.size());
@@ -98,13 +114,12 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
           if (!consumer && initializer && original.temporary == TemporaryReason::kEffectSnapshot &&
               placement.kind == EvaluationKind::kInline && placement.consumer) {
             const auto& use = graph.uses[placement.consumer->value];
-            const auto* field = std::get_if<OpId>(&use.owner);
-            if (field && NativeStagedFieldOperand(graph, plan, *field, use.role)) consumer = placement.consumer;
+            const auto* owner = std::get_if<OpId>(&use.owner);
+            if (owner && field(*owner) && field_input(*owner, use.role)) consumer = placement.consumer;
           }
           if (consumer && consumer->value < graph.uses.size())
             if (const auto& use = graph.uses[consumer->value]; const auto* reader = std::get_if<OpId>(&use.owner)) {
-              if (!field(*reader) || use.role == OperandRole::kStoredValue ||
-                  (use.role == OperandRole::kKey && IsComputedDataDefinition(graph.ops[reader->value].operation)))
+              if (!field(*reader) || field_input(*reader, use.role))
                 owner = *reader;
             }
         }
