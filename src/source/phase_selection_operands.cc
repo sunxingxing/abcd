@@ -1500,7 +1500,8 @@ class OperandSelections {
         separate_stages ? std::optional{callee} : std::nullopt, {}, staged_operand, &inline_calls)) return {};
     return CallPrefixProof{{callee, consumer}, prefix_count, separate_stages, literal_callee};
   }
-  bool RetainedPlainCallee(OpId consumer, WorkBlockId selection, OpId outer_property) {
+  bool RetainedPlainCallee(OpId consumer, WorkBlockId selection,
+      std::optional<OpId> outer_property) {
     const auto& op = graph_.ops[consumer.value];
     const auto& invoke = std::get<ValueInvoke>(op.operation);
     if (invoke.receiver != InvokeReceiver::kUndefined || invoke.form != CallArgumentForm::kRegisters) return false;
@@ -1508,11 +1509,12 @@ class OperandSelections {
     const auto* value = std::get_if<ValueId>(&operand);
     if (!value || !HasRetainedEvaluationValue(graph_, plan_, *value)) return false;
     const auto& dom = Availability();
-    // A saved operation result is an inert callee read only if its successful
-    // definition already reached the outer member lookup. A lookup inside
-    // the argument interval keeps its own effect and dispatch proof.
-    if (std::holds_alternative<OpResult>(graph_.values[value->value].origin)) {
-      const auto& outer = graph_.ops[outer_property.value];
+    // The plain callee reads an already retained value. Any operation that
+    // produced it keeps its own evaluation site. When this call is inside a
+    // pending outer Reference, its operation result must also be available
+    // at that Reference's lookup before using this local operand proof.
+    if (outer_property && std::holds_alternative<OpResult>(graph_.values[value->value].origin)) {
+      const auto& outer = graph_.ops[outer_property->value];
       if (!ValueAvailableAt(graph_, dom, *value, outer.block, outer.order)) return false;
     }
     return ValueAvailableAt(graph_, dom, *value, selection, 0);
@@ -1538,12 +1540,14 @@ class OperandSelections {
           SelectedArrayInput(plan_, input) == region.merged)) return {};
     std::variant<OpId, PhaseCallReference, PhaseSelectionArm, PhaseSelectionBinding> owner = consumer;
     std::optional<CallPrefixProof> reference;
-    if (invoke && !(outer_property && RetainedPlainCallee(consumer, region.header, *outer_property))) {
-      reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true, inline_calls);
-      if (!reference) return {};
-      // The literal already owns this exact callee occurrence. Keep its
-      // placement while proving the selection's original effect interval.
-      if (!reference->literal_callee) owner = reference->reference;
+    if (invoke) {
+      const bool retained = RetainedPlainCallee(consumer, region.header, outer_property);
+      if (!outer_property || !retained) {
+        reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true, inline_calls);
+        if (!reference && !retained) return {};
+        // An existing literal enclosing the exact callee keeps its placement.
+        if (reference && !reference->literal_callee) owner = reference->reference;
+      }
     } else if (assignment && !region.copy_arms) {
       reference = CallPrefix(region, execution, *assignment, previous, previous_input, execution, false, inline_calls);
     } else {
