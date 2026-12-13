@@ -175,6 +175,7 @@ struct ObjectOperands {
   std::vector<std::optional<OpId>> members;
   std::vector<std::optional<UseId>> eager_inputs;
   std::vector<std::optional<OpId>> throwers;
+  std::vector<std::optional<OpId>> prefix_throwers;
   std::vector<StagedPhiArm> phi_arms;
 };
 
@@ -320,6 +321,11 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
   states.resize(graph.ops.size()); selected.resize(graph.ops.size());
   PhaseCorridors phases(graph, plan, PhaseLiteralIntervals::kExclude);
   std::vector<std::optional<OpId>> child_fields;
+  std::vector<std::optional<OpId>> field_catches, exits;
+  if (phases.HasLiteralStages()) {
+    field_catches.resize(graph.ops.size());
+    exits.resize(graph.ops.size());
+  }
   std::vector<std::uint8_t> multiple, conditional_fields;
   std::vector<std::size_t> pending;
   child_fields.resize(graph.ops.size());
@@ -340,10 +346,19 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
     }
     if (graph.ops[object.allocation.value].exceptional == ExceptionalCompletion::kMayThrow)
       catches[object.allocation.value] = object.allocation;
+    auto current = catches[allocation];
+    bool partitioned = false;
     for (std::uint32_t p = 0; p < object.count; ++p) {
       const auto id = plan.literals->definitions[object.first + p];
       allocations[id.value] = object.allocation;
+      if (!field_catches.empty()) field_catches[id.value] = current;
+      if (const auto* stage = phases.LiteralStage(id)) {
+        if (!current || !phases.SameCatch(*current, stage->prefix)) states[allocation].rejected = true;
+        current = stage->tail;
+        partitioned = true;
+      }
     }
+    if (partitioned) exits[allocation] = current;
     selected[object.allocation.value] = plan.literals->definitions[object.first + object.count - 1];
   }
   const auto member_owners = EvaluationMemberOwners(plan);
@@ -414,6 +429,14 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
     if (states[root.value].expression && selected[root.value]) return root;
     return allocations[root.value];
   };
+  const auto catch_at = [&](OpId allocation, OpId field, OpId operation) -> std::optional<OpId> {
+    if (exits.empty() || !exits[allocation.value]) return {};
+    const auto* stage = phases.LiteralStage(field);
+    if (!stage) return field_catches[field.value];
+    const auto& event = graph.ops[operation.value];
+    const bool after = operation == stage->tail || effects.Before(graph, stage->tail, event.block, event.order);
+    return after ? stage->tail : stage->prefix;
+  };
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const auto kind = plan.operations[i].kind;
     const auto member = kind == EvaluationKind::kMemberProjection
@@ -424,6 +447,10 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
     const auto id = OpId{static_cast<std::uint32_t>(i)};
     if (graph.ops[i].exceptional != ExceptionalCompletion::kMayThrow ||
         (plan.cells && IsInitializedCellGuard(graph, *plan.cells, id))) continue;
+    if (const auto expected = catch_at(*allocation, roots[i], id)) {
+      if (!phases.SameCatch(id, *expected)) states[allocation->value].rejected = true;
+      continue;
+    }
     auto& caught = catches[allocation->value];
     if (!caught) {
       // A nonthrowing allocation has no original throw port to host a local
@@ -495,6 +522,16 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
   const auto adjacent = [&](OpId first, OpId next) {
     return effects->after[first.value] == next && effects->before[next.value] == EffectPredecessor{first};
   };
+  for (const auto& selection : plan.phase_selections) {
+    if (!selection.input || std::holds_alternative<PhaseSelectionArm>(selection.owner)) continue;
+    const auto field = roots[selection.Consumer().value];
+    if (!allocations[field.value] || roots[selection.execution.value] != field) continue;
+    // A sealed conditional field can have several incoming normal paths to
+    // its write. The same owner-aware walk checks them all, including when
+    // no nested literal allocation appears in the condition's arms.
+    if (conditional_fields.empty()) conditional_fields.resize(graph.ops.size());
+    conditional_fields[field.value] = 1;
+  }
   FieldEffectOrder field_order(graph, effects, roots, plan.receiver_guards);
   // Discover the effect chain for each literal independently. A child span
   // may bridge the two anchors only at an owned operand of that field. The
@@ -550,8 +587,13 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
     states[parent.value].selected_field |= states[child.value].selected_field;
     if (const auto caught = catches[child.value]) {
       auto& enclosing = catches[parent.value];
-      if ((!enclosing && phases.NeedsLocalStage(*caught)) ||
-          (enclosing && !phases.SameCatch(*caught, *enclosing))) states[parent.value].rejected = 1;
+      auto expected = catch_at(parent, *child_fields[child.value], child);
+      if (!expected) expected = enclosing;
+      const auto child_exit = exits.empty() ? std::nullopt : exits[child.value];
+      if ((!expected && phases.NeedsLocalStage(*caught)) ||
+          (expected && !phases.SameCatch(*caught, *expected)) ||
+          (child_exit && !phases.SameCatch(*child_exit, expected.value_or(*caught))))
+        states[parent.value].rejected = 1;
       if (!enclosing) enclosing = caught;
     }
     if (!--pending[parent.value]) ready[count++] = parent;
@@ -597,6 +639,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
     enclosing.resize(graph.ops.size());
     result.members.resize(graph.ops.size());
     result.throwers.resize(graph.ops.size());
+    if (!exits.empty()) result.prefix_throwers.resize(graph.ops.size());
     while (count) {
       const auto id = ready[--count];
       if (!selected[id.value]) continue;
@@ -608,7 +651,9 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
         if (catches[id.value] && phases.NeedsLocalStage(*catches[id.value])) result.eager_inputs[id.value].reset();
         else {
           if (!enclosing[id.value]) enclosing[id.value] = id;
-          result.throwers[id.value] = catches[id.value];
+          const auto exit = exits.empty() ? std::nullopt : exits[id.value];
+          result.throwers[id.value] = exit ? exit : catches[id.value];
+          if (exit) result.prefix_throwers[id.value] = catches[id.value];
         }
       }
     }
@@ -893,7 +938,9 @@ static void IndexStagedLiteralReferences(
       blocked[i] = 1;
       continue;
     }
-    if (!result[i]) result[i] = LiteralReferenceView{*objects.ends[i], *input, objects.throwers[i]};
+    if (!result[i]) result[i] = LiteralReferenceView{.last = *objects.ends[i], .input = *input,
+        .thrower = objects.throwers[i],
+        .prefix_thrower = objects.prefix_throwers.empty() ? std::nullopt : objects.prefix_throwers[i]};
   }
   for (std::size_t i = 0; i < objects.members.size(); ++i) {
     const auto owner = objects.members[i];

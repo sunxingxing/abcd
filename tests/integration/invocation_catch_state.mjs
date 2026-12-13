@@ -103,7 +103,7 @@ async function checkIncompleteClassMembers() {
     try {
       return receiver.send({ index: entry.index,
         left: ((entry.left || (saved = before, '[')) + prefix) + left,
-        right: ((entry.right || (saved = after, ']')) + prefix) + right });
+        right: ((entry.right || (saved = after, ']')) + prefix) + right }, (saved = 9, entry.index));
     } catch (error) { return receiver.report(error, before, after, saved); }`;
   const variants = [
     ['direct', `run(${parameters}) { ${body} }`],
@@ -246,10 +246,91 @@ async function checkNestedInvocationSnapshots() {
   }
 }
 
+async function checkLiteralArgumentSnapshots() {
+  const first = 'first: (entry.first || (saved = leftState, left)) + prefix';
+  const second = 'second: ((entry.second || (saved = rightState, right)) + prefix) + right';
+  const fields = `{ index: entry.index, ${first}, ${second} }`;
+  const cases = [
+    ['one-field', `{ ${first} }`, true],
+    ['two-fields', fields, true],
+    ['reordered-fields', `{ ${second}, index: entry.index, ${first} }`, true],
+    ['separate-arguments', `{ ${first} }, { ${second} }`, true],
+    ['preceding-getter', `entry.tail, ${fields}`, true],
+    ['following-getter', `${fields}, entry.tail`, true],
+    ['updated-between-fields', `{ ${first}, middle: (saved = 99, entry.tail), ${second} }`, false],
+    ['updated-before-later-argument', `${fields}, (saved = 99, entry.tail)`, false],
+  ];
+  function observe(run, flag, skipFirst, skipSecond, fault) {
+    const events = [];
+    const sentinel = {};
+    const step = (name, value) => {
+      events.push(name);
+      if (fault === name) throw sentinel;
+      return value;
+    };
+    const receiver = {get send() {
+      step('lookup');
+      return function(...args) {
+        assert.equal(this, receiver);
+        return step('invoke', args);
+      };
+    }};
+    const get = (name, value) => {
+      Object.defineProperty(receiver, 'send', {configurable: true, value() { assert.fail('reference reread'); }});
+      return step(name, value);
+    };
+    const entry = {flag, get index() { return get('index', 3); },
+      get first() { return get('first', skipFirst ? 'first' : ''); },
+      get second() { return get('second', skipSecond ? 'second' : ''); },
+      get tail() { return get('tail', 'tail'); }};
+    let conversions = 0;
+    const prefix = {[Symbol.toPrimitive]() { return step(`convert-${++conversions}`, 'prefix'); }};
+    const result = run(receiver, entry, 'left', 'right', prefix, (error, saved) => {
+      assert.equal(error, sentinel);
+      return step('report', {saved});
+    });
+    return {events, result};
+  }
+  for (const [name, args, supported] of cases) {
+    const source = `export function run(receiver, entry, left, right, prefix, report) {
+      let leftState = 0, rightState = 0;
+      if (entry.flag) ++leftState; else ++rightState;
+      let saved = leftState + rightState;
+      try { return receiver.send(${args}); }
+      catch (error) { return report(error, saved); }
+    }`;
+    const work = join(directory, `literal-argument-${name}`);
+    mkdirSync(work);
+    writeFileSync(join(work, 'source.js'), source);
+    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18', '--opt-level=0',
+      '--extension=js', '--record-name=source', '--output=source.abc', 'source.js'], {cwd: work});
+    const output = join(work, 'out');
+    execFileSync(engine, [join(work, 'source.abc'), output, '--debug-artifacts', '--workers', '8']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+    const record = records.find(row => row.source_status !== 2);
+    if (!supported && !record?.source_complete) {
+      // A subsequent actual write needs its own save and cannot borrow a field's snapshot.
+      assert.equal(record?.source_status, 3, name);
+      assert.equal(record.source_failure?.call_reference?.kind, 1, name);
+      continue;
+    }
+    assert.equal(record?.source_complete, true, `${name}: ${JSON.stringify(record?.source_failure)}`);
+    const original = (await load(source)).run;
+    const recovered = (await load(readFileSync(join(output, record.source)))).run;
+    for (const flag of [false, true]) for (const skipFirst of [false, true]) for (const skipSecond of [false, true]) {
+      for (const fault of ['', 'lookup', 'index', 'first', 'second', 'tail', 'convert-1', 'convert-2', 'invoke']) {
+        assert.deepEqual(observe(recovered, flag, skipFirst, skipSecond, fault),
+          observe(original, flag, skipFirst, skipSecond, fault), `${name}/${flag}/${skipFirst}/${skipSecond}/${fault}`);
+      }
+    }
+  }
+}
+
 try {
   await checkForwardedFieldSnapshots();
   await checkIncompleteClassMembers();
   await checkNestedInvocationSnapshots();
+  await checkLiteralArgumentSnapshots();
   for (const args of ['key, ++index', '++index, ++index']) {
     const siblingRead = args.startsWith('++');
     const source = `export function run(obj, key, index, caught) {

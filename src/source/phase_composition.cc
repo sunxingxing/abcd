@@ -265,6 +265,7 @@ class Composition {
   // Returns whether the node has a proved span (kVerify throws instead).
   bool Compose(OpId consumer, Mode mode, std::span<std::optional<WorkBlockId>> argument_joins = {},
       bool replay_local_references = false) {
+    if (consumer.value < entry_thrower_.size()) entry_thrower_[consumer.value].reset();
     const auto& op = graph_.ops[consumer.value];
     const bool may_throw = EvaluationMayThrow(graph_, plan_, consumer);
     const auto fail = [&]() -> bool {
@@ -349,6 +350,7 @@ class Composition {
       begin_[consumer.value] = {op.block, op.order};
       last_[consumer.value] = atom->last;
       if (transitive_) thrower_[consumer.value] = thrower;
+      if (transitive_ && atom->prefix_thrower) SetEntryThrower(consumer, *atom->prefix_thrower);
       return true;
     }
     if (op.life != ValueLife::kLive || excluded_[consumer.value] ||
@@ -360,12 +362,19 @@ class Composition {
     // known; never invent an exception exit on the copy/binary operation.
     // Each insertion checks its real dispatch and pre-throw copy state.
     std::optional<OpId> subtree_thrower;
+    std::optional<OpId> last_thrower;
+    OpId active_throw = consumer;
+    bool staged = false;
+    // Operands are visited backwards. Once a checked child changes the
+    // snapshot, earlier siblings must match its entry, while the parent
+    // still ends with the last stage it evaluated.
     const auto fits_catch = [&](OpId thrower) {
       if (!transitive_)
         return may_throw && corridors_.SameCatch(thrower, consumer) && !corridors_.NeedsLocalStage(thrower);
       if (corridors_.NeedsLocalStage(thrower) ||
           (subtree_thrower && !corridors_.SameCatch(thrower, *subtree_thrower)) ||
-          (may_throw && !corridors_.SameCatch(thrower, consumer))) return false;
+          (may_throw && !corridors_.SameCatch(thrower, active_throw))) return false;
+      if (!last_thrower) last_thrower = thrower;
       subtree_thrower = thrower;
       return true;
     };
@@ -459,6 +468,11 @@ class Composition {
         if (link.added) continue;
         return fail();
       }
+      if (producer.value < entry_thrower_.size() && entry_thrower_[producer.value]) {
+        active_throw = *entry_thrower_[producer.value];
+        subtree_thrower = active_throw;
+        staged = true;
+      }
       if (checked_mode_) {
         checked |= checked_tree_[producer.value] != 0;
         checked_argument |= checked_tree_[producer.value] &&
@@ -522,12 +536,13 @@ class Composition {
     }
     if (transitive_) {
       if (may_throw) {
-        if (subtree_thrower && !corridors_.SameCatch(*subtree_thrower, consumer)) return fail();
+        if (subtree_thrower && !corridors_.SameCatch(*subtree_thrower, active_throw)) return fail();
         // The root itself has not moved: its own staging is allowed. Any
         // parent must prove the same snapshot and a supported staging placement.
-        subtree_thrower = consumer;
+        last_thrower = consumer;
       }
-      thrower_[consumer.value] = subtree_thrower;
+      thrower_[consumer.value] = may_throw || staged ? last_thrower : subtree_thrower;
+      if (staged && subtree_thrower) SetEntryThrower(consumer, *subtree_thrower);
     }
     valid_[consumer.value] = 1; events_[consumer.value] = events; selection_[consumer.value] = selection;
     fresh_[consumer.value] = fresh; begin_[consumer.value] = cursor; last_[consumer.value] = last;
@@ -1005,7 +1020,7 @@ class Composition {
     return !native_fields_.empty() && native_fields_[id.value].has_value();
   }
   struct StagedField { OpId allocation, previous; };
-  struct StagedOperand { OpId last; UseId input; };
+  struct StagedOperand { OpId last; UseId input; std::optional<OpId> prefix_thrower; };
   void PrepareStagedFields() {
     if (!transitive_ || checked_mode_ || snapshot_reads_ || !plan_.literals ||
         std::none_of(seed_.begin(), seed_.end(), [&](const auto& seed) { return seed.has_value(); })) return;
@@ -1055,6 +1070,14 @@ class Composition {
     if (staged.previous == staged.allocation && EvaluationMayThrow(graph_, plan_, staged.allocation))
       signature = staged.allocation;
     const auto thrown = thrower_[field.value];
+    if (signature && thrown && !corridors_.SameCatch(*signature, *thrown)) {
+      if (const auto* stage = corridors_.LiteralStage(field);
+          stage && corridors_.SameCatch(*signature, stage->prefix) && corridors_.SameCatch(*thrown, stage->tail) &&
+          (!verified_emission_ || corridors_.CoversOperandStage(field, stage->tail, *verified_emission_))) {
+        if (!object->prefix_thrower) object->prefix_thrower = signature;
+        signature = thrown;
+      }
+    }
     if (before.kind != Stop::Kind::kEvent || before.op != staged.previous ||
         (thrown && (corridors_.NeedsLocalStage(*thrown) ||
                     (signature && !corridors_.SameCatch(*signature, *thrown))))) {
@@ -1064,10 +1087,16 @@ class Composition {
     if (object->last != field) return;
     const auto id = staged.allocation;
     const auto& allocation = graph_.ops[id.value];
-    literal_atoms_[id.value] = LiteralReferenceView{field, object->input, signature};
+    literal_atoms_[id.value] = LiteralReferenceView{.last = field, .input = object->input,
+        .thrower = signature, .prefix_thrower = object->prefix_thrower};
+    if (object->prefix_thrower) SetEntryThrower(id, *object->prefix_thrower);
     valid_[id.value] = events_[id.value] = selection_[id.value] = 1;
     begin_[id.value] = {allocation.block, allocation.order};
     last_[id.value] = field;
+  }
+  void SetEntryThrower(OpId root, OpId prefix) {
+    if (entry_thrower_.empty()) entry_thrower_.resize(graph_.ops.size());
+    entry_thrower_[root.value] = prefix;
   }
   void AddPending(std::vector<OpId>& values, OpId id) {
     if (values.empty()) {
@@ -1655,7 +1684,7 @@ class Composition {
   bool replay_references_ = false;
   std::optional<OpId> prefix_root_;
   UseId prefix_end_{};
-  std::vector<std::optional<OpId>> thrower_;
+  std::vector<std::optional<OpId>> thrower_, entry_thrower_;
   std::vector<std::uint8_t> checked_tree_;
   std::vector<ReferenceComposition> references_;
   bool propose_later_arguments_ = false;
