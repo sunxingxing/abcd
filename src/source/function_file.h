@@ -74,7 +74,6 @@ struct FileFunction {
   abc::FrameLayout frame;
   FunctionInput input;
   FunctionValues values;
-  std::size_t allocated_bytes = 0;
   std::optional<ModuleReads> module_reads;
   std::optional<ModuleCapturePrefix> module_capture_prefix;
   // Record-entry evidence must not enlarge every method in a family.
@@ -112,9 +111,6 @@ enum class FunctionBodyMode : std::uint8_t {
 // Same unchanged file/header/index/identity, with a validated method position.
 // Reads the ABI and body itself and retains original input alongside working
 // values for creation/capture binding. No sidecars, receipts or source claims.
-// File/index storage is caller-admitted. This allowance includes retained body,
-// input and values plus each preparation pass's scratch. Existing input/value
-// passes have per-pass work caps, not one cumulative family work counter.
 // An optional caller-owned record context resolves module accesses without
 // repeating file packaging/record discovery for each family member. Its storage
 // is caller-admitted. Absent context leaves module binding obligations open.

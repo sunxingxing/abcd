@@ -134,7 +134,6 @@ class LiteralPath {
         if (*error == EvaluationError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kFlow;
       }
-      const auto cost = std::get<EvaluationAliasCost>(aliases);
     }
     auto effects = BuildEffectOrder(graph);
     if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&effects)) {

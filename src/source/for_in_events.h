@@ -33,8 +33,6 @@ struct ForInEvents {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
   std::vector<ForInEventPair> loops; // Same acquisition order as ForInPlan.
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 [[nodiscard]] std::variant<ForInEvents, ForInFailure> BuildForInEvents(
     const analysis::ValueProgram&, const ForInPlan&);

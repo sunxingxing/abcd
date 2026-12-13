@@ -123,7 +123,7 @@ std::variant<ImplicitConstructorProof, Error> ProveImplicitConstructor(
       }
     }
     Require(count == forwarded.size());
-    return ImplicitConstructorProof{*first_call, {}, {}};
+    return ImplicitConstructorProof{*first_call};
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }

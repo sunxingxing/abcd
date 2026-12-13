@@ -1130,7 +1130,6 @@ class ForestBuilder {
       if (*error == ObjectDescriptorError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kOwnership;
     }
-    const auto& check = std::get<ObjectPropertyOrderCheck>(verified);
 
     for (std::size_t i = 0; i < plan->state.properties.size(); ++i) {
       const auto name = constants_.object_keys[i];

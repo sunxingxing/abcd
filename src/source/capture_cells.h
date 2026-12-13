@@ -83,8 +83,6 @@ struct CaptureCells {
   std::vector<DeferredCellInitialization> deferred;
   // Sorted parent cells that need explicit state from the original allocation.
   std::vector<CellId> guarded_slots;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class CaptureCellError : std::uint8_t {
   kOwner, kRevision, kCreation, kInput, kCell, kCoverage, kBinding,

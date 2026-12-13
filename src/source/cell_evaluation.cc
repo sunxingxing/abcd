@@ -270,7 +270,6 @@ std::variant<CellEvaluation, CellEvaluationError> BuildEvaluation(
     CellEvaluation result{std::move(cells),
                           std::move(initialization),
                           incoming,
-                          {}, {},
                           std::move(topology),
                           std::move(identities)};
     if (!result.cells.renewals.empty()) {
@@ -319,6 +318,6 @@ std::variant<VerifiedCellEvaluation, CellEvaluationError> VerifiedCellEvaluation
   const auto checked = VerifyEvaluation(graph, plan,
       graph.phases.empty() ? CellFlow::kNormal : CellFlow::kPhased, failure);
   if (const auto* error = std::get_if<CellEvaluationError>(&checked)) return *error;
-  return VerifiedCellEvaluation(graph, plan, std::get<std::uint64_t>(checked));
+  return VerifiedCellEvaluation(graph, plan);
 }
 }  // namespace abcd::source

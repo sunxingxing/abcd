@@ -58,7 +58,6 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
     if (*error == ObjectDescriptorError::kWorkLimit) throw Error::kWorkLimit;
     throw Error::kConstant;
   }
-  const auto check = std::get<ObjectPropertyOrderCheck>(verified);
   // One cursor per allocation, not a per-property scan of objects or methods.
   std::vector<std::uint32_t> cursors;
   cursors.resize(graph.ops.size());

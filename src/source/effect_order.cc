@@ -373,7 +373,7 @@ BuildExecutionAnchorOrder(const analysis::ValueProgram& graph,
   auto built = BuildOrder(graph, {}, anchors, OrderedDomain::kSelectedEvents);
   if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&built)) return *error;
   auto& order = std::get<EffectOrderFacts>(built);
-  return ExecutionAnchorOrder{std::move(order.after), {}, {}};
+  return ExecutionAnchorOrder{std::move(order.after)};
 }
 
 }

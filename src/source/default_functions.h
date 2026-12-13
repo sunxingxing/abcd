@@ -15,8 +15,6 @@ std::vector<const SignatureFunctionBinding*> IndexSignatureFunctions(
 struct DefaultFunctions {
   std::vector<FunctionBinding> body;
   std::vector<SignatureFunctionBinding> signature;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Partition actual family occurrences after capture rebinding. This preserves
 // conditional child/capture obligations; it grants no signature scope or syntax.

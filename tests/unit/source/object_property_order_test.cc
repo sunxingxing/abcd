@@ -175,9 +175,6 @@ std::uint64_t Scale(unsigned n, bool mixed) {
   test::Check(std::holds_alternative<ObjectPropertyOrder>(
       OrderObjectProperties(state)));
 
-
-  auto check = std::get<ObjectPropertyOrderCheck>(
-      VerifyObjectPropertyOrder(state, order.events));
   test::Check(std::holds_alternative<ObjectPropertyOrderCheck>(
       VerifyObjectPropertyOrder(state, order.events)));
 

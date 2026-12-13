@@ -34,7 +34,6 @@ struct ObjectRestPlan {
   // Borrowed semantic facts become these two-bit non-nullish proofs for
   // deferred fields. No separate topology or dominance computation.
   std::vector<std::uint8_t> nonnull;
-  std::size_t allocated_bytes = 0;
 };
 [[nodiscard]] inline bool IsObjectRestTarget(const EvaluationPlan& plan, analysis::OpId operation) {
   return plan.object_rest && operation.value < plan.object_rest->placements.size() &&

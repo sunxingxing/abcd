@@ -705,7 +705,7 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
   return aliases;
 }
 
-std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
+std::variant<EvaluationAliasesBuilt, EvaluationFailure> BuildEvaluationAliases(
     const analysis::ValueProgram& graph, EvaluationPlan& plan,
     const CellEvaluation* literal_cells, std::span<const std::optional<ValueId>> snapshot_aliases,
     const DominatorTree* dominators) {
@@ -801,7 +801,7 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
         visits[pending[j].value] = AliasVisit::kResolved;
       }
     }
-    return EvaluationAliasCost{};
+    return EvaluationAliasesBuilt{};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
@@ -827,7 +827,7 @@ std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
     bool candidate = false, parallel = false;
     auto values = DominatingSnapshots(graph, plan, identities, dominators,
         SnapshotCopies::kException, &candidate, &parallel);
-    return CatchSnapshotAliases{std::move(values), {}, {}, candidate, parallel};
+    return CatchSnapshotAliases{std::move(values), candidate, parallel};
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
@@ -836,9 +836,9 @@ std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
 std::variant<SelectionSnapshotAliases, EvaluationFailure> ProposeSelectionSnapshotAliases(
     const ValueProgram& graph, const EvaluationPlan& plan, const DominatorTree& dominators) {
   try {
-    if (!SelectionSnapshots(plan)) return SelectionSnapshotAliases{{}, 0};
+    if (!SelectionSnapshots(plan)) return SelectionSnapshotAliases{};
     auto aliases = DominatingSnapshots(graph, plan, {}, &dominators, SnapshotCopies::kSelection);
-    return SelectionSnapshotAliases{std::move(aliases), std::uint64_t{}};
+    return SelectionSnapshotAliases{std::move(aliases)};
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }

@@ -23,8 +23,6 @@ struct LoopDeclarations {
   // allocated before the first retained declarator, not before omitted roots.
   std::vector<LoopEnvironmentEntry> environments;
   std::vector<LoopEnvironmentBinding> bindings;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
 };
 // Consume one immutable projection. Initializer ownership is disjoint in the
 // verified LoopSyntax; an ordered expression prefix stays at its occurrence,

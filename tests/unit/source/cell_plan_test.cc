@@ -355,7 +355,7 @@ std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overw
     auto candidate = plan;
     return BuildEvaluationAliases(graph, candidate);
   };
-  const auto cost = std::get<EvaluationAliasCost>(BuildEvaluationAliases(graph, plan));
+  test::Check(std::holds_alternative<EvaluationAliasesBuilt>(BuildEvaluationAliases(graph, plan)));
   std::uint32_t fields = 0;
   for (const auto& op : graph.ops) {
     if (!std::holds_alternative<ValueOwnWrite>(op.operation)) continue;

@@ -18,8 +18,6 @@ enum class RegExpLiteralError : std::uint8_t {
 };
 struct RegExpLiteralPlan {
   std::string literal;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Conservative ECMA Pattern grammar validation; never execute a regexp or
 // turn an unproved runtime SyntaxError into a module's early SyntaxError.

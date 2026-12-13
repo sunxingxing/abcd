@@ -49,11 +49,6 @@ struct IteratorProtocolScan {
   analysis::CfgRevision cfg_revision;
   std::vector<IteratorProtocolCandidate> candidates;
   std::vector<IteratorRegionCandidate> regions;
-  // Conservative simultaneous peak including delegated verifier grants.
-  // Not a retained-size charge: only the two vector capacities survive.
-  std::size_t allocated_bytes = 0;
-  std::size_t retained_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class IteratorScanError : std::uint8_t {
   kInput, kKeys, kIdentity, kCorrespondence, kResourceLimit, kWorkLimit

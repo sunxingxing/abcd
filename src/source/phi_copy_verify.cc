@@ -103,7 +103,7 @@ std::variant<VerifiedPhiCopies, PhiCopyError> VerifiedPhiCopies::Check(
     const analysis::ValueProgram& graph, const PhiCopies& plan, PhiFlow flow, std::span<const ForOfUseDisposition> for_of) {
   const auto checked = VerifyPhiCopiesForFlow(graph, plan, flow, for_of);
   if (const auto* error = std::get_if<PhiCopyError>(&checked)) return *error;
-  return VerifiedPhiCopies(graph, plan, for_of, std::get<std::uint64_t>(checked));
+  return VerifiedPhiCopies(graph, plan, for_of);
 }
 bool VerifiedPhiCopies::Matches(const analysis::ValueProgram& graph, const PhiCopies& plan,
     PhiFlow flow, std::span<const ForOfUseDisposition> for_of) const {

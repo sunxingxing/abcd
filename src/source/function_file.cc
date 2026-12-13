@@ -648,7 +648,7 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
     }
     if (file.CheckReadConsistency()) throw Error::kChanged;
     return FileFunction{std::move(body), frame, std::move(input), std::move(values),
-        0, std::move(module_reads), {}, std::move(cleanup), {}, {}, std::move(gap)};
+        std::move(module_reads), {}, std::move(cleanup), {}, {}, std::move(gap)};
   } catch (TreeStructureError error) {
     return FunctionFileFailure{error == TreeStructureError::kWorkLimit
         ? FunctionInputFailure{FunctionInputError::kWorkLimit}

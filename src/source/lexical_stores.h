@@ -20,8 +20,6 @@ struct LexicalStoreFailure {
 };
 struct LexicalStores {
   std::size_t stores = 0, captured = 0, signature = 0;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Borrow unchanged original input, working cells and independently checked
 // tree/flow. Recheck ALL original store operands and actual assignment targets.

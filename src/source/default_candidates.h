@@ -55,8 +55,6 @@ struct DefaultCandidates {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
   std::vector<DefaultCandidate> values;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   std::optional<CapturedDefaultCandidate> capture;
 };
 enum class DefaultCandidateError : std::uint8_t {

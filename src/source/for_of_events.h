@@ -45,8 +45,6 @@ struct ForOfEvents {
   std::vector<ForOfEvent> events;
   std::vector<ForOfValueCommit> commits;
   std::vector<ForOfClosePort> ports;
-  std::size_t allocated_bytes=0, peak_bytes=0;
-  std::uint64_t work=0;
 };
 [[nodiscard]] std::variant<ForOfEvents,ForOfIterationFailure> BuildForOfEvents(
     const abc::MethodBody&, const analysis::ValueProgram&, const analysis::PhasedValueInput&,

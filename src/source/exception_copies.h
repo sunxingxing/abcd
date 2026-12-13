@@ -39,8 +39,6 @@ struct ExceptionCopies {
   std::vector<std::optional<CatchSlotId>> staging;
   std::vector<CatchSlot> slots;
   std::vector<CatchCommit> commits;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // The single interpretation of an exceptional copy occurrence. A copy that
 // the verified for-of protocol consumes has no executable source staging:

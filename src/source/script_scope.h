@@ -37,8 +37,6 @@ struct ScriptScope {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
   std::vector<ScriptDeclaration> declarations;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // No module table or module binding is fabricated. The record adapter proves
 // same-file script ownership; this pass owns only original global commits.

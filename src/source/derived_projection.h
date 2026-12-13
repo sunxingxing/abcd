@@ -68,8 +68,6 @@ struct DerivedProjection {
   // actual super store. A creation independently proves store dominance; an
   // incomparable write may require a finer cell snapshot than this suffix fact.
   std::vector<ReceiverInitialization> receiver_initializations;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   std::optional<DerivedPropertyReceivers> property_receivers = {};
 };
 enum class DerivedProjectionError : std::uint8_t {
@@ -89,17 +87,14 @@ struct DerivedProtocolFailure {
 // constructor. This does not authorize spread-array expansion, heritage emission,
 // receiver substitution, or changing constructor returns. Optional same-file
 // capture input independently proves preservation through actual descendants;
-// absent input retains conservative refusal after an unproved creation. Caller admits
-// the retained input/work pair; original proof and projection use separate bounded
-// passes with disjoint scratch and the supplied per-pass work limit.
+// absent input retains conservative refusal after an unproved creation.
+// The original proof and projection use separate scratch storage.
 [[nodiscard]] std::variant<DerivedProjection, DerivedProjectionError> ProjectDerivedConstructor(
     const FileFunction&, const FunctionContext&,
     const DerivedCaptureInput* captures = nullptr, const DefaultBody* defaults = nullptr,
     std::optional<analysis::DerivedConstructorError>* protocol_failure = nullptr);
 struct ReceiverPublications {
   std::vector<CellId> cells;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Check publication timing only for proved candidates with a capture that
 // may run early. All stored values were classified by ProjectDerivedConstructor.

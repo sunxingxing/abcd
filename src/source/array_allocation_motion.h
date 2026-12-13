@@ -7,8 +7,7 @@
 #include "abcd/source/source_contract.h"
 namespace abcd::source {
 struct ArrayAllocationMotion {
-  std::size_t moved = 0, allocated_bytes = 0;
-  std::uint64_t work = 0;
+  std::size_t moved = 0;
 };
 enum class ArrayMotionError : std::uint8_t { kInput, kResourceLimit, kWorkLimit };
 // The source owner separately checks the literal descriptor and the resource

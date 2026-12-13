@@ -32,8 +32,6 @@ struct ExceptionForwarding {
   // exact SSA value. Invocation receiver identity and exceptional forwarding
   // are separate obligations. Present only on request, sorted by guard.
   std::vector<ForwardedReceiverReturn> receiver_returns;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   // Match the universal route against the incoming Catch definition.
   [[nodiscard]] std::optional<ForwardedException> ForCatch(
       CatchBinding binding, std::span<const analysis::ValueId> canonical) const;
@@ -66,8 +64,6 @@ struct ProtocolForwarding {
   // Sorted by original exit. These routes reach an alternate completion
   // root after composing the exact selected input at each forwarded Catch.
   std::vector<ClosedDispatch> closed_dispatches;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   bool operator==(const ProtocolForwarding& b) const {
     return regions==b.regions && blocks==b.blocks && operations==b.operations && exits==b.exits &&
         close_enclosures==b.close_enclosures && closed_dispatches==b.closed_dispatches;

@@ -610,8 +610,7 @@ std::variant<CallArgumentUses, CallPlanError> IndexCallArgumentUses(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation) {
   try {
     auto uses = ArrayUses(graph, evaluation);
-    const auto bytes = sizeof(CallArgumentUses) + uses.capacity() * sizeof(std::size_t);
-    return CallArgumentUses{std::move(uses), bytes, {}};
+    return CallArgumentUses{std::move(uses)};
   } catch (CallPlanError error) { return error;
   } catch (const std::bad_alloc&) { return CallPlanError::kResourceLimit;
   } catch (const std::length_error&) { return CallPlanError::kResourceLimit; }

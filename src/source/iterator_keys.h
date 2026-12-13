@@ -28,9 +28,6 @@ struct IteratorKeys {
   analysis::CfgRevision cfg_revision;
   std::vector<IteratorKeyOrigin> origins; // PoolIndex order; aliases retained.
   std::vector<IteratorKeyUse> uses;       // OpId order.
-  std::size_t allocated_bytes = 0;
-  std::size_t retained_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class IteratorKeyError : std::uint8_t { kInput, kResourceLimit, kWorkLimit };
 using IteratorKeysResult = std::variant<IteratorKeys, IteratorKeyError, abc::MetadataError>;
@@ -40,7 +37,7 @@ struct IteratorKeyInput {
   const abc::MetadataIndex& index;
 };
 // Borrowed immutable file/index/graph. Resolves each pool slot once and reads
-// each aliased string entity once. O(U log U + string bytes), charged scratch.
+// each aliased string entity once. O(U log U + string bytes).
 // No TreeConstants, source symbols, module binding or name allocation.
 [[nodiscard]] IteratorKeysResult ResolveIteratorKeys(const IteratorKeyInput&,
     abc::EntityOffset method, const analysis::ValueProgram&);

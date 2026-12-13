@@ -20,8 +20,6 @@ struct DefinitionElisions {
   std::vector<StmtId> statements;
   std::vector<InitialValueElision> initial_values;
   [[nodiscard]] bool Empty() const { return writes.empty() && statements.empty() && initial_values.empty(); }
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Consumes demand facts from this exact unchanged flow. The shared sparse
 // liveness solver closes dead-copy cascades before any delta is applied.
@@ -40,8 +38,6 @@ struct BindingElision {
 };
 struct BindingElisions {
   std::vector<BindingElision> declarations;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Consume CURRENT retained syntax and value demand after dead-write projection.
 // A surviving binding also retains references in its inert unused initializer;
@@ -56,8 +52,6 @@ struct BindingElisions {
 struct StorageInitializations {
   std::vector<std::optional<SymbolId>> stores;
   std::vector<std::uint8_t> blocked;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
 };
 // Separately preserve live undefined values after proposed storage sharing.
 // Shared liveness decides value retention; completion dominance proves that

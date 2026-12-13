@@ -230,7 +230,7 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
     }
     SolveDerivedValueStates(states, edges);
     states.resize(values);
-    return DerivedValueStates{std::move(states), {}, {},
+    return DerivedValueStates{std::move(states),
         locals && !locals->unpreserved_capture,
         locals ? std::move(locals->capture_writes) : std::vector<LocalCaptureWrite>{},
         locals ? std::move(locals->site_order) :
