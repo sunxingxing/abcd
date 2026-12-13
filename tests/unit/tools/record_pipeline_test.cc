@@ -136,6 +136,33 @@ void CheckLateLargeRecordStartsWithOrdinaryWork() {
   Check(std::ranges::all_of(written, [](bool value) { return value; }));
 }
 
+void CheckStaggeredWorkerReuse() {
+  using namespace abcd::tools;
+  constexpr std::array<std::size_t, 6> large{1, 4, 7, 10, 13, 16};
+  std::array<std::thread::id, 21> prepared_by{};
+  const auto prepare = [&](std::size_t ordinal) {
+    prepared_by[ordinal] = std::this_thread::get_id();
+    return ordinal;
+  };
+  auto charge = [&](std::size_t ordinal) {
+    return RecordCharge{std::ranges::binary_search(large, ordinal) ? kQueuedSourceBytes + 1 : 1, 1};
+  };
+  const auto write = [](std::size_t ordinal, std::size_t result) {
+    Check(ordinal == result);
+    return 0;
+  };
+  Check(ExportRecords(prepared_by.size(), 4, prepare, charge, write, nullptr,
+                      RecordWriteOrder::kCompletion, large) == 0);
+  for (auto ordinal : large) Check(prepared_by[ordinal] == prepared_by[large.front()]);
+  std::size_t next = 0;
+  Check(ExportRecords(prepared_by.size(), 1, prepare, charge,
+                      [&](std::size_t ordinal, std::size_t) {
+                        Check(ordinal == next++);
+                        return 0;
+                      }, nullptr, RecordWriteOrder::kCompletion, large) == 0);
+  Check(next == prepared_by.size());
+}
+
 void CheckOversizedHandoff(bool overlap) {
   using namespace abcd::tools;
   constexpr std::array<std::size_t, kMaxRecordWorkers> staggered{0, 1, 2, 3, 4, 5, 6, 7};
@@ -181,6 +208,7 @@ int main() {
   CheckStaggeredRecordsDoNotParkOrdinaryWorkers(false);
   CheckStaggeredRecordsDoNotParkOrdinaryWorkers(true);
   CheckStaggeredPrepareFailure();
+  CheckStaggeredWorkerReuse();
   CheckOversizedHandoff(false);
   CheckOversizedHandoff(true);
   using namespace abcd::tools;
