@@ -1259,7 +1259,8 @@ class FamilyTrees {
       const RestAbiInput rest_input{phase ? phase->OriginalBody() : function.Body(),
           phase ? phase->Phases().CellEnvironments() :
           (function.Normal().values.environments ? &*function.Normal().values.environments : nullptr),
-          phase ? &phase->GuardedReads() : nullptr};
+          phase ? &phase->GuardedReads() : nullptr,
+          phase ? phase->Phases().Modules() : nullptr};
       auto abi_result = phase ? BuildPhasedFunctionAbi(graph, evaluation, constructed.tree,
           context.Frame(), context.Length(), for_of ? &*for_of : nullptr, &rest_input, lexical_receiver_checks) :
           BuildFunctionAbi(graph, constructed.tree, context.Frame(), context.Length(), &rest_input,

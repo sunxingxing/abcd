@@ -9,12 +9,14 @@
 
 namespace abcd::analysis { struct GuardedReads; }
 namespace abcd::source {
+struct ModuleAliases;
 // Original frame input and verified environment topology for re-deriving native
 // rest ownership when a private, overwritten scalar initialization remains.
 struct RestAbiInput {
   const abc::MethodBody& body;
   const analysis::ValueEnvironments* environments;
   const analysis::GuardedReads* guarded_reads = nullptr;
+  const ModuleAliases* modules = nullptr;
 };
 struct EvaluationPlan;
 struct ForOfEvaluationInput;
