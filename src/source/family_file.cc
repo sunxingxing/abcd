@@ -902,24 +902,38 @@ class FamilyReader {
   }
   std::optional<analysis::InstructionId> OrdinaryClassCaptureSite(ClassCreator creator, const FunctionContext& owner,
       abc::EntityOffset record, std::optional<analysis::InstructionId> known_site) {
-    const auto* member = owner.ClassSite();
-    if (!creator || !member || member->creation.kind != abc::ClassKind::kOrdinary ||
-        member->creator != creator.Method() || creator.Identity() != owner.Identity() ||
+    const auto* context = owner.ClassContext();
+    if (!creator || !context || context->Constructor() || creator.Identity() != owner.Identity() ||
         creator.Record() != record) return {};
-    if (!known_site) {
-      known_site = creator.Site(owner);
+    const auto site = known_site ? known_site : creator.Site(owner);
+    if (!site) return {};
+    if (const auto* defined = context->DefinedMember()) {
+      // Installation checks the method's class placement. RuntimeDefineMethod
+      // captures the environment at its own creation, before installation.
+      const auto& function = defined->function;
+      const auto instructions = creator.Instructions();
+      if (!std::holds_alternative<LiveClassMember>(defined->definition) ||
+          function.creator != creator.Method() ||
+          function.creation.kind != analysis::CreationKind::kMethod ||
+          site->value >= instructions.size()) return {};
+      const auto& instruction = instructions[site->value];
+      const auto* creation = std::get_if<analysis::FunctionCreation>(&instruction.operation);
+      if (!creation || *creation != function.creation ||
+          instruction.origin.value_or(instruction.pc) != function.pc) return {};
+      return site;
     }
-    if (!known_site) return {};
-    const auto site = *known_site;
+    const auto* member = owner.ClassSite();
+    if (!member || member->creation.kind != abc::ClassKind::kOrdinary ||
+        member->creator != creator.Method()) return {};
     if (const auto* normal = creator.Normal()) {
-      if (!normal->input.IsCreatorOf(owner, record, site)) return {};
+      if (!normal->input.IsCreatorOf(owner, record, *site)) return {};
     } else {
       const auto& graph = creator.Graph();
-      if (site.value >= graph.input.sites.size() || !graph.input.sites[site.value]) return {};
-      const auto point = creator.Point(*graph.input.sites[site.value]);
-      if (!point || point->instruction != site || point->original != member->pc ||
-          site.value >= creator.Instructions().size()) return {};
-      const auto* creation = std::get_if<analysis::ClassCreation>(&creator.Instructions()[site.value].operation);
+      if (site->value >= graph.input.sites.size() || !graph.input.sites[site->value]) return {};
+      const auto point = creator.Point(*graph.input.sites[site->value]);
+      if (!point || point->instruction != *site || point->original != member->pc ||
+          site->value >= creator.Instructions().size()) return {};
+      const auto* creation = std::get_if<analysis::ClassCreation>(&creator.Instructions()[site->value].operation);
       if (!creation || *creation != member->creation) return {};
     }
     // Ordinary methods spelt in the same class literal get the creation's

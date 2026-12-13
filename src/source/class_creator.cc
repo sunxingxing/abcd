@@ -119,12 +119,16 @@ analysis::EntryFrameCount ClassCreator::EntryFramesAt(analysis::OpId creation) c
   if (creation.value >= graph.ops.size()) return {};
   const auto chain = CaptureChainAt(creation);
   if (!chain) return {};
-  const auto* klass = std::get_if<ValueClassCreation>(&graph.ops[creation.value].operation);
+  const auto& operation = graph.ops[creation.value].operation;
+  const auto* klass = std::get_if<ValueClassCreation>(&operation);
+  const auto* method = std::get_if<ValueFunctionCreation>(&operation);
+  const bool retains_environment = (klass && klass->kind == abc::ClassKind::kOrdinary) ||
+      (method && method->kind == CreationKind::kMethod);
   const bool module_entry = module_entry_ || (Phase() && Phase()->IsModuleEntry());
-  // The pinned loader supplies GlobalEnv to the module function. An ordinary
-  // class captures the verified local chain without another lexical parent.
-  const auto coverage = module_entry && klass && klass->kind == abc::ClassKind::kOrdinary &&
-          !chain->outer.value ? EntryFrameCoverage::kModuleChain : EntryFrameCoverage::kKnownPrefix;
+  // The pinned loader supplies GlobalEnv to the module function. Ordinary
+  // class creation and RuntimeDefineMethod both retain the creator's chain.
+  const auto coverage = module_entry && retains_environment && !chain->outer.value
+      ? EntryFrameCoverage::kModuleChain : EntryFrameCoverage::kKnownPrefix;
   return {chain->locals, coverage};
 }
 analysis::EntryFrameCount ClassCreator::EntryFramesAt(
