@@ -388,6 +388,8 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClassOwners(
       q.Require((prepared.initializer_owners != 0 || prepared.static_field_family) ==
           (task.initializer != nullptr), Error::kCreation);
       next += prepared.initializer_owners;
+      if (prepared.instance_body == ClassPreparation::InstanceBody::kDirect)
+        next += prepared.InstanceFieldOwners();
       q.Require(next==task.owners->end && next==prepared.next_owner,Error::kCreation);
     }
     return CreatorClassCost{};
@@ -430,9 +432,11 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyFinishedClassOwners(
             for (const auto& member : members->members) add_tree(member.tree);
           else add_tree(tree.initializer->Tree());
         }
-        if (tree.instance_fields)
+        if (tree.instance_fields) {
           if (const auto* members = tree.instance_fields->Family())
             for (const auto& member : members->members) add_tree(member.tree);
+          else add_tree(tree.instance_fields->Tree());
+        }
       };
       add_class(*task.tree);
       while(!stack.empty()){
@@ -566,8 +570,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
       for(const auto& site:definition.definitions)for(const auto& gap:site.omissions)
         if(gap && gap->later_body)next+=gap->later_body->reserved_owners;
       if (definition.initializer) next += definition.initializer->OwnerCount();
-      if (definition.instance_fields && definition.instance_fields->Family())
-        next += definition.instance_fields->OwnerCount();
+      if (definition.instance_fields) next += definition.instance_fields->OwnerCount();
       q.Require(next==task.owners->end,Error::kCreation);
       *task.tree=std::move(definition);
       task.preparation.reset();

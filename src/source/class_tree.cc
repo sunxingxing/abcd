@@ -317,7 +317,8 @@ std::span<const ClassPreparation::Body> ClassPreparation::MemberBodies() const {
   return shared_members ? std::span<const Body>{shared_members->members.bodies} : std::span<const Body>{bodies};
 }
 std::uint64_t ClassPreparation::InstanceFieldOwners() const {
-  if (!instance_field_family) return 0;
+  if (instance_body == InstanceBody::kAbsent) return 0;
+  if (instance_body == InstanceBody::kDirect) return 1;
   const auto members = MemberBodies();
   const auto& fields = std::get<FamilyPreparation>(members.back());
   // The instance initializer is the final family in emission order. When
@@ -364,7 +365,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
           previous.lexical_bindings == desired.lexical_bindings &&
           (!previous.sendable_slots || previous.sendable_slots == desired.sendable_slots)) {
         result.shared_members = self;
-        result.instance_field_family = self->members.instance_field_family;
+        result.instance_body = self->members.instance_body;
         result.next_owner = first_owner.value;
         auto family = std::size_t{1};  // The retained initializer is family zero.
         for (auto& body : result.MemberBodies()) {
@@ -506,10 +507,16 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       result.next_owner += result.initializer_owners;
     }
     for (const auto& instance : InstanceInitializersAt(creator.Instances(), operation)) {
-      if (result.instance_field_family) throw ClassTreeFailure{Error::kCreation};
+      if (result.instance_body != ClassPreparation::InstanceBody::kAbsent)
+        throw ClassTreeFailure{Error::kCreation};
       auto context = Take<FunctionContext>(ResolveClassInstanceInitializerContext(file, header, index,
           lookup, roles, functions, creator, instance, private_class));
-      result.instance_field_family = read_fields(std::move(context), private_class);
+      result.instance_body = read_fields(std::move(context), private_class)
+          ? ClassPreparation::InstanceBody::kFamily : ClassPreparation::InstanceBody::kDirect;
+      // A directly emitted field body owns one syntax tree even when it
+      // has no nested family to reserve. Keep the next class disjoint.
+      if (result.instance_body == ClassPreparation::InstanceBody::kDirect)
+        result.next_owner += result.InstanceFieldOwners();
     }
     if (result.next_owner > std::uint64_t{UINT32_MAX} + 1) throw ClassTreeFailure{Error::kResourceLimit};
     return result;
@@ -854,7 +861,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
     // fields or the class is refused; it is never silently dropped.
     for (const auto& instance : InstanceInitializersAt(creator.Instances(), operation)) {
       if (tree.instance_fields) throw ClassTreeFailure{Error::kCreation};
-      if (preparation && preparation->instance_field_family) {
+      if (preparation && preparation->instance_body == ClassPreparation::InstanceBody::kFamily) {
         if (prepared_body >= bodies.size()) throw ClassTreeFailure{Error::kMember};
         const auto* prepared = std::get_if<FamilyPreparation>(&bodies[prepared_body]);
         if (!prepared) throw ClassTreeFailure{Error::kMember};

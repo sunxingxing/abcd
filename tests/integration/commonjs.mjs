@@ -83,6 +83,16 @@ const fixtures = {
       return Counter;
     };
   `,
+  class_sibling_fields: `
+    module.exports = function make(seed, field) {
+      class First {
+        value = field(seed);
+        read() { return this.value; }
+      }
+      class Second { read() { return 23; } }
+      return [First, Second];
+    };
+  `,
   ...Object.fromEntries([["object", "{}"], ["array", "[]"], ["branch", "flag ? {} : []"]]
     .map(([kind, value]) => [`constructor_default_${kind}`, `
       class Counter {
@@ -283,6 +293,25 @@ async function verify(file, kind) {
       assert.ok(instance instanceof Base);
       assert.equal(instance.base, 42);
       assert.equal(instance.read(), seed);
+    } else if (kind === "class_sibling_fields") {
+      const events = [];
+      const seed = {};
+      const field = value => {
+        events.push(value);
+        if (events.length === 2) throw initializerFailure;
+        return value;
+      };
+      const [first, second] = output(seed, field);
+      assert.deepEqual(events, []);
+      assert.equal(new second().read(), 23);
+      assert.deepEqual(events, []);
+      assert.equal(new first().read(), seed);
+      assert.throws(() => new first(), error => error === initializerFailure);
+      const otherSeed = {};
+      const [other] = output(otherSeed, field);
+      assert.notEqual(other, first);
+      assert.equal(new other().read(), otherSeed);
+      assert.deepEqual(events, [seed, seed, otherSeed]);
     } else if (kind.startsWith("constructor_default_")) {
       const fieldValue = {};
       const supplied = {};
