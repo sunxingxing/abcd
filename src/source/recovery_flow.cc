@@ -17,6 +17,7 @@
 #include "carried_recovery.h"
 #include "class_inner_scope.h"
 #include "class_tree.h"
+#include "close_frame_selection.h"
 #include "completion_ports.h"
 #include "concurrent_tree.h"
 #include "environment_renewal_binding.h"
@@ -1239,7 +1240,7 @@ class FlowBuilder {
           FlowOriginalRouteCoverage::kComplete:FlowOriginalRouteCoverage::kUnmodeled;
     }
     Resize(result.original_exceptions,result.original_phases.empty()?0:result.original->exceptional_exits.size());
-    Resize(result.original_exception_evaluations,result.original_exceptions.size());
+    ClearAndResize(result.original_exception_evaluations,result.original_exceptions.size());
     const auto close_exclusions = result.original && result.original->iterations ?
         std::span<const std::uint8_t>(result.original->iterations->view.excluded_close_throws) :
         std::span<const std::uint8_t>{};
@@ -1248,7 +1249,12 @@ class FlowBuilder {
     std::ranges::sort(yield_throw_entries_, [&](const auto& a, const auto& b) {
       return a.incoming < b.incoming;
     });
+    auto frame_exits = tree_.close_frame_selection && tree_.close_frame_selection->live
+        ? std::span<const std::uint32_t>(tree_.close_frame_selection->live->exits)
+        : std::span<const std::uint32_t>{};
     for(std::size_t i=0;i<result.original_exceptions.size();++i) {
+      const bool frame_exit = !frame_exits.empty() && frame_exits.front() == i;
+      if (frame_exit) frame_exits = frame_exits.subspan(1);
       auto& route=result.original_exceptions[i];route.reset();
       const auto& exit=result.original->exceptional_exits[i];
       RequireTree(exit.op.value<result.original->operations.size(),Error::kOwnership);
@@ -1287,15 +1293,16 @@ class FlowBuilder {
       }
       auto action=result.original_actions[exit.op.value];
       auto before=FindOriginalPhase(result,operation.block,analysis::ExceptionPhase::kBefore,exit.op);
-      if(FindOriginalActionRegion(*result.original,exit.op)) {
+      bool region_evaluation = false;
+      if(const auto* region=FindOriginalActionRegion(*result.original,exit.op)) {
         const auto id=*result.original->action_region_members[exit.op.value];
         if(const auto& native=result.original_regions[id.value]) {
           // The adapter proved that the native action implements every member
           // completion. This maps its exception route, not an interior VM state.
           action=FlowOriginalAction{native->before,native->normal,native->exceptions};before=native->before;
-          const auto& region = result.original->action_regions[id.value];
-          if (region.kind == OriginalReadKind::kCarriedCapture && exit.op == region.exit) {
-            const auto& choice = std::get<ConditionalExpr>(tree_.expressions[region.expression.value].expression);
+          region_evaluation = true;
+          if (region->kind == OriginalReadKind::kCarriedCapture && exit.op == region->exit) {
+            const auto& choice = std::get<ConditionalExpr>(tree_.expressions[region->expression.value].expression);
             const auto& fail = result.actions[choice.consequent.value];
             RequireTree(fail.has_value(), Error::kOwnership);
             before = fail->before;
@@ -1314,14 +1321,22 @@ class FlowBuilder {
         route=FlowExcludedNumberFailure{input->expression,input->input,*target};continue;
       }
       if(target)if(const auto input=FindFlowOriginalGuard(result,exit.op)) {
+        // The frame replay rechecks the projected GetValue and its abrupt edge.
+        // Retain that occurrence until marker placement can consume the proof.
+        if (frame_exit) result.original_exception_evaluations[i] = input->entry;
         route=FlowExcludedGuardFailure{input->expression,input->entry,*target};continue;
       }
       // Match the original handler after any checked private rethrow. An
       // imported region has no finally and cannot enter a different cleanup.
       if (before && target && action && !action->exceptions.finalizer) {
         const auto physical = action->exceptions.thrown;
-        if (physical == *target) route = FlowOriginalException{*before, *target};
-        else if (!yield_throw_entries_.empty()) {
+        if (physical == *target) {
+          route = FlowOriginalException{*before, *target};
+          // Frame replay needs the region's native occurrence when there is
+          // no individual action to check for this absorbed VM operation.
+          if (frame_exit && region_evaluation && !result.original_actions[exit.op.value])
+            result.original_exception_evaluations[i] = *before;
+        } else if (!yield_throw_entries_.empty()) {
           const auto relay = std::ranges::lower_bound(yield_throw_entries_, physical,
               [&](auto a, auto b) { return a < b; }, &YieldThrowEntry::incoming);
           if (relay != yield_throw_entries_.end() && relay->incoming == physical &&
