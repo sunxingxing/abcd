@@ -900,10 +900,12 @@ class Composition {
     return nodes_;
   }
   void VerifyEarlierArgument(const PhaseArgumentOperand& argument,
-      std::span<const std::optional<UseId>> verified_cuts = {}) {
+      std::span<const std::optional<UseId>> verified_cuts = {},
+      std::span<const std::optional<UseId>> reference_cuts = {}) {
     const auto root = argument.producer;
     Require(root.value < graph_.ops.size());
-    if (valid_[root.value]) Require(verified_cuts.empty() || !verified_cuts[root.value]);
+    if (valid_[root.value]) Require((verified_cuts.empty() || !verified_cuts[root.value]) &&
+        (reference_cuts.empty() || !reference_cuts[root.value]));
     else {
       // Replay every owned event and selection join inside the argument.
       ReplayReferences(true);
@@ -2219,6 +2221,10 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     return VerifyResultSavedEvaluation(graph, plan);
   }
   Require(plan.flow == EvaluationFlow::kPhased);
+  for (std::size_t i = 0; i < plan.phase_compositions.size(); ++i) {
+    const auto root = plan.phase_compositions[i];
+    Require(root.value < graph.ops.size() && (!i || plan.phase_compositions[i - 1] < root));
+  }
   // A replay mark selects one verification domain. Shared literal coverage
   // may allow a root in both lists, but cannot justify counting its one
   // replay mark twice or borrowing a different root's mark.
@@ -2237,9 +2243,26 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   }
   mask.resize(graph.ops.size());
   std::vector<std::optional<UseId>> prefix_ends;
+  std::vector<std::optional<UseId>> reference_prefixes;
   std::vector<std::optional<WorkBlockId>> joins;
   for (const auto& selected : plan.phase_selections) {
-    if (!selected.composed_join) continue;
+    if (!selected.composed_join) {
+      const auto* reference = std::get_if<PhaseCallReference>(&selected.owner);
+      if (!reference || !selected.input ||
+          !std::ranges::binary_search(plan.phase_compositions, reference->call)) continue;
+      // The verified direct selection owns the call's lookup and earlier
+      // operands at their exact uses. Its earliest argument bounds the
+      // ordinary replay, even without a composed join. Checked operands
+      // keep their independent read/guard proof.
+      Require(reference->call.value < graph.ops.size() && selected.input->value < graph.uses.size());
+      const auto& input = graph.uses[selected.input->value];
+      Require(input.role == OperandRole::kArgument &&
+          input.owner == decltype(OperandUse::owner){reference->call});
+      if (reference_prefixes.empty()) reference_prefixes.resize(graph.ops.size());
+      auto& cut = reference_prefixes[reference->call.value];
+      if (!cut || *selected.input < *cut) cut = selected.input;
+      continue;
+    }
     const auto* reference = selected.ComposedReference();
     Require(reference && reference->call.value < graph.ops.size() && selected.input &&
         selected.input->value < graph.uses.size());
@@ -2262,10 +2285,9 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   Composition proof(graph, plan, false, true);
   proof.BorrowVerifiedEmission(verified_emission);
   auto replay = plan.phase_reference_replays.begin();
-  for (std::size_t i = 0; i < plan.phase_compositions.size(); ++i) {
-    const auto root = plan.phase_compositions[i];
-    Require(root.value < graph.ops.size() && (!i || plan.phase_compositions[i - 1] < root));
-    const auto cut = prefix_ends.empty() ? std::nullopt : prefix_ends[root.value];
+  for (const auto root : plan.phase_compositions) {
+    auto cut = prefix_ends.empty() ? std::nullopt : prefix_ends[root.value];
+    if (!cut && !reference_prefixes.empty()) cut = reference_prefixes[root.value];
     // A complete outer tree can own a nested call's composed selection.
     // Collect every replayed use's join; a root-local cut only controls the
     // prefix boundary, not which nested proofs must survive this handoff.
@@ -2280,7 +2302,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   if (!plan.phase_compositions.empty()) MaskMemberUpdates(plan, mask);
   proof.MaskLiteralMembers(mask);
   verify_earlier_arguments([&](const PhaseArgumentOperand& argument) {
-    proof.VerifyEarlierArgument(argument, prefix_ends);
+    proof.VerifyEarlierArgument(argument, prefix_ends, reference_prefixes);
   });
   if (!plan.checked_compositions.empty()) {
     const bool checked_staged_arguments = !plan.phase_reference_replays.empty() &&

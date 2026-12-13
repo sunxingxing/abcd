@@ -157,6 +157,91 @@ async function checkNestedEarlierOperands(dir) {
   return checked;
 }
 
+async function checkGuardedCallPrefixes(dir) {
+  const selections = {
+    nullish: 'options.count ?? 0',
+    optional: 'options.box?.count ?? 0',
+    logical: 'options.choice && options.count',
+    conditional: 'options.choice ? options.count : 0',
+  };
+  const factory = async code => (await import('data:text/javascript;base64,' +
+    Buffer.from(code).toString('base64'))).create;
+  function observe(create, early, choice, count, replace, fault) {
+    const events = [];
+    const thrown = {};
+    const event = (label, value) => {
+      events.push(label);
+      if (events.length === fault) throw thrown;
+      return value;
+    };
+    const send = function (...args) {
+      assert.equal(this, owner);
+      return event('call original', args);
+    };
+    const owner = {get send() { return event('read method', send); }};
+    const options = {
+      get head() { return event('read head', 'head'); },
+      get choice() { return event('read choice', choice); },
+      get count() { return event('read count', count); },
+      get box() { return event('read box', choice ? {get count() { return event('read nested count', count); }} : null); },
+      get text() {
+        if (replace) Object.defineProperty(owner, 'send', {value: () => assert.fail('method read again')});
+        return event('read text', choice ? 'test' : undefined);
+      },
+      capture(error) {
+        events.push(error === thrown ? 'catch injected' : `catch ${error.name}`);
+        return 'caught';
+      },
+    };
+    let earlyResult;
+    const run = create(owner, callback => { if (early) earlyResult = callback(options); }, 'tag', 'flavor');
+    return {events, early: earlyResult, result: early ? undefined : run(options)};
+  }
+  let comparisons = 0;
+  for (const [name, selection] of Object.entries(selections)) {
+    const code = `export function create(owner, expose, key, type, source) {
+      function run(options) {
+        try {
+          let count;
+          return owner.send(tag, flavor, options.head, count = ${selection},
+            Boolean(options.count > (options.text ?? "").length));
+        } catch (error) { return options.capture(error); }
+      }
+      expose(run);
+      let tag = key;
+      let flavor = type;
+      return run;
+    }`;
+    const input = join(dir, `guarded-${name}.js`);
+    writeFileSync(input, code);
+    const original = await factory(code);
+    assert.deepEqual(observe(original, true, true, 6, true, 0).events, ['read method', 'catch ReferenceError']);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const output = join(dir, `guarded-${name}-${api}-O${level}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/${api}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+      const restored = await factory(readFileSync(join(output, record.source), 'utf8'));
+      for (const early of [false, true]) for (const choice of [false, true]) {
+        for (const count of [null, undefined, 0, 6]) for (const replace of [false, true]) {
+          const normal = observe(original, early, choice, count, replace, 0);
+          for (let fault = 0; fault <= normal.events.length; ++fault) {
+            assert.deepEqual(observe(restored, early, choice, count, replace, fault),
+              observe(original, early, choice, count, replace, fault),
+              `${name}/${api}/O${level}/${early}/${choice}/${count}/${replace}/${fault}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const dir = mkdtempSync(join(build, 'phased-eager-argument-'));
 try {
   let comparisons = 0;
@@ -189,7 +274,8 @@ try {
   const earlyRead = await load(source(variants.loop));
   const lateRead = await load(source(variants.late));
   assert.notDeepEqual(trace(earlyRead, true, true, 0, true, 0), trace(lateRead, true, true, 0, true, 0));
-  console.log(JSON.stringify({ comparisons, nestedEarlierOperands: await checkNestedEarlierOperands(dir) }));
+  console.log(JSON.stringify({ comparisons, nestedEarlierOperands: await checkNestedEarlierOperands(dir),
+    guardedCallPrefixes: await checkGuardedCallPrefixes(dir) }));
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
