@@ -47,7 +47,12 @@ void CheckExplicitRestStore(const corpus::AbcFile& file, const abc::Header& head
         analysis::EnvironmentCarryMode::kReject, route, LexicalBindingMode::kStrict,
         {}, {}, {}, {}, false, false, nullptr, rest);
   };
-  Check(std::holds_alternative<PhasedControlFailure>(prepare(IteratorSurface::kNative, &gap)));
+  const auto native = std::get<PhasedControlFailure>(prepare(IteratorSurface::kNative, &gap));
+  Check(native.rest_store_gap && native.pc == gap.store && native.working_pc == gap.store);
+  Check(IsOmittablePhasedControl(native));
+  const auto unproved = std::get<PhasedControlFailure>(
+      prepare(IteratorSurface::kNative, static_cast<const ArrayRestStoreGap*>(nullptr)));
+  Check(!unproved.rest_store_gap && !IsOmittablePhasedControl(unproved));
   Check(std::holds_alternative<PhasedControlFailure>(
       prepare(IteratorSurface::kAllowHost, static_cast<const ArrayRestStoreGap*>(nullptr))));
   auto analyzed = std::get<PhasedBody>(prepare(IteratorSurface::kAllowHost, &gap));

@@ -130,7 +130,7 @@ function observe(invoke, hasPrefix, {length, failure, index, close, access, unde
   return {trace, completion, slots, prefix: hasPrefix ? result.slice(0, -1) : null};
 }
 
-function checkProtectedRest(probe, input) {
+function checkProtectedRest(probe, input, hasPrefix) {
   const source = execFileSync(probe, ['--protected-rest', input], {encoding: 'utf8'});
   const iteratorKey = Symbol.iterator;
   const call = Reflect.apply;
@@ -151,13 +151,16 @@ function checkProtectedRest(probe, input) {
       checkObject(result);
       return result;
     };
-    const first = read();
     const rest = [];
-    if (first.done) return [undefined, rest];
-    const head = first.value;
+    let head;
+    if (hasPrefix) {
+      const first = read();
+      if (first.done) return [undefined, rest];
+      head = first.value;
+    }
     for (let index = 0; ; ++index) {
       const step = read();
-      if (step.done) return [head, rest];
+      if (step.done) return hasPrefix ? [head, rest] : rest;
       rest[index] = step.value;
     }
   };
@@ -168,14 +171,14 @@ function checkProtectedRest(probe, input) {
         for (const close of ['absent', 'lookup', 'normal'])
           for (const access of ['ordinary', 'ignore', 'readonly', 'throw']) {
             const options = {length, failure, index, close, access};
-            assert.deepEqual(observe(recovered, true, options), observe(expected, true, options),
+            assert.deepEqual(observe(recovered, hasPrefix, options), observe(expected, hasPrefix, options),
               `protected rest: ${JSON.stringify(options)}`);
             ++comparisons;
           }
-  const writeFailure = observe(recovered, true, {length: 3, close: 'normal', access: 'throw'});
+  const writeFailure = observe(recovered, hasPrefix, {length: 3, close: 'normal', access: 'throw'});
   assert.equal(writeFailure.completion, 'throw');
   assert.equal(writeFailure.error, 'set');
-  assert.match(writeFailure.trace, /set:11;/);
+  assert.ok(writeFailure.trace.includes(`set:${hasPrefix ? 11 : 10};`));
   assert.doesNotMatch(writeFailure.trace, /get return;/);
   return comparisons;
 }
@@ -250,8 +253,8 @@ try {
       }
       assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure ?? record.print_failure)}`);
       if (name === 'only' && api === 18 && opt === 2) checkWrongIndex(out);
-      if (name === 'one' && api === 24 && opt === 2 && replayProbe)
-        comparisons += checkProtectedRest(replayProbe, `${out}.abc`);
+      if ((name === 'only' || name === 'one') && api === 24 && opt === 2 && replayProbe)
+        comparisons += checkProtectedRest(replayProbe, `${out}.abc`, name === 'one');
       const recovered = await import(pathToFileURL(join(out, record.source)).href);
       const [, prefix, selected] = fixtures[name];
       if (name === 'fixedDefault') {
