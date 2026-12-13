@@ -222,6 +222,85 @@ async function checkSharedNestedArm() {
   return comparisons;
 }
 
+async function checkEarlierArmOperand() {
+  const cases = [
+    ['nested-suffix', 'data.head + (data.choice ?? fallback.empty) + data.tail'],
+    ['nested-branches', 'data.head + ((current = data.choice) === undefined ? fallback.missing : ' +
+      '(current === null ? fallback.empty : current))'],
+    ['optional-suffix', 'data.head + (data.choice?.value ?? fallback.empty) + data.tail'],
+  ];
+  const observe = (run, branch, missing, fault) => {
+    const events = [];
+    const step = (event, value) => {
+      events.push(event);
+      if (event === fault) throw reason;
+      return value;
+    };
+    const head = {[Symbol.toPrimitive]() { return step('coerce', 'head'); }};
+    const choice = {
+      get value() { return step('nested lookup', ':present'); },
+      [Symbol.toPrimitive]() { return step('coerce choice', ':present'); },
+    };
+    const data = {
+      get head() { return step('head', head); },
+      get choice() { return step('choice', missing === 'null' ? null : missing === 'undefined' ? undefined : choice); },
+      get tail() { return step('tail', ':tail'); },
+    };
+    const prior = {};
+    const fallback = value => {
+      assert.equal(value, prior);
+      return step('other arm', ':other');
+    };
+    Object.defineProperties(fallback, {
+      missing: {get() { return step('missing', ':missing'); }},
+      empty: {get() { return step('empty', ':empty'); }},
+    });
+    const producer = {get emit() {
+      return step('lookup', function (value) {
+        assert.equal(this, producer);
+        return step('call', value);
+      });
+    }};
+    const result = run(branch, data, producer, fallback, prior);
+    if (Array.isArray(result)) {
+      assert.equal(result[0], prior);
+      assert.equal(result[1], reason);
+    }
+    return {events, caught: Array.isArray(result), value: Array.isArray(result) ? undefined : result};
+  };
+  let comparisons = 0;
+  for (const [name, expression] of cases) {
+    const source = `export function run(flag, data, dest, fallback, prior) {
+      let current;
+      try { return dest.emit(flag ? ${expression} : fallback(prior)); }
+      catch (error) { return [prior, error]; }
+    }`;
+    const original = (await load(source)).run;
+    const input = join(root, name + '.js');
+    writeFileSync(input, source);
+    for (const api of [12, 18, 24]) for (const opt of [0, 2]) {
+      const label = `${name}-${api}-O${opt}`;
+      const output = join(root, label);
+      compile(input, output + '.abc', api, opt);
+      execFileSync(structure, [output + '.abc', output, '--debug-artifacts', '--workers', '8']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = (await load(readFileSync(join(output, record.source), 'utf8'))).run;
+      for (const branch of [false, true]) for (const missing of ['null', 'undefined', 'present']) {
+        for (const fault of [null, 'lookup', 'head', 'choice', 'nested lookup', 'missing', 'empty',
+          'coerce', 'coerce choice', 'tail', 'other arm', 'call']) {
+          const args = [branch, missing, fault];
+          assert.deepEqual(observe(recovered, ...args), observe(original, ...args),
+            JSON.stringify({label, branch, missing, fault}));
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 async function checkForwardedParallelPhis() {
   const observe = (run, branch, modelKind, fault) => {
     const events = [];
@@ -334,6 +413,7 @@ try {
   }
   console.log(JSON.stringify({comparisons, stagedOperandComparisons: await checkOperandStages(),
     sharedNestedArmComparisons: await checkSharedNestedArm(),
+    earlierArmOperandComparisons: await checkEarlierArmOperand(),
     forwardedParallelPhiComparisons: await checkForwardedParallelPhis()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
