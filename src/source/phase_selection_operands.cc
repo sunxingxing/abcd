@@ -794,7 +794,7 @@ class OperandSelections {
           argument_joins[last.input.value] == regions[last.region].join;
       if (calls.empty() && (invoke || AssignedArgument(consumer, roots_[consumer.value]) ||
           (composed && EnclosingArgument(consumer, roots_[consumer.value])) ||
-          (arguments && NestedReferenceArgument(consumer, roots_[consumer.value])) ||
+          (arguments && PendingReferenceArgument(consumer, roots_[consumer.value])) ||
           (copy_arms && plan_.exception_stage_domain == ExceptionStageDomain::kUniform &&
            EnclosingArgument(consumer, roots_[consumer.value]))))
         calls.resize(graph_.ops.size());
@@ -934,7 +934,7 @@ class OperandSelections {
               !Inert(join, graph_.ops[final.consumer.value].block, true)
           ? EnclosingArgument(final.consumer, *execution) : std::nullopt;
       if (!enclosing_argument && execution && arguments)
-        enclosing_argument = NestedReferenceArgument(final.consumer, *execution);
+        enclosing_argument = PendingReferenceArgument(final.consumer, *execution);
       const auto base = selected.size();
       auto last_selected = base;
       std::optional<WorkBlockId> previous;
@@ -1393,7 +1393,7 @@ class OperandSelections {
         !std::holds_alternative<ValueInvoke>(graph_.ops[execution.value].operation)) return {};
     return input;
   }
-  std::optional<UseId> NestedReferenceArgument(OpId operand, OpId execution) const {
+  std::optional<UseId> PendingReferenceArgument(OpId operand, OpId execution) {
     if (plan_.phase_prefix_domain != PhasePrefixDomain::kSelection || operand == execution) return {};
     const auto input = argument_inputs_[operand.value];
     if (!input) return {};
@@ -1401,8 +1401,16 @@ class OperandSelections {
     const auto* call = std::get_if<OpId>(&use.owner);
     // The nearest argument occurrence and the final execution root are
     // independent. Recover only the pending Reference of this invocation.
-    if (use.role != OperandRole::kArgument || !call || *call == execution || roots_[call->value] != execution ||
+    if (use.role != OperandRole::kArgument || !call || roots_[call->value] != execution ||
         !ReferenceArguments::PendingProperty(graph_, plan_, *call)) return {};
+    // An eager operand can feed the final Reference directly. Its selection
+    // proof covers the original join up to that operand. From the operand
+    // onward, the existing inline owner must cover every original effect
+    // and catch, including the remaining arguments, up to the invocation.
+    if (*call == execution &&
+        (plan_.eager_reference != *call ||
+         !ReferenceInterval(graph_.ops[operand.value].block, graph_.ops[call->value].block,
+                            *call, *call, true))) return {};
     // The inner invocation's interval ends before suspension. Leave selection
     // placement at a suspension root to the existing route that checks its
     // statement anchors and resume boundary.

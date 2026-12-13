@@ -29,7 +29,7 @@ DevEco Studio's bundled es2abc (`--bc-version` 24.0.0.0), command
 | `phthrowarm` | The selected arm's getter throws inside a concatenation | complete, Node-equal trace |
 | `phnested` | A selection nested in another selection's arm inside a concatenation | complete, Node-equal trace |
 | `phorphan` | A pure `typeof` wrapper over a selection Binary beside another composed call | completes with the transitive original-throw summary; receiver/getter mutations and the Node oracle remain mandatory |
-| `phcomma` | `obj.f('a' + (G(0), H ? x.g.h : 1) + 'b')`: a comma side effect is a root event inside the span | refused with `FunctionTreeError::kExpression → ExpressionError::kUnsupportedOperation → CallPlanError::kReference` |
+| `phcomma` | `obj.f('a' + (G(0), H ? x.g.h : 1) + 'b')` with an observable comma operand before the selection | complete, Node-equal trace across lookup, predicate and argument throws, method replacement, and receiver replacement |
 | `optarg` | `o.f(G(x.g?.h))`: the member callee is read before an argument whose optional chain splits the call's region | complete, Node-equal trace |
 | `phireceiver-o0`, `phireceiver-o2` | Shared Phi inputs, nested member receivers, distinct and effectful fallback values, caught throws, and `for…of` cleanup | complete, Node-equal outcomes and effect order |
 
