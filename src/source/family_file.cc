@@ -186,7 +186,7 @@ class FamilyReader {
       // its class work only at the actual barrier, preserving first-failure order.
       if (!member.class_projection && class_sites_ && !prepared_record_root &&
           std::holds_alternative<analysis::ClassCreation>(operation)) {
-        PrepareClassProjection(member, cursor.member);
+        PrepareClassProjection(member, cursor.member, root_binding);
       }
       if (member.class_projection) {
         const auto& graph = parent.Graph();
@@ -629,7 +629,7 @@ class FamilyReader {
     }
     return false;
   }
-  void PrepareClassProjection(FileFamilyMember& member, FamilyId id) try {
+  void PrepareClassProjection(FileFamilyMember& member, FamilyId id, ClassRootBinding root_binding) try {
     auto* phase = member.function.Phase();
     const auto creator = phase ? ClassCreator{*phase} : ClassCreator{member.function.Normal()};
     const auto storage = id == FileFamily::kRoot && class_mode_ == FamilyClassMode::kRetainRoot &&
@@ -659,8 +659,10 @@ class FamilyReader {
       timing.emplace(member.function.Method(), member.function.Elapsed());
       QualifyModuleSlots(member, std::nullopt);
     }
-    // Requirement readers schedule class edges through their own worklist.
-    if (class_mode_ != FamilyClassMode::kRetainDescendants) {
+    // Deferred requirement readers schedule class edges on their worklist.
+    // Bound families still need the self-store proof before projecting a
+    // descendant's static initializer.
+    if (class_mode_ != FamilyClassMode::kRetainDescendants || root_binding == ClassRootBinding::kBind) {
       if (phase) SelfOrder(*phase, id);
       else SelfOrder(member.function.Normal(), id);
     }
@@ -728,7 +730,7 @@ class FamilyReader {
     // A hoisted function can be discovered before the first class barrier.
     // Both discovery orders borrow the same creator projection.
     if (!root.class_projection && class_sites_->CreatesSendableClass(root.function.Method()))
-      PrepareClassProjection(root, FileFamily::kRoot);
+      PrepareClassProjection(root, FileFamily::kRoot, ClassRootBinding::kBind);
     if (!sendable_slots_checked_) {
       MethodTiming timing(root.function.Method(), root.function.Elapsed());
       QualifyModuleSlots(root, root.class_projection ? root.class_projection->sendable_allocation : std::nullopt);
