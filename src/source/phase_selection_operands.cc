@@ -818,7 +818,10 @@ class OperandSelections {
         if (!start) continue;
         auto& group = groups[*owner];
         const auto& input = operands[group.first];
-        if (BeforeLogicalFusion(graph_, plan_, input.consumer.value).kind != EvaluationKind::kPhiInput)
+        // The selected value may feed an eager operand of the incoming
+        // expression. Its earlier siblings still execute inside this arm.
+        const auto root = roots_[input.consumer.value];
+        if (BeforeLogicalFusion(graph_, plan_, root.value).kind != EvaluationKind::kPhiInput)
           continue;
         if (input.region == *index) group.arm_start = start;
         start = nullptr;
