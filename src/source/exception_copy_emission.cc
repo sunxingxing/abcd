@@ -514,6 +514,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
   Reserve(result.assignments, plan.phis->copies.size());
   Reserve(result.coverage, plan.phis->copies.size());
   result.bundles.resize(plan.phis->bundles.size()); result.entries.resize(graph.ops.size());
+  std::optional<std::vector<std::optional<ValueId>>> save_phi_inputs;
   for (std::size_t b = 0; b < plan.phis->bundles.size(); ++b) {
     const auto* stage = std::get_if<ThrowCopies>(&plan.exceptions->placements[b]);
     if (!stage || !needed[owners[stage->operation.value].value]) continue;
@@ -534,7 +535,16 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
              !ValueAvailableAt(graph, order->Dominators(), *value, start.block, start.order))) {
           // Keep the original copies for snapshot equality and exit coverage.
           // Only this physical save may read an earlier equivalent value.
-          const auto input = CatchSnapshotInputAt(graph, plan, *value, start.block, start.order, order->Dominators());
+          auto input = CatchSnapshotInputAt(graph, plan, *value, start.block, start.order, order->Dominators());
+          if (!input && std::holds_alternative<PhiDefinition>(graph.values[value->value].origin)) {
+            if (!save_phi_inputs) {
+              auto indexed = IndexCatchSavePhiInputs(graph, plan, order->Dominators());
+              if (const auto* failure = std::get_if<EvaluationFailure>(&indexed)) throw failure->kind;
+              save_phi_inputs.emplace(std::get<std::vector<std::optional<ValueId>>>(std::move(indexed)));
+            }
+            input = CatchSnapshotInputAt(graph, plan, *value, start.block, start.order,
+                order->Dominators(), SnapshotRead::kBeforeCopy, *save_phi_inputs);
+          }
           Require(input.has_value());
           source = *input;
         }

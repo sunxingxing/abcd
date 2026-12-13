@@ -712,6 +712,22 @@ void ForwardedPhiSnapshots() {
     const auto aliases = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, evaluation, &order));
     if (retained_copy) test::Check(aliases.values.empty());
     else test::Check(aliases.values.size() == graph.values.size() && aliases.values[snapshot.value] == root);
+
+    // A physical save may read the dominating binding while the original
+    // graph retains the later phi and the different incoming catch values.
+    const auto save_inputs = std::get<std::vector<std::optional<ValueId>>>(
+        IndexCatchSavePhiInputs(graph, evaluation, order));
+    test::Check(save_inputs[forwarded.value] == root && !save_inputs[caught.value]);
+    test::Check(!ValueAvailableAt(graph, order, forwarded, header, 0));
+    const auto at = [&](ValueId value, WorkBlockId block) {
+      return CatchSnapshotInputAt(graph, evaluation, value, block, 0, order,
+          SnapshotRead::kBeforeCopy, save_inputs);
+    };
+    test::Check(at(forwarded, header) == root);
+    test::Check(!at(forwarded, entry));  // The retained value is not yet available.
+    test::Check(!at(forwarded, copy));   // A branch can bypass this save.
+    test::Check(!at(caught, header));
+    if (retained_copy) test::Check(!save_inputs[other.value]);
   }
   NativePhiAliasChain(3, true, false, PhiBindingPath::kForwarded);
   NativePhiAliasChain(3, true, true, PhiBindingPath::kForwarded);
@@ -776,6 +792,10 @@ void RetainedCatchPhiInputs() {
         phis.has_phi_binding_roots, {}, phis.catch_bindings);
     test::Check(phis.IdentityRoot(merged) == (separate_copy ? std::nullopt : std::optional{snapshot}));
     test::Check(!phis.IdentityRoot(outer));
+    const auto save_inputs = std::get<std::vector<std::optional<ValueId>>>(
+        IndexCatchSavePhiInputs(graph, plan, dominators));
+    if (separate_copy) test::Check(save_inputs.empty());
+    else test::Check(save_inputs[merged.value] == snapshot && !save_inputs[outer.value]);
     bool preserves = false;
     test::Check(IndexPhasedPhiAliases(graph, identities.canonical, dominators, preserves).empty());
   }

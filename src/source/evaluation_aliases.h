@@ -42,6 +42,10 @@ struct CatchSnapshotAliases {
 [[nodiscard]] std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
     const analysis::ValueProgram&, const EvaluationPlan&,
     const analysis::DominatorTree* dominators = nullptr);
+// Borrow the original phi binding proof for a physical exception save. The
+// caller still checks availability at the save and retains the raw copies.
+[[nodiscard]] std::variant<std::vector<std::optional<analysis::ValueId>>, EvaluationFailure> IndexCatchSavePhiInputs(
+    const analysis::ValueProgram&, const EvaluationPlan&, const analysis::DominatorTree&);
 struct SelectionSnapshotAliases {
   std::vector<std::optional<analysis::ValueId>> values;
   std::uint64_t work;
@@ -52,11 +56,13 @@ struct SelectionSnapshotAliases {
     const analysis::ValueProgram&, const EvaluationPlan&, const analysis::DominatorTree&);
 enum class SnapshotRead : std::uint8_t { kBeforeCopy, kCurrent };
 // Match a pure exceptional snapshot with its input at a proposed earlier
-// save or at a point dominated by the copy. Keep the original SSA identity.
+// save or at a point dominated by the copy. A physical save can borrow the
+// checked phi input index while keeping the original SSA identity.
 [[nodiscard]] std::optional<analysis::ValueId> CatchSnapshotInputAt(
     const analysis::ValueProgram&, const EvaluationPlan&, analysis::ValueId snapshot,
     analysis::WorkBlockId, std::uint32_t order, const analysis::DominatorTree&,
-    SnapshotRead = SnapshotRead::kBeforeCopy);
+    SnapshotRead = SnapshotRead::kBeforeCopy,
+    std::span<const std::optional<analysis::ValueId>> save_phi_inputs = {});
 // Checks local copy equations/flat roots against independently checked
 // phi/copy SCC identities. A caller can lend the proof from cell verification.
 // A downstream checker can take ownership of the independently built map.

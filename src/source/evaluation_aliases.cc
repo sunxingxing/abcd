@@ -127,6 +127,18 @@ ValueIdentities IdentityFacts(const ValueProgram& graph) {
   auto result = std::get<ValueIdentities>(std::move(indexed));
   return result;
 }
+std::span<const ValueId> CatchIdentityFacts(const ValueProgram& graph,
+    const EvaluationPlan& plan, ValueIdentities& computed) {
+  if (plan.cells) return plan.cells->identities.canonical;
+  if (plan.for_of) {
+    const auto& iteration = plan.for_of->identity;
+    Require(iteration.revision == graph.revision && iteration.cfg_revision == graph.cfg_revision,
+        Error::kRevision);
+    return iteration.canonical;
+  }
+  computed = IdentityFacts(graph);
+  return computed.canonical;
+}
 std::vector<std::optional<ValueId>> ReceiverSnapshots(
     const ValueProgram& graph, const EvaluationPlan& evaluation, const CellEvaluation* cells,
     const ValueIdentities& identities) {
@@ -432,8 +444,22 @@ enum class AliasVisit : std::uint8_t { kUnseen, kActive, kResolved };
 
 std::optional<analysis::ValueId> CatchSnapshotInputAt(const ValueProgram& graph,
     const EvaluationPlan& plan, ValueId snapshot, WorkBlockId block, std::uint32_t order,
-    const DominatorTree& dominators, SnapshotRead read) {
-  const auto* definition = std::get_if<OpResult>(&graph.values[snapshot.value].origin);
+    const DominatorTree& dominators, SnapshotRead read,
+    std::span<const std::optional<ValueId>> save_phi_inputs) {
+  const auto& origin = graph.values[snapshot.value].origin;
+  if (const auto* phi = std::get_if<PhiDefinition>(&origin)) {
+    if (read != SnapshotRead::kBeforeCopy || save_phi_inputs.empty()) return {};
+    Require(save_phi_inputs.size() == graph.values.size(), Error::kOwnership);
+    const auto earlier = save_phi_inputs[snapshot.value];
+    // Each activation reaching the original phi must pass the save after
+    // its anchor becomes available, including on a loop back edge.
+    if (!earlier || !dominators.Dominates({block.value}, {phi->block.value})) return {};
+    const auto input = ResolveEvaluationValue(plan, *earlier);
+    if (HasRetainedCatchSnapshotValue(graph, plan, input) &&
+        ValueAvailableAt(graph, dominators, input, block, order)) return input;
+    return {};
+  }
+  const auto* definition = std::get_if<OpResult>(&origin);
   if (!definition) return {};
   const auto& copy = graph.ops[definition->op.value];
   const auto input = StorageCopyInput(graph, copy);
@@ -812,16 +838,7 @@ std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
     const DominatorTree* dominators) {
   try {
     ValueIdentities computed;
-    std::span<const ValueId> identities;
-    if (plan.cells) identities = plan.cells->identities.canonical;
-    else if (plan.for_of) {
-      const auto& iteration = plan.for_of->identity;
-      Require(iteration.revision == graph.revision && iteration.cfg_revision == graph.cfg_revision, Error::kRevision);
-      identities = iteration.canonical;
-    } else {
-      computed = IdentityFacts(graph);
-      identities = computed.canonical;
-    }
+    const auto identities = CatchIdentityFacts(graph, plan, computed);
     Require(identities.size() == graph.values.size(), Error::kOwnership);
     if (!dominators) dominators = PhasedAvailabilityScope::Dominators(graph);
     bool candidate = false, parallel = false;
@@ -829,6 +846,26 @@ std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
         SnapshotCopies::kException, &candidate, &parallel);
     return CatchSnapshotAliases{std::move(values), {}, {}, candidate, parallel};
   } catch (Error error) { return error; }
+    catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+    catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
+std::variant<std::vector<std::optional<analysis::ValueId>>, EvaluationFailure> IndexCatchSavePhiInputs(
+    const ValueProgram& graph, const EvaluationPlan& plan, const DominatorTree& dominators) {
+  try {
+    ValueIdentities computed;
+    const auto identities = CatchIdentityFacts(graph, plan, computed);
+    Require(identities.size() == graph.values.size(), Error::kOwnership);
+    const auto iteration = plan.for_of ? std::span<const ForOfUseDisposition>{plan.for_of->uses}
+                                       : std::span<const ForOfUseDisposition>{};
+    bool has_phi_bindings = false;
+    return IndexPhasedPhiAliases(graph, identities, dominators, has_phi_bindings, iteration,
+        CatchPhiBindings::kEquivalent);
+  } catch (Error error) { return error; }
+    catch (TreeStructureError error) {
+      return error == TreeStructureError::kResourceLimit ? Error::kResourceLimit
+          : error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
+    }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
