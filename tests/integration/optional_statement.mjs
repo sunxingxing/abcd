@@ -61,3 +61,36 @@ for(const row of rows) {
   }
 }
 assert.equal(mutations,2);console.log(JSON.stringify({fixtures:rows.length,cases,mutations}));
+
+const splitSource = execFileSync(process.argv[2], ['--guarded-completion-source'], {encoding: 'utf8'});
+const withCompletion = Function(`"use strict"; return (${splitSource});`)();
+for (const method of [undefined, null, 0, 'callable']) for (const returned of [undefined, null, false, 42]) {
+  for (const fault of ['', 'lookup', 'call']) {
+    const observe = run => {
+      const trace = [];
+      const marker = {};
+      const step = name => { trace.push(name); if (name === fault) throw marker; };
+      const receiver = {get field() {
+        step('lookup');
+        return method === 'callable' ? function (arg) {
+          assert.equal(this, receiver);
+          assert.equal(arg, 'key');
+          step('call');
+          return returned;
+        } : method;
+      }};
+      try { return {trace, result: run(receiver, 'key', 7)}; }
+      catch (error) {
+        if (error instanceof assert.AssertionError) throw error;
+        return {trace, error: error === marker ? 'marker' : error.name};
+      }
+    };
+    const expected = (receiver, key) => {
+      const callee = receiver.field;
+      if (callee === undefined || callee === null) return 1;
+      Reflect.apply(callee, receiver, [key]);
+      return 2;
+    };
+    assert.deepEqual(observe(withCompletion), observe(expected));
+  }
+}

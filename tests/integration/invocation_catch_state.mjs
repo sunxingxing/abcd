@@ -326,11 +326,79 @@ async function checkLiteralArgumentSnapshots() {
   }
 }
 
+async function checkOptionalCallCompletion() {
+  const cases = [
+    ['prefix', 'send?.(key, ++count); return report(count);'],
+    ['postfix', 'send?.(key, count++); return report(count);'],
+    ['computed-argument', 'send?.(entry.key, ++count); return report(count);'],
+    ['earlier-read', 'send?.(count, ++count); return report(count);'],
+    ['assignment', 'send?.(key, count = entry.next); return report(count);'],
+    ['catch', 'send?.(key, ++count); return report(count);', true],
+  ];
+  function observe(run, kind, numeric, fault) {
+    const events = [];
+    const marker = {};
+    const step = (name, value) => {
+      events.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const initial = {[Symbol.toPrimitive]() { return step('convert', numeric); }};
+    const view = value => value === initial ? 'initial value' : value;
+    const receiver = {get send() {
+      step('lookup');
+      return kind === 'callable' ? function(...args) {
+        assert.equal(this, receiver);
+        return step('invoke', args.map(view));
+      } : kind;
+    }};
+    const entry = {initial,
+      get key() {
+        Object.defineProperty(receiver, 'send', {value() { assert.fail('reference reread'); }});
+        return step('key', 'computed');
+      },
+      get next() { return step('next', 9); }};
+    const errorKind = error => error === marker ? 'marker' : error.constructor.name;
+    const report = count => step('report', view(count));
+    const fail = (error, count) => step('catch', [errorKind(error), view(count)]);
+    try { return {events, value: run(receiver, 'key', entry, report, fail)}; }
+    catch (error) { return {events, error: errorKind(error)}; }
+  }
+  for (const [name, statement, caught] of cases) {
+    const body = caught ? `try { receiver.${statement} } catch (error) { return fail(error, count); }` : `receiver.${statement}`;
+    const source = `export function run(receiver, key, entry, report, fail) { let count = entry.initial; ${body} }`;
+    const original = (await load(source)).run;
+    for (const opt of [0, 2]) {
+      const work = join(directory, `optional-completion-${name}-O${opt}`);
+      mkdirSync(work);
+      writeFileSync(join(work, 'source.js'), source);
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24', `--opt-level=${opt}`,
+        '--extension=js', '--record-name=source', '--output=source.abc', 'source.js'], {cwd: work});
+      const output = join(work, 'out');
+      execFileSync(engine, [join(work, 'source.abc'), output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, `${name}/O${opt}/${JSON.stringify(record?.source_failure)}`);
+      const emitted = readFileSync(join(output, record.source), 'utf8');
+      assert.match(emitted, /\.send\?\.\(/);
+      assert.doesNotMatch(emitted, /\bdidCall\d+\b/);
+      const recovered = (await load(emitted)).run;
+      for (const kind of [undefined, null, 0, 'callable']) for (const numeric of [2, 2n]) {
+        for (const fault of ['', 'lookup', 'key', 'convert', 'next', 'invoke', 'report']) {
+          assert.deepEqual(observe(recovered, kind, numeric, fault), observe(original, kind, numeric, fault),
+            `${name}/O${opt}/${kind}/${numeric}/${fault}`);
+        }
+      }
+    }
+  }
+}
+
 try {
   await checkForwardedFieldSnapshots();
   await checkIncompleteClassMembers();
   await checkNestedInvocationSnapshots();
   await checkLiteralArgumentSnapshots();
+  await checkOptionalCallCompletion();
   for (const args of ['key, ++index', '++index, ++index']) {
     const siblingRead = args.startsWith('++');
     const source = `export function run(obj, key, index, caught) {

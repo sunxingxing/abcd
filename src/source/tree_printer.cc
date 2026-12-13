@@ -187,7 +187,7 @@ struct NullishValue {
   bool statement_start = false;
   InOperatorGrammar in = InOperatorGrammar::kAllowed;
 };
-struct NullishEffects { NullishEffectId id; bool trailing_separator = true; };
+struct NullishEffects { NullishEffectId id; bool trailing_separator = true; bool elided = false; };
 struct QuotedKey { NameId name; };
 // `statement_start`: this spine opens an ExpressionStatement; only its
 // leftmost base can trigger ECMA-262 statement-start lookahead hazards.
@@ -261,7 +261,9 @@ struct GuardedArguments {
   ArgumentRange range;
   std::optional<NullishEffectId> effects;
   std::optional<ExprId> prefix;
+  bool mark_activation = false;
 };
+struct PrintGuardedCompletion { GuardedCallCompletion completion; std::size_t depth; };
 struct StagedOptionalArgument { ExprId prefix, argument; };
 struct ArgumentCursor { ArgumentRange range; std::uint32_t index; };
 struct ArrayArgumentCursor { ExprId array; };
@@ -290,7 +292,7 @@ struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishEffects, QuotedKey, ClassSnapshotWrite,
-    Statement, EndStatement, PrintDerivedSuperContinuation, EndDerivedSuperContinuation, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, FrameMarkerValue, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
+    Statement, EndStatement, PrintDerivedSuperContinuation, EndDerivedSuperContinuation, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, FrameMarkerValue, ArgumentCursor, GuardedArguments, PrintGuardedCompletion, StagedOptionalArgument,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, ArrayPatternFallback, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody, EndStaticField,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, ArrayCommas, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
@@ -379,7 +381,8 @@ class TreePrinter {
           *function_->Receipt().record, scope_->module_enclosure->Owner()};
     PreparePositionTables();
     PrepareAnchors();
-    if (Variables().array_patterns.needs_discard_bindings || raw_generator) PrepareClassNames();
+    if (Variables().array_patterns.needs_discard_bindings || raw_generator ||
+        !Nullish().guarded_call_completions.empty()) PrepareClassNames();
     if (constructor) {
       Append("constructor");
     } else {
@@ -1746,13 +1749,13 @@ class TreePrinter {
     return false;
   }
   void CallArguments(const CallExpr& call, std::optional<NullishEffectId> effects = {},
-      std::optional<ExprId> guarded_prefix = {}) {
+      std::optional<ExprId> guarded_prefix = {}, bool mark_activation = false) {
     if (call.array_arguments) {
-      if (effects || guarded_prefix) throw Error::kUnsupportedContext;
+      if (effects || guarded_prefix || mark_activation) throw Error::kUnsupportedContext;
       Push(ArrayArgumentCursor{*call.array_arguments});
-    } else if (effects || guarded_prefix) {
+    } else if (effects || guarded_prefix || mark_activation) {
       if (!call.arguments.count) throw Error::kUnsupportedContext;
-      Push(GuardedArguments{call.arguments, effects, guarded_prefix});
+      Push(GuardedArguments{call.arguments, effects, guarded_prefix, mark_activation});
     }
     else Push(ArgumentCursor{call.arguments, 0});
   }
@@ -2515,8 +2518,18 @@ class TreePrinter {
     }
   }
   void Run(EndProperty property) { Result().properties[property.id.value].end = written_; }
+  void GuardedCallActivationName() {
+    const auto name = Names().guarded_call_activation;
+    if (!name) throw Error::kUnsupportedContext;
+    Append(kGuardedCallActivation);
+    Numeric(*name);
+  }
   void Run(GuardedArguments arguments) {
     Append("(");
+    if (arguments.mark_activation) {
+      GuardedCallActivationName();
+      Append(" = true, ");
+    }
     Push(ArgumentCursor{arguments.range, 1});Push(std::string_view(")"));
     const auto first = Tree().arguments[arguments.range.first];
     if (arguments.prefix) Push(StagedOptionalArgument{*arguments.prefix, first});
@@ -2879,11 +2892,12 @@ class TreePrinter {
   void Run(NullishEffects effects) {
     const auto& effect = Nullish().effects[effects.id.value];
     if (const auto* pair = std::get_if<NullishEffectSequence>(&effect)) {
-      Push(NullishEffects{pair->second, effects.trailing_separator});
-      Push(NullishEffects{pair->first});
+      Push(NullishEffects{pair->second, effects.trailing_separator, effects.elided});
+      Push(NullishEffects{pair->first, !effects.elided, effects.elided});
       return;
     }
     if (const auto* expression = std::get_if<ExprId>(&effect)) {
+      if (effects.elided) throw Error::kUnsupportedContext;
       if (effects.trailing_separator) Push(std::string_view(", "));
       Push(ExpressionOperand{*expression, {ExpressionGrammar::kAssignmentValue}, {}, ExpressionObservation::kDiscarded});
       return;
@@ -2893,10 +2907,11 @@ class TreePrinter {
     // The binding planner can remove a statement and its only snapshot
     // definition after this guard was planned. Never replay the old read.
     if (Initializers().omitted[statement.value]) {
-      if (!effects.trailing_separator) Push(std::string_view("void 0"));
+      if (!effects.trailing_separator && !effects.elided) Push(std::string_view("void 0"));
       Push(ElideStatement{statement});
       return;
     }
+    if (effects.elided) throw Error::kUnsupportedContext;
     if (effects.trailing_separator) Push(std::string_view(", "));
     Push(LoopHeader{statement, {}, true, owned != nullptr});
   }
@@ -2904,7 +2919,7 @@ class TreePrinter {
     PrintNullishStatementResult(value.root, value.observation, value.statement_start, value.in);
   }
   void PrintNullish(const NullishProjection& projection,ExpressionObservation observation,bool statement_start = false,
-      InOperatorGrammar in = InOperatorGrammar::kAllowed) {
+      InOperatorGrammar in = InOperatorGrammar::kAllowed, bool mark_activation = false) {
       std::visit([&](const auto& syntax) {
         using T = std::decay_t<decltype(syntax)>;
         if constexpr (std::is_same_v<T, OptionalMemberSyntax>) {
@@ -2914,7 +2929,7 @@ class TreePrinter {
           BeginExpression(syntax.call);
           Push(std::string_view(")"));
           CallArguments(call, syntax.prefix ? std::nullopt : syntax.effects,
-              syntax.prefix ? std::nullopt : syntax.guarded_prefix);
+              syntax.prefix ? std::nullopt : syntax.guarded_prefix, mark_activation);
           Push(std::string_view(syntax.prefix ? "(" : "?.("));
           if (syntax.prefix) {
             Push(PostfixSpine{*syntax.prefix, *syntax.access, syntax.base, syntax.effects, syntax.guarded_prefix, statement_start});
@@ -3594,7 +3609,9 @@ class TreePrinter {
       Push(std::string_view(", "));
       observation=ExpressionObservation::kDiscarded;
     }
-    PrintNullish(*Nullish().statement_projections[id.value],observation,statement_start,in);
+    const auto& completions = Nullish().guarded_call_completions;
+    const bool activation = !completions.empty() && completions[id.value] && completions[id.value]->needs_activation;
+    PrintNullish(*Nullish().statement_projections[id.value],observation,statement_start,in,activation);
   }
   void PrintNullishStatementValue(StmtId id,bool statement_start = false) {
     const auto assignment=Nullish().statement_assignments[id.value];
@@ -3626,6 +3643,25 @@ class TreePrinter {
   }
   void StatementNode(const IfStmt& node, Statement at) {
     if(!Nullish().statement_projections.empty() && Nullish().statement_projections[at.id.value]) {
+      const auto& completions = Nullish().guarded_call_completions;
+      if (!completions.empty() && completions[at.id.value]) {
+        const auto completion = *completions[at.id.value];
+        if (!completion.needs_activation) {
+          Push(NullishEffects{completion.skipped, false, true});
+          Push(NullishEffects{completion.taken, false, true});
+          Push(std::string_view(";"));
+          PrintNullishStatementValue(at.id, true);
+          return;
+        }
+        Append("{\n");
+        Run(Indent{at.depth + 1});
+        Append("let "); GuardedCallActivationName(); Append(" = false;\n");
+        Run(Indent{at.depth + 1});
+        Push(std::string_view("}")); Push(Indent{at.depth});
+        Push(PrintGuardedCompletion{completion, at.depth + 1});
+        PrintNullishStatementValue(at.id, true);
+        return;
+      }
       const bool program=Nullish().statement_forms[at.id.value]==NullishStatementForm::kProgram;
       if(program) {
         Append("{\n");Run(Indent{at.depth+1});Push(std::string_view("}"));Push(Indent{at.depth});
@@ -3668,6 +3704,17 @@ class TreePrinter {
     }
     Push(Statement{node.consequent, at.depth}); Push(std::string_view(") "));
     predicate(false);
+  }
+  void Run(PrintGuardedCompletion at) {
+    Append(";\n");
+    Run(Indent{at.depth});
+    Append("if ("); GuardedCallActivationName(); Append(") {\n");
+    Run(Indent{at.depth + 1}); Append("(");
+    Push(std::string_view("}\n")); Push(Indent{at.depth});
+    Push(std::string_view(");\n")); Push(NullishEffects{at.completion.skipped, false});
+    Push(std::string_view("(")); Push(Indent{at.depth + 1});
+    Push(std::string_view("} else {\n")); Push(Indent{at.depth});
+    Push(std::string_view(");\n")); Push(NullishEffects{at.completion.taken, false});
   }
   void StatementNode(const SwitchStmt& node, Statement at) {
     if (node.label && !Variables().readable.omit_labels[at.id.value]) {

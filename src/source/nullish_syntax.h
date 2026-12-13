@@ -48,6 +48,11 @@ struct OptionalContinuationSyntax {
 };
 using NullishProjection = std::variant<OptionalMemberSyntax, OptionalCallSyntax, NullishFallbackSyntax, OptionalContinuationSyntax>;
 enum class NullishStatementForm : std::uint8_t { kExpression, kProgram };
+struct GuardedCallCompletion {
+  NullishEffectId skipped, taken;
+  // Both paths can reduce to copies retired by binding allocation.
+  bool needs_activation = true;
+};
 
 // Native nullish syntax over an unchanged verified expression/statement tree.
 // Tests refer to one binding/receiver domain. An ordered reference-forming
@@ -67,6 +72,9 @@ struct NullishSyntax {
   // Ordered effects shared by all normal exits of a discarded statement.
   // Allocated only for projections that keep a multi-effect continuation.
   std::vector<std::optional<NullishEffectId>> statement_tail_effects;
+  // Separate normal continuations of a native optional invocation. A local
+  // activation marker is set by its first argument and read after the call.
+  std::vector<std::optional<GuardedCallCompletion>> guarded_call_completions;
   std::vector<std::optional<StmtId>> statement_transfers;
   std::vector<NullishStatementForm> statement_forms;
   std::vector<std::optional<StmtId>> statement_omitted_by;

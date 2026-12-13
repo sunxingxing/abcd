@@ -180,6 +180,64 @@ void CheckStagedCall(StagedCall form) {
   }
 }
 
+std::string CheckGuardedCompletion(bool differentNullishOutcomes) {
+  Syntax syntax(1, false, false, false, false);
+  auto& tree = syntax.tree;
+  tree.statements.clear(); tree.children.clear(); tree.expressions.clear(); tree.arguments.clear();
+  tree.scopes.resize(2);
+  tree.names[2] = u"didCall0";
+  tree.names.push_back(u"methodSnapshot");
+  const SymbolId method{3}, result{2};
+  tree.symbols.push_back({{1}, {4}, BindingKind::kCompilerTemporary, DeclarationKind::kLet,
+      NameEvidence::kSynthesized, TemporaryReason::kCrossRegionValue});
+  const auto read = [&](SymbolId symbol) { return syntax.E(SymbolExpr{symbol}); };
+  const auto store = [&](int value) {
+    return syntax.S(ExpressionStmt{syntax.E(AssignmentExpr{SymbolTarget{result}, syntax.E(TreeLiteral{IntegerLiteral{value}})})});
+  };
+  const auto formation = syntax.E(AssignmentExpr{SymbolTarget{method}, syntax.E(MemberExpr{read({0}), NameId{3}})});
+  const auto nil = syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, formation,
+      syntax.E(TreeLiteral{NullLiteral{}})});
+  const auto absent = syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, read(method),
+      syntax.E(TreeLiteral{UndefinedLiteral{}})});
+  tree.arguments.push_back(read({1}));
+  const auto call = syntax.E(CallExpr{read(method), {0, 1}, CallReference::kGuardedMember});
+  const auto taken = syntax.B({syntax.S(ExpressionStmt{call}), store(2)});
+  const auto skipped = syntax.B({store(1)});
+  StmtId guard;
+  if (differentNullishOutcomes) {
+    const auto undefined_branch = syntax.S(IfStmt{absent, syntax.B({store(3)}), taken});
+    const auto non_null = syntax.B({undefined_branch});
+    const auto scope = std::get<BlockStmt>(tree.statements[non_null.value].statement).scope;
+    for (const auto id : {std::get<IfStmt>(tree.statements[undefined_branch.value].statement).consequent, taken})
+      tree.scopes[std::get<BlockStmt>(tree.statements[id.value].statement).scope.value].parent = scope;
+    guard = syntax.S(IfStmt{nil, skipped, non_null});
+  } else {
+    guard = syntax.S(IfStmt{syntax.E(LogicalExpr{TreeLogical::kOr, nil, absent}), skipped, taken});
+  }
+  const auto first = static_cast<std::uint32_t>(tree.children.size());
+  tree.children.push_back(syntax.S(DeclarationStmt{method, {}}));
+  tree.children.push_back(guard);
+  tree.children.push_back(syntax.S(ReturnStmt{read(result)}));
+  tree.body = syntax.S(BlockStmt{{1}, first, 3});
+  Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+  const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(tree));
+  if (differentNullishOutcomes) {
+    Check(plan.guarded_call_completions.empty());
+    return {};
+  }
+  Check(plan.guarded_call_completions[guard.value].has_value());
+  Check(plan.statement_forms[guard.value] == NullishStatementForm::kProgram);
+  std::ostringstream source;
+  Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, source)));
+  Check(source.str().find("let didCall1 = false;") != std::string::npos);
+  Check(source.str().find("field?.((didCall1 = true, key))") != std::string::npos);
+  const auto completed = source.str().find("if (didCall1)");
+  Check(completed != std::string::npos);
+  Check(source.str().find("didCall0 = 2", completed) != std::string::npos);
+  Check(source.str().find("didCall0 = 1", completed) != std::string::npos);
+  return source.str();
+}
+
 enum class ContinuationEffect { kRetained, kNoArgument, kChangedCallee, kObservedResult };
 std::size_t CheckContinuationEffects(unsigned count, ContinuationEffect kind) {
   Syntax syntax(1, false, false, false, false);
@@ -334,7 +392,13 @@ void CheckRepeatedExpressionSave(CopyHistory history, bool continuation) {
 }
 
 }
-int main(int argc, char**) {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--guarded-completion-source") {
+    std::cout << CheckGuardedCompletion(false);
+    return 0;
+  }
+  CheckGuardedCompletion(false);
+  CheckGuardedCompletion(true);
   for(const auto interference:{SaveInterference::kNone,SaveInterference::kSourceWrite,
       SaveInterference::kTargetWrite,SaveInterference::kConditionalSave})CheckGuardedSave(interference);
   for (const auto form : {StagedCall::kArgument, StagedCall::kChangedMethod, StagedCall::kNoArgument})
