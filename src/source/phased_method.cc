@@ -65,9 +65,10 @@ bool IsOmittablePhasedControl(const PhasedControlFailure& failure) {
   if (!failure.completion_ports_failure) return false;
   if (failure.rest_store_gap) {
     const auto& gap = *failure.rest_store_gap;
+    const auto& location = failure.completion_ports_failure->location;
     return gap.begin < gap.store && gap.store < gap.end && failure.pc == gap.store && failure.working_pc &&
-        region->exception_region->body_pc && *region->exception_region->body_pc >= gap.begin &&
-        *region->exception_region->body_pc < gap.end;
+        location && location->method == failure.method && location->pc &&
+        *location->pc >= gap.begin && *location->pc < gap.end;
   }
   const auto& completion = *failure.completion_ports_failure;
   const auto* advance = UnstableAdvance(completion);
@@ -1868,21 +1869,33 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           }
           const auto* close = std::get_if<CloseCompletionFailure>(&failure.cause);
           // The collector replay already established the Set completion and
-          // its handler. The incidental iterator-derivation error can vary
-          // as long as it originated inside that checked collector.
+          // its handler. Identify the failed close inside that collector,
+          // even if the enclosing control region starts at an earlier action.
           if (result.kind == Error::kControl && iterator_surface == IteratorSurface::kNative && raw_rest &&
               close && close->kind == CloseCompletionError::kCompletion && close->derivation &&
-              result.pc && *result.pc >= raw_rest->begin && *result.pc < raw_rest->end &&
               raw_rest->begin < raw_rest->store && raw_rest->store < raw_rest->end) {
             const auto original_pc = [](const SemanticInstruction& instruction) {
               return instruction.origin.value_or(instruction.pc);
             };
-            const auto store = std::ranges::lower_bound(flow.instructions, raw_rest->store, {}, original_pc);
-            if (store != flow.instructions.end() && original_pc(*store) == raw_rest->store &&
-                std::holds_alternative<ValueWrite>(store->operation)) {
-              result.rest_store_gap = *raw_rest;
-              result.pc = raw_rest->store;
-              result.working_pc = store->pc;
+            auto location = failure.location.value_or(TreeLocation{
+                .method = context.Target(), .pc = result.pc, .working_pc = result.working_pc});
+            const auto& derivation = *close->derivation;
+            if (derivation.node && derivation.node->value < flow.nodes.size()) {
+              const auto& instruction = flow.instructions[flow.nodes[derivation.node->value].instruction.value];
+              location = TreeLocation{.method = context.Target(),
+                  .pc = original_pc(instruction), .working_pc = instruction.pc};
+            } else if (derivation.read) {
+              location = OperationLocation(imported.graph, *derivation.read, context.Target());
+            }
+            if (location.pc && *location.pc >= raw_rest->begin && *location.pc < raw_rest->end) {
+              const auto store = std::ranges::lower_bound(flow.instructions, raw_rest->store, {}, original_pc);
+              if (store != flow.instructions.end() && original_pc(*store) == raw_rest->store &&
+                  std::holds_alternative<ValueWrite>(store->operation)) {
+                failure.location = location;
+                result.rest_store_gap = *raw_rest;
+                result.pc = raw_rest->store;
+                result.working_pc = store->pc;
+              }
             }
           }
           result.completion_ports_failure=std::move(failure);return result;

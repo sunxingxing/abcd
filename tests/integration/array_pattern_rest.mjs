@@ -130,7 +130,7 @@ function observe(invoke, hasPrefix, {length, failure, index, close, access, unde
   return {trace, completion, slots, prefix: hasPrefix ? result.slice(0, -1) : null};
 }
 
-function checkProtectedRest(probe, input, hasPrefix) {
+function checkProtectedRest(probe, input, hasPrefix, catches) {
   const source = execFileSync(probe, ['--protected-rest', input], {encoding: 'utf8'});
   const iteratorKey = Symbol.iterator;
   const call = Reflect.apply;
@@ -143,7 +143,7 @@ function checkProtectedRest(probe, input, hasPrefix) {
   };
   const recovered = Function('fixtureAcquire', 'fixtureCheck', 'fixtureCall',
     `"use strict"; return (${source});`)(acquire, checkObject, call);
-  const expected = values => {
+  const collect = values => {
     const iterator = values[Symbol.iterator]();
     const next = iterator.next;
     const read = () => {
@@ -164,6 +164,9 @@ function checkProtectedRest(probe, input, hasPrefix) {
       rest[index] = step.value;
     }
   };
+  const expected = catches ? values => {
+    try { return collect(values); } catch (error) { return error; }
+  } : collect;
   let comparisons = 0;
   for (const length of [0, 1, 3])
     for (const failure of [undefined, 'next', 'primitive', 'done', 'value'])
@@ -176,7 +179,7 @@ function checkProtectedRest(probe, input, hasPrefix) {
             ++comparisons;
           }
   const writeFailure = observe(recovered, hasPrefix, {length: 3, close: 'normal', access: 'throw'});
-  assert.equal(writeFailure.completion, 'throw');
+  assert.equal(writeFailure.completion, catches ? 'return' : 'throw');
   assert.equal(writeFailure.error, 'set');
   assert.ok(writeFailure.trace.includes(`set:${hasPrefix ? 11 : 10};`));
   assert.doesNotMatch(writeFailure.trace, /get return;/);
@@ -253,8 +256,8 @@ try {
       }
       assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure ?? record.print_failure)}`);
       if (name === 'only' && api === 18 && opt === 2) checkWrongIndex(out);
-      if ((name === 'only' || name === 'one') && api === 24 && opt === 2 && replayProbe)
-        comparisons += checkProtectedRest(replayProbe, `${out}.abc`, name === 'one');
+      if ((name === 'only' || name === 'one' || name === 'caught') && api === 24 && opt === 2 && replayProbe)
+        comparisons += checkProtectedRest(replayProbe, `${out}.abc`, !!fixtures[name][1], name === 'caught');
       const recovered = await import(pathToFileURL(join(out, record.source)).href);
       const [, prefix, selected] = fixtures[name];
       if (name === 'fixedDefault') {
