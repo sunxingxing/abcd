@@ -6,15 +6,11 @@
 #include "abcd/analysis/exception_dispatch.h"
 #include <algorithm>
 #include <bit>
-#include <map>
 #include <memory_resource>
 #include <stdexcept>
 
 namespace abcd::analysis {
 namespace {
-// Resource admission, not a recovery shape restriction: sparse register/event
-// products may be dense. Stop before expansion exceeds linear storage/work.
-constexpr std::size_t kStatesPerEvent = 8;
 constexpr auto kPhases = RawEventGraph::kPhases;
 struct Summary {
   std::optional<abc::CodeOffset> read, unknown, cover, terminal;
@@ -92,8 +88,6 @@ class Flow {
       bool Resume(std::size_t i) const override { return owner[i].has_value(); }
     } extension{body, owner, frame};
     graph_.Connect(dispatch, profile, frame, &extension);
-    // Conservative retained accounting lasts through construction; no credit
-    // is taken while either upstream vector is still alive.
   }
   [[noreturn]] static void Fail(CatchFlowError kind, std::optional<abc::CodeOffset> pc = {}) {
     throw CatchFlowFailure{kind, pc};
@@ -125,104 +119,121 @@ class Flow {
   std::pmr::vector<Summary> Summaries(std::span<const CatchFlowState> states) {
     std::pmr::vector<Summary> summaries(states.size(), memory_.Resource());
     // Reverse closure edges; every state has at most three outgoing edges.
-    struct Arc { std::uint32_t target, predecessor; };
+    // Link by index so growth cannot invalidate an incoming edge. Reverse
+    // traversal follows insertion order backwards, without sorting edges.
+    struct Arc { std::size_t predecessor, next; };
+    constexpr auto missing = static_cast<std::size_t>(-1);
+    std::pmr::vector<std::size_t> heads(states.size(), missing, memory_.Resource());
     std::pmr::vector<Arc> reverse(memory_.Resource());
-    std::pmr::vector<std::uint32_t> queue(memory_.Resource());
+    std::pmr::vector<std::size_t> queue(memory_.Resource());
     std::pmr::vector<std::uint8_t> queued(states.size(), memory_.Resource());
     const auto find = [&](CatchFlowState key) {
       const auto at = std::lower_bound(states.begin(), states.end(), key,
           [&](auto a, auto b) { return a < b; });
       if (at == states.end() || *at != key) Fail(CatchFlowError::kCorrespondence);
-      return static_cast<std::uint32_t>(at - states.begin());
+      return static_cast<std::size_t>(at - states.begin());
     };
-    const auto enqueue = [&](std::uint32_t id) { if (!queued[id]) { queued[id] = 1; queue.push_back(id); } };
-    for (std::uint32_t i = 0; i < states.size(); ++i) {
+    const auto enqueue = [&](std::size_t id) { if (!queued[id]) { queued[id] = 1; queue.push_back(id); } };
+    for (std::size_t i = 0; i < states.size(); ++i) {
       summaries[i] = Boundary(states[i]);
       if (Stop(summaries[i])) enqueue(i);
-      else for (std::size_t j = 0; j < graph_.Nodes()[states[i].node].count; ++j)
-        reverse.push_back({find({graph_.Nodes()[states[i].node].next[j], states[i].slot}), i});
+      else {
+        const auto& node = graph_.Nodes()[states[i].node];
+        for (std::size_t j = 0; j < node.count; ++j) {
+          const auto target = find({node.next[j], states[i].slot});
+          reverse.push_back({i, heads[target]});
+          heads[target] = reverse.size() - 1;
+        }
+      }
     }
-    std::sort(reverse.begin(), reverse.end(), [&](auto a, auto b) { return a.target < b.target; });
     // Propagate only presence, never repeatedly improving a witness in a cycle.
     // Deterministic node order selects a real reachable witness for each bit.
     for (std::size_t cursor = 0; cursor < queue.size(); ++cursor) {
       const auto id = queue[cursor]; queued[id] = 0;
       const auto s = summaries[id];
-      auto it = std::lower_bound(reverse.begin(), reverse.end(), id,
-          [&](auto a, auto b) { return a.target < b; });
-      while (it != reverse.end() && it->target == id) {
-        auto& p = summaries[it->predecessor]; bool changed = false;
+      for (auto edge = heads[id]; edge != missing; edge = reverse[edge].next) {
+        const auto predecessor = reverse[edge].predecessor;
+        auto& p = summaries[predecessor]; bool changed = false;
         const auto merge = [&](auto& to, const auto& from) { if (!to && from) { to = from; changed = true; } };
         merge(p.read, s.read); merge(p.unknown, s.unknown); merge(p.cover, s.cover); merge(p.terminal, s.terminal);
-        if (changed) enqueue(it->predecessor);
-        ++it;
+        if (changed) enqueue(predecessor);
       }
     }
     return summaries;
   }
   AwaitCatchFlowProof Prove() {
-    std::pmr::map<CatchFlowState, std::uint32_t> index(memory_.Resource());
-    std::pmr::vector<CatchFlowState> closure(memory_.Resource());
-    const auto add = [&](CatchFlowState s) {
-      if (index.contains(s)) return;
-      if (closure.size() == graph_.Nodes().size() * kStatesPerEvent) Fail(CatchFlowError::kResourceLimit);
-      index.emplace(s, static_cast<std::uint32_t>(closure.size())); closure.push_back(s);
-    };
-    for (const auto& q : queries_) add({static_cast<std::uint32_t>(Site(q.query.handler) * kPhases + 2), q.query.slot});
-    for (std::size_t cursor = 0; cursor < closure.size(); ++cursor) {
-      const auto s = closure[cursor];
-      if (Stop(Boundary(s))) continue;
-      for (std::size_t j = 0; j < graph_.Nodes()[s.node].count; ++j) add({graph_.Nodes()[s.node].next[j], s.slot});
-    }
-    std::sort(closure.begin(), closure.end(), [&](auto a, auto b) { return a < b; });
-    return Result(closure);
-  }
-  AwaitCatchFlowProof Result(std::span<const CatchFlowState> states) {
-    const auto summaries = Summaries(states);
     AwaitCatchFlowProof result;
-    Copy(result.states, states);
-    result.queries.reserve(queries_.size());
-    if (result.queries.capacity() != queries_.size()) Fail(CatchFlowError::kResourceLimit);
+    if (queries_.empty()) return result;
+    {
+      // Group roots by register so each graph node needs just one marker.
+      // Successors preserve the queried register, including on back edges.
+      std::pmr::vector<CatchFlowState> roots(memory_.Resource());
+      roots.reserve(queries_.size());
+      for (const auto& q : queries_)
+        roots.push_back({static_cast<std::uint32_t>(Site(q.query.handler) * kPhases + 2), q.query.slot});
+      std::ranges::sort(roots, {}, &CatchFlowState::slot);
+      std::pmr::vector<std::optional<abc::RegisterId>> seen(graph_.Nodes().size(), memory_.Resource());
+      const auto add = [&](CatchFlowState state) {
+        if (state.node >= seen.size()) Fail(CatchFlowError::kCorrespondence);
+        if (seen[state.node] == state.slot) return;
+        seen[state.node] = state.slot;
+        result.states.push_back(state);
+      };
+      for (const auto& root : roots) {
+        auto cursor = result.states.size();
+        add(root);
+        while (cursor < result.states.size()) {
+          const auto state = result.states[cursor++];
+          if (Stop(Boundary(state))) continue;
+          const auto& node = graph_.Nodes()[state.node];
+          for (std::size_t j = 0; j < node.count; ++j) add({node.next[j], state.slot});
+        }
+      }
+    }
+    std::ranges::sort(result.states);
+    result.queries = Queries(result.states);
+    return result;
+  }
+  std::vector<CatchFlowEvidence> Queries(std::span<const CatchFlowState> states) {
+    const auto summaries = Summaries(states);
+    std::vector<CatchFlowEvidence> result;
+    result.reserve(queries_.size());
     for (const auto& q : queries_) {
       const CatchFlowState root{static_cast<std::uint32_t>(Site(q.query.handler) * kPhases + 2), q.query.slot};
       const auto at = std::lower_bound(states.begin(), states.end(), root,
           [&](auto a, auto b) { return a < b; });
       if (at == states.end() || *at != root) Fail(CatchFlowError::kCorrespondence);
-      result.queries.push_back(Evidence(q.query, summaries[at - states.begin()]));
+      result.push_back(Evidence(q.query, summaries[at - states.begin()]));
     }
     return result;
   }
-  template<class T> void Copy(std::vector<T>& out, std::span<const T> in) {
-    out.reserve(in.size());
-    if (out.capacity() != in.size()) Fail(CatchFlowError::kResourceLimit);
-    out.assign(in.begin(), in.end());
-  }
-  CatchFlowCost Verify(const AwaitCatchFlowProof& proof) {
-    if (proof.states.size() > graph_.Nodes().size() * kStatesPerEvent) Fail(CatchFlowError::kResourceLimit);
+  VerifiedCatchFlow Verify(const AwaitCatchFlowProof& proof) {
+    if (proof.queries.size() != queries_.size()) Fail(CatchFlowError::kCorrespondence);
     for (std::size_t i = 0; i < proof.states.size(); ++i) {
       if ((i && !(proof.states[i - 1] < proof.states[i])) || proof.states[i].node >= graph_.Nodes().size())
         Fail(CatchFlowError::kCorrespondence);
     }
     // Check the supplied closure from its independently derived roots, rather
     // than trusting producer membership or a caller-provided consumed mask.
-    std::pmr::vector<std::uint8_t> reached(proof.states.size(), memory_.Resource());
-    std::pmr::vector<std::size_t> pending(memory_.Resource());
-    const auto visit = [&](CatchFlowState s) {
-      const auto at = std::lower_bound(proof.states.begin(), proof.states.end(), s,
-          [&](auto a, auto b) { return a < b; });
-      if (at == proof.states.end() || *at != s) Fail(CatchFlowError::kCorrespondence);
-      const auto i = static_cast<std::size_t>(at - proof.states.begin());
-      if (!reached[i]) { reached[i] = 1; pending.push_back(i); }
-    };
-    for (const auto& q : queries_) visit({static_cast<std::uint32_t>(Site(q.query.handler) * kPhases + 2), q.query.slot});
-    for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
-      const auto s = proof.states[pending[cursor]];
-      if (Stop(Boundary(s))) continue;
-      for (std::size_t j = 0; j < graph_.Nodes()[s.node].count; ++j) visit({graph_.Nodes()[s.node].next[j], s.slot});
+    {
+      std::pmr::vector<std::uint8_t> reached(proof.states.size(), memory_.Resource());
+      std::pmr::vector<std::size_t> pending(memory_.Resource());
+      const auto visit = [&](CatchFlowState s) {
+        const auto at = std::lower_bound(proof.states.begin(), proof.states.end(), s,
+            [&](auto a, auto b) { return a < b; });
+        if (at == proof.states.end() || *at != s) Fail(CatchFlowError::kCorrespondence);
+        const auto i = static_cast<std::size_t>(at - proof.states.begin());
+        if (!reached[i]) { reached[i] = 1; pending.push_back(i); }
+      };
+      for (const auto& q : queries_) visit({static_cast<std::uint32_t>(Site(q.query.handler) * kPhases + 2), q.query.slot});
+      for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
+        const auto s = proof.states[pending[cursor]];
+        if (Stop(Boundary(s))) continue;
+        for (std::size_t j = 0; j < graph_.Nodes()[s.node].count; ++j) visit({graph_.Nodes()[s.node].next[j], s.slot});
+      }
+      if (pending.size() != proof.states.size()) Fail(CatchFlowError::kCorrespondence);
     }
-    if (pending.size() != proof.states.size()) Fail(CatchFlowError::kCorrespondence);
-    const auto expected = Result(proof.states);
-    if (expected.queries != proof.queries) Fail(CatchFlowError::kCorrespondence);
+    if (Queries(proof.states) != proof.queries) Fail(CatchFlowError::kCorrespondence);
     return {};
   }
  private:
@@ -240,7 +251,7 @@ std::variant<AwaitCatchFlowProof, CatchFlowFailure> ProveAwaitCatchFlow(
   catch (const std::bad_alloc&) { return CatchFlowFailure{CatchFlowError::kResourceLimit, {}}; }
   catch (const std::length_error&) { return CatchFlowFailure{CatchFlowError::kResourceLimit, {}}; }
 }
-std::variant<CatchFlowCost, CatchFlowFailure> VerifyAwaitCatchFlow(
+std::variant<VerifiedCatchFlow, CatchFlowFailure> VerifyAwaitCatchFlow(
     const abc::MethodBody& body, std::span<const AwaitRegion> regions,
     abc::ProfileId profile, std::uint64_t frame, abc::CodeOffset completion,
     const AwaitCatchFlowProof& proof) {

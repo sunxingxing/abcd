@@ -18,6 +18,67 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 struct Refused {};
+void NestedExitPropagation() {
+  // Each exit of the innermost body crosses every enclosing try. All
+  // (region, destination) pairs are real output, even with a small CFG.
+  constexpr std::uint32_t depth = 64, exits = 64;
+  constexpr auto outside = exits + 2 * depth, count = outside + exits;
+  ValueProgram graph;
+  graph.blocks.resize(count);
+  ExceptionPlan plan;
+  plan.layout.scopes.resize(count);
+  ExceptionTopology base;
+  base.blocks.resize(count);
+  base.owners.resize(count);
+  base.entries.push_back({0});
+  base.mapping.regions.resize(depth);
+  base.mapping.region_roles.assign(depth, ExceptionRegionRole::kOrdinaryTry);
+  for (std::uint32_t r = 0; r < depth; ++r) {
+    const auto handler = outside - r - 1;
+    const WorkBlockId caught{handler};
+    plan.regions.push_back({{r}, caught, CatchBinding{caught, {}}});
+    CatchRegion region{{{r}, {handler}}, {{handler}, {handler + 1}}, {r}};
+    if (r) region.parent = CatchScope{{r - 1}, CatchPart::kProtected};
+    plan.layout.regions.push_back(region);
+    plan.layout.source_order.push_back({r});
+    plan.layout.scopes[handler] = CatchScope{{r}, CatchPart::kHandler};
+    base.entries.push_back({handler});
+  }
+  for (std::uint32_t b = 0; b < count; ++b) {
+    graph.phases.emplace_back(ExceptionNodeId{b}, InputSiteId{b},
+        b >= depth + exits && b < outside ? ExceptionPhase::kCatch : ExceptionPhase::kBefore);
+    base.mapping.units.emplace_back(PhaseControlUnit{{b}});
+    auto& block = base.blocks[b];
+    block.first_arc = {static_cast<std::uint32_t>(base.edges.size())};
+    auto& raw = graph.blocks[b];
+    raw.first_edge = {static_cast<std::uint32_t>(graph.edges.size())};
+    if (b >= depth + exits) continue;
+    plan.layout.scopes[b] = CatchScope{{std::min(b, depth - 1)}, CatchPart::kProtected};
+    const auto link = [&](std::uint32_t dest, FlowEdgeKind kind) {
+      const EdgeId id{static_cast<std::uint32_t>(graph.edges.size())};
+      graph.edges.push_back({{b}, {dest}, kind, raw.edge_count++});
+      base.edges.push_back({{b}, {dest}, kind, block.arc_count++});
+      base.mapping.arcs.push_back({id});
+    };
+    if (b < depth) {
+      link(b + 1, FlowEdgeKind::kFallthrough);
+      graph.edges.push_back({{b}, {outside - b - 1}, FlowEdgeKind::kTaken, raw.edge_count++});
+      continue;
+    }
+    link(outside + b - depth, FlowEdgeKind::kTaken);
+    if (b + 1 < depth + exits) link(b + 1, FlowEdgeKind::kFallthrough);
+  }
+  plan.transfers.resize(graph.edges.size());
+  for (std::uint32_t r = 0; r < depth; ++r) plan.transfers[2 * r + 1] = RaiseTransfer{{r}};
+  const auto enclosed = ComposeOrdinaryEnclosures(std::move(base), plan, graph, {}, nullptr,
+      ProtocolForwarding{});
+  test::Check(enclosed.ports.size() == depth);
+  for (const auto& ports : enclosed.ports) {
+    test::Check(ports.size() == exits);
+    for (std::uint32_t i = 0; i < exits; ++i)
+      test::Check(ports[i].target == WorkBlockId{outside + i});
+  }
+}
 void SharedExitAtCapacity() {
   // The protected/handler paths leave at the same continuation. Source order
   // encounters both port slots before the second protected edge needs its
@@ -274,6 +335,7 @@ void Case(const char* path,unsigned padding,unsigned entity) {
 int main(int argc,char**argv) {
   test::Check(argc==2 || argc==3);
   SharedExitAtCapacity();
+  NestedExitPropagation();
   const auto entity=argc==3?static_cast<unsigned>(std::stoul(argv[2])):451u;
   for(unsigned padding:{0,200,201,400,800})Case(argv[1],padding,entity);
 }

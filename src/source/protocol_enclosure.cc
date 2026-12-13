@@ -48,13 +48,6 @@ class Enclosure {
     const auto count = topology_.blocks.size(), regions = plan_.regions.size();
     Require(count < UINT32_MAX && regions < UINT32_MAX-count && topology_.edges.size()<UINT32_MAX,
         ExceptionControlError::kResourceLimit);
-    // Sparse summary admission bounds nested propagation as well as storage.
-    // This is a resource arena limit, never a successful semantic truncation.
-    constexpr std::size_t kCompletionSlotsPerInput = 8;
-    Require(count+regions<=UINT32_MAX-topology_.edges.size(),ExceptionControlError::kResourceLimit);
-    const auto input_size=count+regions+topology_.edges.size();
-    Require(input_size<=SIZE_MAX/kCompletionSlotsPerInput,ExceptionControlError::kResourceLimit);
-    max_ports_=input_size*kCompletionSlotsPerInput;
     scopes_.resize(count); parents_.resize(regions); wrappers_.resize(regions);
     phase_.resize(graph_.blocks.size());
     exits_.resize(regions); topology_.ports.resize(regions);normal_ports_.resize(regions);
@@ -131,6 +124,8 @@ class Enclosure {
       const auto owner=scopes_[edge.source.value];
       if(owner && Leaves(*owner,{edge.target.value}))Exit(owner->region,{edge.target.value});
     }
+    // Each distinct escaping target needs a port at every enclosing region
+    // it leaves. Deduplicate before propagating to the parent.
     for(auto i=plan_.layout.source_order.size();i!=0;--i) {
       const auto r=plan_.layout.source_order[i-1];if(!Ordinary(r))continue;
       auto& exits=exits_[r.value];
@@ -224,7 +219,6 @@ class Enclosure {
   template<class T>
   void Extend(std::vector<T>& rows,std::size_t count) {
     if(count>rows.capacity()) {
-      // The input was admitted already. Its old allocation overlaps reserve.
       rows.reserve(count);
     }
     rows.resize(count);
@@ -255,10 +249,7 @@ class Enclosure {
     return !inside || (scope.part==CatchPart::kHandler && Body(scope.region)==target);
   }
   void Exit(TryId r,ControlId target) {
-    Require(port_count_<max_ports_,ExceptionControlError::kResourceLimit);++port_count_;
-    auto& exits=exits_[r.value];
-    if(exits.size()==exits.capacity()){const auto n=exits.empty()?1:exits.size()*2;exits.reserve(n);}
-    exits.push_back(target);
+    exits_[r.value].push_back(target);
   }
   ControlId Target(ControlId node,Scope scope,std::optional<TryExitSource> source={}) {
     if(scopes_[node.value]==scope)return node;
@@ -288,7 +279,6 @@ class Enclosure {
   std::vector<std::vector<NormalPorts>> normal_ports_;
   std::vector<Entry> entries_;
   std::vector<std::size_t> begin_,end_;
-  std::size_t port_count_=0,max_ports_=0;
   std::uint32_t next_=0;
 };
 }

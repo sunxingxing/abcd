@@ -30,7 +30,7 @@ int main(int argc,char**argv) {
   test::Check(body.instructions[body.instructions.size()-2].decoded.opcode==abc::Opcode::kASYNCFUNCTIONREJECT_V8);
   const auto regions=Take<std::vector<analysis::AwaitRegion>>(analysis::FindAwaitRegions(body,header.profile,frame));
   const auto proof=Take<analysis::AwaitCatchFlowProof>(analysis::ProveAwaitCatchFlow(body,regions,header.profile,frame,caught.offset));
-  Take<analysis::CatchFlowCost>(analysis::VerifyAwaitCatchFlow(body,regions,header.profile,frame,caught.offset,proof));
+  Take<analysis::VerifiedCatchFlow>(analysis::VerifyAwaitCatchFlow(body,regions,header.profile,frame,caught.offset,proof));
   auto diagnostic=std::make_shared<analysis::AwaitCatchFlowDiagnostic>();diagnostic->verified=true;diagnostic->queries=proof.queries;
   source::AsyncCompletionEvidence evidence;evidence.check=source::AsyncCompletionCheck::kCatchInput;
   evidence.location.method=method->offset;evidence.catch_flow=std::move(diagnostic);
@@ -41,6 +41,6 @@ int main(int argc,char**argv) {
     out["fast_reason"]=static_cast<unsigned>(f->kind);
     if(f->observation)out["fast_prefix"]=static_cast<unsigned>(f->observation->prefix);
   }
-  out["peak_bytes"]=proof.peak_bytes;out["work"]=proof.work;out["states"]=proof.states.size();
+  out["states"]=proof.states.size();
   std::cout<<out<<'\n';
 }

@@ -2,9 +2,8 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
 
-"""Owned-body invariance and geometric completion-port proof admission."""
+"""Check that prefix padding grows the graph without changing completion ports."""
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -24,22 +23,28 @@ class CompletionPortScale(unittest.TestCase):
   def run(*args):
    start = time.monotonic()
    result = subprocess.run([str(BINARY), *map(str, args)], capture_output=True, text=True, check=True)
-   match = re.search(r'^method=(\d+) entries=(\d+) exits=(\d+) resumes=(\d+) work=(\d+) bytes=(\d+) nodes=(\d+) qualified=(\d+)$', result.stdout, re.M)
+   match = re.search(r'^method=(\d+) entries=(\d+) exits=(\d+) resumes=(\d+) nodes=(\d+) transitions=(\d+) qualified=(\d+)$', result.stdout, re.M)
    self.assertIsNotNone(match, result.stdout)
-   row = dict(zip(('method','entries','exits','resumes','work','bytes','nodes','qualified'), map(int, match.groups())))
+   row = dict(zip(('method','entries','exits','resumes','nodes','transitions','qualified'), map(int, match.groups())))
    row['seconds'] = round(time.monotonic() - start, 4)
    return row
   base = run()
   forwarded = run(RETHROWS, 'forwardedBranch', 0, 'forward')
   for fixture, target, mode in ((FIXTURE, base, ''), (RETHROWS, forwarded, 'forward')):
+   nodes_per_nop = None
    for count in (100, 200, 201, 400, 800):
     row = run(fixture, target['method'], count, mode)
     row['padding'] = count
-    for field in ('entries','exits','resumes','qualified'):
+    for field in ('entries','exits','resumes','qualified','transitions'):
      self.assertEqual(row[field], target[field], (field, row, target))
-    # Include the failed legacy-control work grant in charged work.
-    bound = 4 * target['work'] * row['nodes'] * math.log2(row['nodes'] + 1) / (target['nodes'] * math.log2(target['nodes'] + 1))
-    self.assertLessEqual(row['work'], bound, row)
+    # NOPs precede the protected region. Each contributes the same phase
+    # nodes, and none can introduce a new completion or transition.
+    delta = row['nodes'] - target['nodes']
+    if nodes_per_nop is None:
+     nodes_per_nop, remainder = divmod(delta, count)
+     self.assertEqual(remainder, 0, row)
+     self.assertGreater(nodes_per_nop, 0, row)
+    self.assertEqual(delta, count * nodes_per_nop, row)
     rows.append(row)
   for count in (200, 201):
    run(FIXTURE, 'caught', count, 'control-structure')

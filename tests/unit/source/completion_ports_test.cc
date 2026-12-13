@@ -524,7 +524,7 @@ int main(int argc, char** argv) {
     }
     std::cout << "method=" << method.offset.value << " entries=" << ports.entries.size()
               << " exits=" << ports.exits.size() << " resumes=" << ports.resumes.size()
-              << " work=" << ports.work << " bytes=" << ports.allocated_bytes << " nodes=" << flow.nodes.size()
+              << " nodes=" << flow.nodes.size() << " transitions=" << ports.transitions.size()
               << " qualified=" << ports.qualified.size() << '\n';
     const auto verify = [&](const CompletionPorts& changed) {
       return VerifyCompletionPorts(body, header.profile, graph, input, plan, keys, scan, changed);
