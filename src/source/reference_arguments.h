@@ -8,6 +8,7 @@
 #include "logical_evaluation.h"
 #include "logical_regions.h"
 #include "phase_evaluation.h"
+#include "selection_consumer.h"
 #include "tree_checks.h"
 #include "../analysis/phased_availability_scope.h"
 #include "../analysis/value_flow.h"
@@ -85,9 +86,11 @@ struct ReferenceArguments {
       std::span<const std::uint8_t> member_calls = {},
       ReferenceArgumentCalls domain = ReferenceArgumentCalls::kUnplaced,
       std::span<const SelectionRegion> selections = {},
-      std::span<const PhaseSelectionOperand> published = {}) {
+      std::span<const PhaseSelectionOperand> published = {},
+      std::span<const SelectionConsumer> continuations = {}) {
     using namespace analysis;
-    RequireTree(member_calls.empty() || member_calls.size() == graph.ops.size(),
+    RequireTree((member_calls.empty() || member_calls.size() == graph.ops.size()) &&
+                    (continuations.empty() || continuations.size() == graph.ops.size()),
                 TreeStructureError::kOwnership);
     calls.resize(graph.ops.size()); arguments.resize(graph.ops.size());
     value_roots.resize(graph.values.size());
@@ -248,8 +251,16 @@ struct ReferenceArguments {
         // the existing ancestry here; the reference's interval still proves
         // their exact order, ownership and restoration of the callee.
         for (const auto& selection : selections) {
-          if (!selection.parent && selection.complete_phi)
-            op_parents[selection.branch.value] = selection.merged;
+          if (selection.parent || !selection.complete_phi) continue;
+          op_parents[selection.branch.value] = selection.merged;
+          if (continuations.empty()) continue;
+          const auto& consumer = continuations[selection.branch.value];
+          if (consumer.kind != SelectionExitKind::kPredicateKeep || !consumer.keep) continue;
+          // The verified test and its retained edge observe one selection
+          // operand. Use its actual phi edge in the same ancestry forest.
+          const auto& keep = graph.uses[consumer.keep->value];
+          if (const auto* phi = std::get_if<ValueId>(&keep.owner))
+            value_parents[selection.merged.value] = *phi;
         }
         // The immediate retry already has the published phased plan. Its
         // selected predicate controls the same argument value as the phi
