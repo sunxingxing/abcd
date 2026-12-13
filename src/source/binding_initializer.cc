@@ -506,17 +506,10 @@ class Initializers {
       case Pass::kStorage:Coalesce();break;
     }
     if(changes_.Domains().Intersects({RecoveryDomain::kStorage})) {
-      std::size_t bytes=0;
-      {
-        const auto normalized=NormalizeBindingProjection(tree_.symbols.size(),plan_.aliases,plan_.storage);
-        if(normalized) {
-          bytes=(normalized->aliases.capacity()+normalized->storage.capacity())*sizeof(std::optional<SymbolId>);
-          EditTable<RecoveryField::kAliases>(normalized->aliases);
-          EditTable<RecoveryField::kStorage>(normalized->storage);
-        }
+      if (const auto normalized = NormalizeBindingProjection(tree_.symbols.size(), plan_.aliases, plan_.storage)) {
+        EditTable<RecoveryField::kAliases>(normalized->aliases);
+        EditTable<RecoveryField::kStorage>(normalized->storage);
       }
-      // Journal capacity may grow while canonical targets are published.
-      // Only the normalization's owned arrays are temporary (released below).
     }
     RequireTree(WritableDomains(pass).Contains(changes_.Domains()),TreeStructureError::kOwnership);
     RequireTree((schedule_.Revision().value!=before.value)==!changes_.Empty(),TreeStructureError::kOwnership);
@@ -1788,7 +1781,6 @@ class Initializers {
       if (const auto* pattern = std::get_if<ArrayPatternExpr>(&node)) {
         has_array_steps_ |= pattern->action == analysis::PatternAction::kStep;
         if (pattern->action == analysis::PatternAction::kCollectRest) {
-          const auto capacity = rest_record_reads_.capacity();
           rest_record_reads_.push_back(pattern->operand);
         }
       }

@@ -118,7 +118,14 @@ struct RecoveryPassContract {
   // RequireFact still checks RequiredFacts, and every commit invalidates all.
   switch(pass) {
     case RecoveryPass::kDeclarations:case RecoveryPass::kAliases:
-    case RecoveryPass::kSnapshots:case RecoveryPass::kStorage:
+    case RecoveryPass::kSnapshots:case RecoveryPass::kStorage: {
+      // BindingValues consumes the same constants after storage cleanup.
+      // Keep them on a no-op. Trials still release scratch before building
+      // a second projection, and semantic commits invalidate the owner.
+      auto retained = RequiredFacts(pass);
+      retained.Add(RecoveryFact::kConstants);
+      return retained;
+    }
     case RecoveryPass::kLoopInitializers:case RecoveryPass::kLoopDeclarations:case RecoveryPass::kDeclarationKinds:
       return RequiredFacts(pass);
     case RecoveryPass::kConstants:case RecoveryPass::kBindingValues:

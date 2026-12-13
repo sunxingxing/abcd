@@ -2573,10 +2573,20 @@ void StorageScopePreference() {
 void SnapshotCheckpoints() {
   const auto rejects=[](const auto& action){try{action();return false;}catch(TreeStructureError error){return error==TreeStructureError::kOwnership;}};
   const auto cleanup=[](TestRecoverySchedule& schedule){for(const auto pass:{RecoveryPass::kDeadDefinitions,RecoveryPass::kBindings}){schedule.Start(pass);Check(!schedule.Finish());}};
+  // Keeping the result for BindingValues does not authorize intervening
+  // passes to consume constants or keep them past a semantic revision.
+  for (auto pass : {RecoveryPass::kDeclarations, RecoveryPass::kAliases,
+                    RecoveryPass::kSnapshots, RecoveryPass::kStorage}) {
+    Check(RetainedFacts(pass).Contains(RecoveryFact::kConstants));
+    Check(!RequiredFacts(pass).Contains(RecoveryFact::kConstants));
+  }
+  Check(!RetainedFacts(RecoveryPass::kDeclarationKinds).Contains(RecoveryFact::kConstants));
   for(unsigned count:{0U,1U,200U,201U,400U,800U})for(bool changes:{false,true}) {
     TestRecoverySchedule schedule;Check(rejects([&]{schedule.Start(RecoveryPass::kSnapshots);}));
     cleanup(schedule);schedule.EnterStorage();Check(rejects([&]{schedule.EnterReadValues();}));
-    schedule.Start(RecoveryPass::kSnapshots);Check(!schedule.AlreadyStable());Check(!schedule.Finish());
+    schedule.Start(RecoveryPass::kSnapshots);Check(!schedule.AlreadyStable());
+    Check(rejects([&]{schedule.RequireFact(RecoveryFact::kConstants);}));
+    Check(!schedule.Finish());
     for(unsigned i=0;i<count;++i) {
       schedule.Start(RecoveryPass::kStorage);if(changes)Check(schedule.Commit());Check(schedule.Finish()==changes);
       cleanup(schedule);schedule.Start(RecoveryPass::kAliases);Check(!schedule.Finish());
@@ -2588,7 +2598,9 @@ void SnapshotCheckpoints() {
     }
     Check(schedule.Revision().value==(changes?count*2:0));schedule.EnterReadValues();
     Check(rejects([&]{schedule.Start(RecoveryPass::kSnapshots);}));
-    schedule.Start(RecoveryPass::kBindingValues);Check(!schedule.Finish());schedule.EnterGrammar();
+    schedule.Start(RecoveryPass::kBindingValues);
+    schedule.RequireFact(RecoveryFact::kConstants);
+    Check(!schedule.Finish());schedule.EnterGrammar();
   }
   TestRecoverySchedule dirty;cleanup(dirty);dirty.EnterStorage();
   dirty.Start(RecoveryPass::kInertOperands);Check(dirty.Commit());Check(dirty.Finish());
