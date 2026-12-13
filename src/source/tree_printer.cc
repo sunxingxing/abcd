@@ -5142,6 +5142,8 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           append("; array rest store throws without iterator close at PC ");
         else if (std::holds_alternative<analysis::SemanticFailure>(omitted.failure))
           append("; unnormalized generator entry at PC ");
+        else if (std::holds_alternative<CallPlanFailure>(omitted.failure))
+          append("; unresolved call reference at PC ");
         else append(control ? "; control proof PC " : "; input proof PC ");
         number(pc->value);
       }

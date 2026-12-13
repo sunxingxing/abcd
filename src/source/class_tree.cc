@@ -64,8 +64,8 @@ std::optional<FamilyTimeoutSite> FamilyTimeout(const FamilyPrepareFailure& failu
     if (!timeout || !tree->family_root || tree->method != timeout->method) return {};
     if (tree->member == FileFamily::kRoot && tree->family_root == timeout->method)
       return FamilyTimeoutSite{*timeout, *tree->family_root, {}, {}};
-    if (tree->member != FileFamily::kRoot && tree->family_root != timeout->method && tree->timeout_creation)
-      return FamilyTimeoutSite{*timeout, *tree->family_root, tree->timeout_creation->parent, tree->timeout_creation->pc};
+    if (tree->member != FileFamily::kRoot && tree->family_root != timeout->method && tree->failure_creation)
+      return FamilyTimeoutSite{*timeout, *tree->family_root, tree->failure_creation->parent, tree->failure_creation->pc};
   }
   return {};
 }
@@ -641,6 +641,25 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         }
         if (!gap.InputGap()) throw ClassTreeFailure{Error::kMember};
         return gap;
+      }
+      if (const auto* body = std::get_if<FamilyTreeFailure>(&failed->cause);
+          body && body->family_root && body->method) {
+        if (const auto* call = body->MemberCallRefusal()) {
+          auto context = resolve();
+          if (context.Target() != *body->family_root) return {};
+          const auto& creation = body->failure_creation;
+          ClassMemberOmission gap{std::move(context), *call, *body->family_root, *body->method,
+              creation ? std::optional{creation->parent} : std::nullopt,
+              creation ? std::optional{creation->pc} : std::nullopt, call->working_pc,
+              std::make_shared<FamilyTreeFailure>(*body)};
+          // The containing member contributed no publishable tree. Retain the
+          // verified class layout and reserve the original family's owner IDs.
+          if (!gap.InputGap()) return {};
+          if (body->first_owner->value != next_owner)
+            throw ClassTreeFailure{Error::kMember};
+          next_owner += body->reserved_owners;
+          return gap;
+        }
       }
       const auto* family = std::get_if<FamilyFileFailure>(&failed->cause);
       const auto input = family ? FindClassInputOmission(*family) : std::nullopt;

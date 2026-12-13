@@ -1292,6 +1292,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
                 }
                 else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, PhasedFlowFailure>)
                   return std::get<analysis::EnvironmentFlowFailure>(proof.cause).kind;
+                else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, CallPlanFailure>)
+                  return std::get<CallReferenceError>(proof.cause);
                 else return proof.kind;
               }, gap.failure),
               gap.Pc(), gap.working_pc, gap.parent, gap.creation_pc, {}, {}};
@@ -1338,7 +1340,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             item.later_causes = OmissionCauseId{static_cast<std::uint32_t>(omission_causes.size())};
             omission_causes.push_back(std::move(causes));
           };
-          if(gap.later_body && !item.elapsed) {
+          if (const auto* call = std::get_if<CallPlanFailure>(&gap.failure)) {
+            item.call_reference = call->reference;
+          } else if(gap.later_body && !item.elapsed) {
             // The published gap stays stable. A failed refinement is separate
             // diagnostic evidence, not a replacement for verified partial text.
             const auto later=FamilyRouteFailure(*gap.later_body);

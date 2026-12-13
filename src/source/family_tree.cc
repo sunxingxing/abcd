@@ -2526,18 +2526,20 @@ class FamilyTrees {
   std::vector<ReceiverScopes> receiver_scopes_;
 };
 
-void LocateTimeout(FamilyTreeFailure& failure, const FileFamily& family, const FunctionContext& root) {
+void LocateMemberFailure(FamilyTreeFailure& failure, const FileFamily& family, const FunctionContext& root) {
   const auto* timeout = std::get_if<MethodTimeout>(&failure.cause);
+  const auto method = timeout ? std::optional{timeout->method} : failure.method;
   const auto i = failure.member.value;
-  if (!timeout || i >= family.members.size() || timeout->method != family.members[i].function.Method())
+  if ((!timeout && !failure.MemberCallRefusal()) || !method ||
+      i >= family.members.size() || *method != family.members[i].function.Method())
     return;
   const auto& member = family.members[i];
   if (failure.member != FileFamily::kRoot) {
     const auto* site = member.context ? member.context->CreationSite() : nullptr;
     if (!site || !member.incoming || member.incoming->parent.value >= i ||
-        site->target != timeout->method ||
+        site->target != *method ||
         site->creator != family.members[member.incoming->parent.value].function.Method()) return;
-    failure.timeout_creation = FamilyTreeFailure::TimeoutCreation{site->creator, site->pc};
+    failure.failure_creation = FamilyTreeFailure::FailureCreation{site->creator, site->pc};
   }
   failure.family_root = root.Target();
 }
@@ -2559,6 +2561,18 @@ std::uint64_t RebaseFamilyOwners(FileFamily& family, FunctionOwnerId first) {
   return 0;
 }
 }  // namespace
+const CallPlanFailure* FamilyTreeFailure::MemberCallRefusal() const {
+  const auto* tree = std::get_if<FunctionTreeFailure>(&cause);
+  if (!tree || tree->kind != FunctionTreeError::kExpression || (tree->method && tree->method != method))
+    return nullptr;
+  const auto* expression = std::get_if<ExpressionFailure>(&tree->cause);
+  if (!expression || expression->kind != ExpressionError::kUnsupportedOperation) return nullptr;
+  const auto* call = std::get_if<CallPlanFailure>(&expression->cause);
+  if (!call || call->kind != CallPlanError::kReference || !call->reference || !call->pc || !call->working_pc)
+    return nullptr;
+  const auto* reason = std::get_if<CallReferenceError>(&call->cause);
+  return reason && *reason == call->reference->kind ? call : nullptr;
+}
 FamilyTreeInput::FamilyTreeInput(FileFamily family,std::size_t bytes,std::uint64_t work,
     std::unique_ptr<DescendantClasses> classes, bool deferred_classes)
     :classes_(std::move(classes)),family_(std::move(family)),bytes_(bytes),deferred_classes_(deferred_classes){}
@@ -2601,7 +2615,7 @@ std::variant<FamilyTreeInput, FamilyTreeFailure> FamilyTreeInput::Prepare(
     auto located = error;
     if (!located.method && error.member.value < family.members.size())
       located.method = family.members[error.member.value].function.Method();
-    LocateTimeout(located, family, root);
+    LocateMemberFailure(located, family, root);
     return located;
   } catch (const std::bad_alloc&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit};
   } catch (const std::length_error&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit}; }
@@ -2678,7 +2692,7 @@ std::variant<ConstructedFamily, FamilyTreeFailure> FamilyTreeInput::Build(
         ? std::get<FamilyWriteFailure>(error.cause).member : error.member;
     if (!located.method && member.value < family_.members.size()) located.method = family_.members[member.value].function.Method();
     located.family_root=root.Target();located.first_owner=family_.first_owner;located.reserved_owners=OwnerCount();
-    LocateTimeout(located, family_, root);
+    LocateMemberFailure(located, family_, root);
     const auto cost=builder.Cost();located.work=cost.work;
     if(const auto* tree=std::get_if<FunctionTreeFailure>(&located.cause)) {
       // Resource/work failures are terminal. Only a local body-tree refusal
