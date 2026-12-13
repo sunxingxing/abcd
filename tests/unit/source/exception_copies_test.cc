@@ -728,6 +728,18 @@ void ForwardedPhiSnapshots() {
     test::Check(!at(forwarded, copy));   // A branch can bypass this save.
     test::Check(!at(caught, header));
     if (retained_copy) test::Check(!save_inputs[other.value]);
+
+    phis.catch_bindings = CatchPhiBindings::kPreserve;
+    phis.identity_roots.clear();
+    phis.has_phi_binding_roots = false;
+    phis.copies.front().source = forwarded;
+    const auto proposal = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, evaluation, &order));
+    test::Check(proposal.has_equivalent_phi_candidate);
+    if (retained_copy) {
+      phis.copies.front().source = other;
+      const auto distinct = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, evaluation, &order));
+      test::Check(!distinct.has_equivalent_phi_candidate);
+    }
   }
   NativePhiAliasChain(3, true, false, PhiBindingPath::kForwarded);
   NativePhiAliasChain(3, true, true, PhiBindingPath::kForwarded);

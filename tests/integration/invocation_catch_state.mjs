@@ -38,7 +38,66 @@ function observe(run, numeric, fault, replace) {
   return trace;
 }
 
+async function checkForwardedFieldSnapshots() {
+  const source = `export function run(receiver, entry, left, right, prefix) {
+    let before = 0, after = 0;
+    if (entry.flag) ++before; else ++after;
+    let saved = before;
+    try {
+      return receiver.send({ index: entry.index,
+        left: entry.left || (saved = before, '[' + prefix + ']' + left),
+        right: entry.right || (saved = before, '[' + prefix + ']' + right) });
+    } catch (error) { return receiver.report(error, before, after, saved); }
+  }`;
+  function observeFields(run, flag, fallback, fault) {
+    const trace = [];
+    const sentinel = {};
+    const effect = (name, value) => {
+      trace.push(name);
+      if (fault === name) throw sentinel;
+      return value;
+    };
+    const entry = {flag, get index() { return effect('index', 3); },
+      get left() { return effect('left', fallback ? '' : 'keep'); },
+      get right() { return effect('right', fallback ? '' : 'keep'); }};
+    const receiver = {
+      get send() {
+        effect('lookup');
+        return function (value) {
+          assert.equal(this, receiver);
+          return effect('invoke', value);
+        };
+      },
+      report(error, ...saved) {
+        assert.equal(this, receiver);
+        assert.equal(error, sentinel);
+        return effect('report', saved);
+      },
+    };
+    const prefix = {valueOf() { return effect('coercion', 'value'); }};
+    return {trace, result: run(receiver, entry, 'left', 'right', prefix)};
+  }
+  const original = (await load(source)).run;
+  for (const opt of [0, 2]) {
+    const work = join(directory, `forwarded-fields-O${opt}`);
+    mkdirSync(work);
+    writeFileSync(join(work, 'source.js'), source);
+    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18', `--opt-level=${opt}`,
+      '--extension=js', '--record-name=source', '--output=source.abc', 'source.js'], {cwd: work});
+    execFileSync(engine, [join(work, 'source.abc'), join(work, 'out'), '--debug-artifacts', '--workers', '8']);
+    const {records} = JSON.parse(readFileSync(join(work, 'out', 'manifest.json')));
+    const record = records.find(row => row.source_status !== 2);
+    assert.equal(record?.source_complete, true, JSON.stringify(record?.source_failure));
+    const emitted = (await load(readFileSync(join(work, 'out', record.source)))).run;
+    for (const flag of [false, true]) for (const fallback of [false, true]) {
+      for (const fault of ['', 'lookup', 'index', 'left', 'right', 'coercion', 'invoke'])
+        assert.deepEqual(observeFields(emitted, flag, fallback, fault), observeFields(original, flag, fallback, fault));
+    }
+  }
+}
+
 try {
+  await checkForwardedFieldSnapshots();
   for (const args of ['key, ++index', '++index, ++index']) {
     const siblingRead = args.startsWith('++');
     const source = `export function run(obj, key, index, caught) {

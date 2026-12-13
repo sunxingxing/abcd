@@ -312,6 +312,19 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
     if (!plan.exceptions->staging[i]) continue;
     if (!value) continue;
     Require(value->value < graph.values.size(), Error::kOwnership);
+    if (equivalent_phi_candidate && !*equivalent_phi_candidate && !plan.phis->IdentityRoot(*value)) {
+      // A Before input can read the forwarded phi itself. It does not need
+      // a private register copy to give the equivalent-binding route a new
+      // premise. That route still proves activation and every edge use.
+      const auto root = identities[value->value];
+      Require(root.value < graph.values.size(), Error::kOwnership);
+      const auto* target = std::get_if<PhiDefinition>(&graph.values[value->value].origin);
+      const auto* earlier = std::get_if<PhiDefinition>(&graph.values[root.value].origin);
+      *equivalent_phi_candidate = target && earlier &&
+          ForwardedPhiBinding(graph, *earlier, *target, CatchPhiBindings::kEquivalent) &&
+          HasRetainedCatchSnapshotValue(graph, plan, root) &&
+          (!dominators || ValueAvailableAt(graph, *dominators, root, target->block, 0));
+    }
     if (staged.empty()) staged.resize(graph.values.size());
     staged[value->value] = 1;
   }
