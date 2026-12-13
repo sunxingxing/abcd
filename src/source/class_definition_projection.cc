@@ -30,7 +30,8 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
                         std::span<const analysis::OpId> home_consumers,
                         DefinitionReceiver receiver, EffectOrder* retained_order,
                         std::span<const analysis::GuardedRead> guarded = {},
-                        const ClassInstallationRequest* installations = nullptr) {
+                        const ClassInstallationRequest* installations = nullptr,
+                        const ClassInitializerCalls* checked_initializers = nullptr) {
   using namespace analysis;
   using Error = ClassDefinitionError;
   try {
@@ -38,8 +39,9 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     ClassDefinitionProjection result;
     if (!installations && requested.empty()) return result;
     EffectOrder order;
-    auto discovered = installations
-        ? FindClassDefinitions(graph, installations->initializers, &order)
+    auto discovered = receiver == DefinitionReceiver::kClass
+        ? FindClassDefinitions(graph,
+            installations ? installations->initializers : checked_initializers, &order)
         : FindMemberDefinitions(graph, receiver, &order);
     if (const auto* error = std::get_if<Error>(&discovered)) return *error;
     auto& candidates = std::get<ClassDefinitionSites>(discovered);
@@ -718,9 +720,10 @@ std::variant<ClassDefinitionProjection, ClassDefinitionError>
 ProjectClassDefinitions(const analysis::ValueProgram& graph,
                         std::span<const ClassDefinitionSite> requested,
                         const ClassSelfOrder* self_order,
-                        std::span<const analysis::OpId> home_consumers, EffectOrder* retained_order) {
+                        std::span<const analysis::OpId> home_consumers, EffectOrder* retained_order,
+                        const ClassInitializerCalls* checked_initializers) {
   return ProjectDefinitions(graph, requested, self_order, home_consumers,
-                            DefinitionReceiver::kClass, retained_order);
+                            DefinitionReceiver::kClass, retained_order, {}, nullptr, checked_initializers);
 }
 std::variant<MemberDefinitionProjection, MemberDefinitionError>
 ProjectObjectDefinitions(const analysis::ValueProgram& graph,

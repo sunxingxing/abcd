@@ -1785,7 +1785,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     const analysis::ExceptionRegions* exception_regions,
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments,
     ClassStorageSource class_storage, const DerivedNativeProtocol* derived,
-    std::span<const analysis::OpId> lexical_receiver_checks, std::span<const IncomingCell> entry_demands) {
+    std::span<const analysis::OpId> lexical_receiver_checks, std::span<const IncomingCell> entry_demands,
+    EvaluationClassInput class_input) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   const analysis::PhasedAvailabilityScope availability(graph);
   const ScopedExceptionLayout catch_layout(graph, exception_regions);
@@ -1813,7 +1814,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kPredicate,
         selection_placement, ExceptionStageDomain::kOriginal, nullptr, {}, {}, cell_coverage, receiver_uses,
         exception_regions, &iterator_proof, sendable_environments, class_storage, CatchPhiBindings::kPreserve,
-        &original_retry, {}, {}, lexical_receiver_checks, &prepared_cells, nullptr, &settled_syntax, &checked_input);
+        &original_retry, class_input, {}, lexical_receiver_checks, &prepared_cells, nullptr, &settled_syntax, &checked_input);
     auto* plan = std::get_if<EvaluationPlan>(&original);
     if (!plan) {
       const auto& error = std::get<EvaluationFailure>(original);
@@ -1838,7 +1839,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
         entry_demands, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, placement,
         stages, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
-        &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_retry, {}, repeats,
+        &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_retry, class_input, repeats,
         lexical_receiver_checks, &prepared_cells, preferred_syntax, nullptr, &checked_input);
   };
   if (settled_syntax) {

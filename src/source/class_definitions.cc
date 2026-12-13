@@ -22,7 +22,7 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
     // es2abc may leave a member function in acc as a stored instance
     // initializer's home object: that one extra use is not an escape.
     std::vector<OpId> instance_methods;
-    if (receiver == DefinitionReceiver::kClass && graph.phases.empty()) {
+    if (receiver == DefinitionReceiver::kClass && (graph.phases.empty() || checked_initializers)) {
       std::optional<ClassInitializerCalls> owned;
       if (checked_initializers) {
         require(checked_initializers->Matches(graph));

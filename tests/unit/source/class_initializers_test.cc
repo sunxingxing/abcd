@@ -485,6 +485,45 @@ void PhasedPrototypeObservations() {
     test::Check(owners[site.prototype->value] == expected);
   }
 }
+void PhasedStoredInitializer(abc::ProfileId profile, unsigned copies, bool escapes) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op opcode) { return static_cast<std::uint8_t>(opcode); };
+  std::vector<std::uint8_t> bytes{
+      byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDHOLE), byte(Op::kSTA_V8), 0,
+      byte(Op::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8),
+      0, 7, 0, 9, 0, 0, 0, 0,
+      byte(Op::kSTA_V8), 1,
+      byte(Op::kLDOBJBYNAME_IMM8_ID16), 0, 13, 0,
+      byte(Op::kSTA_V8), 2,
+      byte(Op::kLDA_V8), 2,
+      byte(Op::kDEFINEMETHOD_IMM8_ID16_IMM8), 0, 11, 0, 0,
+      byte(Op::kSTA_V8), 3};
+  for (unsigned i = 0; i < copies; ++i)
+    bytes.insert(bytes.end(), {byte(Op::kJMP_IMM8), 2,
+        byte(Op::kLDA_V8), 3, byte(Op::kSTA_V8), 3});
+  if (escapes) bytes.insert(bytes.end(), {byte(Op::kSTMODULEVAR_IMM8), 0});
+  bytes.insert(bytes.end(), {byte(Op::kLDA_V8), 3,
+      byte(Op::kSTLEXVAR_IMM4_IMM4), 0, byte(Op::kPOPLEXENV),
+      byte(Op::kLDA_V8), 1, byte(Op::kRETURN)});
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 0, {}));
+  const auto graph = ImportKeyPhases(test::Body(bytes), profile, frame);
+  const auto facts = std::get<ClassInitializerCalls>(FindClassInitializerCalls(graph));
+  test::Check(facts.calls.empty());
+  if (escapes) {
+    test::Check(facts.instances.empty());
+    return;
+  }
+  test::Check(facts.instances.size() == 1);
+  const auto& field = facts.instances.front();
+  test::Check(field.prototype && field.prototype_home && field.slot.depth.value == 0);
+  const auto projected = ProjectClassMembers(graph, {}, {}, nullptr, {}, nullptr,
+      ClassStorageSource::kExplicit, &facts);
+  const auto& owners = std::get<ClassProjection>(projected).owners;
+  test::Check(owners[field.method.value] == field.creation);
+  test::Check(owners[field.store.value] == field.creation);
+  test::Check(owners[field.prototype->value] == field.creation);
+}
 std::uint64_t ComputedKeys(KeyCase change, unsigned classes = 1) {
   std::vector<std::uint8_t> bytes;
   const auto op = [&](abc::Opcode code, bool prefixed = false) {
@@ -1368,6 +1407,11 @@ int main(int argc, char** argv) {
     NativeSendableClassAliases();
     SendableReadSchedule();
     PhasedPrototypeObservations();
+    for (const auto profile : {abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
+      for (const auto copies : {0U, 1U, 200U, 201U})
+        PhasedStoredInitializer(profile, copies, false);
+      PhasedStoredInitializer(profile, 201, true);
+    }
     for (const auto change : {KeyCase::kCopies, KeyCase::kBranchEffects, KeyCase::kLoop, KeyCase::kReversed,
         KeyCase::kObserved, KeyCase::kShared, KeyCase::kImplicit, KeyCase::kBypass, KeyCase::kProtected}) ComputedKeys(change);
     std::uint64_t previous = 0;

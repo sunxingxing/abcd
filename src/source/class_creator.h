@@ -55,8 +55,8 @@ struct PhasedClassSites {
     analysis::InstructionId instruction;
   };
   std::vector<Source> sources;
-  // Static-field initializer calls whose ops never throw to a local handler.
-  std::vector<ClassInitializerCall> initializers;
+  // Static calls and stored instance bodies belong to this same phase graph.
+  std::shared_ptr<const ClassInitializerCalls> initializers;
   // Member installations (accessors, out-of-buffer methods), same condition.
   std::vector<ClassDefinitionSite> definitions;
   std::size_t allocated_bytes = 0;

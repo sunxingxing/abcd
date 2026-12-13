@@ -140,32 +140,32 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassIni
 std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceInitializerContext(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
-    const analysis::FunctionCreationSites& sites, const FileFunction& parent,
+    const analysis::FunctionCreationSites& sites, const ClassCreator& parent,
     const ClassInstanceInitializer& instance,
     const ClassPrivateInstallation* private_class) {
   using Error = ClassInitializerError;
-  const auto& values = parent.values;
-  const auto instances = InstanceInitializersAt(values.initializers.instances, instance.creation);
+  const auto& graph = parent.Graph();
+  const auto instances = InstanceInitializersAt(parent.Instances(), instance.creation);
   const auto found = std::lower_bound(instances.begin(), instances.end(), instance.method,
       [](const auto& item, auto method) { return item.method < method; });
-  if (!values.initializers.Matches(values.graph) ||
-      found == instances.end() || *found != instance)
+  if (found == instances.end() || *found != instance)
     return ClassInitializerReadFailure{Error::kInput};
   ClassInitializerOccurrence occurrence{instance.creation, instance.method, ClassInitializerKind::kInstance};
   if (private_class) {
-    if (!private_class->Matches(values.graph) || private_class->Creation() != instance.creation ||
-        private_class->Store() != instance.store || !private_class->FieldWindow() || !parent.cleanup)
+    if (!private_class->Matches(graph) || private_class->Creation() != instance.creation ||
+        private_class->Store() != instance.store || !private_class->FieldWindow() ||
+        !parent.Normal() || !parent.Normal()->cleanup)
       return ClassInitializerReadFailure{Error::kInput};
-    const auto& origin = values.graph.origins[values.graph.ops[instance.creation.value].origin.value];
+    const auto& origin = graph.origins[graph.ops[instance.creation.value].origin.value];
     occurrence.private_class = origin.original.value_or(origin.pc);
     occurrence.private_field_count = private_class->FieldWindow()->fields;
   }
-  return ResolveInitializer(file, header, index, lookup, roles, sites, ClassCreator{parent}, occurrence);
+  return ResolveInitializer(file, header, index, lookup, roles, sites, parent, occurrence);
 }
 std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassInstanceInitializer(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
-    const analysis::FunctionCreationSites& sites, const FileFunction& parent,
+    const analysis::FunctionCreationSites& sites, const ClassCreator& parent,
     const ClassInstanceInitializer& instance, const RecordModuleContext* modules,
     InputCaptureMode mode, const ClassPrivateInstallation* private_class) {
   auto resolved = ResolveClassInstanceInitializerContext(
@@ -173,7 +173,7 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassIns
   const auto* context = std::get_if<FunctionContext>(&resolved);
   if (!private_class || !context)
     return ReadInitializer(file, header, index, parent, std::move(resolved), modules, mode);
-  auto bound = ReadClassPrivateFieldSites(parent, *context, *private_class);
+  auto bound = ReadClassPrivateFieldSites(*parent.Normal(), *context, *private_class);
   if (const auto* error = std::get_if<ClassInitializerError>(&bound)) return ClassInitializerReadFailure{*error};
   const auto& fields = std::get<ClassPrivateFieldSites>(bound);
   auto loaded = ReadInitializer(file, header, index, parent, std::move(resolved), modules, mode, fields.sites);

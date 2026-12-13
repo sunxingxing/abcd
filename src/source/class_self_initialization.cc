@@ -62,25 +62,6 @@ class Check {
 
   ClassSelfInitializationFailure failure{Error::kCorrespondence};
 };
-OpId AtPc(const ValueProgram& graph, abc::CodeOffset pc, Check& q) {
-  // Original input sites are ordered; graph.input is the retained
-  // correspondence.
-  const auto found = std::lower_bound(
-      graph.origins.begin(), graph.origins.end(), pc,
-      [](const auto& origin, auto at) { return origin.pc < at; });
-  q.Require(found != graph.origins.end() && found->pc == pc &&
-                found->site.value < graph.input.sites.size() &&
-                graph.input.sites[found->site.value],
-            Error::kOccurrence);
-  return *graph.input.sites[found->site.value];
-}
-abc::CodeOffset CreationPc(const FunctionContext& context, Check& q) {
-  if (const auto* c = context.CreationSite()) return c->pc;
-  if (const auto* c = context.ConstructorSite()) return c->pc;
-  if (const auto* c = context.ClassSite()) return c->pc;
-  q.Require(false, Error::kOccurrence);
-  return {};
-}
 // Cell IDs are used only inside their owning plan. Crossing the occurrence
 // boundary resolves an address through the real environment ancestry instead.
 bool SelfAt(ClassCreator parent, const CellPlan& cells, OpId creation,
@@ -315,6 +296,17 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
   expected.emplace_back(RootRole::kStaticInitializer, input.call.method.value, 0, 0);
   expected.emplace_back(RootRole::kConstructor, input.call.creation.value,
                         layout->creation.target.value, 0);
+  for (const auto& instance : instances) {
+    const auto& method = graph.ops[instance.method.value];
+    const auto* creation = std::get_if<ValueFunctionCreation>(&method.operation);
+    q.Require(creation, Error::kOccurrence);
+    const auto resolved = abc::ResolvePoolReference(input.file, input.header,
+        input.index, parent.Method(), creation->method, abc::PoolEntityKind::kMethod);
+    const auto* target = std::get_if<abc::PoolReference>(&resolved);
+    q.Require(target, Error::kOccurrence);
+    expected.emplace_back(RootRole::kInstanceInitializer, instance.method.value,
+                          target->offset.value, 0);
+  }
   for (const auto id : layout->member_sites) {
     const auto* member = input.classes.At(id);
     q.Require(member, Error::kOccurrence);
@@ -357,7 +349,16 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                   family.members.front().function.Identity() ==
                       parent.Identity(),
               Error::kOccurrence);
-    const auto creation = root.parent ? root.parent->creation : AtPc(graph, CreationPc(root.context, q), q);
+    const auto creation = [&] {
+      if (root.parent) return root.parent->creation;
+      // File occurrences use original PCs. The creator owns their
+      // correspondence with the working graph after async normalization.
+      const auto site = parent.Site(root.context);
+      q.Require(site && site->value < graph.input.sites.size() &&
+                    graph.input.sites[site->value],
+                Error::kOccurrence);
+      return *graph.input.sites[site->value];
+    }();
     const bool initializer = !root.parent && creation == input.call.method;
     if (root.parent) {
       q.Append(nested_actual, NestedRoot(root, f, input, q));
@@ -371,6 +372,14 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
       q.failure.initializer = root.context.Target();
       result.initializer = root.context.Target();
       actual.emplace_back(RootRole::kStaticInitializer, creation.value, 0, 0);
+    } else if (const auto& field = root.context.InitializerSite()) {
+      q.Require(field->kind == ClassInitializerKind::kInstance &&
+                    field->creation == input.call.creation && field->method == creation &&
+                    root.context.Callable() == CallableKind::kMethod &&
+                    root.context.CreationSite() && !root.context.Frame().parameters,
+                Error::kOccurrence);
+      actual.emplace_back(RootRole::kInstanceInitializer, creation.value,
+                          root.context.Target().value, 0);
     } else {
       const auto* c = root.context.ConstructorSite();
       const auto* m = root.context.ClassSite();

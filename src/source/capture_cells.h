@@ -85,6 +85,8 @@ struct CaptureCells {
   std::vector<CellId> guarded_slots;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  // File occurrence identity when the capture plan used renumbered PCs.
+  std::optional<abc::CodeOffset> original_pc;
 };
 enum class CaptureCellError : std::uint8_t {
   kOwner, kRevision, kCreation, kInput, kCell, kCoverage, kBinding,
