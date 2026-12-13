@@ -21,6 +21,88 @@ const bodies = {
 };
 const load = async text => (await import('data:text/javascript,' + encodeURIComponent(text))).run;
 
+const capturedBindings = {
+  'sync-last': `export function run(values, prepare, publish) {
+    let first, second;
+    publish(() => second);
+    [first, second] = values;
+    return [first, second];
+  }`,
+  'async-first': `export async function run(values, prepare, publish) {
+    let first, second;
+    publish(() => first);
+    [first, second] = await prepare(values);
+    return [first, second];
+  }`,
+  'async-both': `export async function run(values, prepare, publish) {
+    let first, second;
+    publish(() => [first, second]);
+    [first, second] = await prepare(values);
+    return [first, second];
+  }`,
+  'async-tdz': `export async function run(values, prepare, publish, early) {
+    const assign = async () => {
+      let first;
+      [first, second] = await prepare(values);
+      return first;
+    };
+    if (early) return await assign();
+    let second = 9;
+    return [await assign(), second];
+  }`,
+};
+
+async function observeCaptured(run, length, fault, early) {
+  const events = [];
+  const failed = new Error('before close');
+  const closeFailed = new Error('during close');
+  let captured;
+  const visit = (event, value) => {
+    events.push(event);
+    if (captured) events.push(['binding', captured()]);
+    if (event === fault) throw event === 'return' ? closeFailed : failed;
+    return value;
+  };
+  const values = {[Symbol.iterator]() {
+    visit('acquire');
+    let index = 0;
+    const iterator = {
+      get next() {
+        visit('read next');
+        return function () {
+          assert.equal(this, iterator);
+          const at = index++;
+          visit(`next ${at}`);
+          return {
+            get done() { return visit(`done ${at}`, at >= length); },
+            get value() { return visit(`value ${at}`, at + 1); },
+          };
+        };
+      },
+      get return() {
+        visit('read return');
+        if (fault === 'absent') return undefined;
+        return function () {
+          assert.equal(this, iterator);
+          return visit('return', fault === 'primitive' ? 0 : {});
+        };
+      },
+    };
+    return iterator;
+  }};
+  try {
+    const value = await run(values, value => visit('prepare', value), reader => {
+      events.push('publish');
+      captured = reader;
+    }, early);
+    return {events, value, binding: captured?.()};
+  } catch (error) {
+    if (error instanceof assert.AssertionError) throw error;
+    const thrown = error === failed ? 'before close' : error === closeFailed ? 'during close' : error.name;
+    return {events, thrown, binding: captured?.()};
+  }
+}
+
 function observe(run, count, failure, close, early) {
   const events = [];
   const thrown = {};
@@ -84,6 +166,33 @@ function observe(run, count, failure, close, early) {
 const directory = mkdtempSync(join(tmpdir(), 'abcd-array-pattern-guarded-targets-'));
 let comparisons = 0;
 try {
+  for (const [name, source] of Object.entries(capturedBindings)) {
+    const original = await load(source);
+    const input = join(directory, name + '.js');
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const output = join(directory, `${name}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(item => item.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const early of name === 'async-tdz' ? [false, true] : [false]) {
+        for (const length of [0, 1, 2, 3]) {
+          for (const fault of [undefined, 'prepare', 'next 1', 'done 1', 'value 1',
+            'read return', 'return', 'primitive', 'absent']) {
+            assert.deepEqual(await observeCaptured(recovered, length, fault, early),
+              await observeCaptured(original, length, fault, early),
+              `${name}/O${level}/${length}/${fault}/${early}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
   for (const [name, body] of Object.entries(bodies)) {
     const text = `export function run(xs, box, index, offset, early, publish) { ${body} }`;
     const original = await load(text);
