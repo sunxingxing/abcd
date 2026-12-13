@@ -53,8 +53,6 @@ std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
     // refinement removes a coarse throw edge. Retiring its writes requires
     // retiring that coverage certificate too; ordinary dead-store cleanup
     // cannot leave the immutable original relation pointing at an erased save.
-    result.writes.resize(flow.definitions.size());std::size_t count=0;
-    std::size_t initial_count=0;
     for(std::size_t i=0;i<flow.definitions.size();++i) {
       const auto& definition=flow.definitions[i];
       if(!staged.empty()&&staged[definition.binding.value]) {
@@ -67,9 +65,8 @@ std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
         const auto region = flow.events[definition.point.value].discarded;
         if (region && flow.discarded[region->value].initializer == definition.binding &&
             flow.bindings[definition.binding.value].exposure == FlowBindingExposure::kPrivate) {
-          if (result.initial_values.empty()) result.initial_values.resize(flow.definitions.size());
-          result.initial_values[initial_count++] = {*definition.declaration, definition.binding,
-              demand.retained[region->value] ? definition.value : std::nullopt};
+          result.initial_values.push_back({*definition.declaration, definition.binding,
+              demand.retained[region->value] ? definition.value : std::nullopt});
         }
       }
       if(demand.definitions[i] || definition.effect!=FlowWriteEffect::kInert)continue;
@@ -79,7 +76,7 @@ std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
             auto evaluation=definition.value;
             const auto region=flow.events[definition.point.value].discarded;
             if(!evaluation&&region)evaluation=flow.discarded[region->value].evaluation;
-            result.writes[count++]={*site,evaluation};
+            result.writes.push_back({*site, evaluation});
           }
           break;
         // Lexical completion is a binding obligation, independently of value
@@ -92,13 +89,11 @@ std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
         case FlowDefinitionKind::kIterationCopy:break;
       }
     }
-    result.initial_values.resize(initial_count);
-    result.writes.resize(count);count=0;
-    result.statements.resize(flow.discarded.size());
     for(std::size_t i=0;i<flow.discarded.size();++i) {
-      if(!demand.retained[i]&&(retained_regions.empty()||!retained_regions[i])&&!flow.discarded[i].initializer)result.statements[count++]=flow.discarded[i].statement;
+      if(!demand.retained[i]&&(retained_regions.empty()||!retained_regions[i])&&!flow.discarded[i].initializer)
+        result.statements.push_back(flow.discarded[i].statement);
     }
-    result.statements.resize(count);return result;
+    return result;
   } catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
@@ -166,9 +161,6 @@ struct RetirementOccurrences {
         definitions[i] = DefinitionElision::kRemoved;
       }
     }
-    const auto scratch = statements.capacity() * sizeof(StatementElision) + writes.capacity() * sizeof(std::uint8_t);
-    std::vector<StatementElision>{}.swap(statements);
-    std::vector<std::uint8_t>{}.swap(writes);
   }
   [[nodiscard]] bool Removes(std::optional<DiscardedId> region) const {
     return region && removed_regions[region->value];
@@ -197,8 +189,10 @@ std::variant<BindingElisions,TreeStructureError> PlanBindingElisions(
     std::vector<SymbolId> pending;
     std::vector<std::uint8_t> retained;
     heads.resize(flow.bindings.size());retained.resize(flow.bindings.size());
-    pending.resize(flow.bindings.size());dependencies.resize(flow.events.size());
-    std::size_t queued=0,edges=0;
+    // Only reads in removable initializers need a dependency. Store indices
+    // so vector growth never invalidates an existing adjacency list.
+    pending.resize(flow.bindings.size());
+    std::size_t queued=0;
     const auto retain=[&](SymbolId binding) {
       if(!retained[binding.value]) {retained[binding.value]=1;pending[queued++]=binding;}
     };
@@ -215,7 +209,8 @@ std::variant<BindingElisions,TreeStructureError> PlanBindingElisions(
       if(event.read) {
         const auto owner=event.discarded?flow.discarded[event.discarded->value].initializer:std::nullopt;
         if(owner&&!demand.retained[event.discarded->value]) {
-          dependencies[edges]={*event.read,heads[owner->value]};heads[owner->value]=edges++;
+          dependencies.push_back({*event.read, heads[owner->value]});
+          heads[owner->value] = dependencies.size() - 1;
         } else retain(*event.read);
       }
       if(event.definition && definition_elision(event.definition->value) == DefinitionElision::kNone) {
@@ -233,7 +228,6 @@ std::variant<BindingElisions,TreeStructureError> PlanBindingElisions(
         retain(dependencies[*edge].binding);
       }
     }
-    result.declarations.resize(flow.definitions.size());std::size_t count=0;
     for (std::size_t i = 0; i < flow.definitions.size(); ++i) {
       const auto& definition = flow.definitions[i];
       const auto elision = definition_elision(i);
@@ -244,16 +238,16 @@ std::variant<BindingElisions,TreeStructureError> PlanBindingElisions(
         const auto value = region && !is_removed(region) && demand.retained[region->value]
             ? (elision == DefinitionElision::kUndefined ? definition.value : flow.discarded[region->value].evaluation)
             : std::nullopt;
-        result.declarations[count++]={*definition.declaration,value,{}};
+        result.declarations.push_back({*definition.declaration, value, {}});
       } else if(definition.kind==FlowDefinitionKind::kInitializer) {
         const auto region=flow.events[definition.point.value].discarded;
         RequireTree(region&&flow.discarded[region->value].initializer==definition.binding,
             TreeStructureError::kOwnership);
         const auto value=demand.retained[region->value]?definition.value:std::nullopt;
-        result.declarations[count++]={*definition.declaration,value,definition.write};
+        result.declarations.push_back({*definition.declaration, value, definition.write});
       }
     }
-    result.declarations.resize(count);return result;
+    return result;
   } catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
