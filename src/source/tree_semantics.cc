@@ -264,7 +264,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
     RetainClassInitializationPorts(graph, tree, *original);
     if(evaluation.object_rest)RetainObjectRests(graph,evaluation,tree,*original);
     flow->original=std::move(original);
-    return TreeSemantics{graph.revision, graph.cfg_revision, std::size_t{}, std::uint64_t{}, std::move(*flow)};
+    return TreeSemantics{graph.revision, graph.cfg_revision, std::move(*flow)};
   } catch (const TreeSemanticFailure& detail) {
     if (failure) *failure = detail;
     return detail.kind;

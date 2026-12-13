@@ -510,7 +510,7 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
       Check(std::get<source::PhasedCapturePrefixes>(source::BuildPhasedCapturePrefixes(
           *file, header, index, lookup, wrong, &context, phase)).initializations.empty());
       if (capture_padding) std::cout << "phase capture instructions=" << capture_padding
-          << " split=" << capture_split << " work=" << captured.work << " bytes=" << captured.bytes << '\n';
+          << " split=" << capture_split << " initializations=" << captured.initializations.size() << '\n';
     }
     Check(unlink(path) == 0); return {};
   }

@@ -38,8 +38,6 @@ struct FilePhasedFunction::Storage {
   ModuleSlotSet entry_modules;
   std::vector<InputModuleRead> module_reads;
   abc::EntityOffset record;
-  std::size_t bytes;
-  std::uint64_t work;
   // Class self-store order certified by the family reader for this creator.
   std::optional<ClassSelfOrder> self_order;
   std::optional<SendableModuleInitialization> sendable_initialization{};
@@ -115,7 +113,7 @@ std::variant<std::uint64_t, ModulePrefixError> FilePhasedFunction::QualifyCaptur
   storage_->sendable_initialization = std::move(proof.sendable);
   plan.module_prefix_initializations = proof.module_publications ? std::move(proof.initializations) : Prefixes{};
   plan.unexposed_initializations = proof.module_publications ? Prefixes{} : std::move(proof.initializations);
-  return proof.work;
+  return std::uint64_t{0};
 }
 std::span<const CaptureUse> FilePhasedFunction::FrameCaptures() const {
   return storage_->frame_captures;
@@ -214,7 +212,6 @@ bool FilePhasedFunction::IsModuleEntry() const {
   return entry && *entry == RecordEntryKind::kModule;
 }
 abc::EntityOffset FilePhasedFunction::Record() const { return storage_->record; }
-std::size_t FilePhasedFunction::AllocatedBytes() const { return storage_->bytes; }
 namespace {
 using Error = PhasedFileError;
 void Require(bool ok, Error error) { if (!ok) throw PhasedFileFailure{error}; }
@@ -772,9 +769,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       release(body.handlers);
     }
     auto storage = std::make_unique<Storage>(Storage{std::move(body), std::move(original), std::move(phases), std::move(parameter_defaults),
-        std::move(locals), std::move(guarded), std::move(checked_stores), std::move(children), mode, std::move(uses), std::move(accesses), context.Occurrence(), std::move(entry_modules), std::move(module_reads), method.owner_offset,
-        0,
-        0});
+        std::move(locals), std::move(guarded), std::move(checked_stores), std::move(children), mode, std::move(uses), std::move(accesses), context.Occurrence(), std::move(entry_modules), std::move(module_reads), method.owner_offset});
     storage->module_creations = std::move(states.states);
     storage->concurrent_projection = concurrent_projection;
     storage->ark_async_generator_return = ark_async_generator_return;
@@ -791,9 +786,8 @@ std::variant<std::uint64_t, FunctionInputError> VerifyInitializedModuleReads(
     const FunctionInput& parent, analysis::InstructionId creation, const FilePhasedFunction& child) {
   using Error = FunctionInputError;
   try {
-    std::uint64_t work = 0;
     const auto premises = child.InitializedModuleReads();
-    if (premises.empty() && child.EntryModules().Empty()) return work;
+    if (premises.empty() && child.EntryModules().Empty()) return std::uint64_t{0};
     if (!child.MatchesModuleCreation(parent, creation) ||
         !child.EntryModules().Same(parent.InitializedModulesBefore(creation))) throw Error::kModuleOwner;
     const auto input = child.Phases().TreeInput(child.Body()).input;
@@ -817,7 +811,7 @@ std::variant<std::uint64_t, FunctionInputError> VerifyInitializedModuleReads(
       const auto kinds = reads.size() == 1 ? parent.Proof().values.At(reads.front().value) : std::nullopt;
       if (!kinds || !kinds->IsLanguage()) throw Error::kModuleOwner;
     }
-    return work;
+    return std::uint64_t{0};
   } catch (Error error) {return error;}
 }
 }  // namespace abcd::source

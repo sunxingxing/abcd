@@ -118,9 +118,6 @@ class FilePhasedFunction {
   std::span<const std::shared_ptr<ClassSelfDeferred>> ClassSelf() const;
   std::vector<std::shared_ptr<ClassSelfDeferred>>& ClassSelf();
   abc::EntityOffset Record() const;
-  std::size_t AllocatedBytes() const;
-  // Decoded instruction-byte charge plus phase/local recorded work. Metadata
-  // and container parsing retain their existing byte caps, not full work counts.
  private:
   struct Storage;
   explicit FilePhasedFunction(std::unique_ptr<Storage> storage);

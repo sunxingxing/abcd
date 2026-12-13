@@ -866,11 +866,11 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
         // Cross-domain collision must not be accepted even with the same owner.
         test::Check(std::get<MemberDefinitionError>(ProjectEvaluationMembers(
             graph, proof.owners, result.sites, {})) == MemberDefinitionError::kInput);
-        std::cout << "object evaluation=" << count << " work=" << evaluation.work << '\n';
-        std::cout << "object projection=" << count << " work=" << proof.work << '\n';
+        std::cout << "object evaluation=" << count << " operations=" << evaluation.operations.size() << '\n';
+        std::cout << "object projection=" << count << " owners=" << proof.owners.size() << '\n';
       }
     }
-    std::cout << "object definitions=" << count << " work=" << result.work << '\n';
+    std::cout << "object definitions=" << count << " sites=" << result.sites.size() << '\n';
     return;
   }
   if (tail != StaticTail::kNone) {
@@ -1065,7 +1065,7 @@ std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase chang
   for (std::size_t i = 0; i < graph.ops.size(); ++i)
     if (std::holds_alternative<ValueOwnWrite>(graph.ops[i].operation)) { test::Check(proof.owners[i].has_value()); ++writes; }
   test::Check(writes >= 3 * count);
-  std::cout << "overwrites=" << count << " split=" << split << " bytes=" << proof.allocated_bytes << " work=" << proof.work << '\n';
+  std::cout << "overwrites=" << count << " split=" << split << " owners=" << proof.owners.size() << '\n';
   return proof.owners.size();
 }
 void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* projection_work = nullptr) {

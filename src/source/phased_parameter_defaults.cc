@@ -879,7 +879,7 @@ PhasedParameterDefaults::Residual() const {
       site.decoded.operands[0].raw_bits =
           static_cast<std::uint64_t>(delta) & mask;
     }
-    return PhasedParameterResidual{std::move(result), {}, {}};
+    return PhasedParameterResidual{std::move(result)};
   } catch (const std::bad_alloc&) {
     return Error::kResourceLimit;
   }

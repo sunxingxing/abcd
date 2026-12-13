@@ -479,7 +479,10 @@ std::uint64_t RunPhased(unsigned count, bool direct, bool print, Selection selec
     test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
     std::cout << output.str();
   }
-  return std::get<ExceptionFunctionDraft>(built).work;
+  // Count the actual tree and correspondence rows used by the scale checks.
+  const auto rows = tree.expressions.size() + tree.statements.size() + tree_flow.expressions.size();
+  test::Check(rows > 0);
+  return rows;
 }
 
 }  // namespace

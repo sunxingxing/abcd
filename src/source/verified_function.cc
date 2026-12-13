@@ -533,7 +533,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
       auto drafted = BuildExceptionFunctionDraft(graph, phased->TreeInput(*body), *evaluation,
           std::move(syntax), constant_view);
       if (auto* result = std::get_if<ExceptionFunctionDraft>(&drafted))
-        return ConstructedFunction{std::move(result->tree), result->allocated_bytes, result->work, std::move(result->flow)};
+        return ConstructedFunction{std::move(result->tree), std::move(result->flow)};
       return std::get<FunctionTreeFailure>(drafted);
     }();
     auto* function = std::get_if<ConstructedFunction>(&constructed);

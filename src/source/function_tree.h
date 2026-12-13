@@ -18,14 +18,8 @@
 namespace abcd::source {
 struct ConstructedFunction {
   FunctionTree tree;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   // Absent only for explicitly partial trees; never fabricate correspondence.
   std::optional<TreeFlow> flow;
-  // Legacy charges retired at the assembly handoff. The syntax stays live
-  // and is no longer measured. RetainedBytes is not a resident size.
-  std::size_t released_bytes = 0;
-  [[nodiscard]] std::size_t RetainedBytes() const { return allocated_bytes - released_bytes; }
 };
 enum class FunctionTreeError : std::uint8_t {
   kControl, kExpression, kBinding, kName, kOrigin, kOwnership,
@@ -42,8 +36,6 @@ struct FunctionTreeFailure {
   std::optional<ForOfPlacementFailure> placement;
   FunctionTreeFailure(FunctionTreeError value) : kind(value) {}  // NOLINT: implicit kind.
   std::optional<abc::EntityOffset> method;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   FunctionTreeFailure(FunctionTreeError value, ExpressionFailure expression,
       std::optional<abc::EntityOffset> target = {}) : kind(value), cause(expression), method(target) {}
   bool operator==(FunctionTreeError value) const { return kind == value; }
@@ -76,8 +68,6 @@ struct ClassInitializerTreeDraft {
   FunctionTree tree;
   BindingPlan bindings;
   std::vector<std::optional<ExprId>> expressions;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 std::variant<ClassInitializerTreeDraft, FunctionTreeFailure>
 BuildClassInitializerTreeDraft(const analysis::ValueProgram&,

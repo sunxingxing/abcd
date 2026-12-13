@@ -221,7 +221,9 @@ std::pair<std::size_t, std::uint64_t> Run(unsigned count, bool copies = false,
   const auto flow =
       Take<TreeFlow>(VerifyTreeFlow(graph, control, plan, built.tree));
   Take<TreeFlow>(VerifyTreeFlow(graph, control, plan, built.tree));
-  return {flow.allocated_bytes, flow.work};
+  return {flow.expressions.capacity() * sizeof(flow.expressions[0]) +
+              flow.statements.capacity() * sizeof(flow.statements[0]),
+          flow.expressions.size() + flow.statements.size()};
 }
 }  // namespace
 int main() {

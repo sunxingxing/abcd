@@ -56,8 +56,6 @@ struct MemberDefinitionSite {
 struct MemberDefinitionSites {
   analysis::IrRevision revision;
   std::vector<MemberDefinitionSite> sites;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 struct ClassKeyPhases {
   analysis::WorkBlockId commit;
@@ -98,8 +96,6 @@ struct MemberDefinitionProjection {
   };
   std::vector<std::optional<analysis::OpId>> owners;
   std::vector<analysis::OpId> prototypes;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   std::vector<ClassKeyEvaluation> key_evaluations;
   std::vector<DataDefinition> data_definitions;
   bool guarded_operands = false;

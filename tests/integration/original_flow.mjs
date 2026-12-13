@@ -59,14 +59,17 @@ for(const row of rows) {
   }
 }
 assert.equal(rows.length,96);
-// Each fixture adds only SSA copies. Record actual dimensions and accounted
-// construction cost; test the boundary and geometric growth without timing.
+// Each fixture adds only SSA copies. Measure the recovery graph and its
+// event and edge buffers in the test process. A zero counter would make
+// every growth comparison below pass even if the graph grew quadratically.
 for(const numeric of [false,true])for(const reverse of [false,true])for(const split of [false,true])for(const arena of [false,true]) {
   const group=rows.filter(row=>row.numeric===numeric&&row.reverse===reverse&&row.split===split&&row.arena===arena).sort((a,b)=>a.copies-b.copies);
   for(const row of group) {
     assert.equal(row.operations,row.copies+6+(split?1:0));
     assert.equal(row.values,row.copies+5);
     assert.equal(row.uses,row.copies+8);
+    assert.ok(Number.isSafeInteger(row.work) && row.work > 0);
+    assert.ok(Number.isSafeInteger(row.bytes) && row.bytes > 0);
   }
   const byCount=new Map(group.map(row=>[row.copies,row]));
   for(const [before,after] of [[200,201],[200,400],[400,800]])for(const cost of ['work','bytes']) {

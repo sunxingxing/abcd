@@ -77,6 +77,7 @@ int main(int argc, char** argv) {
       const auto replay = Take<PhasedParameterCertificate>(
           ProvePhasedParameterDefaults(owner->Original(), owner->Body(),
                                       owner->Frame(), good.length));
+      Check(replay.prefix == good.prefix && replay.defaults.size() == good.defaults.size());
       auto copied = owner->Body();
       Take<std::uint64_t>(VerifyPhasedParameterDefaults(
           owner->Original(), copied, owner->Frame(), good));
@@ -131,13 +132,11 @@ int main(int argc, char** argv) {
     const auto exact =
         Take<PhasedParameterCertificate>(ProvePhasedParameterDefaults(
             owner->Original(), owner->Body(), owner->Frame(), good.length));
-    // Borrowed control/identity checks have temporary grants in addition to
-    // the recorded result arenas. Find the actual admission boundary; do not
-    // describe retained bytes as the whole call's minimum scratch grant.
-
+    Check(exact.prefix == good.prefix && exact.defaults.size() == good.defaults.size() &&
+          exact.length_marker == good.length_marker && exact.formals == good.formals);
     std::cout << *name << " defaults=" << good.defaults.size()
               << " instructions=" << owner->Body().instructions.size()
-              << " work=" << exact.work << '\n';
+              << " prefix=" << exact.prefix.size() << '\n';
     ++tested;
   }
   Check((tested == 3 && captured == 1 && with_iterator == 0) ||

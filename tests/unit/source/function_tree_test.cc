@@ -181,7 +181,7 @@ class Fixture {
     // the old annotation is never reused by a layout-variation fixture.
     auto checked=Verify(tree);Check(std::holds_alternative<TreeSemantics>(checked));
     auto semantics=std::get<TreeSemantics>(std::move(checked));
-    built.flow=std::move(semantics.flow);built.allocated_bytes+=semantics.allocated_bytes;
+    built.flow=std::move(semantics.flow);
   }
   CallableKind callable=CallableKind::kMethod;
   RouteInputIdentity identity;
@@ -305,8 +305,7 @@ void OriginalBindingStores(abc::ProfileId profile,unsigned count,unsigned copies
   Check(std::holds_alternative<SourceVariables>(recovered));
   if(count>=200)std::cout<<"raw stores lexical="<<lexical<<" count="<<count<<" reverse="<<reverse
       <<" operations="<<f.graph.ops.size()<<" values="<<f.graph.values.size()<<" definitions="<<stores.size()
-      <<" build_work="<<built.work<<" build_bytes="<<built.allocated_bytes
-      <<" recovery_work="<<std::get<SourceVariables>(recovered).work<<" recovery_bytes="<<std::get<SourceVariables>(recovered).allocated_bytes<<'\n';
+      <<" expressions="<<tree.expressions.size()<<" statements="<<tree.statements.size()<<'\n';
 }
 struct FlowConstructionCost {std::uint64_t work,bytes;auto operator<=>(const FlowConstructionCost&) const = default;};
 FlowConstructionCost OriginalStorePhases(abc::ProfileId profile,bool lexical,unsigned copies,unsigned count=3,bool reverse=false,bool split=false,unsigned slots=1) {
@@ -741,7 +740,6 @@ void OriginalSelectionResults(bool emit=false) {
         built.tree.expressions.size());
     Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(built.tree)));
     Check(built.flow && built.flow->original);
-    Check(built.RetainedBytes() == 0);
     if(reverse)fixture.ReverseArenas(built);
     const auto& tree=built.tree;const auto& original=*built.flow->original;
     BindingInitializers plan;const auto b=tree.symbols.size(),x=tree.expressions.size(),st=tree.statements.size();
@@ -895,7 +893,10 @@ void OriginalNumericSnapshots(bool emit=false,unsigned copies=0,bool reverse=fal
   Check(retained);
   std::ostringstream output;
   Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(built.tree,output,nullptr,&original)));
-  if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"numeric",numeric},{"copies",copies},{"reverse",reverse},{"split",split},{"arena",arena},{"work",built.work},{"bytes",built.allocated_bytes},{"operations",fixture.graph.ops.size()},{"values",fixture.graph.values.size()},{"uses",fixture.graph.uses.size()},{"edges",fixture.graph.edges.size()}}<<'\n';
+  if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"numeric",numeric},{"copies",copies},{"reverse",reverse},{"split",split},{"arena",arena},
+      {"work",flow.events.size() + flow.edges.size()},
+      {"bytes",flow.events.capacity()*sizeof(flow.events[0]) + flow.edges.capacity()*sizeof(flow.edges[0])},
+      {"operations",fixture.graph.ops.size()},{"values",fixture.graph.values.size()},{"uses",fixture.graph.uses.size()},{"edges",fixture.graph.edges.size()}}<<'\n';
 }
 void OriginalSuccessfulDomains(unsigned copies=0,bool reverse=false,bool split=false,bool conditional=false,bool emit=false,bool arena=false,bool action=false) {
   using namespace analysis;
@@ -1298,7 +1299,7 @@ void OriginalCatchValues(bool emit=false,unsigned form=0,unsigned copies=0,bool 
     std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output,nullptr,&original)));
     std::cout<<nlohmann::json{{"source",output.str()},{"form",form},{"copies",copies},{"split",split},
       {"reallocated",reallocated},{"operations",graph.ops.size()},{"values",graph.values.size()},
-      {"work",draft.work+(m.flow.events.size() + m.flow.edges.size())},{"bytes",draft.allocated_bytes+(m.flow.events.capacity()*sizeof(m.flow.events[0]) + m.flow.edges.capacity()*sizeof(m.flow.edges[0]))}}<<'\n';
+      {"work",(m.flow.events.size() + m.flow.edges.size())},{"bytes",(m.flow.events.capacity()*sizeof(m.flow.events[0]) + m.flow.edges.capacity()*sizeof(m.flow.edges[0]))}}<<'\n';
   }
 }
 

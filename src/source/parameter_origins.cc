@@ -36,7 +36,6 @@ struct ParameterFlow {
   std::vector<std::optional<SemanticInstruction>> instructions;
   std::vector<ExceptionNode> nodes;
   std::vector<std::uint8_t> unknown_before;
-  std::size_t allocated_bytes = 0;
 };
 ParameterFlow BuildParameterFlow(const abc::FrameLayout& frame, const abc::MethodBody& body,
     abc::ProfileId profile) {

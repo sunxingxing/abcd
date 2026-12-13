@@ -21,8 +21,6 @@ struct TreeSemanticFailure {
 struct TreeSemantics {
   analysis::IrRevision value_revision;
   analysis::CfgRevision cfg_revision;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   // Same checked correspondence, retained without a second flow verification.
   TreeFlow flow;
 };

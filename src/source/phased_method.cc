@@ -99,15 +99,14 @@ bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal& refusal) {
   },refusal);
 }
 std::optional<PhasedFlowFailure> RetainFrameOmission(PhasedOmissionRefusal& earlier,
-    const ConditionalFrameBinding& binding, ExceptionControlError later, std::size_t bytes, std::uint64_t work) {
+    const ConditionalFrameBinding& binding, ExceptionControlError later) {
   auto* frame = std::get_if<PhasedFlowFailure>(&earlier);
   if (!binding.ordinary_frame_approximation || later == ExceptionControlError::kResourceLimit ||
       later == ExceptionControlError::kWorkLimit || !frame || frame->method != binding.method ||
       frame->pc != binding.join || !IsOmittablePhasedFrame(*frame)) return {};
   // A rejected representative body still has the original, checked frame
-  // omission. Preserve it with the cost and cause of the failed refinement.
+  // omission. Preserve it with the cause of the failed refinement.
   frame->later_control_refusal = later;
-  frame->work = work;
   return std::move(*frame);
 }
 struct PhasedBody::Storage {
@@ -137,8 +136,6 @@ struct PhasedBody::Storage {
   std::optional<abc::MethodBody> protocol_body;
   std::shared_ptr<ConditionalFrameBinding> conditional_binding_join;
   std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
-  std::size_t bytes;
-  std::uint64_t work;
   std::optional<abc::CodeOffset> generator_invocation_end;
   std::vector<ConstructorReturnPort> constructor_returns;
   analysis::PhasedValueInput Input() const {
@@ -147,14 +144,10 @@ struct PhasedBody::Storage {
 };
 struct PhasedBody::ContinuationRetry {
   ExceptionControl control;
-  std::size_t bytes;
-  std::uint64_t work;
 };
 struct PhasedMethod::Storage {
   PhasedBody body;
   EvaluationPlan evaluation;
-  std::size_t bytes;
-  std::uint64_t work;
 };
 namespace {
 using Error = PhasedMethodError;
@@ -737,7 +730,6 @@ const ModuleAliases* PhasedMethod::Modules() const { return storage_->body.Modul
 ExceptionTreeInput PhasedMethod::TreeInput(const abc::MethodBody& body) const {
   return storage_->body.TreeInput(body);
 }
-std::size_t PhasedMethod::AllocatedBytes() const { return storage_->bytes; }
 
 PhasedBody::PhasedBody(std::unique_ptr<const Storage> storage) : storage_(std::move(storage)) {}
 PhasedBody::PhasedBody(PhasedBody&&) noexcept = default;
@@ -812,8 +804,6 @@ bool PhasedParameterPrelude::Matches(const abc::MethodBody& body, const abc::Fra
   return storage_->frame == frame && same(instructions_, body.instructions) &&
       same(tries_, body.tries) && same(handlers_, body.handlers);
 }
-std::size_t PhasedParameterPrelude::AllocatedBytes() const { return storage_->bytes; }
-std::size_t PhasedBody::AllocatedBytes() const { return storage_->bytes + (continuation_ ? continuation_->bytes : 0); }
 std::variant<std::uint64_t, ExceptionControlError> PhasedBody::RetryLexicalScope(
     const abc::MethodBody& body, LexicalScopeDemand scope) {
   using Error = ExceptionControlError;
@@ -826,8 +816,7 @@ std::variant<std::uint64_t, ExceptionControlError> PhasedBody::RetryLexicalScope
     if (const auto* error = std::get_if<Error>(&result)) return *error;
     auto* control = std::get_if<ExceptionControl>(&result);
     if (!control) return Error::kStructure;
-    continuation_ = std::make_unique<ContinuationRetry>(ContinuationRetry{
-        std::move(*control), 0, 0});
+    continuation_ = std::make_unique<ContinuationRetry>(ContinuationRetry{std::move(*control)});
     return std::uint64_t{0};
   } catch (PhasedMethodError error) {
     return error == PhasedMethodError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
@@ -860,8 +849,8 @@ std::variant<std::uint64_t, ForOfPlacementFailure> PhasedBody::RetryIteratorCont
       return ForOfPlacementFailure{kind, {}, {}, activation};
     }
     auto control = std::get<ExceptionControl>(std::move(planned));
-    auto retry = std::make_unique<ContinuationRetry>(ContinuationRetry{std::move(control), 0, 0});
-    const auto work = retry->work; continuation_ = std::move(retry); return work;
+    continuation_ = std::make_unique<ContinuationRetry>(ContinuationRetry{std::move(control)});
+    return std::uint64_t{0};
   } catch (PhasedMethodError e) {
     return ForOfPlacementFailure{e == PhasedMethodError::kWorkLimit ? E::kWorkLimit : E::kResourceLimit, {}, {}, activation};
   } catch (const std::bad_alloc&) { return ForOfPlacementFailure{E::kResourceLimit, {}, {}, activation};
@@ -1473,7 +1462,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         // branch-proven subset of its unrefined SSA domain; never upgrade loads,
         // pending external exceptions, or the value's other uses globally.
         if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified)) {
-          input_gap = PhasedInputFailure{*failure, 0, 0, failure->pc};
+          input_gap = PhasedInputFailure{*failure, failure->pc};
         }
         auto refined = PhaseResult<ExceptionValueFlow>(
             build_values(ExceptionThrowRefinement::kGuardedNonHole), Error::kValues);
@@ -1494,7 +1483,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
               if (instruction.value < flow.instructions.size())
                 cause.pc = flow.instructions[instruction.value].origin.value_or(working);
             }
-            return PhasedInputFailure{cause, 0, 0, working};
+            return PhasedInputFailure{cause, working};
           }
           return PhaseError(*error, Error::kValues);
         }
@@ -1508,7 +1497,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           if (site.value < flow.instructions.size())
             original.pc = flow.instructions[site.value].origin.value_or(original.pc);
         }
-        return PhasedInputFailure{original, 0, 0, failure->pc};
+        return PhasedInputFailure{original, failure->pc};
       }
       auto proof = std::get<ExceptionInputProof>(std::move(verified));
       proof.module_reads = module_reads;
@@ -1687,8 +1676,6 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                               std::move(protocol_body),
                                               conditional_binding_join,
                                               std::move(omission_refusal),
-                                              0,
-                                              0,
                                               generator_invocation_end,
                                               constructor_returns ? std::move(constructor_returns->ports) :
                                                   std::vector<ConstructorReturnPort>{}});
@@ -1948,7 +1935,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         if (kind == Error::kResourceLimit || kind == Error::kWorkLimit) return kind;
         if (frame_omission_refusal && conditional_binding_join) {
           if (auto omitted = RetainFrameOmission(*frame_omission_refusal,
-                  *conditional_binding_join, *error, 0, 0)) return std::move(*omitted);
+                  *conditional_binding_join, *error)) return std::move(*omitted);
         }
         return PhasedControlFailure{kind, *error, context.Target()};
       }
@@ -2066,8 +2053,7 @@ std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> PhasedMethod::E
     }
     auto evaluation = std::get<EvaluationPlan>(std::move(evaluated));
 
-    return PhasedMethod(std::make_unique<Storage>(Storage{std::move(body), std::move(evaluation),
-        0, 0}));
+    return PhasedMethod(std::make_unique<Storage>(Storage{std::move(body), std::move(evaluation)}));
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

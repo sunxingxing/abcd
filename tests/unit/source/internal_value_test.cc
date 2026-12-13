@@ -223,7 +223,7 @@ void EntryAccumulatorCopies() {
   Check(witness.observer == InstructionId{1} &&
         std::get<InstructionValue>(*witness.producer).instruction == InstructionId{0});
   const auto route = FamilyRouteFailure(FamilyPrepareFailure{FamilyFileFailure{
-      PhasedFileFailure{PhasedInputFailure{refused, 0, refused.work_units, refused.pc}}}});
+      PhasedFileFailure{PhasedInputFailure{refused, refused.pc}}}});
   Check(route.internal_value && route.causes.count == 3 &&
         route.causes.View().back().domain == FailureDomain<InternalValueInput>());
 

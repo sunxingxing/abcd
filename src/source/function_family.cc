@@ -69,11 +69,10 @@ std::variant<ConstructedFamily, FamilyError> BuildFunctionFamily(
       Require(member.incoming.has_value(), Error::kCapture);
       const auto& outer = result.members[parent->function.value];
       const auto creation = member.incoming->creation;
-      std::uint64_t examined = 0;
-      const auto expression = FunctionCreationExpression({outer.tree, outer.flow}, creation, &examined);
-      Require(expression.has_value(), Error::kCapture); examined = 0;
+      const auto expression = FunctionCreationExpression({outer.tree, outer.flow}, creation);
+      Require(expression.has_value(), Error::kCapture);
       const auto* created = CreationFunctionExpr(outer.tree, *expression,
-          member.tree.owner, &examined);
+          member.tree.owner);
       Require(created && created == std::get_if<FunctionExpr>(
           &outer.tree.expressions[parent->expression.value].expression), Error::kCapture);
       if (!member.tree.recovery_issues.empty()) {

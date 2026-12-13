@@ -23,7 +23,6 @@ class PhasedMethod {
       std::span<const analysis::YieldSite> yields = {},
       std::optional<abc::CodeOffset> generator_invocation_end = {},
       std::span<const analysis::PrivateFieldSite> private_fields = {});
-  // Total allowance includes the body's retained storage and recorded work.
   // Missing child ownership still rejects; staged discovery cannot publish.
   [[nodiscard]] static std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> Evaluate(
       PhasedBody body);
@@ -32,7 +31,6 @@ class PhasedMethod {
   const ControlPlan& Control() const;
   const ModuleAliases* Modules() const;
   ExceptionTreeInput TreeInput(const abc::MethodBody& body) const;
-  std::size_t AllocatedBytes() const;
  private:
   struct Storage;
   explicit PhasedMethod(std::unique_ptr<const Storage> storage);

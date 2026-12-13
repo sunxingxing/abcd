@@ -59,7 +59,6 @@ struct CarryLoopPlacement {
   std::vector<CarryLoopEntry> entries;
   std::vector<CarryPendingAccess> pending_accesses;  // Sorted by original phase.
   std::vector<CarryLoopTransfer> transfers;  // Sorted by event and slot.
-  std::uint64_t work = 0;
 };
 struct CarryWorkingTransfer {
   std::uint32_t event;
@@ -75,8 +74,6 @@ struct CarryWorkingTransfer {
 };
 struct CarryWorkingTransport {
   std::vector<CarryWorkingTransfer> transfers;  // Same order as raw placement.
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 
 // A candidate original header is supplied by a verified control owner. This

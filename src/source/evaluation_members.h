@@ -24,7 +24,6 @@ ProjectEvaluationMembers(const analysis::ValueProgram& graph,
   if (!result) return projected;
   if (!result->prototypes.empty() || result->owners.size() != graph.ops.size()) return Error::kInput;
   for (std::size_t i = 0; i < classes.size(); ++i) {
-    ++result->work;
     if (!classes[i]) continue;
     if (result->owners[i]) return Error::kInput;
     result->owners[i] = classes[i];

@@ -1269,7 +1269,6 @@ void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = n
     test::Check(range.begin < range.end && range.end <= text.str().size());
   }
   if (output) *output << text.str() << ",\n";
-  test::Check(draft.work == 0 && draft.allocated_bytes == 0);
 }
 void MixedPlacements() {
   auto graph = ReadAndCatch(1);
