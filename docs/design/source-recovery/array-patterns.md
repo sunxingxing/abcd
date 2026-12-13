@@ -224,10 +224,14 @@ discovery and exit checks still run per fold.
 Optimized replay queries only the actual selected exception edges that leave
 the removed range. A retained catch may restore an outer slot before rethrowing
 to a catch that reads it. Its earlier liveness already includes that overwrite.
-An outer catch directly reached from a removed instruction still keeps every
-tracked live slot. Using the exact write set at each such instruction would
-require carrying route-specific completion state. The older fixed-sequence
-adapter retains its existing conservative enclosing-catch test.
+An outer catch directly reached from a removed instruction keeps every tracked
+live slot. Replay can keep an already yielded element's copies along the
+normal prefix of the next Step. The projected Step follows those writes.
+Any other removed write to a live slot must be equal to the incoming value
+on all original predecessors, including internal exception edges. The batch
+of copy obligations shares the existing entry-equality solver and edge index.
+The older adapter continues to check enclosing catches with its single-word
+liveness result.
 
 Candidate discovery still needs an identifiable protected step continuation
 and the existing whole-fold entry and region boundaries. Non-identity
@@ -343,6 +347,13 @@ The projection keeps the original wrapper and write spans. It reserves the
 private parameter with the existing generated binding names. Other captured
 declaration forms and combinations with rest need their own proof of the
 write and any intervening effects.
+
+An element assignment can also have checked local stores that publish its
+exception snapshot before the next Step or Close. The surface can print the
+assignment and those stores in a private setter using their original order.
+Inert value reads and normally completing stores use the committed binding
+plan. Updates to frame markers or other intervening observable work require
+an independent placement proof.
 
 ## Rest element collection
 

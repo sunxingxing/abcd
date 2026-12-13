@@ -13,6 +13,10 @@ struct ArrayPatternCarriedTarget {
   ExprId write, wrapper;
   SymbolId storage;
 };
+struct ArrayPatternStore {
+  StmtId statement;
+  ExprId assignment;
+};
 enum class ArrayTargetKind : std::uint8_t { kElement, kOpen, kClose, kOpenObject, kCloseObject };
 struct ArrayPatternTarget {
   StmtId statement;
@@ -28,6 +32,8 @@ struct ArrayPatternTarget {
   ArrayTargetKind kind = ArrayTargetKind::kElement;
   std::optional<NameId> property = {};
   std::optional<ArrayPatternCarriedTarget> carried = {};
+  // Checked stores that must follow this element before another Step or Close.
+  std::uint32_t first_store = 0, store_count = 0;
 };
 // One certified contiguous run `r = Acquire(e); [t_k =] Step(r)...; Close(r)`
 // of acquisition, target preparations, bindings and close in one block
@@ -50,6 +56,7 @@ using ArrayPatternMember = std::variant<std::monostate, FoldedArrayPatternMember
 struct ArrayPatternSurfaces {
   std::vector<ArrayPatternSurface> patterns;
   std::vector<ArrayPatternTarget> targets;
+  std::vector<ArrayPatternStore> stores;
   bool needs_discard_bindings = false;  // Includes setter parameters and staged targets.
   // Statement indexed: acquire statement -> pattern; folded step/close members.
   std::vector<std::optional<std::uint32_t>> statements;

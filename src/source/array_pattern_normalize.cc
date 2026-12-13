@@ -68,6 +68,12 @@ struct ResultBinding {
   abc::RegisterId slot;
   std::size_t copy;
 };
+struct StepPrefixCopy {
+  std::size_t step, anchor, copy;
+};
+struct ResultCopies {
+  std::size_t first, last;
+};
 struct ScalarSeed {
   abc::RegisterId slot;
   std::int32_t value;
@@ -82,8 +88,8 @@ struct ScalarSeed {
 };
 struct PatternMatch {
   explicit PatternMatch(std::pmr::memory_resource* memory)
-      : register_positions(memory), normal_writes(memory), result_copies(memory), live_result_candidates(memory),
-        scalar_seeds(memory) {}
+      : register_positions(memory), normal_writes(memory), normal_bindings(memory), result_copies(memory),
+        live_result_candidates(memory), step_prefix_copies(memory), scalar_seeds(memory) {}
   std::size_t begin = 0, end = 0;  // [begin, end) instruction indices.
   abc::RegisterId iterator{};
   std::vector<StepMatch> steps;
@@ -96,9 +102,12 @@ struct PatternMatch {
   // Slots whose current normal-path value was written by removed code.
   // The protocol register census above also covers historical/abrupt writes.
   std::pmr::set<abc::RegisterId> normal_writes;
-  std::vector<abc::RegisterId> normal_bindings;
+  std::pmr::set<abc::RegisterId> normal_bindings;
   std::pmr::vector<ResultTransport> result_copies;
-  std::pmr::vector<ResultBinding> live_result_candidates;
+  std::pmr::map<abc::RegisterId, ResultCopies> live_result_candidates;
+  // Pure saves from a proved, previously bound value at a later Step entry.
+  // They remain candidates until the original handler makes their slot live.
+  std::pmr::vector<StepPrefixCopy> step_prefix_copies;
   std::vector<ArrayCloseExitDifference> close_exit_differences;
   ArrayCloseNumbers close_numbers;
   std::size_t close = 0;
@@ -115,6 +124,9 @@ struct PatternMatch {
     const auto at = std::ranges::find(registers, reg);
     Require(at != registers.end());
     return static_cast<std::size_t>(at - registers.begin());
+  }
+  void RecordResultBinding(abc::RegisterId slot, std::size_t copy) {
+    live_result_candidates.try_emplace(slot, ResultCopies{copy, copy}).first->second.last = copy;
   }
 };
 
@@ -144,6 +156,10 @@ class ReplayTopology {
     std::size_t source;
     std::optional<std::size_t> previous;
     bool abrupt;
+  };
+  struct Equality {
+    std::size_t instruction;
+    abc::RegisterId left, right;
   };
 
   ReplayTopology(const abc::MethodBody& body, const abc::FrameLayout& frame,
@@ -189,6 +205,17 @@ class ReplayTopology {
 
   bool SameEntryValue(std::size_t entry, abc::RegisterId left, abc::RegisterId right) {
     return Holds({entry, std::min(left.value, right.value), FrameSlot{std::max(left.value, right.value)}});
+  }
+
+  bool SameEntryValues(std::span<const Equality> equalities) const {
+    if (!complete_) return false;
+    std::pmr::vector<Obligation> pending(&memory_);
+    pending.reserve(equalities.size());
+    for (const auto& [instruction, left, right] : equalities) {
+      pending.push_back({instruction, std::min(left.value, right.value),
+                         FrameSlot{std::max(left.value, right.value)}});
+    }
+    return Prove(pending, true);
   }
 
   bool IntegerAt(std::size_t entry, abc::RegisterId slot, std::int32_t number) {
@@ -256,12 +283,15 @@ class ReplayTopology {
   }
 
   bool Prove(Obligation entry) const {
-    std::pmr::set<Obligation> seen(&memory_);
     std::pmr::vector<Obligation> pending(&memory_);
     pending.push_back(entry);
     // Slot equality can converge on the same slot. A constant must have
     // a defining store, so predecessor cycles alone never establish it.
-    bool grounded = std::holds_alternative<FrameSlot>(entry.expected);
+    return Prove(pending, std::holds_alternative<FrameSlot>(entry.expected));
+  }
+
+  bool Prove(std::pmr::vector<Obligation>& pending, bool grounded) const {
+    std::pmr::set<Obligation> seen(&memory_);
     while (!pending.empty()) {
       const auto current = pending.back();
       pending.pop_back();
@@ -811,8 +841,6 @@ class PatternParser {
     return {replay_->AliasesBefore(body_, frame_, begin_), replaced, retained_writes_, &replay_->first_store, next_};
   }
   void KeepCloseEntryCopies(PatternMatch& match) {
-    std::ranges::sort(match.normal_bindings);
-    std::pmr::map<abc::RegisterId, std::size_t> candidates(&replay_->memory);
     std::pmr::set<abc::RegisterId> published(&replay_->memory);
     // Bindings completed by Step may be published by copies on the normal
     // edge into Close. Keep their stores ahead of the first throwing close
@@ -831,13 +859,10 @@ class PatternParser {
           instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible ||
           (target->value >= frame_.locals && target->value < frame_.first_parameter.value) ||
           *target == iterator() || *target == done_ || *target == closed_) break;
-      if (!published.contains(*source) && !std::ranges::binary_search(match.normal_bindings, *source)) {
-        if (candidates.empty()) for (const auto& binding : match.live_result_candidates) {
-          candidates.insert_or_assign(binding.slot, binding.copy);
-        }
-        const auto found = candidates.find(*source);
-        if (found == candidates.end()) break;
-        KeepResultCopies(match, found->second);
+      if (!published.contains(*source) && !match.normal_bindings.contains(*source)) {
+        const auto found = match.live_result_candidates.find(*source);
+        if (found == match.live_result_candidates.end()) break;
+        KeepResultCopies(match, found->second.last);
         match.normal_writes.erase(*source);
         retained_writes_.insert(*source);
         published.insert(*source);
@@ -923,8 +948,8 @@ class PatternParser {
     for (const auto reg : writes) {
       saved_literals_.erase(reg);
       match.normal_writes.insert(reg);
-      std::erase(match.normal_bindings, reg);
-      std::erase_if(match.live_result_candidates, [&](const auto& entry) { return entry.slot == reg; });
+      match.normal_bindings.erase(reg);
+      match.live_result_candidates.erase(reg);
     }
   }
   void RecordResultCopies(PatternMatch& match, std::span<const ArrayStepResultCopy> copies) {
@@ -937,7 +962,7 @@ class PatternParser {
         const auto origin = definitions.find(*copy.source);
         if (origin != definitions.end()) source = origin->second;
       }
-      if (!copy.temporary) match.live_result_candidates.push_back({copy.target, match.result_copies.size()});
+      if (!copy.temporary) match.RecordResultBinding(copy.target, match.result_copies.size());
       definitions.insert_or_assign(copy.target, match.result_copies.size());
       match.result_copies.push_back({copy.instruction, source});
     }
@@ -1314,7 +1339,7 @@ class PatternParser {
           dependency.source_copy ? std::optional{base + *dependency.source_copy} : std::nullopt});
     }
     for (const auto& binding : rest.live_candidates) {
-      match.live_result_candidates.push_back({binding.slot, base + binding.copy});
+      match.RecordResultBinding(binding.slot, base + binding.copy);
     }
     const auto end=Site(outer_.end);
     const ArrayStepInput input{rest.loop,end,Target(rest.step),Target(outer_),iterator(),method_,done_,closed_,true,
@@ -1339,11 +1364,11 @@ class PatternParser {
     Keep(match, target);
     if (!binding) {
       Require(body_.instructions[target].decoded.opcode == Opcode::kSTA_V8);
-      match.normal_bindings.push_back(BindingOperand(body_.instructions[target]));
+      match.normal_bindings.insert(BindingOperand(body_.instructions[target]));
     } else if (binding->register_slot) {
       Require(body_.instructions[target].decoded.opcode == Opcode::kSTA_V8 &&
           BindingOperand(body_.instructions[target]) == *binding->register_slot);
-      match.normal_bindings.push_back(*binding->register_slot);
+      match.normal_bindings.insert(*binding->register_slot);
     }
     match.rest=rest.anchor;match.regions.push_back(rest.step.index);next_=end;
   }
@@ -1361,6 +1386,66 @@ class PatternParser {
     }
     return from;
   }
+
+  void IndexStepPrefixCopies(Region region, PatternMatch& match) {
+    if (match.live_result_candidates.empty() && match.normal_bindings.empty()) return;
+    const auto nodes = replay_->Flow(body_, frame_, names_.header.profile).Nodes();
+    const auto limit = Site(region.end);
+    // These operations execute before the Step can observe an iterator or
+    // transfer to its handler. SSA-compatible copies can carry an already
+    // published element to a register later read on exceptional completion.
+    std::pmr::map<abc::RegisterId, std::optional<std::size_t>> writes(&replay_->memory);
+    for (auto i = next_; i < limit;) {
+      const auto& node = nodes[i];
+      if (node.raised || node.count != 1 || node.normal[0] <= i || node.normal[0] >= limit) break;
+      const auto next = node.normal[0];
+      const auto& site = body_.instructions[i];
+      const auto lifted = analysis::LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
+      const auto* operation = std::get_if<analysis::SemanticInstruction>(&lifted);
+      if (!operation || operation->effects.normal != analysis::LanguageEffect::kNone ||
+          operation->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) break;
+      if (std::holds_alternative<analysis::NoOperation>(operation->operation) ||
+          std::holds_alternative<analysis::JumpOperation>(operation->operation)) {
+        i = next;
+        continue;
+      }
+      const auto* assignment = std::get_if<analysis::ScalarAssignment>(&operation->operation);
+      const auto* value = assignment ? std::get_if<analysis::ScalarValue>(&assignment->expression) : nullptr;
+      if (!value || assignment->completion != analysis::CompletionEffect::kNormal) break;
+      const auto* source = std::get_if<abc::RegisterId>(value);
+      const auto* target = std::get_if<abc::RegisterId>(&assignment->destination);
+      if (target) {
+        std::optional<std::size_t> dependency;
+        bool available = false;
+        if (source) {
+          if (const auto from = writes.find(*source); from != writes.end()) {
+            dependency = from->second;
+            available = dependency.has_value();
+          } else if (const auto from = match.live_result_candidates.find(*source);
+                     from != match.live_result_candidates.end()) {
+            dependency = from->second.first;
+            available = true;
+          } else {
+            available = match.normal_bindings.contains(*source);
+          }
+        }
+        const auto& anchor = body_.instructions[next];
+        std::optional<std::size_t> retained;
+        if (available && target->value < frame_.locals && *source != *target &&
+            *target != iterator() && *target != done_ && *target != closed_ &&
+            !anchor.branch_target &&
+            abc::GetControlTransfer(anchor.decoded.opcode) == abc::ControlTransfer::kFallthrough &&
+            Dispatch().Find(anchor.offset) == Target(region)) {
+          retained = match.result_copies.size();
+          match.result_copies.push_back({i, dependency});
+          match.step_prefix_copies.push_back({match.steps.size() - 1, next, *retained});
+        }
+        writes.insert_or_assign(*target, retained);
+      }
+      i = next;
+    }
+  }
+
   void NestedBinding(PatternMatch& match, std::size_t limit) {
     const auto& nested = replay_->bindings.at(next_);
     Require(throwing_binding_ == next_ && nested.independent && nested.end <= limit);
@@ -1402,6 +1487,7 @@ class PatternParser {
     // reach it from every normal outcome, and prove every exceptional outcome
     // reaches the original enclosing handler with the original exception.
     Require(region.index != outer_.index && region.end < region.handler && region.handler < outer_.end);
+    IndexStepPrefixCopies(region, match);
     const auto& bypass = body_.instructions[Site(region.end)];
     const auto lifted = analysis::LiftSemanticInstruction(bypass, names_.header.profile, frame_.registers, &frame_);
     const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
@@ -1551,7 +1637,7 @@ class PatternParser {
       const auto at = *proof->binding;
       Require(next_ < at && at < end && body_.instructions[at].decoded.opcode == Opcode::kSTA_V8);
       Keep(match, at);
-      match.normal_bindings.push_back(BindingOperand(body_.instructions[at]));
+      match.normal_bindings.insert(BindingOperand(body_.instructions[at]));
     }
     if (next_step || rest_prelude_ || end == context_end) RecordResultCopies(match, proof->result_copies);
     match.regions.push_back(region.index);
@@ -1756,7 +1842,7 @@ class Liveness {
 struct ReplayExitLiveness {
   std::pmr::vector<LiveWord> live;
   std::size_t words;
-  bool observes_abrupt_write;
+  std::pmr::vector<LiveWord> abrupt;
 
   std::span<const LiveWord> At(std::size_t instruction) const {
     return std::span(live).subspan(instruction * words, words);
@@ -1846,30 +1932,93 @@ ReplayExitLiveness ReplayLiveness(const abc::MethodBody& body,
   // the same solution has already accounted for those restorations.
   // Mixed normal exit comparisons can need additional slots, even when
   // every exceptional exit leaves their original values unchanged.
-  ReplayExitLiveness result{std::move(live), words, false};
+  ReplayExitLiveness result{std::move(live), words, std::pmr::vector<LiveWord>(words, 0, &memory)};
   const auto full_words = match.abrupt_registers / kLiveWordBits;
   const auto tail = match.abrupt_registers % kLiveWordBits;
   const auto tail_mask = LiveBit(tail) - 1;
-  for (auto i = match.begin; i < match.end && !result.observes_abrupt_write; ++i) {
+  for (auto i = match.begin; i < match.end; ++i) {
     if (const auto target = nodes[i].raised;
         target && (*target < match.begin || *target >= match.end)) {
       const auto at = result.At(*target);
-      result.observes_abrupt_write = AnyLive(at.first(full_words)) || (tail && (at[full_words] & tail_mask));
+      for (std::size_t word = 0; word < full_words; ++word) result.abrupt[word] |= at[word];
+      if (tail) result.abrupt[full_words] |= at[full_words] & tail_mask;
     }
   }
   return result;
+}
+
+// Retain the original non-redundant saves before their throwing Step. Other
+// writes to the observed slots must be exact identities on all original
+// incoming paths, including internal handler paths. A projected site is
+// treated as erased for this check, even when its encoding survives.
+bool RetainAbruptCopies(const abc::MethodBody& body, const abc::FrameLayout& frame,
+    const ReplayTopology& topology, PatternMatch& match, std::span<const LiveWord> abrupt,
+    std::pmr::memory_resource& memory) {
+  if (!AnyLive(abrupt)) return true;
+  std::pmr::set<abc::RegisterId> observed(&memory);
+  for (std::size_t r = 0; r < match.abrupt_registers; ++r)
+    if (abrupt[r / kLiveWordBits] & LiveBit(r)) observed.insert(match.registers[r]);
+  std::pmr::set<std::size_t> retained(match.kept.begin(), match.kept.end(), &memory);
+  retained.erase(match.begin);
+  retained.erase(match.close);
+  if (match.rest) retained.erase(*match.rest);
+  for (const auto& step : match.steps) retained.erase(step.first);
+
+  std::pmr::map<std::size_t, const StepPrefixCopy*> prefix(&memory);
+  for (const auto& copy : match.step_prefix_copies)
+    prefix.emplace(match.result_copies[copy.copy].instruction, &copy);
+  std::pmr::vector<const StepPrefixCopy*> saves(&memory);
+  std::pmr::vector<ReplayTopology::Equality> equalities(&memory);
+  for (auto i = match.begin; i < match.end; ++i) {
+    if (retained.contains(i)) continue;
+    const auto& site = body.instructions[i];
+    const auto lifted = analysis::LiftRegisterEffect(site.decoded, frame.registers);
+    const auto* effect = std::get_if<analysis::RegisterEffect>(&lifted);
+    if (!effect) return false;
+    const auto* target = effect->write ? std::get_if<abc::RegisterId>(&*effect->write) : nullptr;
+    if (!target || !observed.contains(*target)) continue;
+    if (const auto found = prefix.find(i); found != prefix.end()) {
+      saves.push_back(found->second);
+      continue;
+    }
+    const auto scalar = analysis::LiftScalarInstruction(site.decoded, frame.registers);
+    const auto* assignment = std::get_if<analysis::ScalarAssignment>(&scalar);
+    const auto* value = assignment ? std::get_if<analysis::ScalarValue>(&assignment->expression) : nullptr;
+    const auto* source = value ? std::get_if<abc::RegisterId>(value) : nullptr;
+    const auto* destination = assignment ? std::get_if<abc::RegisterId>(&assignment->destination) : nullptr;
+    if (!source || !destination || *destination != *target ||
+        assignment->completion != analysis::CompletionEffect::kNormal) return false;
+    equalities.push_back({i, *target, *source});
+  }
+  if (!topology.SameEntryValues(equalities)) return false;
+
+  std::pmr::vector<std::size_t> anchors(match.steps.size(), 0, &memory);
+  for (const auto* save : saves) anchors[save->step] = std::max(anchors[save->step], save->anchor);
+  std::pmr::map<std::size_t, std::size_t> replacements(&memory);
+  for (std::size_t i = 0; i < anchors.size(); ++i) {
+    if (!anchors[i]) continue;
+    if (retained.contains(anchors[i])) return false;
+    replacements.emplace(match.steps[i].first, anchors[i]);
+  }
+  for (auto& i : match.kept) {
+    if (const auto found = replacements.find(i); found != replacements.end()) i = found->second;
+  }
+  for (std::size_t i = 0; i < anchors.size(); ++i)
+    if (anchors[i]) match.steps[i].first = anchors[i];
+  for (const auto* save : saves) KeepResultCopies(match, save->copy);
+  return true;
 }
 
 // Each candidate has the same proved value on every normal completion.
 // Keep its original definition and dependencies only when live at the exit.
 void RetainLiveResultCopies(PatternMatch& match, std::span<LiveWord> remaining) {
   if (!AnyLive(remaining) || match.live_result_candidates.empty()) return;
-  for (const auto& binding : match.live_result_candidates) {
-    const auto slot = match.RegisterIndex(binding.slot);
+  for (const auto& [binding, copies] : match.live_result_candidates) {
+    const auto slot = match.RegisterIndex(binding);
     auto& word = remaining[slot / kLiveWordBits];
     const auto bit = LiveBit(slot);
     if (!(word & bit)) continue;
-    KeepResultCopies(match, binding.copy);
+    KeepResultCopies(match, copies.first);
     word &= ~bit;
   }
 }
@@ -2040,15 +2189,17 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
                 body.handlers[region.first_handler + h].offset == begin) closed = false;
         }
         if (!closed) continue;
-        // Removed register writes must be dead at the pattern's exits.
+        // Preserve every live value at either exit before publishing the fold.
         const auto exits = [&] {
           if (!checked_replay)
             return ReplayExitLiveness{Liveness(body, match.registers).Compute(
-                &replay.memory, edges.Handlers(body)), 1, false};
+                &replay.memory, edges.Handlers(body)), 1, std::pmr::vector<LiveWord>(&replay.memory)};
           const auto& topology = replay.Flow(body, frame, names.header.profile);
           return ReplayLiveness(body, frame, topology, match, replay.memory);
         }();
-        if (exits.observes_abrupt_write) continue;
+        if (AnyLive(exits.abrupt) &&
+            !RetainAbruptCopies(body, frame, replay.Flow(body, frame, names.header.profile),
+                               match, exits.abrupt, replay.memory)) continue;
         const auto live_at_exit = exits.At(match.continuation.value_or(match.end));
         auto first_word = live_at_exit.front();
         auto remaining_live = std::span(&first_word, 1);
@@ -2058,11 +2209,10 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           remaining_live = additional_words;
         }
         if (checked_replay) {
-          std::ranges::sort(match.normal_bindings);
           for (std::size_t r = 0; r < match.registers.size(); ++r) {
             const auto reg = match.registers[r];
-            if (!match.normal_writes.contains(reg) ||
-                std::ranges::binary_search(match.normal_bindings, reg))
+            if (!match.normal_writes.contains(reg) || match.normal_bindings.contains(reg) ||
+                (exits.abrupt[r / kLiveWordBits] & LiveBit(r)))
               remaining_live[r / kLiveWordBits] &= ~LiveBit(r);
           }
         }
