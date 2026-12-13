@@ -151,6 +151,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.phase_prefix_domain = phased_prefixes;
     plan.phase_selection_placement = selection_placement.placement;
     plan.retain_indexed_selections = selection_placement.retain_indexed_selections;
+    plan.eager_reference = selection_placement.eager_reference;
     plan.invocation_end = selection_placement.invocation_end;
     if (const auto* projection = selection_placement.projection; projection) {
       const auto& skeleton = projection->skeleton;
@@ -1870,9 +1871,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       bool* exact = nullptr, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
       LiteralProjectionRetry* literal_retry = nullptr, std::span<const analysis::OpId> repeats = {},
       std::optional<analysis::OpId> retain_indexed_selections = {},
-      const EvaluationSyntaxChoices* preferred_syntax = nullptr) {
+      const EvaluationSyntaxChoices* preferred_syntax = nullptr,
+      std::optional<analysis::OpId> eager_reference = {}) {
     auto placement = selection_placement;
     placement.retain_indexed_selections = retain_indexed_selections;
+    placement.eager_reference = eager_reference;
     return BuildEvaluation(graph, declarations, object_definitions, incoming, functions,
         modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
         entry_demands, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, placement,
@@ -2005,7 +2008,21 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   if (member_references_inline(*prior)) return expanded;
   if (!prior->exceptions || std::ranges::none_of(prior->exceptions->staging,
       [](const auto& slot) { return slot.has_value(); })) {
-    return retry_arguments(FinishResultSavedEvaluation(graph, std::move(*prior), for_of, exception_regions));
+    auto selected = retry_arguments(FinishResultSavedEvaluation(graph, std::move(*prior), for_of, exception_regions));
+    const auto* current = std::get_if<EvaluationPlan>(&selected);
+    if (!current || !current->phis || receiver_uses != ReceiverUses::kMemberReference ||
+        current->phase_selection_placement == PhaseSelectionPlacement::kStatements) return selected;
+    const auto pending = first_missing(*current);
+    if (!pending) return selected;
+    // Preserve the ordinary composition and saved-operand routes when they
+    // already place the Reference. This one trial changes the argument proof
+    // of the unresolved invocation using the same immutable phased inputs.
+    auto direct = build_selected(current->exception_stage_domain, {}, nullptr,
+        CatchPhiBindings::kPreserve, nullptr, {}, {}, nullptr, pending->call);
+    if (const auto* checked = std::get_if<EvaluationPlan>(&direct);
+        checked && MemberProperty(graph, *checked, pending->call) == pending->property &&
+        !first_missing(*checked)) return direct;
+    return selected;
   }
   auto staged = build_selected(ExceptionStageDomain::kUniform, {});
   if (std::holds_alternative<EvaluationPlan>(staged)) {

@@ -193,6 +193,7 @@ struct PhaseSelectionDomain {
   const ExceptionControl* projection = nullptr;
   std::optional<abc::CodeOffset> invocation_end;
   std::optional<analysis::OpId> retain_indexed_selections;
+  std::optional<analysis::OpId> eager_reference;
 };
 struct PhaseSelectionControl {
   analysis::WorkBlockId header;
@@ -383,6 +384,9 @@ struct EvaluationPlan {
   // A retry can keep the original phi bindings for the early operands of
   // one private array. Selection refresh must preserve that choice.
   std::optional<analysis::OpId> retain_indexed_selections;
+  // Retry only the unresolved invocation. The operand pass and replay both
+  // prove its original eager suffix before moving its method lookup.
+  std::optional<analysis::OpId> eager_reference;
   // A late selection can retain the original producers of a parallel copy
   // arm. Keep that admission available to independent source replay.
   bool retained_copy_arms = false;
