@@ -942,8 +942,7 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
   };
   std::pmr::vector<Event> events(flow.events.size(), {}, &scratch);
   std::pmr::vector<std::optional<FlowPoint>> throws(flow.events.size(), {}, &scratch);
-  struct Region { bool original=false, printed=false; };
-  std::pmr::vector<Region> regions(tree.statements.size(), {}, &scratch);
+  std::pmr::vector<std::uint8_t> marked_statements(tree.statements.size(), 0, &scratch);
   std::vector<std::uint32_t> lifted;
   FrameMarkerPlacement result;
   const auto replay = ReplayPrivateCloseArrivals(flow, tree, selection.exits, lifted, throws, result);
@@ -1003,15 +1002,14 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
     }
     if (before.value >= events.size()) return {};
     const auto& source = flow.events[before.value];
-    if (!source.owner || source.owner->value >= regions.size()) return {};
-    regions[source.owner->value].original = true;
+    if (!source.owner || source.owner->value >= marked_statements.size()) return {};
     auto printed = *source.owner;
     if (auto omission = nullish.Omission(printed)) {
       const auto* root = std::get_if<StmtId>(&*omission);
-      if (!root || root->value >= regions.size()) return {};
+      if (!root || root->value >= marked_statements.size()) return {};
       printed = *root;
     }
-    regions[printed.value].printed = true;
+    marked_statements[printed.value] = true;
     const auto claim = [&](FlowPoint point) {
       if (point.value >= throws.size() || flow.events[point.value].owner != source.owner ||
           (throws[point.value] && throws[point.value] != port->thrown)) return false;
@@ -1062,9 +1060,9 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
     // normal-exit reset. Compute ancestry once, and validate the resulting
     // longer lifetime through the same flow below.
     enum class Mark : std::uint8_t { kUnknown, kPending, kOrdinary, kEnclosed };
-    std::pmr::vector<Mark> ancestry(regions.size(), Mark::kUnknown, &scratch);
+    std::pmr::vector<Mark> ancestry(marked_statements.size(), Mark::kUnknown, &scratch);
     std::pmr::vector<StmtId> path(&scratch);
-    for (std::uint32_t i=0; i<regions.size(); ++i) {
+    for (std::uint32_t i=0; i<marked_statements.size(); ++i) {
       std::optional<StmtId> current = StmtId{i};
       while (current && ancestry[current->value]==Mark::kUnknown) {
         const auto at = *current;
@@ -1072,13 +1070,13 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
         path.push_back(at);
         if (at.value >= flow.statement_semantics.size() || !flow.statement_semantics[at.value]) { current.reset(); break; }
         current = flow.statement_semantics[at.value]->parent;
-        if (current && current->value >= regions.size()) return {};
+        if (current && current->value >= marked_statements.size()) return {};
       }
       if (current && ancestry[current->value]==Mark::kPending) return {};
       bool marked = current && ancestry[current->value]==Mark::kEnclosed;
       while (!path.empty()) {
         const auto at=path.back(); path.pop_back();
-        auto& printed=regions[at.value].printed;
+        auto& printed=marked_statements[at.value];
         marked = marked || printed;
         ancestry[at.value]=marked ? Mark::kEnclosed : Mark::kOrdinary;
         if (current && ancestry[current->value]==Mark::kEnclosed) printed=false;
@@ -1144,10 +1142,10 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
       events[exit->value].leave = true;
     }
   }
-  const auto size = std::ranges::count(regions, true, &Region::printed);
+  const auto size = std::ranges::count(marked_statements, true);
   Reserve(result.statements, size);
-  for (std::uint32_t i=0; i<regions.size(); ++i) {
-    if (!regions[i].printed) continue;
+  for (std::uint32_t i=0; i<marked_statements.size(); ++i) {
+    if (!marked_statements[i]) continue;
     if (i >= flow.statements.size() || i >= flow.statement_semantics.size() || !flow.statement_semantics[i]) return {};
     const auto& stmt = *flow.statement_semantics[i];
     if (!stmt.normal_exit || stmt.completion != FlowStatementCompletion::kNormal ||
@@ -1263,6 +1261,8 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
   for (std::size_t i=0;i<pending.size();++i) {
     const auto [point,state] = pending[i];
     const auto& event = flow.events[point.value];
+    // The synthetic selector is private. Only the selected GetValue sites
+    // observe it, so a different throw may carry it until exit or reset.
     if (events[point.value].read && bool(state & kNested) != bool(state & visible)) return {};
     for (auto e=event.outgoing;e;e=flow.edges[*e].outgoing) {
       const auto& edge=flow.edges[*e];
@@ -1271,11 +1271,6 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
       if (selection.captures_at_throw &&
           (events[edge.to.value].commit && bool(state & kMarker)) != matched) return {};
       if (matched && (!(state & kMarker) || (state & kReinstalled))) return {};
-      if (!refined && Throws(edge.completion)) {
-        const bool owned=event.owner && regions[event.owner->value].original;
-        if (owned != matched || (!selection.captures_at_throw && (state & kMarker) &&
-            !(state & kNested) && !matched)) return {};
-      }
       const auto next = matched ? static_cast<std::uint8_t>(state | kNested) : state;
       enqueue(edge.to,next);
     }
