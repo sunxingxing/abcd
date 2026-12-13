@@ -4,6 +4,7 @@
 #ifndef ABCD_ANALYSIS_VALUE_PROPAGATION_H_
 #define ABCD_ANALYSIS_VALUE_PROPAGATION_H_
 
+#include <algorithm>
 #include <memory_resource>
 #include <span>
 #include "abcd/analysis/register_value_flow.h"
@@ -33,29 +34,30 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
                      std::span<ValueKinds> facts, std::span<std::uint8_t> marked,
                      std::pmr::memory_resource& memory, ValueFlowWork& work) {
   using Kind = ValueRuleKind;
+  work.dependencies = edges.size();
+  if (edges.empty()) {
+    // Seeds are already final. In particular, an argument snapshot can
+    // have many independent entry values and no propagation graph.
+    for (const auto fact : facts) work.changes += !fact.IsEmpty();
+    return;
+  }
   const auto count = nodes.size();
+  // Prefix sums initially name row ends. Fill backwards to recover row
+  // starts in the same storage, preserving each source's edge order.
   std::pmr::vector<std::size_t> begin(count + 1, 0, &memory);
-  std::pmr::vector<std::size_t> cursor(count, 0, &memory);
-  for (const auto edge : edges) {
-    ++begin[std::size_t(edge.source.value) + 1];
-  }
-  for (std::size_t i = 1; i < begin.size(); ++i) {
-    begin[i] += begin[i - 1];
-    cursor[i - 1] = begin[i - 1];
-  }
+  for (const auto edge : edges) ++begin[edge.source.value];
+  for (std::size_t i = 1; i <= count; ++i) begin[i] += begin[i - 1];
   struct Target { ValueNodeId value; bool exclude_hole; };
   std::pmr::vector<Target> targets(edges.size(), {}, &memory);
-  for (const auto edge : edges) {
-    targets[cursor[edge.source.value]++] = {edge.target, edge.exclude_hole};
-  }
-  work.dependencies = edges.size();
+  for (auto it = edges.rbegin(); it != edges.rend(); ++it)
+    targets[--begin[it->source.value]] = {it->target, it->exclude_hole};
   std::pmr::vector<ValueNodeId> pending{&memory};
+  pending.reserve(std::min(count, edges.size()));
   for (std::size_t i = 0; i < count; ++i) {
-    marked[i] = !facts[i].IsEmpty();
-    if (marked[i]) {
-      ++work.changes;
-      pending.push_back({static_cast<std::uint32_t>(i)});
-    }
+    const bool seeded = !facts[i].IsEmpty();
+    work.changes += seeded;
+    marked[i] = seeded && begin[i] != begin[i + 1];
+    if (marked[i]) pending.push_back({static_cast<std::uint32_t>(i)});
   }
   // Incremental join propagation is essential: rescanning all inputs of a
   // high-fan-in Phi after each changed source would be quadratic. A fact
@@ -174,7 +176,7 @@ inline void PropagateValues(std::span<const ValueNode> nodes,
       if (joined == facts[target]) continue;
       facts[target] = joined;
       ++work.changes;
-      if (!marked[target]) {
+      if (!marked[target] && begin[target] != begin[std::size_t(target) + 1]) {
         marked[target] = 1;
         pending.push_back({target});
       }

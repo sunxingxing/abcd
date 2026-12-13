@@ -62,18 +62,21 @@ std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
       const auto& slot = semantics[i].effects.normal_registers.write;
       // Unreachable sites have no renamed value. For every published value,
       // the typed rule must describe precisely the slot defined by this SSA.
-      if (write && (!slot || write->value >= ssa.Values().size() ||
-                    !SameSlot(*slot, ssa.Values()[write->value].slot)))
+      if (write && (!slot || write->value >= ssa.ValueCount() ||
+                    !SameSlot(*slot, ssa.ValueAt(write->value).slot)))
         return ValueFlowFailure{Error::kInvalidSemantics, id, {}};
     }
     std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
-    const auto value_count = ssa.Values().size();
+    const auto value_count = ssa.ValueCount();
     // Keep graph edges as compact as register-only SSA IDs. A graph beyond
     // this representable range cannot fit the engine's process memory bound.
     if (value_count > UINT32_MAX) throw std::bad_alloc{};
     const auto count = value_count;
-    std::pmr::vector<ValueNode> nodes(count, {}, &memory);
-    std::pmr::vector<ValueKinds> facts(count, {}, &memory);
+    std::pmr::vector<ValueNode> nodes{&memory};
+    RegisterValueFlow result;
+    if (count) result.facts_ = std::make_unique<ValueKinds[]>(count);
+    result.count_ = count;
+    std::span<ValueKinds> facts(result.facts_.get(), count);
     std::pmr::vector<std::uint8_t> marked(count, 0, &memory);
     std::pmr::vector<std::uint8_t> trusted{&memory};
     if (!loads.empty()) trusted.resize(body.instructions.size());
@@ -95,25 +98,26 @@ std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
                     std::holds_alternative<ModuleLoad>(operation);
       }
       const auto value = ssa.Write(id);
-      if (!supported || !value || value->value >= value_count ||
-          !std::holds_alternative<InstructionValue>(
-              ssa.Values()[value->value].origin) ||
-          std::get<InstructionValue>(ssa.Values()[value->value].origin)
-                  .instruction != id)
+      if (!supported || !value || value->value >= value_count)
+        return ValueFlowFailure{Error::kInvalidLoadFact, id, {}};
+      const auto definition = ssa.ValueAt(value->value);
+      const auto* origin = std::get_if<InstructionValue>(&definition.origin);
+      if (!origin || origin->instruction != id)
         return ValueFlowFailure{Error::kInvalidLoadFact, id, {}};
       trusted[id.value] = 1;
     }
     std::pmr::vector<ValueDependency> edges{&memory};
     for (std::size_t i = 0; i < value_count; ++i) {
-      const auto& value = ssa.Values()[i];
+      const auto value = ssa.ValueAt(i);
       const SsaValueId target{static_cast<std::uint32_t>(i)};
       if (std::holds_alternative<MethodEntry>(value.origin)) {
         facts[i] = ValueKinds::Unknown();
       } else if (std::holds_alternative<PhiValue>(value.origin)) {
+        if (nodes.empty()) nodes.resize(count);
         nodes[i].kind = Kind::kJoin;
         for (const auto& input : ssa.Inputs(target)) {
           if (input.value.value >= value_count ||
-              !SameSlot(ssa.Values()[input.value.value].slot, value.slot))
+              !SameSlot(ssa.ValueAt(input.value.value).slot, value.slot))
             return ValueFlowFailure{Error::kInvalidSsa, {}, {}};
           edges.push_back({{input.value.value}, {target.value}});
         }
@@ -134,9 +138,10 @@ std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
         if (const auto* error = std::get_if<ScalarError>(&lifted))
           return ValueFlowFailure{Error::kInstruction, instruction, *error};
         const auto rule = std::get<detail::ValueRule>(lifted);
+        if (rule.kind == Kind::kFixed) { facts[i] = rule.seed; continue; }
+        if (nodes.empty()) nodes.resize(count);
         nodes[i].kind = rule.kind;
         nodes[i].arithmetic = rule.arithmetic;
-        if (rule.kind == Kind::kFixed) { facts[i] = rule.seed; continue; }
         // Refined normal results depend on checked input facts; seeding a
         // Boolean/String result early could certify an unproved input cycle.
         nodes[i].normal_result = rule.seed.IsEmpty() ? ValueKinds::Language() : rule.seed;
@@ -159,20 +164,14 @@ std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
     for (const auto& entry : entries) {
       const auto id = entry.value.value;
       if (id >= value_count || entry.kinds.IsEmpty() ||
-          !std::holds_alternative<MethodEntry>(ssa.Values()[id].origin))
+          !std::holds_alternative<MethodEntry>(ssa.ValueAt(id).origin))
         return ValueFlowFailure{Error::kInvalidEntryFact, {}, {}};
       if (marked[id])
         return ValueFlowFailure{Error::kDuplicateEntryFact, {}, {}};
       marked[id] = 1;
       facts[id] = entry.kinds;
     }
-    RegisterValueFlow result;
     detail::PropagateValues(nodes, edges, facts, marked, memory, result.work);
-    if (value_count != 0) {
-      result.facts_ = std::make_unique<ValueKinds[]>(value_count);
-      std::copy_n(facts.begin(), value_count, result.facts_.get());
-    }
-    result.count_ = value_count;
     return result;
   } catch (const ValueFlowFailure& failure) {
     return failure;

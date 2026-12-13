@@ -110,15 +110,7 @@ int main() {
           (LanguageEffect::kArgumentsRead | LanguageEffect::kAllocation));
       test::Check(effects.before_throw == effects.normal &&
           effects.exceptional == ExceptionalCompletion::kMayThrow);
-      const auto reads = method.ssa.Reads({0});
-      test::Check(reads.size() == count);
-      for (std::uint32_t i = 0; i < count; ++i) {
-        test::Check(reads[i].ordinal == i);
-        const auto& value = method.ssa.Values()[reads[i].value.value];
-        test::Check(std::get<abc::RegisterId>(value.slot).value == i);
-        test::Check(std::holds_alternative<MethodEntry>(value.origin));
-      }
-      test::Check(method.ssa.Reads({1})[0].value == *method.ssa.Write({0}));
+      const auto initial_bytes = method.ssa.AllocatedBytes();
       // A layout is not an actual-count/tail ownership or source certificate.
       test::Check(std::get<SemanticProofFailure>(VerifySemanticSource(
           body, method, frame.registers, 0)).kind ==
@@ -131,6 +123,16 @@ int main() {
       const auto proven = prove();
       test::Check(std::holds_alternative<SemanticProof>(proven));
       test::Check(std::get<SemanticProof>(proven).arguments->frame == frame);
+      test::Check(method.ssa.AllocatedBytes() == initial_bytes);
+      const auto reads = method.ssa.Reads({0});
+      test::Check(reads.size() == count);
+      for (std::uint32_t i = 0; i < count; ++i) {
+        test::Check(reads[i].ordinal == i);
+        const auto& value = method.ssa.Values()[reads[i].value.value];
+        test::Check(std::get<abc::RegisterId>(value.slot).value == i);
+        test::Check(std::holds_alternative<MethodEntry>(value.origin));
+      }
+      test::Check(method.ssa.Reads({1})[0].value == *method.ssa.Write({0}));
       CheckValues(body, method, std::get<SemanticProof>(proven), frame);
       invocation.frame.extra_arguments = false;
       test::Check(std::get<SemanticProofFailure>(prove()).kind == SemanticProofError::kArgumentOwner);
