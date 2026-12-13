@@ -218,13 +218,12 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
             load->space, load->domain, module_storage))
           return FunctionInputFailure{FunctionInputError::kModuleOwner, method, instruction.pc};
       }
-    }
-    // An initialized entry premise is not a proof across receiver-changing
-    // protocols. Super/resume ownership must supply a phase-specific proof.
-    for (const auto& instruction : input->instructions) {
-      if ((std::holds_alternative<analysis::SuperForward>(instruction.operation) ||
-          std::holds_alternative<analysis::SuperRange>(instruction.operation) ||
-          std::holds_alternative<analysis::SuperSpread>(instruction.operation)))
+      // An initialized entry premise is not a proof across receiver-changing
+      // protocols. Super/resume ownership must supply a phase-specific proof.
+      if (receiver != analysis::FrameReceiver::kUnknown &&
+          (std::holds_alternative<analysis::SuperForward>(instruction.operation) ||
+           std::holds_alternative<analysis::SuperRange>(instruction.operation) ||
+           std::holds_alternative<analysis::SuperSpread>(instruction.operation)))
         receiver = analysis::FrameReceiver::kUnknown;
     }
     // Actual count/tail belong to the validated current callable, including arrows' own VM invocation
@@ -234,7 +233,7 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
         ? std::optional{analysis::ArgumentFrameFact{frame}} : std::nullopt;
     std::vector<analysis::LanguageLoadFact> loads;
     std::vector<InputModuleRead> module_reads;
-    if (module_input || inherited) {
+    if (!entry_modules.Empty()) {
       const auto guarded = [&](std::size_t i) {
         const auto found = std::upper_bound(input->flow.blocks.begin(), input->flow.blocks.end(), i,
             [](auto site, const auto& block) { return site < block.first_instruction; });
@@ -245,21 +244,13 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
             [&](std::size_t k) { return analysis::AccumulatorCopy(std::get_if<analysis::ScalarAssignment>(&code[k].operation)); },
             [&](std::size_t k) { return analysis::AccumulatorGuard(std::get_if<analysis::HoleGuard>(&code[k].operation)); });
       };
-      std::size_t count = 0;
       for (std::size_t i = 0; i < input->instructions.size(); ++i) {
         const auto* load = std::get_if<analysis::ModuleLoad>(&input->instructions[i].operation);
-        // Preserve the established guarded route where it already applies.
-        // Initialization is needed only for a raw read without that pair.
-        if (!load || load->space != analysis::ModuleSpace::kLocal || guarded(i)) continue;
-        count += entry_modules.Contains(load->slot);
-      }
-      loads.reserve(count); module_reads.reserve(count);
-      for (std::size_t i = 0; i < input->instructions.size(); ++i) {
-        const auto* load = std::get_if<analysis::ModuleLoad>(&input->instructions[i].operation);
-        if (!load || load->space != analysis::ModuleSpace::kLocal || guarded(i)) continue;
+        // Only initialized local reads without a guard need an entry premise.
+        if (!load || load->space != analysis::ModuleSpace::kLocal ||
+            !entry_modules.Contains(load->slot) || guarded(i)) continue;
         const auto store = module_input ? module_input->parent.ModuleStoreBefore(load->slot, module_input->creation)
                                         : std::optional<analysis::InstructionId>{};
-        if (!entry_modules.Contains(load->slot)) continue;
         const analysis::InstructionId site{static_cast<std::uint32_t>(i)};
         loads.push_back({site});
         module_reads.push_back({site, load->slot, context->creator, context->pc, store});
