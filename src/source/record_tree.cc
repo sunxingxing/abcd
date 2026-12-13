@@ -1529,16 +1529,15 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         append(": unknown;\n");
       }
       const bool require_identifier_exports = output_syntax.Method().has_value() || arkts;
-      const bool prefer_identifier_exports = require_identifier_exports || !host_operations.Empty();
       for (const auto& alias : aliases) {
         if ((default_export && &alias == default_alias) ||
             (record_gap && is_uninitialized(external+alias.slot.value))) continue;
         append("export { ");
         for (const auto unit : names[external + alias.slot.value]) append(std::string(1, static_cast<char>(unit)));
         append(" as ");
-        // Hosted source can be recompiled by the dynamic Ark frontend when
-        // the original public names have an IdentifierName spelling.
-        if (prefer_identifier_exports && ClassifyMemberKey(alias.exported) == MemberKeySyntax::kIdentifier) {
+        // IdentifierName preserves the public name and is accepted by the
+        // dynamic Ark parser, including keywords such as default.
+        if (ClassifyMemberKey(alias.exported) == MemberKeySyntax::kIdentifier) {
           for (const auto unit : alias.exported) {
             const char byte = static_cast<char>(unit);
             append({&byte, 1});

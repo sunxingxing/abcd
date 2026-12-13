@@ -165,7 +165,7 @@ export async function verifyTabBarRecords(view, model, referenceView, referenceM
   assert.match(view, /constructor\(\)/); assert.match(view, /this\.tabList = TabBarsInfo/);
   assert.match(view, /getTabList\(\)\s*\{\s*return this\.tabList;/);
   assert.match(model, /\b(?:let|const) TabBarsInfo = \[/);
-  assert.match(model, /export \{ TabBarsInfo as "TabBarsInfo" \}/);
+  assert.match(model, /export \{ TabBarsInfo as TabBarsInfo \}/);
   for (const source of [view, model]) assert.doesNotMatch(source, /INCOMPLETE|UNRECOVERED|\bvalue\d+\b|\$acc|Reflect\.construct|\.call\(|\bswitch\s*\(/);
   const expected = await connected(referenceView, referenceModel);
   assert.deepEqual(await connected(view, model), expected);
