@@ -246,16 +246,18 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       next.resize(graph.uses.size());
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         if (roots[i] != OpId{static_cast<std::uint32_t>(i)}) continue;
-        const auto& op = graph.ops[i]; const auto shape = DescribeEvaluation(op.operation);
+        const auto& op = graph.ops[i];
+        if (op.life != ValueLife::kLive || !op.result ||
+            !graph.values[op.result->value].domain.IsLanguage() ||
+            BeforeLogicalFusion(graph, plan, i).kind != EvaluationKind::kRoot) continue;
+        const auto shape = DescribeEvaluation(op.operation);
         // An invocation whose result drives a test can own a selected
         // argument. Its callee and argument interval still need the separate
         // Reference proof before either selection can publish.
         const bool predicate_invocation = plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
             std::holds_alternative<ValueInvoke>(op.operation);
-        candidates[i] = op.life == ValueLife::kLive && op.result && shape && shape->expression &&
-            (predicate_invocation || PhaseCorridors::ConsumesOperands(op.operation)) &&
-            graph.values[op.result->value].domain.IsLanguage() &&
-            BeforeLogicalFusion(graph, plan, i).kind == EvaluationKind::kRoot;
+        candidates[i] = shape && shape->expression &&
+            (predicate_invocation || PhaseCorridors::ConsumesOperands(op.operation));
       }
       enum class Demand : std::uint8_t { kNone, kArgument, kOrdered };
       std::vector<Demand> demands; demands.resize(graph.ops.size());
@@ -286,8 +288,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       const auto* dominators = PhasedAvailabilityScope::Dominators(graph);
       for (std::size_t i = 0; i < graph.uses.size(); ++i) {
         const auto& use = graph.uses[i];
-        if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||
-            IsArrayCursorInput(graph, plan, use)) continue;
+        if (use.life != ValueLife::kLive) continue;
         const auto* result = definition(use);
         if (!result) continue;
         // Result composition assigns the value at its first use. A later
@@ -299,7 +300,9 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
             plan.result_saved->original[result->op.value] != plan.operations[result->op.value] &&
             plan.operations[result->op.value].consumer != UseId{static_cast<std::uint32_t>(i)})
           continue;
-        const auto source = roots[result->op.value]; if (!candidates[source.value]) continue;
+        const auto source = roots[result->op.value];
+        if (!candidates[source.value] || IsIdentityPhiInput(plan, use) ||
+            IsArrayCursorInput(graph, plan, use)) continue;
         std::optional<OpId> target;
         if (const auto* owner = std::get_if<OpId>(&use.owner)) {
           const auto placement = BeforeLogicalFusion(graph, plan, owner->value).kind;
@@ -386,7 +389,9 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       std::size_t begin = 0, end = 0;
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         const OpId id{static_cast<std::uint32_t>(i)};
-        if (roots[i] != id) continue;
+        // Only roots with reverse edges can propagate a destination.
+        // Keep a leaf's explicit condition effect, but skip its empty queue visit.
+        if (!heads[i] || roots[i] != id) continue;
         if (!candidates[i] || foreign[i] || !pending[i]) {
           if (destinations[i] == no_owner) destinations[i] = id;
           queue[end++] = id;
@@ -404,7 +409,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
           if (destination == no_owner) destination = destinations[target.value];
           else if (destination != destinations[target.value])
             destination = scopes ? scopes->Meet(destination, destinations[target.value]).value_or(source) : source;
-          if (!--pending[source.value]) queue[end++] = source;
+          if (!--pending[source.value] && heads[source.value]) queue[end++] = source;
         }
       }
       if (!owners) {
@@ -435,8 +440,8 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         const auto root = roots[i];
         const auto destination = destinations[root.value];
-        if (!HasOrderedEffect(graph.ops[i]) || pending[root.value] || destination == no_owner ||
-            destination == root) continue;
+        if (pending[root.value] || destination == no_owner || destination == root ||
+            !HasOrderedEffect(graph.ops[i])) continue;
         demands[destination.value] = Demand::kOrdered;
       }
       for (const auto& region : regions) {

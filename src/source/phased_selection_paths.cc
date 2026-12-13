@@ -51,10 +51,10 @@ std::vector<WorkBlockId> PhaseSelectionPostorder(const ValueProgram& graph) {
 std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     const EvaluationPlan& plan, std::span<const SelectionRegion> candidates, PhaseSelectionInputs inputs,
     std::span<const std::uint32_t> normal_incoming, std::span<const std::uint8_t> staged,
-    std::span<const OpId> roots, std::span<const std::optional<OpId>> prefix_owners,
+    std::span<const OpId> roots, const PhaseOwnerLookup& lookup,
     const ReferenceArguments& references, std::vector<WorkBlockId> order) {
   RequireTree(staged.size() == graph.ops.size() && roots.size() == graph.ops.size() &&
-      prefix_owners.size() == graph.ops.size() && normal_incoming.size() == graph.blocks.size() &&
+      normal_incoming.size() == graph.blocks.size() &&
       inputs.edge_inputs.size() == graph.edges.size() && inputs.edge_copy_counts.size() == graph.edges.size() &&
       inputs.phi_input_counts.size() == graph.values.size() && (order.empty() || order.size() == graph.blocks.size()),
       TreeStructureError::kOwnership);
@@ -121,6 +121,15 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
         SelectionOperand{leaf.operand};
     return {std::get<ValueId>(use.owner), edge.source, edge.target, leaf.edge, operand};
   };
+  std::span<const std::optional<OpId>> prefix_owners;
+  const auto prefix_owner = [&](OpId root) {
+    if (prefix_owners.empty()) {
+      RequireTree(static_cast<bool>(lookup), TreeStructureError::kOwnership);
+      prefix_owners = lookup();
+      RequireTree(prefix_owners.size() == graph.ops.size(), TreeStructureError::kOwnership);
+    }
+    return prefix_owners[root.value];
+  };
   const auto accepts = [&](WorkBlockId block, const Path& path) {
     const auto& range = graph.blocks[block.value];
     const auto child = path.child ? std::optional{regions[*path.child].branch} : std::nullopt;
@@ -142,7 +151,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
         if (!InertSelectionOperation(op)) return false;
         continue;
       }
-      if (child && (roots[id.value] == *child || prefix_owners[roots[id.value].value] == child)) continue;
+      if (child && (roots[id.value] == *child || prefix_owner(roots[id.value]) == child)) continue;
       if (result && roots[id.value] == result->op &&
           BeforeLogicalFusion(graph, plan, result->op.value).kind == EvaluationKind::kPhiInput) continue;
       return false;

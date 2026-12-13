@@ -226,10 +226,10 @@ void NestedPathOwnership() {
   constexpr WorkBlockId outer{0}, inner{1}, alternate{2}, left{3}, right{4}, join{5}, first{6};
   constexpr OpId outer_test{0}, inner_test{1}, outer_branch{2}, inner_branch{3}, right_producer{4};
   constexpr ValueId outer_condition{3}, inner_condition{4}, merged{5}, right_result{6};
-  enum class ExtraEdge { kNone, kThrow, kEntry, kLoop };
+  enum class ExtraEdge { kNone, kThrow, kEntry, kLoop, kPrefix };
   for (const std::uint32_t length : {1U, 200U, 201U}) {
     for (const auto& [extra, inline_right] : {
-        std::pair{ExtraEdge::kNone, false}, std::pair{ExtraEdge::kThrow, false},
+        std::pair{ExtraEdge::kPrefix, false}, std::pair{ExtraEdge::kNone, false}, std::pair{ExtraEdge::kThrow, false},
         std::pair{ExtraEdge::kEntry, false}, std::pair{ExtraEdge::kLoop, false},
         std::pair{ExtraEdge::kNone, true}, std::pair{ExtraEdge::kThrow, true}}) {
       ValueProgram graph;
@@ -280,7 +280,20 @@ void NestedPathOwnership() {
         plan.phis->bundles.push_back({edge, 0, 1, {{{merged, ValueOperand{value}}}}, use});
         return edge;
       };
-      connect(outer, first, FlowEdgeKind::kTaken); connect(outer, inner);
+      connect(outer, first, FlowEdgeKind::kTaken);
+      if (extra == ExtraEdge::kPrefix) {
+        connect(outer, alternate);
+        connect(alternate, inner);
+        graph.blocks[alternate.value].first_op = inner_test;
+        graph.blocks[alternate.value].op_count = 1;
+        graph.ops[inner_test.value].operation = ValueString{};
+        graph.ops[inner_test.value].result = inner_condition;
+        graph.ops[inner_test.value].block = alternate;
+        graph.values[inner_condition.value].origin = OpResult{inner_test, alternate};
+        plan.operations[inner_test.value].kind = EvaluationKind::kRoot;
+      } else {
+        connect(outer, inner);
+      }
       connect(inner, left, FlowEdgeKind::kTaken); connect(inner, right);
       if (extra == ExtraEdge::kThrow || extra == ExtraEdge::kEntry)
         connect(alternate, first, extra == ExtraEdge::kThrow ? FlowEdgeKind::kException : FlowEdgeKind::kFallthrough);
@@ -297,16 +310,25 @@ void NestedPathOwnership() {
       else final_edge = leave(last, {2});
       const std::array roots{outer_test, inner_test, outer_branch, inner_branch, right_producer};
       const std::array<std::uint8_t, roots.size()> staged{};
-      const std::array<std::optional<OpId>, roots.size()> prefixes{};
+      std::array<std::optional<OpId>, roots.size()> prefixes{};
+      if (extra == ExtraEdge::kPrefix) prefixes[inner_test.value] = inner_branch;
       const ReferenceArguments references(graph, plan);
       const auto operations = graph.ops.size();
       NestedInputs inputs(graph, plan);
+      bool fetched = false;
       const auto find = [&](std::vector<WorkBlockId> order) {
+        fetched = false;
+        const auto lookup = [&] {
+          test::Check(!fetched);
+          fetched = true;
+          return std::span{prefixes}.first(operations);
+        };
         return NestedPhaseSelections(graph, plan, {}, inputs.View(), normal_incoming,
           std::span{staged}.first(operations), std::span{roots}.first(operations),
-          std::span{prefixes}.first(operations), references, std::move(order));
+          lookup, references, std::move(order));
       };
       const auto regions = find(inline_right ? PhaseSelectionPostorder(graph) : std::vector<WorkBlockId>{});
+      test::Check(fetched == (extra == ExtraEdge::kPrefix));
       if (extra == ExtraEdge::kEntry || extra == ExtraEdge::kLoop) {
         test::Check(regions.empty());
         continue;
@@ -321,6 +343,11 @@ void NestedPathOwnership() {
       test::Check(regions[1].keep == last && regions[1].evaluate == inner);
       test::Check(std::get<SelectionSnapshot>(*regions[1].consequent).value == ValueId{2});
       test::Check(std::get<SelectionChild>(regions[1].right).branch == inner_branch);
+      if (extra == ExtraEdge::kPrefix) {
+        prefixes[inner_test.value].reset();
+        test::Check(find({}).empty() && fetched);
+        prefixes[inner_test.value] = inner_branch;
+      }
       // Flat discovery may still have selected this wire from a larger copy
       // bundle. A nested leaf cannot inherit that broader admission rule.
       inputs.copies[final_edge->value] = 2;
@@ -397,7 +424,7 @@ void NestedPathReceiverReplay() {
   const std::array<std::optional<OpId>, roots.size()> prefixes{};
   const auto find = [&] {
     const ReferenceArguments references(graph, plan, {}, ReferenceArgumentCalls::kAllMembers);
-    return NestedPhaseSelections(graph, plan, {}, inputs.View(), incoming, staged, roots, prefixes,
+    return NestedPhaseSelections(graph, plan, {}, inputs.View(), incoming, staged, roots, [&] { return std::span{prefixes}; },
         references, {});
   };
   const auto check_family = [&](const std::vector<SelectionRegion>& regions) {
