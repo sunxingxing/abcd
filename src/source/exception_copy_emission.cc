@@ -538,7 +538,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
           auto input = CatchSnapshotInputAt(graph, plan, *value, start.block, start.order, order->Dominators());
           if (!input && std::holds_alternative<PhiDefinition>(graph.values[value->value].origin)) {
             if (!save_phi_inputs) {
-              auto indexed = IndexCatchSavePhiInputs(graph, plan, order->Dominators());
+              auto indexed = IndexCatchPhiBindings(graph, plan, order->Dominators(), CatchPhiBindings::kEquivalent);
               if (const auto* failure = std::get_if<EvaluationFailure>(&indexed)) throw failure->kind;
               save_phi_inputs.emplace(std::get<std::vector<std::optional<ValueId>>>(std::move(indexed)));
             }

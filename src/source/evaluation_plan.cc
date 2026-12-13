@@ -66,12 +66,14 @@ enum class RetainedNativeFields { kDefer, kRetry };
 struct LiteralProjectionRetry {
   bool expand_selection_domain = false;
   bool uniform_catch = false;
+  bool array_catch_bindings = false;
   std::optional<analysis::OpId> retain_indexed_selections;
   bool native_after_retention = false;
   RetainedNativeFields retained_native = RetainedNativeFields::kDefer;
   void ResetEvidence() {
     expand_selection_domain = false;
     uniform_catch = false;
+    array_catch_bindings = false;
     retain_indexed_selections.reset();
     native_after_retention = false;
   }
@@ -1420,20 +1422,56 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       // A private array names the exact input that must have a sealed
       // selection before its ordered span can be replayed. The expanded
       // domain can prove additional effects inside the original arms.
-      for (const auto input : ArrayInitializations(plan)->selection_order) {
-        const auto value = SelectedArrayInput(plan, input);
-        Require(value.has_value(), Error::kOwnership);
-        const auto branch = plan.logical_values.empty() ? std::nullopt : plan.logical_values[value->value];
-        const auto* selected = branch ? FindPhaseSelectionOperand(graph, plan, *branch) : nullptr;
-        if (selected && selected->input == input) continue;
-        const auto consumer = std::get<analysis::OpId>(graph.uses[input.value].owner);
-        auto evidence = EvaluationAt(graph, plan, consumer, EvaluationObligation::kProjection);
-        evidence.input_check = EvaluationInputCheck::kArrayOperandUse;
-        evidence.use = input;
-        evidence.value = value;
+      std::optional<EvaluationFailure> pending;
+      std::vector<std::uint8_t> pending_joins;
+      std::vector<std::uint8_t> pending_arrays;
+      const auto& arrays = *ArrayInitializations(plan);
+      for (const auto& array : arrays.arrays) {
+        for (const auto input : arrays.Selections(array)) {
+          const auto value = SelectedArrayInput(plan, input);
+          Require(value.has_value(), Error::kOwnership);
+          const auto branch = plan.logical_values.empty() ? std::nullopt : plan.logical_values[value->value];
+          const auto* selected = branch ? FindPhaseSelectionOperand(graph, plan, *branch) : nullptr;
+          if (selected && selected->input == input) continue;
+          if (!pending) {
+            const auto consumer = std::get<analysis::OpId>(graph.uses[input.value].owner);
+            auto evidence = EvaluationAt(graph, plan, consumer, EvaluationObligation::kProjection);
+            evidence.input_check = EvaluationInputCheck::kArrayOperandUse;
+            evidence.use = input;
+            evidence.value = value;
+            pending.emplace(Error::kOrder, evidence);
+            pending_joins.resize(graph.blocks.size());
+            pending_arrays.resize(graph.ops.size());
+          }
+          pending_arrays[array.allocation.value] = 1;
+          if (const auto* phi = std::get_if<analysis::PhiDefinition>(&graph.values[value->value].origin))
+            pending_joins[phi->block.value] = 1;
+        }
+      }
+      if (pending) {
+        // A normal edge copy can keep a selection as a statement. An
+        // exceptional copy can require a separate save inside the literal.
+        // Retry only if one of these joins can reuse a proved binding.
+        for (const auto& group : plan.exception_emission.groups) {
+          if (pending_arrays[group.root.value]) pending_joins[group.handler.value] = 1;
+        }
+        if (plan.phis && plan.exceptions && !plan.exceptions->slots.empty()) {
+          if (const auto* order = analysis::PhasedAvailabilityScope::Dominators(graph)) {
+            auto bindings = IndexCatchPhiBindings(graph, plan, *order, CatchPhiBindings::kReuse);
+            if (const auto* error = std::get_if<EvaluationFailure>(&bindings)) return *error;
+            const auto& roots = std::get<std::vector<std::optional<analysis::ValueId>>>(bindings);
+            for (std::uint32_t i = 0; !roots.empty() && i < roots.size(); ++i) {
+              if (!roots[i] || plan.phis->IdentityRoot({i})) continue;
+              const auto& phi = std::get<analysis::PhiDefinition>(graph.values[i].origin);
+              if (!pending_joins[phi.block.value]) continue;
+              literal_retry->array_catch_bindings = true;
+              break;
+            }
+          }
+        }
         literal_retry->expand_selection_domain = true;
         if (retryable) *retryable = true;
-        return EvaluationFailure{Error::kOrder, evidence};
+        return pending;
       }
     }
     return {};
@@ -1807,8 +1845,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     }
     return true;
   };
+  LiteralProjectionRetry original_retry;
   {
-    LiteralProjectionRetry original_retry;
     auto original = BuildEvaluation(graph, declarations, object_definitions, incoming, functions, modules,
         EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, entry_demands,
         self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kPredicate,
@@ -1926,7 +1964,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   auto* prior = std::get_if<EvaluationPlan>(&expanded);
   if (!prior) {
     if (!literal_retry.uniform_catch && !literal_retry.retain_indexed_selections &&
-        !literal_retry.native_after_retention) return expanded;
+        !literal_retry.native_after_retention && !original_retry.array_catch_bindings) return expanded;
     // Retain the established uniform-catch route. A failed private array
     // can also keep its early branch values at their original phi bindings,
     // so only the private writes move to the verified final commit.
@@ -1954,6 +1992,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       LiteralProjectionRetry native_retry;
       native_retry.retained_native = RetainedNativeFields::kRetry;
       if (auto result = replan(ExceptionStageDomain::kOriginal, {}, &native_retry)) return std::move(*result);
+    }
+    if (original_retry.array_catch_bindings) {
+      auto retry = build_selected(ExceptionStageDomain::kUniform, {}, nullptr, CatchPhiBindings::kReuse);
+      if (auto* plan = std::get_if<EvaluationPlan>(&retry))
+        return FinishResultSavedEvaluation(graph, std::move(*plan), for_of, exception_regions);
+      const auto& failure = std::get<EvaluationFailure>(retry);
+      if (failure == Error::kResourceLimit || failure == Error::kWorkLimit) return retry;
     }
     return expanded;
   }
