@@ -1072,19 +1072,21 @@ class PatternParser {
     }
     return {};
   }
+  struct ElementBinding {
+    std::size_t begin, end;
+    std::set<abc::RegisterId> inputs, outputs;
+    std::vector<std::size_t> throwing_sites;
+    std::optional<std::vector<std::size_t>> lexical_sites;
+  };
   struct StepContinuation {
     std::size_t index;
     bool next_step, prefer_replay;
     std::optional<RestPrelude> rest;
+    std::optional<ElementBinding> binding = {};
   };
-  struct PropertyBinding {
-    std::size_t begin, end;
-    std::set<abc::RegisterId> inputs, outputs;
-    std::vector<std::size_t> reads;
-  };
-  std::optional<PropertyBinding> PropertyBindingAt(std::size_t begin, std::size_t limit) {
+  std::optional<ElementBinding> PropertyBindingAt(std::size_t begin, std::size_t limit) {
     enum class Value { kElement, kProperty };
-    PropertyBinding binding{begin, begin};
+    ElementBinding binding{begin, begin};
     std::map<abc::RegisterId, Value> slots;
     auto acc = Value::kElement;
     const auto read = [&](abc::RegisterId reg) {
@@ -1105,7 +1107,7 @@ class PatternParser {
         if (property->lookup != analysis::PropertyLookup::kObject ||
             (property->receiver ? read(*property->receiver) : acc) != Value::kElement ||
             Dispatch().Find(site.offset) != Target(outer_)) return {};
-        binding.reads.push_back(binding.end);
+        binding.throwing_sites.push_back(binding.end);
         acc = Value::kProperty;
       } else if (const auto* store = std::get_if<analysis::LexicalStore>(&op)) {
         if (!std::holds_alternative<analysis::Accumulator>(store->value) || acc != Value::kProperty ||
@@ -1126,13 +1128,85 @@ class PatternParser {
         } else acc = value;
       } else if (!std::holds_alternative<analysis::NoOperation>(op)) return {};
     }
-    if (binding.reads.empty() || (binding.end != limit && binding.outputs.contains(method_))) return {};
+    if (binding.throwing_sites.empty() || (binding.end != limit && binding.outputs.contains(method_))) return {};
     return binding;
   }
-  void KeepPropertyBinding(PatternMatch& match, const PropertyBinding& binding,
+  std::optional<ElementBinding> CheckedElementStoreAt(std::size_t begin, std::size_t limit) {
+    // A lexical assignment can check its binding after IteratorValue. Keep
+    // that check and the store at their original sites. Track their inputs
+    // across pure transports with distinct identities for the binding read
+    // and the yielded value. The source cell analysis still owns the binding.
+    enum class Value { kElement, kBinding };
+    ElementBinding binding{begin, begin};
+    auto& sites = binding.lexical_sites.emplace();
+    std::map<abc::RegisterId, Value> slots;
+    auto accumulator = Value::kElement;
+    std::optional<analysis::LexicalAddress> address;
+    const auto read = [&](analysis::ScalarSlot slot) {
+      const auto* reg = std::get_if<abc::RegisterId>(&slot);
+      if (!reg) return accumulator;
+      if (const auto found = slots.find(*reg); found != slots.end()) return found->second;
+      binding.inputs.insert(*reg);
+      return Value::kElement;
+    };
+    const auto topology = replay_->Flow(body_, frame_, names_.header.profile).Nodes();
+    for (auto i = begin; i < limit;) {
+      const auto& site = body_.instructions[i];
+      const auto& edges = topology[i];
+      // Retained operations stay in original instruction order. Transparent
+      // forwarding can skip instructions or split the normal continuation.
+      if (ProtectedStepAt(site.offset) || edges.count != 1 ||
+          edges.normal[0] <= i || edges.normal[0] > limit) return {};
+      const auto next = edges.normal[0];
+      const auto lifted = analysis::LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
+      const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
+      if (!instruction) return {};
+      const auto& operation = instruction->operation;
+      if (std::holds_alternative<analysis::JumpOperation>(operation) &&
+          instruction->effects.normal == analysis::LanguageEffect::kNone &&
+          instruction->effects.exceptional == analysis::ExceptionalCompletion::kImpossible) {
+        i = next;
+        continue;
+      }
+      sites.push_back(i);
+      if (const auto* load = std::get_if<analysis::LexicalLoad>(&operation)) {
+        if (address || instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return {};
+        address = load->address;
+        accumulator = Value::kBinding;
+      } else if (const auto* guard = std::get_if<analysis::HoleGuard>(&operation)) {
+        if (!address || !binding.throwing_sites.empty() ||
+            !std::holds_alternative<analysis::HoleNameSlot>(guard->name) ||
+            read(guard->value) != Value::kBinding || Dispatch().Find(site.offset) != Target(outer_)) return {};
+        binding.throwing_sites.push_back(i);
+      } else if (const auto* store = std::get_if<analysis::LexicalStore>(&operation)) {
+        if (!address || binding.throwing_sites.empty() || address->depth != store->address.depth ||
+            address->slot != store->address.slot || read(store->value) != Value::kElement ||
+            instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return {};
+        binding.end = next;
+        return binding;
+      } else if (const auto* copy = std::get_if<analysis::ScalarAssignment>(&operation)) {
+        const auto* input = std::get_if<analysis::ScalarValue>(&copy->expression);
+        const auto* reg = input ? std::get_if<abc::RegisterId>(input) : nullptr;
+        if (!input || (!reg && !std::holds_alternative<analysis::Accumulator>(*input)) ||
+            instruction->effects.normal != analysis::LanguageEffect::kNone ||
+            instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return {};
+        const auto value = read(reg ? analysis::ScalarSlot{*reg} : analysis::ScalarSlot{analysis::Accumulator{}});
+        if (const auto* dest = std::get_if<abc::RegisterId>(&copy->destination)) {
+          if (dest->value >= frame_.locals || *dest == iterator() || *dest == done_ || *dest == closed_) return {};
+          binding.outputs.insert(*dest);
+          slots.insert_or_assign(*dest, value);
+        } else accumulator = value;
+      } else if (!std::holds_alternative<analysis::NoOperation>(operation) ||
+                 instruction->effects.normal != analysis::LanguageEffect::kNone ||
+                 instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return {};
+      i = next;
+    }
+    return {};
+  }
+  void KeepElementBinding(PatternMatch& match, const ElementBinding& binding,
       const ArrayStepProof& proof) {
-    Require(proof.accumulator_value && !proof.fallback);
-    // Trace required receiver slots through the already verified transfers.
+    Require(binding.lexical_sites || (proof.accumulator_value && !proof.fallback));
+    // Trace required input slots through the already verified transfers.
     // Only their final definitions must themselves be published results.
     auto required = binding.inputs;
     std::pmr::set<abc::RegisterId> dependencies(&replay_->memory);
@@ -1160,7 +1234,11 @@ class PatternParser {
     for (const auto reg : binding.inputs) retained(reg);
     std::ranges::sort(transports);
     for (const auto at : transports) Keep(match, at);
-    for (auto at = binding.begin; at < binding.end; ++at) Keep(match, at);
+    if (binding.lexical_sites) {
+      for (const auto at : *binding.lexical_sites) Keep(match, at);
+    } else {
+      for (auto at = binding.begin; at < binding.end; ++at) Keep(match, at);
+    }
     for (const auto reg : binding.outputs) retained(reg);
   }
   std::optional<StepContinuation> ExtendedStepContinuation(std::size_t from, std::size_t limit) {
@@ -1189,6 +1267,10 @@ class PatternParser {
       if (const auto* read = std::get_if<analysis::NamedRead>(&instruction->operation);
           read && read->lookup == analysis::PropertyLookup::kObject)
         return StepContinuation{i, false, true, {}};
+      if (std::holds_alternative<analysis::LexicalLoad>(instruction->operation)) {
+        if (auto binding = CheckedElementStoreAt(i, limit))
+          return StepContinuation{i, false, true, {}, std::move(binding)};
+      }
       if (instruction->effects.normal != analysis::LanguageEffect::kNone ||
           instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return {};
       branched |= std::holds_alternative<analysis::BranchOperation>(instruction->operation);
@@ -1342,19 +1424,22 @@ class PatternParser {
     const auto& dispatch = Dispatch();
     const auto aliases = ReplayAliases(std::cref(match.normal_writes));
     const auto initialized = match.steps.size() == 1 ? initialized_undefined_ : std::nullopt;
-    std::optional<PropertyBinding> property_binding;
-    const auto replay = [&](std::size_t boundary, bool another_step) {
+    std::optional<ElementBinding> element_binding;
+    const auto replay = [&](std::size_t boundary, bool another_step,
+                            std::optional<ElementBinding> checked_binding = {}) {
       const bool nested = replay_->bindings.contains(boundary);
-      property_binding.reset();
-      if (!another_step && !nested && boundary < context_end) {
+      element_binding = std::move(checked_binding);
+      if (!element_binding && !another_step && !nested && boundary < context_end) {
         const auto lifted = analysis::LiftSemanticInstruction(body_.instructions[boundary],
             names_.header.profile, frame_.registers, &frame_);
         const auto* operation = std::get_if<analysis::SemanticInstruction>(&lifted);
         if (operation && std::holds_alternative<analysis::NamedRead>(operation->operation))
-          property_binding = PropertyBindingAt(boundary, context_end);
+          element_binding = PropertyBindingAt(boundary, context_end);
+        else if (operation && std::holds_alternative<analysis::LexicalLoad>(operation->operation))
+          element_binding = CheckedElementStoreAt(boundary, context_end);
       }
       auto resume = boundary;
-      if (property_binding) resume = property_binding->end;
+      if (element_binding) resume = element_binding->end;
       else if (nested) resume = BindingResume(replay_->bindings.at(boundary).end, context_end);
       else if (boundary < context_end) ++resume;
       const bool needs_next = another_step || resume < context_end;
@@ -1373,7 +1458,7 @@ class PatternParser {
       }
       return ProveArrayPatternStep(body_, frame_, names_, dispatch,
           {next_, boundary, Target(region), Target(outer_), iterator(), method_, done_, closed_,
-              needs_next, aliases, initialized, std::span(inputs).first(count), target_done_, nested || property_binding.has_value(),
+              needs_next, aliases, initialized, std::span(inputs).first(count), target_done_, nested || element_binding.has_value(),
               [&](auto slot, auto origin) {
                 return !aliases.Invalidated(slot) && !aliases.Invalidated(origin) &&
                     replay_->Flow(body_, frame_, names_.header.profile).SameEntryValue(begin_, slot, origin);
@@ -1387,7 +1472,7 @@ class PatternParser {
     auto extension = !next_step && !rest_prelude_ && end < context_end ?
         ExtendedStepContinuation(end, context_end) : std::nullopt;
     auto replay_extension = [&]() -> std::optional<ArrayStepProof> {
-      auto proof = replay(extension->index, extension->next_step);
+      auto proof = replay(extension->index, extension->next_step, std::move(extension->binding));
       if (proof) {
         end = extension->index;
         next_step = extension->next_step;
@@ -1398,7 +1483,8 @@ class PatternParser {
     std::optional<ArrayStepProof> proof;
     const bool prefer_extension = extension && extension->prefer_replay;
     if (prefer_extension && extension->index != end) proof = replay_extension();
-    if (!proof) proof = replay(end, next_step);
+    if (!proof) proof = replay(end, next_step, extension && extension->index == end
+        ? std::move(extension->binding) : std::nullopt);
     if (!proof && extension && !prefer_extension && extension->index != end) proof = replay_extension();
     Require(proof.has_value());
     match.steps.back().fallback = proof->fallback;
@@ -1424,9 +1510,10 @@ class PatternParser {
     RecordStepExits(*proof,match.steps.size()==1);
     target_done_.clear();
     if (proof->active_write_failure) {
-      Require(proof->accumulator_value && proof->exhausted_write_failure.has_value());
+      Require((proof->accumulator_value || (element_binding && element_binding->lexical_sites)) &&
+          proof->exhausted_write_failure.has_value());
       throwing_binding_ = end;
-      binding_sites_.push_back(end);
+      if (!element_binding) binding_sites_.push_back(end);
       // A throw can occur after any child binding. Only facts still true
       // after those retained stores are usable by the parent handler.
       const auto invalidate = [&](const auto& outputs) {
@@ -1441,19 +1528,20 @@ class PatternParser {
       };
       if (const auto child = replay_->bindings.find(end); child != replay_->bindings.end())
         invalidate(child->second.outputs);
-      if (property_binding) {
-        binding_sites_.insert(binding_sites_.end(), std::next(property_binding->reads.begin()), property_binding->reads.end());
-        invalidate(property_binding->outputs);
+      if (element_binding) {
+        binding_sites_.insert(binding_sites_.end(), element_binding->throwing_sites.begin(),
+                              element_binding->throwing_sites.end());
+        invalidate(element_binding->outputs);
       }
       std::ranges::set_intersection(proof->active_write_failure->done_slots,
           proof->exhausted_write_failure->done_slots, std::back_inserter(target_done_));
       RecordWriteFailure(active_write_failure_, std::move(*proof->active_write_failure));
       RecordWriteFailure(exhausted_write_failure_, std::move(*proof->exhausted_write_failure));
     }
-    if (property_binding) {
-      KeepPropertyBinding(match, *property_binding, *proof);
+    if (element_binding) {
+      KeepElementBinding(match, *element_binding, *proof);
       match.regions.push_back(region.index);
-      next_ = property_binding->end;
+      next_ = element_binding->end;
       return;
     }
     if (!next_step && !rest_prelude_ && end != context_end) {
