@@ -410,7 +410,9 @@ class Composition {
         const auto index = *region_of_[link.selection->value];
         if (stop.kind != Stop::Kind::kJoin || stop.region != index) return fail();
         const auto* span = SelectionSpan(index);
-        if (!span || span->throws.prefix || (span->throws.site && !fits_catch(*span->throws.site))) return fail();
+        if (!span || span->throws.prefix) return fail();
+        if (span->throws.site && !RetainsFieldPredicateStage(*link.selection, *span->throws.site, consumer) &&
+            !fits_catch(*span->throws.site)) return fail();
         const auto inner = span->begin;
         if (!last) last = *link.selection;
         events = selection = true; cursor = inner; stop = Next(cursor);
@@ -1545,6 +1547,18 @@ class Composition {
   }
   std::optional<OpId> SharedPrefix(OpId operation) const {
     return verified_emission_ ? corridors_.SharedPrefix(operation, *verified_emission_) : std::nullopt;
+  }
+  bool RetainsFieldPredicateStage(OpId branch, OpId site, OpId consumer) {
+    const auto* selected = FindPhaseSelectionOperand(graph_, plan_, branch);
+    if (!selected || !selected->prefix_dispatch || selected->StagedCall() ||
+        !IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, selected->execution)) return false;
+    const auto prefix = *selected->prefix_dispatch;
+    // The selection already owns every arm and prefix using the original
+    // snapshot at this predicate. Its enclosing field still owns the tail.
+    return prefix.value < plan_.phase_prefixes.size() && plan_.phase_prefixes[prefix.value] == branch &&
+        corridors_.HasCatchCopies(prefix) && corridors_.SameCatch(prefix, site) &&
+        corridors_.SameDispatch(site, consumer) &&
+        (!verified_emission_ || corridors_.KeepsOriginalSave(prefix, *verified_emission_));
   }
   // Memoized source intervals include only certified predicate dependencies.
   // Each dependency is visited once, with no recursive C++ stack or repeated

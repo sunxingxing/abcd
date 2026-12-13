@@ -484,6 +484,18 @@ std::optional<OpId> PhaseCorridors::SharedPrefix(OpId operation, const Exception
   const auto& stage = emission.groups[*group];
   return stage.position == StagePosition::kPrefix ? std::optional{stage.entry} : std::nullopt;
 }
+bool PhaseCorridors::KeepsOriginalSave(OpId operation, const ExceptionCopyEmission& emission) const {
+  operation = EvaluationThrowSite(plan_, operation);
+  const auto bundle = ThrowBundle(operation);
+  if (!bundle) return false;
+  if (emission.bundles.empty()) return true;
+  if (bundle > emission.bundles.size()) return false;
+  const auto group = emission.bundles[bundle - 1];
+  if (!group) return true;
+  if (*group >= emission.groups.size()) return false;
+  const auto& stage = emission.groups[*group];
+  return stage.root == operation && stage.entry == operation && stage.position == StagePosition::kPrefix;
+}
 bool PhaseCorridors::EmbeddableSuspension(OpId operation) const {
   const auto& op = graph_.ops[operation.value].operation;
   if (const auto* yield = std::get_if<ValueYield>(&op)) {
