@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -242,6 +242,99 @@ async function checkGuardedCallPrefixes(dir) {
   return comparisons;
 }
 
+async function checkLiteralPredicateArguments(dir) {
+  const variants = [
+    ['literalPredicate', 'input.describe({items: []}) ?? ""', true],
+    ['optionalLiteralPredicate', 'input.describe({items: []})?.label ?? ""', true],
+    ['independentPredicateRead', '(input.first, input.describe({items: []})) ?? ""', false],
+  ];
+  function observe(run, value, replace, fault) {
+    const events = [];
+    const marker = {};
+    const log = (label, result) => {
+      events.push(label);
+      if (events.length === fault) throw marker;
+      return result;
+    };
+    const owner = {get send() { return log('read method', function (...args) {
+      assert.equal(this, owner);
+      return log('invoke method', args);
+    }); }};
+    const descriptor = {
+      get label() { return log('label', 'chosen'); },
+      [Symbol.toPrimitive]() { return log('coerce', 'object'); },
+    };
+    const input = {
+      get capture() { return log('capture', 'before arguments'); },
+      get key() { return log('key', 'first'); },
+      get first() {
+        if (replace) Object.defineProperty(owner, 'send', {configurable: true, value() { assert.fail('method read again'); }});
+        return log('first', 1);
+      },
+      get id() { return log('id', 'second'); },
+      get head() { return log('head', 'start:'); },
+      get tail() { return log('tail', ':end'); },
+      get last() { return log('last', 'third'); },
+      get describe() { return log('read describe', function (option) {
+        assert.equal(this, input);
+        assert.deepEqual(option, {items: []});
+        return log('describe', value === 'descriptor' ? descriptor : value);
+      }); },
+      report(error, saved) { return log(error === marker ? 'catch injected' : `catch ${error.name}`, {saved}); },
+    };
+    function Make(...args) {
+      assert.equal(new.target, Make);
+      this.args = log(`new ${args[0]}`, args);
+    }
+    try {
+      const returned = run(owner, input, Make);
+      return {events, returned: Array.isArray(returned) ? returned.map(item => item.args) : returned};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, thrown: true};
+    }
+  }
+  let comparisons = 0;
+  for (const [name, selection, protectedScope] of variants) {
+    const body = `return owner.send(new Make(input.key, input.first),
+      new Make(input.id, input.head + (${selection}) + input.tail), new Make(input.last));`;
+    const scoped = protectedScope ? `let saved; try { saved = input.capture; ${body} }
+      catch (error) { return input.report(error, saved); }` : body;
+    const code = `export function run(owner, input, Make) { ${scoped} }`;
+    const input = join(dir, `${name}.js`);
+    writeFileSync(input, code);
+    const original = await load(code);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const output = join(dir, `${name}-${api}-O${level}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      const args = [abc, output, '--debug-artifacts', '--workers', '8'];
+      if (protectedScope) execFileSync(engine, args);
+      else assert.equal(spawnSync(engine, args).error, undefined);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      // An independent read between operands has its own evaluation point.
+      // A later recovery can retain it when it proves the original order.
+      if (!protectedScope && record?.source_status === 3) {
+        assert.ok(record.source_failure.causes.some(cause => cause.domain === 'abcd::source::CallReferenceError'));
+        continue;
+      }
+      assert.ok(record?.source_complete, `${name}/${api}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+      const restored = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const value of [null, undefined, 0, 'descriptor']) for (const replace of [false, true]) {
+        const normal = observe(original, value, replace, 0);
+        for (let fault = 0; fault <= normal.events.length; ++fault) {
+          assert.deepEqual(observe(restored, value, replace, fault), observe(original, value, replace, fault),
+            `${name}/${api}/O${level}/${value}/${replace}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const dir = mkdtempSync(join(build, 'phased-eager-argument-'));
 try {
   let comparisons = 0;
@@ -275,7 +368,7 @@ try {
   const lateRead = await load(source(variants.late));
   assert.notDeepEqual(trace(earlyRead, true, true, 0, true, 0), trace(lateRead, true, true, 0, true, 0));
   console.log(JSON.stringify({ comparisons, nestedEarlierOperands: await checkNestedEarlierOperands(dir),
-    guardedCallPrefixes: await checkGuardedCallPrefixes(dir) }));
+    guardedCallPrefixes: await checkGuardedCallPrefixes(dir), literalPredicateArguments: await checkLiteralPredicateArguments(dir) }));
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

@@ -207,8 +207,7 @@ class Composition {
     // predicate subtrees. A predicate snapshot executes at its verified first
     // test even when its result is also read by another test or the call arm.
     owner_.resize(graph.ops.size()); owned_count_.resize(graph.ops.size());
-    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      const auto root = roots[i];
+    const auto selection_owner = [&](OpId root) {
       std::optional<OpId> owner;
       if (root.value < plan.phase_prefixes.size() && plan.phase_prefixes[root.value]) owner = plan.phase_prefixes[root.value];
       else if (region_of_[root.value] && Committed(root)) owner = root;
@@ -223,7 +222,19 @@ class Composition {
         if (const auto* call = std::get_if<OpId>(&use.owner))
           owner = plan.phase_prefixes[roots[call->value].value];
       }
-      if (!owner || !Event(OpId{static_cast<std::uint32_t>(i)})) continue;
+      return owner;
+    };
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      const OpId id{static_cast<std::uint32_t>(i)};
+      if (!Event(id)) continue;
+      auto owner = selection_owner(roots[i]);
+      if (!owner) {
+        // Literal definitions and nested operands execute at their checked
+        // allocation occurrence. Their original events share its selection
+        // owner, while SelectionSpan still replays order and catch state.
+        if (const auto literal = LiteralOwner(id)) owner = selection_owner(roots[literal->value]);
+      }
+      if (!owner) continue;
       owner_[i] = owner; ++owned_count_[owner->value];
     }
     latest_.resize(graph.ops.size());
