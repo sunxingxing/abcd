@@ -16,7 +16,7 @@ namespace abcd::source {
 bool NeedsYieldCleanup(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     analysis::OpId id) {
   const auto* yield = std::get_if<analysis::ValueYield>(&graph.ops[id.value].operation);
-  return yield && yield->origin.return_route &&
+  return yield && yield->origin.Get().return_route &&
       (!evaluation.for_of || !std::ranges::binary_search(evaluation.for_of->yield_returns, id, {}, &ForOfYieldReturn::yield));
 }
 namespace {
@@ -54,7 +54,8 @@ bool SameCleanupOperation(const ValueOperation& a, const ValueOperation& b) {
   // inputs, effects and throw dispatch. Both origins remain in the tree.
   if (const auto* yield = std::get_if<ValueYield>(&a)) {
     const auto* other = std::get_if<ValueYield>(&b);
-    return other && yield->origin.form == other->origin.form && yield->origin.execution == other->origin.execution;
+    return other && yield->origin.Get().form == other->origin.Get().form &&
+        yield->origin.Get().execution == other->origin.Get().execution;
   }
   return a == b;
 }
@@ -491,7 +492,7 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     };
     for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
       if (!NeedsYieldCleanup(graph_, evaluation_, {i})) continue;
-      const auto& route = *std::get<ValueYield>(graph_.ops[i].operation).origin.return_route;
+      const auto& route = *std::get<ValueYield>(graph_.ops[i].operation).origin.Get().return_route;
       const auto branch = find(route.branch);
       const auto completion = route.completion ? std::optional{find(*route.completion)} : std::nullopt;
       Require(std::holds_alternative<ValueBranch>(graph_.ops[branch.value].operation) &&

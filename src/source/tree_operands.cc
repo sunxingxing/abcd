@@ -769,9 +769,10 @@ class OperandCheck {
           original_.operations[i].intrinsic_expression=expression;
         } else if constexpr (std::is_same_v<T, analysis::ValueYield>) {
           const auto& yielded = Node<YieldExpr>(expression);
-          RequireMeaning((yielded.form == YieldForm::kDirect && operation.origin.form == analysis::YieldForm::kDirect) ||
-              (yielded.form == YieldForm::kDelegate && operation.origin.form == analysis::YieldForm::kDelegate), Error::kOperator);
-          if (operation.origin.return_iterator) {
+          const auto& origin = operation.origin.Get();
+          RequireMeaning((yielded.form == YieldForm::kDirect && origin.form == analysis::YieldForm::kDirect) ||
+              (yielded.form == YieldForm::kDelegate && origin.form == analysis::YieldForm::kDelegate), Error::kOperator);
+          if (origin.return_iterator) {
             RequireMeaning(static_cast<bool>(evaluation_.for_of), Error::kOperator);
             const auto& routes = evaluation_.for_of->delegate_returns;
             const auto found = std::ranges::lower_bound(routes, current_,
@@ -779,12 +780,11 @@ class OperandCheck {
             RequireMeaning(found != routes.end() && found->yield == current_, Error::kOperator);
           }
           if (tree_.callable == CallableKind::kAsyncGenerator) {
-            const auto& origin = operation.origin;
             const bool suspension_proved = yielded.form == YieldForm::kDelegate
                 ? origin.private_registers &&
                   std::holds_alternative<analysis::DelegateErasedDefinitions>(*origin.private_registers)
                 : origin.awaited_rejections.has_value();
-            RequireMeaning(operation.origin.execution == analysis::YieldExecution::kAsynchronous &&
+            RequireMeaning(origin.execution == analysis::YieldExecution::kAsynchronous &&
                 suspension_proved, Error::kOperator);
           }
           InputAt(0, yielded.operand);

@@ -54,8 +54,8 @@ void IndexDelegateReturns(const ValueProgram& graph, const ForOfEvaluationInput&
   for (std::uint32_t index = 0; index < graph.ops.size(); ++index) {
 
     const auto* yield = std::get_if<ValueYield>(&graph.ops[index].operation);
-    if (!yield || !yield->origin.return_iterator) continue;
-    const auto pc = *yield->origin.return_iterator;
+    if (!yield || !yield->origin.Get().return_iterator) continue;
+    const auto pc = *yield->origin.Get().return_iterator;
     const auto owner = std::lower_bound(acquisitions.begin(), acquisitions.end(), pc,
         [&](const auto& entry, abc::CodeOffset offset) {
 
@@ -105,8 +105,8 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
   for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
     const auto& op = graph.ops[i];
     if (const auto* yield = std::get_if<ValueYield>(&op.operation); yield && op.result &&
-        yield->origin.return_route && yield->origin.return_route->completion)
-      sites.push_back({yield->origin.return_route->branch, {i}});
+        yield->origin.Get().return_route && yield->origin.Get().return_route->completion)
+      sites.push_back({yield->origin.Get().return_route->branch, {i}});
   }
   if (sites.empty()) return;
   std::ranges::sort(sites, [&](auto a, auto b) { return a.branch < b.branch; });
@@ -128,7 +128,7 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
     const auto return_arm = *layout.arms->fallthrough;
     auto close = return_arm;
     const auto& yield = graph.ops[site->yield.value];
-    const auto& origin = std::get<ValueYield>(yield.operation).origin;
+    const auto& origin = std::get<ValueYield>(yield.operation).origin.Get();
     std::optional<OpId> preparation;
     std::optional<EdgeId> preparation_commit, close_entry;
     std::optional<WorkBlockId> return_block;
