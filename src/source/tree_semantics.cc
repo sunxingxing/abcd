@@ -221,8 +221,8 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       std::copy(evaluation.for_in->values.begin(), evaluation.for_in->values.end(), original->enumeration_values.begin());
     }
     if (evaluation.for_of) {
-      // The verified iterator identity index owns the same copy/phi SCC
-      // identities. Retain only its canonical result for later source flow.
+      // Forward the iterator owner's local equations within mixed copy/phi
+      // components. Recovery still verifies each save's dynamic read version.
       const auto& identity = evaluation.for_of->identity;
       RequireTree(identity.revision == graph.revision && identity.cfg_revision == graph.cfg_revision &&
           identity.canonical.size() == graph.values.size(), TreeStructureError::kOwnership);
