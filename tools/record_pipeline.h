@@ -145,19 +145,32 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
     changed.wait(lock, ready);
     if (metrics) metrics->*metric += elapsed(start);
   };
+  unsigned next_worker = 0;
   RecordThreads pool([&] {
     try {
       std::unique_lock lock(mutex);
+      const unsigned worker = next_worker++;
       for (;;) {
         bool large = false;
         wait(lock, [&] {
           if (stopping || claimed == count) return true;
-          // Completion-order export can start its serial lane immediately.
-          // Waiting for an ordinary cursor to reach the first large record
-          // leaves that entire prefix on the critical path.
-          large = next_staggered != staggered.end() &&
-              (workers > 1 || *next_staggered < next_ordinary) && can_prepare_staggered();
-          return next_ordinary < count || large;
+          // Keep consecutive large records on the same worker, even when
+          // the writer holds its turn. This lets the allocator reuse the
+          // same thread's storage instead of growing a new arena per handoff.
+          if (next_staggered == staggered.end()) return next_ordinary < count;
+          if (workers == 1) {
+            large = *next_staggered < next_ordinary && can_prepare_staggered();
+            return next_ordinary < count || large;
+          }
+          if (worker == 0) {
+            large = can_prepare_staggered();
+            return large;
+          }
+          if (next_ordinary < count) return true;
+          // Allow just one helper once the ordinary cursor is exhausted.
+          if (worker == 1 && preparing_staggered + staggered_handoffs == 1)
+            large = can_prepare_staggered();
+          return large;
         }, &RecordPipelineMetrics::worker_dispatch_wait_ns);
         if (stopping || claimed == count) return;
         // Reserve the large-record turn at claim time. Other workers can

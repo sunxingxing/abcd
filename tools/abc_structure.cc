@@ -7,6 +7,9 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <unistd.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -325,13 +328,14 @@ RecordAdmission ClassifyRecordAdmission(const abc::MetadataIndex& index,
                                         const abc::RecordInfo& record) {
   constexpr std::size_t kLargeRecordMethods = 512;
   constexpr std::uint64_t kLargeRecordCodeBytes = 64 * 1024;
+  if (record.method_count >= kLargeRecordMethods) return RecordAdmission::kStaggered;
   std::uint64_t code_bytes = 0;
   for (const auto& method : std::span(index.methods).subspan(record.first_method, record.method_count)) {
     if (!method.code) continue;
     code_bytes += method.code->instruction_bytes;
+    if (code_bytes >= kLargeRecordCodeBytes) return RecordAdmission::kStaggered;
   }
-  return record.method_count >= kLargeRecordMethods || code_bytes >= kLargeRecordCodeBytes ?
-      RecordAdmission::kStaggered : RecordAdmission::kOrdinary;
+  return RecordAdmission::kOrdinary;
 }
 
 bool CanOverlapStaggeredRecord() {
@@ -682,6 +686,12 @@ int Export(const std::filesystem::path& input,
     if (!program) return {};
     const auto* printed = std::get_if<source::PrintedSource>(&program->result);
     const auto capacity = printed ? printed->text.AllocatedBytes() : 0;
+#if defined(__GLIBC__)
+    // The record tree is gone. Return unused arena pages at an oversized
+    // source handoff, before taking the pipeline mutex. Diagnostic charges
+    // also bypass the queue but do not imply a large allocation.
+    if (workers > 1 && capacity > tools::kQueuedSourceBytes) malloc_trim(0);
+#endif
     // Diagnostic maps, refusal evidence and traces transfer directly at their
     // turn. Their nested allocations never enter speculative read-ahead.
     if (debug_artifacts || !printed || !program->performance.samples.empty())
