@@ -221,15 +221,20 @@ class FamilyTrees {
           function.Defaults() ? function.Defaults()->Expressions() : nullptr;
       if (expression_defaults)
         syntax.syntax.signature_uses_self = expression_defaults->Evidence().callable_entry.has_value();
-      if (aliases || expression_defaults ||
+      // Defaults keep their original operations for module correspondence.
+      // A callable with no module accesses needs no module aliases.
+      const auto& module_operations = expression_defaults
+          ? function.Defaults()->CellParameterOriginal()->ops
+          : graph.ops;
+      if (aliases ||
           (!phase &&
            (!function.Normal().values.modules.pairs.empty() ||
-            std::any_of(
-                graph.ops.begin(), graph.ops.end(), [&](const auto& op) {
-                  return op.life == analysis::ValueLife::kLive &&
-                         std::holds_alternative<analysis::ValueModuleWrite>(
-                             op.operation);
-                })))) {
+            std::ranges::any_of(module_operations, [&](const auto& op) {
+              return op.life == analysis::ValueLife::kLive &&
+                     (std::holds_alternative<analysis::ValueModuleWrite>(op.operation) ||
+                      (expression_defaults &&
+                       std::holds_alternative<analysis::ValueModuleRead>(op.operation)));
+            })))) {
         Require(modules_ != nullptr, FamilyTreeError::kModules);
         Require(syntax.syntax.names.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
         const auto first_name = static_cast<std::uint32_t>(syntax.syntax.names.size());

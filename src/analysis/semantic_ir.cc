@@ -480,6 +480,13 @@ SemanticEffects Effects(const SemanticOperation& operation,
           effects.normal = LanguageEffect::kAllocation;
           effects.before_throw = effects.normal;
           effects.exceptional = ExceptionalCompletion::kMayThrow;
+          if constexpr (std::is_same_v<T, EmptyObjectCreation>) {
+            // Pinned RuntimeCreateEmptyObject allocates through the realm's
+            // intrinsic Object. It performs no language property access or
+            // constructor invocation. Keep the allocation event and classify
+            // its conservative exceptional edge for source resource policy.
+            effects.exception_cause = ExceptionCause::kResourceExhaustion;
+          }
         } else if constexpr (std::is_same_v<T, ApplyConstructorCall>) {
           // RuntimeNewObjApply first copies JSArray indices to a TaggedArray,
           // then constructs with func as newTarget. Index getters can throw.
