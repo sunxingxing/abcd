@@ -519,6 +519,75 @@ void OptionalMarkerBoundary() {
   original.cells->bindings[1].binding = {2};
   Check(!place());
 }
+void PredicateMarkerBoundary(FlowCompletion transfer, bool has_alternate) {
+  constexpr StmtId branch{0}, on_true{1}, on_false{2}, reader{3};
+  constexpr ExprId value{0}, condition{1};
+  constexpr FlowPoint entry{0}, before{1}, predicate{2}, truth{3}, yes{4}, no{5},
+      exit{6}, cleanup{7}, read{8}, terminal{9};
+  FunctionTree tree{};
+  tree.statements.resize(4);
+  tree.statements[branch.value].statement = IfStmt{condition, on_true,
+      has_alternate ? std::optional{on_false} : std::nullopt};
+  OriginalFlow original{};
+  original.cells.emplace();
+  original.cells->references = {std::nullopt, OriginalCellReference{{0}, CellAccessKind::kLoad, value}};
+  original.exceptional_exits = {{{0}}, {{2}}};
+  RecoveryFlow flow{};
+  flow.original = &original;
+  flow.linked_edges = true;
+  flow.entry = entry;
+  flow.terminal = terminal;
+  flow.events.resize(10);
+  flow.bindings.resize(2);
+  for (std::uint32_t i = 0; i < 2; ++i) {
+    original.cells->bindings.push_back({{analysis::CapturedDepth{i}, {0}}, {i}, {}});
+    flow.bindings[i].lifetime = EnclosingBindingLifetime{};
+    flow.original_cell_units.push_back(FlowOriginalUnit{{}, EnclosingBindingLifetime{}});
+  }
+  flow.original_actions = {FlowOriginalAction{predicate, truth, {read}}, std::nullopt,
+      FlowOriginalAction{cleanup, terminal, {read}}};
+  flow.original_exceptions = {FlowOriginalException{predicate, read}, FlowOriginalException{cleanup, read}};
+  flow.statements = {before, yes, no, read};
+  flow.statement_semantics.resize(tree.statements.size());
+  flow.statement_semantics[branch.value] = FlowStatement{.normal_exit=exit, .entry_value=condition};
+  flow.events[predicate.value].owner = branch;
+  flow.events[truth.value].kind = FlowEventKind::kTruthBranch;
+  flow.events[truth.value].expression = condition;
+  flow.events[truth.value].owner = branch;
+  flow.references.push_back({read, {0}, FlowReferenceKind::kRead, value, {}, reader});
+  flow.original_cell_references = {std::nullopt, FlowReferenceId{0}};
+  flow.normal_exits = {terminal, truth};
+  flow.normal_kinds = {analysis::ValueKinds::Language(), analysis::ValueKinds::Language()};
+  flow.normal_truths = {TruthDomains::All(), TruthDomains::All()};
+  const auto edge = [&](FlowPoint from, FlowPoint to, FlowCompletion completion = FlowCompletion::kNormal) {
+    flow.edges.emplace_back(from, to, completion, flow.events[to.value].incoming, flow.events[from.value].outgoing);
+    flow.events[from.value].outgoing = flow.events[to.value].incoming = flow.edges.size() - 1;
+  };
+  edge(entry, before); edge(before, predicate); edge(predicate, truth);
+  edge(predicate, read, FlowCompletion::kThrow);
+  edge(truth, yes, FlowCompletion::kTaken);
+  edge(truth, has_alternate ? no : exit, FlowCompletion::kNotTaken);
+  if (has_alternate) edge(no, exit);
+  edge(exit, cleanup); edge(cleanup, terminal); edge(cleanup, read, FlowCompletion::kThrow);
+  edge(read, terminal); edge(read, terminal, FlowCompletion::kThrow);
+  edge(yes, exit);
+  const LiveFrameSelection selection{{0}, {{{1}, value, LiveFrameCell{{1}, {1}}}}};
+  const auto place = [&] { return PlaceFrameMarkers(tree, flow, selection, NullishSyntax{}); };
+  const auto normal = place();
+  Check(normal && normal->reset_predicates.empty());
+
+  // An early transfer can run cleanup before any statement-exit reset.
+  flow.edges.back().active = false;
+  edge(yes, cleanup, transfer);
+  const auto redirected = place();
+  Check(redirected && redirected->statements == std::vector<StmtId>{branch});
+  Check(redirected->reset_predicates == std::vector<StmtId>{branch});
+  flow.normal_exits[condition.value].reset();
+  Check(!place());
+  flow.normal_exits[condition.value] = truth;
+  edge(before, read, FlowCompletion::kThrow);
+  Check(!place()); // A distinct predicate failure still observes the stale marker.
+}
 void RetainFailedFrameRefinement() {
   using namespace analysis;
   using Op = abc::Opcode;
@@ -604,6 +673,8 @@ int main() {
   FrameExceptionEvaluations();
   ScopedMarkerBoundary();
   OptionalMarkerBoundary();
+  PredicateMarkerBoundary(FlowCompletion::kJump, true);
+  PredicateMarkerBoundary(FlowCompletion::kReturn, false);
   ReceiverCopies();
   TerminalEntryFrames();
   for (const auto size : {0, 200, 201, 400, 800}) {

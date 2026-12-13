@@ -938,7 +938,8 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
   auto& scratch = *std::pmr::new_delete_resource();
   struct Event {
     bool enter = false, leave = false, read = false, installs_local = false, commit = false;
-    std::uint16_t visited = 0;
+    bool predicate_exit = false;
+    std::uint32_t visited = 0;
   };
   std::pmr::vector<Event> events(flow.events.size(), {}, &scratch);
   std::pmr::vector<std::optional<FlowPoint>> throws(flow.events.size(), {}, &scratch);
@@ -1144,6 +1145,7 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
   }
   const auto size = std::ranges::count(marked_statements, true);
   Reserve(result.statements, size);
+  std::vector<StmtId> predicate_resets;
   for (std::uint32_t i=0; i<marked_statements.size(); ++i) {
     if (!marked_statements[i]) continue;
     if (i >= flow.statements.size() || i >= flow.statement_semantics.size() || !flow.statement_semantics[i]) return {};
@@ -1153,6 +1155,19 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
     events[flow.statements[i].value].enter=true;
     events[stmt.normal_exit->value].leave=true;
     result.statements.push_back(StmtId{i});
+    if (selection.captures_at_throw || !stmt.entry_value) continue;
+    const auto* branch = std::get_if<IfStmt>(&tree.statements[i].statement);
+    if (!branch || stmt.entry_value != branch->condition ||
+        branch->condition.value >= flow.normal_exits.size()) continue;
+    const auto completion = flow.normal_exits[branch->condition.value];
+    if (!completion || completion->value >= events.size()) continue;
+    const auto& test = flow.events[completion->value];
+    if (test.kind != FlowEventKind::kTruthBranch || test.expression != branch->condition ||
+        test.owner != StmtId{i}) continue;
+    // The checked truth test follows successful predicate evaluation,
+    // before either arm can transfer past the statement's normal exit.
+    events[completion->value].predicate_exit = true;
+    predicate_resets.push_back(StmtId{i});
   }
   std::pmr::vector<LiveBinding> captured_initializations(&scratch);
   for (const auto& read : selection.reads) {
@@ -1240,10 +1255,12 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
     result.capture_handlers.erase(std::unique(result.capture_handlers.begin(), result.capture_handlers.end()),
         result.capture_handlers.end());
   }
-  // Reuse the finalized evaluation graph. Capture on statement entry is
-  // speculative, so reads on a normal edge must still use the ordinary cell.
-  enum State : std::uint8_t { kNested=1, kMarker=2, kReinstalled=4, kConfirmed=8 };
+  // Both reset placements borrow the same original dispatch and flow. Keep
+  // the statement-exit placement if it proves every selected throw and read.
+  enum State : std::uint8_t { kNested=1, kMarker=2, kReinstalled=4, kConfirmed=8, kPredicateMarker=16 };
   const auto visible = selection.captures_at_throw ? kConfirmed : kMarker;
+  const bool has_predicate_resets = !predicate_resets.empty();
+  bool valid = true, valid_with_predicate_resets = has_predicate_resets;
   struct Visit { FlowPoint point; std::uint8_t state; };
   std::pmr::vector<Visit> pending(&scratch);
   const auto enqueue = [&](FlowPoint point, std::uint8_t state) {
@@ -1251,8 +1268,10 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
     if (event.installs_local && (state & kMarker)) state |= kReinstalled;
     if (event.commit && (state & kMarker)) state |= kConfirmed;
     if (event.commit || event.leave || event.enter) state &= ~(kMarker | kReinstalled);
+    if (event.leave || event.predicate_exit) state &= ~kPredicateMarker;
     if (event.enter) state |= kMarker;
-    const auto bit = std::uint16_t{1} << state;
+    if (event.enter && has_predicate_resets) state |= kPredicateMarker;
+    const auto bit = std::uint32_t{1} << state;
     if (event.visited & bit) return;
     event.visited |= bit;
     pending.push_back({point,state});
@@ -1263,18 +1282,27 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
     const auto& event = flow.events[point.value];
     // The synthetic selector is private. Only the selected GetValue sites
     // observe it, so a different throw may carry it until exit or reset.
-    if (events[point.value].read && bool(state & kNested) != bool(state & visible)) return {};
+    if (events[point.value].read) {
+      valid &= bool(state & kNested) == bool(state & visible);
+      valid_with_predicate_resets &= bool(state & kNested) == bool(state & kPredicateMarker);
+      if (!valid && !valid_with_predicate_resets) return {};
+    }
     for (auto e=event.outgoing;e;e=flow.edges[*e].outgoing) {
       const auto& edge=flow.edges[*e];
       if (!edge.active) continue;
       const bool matched = Throws(edge.completion) && throws[point.value] == edge.to;
       if (selection.captures_at_throw &&
           (events[edge.to.value].commit && bool(state & kMarker)) != matched) return {};
-      if (matched && (!(state & kMarker) || (state & kReinstalled))) return {};
+      if (matched) {
+        valid &= (state & kMarker) && !(state & kReinstalled);
+        valid_with_predicate_resets &= bool(state & kPredicateMarker);
+        if (!valid && !valid_with_predicate_resets) return {};
+      }
       const auto next = matched ? static_cast<std::uint8_t>(state | kNested) : state;
       enqueue(edge.to,next);
     }
   }
+  if (!valid) result.reset_predicates = std::move(predicate_resets);
   return result;
 }
 

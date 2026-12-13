@@ -2045,7 +2045,8 @@ class TreePrinter {
           (selection->live ? selection->live->reads.size() + Initializers().frame_markers.size() +
               Initializers().frame_resets_before.size() + Initializers().frame_resets_return.size() +
               Initializers().frame_transfers_before.size() + Initializers().frame_transfers_return.size() +
-              Initializers().frame_resets_after.size() + Initializers().frame_capture_handlers.size() : 0));
+              Initializers().frame_resets_after.size() + Initializers().frame_capture_handlers.size() +
+              Initializers().frame_predicate_resets.size() : 0));
       Result().incomplete |= selection->live && Initializers().frame_markers.empty() &&
           Initializers().frame_transfers_before.empty() && Initializers().frame_transfers_return.empty();
       Result().incomplete |= !selection->returns.empty() && !Initializers().frame_returns_verified;
@@ -3608,10 +3609,28 @@ class TreePrinter {
       return;
     }
     const auto rewrite=Variables().readable.branches[at.id.value];
+    const auto& resets = Initializers().frame_predicate_resets;
+    const auto* selection = CloseSelection();
+    const bool reset = selection && selection->live && !resets.empty() &&
+        MarkedFrameSite(at.id, resets, close_emissions_[current_].sites.size() - resets.size());
+    const auto predicate = [&](bool invert) {
+      ExpressionOperand condition{node.condition, {ExpressionGrammar::kExpression}, {},
+          ExpressionObservation::kTruthiness};
+      if (reset) {
+        // ToBoolean has no user effects. The original predicate executes
+        // once and either successful outcome clears the selector.
+        const auto marker = FrameWriteMarker();
+        Push(std::string_view(" = false, false)")); Push(marker);
+        Push(std::string_view(" = false, true) : (")); Push(marker); Push(std::string_view(" ? ("));
+        condition.context = {ExpressionGrammar::kConditionalTest};
+      }
+      if (invert) Push(BooleanOperand{condition, true});
+      else Push(condition);
+    };
     Append("if (");
     if(rewrite==ReadableBranch::kInvert) {
       Push(Statement{*node.alternate,at.depth});Push(std::string_view(") "));
-      Push(BooleanOperand{{node.condition,{ExpressionGrammar::kExpression},{},ExpressionObservation::kTruthiness},true});
+      predicate(true);
       Push(ElideStatement{node.consequent});return;
     }
     if(rewrite==ReadableBranch::kDropElse)Push(ElideStatement{*node.alternate});
@@ -3619,7 +3638,7 @@ class TreePrinter {
       Push(Statement{*node.alternate, at.depth, Variables().braces.statements[node.alternate->value]==BraceReason::kElseIf ? BlockForm::kElseIf : BlockForm::kBraced}); Push(std::string_view(" else "));
     }
     Push(Statement{node.consequent, at.depth}); Push(std::string_view(") "));
-    Push(ExpressionOperand{node.condition, {ExpressionGrammar::kExpression}, {}, ExpressionObservation::kTruthiness});
+    predicate(false);
   }
   void StatementNode(const SwitchStmt& node, Statement at) {
     if (node.label && !Variables().readable.omit_labels[at.id.value]) {

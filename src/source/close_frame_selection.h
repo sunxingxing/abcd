@@ -66,7 +66,7 @@ using CloseFrameSelectionResult = std::variant<std::monostate, UnobservedCloseFr
 // Establish the marker's lifetime on the frozen source evaluation graph.
 struct FrameMarkerPlacement {
   std::vector<StmtId> statements, reset_before, reset_return, transfer_before, transfer_return;
-  std::vector<StmtId> reset_after, capture_handlers;
+  std::vector<StmtId> reset_after, capture_handlers, reset_predicates;
 };
 [[nodiscard]] std::optional<FrameMarkerPlacement> PlaceFrameMarkers(
     const FunctionTree&, const RecoveryFlow&, const LiveFrameSelection&, const NullishSyntax&);
