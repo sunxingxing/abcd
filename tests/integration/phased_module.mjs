@@ -30,6 +30,7 @@ function readCyclic(fn) {
 export const recopiedFirstFailure = recopiedSnapshots.map(readAlternatives);
 export const forwardedFirstFailure = forwardedSnapshots.map(readAlternatives);
 export const cyclicFirstFailure = cyclicSnapshots.map(readCyclic);
+export const parallelFirstFailure = parallelSnapshots.map(readAlternatives);
 export { alternatives };
 export const firstSnapshot = {};
 export const first = { snapshot: firstSnapshot };
@@ -38,6 +39,7 @@ export const secondFailure = snapshots.map(fn => fn(old));
 export const recopiedSecondFailure = recopiedSnapshots.map(readAlternatives);
 export const forwardedSecondFailure = forwardedSnapshots.map(readAlternatives);
 export const cyclicSecondFailure = cyclicSnapshots.map(readCyclic);
+export const parallelSecondFailure = parallelSnapshots.map(readAlternatives);
 let secondModule;
 let moduleValue;
 export function read(value) { moduleValue = value; return methods.map(fn => fn()); }
@@ -58,6 +60,10 @@ export function cyclicPair(first, second) {
   firstModule = first; secondModule = second;
   return cyclicSnapshots.map(readCyclic);
 }
+export function parallelPair(first, second) {
+  firstModule = first; secondModule = second;
+  return parallelSnapshots.map(readAlternatives);
+}
 `;
 const result = await import(`data:text/javascript;base64,${Buffer.from(source + probe).toString('base64')}`);
 assert.equal(result.methods.length, 6);
@@ -65,6 +71,7 @@ assert.equal(result.snapshots.length, 3);
 assert.equal(result.recopiedSnapshots.length, 3);
 assert.equal(result.forwardedSnapshots.length, 3);
 assert.equal(result.cyclicSnapshots.length, 6);
+assert.equal(result.parallelSnapshots.length, 6);
 for (let i = 0; i < result.tdz.length; ++i) {
   const field = i % 2 === 0 ? 'thrown' : 'returned';
   assert.deepEqual(Object.keys(result.tdz[i]), [field]);
@@ -95,6 +102,10 @@ for (const values of result.cyclicFirstFailure) {
 for (const values of result.cyclicSecondFailure) {
   for (const value of values) assert.equal(value, result.first);
 }
+for (const values of result.parallelFirstFailure)
+  assert.deepEqual(values, result.alternatives);
+for (const values of result.parallelSecondFailure)
+  for (const value of values) assert.equal(value, result.first);
 let snapshotReads = 0;
 const throwingSnapshot = { get snapshot() { ++snapshotReads; throw result.firstSnapshot; } };
 for (const [yes, no] of result.recopiedPair(throwingSnapshot, result.first)) {
@@ -113,6 +124,8 @@ for (const value of [undefined, null, false, -0, NaN, 2n, Symbol('value'), {}, n
   for (const values of result.forwardedPair({}, value))
     for (const read of values) assert(Object.is(read, value));
   for (const values of result.cyclicPair({}, value))
+    for (const read of values) assert(Object.is(read, value));
+  for (const values of result.parallelPair({}, value))
     for (const read of values) assert(Object.is(read, value));
   for (let i = 0; i < result.properties.length; ++i) {
     let reads = 0;
@@ -136,4 +149,4 @@ const noRead = await load(source.replaceAll('moduleValue', 'undefined'));
 assert(noRead.tdz.some((item, index) => !(item[index % 2 ? 'returned' : 'thrown'] instanceof ReferenceError)));
 const wrongSnapshot = await load(source.replaceAll('firstModule', 'secondModule'));
 assert(wrongSnapshot.secondFailure.some(value => value !== wrongSnapshot.first));
-console.log('27 module sources: TDZ, live bindings, property effects and catch snapshots; 2 adverse mutants detected');
+console.log('33 module sources: TDZ, live bindings, property effects and catch snapshots; 2 adverse mutants detected');
