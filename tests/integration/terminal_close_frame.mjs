@@ -18,6 +18,34 @@ const body = `
   return false;
 `;
 const source = `export class Subject { test(left, right) { ${body} } }`;
+const constructorClosures = [
+  ['constructor-return', `export class Subject {
+    constructor() { this.test = (left, right) => { ${body} }; }
+  }`],
+  ['derived-constructor-break', `export class Subject extends Object {
+    constructor() {
+      super();
+      this.test = (left, right) => {
+        let changed = false;
+        for (const row of left) {
+          const other = right.find(value => value.id === row.id);
+          if (!other || row.status !== other.status) { changed = true; break; }
+        }
+        return changed;
+      };
+    }
+  }`],
+];
+const observedConstructor = `let earlier = 1, tag = 2;
+  export function update(value) { earlier = value; tag = value + 1; }
+  export function readEarlier() { return earlier; }
+  export class Subject {
+    constructor() {
+      this.test = (left, right, observe) => {
+        try { ${body} } catch (error) { observe(tag, error); throw error; }
+      };
+    }
+  }`;
 const definedMethods = [
   ['defined-quoted', `export class Subject { ["test"](left, right) { ${body} } }`,
     Subject => new Subject()],
@@ -268,6 +296,7 @@ function traceIndependentHandlers(Subject, modes) {
 let comparisons = 0;
 let definedComparisons = 0;
 let closureComparisons = 0;
+let constructorComparisons = 0;
 let handlerComparisons = 0;
 let entryComparisons = 0;
 let sendableComparisons = 0;
@@ -303,6 +332,24 @@ try {
         }
       }
     }
+    for (const [name, text] of constructorClosures) {
+      const label = `${name} API ${api} O${level}`;
+      const {out, record} = exportRecord(name, text, api, level);
+      assert.equal(record.source_complete, true, label);
+      assert.equal(record.source_conditional_bindings, undefined, label);
+      const expected = new (await load(text)).Subject();
+      const recovered = new (await load(readFileSync(join(out, record.source), 'utf8'))).Subject();
+      for (const mismatch of [false, true]) {
+        for (const mode of ['exhausted', 'object', 'absent', 'noncallable', 'getter', 'call', 'primitive', 'body', 'both']) {
+          assert.deepEqual(await trace(recovered.test, mode, mismatch),
+            await trace(expected.test, mode, mismatch), `${label} ${mode}`);
+          ++constructorComparisons;
+        }
+      }
+    }
+    const observedClose = exportRecord('constructor-observed', observedConstructor, api, level).record;
+    assert.equal(observedClose.source_complete, false,
+      `constructor-observed API ${api} O${level} acquired an unjustified frame proof`);
     const {out: observedOut, record: observedRecord} = exportRecord('observer', observed, api, level);
     assert.equal(observedRecord.source_complete, true, JSON.stringify(observedRecord));
     assert.equal(observedRecord.source_conditional_bindings, undefined);
@@ -501,6 +548,7 @@ try {
   console.log(`${factoryComparisons} nested closure close-path comparisons`);
   console.log(`${externalSlotComparisons} external creator slot boundary comparisons`);
   console.log(`${definedComparisons} defined method close-path comparisons`);
+  console.log(`${constructorComparisons} constructor closure close-path comparisons`);
   console.log(`${comparisons} terminal-close and ${closureComparisons} checked closure-path comparisons, ` +
     `${handlerComparisons} independent-handler comparisons, eight complete ArkTS closure outputs, ` +
     `${observerComparisons} handler observer comparisons, eight unsupported alternate slots, ${entryComparisons} module entry comparisons, ` +
