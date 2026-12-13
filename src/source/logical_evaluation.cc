@@ -658,7 +658,24 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     while(count){const auto id=header_path[--count];index.headers[id.value]=header;terminals[id.value]=terminal;header_state[id.value]=2;}
   }
   }
-  const ReferenceArguments references(graph, plan, {}, ReferenceArgumentCalls::kUnplaced, regions);
+  const auto logical_continuation = [&](const SelectionRegion& region) -> const SelectionRegion* {
+    const auto next = index.headers[region.join.value];
+    if (!next) return nullptr;
+    const auto& logical = regions[*next];
+    return ((!logical.consequent && logical.left == region.merged) ||
+        (logical.logical && logical.logical->value == region.merged && !logical.logical->shared_owner))
+        ? &logical : nullptr;
+  };
+  // A proved keep edge and its test can connect earlier argument
+  // selections to the same method Reference. Publish that evidence to
+  // discovery before checking which cross-block arguments it can cover.
+  for (const auto& region : regions) {
+    if (region.parent || !region.complete_phi) continue;
+    if (const auto* logical = logical_continuation(region); logical && logical->logical)
+      index.consumers[region.branch.value] = FindSelectionConsumer(graph, region, logical, &corridors, &plan);
+  }
+  const ReferenceArguments references(graph, plan, {}, ReferenceArgumentCalls::kUnplaced,
+      regions, {}, index.consumers);
   std::vector<std::uint8_t> array_calls;
   if (const auto* arrays = ArrayInitializations(plan); arrays && !regions.empty()) {
     index.array_inputs.resize(graph.ops.size());
@@ -685,11 +702,9 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   }
   for (const auto& region : regions) {
     if (region.parent || !region.complete_phi) continue;
-    const auto next = index.headers[region.join.value];
-    const auto* logical_left = next && ((!regions[*next].consequent && regions[*next].left == region.merged) ||
-        (regions[*next].logical && regions[*next].logical->value == region.merged && !regions[*next].logical->shared_owner)) ? &regions[*next] : nullptr;
-    index.consumers[region.branch.value] = FindSelectionConsumer(graph, region, logical_left, &corridors, &plan, &references);
     auto& consumer=index.consumers[region.branch.value];
+    if (!consumer.InlineUse())
+      consumer = FindSelectionConsumer(graph, region, logical_continuation(region), &corridors, &plan, &references);
     // Two selected operands of one array element can reach their sole reader
     // after different joins. The array plan names each original occurrence;
     // admit it only as a candidate for replay of the complete array interval.
