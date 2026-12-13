@@ -123,6 +123,17 @@ void InstanceInitializerResultUses() {
   test::Check(std::ranges::count_if(observed_slot.instructions, [](const auto& site) {
     return site.decoded.opcode == Op::kLDLEXVAR_IMM8_IMM8;
   }) == 2);
+
+  auto base_outer = constructor({byte(Op::kLDLEXVAR_IMM8_IMM8), 1, 3, byte(Op::kRETURN)});
+  test::Check(std::get<std::size_t>(ProjectInstanceInitialization(base_outer, frame, {3}, profile)) == 1);
+  auto base_local = constructor({byte(Op::kNEWLEXENV_IMM8), 4,
+      byte(Op::kLDUNDEFINED), byte(Op::kSTLEXVAR_IMM8_IMM8), 0, 3,
+      byte(Op::kLDLEXVAR_IMM8_IMM8), 0, 3, byte(Op::kPOPLEXENV), byte(Op::kRETURN)});
+  test::Check(std::get<std::size_t>(ProjectInstanceInitialization(base_local, frame, {3}, profile)) == 1);
+  auto base_duplicate = constructor({byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDLEXVAR_IMM8_IMM8), 1, 3, byte(Op::kPOPLEXENV), byte(Op::kRETURN)});
+  test::Check(std::get<InstanceInitializationError>(ProjectInstanceInitialization(
+      base_duplicate, frame, {3}, profile)) == InstanceInitializationError::kDuplicate);
 }
 
 void CapturedDerivedInitializerOwnership() {
@@ -188,6 +199,17 @@ void BaseInitializerPrefixControl() {
   test::Check(std::get<InstanceInitializationError>(find(Op::kSTA_V8, 4)) == InstanceInitializationError::kReceiver);
   test::Check(std::get<InstanceInitializationError>(find(Op::kLDA_V8, 7)) == InstanceInitializationError::kReentry);
   test::Check(std::get<InstanceInitializationError>(find(Op::kLDA_V8, 254)) == InstanceInitializationError::kReentry);
+
+  for (const auto allocation : {std::vector{byte(Op::kCREATEEMPTYOBJECT)},
+                                std::vector{byte(Op::kCREATEEMPTYARRAY_IMM8), std::uint8_t{0}}}) {
+    auto bytes = allocation;
+    bytes.insert(bytes.end(), {byte(Op::kSTA_V8), 3, byte(Op::kLDLEXVAR_IMM8_IMM8), 0, 3,
+        static_cast<std::uint8_t>(call), static_cast<std::uint8_t>(call >> 8), 0, 2,
+        byte(Op::kLDA_V8), 3, byte(Op::kRETURN)});
+    auto body = test::Body(bytes);
+    test::Check(std::get<std::size_t>(ProjectInstanceInitialization(body, frame, {3})) == 3);
+    test::Check(byte(body.instructions.front().decoded.opcode) == allocation.front());
+  }
 }
 ValueProgram ImportKeyPhases(const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame) {
   const auto flowed = BuildExceptionFlow(body, profile, frame.registers, {}, &frame);

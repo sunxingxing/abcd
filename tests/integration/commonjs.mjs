@@ -83,6 +83,14 @@ const fixtures = {
       return Counter;
     };
   `,
+  ...Object.fromEntries([["object", "{}"], ["array", "[]"], ["branch", "flag ? {} : []"]]
+    .map(([kind, value]) => [`constructor_default_${kind}`, `
+      class Counter {
+        value = require("./dependency").touch();
+        constructor(flag, settings = ${value}) { this.settings = settings; }
+      }
+      module.exports = Counter;
+    `])),
 };
 
 async function verify(file, kind) {
@@ -199,6 +207,32 @@ async function verify(file, kind) {
       assert.ok(instance instanceof Base);
       assert.equal(instance.base, 42);
       assert.equal(instance.read(), seed);
+    } else if (kind.startsWith("constructor_default_")) {
+      const fieldValue = {};
+      const supplied = {};
+      let failField = false;
+      dependency.touch = function () {
+        assert.equal(this, dependency);
+        trace.push("field");
+        if (failField) throw initializerFailure;
+        return fieldValue;
+      };
+      assert.deepEqual(trace, ["get apply", "apply"]);
+      for (const flag of [true, false]) {
+        const first = new output(flag);
+        const second = new output(flag);
+        const array = kind === "constructor_default_array" ||
+          (kind === "constructor_default_branch" && !flag);
+        assert.equal(first.value, fieldValue);
+        assert.equal(second.value, fieldValue);
+        assert.equal(Array.isArray(first.settings), array);
+        assert.notEqual(first.settings, second.settings);
+        assert.equal(new output(flag, supplied).settings, supplied);
+      }
+      failField = true;
+      assert.throws(() => new output(true), error => error === initializerFailure);
+      assert.deepEqual(trace.slice(2), Array.from({length: 7}, () => ["require", "field"]).flat());
+      trace.length = 2;
     } else {
       assert.equal(output, dependency);
     }

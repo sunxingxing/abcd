@@ -954,6 +954,21 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
         continue;
       }
       if (pure && std::holds_alternative<NoOperation>(op)) continue;
+      const auto& effects = semantic->effects;
+      const auto& access = effects.normal_registers;
+      if (kSourceResourceFailures == ResourceFailureScope::kExcluded &&
+          effects.normal == LanguageEffect::kAllocation &&
+          (effects.exceptional == ExceptionalCompletion::kImpossible ||
+           (effects.exceptional == ExceptionalCompletion::kMayThrow &&
+            effects.before_throw == LanguageEffect::kAllocation &&
+            effects.exception_cause == ExceptionCause::kResourceExhaustion)) &&
+          access.write && !access.read_count && !access.range) {
+        // The fresh value stays in this constructor's register frame.
+        // Preserve its identity and original value use. Class fields have
+        // their own lexical environment, and the allocation runs no user code.
+        write(*access.write, {});
+        continue;
+      }
       if (std::holds_alternative<RestCopy>(op) || (pure && std::holds_alternative<StringLoad>(op))) {
         accumulator = Value{};
         continue;
@@ -1023,17 +1038,47 @@ static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBa
       return Error::kReceiver;
     }
     const auto call_pc = code[at + 1].offset.value;
+    bool needs_binding_identity = false;
     for (std::size_t i = at; i < code.size(); ++i) {
       if (code[i].branch_target && code[i].branch_target->value <= call_pc) return Error::kReentry;
       std::uint64_t d = 0, s = 0;
-      if (i != at && LexicalLoad(code[i].decoded, d, s) &&
-          (environment ? retained(i) : s == slot->value)) return Error::kDuplicate;
+      if (i == at || !LexicalLoad(code[i].decoded, d, s)) continue;
+      if (environment && retained(i)) return Error::kDuplicate;
+      if (!environment && s == slot->value) needs_binding_identity = true;
     }
     for (const auto& region : body.tries) {
       if (region.offset.value <= call_pc) return Error::kReentry;
     }
     for (const auto& handler : body.handlers) {
       if (handler.offset.value <= call_pc) return Error::kReentry;
+    }
+    if (needs_binding_identity) {
+      // The same slot number can denote another caller's cell or a local
+      // allocation. Resolve the original Before events with the shared frame
+      // analysis before deciding whether the method has a second observation.
+      auto observed = BuildCaptureFlow(body, profile, frame.registers, &frame,
+          nullptr, PrivateNameUse::kObserve);
+      const auto* flow = std::get_if<ExceptionFlow>(&observed);
+      if (!flow) return std::visit([](const auto& item) {
+        const auto failure = FieldFailure(item);
+        return failure == FieldError::kResourceLimit ? Error::kResourceLimit
+             : failure == FieldError::kWorkLimit ? Error::kWorkLimit : Error::kDuplicate;
+      }, observed);
+      auto checked = AnalyzeCaptureEnvironmentBindings(*flow);
+      const auto* bindings = std::get_if<CaptureEnvironmentBindings>(&checked);
+      if (!bindings) return std::get<EnvironmentFlowFailure>(checked).kind ==
+          EnvironmentFlowError::kResourceLimit ? Error::kResourceLimit : Error::kDuplicate;
+      const LexicalBinding retained_slot{EnvironmentRef{CapturedDepth{0}}, *slot};
+      bool saw_initializer = false;
+      for (const auto& bound : bindings->bindings) {
+        if (bound.binding.environment != retained_slot.environment ||
+            bound.binding.slot != retained_slot.slot) continue;
+        const auto site = flow->nodes[bound.instruction].instruction.value;
+        if (site == at) saw_initializer = true;
+        else if (std::holds_alternative<analysis::LexicalLoad>(flow->instructions[site].operation))
+          return Error::kDuplicate;
+      }
+      if (!saw_initializer) return Error::kLoad;
     }
     if (const auto error = CheckInitializerResultUses(body, std::array{at + 1})) return *error;
     return BaseInitializationCall{static_cast<std::uint32_t>(at + 1),
