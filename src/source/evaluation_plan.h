@@ -252,6 +252,9 @@ struct PhaseSelectionOperand {
   bool copy_arms = false;
   // The callee read and invocation keep distinct original Before schedules.
   bool separate_stages = false;
+  // The eager operation within a staged literal installs its own Before
+  // save after the selection commits the normal arm copies.
+  bool stages_literal_operand = false;
   // Innermost enclosing references proved to share both stages. The base
   // staged reference, if stored in ancestors, precedes these entries.
   std::uint32_t staged_ancestors = 0;
@@ -260,6 +263,7 @@ struct PhaseSelectionOperand {
     if (const auto* reference = std::get_if<PhaseCallReference>(&owner)) return reference;
     return ancestors.empty() ? nullptr : &ancestors.front();
   }
+  [[nodiscard]] bool HasOperandStage() const { return stages_literal_operand || StagedCall(); }
   // Retained normal definitions between the selected join and invocation.
   std::vector<analysis::OpId> trailing;
   [[nodiscard]] analysis::OpId Consumer() const {
