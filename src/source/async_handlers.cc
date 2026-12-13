@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "async_handlers.h"
+#include "abcd/analysis/semantic_ir.h"
 
 #include <algorithm>
 #include <limits>
@@ -21,17 +22,19 @@ bool Inside(abc::CodeOffset offset, std::uint32_t length,
 bool HasAsyncCompletionCatch(const abc::MethodBody& body,
                              abc::CodeOffset begin,
                              abc::CodeOffset handler,
-                             std::uint64_t code_end,
-                             std::optional<abc::CodeOffset> covered_end) {
-  if (body.tries.empty() || body.handlers.empty() ||
-      code_end > std::numeric_limits<std::uint32_t>::max())
-    return false;
+                             abc::ProfileId profile,
+                             const abc::FrameLayout& frame,
+                             CompletionCatchCoverage coverage) {
+  if (body.tries.empty() || body.handlers.empty() || body.instructions.empty()) return false;
+  const auto& last = body.instructions.back();
+  const auto code_end = std::uint64_t(last.offset.value) + last.decoded.size;
+  if (code_end > std::numeric_limits<std::uint32_t>::max()) return false;
   const auto& outer = body.tries.back();
   const auto& caught = body.handlers.back();
   const auto user_handlers = body.handlers.size() - kCompletionHandlerCount;
-  const auto end = covered_end.value_or(handler);
-  if (outer.offset != begin || end < begin || end > handler ||
-      std::uint64_t(outer.offset.value) + outer.length != end.value ||
+  const auto end_pc = std::uint64_t(outer.offset.value) + outer.length;
+  if (outer.offset != begin || end_pc > handler.value ||
+      (coverage == CompletionCatchCoverage::kFull && end_pc != handler.value) ||
       outer.first_handler != user_handlers ||
       outer.handler_count != kCompletionHandlerCount || caught.type ||
       caught.offset != handler ||
@@ -39,6 +42,18 @@ bool HasAsyncCompletionCatch(const abc::MethodBody& body,
       // interpreter uses only its start, and it is the last code anyway.
       (caught.length != 0 && std::uint64_t(caught.offset.value) + caught.length != code_end))
     return false;
+  const abc::CodeOffset end{static_cast<std::uint32_t>(end_pc)};
+  if (end != handler) {
+    const auto& sites = body.instructions;
+    const auto first = std::ranges::lower_bound(sites, end, {}, &abc::BodyInstruction::offset);
+    const auto stop = std::ranges::lower_bound(sites, handler, {}, &abc::BodyInstruction::offset);
+    if (first == stop || first->offset != end || stop == sites.end() || stop->offset != handler) return false;
+    for (auto at = first; at != stop; ++at) {
+      const auto lifted = analysis::LiftSemanticInstruction(*at, profile, frame.registers, &frame);
+      const auto* semantic = std::get_if<analysis::SemanticInstruction>(&lifted);
+      if (!semantic || semantic->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return false;
+    }
+  }
   for (std::size_t i = 0; i + kCompletionRegionCount < body.tries.size(); ++i) {
     const auto& region = body.tries[i];
     if (!Inside(region.offset, region.length, begin, end) ||

@@ -304,11 +304,12 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
       IsRegister(sites[sites.size() - 4], Opcode::kSTA_V8, &saved) && reloaded == saved;
   const auto handler = sites.size() - (reload ? 4 : 3);
   const auto reject_at = handler + (reload ? 2 : 1);
-  // The body normally ends `asyncfunctionresolve p; return`. When every path
-  // through it already settles or throws, the compiler emits no trailing
-  // settlement and the protected range ends at a `throw`: the body is kept
-  // whole, and that throw reaches the completion catch as in the source.
-  const bool settled_tail = sites[handler - 1].decoded.opcode != Opcode::kTHROW_PREF_NONE;
+  // A normal fallthrough into the completion handler is never a source exit.
+  // The body can finish with settlement or close its last block with a throw
+  // or an unconditional transfer. Keep that block and let the existing body
+  // proof validate all settlement sites and rebase the transfer's target.
+  const auto tail = abc::GetControlTransfer(sites[handler - 1].decoded.opcode);
+  const bool settled_tail = tail != abc::ControlTransfer::kThrow && tail != abc::ControlTransfer::kJump;
   const std::size_t body_end = settled_tail ? handler - 2 : handler;
   if (body_end <= enter + 2) return fail(Check::kInput, handler);
   if (!IsRegister(sites[handler], Opcode::kSTA_V8, &caught)) return fail(Check::kCatchStore, handler);
@@ -334,10 +335,8 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
     return alias && IsPromiseCopy(site, *alias, promise, frame.registers);
   };
   auto retained = settled_tail ? handler - 3 : handler - 2;
-  const std::uint64_t code_end =
-      std::uint64_t(sites.back().offset.value) + sites.back().decoded.size;
-  if (!HasAsyncCompletionCatch(body, sites[enter + 2].offset,
-                               sites[handler].offset, code_end))
+  if (!HasAsyncCompletionCatch(body, sites[enter + 2].offset, sites[handler].offset, profile, frame,
+          CompletionCatchCoverage::kNonthrowingSuffix))
     return fail(Check::kCompletionCatch, handler);
   try {
   std::vector<analysis::AwaitRegion> regions;
@@ -917,7 +916,7 @@ std::optional<CoroutineLayout> ApplyStateCopies(const abc::MethodBody& body,
 // original reachability proof, including selected throws and resumes, to
 // remove dormant source instructions before requiring await certificates.
 std::optional<HandlerLayout> OmitUnreachableAwaits(const abc::MethodBody& body,
-    std::size_t first, AsyncStateCopies& proof) {
+    std::size_t first, AsyncStateCopies& proof, abc::ProfileId profile, const abc::FrameLayout& frame) {
   const auto& sites = body.instructions;
   if (proof.unreachable.size() != sites.size() || body.handlers.empty() || first >= sites.size()) return {};
   const auto site_at = [&](abc::CodeOffset pc) {
@@ -926,12 +925,13 @@ std::optional<HandlerLayout> OmitUnreachableAwaits(const abc::MethodBody& body,
   const auto handler_pc = body.handlers.back().offset;
   const auto handler = site_at(handler_pc);
   if (handler == sites.end() || handler->offset != handler_pc || handler - sites.begin() < 2 ||
-      !HasAsyncCompletionCatch(body, sites[first].offset, handler_pc,
-          std::uint64_t(sites.back().offset.value) + sites.back().decoded.size)) return {};
+      !HasAsyncCompletionCatch(body, sites[first].offset, handler_pc, profile, frame,
+          CompletionCatchCoverage::kNonthrowingSuffix)) return {};
   // Keep the outer settlement and handler for the normal completion proof,
   // even when the source path always returns or always throws.
   auto end = static_cast<std::size_t>(handler - sites.begin());
-  if (sites[end - 1].decoded.opcode == abc::Opcode::kTHROW_PREF_NONE) {
+  const auto tail = abc::GetControlTransfer(sites[end - 1].decoded.opcode);
+  if (tail == abc::ControlTransfer::kThrow || tail == abc::ControlTransfer::kJump) {
     --end;
   } else {
     if (!IsReturn(sites[end - 1]) || sites[end - 2].decoded.opcode != abc::Opcode::kASYNCFUNCTIONRESOLVE_V8) return {};
@@ -979,7 +979,7 @@ std::optional<CoroutineLayout> NormalizePromiseRegisters(
   const auto entry = static_cast<std::size_t>(enter - sites.begin());
   auto proof = ProveAsyncStateCopies(body, profile, frame, entry, promise);
   if (!proof) return {};
-  auto handlers = OmitUnreachableAwaits(body, entry + 2, *proof);
+  auto handlers = OmitUnreachableAwaits(body, entry + 2, *proof, profile, frame);
   if (require_pruning && !handlers) return {};
   std::vector<std::uint8_t>().swap(proof->unreachable);
   return ApplyStateCopies(body, profile, *proof, handlers ? &*handlers : nullptr);

@@ -1439,27 +1439,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         catch_begin = body.tries.back().offset;
     }
     failure.pc = code[handler].offset;
-    std::optional<abc::CodeOffset> covered_end;
-    if (!asynchronous && !body.tries.empty()) {
-      const auto& outer = body.tries.back();
-      const auto end = std::uint64_t(outer.offset.value) + outer.length;
-      if (end < code[handler].offset.value) {
-        const auto stop = code.begin() + handler;
-        const auto first = std::lower_bound(code.begin(), stop, end,
-            [](const auto& site, auto pc) { return site.offset.value < pc; });
-        Require(first != stop && first->offset.value == end);
-        // Optimized resume paths can leave nonthrowing instructions after
-        // the protected range. Preserve their edges and check the whole gap.
-        for (auto at = first; at != stop; ++at) {
-          const auto lifted = analysis::LiftSemanticInstruction(*at, profile, frame.registers, &frame);
-          const auto* semantic = std::get_if<analysis::SemanticInstruction>(&lifted);
-          Require(semantic && semantic->effects.exceptional == analysis::ExceptionalCompletion::kImpossible);
-        }
-        covered_end = first->offset;
-      }
-    }
-    Require(HasAsyncCompletionCatch(body, catch_begin, code[handler].offset,
-            std::uint64_t(code.back().offset.value) + code.back().decoded.size, covered_end));
+    Require(HasAsyncCompletionCatch(body, catch_begin, code[handler].offset, profile, frame,
+        asynchronous ? CompletionCatchCoverage::kFull : CompletionCatchCoverage::kNonthrowingSuffix));
     // RETURN cleanup stays in the common graph; tree composition must route it
     // on native RETURN. Do not erase it or treat it as a normal resume effect.
     const auto yield_count = static_cast<std::size_t>(std::count_if(code.begin(), code.end(),
