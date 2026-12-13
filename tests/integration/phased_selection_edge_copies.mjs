@@ -317,9 +317,8 @@ try {
       const path = join(prefix, record.source);
       const output = readFileSync(path, 'utf8');
       const restored = (await load(output)).probe;
-      // The pinned compiler requires an identifier for this export alias.
       const roundtrip = prefix + '-roundtrip.js';
-      writeFileSync(roundtrip, output.replace('export { probe as "probe" };', 'export { probe };'));
+      writeFileSync(roundtrip, output);
       compile(roundtrip, prefix + '-roundtrip.abc', api, opt);
       for (const condition of [0, false, '', undefined, null, 9, {test: true}]) {
         for (const failure of [null, 'resume', 'getter', 'invoke']) {

@@ -179,7 +179,7 @@ export async function verifyRoutesRecord(source, reference) {
     [source.replace('type: 10003, params:', 'params:'), true],
     [source.replace('title: {id:', 'title: {__proto__: null, id:'), true],
     [source.replace('params: []', 'params: Object.freeze([])'), false],
-    [source.replace('export { ROUTES as "ROUTES" };', 'export { ROUTES as "ROUTES", ROUTES as "EXTRA" };'), true],
+    [source.replace('export { ROUTES as ROUTES };', 'export { ROUTES as ROUTES, ROUTES as EXTRA };'), true],
   ]) {
     await rejected(changed, source, changed => routes(changed, hostile, expected.before), expected); ++mutations;
   }

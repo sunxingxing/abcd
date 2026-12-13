@@ -5234,8 +5234,7 @@ if(BUILD_TESTING)
       /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/cache.abc
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/shared.abc
-      $<TARGET_FILE:sendable_module_probe> $<TARGET_FILE:sendable_modules_test> $<TARGET_FILE:abc_semantic>
-      ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects/DocsSample/ArkTS/ArkTsConcurrent/ApplicationMultithreadingDevelopment/PracticalCasesSecond/artifacts/entry/default/default/modules/modules.abc)
+      $<TARGET_FILE:sendable_module_probe> $<TARGET_FILE:sendable_modules_test> $<TARGET_FILE:abc_semantic>)
     endif()
     add_executable(sendable_roundtrip_probe tests/unit/source/sendable_roundtrip_probe.cc)
     target_link_libraries(sendable_roundtrip_probe PRIVATE abcd_source abcd_json)

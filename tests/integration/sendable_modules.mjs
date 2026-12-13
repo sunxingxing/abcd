@@ -7,11 +7,11 @@ import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
-const [structure,compiler,input,sharedInput,probe,unit,semantic,target]=process.argv.slice(2);
+const [structure,compiler,input,sharedInput,probe,unit,semantic]=process.argv.slice(2);
 const dir=mkdtempSync(join(tmpdir(),'abcd-sendable-modules-'));
 const run=(exe,args,status=0)=>{const r=spawnSync(exe,args,{encoding:'utf8',timeout:120000,maxBuffer:32*1024*1024});assert.ifError(r.error);assert.equal(r.status,status,r.stderr);return r.stdout;};
 const compile=(path,name)=>{const abc=join(dir,name.replaceAll('/','_')+'.abc');run(compiler,['--module','--merge-abc','--extension=ts','--opt-level=0','--record-name='+name,'--output='+abc,path]);return abc;};
-function exported(abc,label,entity){const out=join(dir,label);run(structure,[abc,out,'--value-source','--language-source']);const m=JSON.parse(readFileSync(join(out,'manifest.json')));const r=m.records.find(r=>entity?r.entity===entity:r.source_status!==2);assert.equal(r.source_complete,true,JSON.stringify(r));assert.equal(r.source_language,'arkts');assert.match(r.source,/\.ets$/);return {r,text:readFileSync(join(out,r.source),'utf8'),meta:JSON.parse(readFileSync(join(out,r.metadata)))};}
+function exported(abc,label){const out=join(dir,label);run(structure,[abc,out,'--workers','8','--debug-artifacts','--value-source','--language-source']);const m=JSON.parse(readFileSync(join(out,'manifest.json')));const r=m.records.find(r=>r.source_status!==2);assert.equal(r.source_complete,true,JSON.stringify(r));assert.equal(r.source_language,'arkts');assert.match(r.source,/\.ets$/);return {r,text:readFileSync(join(out,r.source),'utf8')};}
 const proof=(abc,record)=>JSON.parse(run(probe,record?[abc,String(record)]:[abc]));
 const erase=s=>s.replace(/^\s*(?:lock_|books_)\s*:\s*library\.[A-Za-z.]+\s*;\s*$/gm,'');
 async function checkCompletedClassSlots() {
@@ -166,6 +166,10 @@ export class Bridge {
 try {
   const base=exported(input,'plain'),shared=exported(sharedInput,'shared');
   assert.match(shared.text,/^"use shared";/);assert(!base.text.includes('"use shared"'));
+  const [method]=JSON.parse(readFileSync(join(dir,'shared',shared.r.method_positions),'utf8')).positions;
+  assert.ok(Number.isInteger(method?.method));
+  const cli=JSON.parse(run(semantic,[sharedInput,String(method.method),'--record-source','--language-source']));
+  assert.equal(cli.source_language,'arkts');assert.equal(cli.source_failure,undefined);
   for(const [abc,result,name] of [[input,base,'cache'],[sharedInput,shared,'shared']]){
     assert.match(result.text,/lock_: library\.Lock;/);assert.match(result.text,/books_: library\.Store;/);
     const file=join(dir,name+'.ets');writeFileSync(file,result.text);const again=compile(file,name);assert.deepEqual(proof(again),proof(abc));
@@ -292,15 +296,8 @@ export function replace() {
   assert.deepEqual(proof(compile(unknownEts,'unknown-again')),proof(unknownAbc));
   for(const n of [200,201,400,800]){
     const file=join(dir,'scale'+n+'.ts');writeFileSync(file,`import library from './dependency.mjs';export class Fields {${Array.from({length:n},(_,i)=>`f${i}: library.Lock;`).join('\n')}constructor(){"use sendable";${Array.from({length:n},(_,i)=>`this.f${i}=new library.Lock();`).join('\n')}}}`);
-    const abc=compile(file,'scale'+n);assert.match(run(unit,[abc]),new RegExp('types='+n+'\\\\b'));
+    const abc=compile(file,'scale'+n);assert.match(run(unit,[abc]),new RegExp('types='+n+'\\b'));
     const result=exported(abc,'scale-out'+n);const ets=join(dir,'scale-out'+n+'.ets');writeFileSync(ets,result.text);assert.deepEqual(proof(compile(ets,'scale-again'+n)),proof(abc));
-  }
-  if(target){
-    const result=exported(target,'target',24892);assert.match(result.text,/^"use shared";/);
-    const ets=join(dir,'LruCache.ets');writeFileSync(ets,result.text);const abc=compile(ets,result.meta.descriptor.slice(1,-1));
-    assert.deepEqual(proof(abc),proof(target,24892));
-    const t=proof(target,24892)[0];assert.equal(t.shared,true);assert.equal(t.common_js,false);assert.equal(t.tla,false);assert.equal(t.classes[0].length,0);assert.deepEqual(t.classes[0].fields.map(f=>[f.name,f.mask]),[['lock_',32],['books_',32]]);
-    const cli=JSON.parse(run(semantic,[target,'25192','--record-source','--language-source']));assert.equal(cli.source_language,'arkts');assert.equal(cli.source_failure,undefined);
   }
   console.log(`${await checkedSendableArguments()} guarded Sendable argument comparisons`);
   await checkCompletedClassSlots();

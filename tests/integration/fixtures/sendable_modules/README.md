@@ -38,7 +38,7 @@ not demand raw guard-count identity for these, and existing cell/recovery proofs
 remain responsible for their availability. Existing
 production tree/recovery verification additionally checks value flow and
 exceptions; probe equality alone is not a proof of arbitrary program equivalence.
-The target LruCache uses the same procedure with the original record descriptor.
+The shared fixture also verifies the ArkTS source result from the record CLI.
 
 Node executes only mechanically type-erased storage descriptions. The
 `"use sendable"` and `"use shared"` directives remain strings. It compares

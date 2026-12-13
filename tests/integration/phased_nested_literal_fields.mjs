@@ -424,7 +424,7 @@ function checkGuardedFieldSelections(directory) {
     const load = new Function('mode', 'split', 'logger', 'cfg', 'init',
       text.replace(/^import [^\n]+$/gm, '')
         .replace('export const deliver', 'const deliver')
-        .replace(/^export \{ deliver as "deliver" \};$/m, '') + '\nreturn deliver;');
+        .replace(/^export \{ deliver as deliver \};$/m, '') + '\nreturn deliver;');
     const deliver = load(mode, split, logger, {}, init);
     assert.equal(initialized, true);
     if (!early) deliver(owner, input);

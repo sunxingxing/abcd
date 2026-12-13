@@ -63,7 +63,7 @@ for (const profile of ['1202', '1206', '1301']) {
       await observe(reference, self, initial);
     }
     // Valid ESM mutation splits two aliases of one VM slot into distinct values.
-    const mutation = generated.replace(/(export \{ )([^ ]+)( as "default")/,
+    const mutation = generated.replace(/(export \{ )([^ ]+)( as default)/,
       (_, start, name, tail) => `${start}$default$$$0${tail}`);
     assert.notEqual(mutation, generated);
     new vm.SourceTextModule(mutation);

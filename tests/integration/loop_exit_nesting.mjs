@@ -718,7 +718,10 @@ async function compareGeneratorCloseChains(directory) {
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = records.find(record => record.source_status !== 2);
       assert.equal(row?.source_complete, true, `${label} ${JSON.stringify(row?.source_failure)}`);
-      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      const emitted = join(output, row.source);
+      execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${output}-recompiled.abc`, emitted]);
+      const recovered = (await import(pathToFileURL(emitted))).run;
       for (const request of ['next', 'return', 'throw']) {
         for (const outer of modes) for (const inner of name === 'single' ? ['object'] : modes) {
           const failures = {outer, middle: outer, inner};
