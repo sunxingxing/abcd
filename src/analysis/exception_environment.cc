@@ -1057,7 +1057,8 @@ AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow& flow,
     std::span<const EnvironmentFrameEdge> transitions,
     std::span<const ExceptionNodeId> blocked_commits,
     std::span<const ExceptionNodeId> observations,
-    std::span<const EnvironmentFrameEdge> inactive, const ExceptionSsa* ssa) {
+    std::span<const EnvironmentFrameEdge> inactive, const ExceptionSsa* ssa,
+    EnvironmentCaptureCheck check) {
   using Error = EnvironmentFrameError;
   try {
     const auto count = flow.nodes.size();
@@ -1137,6 +1138,37 @@ AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow& flow,
             flow, *ssa, {before, after, edges, blocked, excluded, guarded},
             guarded, result.after_inactive, memory))
       trace();
+    if (check == EnvironmentCaptureCheck::kUnobservedEntryPop && blocked_commits.empty()) {
+      const auto entry_frame = [](const RouteDepth& route) {
+        const auto* chain = route.Fixed();
+        return chain && chain->outer == CapturedDepth{} && chain->locals == 0;
+      };
+      // A neutral arrival can be considered unchanged here only when both
+      // paths reach the actual invocation entry, with no local allocations.
+      const bool entries = std::ranges::all_of(transitions, [&](const auto& edge) {
+        const auto n = edge.source.value;
+        return flow.nodes[n].phase == ExceptionPhase::kBefore &&
+            edge.kind == ExceptionArcKind::kException && entry_frame(before[n]) &&
+            (!after[n].Witness() || entry_frame(after[n]));
+      });
+      if (entries) {
+        result.entry_pop_unobserved = true;
+        for (std::size_t n = 0; n < count; ++n) {
+          const auto& phase = flow.nodes[n];
+          if (phase.phase != ExceptionPhase::kBefore || !after[n].Witness()) continue;
+          const auto& instruction = flow.instructions[phase.instruction.value];
+          if (std::holds_alternative<PopEnvironment>(instruction.operation)) {
+            // A later pop could dereference a value reached by the first
+            // pop. It has no entry-frame certificate.
+            if (entry_frame(after[n])) continue;
+          } else if (!detail::ObservesEnvironment(instruction) && !EnvironmentFrames::Observe(instruction.operation)) {
+            continue;
+          }
+          result.entry_pop_unobserved = false;
+          break;
+        }
+      }
+    }
     result.sites.reserve(observations.size());
     for (const auto phase : observations) {
       if (phase.value >= count) return Error::kInput;

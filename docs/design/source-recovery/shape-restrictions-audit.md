@@ -24,6 +24,22 @@
 
 ## 保留的通用分析记录
 
+## 关闭异常后的不可观察入口帧
+
+关闭失败引起的帧差异由原始异常边和共享捕获链回放检查。入边须证明
+到达同一个调用入口帧。异常路径可以有已经通过源码流校验的属性读取、
+调用或新的异常，但至多弹出一次已证明可读取的入口帧。词法访问、捕获、
+调试、挂起和后续弹帧仍需要独立证明。此前用于读取特定槽的推断若屏蔽了
+未独立证明的提交边，也不能用于此校验。
+
+锁定的发布版运行时通过 TaggedArray 读取 `POPLEXENV` 槽。普通模块链
+已证明入口和 GlobalEnv 边界，Sendable 类构造器和成员由原类安装提供
+`SFunctionEnv`，对应槽位保存构造器。该值无需是可继续操作的词法帧，
+因此仍须检查后续无观察。其他运行时或未知入口沿原物理帧选择路径。
+[捕获链回放](../../../src/analysis/exception_environment.cc) [入口证明及源码交接](../../../src/source/close_frame_selection.cc)
+[运行时布局](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/lexical_env.h)
+[行为对照](../../../tests/integration/terminal_close_frame.mjs)
+
 ## 异常帧合流中的 Sendable 类身份
 
 代表性声明环境只提出调用入口的祖先地址。原帧 SSA 沿每个可达 Phi 输入

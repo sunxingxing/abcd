@@ -129,7 +129,7 @@ class FamilyTrees {
         FamilyTreeError::kResourceLimit);
     std::optional<SendableClassBinding> sendable_class;
     std::vector<std::optional<analysis::CapturedDepth>> sendable_entries;
-    if (root && !sendable_class_name.empty()) {
+    if (root) {
       const auto bind = [&](const auto* site) {
         if (site && site->creation.kind == abc::ClassKind::kSendable)
           sendable_class = SendableClassBinding{site->creator, [&] {
@@ -140,7 +140,7 @@ class FamilyTrees {
       bind(root->ConstructorSite());
       bind(root->ClassSite());
     }
-    if (sendable_class) {
+    if (sendable_class && !sendable_class_name.empty()) {
       // The pinned runtime installs SFunctionEnv on the constructor and its
       // buffered members. Only an ordinary creation retains that frame chain.
       Reserve(sendable_entries, family.members.size());
@@ -938,7 +938,7 @@ class FamilyTrees {
 
       }
       auto constants = syntax.View();
-      if (sendable_class && sendable_entries[i]) {
+      if (!sendable_entries.empty() && sendable_entries[i]) {
         auto scope = ClassInnerScopeProof::SelectSendable(*sendable_class, function, *sendable_entries[i]);
         if (const auto* error = std::get_if<TreeStructureError>(&scope)) {
           if (*error == TreeStructureError::kWorkLimit) Fail(FamilyTreeError::kWorkLimit);
@@ -1314,10 +1314,17 @@ class FamilyTrees {
         }
 
         try {
-          constructed.tree.close_frame_selection = ProveCloseFrameSelection(
+          const auto frame_entry = sendable_class && i == family.kRoot.value
+              ? CloseFrameEntry::kSendableClass : CloseFrameEntry::kOrdinary;
+          auto selection = ProveCloseFrameSelection(
               *phase, constructed.tree, flow, evaluation.cells ? &evaluation.cells->cells : nullptr,
               creator, parent, frames, cells ? &*cells : family.root_capture ? &*family.root_capture : nullptr,
-              constructed.tree.close_frame_entry_access);
+              frame_entry, constructed.tree.close_frame_entry_access);
+          if (std::holds_alternative<UnobservedCloseFrame>(selection)) {
+            constructed.tree.conditional_binding_join.reset();
+          } else if (auto* proved = std::get_if<std::shared_ptr<const CloseFrameSelection>>(&selection)) {
+            constructed.tree.close_frame_selection = std::move(*proved);
+          }
         } catch (TreeStructureError failure) {
           if (failure != TreeStructureError::kWorkLimit && failure != TreeStructureError::kResourceLimit) throw;
         }

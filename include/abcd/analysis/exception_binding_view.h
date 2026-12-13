@@ -57,7 +57,11 @@ struct EnvironmentCaptureTransitions {
   std::vector<EnvironmentFrameEdge> after_inactive;
   std::uint64_t work = 0;
   bool exact = true;
+  // Changed paths can pop only the invocation entry and cannot otherwise
+  // observe the frame. The caller proves that this original pop is in bounds.
+  bool entry_pop_unobserved = false;
 };
+enum class EnvironmentCaptureCheck : std::uint8_t { kObservations, kUnobservedEntryPop };
 // Observe each requested phase on paths before and after a transition edge.
 // For a proof, the caller must establish that the listed Commit phases cannot
 // execute in the second state, and that the inactive arcs cannot execute.
@@ -77,7 +81,7 @@ struct EnvironmentCaptureTransitions {
 [[nodiscard]] std::variant<EnvironmentCaptureTransitions, EnvironmentFrameError>
 AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow&, std::span<const EnvironmentFrameEdge>,
     std::span<const ExceptionNodeId> blocked_commits, std::span<const ExceptionNodeId> observations, std::span<const EnvironmentFrameEdge> inactive = {},
-    const ExceptionSsa* ssa = nullptr);
+    const ExceptionSsa* ssa = nullptr, EnvironmentCaptureCheck = EnvironmentCaptureCheck::kObservations);
 
 // Propose the exceptional arrivals that disagree with the deepest reachable
 // frame height of their destination. The result is for declaration inference
