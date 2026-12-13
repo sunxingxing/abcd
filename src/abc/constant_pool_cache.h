@@ -58,15 +58,30 @@ class ConstantPoolEntries {
     if (recent.owner == owner && recent.key == key) return recent.value;
 
     auto& part = parts_[hash & (kParts - 1)];
-    const std::lock_guard lock(part.mutex);
-    if (const auto found = part.values.find(key); found != part.values.end()) {
+    std::unique_lock lock(part.mutex);
+    const auto lookup = [&]() -> const Value* {
+      const auto found = part.values.find(key);
+      if (found == part.values.end()) return nullptr;
       recent = {owner, key, &found->second};
       return recent.value;
+    };
+    if (const auto* hit = lookup()) return hit;
+
+    // Only a miss needs the decoder. Never wait for it while holding the
+    // table mutex: the current decoder needs that mutex to publish its node.
+    // The raw reader cannot reenter this table. Hits remain available even
+    // during a long literal decode, and failures leave no cached placeholder.
+    std::unique_lock decoder(part.decoder, std::try_to_lock);
+    if (!decoder.owns_lock()) {
+      lock.unlock();
+      decoder.lock();
+      lock.lock();
+      if (const auto* hit = lookup()) return hit;
     }
-    // The reader scans raw bytes only. It never reenters this table, and
-    // nested literal references remain typed offsets for the caller.
+    lock.unlock();
     auto decoded = read();
     if (const auto* failure = std::get_if<Error>(&decoded)) return *failure;
+    lock.lock();
     const auto added = part.values.try_emplace(key, std::get<Value>(std::move(decoded)));
     recent = {owner, key, &added.first->second};
     return recent.value;
@@ -76,6 +91,7 @@ class ConstantPoolEntries {
   static constexpr std::size_t kParts = 32;
   struct Part {
     std::mutex mutex;
+    std::mutex decoder;
     std::unordered_map<std::uint64_t, Value> values;
   };
   struct Recent {
