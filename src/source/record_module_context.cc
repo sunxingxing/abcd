@@ -4,6 +4,7 @@
 #include "abcd/source/record_module_context.h"
 
 #include "module_binding_name.h"
+#include "record_module_reads.h"
 #include <mutex>
 #include <algorithm>
 #include <new>
@@ -20,6 +21,8 @@ struct RecordModuleTable {
   abc::ProfileId profile;
   mutable std::once_flag ready;
   mutable ModuleBindingNames names;
+  mutable std::once_flag slots_ready;
+  mutable std::vector<abc::EntityOffset> local_slots;
 };
 
 bool RecordModuleContext::HasImports() const {
@@ -30,6 +33,23 @@ std::shared_ptr<const abc::ModuleInfo> RecordModuleContext::ForOwner(
     const corpus::AbcFile& file, abc::EntityOffset owner) const {
   if (&file != file_ || owner != record_ || !module_) return {};
   return {module_, &module_->module};
+}
+
+SharedLocalSlots RecordModuleNames::LocalSlots(const RecordModuleContext& context,
+    const corpus::AbcFile& file, const abc::Header& header, const abc::ModuleInfo& module) {
+  const auto& table = context.module_;
+  if (!table || context.file_ != &file || &table->module != &module ||
+      header.kind != abc::AbcKind::kDynamic || !std::holds_alternative<abc::DynamicLayout>(header.layout) ||
+      table->version != header.version || table->profile != header.profile)
+    throw abc::MetadataError::kReference;
+  if (header.file_size != file.Size() || file.CheckReadConsistency())
+    throw abc::MetadataError::kFileChanged;
+  std::call_once(table->slots_ready, [&] {
+    auto slots = DecodeLocalSlots(file, header, module);
+    if (file.CheckReadConsistency()) throw abc::MetadataError::kFileChanged;
+    table->local_slots = std::move(slots);
+  });
+  return {table, &table->local_slots};
 }
 
 std::variant<SharedBindingNames, ModuleBindingNameFailure> RecordModuleNames::Get(

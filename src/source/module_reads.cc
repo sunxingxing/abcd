@@ -1,7 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "module_reads.h"
+#include "record_module_reads.h"
+#include "module_binding_name.h"
 
 #include <algorithm>
 #include <limits>
@@ -12,6 +13,40 @@
 #include "abcd/abc/string_entity.h"
 
 namespace abcd::source {
+std::vector<abc::EntityOffset> DecodeLocalSlots(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::ModuleInfo& module) {
+  std::vector<abc::EntityOffset> slots;
+  // v7 ModuleDataAccessor::EnumerateLocalExportEntry compares decoded string
+  // contents, not entity IDs. Decode each distinct entity once, then walk
+  // original table order; sorting names would incorrectly merge distant slots.
+  std::vector<abc::EntityOffset> entities;
+  entities.reserve(module.local_exports.size());
+  for (const auto& entry : module.local_exports) { entities.push_back(entry.local); }
+  std::sort(entities.begin(), entities.end());
+  const auto end = std::unique(entities.begin(), entities.end());
+  entities.erase(end, entities.end());
+  std::vector<std::u16string> names;
+  names.reserve(entities.size());
+  for (const auto entity : entities) {
+    auto parsed = abc::ReadStringEntity(file, header, entity);
+    if (const auto* error = std::get_if<abc::MetadataError>(&parsed)) throw *error;
+    auto name = std::get<std::u16string>(std::move(parsed));
+    names.push_back(std::move(name));
+  }
+  slots.reserve(module.local_exports.size());
+  std::optional<std::size_t> previous;
+  for (const auto& entry : module.local_exports) {
+    const auto found = std::lower_bound(entities.begin(), entities.end(), entry.local);
+    const auto name = static_cast<std::size_t>(found - entities.begin());
+    bool equal = previous && *previous == name;
+    if (previous && !equal) {
+      equal = names[*previous] == names[name];
+    }
+    if (!equal) slots.push_back(entry.local);
+    previous = name;
+  }
+  return slots;
+}
 namespace {
 using Error = ModuleReadError;
 class ReadResolver {
@@ -21,7 +56,7 @@ class ReadResolver {
       SourceContract contract)
       : file_(file), header_(header), module_(module), graph_(graph),
         contract_(contract) {}
-  ModuleReads Resolve() {
+  ModuleReads Resolve(const RecordModuleContext* context) {
     if (file_.Size() != header_.file_size || file_.CheckReadConsistency())
       throw abc::MetadataError::kFileChanged;
     if (graph_.ops.size() > std::numeric_limits<std::uint32_t>::max())
@@ -37,7 +72,17 @@ class ReadResolver {
     }
     if (count && !module_) throw Error::kMissingModule;
     result_.bindings.reserve(count);
-    if (local) Locals();
+    SharedLocalSlots shared;
+    std::vector<abc::EntityOffset> decoded;
+    if (local) {
+      if (context) {
+        shared = RecordModuleNames::LocalSlots(*context, file_, header_, *module_);
+        locals_ = *shared;
+      } else {
+        decoded = DecodeLocalSlots(file_, header_, *module_);
+        locals_ = decoded;
+      }
+    }
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       const auto& op = graph_.ops[i];
       if (op.life != analysis::ValueLife::kLive) continue;
@@ -59,37 +104,6 @@ class ReadResolver {
     return std::move(result_);
   }
  private:
-  void Locals() {
-    // v7 ModuleDataAccessor::EnumerateLocalExportEntry compares decoded string
-    // contents, not entity IDs. Decode each distinct entity once, then walk
-    // original table order; sorting names would incorrectly merge distant slots.
-    std::vector<abc::EntityOffset> entities;
-    entities.reserve(module_->local_exports.size());
-    for (const auto& entry : module_->local_exports) { entities.push_back(entry.local); }
-    std::sort(entities.begin(), entities.end());
-    const auto end = std::unique(entities.begin(), entities.end());
-    entities.erase(end, entities.end());
-    std::vector<std::u16string> names;
-    names.reserve(entities.size());
-    for (const auto entity : entities) {
-      auto parsed = abc::ReadStringEntity(file_, header_, entity);
-      if (const auto* error = std::get_if<abc::MetadataError>(&parsed)) throw *error;
-      auto name = std::get<std::u16string>(std::move(parsed));
-      names.push_back(std::move(name));
-    }
-    locals_.reserve(module_->local_exports.size());
-    std::optional<std::size_t> previous;
-    for (const auto& entry : module_->local_exports) {
-      const auto found = std::lower_bound(entities.begin(), entities.end(), entry.local);
-      const auto name = static_cast<std::size_t>(found - entities.begin());
-      bool equal = previous && *previous == name;
-      if (previous && !equal) {
-        equal = names[*previous] == names[name];
-      }
-      if (!equal) locals_.push_back(entry.local);
-      previous = name;
-    }
-  }
   abc::EntityOffset Request(abc::ModuleRequestId request) const {
     if (request.value >= module_->requests.size()) throw Error::kRequest;
     return module_->requests[request.value];
@@ -173,19 +187,31 @@ class ReadResolver {
   const analysis::ValueProgram& graph_;
   SourceContract contract_;
   ModuleReads result_;
-  std::vector<abc::EntityOffset> locals_;
+  std::span<const abc::EntityOffset> locals_;
   std::vector<std::uint32_t> namespace_by_request_;
   bool namespace_ready_ = false;
 };
-}  // namespace
-std::variant<ModuleReads, ModuleReadFailure> ResolveModuleReads(
+std::variant<ModuleReads, ModuleReadFailure> ResolveReads(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::ModuleInfo* module, const analysis::ValueProgram& graph, SourceContract contract) {
-  try { return ReadResolver(file, header, module, graph, contract).Resolve();
+    const abc::ModuleInfo* module, const analysis::ValueProgram& graph, SourceContract contract,
+    const RecordModuleContext* context) {
+  try { return ReadResolver(file, header, module, graph, contract).Resolve(context);
   } catch (const ModuleReadFailure& error) { return error;
   } catch (Error error) { return ModuleReadFailure{error};
   } catch (abc::MetadataError error) { return ModuleReadFailure{error};
   } catch (const std::bad_alloc&) { return ModuleReadFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return ModuleReadFailure{Error::kResourceLimit}; }
+}
+}  // namespace
+
+std::variant<ModuleReads, ModuleReadFailure> ResolveModuleReads(
+    const corpus::AbcFile& file, const abc::Header& header,
+    const abc::ModuleInfo* module, const analysis::ValueProgram& graph, SourceContract contract) {
+  return ResolveReads(file, header, module, graph, contract, nullptr);
+}
+std::variant<ModuleReads, ModuleReadFailure> ResolveRecordModuleReads(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::ModuleInfo* module,
+    const analysis::ValueProgram& graph, SourceContract contract, const RecordModuleContext& context) {
+  return ResolveReads(file, header, module, graph, contract, &context);
 }
 }  // namespace abcd::source
