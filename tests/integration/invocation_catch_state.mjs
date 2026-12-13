@@ -163,15 +163,20 @@ async function checkIncompleteClassMembers() {
 }
 
 async function checkNestedInvocationSnapshots() {
-  const inner = 'inside.send(entry.pick ? first : (saved = alternative, second))';
+  const select = 'entry.pick ? first : (saved = alternative, second)';
+  const inner = `inside.send(${select})`;
   const cases = [
     ['control', inner],
     ['nested', `outside.send(${inner})`],
     ['earlier-argument', `outside.send(entry.earlier, ${inner})`],
     ['later-argument', `outside.send(${inner}, entry.later)`],
     ['distinct-tail', `outside.send(${inner}, (saved = first, entry.later))`],
+    ['eager-left', `inside.send((${select}) + first)`],
+    ['eager-right', `inside.send(first + (${select}))`],
+    ['eager-inert-expression', `inside.send((${select}) + (first === second))`],
+    ['eager-throwing-sibling', `inside.send((${select}) + entry.later)`],
   ];
-  function observe(run, takeFirst, fault) {
+  function observe(run, takeFirst, fault, eager) {
     const events = [];
     const thrown = {};
     const step = (name, value) => {
@@ -195,7 +200,8 @@ async function checkNestedInvocationSnapshots() {
       get earlier() { return step('earlier', 'first argument'); },
       get later() { return step('later', 'last argument'); },
     };
-    const result = run(outside, inside, entry, 7, 9, (error, saved) => {
+    const first = eager ? {[Symbol.toPrimitive]() { return step('coercion', 7); }} : 7;
+    const result = run(outside, inside, entry, first, 9, (error, saved) => {
       assert.equal(error, thrown);
       events.push('catch');
       return {saved};
@@ -221,16 +227,19 @@ async function checkNestedInvocationSnapshots() {
       execFileSync(engine, [join(work, 'source.abc'), output, '--debug-artifacts', '--workers', '8']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
       const record = records.find(row => row.source_status !== 2);
-      if (name === 'distinct-tail') {
+      if (name === 'distinct-tail' || name === 'eager-throwing-sibling') {
         assert.equal(record?.source_status, 3, JSON.stringify(record));
         assert.equal(record.source_failure?.call_reference?.kind, 1);
         continue;
       }
       assert.equal(record?.source_complete, true, JSON.stringify(record));
       const recovered = (await load(readFileSync(join(output, record.source)))).run;
+      const eager = name.startsWith('eager-');
+      const faults = ['', 'outside-lookup', 'earlier', 'inside-lookup', 'condition', 'inside-call', 'later', 'outside-call'];
+      if (eager) faults.push('coercion');
       for (const first of [false, true]) {
-        for (const fault of ['', 'outside-lookup', 'earlier', 'inside-lookup', 'condition', 'inside-call', 'later', 'outside-call']) {
-          assert.deepEqual(observe(recovered, first, fault), observe(original, first, fault), `${name}/O${opt}/${fault}`);
+        for (const fault of faults) {
+          assert.deepEqual(observe(recovered, first, fault, eager), observe(original, first, fault, eager), `${name}/O${opt}/${fault}`);
         }
       }
     }

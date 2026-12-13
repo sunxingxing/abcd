@@ -1791,6 +1791,8 @@ class TreeBuilder {
           operand = &tree_.arguments[call->arguments.first + (tail->input->value - first)];
         } else {
           VisitExpressionChildren(tree_, syntax, [&](ExprId& child) {
+            if (child != *condition) return;
+            Require(!operand, Error::kOwnership);
             operand = &child;
           });
         }

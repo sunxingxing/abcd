@@ -567,6 +567,9 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
         operand = tree_.arguments[call->arguments.first + (tail->input->value - first)];
       } else {
         VisitExpressionChildren(tree_, operation_syntax, [&](ExprId child) {
+          const auto* sequence = std::get_if<SequenceExpr>(&tree_.expressions[child.value].expression);
+          if (!sequence || flow_.expressions[tail->branch.value] != sequence->left) return;
+          Require(!operand, TreeFlowError::kPlacement);
           operand = child;
         });
       }
