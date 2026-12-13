@@ -339,6 +339,7 @@ class Initializers {
       VerifyObjectRestSurface(tree_,*original_);
       auto retained=BuildProjectedFlow(plan_,declaration_sites_);
       PublishScopeUses(retained.flow);
+      PublishDerivedSuperPrefixes(retained.flow);
       plan_.repeated_pattern_saves=std::move(retained.flow.repeated_pattern_saves);
       plan_.normal_stores=std::move(retained.expressions.normal_stores);
       plan_.evaluations=std::move(retained.expressions.evaluations);
@@ -367,6 +368,7 @@ class Initializers {
     plan_.normal_stores = std::move(CurrentFacts().projection->expressions.normal_stores);
     plan_.evaluations = std::move(CurrentFacts().projection->expressions.evaluations);
     RetireFieldGuardStorage(flow);
+    PublishDerivedSuperPrefixes(flow);
     plan_.frame_returns_verified = flow.frame_returns_verified;
     if (plan_.frame_returns_verified && tree_.close_frame_selection) {
       for (const auto& read : tree_.close_frame_selection->reads) {
@@ -2240,6 +2242,35 @@ class Initializers {
         Edit<RecoveryField::kOmissions>(*selected.statement,1);Edit<RecoveryField::kDeclarations>(*selected.statement,std::nullopt);
       }
     }
+  }
+  void PublishDerivedSuperPrefixes(const RecoveryFlow& flow) {
+    if (tree_.callable != CallableKind::kDerivedConstructor) return;
+    for (std::uint32_t i = 0; i < tree_.expressions.size(); ++i) {
+      if (!std::holds_alternative<SuperCallExpr>(tree_.expressions[i].expression)) continue;
+      const ExprId call{i};
+      const auto owner = flow.expression_owners[i];
+      if (!owner) continue;
+      const auto* statement = std::get_if<ExpressionStmt>(&tree_.statements[owner->value].statement);
+      if (!statement || statement->expression == call) continue;
+      const auto start = flow.statements[owner->value];
+      auto point = flow.expressions[i];
+      // Ark's TypeScript frontend needs a standalone super call. Hoist only
+      // through empty source entry events with the same statement owner.
+      // Reads, scope changes, branches and cleanup remain order barriers.
+      // The native action binds and returns the same initialized receiver.
+      while (point != start) {
+        const auto incoming = flow.events[point.value].incoming;
+        if (!incoming) break;
+        const auto& edge = flow.edges[*incoming];
+        const auto& previous = flow.events[edge.from.value];
+        if (!edge.active || edge.incoming || edge.outgoing || edge.completion != FlowCompletion::kNormal ||
+            previous.owner != *owner || previous.kind != FlowEventKind::kControl ||
+            previous.effect != ExpressionEvaluation::kInert) break;
+        point = edge.from;
+      }
+      if (point == start) plan_.derived_super_prefixes.push_back({*owner, call});
+    }
+    std::ranges::sort(plan_.derived_super_prefixes, {}, &DerivedSuperPrefix::statement);
   }
   void PublishScopeUses(const RecoveryFlow& flow) {
     plan_.scope_uses.resize(tree_.symbols.size());

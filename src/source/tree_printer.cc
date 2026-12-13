@@ -207,6 +207,9 @@ struct Statement {
   bool predicate_cases = false;
 };
 struct EndStatement { StmtId id; };
+struct PrintDerivedSuperContinuation { Statement statement; ExprId call; };
+struct PrintedSuperReceiver { std::size_t owner; ExprId call; bool used = false; };
+struct EndDerivedSuperContinuation { std::optional<PrintedSuperReceiver> previous; };
 // top: the piece fills a whole for/while slot (a full Expression context);
 // its own outer grouping is then redundant.
 struct LoopHeader {
@@ -287,7 +290,7 @@ struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishEffects, QuotedKey, ClassSnapshotWrite,
-    Statement, EndStatement, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, FrameMarkerValue, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
+    Statement, EndStatement, PrintDerivedSuperContinuation, EndDerivedSuperContinuation, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, FrameMarkerValue, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, ArrayPatternFallback, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody, EndStaticField,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, ArrayCommas, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
@@ -2801,6 +2804,15 @@ class TreePrinter {
   }
   void Run(ExpressionOperand operand) {
     const auto id = operand.id;
+    if (derived_super_receiver_ && derived_super_receiver_->owner == current_ &&
+        derived_super_receiver_->call == id) {
+      if (derived_super_receiver_->used) throw Error::kUnsupportedContext;
+      derived_super_receiver_->used = true;
+      // The real construction and its source range were emitted as a
+      // separate statement. GetThisBinding succeeds after that statement.
+      Append("this");
+      return;
+    }
     BeginExpression(id);
     if (const auto* selection = CloseSelection()) {
       if (const auto& live = selection->live) {
@@ -4179,6 +4191,27 @@ class TreePrinter {
     }
     Result().statements[at.id.value].begin = written_;
     Push(EndStatement{at.id});
+    const auto& prefixes = Initializers().derived_super_prefixes;
+    const auto prefix = std::ranges::lower_bound(prefixes, at.id, {}, &DerivedSuperPrefix::statement);
+    if (at.list_item && prefix != prefixes.end() && prefix->statement == at.id) {
+      Push(PrintDerivedSuperContinuation{at, prefix->call});
+      Push(Indent{at.depth});
+      Push(std::string_view(";\n"));
+      Push(ExpressionOperand{prefix->call, {ExpressionGrammar::kExpression}});
+      return;
+    }
+    PrintStatementBody(at);
+  }
+  void Run(PrintDerivedSuperContinuation at) {
+    Push(EndDerivedSuperContinuation{derived_super_receiver_});
+    derived_super_receiver_ = PrintedSuperReceiver{current_, at.call};
+    PrintStatementBody(at.statement);
+  }
+  void Run(EndDerivedSuperContinuation at) {
+    if (!derived_super_receiver_ || !derived_super_receiver_->used) throw Error::kUnsupportedContext;
+    derived_super_receiver_ = at.previous;
+  }
+  void PrintStatementBody(Statement at) {
     if(const auto value=Initializers().statement_values[at.id.value]) {
       StatementChildren(Tree(),at.id,[&](StmtId child){Push(ElideStatement{child});});
       ProjectDeclarationOrigins(at.id,value);Push(std::string_view(";"));
@@ -4585,6 +4618,7 @@ class TreePrinter {
   std::span<const std::uint16_t> private_fields_;
   const PrivateFieldPrintScope* private_scope_ = nullptr;
   ConcurrentReferenceProof* inherited_concurrent_ = nullptr;
+  std::optional<PrintedSuperReceiver> derived_super_receiver_;
   struct CloseEmission {
     std::vector<std::uint8_t> sites;
     bool declared = false;
