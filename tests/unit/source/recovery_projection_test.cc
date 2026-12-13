@@ -759,6 +759,17 @@ void OriginalIntrinsicEffects(bool reverse) {
   const FlowEffectInput completion{current.expressions.evaluations,current.expressions.normal_stores,current.expressions.evaluations,{}};
   const auto solved=std::get<FlowNormalKinds>(AnalyzeFlowNormalKinds(f.tree,conservative,states,f.Input(),&completion));
   Check(!solved.executable[edge]);
+  Check(solved.original_effects[action->value]);
+
+  // Without statement boundaries, the projected graph no longer proves
+  // that any original effect survives. The throw edge must become executable.
+  auto without_boundaries=conservative;
+  without_boundaries.statements.clear();
+  const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(without_boundaries));
+  const auto fallback=std::get<FlowNormalKinds>(
+      CheckedFlowNormalKinds(f.tree,without_boundaries,live,f.Input(),&completion));
+  Check(fallback.executable[edge]);
+  for(const auto preserved:fallback.original_effects)Check(!preserved);
 
   // Result-value identity alone does not establish an intrinsic-effect bound.
   f.original.operations[0].intrinsic_expression.reset();
