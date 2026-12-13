@@ -4,6 +4,7 @@
 #include "array_pattern_normalize.h"
 #include "array_pattern_close.h"
 #include "array_pattern_flow.h"
+#include "array_pattern_regions.h"
 #include "array_pattern_step.h"
 
 #include <algorithm>
@@ -402,8 +403,8 @@ class PatternParser {
  public:
   PatternParser(const abc::MethodBody& body, std::size_t begin, const abc::FrameLayout& frame,
                 const GeneratorNames& names,
-                ReplayContext* replay = nullptr)
-      : body_(body), next_(begin), begin_(begin), frame_(frame), names_(names), replay_(replay),
+                ArrayPatternRegions& regions, ReplayContext* replay = nullptr)
+      : body_(body), next_(begin), begin_(begin), frame_(frame), names_(names), regions_index_(regions), replay_(replay),
         abrupt_aliases_(replay ? &replay->memory : std::pmr::get_default_resource()),
         register_positions_(abrupt_aliases_.get_allocator().resource()),
         retained_writes_(abrupt_aliases_.get_allocator().resource()),
@@ -675,9 +676,10 @@ class PatternParser {
   // outermost (context) one when several begin together.
   const Region* RegionAt(abc::CodeOffset pc, bool innermost) {
     std::optional<Region> found;
-    for (std::size_t i = 0; i < body_.tries.size(); ++i) {
+    for (const auto& entry : regions_index_.StartingAt(pc)) {
+      const auto i = entry.region;
       const auto& region = body_.tries[i];
-      if (region.offset != pc || region.handler_count != 1 || region.first_handler >= body_.handlers.size()) continue;
+      if (region.handler_count != 1 || region.first_handler >= body_.handlers.size()) continue;
       const auto& handler = body_.handlers[region.first_handler];
       if (handler.type) continue;
       const Region candidate{i, region.offset, {region.offset.value + region.length}, handler.offset};
@@ -1357,6 +1359,7 @@ class PatternParser {
   std::size_t next_, begin_;
   const abc::FrameLayout& frame_;
   const GeneratorNames& names_;
+  ArrayPatternRegions& regions_index_;
   abc::RegisterId method_{}, closed_{}, done_{}, result_{};
   std::vector<abc::RegisterId> registers_;
   ReplayContext* replay_;
@@ -1586,10 +1589,6 @@ void RetainCloseNumbers(const abc::MethodBody& body, const abc::FrameLayout& fra
   }
 }
 
-bool Inside(abc::CodeOffset pc, abc::CodeOffset begin, abc::CodeOffset end) {
-  return pc.value > begin.value && pc.value < end.value;
-}
-
 // Keep an independent setup write at its original position when the register
 // is live outside the pattern. A checked save and reload preserve the element
 // across the accumulator use by the setup write.
@@ -1668,6 +1667,7 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
   try {
     ArrayPatternBody result;
     ReplayContext replay;
+    ArrayPatternRegions regions(body);
     std::vector<PatternMatch> matches;
     std::vector<bool> folded_regions(body.tries.size());
     std::size_t remaining = body.instructions.size();
@@ -1678,10 +1678,10 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
       try {
         bool checked_replay = false;
         auto match = [&] {
-          try { return PatternParser(body, i, frame, names).Parse(); }
+          try { return PatternParser(body, i, frame, names, regions).Parse(); }
           catch (const Mismatch&) {
             checked_replay = true;
-            return PatternParser(body, i, frame, names, &replay).Parse();
+            return PatternParser(body, i, frame, names, regions, &replay).Parse();
           }
         }();
         const auto begin = body.instructions[match.begin].offset, end = body.instructions[match.end].offset;
@@ -1692,24 +1692,7 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
         }
         Require(contained == replay.bindings.end() || contained->first >= match.end);
         if (edges.ExternalEntry(match.begin, match.end)) continue;
-        std::vector<bool> consumed(body.tries.size());
-        for (const auto r : match.regions) consumed[r] = true;
-        bool closed = true;
-        // Nothing outside enters the interior; unconsumed regions either
-        // enclose the whole pattern or lie outside it.
-        for (std::size_t r = 0; r < body.tries.size() && closed; ++r) {
-          if (consumed[r] || (folded_regions[r] && body.tries[r].offset >= begin && body.tries[r].offset < end))
-            continue;
-          const auto& region = body.tries[r];
-          const abc::CodeOffset first = region.offset, last{region.offset.value + region.length};
-          const bool encloses = first.value <= begin.value && last.value >= end.value;
-          const bool outside = last.value <= begin.value || first.value >= end.value;
-          if (!encloses && !outside) closed = false;
-          for (std::uint32_t h = 0; h < region.handler_count && region.first_handler + h < body.handlers.size(); ++h)
-            if (Inside(body.handlers[region.first_handler + h].offset, begin, end) ||
-                body.handlers[region.first_handler + h].offset == begin) closed = false;
-        }
-        if (!closed) continue;
+        if (!regions.Closed(begin, end, match.regions, folded_regions)) continue;
         // Removed register writes must be dead at the pattern's exits.
         std::span<const LiveWord> ordinary;
         LiveWord first_word = 0;
@@ -1747,10 +1730,9 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
             });
         if (mixed_exit) continue;
         bool dead = true;
-        for (std::size_t r = 0; !checked_replay && r < body.tries.size() && dead; ++r) {
-          if (consumed[r]) continue;
+        for (const auto r : regions.Enclosing()) {
+          if (checked_replay || !dead) break;
           const auto& region = body.tries[r];
-          if (region.offset.value > begin.value || region.offset.value + region.length < end.value) continue;
           for (std::uint32_t h = 0; h < region.handler_count && region.first_handler + h < body.handlers.size(); ++h) {
             const auto handler = body.handlers[region.first_handler + h].offset;
             if (const auto at = InstructionAt(body, handler); at && ordinary[*at] != 0) dead = false;
