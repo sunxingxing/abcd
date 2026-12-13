@@ -4,6 +4,7 @@
 #include "../../../src/source/array_pattern_normalize.h"
 #include "../../../src/source/array_pattern_surface.h"
 #include "../../../src/source/array_pattern_flow.h"
+#include "../../../src/source/array_pattern_regions.h"
 #include "../../../src/source/module_aliases.h"
 #include "../../../src/source/phased_method.h"
 #include "../../../src/source/record_host.h"
@@ -981,7 +982,30 @@ void CheckIndexedPatternFlow() {
   Check(!other.ExternalEntry(0, 3));
 }
 
+void CheckPatternRegions() {
+  abc::MethodBody body;
+  body.tries = {{{20}, 3, 0, 1}, {{10}, 10, 1, 1}, {{0}, 10, 2, 1},
+                {{10}, 10, 3, 1}, {{12}, 2, 4, 1}, {{1}, 25, 5, 1}};
+  for (auto pc : {10u, 20u, 30u, 40u, 15u, 50u}) body.handlers.push_back({{}, {pc}, 1});
+  source::ArrayPatternRegions regions(body);
+  std::vector<std::size_t> equal;
+  for (const auto& entry : regions.StartingAt({10})) equal.push_back(entry.region);
+  Check(equal == std::vector<std::size_t>{1, 3});
+  std::vector<bool> folded(body.tries.size());
+  const std::size_t outside[] = {0};
+  Check(!regions.Closed({10}, {20}, outside, folded));
+  folded[4] = true;
+  Check(!regions.Closed({10}, {20}, {}, folded));
+  folded[1] = true;
+  Check(regions.Closed({10}, {20}, outside, folded));
+  Check(std::ranges::is_permutation(regions.Enclosing(), std::vector<std::size_t>{1, 3, 5}));
+  const std::size_t skip[] = {0, 1, 3, 5};
+  Check(regions.Closed({10}, {20}, skip, folded) && regions.Enclosing().empty());
+  Check(!regions.Closed({10}, {20}, {}, folded));
+}
+
 int main(int argc, char** argv) {
+  CheckPatternRegions();
   CheckIndexedPatternFlow();
   if (argc == 3 && std::string_view(argv[1]) == "--protected-rest") {
     RestStoreInStep(argv[2]);
