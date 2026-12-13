@@ -613,44 +613,28 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
   return view;
 }
 
-// A renewed declaration can span concrete loop generations. An alternate
-// path must select a fixed entry-relative cell. The ordinary path may read
-// an allocated cell whose physical installation the source verifier can name.
-// Captures and writes still need their own placement proofs.
-std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::FramedValueInput& framed,
-    const analysis::EnvironmentRenewalEvidence& owner, analysis::EntryFrameCount entry_frames, std::optional<PhasedCaptureGap>* gap) {
+// A declaration view can span concrete generations and alternate throws.
+// Replay the original arrivals against either kind of verified topology.
+// Exact alternate reads need a fixed entry-relative cell. Captures and
+// writes still need their own placement proofs.
+std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueInput& framed,
+    const analysis::EnvironmentTopologyView& topology, std::span<const analysis::EnvironmentFrameEdge> alternatives,
+    std::span<const analysis::EnvironmentFrameEdge> inactive, analysis::EntryFrameCount entry_frames,
+    std::optional<PhasedCaptureGap>& gap) {
   using namespace analysis;
-  const auto topology = owner.VerifiedTopology();
-  if (!topology || owner.flow.get() != &framed.flow || owner.ssa.get() != &framed.ssa) return {};
-  const auto reserve = [&]<class T>(std::vector<T>& rows, std::size_t size) {
-    rows.reserve(size);
-  };
-  std::vector<EnvironmentFrameEdge> inactive;
-  reserve(inactive, owner.proof.excluded.size());
-  for (const auto& failure : owner.proof.excluded) {
-    const auto& node = framed.flow.nodes[failure.source.value];
-    for (std::uint8_t ordinal = 0; ordinal < node.successor_count; ++ordinal) {
-      const auto& edge = node.successors[ordinal];
-      if (edge.kind == ExceptionArcKind::kException && edge.target == failure.target)
-        inactive.push_back({failure.source, ordinal, edge.kind});
-    }
-  }
-  FrameReadArrivals result;
-  reserve(result.alternatives, owner.proof.alternative_arrivals.size());
-  std::ranges::set_difference(owner.proof.alternative_arrivals, inactive,
-      std::back_inserter(result.alternatives), [&](auto a, auto b) { return a < b; });
-  if (result.alternatives.empty()) return {};
+  if (alternatives.empty()) return {};
   const auto observations = framed.frames->Observations();
   std::vector<ExceptionNodeId> phases;
-  reserve(phases, observations.size());
+  phases.reserve(observations.size());
   for (const auto& site : observations) { phases.push_back(site.phase); }
-  auto traced = AnalyzeEnvironmentCaptureTransitions(framed.flow, result.alternatives, {}, phases, inactive, &framed.ssa);
+  auto traced = AnalyzeEnvironmentCaptureTransitions(framed.flow, alternatives, {}, phases, inactive, &framed.ssa);
   const auto* paths = std::get_if<EnvironmentCaptureTransitions>(&traced);
   if (!paths) return {};
+  FrameReadArrivals result;
   const auto count = std::ranges::count_if(paths->sites, [&](const auto& site) {
     return site.after_transition.Witness() != nullptr;
   });
-  reserve(result.reads, count);
+  result.reads.reserve(count);
   struct AllocationSite {
     std::optional<ExceptionNodeId> phase;
     bool shared = false;
@@ -662,9 +646,9 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
     const auto* before = site.before_transition.Fixed();
     const auto* after = site.after_transition.Fixed();
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
-    const auto head = topology->before[site.phase.value];
+    const auto head = topology.before[site.phase.value];
     if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead || !head) return {};
-    const auto ordinary = topology->environments->Resolve(*head, cell->address);
+    const auto ordinary = topology.environments->Resolve(*head, cell->address);
     const auto* binding = std::get_if<LexicalBinding>(&ordinary);
     if (!binding) return {};
     if (!before || !after ||
@@ -672,9 +656,9 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
       // A varying physical selection supplies no value proof. A verified
       // ordinary binding can still mark the boundary of an approximation.
       const auto* captured = std::get_if<CapturedDepth>(&binding->environment);
-      if (gap && before && !after && (!captured || captured->value < entry_frames.value)) {
+      if (before && !after && (!captured || captured->value < entry_frames.value)) {
         const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
-        *gap = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, cell->address,
+        gap = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, cell->address,
             PhasedCaptureGapKind::kFrameSelection};
       }
       return {};
@@ -690,9 +674,8 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
       const auto* local = std::get_if<EnvironmentId>(&binding->environment);
       if (!local) return {};
       if (allocations.empty()) {
-        reserve(allocations, topology->environments->Size());
-        allocations.resize(topology->environments->Size());
-        for (const auto& allocation : topology->allocations) {
+        allocations.resize(topology.environments->Size());
+        for (const auto& allocation : topology.allocations) {
           if (allocation.environment.value >= allocations.size()) return {};
           auto& location = allocations[allocation.environment.value];
           if (location.phase) location.shared = true;
@@ -712,7 +695,29 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
           {{CapturedDepth{static_cast<std::uint32_t>(shifted)}, cell->address.slot}, {}}});
   }
   if (result.reads.empty()) return {};
+  result.alternatives.assign(alternatives.begin(), alternatives.end());
   return result;
+}
+
+std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::FramedValueInput& framed,
+    const analysis::EnvironmentRenewalEvidence& owner, analysis::EntryFrameCount entry_frames,
+    std::optional<PhasedCaptureGap>& gap) {
+  using namespace analysis;
+  const auto topology = owner.VerifiedTopology();
+  if (!topology || owner.flow.get() != &framed.flow || owner.ssa.get() != &framed.ssa) return {};
+  std::vector<EnvironmentFrameEdge> inactive, alternatives;
+  inactive.reserve(owner.proof.excluded.size());
+  for (const auto& failure : owner.proof.excluded) {
+    const auto& node = framed.flow.nodes[failure.source.value];
+    for (std::uint8_t ordinal = 0; ordinal < node.successor_count; ++ordinal) {
+      const auto& edge = node.successors[ordinal];
+      if (edge.kind == ExceptionArcKind::kException && edge.target == failure.target)
+        inactive.push_back({failure.source, ordinal, edge.kind});
+    }
+  }
+  alternatives.reserve(owner.proof.alternative_arrivals.size());
+  std::ranges::set_difference(owner.proof.alternative_arrivals, inactive, std::back_inserter(alternatives));
+  return ProjectFrameReads(framed, *topology, alternatives, inactive, entry_frames, gap);
 }
 
 std::vector<CloseCaptureDemand> CloseCaptureDemands(const analysis::ExceptionFlow& flow,
@@ -1254,45 +1259,60 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                         }
                       }
                       if (!candidate && !renewal_arrivals.empty()) {
-                        const auto recover_renewed_bindings = [&] {
+                        const auto publish_projection = [&](EnvironmentFlow&& value,
+                            std::optional<FrameReadArrivals> choices, std::optional<PhasedCaptureGap> gap) {
+                          auto condition = std::make_shared<ConditionalFrameBinding>(ConditionalFrameBinding{
+                              context.Target(), *failure.pc, value.bindings.size(), false, {}, std::move(choices)});
+                          if (gap) {
+                            condition->ordinary_frame_approximation = gap->pc;
+                            failure.capture_gap = std::move(gap);
+                          }
+                          conditional_binding_join = std::move(condition);
+                          environment_result = std::move(value);
+                        };
+                        const auto admissible = [&](const std::optional<FrameReadArrivals>& choices,
+                            const std::optional<PhasedCaptureGap>& gap) {
+                          return choices || (lexical_bindings == LexicalBindingMode::kPartialMember &&
+                              gap && gap->kind == PhasedCaptureGapKind::kFrameSelection);
+                        };
+                        const auto recover_partition = [&] {
                           // Only declaration inference uses the alternate
                           // view. Replay physical frame choices separately
                           // and retain the original scalar graph for source checks.
                           auto retried = ProveEnvironmentRenewal(flow, ssa, renewal_resources, {}, renewal_arrivals);
-                          auto* proof = std::get_if<EnvironmentRenewal>(&retried);
-                          if (!proof) return;
-
-                          auto prepared = carry == EnvironmentCarryMode::kTopologyOnly && !proof->carries.empty()
+                          if (const auto* refused = std::get_if<EnvironmentRenewalFailure>(&retried)) {
+                            // A partition with no renewal events can still
+                            // give a stable declaration view. Check it on the
+                            // same arcs before replaying physical selections.
+                            if (module_class_gap && refused->kind == EnvironmentRenewalError::kSourceScope) {
+                              auto ordinary = RepresentativeBindings(framed, renewal_arrivals, failure.frame_binding_refusal);
+                              if (!ordinary) return;
+                              std::optional<PhasedCaptureGap> gap;
+                              auto choices = ProjectFrameReads(framed, EnvironmentTopologyView{ordinary->bindings_},
+                                  renewal_arrivals, {}, entry_frames, gap);
+                              if (admissible(choices, gap))
+                                publish_projection(std::move(ordinary->bindings_), std::move(choices), std::move(gap));
+                            }
+                            return;
+                          }
+                          auto& proof = std::get<EnvironmentRenewal>(retried);
+                          auto prepared = carry == EnvironmentCarryMode::kTopologyOnly && !proof.carries.empty()
                               ? EnvironmentRenewalEvidence::PrepareCarry(
-                                  working_flow, ssa_owner, std::move(*proof))
+                                  working_flow, ssa_owner, std::move(proof))
                               : EnvironmentRenewalEvidence::PrepareConditional(
-                                  working_flow, ssa_owner, std::move(*proof));
+                                  working_flow, ssa_owner, std::move(proof));
                           auto* checked = std::get_if<EnvironmentRenewalEvidence>(&prepared);
                           if (!checked) return;
-                          const auto topology = *checked->VerifiedTopology();
-
-                          auto choices = ProjectRenewedFrameReads(framed, *checked, entry_frames,
-                              &failure.capture_gap);
-                          // Approximation keeps the ordinary declaration hypothesis.
-                          // It never certifies physical reads on alternate arrivals.
-                          const bool approximate = !choices &&
-                              lexical_bindings == LexicalBindingMode::kPartialMember &&
-                              failure.capture_gap &&
-                              failure.capture_gap->kind == PhasedCaptureGapKind::kFrameSelection;
-                          if (!choices && !approximate) return;
+                          std::optional<PhasedCaptureGap> gap;
+                          auto choices = ProjectRenewedFrameReads(framed, *checked, entry_frames, gap);
+                          if (!admissible(choices, gap)) return;
                           auto projected = checked->CopyTopology();
                           auto* value = std::get_if<EnvironmentFlow>(&projected);
                           if (!value) return;
-
-                          auto evidence = std::make_shared<const EnvironmentRenewalEvidence>(std::move(*checked));
-                          auto condition = std::make_shared<ConditionalFrameBinding>(ConditionalFrameBinding{
-                              context.Target(), *failure.pc, value->bindings.size(), false, {}, std::move(choices)});
-                          if (approximate) condition->ordinary_frame_approximation = failure.capture_gap->pc;
-                          value->renewal = std::move(evidence);
-                          conditional_binding_join = std::move(condition);
-                          environment_result = std::move(*value);
+                          value->renewal = std::make_shared<const EnvironmentRenewalEvidence>(std::move(*checked));
+                          publish_projection(std::move(*value), std::move(choices), std::move(gap));
                         };
-                        recover_renewed_bindings();
+                        recover_partition();
                       }
 
                       if (candidate && bind) {

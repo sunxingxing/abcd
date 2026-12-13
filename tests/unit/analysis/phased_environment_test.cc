@@ -2327,7 +2327,8 @@ void CheckFrameArrivalsKeepOrdinaryJoins() {
               EnvironmentFrameError::kCorrespondence);
 }
 
-std::uint64_t CheckFrameArrivalsOnExceptionalBackedges(std::uint32_t calls, bool split) {
+enum class FrameBackedge { kRetain, kRenew };
+std::uint64_t CheckFrameArrivalsOnExceptionalBackedges(std::uint32_t calls, bool split, FrameBackedge backedge_mode) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
   constexpr std::uint8_t kCondition = 3;
@@ -2360,11 +2361,13 @@ std::uint64_t CheckFrameArrivalsOnExceptionalBackedges(std::uint32_t calls, bool
   patch(branch, position());
   bytes.insert(bytes.end(), {byte(Op::kLDA_V8), kCallback, byte(Op::kCALLARG0_IMM8), 0});
   const auto protected_end = position();
-  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
-      byte(Op::kSTA_V8), kSaved,
-      byte(Op::kPOPLEXENV), byte(Op::kNEWLEXENV_IMM8), 1,
-      byte(Op::kLDA_V8), kSaved,
-      byte(Op::kSTLEXVAR_IMM4_IMM4), 0});
+  if (backedge_mode == FrameBackedge::kRenew) {
+    bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
+        byte(Op::kSTA_V8), kSaved,
+        byte(Op::kPOPLEXENV), byte(Op::kNEWLEXENV_IMM8), 1,
+        byte(Op::kLDA_V8), kSaved,
+        byte(Op::kSTLEXVAR_IMM4_IMM4), 0});
+  }
   const auto backedge = position();
   bytes.insert(bytes.end(), {byte(Op::kJMP_IMM16), 0, 0});
   patch(backedge, loop);
@@ -2383,8 +2386,19 @@ std::uint64_t CheckFrameArrivalsOnExceptionalBackedges(std::uint32_t calls, bool
   test::Check(partition->alternatives == expected);
   const auto ssa = GuardSsa(flow, 5);
   const auto renewed = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded, {}, partition->alternatives);
-  test::Check(std::holds_alternative<EnvironmentRenewal>(renewed));
   const ExceptionNodeId observed[]{GuardPhase(flow, loop, ExceptionPhase::kBefore)};
+  if (backedge_mode == FrameBackedge::kRetain) {
+    test::Check(std::get<EnvironmentRenewalFailure>(renewed).kind == EnvironmentRenewalError::kSourceScope);
+    const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+    const auto projection = ExceptionBindingView::Build(flow, frames, partition->alternatives);
+    const auto& ordinary = std::get<ExceptionBindingView>(projection);
+    const auto head = ordinary.Before()[observed[0].value];
+    test::Check(head && std::holds_alternative<EnvironmentId>(*head));
+    const auto cell = ordinary.Environments().Resolve(*head, LexicalAddress{{0}, {0}});
+    test::Check(std::get<LexicalBinding>(cell).environment == *head);
+  } else {
+    test::Check(std::holds_alternative<EnvironmentRenewal>(renewed));
+  }
   const auto replay = GuardProof(AnalyzeEnvironmentCaptureTransitions(
       flow, partition->alternatives, {}, observed, {}, &ssa));
   // Replaying the full graph still sees repeated frame changes. The height
@@ -2804,11 +2818,12 @@ int main() {
   CheckPairedCatchPayloads();
   CheckFrameArrivalsThroughTwoHandlers();
   CheckFrameArrivalsKeepOrdinaryJoins();
-  for (const bool split : {false, true}) {
-    const auto small = CheckFrameArrivalsOnExceptionalBackedges(200, split);
-    const auto boundary = CheckFrameArrivalsOnExceptionalBackedges(201, split);
-    test::Check(CheckFrameArrivalsOnExceptionalBackedges(402, split) < 3 * std::max(small, boundary));
-  }
+  for (const auto mode : {FrameBackedge::kRetain, FrameBackedge::kRenew})
+    for (const bool split : {false, true}) {
+      const auto small = CheckFrameArrivalsOnExceptionalBackedges(200, split, mode);
+      const auto boundary = CheckFrameArrivalsOnExceptionalBackedges(201, split, mode);
+      test::Check(CheckFrameArrivalsOnExceptionalBackedges(402, split, mode) < 3 * std::max(small, boundary));
+    }
   CheckCaptureNeutralCrossing();
   CheckCaptureAfterStateGuard(true);
   CheckCaptureAfterStateGuard(false);
