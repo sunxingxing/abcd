@@ -284,11 +284,14 @@ class Proof {
       const auto* edge = std::get_if<CompletionEdge>(&leaving.exit);
       if (!target || !edge || incoming != leaving.pending || incoming.kind != PendingCompletionKind::kBreak) continue;
       const auto& arc = Node(edge->source).successors[edge->successor];
-      if (arc.target != *target || arc.kind == ExceptionArcKind::kException) continue;
+      // A chained close ends here at the enclosing close's original entry.
+      // The pending transfer still names its eventual destination.
+      if (arc.kind == ExceptionArcKind::kException ||
+          (arc.target != *target && arc.target != close.continuation)) continue;
       const auto& outcome = leaving.outcome;
       if (outcome.BypassesGuard() || (outcome.gap == CloseOutcomeGap::kNone &&
           (outcome.kind == CloseOutcomeKind::kSuccessObject || outcome.kind == CloseOutcomeKind::kMissingOrNullish)))
-        result.push_back({*target, close.protocol, *edge});
+        result.push_back({arc.target, close.protocol, *edge});
     }
   }
   std::pmr::vector<ClosedBodyLanding> ClosedLandings(std::pmr::vector<LandingExit>& exits) {
