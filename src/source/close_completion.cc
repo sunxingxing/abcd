@@ -783,6 +783,18 @@ CloseCompletionFailure NativeCloseAdvanceFailure(const MixedIteratorAdvance& mix
   const auto cause=NativeAdvanceFailure(mixed);
   return {CloseCompletionError::kCompletion,cause.protocol,cause.read,{},cause.node,{},cause};
 }
+std::optional<analysis::TryId> CloseFailureHandler(const analysis::ExceptionFlow& flow,
+    analysis::PendingCompletionKind incoming, const analysis::CloseOutcomeLeaving& leaving) {
+  using namespace analysis;
+  if (incoming == PendingCompletionKind::kThrow || leaving.pending.kind != PendingCompletionKind::kThrow)
+    return {};
+  const auto* edge = std::get_if<CompletionEdge>(&leaving.exit);
+  if (!edge || edge->source.value >= flow.nodes.size()) return {};
+  const auto& source = flow.nodes[edge->source.value];
+  if (edge->successor >= source.successor_count || !source.exception || !source.exception->target) return {};
+  return source.exception->target->region;
+}
+
 std::optional<ClosePriorityReason> ClosePriorityMismatch(const analysis::PendingCompletion& entry,
     const analysis::CloseOutcomeLeaving& leaving,CloseActivationProof activation) {
   using namespace analysis;

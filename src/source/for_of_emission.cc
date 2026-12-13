@@ -1693,19 +1693,14 @@ void IndexInlineCloseLowering(const ValueProgram& graph, const ForOfEvaluationIn
     const auto index = transition.CloseExit();
     if (!index || transition.next) continue;
     const auto& exit = ports->exits[*index];
-    if (exit.original.pending.kind != PendingCompletionKind::kThrow ||
-        ports->entries[exit.entry].original.pending.kind == PendingCompletionKind::kThrow) continue;
     auto& loop = view.loops[exit.protocol.value];
     if (loop.lowering == ForOfLowering::kArkInlineClose) continue;
-    const auto* edge = std::get_if<CompletionEdge>(&exit.original.exit);
-    if (!edge) continue;
-    const auto& dispatch = nodes[edge->source.value].exception;
-    if (!dispatch || !dispatch->target) continue;
-    const auto region = dispatch->target->region.value;
-    if (source.control.region_roles[region] != ExceptionRegionRole::kOrdinaryTry) continue;
+    const auto handler = CloseFailureHandler(source.input.flow,
+        ports->entries[exit.entry].original.pending.kind, exit.original);
+    if (!handler || source.control.region_roles[handler->value] != ExceptionRegionRole::kOrdinaryTry) continue;
     const auto acquire = plan.identity.loops[exit.protocol.value].acquisition;
     const auto at = nodes[graph.phases[graph.ops[acquire.value].block.value].input.value].instruction;
-    const auto& protected_range = source.regions.layout.regions[region].body;
+    const auto& protected_range = source.regions.layout.regions[handler->value].body;
     if (at < protected_range.begin || at >= protected_range.end)
       loop.lowering = ForOfLowering::kArkInlineClose;
   }
