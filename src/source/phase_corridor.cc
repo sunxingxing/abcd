@@ -490,7 +490,7 @@ bool PhaseCorridors::EmbeddableSuspension(OpId operation) const {
     // A native yield preserves NEXT, THROW and RETURN inside an expression.
     // An explicit RETURN cleanup still needs the standalone statement that
     // CompletionTree encloses. Exception staging likewise needs its own root.
-    return (!yield->origin.return_route || NativeYieldReturn(plan_, operation)) && !HasCatchCopies(operation);
+    return (!yield->origin.Get().return_route || NativeYieldReturn(plan_, operation)) && !HasCatchCopies(operation);
   }
   // A uniform save can cover an await and its consumer. The emission proof
   // checks the successful resume boundary and the original catch state.

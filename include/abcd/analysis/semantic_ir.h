@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <variant>
 #include <vector>
 
@@ -184,9 +185,28 @@ struct AsyncSettle {
   ScalarSlot state;
   ScalarSlot value;
 };
+// Keep full protocol evidence out of the storage for ordinary instructions.
+// The semantic and value graphs can outlive one another, so neither borrows
+// a region from the other or from the temporary normalization input.
+template <class Region>
+class SuspensionOrigin {
+ public:
+  SuspensionOrigin(const Region& region = {}) : region_(std::make_shared<const Region>(region)) {}
+  // Copies, including transfers from a semantic instruction to its value
+  // operation, share one immutable region. Keep moved-from handles readable.
+  SuspensionOrigin(const SuspensionOrigin&) noexcept = default;
+  SuspensionOrigin& operator=(const SuspensionOrigin&) noexcept = default;
+  const Region& Get() const { return *region_; }
+  bool operator==(const SuspensionOrigin& other) const {
+    return region_ == other.region_ || Get() == other.Get();
+  }
+
+ private:
+  std::shared_ptr<const Region> region_;
+};
 struct AwaitValue {
   ScalarValue input;
-  AwaitRegion origin;
+  SuspensionOrigin<AwaitRegion> origin;
 };
 // Array-pattern protocol certified by the source-layer NormalizeArrayPatterns
 // (es2panda DestructuringIterator, docs/design/source-recovery/array-patterns.md):
@@ -213,7 +233,7 @@ struct PatternSite {
 };
 struct YieldValue {
   ScalarValue input;
-  YieldRegion origin;
+  SuspensionOrigin<YieldRegion> origin;
 };
 using SemanticOperation = std::variant<NoOperation, ScalarAssignment,
                                        NamedRead, NamedWrite, OwnWrite,

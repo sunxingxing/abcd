@@ -115,7 +115,10 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
     if (yield) {
       auto explicit_cleanup = graph;
       auto& origin = std::get<ValueYield>(explicit_cleanup.ops[suspension.value].operation).origin;
-      origin.return_route.emplace();
+      auto changed = origin.Get();
+      changed.return_route.emplace();
+      origin = changed;
+      test::Check(!std::get<ValueYield>(graph.ops[suspension.value].operation).origin.Get().return_route);
       test::Check(std::holds_alternative<EvaluationFailure>(
           VerifyPhaseExpressions(explicit_cleanup, plan)));
     }
@@ -134,6 +137,23 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
 }
 }
 int main() {
+  AwaitRegion region{};
+  region.continuation = {23};
+  const auto copied = [&] {
+    AwaitValue instruction{Accumulator{}, region};
+    ValueAwait value{instruction.origin};
+    test::Check(&instruction.origin.Get() == &value.origin.Get());
+    return value;
+  }();
+  test::Check(copied == ValueAwait{region});
+  region.continuation = {24};
+  test::Check(copied != ValueAwait{region} && copied.origin.Get().continuation.value == 23);
+  YieldRegion yielded{};
+  yielded.return_route.emplace();
+  ValueYield original{yielded};
+  test::Check(original == ValueYield{yielded});
+  yielded.return_route.reset();
+  test::Check(original != ValueYield{yielded});
   unsigned cases=0;
   for(bool consumer_event:{false,true})for(bool yield:{false,true})for(auto boundary:{Boundary::kShared,Boundary::kEffect,Boundary::kHandler,Boundary::kMultiple,Boundary::kAfterEffect,Boundary::kAwaitMultiple,Boundary::kPhiInput,Boundary::kPhiEffect,Boundary::kPhiHandler,Boundary::kPhiMultiple,Boundary::kCatchCopies,Boundary::kUniformCopies}) {
     std::uint64_t previous=0;

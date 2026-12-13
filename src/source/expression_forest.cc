@@ -1911,7 +1911,7 @@ class ForestBuilder {
       else if constexpr (std::is_same_v<T, analysis::ValueAwait>)
         return Add(AwaitExpr{operands[0]}, origin);
       else if constexpr (std::is_same_v<T, analysis::ValueYield>)
-        return Add(YieldExpr{operands[0], TreeYieldForm(operation.origin.form)}, origin);
+        return Add(YieldExpr{operands[0], TreeYieldForm(operation.origin.Get().form)}, origin);
       else if constexpr (std::is_same_v<T, analysis::ValueBranch>) {
         const auto& input = graph_.uses[op.first_use.value].operand;
         const bool reverse = !polarity_.empty() && polarity_[id.value] == BranchPolarity::kFallthrough;

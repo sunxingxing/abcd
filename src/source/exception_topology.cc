@@ -150,15 +150,15 @@ class Projection {
     std::size_t count = 0;
     for (const auto& op : graph_.ops) {
       const auto* yield = std::get_if<ValueYield>(&op.operation);
-      if (yield && yield->origin.return_route && yield->origin.return_route->completion) ++count;
+      if (yield && yield->origin.Get().return_route && yield->origin.Get().return_route->completion) ++count;
     }
     if (!count) return;
     std::vector<abc::CodeOffset> completions;
     completions.resize(count); count = 0;
     for (const auto& op : graph_.ops) {
       const auto* yield = std::get_if<ValueYield>(&op.operation);
-      if (yield && yield->origin.return_route && yield->origin.return_route->completion)
-        completions[count++] = *yield->origin.return_route->completion;
+      if (yield && yield->origin.Get().return_route && yield->origin.Get().return_route->completion)
+        completions[count++] = *yield->origin.Get().return_route->completion;
     }
     std::sort(completions.begin(), completions.end(), [&](auto a, auto b) { return a < b; });
     completions.erase(std::unique(completions.begin(), completions.end()), completions.end());
@@ -495,7 +495,7 @@ void ProjectPhasePrefix(const ValueProgram& graph, WorkBlockId block, ControlVer
   const auto& operation = graph.ops[phase.operation->value];
   if (operation.block != block || operation.life != ValueLife::kLive) return;
   if (const auto* yield = std::get_if<ValueYield>(&operation.operation);
-      yield && yield->origin.return_route) {
+      yield && yield->origin.Get().return_route) {
     // Completion recovery needs a statement at the suspension site so a
     // pending RETURN can run its cleanup without executing the NEXT prefix.
     vertex.prefix = ControlPrefixPlacement::kExcluded;

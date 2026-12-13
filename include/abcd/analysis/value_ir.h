@@ -117,8 +117,8 @@ struct OperandUse {
 struct ValueCopy { bool operator==(const ValueCopy&) const = default; };
 // Only owner-normalized AwaitValue imports here; raw VM state/resume opcodes
 // remain unsupported. Keep the protocol PCs for operand/origin correspondence.
-struct ValueAwait { AwaitRegion origin; bool operator==(const ValueAwait&) const = default; };
-struct ValueYield { YieldRegion origin; bool operator==(const ValueYield&) const = default; };
+struct ValueAwait { SuspensionOrigin<AwaitRegion> origin; bool operator==(const ValueAwait&) const = default; };
+struct ValueYield { SuspensionOrigin<YieldRegion> origin; bool operator==(const ValueYield&) const = default; };
 struct ValueUnary { UnaryOperator op; bool operator==(const ValueUnary&) const = default; };
 struct ValueBinary { BinaryOperator op; bool operator==(const ValueBinary&) const = default; };
 struct ValueComputedOwnWrite { PropertyNameSetting name_setting = PropertyNameSetting::kNone; OwnWriteKind kind = OwnWriteKind::kStore; bool operator==(const ValueComputedOwnWrite&) const = default; };
