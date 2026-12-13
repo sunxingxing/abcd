@@ -1476,10 +1476,12 @@ class OperandSelections {
       // snapshot. The argument stage still belongs to the Reference's read.
       // A separated schedule publishes new Before owners. The native
       // literal route supplies a single already owned Reference.
+      // Uniform staging checks the inner and enclosing saves even when the
+      // normal arm copies need no discarded effects to be retained.
       separate_stages = !literal_callee && allow_separate_stages &&
           (execution == consumer ||
-           (plan_.retained_copy_arms && roots_[consumer.value] == execution &&
-            corridors_.SameCatch(consumer, execution))) &&
+           ((plan_.retained_copy_arms || plan_.exception_stage_domain == ExceptionStageDomain::kUniform) &&
+            roots_[consumer.value] == execution && corridors_.SameCatch(consumer, execution))) &&
           RetainedReferenceInterval(region, consumer, input, callee, *result->commit, staged_operand);
       if (!separate_stages) {
         Refuse(consumer, local_stage ? CallRouteGate::kLocalStage : CallRouteGate::kSplitCatch, callee);

@@ -162,9 +162,85 @@ async function checkIncompleteClassMembers() {
   }
 }
 
+async function checkNestedInvocationSnapshots() {
+  const inner = 'inside.send(entry.pick ? first : (saved = alternative, second))';
+  const cases = [
+    ['control', inner],
+    ['nested', `outside.send(${inner})`],
+    ['earlier-argument', `outside.send(entry.earlier, ${inner})`],
+    ['later-argument', `outside.send(${inner}, entry.later)`],
+    ['distinct-tail', `outside.send(${inner}, (saved = first, entry.later))`],
+  ];
+  function observe(run, takeFirst, fault) {
+    const events = [];
+    const thrown = {};
+    const step = (name, value) => {
+      events.push(name);
+      if (fault === name) throw thrown;
+      return value;
+    };
+    const receiver = name => ({get send() {
+      step(`${name}-lookup`);
+      return function(...args) {
+        assert.equal(this, name === 'outside' ? outside : inside);
+        return step(`${name}-call`, args);
+      };
+    }});
+    const outside = receiver('outside'), inside = receiver('inside');
+    const entry = {flag: true,
+      get pick() {
+        Object.defineProperty(outside, 'send', {value() { assert.fail('outer reference was read again'); }});
+        return step('condition', takeFirst);
+      },
+      get earlier() { return step('earlier', 'first argument'); },
+      get later() { return step('later', 'last argument'); },
+    };
+    const result = run(outside, inside, entry, 7, 9, (error, saved) => {
+      assert.equal(error, thrown);
+      events.push('catch');
+      return {saved};
+    });
+    return {result, events};
+  }
+  for (const [name, expression] of cases) {
+    const source = `export function run(outside, inside, entry, first, second, fail) {
+      let initial = 0, alternative = 0;
+      if (entry.flag) ++initial; else ++alternative;
+      let saved = initial;
+      try { return ${expression}; }
+      catch (error) { return fail(error, saved); }
+    }`;
+    const original = (await load(source)).run;
+    for (const opt of [0, 2]) {
+      const work = join(directory, `nested-invocation-${name}-O${opt}`);
+      mkdirSync(work);
+      writeFileSync(join(work, 'source.js'), source);
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18', `--opt-level=${opt}`,
+        '--extension=js', '--record-name=source', '--output=source.abc', 'source.js'], {cwd: work});
+      const output = join(work, 'out');
+      execFileSync(engine, [join(work, 'source.abc'), output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(row => row.source_status !== 2);
+      if (name === 'distinct-tail') {
+        assert.equal(record?.source_status, 3, JSON.stringify(record));
+        assert.equal(record.source_failure?.call_reference?.kind, 1);
+        continue;
+      }
+      assert.equal(record?.source_complete, true, JSON.stringify(record));
+      const recovered = (await load(readFileSync(join(output, record.source)))).run;
+      for (const first of [false, true]) {
+        for (const fault of ['', 'outside-lookup', 'earlier', 'inside-lookup', 'condition', 'inside-call', 'later', 'outside-call']) {
+          assert.deepEqual(observe(recovered, first, fault), observe(original, first, fault), `${name}/O${opt}/${fault}`);
+        }
+      }
+    }
+  }
+}
+
 try {
   await checkForwardedFieldSnapshots();
   await checkIncompleteClassMembers();
+  await checkNestedInvocationSnapshots();
   for (const args of ['key, ++index', '++index, ++index']) {
     const siblingRead = args.startsWith('++');
     const source = `export function run(obj, key, index, caught) {
