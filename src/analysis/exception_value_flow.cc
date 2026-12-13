@@ -33,7 +33,10 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
       return invalid();
     std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
     std::pmr::vector<detail::ValueNode> nodes(count, {}, &memory);
-    std::pmr::vector<ValueKinds> facts(count, {}, &memory);
+    ExceptionValueFlow result;
+    if (count) result.facts_ = std::make_unique<ValueKinds[]>(count);
+    result.count_ = count;
+    std::span<ValueKinds> facts(result.facts_.get(), count);
     std::pmr::vector<std::uint8_t> marked(count, 0, &memory);
     std::pmr::vector<LoadSeed> trusted{&memory};
     if (!loads.empty()) trusted.resize(count);
@@ -254,14 +257,8 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
       marked[id] = 1;
       facts[id] = entry.kinds;
     }
-    ExceptionValueFlow result;
     result.guarded_ = std::move(guarded);
     detail::PropagateValues(nodes, edges, facts, marked, memory, result.work);
-    if (count) {
-      result.facts_ = std::make_unique<ValueKinds[]>(count);
-      std::copy(facts.begin(), facts.end(), result.facts_.get());
-    }
-    result.count_ = count;
     return result;
   } catch (const ExceptionThrowDomainFailure& failure) {
     return ValueFlowFailure{failure.kind == ExceptionThrowDomainError::kResourceLimit ? Error::kResourceLimit :

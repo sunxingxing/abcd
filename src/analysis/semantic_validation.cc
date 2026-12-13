@@ -64,7 +64,7 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
   // definitions merely to satisfy a check over physical bytecode positions.
   if (bound->before.size() != body.instructions.size())
     return Fail(SemanticProofError::kSsaMismatch);
-  const auto reads = method.ssa.AllReads();
+  const auto read_count = method.ssa.ReadCount();
   std::size_t read_cursor = 0;
   std::size_t module_loads = 0, reachable_module_loads = 0;
   bool local_reads = false;
@@ -80,14 +80,15 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
       reachable_module_loads += reachable;
       local_reads |= load->space == ModuleSpace::kLocal;
     }
-    while (read_cursor < reads.size() && reads[read_cursor].instruction == site) {
-      if (!reachable) return Fail(SemanticProofError::kSsaMismatch, body.instructions[i].offset);
-      ++read_cursor;
+    while (read_cursor < read_count) {
+      const auto run = method.ssa.ReadRun(read_cursor);
+      if (run.first.instruction > site) break;
+      if (!reachable || run.first.instruction != site)
+        return Fail(SemanticProofError::kSsaMismatch, body.instructions[i].offset);
+      read_cursor += run.count;
     }
-    if (read_cursor < reads.size() && reads[read_cursor].instruction < site)
-      return Fail(SemanticProofError::kSsaMismatch, body.instructions[i].offset);
   }
-  if (read_cursor != reads.size()) return Fail(SemanticProofError::kSsaMismatch);
+  if (read_cursor != read_count) return Fail(SemanticProofError::kSsaMismatch);
   const auto argument_check = VerifyArgumentInputs(body, method, frame_size,
       first_abi_register, arguments, bound->before);
   if (const auto* failure = std::get_if<SemanticProofFailure>(&argument_check)) return *failure;
@@ -236,9 +237,10 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
     if (language_loads[i])
       loads.push_back({InstructionId{static_cast<std::uint32_t>(i)}});
     std::vector<EntryValueFact> entries;
-    entries.reserve(method.ssa.Values().size());
-    for (std::size_t i = 0; i < method.ssa.Values().size(); ++i) {
-      const auto& value = method.ssa.Values()[i];
+    const auto value_count = method.ssa.ValueCount();
+    entries.reserve(value_count);
+    for (std::size_t i = 0; i < value_count; ++i) {
+      const auto value = method.ssa.ValueAt(i);
       const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
       if (reg && std::holds_alternative<MethodEntry>(value.origin) &&
           (reg->value >= first_abi_register || frame_locals == FrameLocalInitialization::kUndefined))
@@ -268,9 +270,14 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
       if (reads.size() != 1) return {};
       return reads.front().value;
     };
-    for (std::size_t i = 0; i < body.instructions.size(); ++i) {
-      for (const auto& read : method.ssa.Reads(
-               InstructionId{static_cast<std::uint32_t>(i)})) {
+    // Reachability and instruction order were checked above. Walk reads
+    // directly instead of searching the entire ledger once per instruction.
+    for (std::size_t offset = 0; offset < read_count;) {
+      const auto run = method.ssa.ReadRun(offset);
+      offset += run.count;
+      const auto i = run.first.instruction.value;
+      auto read = run.first;
+      for (std::uint32_t j = 0; j < run.count; ++j, ++read.ordinal, ++read.value.value) {
         const auto kinds = analyzed->At(read.value);
         // Hole is not JS undefined. Permit only exact marker transport and
         // DEFINECLASS's absent-heritage operand or the explicit super guard.
@@ -278,7 +285,7 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
         // protocol with its own proof, not turn Hole into a JS literal.
         if (kinds && *kinds == ValueKinds::Hole() &&
             AcceptsProtocolHole(method.instructions[i].operation,
-                                method.ssa.Values()[read.value.value])) continue;
+                                method.ssa.ValueAt(read.value.value))) continue;
         const auto& operation = method.instructions[i].operation;
         if (kinds && *kinds == ValueKinds::PropertyEnumerator() &&
             AcceptsPropertyEnumerator(operation)) continue;
@@ -291,7 +298,7 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
             std::holds_alternative<NextPropertyName>(operation)) {
           const auto reason = InternalReason(kinds);
           InternalValueEvidence evidence{reason, read.value, read.instruction, read.ordinal,
-              method.ssa.Values()[read.value.value].origin, kinds};
+              method.ssa.ValueAt(read.value.value).origin, kinds};
           if (reason == InternalValueReason::kMixed) {
             evidence.input = detail::DiagnoseMixedRegisterInput(method.ssa, method.instructions, read.value,
                 [](InstructionId site) { return std::optional{site}; }, copy_input,

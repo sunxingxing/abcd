@@ -52,6 +52,17 @@ void PropertyKeyValues() {
 }
 }  // namespace
 int main() {
+  {
+    const auto body = Body({static_cast<std::uint8_t>(abc::Opcode::kLDTRUE),
+                            static_cast<std::uint8_t>(abc::Opcode::kRETURN)});
+    const auto flow = std::get<NormalFlow>(BuildNormalFlow(body));
+    const auto ssa = std::get<RegisterSsa>(RegisterSsa::Build(body, flow, 0));
+    const auto facts = std::get<RegisterValueFlow>(RegisterValueFlow::Build(body, ssa, 0, {}));
+    Check(facts.At(*ssa.Write({0})) == ValueKinds::Boolean());
+    // Both the method-entry accumulator and LDTRUE are independent seeds.
+    Check(facts.work.changes == ssa.ValueCount() && facts.work.dependencies == 0);
+    Check(facts.work.queue_visits == 0 && facts.work.edge_visits == 0);
+  }
   PropertyKeyValues();
   const auto boolean = ValueKinds::Boolean();
   Check(boolean.IsBoolean() && boolean.IsDefined() && boolean.IsZeroOrOnePrimitive() && !boolean.IsNumber());
