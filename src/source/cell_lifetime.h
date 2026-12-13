@@ -37,6 +37,9 @@ struct CellLifetimes {
   // deferred declarations may use a private, nonrepeating descendant scope;
   // incoming bindings still need the creation owner, not body locals.
   std::vector<std::variant<CellScopeId, IncomingLifetime>> cells;
+  // Projected control unit -> decision whose owned prefix needs a statement
+  // scope for a declaration discovered by capture analysis after control.
+  std::vector<std::uint8_t> decision_declarations;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
