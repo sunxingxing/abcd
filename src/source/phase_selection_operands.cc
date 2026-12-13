@@ -4863,16 +4863,26 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, c
   const auto absorbed = [&](OpId id) {
     return plan.result_saved->original[id.value] != plan.operations[id.value];
   };
+  std::vector<OpId> execution_roots;
   const auto retains_selection = [&](const PhaseSelectionOperand& old, const PhaseSelectionOperand& row) {
     if (old == row) return true;
-    if (std::tie(old.owner, old.branch, old.value, old.input, old.transport, old.execution,
+    if (std::tie(old.owner, old.branch, old.value, old.input, old.transport,
                  old.prefix_dispatch, old.saved, old.transport_origin,
                  old.composed_join, old.copy_arms, old.separate_stages, old.stages_literal_operand,
                  old.staged_ancestors, old.trailing) !=
-        std::tie(row.owner, row.branch, row.value, row.input, row.transport, row.execution,
+        std::tie(row.owner, row.branch, row.value, row.input, row.transport,
                  row.prefix_dispatch, row.saved, row.transport_origin,
                  row.composed_join, row.copy_arms, row.separate_stages, row.stages_literal_operand,
                  row.staged_ancestors, row.trailing)) return false;
+    if (old.execution != row.execution) {
+      // The saved composition already proved that this original result is
+      // evaluated by its enclosing operand. Replay the selection under that
+      // exact root while retaining its input and original dispatch checks.
+      if (execution_roots.empty()) execution_roots = IndexPhaseInlineRoots(graph, plan);
+      if (execution_roots[old.execution.value] != row.execution) return false;
+      uses_saved_root = true;
+      discovered.reference |= ReferenceArguments::PendingProperty(graph, plan, row.execution).has_value();
+    }
     // A saved call can complete an earlier argument of an enclosing
     // Reference. Keep the existing selection and append its newly proved
     // ancestors and their operands in the same order as discovery.

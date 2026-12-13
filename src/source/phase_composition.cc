@@ -163,6 +163,23 @@ class Composition {
       }
     }
     if (saved_arguments) {
+      // The first read of a retained value can belong to an inner predicate
+      // whose merged value is tested by an enclosing argument selection.
+      // Borrow the latter's argument identity along the certified predicate
+      // ownership links. Compose still proves the first save, event order,
+      // and catch state at the actual inner predicate.
+      std::vector<std::uint8_t> indexed(regions_.size());
+      for (std::size_t i = 0; i < regions_.size(); ++i) {
+        std::size_t depth = 0;
+        auto at = std::optional{i};
+        while (at && !indexed[*at] && !selection_spans_[*at].saved_argument) {
+          indexed[*at] = 1;
+          span_stack_[depth++] = *at;
+          at = predicate_parent_[*at];
+        }
+        const auto argument = at ? selection_spans_[*at].saved_argument : std::nullopt;
+        while (depth) selection_spans_[span_stack_[--depth]].saved_argument = argument;
+      }
       saved_arguments.reset();
     }
     incoming_.resize(graph.blocks.size()); outgoing_.resize(graph.blocks.size());
@@ -1782,6 +1799,10 @@ ResultSavedComposition PlanResultSavedExpressions(const ValueProgram& graph, con
   // value. The read/guard interval and every later read of the saved value
   // have separate checks in the same composition.
   Composition proof(graph, plan, !plan.guarded_reads.empty(), true, &normal);
+  // An extension must replay the complete saved operand forest. Load its
+  // checked occurrences before enabling new proposals, so an already saved
+  // subexpression keeps its original first event and exception state.
+  if (published) proof.Load(published->composition.operands);
   proof.ReplayReferences(published != nullptr);
   std::vector<std::pair<OpId, UseId>> edges;
   edges.reserve(graph.ops.size());

@@ -335,6 +335,106 @@ async function checkLiteralPredicateArguments(dir) {
   return comparisons;
 }
 
+async function checkNestedPredicateArguments(dir) {
+  const selected = (index) => `state.pick(${index})?.view ?? state.fallback(${index})`;
+  const constructed = (index) => `new Panel(${selected(index)}, ${index}).result()`;
+  const argumentsFor = (count, make) => Array.from({length: count}, (_, index) => make(index)).join(', ');
+  const calls = {
+    two: argumentsFor(2, constructed),
+    three: argumentsFor(3, constructed),
+    range: argumentsFor(11, constructed),
+    mixed: argumentsFor(6, index => index % 2 ? `state.pass(${index})` : constructed(index)),
+    directValues: argumentsFor(6, selected),
+    outsideEffect: argumentsFor(4, index => index === 2
+      ? `(state.touch(), ${constructed(index)})` : constructed(index)),
+    innerReference: argumentsFor(3, index => `receiver.transform(${constructed(index)})`),
+  };
+
+  function observe(run, mode, replace, failAt) {
+    const events = [], thrown = {};
+    let replacement = false;
+    const event = (name) => {
+      events.push(name);
+      if (events.length === failAt) throw thrown;
+    };
+    const receiver = {
+      get finalize() {
+        const selected = replacement ? 'replacement' : 'original';
+        event(`read ${selected}`);
+        return function (...values) {
+          assert.equal(this, receiver);
+          event(`invoke ${selected}`);
+          return values;
+        };
+      },
+      transform(value) { assert.equal(this, receiver); event('transform'); return value; },
+    };
+    const state = {
+      pick(index) {
+        assert.equal(this, state);
+        event(`pick ${index}`);
+        if (replace) replacement = true;
+        if ((index + mode) % 3 === 0) return index % 2 ? undefined : null;
+        return { get view() { event(`view ${index}`); return (index + mode) % 3 === 1 ? false : index; } };
+      },
+      fallback(index) { assert.equal(this, state); event(`fallback ${index}`); return -index; },
+      pass(index) { assert.equal(this, state); event(`pass ${index}`); return index; },
+      touch() { assert.equal(this, state); event('independent effect'); },
+    };
+    function Panel(value, index) {
+      assert.equal(new.target, Panel);
+      event(`construct ${index}`);
+      Object.defineProperty(this, 'result', {get() {
+        event(`read result ${index}`);
+        return function () {
+          assert.equal(this instanceof Panel, true);
+          event(`invoke result ${index}`);
+          return value;
+        };
+      }});
+    }
+    const value = run(receiver, state, Panel);
+    if (failAt) assert.equal(value, thrown);
+    return {events, value: value === thrown ? 'caught' : value};
+  }
+
+  let comparisons = 0;
+  for (const [name, args] of Object.entries(calls)) {
+    const code = `export function run(receiver, state, Panel) {
+      try { return receiver.finalize(${args}); } catch (error) { return error; }
+    }`;
+    const original = await load(code);
+    const file = join(dir, `nested-predicate-${name}.js`);
+    writeFileSync(file, code);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `${name}-${api}-O${level}`;
+      const output = join(dir, `nested-predicate-${label}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, file]);
+      const exported = spawnSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      assert.ifError(exported.error);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      if ((name === 'outsideEffect' || name === 'innerReference') && record?.source_status === 3) {
+        assert.ok(record.source_failure.causes.some(cause => cause.domain === 'abcd::source::CallReferenceError'), label);
+        continue;
+      }
+      assert.ok(record?.source_complete, `${label}: ${JSON.stringify(record?.source_failure)}`);
+      assert.equal(exported.status, 0, label);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const mode of [0, 1, 2]) for (const replace of [false, true]) {
+        const normal = observe(original, mode, replace, 0);
+        for (let failAt = 0; failAt <= normal.events.length; ++failAt) {
+          assert.deepEqual(observe(recovered, mode, replace, failAt), observe(original, mode, replace, failAt), label);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const dir = mkdtempSync(join(build, 'phased-eager-argument-'));
 try {
   let comparisons = 0;
@@ -368,7 +468,8 @@ try {
   const lateRead = await load(source(variants.late));
   assert.notDeepEqual(trace(earlyRead, true, true, 0, true, 0), trace(lateRead, true, true, 0, true, 0));
   console.log(JSON.stringify({ comparisons, nestedEarlierOperands: await checkNestedEarlierOperands(dir),
-    guardedCallPrefixes: await checkGuardedCallPrefixes(dir), literalPredicateArguments: await checkLiteralPredicateArguments(dir) }));
+    guardedCallPrefixes: await checkGuardedCallPrefixes(dir), literalPredicateArguments: await checkLiteralPredicateArguments(dir),
+    nestedPredicateArguments: await checkNestedPredicateArguments(dir) }));
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
