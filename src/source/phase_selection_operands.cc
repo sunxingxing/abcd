@@ -1606,6 +1606,22 @@ class OperandSelections {
       // Publish only the current predicate's own prefix with its operand.
       const auto& first = arm_start ? *arm_start : region;
       const auto begin = arm_start ? arm_start->arm_entry : previous;
+      if (!prefix_dispatch && plan_.exception_stage_domain == ExceptionStageDomain::kUniform &&
+          IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, execution)) {
+        // The field tail executes after its value. A predicate can read
+        // the original Before state before an arm executes parallel copies.
+        // Let its exact throwing prefix own that save. PredicatePrefix and
+        // ArmScope still prove every event against that original dispatch.
+        const auto range = predicates_.ranges[first.branch.value];
+        for (const auto root : std::span(predicates_.operations).subspan(range.first, range.count)) {
+          if (!EvaluationMayThrow(graph_, plan_, root)) continue;
+          if (corridors_.SameDispatch(root, execution) && !corridors_.SameCatch(root, execution)) {
+            prefix_dispatch = root;
+            dispatch = root;
+          }
+          break;
+        }
+      }
       auto count = PredicatePrefix(first, execution, Placement::kConsumer, dispatch, &inline_calls,
                                    enclosing_lookup, lexical_anchor);
       if (!count) return {};

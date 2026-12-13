@@ -102,6 +102,9 @@ class PhaseCorridors {
   // expression's entry. The exception-copy verifier checks its full coverage.
   [[nodiscard]] std::optional<analysis::OpId> SharedPrefix(
       analysis::OpId operation, const ExceptionCopyEmission&) const;
+  // A standalone Before save stays on its own throwing occurrence, even
+  // when that occurrence becomes an operand of another source expression.
+  [[nodiscard]] bool KeepsOriginalSave(analysis::OpId, const ExceptionCopyEmission&) const;
   // The value's only canonical (non-receiver, non-identity) occurrence.
   [[nodiscard]] bool SoleUse(analysis::ValueId value, analysis::UseId use) const {
     return UniqueUse(value) == use;

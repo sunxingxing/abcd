@@ -225,8 +225,8 @@ struct PhaseSelectionOperand {
   // Syntax still consumes input at Consumer(). Inline pure dependencies and
   // checked outer selections carry the original execution/exception scope.
   analysis::OpId execution;
-  // A sub-selection of a staged reference executes before the eager tail's
-  // snapshot is installed. Its original member read owns the prefix throws.
+  // A staged expression can install a different snapshot before its eager
+  // tail. The original throwing root owns the selection's prefix saves.
   std::optional<analysis::OpId> prefix_dispatch;
   std::vector<analysis::OpId> prefix;
   std::vector<ConditionPrefix> condition_prefixes;

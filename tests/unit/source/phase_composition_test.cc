@@ -118,6 +118,19 @@ void CatchAtNonthrowingAnchor() {
   plan.exceptions.emplace();
   plan.exceptions->placements.push_back(ThrowCopies{{}, producer, {}});
   test::Check(!permits(&layout));                    // The throw still needs a Before save.
+
+  const PhaseCorridors corridors(graph, plan);
+  ExceptionCopyEmission emission;
+  test::Check(corridors.KeepsOriginalSave(producer, emission));
+  test::Check(!corridors.KeepsOriginalSave(anchor, emission));
+  emission.bundles = {0};
+  emission.groups.push_back({producer, producer, {}, 0, 0, 1});
+  test::Check(corridors.KeepsOriginalSave(producer, emission));
+  emission.groups.front().entry = anchor;
+  test::Check(!corridors.KeepsOriginalSave(producer, emission));
+  emission.groups.front().entry = producer;
+  emission.groups.front().position = StagePosition::kAfterOperands;
+  test::Check(!corridors.KeepsOriginalSave(producer, emission));
 }
 void InlineRootWalkStorage() {
   for (const std::uint32_t depth : {1U, 200U, 201U, 400U, 800U}) {
