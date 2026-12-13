@@ -499,7 +499,12 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       heads[source.value]=id;
       if(kind==DependencyKind::kValue||kind==DependencyKind::kNumeric) {
         RequireTree(target.value<value_count,Error::kOwnership);
-        row.input_next=incoming[target.value];incoming[target.value]=id;
+        // Withdrawal recomputes expression equations directly. Only a
+        // definition can also restrict an incoming contribution using the
+        // target's provenance. Other transfers wake on source or edge changes.
+        if(definition) {
+          row.input_next=incoming[target.value];incoming[target.value]=id;
+        }
       }
       if(guard.edge){row.guarded_next=guarded[*guard.edge];guarded[*guard.edge]=id;}
       if(kind==DependencyKind::kEffects||kind==DependencyKind::kReadiness)++missing[target.value-event_offset];
