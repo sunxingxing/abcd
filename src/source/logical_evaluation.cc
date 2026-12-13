@@ -2168,7 +2168,7 @@ class Domain {
     const bool selected = producer && index_.branches[producer->value] == input;
     // Replay of a complete array attaches its checked selection at the
     // branch. An independent reference may still prove an ordinary operand.
-    const bool attached = selected && (array_ || (reference_arrays_ && SelectedArrayInput(plan_, *input)));
+    const bool attached = selected && (array_ || reference_arrays_) && SelectedArrayInput(plan_, *input);
     const bool logical = selected && !attached;
     const bool retained = producer && !selected && Inside(*producer);
     // A sealed child construction contributes all of its original effects at
@@ -2177,10 +2177,15 @@ class Domain {
     const bool private_index = kSourceResourceFailures == ResourceFailureScope::kExcluded &&
         PrivateArrayIndexDefinition(graph_, id);
     const auto operand = producer ? intervals_[producer->value] : Interval{};
+    // The array plan may read an already available value at an original
+    // step. An enclosing arm can own that value's selection as well. It
+    // must meet the step directly, across only the effect-free array prefix.
+    const bool precedes_private_allocation = array_ && logical && !prefix.count && prefix.end == operand.end;
     const auto fits = [&] {
       if (!Inside(*producer) || operand.end > serial || operand.count > operand.end) return false;
       if (private_index)
-        return !(array_ || (prefix.count && operand.count)) || prefix.end == operand.end - operand.count;
+        return precedes_private_allocation || !(array_ || (prefix.count && operand.count)) ||
+            prefix.end == operand.end - operand.count;
       return operand.count && operand.end == serial;
     };
     // An earlier saved value can feed the array without moving its producer.
@@ -2203,7 +2208,7 @@ class Domain {
       return result;
     }
     const auto expected = serial - (consumes ? operand.count : 0);
-    if ((array_ || prefix.count) && prefix.end != expected) return {false, {}};
+    if ((array_ || prefix.count) && prefix.end != expected && !precedes_private_allocation) return {false, {}};
     const auto count = Events(op, plan_.operations[id.value]);
     serial += count;
     prefix = {prefix.count + (serial - expected), serial};
@@ -2400,6 +2405,7 @@ template <typename T> void AppendScratch(std::vector<T>& values, T value) {
 struct ConstructionArmRoute {
   WorkBlockId entry;
   OpId tail;
+  const ArrayInitialization* array{};
   std::vector<const SelectionRegion*> selections;
   std::vector<OpId> owners;
   std::vector<WorkBlockId> path;
@@ -2421,9 +2427,17 @@ std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram&
     const SelectionConstructionArm& arm, bool allow_unpublished = false,
     std::span<const DiscardedSelection> effects = {}) {
   ConstructionArmRoute route{graph.edges[arm.entry.value].target, arm.producer};
-  // An object may be the published phi input well after its allocation.
-  // Keep the same arm/operand proof and finish at its original edge.
-  if (LiteralAllocation(graph, plan, index, arm.producer, &arm)) {
+  // The arm owns the complete private construction at its original phi
+  // use. A composed array ends at its verified last step, not its allocation.
+  if (const auto* array = ArrayLiteralFor(plan, arm.producer); array && array->composed) {
+    const auto& input = graph.uses[arm.input.value];
+    const auto* edge = input.incoming ? std::get_if<EdgeId>(&*input.incoming) : nullptr;
+    if (!edge || *edge != arm.exit || !array->count ||
+        plan.operations[arm.producer.value].consumer != arm.input) return {};
+    route.array = array;
+    route.tail = ArrayTail(plan, *array);
+    if (!domain.Follows(graph.ops[route.tail.value].block, graph.edges[edge->value].source)) return {};
+  } else if (LiteralAllocation(graph, plan, index, arm.producer, &arm)) {
     if (const auto edge = ConstructionLiteralExit(graph, index, arm.producer, &arm)) {
       const auto& block = graph.blocks[graph.edges[edge->value].source.value];
       if (!block.op_count || block.edge_count != 1 || block.first_edge != *edge) return {};
@@ -3324,7 +3338,8 @@ class ConstructionArmTrial {
       selected.resize(route.owners.size());
       selected.clear();
       const bool admitted = BindDiscardedFields(graph, plan_, route, object, bound) &&
-          Domain(graph, plan_, index, route.selections, intervals, domain, used, object, route.owners, route.tail, {}, nullptr, route.entry, route.path, bound).Build(selected);
+          Domain(graph, plan_, index, route.selections, intervals, domain, used, object, route.owners,
+              route.tail, {}, route.array, route.entry, route.path, bound).Build(selected);
       if (!admitted) return false;
       if (object) {
         if (plan_.logical_objects.empty()) {
@@ -4902,7 +4917,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
         }
       }
       Domain(graph, plan, index, actual.selections, intervals, domain_index, used, object, actual.owners,
-          actual.tail, {}, nullptr, actual.entry, actual.path, bound).Verify(consumed, {}, references);
+          actual.tail, {}, actual.array, actual.entry, actual.path, bound).Verify(consumed, {}, references);
     }
     for (const auto* member : actual.selections) {
       const auto& placement = plan.operations[member->branch.value];
