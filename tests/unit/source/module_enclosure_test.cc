@@ -11,6 +11,8 @@
 #include "abcd/source/module_enclosure.h"
 #include "abcd/source/global_reference.h"
 #include "../../../src/source/tree_globals.h"
+#include "../../../src/source/module_binding_name.h"
+#include <future>
 
 namespace {
 using namespace abcd;
@@ -77,6 +79,14 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
   const auto build = [&]() {
     return ModuleEnclosure::Build(file, header, context, identity, {1});
   };
+  auto first = std::async(std::launch::async, [context, &file, &header] {
+    return RecordModuleNames::Get(context, file, header);
+  });
+  const auto shared = std::get<SharedBindingNames>(RecordModuleNames::Get(context, file, header));
+  Check(shared == std::get<SharedBindingNames>(first.get()));
+  auto different = header;
+  different.profile = abc::ProfileId::kUnknown;
+  Check(std::holds_alternative<ModuleBindingNameFailure>(RecordModuleNames::Get(context, file, different)));
   auto enclosure = std::get<ModuleEnclosure>(build());
   Check(enclosure.Names().size() == count && enclosure.Names().back() == "namespaceBinding");
   Check(std::is_sorted(enclosure.SortedNames().begin(), enclosure.SortedNames().end()));
@@ -97,6 +107,7 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
   const auto second = corpus::AbcFile::Open(path);
   const auto& foreign = *std::get<std::unique_ptr<corpus::AbcFile>>(second);
   Check(std::get<Error>(ModuleEnclosure::Build(foreign, header, context, identity, {1})) == Error::kMissingModule);
+  Check(std::holds_alternative<ModuleBindingNameFailure>(RecordModuleNames::Get(context, foreign, header)));
   std::ostringstream denied;
   Check(std::holds_alternative<ModuleImportFailure>(enclosure.WriteImports(foreign, header, denied)));
   Check(denied.str().empty());

@@ -9,6 +9,7 @@
 
 namespace abcd::analysis {
 struct SemanticInstruction;
+namespace detail { struct SsaLayout; }
 struct RegisterSite {
   abc::CodeOffset pc;
   RegisterEffect effect;
@@ -84,7 +85,7 @@ class RegisterUses {
       const abc::MethodBody* body, const detail::RegisterFlow& graph,
       std::uint64_t frame_size,
       std::span<const SemanticInstruction> semantics,
-      std::span<const RegisterSite> sites);
+      std::span<const RegisterSite> sites, detail::SsaLayout* layout = nullptr);
   RegisterUses() = default;
   std::unique_ptr<RegisterBinding[]> bindings_;
   std::unique_ptr<BlockId[]> definitions_;

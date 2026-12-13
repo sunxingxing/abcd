@@ -3,6 +3,7 @@
 
 #include "../../../src/source/array_pattern_normalize.h"
 #include "../../../src/source/array_pattern_surface.h"
+#include "../../../src/source/array_pattern_flow.h"
 #include "../../../src/source/module_aliases.h"
 #include "../../../src/source/phased_method.h"
 #include "../../../src/source/record_host.h"
@@ -952,7 +953,36 @@ void RestStoreInStep(const char* path) {
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()) && !gap);
 }
 
+void CheckIndexedPatternFlow() {
+  using Op = abc::Opcode;
+  const auto op = [](Op code) { return static_cast<std::uint8_t>(code); };
+  // v1 is killed before the back edge. v2 is needed only by the handler.
+  auto body = test::Body({op(Op::kLDA_V8), 0, op(Op::kSTA_V8), 1,
+      op(Op::kJEQZ_IMM8), 0xfc, op(Op::kLDA_V8), 1, op(Op::kRETURN),
+      op(Op::kLDA_V8), 2, op(Op::kRETURN)});
+  body.tries.push_back({{0}, 4, 0, 1});
+  body.handlers.push_back({{}, body.instructions[5].offset, 3});
+  source::ArrayPatternFlow flow(body, std::pmr::new_delete_resource());
+  Check(!flow.ExternalEntry(0, 2));
+  const std::array<abc::RegisterId, 3> slots{{{0}, {1}, {2}}};
+  const auto check = [&] {
+    const auto live = flow.Live(slots);
+    Check(live[0] == 5 && live[1] == 5 && live[2] == 7 && live[3] == 2);
+    Check(!live[4] && live[5] == 4 && !live[6]);
+  };
+  check();
+  const std::array<abc::RegisterId, 1> unused{{{3}}};
+  Check(std::ranges::all_of(flow.Live(unused), [](auto word) { return word == 0; }));
+  check();
+  auto external = body;
+  external.instructions[2].branch_target = external.instructions[1].offset;
+  source::ArrayPatternFlow other(external, std::pmr::new_delete_resource());
+  Check(other.ExternalEntry(0, 2));
+  Check(!other.ExternalEntry(0, 3));
+}
+
 int main(int argc, char** argv) {
+  CheckIndexedPatternFlow();
   if (argc == 3 && std::string_view(argv[1]) == "--protected-rest") {
     RestStoreInStep(argv[2]);
     return 0;

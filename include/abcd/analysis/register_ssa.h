@@ -36,6 +36,12 @@ struct SsaRead {
   std::uint32_t ordinal = 0;
   SsaValueId value;
 };
+// Consecutive ordinals of one instruction reading consecutive entry
+// registers and SSA IDs. A singleton may instead read any SSA definition.
+struct SsaReadRun {
+  SsaRead first;
+  std::uint32_t count;
+};
 struct SsaWrite {
   InstructionId instruction;
   SsaValueId value;
@@ -101,15 +107,23 @@ class RegisterSsa {
   [[nodiscard]] static std::variant<RegisterSsa, RegisterUseFailure, IdfError,
                                     DominatorError, SsaError>
   BuildRawEvents(const RawEventGraph&, std::uint64_t frame_size);
-  [[nodiscard]] std::span<const RegisterValue> Values() const {
-    return {values_.get(), values_ ? value_count_ : 0};
+  // Non-materializing access. Indices must be below the corresponding
+  // count. ReadRun starts at the requested global read index.
+  [[nodiscard]] std::size_t ValueCount() const {
+    return values_ || compact_ ? value_count_ : 0;
   }
+  [[nodiscard]] std::size_t ReadCount() const {
+    return reads_ || compact_ ? read_count_ : 0;
+  }
+  [[nodiscard]] RegisterValue ValueAt(std::size_t index) const;
+  [[nodiscard]] SsaReadRun ReadRun(std::size_t index) const;
+
+  // Contiguous compatibility views materialize the corresponding array once.
+  // Readers may share the immutable result across threads.
+  [[nodiscard]] std::span<const RegisterValue> Values() const;
   [[nodiscard]] std::span<const SsaRead> Reads(InstructionId instruction) const;
-  // Sorted by instruction then operand ordinal; borrowed from this immutable
-  // SSA. Sequential consumers should not repeat per-instruction binary lookup.
-  [[nodiscard]] std::span<const SsaRead> AllReads() const {
-    return {reads_.get(), reads_ ? read_count_ : 0};
-  }
+  // Sorted by instruction then operand ordinal.
+  [[nodiscard]] std::span<const SsaRead> AllReads() const;
   [[nodiscard]] std::span<const PhiInput> AllInputs() const {
     return {inputs_.get(), inputs_ ? input_count_ : 0};
   }
@@ -128,6 +142,9 @@ class RegisterSsa {
             std::span<const RegisterSite> sites,
             SsaPlacement placement = SsaPlacement::kPruned, DominatorTree* dominance = nullptr);
   struct Builder;
+  struct Compact;
+  struct DeleteCompact { void operator()(Compact*) const noexcept; };
+  std::unique_ptr<Compact, DeleteCompact> compact_;
   RegisterSsa() = default;
   std::unique_ptr<RegisterValue[]> values_;
   std::unique_ptr<SsaRead[]> reads_;

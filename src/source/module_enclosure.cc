@@ -69,9 +69,8 @@ std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
       const auto kind=loading(entry.request);Require(kind==analysis::ModuleLoading::kOrdinary,Error::kModuleKind);
       result.loadings_.push_back(kind);
     }
-    auto named = ResolveModuleBindingNames(file, header, *module);
-    auto* bindings = std::get_if<ModuleBindingNames>(&named);
-    if (!bindings) {
+    auto named = RecordModuleNames::Get(context, file, header);
+    if (!std::holds_alternative<SharedBindingNames>(named)) {
       std::visit([&](auto error) {
         using T = decltype(error);
         if (error == T::kResourceLimit) throw Error::kResourceLimit;
@@ -84,6 +83,7 @@ std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
         }
       }, std::get<ModuleBindingNameFailure>(named));
     }
+    const auto& bindings = std::get<SharedBindingNames>(named);
     Require(bindings->imports.size() == count && bindings->import_evidence.size() == count, Error::kBinding);
     result.evidence_.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
@@ -96,7 +96,7 @@ std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
     for (std::size_t i = 1; i < result.sorted_.size(); ++i)
       Require(!Equal(result.sorted_[i - 1], result.sorted_[i]), Error::kDuplicate);
     Require(!file.CheckReadConsistency(), Error::kFileChanged);
-    if (names) *names = std::move(*bindings);
+    if (names) *names = *bindings;
     return result;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

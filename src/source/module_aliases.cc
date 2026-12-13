@@ -103,10 +103,10 @@ class AliasBinder {
         throw ModuleAliasFailure{Error::kGuardName,
             graph.origins[graph.ops[result_.evaluations[i].pair.guard->value].origin.value].pc};
     }
-    std::optional<ModuleBindingNames> local_bindings;
+    SharedBindingNames local_bindings;
     if (!result_.writes.empty() || !reads.bindings.empty()) {
       Require(module != nullptr, Error::kCoverage);
-      auto named = ResolveModuleBindingNames(file_, header_, *module);
+      auto named = RecordModuleNames::Get(context_, file_, header_);
       if (const auto* failure = std::get_if<ModuleBindingNameFailure>(&named)) {
         std::visit([&](auto error) {
           if constexpr (std::is_same_v<decltype(error), abc::MetadataError>) throw error;
@@ -117,7 +117,7 @@ class AliasBinder {
           }
         }, *failure);
       }
-      local_bindings.emplace(std::get<ModuleBindingNames>(std::move(named)));
+      local_bindings = std::get<SharedBindingNames>(std::move(named));
     }
     struct AliasEntry { ModuleSymbol target; std::optional<std::size_t> read; bool writable; };
     std::vector<AliasEntry> entries;

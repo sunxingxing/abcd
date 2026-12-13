@@ -3,6 +3,7 @@
 
 #include "array_pattern_normalize.h"
 #include "array_pattern_close.h"
+#include "array_pattern_flow.h"
 #include "array_pattern_step.h"
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 #include "abcd/abc/control_transfer.h"
 #include "abcd/abc/pool_reference.h"
@@ -90,7 +92,7 @@ struct PatternMatch {
   std::vector<std::size_t> kept;   // Kept instruction indices, increasing.
   std::vector<std::size_t> regions;
   std::vector<abc::RegisterId> registers;  // Protocol registers (with iterator).
-  std::pmr::vector<std::uint32_t> register_positions;  // One-based positions for wide sets.
+  std::pmr::map<abc::RegisterId, std::size_t> register_positions;
   std::size_t abrupt_registers = 0; // The suffix is tracked only on mixed normal exits.
   // Slots whose current normal-path value was written by removed code.
   // The protocol register census above also covers historical/abrupt writes.
@@ -108,8 +110,9 @@ struct PatternMatch {
 
   std::size_t RegisterIndex(abc::RegisterId reg) const {
     if (!register_positions.empty()) {
-      Require(reg.value < register_positions.size() && register_positions[reg.value] != 0);
-      return register_positions[reg.value] - 1;
+      const auto found = register_positions.find(reg);
+      Require(found != register_positions.end());
+      return found->second;
     }
     const auto at = std::ranges::find(registers, reg);
     Require(at != registers.end());
@@ -539,17 +542,16 @@ class PatternParser {
       // Keep the legacy match on its single-word adapter. The typed replay
       // handles wider sets without repeated linear membership scans.
       Require(replay_);
-      register_positions_.resize(frame_.registers);
       for (std::size_t i = 0; i < registers_.size(); ++i)
-        register_positions_[registers_[i].value] = static_cast<std::uint32_t>(i + 1);
+        register_positions_.emplace(registers_[i], i);
     }
     registers_.push_back(reg);
     if (!register_positions_.empty())
-      register_positions_[reg.value] = static_cast<std::uint32_t>(registers_.size());
+      register_positions_.emplace(reg, registers_.size() - 1);
   }
   bool Protocol(abc::RegisterId reg) const {
     if (!register_positions_.empty())
-      return reg.value < register_positions_.size() && register_positions_[reg.value] != 0;
+      return register_positions_.contains(reg);
     return std::find(registers_.begin(), registers_.end(), reg) != registers_.end();
   }
   static bool Distinct(std::initializer_list<abc::RegisterId> regs) {
@@ -1360,7 +1362,7 @@ class PatternParser {
   ReplayContext* replay_;
   std::vector<abc::RegisterId> exhausted_;
   std::pmr::vector<ArrayPatternAlias> abrupt_aliases_;
-  std::pmr::vector<std::uint32_t> register_positions_;
+  std::pmr::map<abc::RegisterId, std::size_t> register_positions_;
   std::pmr::set<abc::RegisterId> retained_writes_;
   std::pmr::vector<abc::RegisterId> target_done_;
   std::optional<abc::RegisterId> initialized_undefined_;
@@ -1381,223 +1383,140 @@ std::optional<std::size_t> InstructionAt(const abc::MethodBody& body, abc::CodeO
   return static_cast<std::size_t>(at - body.instructions.begin());
 }
 
-struct HandlerRange {
-  abc::CodeOffset begin, end;
-  std::size_t target;
-};
-
-class PatternEdges {
- public:
-  explicit PatternEdges(std::pmr::memory_resource* memory) : branches_(memory), handlers_(memory) {}
-
-  bool ExternalEntry(const abc::MethodBody& body, const PatternMatch& match) {
-    if (!indexed_) {
-      for (std::size_t index = 0; index < body.instructions.size(); ++index) {
-        if (const auto target = body.instructions[index].branch_target)
-          branches_.push_back({*target, index});
-      }
-      std::ranges::sort(branches_, {}, &Branch::target);
-      indexed_ = true;
-    }
-    const auto begin = body.instructions[match.begin].offset;
-    const auto end = body.instructions[match.end].offset;
-    auto edge = std::ranges::upper_bound(branches_, begin, {}, &Branch::target);
-    for (; edge != branches_.end() && edge->target < end; ++edge) {
-      if (edge->source < match.begin || edge->source >= match.end) return true;
-    }
-    return false;
-  }
-
-  std::span<const HandlerRange> Handlers(const abc::MethodBody& body) {
-    if (handlers_ready_) return handlers_;
-    for (const auto& region : body.tries) {
-      for (std::size_t index = 0; index < region.handler_count; ++index) {
-        const auto handler = region.first_handler + index;
-        if (handler >= body.handlers.size()) break;
-        if (const auto target = InstructionAt(body, body.handlers[handler].offset))
-          handlers_.push_back({region.offset, {region.offset.value + region.length}, *target});
-      }
-    }
-    std::ranges::sort(handlers_, std::greater<>(), &HandlerRange::end);
-    handlers_ready_ = true;
-    return handlers_;
-  }
-
- private:
-  struct Branch {
-    abc::CodeOffset target;
-    std::size_t source;
-  };
-  std::pmr::vector<Branch> branches_;
-  std::pmr::vector<HandlerRange> handlers_;
-  bool indexed_ = false, handlers_ready_ = false;
-};
-
-// Instruction-level register liveness restricted to a small register set.
-class Liveness {
- public:
-  Liveness(const abc::MethodBody& body, std::span<const abc::RegisterId> registers)
-      : body_(body), registers_(registers) {}
-  // Live-in mask at instruction `index`.
-  std::pmr::vector<LiveWord> Compute(std::pmr::memory_resource* memory,
-                                     std::span<const HandlerRange> handlers) {
-    const auto count = body_.instructions.size();
-    std::pmr::vector<LiveWord> live(count + 1, 0, memory);
-    std::pmr::vector<const HandlerRange*> active(memory);
-    for (bool changed = true; changed;) {
-      changed = false;
-      active.clear();
-      auto pending = handlers.begin();
-      for (std::size_t i = count; i-- > 0;) {
-        const auto& site = body_.instructions[i];
-        std::uint32_t out = 0;
-        const auto transfer = abc::GetControlTransfer(site.decoded.opcode);
-        const bool terminal = transfer && (*transfer == abc::ControlTransfer::kReturn ||
-                                           *transfer == abc::ControlTransfer::kThrow);
-        const bool jump = site.decoded.jump && !site.decoded.conditional;
-        if (!terminal && !jump && i + 1 < count) out |= live[i + 1];
-        if (site.branch_target)
-          if (const auto target = InstructionAt(body_, *site.branch_target)) out |= live[*target];
-        while (pending != handlers.end() && site.offset < pending->end) {
-          active.push_back(&*pending);
-          ++pending;
-        }
-        std::erase_if(active, [&](const HandlerRange* range) {
-          if (site.offset < range->begin) return true;
-          out |= live[range->target];
-          return false;
-        });
-        std::uint32_t in = out;
-        for (std::size_t o = 0; o < site.decoded.operand_count; ++o) {
-          const auto& operand = site.decoded.operands[o];
-          if (operand.kind != abc::OperandKind::kRegister) continue;
-          const auto bit = Bit(operand.raw_bits);
-          if (!bit) continue;
-          if (operand.access == abc::OperandAccess::kWrite) in &= ~*bit;
-        }
-        for (std::size_t o = 0; o < site.decoded.operand_count; ++o) {
-          const auto& operand = site.decoded.operands[o];
-          if (operand.kind != abc::OperandKind::kRegister || operand.access == abc::OperandAccess::kWrite) continue;
-          if (const auto bit = Bit(operand.raw_bits)) in |= *bit;
-        }
-        if (in != live[i]) { live[i] = in; changed = true; }
-      }
-    }
-    return live;
-  }
- private:
-  std::optional<std::uint32_t> Bit(std::uint64_t raw) const {
-    for (std::size_t r = 0; r < registers_.size(); ++r)
-      if (registers_[r].value == raw) return 1u << r;
-    return {};
-  }
-  const abc::MethodBody& body_;
-  std::span<const abc::RegisterId> registers_;
-};
-
-struct ReplayExitLiveness {
-  std::pmr::vector<LiveWord> live;
-  std::size_t words;
-  bool observes_abrupt_write;
-
-  std::span<const LiveWord> At(std::size_t instruction) const {
-    return std::span(live).subspan(instruction * words, words);
-  }
-};
-
 bool AnyLive(std::span<const LiveWord> words) {
   return std::ranges::any_of(words, [](auto word) { return word != 0; });
 }
 
-// The original exceptional edge observes the frame before the normal write.
-// Solve each changed instruction/word pair over the shared original topology.
-// Unchanged words do not revisit predecessors, even for large slot sets.
-ReplayExitLiveness ReplayLiveness(const abc::MethodBody& body,
+// Solve independent register words over the shared replay topology. Keep
+// only the continuation bits. Check exceptional and mixed exits before
+// reusing the instruction workspace for the next word. A null result
+// means at least one removed write is observable outside the pattern.
+std::optional<std::pmr::vector<LiveWord>> ReplayLiveness(const abc::MethodBody& body,
     const abc::FrameLayout& frame, const ReplayTopology& topology,
     const PatternMatch& match, std::pmr::memory_resource& memory) {
   const auto& registers = match.registers;
   const auto count = body.instructions.size();
   const auto nodes = topology.Nodes();
   const auto incoming = topology.Predecessors();
-  const auto words = (registers.size() + kLiveWordBits - 1) / kLiveWordBits;
-  const auto used_tail_bits = registers.size() % kLiveWordBits;
-  if (!words || count > std::numeric_limits<std::size_t>::max() / words) throw std::bad_alloc{};
-  const auto cells = count * words;
-  struct Access { LiveWord reads = 0, writes = 0; };
-  std::pmr::vector<Access> access(cells, {}, &memory);
-  std::pmr::vector<LiveWord> live(cells, 0, &memory);
-  std::pmr::vector<std::size_t> work(&memory);
-  std::pmr::vector<bool> queued(cells, false, &memory);
-  work.reserve(count);
+  Require(!registers.empty());
+  const auto words = (registers.size() - 1) / kLiveWordBits + 1;
+  std::pmr::vector<LiveWord> result(words, 0, &memory);
+
+  // Sorting physical slots makes each encoded range a single interval.
+  // Preserve the original protocol order only at the output boundary.
   std::pmr::vector<std::size_t> sorted(&memory);
   sorted.reserve(registers.size());
-  for (std::size_t r = 0; r < registers.size(); ++r) sorted.push_back(r);
-  std::ranges::sort(sorted, {}, [&](auto index) { return registers[index]; });
-  const auto lower = [&](abc::RegisterId slot) {
-    return std::ranges::lower_bound(sorted, slot, {}, [&](auto index) { return registers[index]; });
+  if (!match.register_positions.empty()) {
+    for (const auto& [slot, index] : match.register_positions) sorted.push_back(index);
+  } else {
+    for (std::size_t r = 0; r < registers.size(); ++r) sorted.push_back(r);
+    std::ranges::sort(sorted, {}, [&](auto index) { return registers[index]; });
+  }
+  const auto lower = [&](std::uint64_t slot) {
+    const auto at = std::ranges::lower_bound(sorted, slot, {},
+        [&](auto index) { return registers[index].value; });
+    return static_cast<std::size_t>(at - sorted.begin());
   };
-  const auto offer = [&](std::size_t at) {
-    if (queued[at]) return;
-    queued[at] = true;
-    work.push_back(at);
+  const auto position = [&](abc::RegisterId slot) {
+    const auto at = lower(slot.value);
+    return at != sorted.size() && registers[sorted[at]] == slot ? at : sorted.size();
   };
-  for (std::size_t i = count; i-- > 0;) {
-    auto slots = std::span(access).subspan(i * words, words);
+  struct Event { std::size_t site; LiveWord mask; };
+  struct Range { std::size_t site, first, end; };
+  struct State { LiveWord live = 0, pending = 0; std::size_t write = 0; };
+  std::pmr::vector<State> states(count, {}, &memory);
+  std::pmr::vector<std::pmr::vector<Event>> reads(&memory), exits(&memory);
+  reads.resize(words);
+  exits.resize(words);
+  std::pmr::vector<Range> ranges(&memory);
+  std::pmr::vector<std::size_t> abrupt(&memory), work(&memory);
+  for (const auto& difference : match.close_exit_differences) {
+    Require(difference.instruction < count);
+    const auto bit = position(difference.slot);
+    Require(bit < sorted.size());
+    exits[bit / kLiveWordBits].push_back({difference.instruction, LiveBit(bit)});
+  }
+  for (auto i = match.begin; i < match.end; ++i) {
+    if (const auto target = nodes[i].raised;
+        target && (*target < match.begin || *target >= match.end))
+      abrupt.push_back(*target);
+  }
+  for (std::size_t i = 0; i < count; ++i) {
     const auto effects = analysis::LiftRegisterEffect(body.instructions[i].decoded, frame.registers);
     const auto* effect = std::get_if<analysis::RegisterEffect>(&effects);
     if (!effect) {
-      for (auto& word : slots) word.reads = ~LiveWord{0};
-      if (used_tail_bits) slots.back().reads = LiveBit(used_tail_bits) - 1;
-    } else {
-      for (std::size_t r = 0; r < effect->read_count; ++r) {
-        const auto* reg = std::get_if<abc::RegisterId>(&effect->reads[r]);
-        if (!reg) continue;
-        const auto at = lower(*reg);
-        if (at != sorted.end() && registers[*at] == *reg)
-          slots[*at / kLiveWordBits].reads |= LiveBit(*at);
-      }
-      if (effect->range) for (auto at = lower(effect->range->first); at != sorted.end() &&
-          registers[*at].value - effect->range->first.value < effect->range->count; ++at) {
-        slots[*at / kLiveWordBits].reads |= LiveBit(*at);
-      }
-      if (effect->write) if (const auto* reg = std::get_if<abc::RegisterId>(&*effect->write)) {
-        const auto at = lower(*reg);
-        if (at != sorted.end() && registers[*at] == *reg)
-          slots[*at / kLiveWordBits].writes |= LiveBit(*at);
+      ranges.push_back({i, 0, sorted.size()});
+      continue;
+    }
+    for (std::size_t r = 0; r < effect->read_count; ++r) {
+      if (const auto* reg = std::get_if<abc::RegisterId>(&effect->reads[r])) {
+        const auto bit = position(*reg);
+        if (bit < sorted.size()) reads[bit / kLiveWordBits].push_back({i, LiveBit(bit)});
       }
     }
-    for (std::size_t word = 0; word < words; ++word)
-      if (slots[word].reads) offer(i * words + word);
-  }
-  while (!work.empty()) {
-    const auto cell = work.back(); work.pop_back(); queued[cell] = false;
-    const auto i = cell / words, word = cell % words;
-    const auto& node = nodes[i];
-    LiveWord normal = 0;
-    for (std::size_t j = 0; j < node.count; ++j) normal |= live[node.normal[j] * words + word];
-    const auto& slots = access[cell];
-    const auto before = slots.reads | (normal & ~slots.writes) |
-        (node.raised ? live[*node.raised * words + word] : 0);
-    if (before == live[cell]) continue;
-    live[cell] = before;
-    for (auto link = node.predecessor; link; link = incoming[*link].previous)
-      offer(incoming[*link].source * words + word);
-  }
-  // A retained intermediate handler may restore a slot before rethrowing
-  // to an outer catch. Read liveness at the actual outgoing edge, where
-  // the same solution has already accounted for those restorations.
-  // Mixed normal exit comparisons can need additional slots, even when
-  // every exceptional exit leaves their original values unchanged.
-  ReplayExitLiveness result{std::move(live), words, false};
-  const auto full_words = match.abrupt_registers / kLiveWordBits;
-  const auto tail = match.abrupt_registers % kLiveWordBits;
-  const auto tail_mask = LiveBit(tail) - 1;
-  for (auto i = match.begin; i < match.end && !result.observes_abrupt_write; ++i) {
-    if (const auto target = nodes[i].raised;
-        target && (*target < match.begin || *target >= match.end)) {
-      const auto at = result.At(*target);
-      result.observes_abrupt_write = AnyLive(at.first(full_words)) || (tail && (at[full_words] & tail_mask));
+    if (effect->range) {
+      const auto start = std::uint64_t{effect->range->first.value};
+      const auto first = lower(start), end = lower(start + effect->range->count);
+      if (first != end) ranges.push_back({i, first, end});
     }
+    if (effect->write) {
+      if (const auto* reg = std::get_if<abc::RegisterId>(&*effect->write)) {
+        const auto bit = position(*reg);
+        if (bit < sorted.size()) states[i].write = bit + 1;
+      }
+    }
+  }
+  const auto offer = [&](std::size_t site, LiveWord bits) {
+    auto& state = states[site];
+    const auto added = bits & ~state.live;
+    if (!added) return;
+    if (!state.pending) work.push_back(site);
+    state.pending |= added;
+    state.live |= added;
+  };
+  for (std::size_t word = 0; word < words; ++word) {
+    const auto begin = word * kLiveWordBits;
+    const auto end = begin + std::min<std::size_t>(kLiveWordBits, sorted.size() - begin);
+    if (reads[word].empty() && ranges.empty()) continue;
+    for (auto& state : states) state.live = 0;
+    for (const auto read : reads[word]) states[read.site].live |= read.mask;
+    for (const auto range : ranges) {
+      const auto left = std::max(begin, range.first), right = std::min(end, range.end);
+      if (left >= right) continue;
+      const LiveWord upper = right - begin == kLiveWordBits ? ~LiveWord{0} : LiveBit(right) - 1;
+      states[range.site].live |= upper & ~(LiveBit(left) - 1);
+    }
+    // Fallthrough and forward branches are solved in one reverse sweep.
+    // Only a change to an already visited predecessor needs queue space.
+    const auto propagate = [&](std::size_t i, LiveWord bits, bool sweep) {
+      for (auto link = nodes[i].predecessor; link; link = incoming[*link].previous) {
+        const auto& edge = incoming[*link];
+        const auto write = states[edge.source].write;
+        // The exceptional edge observes the frame before a normal write.
+        const bool kill = !edge.abrupt && write > begin && write <= end;
+        const auto value = kill ? bits & ~LiveBit(write - 1) : bits;
+        if (sweep && edge.source < i) states[edge.source].live |= value;
+        else offer(edge.source, value);
+      }
+    };
+    for (auto i = count; i-- > 0;)
+      if (states[i].live) propagate(i, states[i].live, true);
+    while (!work.empty()) {
+      const auto i = work.back();
+      work.pop_back();
+      propagate(i, std::exchange(states[i].pending, LiveWord{0}), false);
+    }
+    for (const auto exit : exits[word])
+      if (states[exit.site].live & exit.mask) return {};
+    const auto normal = states[match.continuation.value_or(match.end)].live;
+    LiveWord observed = 0;
+    for (auto bit = begin; bit < end; ++bit) {
+      const auto index = sorted[bit];
+      if (index < match.abrupt_registers) observed |= LiveBit(bit);
+      if (normal & LiveBit(bit)) result[index / kLiveWordBits] |= LiveBit(index);
+    }
+    if (observed) for (const auto target : abrupt)
+      if (states[target].live & observed) return {};
   }
   return result;
 }
@@ -1752,7 +1671,7 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
     std::vector<PatternMatch> matches;
     std::vector<bool> folded_regions(body.tries.size());
     std::size_t remaining = body.instructions.size();
-    for (PatternEdges edges(&replay.memory); remaining;) {
+    for (ArrayPatternFlow edges(body, &replay.memory); remaining;) {
       const auto i = --remaining;
       const auto opcode = body.instructions[i].decoded.opcode;
       if (opcode != Opcode::kGETITERATOR_IMM8 && opcode != Opcode::kGETITERATOR_IMM16) continue;
@@ -1772,7 +1691,7 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           ++contained;
         }
         Require(contained == replay.bindings.end() || contained->first >= match.end);
-        if (edges.ExternalEntry(body, match)) continue;
+        if (edges.ExternalEntry(match.begin, match.end)) continue;
         std::vector<bool> consumed(body.tries.size());
         for (const auto r : match.regions) consumed[r] = true;
         bool closed = true;
@@ -1792,22 +1711,19 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
         }
         if (!closed) continue;
         // Removed register writes must be dead at the pattern's exits.
-        const auto exits = [&] {
-          if (!checked_replay)
-            return ReplayExitLiveness{Liveness(body, match.registers).Compute(
-                &replay.memory, edges.Handlers(body)), 1, false};
+        std::span<const LiveWord> ordinary;
+        LiveWord first_word = 0;
+        std::pmr::vector<LiveWord> replay_exit(&replay.memory);
+        if (checked_replay) {
           const auto& topology = replay.Flow(body, frame, names.header.profile);
-          return ReplayLiveness(body, frame, topology, match, replay.memory);
-        }();
-        if (exits.observes_abrupt_write) continue;
-        const auto live_at_exit = exits.At(match.continuation.value_or(match.end));
-        auto first_word = live_at_exit.front();
-        auto remaining_live = std::span(&first_word, 1);
-        std::pmr::vector<LiveWord> additional_words(&replay.memory);
-        if (live_at_exit.size() > 1) {
-          additional_words.assign(live_at_exit.begin(), live_at_exit.end());
-          remaining_live = additional_words;
+          auto exits = ReplayLiveness(body, frame, topology, match, replay.memory);
+          if (!exits) continue;
+          replay_exit = std::move(*exits);
+        } else {
+          ordinary = edges.Live(match.registers);
+          first_word = ordinary[match.continuation.value_or(match.end)];
         }
+        auto remaining_live = checked_replay ? std::span(replay_exit) : std::span(&first_word, 1);
         if (checked_replay) {
           std::ranges::sort(match.normal_bindings);
           for (std::size_t r = 0; r < match.registers.size(); ++r) {
@@ -1823,11 +1739,11 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           RestoreLiveScalarSeeds(body, frame, match, remaining_live,
               replay.Flow(body, frame, names.header.profile));
         if (AnyLive(remaining_live)) continue;
-        const bool mixed_exit = std::any_of(match.close_exit_differences.begin(), match.close_exit_differences.end(),
+        const bool mixed_exit = !checked_replay && std::any_of(match.close_exit_differences.begin(), match.close_exit_differences.end(),
             [&](const auto& difference) {
               Require(difference.instruction < body.instructions.size());
               const auto bit = match.RegisterIndex(difference.slot);
-              return (exits.At(difference.instruction)[bit / kLiveWordBits] & LiveBit(bit)) != 0;
+              return (ordinary[difference.instruction] & LiveBit(bit)) != 0;
             });
         if (mixed_exit) continue;
         bool dead = true;
@@ -1837,7 +1753,7 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           if (region.offset.value > begin.value || region.offset.value + region.length < end.value) continue;
           for (std::uint32_t h = 0; h < region.handler_count && region.first_handler + h < body.handlers.size(); ++h) {
             const auto handler = body.handlers[region.first_handler + h].offset;
-            if (const auto at = InstructionAt(body, handler); at && AnyLive(exits.At(*at))) dead = false;
+            if (const auto at = InstructionAt(body, handler); at && ordinary[*at] != 0) dead = false;
           }
         }
         if (!dead) continue;
@@ -1856,7 +1772,7 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
         for (const auto r : match.regions) folded_regions[r] = true;
         // The rewrite retains instruction indices. Neither slot index is used after replay.
         match.normal_writes.clear();
-        std::pmr::vector<std::uint32_t>(match.register_positions.get_allocator()).swap(match.register_positions);
+        match.register_positions.clear();
         matches.push_back(std::move(match));
       } catch (const Mismatch&) {}
     }

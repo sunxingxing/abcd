@@ -136,6 +136,29 @@ int main() {
   // The continuation may overwrite the accumulator, never read the comparison.
   test::Check(Accepted(Protocol({}, Literal(one), Literal(0))));
   test::Check(Shape(Protocol({}, Literal(one), {Op(abc::Opcode::kSTA_V8), 3})));
+  // The accumulator and all 63 candidate registers can simultaneously
+  // hold THROW at the loop header. This is a reachable fixed point.
+  for (const unsigned count : {62U, 63U, 64U}) {
+    constexpr unsigned first = 5;
+    auto code = Literal(one);
+    for (unsigned i = 0; i < count; ++i)
+      code = Store(std::move(code), static_cast<std::uint8_t>(first + i));
+    code.insert(code.end(), {Op(abc::Opcode::kNOP), Op(abc::Opcode::kJEQZ_IMM8), 0xff});
+    for (unsigned i = 0; i < count; ++i) {
+      const auto slot = static_cast<std::uint8_t>(first + i);
+      const auto part = Protocol({}, {Op(abc::Opcode::kLDA_V8), slot}, reload, i + 1 == count);
+      code.insert(code.end(), part.begin(), part.end());
+    }
+    const auto find = [&] {
+      return FindAwaitRegions(test::Body(code), abc::ProfileId::kDynamic1206, first + count);
+    };
+    const auto found = find();
+    const auto* regions = std::get_if<std::vector<AwaitRegion>>(&found);
+    if (count <= 63) test::Check(regions && regions->size() == count);
+    else test::Check(!regions);
+    code[1] = 0;
+    test::Check(std::holds_alternative<AwaitRegionFailure>(find()));
+  }
   ResumeContinuations(one);
   return 0;
 }

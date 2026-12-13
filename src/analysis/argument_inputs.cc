@@ -31,8 +31,7 @@ std::variant<ArgumentInputCheck, SemanticProofFailure> VerifyArgumentInputs(
   if (body.instructions.size() != method.instructions.size() || before.size() != body.instructions.size())
     return SemanticProofFailure{Error::kSsaMismatch, {}};
   std::optional<ArgumentWindow> window;
-  const auto reads = method.ssa.AllReads();
-  const auto values = method.ssa.Values();
+  const auto& ssa = method.ssa;
   std::size_t cursor = 0;
   for (std::size_t i = 0; i < body.instructions.size(); ++i) {
     const auto& site = body.instructions[i];
@@ -64,28 +63,37 @@ std::variant<ArgumentInputCheck, SemanticProofFailure> VerifyArgumentInputs(
         !MatchesArgumentSnapshot(instruction, *window))
       return fail(Error::kSsaMismatch);
     const InstructionId id{static_cast<std::uint32_t>(i)};
-    while (cursor < reads.size() && reads[cursor].instruction < id) {
-      ++cursor;
+    while (cursor < ssa.ReadCount()) {
+      const auto run = ssa.ReadRun(cursor);
+      if (run.first.instruction >= id) break;
+      cursor += run.count;
     }
     if (!before[i]) {
-      if ((cursor < reads.size() && reads[cursor].instruction == id) || method.ssa.Write(id))
+      if ((cursor < ssa.ReadCount() && ssa.ReadRun(cursor).first.instruction == id) || ssa.Write(id))
         return fail(Error::kSsaMismatch);
       continue;
     }
     std::uint32_t ordinal = 0;
-    while (cursor < reads.size() && reads[cursor].instruction == id) {
-      const auto& read = reads[cursor++];
+    while (cursor < ssa.ReadCount()) {
+      const auto run = ssa.ReadRun(cursor);
+      const auto& read = run.first;
+      if (read.instruction != id) break;
+      // Multi-element runs certify consecutive entry registers. Check the
+      // start and remaining length against the independent invocation window.
       const auto slot = window->At(ordinal);
-      if (!slot || read.ordinal != ordinal || read.value.value >= values.size())
+      if (!slot || read.ordinal != ordinal || run.count > window->Count() - ordinal ||
+          read.value.value >= ssa.ValueCount() || run.count > ssa.ValueCount() - read.value.value)
         return fail(Error::kSsaMismatch);
-      const auto* reg = std::get_if<abc::RegisterId>(&values[read.value.value].slot);
+      const auto value = ssa.ValueAt(read.value.value);
+      const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
       if (!reg || *reg != *slot) return fail(Error::kSsaMismatch);
-      ++ordinal;
+      cursor += run.count;
+      ordinal += run.count;
     }
     if (ordinal != window->Count()) return fail(Error::kSsaMismatch);
     const auto result = method.ssa.Write(id);
-    if (!result || result->value >= values.size()) return fail(Error::kSsaMismatch);
-    const auto& value = values[result->value];
+    if (!result || result->value >= ssa.ValueCount()) return fail(Error::kSsaMismatch);
+    const auto value = ssa.ValueAt(result->value);
     const auto* origin = std::get_if<InstructionValue>(&value.origin);
     if (!std::holds_alternative<Accumulator>(value.slot) || !origin || origin->instruction != id)
       return fail(Error::kSsaMismatch);

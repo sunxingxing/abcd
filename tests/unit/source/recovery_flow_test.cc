@@ -3910,8 +3910,25 @@ static void BindingWordRows() {
       Check(published == std::vector{expected.front()});
     }
   }
-  // Wide rows start sparse. Filling more words than the indexed bitmap
-  // would use promotes them while the set still contains live facts.
+  // Traverse tile, column-mask and slab boundaries out of order. The
+  // largest domain uses the sparse fallback even on a 32-bit host.
+  for (const auto width : {4096U, 4097U, 8192U, 65537U}) {
+    LiveBindings tiled(points, width);
+    std::vector<LiveBinding> oracle;
+    for (const auto point : {0U, 31U, 32U, 63U, 64U, 200U, 201U, 255U, 256U}) {
+      for (const auto slot : {0U, 63U, 64U, 4095U, 4096U, 8191U, 65536U}) {
+        if (slot < width) oracle.push_back({{point}, {slot}});
+      }
+    }
+    for (auto it = oracle.rbegin(); it != oracle.rend(); ++it) {
+      Check(tiled.Insert(*it));
+      Check(!tiled.Insert(*it));
+    }
+    std::vector<LiveBinding> rows;
+    tiled.Publish(rows);
+    Check(rows == oracle && tiled.Size() == 0);
+  }
+  // Fill every word, including the final partial slab.
   constexpr std::size_t wide_bindings = 384;
   LiveBindings facts(points, wide_bindings);
   std::vector<LiveBinding> expected;

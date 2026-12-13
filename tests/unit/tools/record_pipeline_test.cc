@@ -108,6 +108,34 @@ void CheckStaggeredRecordsDoNotParkOrdinaryWorkers(bool overlap) {
   }
 }
 
+void CheckLateLargeRecordStartsWithOrdinaryWork() {
+  using namespace abcd::tools;
+  constexpr std::size_t count = 201;
+  constexpr std::array<std::size_t, 1> staggered{count - 1};
+  std::promise<void> large, ordinary;
+  auto large_started = large.get_future().share();
+  auto ordinary_started = ordinary.get_future();
+  std::vector<bool> written(count);
+  const auto prepare = [&](std::size_t ordinal) {
+    if (ordinal == staggered.front()) {
+      large.set_value();
+      Check(ordinary_started.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    } else {
+      if (ordinal == 0) ordinary.set_value();
+      Check(large_started.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    }
+    return ordinal;
+  };
+  const auto write = [&](std::size_t ordinal, std::size_t result) {
+    Check(ordinal == result && !written[ordinal]);
+    written[ordinal] = true;
+    return 0;
+  };
+  Check(ExportRecords(count, 2, prepare, [](std::size_t) { return RecordCharge{1, 1}; },
+                      write, nullptr, RecordWriteOrder::kCompletion, staggered) == 0);
+  Check(std::ranges::all_of(written, [](bool value) { return value; }));
+}
+
 void CheckOversizedHandoff(bool overlap) {
   using namespace abcd::tools;
   constexpr std::array<std::size_t, kMaxRecordWorkers> staggered{0, 1, 2, 3, 4, 5, 6, 7};
@@ -148,6 +176,7 @@ void CheckStaggeredPrepareFailure() {
 }  // namespace
 
 int main() {
+  CheckLateLargeRecordStartsWithOrdinaryWork();
   CheckManifestRows();
   CheckStaggeredRecordsDoNotParkOrdinaryWorkers(false);
   CheckStaggeredRecordsDoNotParkOrdinaryWorkers(true);
