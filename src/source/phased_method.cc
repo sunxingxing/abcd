@@ -851,11 +851,14 @@ std::variant<std::uint64_t, ExceptionControlError> PhasedBody::RetryLexicalScope
     const abc::MethodBody& body, LexicalScopeDemand scope) {
   using Error = ExceptionControlError;
   try {
-    if (continuation_ || storage_->protocols) return Error::kStructure;
-    if (std::holds_alternative<ForwardCaptureScopeDemand>(scope) && !storage_->control.skeleton.loops.empty())
+    if (continuation_ ||
+        (storage_->protocols && std::holds_alternative<ControlLoopScopeDemand>(scope)))
       return Error::kStructure;
 
-    auto result = BuildExceptionControl(body, storage_->graph, storage_->Input(), storage_->regions, nullptr, {}, {}, TryExitMode::kLexical, scope);
+    const auto* protocols = storage_->protocols ? &*storage_->protocols : nullptr;
+    const auto& original = protocols && storage_->protocol_body ? *storage_->protocol_body : body;
+    auto result = BuildExceptionControl(original, storage_->graph, storage_->Input(), storage_->regions,
+        protocols, storage_->control.continuations, storage_->control.single_pass, TryExitMode::kLexical, scope);
     if (const auto* error = std::get_if<Error>(&result)) return *error;
     auto* control = std::get_if<ExceptionControl>(&result);
     if (!control) return Error::kStructure;

@@ -26,8 +26,9 @@ class LoopControlBuilder {
   ControlPlan Build(bool forward = false, std::span<const std::optional<LoopId>> backedges = {},
                     ControlFallback fallback = ControlFallback::kNone,
                     std::optional<std::span<const analysis::ValueDefinition>> normal_values = {},
-                    std::span<const ControlScopeDemand> scopes = {}) {
-    forward = forward || !transfers_.empty();
+                    std::span<const ControlScopeDemand> scopes = {},
+                    std::optional<ForwardCaptureScopeDemand> capture = {}) {
+    forward = forward || !transfers_.empty() || capture.has_value();
     ResolveLoopExits(backedges, graph_.Kind() == ControlViewKind::kNormal ||
         forward || fallback == ControlFallback::kForward);
     forward |= !forward_exits_.empty();
@@ -40,7 +41,7 @@ class LoopControlBuilder {
         // Preserve closed decisions in this loop projection before a forward
         // label can split their expression-valued arms. Original value joins
         // are still at their original block IDs in normal flow.
-        return BuildScopedForwardControl(View(), roots, transfers, normal_values);
+        return BuildScopedForwardControl(View(), roots, transfers, normal_values, capture);
       }
       // The projection preserves original block IDs. Keep the declaration and
       // capture hints when structuring its regions; lifetime verification still
@@ -769,9 +770,11 @@ ControlPlan BuildLoopControl(ControlGraphView graph,
 }
 ControlPlan BuildLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, ControlFallback fallback,
-    std::span<const NestedForwardTransfer> transfers, std::span<const LoopExitConstraint> constraints) {
+    std::span<const NestedForwardTransfer> transfers, std::span<const LoopExitConstraint> constraints,
+    std::optional<ForwardCaptureScopeDemand> capture) {
   Require(loops.owners.size() == graph.NodeCount(), Error::kInvalidGraph);
-  return LoopControlBuilder(graph, entries, std::move(loops), transfers, constraints).Build(false, {}, fallback);
+  return LoopControlBuilder(graph, entries, std::move(loops), transfers, constraints)
+      .Build(false, {}, fallback, {}, {}, capture);
 }
 void VerifyScopedLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, const ControlPlan& plan, std::span<const LoopExitConstraint> constraints) {

@@ -7,6 +7,7 @@
 #include "for_of_scope.h"
 #include "forward_value_regions.h"
 
+#include <algorithm>
 #include <new>
 #include <stdexcept>
 
@@ -71,19 +72,32 @@ template <typename T> void Compare(const std::vector<T>& expected, const std::ve
 // creation sites for CellLifetimes and the independent tree check.
 ForwardCaptureScopeDemand CaptureAnchors(const ExceptionTopology& topology,
     const ExceptionPlan& plan, ForwardCaptureScopeDemand demand, std::vector<WorkBlockId>& projected) {
-  const auto owner = [&](WorkBlockId block) {
-    Require(block.value < topology.mapping.units.size() && block.value < topology.owners.size(),
-            Error::kStructure);
-    const auto* phase = std::get_if<PhaseControlUnit>(&topology.mapping.units[block.value]);
+  // Both projections publish phase units in original block order before
+  // appending wrappers. Native closes compact that prefix by removing their
+  // private phases. Look up the surviving unit instead of reusing the block ID.
+  const auto unit = [&](WorkBlockId block) -> WorkBlockId {
+    const auto& units = topology.mapping.units;
+    const auto at = std::lower_bound(units.begin(), units.end(), block,
+        [](const ExceptionControlUnit& candidate, WorkBlockId wanted) {
+          const auto* phase = std::get_if<PhaseControlUnit>(&candidate);
+          return phase && phase->block < wanted;
+        });
+    Require(at != units.end(), Error::kStructure);
+    const auto* phase = std::get_if<PhaseControlUnit>(&*at);
     Require(phase && phase->block == block, Error::kStructure);
-    return topology.owners[block.value];
+    const auto index = static_cast<std::size_t>(at - units.begin());
+    Require(index < topology.owners.size(), Error::kStructure);
+    return {static_cast<std::uint32_t>(index)};
   };
-  const auto declaration = owner(demand.declaration);
-  bool nested = false;
+  const auto declaration_unit = unit(demand.declaration);
+  const auto declaration = topology.owners[declaration_unit.value];
+  projected.reserve(demand.captures.size());
   for (const auto capture : demand.captures) {
-    if (owner(capture) != declaration) nested = true;
+    projected.push_back(unit(capture));
   }
-  if (!nested) return demand;
+  if (std::ranges::all_of(projected, [&](WorkBlockId at) {
+        return topology.owners[at.value] == declaration;
+      })) return {declaration_unit, projected};
   struct Anchor {
     std::optional<TryId> enclosing;
     bool emitted = false;
@@ -104,9 +118,8 @@ ForwardCaptureScopeDemand CaptureAnchors(const ExceptionTopology& topology,
       anchors[id.value].enclosing = anchors[parent->value].enclosing;
     }
   }
-  projected.resize(demand.captures.size());
   std::size_t count = 0;
-  for (const auto capture : demand.captures) {
+  for (const auto capture : projected) {
     const auto region = topology.owners[capture.value];
     if (region == declaration) {
       projected[count++] = capture;
@@ -120,7 +133,7 @@ ForwardCaptureScopeDemand CaptureAnchors(const ExceptionTopology& topology,
     projected[count++] = {topology.mapping.regions[outer->value]->wrapper.value};
   }
   projected.resize(count);
-  return {demand.declaration, projected};
+  return {declaration_unit, projected};
 }
 void LoopEntries(ExceptionControl& mapping, const ControlPlan& plan) {
   // O(V+R+L): a try arm beginning at a loop header enters its wrapper once;
@@ -264,8 +277,8 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     }
     std::optional<ControlLoopScopeDemand> loop_scope;
     if (scope) {
-      Require(!protocols && !single_pass && !continuations, Error::kInput);
       if (const auto* demand = std::get_if<ControlLoopScopeDemand>(&*scope)) loop_scope = *demand;
+      Require(!loop_scope || (!protocols && !single_pass && !continuations), Error::kInput);
     }
     auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,continuations):
         ProjectExceptionControl(graph, regions, exit_mode, loop_scope);
@@ -288,15 +301,17 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
         std::span<const analysis::ValueDefinition>{graph.values};
     auto skeleton = [&] {
       try {
-        if (const auto* deferred = scope ? std::get_if<ForwardCaptureScopeDemand>(&*scope) : nullptr) {
-          Require(topology.loops.loops.empty(), Error::kStructure);
-          std::vector<WorkBlockId> projected;
-          const auto anchors = CaptureAnchors(topology, regions, *deferred, projected);
-          const auto roots = Roots(topology);
-          return BuildScopedForwardControl(view, roots, topology.nested_transfers, std::nullopt, anchors, phased_values);
-        }
+        std::vector<WorkBlockId> projected;
+        std::optional<ForwardCaptureScopeDemand> captures;
+        if (const auto* deferred = scope ? std::get_if<ForwardCaptureScopeDemand>(&*scope) : nullptr)
+          captures = CaptureAnchors(topology, regions, *deferred, projected);
         if (!topology.loops.loops.empty())
-          return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), fallback, topology.nested_transfers, topology.loop_exit_constraints);
+          return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), fallback,
+              topology.nested_transfers, topology.loop_exit_constraints, captures);
+        if (captures) {
+          const auto roots = Roots(topology);
+          return BuildScopedForwardControl(view, roots, topology.nested_transfers, std::nullopt, captures, phased_values);
+        }
         if (!topology.nested_transfers.empty()) {
           const auto roots = Roots(topology);
           return BuildScopedForwardControl(view, roots, topology.nested_transfers, std::nullopt, {}, phased_values);
