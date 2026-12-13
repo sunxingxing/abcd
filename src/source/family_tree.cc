@@ -1003,7 +1003,7 @@ class FamilyTrees {
           };
           auto result = build_draft(&syntax.syntax);
           if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
-              failure && failure->cell_scope_escape && !for_of) {
+              failure && failure->cell_scope_escape) {
             const auto scope = std::visit([&](const auto& escape) -> LexicalScopeDemand {
               using Escape = std::decay_t<decltype(escape)>;
               if constexpr (std::is_same_v<Escape, DeferredCaptureScopeEscape>) {
@@ -1014,10 +1014,14 @@ class FamilyTrees {
             }, *failure->cell_scope_escape);
             const auto retried = phase->RetryLexicalScope(scope);
             if (std::holds_alternative<std::uint64_t>(retried)) {
+              // The iterator inputs borrow control units and placements from
+              // the selected layout, even when the protocol owner is unchanged.
               phased_check.reset();
+              for_of.reset();
+              if (auto fresh = phase->Phases().ForOfInput()) for_of.emplace(*fresh);
               auto replacement = Take<CheckedPhasedEvaluation, EvaluationFailure>(build_phased_evaluation());
               *checked_phased = std::move(replacement);
-              phased_check.emplace(*checked_phased, nullptr);
+              phased_check.emplace(*checked_phased, for_of ? &*for_of : nullptr);
               verify_deferred();
               result = build_draft(nullptr);
             }

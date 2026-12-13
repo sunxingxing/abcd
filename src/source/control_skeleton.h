@@ -78,7 +78,8 @@ void VerifyControlSkeleton(ControlGraphView graph, std::span<const ControlId> en
 [[nodiscard]] ControlPlan BuildLoopControl(ControlGraphView graph,
     std::span<const ScopedControlEntry> entries, ControlLoopLayout loops, ControlFallback fallback = ControlFallback::kNone,
     std::span<const NestedForwardTransfer> transfers = {},
-    std::span<const LoopExitConstraint> constraints = {});
+    std::span<const LoopExitConstraint> constraints = {},
+    std::optional<ForwardCaptureScopeDemand> capture = {});
 void VerifyScopedLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, const ControlPlan& plan, std::span<const LoopExitConstraint> constraints = {});
 void VerifyLoopForwardControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,

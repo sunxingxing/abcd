@@ -45,6 +45,13 @@ const joinRead = (prefix = '') => `export function run(mode, state) {
     }
     return 0;
   }`;
+const iteratorDeferred = (loop) => `export function run(mode, state) {
+    state.retain(() => value, next => { value = next; });
+    ${loop}
+    if (!state.stop(mode)) return 9;
+    let value = state.read();
+    return value;
+  }`;
 const fixtures = {
   method: `export class Parser { static run(mode, state) { ${body(false, true)} } }`,
   function: `export function run(mode, state) { ${body(false, true)} }`,
@@ -54,6 +61,9 @@ const fixtures = {
   joinRead: joinRead(),
   iterationRead: branchRead('for (const item of state.items(mode)) { if (state.open(item)) break; }'),
   loopRead: joinRead('for (let i = 0; i < 2; ++i) state.open(i);'),
+  deferredAfterExhaustion: iteratorDeferred('for (const item of state.items(mode)) state.open(item);'),
+  deferredAfterBreak: iteratorDeferred('for (const item of state.items(mode)) { if (state.open(item)) break; }'),
+  deferredAfterReturn: iteratorDeferred('for (const item of state.items(mode)) { if (state.open(item)) return 18; }'),
   protectedCapture: `export function run(mode, state) {
     try {
       state.retain(() => value, next => { value = next; return true; });
@@ -106,7 +116,7 @@ function observe(run, mode, fault) {
         yield input;
         events.push('exhaust');
       } finally {
-        events.push('close');
+        step('close');
       }
     },
     retain(read, write) {
@@ -121,6 +131,7 @@ function observe(run, mode, fault) {
       });
     },
     read() { return step('read', '<xml>'); },
+    stop(input) { return step('stop', input); },
     parse(text, read, write) {
       assert.equal(text, '<xml>');
       events.push(attempt(read));
@@ -154,7 +165,7 @@ try {
       assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
       const after = await load(readFileSync(join(output, record.source), 'utf8'));
       for (const mode of [false, true, 0, 1, null, {}, Symbol('open')]) {
-        for (const fault of ['', 'get open', 'open', 'read', 'parse', 'retain']) {
+        for (const fault of ['', 'get open', 'open', 'read', 'parse', 'retain', 'close', 'stop']) {
           assert.deepEqual(observe(after, mode, fault), observe(before, mode, fault), `${label}/${String(mode)}/${fault}`);
           ++comparisons;
         }
