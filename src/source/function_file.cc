@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "function_file.h"
+#include "record_module_reads.h"
 #include "abcd/analysis/transparent_rethrow.h"
 
 #include <algorithm>
@@ -637,7 +638,7 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
     if (modules) {
       if (modules->record() != method.owner_offset) throw Error::kIdentity;
       const auto module = modules->ForOwner(file, method.owner_offset);
-      auto resolved = ResolveModuleReads(file, header, module.get(), graph, identity.contract);
+      auto resolved = ResolveRecordModuleReads(file, header, module.get(), graph, identity.contract, *modules);
       if (const auto* error = std::get_if<ModuleReadFailure>(&resolved)) return FunctionFileFailure{*error};
       module_reads = std::get<ModuleReads>(std::move(resolved));
     }

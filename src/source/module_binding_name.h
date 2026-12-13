@@ -27,8 +27,13 @@ enum class ModuleBindingNameError : std::uint8_t { kName, kResourceLimit, kWorkL
 using ModuleBindingNameFailure = std::variant<ModuleBindingNameError, abc::MetadataError>;
 class RecordModuleContext;
 using SharedBindingNames = std::shared_ptr<const ModuleBindingNames>;
+using SharedLocalSlots = std::shared_ptr<const std::vector<abc::EntityOffset>>;
 class RecordModuleNames {
  public:
+  // Original wire entities in VM slot order. This does not resolve
+  // imports, synthesize aliases, or check the source identifier contract.
+  static SharedLocalSlots LocalSlots(const RecordModuleContext&, const corpus::AbcFile&,
+                                     const abc::Header&, const abc::ModuleInfo&);
   // Copies of a record context share one immutable inventory. Slot numbering
   // remains tied to the original module table, even for deferred work.
   static std::variant<SharedBindingNames, ModuleBindingNameFailure> Get(

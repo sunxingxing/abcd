@@ -13,6 +13,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <future>
+#include "../../../src/source/module_binding_name.h"
 #include <limits>
 
 namespace {
@@ -237,6 +239,19 @@ int main() {
   }
   Phased(anonymous, 1, true, true);
   const Fixture fixture;
+  const auto module = fixture.context->ForOwner(*fixture.file, fixture.context->record());
+  const auto slots = [&](const RecordModuleContext& context) {
+    return RecordModuleNames::LocalSlots(context, *fixture.file, fixture.header, *module);
+  };
+  auto first = std::async(std::launch::async, slots, *fixture.context);
+  const auto shared = slots(*fixture.context);
+  test::Check(shared == first.get() && shared->size() == 1 && shared->front() == kLocal);
+  try {
+    (void)slots(*anonymous.context);
+    test::Check(false);
+  } catch (abc::MetadataError error) {
+    test::Check(error == abc::MetadataError::kReference);
+  }
   for (auto count : {1U, 2U, 200U, 201U})
     for (bool local : {false, true}) Phased(fixture, count, local);
   Phased(fixture, 1, false, true);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "module_aliases.h"
+#include "record_module_reads.h"
 #include "effect_order.h"
 #include "module_binding_name.h"
 
@@ -55,7 +56,7 @@ class AliasBinder {
     }, input_.input);
     if (const auto* error = std::get_if<ModuleGuardError>(&guards)) throw *error;
     const auto module = context_.ForOwner(file_, input_.record);
-    auto resolved = ResolveModuleReads(file_, header_, module.get(), graph, identity.contract);
+    auto resolved = ResolveRecordModuleReads(file_, header_, module.get(), graph, identity.contract, context_);
     if (const auto* error = std::get_if<ModuleReadFailure>(&resolved)) throw *error;
     const auto& reads = std::get<ModuleReads>(resolved);
     Require(reads.bindings.size() == input_.guards.pairs.size(), Error::kCoverage);
