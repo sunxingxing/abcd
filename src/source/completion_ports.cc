@@ -100,7 +100,11 @@ class RelayGraph {
     for (const auto& edge : graph.edges) {
       const auto& source = graph.phases[edge.source.value];
       if (active[edge.target.value] && !active[edge.source.value] && !close[source.input.value] &&
-          source.reachability == PhaseReachability::kReachable) start(edge.target);
+          source.reachability == PhaseReachability::kReachable) {
+        start(edge.target);
+        if (edge.kind == FlowEdgeKind::kException)
+          fresh_entries_.push_back({{source.input, edge.successor}, edge.target});
+      }
     }
     for (std::size_t at = 0; at < pending.size(); ++at) {
       for (const auto& edge : Edges(pending[at])) {
@@ -126,6 +130,9 @@ class RelayGraph {
   }
   bool Forwards(ExceptionNodeId catcher) const {
     return catches_[catcher.value].has_value();
+  }
+  std::span<const std::pair<CompletionEdge, WorkBlockId>> FreshEntries() const {
+    return fresh_entries_;
   }
   const std::optional<CompletionPosition>& Next(const WorkEdge& edge) const {
     return next_[&edge - graph_.edges.data()];
@@ -154,6 +161,7 @@ class RelayGraph {
   std::vector<std::optional<WorkBlockId>> catches_;
   std::vector<std::optional<CompletionPosition>> next_;
   std::vector<std::uint8_t> relayed_, independent_;
+  std::vector<std::pair<CompletionEdge, WorkBlockId>> fresh_entries_;
 };
 bool ClosedReturn(const CompletionPortEntry& entry) {
   return entry.closed_guard && !entry.catcher &&
@@ -196,7 +204,8 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay,
       // original edge, in addition to closes witnessed in the chain.
       // The bit lives through verified close members or inert rethrows only.
       // A retained catch ends the chain before arbitrary code can reacquire.
-      closed_on_entry = entry->disposition == CompletionPortDisposition::kContinuation && entry->closed_guard;
+      closed_on_entry = entry->closed_guard && (entry->disposition == CompletionPortDisposition::kContinuation ||
+          entry->disposition == CompletionPortDisposition::kClosedThrow);
       if (closed_on_entry) {
         Need(ClosedReturn(*entry) ||
             (entry->catcher && entry->original.pending.kind == PendingCompletionKind::kThrow), Error::kActivation);
@@ -221,6 +230,9 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay,
       out.roots[e] = state(CompletionEntryIndex{e}, add(0, entry.protocol.value));
     }
   }
+  out.forward_entries.reserve(relay.FreshEntries().size());
+  for (const auto& [edge, block] : relay.FreshEntries())
+    out.forward_entries.push_back({edge, state(block, 0)});
   const auto expand = [&](std::size_t first) {
     for(std::size_t at=first;at<out.qualified.size();++at) {
       const auto route=out.qualified[at];
@@ -724,6 +736,7 @@ std::variant<std::uint64_t, CompletionPortFailure> VerifyProjection(const Comple
   if(supplied.gates!=expected.gates)return fail(Error::kActivation);
   if (supplied.relay_gates != expected.relay_gates ||
       supplied.closed_gate_arrivals != expected.closed_gate_arrivals) return fail(Error::kActivation);
+  if (supplied.forward_entries != expected.forward_entries) return fail(Error::kEntry);
   if(supplied.first_exit!=expected.first_exit || supplied.order!=expected.order || supplied.closed!=expected.closed || supplied.qualified!=expected.qualified || supplied.transitions!=expected.transitions || supplied.roots!=expected.roots)return fail(Error::kOrder);
   if (supplied.ordinary_qualified_count != expected.ordinary_qualified_count) return fail(Error::kOrder);
   if (supplied.resumes != expected.resumes || supplied.members != expected.members || supplied.range_members!=expected.range_members) return fail(Error::kCoverage);

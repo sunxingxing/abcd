@@ -28,12 +28,15 @@ struct RelayExits {
 }
 // Same universal forwarding proof as for-in, with every original throw entry
 // retained (ordinary RHS/body actions as well as native iterator events).
-void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,std::span<const std::optional<FlowPoint>> relay_targets){
+void VerifyProtocolForwardingRecovery(const FunctionTree&, RecoveryFlow& flow,
+    std::span<const std::optional<FlowPoint>> relay_targets,
+    std::span<const std::optional<FlowPoint>> forwarding_targets) {
   if(!flow.original || !flow.original->iterations)return;
   const auto& raw=*flow.original;const auto& f=raw.iterations->view.forwarding;
   if(f.regions.empty())return;
   const auto& ports = raw.iterations->view.completion_ports;
   Need(relay_targets.empty() || (ports && relay_targets.size() == ports->relay_gates.size()));
+  Need(forwarding_targets.empty() || forwarding_targets.size() == raw.exceptional_exits.size());
   Need(f.blocks.size()==raw.blocks.size() && f.operations.size()==raw.operations.size() && f.exits.size()==raw.exceptional_exits.size());
   auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<std::optional<std::uint32_t>> exits(raw.operations.size(),{},&memory);
@@ -148,6 +151,8 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,std
   for(std::uint32_t b=0;b<raw.blocks.size();++b){if(!f.blocks[b])continue;Need(good[b]);flow.original_phases[b]=FlowForwardedTryPhase{*f.blocks[b],WorkBlockId{b}};if(raw.phases[b].phase==ExceptionPhase::kCatch)flow.original_handlers[b]=FlowOriginalRouteCoverage::kComplete;}
   auto closed_dispatch = f.closed_dispatches.begin();
   for(std::uint32_t e=0;e<raw.exceptional_exits.size();++e){const auto& exit=raw.exceptional_exits[e];
+    const auto stage_target = forwarding_targets.empty() ? std::nullopt : forwarding_targets[e];
+    Need(!stage_target || (f.exits[e] && !f.operations[exit.op.value]));
     const bool composed = closed_dispatch != f.closed_dispatches.end() && closed_dispatch->original_exit == e;
     if (composed) {
       Need(f.exits[e] && !f.operations[exit.op.value] && relay_count);
@@ -195,6 +200,9 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,std
         }
       }
       if (RecoverForwardedExclusion(flow, e, target)) continue;
+      // Snapshot transport belongs to the independently qualified incoming
+      // edge. A closed dispatch can select a different source continuation.
+      Need(!stage_target || *stage_target == target);
       FlowPoint before;
       if (flow.original_actions[exit.op.value]) {
         // ProjectOriginal already binds native enumeration ports here. The

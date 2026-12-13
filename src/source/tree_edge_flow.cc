@@ -802,7 +802,10 @@ void TreeEdgeFlow::ProtocolOwned(const ForOfEmissionView& view) {
   for(std::size_t b=0;b<evaluation_.phis->bundles.size();++b) {
     const auto* id=std::get_if<analysis::EdgeId>(&evaluation_.phis->bundles[b].incoming);if(!id)continue;
     const auto& edge=graph_.edges[id->value];
-    if(!view.close_blocks[edge.source.value] && !view.close_blocks[edge.target.value])continue;
+    // A verified forwarding ingress can retire private stage copies before
+    // it enters the close forest. Consume the planner's replacement claim.
+    if (!view.close_blocks[edge.source.value] && !view.close_blocks[edge.target.value] &&
+        !view.exit_copies.ReplacesStage(*id)) continue;
     const auto placement = view.exit_copies.Placement(*id);
     if (placement == ForOfCopyPlacement::kAfterClose || placement == ForOfCopyPlacement::kStepSnapshot) {
       Require(visited_[b], TreeFlowError::kSequence);
@@ -818,9 +821,15 @@ void TreeEdgeFlow::ProtocolOwned(const ForOfEmissionView& view) {
         !view.close_blocks[edge.source.value] && view.close_blocks[edge.target.value]) continue;
     Require(flow_.copies[b].expressions.empty() && flow_.copies[b].temporaries.empty(),TreeFlowError::kSequence);visited_[b]=1;
   }
-  if(evaluation_.exceptions)for(std::size_t c=0;c<evaluation_.exceptions->commits.size();++c) {
-    const auto& commit=evaluation_.exceptions->commits[c];if(!view.close_blocks[commit.block.value])continue;
-    Require(commit.count==0 || view.exit_copies.Private(commit.first),TreeFlowError::kSequence);committed_[c]=1;
+  if (evaluation_.exceptions) for (std::size_t c = 0; c < evaluation_.exceptions->commits.size(); ++c) {
+    const auto& commit = evaluation_.exceptions->commits[c];
+    const bool forwarded = view.completion_ports && !view.forwarding.blocks.empty() &&
+        view.forwarding.blocks[commit.block.value];
+    if (!view.close_blocks[commit.block.value] && !forwarded) continue;
+    for (std::uint32_t i = 0; i < commit.count; ++i) {
+      Require(view.exit_copies.Private(CatchSlotId{commit.first.value + i}), TreeFlowError::kSequence);
+    }
+    committed_[c] = 1;
   }
 }
 void TreeEdgeFlow::Finish() {

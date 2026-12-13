@@ -515,17 +515,19 @@ class FlowBuilder {
     std::vector<FlowCloseFailureArrival> close_arrivals;
     FlowDominanceCache topology(result);
     {
-      std::vector<std::optional<FlowPoint>> relay_targets, enumeration_continuations;
+      std::vector<std::optional<FlowPoint>> relay_targets, enumeration_continuations, forwarding_targets;
       if (result.original && result.original->iterations) {
         if (const auto& ports = result.original->iterations->view.completion_ports) {
           relay_targets.resize(ports->relay_gates.size());
+          if (!ports->forward_entries.empty()) forwarding_targets.resize(result.original->exceptional_exits.size());
         }
         if (!result.original->enumeration_exits.empty() && !result.original->iterations->enclosing_transfers.empty())
           enumeration_continuations.resize(tree_.statements.size());
       }
       auto* snapshots = result.original && !result.original->exception_stages.empty() ? &close_arrivals : nullptr;
-      VerifyForOfRecovery(tree_,result,topology,statement_actions_,relay_targets,snapshots,repeats_,enumeration_continuations);
-      VerifyProtocolForwardingRecovery(tree_,result,relay_targets);
+      VerifyForOfRecovery(tree_,result,topology,statement_actions_,relay_targets,snapshots,repeats_,
+          enumeration_continuations,forwarding_targets);
+      VerifyProtocolForwardingRecovery(tree_,result,relay_targets,forwarding_targets);
       VerifyForInRecovery(tree_, result, enumeration_continuations);
     }
     IndexOriginalEvaluationDemand(result);
