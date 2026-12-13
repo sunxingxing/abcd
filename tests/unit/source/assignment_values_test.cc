@@ -8,6 +8,7 @@
 #include <sstream>
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/assignment_values.h"
+#include "../../../src/source/phase_corridor.h"
 
 #include "../../../src/analysis/phased_value_import.h"
 #include "analysis/ssa_fixture.h"
@@ -406,6 +407,60 @@ void PhiAssignments(bool emit = false) {
   }
 }
 
+void AssignmentProtection(std::size_t padding) {
+  using namespace abcd;
+  const auto take = []<class T, class... Errors>(std::variant<T, Errors...> result,
+      std::source_location at = std::source_location::current()) {
+    Check(std::holds_alternative<T>(result), at);
+    return std::get<T>(std::move(result));
+  };
+  const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
+  constexpr std::uint8_t kParameter = 3;
+  for (const bool outside : {false, true}) {
+    std::vector<std::uint8_t> bytes{op(abc::Opcode::kNEWLEXENV_IMM8), 1,
+        op(abc::Opcode::kLDA_V8), kParameter};
+    const auto store_pc = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0});
+    bytes.insert(bytes.end(), padding, op(abc::Opcode::kNOP));
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kParameter});
+    const auto read_pc = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0, op(abc::Opcode::kRETURN)});
+    const auto handler = static_cast<std::uint32_t>(bytes.size());
+    bytes.push_back(op(abc::Opcode::kRETURN));
+    auto body = test::Body(bytes);
+    const auto start = outside ? read_pc : store_pc;
+    body.tries = {{{start}, handler - start, 0, 1}};
+    body.handlers = {{std::nullopt, {handler}, 1}};
+    const auto frame = take(abc::BuildFrameLayout(0, 4, {true, true, false, true}));
+    const auto flow = take(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
+    const auto ssa = take(ExceptionSsa::Build(flow, frame.registers));
+    const auto env = take(AnalyzeExceptionEnvironments(flow));
+    std::vector<EntryValueFact> inputs;
+    for (std::uint32_t i = 0; i < ssa.Values().size(); ++i) {
+      if (std::holds_alternative<abc::RegisterId>(ssa.Values()[i].slot) &&
+          std::holds_alternative<MethodEntry>(ssa.Values()[i].origin))
+        inputs.push_back({{i}, ValueKinds::Language()});
+    }
+    const auto values = take(ExceptionValueFlow::Build(flow, ssa, inputs, PendingExceptionValues::kLanguage));
+    const auto proof = take(VerifyExceptionInputs(flow, ssa, env, values));
+    const auto graph = take(ImportPhasedValues({flow, ssa, env, values, proof, frame}));
+    const auto layout = take(BuildExceptionRegions(body, flow));
+    const auto store = std::ranges::find_if(graph.ops, [](const ValueOp& value) {
+      return std::holds_alternative<ValueLexicalStore>(value.operation);
+    });
+    Check(store != graph.ops.end());
+    const auto id = OpId{static_cast<std::uint32_t>(store - graph.ops.begin())};
+    const auto without_protection = take(BuildPhasedEvaluationPlan(graph));
+    Check(without_protection.operations[id.value].kind == EvaluationKind::kInline);
+    const ScopedExceptionLayout scope(graph, &layout);
+    const auto plan = take(BuildPhasedEvaluationPlan(graph));
+    Check(plan.operations[id.value].kind == (outside ? EvaluationKind::kRoot : EvaluationKind::kInline));
+    Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, plan)));
+    if (outside) Check(std::holds_alternative<EvaluationFailure>(
+        VerifyPhasedEvaluationPlan(graph, without_protection)));
+  }
+}
+
 std::uint64_t CellAssignments(std::uint32_t count, bool declaration, bool observed = false) {
   Fixture fixture;
   const auto allocation = fixture.Add(ValueEnvironmentPush{static_cast<std::uint16_t>(count), {}}, true, {});
@@ -538,6 +593,7 @@ int main(int argc,char** argv) {
     previous = work;
   }
   MultipleArguments(false); MultipleArguments(true);
+  for (const auto padding : {0U, 200U, 201U, 400U}) AssignmentProtection(padding);
   for (const auto copies : {0U, 4U, 200U, 201U, 400U, 800U}) Phased(false, false, copies, true);
   for (const auto copies : {0U, 201U}) Phased(false, false, copies, true, true);
   Phased(true, false, 4, true); Phased(false, true, 4, true);

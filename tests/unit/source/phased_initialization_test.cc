@@ -7,6 +7,7 @@
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/cell_lifetime.h"
 #include "../../../src/source/method_performance.h"
+#include "../../../src/source/phase_corridor.h"
 #include "../../../src/source/tree_semantics.h"
 #include "abcd/analysis/exception_locals.h"
 #include "analysis/ssa_fixture.h"
@@ -46,6 +47,7 @@ void ScopeEscape(abc::ProfileId profile) {
   // referenced after try. Admission must not silently move its declaration.
   test::Check(std::get<CellLifetimeError>(BuildPhasedCellLifetimes(
       graph, environments, cells, {body, input, regions, control})) == CellLifetimeError::kScopeEscape);
+  const ScopedExceptionLayout layout(graph, &regions.layout);
   const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
   FunctionSyntax syntax{}; syntax.callable = CallableKind::kFunction;
   syntax.strictness = Strictness::kStrict; syntax.parameters.resize(frame.parameters);
@@ -208,12 +210,13 @@ void Run(abc::ProfileId profile, StoreOrder order, std::size_t count = 1,
     // the CellEvaluation boundary reports its nested failure as initialization.
     test::Check(std::get<CellEvaluationError>(VerifyCellEvaluation(
         graph, std::get<CellEvaluation>(evaluated))) == CellEvaluationError::kInitialization);
+    const PhasedValueInput input{flow, ssa, env, values, proof, frame};
+    const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+    const ScopedExceptionLayout layout(graph, &regions.layout);
     const auto evaluation = BuildPhasedEvaluationPlan(graph);
     test::Check(std::holds_alternative<EvaluationPlan>(evaluation));
     test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(
         graph, std::get<EvaluationPlan>(evaluation))));
-    const PhasedValueInput input{flow, ssa, env, values, proof, frame};
-    const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
     const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
     FunctionSyntax syntax{}; syntax.callable = CallableKind::kFunction;
     syntax.strictness = Strictness::kStrict; syntax.parameters.resize(frame.parameters);
