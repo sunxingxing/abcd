@@ -311,13 +311,12 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
         if (!topology.loops.loops.empty())
           return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), fallback,
               topology.nested_transfers, topology.loop_exit_constraints, captures);
-        if (captures) {
+        if (captures || !topology.nested_transfers.empty()) {
           const auto roots = Roots(topology);
-          return BuildScopedForwardControl(view, roots, topology.nested_transfers, std::nullopt, captures, phased_values);
-        }
-        if (!topology.nested_transfers.empty()) {
-          const auto roots = Roots(topology);
-          return BuildScopedForwardControl(view, roots, topology.nested_transfers, std::nullopt, {}, phased_values);
+          const auto groups = single_pass ? BuildSinglePassOrderGroups(graph, topology.mapping, *single_pass) :
+              ForwardOrderGroupIndex{};
+          return BuildScopedForwardControl(view, roots, topology.nested_transfers, std::nullopt, captures,
+              phased_values, groups.View());
         }
         try { return BuildControlSkeleton(view, topology.entries); }
         catch (const ControlFailure& failure) {
@@ -430,6 +429,14 @@ static std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl
       for(std::size_t n=0;n<a.nodes.size();++n){const auto& x=a.nodes[n];const auto& y=b.nodes[n];Require(x.block==y.block && x.next==y.next && x.synthetic==y.synthetic && x.arms.has_value()==y.arms.has_value() && x.decision.has_value()==y.decision.has_value(),Error::kStructure);if(x.arms)Require(x.arms->taken==y.arms->taken && x.arms->fallthrough==y.arms->fallthrough,Error::kStructure);if(x.decision)Require(x.decision->evaluate==y.decision->evaluate && x.decision->evaluate_on_taken==y.decision->evaluate_on_taken && x.decision->shared_on_taken==y.decision->shared_on_taken && x.decision->join==y.decision->join && x.decision->predicate==y.decision->predicate && x.decision->prefix==y.decision->prefix,Error::kStructure);}
       for(std::size_t n=0;n<a.loops.size();++n){const auto& x=a.loops[n];const auto& y=b.loops[n];Require(x.header==y.header && x.parent==y.parent && x.body==y.body && x.wrapper==y.wrapper && x.exit==y.exit,Error::kStructure);}
       for(std::size_t n=0;n<a.edges.size();++n){const auto& x=a.edges[n];const auto& y=b.edges[n];Require(x.edge==y.edge && x.owner==y.owner && x.placement==y.placement,Error::kStructure);}
+      Require(bool(a.forward_regions) == bool(b.forward_regions), Error::kStructure);
+      if (a.forward_regions) {
+        Compare(a.forward_regions->regions, b.forward_regions->regions);
+        Compare(a.forward_regions->entries, b.forward_regions->entries);
+        Compare(a.forward_regions->components, b.forward_regions->components);
+        Require(a.forward_regions->outer == b.forward_regions->outer &&
+            a.forward_regions->layout == b.forward_regions->layout, Error::kStructure);
+      }
       Compare(expected->iterator_scopes,control.iterator_scopes);Compare(expected->units,control.units);Compare(expected->arcs,control.arcs);Compare(expected->regions,control.regions);Compare(expected->region_roles,control.region_roles);Compare(expected->protocol_ports,control.protocol_ports);Compare(expected->inactive_phases,control.inactive_phases);
       Compare(expected->forwarded_enclosures, control.forwarded_enclosures);
       Compare(expected->inactive_controls, control.inactive_controls);

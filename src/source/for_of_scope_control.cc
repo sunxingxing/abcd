@@ -7,6 +7,7 @@
 #include <tuple>
 
 #include "for_of_scope.h"
+#include "forward_control.h"
 namespace abcd::source {
 namespace {
 struct SinglePassSuccess {
@@ -72,6 +73,69 @@ void PlaceSinglePassSuccess(const analysis::ValueProgram& graph,
   }
 }
 }  // namespace
+
+analysis::ExceptionNodeId SinglePassSource(const analysis::ValueProgram& graph,
+    const ExceptionControl& control, const ExceptionControlUnit& unit) {
+  using namespace analysis;
+  return std::visit([&](const auto& node) -> ExceptionNodeId {
+    using Unit = std::decay_t<decltype(node)>;
+    if constexpr (std::is_same_v<Unit, PhaseControlUnit>) return graph.phases[node.block.value].input;
+    else if constexpr (std::is_same_v<Unit, ProtocolCloseUnit>) return node.entry.source;
+    else if constexpr (std::is_same_v<Unit, TryExitUnit>) return graph.phases[node.target.value].input;
+    else return graph.phases[control.regions[node.region.value]->entry_phase.value].input;
+  }, unit);
+}
+
+ForwardOrderGroupIndex BuildSinglePassOrderGroups(const analysis::ValueProgram& graph,
+    const ExceptionControl& control, const SinglePassScopes& proof) {
+  if (proof.parents.size() != proof.scopes.size() || proof.scopes.size() >= UINT32_MAX ||
+      proof.coverage.size() > UINT32_MAX) throw ControlError::kInvalidGraph;
+  std::vector<std::uint32_t> depth(proof.parents.size());
+  std::vector<std::uint8_t> open(proof.parents.size());
+  std::vector<IteratorProtocolId> path;
+  for (std::uint32_t p = 0; p < depth.size(); ++p) {
+    auto at = std::optional{IteratorProtocolId{p}};
+    while (at) {
+      if (at->value >= depth.size() || open[at->value]) throw ControlError::kInvalidGraph;
+      if (depth[at->value]) break;
+      open[at->value] = 1;
+      path.push_back(*at);
+      at = proof.parents[at->value];
+    }
+    auto level = at ? depth[at->value] : 0;
+    while (!path.empty()) {
+      depth[path.back().value] = ++level;
+      open[path.back().value] = 0;
+      path.pop_back();
+    }
+  }
+  auto sources = proof.coverage;
+  for (const auto& member : sources)
+    if (member.protocol.value >= depth.size() || !proof.scopes[member.protocol.value])
+      throw ControlError::kInvalidGraph;
+  std::sort(sources.begin(), sources.end(), [&](const auto& a, const auto& b) {
+    if (a.node != b.node) return a.node < b.node;
+    if (depth[a.protocol.value] != depth[b.protocol.value])
+      return depth[a.protocol.value] > depth[b.protocol.value];
+    return a.protocol < b.protocol;
+  });
+  ForwardOrderGroupIndex result;
+  result.count = proof.scopes.size();
+  result.offsets.reserve(control.units.size() + 1);
+  result.groups.reserve(sources.size());
+  for (const auto& unit : control.units) {
+    result.offsets.push_back(static_cast<std::uint32_t>(result.groups.size()));
+    const auto source = SinglePassSource(graph, control, unit);
+    auto member = std::lower_bound(sources.begin(), sources.end(), source,
+        [](const auto& a, auto b) { return a.node < b; });
+    for (; member != sources.end() && member->node == source; ++member) {
+      if (result.groups.size() == UINT32_MAX) throw ControlError::kResourceLimit;
+      result.groups.push_back({member->protocol.value});
+    }
+  }
+  result.offsets.push_back(static_cast<std::uint32_t>(result.groups.size()));
+  return result;
+}
 
 void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
                            const SinglePassScopes& proof) {
@@ -202,16 +266,23 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
           // the checked close arc and the logical exit have the same target.
           if (node.next) {
             const auto& continuation = c.skeleton.nodes[node.next->value];
-            const auto* transfer = std::get_if<LoopTransfer>(&continuation.synthetic);
-            if (transfer && transfer->kind == LoopTransferKind::kBreak) {
-              const auto* arc = std::get_if<EdgeId>(&transfer->source);
-              const auto exit = c.skeleton.loops[transfer->loop.value].exit;
-              if (arc && arc->value < c.arcs.size() && arc->value < c.skeleton.edges.size() &&
-                  !c.arcs[arc->value].edge && c.skeleton.edges[arc->value].owner == ControlId{n} &&
-                  c.skeleton.edges[arc->value].placement == EdgePlacement::kNext &&
-                  exit && target->value < raw.size() && raw[target->value] == ControlId{exit->value})
-                retired_breaks.push_back(*node.next);
+            const EdgeId* arc = nullptr;
+            std::optional<ControlId> destination;
+            if (const auto* loop = std::get_if<LoopTransfer>(&continuation.synthetic);
+                loop && loop->kind == LoopTransferKind::kBreak) {
+              arc = std::get_if<EdgeId>(&loop->source);
+              const auto landing = c.skeleton.loops[loop->loop.value].exit;
+              if (landing) destination = ControlId{landing->value};
+            } else if (const auto* label = std::get_if<RegionTransfer>(&continuation.synthetic)) {
+              arc = std::get_if<EdgeId>(&label->source);
+              const auto landing = c.skeleton.forward_regions->regions[label->scope.value].target;
+              if (landing) destination = ControlId{landing->value};
             }
+            if (arc && arc->value < c.arcs.size() && arc->value < c.skeleton.edges.size() &&
+                !c.arcs[arc->value].edge && c.skeleton.edges[arc->value].owner == ControlId{n} &&
+                c.skeleton.edges[arc->value].placement == EdgePlacement::kNext &&
+                destination && target->value < raw.size() && raw[target->value] == destination)
+              retired_breaks.push_back(*node.next);
           }
           node.next.reset();
         }

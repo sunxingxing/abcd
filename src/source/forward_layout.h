@@ -31,12 +31,31 @@ struct ForwardForestLayout {
   std::vector<ForwardComponent> components;
   bool operator==(const ForwardForestLayout&) const = default;
 };
+struct ForwardOrderGroup { std::uint32_t value; auto operator<=>(const ForwardOrderGroup&) const = default; };
+// Optional ready-order preferences for independently proved lexical activations.
+// Nodes can belong to several groups, in order of preference at that node.
+// Membership imposes no executable edge and does not authorize source transfers.
+struct ForwardOrderGroups {
+  std::span<const std::uint32_t> offsets;
+  std::span<const ForwardOrderGroup> groups;
+  std::size_t count = 0;
+  [[nodiscard]] std::span<const ForwardOrderGroup> At(ControlNodeId node) const {
+    if (offsets.empty()) return {};
+    return groups.subspan(offsets[node.value], offsets[node.value + 1] - offsets[node.value]);
+  }
+};
+struct ForwardOrderGroupIndex {
+  std::vector<std::uint32_t> offsets;
+  std::vector<ForwardOrderGroup> groups;
+  std::size_t count = 0;
+  [[nodiscard]] ForwardOrderGroups View() const { return {offsets, groups, count}; }
+};
 // The optional lexical demand constrains the order within one component.
 // It never adds an executable arc. Cell lifetime verification must still
 // establish that the resulting declaration scope encloses the creation.
 [[nodiscard]] ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     std::span<const ControlNodeId> entries, std::span<const NestedForwardExit> exits = {},
-    std::optional<ForwardCaptureScopeDemand> scope = {});
+    std::optional<ForwardCaptureScopeDemand> scope = {}, ForwardOrderGroups groups = {});
 void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ForwardLayout& layout,std::span<const ForwardComponent> components,std::span<const NestedForwardExit> exits = {});
 void VerifyForwardForestLayout(ControlGraphView graph, std::span<const ControlNodeId> entries,

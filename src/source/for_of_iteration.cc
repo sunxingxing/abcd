@@ -538,15 +538,12 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
       std::sort(sources.begin(),sources.end(),[&](auto a,auto b){return a<b;});
       for(std::uint32_t n=0;n<topology.mapping.units.size();++n) {
         const auto& unit=topology.mapping.units[n];
-        std::uint32_t source;
-        if(const auto* close=std::get_if<ProtocolCloseUnit>(&unit)) {
-          source=close->entry.source.value;
-        } else if (const auto* exit=std::get_if<TryExitUnit>(&unit)) {
-          // A lexical try exit relays the current activation when its exact
-          // original continuation remains inside the single-pass scope.
-          q.Require(exit->target.value<g.phases.size());
-          source=g.phases[exit->target.value].input.value;
-        } else continue;
+        const auto* exit=std::get_if<TryExitUnit>(&unit);
+        if (!exit && !std::holds_alternative<ProtocolCloseUnit>(unit)) continue;
+        q.Require(!exit || exit->target.value<g.phases.size());
+        // A lexical try exit relays the activation of its exact continuation.
+        // Both the counter and the lexical layout use that source boundary.
+        const auto source=SinglePassSource(g,topology.mapping,unit).value;
         auto at=std::lower_bound(sources.begin(),sources.end(),std::pair{source,std::uint32_t{0}},[&](auto a,auto b){return a<b;});
         for(;at!=sources.end()&&at->first==source;++at){single_nodes.insert({at->second,n});}
       }
