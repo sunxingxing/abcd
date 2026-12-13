@@ -500,15 +500,14 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     // independently derived body split supplies their exact original extent;
     // count through those arms up to their certified close-entry unit.
     std::pmr::set<Query> body_nodes(&q.memory);
-    std::pmr::vector<Query> body_entries(&q.memory);
-    const auto body_member=[&](Query member) {
-      const auto [entry,added]=body_nodes.insert(member);
-      if(!added)return;
-      body_entries.push_back(*entry);
+    std::pmr::vector<Query> entries(&q.memory);
+    const auto member_of=[&](std::pmr::set<Query>& members, Query member) {
+      const auto [entry,added]=members.insert(member);
+      if(added) entries.push_back(*entry);
     };
     for(const auto& region:owner.Summary().regions)for(const auto& range:region.boundary->protected_ranges) {
       if(range.role!=ProtectedRangeRole::kLoopBody)continue;
-      for(const auto n:range.ordinary){if(raw[n.value])body_member({region.protocol.value,raw[n.value]->value});}
+      for(const auto n:range.ordinary){if(raw[n.value])member_of(body_nodes,{region.protocol.value,raw[n.value]->value});}
     }
     // A nested try can head a terminal arm and lie outside the natural loop.
     // Its protected entry still inherits the enclosing loop's activation
@@ -517,28 +516,39 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     for(const auto& projected:topology.mapping.regions) {
       if(projected)wrappers_by_body.emplace(projected->body.value,projected->wrapper.value);
     }
-    for(std::size_t at=0;at<body_entries.size();++at) {
-      const auto [protocol,entry]=body_entries[at];
-      const auto [first,last]=wrappers_by_body.equal_range(entry);
-      for(auto wrapper=first;wrapper!=last;++wrapper)body_member({protocol,wrapper->second});
-    }
+    const auto include_wrappers=[&](std::pmr::set<Query>& members) {
+      // A wrapper may enter another wrapper before reaching the original
+      // protected phase. Both scope proofs inherit membership along that
+      // same entry chain. Handler entries do not establish membership.
+      for(std::size_t at=0;at<entries.size();++at) {
+        const auto [protocol,entry]=entries[at];
+        const auto [first,last]=wrappers_by_body.equal_range(entry);
+        for(auto wrapper=first;wrapper!=last;++wrapper)member_of(members,{protocol,wrapper->second});
+      }
+      entries.clear();
+    };
+    include_wrappers(body_nodes);
     std::pmr::set<Query> single_nodes(&q.memory);
     if(control.single_pass) {
-      for(const auto& m:control.single_pass->coverage){if(raw[m.node.value])single_nodes.insert({m.protocol.value,raw[m.node.value]->value});}
+      for(const auto& m:control.single_pass->coverage){if(raw[m.node.value])member_of(single_nodes,{m.protocol.value,raw[m.node.value]->value});}
+      include_wrappers(single_nodes);
       std::pmr::vector<std::pair<std::uint32_t,std::uint32_t>> sources(&q.memory);
       sources.reserve(control.single_pass->coverage.size());
       for(const auto& m:control.single_pass->coverage){sources.push_back({m.node.value,m.protocol.value});}
       std::sort(sources.begin(),sources.end(),[&](auto a,auto b){return a<b;});
       for(std::uint32_t n=0;n<topology.mapping.units.size();++n) {
-        std::optional<ExceptionNodeId> source;
-        if(const auto* c=std::get_if<ProtocolCloseUnit>(&topology.mapping.units[n]))source=c->entry.source;
-        else if(const auto* t=std::get_if<TryControlUnit>(&topology.mapping.units[n]);t && topology.mapping.regions[t->region.value]) {
-          const auto b=topology.mapping.regions[t->region.value]->body;
-          if(const auto* p=std::get_if<PhaseControlUnit>(&topology.mapping.units[b.value]))source=g.phases[p->block.value].input;
-        }
-        if(!source)continue;
-        auto at=std::lower_bound(sources.begin(),sources.end(),std::pair{source->value,std::uint32_t{0}},[&](auto a,auto b){return a<b;});
-        for(;at!=sources.end()&&at->first==source->value;++at){single_nodes.insert({at->second,n});}
+        const auto& unit=topology.mapping.units[n];
+        std::uint32_t source;
+        if(const auto* close=std::get_if<ProtocolCloseUnit>(&unit)) {
+          source=close->entry.source.value;
+        } else if (const auto* exit=std::get_if<TryExitUnit>(&unit)) {
+          // A lexical try exit relays the current activation when its exact
+          // original continuation remains inside the single-pass scope.
+          q.Require(exit->target.value<g.phases.size());
+          source=g.phases[exit->target.value].input.value;
+        } else continue;
+        auto at=std::lower_bound(sources.begin(),sources.end(),std::pair{source,std::uint32_t{0}},[&](auto a,auto b){return a<b;});
+        for(;at!=sources.end()&&at->first==source;++at){single_nodes.insert({at->second,n});}
       }
     }
     while(!queue.empty()){
