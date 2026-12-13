@@ -630,6 +630,108 @@ async function compareProtectedDestructuring(directory) {
   return comparisons;
 }
 
+function observeGeneratorClose(run, request, failures) {
+  const events = [];
+  const payload = new Error('caller payload');
+  const classify = error => error === payload ? 'caller payload' : error;
+  const markers = {outer: new Error('outer'), middle: new Error('middle'), inner: new Error('inner')};
+  const exception = error => {
+    for (const [name, marker] of Object.entries(markers)) if (error === marker) return name;
+    assert.ok(error === payload || error instanceof TypeError);
+    return error === payload ? classify(error) : 'TypeError';
+  };
+  const iterable = name => ({[Symbol.iterator]() {
+    events.push([name, 'acquire']);
+    let done = false;
+    return {
+      next() {
+        events.push([name, 'next']);
+        const result = {done, value: name};
+        done = true;
+        return result;
+      },
+      get return() {
+        events.push([name, 'read return']);
+        const mode = failures[name];
+        if (mode === 'getter') throw markers[name];
+        if (mode === 'missing') return undefined;
+        if (mode === 'null') return null;
+        const iterator = this;
+        return function(...args) {
+          assert.equal(this, iterator);
+          assert.deepEqual(args, []);
+          events.push([name, 'call return']);
+          if (mode === 'call') throw markers[name];
+          return mode === 'primitive' ? 7 : {};
+        };
+      },
+    };
+  }});
+  const generator = run({
+    outer: iterable('outer'),
+    middle(value) {
+      events.push(['select middle', value]);
+      return iterable('middle');
+    },
+    inner(value) {
+      events.push(['select inner', value]);
+      return iterable('inner');
+    },
+    caught(error) { events.push(['caught', exception(error)]); return 'caught'; },
+  });
+  const step = mode => {
+    try {
+      const {value, done} = generator[mode](payload);
+      events.push([mode, classify(value), done]);
+    } catch (error) {
+      events.push([mode, 'throw', exception(error)]);
+    }
+  };
+  step('next');
+  step(request);
+  step('next');
+  return events;
+}
+
+async function compareGeneratorCloseChains(directory) {
+  const nested = 'for (const x of o.outer) for (const y of o.inner(x)) yield y;';
+  const variants = {
+    single: 'for (const x of o.outer) yield x;',
+    nested,
+    caught: `try { ${nested} } catch (error) { return o.caught(error); }`,
+    deeper: 'for (const x of o.outer) for (const y of o.middle(x)) for (const z of o.inner(y)) yield z;',
+  };
+  const modes = ['object', 'missing', 'null', 'getter', 'call', 'primitive'];
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const source = `export function* run(o) { ${body} }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `generator-close-${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `generator-close-${name}-API${api}-O${level}`;
+      const output = join(directory, label);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.equal(row?.source_complete, true, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const request of ['next', 'return', 'throw']) {
+        for (const outer of modes) for (const inner of name === 'single' ? ['object'] : modes) {
+          const failures = {outer, middle: outer, inner};
+          assert.deepEqual(observeGeneratorClose(recovered, request, failures),
+            observeGeneratorClose(original, request, failures), `${label} ${request} ${outer} ${inner}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-loop-exit-nesting-'));
 try {
   const source = join(directory, 'oracle.mjs');
@@ -642,6 +744,7 @@ try {
   comparisons += await compareSiblingContinuations(directory);
   const protectedComparisons = await compareProtectedExits(directory);
   const destructuringComparisons = await compareProtectedDestructuring(directory);
+  const generatorComparisons = await compareGeneratorCloseChains(directory);
   for (const level of [0, 2]) {
     const abc = join(directory, `O${level}.abc`);
     const output = join(directory, `O${level}`);
@@ -660,6 +763,7 @@ try {
   console.log(`${comparisons} loop nesting trace comparisons`);
   console.log(`${protectedComparisons} protected loop exit trace comparisons`);
   console.log(`${destructuringComparisons} protected destructuring and iteration trace comparisons`);
+  console.log(`${generatorComparisons} generator iterator close trace comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

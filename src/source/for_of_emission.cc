@@ -1910,8 +1910,10 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
   for (const auto& route : plan.yield_returns) {
     const auto& loop = out.loops[route.protocol.value];
     auto* close = out.closes[route.close.value];
+    // The recovery flow replays the qualified close chain from the yield's
+    // RETURN edge, including any enclosing iterator actions.
     q.Require(close && !close->closed_return && !close->requires_finalizer &&
-        loop.lowering == ForOfLowering::kLanguage && !loop.enclosing &&
+        loop.lowering == ForOfLowering::kLanguage &&
         (out.close_stages.transfers.empty() || !out.close_stages.transfers[route.close.value]));
     close->yield = route.yield;
   }
