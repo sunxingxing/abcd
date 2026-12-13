@@ -108,8 +108,39 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   const auto leaves_scope = [&](LoopId loop, std::optional<LoopId> owner) {
     return !owner || !encloses(loop, *owner);
   };
+  std::vector<std::optional<LoopId>> body_scopes;
+  if (!enclosing_exits.empty() && !loops.iterator_body_scopes.empty()) {
+    // Reparenting can change LoopIds. Resolve original body headers against
+    // the current forest. Only compatible enclosing activations can refine
+    // the owner; the complete predecessor census below still applies.
+    std::vector<std::optional<LoopId>> body_headers(graph.NodeCount());
+    std::vector<bool> conflicting(graph.NodeCount());
+    body_scopes.resize(graph.NodeCount());
+    for (std::uint32_t l = 0; l < loop_count; ++l) body_headers[loops.loops[l].header.value] = LoopId{l};
+    for (const auto membership : loops.iterator_body_scopes) {
+      if (membership.header.value >= body_headers.size() || membership.node.value >= body_scopes.size())
+        throw ControlError::kInvalidGraph;
+      const auto scope = body_headers[membership.header.value];
+      if (!scope || conflicting[membership.node.value]) continue;
+      auto& current = body_scopes[membership.node.value];
+      if (!current || encloses(*current, *scope)) current = scope;
+      else if (!encloses(*scope, *current)) {
+        current.reset();
+        conflicting[membership.node.value] = true;
+      }
+    }
+  }
+  const auto required_body = [&](ControlNodeId node) {
+    return body_scopes.empty() ? std::nullopt : body_scopes[node.value];
+  };
   const auto exit_scope = [&](ControlArcId id, ControlNodeId source) {
     const auto owner = loops.owners[source.value];
+    if (!body_scopes.empty()) {
+      const auto target = graph.Arc(id).target;
+      if (const auto required = required_body(target);
+          owner && required && encloses(*required, *owner) && adoptable(*required, loops.owners[target.value]))
+        return required;
+    }
     if (!enclosing_exits.empty()) {
       // A child loop can leave both itself and its lexical parent. Count the
       // crossing at the outer exit until this source obtains a new owner.
@@ -327,8 +358,9 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       // Distinct preserving exits remain distinct continuations. Let the
       // shared region builder handle/refuse multiple exits; never absorb one
       // into the loop just because another preserving arm sorts first.
-      if (!derive_follow && ((!extend_required_scope && seed == following) ||
-          preserving[graph.Arc(*seed).target.value])) continue;
+      const auto target = graph.Arc(*seed).target;
+      if (!derive_follow && (preserving[target.value] ||
+          (!extend_required_scope && seed == following && required_body(target) != loop))) continue;
       enqueue(*seed);
     }
     for (std::size_t first = begin; first < count; ++first) {
@@ -341,7 +373,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       const auto owner = exit_scope(id, edge.source);
       const auto target = edge.target;
       const auto& node = graph.Node(target);
-      if (owner != loop || (exits[l] < 2 && !extend_required_scope) ||
+      if (owner != loop || (exits[l] < 2 && !extend_required_scope && required_body(target) != loop) ||
           (extend_required_scope && node.completion != ControlCompletion::kOrdinary) ||
           !adoptable(loop, loops.owners[target.value]) || requires_continuation(target) ||
           // An outer loop can adopt the acquisition of its proved child.

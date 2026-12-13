@@ -126,6 +126,67 @@ void ForwardNestedIteratorExhaustion() {
   }));
 }
 
+void KeepNativeReturnInsideItsIterator() {
+  using Kind = analysis::FlowEdgeKind;
+  constexpr ControlNodeId outer{0}, parent{1}, select{2}, inner{3}, item{4},
+      parent_latch{5}, outer_latch{6}, outer_exit{7}, first_tail{8};
+  constexpr LoopId inner_loop{0}, parent_loop{1}, outer_loop{2};
+  for (const auto length : {1U, 200U, 201U, 400U}) {
+    for (const bool outside_entry : {false, true}) {
+      const ControlNodeId close{first_tail.value + length};
+      std::vector<ControlVertex> nodes(close.value + 1);
+      std::vector<ControlLink> arcs;
+      ControlLoopLayout layout;
+      layout.loops = {{inner, parent_loop}, {parent, outer_loop}, {outer, {}}};
+      layout.owners.resize(nodes.size());
+      for (const auto node : {outer, outer_latch}) layout.owners[node.value] = outer_loop;
+      for (const auto node : {parent, select, parent_latch}) layout.owners[node.value] = parent_loop;
+      for (const auto node : {inner, item}) layout.owners[node.value] = inner_loop;
+      ControlArcId inner_done{};
+      for (std::uint32_t n = 0; n < nodes.size(); ++n) {
+        const ControlNodeId site{n};
+        auto& node = nodes[n];
+        node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+        const auto add = [&](ControlNodeId target) {
+          const auto slot = node.arc_count++;
+          const ControlArcId id{static_cast<std::uint32_t>(arcs.size())};
+          arcs.push_back({site, target, slot ? Kind::kFallthrough : Kind::kTaken, slot});
+          return id;
+        };
+        if (site == outer) { add(parent); add(outer_exit); }
+        else if (site == parent) { add(select); add(outer_latch); }
+        else if (site == select) { add(inner); add(parent_latch); }
+        else if (site == inner) { add(item); inner_done = add(first_tail); }
+        else if (site == item) add(inner);
+        else if (site == parent_latch) add(parent);
+        else if (site == outer_latch) {
+          add(outer);
+          if (outside_entry) add(first_tail);
+        } else if (site == outer_exit || site == close) {
+          node.termination = ControlTermination::kAbrupt;
+        } else add({n + 1});
+      }
+      const auto constraints = std::array{
+          LoopExitConstraint{inner, inner, Kind::kFallthrough},
+          LoopExitConstraint{parent, parent, Kind::kFallthrough},
+          LoopExitConstraint{outer, outer, Kind::kFallthrough}};
+      const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
+      std::vector<std::optional<EnclosingLoopExit>> crossing(arcs.size());
+      crossing[inner_done.value] = EnclosingLoopExit{inner_loop, outer_loop};
+      auto baseline = layout;
+      ExtendLoopExitCorridors(graph, {&outer, 1}, baseline, constraints, crossing);
+      test::Check(baseline.owners[close.value] != parent_loop);
+      for (auto n = first_tail.value; n <= close.value; ++n) {
+        layout.iterator_body_scopes.push_back({{n}, parent});
+      }
+      ExtendLoopExitCorridors(graph, {&outer, 1}, layout, constraints, crossing);
+      for (auto n = first_tail.value; n <= close.value; ++n) {
+        test::Check((layout.owners[n] == parent_loop) != outside_entry);
+      }
+    }
+  }
+}
+
 void PreservingContinuation() {
   enum class Placement { kHeader, kLatch, kBoth };
   for (const auto placement : {Placement::kHeader, Placement::kLatch, Placement::kBoth})
@@ -1055,6 +1116,7 @@ int main(int argc, char** argv) {
   PreservingContinuation();
   ForwardProjectedIteratorExit();
   ForwardNestedIteratorExhaustion();
+  KeepNativeReturnInsideItsIterator();
   TerminalBoundaries();
   RequiredLoopActivation();
   SiblingLoopContinuation();

@@ -21,9 +21,21 @@ const variants = {
     if (host.stop(x)) return;
     for (const y of second) host.finish(x + y);
   }`,
+  innerExhaustionReturn: `for (const x of first) {
+    if (host.stop(x)) continue;
+    for (const y of second) host.finish(x + y);
+    return host.mark(x);
+  }`,
+  innerExhaustionProtectedReturn: `for (const x of first) {
+    if (host.stop(x)) continue;
+    try {
+      for (const y of second) host.finish(x + y);
+      return host.mark(x);
+    } catch (error) { throw error; }
+  }`,
 };
 
-function observe(run, length, size, stopAt, failing) {
+function observe(run, length, size, stopAt, failing, innerLength) {
   const events = [];
   const sentinel = {};
   const log = (name, value) => {
@@ -52,7 +64,7 @@ function observe(run, length, size, stopAt, failing) {
     finish(value) { assert.equal(this, host); log('finish', value); },
   };
   try {
-    return {events, result: run(iterable('first', length), iterable('second', 2), host)};
+    return {events, result: run(iterable('first', length), iterable('second', innerLength), host)};
   } catch (error) {
     assert.equal(error, sentinel);
     return {events, thrown: true};
@@ -72,7 +84,7 @@ try {
       const abc = out + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
         `--opt-level=${level}`, `--record-name=${name}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, out, '--debug-artifacts', '--workers', '1']);
+      execFileSync(engine, [abc, out, '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(row => row.source_status !== 2);
       assert.equal(record.source_status, 0, `${name}/${api}/O${level}: ${JSON.stringify(record.source_failure)}`);
@@ -80,9 +92,12 @@ try {
       for (const length of [0, 1, 3]) for (const size of [0, 2]) for (const stopAt of [-1, 0, 2]) {
         for (const failing of [undefined, 'first:iterator', 'first:next', 'first:return', 'stop', 'visit', 'mark',
           'size', 'middle', 'second:iterator', 'second:next', 'second:return', 'finish']) {
-          assert.deepEqual(observe(actual, length, size, stopAt, failing), observe(original, length, size, stopAt, failing),
-            `${name}/${api}/O${level} length=${length} size=${size} stopAt=${stopAt} failing=${failing}`);
-          cases++;
+          for (const innerLength of name.startsWith('innerExhaustion') ? [0, 2] : [2]) {
+            assert.deepEqual(observe(actual, length, size, stopAt, failing, innerLength),
+              observe(original, length, size, stopAt, failing, innerLength),
+              `${name}/${api}/O${level} length=${length} inner=${innerLength} size=${size} stopAt=${stopAt} failing=${failing}`);
+            cases++;
+          }
         }
       }
     }
