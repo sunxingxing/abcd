@@ -50,6 +50,15 @@ void CheckExplicitRestStore(const corpus::AbcFile& file, const abc::Header& head
   const auto native = std::get<PhasedControlFailure>(prepare(IteratorSurface::kNative, &gap));
   Check(native.rest_store_gap && native.pc == gap.store && native.working_pc == gap.store);
   Check(IsOmittablePhasedControl(native));
+  // The failure's enclosing region can start before the verified collector.
+  // Changing its span cannot move the actual failed close to another region.
+  auto enclosed = native;
+  auto& region = std::get<ExceptionControlRegionFailure>(enclosed.cause);
+  Check(region.exception_region && gap.begin.value > 0);
+  region.exception_region->body_pc = abc::CodeOffset{0};
+  Check(IsOmittablePhasedControl(enclosed));
+  enclosed.completion_ports_failure->location->pc = gap.end;
+  Check(!IsOmittablePhasedControl(enclosed));
   const auto unproved = std::get<PhasedControlFailure>(
       prepare(IteratorSurface::kNative, static_cast<const ArrayRestStoreGap*>(nullptr)));
   Check(!unproved.rest_store_gap && !IsOmittablePhasedControl(unproved));
