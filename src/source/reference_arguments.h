@@ -154,8 +154,14 @@ struct ReferenceArguments {
             }
           }
         }
+        // Verification can reach this forest before checking placements.
+        // Check plan-supplied consumer IDs before following their owners.
+        const auto use_owner = [&](UseId id) -> const Node& {
+          RequireTree(id.value < graph.uses.size(), TreeStructureError::kOwnership);
+          return graph.uses[id.value].owner;
+        };
         const auto construction_base = [&](UseId input, OpId allocation) {
-          const auto* definition = std::get_if<OpId>(&graph.uses[input.value].owner);
+          const auto* definition = std::get_if<OpId>(&use_owner(input));
           return definition && definitions[definition->value] == allocation &&
               graph.ops[definition->value].first_use == input;
         };
@@ -180,9 +186,10 @@ struct ReferenceArguments {
           }
         }
         const auto attach=[&](const Node& node,UseId id) {
-          const auto& use=graph.uses[id.value];const auto* owner=std::get_if<OpId>(&use.owner);
-          parent(node)=use.owner;
-          if(owner && calls[owner->value] && use.role==OperandRole::kArgument)root(node)=owner->value+1;
+          const auto& target = use_owner(id);
+          const auto* owner = std::get_if<OpId>(&target);
+          parent(node) = target;
+          if(owner && calls[owner->value] && graph.uses[id.value].role==OperandRole::kArgument)root(node)=owner->value+1;
         };
         const bool follow_snapshot_assignments = evaluation.flow == EvaluationFlow::kNormal;
         for(std::size_t i=0;i<graph.ops.size();++i) {
