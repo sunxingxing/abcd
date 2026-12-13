@@ -720,6 +720,75 @@ std::uint64_t ObjectFieldSelections(unsigned count, ObjectFieldFlow flow) {
   return members.owners.size();
 }
 
+enum class ObjectOperandFlow { kDirect, kSplit, kInterveningEffect, kReused, kExposed };
+void ObjectOperands(unsigned count, ObjectOperandFlow flow) {
+  constexpr std::uint8_t kOuter = 0, kChild = 1, kKey = 2, kGetter = 3, kSetter = 4, kLocals = 5;
+  constexpr std::uint16_t kGetterMethod = 11, kAccessorKey = 15, kFirstField = 16;
+  std::vector<std::uint8_t> bytes;
+  const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
+  const auto word = [&](std::uint16_t value) { bytes.push_back(value); bytes.push_back(value >> 8); };
+  const auto save = [&](std::uint8_t reg) { op(abc::Opcode::kSTA_V8); bytes.push_back(reg); };
+  const auto load = [&](std::uint8_t reg) { op(abc::Opcode::kLDA_V8); bytes.push_back(reg); };
+  const auto accessor = [&](std::uint8_t home) {
+    op(abc::Opcode::kLDA_STR_ID16); word(kAccessorKey); save(kKey);
+    load(home); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8);
+    bytes.push_back(0); word(kGetterMethod); bytes.push_back(0); save(kGetter);
+    op(abc::Opcode::kLDUNDEFINED); save(kSetter);
+    op(abc::Opcode::kLDFALSE); op(abc::Opcode::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8);
+    bytes.insert(bytes.end(), {home, kKey, kGetter, kSetter});
+  };
+  const auto attach = [&](std::uint16_t key) {
+    load(kChild); op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8);
+    bytes.push_back(0); word(key); bytes.push_back(kOuter);
+  };
+  op(abc::Opcode::kCREATEEMPTYOBJECT); save(kOuter);
+  for (unsigned i = 0; i < count; ++i) {
+    op(abc::Opcode::kCREATEEMPTYOBJECT); save(kChild);
+    if (flow == ObjectOperandFlow::kExposed) {
+      load(kChild); op(abc::Opcode::kSTMODULEVAR_IMM8); bytes.push_back(0);
+    }
+    accessor(kChild);
+    if (flow == ObjectOperandFlow::kSplit) {
+      op(abc::Opcode::kJMP_IMM8); bytes.push_back(2);
+    }
+    if (flow == ObjectOperandFlow::kInterveningEffect) op(abc::Opcode::kDEBUGGER);
+    attach(kFirstField + i);
+    if (flow == ObjectOperandFlow::kReused) attach(kFirstField + count);
+  }
+  accessor(kOuter);
+  load(kOuter); op(abc::Opcode::kRETURN);
+
+  const auto body = test::Body(bytes);
+  constexpr auto kProfile = abc::ProfileId::kDynamic1206;
+  const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, kProfile, kLocals));
+  const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, kLocals, 0));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(kLocals, 0, {}));
+  auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
+  test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
+  const auto sites = std::get<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kObject));
+  test::Check(sites.sites.size() == count + 1);
+  unsigned order_checks = 0;
+  const auto projected = [&] {
+    MethodPerformanceSession measure({}, [](void* state, const MethodPerformanceSample& sample) noexcept {
+      if (sample.phase == MethodPhase::kEffectOrder) ++*static_cast<unsigned*>(state);
+    }, &order_checks);
+    return ProjectObjectDefinitions(graph, sites.sites);
+  }();
+  test::Check(order_checks == 1);
+  if (flow != ObjectOperandFlow::kDirect && flow != ObjectOperandFlow::kSplit) {
+    test::Check(std::get<MemberDefinitionError>(projected) == MemberDefinitionError::kFlow);
+    return;
+  }
+  const auto& members = std::get<MemberDefinitionProjection>(projected);
+  const auto parent = sites.sites.back().creation;
+  for (const auto& site : sites.sites) test::Check(members.owners[site.definition.value] == site.creation);
+  test::Check(members.data_definitions.size() == count);
+  for (const auto& field : members.data_definitions) {
+    test::Check(field.allocation == parent);
+    test::Check(!members.owners[field.definition.value]);
+  }
+}
+
 void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool setter, AccessorCase kind = AccessorCase::kValid, bool ordinary = false, StaticTail tail = StaticTail::kNone, bool object = false, bool buffered = false, std::uint64_t* evaluation_work = nullptr) {
   std::vector<std::uint8_t> bytes;
   const bool converted_pair = kind == AccessorCase::kConvertedPair;
@@ -1313,6 +1382,9 @@ int main(int argc, char** argv) {
     ObjectFieldSelections(1, ObjectFieldFlow::kDirect);
     ObjectFieldSelections(1, ObjectFieldFlow::kExtraEffect);
     ObjectFieldSelections(1, ObjectFieldFlow::kEarlyEscape);
+    for (const auto flow : {ObjectOperandFlow::kDirect, ObjectOperandFlow::kInterveningEffect,
+        ObjectOperandFlow::kReused, ObjectOperandFlow::kExposed}) ObjectOperands(1, flow);
+    for (const auto count : {1U, 200U, 201U, 400U}) ObjectOperands(count, ObjectOperandFlow::kSplit);
     auto field_work = ObjectFieldSelections(200, ObjectFieldFlow::kCopies);
     for (const auto count : {201U, 402U, 804U}) {
       const auto work = ObjectFieldSelections(count, ObjectFieldFlow::kCopies);
