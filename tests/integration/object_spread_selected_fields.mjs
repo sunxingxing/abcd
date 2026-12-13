@@ -14,6 +14,10 @@ const cases = {
   spreadAgain: 'return {...input, code: parseInt(input.code || 0, 10), ...next(), subCode: parseInt(input.subCode || 0, 10)};',
   conditional: 'if (flag) return {...input, code: parseInt(input.code || 0, 10), subCode: parseInt(input.subCode || 0, 10)}; return {...input, code: 0};',
   retained: 'return {...input, code: parseInt(input.code, 10), subCode: parseInt(input.subCode, 10)};',
+  booleanGuard: `let value; return {...input,
+    code: parseInt((value = input.code) === true || value === false ? value : '0', 10)};`,
+  nullGuard: `let value; return {...input,
+    code: parseInt((value = input.code) !== null && value !== undefined ? value : '0', 10)};`,
   nested: `return {...next({code: flag ? input.code : input.subCode,
     subCode: flag ? input.subCode : input.code}, input.tail), label: 'result'};`,
   nestedMember: `return {lead: input.tail, ...receiver.expand({code: flag ? input.code : input.subCode,
@@ -113,7 +117,7 @@ try {
       const row = records.find(record => record.planned_source?.endsWith(`/${name}.mjs`));
       assert.ok(row?.source_complete, `${name}/O${level}: ${JSON.stringify(row?.source_failure)}`);
       const recovered = await load(readFileSync(join(output, row.source), 'utf8'));
-      for (const code of [false, '8', null, undefined]) for (const subCode of [0, NaN, '07', null]) {
+      for (const code of [false, true, '8', null, undefined]) for (const subCode of [0, NaN, '07', null]) {
         for (const fault of [undefined, 'ownKeys', 'descriptor code', 'getter', 'lookup parseInt', 'read code 2',
           'read subCode 2', 'parse', 'next', 'next getter', 'member']) {
           for (const flag of name === 'conditional' || name === 'observed' || name.startsWith('nested') ? [false, true] : [true]) {

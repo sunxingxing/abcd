@@ -353,7 +353,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   };
   const auto expression_root = [&](OpId operation) -> std::optional<OpId> {
     const auto root = candidate_roots[operation.value];
-    return root && (!staged_fields || !NativeStagedField(graph, evaluation, *root)) ? root : std::nullopt;
+    return root && !IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, *root)
+        ? root : std::nullopt;
   };
   struct CalleeOwners { std::optional<OpId> call; bool multiple = false; };
   std::vector<CalleeOwners> callee_owners;
@@ -418,7 +419,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // and edges. A base read does not own the field's computation.
     const auto root = named_field ? std::optional(*decider) : candidate_roots[decider->value];
     if (!named_field) {
-      if (!staged_fields || !root || !NativeStagedField(graph, evaluation, *root)) return root.has_value();
+      if (!root || !IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, *root))
+        return root.has_value();
       const auto shape = DescribeEvaluation(consumer.operation);
       if (*root == *decider || !shape || sole.role == OperandRole::kReceiver ||
           shape->NeedsSnapshot(evaluation, *decider, sole.role)) return false;
