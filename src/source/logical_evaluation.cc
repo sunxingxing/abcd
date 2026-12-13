@@ -25,6 +25,7 @@
 #include "normal_plan_checks.h"
 #include "numeric_update.h"
 #include "reference_arguments.h"
+#include "reference_schedule.h"
 #include <bit>
 #include <limits>
 #include <tuple>
@@ -2910,6 +2911,7 @@ struct ReferencePrefixIndex {
   std::vector<std::optional<std::size_t>> branches;
   // The nearest Reference interval, including its contained prefixes.
   std::vector<std::optional<OpId>> routed;
+  std::vector<ReferencePrerequisite> dependencies;
   ReferencePrefixIndex(const ValueProgram& graph, std::span<const SelectionRegion> regions,
       const ReferenceRouteIndex& references) {
     bool needed=false;
@@ -2935,7 +2937,13 @@ struct ReferencePrefixIndex {
       // The enclosing call observes this prefix. If a nested call owns the
       // prefix's interval, its own operands use that nearer Reference.
       if (!routed[i]) routed[i] = enclosing;
-      if (region.prefix_parent && enclosing) ++starts[enclosing->value+1];
+      if (region.prefix_parent && enclosing) {
+        ++starts[enclosing->value + 1];
+        // The parent can reuse that prefix after the nearer Reference
+        // proves its own arguments. Trying the parent first can publish
+        // the prefix while leaving the child's required operands unplaced.
+        if (routed[i] != enclosing) AppendScratch(dependencies, ReferencePrerequisite{*enclosing, *routed[i]});
+      }
     }
     for(std::size_t i=1;i<starts.size();++i) {starts[i]+=starts[i-1];}
     members.resize(starts.back());
@@ -3077,78 +3085,25 @@ std::vector<std::uint8_t> IndexEnclosingReferences(std::span<const SelectionRegi
 std::vector<OpId> ReferenceSchedule(const ValueProgram& graph, std::span<const SelectionRegion> regions,
     const ReferenceRouteIndex& plain, const ReferenceRouteIndex& literals,
     const ReferencePrefixIndex& plain_prefixes, const ReferencePrefixIndex& literal_prefixes) {
-  std::vector<OpId> order;
-  order.resize(graph.ops.size()); order.clear();
-  {
-    const auto enclosing = IndexEnclosingReferences(regions, plain, literals);
-    const auto preferred = [&](std::size_t i) { return !enclosing.empty() && enclosing[i]; };
-    if (std::ranges::none_of(regions, [&](const auto& region) {
-          return !region.pending_references.empty();
-        })) {
-      for (const bool containing : {true, false}) {
-        if (containing && enclosing.empty()) continue;
-        for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-          if (preferred(i) == containing) order.push_back({i});
-        }
-      }
-    } else {
-      // Count and index the actual callee prerequisites once. A nested route
-      // can finish before every dependent call without rescanning control or
-      // relying on operation IDs to encode execution order.
-      const auto each_dependency = [&](const auto& visit) {
-        for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-          const OpId call{i};
-          for (const auto members : {plain.Regions(call), literals.Regions(call),
-                                     plain_prefixes.For(call), literal_prefixes.For(call)})
-            for (const auto member : members) {
-              for (const auto dependency : regions[member].pending_references) {
-                visit(call, dependency);
-              }
-            }
-        }
-      };
-      std::vector<std::size_t> incoming, offsets, next;
-      incoming.resize(graph.ops.size());
-      offsets.resize(graph.ops.size() + 1);
-      next.resize(graph.ops.size());
-      each_dependency([&](OpId call, OpId dependency) {
-        ++incoming[call.value]; ++offsets[dependency.value + 1];
-      });
-      for (std::size_t i = 0; i < incoming.size(); ++i) {
-        next[i] = offsets[i]; offsets[i + 1] += offsets[i];
-      }
-      std::vector<OpId> dependents;
-      dependents.resize(offsets.back());
-      each_dependency([&](OpId call, OpId dependency) { dependents[next[dependency.value]++] = call; });
-      // Prefer the enclosing argument when both proposals are ready. A
-      // prerequisite still runs first. Reuse the finished dependency cursors
-      // for two FIFO ready lists, preserving the order within each priority.
-      const auto end = graph.ops.size();
-      std::array heads{end, end}, tails{end, end};
-      const auto enqueue = [&](std::size_t i) {
-        const auto lane = preferred(i) ? 0 : 1;
-        next[i] = end;
-        if (tails[lane] == end) heads[lane] = i;
-        else next[tails[lane]] = i;
-        tails[lane] = i;
-      };
-      for (std::size_t i = 0; i < incoming.size(); ++i) {
-        if (!incoming[i]) enqueue(i);
-      }
-      while (heads[0] != end || heads[1] != end) {
-        const auto lane = heads[0] != end ? 0 : 1;
-        const OpId call{static_cast<std::uint32_t>(heads[lane])};
-        heads[lane] = next[call.value];
-        if (heads[lane] == end) tails[lane] = end;
-        order.push_back(call);
-        for (std::size_t edge = offsets[call.value]; edge < offsets[call.value + 1]; ++edge) {
-          const auto dependent = dependents[edge];
-          if (!--incoming[dependent.value]) enqueue(dependent.value);
-        }
-      }
+  const auto enclosing = IndexEnclosingReferences(regions, plain, literals);
+  const bool has_prerequisites = !plain_prefixes.dependencies.empty() || !literal_prefixes.dependencies.empty() ||
+      std::ranges::any_of(regions, [](const auto& region) { return !region.pending_references.empty(); });
+  // Both dependency sources come from the original reference expression.
+  // Reuse those indexes when filling the scheduling adjacency.
+  const auto each_prerequisite = [&](const auto& visit) {
+    for (const auto* prefixes : {&plain_prefixes, &literal_prefixes}) {
+      for (const auto& dependency : prefixes->dependencies) visit(dependency);
     }
-  }
-  return order;
+    for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+      const OpId call{i};
+      for (const auto members : {plain.Regions(call), literals.Regions(call),
+                                 plain_prefixes.For(call), literal_prefixes.For(call)})
+        for (const auto member : members)
+          for (const auto dependency : regions[member].pending_references)
+            visit(ReferencePrerequisite{call, dependency});
+    }
+  };
+  return OrderReferenceCandidates(graph.ops.size(), enclosing, has_prerequisites, each_prerequisite);
 }
 struct JointReferenceObligation {
   ValueId value;
