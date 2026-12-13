@@ -25,7 +25,7 @@ const sendable = protectedBody => `export class Subject {
   constructor() { "use sendable"; }
   static test(left, right, observe) {
     observe(Subject);
-    ${protectedBody ? `try { ${body} } catch (error) { observe(error); throw error; }` : body}
+    ${protectedBody ? `try { ${body} } catch (error) { observe(error).detail; throw error; }` : body}
   }
 }`;
 const observedClosure = isAsync => `let tag = 'initial';
@@ -136,7 +136,7 @@ async function trace(invoke, mode, mismatch) {
     },
     get return() {
       events.push('get return');
-      if (mode === 'getter' || mode === 'both') throw closeError;
+      if (mode === 'getter' || mode === 'both' || mode === 'handler-getter') throw closeError;
       if (mode === 'absent') return null;
       if (mode === 'noncallable') return 2;
       return function () {
@@ -205,6 +205,7 @@ let closureComparisons = 0;
 let handlerComparisons = 0;
 let entryComparisons = 0;
 let sendableComparisons = 0;
+let observerComparisons = 0;
 try {
   const original = (await load(source)).Subject;
   for (const api of [18, 24]) for (const level of [0, 2]) {
@@ -220,9 +221,17 @@ try {
         ++comparisons;
       }
     }
-    const counterexample = exportRecord('observer', observed, api, level).record;
-    assert.equal(counterexample.source_complete, false, JSON.stringify(counterexample));
-    assert.ok(counterexample.source_conditional_bindings?.length, JSON.stringify(counterexample));
+    const {out: observedOut, record: observedRecord} = exportRecord('observer', observed, api, level);
+    assert.equal(observedRecord.source_complete, true, JSON.stringify(observedRecord));
+    assert.equal(observedRecord.source_conditional_bindings, undefined);
+    const {Subject: observedSource} = await load(observed);
+    const {Subject: observedRestored} = await load(readFileSync(join(observedOut, observedRecord.source), 'utf8'));
+    const checkObserver = (type, mode) => trace((left, right, record) =>
+      new type().test(left, right, error => record('handler', error)), mode, true);
+    for (const mode of ['object', 'getter', 'call', 'primitive', 'body', 'both']) {
+      assert.deepEqual(await checkObserver(observedRestored, mode), await checkObserver(observedSource, mode));
+      ++observerComparisons;
+    }
     for (const isAsync of [false, true]) {
       const text = observedClosure(isAsync);
       const name = isAsync ? 'closure-async' : 'closure-sync';
@@ -257,11 +266,10 @@ try {
       const name = protectedBody ? 'sendable-protected' : 'sendable-prefix';
       const text = sendable(protectedBody);
       const {out, record} = exportRecord(name, text, api, level, 'ts');
-      assert.equal(record.source_complete, false, JSON.stringify(record));
-      assert.ok(record.source_approximate && record.approximate_source);
-      const emitted = join(out, record.approximate_source);
+      assert.equal(record.source_complete, true, JSON.stringify(record));
+      assert.equal(record.source_conditional_bindings, undefined);
+      const emitted = join(out, record.source);
       const content = readFileSync(emitted, 'utf8');
-      assert.match(content, /APPROXIMATE/);
       execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', `--target-api-version=${api}`,
         `--opt-level=${level}`, `--output=${out}.recompiled.abc`, emitted]);
       const {Subject: source} = await load(text);
@@ -269,16 +277,25 @@ try {
       const receiver = class Other {};
       const check = async (type, mode, mismatch) => {
         const observations = [];
-        const result = await trace((left, right) => type.test.call(receiver, left, right,
-          value => { observations.push(value); }), mode, mismatch);
+        const result = await trace((left, right, record) => type.test.call(receiver, left, right, value => {
+          if (value === type) {
+            observations.push(value);
+            return;
+          }
+          record('handler', value);
+          return {
+            get detail() {
+              record('property', value);
+              if (mode === 'handler-getter') throw new RangeError();
+            },
+          };
+        }), mode, mismatch);
         assert.equal(observations.length, 1);
         assert.equal(observations[0], type);
         return result;
       };
-      // The class read is proved independently of the unresolved frame join.
-      // Check the original binding and ordinary completions without assuming
-      // the alternate physical lexical reads were reproduced.
-      for (const mode of ['exhausted', 'object', 'absent']) {
+      for (const mode of ['exhausted', 'object', 'absent', 'noncallable', 'getter', 'call',
+        'primitive', 'body', 'both', 'handler-getter']) {
         for (const mismatch of [false, true]) {
           assert.deepEqual(await check(restored, mode, mismatch), await check(source, mode, mismatch),
             `${name} API ${api} O${level} ${mode} ${mismatch}`);
@@ -336,7 +353,7 @@ try {
   }
   console.log(`${comparisons} terminal-close and ${closureComparisons} checked closure-path comparisons, ` +
     `${handlerComparisons} independent-handler comparisons, eight complete ArkTS closure outputs, ` +
-    `four class observer counterexamples, four unsupported alternate slots, ${entryComparisons} module entry comparisons, ` +
+    `${observerComparisons} handler observer comparisons, four unsupported alternate slots, ${entryComparisons} module entry comparisons, ` +
     `and ${sendableComparisons} Sendable class binding comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});

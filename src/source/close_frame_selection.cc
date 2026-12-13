@@ -172,21 +172,32 @@ FrameReadArrivals CaptureCloseReads(const ExceptionFlow& flow, const Environment
   return result;
 }
 
-bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
+enum class CloseFrameReadStatus : std::uint8_t { kRefused, kSelection, kUnobserved };
+
+CloseFrameReadStatus ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
                    const OriginalFlow& original, std::vector<SourceRead>& reads,
                    CloseFrameSelection& selection, EntryFrameCount frames,
                    std::optional<abc::CodeOffset>& entry_access,
-                   const CellPlan* cells, const CaptureCells* capture) {
+                   const CellPlan* cells, const CaptureCells* capture, CloseFrameEntry entry) {
+  using Status = CloseFrameReadStatus;
   const auto& graph = method.Phases().Graph();
   const auto& flow = method.Phases().TreeInput(method.Body()).input.flow;
   const auto& canonical = original.canonical_values;
   const bool can_prove_source = original.cells && original.iterations &&
       canonical.size() == graph.values.size();
-  if (!can_prove_source && frames.coverage != EntryFrameCoverage::kModuleChain) return false;
+  // In the pinned release runtime, POPLEXENV reads a TaggedArray slot.
+  // That slot is in bounds in both SFunctionEnv and the ordinary module chain,
+  // including its GlobalEnv boundary.
+  const bool entry_pop_in_bounds = abc::HasPinnedRuntimeSemantics(method.Phases().Identity().profile) &&
+      (frames.coverage == EntryFrameCoverage::kModuleChain || entry == CloseFrameEntry::kSendableClass);
+  const bool check_unobserved = original.iterations && entry_pop_in_bounds;
+  if (!can_prove_source && frames.coverage != EntryFrameCoverage::kModuleChain && !check_unobserved)
+    return Status::kRefused;
   auto& scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<CloseFramePhase> routes(flow.nodes.size(), {}, &scratch);
-  if (can_prove_source && !MarkFrameReturns(flow, routes, *original.iterations, tree, selection.returns)) return false;
-  const bool has_return_markers = !selection.returns.empty();
+  const bool marked = !can_prove_source || MarkFrameReturns(flow, routes, *original.iterations, tree, selection.returns);
+  if (!marked && !check_unobserved) return Status::kRefused;
+  const bool has_return_markers = marked && !selection.returns.empty();
   std::pmr::vector<std::optional<OpId>> loads(has_return_markers ? graph.values.size() : 0, {}, &scratch);
   std::pmr::vector<std::optional<OpId>> phases(has_return_markers ? flow.nodes.size() : 0, {}, &scratch);
   for (std::uint32_t i = 0; has_return_markers && i < graph.ops.size(); ++i) {
@@ -198,18 +209,18 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
     if (ref && ref->kind == CellAccessKind::kLoad &&
         std::holds_alternative<CapturedDepth>(original.cells->bindings[ref->cell.value].storage.environment)) {
       const auto value = canonical[op.result->value];
-      if (loads[value.value]) return false;
+      if (loads[value.value]) return Status::kRefused;
       loads[value.value] = OpId{i};
     }
   }
   std::pmr::vector<EnvironmentFrameEdge> transitions(&scratch), inactive(&scratch);
   transitions.reserve(tree.conditional_binding_join->arrivals.size());
   for (const auto& arrival : tree.conditional_binding_join->arrivals) {
-    if (arrival.source.value >= flow.nodes.size()) return false;
+    if (arrival.source.value >= flow.nodes.size()) return Status::kRefused;
     const auto& node = flow.nodes[arrival.source.value];
-    if (arrival.successor >= node.successor_count || arrival.successor >= node.successors.size()) return false;
+    if (arrival.successor >= node.successor_count || arrival.successor >= node.successors.size()) return Status::kRefused;
     const auto& arc = node.successors[arrival.successor];
-    if (arc.kind != ExceptionArcKind::kException || arc.target.value >= routes.size()) return false;
+    if (arc.kind != ExceptionArcKind::kException || arc.target.value >= routes.size()) return Status::kRefused;
     const EnvironmentFrameEdge edge{arrival.source, arrival.successor, arc.kind};
     auto& route = routes[arrival.source.value];
     switch (arrival.kind) {
@@ -223,7 +234,7 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
         break;
     }
   }
-  if (transitions.empty()) return false;
+  if (transitions.empty()) return Status::kRefused;
   std::pmr::vector<ExceptionNodeId> observations(&scratch), blocked(&scratch);
   std::pmr::vector<CloseReceiverUse> cuts(&scratch);
   const auto receiver = [&](const ValueOp& op) {
@@ -244,7 +255,7 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
       const auto base = loads[canonical[value->value].value];
       if (!base) continue;
       const auto commit = Commit(graph, op);
-      if (!commit) return false;
+      if (!commit) return Status::kRefused;
       cuts.push_back({{n}, *value});
       routes[commit->value].blocked_commit = true;
       blocked.push_back(*commit);
@@ -253,13 +264,16 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
   std::ranges::sort(transitions);
   auto traced = AnalyzeEnvironmentCaptureTransitions(
       flow, transitions, blocked, observations, inactive,
-      &method.Phases().TreeInput(method.Body()).input.ssa);
+      &method.Phases().TreeInput(method.Body()).input.ssa,
+      check_unobserved ? EnvironmentCaptureCheck::kUnobservedEntryPop : EnvironmentCaptureCheck::kObservations);
   const auto* trace = std::get_if<EnvironmentCaptureTransitions>(&traced);
-  if (!trace) return false;
+  if (!trace) return Status::kRefused;
+  if (trace->entry_pop_unobserved) return Status::kUnobserved;
+  if (!marked) return Status::kRefused;
   // Raw frame reachability also identifies a module entry access when host
   // lowering has no native iteration or source-cell correspondence.
   entry_access = FindModuleEntryAccess(flow, trace->sites, frames);
-  if (!can_prove_source || !trace->exact) return false;
+  if (!can_prove_source || !trace->exact) return Status::kRefused;
   const auto read_live = [&] {
     // Reuse the frozen source port replay to place markers on transfers and
     // their successful continuations. The raw trace needs no receiver cuts.
@@ -269,15 +283,15 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
     return !choices.reads.empty() && ResolveFrameReads(method, tree, original, cells, choices, frames, capture,
         selection.live.emplace(), entry_access);
   };
-  if (!has_return_markers) return read_live();
+  if (!has_return_markers) return read_live() ? Status::kSelection : Status::kRefused;
   // A neutral crossing keeps the first state, so its arc carries no
   // transition. Reuse the list's storage for the actual receiver roots
   // once the marker walk has established which sources can enter.
   for (const auto& edge : trace->neutral) {
-    if (edge.source.value >= routes.size()) return false;
+    if (edge.source.value >= routes.size()) return Status::kRefused;
     auto& listed = routes[edge.source.value].transition_edges;
     const auto bit = static_cast<std::uint8_t>(1U << edge.ordinal);
-    if (!(listed & bit)) return false;
+    if (!(listed & bit)) return Status::kRefused;
     listed &= static_cast<std::uint8_t>(~bit);
   }
   for (const auto& edge : trace->after_inactive) {
@@ -287,29 +301,29 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
   TraceMarkers(flow, routes);
   if (std::ranges::any_of(trace->sites, [&](const auto& site) {
         return site.after_transition.Fixed() && (routes[site.phase.value].reached & ~(kBefore | kAfter));
-      })) return read_live();
+      })) return read_live() ? Status::kSelection : Status::kRefused;
   Reserve(reads, trace->sites.size());
   for (const auto& site : trace->sites) {
     const auto* after = site.after_transition.Fixed();
     if (!after) continue;
     const auto* before = site.before_transition.Fixed();
     const auto n = site.phase.value;
-    if (!phases[n] || !before) return false;
+    if (!phases[n] || !before) return Status::kRefused;
     const auto id = *phases[n];
     const auto* load = std::get_if<ValueLexicalLoad>(&graph.ops[id.value].operation);
     const auto& ref = original.cells->references[id.value];
-    if (!load || !ref || ref->kind != CellAccessKind::kLoad) return false;
+    if (!load || !ref || ref->kind != CellAccessKind::kLoad) return Status::kRefused;
     const auto& addr = load->address;
     const auto& binding = original.cells->bindings[ref->cell.value];
     const auto* captured = std::get_if<CapturedDepth>(&binding.storage.environment);
     const auto* symbol = std::get_if<SymbolExpr>(&tree.expressions[ref->expression.value].expression);
     if (!captured || !symbol || symbol->symbol != binding.binding || addr.slot.value != binding.storage.slot.value ||
-        addr.depth.value < before->locals || addr.depth.value < after->locals) return false;
+        addr.depth.value < before->locals || addr.depth.value < after->locals) return Status::kRefused;
     const auto depth = [&](const CaptureChain& chain) {
       return std::uint64_t{chain.outer.value} + addr.depth.value - chain.locals;
     };
     const auto shifted = depth(*after);
-    if (depth(*before) != captured->value || shifted > UINT32_MAX) return false;
+    if (depth(*before) != captured->value || shifted > UINT32_MAX) return Status::kRefused;
     const CapturedSlot selected{{static_cast<std::uint32_t>(shifted)}, addr.slot};
     routes[n].selected_read = true;
     if (auto intrinsic = ReadGlobalFrameIntrinsic(method.Phases().Identity().profile, frames, selected)) {
@@ -317,13 +331,13 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
       selection.reads.push_back({ref->expression, *intrinsic});
     } else reads.push_back({ref->expression, selected});
   }
-  if (reads.empty() && selection.reads.empty()) return false;
-  if (cuts.empty()) return true;
+  if (reads.empty() && selection.reads.empty()) return Status::kRefused;
+  if (cuts.empty()) return Status::kSelection;
   // Receiver cuts assume the alternate value is nullish. An intrinsic can
   // reach a successful property access, so this proof cannot cut its path.
   if (!selection.reads.empty() && std::ranges::any_of(cuts, [&](const auto& cut) {
         return (routes[cut.before.value].reached & ((1U << kTransition) | kAfter)) != 0;
-      })) return false;
+      })) return Status::kRefused;
   transitions.erase(std::remove_if(transitions.begin(), transitions.end(), [&](const auto& edge) {
     const auto& source = routes[edge.source.value];
     const auto target = flow.nodes[edge.source.value].successors[edge.ordinal].target;
@@ -335,7 +349,7 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
     routes[target.value].transition_target = true;
     return false;
   }), transitions.end());
-  return VerifyCloseReceivers(flow, graph, routes, transitions, cuts);
+  return VerifyCloseReceivers(flow, graph, routes, transitions, cuts) ? Status::kSelection : Status::kRefused;
 }
 
 using FrameSlot = std::pair<EnvironmentFrameId, std::uint16_t>;
@@ -1220,10 +1234,10 @@ void PublishOrdinaryFrameApproximation(FunctionTree& tree) {
     tree.conditional_binding_join = OrdinaryFrameApproximation(tree, tree.close_frame_entry_access);
 }
 
-std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePhasedFunction& method,
+CloseFrameSelectionResult ProveCloseFrameSelection(const FilePhasedFunction& method,
     const FunctionTree& tree, const TreeFlow& flow, const CellPlan* cells,
     ClassCreator creator, const ClassCaptureParent& parent, EntryFrameCount frames, const CaptureCells* capture,
-    std::optional<abc::CodeOffset>& entry_access) {
+    CloseFrameEntry entry, std::optional<abc::CodeOffset>& entry_access) {
   if (!tree.conditional_binding_join || tree.conditional_binding_join->ordinary_frame_approximation ||
       !flow.original) return {};
   std::vector<SourceRead> reads;
@@ -1232,7 +1246,11 @@ std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePh
     if (!ResolveFrameReads(method, tree, *flow.original, cells, *live, frames, capture, selection.live.emplace(),
             entry_access)) return {};
   } else {
-    if (!ReadSelection(method, tree, *flow.original, reads, selection, frames, entry_access, cells, capture)) return {};
+    switch (ReadSelection(method, tree, *flow.original, reads, selection, frames, entry_access, cells, capture, entry)) {
+      case CloseFrameReadStatus::kRefused: return {};
+      case CloseFrameReadStatus::kUnobserved: return UnobservedCloseFrame{};
+      case CloseFrameReadStatus::kSelection: break;
+    }
     if (selection.live) selection.ordinary_fallback = OrdinaryFrameApproximation(tree, entry_access);
     else if (!ProveCreatorCells(creator, parent, reads, selection) || !IndexCloseFrameReads(selection)) return {};
   }

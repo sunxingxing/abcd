@@ -1079,6 +1079,54 @@ std::uint64_t CheckCaptureTransition(std::size_t padding, bool pop = true) {
   return flow.nodes.size();
 }
 
+void CheckUnobservedEntryPop(std::size_t padding) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  enum class Handler { kProperty, kLexicalRead, kClosure, kSecondPop, kLocalEntry };
+  for (const auto kind : {Handler::kProperty, Handler::kLexicalRead, Handler::kClosure,
+                          Handler::kSecondPop, Handler::kLocalEntry}) {
+    constexpr std::uint8_t kError = 3;
+    std::vector<std::uint8_t> bytes;
+    if (kind == Handler::kLocalEntry) bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1});
+    const auto call = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0, byte(Op::kRETURNUNDEFINED)});
+    const auto handler = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {byte(Op::kSTA_V8), kError, byte(Op::kPOPLEXENV)});
+    bytes.insert(bytes.end(), padding, byte(Op::kNOP));
+    switch (kind) {
+      case Handler::kProperty: case Handler::kLocalEntry:
+        bytes.insert(bytes.end(), {byte(Op::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0});
+        break;
+      case Handler::kLexicalRead:
+        bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0});
+        break;
+      case Handler::kClosure:
+        bytes.insert(bytes.end(), {byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0});
+        break;
+      case Handler::kSecondPop: bytes.push_back(byte(Op::kPOPLEXENV)); break;
+    }
+    bytes.insert(bytes.end(), {byte(Op::kLDA_V8), kError, byte(Op::kTHROW_PREF_NONE), 0});
+    auto body = test::Body(bytes);
+    body.tries = {{{call}, 2, 0, 1}};
+    body.handlers = {{std::nullopt, {handler}, static_cast<std::uint32_t>(bytes.size()) - handler}};
+    const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+    std::vector<EnvironmentFrameEdge> transitions;
+    for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+      const auto& node = flow.nodes[n];
+      if (flow.instructions[node.instruction.value].pc != abc::CodeOffset{call}) continue;
+      for (std::uint8_t e = 0; e < node.successor_count; ++e) {
+        if (node.successors[e].kind == ExceptionArcKind::kException)
+          transitions.push_back({{n}, e, ExceptionArcKind::kException});
+      }
+    }
+    test::Check(transitions.size() == 1);
+    const auto result = AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, {},
+        {}, nullptr, EnvironmentCaptureCheck::kUnobservedEntryPop);
+    const auto& checked = std::get<EnvironmentCaptureTransitions>(result);
+    test::Check(checked.entry_pop_unobserved == (kind == Handler::kProperty));
+  }
+}
+
 void CheckConditionalFrameRoutes(std::size_t padding) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -2793,6 +2841,7 @@ int main() {
   const auto repeated_201 = CheckCaptureTransition(201, false);
   test::Check(CheckCaptureTransition(402, false) < 3 * std::max(repeated_200, repeated_201));
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckConditionalFrameRoutes(padding);
+  for (const auto padding : {0U, 200U, 201U, 402U}) CheckUnobservedEntryPop(padding);
   for (const auto padding : {0U, 200U, 201U, 402U}) {
     for (const int delta : {-1, 0, 1}) CheckCaptureRouteCycle(padding, delta);
   }
