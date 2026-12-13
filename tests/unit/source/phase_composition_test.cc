@@ -521,6 +521,13 @@ void SelectionScopeDomains() {
         const std::array<SelectionScopeOwner, 2> reads{{
           {phi, std::nullopt, occurrence.begin}, {phi, occurrence.call_prefix, occurrence.begin}}};
         test::Check(occurrence.call_prefix == owner);
+        std::vector<std::optional<UseId>> inputs(enclosed.intervals.size());
+        inputs[occurrence.begin] = UseId{0};
+        const SelectionScopeOwner reference{OpId{1}, owner, owner};
+        test::Check(!reference.ArgumentInput(inputs));
+        test::Check(reads[1].ArgumentInput(inputs) == UseId{0});
+        inputs[owner] = UseId{2};
+        test::Check(reference.ArgumentInput(inputs) == UseId{2});
         test::Check(SelectionOwns(reads, phi, interval(0)));
         test::Check(!SelectionOwns(reads, phi, occurrence));
         test::Check(!SelectionOwns(reads, phi, interval(count)));
