@@ -160,12 +160,13 @@ std::variant<LivenessResult,TreeStructureError> Solve(
       auto fact = pending.back();
       pending.pop_back();
       auto edge = flow.events[fact.point.value].incoming;
+      const auto transfer_binding = flow.TransferForBinding(fact.binding);
       while (edge) {
         const auto& link = flow.edges[*edge];
         edge = link.incoming;
         const auto predecessor = link.from;
         const auto& event = flow.events[predecessor.value];
-        const auto transfer = flow.TransferBinding(fact.binding, link);
+        const auto transfer = transfer_binding(link);
         if (transfer != FlowUnitTransfer::kPreserved && roots == Roots::kAllReads) unavailable.Insert(fact);
         if (transfer == FlowUnitTransfer::kEnded) {
           if (flow.ResetsBinding(fact.binding, predecessor)) facts.Insert({predecessor, fact.binding});

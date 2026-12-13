@@ -36,8 +36,6 @@ class SavedLiteralFieldPrefixes {
   SavedLiteralFieldPrefixes& operator=(const SavedLiteralFieldPrefixes&) = delete;
   ~SavedLiteralFieldPrefixes();
   void Absorb(const EvaluationPlan&);
-  std::size_t RetainedBytes() const { return retained_bytes_; }
-  std::size_t ReplacedBytes() const { return replaced_bytes_; }
   void Accept() { accepted_ = true; }
 
  private:
@@ -45,11 +43,9 @@ class SavedLiteralFieldPrefixes {
     std::vector<LiteralFieldRange> fields;
     std::vector<analysis::OpId> prefixes;
     std::vector<std::optional<analysis::OpId>> owners;
-    std::size_t Bytes() const;
   };
   LiteralFields& fields_;
   std::optional<Rows> prior_;
-  std::size_t retained_bytes_ = 0, replaced_bytes_ = 0;
   bool accepted_ = false;
 };
 bool NormalExpressionRoot(const analysis::ValueOp&, const OpEvaluation&);

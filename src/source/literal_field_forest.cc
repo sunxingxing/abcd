@@ -811,11 +811,6 @@ void VerifyLiteralFieldForests(const ValueProgram& graph,
   Require(expected == plan.literal_fields);
 }
 
-std::size_t SavedLiteralFieldPrefixes::Rows::Bytes() const {
-  return fields.capacity() * sizeof(LiteralFieldRange) + prefixes.capacity() * sizeof(OpId) +
-      owners.capacity() * sizeof(std::optional<OpId>);
-}
-
 SavedLiteralFieldPrefixes::~SavedLiteralFieldPrefixes() {
   if (!prior_ || accepted_) return;
   fields_.fields = std::move(prior_->fields);
@@ -842,11 +837,9 @@ void SavedLiteralFieldPrefixes::Absorb(const EvaluationPlan& plan) {
     projection.owners[prefix.value] = field;
     projection.prefixes.push_back(prefix);
   }
-  retained_bytes_ = projection.Bytes();
   prior_.emplace(Rows{std::exchange(fields_.fields, std::move(projection.fields)),
       std::exchange(fields_.prefixes, std::move(projection.prefixes)),
       std::exchange(fields_.prefix_fields, std::move(projection.owners))});
-  replaced_bytes_ = prior_->Bytes();
 }
 
 bool NormalExpressionRoot(const ValueOp& op, const OpEvaluation& placement) {
