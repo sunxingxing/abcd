@@ -166,7 +166,8 @@ class ReplayTopology {
       abc::ProfileId profile, const analysis::ExceptionDispatch& dispatch,
       std::pmr::memory_resource& memory)
       : body_(body), frame_(frame), memory_(memory),
-        nodes_(body.instructions.size(), {}, &memory), incoming_(&memory), proofs_(&memory) {
+        nodes_(body.instructions.size(), {}, &memory), incoming_(&memory), proofs_(&memory),
+        integers_(&memory) {
     const auto find = [&](abc::CodeOffset pc) {
       const auto at = std::lower_bound(body.instructions.begin(), body.instructions.end(), pc,
           [](const auto& site, auto key) { return site.offset < key; });
@@ -219,7 +220,21 @@ class ReplayTopology {
   }
 
   bool IntegerAt(std::size_t entry, abc::RegisterId slot, std::int32_t number) {
-    return Holds({entry, slot.value, KnownInteger{number}});
+    return IntegerValueAt(entry, slot) == number;
+  }
+
+  std::optional<std::int32_t> IntegerValueAt(std::size_t entry, abc::RegisterId slot) {
+    if (!complete_) return {};
+    const auto key = std::pair{entry, slot};
+    if (const auto row = integers_.find(key); row != integers_.end()) return row->second;
+    std::optional<std::int32_t> value;
+    std::pmr::vector<Obligation> pending(&memory_);
+    pending.push_back({entry, slot.value, IntegerValue{}});
+    // A predecessor cycle alone cannot create an integer. A defining
+    // store or an established version must ground the replay.
+    if (!Prove(pending, false, &value)) value.reset();
+    integers_.emplace(key, value);
+    return value;
   }
 
  private:
@@ -227,14 +242,13 @@ class ReplayTopology {
     std::uint32_t value;
     auto operator<=>(const FrameSlot&) const = default;
   };
-  struct KnownInteger {
-    std::int32_t value;
-    auto operator<=>(const KnownInteger&) const = default;
+  struct IntegerValue {
+    auto operator<=>(const IntegerValue&) const = default;
   };
   struct Obligation {
     std::size_t instruction;
     std::uint32_t slot;
-    std::variant<FrameSlot, KnownInteger> expected;
+    std::variant<FrameSlot, IntegerValue> expected;
     auto operator<=>(const Obligation&) const = default;
   };
   enum class TransferResult { kContinue, kProved, kUnknown };
@@ -249,7 +263,8 @@ class ReplayTopology {
     return reg ? reg->value : frame_.registers;
   }
 
-  TransferResult Transfer(const Incoming& edge, Obligation& state) const {
+  TransferResult Transfer(const Incoming& edge, Obligation& state,
+      std::optional<std::int32_t>* integer) const {
     auto* peer = std::get_if<FrameSlot>(&state.expected);
     const auto reads_accumulator = state.slot == frame_.registers ||
         (peer && peer->value == frame_.registers);
@@ -271,9 +286,12 @@ class ReplayTopology {
     if (!value || assignment->completion != analysis::CompletionEffect::kNormal ||
         Slot(assignment->destination) != written) return TransferResult::kUnknown;
     if (!peer) {
-      if (const auto* known = std::get_if<analysis::IntegerLiteral>(value))
-        return known->value == std::get<KnownInteger>(state.expected).value
-            ? TransferResult::kProved : TransferResult::kUnknown;
+      if (const auto* known = std::get_if<analysis::IntegerLiteral>(value)) {
+        Require(integer);
+        if (*integer && **integer != known->value) return TransferResult::kUnknown;
+        *integer = known->value;
+        return TransferResult::kProved;
+      }
     }
     const auto* source = std::get_if<abc::RegisterId>(value);
     if (!source && !std::holds_alternative<analysis::Accumulator>(*value)) return TransferResult::kUnknown;
@@ -285,23 +303,31 @@ class ReplayTopology {
   bool Prove(Obligation entry) const {
     std::pmr::vector<Obligation> pending(&memory_);
     pending.push_back(entry);
-    // Slot equality can converge on the same slot. A constant must have
-    // a defining store, so predecessor cycles alone never establish it.
-    return Prove(pending, std::holds_alternative<FrameSlot>(entry.expected));
+    return Prove(pending, true);
   }
 
-  bool Prove(std::pmr::vector<Obligation>& pending, bool grounded) const {
+  bool Prove(std::pmr::vector<Obligation>& pending, bool grounded,
+      std::optional<std::int32_t>* integer = nullptr) const {
     std::pmr::set<Obligation> seen(&memory_);
     while (!pending.empty()) {
       const auto current = pending.back();
       pending.pop_back();
       if (const auto* peer = std::get_if<FrameSlot>(&current.expected); peer && current.slot == peer->value) continue;
       if (!seen.insert(current).second) continue;
+      if (integer && current.slot < frame_.registers) {
+        const auto key = std::pair{current.instruction, abc::RegisterId{current.slot}};
+        if (const auto row = integers_.find(key); row != integers_.end() && row->second) {
+          if (*integer && *integer != row->second) return false;
+          *integer = row->second;
+          grounded = true;
+          continue;
+        }
+      }
       const auto predecessor = nodes_[current.instruction].predecessor;
       if (!current.instruction || !predecessor) return false;
       for (auto at = predecessor; at; at = incoming_[*at].previous) {
         auto earlier = current;
-        switch (Transfer(incoming_[*at], earlier)) {
+        switch (Transfer(incoming_[*at], earlier, integer)) {
           case TransferResult::kContinue: pending.push_back(earlier); break;
           case TransferResult::kProved: grounded = true; break;
           case TransferResult::kUnknown: return false;
@@ -317,6 +343,7 @@ class ReplayTopology {
   std::pmr::vector<Node> nodes_;
   std::pmr::vector<Incoming> incoming_;
   std::pmr::map<Obligation, bool> proofs_;
+  std::pmr::map<std::pair<std::size_t, abc::RegisterId>, std::optional<std::int32_t>> integers_;
   bool complete_ = true;
 };
 
@@ -477,7 +504,8 @@ class PatternParser {
         // initializer can still supply the exhausted route's exact value.
         Next();
         if (next_ < body_.instructions.size() && body_.instructions[next_].decoded.opcode == Opcode::kSTA_V8) {
-          const auto slot = Store();
+          const auto slot = BindingOperand(Next());
+          Use(slot);
           Require(Distinct({iterator, method_, closed_, done_, slot}));
           initialized_undefined_ = slot;
         }
@@ -1550,9 +1578,16 @@ class PatternParser {
                     replay_->Flow(body_, frame_, names_.header.profile).SameEntryValue(begin_, slot, origin);
               },
               [&](auto slot) -> std::optional<analysis::PatternDefault> {
+                if (aliases.Retained(slot)) return {};
                 const auto found = saved_literals_.find(slot);
-                if (found == saved_literals_.end() || aliases.Retained(slot)) return {};
-                return found->second;
+                if (found != saved_literals_.end()) return found->second;
+                // A default may be copied from the frame before acquisition.
+                // Query that version only if no preceding Step replaced it.
+                if (aliases.Invalidated(slot)) return {};
+                auto& topology = replay_->Flow(body_, frame_, names_.header.profile);
+                if (const auto integer = topology.IntegerValueAt(begin_, slot))
+                  return analysis::IntegerLiteral{*integer};
+                return {};
               }});
     };
     auto extension = !next_step && !rest_prelude_ && end < context_end ?

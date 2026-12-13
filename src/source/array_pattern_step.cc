@@ -129,7 +129,7 @@ class StepReplay {
       });
       if (throwing_binding) RecordWriteFailure(
           done.finishes ? proof.exhausted_write_failure : proof.active_write_failure, done.finishes);
-      Require(parameter_write_ == parameter);
+      Require(!parameter_write_ || parameter_write_ == parameter);
       accumulator_value = accumulator_value && agree(absent_acc, acc_);
       if (rest_ && !done.undefined_element) {
         // Both exhaustion routes must deliver the array to the same
@@ -201,13 +201,14 @@ class StepReplay {
     if (rest_) std::erase_if(abrupt_aliases, [&](const auto& alias) { return writes_.contains(alias.origin); });
     proof.accumulator_value = accumulator_value;
     std::optional<abc::RegisterId> root;
-    if (parameter) {
-      // The parameter is an actual write in the source pattern. Other
-      // scratch copies are subject to the enclosing exit-liveness proof.
-      const auto binding = bindings.find(*parameter);
-      Require(binding != bindings.end() && binding->second.success);
-      proof.binding = binding->second.success;
-      root = *parameter;
+    const auto formal = parameter ? bindings.find(*parameter) : bindings.end();
+    if (formal != bindings.end()) {
+      // A formal slot is a binding only when every successful path leaves
+      // the selected value there. Its prior uses as scratch still reach
+      // the enclosing normal and exceptional exit-liveness proof.
+      Require(formal->second.success.has_value());
+      proof.binding = formal->second.success;
+      root = formal->first;
     } else {
       for (const auto& [reg, sites] : bindings) {
         if (!sites.success) continue;
@@ -444,14 +445,16 @@ class StepReplay {
         if (const auto* dest = std::get_if<abc::RegisterId>(&assignment->destination)) {
           const bool from_acc = source && std::holds_alternative<Accumulator>(*source);
           if (dest->value >= frame_.locals) {
-            // Preserve one assignment after the step's last observable
-            // event. A throw or a hidden ABI slot cannot perform it.
-            Require(dest->value >= frame_.first_parameter.value && dest->value < frame_.registers &&
-                !raised && !parameter_write_ && from_acc && *event == expected &&
+            // Hidden ABI slots cannot become pattern bindings or scratch.
+            // Track writes to ordinary formals like other frame versions.
+            Require(dest->value >= frame_.first_parameter.value && dest->value < frame_.registers);
+            if (!raised && from_acc && *event == expected &&
                 (scenario.finishes || scenario.undefined_element
                     ? result == Kind::kUndefined || (!rest_ && DefaultValue(result).has_value())
-                    : result == Kind::kElement));
-            parameter_write_ = *dest;
+                    : result == Kind::kElement)) {
+              Require(!parameter_write_ || parameter_write_ == *dest);
+              parameter_write_ = *dest;
+            }
           }
           const auto* copy = source ? std::get_if<abc::RegisterId>(source) : nullptr;
           slots_.insert_or_assign(*dest, Slot{result, from_acc || copy ? std::optional{i} : std::nullopt, true,
