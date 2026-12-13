@@ -31,6 +31,10 @@ enum class CloseActivationProof : std::uint8_t { kStandalone, kCompletionPorts, 
 [[nodiscard]] std::optional<ClosePriorityReason> ClosePriorityMismatch(
     const analysis::PendingCompletion&, const analysis::CloseOutcomeLeaving&,
     CloseActivationProof = CloseActivationProof::kStandalone);
+// Dispatch of a close failure that replaced a non-throw completion. It
+// identifies the original handler without certifying its source enclosure.
+[[nodiscard]] std::optional<analysis::TryId> CloseFailureHandler(const analysis::ExceptionFlow&,
+    analysis::PendingCompletionKind incoming, const analysis::CloseOutcomeLeaving&);
 enum class CloseOwnershipGap : std::uint8_t { kEventCoverage, kPrivateState, kRegionCoverage, kLiveOut, kUserTry, kPort, kRawFlow, kBodyIdentity, kBodyRange, kBodyDispatch, kBodyExit };
 struct CloseCompletionFailure {
   CloseCompletionError kind;

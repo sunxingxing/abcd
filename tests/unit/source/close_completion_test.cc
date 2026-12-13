@@ -23,6 +23,39 @@ ExceptionNodeId Node(const ExceptionFlow& flow, unsigned pc, ExceptionPhase phas
 }
 enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,
   kFrameCarry,kChangingCarry };
+void CheckCloseFailureDispatch(bool split) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes;
+  if (split) bytes = {byte(Op::kJMP_IMM8), 2};
+  const auto call = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0, byte(Op::kRETURNUNDEFINED),
+                            byte(Op::kRETURNUNDEFINED)});
+  auto body = test::Body(bytes);
+  abc::TryRegion region;
+  region.offset = {call};
+  region.length = 2;
+  region.handler_count = 1;
+  body.tries.push_back(region);
+  abc::CatchHandler handler;
+  handler.offset = {call + 3};
+  handler.length = 1;
+  body.handlers.push_back(handler);
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto source = Node(flow, call, ExceptionPhase::kBefore);
+  const auto& node = flow.nodes[source.value];
+  for (std::uint8_t edge = 0; edge < node.successor_count; ++edge) {
+    const bool exceptional = node.successors[edge].kind == ExceptionArcKind::kException;
+    CloseOutcomeLeaving outcome{0, CompletionEdge{source, edge}, {PendingCompletionKind::kThrow},
+                                {CloseOutcomeKind::kCallThrow}};
+    if (!exceptional) outcome.pending.kind = PendingCompletionKind::kReturn;
+    Check(CloseFailureHandler(flow, PendingCompletionKind::kReturn, outcome) ==
+          (exceptional ? std::optional{TryId{0}} : std::nullopt));
+    Check(!CloseFailureHandler(flow, PendingCompletionKind::kThrow, outcome));
+    outcome.pending.kind = PendingCompletionKind::kReturn;
+    Check(!CloseFailureHandler(flow, PendingCompletionKind::kReturn, outcome));
+  }
+}
 void CheckCloseFrameIngress(std::size_t padding) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -403,6 +436,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
 }
 }
 int main(int argc,char** argv) {
+  for (const bool split : {false, true}) CheckCloseFailureDispatch(split);
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckCloseFrameIngress(padding);
   Check(argc==2);
   const auto file=std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
