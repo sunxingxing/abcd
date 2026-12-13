@@ -931,7 +931,8 @@ BuildEvaluationPlan(
     ClassStorageSource class_storage = ClassStorageSource::kExplicit,
     const DerivedNativeProtocol* derived = nullptr,
     std::span<const analysis::OpId> lexical_receiver_checks = {},
-    std::span<const IncomingCell> entry_demands = {});
+    std::span<const IncomingCell> entry_demands = {},
+    EvaluationClassInput class_input = {});
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, const ForOfEvaluationInput* for_of = nullptr,
     const analysis::ExceptionRegions* exception_regions = nullptr);

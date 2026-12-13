@@ -3,6 +3,7 @@
 
 #include "class_initializers.h"
 #include "caller_exit.h"
+#include "../analysis/copy_observations.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
 #include <algorithm>
@@ -137,9 +138,10 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
       if (!graph.phases.empty() && (!CallerExit(id) || !CallerExit(*call_id))) continue;
       result.calls.push_back({origin->op, id, *call_id, *receiver});
     }
-    // Stored instance initializers need one lexical store and a class-relative
-    // home. The constructor projection still uses the normal entry graph.
-    if (graph.phases.empty()) {
+    // The same stored method has a class-relative home in either graph.
+    // Availability was checked above. Follow the copy forest in the phased
+    // graph and keep the method's original creation and store identities.
+    {
       auto reads = FindClassPrototypeReads(graph);
       if (const auto* error = std::get_if<ClassPrototypeError>(&reads))
         return *error == ClassPrototypeError::kResourceLimit ? Error::kResourceLimit :
@@ -184,7 +186,10 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
           const auto* member = std::get_if<ValueFunctionCreation>(&definer.operation);
           const bool method_home = member && member->kind == CreationKind::kMethod &&
               member->home_object == HomeObjectInput::kAccumulator;
-          if (method_home) {
+          if (std::holds_alternative<ValueCopy>(definer.operation) && CanErasePureOp(definer) &&
+              definer.use_count == 1) {
+            base = std::get_if<ValueId>(&graph.uses[definer.first_use.value].operand);
+          } else if (method_home) {
             base = std::get_if<ValueId>(&operand(origin->op, 0, OperandRole::kHomeObject, ReadPurpose::kProtocol));
           } else if (std::holds_alternative<ValueDefineAccessor>(definer.operation)) {
             // RuntimeDefineGetterSetterByValue returns its base object.
@@ -209,16 +214,20 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
             method->home_object != HomeObjectInput::kAccumulator || method->length || !op.result) return {};
         const auto* home = std::get_if<ValueId>(&operand(id, 0, OperandRole::kHomeObject, ReadPurpose::kProtocol));
         if (!home) return {};
-        const auto first = graph.values[op.result->value].first_use;
-        if (!first) return {};
-        const auto& use = graph.uses[first->value];
-        const auto* store_id = std::get_if<OpId>(&use.owner);
-        if (use.next || !store_id || use.role != OperandRole::kStoredValue) return {};
+        std::optional<OpId> store_id;
+        bool disqualified = false;
+        const auto observed = VisitCopyObservations(graph, *op.result, [&](UseId, const OperandUse& use) {
+          const auto* owner = std::get_if<OpId>(&use.owner);
+          if (store_id || !owner || use.role != OperandRole::kStoredValue) disqualified = true;
+          else store_id = *owner;
+        });
+        if (std::holds_alternative<ValueSimplifyError>(observed)) throw Error::kResourceLimit;
+        if (!store_id || disqualified) return {};
         const auto& store = graph.ops[store_id->value];
         const auto* lexical = std::get_if<ValueLexicalStore>(&store.operation);
         if (store.life != ValueLife::kLive || !lexical) return {};
         const auto owner = resolve_home(*home);
-        if (!owner) return {};
+        if (!owner || (!graph.phases.empty() && !CallerExit(id))) return {};
         return ClassInstanceInitializer{owner->creation, owner->prototype, id, *store_id, lexical->address,
             owner->prototype_home};
       };

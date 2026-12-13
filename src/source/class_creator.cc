@@ -72,17 +72,19 @@ std::span<const ClassDefinitionSite> ClassCreator::Definitions() const {
                  : Normal()->values.definitions.sites;
 }
 std::span<const ClassInitializerCall> ClassCreator::Initializers() const {
-  return Phase() ? std::span<const ClassInitializerCall>{Phase()->Phases().Classes().initializers}
-                 : Normal()->values.initializers.calls;
+  const auto* facts = InitializerFacts();
+  return facts ? std::span<const ClassInitializerCall>{facts->calls}
+               : std::span<const ClassInitializerCall>{};
 }
 const ClassInitializerCalls* ClassCreator::InitializerFacts() const {
-  const auto* normal = Normal();
-  return normal && normal->values.initializers.Matches(normal->values.graph)
-      ? &normal->values.initializers : nullptr;
+  const auto* facts = Phase() ? Phase()->Phases().Classes().initializers.get()
+      : Normal() ? &Normal()->values.initializers : nullptr;
+  return facts && facts->Matches(Graph()) ? facts : nullptr;
 }
 std::span<const ClassInstanceInitializer> ClassCreator::Instances() const {
-  return Phase() ? std::span<const ClassInstanceInitializer>{}
-                 : Normal()->values.initializers.instances;
+  const auto* facts = InitializerFacts();
+  return facts ? std::span<const ClassInstanceInitializer>{facts->instances}
+               : std::span<const ClassInstanceInitializer>{};
 }
 std::span<const analysis::InstructionId> ClassCreator::Children() const {
   return Phase() ? Phase()->Children() : Normal()->input.Children();
@@ -286,8 +288,9 @@ BuildPhasedClassSites(const analysis::ValueProgram& graph) {
       return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
           *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kInput;
     auto& initializers = std::get<ClassInitializerCalls>(calls);
-    sites.initializers = std::move(initializers.calls);
-    auto definitions = FindClassDefinitions(graph);
+    auto definitions = FindClassDefinitions(graph, &initializers);
+    if (!initializers.calls.empty() || !initializers.instances.empty())
+      sites.initializers = std::make_shared<const ClassInitializerCalls>(std::move(initializers));
     if (const auto* error = std::get_if<ClassDefinitionError>(&definitions))
       return *error == ClassDefinitionError::kResourceLimit ? Error::kResourceLimit :
           *error == ClassDefinitionError::kWorkLimit ? Error::kWorkLimit : Error::kInput;

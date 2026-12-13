@@ -499,7 +499,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     for (const auto& instance : InstanceInitializersAt(creator.Instances(), operation)) {
       if (result.instance_field_family) throw ClassTreeFailure{Error::kCreation};
       auto context = Take<FunctionContext>(ResolveClassInstanceInitializerContext(file, header, index,
-          lookup, roles, functions, *creator.Normal(), instance, private_class));
+          lookup, roles, functions, creator, instance, private_class));
       result.instance_field_family = read_fields(std::move(context), private_class);
     }
     if (result.next_owner > std::uint64_t{UINT32_MAX} + 1) throw ClassTreeFailure{Error::kResourceLimit};
@@ -868,7 +868,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         continue;
       }
       auto body = Take<ClassInitializerFunction>(ReadClassInstanceInitializer(
-          file, header, index, lookup, roles, functions, *creator.Normal(),
+          file, header, index, lookup, roles, functions, creator,
           instance,
           globals && globals->module_enclosure
               ? &globals->module_enclosure->Context()

@@ -834,12 +834,13 @@ class FamilyTrees {
         return ArraySourceInput{context.Identity().contract, syntax.View(), syntax.syntax.names};
       };
       const auto build_phased_evaluation = [&] {
+        const ClassCreator creator{*phase};
         return CheckedPhasedEvaluation::Build(graph,
             i == 0 && !family.root_capture
                 ? IncomingCells::kReject
                 : IncomingCells::kConditional,
             body_functions, module_evaluations,
-            demands, phase->Phases().Classes().initializers,
+            demands, creator.Initializers(),
             phase->Locals().writes,
             array_source(), guarded,
             for_of ? &*for_of : nullptr,
@@ -848,7 +849,8 @@ class FamilyTrees {
             PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorInvocationEnd()},
             cell_coverage, receiver_uses,
             &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
-            phased_derived ? phased_derived->Native() : nullptr, lexical_receiver_checks, entries);
+            phased_derived ? phased_derived->Native() : nullptr, lexical_receiver_checks, entries,
+            EvaluationClassInput{creator.InitializerFacts()});
       };
       const auto build_evaluation = [&] {
         if (phase) return evaluation_result(build_phased_evaluation());

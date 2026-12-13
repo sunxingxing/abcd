@@ -41,7 +41,8 @@ using ClassDefinitionProjection = MemberDefinitionProjection;
 ProjectClassDefinitions(const analysis::ValueProgram&,
                         std::span<const ClassDefinitionSite>,
                         const ClassSelfOrder* = nullptr,
-    std::span<const analysis::OpId> home_consumers = {}, EffectOrder* retained_order = nullptr);
+    std::span<const analysis::OpId> home_consumers = {}, EffectOrder* retained_order = nullptr,
+    const ClassInitializerCalls* checked_initializers = nullptr);
 // Discover every definition of one class and project those exact sites in
 // one pass. Returns the order even for a class with no installations.
 // The result cost includes both retained outputs.

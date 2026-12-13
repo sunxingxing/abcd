@@ -407,14 +407,17 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
     const auto cell_demands = storage ? std::span<const CellDemand>(storage->demands) : std::span<const CellDemand>{};
     const auto arrays = ArraySourceInput{function.Identity().contract, syntax.View(), syntax.syntax.names};
     const auto iteration = phase ? phase->Phases().ForOfInput() : std::nullopt;
+    const ClassCreator phase_creator = phase ? ClassCreator{*phase} : ClassCreator{};
     auto evaluation = check.Take<EvaluationPlan>(
         phase ? BuildPhasedEvaluationPlan(graph, IncomingCells::kConditional,
             family.members[0].children, module_evaluations, cell_demands,
-            phase->Phases().Classes().initializers, phase->Locals().writes, arrays, {},
+            phase_creator.Initializers(), phase->Locals().writes, arrays, {},
             iteration ? &*iteration : nullptr, phase->SelfOrder(), phase->Phases().Classes().definitions,
             {}, {}, {}, phase->Phases().ExceptionControlPlan(),
             EvaluationPlan::CellCoverage::kAccesses, ReceiverUses::kMemberReference,
-            &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments())
+            &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(),
+            ClassStorageSource::kExplicit, nullptr, {}, {},
+            EvaluationClassInput{phase_creator.InitializerFacts()})
         : BuildEvaluationPlan(
             graph, IncomingCells::kConditional, family.members[0].children, module_evaluations, cell_demands,
             // Keep the same checked nested calls as normal family evaluation.

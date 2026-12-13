@@ -58,9 +58,34 @@ const fixtures = {
     }
     module.exports = Counter;
   `,
+  ...Object.fromEntries(["before", "after"].map(position => [
+    `class_fields_${position}_await`, `
+      module.exports = async function make(seed, field) {
+        ${position === "after" ? "await Promise.resolve();" : ""}
+        class Counter {
+          value = field(seed);
+          static self = Counter;
+          read() { return this.value; }
+        }
+        ${position === "before" ? "await Promise.resolve();" : ""}
+        return Counter;
+      };
+    `,
+  ])),
+  class_derived_fields: `
+    module.exports = async function make(Base, seed) {
+      await Promise.resolve();
+      class Counter extends Base {
+        value = seed;
+        static self = Counter;
+        read() { return this.value; }
+      }
+      return Counter;
+    };
+  `,
 };
 
-function verify(file, kind) {
+async function verify(file, kind) {
   const dependency = { dependency: true };
   const failure = new Error("dependency");
   const initializerFailure = new Error("initializer");
@@ -148,6 +173,32 @@ function verify(file, kind) {
       assert.equal(output, initializedClass);
       assert.equal(output.read(), output);
       assert.equal(output.value, 29);
+    } else if (kind === "class_fields_before_await" || kind === "class_fields_after_await") {
+      const events = [];
+      const seed = {};
+      const field = value => {
+        events.push(value);
+        if (events.length === 2) throw initializerFailure;
+        return value;
+      };
+      const counter = await output(seed, field);
+      assert.equal(counter.self, counter);
+      assert.deepEqual(events, []);
+      const first = new counter();
+      assert.equal(first.read(), seed);
+      assert.throws(() => new counter(), error => error === initializerFailure);
+      assert.deepEqual(events, [seed, seed]);
+    } else if (kind === "class_derived_fields") {
+      const seed = {};
+      class Base {
+        constructor(value) { this.base = value; }
+      }
+      const counter = await output(Base, seed);
+      assert.equal(counter.self, counter);
+      const instance = new counter(42);
+      assert.ok(instance instanceof Base);
+      assert.equal(instance.base, 42);
+      assert.equal(instance.read(), seed);
     } else {
       assert.equal(output, dependency);
     }
@@ -195,7 +246,7 @@ try {
       assert.match(record.source, /\.cjs$/);
       const emitted = join(output, record.source);
       execFileSync(process.execPath, ["--check", emitted]);
-      verify(emitted, kind);
+      await verify(emitted, kind);
     }
   }
 } finally {
