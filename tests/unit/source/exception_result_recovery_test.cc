@@ -398,7 +398,7 @@ void InitializedGuardExclusion() {
     const auto expression = stage.root;
     const auto read = flow.original_results[load.value]->entry;
     const auto success = flow.original_results[load.value]->normal;
-    original.operations[guard.value].initialized_guard = OriginalInitializedGuard{load, value};
+    original.operations[guard.value].evidence.Edit().initialized_guard = OriginalInitializedGuard{load, value};
     original.cells.emplace();
     original.cells->bindings.push_back({{analysis::CapturedDepth{0}, {}}, SymbolId{0}, ScopeId{0}});
     original.cells->references.resize(original.operations.size());

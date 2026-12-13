@@ -25,13 +25,13 @@ inline bool RecoverForwardedExclusion(RecoveryFlow& flow, std::size_t exit,
   if (route && IsUnconditionalExceptionExclusion(*route)) return true;
   const auto operation = flow.original->exceptional_exits[exit].op;
   const auto& raw = flow.original->operations[operation.value];
-  if (raw.number_identity) {
+  if (raw.evidence.Read().number_identity) {
     const auto input = FindFlowOriginalNumberIdentity(flow, operation);
     RequireTree(input.has_value(), TreeStructureError::kOwnership);
     route = FlowExcludedNumberFailure{input->expression, input->input, target};
     return true;
   }
-  if (!raw.initialized_guard) return false;
+  if (!raw.evidence.Read().initialized_guard) return false;
   const auto input = FindFlowOriginalGuard(flow, operation);
   RequireTree(input && input->expression.value < flow.actions.size() &&
       flow.actions[input->expression.value], TreeStructureError::kOwnership);

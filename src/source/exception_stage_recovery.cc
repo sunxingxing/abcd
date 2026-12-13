@@ -309,7 +309,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     if (const auto target = route ? exclusion_target(*route) : std::nullopt) {
       const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);
       need(handler && target == *handler);
-      if (const auto& guard = operation.initialized_guard) {
+      if (const auto& guard = operation.evidence.Read().initialized_guard) {
         need(guard->load.value < flow.original_actions.size());
         const auto& read = flow.original_actions[guard->load.value];
         need(read && read->exceptions.thrown == *handler && !read->exceptions.finalizer);
@@ -381,7 +381,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
         // inert read must survive cleanup while the proof consumes the port.
         RetainOriginalEvaluation(flow, region->expression);
       }
-    } else if (const auto& guard = flow.original->operations[stage.operation.value].initialized_guard) {
+    } else if (const auto& guard = flow.original->operations[stage.operation.value].evidence.Read().initialized_guard) {
       // The existing guard correspondence locates its checked native GetValue;
       // neither a lexical anchor nor an initialized spelling supplies a port.
       const auto read = FindFlowOriginalGuard(flow, stage.operation);

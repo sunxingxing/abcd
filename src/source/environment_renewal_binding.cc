@@ -215,7 +215,7 @@ void VerifyCarriedRenewal(const FunctionTree& tree, const OriginalFlow& original
     if (!entry) continue;
     RequireTree(entry->cell.value < slots.size(), kInvalid);
     if (!slots[entry->cell.value] || matched[i]) continue;
-    const auto& checked = original.operations[i].initialized_guard;
+    const auto& checked = original.operations[i].evidence.Read().initialized_guard;
     RequireTree(entry->kind == OriginalCarriedAccessKind::kGuard && !entry->name && checked &&
         entry->load == checked->load && checked->load.value < original.carried_accesses.size(), kInvalid);
     const auto& source = original.carried_accesses[checked->load.value];

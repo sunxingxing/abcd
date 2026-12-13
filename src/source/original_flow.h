@@ -260,6 +260,51 @@ struct OriginalDerivedBindingRange {
   std::uint32_t first, count;
 };
 enum class ConcurrentAsyncOperation : std::uint8_t;
+// Most operations need none of these operand correspondences. They can
+// coexist, so a single mutually exclusive variant would lose evidence.
+struct OriginalOperandFacts {
+  // A literal's checked own definition belongs to its property occurrence,
+  // not the enclosing allocation or the expression producing the stored value.
+  std::optional<PropertyId> intrinsic_property;
+  // Native invocation binding creates this value, before body evaluation.
+  // Its later read is a value correspondence, never the allocation's physical
+  // Before/Commit. The callable owner has verified hoisting/frame ownership.
+  std::optional<ParameterId> invocation_parameter;
+  std::optional<OriginalInitializedGuard> initialized_guard;
+  std::optional<ExprId> derived_construction;
+  std::optional<OriginalDerivedBindingRange> derived_binding;
+  std::optional<OriginalNumberIdentity> number_identity;
+  // A verified class installation may have an exception edge before native
+  // class evaluation completes. It has no independent source result or phase.
+  std::optional<analysis::OpId> class_member_owner;
+};
+
+// Reading a missing proof never allocates. A copied flow must remain
+// independent when its facts are edited.
+class OriginalEvidence {
+ public:
+  OriginalEvidence() = default;
+  OriginalEvidence(OriginalEvidence&&) noexcept = default;
+  OriginalEvidence& operator=(OriginalEvidence&&) noexcept = default;
+  OriginalEvidence(const OriginalEvidence& other)
+      : facts_(other.facts_ ? std::make_unique<OriginalOperandFacts>(*other.facts_) : nullptr) {}
+  OriginalEvidence& operator=(const OriginalEvidence& other) {
+    if (this != &other) *this = OriginalEvidence(other);
+    return *this;
+  }
+  const OriginalOperandFacts& Read() const {
+    static constexpr OriginalOperandFacts empty{};
+    return facts_ ? *facts_ : empty;
+  }
+  OriginalOperandFacts& Edit() {
+    if (!facts_) facts_ = std::make_unique<OriginalOperandFacts>();
+    return *facts_;
+  }
+
+ private:
+  std::unique_ptr<OriginalOperandFacts> facts_;
+};
+
 struct OriginalOperation {
   analysis::WorkBlockId block;
   analysis::UseId first_use;
@@ -283,33 +328,19 @@ struct OriginalOperation {
   // Result identity is retained separately; it cannot move the raw Commit to
   // the end of an enclosing source projection.
   OriginalCompletionBoundary completion = OriginalCompletionBoundary::kProjectedResult;
-  // A literal's checked own definition belongs to its property occurrence,
-  // not the enclosing allocation or the expression producing the stored value.
-  std::optional<PropertyId> intrinsic_property;
-  // Native invocation binding creates this value, before body evaluation.
-  // Its later read is a value correspondence, never the allocation's physical
-  // Before/Commit. The callable owner has verified hoisting/frame ownership.
-  std::optional<ParameterId> invocation_parameter;
   // Flow verification owns the native statement; operand verification owns
   // its completion payload. This is not the returned/thrown value's action.
   std::optional<OriginalStatementKind> statement_kind;
   std::optional<OriginalControlInput> control;
-  std::optional<OriginalInitializedGuard> initialized_guard;
   // The checked evaluation plan discharged this initialized, unobserved read.
   bool elided_carried_load = false;
   // An unguarded read of this creation's initialized incoming lexical cell.
   bool initialized_capture_read = false;
-  std::optional<ExprId> derived_construction;
-  std::optional<OriginalDerivedBindingRange> derived_binding;
   bool derived_return = false;
-  std::optional<OriginalNumberIdentity> number_identity;
   // Physical binding write verified at this source commit. A numeric staging
   // save has a definition correspondence but is not the conversion's write.
   std::optional<OriginalWriteSite> write;
   bool forwarding_throw = false;
-  // A verified class installation may have an exception edge before native
-  // class evaluation completes. It has no independent source result or phase.
-  std::optional<analysis::OpId> class_member_owner;
   // Lexical scope exit (poplexenv). Inside a forwarded cleanup handler it is
   // not a source effect; anywhere else its environment write stays ordinary.
   bool scope_pop = false;
@@ -320,7 +351,7 @@ struct OriginalOperation {
   // execution. The raw guard and its handler edge retain their identities.
   bool initialized_receiver_check = false;
   ConcurrentAsyncOperation concurrent_async{};
-
+  OriginalEvidence evidence;
 };
 // Operand evidence stays occurrence-specific. Never join it with operation
 // result domains: predicates and completion operands can share source anchors.

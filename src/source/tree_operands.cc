@@ -188,7 +188,7 @@ class OperandCheck {
         const auto expression = *flow_.expressions[owner->value];
         const auto* klass = std::get_if<ClassExpr>(&tree_.expressions[expression.value].expression);
         RequireMeaning(klass && klass->definition && klass->definition->operation == *owner, Error::kOperand);
-        original_.operations[member].class_member_owner = owner;
+        original_.operations[member].evidence.Edit().class_member_owner = owner;
       }
     }
     for (const auto& definition_site : evaluation_.class_definitions) {
@@ -375,7 +375,7 @@ class OperandCheck {
       for (const auto call : tree_.derived_protocol->calls) {
         RequireMeaning(flow_.expressions[call.value].has_value(),
                        Error::kOperand);
-        original_.operations[call.value].derived_construction =
+        original_.operations[call.value].evidence.Edit().derived_construction =
             *flow_.expressions[call.value];
       }
       original_.derived_bindings.resize(tree_.derived_protocol->bindings.size());
@@ -387,7 +387,7 @@ class OperandCheck {
             Error::kOperand);
         original_.derived_bindings[b] =
             *flow_.expressions[binding.construction.value];
-        auto& range = original_.operations[binding.guard.value].derived_binding;
+        auto& range = original_.operations[binding.guard.value].evidence.Edit().derived_binding;
         if (!range) range = OriginalDerivedBindingRange{b, 0};
         ++range->count;
       }
@@ -450,7 +450,7 @@ class OperandCheck {
           RequireMeaning(std::holds_alternative<StoredInitialization>(
               evaluation_.cells->initialization.reads[load.value]), Error::kOperand);
         }
-        original_.operations[i].initialized_guard=OriginalInitializedGuard{load,value};
+        original_.operations[i].evidence.Edit().initialized_guard=OriginalInitializedGuard{load,value};
         if (const auto* access = CarriedAt(current_)) {
           RequireMeaning(access->kind == CarriedAccessKind::kGuard && access->load == load,
               Error::kOperand);
@@ -624,7 +624,7 @@ class OperandCheck {
               graph_.values[op.result->value].domain.IsLanguage(), Error::kOperand);
           (void)Node<SymbolConstructorExpr>(expression);
         } else if constexpr (std::is_same_v<T, analysis::ValueRestArguments>) {
-          original_.operations[i].invocation_parameter=ParameterId{operation.first_argument};
+          original_.operations[i].evidence.Edit().invocation_parameter=ParameterId{operation.first_argument};
           original_.operations[i].completion=OriginalCompletionBoundary::kInvocationBinding;
           RequireMeaning(op.use_count == 0 && op.result && op.result->value < graph_.values.size() &&
               graph_.values[op.result->value].domain.IsLanguage() &&
@@ -1071,7 +1071,7 @@ class OperandCheck {
           RequireMeaning(initializer.has_value(), Error::kOperand);
           const auto& property = tree_.properties[initializer->value];
           RequireMeaning(property.kind == ObjectPropertyKind::kData, Error::kOperator);
-          original_.operations[i].intrinsic_property=initializer;
+          original_.operations[i].evidence.Edit().intrinsic_property=initializer;
           RequireMeaning(matches(property.key), Error::kConstant);
           const auto previous = input_position_;
           input_position_ = staged ? InputPosition::kOperand : InputPosition::kInitializer;
@@ -1090,7 +1090,7 @@ class OperandCheck {
           const auto* target_id=std::get_if<analysis::ValueId>(&target);
           const auto* result_id=std::get_if<analysis::ValueId>(&result);
           RequireMeaning(target_id && result_id && *target_id==*result_id,Error::kOperand);
-          original_.operations[i].intrinsic_property=initializer;
+          original_.operations[i].evidence.Edit().intrinsic_property=initializer;
           const auto previous = input_position_;
           input_position_ = InputPosition::kInitializer;
           InputAt(1, property.value);
@@ -1120,7 +1120,7 @@ class OperandCheck {
           RequireMeaning(property.key_coercion == coercion &&
               (!late_key || (definition && (native_key || ObjectSpreads(tree_.identity.contract)))),
               Error::kOperator);
-          if (!method) original_.operations[i].intrinsic_property = property_id;
+          if (!method) original_.operations[i].evidence.Edit().intrinsic_property = property_id;
           const auto previous = input_position_;
           input_position_ = InputPosition::kInitializer;
           InputAt(1, *property.computed_key);
@@ -1145,7 +1145,7 @@ class OperandCheck {
           RequireMeaning(initializer.has_value(), Error::kOperand);
           const auto& property = tree_.properties[initializer->value];
           RequireMeaning(property.kind == ObjectPropertyKind::kData, Error::kOperator);
-          original_.operations[i].intrinsic_property=initializer;
+          original_.operations[i].evidence.Edit().intrinsic_property=initializer;
           RequireMeaning(property.name_setting == operation.name_setting, Error::kOperator);
           const auto* name = std::get_if<NameId>(&constants_.operations[i]);
           RequireMeaning(name && name->value < constants_.name_count && property.key == *name, Error::kConstant);
@@ -2612,7 +2612,7 @@ class OperandCheck {
         }
         if (NumberEvaluation(graph_, operand) && !PostfixUpdateOf(graph_, evaluation_, current_)) {
           Input(operand, expression, occurrence);
-          original_.operations[current_.value].number_identity=OriginalNumberIdentity{occurrence,expression};
+          original_.operations[current_.value].evidence.Edit().number_identity=OriginalNumberIdentity{occurrence,expression};
           return {};
         }
 
