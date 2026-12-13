@@ -242,7 +242,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
     const CreatorClassInput& input, CreatorClasses& plan, const GlobalScope* globals,
     FunctionOwnerId first_owner, RecoveryMode recovery,
     ClassRootBinding root_binding, FamilyModuleInput modules, FamilyClassMode class_mode,
-    StaticFieldInput static_fields) {
+    ClassFieldInput field_input) {
   return Run([&](CreatorChecks& q) {
     std::uint64_t next=first_owner.value;
     for (auto& task:plan.tasks) {
@@ -252,7 +252,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
           input.roles,input.functions,input.classes,input.creator,task.operation,input.identity,globals,
           task.initializer,task.definitions,{static_cast<std::uint32_t>(next)},recovery,input.storage,root_binding,
           plan.initialization_projection ? &*plan.initialization_projection : nullptr, modules, class_mode,
-          input.creator.PrivateClassAt(task.operation), static_fields));
+          input.creator.PrivateClassAt(task.operation), field_input));
       if (auto* shared = prepared.shared_members) {
         if (root_binding == ClassRootBinding::kBind)
           BindClassSelfInitializer(input.file, input.header, input.index, input.lookup,

@@ -4857,7 +4857,7 @@ std::optional<PrivateFieldPrintScope> ClassPrivatePrintScope(const ClassTree& tr
     const auto* creation = fields.context.CreationSite();
     const auto& context = fields.context.InitializerSite();
     const auto& body = fields.Tree();
-    if (!creation || creation->creator != owner.first || fields.Family() || !context || context->kind != kind ||
+    if (!creation || creation->creator != owner.first || !context || context->kind != kind ||
         context->creation != tree.operation || context->private_class != pc ||
         context->private_field_count != count || body.body.value >= body.statements.size())
       throw Error::kUnsupportedContext;
@@ -5215,7 +5215,8 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           }
         }
         auto positions = TreePrinter(*family, output,
-            nullptr, globals, prepared, nullptr, concurrent).Draft(
+            nullptr, globals, prepared, nullptr, concurrent,
+            initializer->private_class && private_scope ? &*private_scope : nullptr).Draft(
                 indent + 1, false, {}, false, true, instance, body.Captures() != nullptr, static_types);
         const auto offset = result.bytes;
         append_member(positions);

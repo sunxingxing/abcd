@@ -330,7 +330,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     const CaptureStorage* creator_storage, ClassRootBinding root_binding,
     const ClassProjection* shared_projection,
     FamilyModuleInput record_modules, FamilyClassMode class_mode, const ClassPrivateInstallation* private_class,
-    StaticFieldInput static_fields) {
+    ClassFieldInput field_input) {
   try {
     ClassPreparation result;
     result.recovery = recovery;
@@ -434,12 +434,11 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
         read(Take<ClassTreeContext>(ClassTreeContext::ResolveDefinedMember(file, header, index, lookup,
             roles, functions, creator, definition.site.definition, method.kind, identity)));
       }
-    const auto read_fields = [&](FunctionContext context) {
+    const auto read_fields = [&](FunctionContext context,
+                                 const ClassPrivateInstallation* private_fields = nullptr) {
       const auto& method = index.methods[context.Position().value];
-      // A protected initializer needs the family reader's original exception
-      // input even when it has no child creations.
-      const bool retain = static_fields == StaticFieldInput::kFamily &&
-          context.InitializerSite()->kind == ClassInitializerKind::kStatic;
+      // The occurrence census needs a field body's original graph, even for a leaf.
+      const bool retain = field_input == ClassFieldInput::kFamily;
       if (!retain && !functions.HasCreations(context.Target()) && !(method.code && method.code->try_count) &&
           !context.InitializerSite()->sendable_receiver)
         return false;
@@ -455,7 +454,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       auto body = Take<FamilyPreparation>(FamilyPreparation::Read(file, header, index, lookup,
           roles, functions, std::move(context), destination, RecoveryMode::kCompleteOnly,
           modules ? &*modules : nullptr, creator, &classes, creator_storage, root_binding,
-          record_modules, class_mode));
+          record_modules, class_mode, private_fields));
       result.next_owner += body.OwnerCount();
       result.bodies.emplace_back(std::move(body));
       return true;
@@ -500,8 +499,8 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     for (const auto& instance : InstanceInitializersAt(creator.Instances(), operation)) {
       if (result.instance_field_family) throw ClassTreeFailure{Error::kCreation};
       auto context = Take<FunctionContext>(ResolveClassInstanceInitializerContext(file, header, index,
-          lookup, roles, functions, *creator.Normal(), instance));
-      result.instance_field_family = read_fields(std::move(context));
+          lookup, roles, functions, *creator.Normal(), instance, private_class));
+      result.instance_field_family = read_fields(std::move(context), private_class);
     }
     if (result.next_owner > std::uint64_t{UINT32_MAX} + 1) throw ClassTreeFailure{Error::kResourceLimit};
     return result;
@@ -847,10 +846,10 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
     for (const auto& instance : InstanceInitializersAt(creator.Instances(), operation)) {
       if (tree.instance_fields) throw ClassTreeFailure{Error::kCreation};
       if (preparation && preparation->instance_field_family) {
-        if (private_class) throw ClassTreeFailure{Error::kCreation};
         if (prepared_body >= bodies.size()) throw ClassTreeFailure{Error::kMember};
         const auto* prepared = std::get_if<FamilyPreparation>(&bodies[prepared_body]);
         if (!prepared) throw ClassTreeFailure{Error::kMember};
+        check_private_field_order(prepared->Input().members.front().function.Graph());
         if (!instance.prototype_home) {
           const auto& members = prepared->Input().members;
           std::vector<std::uint8_t> inherits_home(members.size());

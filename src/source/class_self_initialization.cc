@@ -102,7 +102,8 @@ bool SelfAt(ClassCreator parent, const CellPlan& cells, OpId creation,
          binding->slot.value == slot.value;
 }
 enum class RootRole : std::uint8_t {
-  kInitializer,
+  kStaticInitializer,
+  kInstanceInitializer,
   kConstructor,
   kLiteralMember,
   kDefinedMember
@@ -127,12 +128,13 @@ NestedRootKey NestedRoot(const ClassSelfFamilyInput& root, std::size_t id,
   const auto target = root.context.Target().value;
   if (const auto& initializer = root.context.InitializerSite()) {
     const auto* occurrence = root.context.CreationSite();
-    q.Require(initializer->kind == ClassInitializerKind::kStatic &&
-                  initializer->creation == edge.owner && initializer->method == edge.creation &&
+    q.Require(initializer->creation == edge.owner && initializer->method == edge.creation &&
                   occurrence && occurrence->creator == creator.Method() &&
                   root.context.Callable() == CallableKind::kMethod && !root.context.Frame().parameters,
               Error::kOccurrence);
-    return {edge.family, edge.member, edge.owner, {RootRole::kInitializer, edge.creation.value, target, 0}};
+    const auto role = initializer->kind == ClassInitializerKind::kStatic ?
+        RootRole::kStaticInitializer : RootRole::kInstanceInitializer;
+    return {edge.family, edge.member, edge.owner, {role, edge.creation.value, target, 0}};
   }
   if (const auto* c = root.context.ConstructorSite()) {
     q.Require(c->creator == creator.Method() && edge.creation == edge.owner, Error::kOccurrence);
@@ -193,7 +195,11 @@ std::vector<bool> IndexNestedRoots(const ClassSelfInitializationInput& input,
     // closure creation is also a child of this family and owns a distinct body.
     if (task.initializer) {
       q.Require(task.initializer->creation == task.operation, Error::kOccurrence);
-      include_method(task.initializer->method, RootRole::kInitializer, 0);
+      include_method(task.initializer->method, RootRole::kStaticInitializer, 0);
+    }
+    for (const auto& instance : InstanceInitializersAt(creator.Instances(), task.operation)) {
+      // Same verified stored occurrence used when preparing the field family.
+      include_method(instance.method, RootRole::kInstanceInitializer, 0);
     }
     for (const auto& definition : task.definitions) for (const auto& method : definition.Methods()) {
       if (method.operation)
@@ -306,7 +312,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
   std::vector<RootKey> expected, actual;
   q.Reserve(expected, 2 + layout->member_sites.size() + 2 * owned.size());
   q.Reserve(actual, input.families.size());
-  expected.emplace_back(RootRole::kInitializer, input.call.method.value, 0, 0);
+  expected.emplace_back(RootRole::kStaticInitializer, input.call.method.value, 0, 0);
   expected.emplace_back(RootRole::kConstructor, input.call.creation.value,
                         layout->creation.target.value, 0);
   for (const auto id : layout->member_sites) {
@@ -364,7 +370,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
       initializer_seen = true;
       q.failure.initializer = root.context.Target();
       result.initializer = root.context.Target();
-      actual.emplace_back(RootRole::kInitializer, creation.value, 0, 0);
+      actual.emplace_back(RootRole::kStaticInitializer, creation.value, 0, 0);
     } else {
       const auto* c = root.context.ConstructorSite();
       const auto* m = root.context.ClassSite();
