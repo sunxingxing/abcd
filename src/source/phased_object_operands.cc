@@ -105,7 +105,9 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
   for (const auto& pair : plan.guarded_reads) {
     parents[pair.guard.value] = pair.read;
   }
-  if (plan.phase_prefix_domain == PhasePrefixDomain::kSelection && plan.cells) {
+  // The cell analysis proves the check belongs to the initialized read.
+  // Both prefix domains use that proof when ordering the field's effects.
+  if (plan.cells) {
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const OpId guard{static_cast<std::uint32_t>(i)};
       if (plan.operations[i].kind != EvaluationKind::kCellGuard) continue;
@@ -421,8 +423,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
       continue;
     const auto id = OpId{static_cast<std::uint32_t>(i)};
     if (graph.ops[i].exceptional != ExceptionalCompletion::kMayThrow ||
-        (plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
-         plan.cells && IsInitializedCellGuard(graph, *plan.cells, id))) continue;
+        (plan.cells && IsInitializedCellGuard(graph, *plan.cells, id))) continue;
     auto& caught = catches[allocation->value];
     if (!caught) {
       // A nonthrowing allocation has no original throw port to host a local
