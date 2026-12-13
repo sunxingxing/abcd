@@ -1891,7 +1891,9 @@ class OperandSelections {
       const auto index = scope.Index().At(selected[i].branch);
       by_ordinal[scope.intervals[index].begin] = inputs[i];
     }
-    for (const auto& site : owned) add(*by_ordinal[site.argument], site.read);
+    for (const auto& site : owned) {
+      if (const auto input = site.ArgumentInput(by_ordinal)) add(*input, site.read);
+    }
     std::sort(reads.begin(), reads.end(), [&](const auto& a, const auto& b) {
       return a < b;
     });

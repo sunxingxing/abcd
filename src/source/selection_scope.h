@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <functional>
 #include <limits>
+#include <optional>
+#include <span>
 #include <variant>
 
 namespace abcd::source {
@@ -151,6 +153,12 @@ struct SelectionScopeOwner {
   // The original argument scope stays available for after-join reads.
   std::optional<SelectionScopeOrdinal> owner;
   SelectionScopeOrdinal argument = 0;
+  // An enclosing arm may own a reference read without participating in
+  // this publication group. Such a read cannot prove a later input.
+  [[nodiscard]] std::optional<analysis::UseId> ArgumentInput(
+      std::span<const std::optional<analysis::UseId>> inputs) const {
+    return inputs[argument];
+  }
   auto operator<=>(const SelectionScopeOwner&) const = default;
 };
 inline bool SelectionOwns(std::span<const SelectionScopeOwner> owners,
