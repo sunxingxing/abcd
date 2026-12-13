@@ -26,20 +26,16 @@ struct AsyncNotificationPort {
 struct AsyncNotifications {
   std::vector<AsyncNotificationPort> ports;
   std::vector<std::optional<std::uint32_t>> members;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 [[nodiscard]] std::variant<AsyncNotifications, ConcurrentFailure> ProveAsyncNotifications(
     const abc::MethodBody&, const abc::FrameLayout&, abc::ProfileId);
-[[nodiscard]] std::variant<std::uint64_t, ConcurrentFailure> VerifyAsyncNotifications(
+[[nodiscard]] std::variant<std::monostate, ConcurrentFailure> VerifyAsyncNotifications(
     const abc::MethodBody&, const abc::FrameLayout&, abc::ProfileId,
     const AsyncNotifications&);
 struct ConcurrentAsyncBody {
   abc::MethodBody body;
   std::vector<abc::CodeOffset> origins;
   std::vector<analysis::AwaitSite> awaits;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // First prove the raw promise/notification/return ports, then remove only their
 // closed, nonthrowing suffixes. The existing async owner still proves private
@@ -58,7 +54,6 @@ struct ConcurrentAsyncEvidence {
   std::variant<abc::MethodBody, std::vector<ConcurrentAsyncSite>> input;
   abc::FrameLayout frame;
   abc::ProfileId profile;
-  std::size_t allocated_bytes = 0;
 };
 // Validate every working/original origin and native success return against
 // the async normalization owner. A raw caller proves the protocol first.

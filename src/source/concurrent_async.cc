@@ -190,7 +190,7 @@ std::variant<AsyncNotifications, ConcurrentFailure> ProveAsyncNotifications(
   catch (const std::bad_alloc&) { ConcurrentFailure e; e.kind = ConcurrentError::kResourceLimit; return e; }
   catch (const std::length_error&) { ConcurrentFailure e; e.kind = ConcurrentError::kResourceLimit; return e; }
 }
-std::variant<std::uint64_t, ConcurrentFailure> VerifyAsyncNotifications(
+std::variant<std::monostate, ConcurrentFailure> VerifyAsyncNotifications(
     const abc::MethodBody& body, const abc::FrameLayout& frame, abc::ProfileId profile,
     const AsyncNotifications& proof) {
   auto result = ProveAsyncNotifications(body, frame, profile);
@@ -199,7 +199,7 @@ std::variant<std::uint64_t, ConcurrentFailure> VerifyAsyncNotifications(
   if (actual.ports != proof.ports || actual.members != proof.members) {
     ConcurrentFailure e; e.kind = ConcurrentError::kCorrespondence; return e;
   }
-  return std::uint64_t{};
+  return std::monostate{};
 }
 }  // namespace abcd::source
 

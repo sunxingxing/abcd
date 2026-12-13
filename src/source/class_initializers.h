@@ -47,8 +47,6 @@ struct ClassInitializerCalls {
   [[nodiscard]] bool Matches(const analysis::ValueProgram&) const;
   std::vector<ClassInitializerCall> calls;
   std::vector<ClassInstanceInitializer> instances;  // Sorted by (creation, method).
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 
  private:
   explicit ClassInitializerCalls(const analysis::ValueProgram&);
@@ -112,8 +110,6 @@ class NativeModuleClassStorage {
 struct ClassProjection {
   std::vector<std::optional<analysis::OpId>> owners;
   std::vector<analysis::OpId> prototypes;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   std::vector<ClassKeyEvaluation> key_evaluations;
   std::vector<SendableClassStore> sendable_stores;  // Sorted by store.
   // Implicit in native module syntax. The class stores above remain in the
@@ -161,8 +157,6 @@ class ClassPrivateInstallation {
 };
 struct ClassPrivateInstallations {
   std::vector<ClassPrivateInstallation> sites;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 [[nodiscard]] std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram&, std::span<const ClassInitializerCall>,

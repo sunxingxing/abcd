@@ -55,7 +55,7 @@ class CreationTreeContext {
   CallableKind Callable() const { return callable_; }
   const ConcurrentMetadata* Concurrent() const { return concurrent_ ? &*concurrent_ : nullptr; }
   Strictness Mode() const { return Strictness::kStrict; }
-  std::size_t AllocatedBytes() const { return sizeof(*this) + (name_.capacity() + 1) * sizeof(char16_t) + (concurrent_ ? concurrent_->allocated_bytes : 0); }
+  std::size_t AllocatedBytes() const { return sizeof(*this) + (name_.capacity() + 1) * sizeof(char16_t); }
  private:
   CreationTreeContext() = default;
   RouteInputIdentity identity_;

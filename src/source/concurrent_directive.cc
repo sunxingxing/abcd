@@ -11,8 +11,7 @@
 #include <stdexcept>
 namespace abcd::source {
 std::size_t ConcurrentDirective::AllocatedBytes() const {
-  return (requests_.capacity()+bindings_.capacity())*sizeof(abc::ModuleRequestId) +
-      (async_ ? async_->allocated_bytes : 0);
+  return (requests_.capacity()+bindings_.capacity())*sizeof(abc::ModuleRequestId);
 }
 std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
     const FunctionContext& owner, const analysis::ValueProgram& graph, const abc::MethodBody* original) {

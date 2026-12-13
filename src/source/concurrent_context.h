@@ -13,8 +13,6 @@ struct ConcurrentMetadata {
   abc::ModuleInfo module;
   abc::ConcurrentRequests requests;
   ConcurrentFailure location;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
 };
 std::variant<ConcurrentMetadata,ConcurrentFailure> ReadConcurrentMetadata(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,

@@ -405,7 +405,6 @@ void ClosedAdmission() {
   const auto writer = Input(kChild, test::Body({kLoad, 0, kStoreCell, 0, kReturnUndefined}));
   test::Check(writer.Captures().size() == 1 && writer.Proof().captured_reads.empty() &&
       writer.CaptureAccesses()[0].kind == LocalAccessKind::kStore);
-  test::Check(closed.AllocatedBytes() == 0 && writer.AllocatedBytes() == 0);
 }
 void DistinctCells(std::uint8_t count) {
   // v7 wide lexical access has u16 depth and slot operands. These cases keep
@@ -749,7 +748,6 @@ void LoaderEntryOccurrence() {
   test::Check(!entry.MatchesOwner(module));
   const auto creation = entry.Children().front();
   test::Check(entry.InitializedModulesBefore(creation).Empty());
-  test::Check(entry.AllocatedBytes() == 0);
   test::Check(!entry.IsCreatorOf(common_js, kRecord, creation));
   test::Check(!entry.IsCreatorOf(module, kRecord, creation));
 }

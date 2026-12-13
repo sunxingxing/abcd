@@ -151,7 +151,7 @@ class ClassTreeContext {
   [[nodiscard]] Strictness Mode() const { return Strictness::kStrict; }
   [[nodiscard]] std::size_t AllocatedBytes() const {
     return sizeof(*this) + (name_.capacity() + 1) * sizeof(char16_t) +
-        (concurrent_ ? sizeof(ConcurrentMetadata) + concurrent_->allocated_bytes : 0);
+        (concurrent_ ? sizeof(ConcurrentMetadata) : 0);
   }
   // Constructor only: the creator's stored instance initializer occupies this
   // slot of the class-creation environment (depth 0 at constructor entry).
