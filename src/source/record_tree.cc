@@ -430,9 +430,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         local_names.rows.size() != slots->Aliases().size()) return fail(Error::kExport);
     for (std::size_t row = 0; row < local_names.rows.size(); ++row)
       if (local_names.rows[row] != slots->Aliases()[row].slot.value) return fail(Error::kExport);
-    // The phased root owns both handler arrivals and the successful Commit
-    // of a Sendable module head. Only indexed Sendable creators need the
-    // storage check when the entry has no handlers.
+    // The native enumeration proof consumes the original Before/Commit
+    // ports, including entries whose handlers only pop their lexical frames.
+    // Reuse the instruction census for route selection, then prove the loop
+    // and its actual handlers in the phased family.
     std::optional<FunctionContext> entry_context;
     const auto& entry_method = index.methods[entry.value];
     const bool sendable_class = classes && classes->CreatesSendableClass(entry_method.offset);
@@ -442,27 +443,30 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           return site && site->creation.kind == analysis::CreationKind::kFunction &&
               site->resolved.attributes.sendable;
         }));
-    if (functions && entry_method.code && (entry_method.code->try_count || sendable_creator)) {
+    bool phased_entry = functions && functions->HasPropertyEnumeration(entry);
+    if (!phased_entry && functions && entry_method.code && (entry_method.code->try_count || sendable_creator)) {
       const auto& method = entry_method;
       auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code);
       auto* body = std::get_if<abc::MethodBody>(&decoded);
       if (!body) return fail_with(Error::kBody, std::get<abc::BodyFailure>(decoded));
-      analysis::EraseTransparentRethrowRegions(*body);
+      static_cast<void>(analysis::EraseTransparentRethrowRegions(*body));
       const std::uint64_t frame_size = std::uint64_t{method.code->registers} + method.code->arguments;
       const bool sendable_storage = sendable_creator && std::ranges::any_of(body->instructions, [&](const auto& instruction) {
         return std::holds_alternative<analysis::PushSendableEnvironment>(
             analysis::LiftLexicalInstruction(instruction.decoded, frame_size));
       });
-      if (sendable_storage || (!body->tries.empty() && !OnlyEnvironmentCleanupHandlers(*body))) {
-        const auto call = abc::ReadCallType(file, header, index, method.annotations);
-        const auto* type = std::get_if<abc::CallType>(&call);
-        if (!type) return fail_with(Error::kRead, std::get<abc::MetadataError>(call));
-        const auto framed = abc::BuildFrameLayout(method.code->registers, method.code->arguments,
-            abc::DecodeCallFlags(type->value));
-        const auto* frame = std::get_if<abc::FrameLayout>(&framed);
-        if (!frame) return fail(Error::kFrame);
-        entry_context.emplace(EntryTreeContext{identity, entry, method.offset, *frame});
-      }
+      phased_entry = sendable_storage || (!body->tries.empty() && !OnlyEnvironmentCleanupHandlers(*body));
+    }
+    if (phased_entry) {
+      if (!entry_method.code) return fail(Error::kBody);
+      const auto call = abc::ReadCallType(file, header, index, entry_method.annotations);
+      const auto* type = std::get_if<abc::CallType>(&call);
+      if (!type) return fail_with(Error::kRead, std::get<abc::MetadataError>(call));
+      const auto framed = abc::BuildFrameLayout(entry_method.code->registers, entry_method.code->arguments,
+          abc::DecodeCallFlags(type->value));
+      const auto* frame = std::get_if<abc::FrameLayout>(&framed);
+      if (!frame) return fail(Error::kFrame);
+      entry_context.emplace(EntryTreeContext{identity, entry, entry_method.offset, *frame});
     }
     std::optional<ConstructedFunction> entry_result;
     ConstructedFunction* result = nullptr;
