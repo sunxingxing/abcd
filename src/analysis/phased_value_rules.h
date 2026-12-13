@@ -38,6 +38,9 @@ struct PhaseImportInput {
   const abc::FrameLayout& frame;
   const PhasedValueInput* bound = nullptr;
   const EnvironmentFrames* frames = nullptr;
+  FrameLocalInitialization FrameLocals() const {
+    return bound ? bound->frame_locals : FrameLocalInitialization::kUnproved;
+  }
 };
 // Traverses every kind of successor from entry; environment absence is checked
 // against this topology, never used as a reachability oracle.

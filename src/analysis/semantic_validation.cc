@@ -10,6 +10,7 @@
 
 #include "semantic_locals.h"
 #include "argument_inputs.h"
+#include "frame_entry.h"
 #include "register_copy.h"
 
 namespace abcd::analysis {
@@ -235,16 +236,7 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
   for (std::size_t i = 0; i < language_loads.size(); ++i)
     if (language_loads[i])
       loads.push_back({InstructionId{static_cast<std::uint32_t>(i)}});
-    std::vector<EntryValueFact> entries;
-    entries.reserve(method.ssa.Values().size());
-    for (std::size_t i = 0; i < method.ssa.Values().size(); ++i) {
-      const auto& value = method.ssa.Values()[i];
-      const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
-      if (reg && std::holds_alternative<MethodEntry>(value.origin) &&
-          (reg->value >= first_abi_register || frame_locals == FrameLocalInitialization::kUndefined))
-        entries.push_back({SsaValueId{static_cast<std::uint32_t>(i)},
-                           ValueKinds::Language()});
-    }
+    const auto entries = FrameEntryFacts(method.ssa.Values(), first_abi_register, frame_locals);
     auto values = RegisterValueFlow::BuildWithLanguageLoads(
         body, method.ssa, frame_size, entries, loads,
         method.instructions, calls, receiver, arithmetic, globals);

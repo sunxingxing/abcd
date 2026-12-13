@@ -48,6 +48,8 @@ std::vector<PhaseReachability> CheckPhaseInput(const PhaseImportInput& input) {
   const auto* layout = std::get_if<abc::FrameLayout>(&built);
   RequirePhase(layout && *layout == frame && (!input.flow.frame || *input.flow.frame == frame),
       PhaseError::kInputMismatch);
+  if (input.FrameLocals() == FrameLocalInitialization::kUndefined)
+    RequirePhase(input.flow.frame == frame, PhaseError::kInputMismatch);
   RequirePhase(input.values.Facts().size() == input.ssa.Values().size(), PhaseError::kInputMismatch);
   if (const auto* bound = input.bound) {
     RequirePhase(!bound->proof.guarded || (bound->proof.guarded->flow.get()==&input.flow &&
