@@ -536,7 +536,65 @@ async function checkCapturedFieldInitialization() {
   return comparisons;
 }
 
+async function checkBareReceiverReturns() {
+  const layouts = {
+    captured: ['const read = () => this.value; this.read = read; return;'],
+    nested: ['const read = () => () => this.value; this.read = read(); return;'],
+    explicit: ['const read = () => this.value; this.read = read;', 'return visit(this);'],
+  };
+  const observe = (Derived, fault) => {
+    const events = [];
+    const marker = {}, explicit = {};
+    let retained;
+    const event = (name, value) => {
+      events.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const receiver = {
+      set read(fn) { retained = fn; event('publish'); },
+      get value() { return event('read', 13); },
+      set saved(error) { assert.equal(error, marker); event('catch'); },
+    };
+    const outcome = run => {
+      try { return run(); }
+      catch (error) { assert.equal(error, marker); return 'thrown'; }
+    };
+    const result = outcome(() => new Derived(receiver, current => {
+      assert.equal(current, receiver);
+      return event('explicit return', explicit);
+    }));
+    const captured = retained && outcome(retained);
+    return {events, result: result === receiver ? 'receiver' : result === explicit ? 'explicit' : result, captured};
+  };
+  let comparisons = 0;
+  for (const [name, [body, completion = '']] of Object.entries(layouts)) {
+    const code = `export class Base { constructor(receiver) { return receiver; } }
+      export class Derived extends Base {
+        constructor(receiver, visit) {
+          super(receiver);
+          try { ${body} } catch (error) { this.saved = error; }
+          ${completion}
+        }
+      }`;
+    const load = text => import('data:text/javascript,' + encodeURIComponent(text));
+    const {Derived: original} = await load(code);
+    for (const level of [0, 2]) {
+      const label = `bare-receiver-${name}-O${level}`;
+      const {row, output} = compile(`bare-receiver-${name}`, level, code, 24);
+      assert.ok(row.source_complete, `${label} ${JSON.stringify(row.source_failure ?? row.source_printing)}`);
+      const {Derived: recovered} = await load(readFileSync(join(output, row.source), 'utf8'));
+      for (const fault of ['', 'publish', 'read', 'explicit return']) {
+        assert.deepEqual(observe(recovered, fault), observe(original, fault), `${label} ${fault}`);
+        ++comparisons;
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  console.log(`Derived bare returns: ${await checkBareReceiverReturns()} behavior comparisons passed`);
   console.log(`Captured field initialization: ${await checkCapturedFieldInitialization()} behavior comparisons passed`);
   console.log(`Selected literal receiver: ${await checkReceiverInSelectedLiteral()} behavior comparisons passed`);
   console.log(`Derived capture cleanup: ${await checkCleanupCaptures()} behavior comparisons passed`);
