@@ -21,6 +21,42 @@ const source = `export class Subject { test(left, right) { ${body} } }`;
 const observed = `export class Subject {
   test(left, right, observe) { try { ${body} } catch (error) { observe(error); throw error; } }
 }`;
+const caughtClosure = `(left, right, observe) => {
+  try { ${body} } catch (error) { observe(error).detail; throw error; }
+}`;
+const closureFactories = [
+  ['class-factory', `export class Subject { create() { return ${caughtClosure}; } }`,
+    module => new module.Subject().create()],
+  ['nested-class-factory', `export class Subject { create() { return () => ${caughtClosure}; } }`,
+    module => new module.Subject().create()()],
+  ['nested-module-factory', `export function create() { return ${caughtClosure}; }`,
+    module => module.create()],
+  ['captured-class-factory', `let Subject, readTag;
+    {
+      let tag = 19;
+      Subject = class {
+        create(note) { note(tag); return ${caughtClosure}; }
+      };
+      readTag = () => tag;
+    }
+    export { Subject, readTag };`,
+    module => {
+      let seen = 0;
+      const closure = new module.Subject().create(value => { seen = value; });
+      assert.equal(seen, 19);
+      assert.equal(module.readTag(), seen);
+      return closure;
+    }],
+];
+const observedFactory = `export class Subject {
+  create(seed) {
+    let tag = seed;
+    const read = () => tag;
+    return (left, right, observe) => {
+      try { ${body} } catch (error) { observe(read()).detail; throw error; }
+    };
+  }
+}`;
 const sendable = protectedBody => `export class Subject {
   constructor() { "use sendable"; }
   static test(left, right, observe) {
@@ -206,6 +242,7 @@ let handlerComparisons = 0;
 let entryComparisons = 0;
 let sendableComparisons = 0;
 let observerComparisons = 0;
+let factoryComparisons = 0;
 try {
   const original = (await load(source)).Subject;
   for (const api of [18, 24]) for (const level of [0, 2]) {
@@ -351,6 +388,38 @@ try {
     assert.equal(observedEntry.source_complete, false, JSON.stringify(observedEntry));
     assert.ok(observedEntry.source_conditional_bindings?.length);
   }
+  for (const [name, text, create] of closureFactories) {
+    const original = await load(text);
+    const check = (factory, mode, mismatch) => trace((left, right, record) =>
+      factory(left, right, error => {
+        record('handler', error);
+        return { get detail() {
+          record('property', error);
+          if (mode === 'handler-getter') throw new RangeError();
+        } };
+      }), mode, mismatch);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const {out, record} = exportRecord(name, text, api, level);
+      assert.equal(record.source_complete, true, `${name} API ${api} O${level}: ${JSON.stringify(record.source_conditional_bindings)}`);
+      assert.equal(record.source_conditional_bindings, undefined);
+      const restored = create(await load(readFileSync(join(out, record.source), 'utf8')));
+      const expected = create(original);
+      for (const mismatch of [false, true]) {
+        for (const mode of ['exhausted', 'object', 'absent', 'noncallable', 'getter', 'call',
+          'primitive', 'body', 'both', 'handler-getter']) {
+          assert.deepEqual(await check(restored, mode, mismatch), await check(expected, mode, mismatch),
+            `${name} API ${api} O${level} ${mode} ${mismatch}`);
+          ++factoryComparisons;
+        }
+      }
+    }
+  }
+  for (const api of [18, 24]) for (const level of [0, 2]) {
+    const {record} = exportRecord('factory-observed-frame', observedFactory, api, level);
+    assert.equal(record.source_complete, false, `API ${api} O${level}: observed frame identity`);
+    assert.ok(record.source_conditional_bindings?.length);
+  }
+  console.log(`${factoryComparisons} nested closure close-path comparisons`);
   console.log(`${comparisons} terminal-close and ${closureComparisons} checked closure-path comparisons, ` +
     `${handlerComparisons} independent-handler comparisons, eight complete ArkTS closure outputs, ` +
     `${observerComparisons} handler observer comparisons, four unsupported alternate slots, ${entryComparisons} module entry comparisons, ` +

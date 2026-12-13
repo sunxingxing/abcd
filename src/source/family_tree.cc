@@ -1334,23 +1334,20 @@ class FamilyTrees {
           const auto creator = external->creator;
           const auto& parent = external->source;
           const auto frames = parent.tree.module_entry && parent.tree.tree.method == creator.Method()
-              ? creator.AsModuleEntry().EntryFramesAt(parent.creation) : analysis::EntryFrameCount{};
+              ? member.entry_frames : analysis::EntryFrameCount{};
           certify_close_frames(creator, parent, frames);
-        } else if (entry && !initializer && member.incoming && member.incoming->parent == family.kRoot &&
-                   modules_ && modules_->OrdinarySynchronous(file_, function.Record())) {
-          // The record loader has verified this entry. The already-bound
-          // creation supplies the ordinary lexical chain of the child.
+        } else if (member.incoming && member.entry_frames.coverage == analysis::EntryFrameCoverage::kModuleChain) {
+          // Use the same physical entry bound as method analysis. The
+          // immediate creator still owns the scope and capture proof.
           const auto& binding = *member.incoming;
-          const auto* ordinary = std::get_if<analysis::OrdinaryCapture>(&binding.creation.capture);
-          const auto& parent_input = family.members.front().function;
+          const auto& parent_input = family.members[binding.parent.value].function;
           const auto creator = parent_input.Phase() ? ClassCreator{*parent_input.Phase()} : ClassCreator{parent_input.Normal()};
           const auto sites = creator.Graph().input.sites;
-          if (ordinary && binding.site.value < sites.size() && sites[binding.site.value]) {
+          if (binding.site.value < sites.size() && sites[binding.site.value]) {
             const auto creation = *sites[binding.site.value];
-            const auto& outer = trees.front();
-            const auto frames = creator.AsModuleEntry().EntryFramesAt(creation, *ordinary);
-            if (frames.coverage == analysis::EntryFrameCoverage::kModuleChain)
-              certify_close_frames(creator, {{outer.tree, outer.flow, {}, {}, true}, creation}, frames);
+            const auto& outer = trees[binding.parent.value];
+            certify_close_frames(creator, {{outer.tree, outer.flow, outer.carried, outer.source_carried,
+                entry && !initializer && binding.parent == family.kRoot}, creation}, member.entry_frames);
           }
         }
       }

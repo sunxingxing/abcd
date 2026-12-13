@@ -499,7 +499,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions, entry, identity, &context, entry_context ? &*entry_context : nullptr, owner,
           FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes, nullptr, {},
           class_scope.family_destination, SelectIteratorSurface(&class_scope), lexical_bindings,
-          nullptr, nullptr, private_entry);
+          nullptr, nullptr, private_entry, entry);
       if (const auto* error = std::get_if<FamilyFileFailure>(&read))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       family.emplace(std::get<FileFamily>(std::move(read)));
