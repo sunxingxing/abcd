@@ -4277,16 +4277,6 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
   if (publication) publication->Rows(std::move(operands));
   else plan.phase_selections = std::move(operands);
 }
-static bool RetainedImmediate(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
-  const auto& placement = plan.operations[id.value];
-  // A copy feeding a conditional's incoming edge can be retained across
-  // regions even with a sole canonical use. The same immediate and original
-  // argument-ownership proofs apply to both forms.
-  return placement.kind == EvaluationKind::kRoot &&
-      (placement.temporary == TemporaryReason::kMultipleUses ||
-       placement.temporary == TemporaryReason::kCrossRegionValue) &&
-      ImmediateCopyOperand(graph, id).has_value();
-}
 std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, const EvaluationPlan& plan,
     OpId call) {
   std::vector<OpId> repeats;
@@ -4294,7 +4284,7 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
     enum class Observation : std::uint8_t { kOther, kCandidate, kObserved, kCheckedScope };
     std::vector<Observation> observations;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      if (!RetainedImmediate(graph, plan, {static_cast<std::uint32_t>(i)})) continue;
+      if (!IsRetainedImmediateCopy(graph, plan, {static_cast<std::uint32_t>(i)})) continue;
       if (observations.empty()) observations.resize(graph.ops.size());
       observations[i] = Observation::kCandidate;
     }
@@ -4343,7 +4333,7 @@ std::variant<InitialPhaseSelections, EvaluationError> BuildPhaseSelectionOperand
   // until control can expose a nested expression region with the same owners.
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return {};
   for (const auto id : repeated_immediates) {
-    if (RetainedImmediate(graph, plan, id))
+    if (IsRetainedImmediateCopy(graph, plan, id))
       plan.operations[id.value] = {EvaluationKind::kElidedPure, {}, {}, LogicalObservations::kOrdinary, true};
   }
   std::vector<PhaseSelectionOperand> operands;

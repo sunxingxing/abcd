@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 
 const [engine, compiler, buildDirectory] = process.argv.slice(2);
 const root = mkdtempSync(join(buildDirectory, 'retained-computed-literal-'));
@@ -238,6 +239,130 @@ async function checkRetainedObjectMutations() {
   return comparisons;
 }
 
+async function checkSelectedFieldCalls() {
+  const dependency = './selected-field-dependency.mjs';
+  const url = pathToFileURL(join(root, dependency)).href;
+  writeFileSync(join(root, dependency), 'export let keys, lib; export function set(k, l) { keys = k; lib = l; }');
+  const {set} = await import(url);
+  const load = async text => (await import('data:text/javascript,' + encodeURIComponent(
+    text.replace(/^import lazy /gm, 'import ').replaceAll(dependency, url)))).run;
+  const observe = async (run, branch, enabled, fault) => {
+    const events = [];
+    const note = (name, value) => {
+      events.push(name);
+      if (fault === events.length) throw failure;
+      return value;
+    };
+    const group = {
+      get first() { return note('key first', '__proto__'); },
+      get dynamic() { return note('key selected', 'setting'); },
+      get second() { return note('key second', 'second'); },
+      get last() { return note('key last', symbol); },
+    };
+    const keys = {get group() { return note('get keys', group); }};
+    const lib = {
+      get make() {
+        return note('get make', function(value) {
+          assert.equal(this, lib);
+          assert.deepEqual(Object.getOwnPropertyDescriptors(value), {
+            items: {value: [], writable: true, enumerable: true, configurable: true},
+          });
+          return note('make', 'created');
+        });
+      },
+      get normalize() {
+        return note('get normalize', function(value) {
+          assert.equal(this, lib);
+          return note('normalize', value * 2);
+        });
+      },
+    };
+    const state = {
+      start() { return note('start', 12); },
+      get kind() { return note('kind', branch ? 7 : 8); },
+      get value() { return note('second', 13); },
+      get detail() { return note('detail', 14); },
+      get enabled() { return note('enabled', enabled); },
+      get priority() { return note('priority', 1); },
+      get extra() { return note('extra', 15); },
+      get payload() { return note('payload', 16); },
+      fail(error) { assert.equal(error, failure); return note('catch', 'caught'); },
+    };
+    let retained;
+    const host = {
+      install(receiver, value) {
+        assert.equal(this, host);
+        assert.equal(receiver, state);
+        retained = value;
+        note('install');
+      },
+      finish(receiver, value) {
+        assert.equal(this, host);
+        assert.equal(receiver, state);
+        assert.equal(value, retained);
+        return note('finish', value);
+      },
+    };
+    set(keys, lib);
+    try {
+      const output = await run(host, state, 7, keys, lib);
+      if (output === 'caught') return {events, completion: output};
+      assert.equal(Object.getPrototypeOf(output), Object.prototype);
+      assert.equal(output.setting, branch ? 'created' : 16);
+      assert.equal(output.flag, enabled ? 1 : 7);
+      return {events, properties: Reflect.ownKeys(output).map(key =>
+        [key, Object.getOwnPropertyDescriptor(output, key)])};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {events, completion: 'thrown'};
+    }
+  };
+  let checked = 0;
+  for (const [name, field, guarded] of [
+    ['named', 'setting', false], ['computed', '[keys.group.dynamic]', false],
+    ['protected', 'setting', true], ['effectful-default', 'setting', false],
+  ]) for (const lazy of [false, true]) {
+    const fallback = name === 'effectful-default' ? 'state.priority' : '1';
+    const construct = `const initial = state.start();
+      const record = {
+        [keys.group.first]: initial,
+        ${field}: state.kind === kind ? lib.make({items: []}) : lib.normalize(state.kind),
+        operand: kind, [keys.group.second]: state.value,
+        detail: lib.normalize(state.detail), flag: state.enabled ? ${fallback} : kind,
+        tail: lib.normalize(state.extra), [keys.group.last]: state.payload,
+      };
+      host.install(state, record);
+      return ${guarded ? '' : 'await '}host.finish(state, record);`;
+    const source = `${lazy ? `import lazy {keys, lib} from "${dependency}";` : ''}
+      export ${guarded ? '' : 'async '}function run(host, state, kind${lazy ? '' : ', keys, lib'}) {
+        ${guarded ? `try { ${construct} } catch (error) { return state.fail(error); }` : construct}
+      }`;
+    const original = await load(source);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const stem = `selected-field-${name}-${lazy}-${api}-O${opt}`;
+      const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
+      writeFileSync(input, source);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        `--target-api-version=${api}`, `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${stem} ${JSON.stringify(record?.source_failure)}`);
+      const emitted = join(output, record.source);
+      const restored = await load(readFileSync(emitted, 'utf8'));
+      for (const branch of [false, true]) for (const enabled of [false, true]) {
+        const {events} = await observe(original, branch, enabled, 0);
+        for (let fault = 0; fault <= events.length; ++fault) {
+          assert.deepEqual(await observe(restored, branch, enabled, fault),
+            await observe(original, branch, enabled, fault), `${stem}/${branch}/${enabled}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 let comparisons = 0;
 try {
   for (const [name, body, kind] of cases) {
@@ -326,7 +451,7 @@ try {
   }
   comparisons += await checkNestedCatchSnapshots();
   comparisons += await checkRetainedObjectMutations();
-  console.log(JSON.stringify({comparisons}));
+  console.log(JSON.stringify({comparisons, selectedFieldCalls: await checkSelectedFieldCalls()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
