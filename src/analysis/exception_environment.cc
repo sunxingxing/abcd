@@ -1270,6 +1270,11 @@ AnalyzeEnvironmentBindingTransitions(const ExceptionFlow& flow, const ExceptionB
     };
     TraceRoutes(flow, CaptureRouteTable<Binding>{before, after, edges}, memory,
         Binding{DepthState::kFixed, CapturedDepth{}}, transfer, join);
+    result.later_allocations.resize(layout.Size());
+    for (const auto& allocation : view.Allocations()) {
+      if (allocation.environment.value >= result.later_allocations.size()) return Error::kCorrespondence;
+      result.later_allocations[allocation.environment.value] |= after[allocation.instruction].state != DepthState::kUnreached;
+    }
     result.sites.reserve(observations.size());
     for (const auto phase : observations) {
       if (phase.value >= count) return Error::kInput;

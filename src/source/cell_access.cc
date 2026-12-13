@@ -7,6 +7,7 @@
 
 #include "class_inner_scope.h"
 #include "class_tree.h"
+#include "close_frame_selection.h"
 namespace abcd::source {
 std::optional<ModuleSymbol> SourceCells::ModuleUnit(SymbolId binding) const {
   if(module_units.empty())return {};
@@ -65,6 +66,14 @@ SourceCells AnalyzeSourceCells(const FunctionTree& tree) {
     result.access[symbol.value]=CellVisibility::kExternal;
   };
   for(const auto symbol:tree.closure_captures){exposed(symbol);}
+  // A deferred handler read keeps the selected local live past its native
+  // scope. Retain its writes even when the representative body never reads it.
+  if (tree.close_frame_selection && tree.close_frame_selection->live) {
+    for (const auto& read : tree.close_frame_selection->live->reads) {
+      if (const auto* cell = std::get_if<LiveFrameCell>(&read.alternate); cell && cell->capture_at_throw)
+        exposed(cell->symbol);
+    }
+  }
   if(!tree.modules.empty())result.module_units.resize(tree.symbols.size());
   for(const auto& alias:tree.modules){
     exposed(alias.symbol);

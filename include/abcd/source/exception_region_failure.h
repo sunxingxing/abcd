@@ -30,6 +30,9 @@ struct FrameSlotRangeEvidence {
 struct FrameReadBinding {
   analysis::LexicalBinding storage;
   std::optional<analysis::ExceptionNodeId> allocation;
+  // Capture the selected local before dispatch, while its original unit is
+  // in scope. A later successful installation has been ruled out in replay.
+  bool capture_at_throw = false;
 };
 struct FrameReadChoice {
   analysis::ExceptionNodeId observation;

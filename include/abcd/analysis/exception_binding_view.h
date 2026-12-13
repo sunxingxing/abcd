@@ -131,6 +131,9 @@ struct EnvironmentBindingTransitions {
   // No successful local allocation precedes this Commit on ANY original path.
   // Such an installed frame is unique to this invocation, including on reentry.
   std::vector<std::uint8_t> initial_allocations;
+  // Successful installations reachable after any selected exceptional edge.
+  // An absent installation cannot replace the frame retained at that edge.
+  std::vector<std::uint8_t> later_allocations;
   std::uint64_t work;
 };
 // Replay physical pushes and pops on both sides of the given exceptional

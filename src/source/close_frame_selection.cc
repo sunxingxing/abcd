@@ -9,6 +9,7 @@
 #include "abcd/abc/profile_capabilities.h"
 #include "close_frame_receivers.h"
 #include "completion_ports.h"
+#include "flow_dominance.h"
 #include "forwarded_exclusion.h"
 #include "recovery_flow.h"
 #include "nullish_syntax.h"
@@ -545,6 +546,7 @@ bool ResolveFrameReads(const FilePhasedFunction& method, const FunctionTree& tre
   };
   Reserve(result.reads, selection.reads.size());
   std::pmr::vector<std::uint8_t> initialized_captures(std::pmr::new_delete_resource());
+  std::pmr::vector<std::uint8_t> deferred_cells(std::pmr::new_delete_resource());
   const auto initialized_for_invocation = [&](CellId cell, const FrameReadBinding& binding) {
     if (!std::holds_alternative<CapturedDepth>(binding.storage.environment) || !capture ||
         capture->identity != tree.identity || capture->child != tree.method ||
@@ -589,8 +591,23 @@ bool ResolveFrameReads(const FilePhasedFunction& method, const FunctionTree& tre
     } else {
       const auto alternate = cell(choice.alternate);
       if (!alternate) return false;
+      result.captures_at_throw |= choice.alternate.capture_at_throw;
+      if (choice.alternate.capture_at_throw && !original.cells->unobserved_stores.empty()) {
+        if (deferred_cells.empty()) deferred_cells.resize(cells->cells.size());
+        deferred_cells[alternate->value] = 1;
+      }
       result.reads.push_back({*op, use->expression, LiveFrameCell{*alternate,
-          original.cells->bindings[alternate->value].binding, initialized_for_invocation(*alternate, choice.alternate)}});
+          original.cells->bindings[alternate->value].binding,
+          initialized_for_invocation(*alternate, choice.alternate), choice.alternate.capture_at_throw}});
+    }
+  }
+  if (!deferred_cells.empty()) {
+    // Source liveness can retain future writes, but cannot restore writes
+    // already retired by the representative cell evaluation.
+    for (const auto op : original.cells->unobserved_stores) {
+      if (op.value >= cells->operations.size() || !cells->operations[op.value]) return false;
+      const auto id = *cells->operations[op.value];
+      if (id.value >= deferred_cells.size() || deferred_cells[id.value]) return false;
     }
   }
   std::sort(result.reads.begin(), result.reads.end(), [&](const auto& a, const auto& b) {
@@ -919,7 +936,10 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
       flow.original_exceptions.size() != flow.original->exceptional_exits.size() || !flow.linked_edges)
     return {};
   auto& scratch = *std::pmr::new_delete_resource();
-  struct Event { bool enter=false, leave=false, read=false; std::uint8_t visited=0; };
+  struct Event {
+    bool enter = false, leave = false, read = false, installs_local = false, commit = false;
+    std::uint16_t visited = 0;
+  };
   std::pmr::vector<Event> events(flow.events.size(), {}, &scratch);
   std::pmr::vector<std::optional<FlowPoint>> throws(flow.events.size(), {}, &scratch);
   struct Region { bool original=false, printed=false; };
@@ -1136,29 +1156,48 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
     events[stmt.normal_exit->value].leave=true;
     result.statements.push_back(StmtId{i});
   }
+  std::pmr::vector<LiveBinding> captured_initializations(&scratch);
   for (const auto& read : selection.reads) {
     const auto* reference = FindFlowOriginalCellReference(flow, read.load);
     if (!reference || reference->site != FlowReferenceSite{read.expression}) return {};
     const auto* alternate = std::get_if<LiveFrameCell>(&read.alternate);
+    const bool may_throw = flow.events[reference->point.value].read_completion == FlowReadCompletion::kUnproved;
     if (alternate) {
-      if (!HasOriginalCellAt(flow, alternate->cell, reference->point) ||
-          !flow.BindingInScope(alternate->symbol, reference->owner) ||
-          !flow.bindings[alternate->symbol.value].unique_spelling)
-        return {};
-      const auto& unit = flow.bindings[alternate->symbol.value].lifetime;
-      if (const auto* local = std::get_if<ScopeBindingLifetime>(&unit)) {
-        // An inner, repeatable scope needs a separate instance proof.
-        if (local->scope != tree.body_scope) return {};
-      } else if (!std::holds_alternative<EnclosingBindingLifetime>(unit)) return {};
+      if (alternate->symbol.value >= flow.bindings.size()) return {};
+      const auto& binding = flow.bindings[alternate->symbol.value];
+      if (!binding.unique_spelling) return {};
+      const auto* local = std::get_if<ScopeBindingLifetime>(&binding.lifetime);
+      if (alternate->capture_at_throw) {
+        if (!local || !binding.allocation || binding.allocation->value >= events.size()) return {};
+        events[binding.allocation->value].installs_local = true;
+        // A closure reads the selected unit later, after cleanup. Its native
+        // binding must be available when the marker is written. Initializing
+        // that unit at the marker also rules out a new TDZ exception at the
+        // deferred read when the original read's guard was discharged.
+        const auto capture = [&](StmtId statement, FlowPoint point) {
+          if (!flow.BindingInScope(alternate->symbol, statement) || !HasOriginalCellAt(flow, alternate->cell, point))
+            return false;
+          if (!may_throw) captured_initializations.push_back({point, alternate->symbol});
+          return true;
+        };
+        for (const auto id : result.statements) if (!capture(id, flow.statements[id.value])) return {};
+        for (const auto id : result.transfer_before) if (!capture(id, flow.statements[id.value])) return {};
+        for (const auto id : result.transfer_return)
+          if (!capture(id, *flow.statement_semantics[id.value]->abrupt)) return {};
+      } else {
+        if (!HasOriginalCellAt(flow, alternate->cell, reference->point) ||
+            !flow.BindingInScope(alternate->symbol, reference->owner)) return {};
+        if (local ? local->scope != tree.body_scope :
+            !std::holds_alternative<EnclosingBindingLifetime>(binding.lifetime)) return {};
+      }
     }
     // A read may keep a removed TDZ edge only if the alternate cell is also
     // initialized. That fact belongs to its creator, not the representative
     // cell selected by the working graph.
-    const bool may_throw = flow.events[reference->point.value].read_completion == FlowReadCompletion::kUnproved;
     if (read.expression.value >= flow.normal_kinds.size() || read.expression.value >= flow.normal_truths.size() ||
         flow.normal_kinds[read.expression.value] != analysis::ValueKinds::Language() ||
         flow.normal_truths[read.expression.value] != TruthDomains::All() ||
-        (alternate && !may_throw && !alternate->initialized_for_invocation))
+        (alternate && !may_throw && !alternate->initialized_for_invocation && !alternate->capture_at_throw))
       return {};
     bool abrupt=false, normal=false;
     for (auto e=flow.events[reference->point.value].outgoing;e;e=flow.edges[*e].outgoing) {
@@ -1170,16 +1209,52 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
     if (!normal || (alternate && may_throw && !abrupt)) return {};
     events[reference->point.value].read=true;
   }
-  // Each state is visited once. Reuse the finalized edge activity and
-  // adjacency, comparing source marker writes with the original throw route.
-  enum State : std::uint8_t { kNested=1, kMarker=2 };
+  if (!captured_initializations.empty()) {
+    auto analyzed = AnalyzeFlowInitializationOrder(flow);
+    auto* order = std::get_if<FlowInitializationOrder>(&analyzed);
+    if (!order) return {};
+    auto checked = AnalyzeFlowInitializationQueries(flow, captured_initializations, std::move(*order));
+    const auto* initialized = std::get_if<FlowInitializations>(&checked);
+    if (!initialized || !std::ranges::all_of(captured_initializations, [&](const auto& query) {
+          return initialized->Completed(query.binding, query.point);
+        })) return {};
+  }
+  if (selection.captures_at_throw) {
+    // The pending closure is evaluated where the cell is visible. Only a
+    // verified native catch entry can publish that closure as the selected cell.
+    std::pmr::vector<std::uint8_t> catch_entries(events.size(), 0, &scratch);
+    for (const auto& definition : flow.definitions) {
+      if (definition.kind != FlowDefinitionKind::kCatch || !definition.catch_entry) continue;
+      if (definition.catch_entry->value >= events.size()) return {};
+      catch_entries[definition.catch_entry->value] = 1;
+    }
+    for (const auto target : throws) {
+      if (!target) continue;
+      if (target->value >= events.size()) return {};
+      if (events[target->value].commit) continue;
+      const auto owner = flow.events[target->value].owner;
+      if (!catch_entries[target->value] || !owner || owner->value >= tree.statements.size() ||
+          !std::holds_alternative<BlockStmt>(tree.statements[owner->value].statement)) return {};
+      events[target->value].commit = true;
+      result.capture_handlers.push_back(*owner);
+    }
+    std::ranges::sort(result.capture_handlers);
+    result.capture_handlers.erase(std::unique(result.capture_handlers.begin(), result.capture_handlers.end()),
+        result.capture_handlers.end());
+  }
+  // Reuse the finalized evaluation graph. Capture on statement entry is
+  // speculative, so reads on a normal edge must still use the ordinary cell.
+  enum State : std::uint8_t { kNested=1, kMarker=2, kReinstalled=4, kConfirmed=8 };
+  const auto visible = selection.captures_at_throw ? kConfirmed : kMarker;
   struct Visit { FlowPoint point; std::uint8_t state; };
   std::pmr::vector<Visit> pending(&scratch);
   const auto enqueue = [&](FlowPoint point, std::uint8_t state) {
     auto& event = events[point.value];
-    if (event.leave) state &= ~kMarker;
+    if (event.installs_local && (state & kMarker)) state |= kReinstalled;
+    if (event.commit && (state & kMarker)) state |= kConfirmed;
+    if (event.commit || event.leave || event.enter) state &= ~(kMarker | kReinstalled);
     if (event.enter) state |= kMarker;
-    const auto bit = std::uint8_t{1} << state;
+    const auto bit = std::uint16_t{1} << state;
     if (event.visited & bit) return;
     event.visited |= bit;
     pending.push_back({point,state});
@@ -1188,18 +1263,20 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
   for (std::size_t i=0;i<pending.size();++i) {
     const auto [point,state] = pending[i];
     const auto& event = flow.events[point.value];
-    if (events[point.value].read && bool(state & kNested) != bool(state & kMarker)) return {};
+    if (events[point.value].read && bool(state & kNested) != bool(state & visible)) return {};
     for (auto e=event.outgoing;e;e=flow.edges[*e].outgoing) {
       const auto& edge=flow.edges[*e];
       if (!edge.active) continue;
-      auto next=state;
-      if (Throws(edge.completion)) {
+      const bool matched = Throws(edge.completion) && throws[point.value] == edge.to;
+      if (selection.captures_at_throw &&
+          (events[edge.to.value].commit && bool(state & kMarker)) != matched) return {};
+      if (matched && (!(state & kMarker) || (state & kReinstalled))) return {};
+      if (!refined && Throws(edge.completion)) {
         const bool owned=event.owner && regions[event.owner->value].original;
-        const bool matched=throws[point.value] == edge.to;
-        if (matched && !(state & kMarker)) return {};
-        if (!refined && (owned != matched || ((state & kMarker) && !(state & kNested) && !matched))) return {};
-        if (matched) next |= kNested;
+        if (owned != matched || (!selection.captures_at_throw && (state & kMarker) &&
+            !(state & kNested) && !matched)) return {};
       }
+      const auto next = matched ? static_cast<std::uint8_t>(state | kNested) : state;
       enqueue(edge.to,next);
     }
   }

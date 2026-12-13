@@ -654,18 +654,24 @@ void CheckProjectedLoopPops(bool decreases) {
       (decreases ? std::vector{13U, 18U} : std::vector<std::uint32_t>{}));
 }
 
-void CheckManyBindingArrivals(std::uint32_t count) {
+void CheckManyBindingArrivals(std::uint32_t count, bool reenter = false) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
   std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1};
   const auto protected_start = static_cast<std::uint32_t>(bytes.size());
-  bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0, byte(Op::kNEWLEXENV_IMM8), 1});
+  bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0});
+  const auto allocation = bytes.size();
+  bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1});
   const auto inner_start = static_cast<std::uint32_t>(bytes.size());
   for (std::uint32_t i = 0; i < count; ++i)
     bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0});
   bytes.push_back(byte(Op::kRETURNUNDEFINED));
   const auto catch_pc = static_cast<std::uint32_t>(bytes.size());
-  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURN)});
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0});
+  if (reenter) {
+    const auto delta = static_cast<std::uint16_t>(static_cast<std::int64_t>(allocation) - bytes.size());
+    bytes.insert(bytes.end(), {byte(Op::kJMP_IMM16), static_cast<std::uint8_t>(delta), static_cast<std::uint8_t>(delta >> 8)});
+  } else bytes.push_back(byte(Op::kRETURN));
   auto body = test::Body(bytes);
   abc::TryRegion region;
   region.offset = {protected_start};
@@ -693,6 +699,12 @@ void CheckManyBindingArrivals(std::uint32_t count) {
   const auto& view = std::get<ExceptionBindingView>(built);
   test::Check(view.Bindings().size() == 1 && view.Bindings()[0].binding.environment ==
       EnvironmentRef{EnvironmentId{0}});
+  if (reenter) {
+    const auto replay = AnalyzeEnvironmentBindingTransitions(flow, view, alternatives, {});
+    const auto& checked = std::get<EnvironmentBindingTransitions>(replay);
+    test::Check(checked.later_allocations == std::vector<std::uint8_t>{0, 1});
+    return;
+  }
   const auto first = alternatives.front();
   const auto handler_phase = flow.nodes[first.source.value].successors[first.ordinal].target;
   const auto grouped = frames.NestedExceptionArrivals(flow, handler_phase);
@@ -702,6 +714,7 @@ void CheckManyBindingArrivals(std::uint32_t count) {
   const auto replay = AnalyzeEnvironmentBindingTransitions(flow, view, partition.nested, reads);
   const auto& checked = std::get<EnvironmentBindingTransitions>(replay);
   test::Check(checked.initial_allocations == std::vector<std::uint8_t>{1, 0});
+  test::Check(checked.later_allocations == std::vector<std::uint8_t>{0, 0});
   test::Check(checked.sites.size() == 1 && checked.sites[0].before == EnvironmentRef{EnvironmentId{0}} &&
       checked.sites[0].after == EnvironmentRef{EnvironmentId{1}});
   auto redirected = flow;
@@ -2826,6 +2839,7 @@ int main() {
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckSlotWriterProvenance(padding);
   CheckFrameEntryAndParallelEdges();
   for (const auto count : {3U, 200U, 201U, 402U}) CheckManyBindingArrivals(count);
+  CheckManyBindingArrivals(3, true);
   CheckLoopFramePartition(1, LoopFrames::kRetainedInner);
   CheckLoopFramePartition(1, LoopFrames::kReplacedOuter);
   CheckLoopFramePartition(1, LoopFrames::kBalanced);

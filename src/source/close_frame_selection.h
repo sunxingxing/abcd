@@ -21,6 +21,7 @@ struct LiveFrameCell {
   CellId cell;
   SymbolId symbol;
   bool initialized_for_invocation = false;
+  bool capture_at_throw = false;
 };
 struct LiveFrameRead {
   analysis::OpId load;
@@ -31,6 +32,7 @@ struct LiveFrameSelection {
   // Exit indices belong to this tree's frozen OriginalFlow.
   std::vector<std::uint32_t> exits;
   std::vector<LiveFrameRead> reads;
+  bool captures_at_throw = false;
 };
 struct CloseCreatorValue {
   CapturedSymbol storage;
@@ -64,7 +66,7 @@ using CloseFrameSelectionResult = std::variant<std::monostate, UnobservedCloseFr
 // Establish the marker's lifetime on the frozen source evaluation graph.
 struct FrameMarkerPlacement {
   std::vector<StmtId> statements, reset_before, reset_return, transfer_before, transfer_return;
-  std::vector<StmtId> reset_after;
+  std::vector<StmtId> reset_after, capture_handlers;
 };
 [[nodiscard]] std::optional<FrameMarkerPlacement> PlaceFrameMarkers(
     const FunctionTree&, const RecoveryFlow&, const LiveFrameSelection&, const NullishSyntax&);

@@ -528,16 +528,21 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
     if (allocation.environment.value >= allocations.size() || allocations[allocation.environment.value]) return {};
     allocations[allocation.environment.value] = ExceptionNodeId{allocation.instruction};
   }
-  const auto declaration = [&](const auto& resolved) -> std::optional<FrameReadBinding> {
+  const auto declaration = [&](const auto& resolved, bool alternate) -> std::optional<FrameReadBinding> {
     const auto* storage = std::get_if<LexicalBinding>(&resolved);
     if (!storage) return {};
     FrameReadBinding result{*storage, {}};
     if (const auto* local = std::get_if<EnvironmentId>(&storage->environment)) {
-      // A source-level invocation binding names one frame for the whole call.
-      // A later installation may also be unique, but needs its own occurrence proof.
       if (local->value >= allocations.size() || !allocations[local->value] ||
-          local->value >= routes->initial_allocations.size() || !routes->initial_allocations[local->value]) return {};
+          local->value >= routes->initial_allocations.size() || local->value >= routes->later_allocations.size()) return {};
       result.allocation = allocations[local->value];
+      if (!routes->initial_allocations[local->value]) {
+        // A catch can read the local retained by the selected throw even
+        // after leaving its scope. The source placement still has to capture
+        // that activation before the throw and verify every use.
+        if (!alternate || routes->later_allocations[local->value]) return {};
+        result.capture_at_throw = true;
+      }
     }
     return result;
   };
@@ -555,6 +560,11 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
     if (site.phase != observations[i].phase || !site.before || view->Before()[site.phase.value] != site.before)
       return {};
     if (!site.after) continue;
+    const auto* observer = std::get_if<EnvironmentFrameObserver>(&observations[i].operation);
+    // Owner-normalized suspension carries the selected frame across both
+    // exits. The route replay follows them and still checks each later use.
+    if (observer && (*observer == EnvironmentFrameObserver::kAwait || *observer == EnvironmentFrameObserver::kYield))
+      continue;
     // A deferred GetValue has an exact source projection. Other observations
     // still leave the representative binding view available for a later,
     // independently proved slot-range approximation.
@@ -564,7 +574,7 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
       if (!check_slot_range) return {};
       continue;
     }
-    const auto ordinary = declaration(view->Environments().Resolve(*site.before, cell->address));
+    const auto ordinary = declaration(view->Environments().Resolve(*site.before, cell->address), false);
     const auto alternate_storage = view->Environments().Resolve(*site.after, cell->address);
     if (check_slot_range && ordinary) {
       const auto* error = std::get_if<EnvironmentError>(&alternate_storage);
@@ -591,7 +601,7 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
         return {};
       }
     }
-    const auto alternate = declaration(alternate_storage);
+    const auto alternate = declaration(alternate_storage, true);
     if (!ordinary || !alternate) {
       exact_reads = false;
       if (!check_slot_range) return {};
