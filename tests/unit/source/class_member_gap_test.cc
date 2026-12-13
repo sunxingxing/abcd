@@ -137,6 +137,25 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
         std::get<FunctionInputFailure>(std::get<FunctionFileFailure>(failed_family.cause)).cause);
     test::Check(failed.kind == SemanticProofError::kInternalValue && failed.pc.value == 6);
   }
+  if (count == 3) {
+    auto staged = PrepareClassTree(*file, header, index, lookup, roles, functions, classes, creator,
+        creation, identity, nullptr, nullptr, definitions, {}, RecoveryMode::kAllowPartial);
+    auto prepared = std::get<ClassPreparation>(std::move(staged));
+    const auto bodies = prepared.MemberBodies();
+    test::Check(bodies.size() == count + 1);
+    test::Check(std::holds_alternative<FamilyPreparation>(bodies[0]));
+    test::Check(std::holds_alternative<FamilyPreparation>(bodies[2]));
+    for (auto i : {1U, 3U}) {
+      const auto& gap = std::get<ClassPreparation::Omission>(bodies[i]);
+      test::Check(gap != nullptr);
+      const auto& failure = std::get<FamilyFileFailure>(gap->cause);
+      test::Check(failure.root == failed_family.root && failure.method == failed_family.method &&
+          failure.parent == failed_family.parent && failure.creation_pc == failed_family.creation_pc);
+    }
+    auto finished = BuildClassTree(*file, header, index, lookup, roles, functions, classes, creator,
+        creation, identity, nullptr, nullptr, definitions, RecoveryMode::kAllowPartial, {}, nullptr, &prepared);
+    test::Check(std::get<ClassTree>(finished).DraftPrepared());
+  }
   auto partial = BuildClassTree(*file, header, index, lookup, roles, functions, classes, creator, creation, identity,
       nullptr, nullptr, definitions, RecoveryMode::kAllowPartial);
   {

@@ -404,24 +404,21 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
           file, header, index, lookup, roles, functions, std::move(root),
           destination, recovery, modules ? &*modules : nullptr, creator,
           &classes, creator_storage, root_binding, member_modules, class_mode, private_class);
-      if (const auto* prepared = std::get_if<FamilyPreparation>(&body)) {
-        // Its envelope is included in the reserved Body slot.
+      if (auto* prepared = std::get_if<FamilyPreparation>(&body)) {
         result.next_owner += prepared->OwnerCount();
-      } else {
-        const auto& failure = std::get<FamilyPrepareFailure>(body);
-        const auto timeout = FamilyTimeout(failure);
-        if (member && recovery == RecoveryMode::kAllowPartial && timeout && timeout->root == method) {
-          result.bodies.push_back(std::move(body));
-          return;
-        }
-        const auto* family = std::get_if<FamilyFileFailure>(&failure.cause);
-        const auto gap = family ? FindClassInputOmission(*family) : std::nullopt;
-        if (!member || recovery != RecoveryMode::kAllowPartial || !gap)
-          throw ClassTreeFailure{failure};
+        result.bodies.emplace_back(std::move(*prepared));
+        return;
       }
-      // Preserve failure ordering and the existing partial-member policy in the
-      // finishing stage. A failed input never provides a deferred requirement.
-      result.bodies.push_back(std::move(body));
+      auto& failure = std::get<FamilyPrepareFailure>(body);
+      if (!member || recovery != RecoveryMode::kAllowPartial)
+        throw ClassTreeFailure{failure};
+      const auto timeout = FamilyTimeout(failure);
+      if (!timeout || timeout->root != method) {
+        const auto* family = std::get_if<FamilyFileFailure>(&failure.cause);
+        if (!family || !FindClassInputOmission(*family)) throw ClassTreeFailure{failure};
+      }
+      // Keep the failed occurrence in order without reserving any owner IDs.
+      result.bodies.emplace_back(std::make_unique<const FamilyPrepareFailure>(std::move(failure)));
     };
     read(Take<ClassTreeContext>(ClassTreeContext::ResolveConstructor(file, header, index, lookup,
         roles, creator, operation, identity)), false);
@@ -571,11 +568,17 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         target.class_name = parent->tree.names[parent->tree.class_inner->name.value];
       }
     };
+    const auto omitted = [](const ClassPreparation::Body& input) -> const FamilyPrepareFailure* {
+      const auto* gap = std::get_if<ClassPreparation::Omission>(&input);
+      if (!gap) return nullptr;
+      if (!*gap) throw ClassTreeFailure{Error::kMember};
+      return gap->get();
+    };
     const auto finish = [&]() -> std::variant<PreparedFamily, FamilyPrepareFailure> {
       if (prepared_body >= bodies.size())
         return FamilyPrepareFailure{FamilyPrepareError::kPlacement};
       auto& input = bodies[prepared_body++];
-      if (auto* failure = std::get_if<FamilyPrepareFailure>(&input)) return *failure;
+      if (auto* failure = omitted(input)) return *failure;
       auto target = destination();
       auto& body = std::get<FamilyPreparation>(input);
       if (tree.class_self && tree.class_self->certificate) {
@@ -697,7 +700,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       if (prepared_body >= bodies.size())
         throw ClassTreeFailure{Error::kMember};
       auto& input = bodies[prepared_body++];
-      if (const auto* error = std::get_if<FamilyPrepareFailure>(&input)) throw ClassTreeFailure{*error};
+      if (const auto* error = omitted(input)) throw ClassTreeFailure{*error};
       auto target = destination();
       target.fragment = FunctionFragment::kStaticFields;
       auto& body = std::get<FamilyPreparation>(input);

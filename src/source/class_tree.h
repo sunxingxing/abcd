@@ -4,6 +4,8 @@
 #ifndef ABCD_SOURCE_CLASS_TREE_H_
 #define ABCD_SOURCE_CLASS_TREE_H_
 
+#include <memory>
+
 #include "abcd/abc/class_buffer.h"
 #include "abcd/source/sendable_failure.h"
 #include "class_creator.h"
@@ -248,7 +250,10 @@ using ClassTreeFailure = std::variant<SendableFailure, ClassTreeError, ClassCont
 // Bodies' residual inputs are prepared in the original emission order. No
 // syntax owners/names are allocated here; member count reserves the same range.
 struct ClassPreparation {
-  using Body = std::variant<FamilyPreparation, FamilyPrepareFailure>;
+  // Retain the diagnostic only for omitted members. Its nested cause is
+  // substantially larger than a successful preparation.
+  using Omission = std::unique_ptr<const FamilyPrepareFailure>;
+  using Body = std::variant<FamilyPreparation, Omission>;
   ClassTree layout;
   std::vector<Body> bodies;
   RecoveryMode recovery = RecoveryMode::kCompleteOnly;
