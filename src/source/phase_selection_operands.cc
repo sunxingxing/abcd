@@ -3181,6 +3181,8 @@ class OperandSelections {
     const MemberUpdate* earlier_update = nullptr;
     std::optional<OpId> chained_consumer;
     std::optional<OpId> saved_root, inline_root;
+    InlineOccurrences literal_occurrences;
+    std::optional<UseId> literal_argument;
     const auto saved_roots = plan_.result_saved && plan_.result_saved->selection_prefixes
         ? std::span<const OpId>{plan_.result_saved->composition.roots} : std::span<const OpId>{};
     const bool has_composed_roots = !saved_roots.empty() || !plan_.phase_compositions.empty() ||
@@ -3289,7 +3291,8 @@ class OperandSelections {
     };
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
       if (at == end) return (!literal && !prefix_guard && !earlier_result && !earlier_argument && !earlier_update && !saved_root && !inline_root &&
-          (!checked_operand || ordered) && (!sibling_predicates || (*sibling_predicates == count && ordered))) ||
+          !literal_argument && (!checked_operand || ordered) &&
+          (!sibling_predicates || (*sibling_predicates == count && ordered))) ||
           Refuse(call, CallRouteGate::kPrefixEvent);
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
       chain_entry = false;
@@ -3324,6 +3327,36 @@ class OperandSelections {
         // this same selection cannot advance this prefix past its boundary.
         const auto* child = id == branch ? nullptr : Chain(id);
         const bool child_prefix = ChildPrefix(branch, id, end);
+        if (limit && plan_.literals && !literal && !earlier_result && !earlier_argument &&
+            !prefix_guard && !saved_root && !inline_root && !earlier_update) {
+          // The native literal already owns the earlier argument's operands.
+          // Follow their exact uses without publishing a second placement.
+          const auto event = LaterOperandSite(id);
+          const auto argument_root = roots_[event.value];
+          const auto use = NestedLiteralUse(plan_, argument_root);
+          if (use) {
+            const auto input = ArgumentOccurrence(InlineInput(event, call, literal_occurrences), {});
+            if (input && *input < *limit) {
+              const auto current = position(*input);
+              if (predicate_started || count || child || child_prefix ||
+                  (literal_argument ? literal_argument != input : (last && *last >= current)))
+                return Refuse(call, CallRouteGate::kPrefixEvent, id);
+              if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
+              if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, dispatch))
+                return Refuse(call, CallRouteGate::kPrefixCatch, id);
+              const auto completion = corridors_.ModuleReadGuard(argument_root).value_or(
+                  EvaluationThrowSite(plan_, argument_root));
+              literal_argument = input;
+              if (*use == *input && id == completion) {
+                last = current;
+                literal_argument.reset();
+              }
+              continue;
+            }
+          }
+        }
+        if (literal_argument && (!Pure(op) || child || child_prefix))
+          return Refuse(call, CallRouteGate::kPrefixEvent, id);
         const auto& member_owners = MemberUpdates(plan_).owned;
         const auto member = member_owners.empty() ? std::nullopt : member_owners[id.value];
         if (!earlier_update && member && limit && !literal && !prefix_guard &&
@@ -3587,20 +3620,6 @@ class OperandSelections {
           record(id, *input, checked, composed_prefix);
           composed_prefix = false;
           continue;
-        }
-        if (kind == EvaluationKind::kNestedLiteral && limit) {
-          // Earlier native literal operands already execute at their exact
-          // argument sites. Visit their events for the catch and order proof
-          // without publishing a second operand placement.
-          const auto input = ArgumentOccurrence(NestedLiteralUse(plan_, id), {});
-          if (input && graph_.uses[input->value].owner == decltype(OperandUse::owner){call} &&
-              *input < *limit) {
-            const auto current = position(*input);
-            if ((last && *last >= current) || predicate_started || count)
-              return Refuse(call, CallRouteGate::kPrefixEvent, id);
-            last = current;
-            continue;
-          }
         }
         if (kind == EvaluationKind::kRoot && !guarded && !prefix_guard) {
           if (const auto sibling = earlier_in_argument(id)) {
