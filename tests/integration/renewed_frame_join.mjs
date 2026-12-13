@@ -7,7 +7,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const [structure, compiler] = process.argv.slice(2);
+const [structure, compiler, oracle] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-renewed-frame-join-'));
 const cause = [
   {domain: 'abcd::source::PhasedMethodError', value: 2},
@@ -16,17 +16,20 @@ const cause = [
 ];
 const load = source => import('data:text/javascript,' + encodeURIComponent(source));
 const emitFinally = statement => `try { ${statement} } finally { ++limit; }`;
-const recover = (label, level, program) => {
+const compile = (input, abc, level, api, module = true) => execFileSync(compiler, ['--extension=js',
+  ...(module ? ['--module', '--merge-abc'] : []),
+  ...(api ? [`--target-api-version=${api}`, ...(module ? ['--record-name=fixture'] : [])] : []),
+  `--opt-level=${level}`, `--output=${abc}`, input]);
+const recover = (label, level, program, api) => {
   const input = join(directory, label + '.js');
   const abc = join(directory, label + '.abc');
   const output = join(directory, label);
   writeFileSync(input, program);
-  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
-    `--opt-level=${level}`, `--output=${abc}`, input]);
+  compile(input, abc, level, api);
   execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
   const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
   const record = records.find(row => row.source_status !== 2);
-  return {record, output};
+  return {record, output, abc};
 };
 
 try {
@@ -172,6 +175,110 @@ try {
     assert.deepEqual(mixed.errors, [['TypeError', 'root']], label);
     assert.deepEqual(mixed.captures, [0, 1, 2], label);
   }
+
+  const closureProgram = (nested, capture, rethrow) => {
+    const setup = capture === 'item' ? 'let item = box.items[index];' : '';
+    const selected = capture === 'item' ? 'item' : 'index';
+    const statements = `
+      hooks.record(() => state);
+      try {
+        for (let index = box.start; index < box.limit; ++index) {
+          ${setup}
+          hooks.record(() => ${selected});
+          if (hooks.check(${selected})) return ${selected};
+        }
+        return -1;
+      } ${rethrow ? 'catch (error) { hooks.failure(error); throw error; }' : ''}
+      finally { hooks.finish(box.final, state); }`;
+    return nested
+      ? `export function create(hooks) { return function run(box, state) { ${statements} }; }`
+      : `export function run(hooks, box, state) { ${statements} }`;
+  };
+  const observeClosure = (program, decision, fault) => {
+    const scope = {};
+    const marker = {};
+    const trace = [];
+    const captures = [];
+    const event = (name, value) => {
+      trace.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const hooks = {
+      record(read) { event('record'); captures.push(read); },
+      check(value) { return event('check', decision === 'return' && value === 1); },
+      failure(error) { event(error === marker ? 'catch' : 'different error'); },
+      finish(value, state) {
+        if (state !== scope) trace.push('different frame');
+        event('finish', value);
+      },
+    };
+    const box = {
+      get start() { return event('start', 0); },
+      get limit() { return event('limit', decision === 'empty' ? 0 : 3); },
+      get items() { return event('items', [0, 1, 2]); },
+      get final() { return event('final', 17); },
+    };
+    let result;
+    try { result = program.create ? program.create(hooks)(box, scope) : program.run(hooks, box, scope); }
+    catch (error) { result = error === marker ? 'threw' : ['unexpected', error?.name]; }
+    return {result, trace, captures: captures.map(read => {
+      const value = read();
+      return value === scope ? 'scope' : value;
+    })};
+  };
+  const decisions = ['empty', 'return', 'exhaust'];
+  const jsFaults = [undefined, 'start', 'limit', 'items', 'record', 'check'];
+  const arkFaults = [...jsFaults, 'final', 'finish'];
+  const observeArk = (driver, abc, exported) => {
+    const result = execFileSync(oracle, [driver, abc, 'fixture', exported], {encoding: 'utf8'});
+    const prefix = 'ABCD-ARK-TRACE ';
+    const trace = result.split('\n').find(line => line.startsWith(prefix));
+    assert.ok(trace, result);
+    return JSON.parse(trace.slice(prefix.length));
+  };
+  const drivers = new Map();
+  if (oracle) for (const api of [18, 24]) {
+    const path = join(directory, `trace-${api}.js`);
+    const abc = join(directory, `trace-${api}.abc`);
+    writeFileSync(path, `const observe = ${observeClosure.toString()};
+      const run = globalThis.abcdOracleConstructor;
+      const program = run.length === 1 ? {create: run} : {run};
+      const traces = [];
+      for (const decision of ${JSON.stringify(decisions)})
+        for (const fault of ${JSON.stringify(arkFaults)}) traces.push(observe(program, decision, fault));
+      globalThis.abcdOracleTrace = JSON.stringify(traces);`);
+    compile(path, abc, 0, api, false);
+    drivers.set(api, abc);
+  }
+  let closureChecks = 0, arkChecks = 0;
+  for (const nested of [false, true]) for (const capture of ['index', 'item'])
+    for (const rethrow of [false, true]) for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `closure-${nested ? 'nested' : 'export'}-${capture}-${rethrow}-${api}-O${level}`;
+      const program = closureProgram(nested, capture, rethrow);
+      const {record, output, abc} = recover(label, level, program, api);
+      assert.equal(record.source_status, 0, `${label}: ${JSON.stringify(record.source_failure)}`);
+      const original = await load(program);
+      const recovered = join(output, record.source);
+      const emitted = await load(readFileSync(recovered, 'utf8'));
+      for (const decision of decisions) for (const fault of jsFaults) {
+        assert.deepEqual(observeClosure(emitted, decision, fault), observeClosure(original, decision, fault),
+          `${label}/${decision}/${fault}`);
+        ++closureChecks;
+      }
+      if (oracle) {
+        // The pinned compiler emits repeated cleanup on some abrupt paths.
+        // Compare these paths against the original ABC in Ark.
+        const roundtrip = join(directory, `${label}-roundtrip.abc`);
+        compile(recovered, roundtrip, level, api);
+        const exported = nested ? 'create' : 'run';
+        const expected = observeArk(drivers.get(api), abc, exported);
+        const actual = observeArk(drivers.get(api), roundtrip, exported);
+        assert.deepEqual(actual, expected, label);
+        arkChecks += expected.length;
+      }
+    }
+  console.log(`${closureChecks} Node and ${arkChecks} Ark closure cleanup comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

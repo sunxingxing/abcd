@@ -4742,10 +4742,15 @@ if(BUILD_TESTING)
           $<TARGET_FILE:abc_structure>
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
           --semantic $<TARGET_FILE:abc_semantic>)
+        set(renewed_frame_oracle)
+        if(TARGET ark_previewer_oracle)
+          set(renewed_frame_oracle $<TARGET_FILE:ark_previewer_oracle>)
+        endif()
         add_test(NAME renewed_frame_join_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/renewed_frame_join.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          ${renewed_frame_oracle})
         add_test(NAME phased_selection_edge_copies_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_selection_edge_copies.mjs
           $<TARGET_FILE:abc_structure>
