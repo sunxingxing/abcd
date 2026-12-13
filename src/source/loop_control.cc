@@ -148,7 +148,7 @@ class LoopControlBuilder {
       }
       Require(any, error);
     }
-    RetainNativeExhaustion();
+    RetainNativeExhaustion(forward);
     if (graph_.Kind() == ControlViewKind::kProjection) {
       for (std::size_t i = 0; i < forward_exits_.size(); ++i) {
         Require(!forward_exits_[i] || (!retained_exhaustions_.empty() && retained_exhaustions_[i]),
@@ -540,7 +540,7 @@ class LoopControlBuilder {
         Exit(ExitOwner(*owner, edge.target), edge.target, conflicts);
     }
   }
-  void RetainNativeExhaustion() {
+  void RetainNativeExhaustion(bool forward) {
     for (const auto& constraint : constraints_) {
       Require(constraint.header.value < headers_.size() && constraint.source.value < graph_.NodeCount() &&
           headers_[constraint.header.value], Error::kInvalidGraph);
@@ -556,11 +556,15 @@ class LoopControlBuilder {
         const auto destination = headers_[arc.target.value];
         const bool continues_enclosing = parent && destination && Encloses(*destination, *parent);
         if (!forwarded && !continues_enclosing && Inside(*parent, arc.target)) continue;
-        // Exhaustion reaches the native wrapper's continuation. Any distinct
-        // exit, including one taken by that continuation from an enclosing
-        // loop, still needs its own placement.
-        Require(forest_.owners[arc.source.value] == scope &&
-            (!exits_[scope.value] || exits_[scope.value] == arc.target), Error::kLoopExits);
+        // Exhaustion is the native wrapper's implicit continuation. A
+        // competing exit keeps its original edge through the same forward
+        // ports used when exit discovery finds multiple destinations.
+        Require(forest_.owners[arc.source.value] == scope, Error::kLoopExits);
+        if (exits_[scope.value] && exits_[scope.value] != arc.target) {
+          Require(forward, Error::kLoopExits);
+          if (forward_exits_.empty()) forward_exits_.resize(exits_.size());
+          forward_exits_[scope.value] = 1;
+        }
         if (retained_exhaustions_.empty()) retained_exhaustions_.resize(forest_.loops.size());
         Require(!retained_exhaustions_[scope.value], Error::kInvalidGraph);
         retained_exhaustions_[scope.value] = id;
