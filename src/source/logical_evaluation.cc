@@ -2155,32 +2155,35 @@ class Domain {
     // A sealed child construction contributes all of its original effects at
     // its exact array operand, just as it does at an ordinary eager consumer.
     const bool construction = retained && Object(*producer) && selections_.object_consumers[producer->value] == input;
-    const auto proposed = retained && !construction && proposing && Candidate(id, graph_.uses[input->value], *producer, false) ?
+    const bool private_index = kSourceResourceFailures == ResourceFailureScope::kExcluded &&
+        PrivateArrayIndexDefinition(graph_, id);
+    const auto operand = producer ? intervals_[producer->value] : Interval{};
+    const auto fits = [&] {
+      if (!Inside(*producer) || operand.end > serial || operand.count > operand.end) return false;
+      if (private_index)
+        return !(array_ || (prefix.count && operand.count)) || prefix.end == operand.end - operand.count;
+      return operand.count && operand.end == serial;
+    };
+    // An earlier saved value can feed the array without moving its producer.
+    // Proposals that do not fit leave the original binding in place. Already
+    // owned operands and the array's own interval still have to replay exactly.
+    const auto proposed = retained && !construction && proposing &&
+        Candidate(id, graph_.uses[input->value], *producer, false) && fits() ?
         std::optional{std::pair{*producer, *input}} : std::nullopt;
     const auto owned = retained && (construction || (plan_.operations[producer->value].kind == EvaluationKind::kInline &&
         plan_.operations[producer->value].consumer == input)) ? producer : std::nullopt;
     const ArrayIntervalStep result{true, logical ? producer : std::nullopt, proposed, owned, construction};
     const bool consumes = logical || proposed || owned;
+    if (consumes && !fits()) return {false, {}};
     // Allocation motion can place a private data write after a selection.
     // Its value's evaluation still belongs at the original point. Keep that
     // interval pending until the next observable step, which must follow it
     // without a gap. Iteration and key coercion still contribute events.
-    if (kSourceResourceFailures == ResourceFailureScope::kExcluded && PrivateArrayIndexDefinition(graph_, id)) {
-      if (!consumes) return result;
-      const auto operand = intervals_[producer->value];
-      if (!Inside(*producer) || operand.end > serial || operand.count > operand.end ||
-          ((array_ || (prefix.count && operand.count)) &&
-           prefix.end != operand.end - operand.count)) return {false, {}};
-      if (operand.count) prefix = {prefix.count + operand.count, operand.end};
+    if (private_index) {
+      if (consumes && operand.count) prefix = {prefix.count + operand.count, operand.end};
       return result;
     }
-    auto expected = serial;
-    if (consumes) {
-      const auto selected = intervals_[producer->value];
-      if (!Inside(*producer) || !selected.count || selected.end != expected ||
-          selected.count > expected) return {false, {}};
-      expected -= selected.count;
-    }
+    const auto expected = serial - (consumes ? operand.count : 0);
     if ((array_ || prefix.count) && prefix.end != expected) return {false, {}};
     const auto count = Events(op, plan_.operations[id.value]);
     serial += count;
