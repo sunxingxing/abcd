@@ -244,35 +244,62 @@ async function checkRetainedFinalSelection() {
   const observe = (run, ready, active, failureAt) => {
     const events = [];
     const field = {};
+    const argumentsSeen = [];
     const note = (label, value) => {
       events.push(label);
       if (label === failureAt) throw failure;
       return value;
     };
+    const dispatch = label => function (...args) {
+      assert.equal(this, receiver);
+      argumentsSeen.push(args);
+      return note(label, args.find(value => typeof value === 'object'));
+    };
+    const receiver = {get dispatch() { return note('get dispatch', dispatch('dispatch')); }};
     const flags = {
-      get ready() { return note('get ready', function () {
-        assert.equal(this, flags);
-        return note('ready', ready);
-      }); },
+      get ready() {
+        Object.defineProperty(receiver, 'dispatch', {value: dispatch('replacement dispatch')});
+        return note('get ready', function () {
+          assert.equal(this, flags);
+          return note('ready', ready);
+        });
+      },
       active(value) { assert.equal(this, flags); assert.equal(value, 7); return note('active', active); },
       coords() { return note('coords', field); },
       category() { return note('category', 3); },
+      before() { return note('before', 10); },
+      after() { return note('after', 11); },
+      observe(value) { note(`observe ${value}`); },
     };
     try {
-      const result = run(null, flags, field, 3, 7);
+      const result = run(receiver, flags, field, 3, 7);
       assert.equal(result.coords, field);
       assert.equal(Object.getPrototypeOf(result), Object.prototype);
-      return {events, fields: Reflect.ownKeys(result).map(key => [key, Object.getOwnPropertyDescriptor(result, key)])};
+      return {events, argumentsSeen,
+        fields: Reflect.ownKeys(result).map(key => [key, Object.getOwnPropertyDescriptor(result, key)])};
     } catch (error) {
       assert.equal(error, failure);
-      return {events, threw: true};
+      return {events, argumentsSeen, threw: true};
     }
   };
+  const tail = '...((flags.ready() && !!flags.active(size)) && {priority: 8, size})';
+  const literal = `{kind: 1, coords, category, ${tail}}`;
+  const fixtures = [
+    ['entry-values', `return ${literal};`, ['coords', 'category']],
+    ['evaluated-values', `return {kind: 1, coords: flags.coords(), category: flags.category(), ${tail}};`,
+      ['coords', 'category']],
+    ['member', `return receiver.dispatch(${literal});`, ['get dispatch', 'dispatch']],
+    ['sibling-arguments', `return receiver.dispatch(flags.before(), ${literal}, flags.after());`,
+      ['get dispatch', 'before', 'after', 'dispatch']],
+    ['observed-condition', `const selected = flags.ready() && !!flags.active(size);
+      flags.observe(selected);
+      return receiver.dispatch({kind: 1, coords, category, ...(selected && {priority: 8, size})});`,
+      ['observe false', 'observe true', 'get dispatch', 'replacement dispatch']],
+  ];
   let comparisons = 0;
-  for (const [name, fields] of [['entry-values', 'coords, category'],
-    ['evaluated-values', 'coords: flags.coords(), category: flags.category()']]) {
+  for (const [name, body, sites] of fixtures) {
     const reference = `export function run(receiver,flags,coords,category,size,condition,make) {
-      return {kind:1, ${fields}, ...((flags.ready() && !!flags.active(size)) && {priority: 8, size})};
+      ${body}
     }`;
     const original = await read(reference);
     for (const api of [12, 24]) for (const opt of [0, 2]) {
@@ -291,7 +318,7 @@ async function checkRetainedFinalSelection() {
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         `--target-api-version=${api}`, `--opt-level=${opt}`, `--output=${abc}`, input]);
       for (const ready of [false, true]) for (const active of [false, true]) {
-        for (const site of [null, 'coords', 'category', 'get ready', 'ready', 'active']) {
+        for (const site of [null, 'get ready', 'ready', 'active', ...sites]) {
           assert.deepEqual(observe(restored, ready, active, site), observe(original, ready, active, site), stem);
           ++comparisons;
         }

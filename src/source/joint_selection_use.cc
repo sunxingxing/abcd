@@ -111,8 +111,9 @@ void IndexEnclosingJoins(const ControlPlan& control,
   }
 }
 
-// The allocation of a literal aggregate whose own field definitions store into
-// it; those base uses are the aggregate's construction, not observations.
+// The allocation that owns this literal definition or staged mutation. Its
+// target is private construction storage, and the source operand (including
+// a spread's selected value) belongs to the aggregate's eager lifetime.
 // A staged indexed array (`[x, y]`) stores its elements the same way.
 std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::OpId owner, std::span<const JointLiteralKind> literal_kinds) {
@@ -120,8 +121,10 @@ std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph
   const auto& op = graph.ops[owner.value];
   const bool element = std::holds_alternative<ValueIndexedWrite>(op.operation);
   const auto* literals = plan.literals ? &*plan.literals : nullptr;
-  const bool computed = IsComputedDataDefinition(op.operation) && IsStagedLiteral(literals, owner);
-  if ((!std::holds_alternative<ValueOwnWrite>(op.operation) && !element && !computed) ||
+  const bool staged = IsStagedLiteral(literals, owner);
+  const bool computed = staged && IsComputedDataDefinition(op.operation);
+  const bool mutation = staged && std::holds_alternative<ValueCopyProperties>(op.operation);
+  if ((!std::holds_alternative<ValueOwnWrite>(op.operation) && !element && !computed && !mutation) ||
       op.use_count != (computed ? 3U : 2U)) return {};
   const auto operand = ResolveEvaluationOperand(plan, graph.uses[op.first_use.value].operand);
   const auto* base = std::get_if<ValueId>(&operand);
@@ -133,7 +136,7 @@ std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph
   // A checked staged definition retains its original private allocation
   // through the exact base occurrence. The regional buffer is optional;
   // the joint use and native field interval still prove every observation.
-  if (!allocation || (!allocation->literal && !computed && !IsStagedLiteral(literals, owner))) return {};
+  if (!allocation || (!allocation->literal && !staged)) return {};
   return *base;
 }
 }  // namespace
