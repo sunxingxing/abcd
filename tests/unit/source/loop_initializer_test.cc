@@ -498,7 +498,7 @@ std::uint64_t NativeEntryOrder(unsigned count,bool reverse,bool future,bool spli
     test::Check(initialized.declarations[0].has_value());
     projection.source_scopes.loop_allocations=entry.allocations;
   }
-  return grammar.work+entry.work+(flow.events.size() + flow.edges.size())+initialized.work+live.work;
+  return flow.events.size()+flow.edges.size()+initialized.completed.size()+live.live_in.size();
 }
 void DeclarationBatches() {
   // Independent loops must use the same input revision, regardless of arena

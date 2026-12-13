@@ -7,8 +7,6 @@
 namespace abcd::source {
 struct FlowInitializationCertificates {
   std::vector<std::uint8_t> clear;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
 };
 // A sufficient gen/kill certificate on the SAME immutable completion/unit
 // graph. Absence requests full must solving, never rejects source recovery.

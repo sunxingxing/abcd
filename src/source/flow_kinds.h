@@ -18,8 +18,6 @@ struct FlowNormalKinds {
   std::vector<std::uint8_t> initialized_reads;
   std::vector<FlowReadCompletion> read_completions;
   std::vector<std::uint8_t> original_effects;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
 };
 // Sparse normal-value equations over this exact projected graph. Successful
 // writes and unchanged original evaluation intervals generate domains;

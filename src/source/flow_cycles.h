@@ -10,8 +10,6 @@ struct FlowCycles {
   std::vector<std::uint8_t> cyclic;
   // Condensation topological order: every cross-component edge goes forward.
   std::vector<FlowComponentId> components;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
 };
 // Iterative Tarjan on every retained completion edge. A cyclic point may
 // repeat; absence of a graph cycle proves finite traversal only, never that

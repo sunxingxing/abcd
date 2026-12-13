@@ -10,8 +10,6 @@ struct FlowCopies {
   // At this completed read, the private stored value equals the source's
   // current value. This is neither an immutable value nor a storage mapping.
   std::vector<FlowReadCopy> reads;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
 };
 // Classical available-copy gen/kill on shared sparse incoming live facts.
 // Normal-completion copy metadata generates relations, inheriting proved entry

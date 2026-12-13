@@ -1596,7 +1596,7 @@ void ScopeExitSource(unsigned form,unsigned copies,bool split,bool emit,bool nar
 // for-loop shape. Saved pre-reset values and current post-reset values differ.
 // This manually specified completion graph has an independent scalar oracle;
 // it is not a certificate for a decoded original loop/capture program.
-std::pair<std::uint64_t,std::size_t> CurrentUnitKinds(bool reverse,bool loop,unsigned form,unsigned count=1) {
+void CurrentUnitKinds(bool reverse,bool loop,unsigned form,unsigned count=1) {
   Fixture f(count,reverse);RecoveryFlow flow{};flow.original=&f.original;
   const auto size=count*5;flow.events.resize(size);flow.bindings.resize(count+1);
   auto scopes=MakeFlowScopes(f.tree);
@@ -1650,7 +1650,6 @@ std::pair<std::uint64_t,std::size_t> CurrentUnitKinds(bool reverse,bool loop,uns
   const bool known=form==0||form==3||form==4||form==5||form==8;
   for(auto id:f.reads)Check(actual.expressions[id.value]==(known?analysis::ValueKinds::Number():analysis::ValueKinds::Language()));
   Check(std::holds_alternative<FlowNormalKinds>(solve()));
-  return {actual.work,actual.allocated_bytes};
 }
 void UnitCapabilityContract() {
   Fixture f(1,false);RecoveryFlow flow{};flow.events.resize(2);flow.bindings.resize(1);
@@ -1864,7 +1863,7 @@ void UpdateSource(bool reverse,bool numeric,bool increment,bool prefix,bool emit
 // Closure is a property of the published product, independent of source layout.
 // A value can dominate a syntactically retained read whose completion is
 // impossible. Skipping transport must not publish that value for the dead read.
-std::size_t SparseCompletionGuard(bool reverse,unsigned hops) {
+void SparseCompletionGuard(bool reverse,unsigned hops) {
   Fixture f(1,false);RecoveryFlow flow{};flow.original=&f.original;
   flow.bindings.resize(2);flow.bindings[0]={BindingKind::kParameter};
   flow.bindings[1]={BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate};
@@ -1892,8 +1891,9 @@ std::size_t SparseCompletionGuard(bool reverse,unsigned hops) {
   const auto solved=CheckedFlowNormalKinds(f.tree,flow,live,f.Input(),&completion);
   Check(std::holds_alternative<FlowNormalKinds>(solved));
   const auto& result=std::get<FlowNormalKinds>(solved);
-  Check(!result.executable[2]);Check(result.expressions[f.reads[0].value]==analysis::ValueKinds::Language());
-  return result.allocated_bytes;
+  Check(result.executable.size()==flow.edges.size());
+  for(std::size_t i=0;i<result.executable.size();++i)Check(result.executable[i]==(i<2));
+  Check(result.expressions[f.reads[0].value]==analysis::ValueKinds::Language());
 }
 void SparseStateScaling() {
   Fixture fixture(4,true);
@@ -1911,7 +1911,7 @@ void SparseStateScaling() {
   const auto source_states=std::get<FlowValueStates>(BuildFlowValueStates(source_flow));
   const auto source=std::get<FlowNormalKinds>(AnalyzeFlowNormalKinds(fixture.tree,source_flow,source_states,source_input));
   Check(metadata.expressions==source.expressions);
-  Check(metadata.work==source.work&&metadata.allocated_bytes==source.allocated_bytes);
+  Check(metadata.truths==source.truths);
 }
 
 void SharedPhysicalPredecessors() {
@@ -3101,14 +3101,9 @@ int main(int argc,char** argv) {
   SharedSourceScopeLayout();
   PackedLiveness();
   SparseStateScaling();
-  for(bool reverse:{false,true})for(unsigned hops:{1U,4U})SparseCompletionGuard(reverse,hops);
-  // The dead exceptional chain still has completion dependencies. Bound their
-  // per-point cost and check the same exclusion after reordering the arena.
-  constexpr std::size_t kCompletionBytesPerPoint=120;
-  for(const auto hops:{200U,201U,400U,800U}) {
-    const auto bytes=SparseCompletionGuard(false,hops);
-    Check(SparseCompletionGuard(true,hops)==bytes);
-  }
+  // The exceptional chain stays unreachable under either event numbering.
+  for(bool reverse:{false,true})for(unsigned hops:{1U,4U,200U,201U,400U,800U})
+    SparseCompletionGuard(reverse,hops);
   CapturedKinds(false);CapturedKinds(true);ActivationKinds(false);ActivationKinds(true);
   for(const auto visibility:{CellVisibility::kClosed,CellVisibility::kExternal,CellVisibility::kUnmodeled})
     for(bool reverse:{false,true})ScopedExposedKinds(reverse,visibility);

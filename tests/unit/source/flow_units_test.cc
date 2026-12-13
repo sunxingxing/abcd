@@ -113,7 +113,6 @@ void SuccessfulAllocation() {
   Check(std::get<FlowUnitRelations>(AnalyzeFlowUnits(captures,source)).queries[0]==FlowUnitRelation::kDifferent);
 }
 void Scale() {
-  std::uint64_t previous=0;
   for(unsigned count:{1U,200U,201U,400U,800U}) {
     auto flow=Graph(count*2+1,count);std::vector<FlowUnitQuery> queries;
     for(unsigned i=0;i<count*2;++i)Link(flow,i,i+1);
@@ -123,11 +122,8 @@ void Scale() {
       queries.push_back({{0},{i}});queries.push_back({{0},{i}});
     }
     const auto result=std::get<FlowUnitRelations>(AnalyzeFlowUnits(flow,queries));
+    Check(result.queries.size()==queries.size());
     for(auto relation:result.queries)Check(relation==FlowUnitRelation::kEquivalent);
-
-    std::cout<<"units "<<count<<" work="<<result.work<<" bytes="<<result.allocated_bytes<<'\n';
-    if(count==200) {
-    }
   }
 }
 }

@@ -14,8 +14,6 @@ struct FlowDefinitions {
   // Sorted def-use edges, not a claim that an empty set is an initialized value.
   // External cells and missing entry definitions require separate identity facts.
   std::vector<ReachingDefinition> reads;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 struct FlowReadCoverage {
   // Every entry-reachable read of the binding observes this static definition,
@@ -23,8 +21,6 @@ struct FlowReadCoverage {
   // prevent coverage. This does not equate dynamic executions of
   // the definition, authorize effect removal, or prove binding lifetime.
   std::vector<std::uint8_t> definitions;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Summarize observed origins from shared all-read liveness without building
 // the potentially dense read/definition relation. A live entry value prevents

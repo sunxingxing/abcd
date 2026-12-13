@@ -244,7 +244,7 @@ std::uint64_t PhaseScopes(unsigned form,unsigned count,bool reverse,bool native=
     projection.source_scopes.loop_owners=owners;
   }
   const auto flow=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection));
-  std::uint64_t initialization_work=0;
+  std::size_t completed=0;
   if(native) {
     unsigned allocations=0;
     for(const auto& event:flow.events)if(event.loop_environment==fixture.loop)++allocations;
@@ -297,7 +297,7 @@ std::uint64_t PhaseScopes(unsigned form,unsigned count,bool reverse,bool native=
     std::vector<LiveBinding> queries;
     for(const auto binding:copied)for(const auto point:{stages.condition,stages.increment,*stages.entry_allocation,*stages.repeat_allocation})queries.push_back({point,binding});
     const auto initialized=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow,queries));
-    initialization_work=initialized.work;
+    completed=initialized.completed.size();
     for(const auto binding:copied) {
       test::Check(initialized.Completed(binding,stages.condition));test::Check(initialized.Completed(binding,stages.increment));
       for(const auto point:{*stages.entry_allocation,*stages.repeat_allocation})
@@ -348,7 +348,7 @@ std::uint64_t PhaseScopes(unsigned form,unsigned count,bool reverse,bool native=
     test::Check(flow.statement_semantics[condition->body->value]->parent==body_id);
     test::Check(std::count(flow.statement_order.begin(),flow.statement_order.end(),*condition->body)==1);
   }
-  return loops.work+(flow.events.size() + flow.edges.size())+order.work+initialization_work;
+  return flow.events.size()+flow.edges.size()+order.tree.nodes.size()+completed;
 }
 
 }

@@ -180,8 +180,6 @@ struct FlowLiveness {
   // Invocation reachability includes every completion edge. Liveness remains
   // conservative for retained syntax; contextual values consume this separately.
   std::vector<std::uint8_t> reachable;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   [[nodiscard]] std::size_t RetainedBytes() const {
     return live_in.StorageBytes() + unavailable.StorageBytes() +
         live_definitions.capacity() + reachable.capacity();
@@ -191,8 +189,6 @@ struct FlowLiveness {
 // for all-read liveness by storage interference or reaching-definition clients.
 struct FlowDemand {
   std::vector<std::uint8_t> definitions, retained;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   const RecoveryFlow* owner = nullptr;
   [[nodiscard]] std::size_t RetainedBytes() const {
     return definitions.capacity() + retained.capacity();

@@ -439,7 +439,6 @@ void UniversalObservations() {
       Check(result.previous[i]==(expected?std::optional{FlowPoint{*expected}}:std::nullopt));
     }
   }
-  std::uint64_t previous=0;
   for(unsigned size:{200U,201U,400U,800U,1600U}) {
     RecoveryFlow flow{};flow.events.resize(size);
     for(unsigned i=1;i<size;++i)Link(flow,i-1,i);
@@ -448,9 +447,7 @@ void UniversalObservations() {
     for(unsigned i=0;i+1<size;++i)Check(result.next[i]==FlowPoint{size-1});
     for(unsigned i=1;i<size;++i)Check(result.previous[i]==FlowPoint{0});
     Check(!result.previous[0]);
-    Check(!result.next.back());previous=result.work;
-    if(size==200) {
-    }
+    Check(!result.next.back());
     Link(flow,size/2,0);
     Check(!std::get<FlowMotion>(AnalyzeFlowMotion(flow)).next[0]);
   }
@@ -3676,8 +3673,7 @@ void BindingActivationScaling() {
       const auto work=flow.events.size()+flow.edges.size();
       if(count>=400)Check(work<previous*3);previous=work;
       std::cout<<"binding activation size "<<count<<" events "<<flow.events.size()<<" edges "<<flow.edges.size()
-          <<" facts "<<live.live_in.size()<<" work "<<work<<" bytes "
-          <<live.allocated_bytes+definitions.allocated_bytes+initializations.allocated_bytes<<'\n';
+          <<" facts "<<live.live_in.size()<<" completed "<<initializations.completed.size()<<'\n';
     }
   }
 }
