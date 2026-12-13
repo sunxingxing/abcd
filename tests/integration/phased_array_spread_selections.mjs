@@ -3,8 +3,8 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const [structure, compiler] = process.argv.slice(2);
@@ -182,7 +182,53 @@ async function observeArrayCallSuffix(run, absent, fault, replace) {
   }
 }
 
-async function decompile(source, name, level, api = 12) {
+function observeArrayCallPrefix(run, select, fault, replace) {
+  const events = [];
+  const marker = Object.freeze({});
+  const argument = Object.freeze({});
+  const chosen = Object.freeze({});
+  const effect = (name, result) => {
+    events.push(name);
+    if (name === fault) throw marker;
+    return result;
+  };
+  const state = {
+    get options() {
+      effect('options');
+      if (replace) Object.defineProperty(receiver, 'emit', {
+        value() { return effect('replacement'); },
+      });
+      return { get code() { return effect('code', argument); } };
+    },
+    get status() { return effect('status', 7); },
+    invoke(...values) { return effect('plain call', values); },
+  };
+  const receiver = {
+    get emit() {
+      effect('callee');
+      return function (...values) {
+        assert.equal(this, receiver);
+        return effect('member call', values);
+      };
+    },
+    left() { assert.equal(this, receiver); return effect('left', chosen); },
+    right() { assert.equal(this, receiver); return effect('right', chosen); },
+  };
+  const key = () => ({
+    [Symbol.toPrimitive]() { return effect('key conversion', 'code'); },
+  });
+  const start = {
+    [Symbol.iterator]() { return effect('spread', [3][Symbol.iterator]()); },
+  };
+  const label = value => value === argument ? 'argument' : value === chosen ? 'chosen' : value;
+  const result = run(receiver, state, start, select, key);
+  return {
+    events,
+    result: result === marker ? 'caught' : result.map(value => Array.isArray(value) ? value.map(label) : label(value)),
+  };
+}
+
+async function decompile(source, name, level, api = 12, dependency) {
   const label = `${name}-${api}-O${level}`;
   const abc = join(directory, `${label}.abc`);
   execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -192,7 +238,9 @@ async function decompile(source, name, level, api = 12) {
   const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
   const [record] = records.filter(record => record.source_status !== 2);
   assert.equal(record?.source_complete, true, `${label}: ${JSON.stringify(record?.source_failure)}`);
-  return (await import(pathToFileURL(join(output, record.source)))).run;
+  const emitted = join(output, record.source);
+  if (dependency) copyFileSync(join(directory, dependency), join(dirname(emitted), dependency));
+  return (await import(pathToFileURL(emitted))).run;
 }
 
 function observeSavedSpread(run, first, second, fault) {
@@ -1011,6 +1059,47 @@ try {
     }
   }
   console.log(`${suffixComparisons} spread call suffix behavior comparisons`);
+  const dependency = 'array-bindings.mjs';
+  writeFileSync(join(directory, dependency), `
+    export const bindings = { current: undefined };
+    export function emit(...values) { return bindings.current.invoke(...values); }
+  `);
+  const choice = 'select ? receiver.left() : receiver.right()';
+  const callPrefixes = [
+    ['earlierMemberArguments', '', `receiver.emit(bindings.current.options.code, bindings.current.status, ${choice})`],
+    ['earlierComputedArgument', '', `receiver.emit(bindings.current.options[key()], ${choice})`],
+    ['earlierPlainArgument', '', `emit(bindings.current.options.code, ${choice})`],
+    ['retainedEarlierArgument', 'const saved = bindings.current.options.code;', `receiver.emit(saved, ${choice})`],
+    ['laterMemberArgument', '', `receiver.emit(${choice}, bindings.current.options.code)`],
+  ];
+  let prefixComparisons = 0;
+  for (const [name, before, expression] of callPrefixes) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `
+      import { bindings, emit } from './${dependency}';
+      export function run(receiver, state, start, select, key) {
+        bindings.current = state;
+        try {
+          ${before}
+          return [...start, ${expression}];
+        } catch (error) { return error; }
+      }
+    `);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, api, dependency);
+      for (const select of [false, true]) for (const replace of [false, true]) {
+        for (const fault of [null, 'spread', 'callee', 'options', 'code', 'key conversion',
+          'status', 'left', 'right', 'member call', 'plain call']) {
+          assert.deepEqual(observeArrayCallPrefix(emitted, select, fault, replace),
+            observeArrayCallPrefix(original, select, fault, replace),
+            `${name}-${api}-O${level}: ${select} / ${fault} / ${replace}`);
+          ++prefixComparisons;
+        }
+      }
+    }
+  }
+  console.log(`${prefixComparisons} spread call prefix behavior comparisons`);
   for (const count of [200, 201, 400, 800]) {
     const name = `chainedSeries${count}`;
     const source = join(directory, `${name}.mjs`);
