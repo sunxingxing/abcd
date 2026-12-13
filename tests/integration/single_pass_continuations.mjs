@@ -8,7 +8,39 @@ import {join} from 'node:path';
 
 const [structure, compiler] = process.argv.slice(2);
 const directory = mkdtempSync(join(process.cwd(), 'abcd-single-pass-continuations-'));
+const wrappedHandlers = depth => {
+  let guarded = 'result = visit(item);';
+  for (let level = 1; level <= depth; ++level)
+    guarded = `try { ${guarded} } catch (error) { visit('handler ${level}'); visit(error); }`;
+  return `export function wrappedHandlers${depth}(take, alternate, items, visit) {
+    let result;
+    for (const item of items) { visit('before'); ${guarded} visit('after'); break; }
+    return result;
+  }`;
+};
 const source = `
+${wrappedHandlers(2)}
+${wrappedHandlers(3)}
+export function wrappedTryExit(take, alternate, items, visit) {
+  let result;
+  for (const item of items) {
+    visit('before');
+    resume: {
+      try {
+        if (take) break resume;
+        result = visit(item);
+      } catch (error) {
+        visit('handler 1');
+        visit(error);
+        if (alternate) break resume;
+      }
+      visit('normal');
+    }
+    visit('after');
+    break;
+  }
+  return result;
+}
 export function shared(take, alternate, items, visit) {
   if (take) { for (const x of items) { visit(x); break; } }
   return visit("tail");
@@ -270,7 +302,10 @@ try {
     assert.deepEqual(Object.keys(actual), Object.keys(original));
     let count = 0;
     for (const name of Object.keys(original)) {
-      const failures = name.startsWith('close')
+      const failures = name.startsWith('wrapped')
+        ? [undefined, 'acquire', 'next', 'before', 'item', 'normal', 'after', 'get return', 'return',
+          'primitive close', ['item', 'handler 1'], ['item', 'handler 1', 'handler 2']]
+        : name.startsWith('close')
         ? [undefined, 'item', 'tail', 'outer acquire', 'inner acquire', 'outer next', 'inner next',
           'outer get return', 'inner get return', 'outer return', 'inner return',
           'outer primitive close', 'inner primitive close',
