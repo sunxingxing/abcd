@@ -412,30 +412,36 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
         lexical_receiver_checks, class_keys);
     const auto roots = Roots(graph, plan, class_keys);
     std::vector<std::uint8_t> rejected;
-    rejected.resize(graph.ops.size());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const OpId id{static_cast<std::uint32_t>(i)};
       if ((plan.operations[i].kind == EvaluationKind::kInline || plan.argument_prefixes.Owns(id)) &&
           corridors.IsEvent(id) &&
           (std::holds_alternative<ValueBranch>(graph.ops[roots[i].value].operation) ||
            (catches.MayThrow(id) &&
-            !catches.SameCatch(id, roots[i])))) rejected[roots[i].value] = 1;
+            !catches.SameCatch(id, roots[i])))) {
+        if (rejected.empty()) rejected.resize(graph.ops.size());
+        rejected[roots[i].value] = 1;
+      }
     }
-    // Restore only rejected trees, then partition them in one constrained pass.
-    // Accepted trees remain untouched. No fixed-point retry or ancestor walks;
-    // final independent verification still checks every resulting subtree.
-    for (const auto& changed : undo) {
-      const auto op = changed.operation.value;
-      if (rejected[roots[op].value]) plan.operations[op] = changed.Original();
+    if (rejected.empty()) {
+      Retire(undo);
+    } else {
+      // Restore only rejected trees, then partition them in one constrained pass.
+      // Accepted trees remain untouched. No fixed-point retry or ancestor walks;
+      // final independent verification still checks every resulting subtree.
+      for (const auto& changed : undo) {
+        const auto op = changed.operation.value;
+        if (rejected[roots[op].value]) plan.operations[op] = changed.Original();
+      }
+      Retire(undo);
+      const auto prefixes = std::min(roots.size(), plan.argument_prefixes.owners.size());
+      for (std::size_t i = 0; i < prefixes; ++i) {
+        if (rejected[roots[i].value]) plan.argument_prefixes.owners[i].reset();
+      }
+      const RetryPartition retry{roots, rejected};
+      Schedule(graph, plan, corridors, catches, intervals, effect_extent, &retry, nullptr,
+          lexical_receiver_checks, class_keys);
     }
-    Retire(undo);
-    const auto prefixes = std::min(roots.size(), plan.argument_prefixes.owners.size());
-    for (std::size_t i = 0; i < prefixes; ++i) {
-      if (rejected[roots[i].value]) plan.argument_prefixes.owners[i].reset();
-    }
-    const RetryPartition retry{roots, rejected};
-    Schedule(graph, plan, corridors, catches, intervals, effect_extent, &retry, nullptr,
-        lexical_receiver_checks, class_keys);
     PublishArgumentPrefixes(graph, plan);
     return PhaseEvaluationCost{};
   } catch (TreeStructureError error) {
