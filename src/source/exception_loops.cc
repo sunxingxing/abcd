@@ -557,6 +557,10 @@ class Composition {
       t_.loops.owners[id.value] = t_.loops.owners[n]; t_.owners[id.value] = t_.owners[n];
     }
     Require(edge_count == edges.size() && transfers == t_.nested_transfers.size());
+    for (auto& scope : t_.loops.iterator_body_scopes) {
+      Require(remap[scope.node.value] && remap[scope.header.value]);
+      scope = {*remap[scope.node.value], *remap[scope.header.value]};
+    }
     // Headers and roots lie in the stable real-phase/try-wrapper prefix.
     t_.mapping.units.resize(count); t_.loops.owners.resize(count); t_.owners.resize(count);
     t_.blocks = std::move(nodes); t_.edges = std::move(edges); t_.mapping.arcs = std::move(origins);

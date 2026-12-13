@@ -14,6 +14,10 @@ struct ScopedControlEntry {
 struct IteratorLoopEntry {
   ControlNodeId acquisition, header;
 };
+struct IteratorBodyScope {
+  ControlNodeId node, header;
+  auto operator<=>(const IteratorBodyScope&) const = default;
+};
 // Lexical composition of already discovered natural loops. A contained region
 // can enter inside an enclosing loop without being a new dominance root there.
 struct ControlLoopLayout {
@@ -22,6 +26,8 @@ struct ControlLoopLayout {
   // Original projected phase IDs, ordered by acquisition. Loop reparenting
   // changes LoopIds but leaves this protocol association valid.
   std::vector<IteratorLoopEntry> iterator_entries;
+  // Projected ordinary body membership or a sealed native return action.
+  std::vector<IteratorBodyScope> iterator_body_scopes;
 };
 enum class ControlFallback : std::uint8_t { kNone, kForward };
 // A nested exit orders its continuation at the enclosing statement. The
