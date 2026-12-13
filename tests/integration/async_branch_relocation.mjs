@@ -185,6 +185,83 @@ async function checkObservedComparison() {
   }
 }
 
+async function checkAwaitAfterProtectedAssignments() {
+  const source = `export async function run(call, recover, flag) {
+    let first = 1, second = 0;
+    try {
+      if (flag) second = await call(first);
+      else second = await recover(first);
+      first = second;
+      second = 0;
+    } catch (error) {
+      second = await recover(error);
+    }
+    return [first, second];
+  }`;
+  const input = join(directory, 'await-protected-assignments.js');
+  writeFileSync(input, source);
+  const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+  async function observe(run, flag, failure, rejectRecovery) {
+    const effects = [];
+    const reason = new Error('initial failure');
+    const recoveryFailure = new Error('recovery failure');
+    const marker = {};
+    const consult = label => {
+      effects.push(label);
+      if (failure === 'throw') throw reason;
+      return {
+        then(resolve, reject) {
+          effects.push('first await');
+          if (failure === 'reject') reject(reason);
+          else resolve(marker);
+        },
+      };
+    };
+    const call = value => {
+      assert.equal(value, 1);
+      return consult('call');
+    };
+    const recover = value => {
+      if (value === 1) return consult('alternate');
+      assert.equal(value, reason);
+      effects.push('recover');
+      return {
+        then(resolve, reject) {
+          effects.push('catch await');
+          if (rejectRecovery) reject(recoveryFailure);
+          else resolve(marker);
+        },
+      };
+    };
+    if (rejectRecovery) {
+      await assert.rejects(run(call, recover, flag), error => error === recoveryFailure);
+    } else {
+      const [first, second] = await run(call, recover, flag);
+      assert.equal(first, failure ? 1 : marker);
+      assert.equal(second, failure ? marker : 0);
+    }
+    return effects;
+  }
+  for (const level of [0, 2]) {
+    const output = join(directory, `await-protected-assignments-O${level}`);
+    const abc = output + '.abc';
+    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+      `--opt-level=${level}`, `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(entry => entry.source_status !== 2);
+    assert.ok(record?.source_complete, JSON.stringify(record?.source_failure));
+    const {run} = await import(pathToFileURL(join(output, record.source)));
+    for (const flag of [false, true]) for (const [failure, rejectRecovery] of [
+      [undefined, false], ['throw', false], ['reject', false],
+      ['throw', true], ['reject', true],
+    ]) {
+      assert.deepEqual(await observe(run, flag, failure, rejectRecovery),
+        await observe(original, flag, failure, rejectRecovery));
+    }
+  }
+}
+
 try {
   const cases = [
     [7, 2, 8, -121],
@@ -230,6 +307,7 @@ try {
   }
   await checkAwaitInDormantCatch();
   await checkObservedComparison();
+  await checkAwaitAfterProtectedAssignments();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

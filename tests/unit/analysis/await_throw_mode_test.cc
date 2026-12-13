@@ -52,6 +52,36 @@ bool Shape(const std::vector<std::uint8_t>& bytes) {
   const auto* failure = std::get_if<AwaitRegionFailure>(&found);
   return failure && failure->kind == AwaitRegionError::kUnsupportedShape;
 }
+void CatchThrowMode(std::uint8_t mode, std::uint8_t slot, bool later_throw) {
+  using Opcode = abc::Opcode;
+  auto prefix = Store(Literal(mode), slot);
+  const auto begin = static_cast<std::uint32_t>(prefix.size());
+  prefix.insert(prefix.end(), {Op(Opcode::kLDA_V8), 6, Op(Opcode::kCALLARG0_IMM8), 0});
+  const auto overwrite = Store(Literal(0), slot);
+  prefix.insert(prefix.end(), overwrite.begin(), overwrite.end());
+  prefix.insert(prefix.end(), {Op(Opcode::kMOV_V8_V8), 4, slot});
+  if (later_throw)
+    prefix.insert(prefix.end(), {Op(Opcode::kLDA_V8), 6, Op(Opcode::kCALLARG0_IMM8), 1});
+  const auto jump = prefix.size();
+  prefix.insert(prefix.end(), {Op(Opcode::kJMP_IMM8), 0});
+  const auto handler_pc = static_cast<std::uint32_t>(prefix.size());
+  auto code = Protocol(prefix, {Op(Opcode::kLDA_V8), slot}, {Op(Opcode::kLDA_V8), 1});
+  const auto handler_length = static_cast<std::uint32_t>(code.size()) - handler_pc;
+  code[jump + 1] = static_cast<std::uint8_t>(code.size() - jump);
+  code.push_back(Op(Opcode::kRETURNUNDEFINED));
+  auto body = test::Body(code);
+  body.tries.push_back({.offset = {begin}, .length = handler_pc - begin, .handler_count = 1});
+  body.handlers.push_back({.offset = {handler_pc}, .length = handler_length});
+  const auto found = FindAwaitRegions(body, abc::ProfileId::kDynamic1206, kFrame);
+  if (later_throw) {
+    const auto* failure = std::get_if<AwaitRegionFailure>(&found);
+    test::Check(failure && failure->kind == AwaitRegionError::kUnsupportedShape);
+    return;
+  }
+  const auto* regions = std::get_if<std::vector<AwaitRegion>>(&found);
+  test::Check(regions && regions->size() == 1);
+  test::Check(regions->front().await.value > handler_pc);
+}
 void ResumeContinuations(std::uint8_t throw_mode) {
   using Opcode = abc::Opcode;
   const std::vector<std::uint8_t> prelude{
@@ -136,6 +166,10 @@ int main() {
   // The continuation may overwrite the accumulator, never read the comparison.
   test::Check(Accepted(Protocol({}, Literal(one), Literal(0))));
   test::Check(Shape(Protocol({}, Literal(one), {Op(abc::Opcode::kSTA_V8), 3})));
+  for (auto slot : {std::uint8_t{5}, std::uint8_t{7}}) {
+    CatchThrowMode(one, slot, false);
+    CatchThrowMode(one, slot, true);
+  }
   ResumeContinuations(one);
   return 0;
 }
