@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/analysis/phased_value_import.h"
+#include "../../../src/analysis/frame_entry.h"
 #include "../../../src/analysis/value_flow.h"
 #include "analysis/ssa_fixture.h"
 
@@ -266,6 +267,62 @@ void ReadOldLocal() {
   test::Check(std::get<ValueImportFailure>(ImportPhasedValues(mismatch)).kind ==
       ValueImportError::kInputMismatch);
 }
+void ReadFreshLocal(abc::ProfileId profile, bool copy) {
+  // The store commits only after the getter returns. The catch observes the
+  // invocation's original slot, optionally through a register copy.
+  constexpr auto wire = [](abc::Opcode op) { return static_cast<std::uint8_t>(op); };
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 1, {}));
+  std::vector<std::uint8_t> code{wire(abc::Opcode::kLDA_V8), 2,
+      wire(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0,
+      wire(abc::Opcode::kSTA_V8), 0, wire(abc::Opcode::kRETURN)};
+  const auto handler = static_cast<std::uint32_t>(code.size());
+  if (copy) code.insert(code.end(), {wire(abc::Opcode::kMOV_V8_V8), 1, 0});
+  code.insert(code.end(), {wire(abc::Opcode::kLDA_V8), static_cast<std::uint8_t>(copy),
+      wire(abc::Opcode::kRETURN)});
+  auto body = test::Body(code);
+  abc::TryRegion region;
+  region.offset = {2}; region.length = 4; region.handler_count = 1;
+  body.tries.push_back(region);
+  abc::CatchHandler caught;
+  caught.offset = {handler}; caught.length = static_cast<std::uint32_t>(code.size()) - handler;
+  body.handlers.push_back(caught);
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, &frame));
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
+  const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto solve = [&](FrameLocalInitialization initialization) {
+    const auto entry = FrameEntryFacts(ssa.Values(), frame.locals, initialization);
+    return std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entry));
+  };
+  const auto unproved = solve(FrameLocalInitialization::kUnproved);
+  const auto refused = VerifyExceptionInputs(flow, ssa, environments, unproved);
+  test::Check(std::get<ExceptionInputFailure>(refused).kind == ExceptionInputError::kInternalValue);
+  const auto initialization = FreshFrameLocals(profile);
+  const auto values = solve(initialization);
+  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values));
+  const PhasedValueInput input{flow, ssa, environments, values, proof, frame, initialization};
+  auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
+  test::Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(graph, input)));
+  const auto& handler_op = graph.ops[4];
+  const auto local_value = std::get<ValueId>(graph.uses[handler_op.first_use.value].operand);
+  auto& entry = std::get<EntryDefinition>(graph.values[local_value.value].origin);
+  test::Check(std::get<UndefinedLocalEntry>(entry).reg == abc::RegisterId{0});
+  const auto parameter_value = std::get<ValueId>(graph.uses[graph.ops[0].first_use.value].operand);
+  test::Check(std::get<ParameterEntry>(std::get<EntryDefinition>(
+      graph.values[parameter_value.value].origin)).index == 0);
+  entry = UnknownEntry{abc::RegisterId{0}};
+  test::Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(graph, input)));
+  const PhasedValueInput wrong_policy{flow, ssa, environments, unproved, proof, frame, initialization};
+  test::Check(std::holds_alternative<ValueImportFailure>(ImportPhasedValues(wrong_policy)));
+
+  const auto accumulator = test::Body({wire(abc::Opcode::kRETURN)});
+  const auto raw = std::get<ExceptionFlow>(BuildExceptionFlow(accumulator, profile, frame.registers, {}, &frame));
+  const auto raw_ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(raw, frame.registers));
+  const auto raw_env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(raw));
+  const auto raw_seeds = FrameEntryFacts(raw_ssa.Values(), frame.locals, initialization);
+  const auto raw_values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(raw, raw_ssa, raw_seeds));
+  test::Check(std::get<ExceptionInputFailure>(
+      VerifyExceptionInputs(raw, raw_ssa, raw_env, raw_values)).kind == ExceptionInputError::kInternalValue);
+}
 }  // namespace
 int main() {
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1202,
@@ -278,4 +335,7 @@ int main() {
   for (const auto count : {1U, 200U, 201U, 400U, 800U})
     Snapshot(count, abcd::abc::ProfileId::kDynamic1301, SnapshotShape::kDeadCode);
   ReadOldLocal();
+  for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1301, abc::ProfileId::kDynamic2400})
+    for (const bool copy : {false, true}) ReadFreshLocal(profile, copy);
+  test::Check(FreshFrameLocals(abc::ProfileId::kUnknown) == FrameLocalInitialization::kUnproved);
 }

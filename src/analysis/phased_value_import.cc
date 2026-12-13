@@ -119,7 +119,8 @@ static std::variant<ImportedPhases, ValueImportFailure> BuildPhaseGraph(
     }
     for (std::size_t v = 0; v < values.size(); ++v) {
       const auto& value = values[v];
-      ValueDefinition definition{ImportEntryValue(value.slot, input.frame), input.values.Facts()[v], {}};
+      ValueDefinition definition{ImportEntryValue(value.slot, input.frame, input.FrameLocals()),
+          input.values.Facts()[v], {}};
       if (reset && reset->reset_values[v]) definition.life = ValueLife::kRemoved;
       if (const auto* result = std::get_if<InstructionValue>(&value.origin)) {
         RequirePhase(result->instruction.value < flow.nodes.size(), Error::kInputMismatch);

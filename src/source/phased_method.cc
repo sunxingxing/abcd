@@ -23,6 +23,7 @@
 #include "module_reads.h"
 #include "method_timing.h"
 #include "phased_parameter_defaults.h"
+#include "../analysis/frame_entry.h"
 #include "../analysis/numeric_completion.h"
 
 namespace abcd::source {
@@ -143,7 +144,7 @@ struct PhasedBody::Storage {
   std::optional<abc::CodeOffset> generator_invocation_end;
   std::vector<ConstructorReturnPort> constructor_returns;
   analysis::PhasedValueInput Input() const {
-    return {*flow, *ssa, environments, values, proof, frame};
+    return {*flow, *ssa, environments, values, proof, frame, analysis::FreshFrameLocals(identity.profile)};
   }
 };
 struct PhasedBody::ContinuationRetry {
@@ -1449,14 +1450,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     }
     if (locals) loads.insert(loads.end(), locals->loads.begin(), locals->loads.end());
     if (captures) loads.insert(loads.end(), captures->loads.begin(), captures->loads.end());
-    std::vector<EntryValueFact> entries;
-    entries.reserve(ssa.Values().size());
-    for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
-      const auto& value = ssa.Values()[i];
-      const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
-      if (reg && reg->value >= frame.locals && std::holds_alternative<MethodEntry>(value.origin))
-        entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
-    }
+    const auto frame_locals = FreshFrameLocals(context.Identity().profile);
+    const auto entries = FrameEntryFacts(ssa.Values(), frame.locals, frame_locals);
     // Guarded module facts apply to the certified pair, never the raw load.
     // Preserve its source correspondence below before any evaluation/publication.
     // Local load facts require completed-store dominance. EVERY store is
@@ -1548,7 +1543,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       }
       auto proof = std::get<ExceptionInputProof>(std::move(verified));
       proof.module_reads = module_reads;
-      const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
+      const PhasedValueInput input{flow, ssa, environments, values, proof, frame, frame_locals};
       auto built_import = BuildPhasedValues(input);
       if (const auto* failure = std::get_if<ValueImportFailure>(&built_import)) {
         auto original = *failure;
