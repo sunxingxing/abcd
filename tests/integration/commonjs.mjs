@@ -91,7 +91,83 @@ const fixtures = {
       }
       module.exports = Counter;
     `])),
+  ...Object.fromEntries([
+    ["exhaust", "await actions.visit(item);"],
+    ["return", "if (actions.stop(item)) return item; await actions.visit(item);"],
+    ["break", "await actions.visit(item); if (actions.stop(item)) break;"],
+    ["fields", "if (actions.stop(item)) return item; await actions.visit(item);"],
+  ].map(([kind, loop]) => [`class_iterator_${kind}`, `
+    class Walker {
+      ${kind === "fields" ? "static self = Walker; final = 23;" : ""}
+      async read(items, actions) {
+        for (const item of items) { ${loop} }
+        return ${kind === "fields" ? "this.final" : "99"};
+      }
+    }
+    module.exports = Walker;
+  `])),
 };
+
+async function checkClassIterator(original, recovered, kind) {
+  async function observe(Walker, values, fault) {
+    const events = [];
+    const advanceFailure = new Error("advance");
+    const closeFailure = new Error("close");
+    const visitFailure = new Error("visit");
+    let index = 0;
+    const iterator = {
+      next() {
+        assert.equal(this, iterator);
+        events.push("next");
+        if (fault === "next") throw advanceFailure;
+        if (index === 0) iterator.next = () => assert.fail("next was not retained");
+        return { done: index === values.length, value: values[index++] };
+      },
+      get return() {
+        events.push("close lookup");
+        if (fault === "close lookup") throw closeFailure;
+        if (fault === "absent close") return undefined;
+        return function () {
+          assert.equal(this, iterator);
+          events.push("close");
+          if (fault === "close" || fault === "visit and close") throw closeFailure;
+          return fault === "primitive close" ? 0 : {};
+        };
+      },
+    };
+    const items = { [Symbol.iterator]() {
+      assert.equal(this, items);
+      events.push("acquire");
+      return iterator;
+    } };
+    const actions = {
+      stop(item) { events.push(["stop", item]); return item === 2; },
+      async visit(item) {
+        events.push(["visit", item]);
+        await Promise.resolve();
+        if (fault === "visit" || fault === "visit and close") throw visitFailure;
+        events.push(["resume", item]);
+      },
+    };
+    try {
+      return { events, value: await new Walker().read(items, actions) };
+    } catch (error) {
+      if (error === advanceFailure) return { events, failure: "advance" };
+      if (error === closeFailure) return { events, failure: "close" };
+      if (error === visitFailure) return { events, failure: "visit" };
+      if (fault === "primitive close" && error instanceof TypeError)
+        return { events, failure: "type" };
+      throw error;
+    }
+  }
+  for (const values of [[], [1, 2, 3]]) {
+    for (const fault of ["none", "next", "visit", "close lookup", "close",
+      "visit and close", "primitive close", "absent close"]) {
+      assert.deepEqual(await observe(recovered, values, fault),
+        await observe(original, values, fault), `${kind}/${values}/${fault}`);
+    }
+  }
+}
 
 async function verify(file, kind) {
   const dependency = { dependency: true };
@@ -233,6 +309,13 @@ async function verify(file, kind) {
       assert.throws(() => new output(true), error => error === initializerFailure);
       assert.deepEqual(trace.slice(2), Array.from({length: 7}, () => ["require", "field"]).flat());
       trace.length = 2;
+    } else if (kind.startsWith("class_iterator_")) {
+      const original = new Function("module", `"use strict";\n${fixtures[kind]}\nreturn module.exports;`)({});
+      if (kind === "class_iterator_fields") {
+        assert.equal(output.self, output);
+        assert.equal(new output().final, 23);
+      }
+      await checkClassIterator(original, output, kind);
     } else {
       assert.equal(output, dependency);
     }

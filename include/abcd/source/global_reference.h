@@ -91,9 +91,9 @@ struct GlobalScope {
   // Physical Sendable module slots, indexed separately from ESM slots. A
   // populated slot names a candidate in the record's native lexical layer.
   std::span<const SendableModuleBinding> sendable_module_bindings{};
-  // Borrow the script's physical owner while preparing descendant bodies.
-  // `script_scope` still independently seals declarations and global uses.
-  const RecordModuleContext* script_context = nullptr;
+  // Borrow the non-ESM record's physical owner while preparing descendant
+  // bodies. `script_scope` independently seals script declarations and uses.
+  const RecordModuleContext* record_context = nullptr;
 };
 
 struct RealmBindingView {
