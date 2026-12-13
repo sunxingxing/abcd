@@ -895,27 +895,30 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           Require(BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kModuleGuard, Error::kOrder);
           ++expected; fused_guard.reset();
         }
-        while (expected < end && (TemplateOwned(plan,{expected_op()}) || graph.ops[expected_op()].life != analysis::ValueLife::kLive ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kArrayCursor ||
-                                  PostfixConstituent(BeforeLogicalFusion(graph, plan, expected_op()).kind) ||
-                                  ForInOperation(plan, {expected_op()}) || ForOfOperation(plan,{expected_op()}) ||
-                                  BeforeLogicalFusion(graph,plan,expected_op()).kind == EvaluationKind::kConcurrentNotification ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kMemberProjection ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kReceiverGuard ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kCellGuard ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kGuardedCellRead ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kElidedPure ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kAlias ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kInitializer ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kNestedLiteral ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kEnvironment ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kModulePrologue ||
-                                  (BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kModuleGuard &&
-                                   !module_index.peers.empty() && module_index.peers[expected_op()] &&
-                                   (cross(module_index.peers[expected_op()]->value) ||
-                                    BeforeLogicalFusion(graph, plan, module_index.peers[expected_op()]->value).kind == EvaluationKind::kNestedLiteral)) ||
-                                  skip_order(expected_op()) ||
-                                  MemberUpdateIntrinsic(plan,{expected_op()}) || !sequence.Ordered(graph.ops[expected_op()]))) { ++expected; }
+        while (expected < end) {
+          const auto i = expected_op();
+          if (TemplateOwned(plan, {i}) || graph.ops[i].life != analysis::ValueLife::kLive) {
+            ++expected;
+            continue;
+          }
+          const auto kind = BeforeLogicalFusion(graph, plan, i).kind;
+          if (kind == EvaluationKind::kArrayCursor || PostfixConstituent(kind) ||
+              ForInOperation(plan, {i}) || ForOfOperation(plan, {i}) ||
+              kind == EvaluationKind::kConcurrentNotification || kind == EvaluationKind::kMemberProjection ||
+              kind == EvaluationKind::kReceiverGuard || kind == EvaluationKind::kCellGuard ||
+              kind == EvaluationKind::kGuardedCellRead || kind == EvaluationKind::kElidedPure ||
+              kind == EvaluationKind::kAlias || kind == EvaluationKind::kInitializer ||
+              kind == EvaluationKind::kNestedLiteral || kind == EvaluationKind::kEnvironment ||
+              kind == EvaluationKind::kModulePrologue ||
+              (kind == EvaluationKind::kModuleGuard && !module_index.peers.empty() && module_index.peers[i] &&
+               (cross(module_index.peers[i]->value) ||
+                BeforeLogicalFusion(graph, plan, module_index.peers[i]->value).kind == EvaluationKind::kNestedLiteral)) ||
+              skip_order(i) || MemberUpdateIntrinsic(plan, {i}) || !sequence.Ordered(graph.ops[i])) {
+            ++expected;
+            continue;
+          }
+          break;
+        }
       };
       for (auto cursor = next_op; cursor < end; ++cursor) {
         const auto i = sequence.At(cursor).value;
@@ -924,8 +927,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                 !argument_prefixes.InLogicalReference(*argument_prefixes.owners[i]))) continue;
         // The phi root moves only across inert trailing control, proved above.
         // Expanding it here checks its subtree's original effect order exactly.
-        if (BeforeLogicalFusion(graph, plan, i).kind != EvaluationKind::kRoot &&
-            BeforeLogicalFusion(graph, plan, i).kind != EvaluationKind::kPhiInput) continue;
+        const auto root_kind = BeforeLogicalFusion(graph, plan, i).kind;
+        if (root_kind != EvaluationKind::kRoot && root_kind != EvaluationKind::kPhiInput) continue;
         witness.At(plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kDuplicateVisit);
         Require(visits[i] == EvaluationVisit::kUnseen, Error::kOwnership);
         std::size_t depth = 1;
