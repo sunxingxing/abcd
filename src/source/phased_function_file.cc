@@ -571,28 +571,6 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       body = residual_body();
       analyzed = build_phases(false);
     }
-    if (auto* failure = std::get_if<PhasedControlFailure>(&analyzed)) {
-      if (iterator_surface == IteratorSurface::kNative && rest_store_gap &&
-          failure->pc && *failure->pc >= rest_store_gap->begin &&
-          *failure->pc < rest_store_gap->end && failure->completion_ports_failure) {
-        const auto* close = std::get_if<CloseCompletionFailure>(&failure->completion_ports_failure->cause);
-        if (close && close->derivation && close->derivation->kind == CloseEntryError::kLoop) {
-          const auto store = rest_store_gap->store;
-          std::optional<abc::CodeOffset> working_store;
-          if (source_pcs.empty()) working_store = store;
-          else if (source_pcs.size() == body.instructions.size()) {
-            const auto found = std::lower_bound(source_pcs.begin(), source_pcs.end(), store);
-            if (found != source_pcs.end() && *found == store)
-              working_store = body.instructions[found - source_pcs.begin()].offset;
-          }
-          if (working_store) {
-            failure->rest_store_gap = rest_store_gap;
-            failure->pc = store;
-            failure->working_pc = *working_store;
-          }
-        }
-      }
-    }
     auto phases = Take<PhasedBody>(std::move(analyzed));
     // An existing rest signature or invocation-forwarding call owns the
     // frame/length mismatch. Only the remaining legacy ABI route projects

@@ -1866,6 +1866,25 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
             failure.location = TreeLocation{.method = context.Target(), .operation = advance->operation,
                 .pc = result.pc, .working_pc = result.working_pc};
           }
+          const auto* close = std::get_if<CloseCompletionFailure>(&failure.cause);
+          // The collector replay already established the Set completion and
+          // its handler. The incidental iterator-derivation error can vary
+          // as long as it originated inside that checked collector.
+          if (result.kind == Error::kControl && iterator_surface == IteratorSurface::kNative && raw_rest &&
+              close && close->kind == CloseCompletionError::kCompletion && close->derivation &&
+              result.pc && *result.pc >= raw_rest->begin && *result.pc < raw_rest->end &&
+              raw_rest->begin < raw_rest->store && raw_rest->store < raw_rest->end) {
+            const auto original_pc = [](const SemanticInstruction& instruction) {
+              return instruction.origin.value_or(instruction.pc);
+            };
+            const auto store = std::ranges::lower_bound(flow.instructions, raw_rest->store, {}, original_pc);
+            if (store != flow.instructions.end() && original_pc(*store) == raw_rest->store &&
+                std::holds_alternative<ValueWrite>(store->operation)) {
+              result.rest_store_gap = *raw_rest;
+              result.pc = raw_rest->store;
+              result.working_pc = store->pc;
+            }
+          }
           result.completion_ports_failure=std::move(failure);return result;
         };
         if(mixed_advance && !try_ark_iteration &&
