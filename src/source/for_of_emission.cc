@@ -1109,7 +1109,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
       for (std::uint32_t i = 0; i < block.edge_count; ++i) {
         const auto edge = block.first_edge.value + i;
         if (graph.edges[edge].kind != FlowEdgeKind::kException || raw[edge] == RawExit::kPossible) continue;
-        const bool excluded = complete && (member.role == CloseMemberRole::kComparison ||
+        const bool excluded = complete && (member.infeasible || member.role == CloseMemberRole::kComparison ||
             member.role == CloseMemberRole::kInfeasible);
         raw[edge] = excluded ? RawExit::kCovered : RawExit::kPossible;
       }

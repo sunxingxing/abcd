@@ -491,16 +491,21 @@ class Proof {
   }
   void RefineMembers(CloseCompletionRegion& r) {
     q_.Require(r.outcomes.has_value());
-    // Complete entry coverage and the independent relational replay establish
-    // the conjunction. One favourable exit is NOT proof for an entire node.
-    for(auto& m:r.members)if(m.role==CloseMemberRole::kUnproved) {
-      const auto before=before_[Node(m.node).instruction.value];
-      if(!before)continue;
-      const auto& facts=r.outcomes->events;
-      const auto fact=std::lower_bound(facts.begin(),facts.end(),*before,
-          [&](const CloseEventFact& a,ExceptionNodeId b){return a.node<b;});
-      if(fact==facts.end() || fact->node!=*before)m.role=CloseMemberRole::kInfeasible;
-      else if(fact->proved)switch(fact->kind) {
+    // The replay visits every original entry. Check both its ordinary events
+    // and captured return tails before marking a Before event unreachable.
+    const auto& facts = r.outcomes->events;
+    const auto& return_members = r.outcomes->return_members;
+    for (auto& m : r.members) {
+      const bool before_phase = Node(m.node).phase == ExceptionPhase::kBefore;
+      if (!before_phase && m.role != CloseMemberRole::kUnproved) continue;
+      const auto before = before_[Node(m.node).instruction.value];
+      if (!before) continue;
+      const auto fact = std::ranges::lower_bound(facts, *before, {}, &CloseEventFact::node);
+      if (fact == facts.end() || fact->node != *before) {
+        if (std::ranges::binary_search(return_members, *before)) continue;
+        m.infeasible = before_phase;
+        if (m.role == CloseMemberRole::kUnproved) m.role = CloseMemberRole::kInfeasible;
+      } else if(m.role==CloseMemberRole::kUnproved && fact->proved)switch(fact->kind) {
         case CloseEventKind::kComparison:m.role=CloseMemberRole::kComparison;break;
         case CloseEventKind::kResultCheck:m.role=CloseMemberRole::kResultCheck;break;
         case CloseEventKind::kScalar:m.role=CloseMemberRole::kScalar;break;
@@ -592,6 +597,7 @@ class Proof {
     copy(relation.comparisons, original.relation.comparisons);
     copy(relation.catch_payloads, original.relation.catch_payloads);
     copy(relation.events, original.relation.events);
+    copy(relation.return_members, original.relation.return_members);
   }
   void NormalizeFrameReturns(const DerivedClose& close,std::vector<CloseOutcomeLeaving>& exits) {
     bool changed=false;
@@ -897,6 +903,8 @@ std::variant<std::uint64_t, CloseCompletionFailure> CheckSummary(
     if(a.outcomes.has_value()!=b.outcomes.has_value())return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
     if(a.outcomes) {
       if(a.outcomes->arrivals.size()!=b.outcomes->arrivals.size() || a.outcomes->leaving.size()!=b.outcomes->leaving.size())
+        return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
+      if (a.outcomes->return_members != b.outcomes->return_members)
         return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
       if(a.outcomes->catch_payloads.size()!=b.outcomes->catch_payloads.size())return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
       for(std::size_t e=0;e<a.outcomes->catch_payloads.size();++e) {
