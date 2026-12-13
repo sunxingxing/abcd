@@ -165,10 +165,10 @@ std::variant<ConcurrentCompletion,ConcurrentFailure> BuildConcurrentCompletion(c
   catch(const std::bad_alloc&){ConcurrentFailure e;e.kind=ConcurrentError::kResourceLimit;return e;}
   catch(const std::length_error&){ConcurrentFailure e;e.kind=ConcurrentError::kResourceLimit;return e;}
 }
-std::variant<std::uint64_t,ConcurrentFailure> VerifyConcurrentCompletion(const analysis::ValueProgram& g,const ConcurrentCompletion& proof) {
+std::variant<std::monostate,ConcurrentFailure> VerifyConcurrentCompletion(const analysis::ValueProgram& g,const ConcurrentCompletion& proof) {
   auto checked=BuildConcurrentCompletion(g);if(const auto* e=std::get_if<ConcurrentFailure>(&checked))return *e;
   const auto& actual=std::get<ConcurrentCompletion>(checked);
   if(actual.revision!=proof.revision||actual.cfg_revision!=proof.cfg_revision||actual.returns!=proof.returns||actual.members!=proof.members||actual.uses!=proof.uses){ConcurrentFailure e;e.kind=ConcurrentError::kCorrespondence;return e;}
-  return actual.work;
+  return std::monostate{};
 }
 }

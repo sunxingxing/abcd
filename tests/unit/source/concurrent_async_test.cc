@@ -52,11 +52,11 @@ void ReadConcurrentMethods(const char* path, std::size_t grant) {
     const auto directive = std::get<ConcurrentDirective>(ProveConcurrentDirective(context, graph, &original));
     const auto* evidence = directive.Async();
     Check(evidence != nullptr);
-    const auto work = std::get<std::uint64_t>(VerifyConcurrentAsync(*evidence, graph));
+    Check(std::get<std::uint64_t>(VerifyConcurrentAsync(*evidence, graph)) == graph.ops.size());
     const auto result = ProveConcurrentDirective(context, graph, &original);
     Check(std::holds_alternative<ConcurrentDirective>(result));
     const auto& bounded_directive = std::get<ConcurrentDirective>(result);
-    Check(std::get<std::uint64_t>(VerifyConcurrentAsync(*bounded_directive.Async(), graph)) == work);
+    Check(std::get<std::uint64_t>(VerifyConcurrentAsync(*bounded_directive.Async(), graph)) == graph.ops.size());
     auto wrong = graph;
     wrong.origins.front().original.reset();
     const auto rejected = ProveConcurrentDirective(context, wrong, &original);
@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
   Check(proof.ports.size()==2);
   Check(proof.ports[0].kind==analysis::AsyncSettlement::kResolve);
   Check(proof.ports[1].kind==analysis::AsyncSettlement::kReject);
-  Check(std::holds_alternative<std::uint64_t>(VerifyAsyncNotifications(body,frame,profile,proof)));
+  Check(std::holds_alternative<std::monostate>(VerifyAsyncNotifications(body,frame,profile,proof)));
   auto wrong=proof;wrong.ports[1].notification=wrong.ports[0].notification;
   Check(std::holds_alternative<ConcurrentFailure>(VerifyAsyncNotifications(body,frame,profile,wrong)));
   wrong=proof;wrong.members[proof.ports[0].notification.value].reset();

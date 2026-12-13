@@ -97,7 +97,6 @@ class FunctionInput {
   // All reachable unpreserved callable/class/buffer sites.
   // Complete transitive child validation must discharge these separately.
   std::span<const analysis::InstructionId> Children() const { return proof_.locals.capture_barriers; }
-  std::size_t AllocatedBytes() const { return allocated_bytes_; }
  private:
   // The file reader can admit private installations only while it still owns
   // the unchanged instructions and their original cleanup proof.
@@ -115,7 +114,7 @@ class FunctionInput {
       abc::EntityOffset record, InputCaptureMode mode,
       analysis::SemanticMethod&& input, analysis::SemanticProof&& proof,
       std::vector<CaptureUse>&& captures, std::vector<InputCaptureAccess>&& accesses,
-      std::size_t allocated_bytes, std::optional<FunctionOccurrence> owner,
+      std::optional<FunctionOccurrence> owner,
       std::vector<EntryModuleStore>&& stores, std::vector<InputModuleRead>&& modules,
       ModuleSlotSet entry_modules, std::vector<analysis::ModuleStateSnapshot>&& creations);
   RouteInputIdentity identity_;
@@ -126,7 +125,6 @@ class FunctionInput {
   analysis::SemanticProof proof_;
   std::vector<CaptureUse> captures_;
   std::vector<InputCaptureAccess> accesses_;
-  std::size_t allocated_bytes_ = 0;
   std::optional<FunctionOccurrence> owner_;
   std::vector<EntryModuleStore> module_stores_;
   // Conditional owner premises. Original store/read/creation identities are

@@ -18,7 +18,7 @@ int main(){
  auto graph=Graph({0x60,0,0xfb,0,0x64});
  auto proof=std::get<ConcurrentCompletion>(BuildConcurrentCompletion(graph));
  Check(proof.returns.size()==1 && proof.returns[0].notification==OpId{1} && proof.returns[0].returned==OpId{2});
- Check(std::holds_alternative<std::uint64_t>(VerifyConcurrentCompletion(graph,proof)));
+ Check(std::holds_alternative<std::monostate>(VerifyConcurrentCompletion(graph,proof)));
  CellPlan cells;cells.cells.push_back({AllocatedCell{{0},{0}},0,0});
  Check(std::holds_alternative<std::uint64_t>(VerifyConcurrentBoundary(graph,&cells)));
  cells.cells.push_back({IncomingCell{{0},{1}},0,0}); // Pure forwarding has no accesses, but crosses the boundary.

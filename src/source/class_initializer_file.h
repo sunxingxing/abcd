@@ -12,7 +12,6 @@ struct SendableClassStore;
 struct ClassInitializerFunction {
   FunctionContext context;
   FileFunction function;
-  std::uint64_t verification_work = 0;
 };
 struct ClassPrivateFieldScope {
   const EnvironmentCleanup* proof;
@@ -23,7 +22,6 @@ struct ClassPrivateFieldScope {
 };
 struct ClassPrivateFieldSites {
   std::vector<analysis::PrivateFieldSite> sites;
-  std::uint64_t work = 0;
   std::optional<ClassPrivateFieldScope> scope{};
 };
 // Bind the exact class occurrence to the already indexed template accesses.

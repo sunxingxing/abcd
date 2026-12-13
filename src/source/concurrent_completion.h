@@ -19,14 +19,12 @@ struct ConcurrentCompletion {
   std::vector<ConcurrentReturn> returns;
   std::vector<std::optional<std::uint32_t>> members; // notification OpId -> return port
   std::vector<std::uint8_t> uses; // only the proved notification result read
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 [[nodiscard]] std::variant<ConcurrentCompletion, ConcurrentFailure> BuildConcurrentCompletion(
     const analysis::ValueProgram&);
 // Re-derives value identity, path counts and effect/completion order from the
 // immutable graph; supplied ports are compared only after this analysis.
-[[nodiscard]] std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentCompletion(
+[[nodiscard]] std::variant<std::monostate, ConcurrentFailure> VerifyConcurrentCompletion(
     const analysis::ValueProgram&, const ConcurrentCompletion&);
 }
 #endif

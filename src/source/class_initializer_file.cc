@@ -68,7 +68,6 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadInitiali
       inherited ? &*inherited : nullptr, nullptr, 0, fields);
   if (const auto* failure = std::get_if<FunctionFileFailure>(&loaded)) return ClassInitializerReadFailure{*failure};
   auto function = std::get<FileFunction>(std::move(loaded));
-  std::uint64_t module_work = 0;
   if (entry || inherited) {
     const auto checked = entry ? VerifyInitializedModuleReads(entry->parent, *site, function.input)
         : VerifyInheritedModuleReads(inherited->slots, inherited->creator, inherited->pc,
@@ -76,7 +75,7 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadInitiali
     if (const auto* error = std::get_if<FunctionInputError>(&checked))
       return ClassInitializerReadFailure{*error == FunctionInputError::kWorkLimit ? Error::kWorkLimit : Error::kInput};
   }
-  return ClassInitializerFunction{std::move(context), std::move(function), module_work};
+  return ClassInitializerFunction{std::move(context), std::move(function)};
 }
 }  // namespace
 
@@ -186,7 +185,7 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> BindClassPrivateFiel
     bool initializer, bool require_definition) {
   using Error = ClassInitializerError;
   const auto& window = *scope.window;
-  ClassPrivateFieldSites fields{{}, 0, scope};
+  ClassPrivateFieldSites fields{{}, scope};
   fields.sites.reserve(accesses.size());
   bool defines = false;
   for (const auto& access : accesses) {

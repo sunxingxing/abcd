@@ -29,12 +29,12 @@ FunctionInput::FunctionInput(RouteInputIdentity identity, abc::EntityOffset meth
     abc::EntityOffset record, InputCaptureMode mode,
     analysis::SemanticMethod&& input, analysis::SemanticProof&& proof,
     std::vector<CaptureUse>&& captures, std::vector<InputCaptureAccess>&& accesses,
-    std::size_t allocated_bytes, std::optional<FunctionOccurrence> owner,
+    std::optional<FunctionOccurrence> owner,
     std::vector<EntryModuleStore>&& stores, std::vector<InputModuleRead>&& modules,
     ModuleSlotSet entry_modules, std::vector<analysis::ModuleStateSnapshot>&& creations)
     : identity_(identity), method_(method), record_(record), mode_(mode),
       input_(std::move(input)), proof_(std::move(proof)), captures_(std::move(captures)),
-      accesses_(std::move(accesses)), allocated_bytes_(allocated_bytes), owner_(owner),
+      accesses_(std::move(accesses)), owner_(owner),
       module_stores_(std::move(stores)), modules_(std::move(modules)),
       entry_modules_(std::move(entry_modules)), module_creations_(std::move(creations)) {}
 
@@ -391,7 +391,7 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
     }
     if (read != proof->captured_reads.size()) throw Error::kCapture;
     return FunctionInput(identity, method, record, mode, std::move(*input),
-        std::move(*proof), std::move(uses), std::move(accesses), 0, context,
+        std::move(*proof), std::move(uses), std::move(accesses), context,
         std::move(stores), std::move(module_reads), std::move(entry_modules), std::move(states.states));
   } catch (Error error) { return FunctionInputFailure{error};
   } catch (const std::bad_alloc&) { return FunctionInputFailure{Error::kResourceLimit};
