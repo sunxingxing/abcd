@@ -810,6 +810,74 @@ async function checkCapturedSpread() {
   }
 }
 
+async function checkForwardedArrayCatch() {
+  async function observe(run, select, before, after) {
+    const events = [];
+    const seed = Symbol.for('seed');
+    const prepared = Symbol.for('prepared');
+    const alternate = Symbol.for('alternate');
+    const early = Symbol.for('early failure');
+    const late = Symbol.for('late failure');
+    const effect = (name, failure) => {
+      events.push(name);
+      if (failure === name) throw failure === before ? early : late;
+    };
+    const receiver = {
+      prepare() { assert.equal(this, receiver); effect('prepare', before); return prepared; },
+      get other() { effect('other', before); return alternate; },
+      items() {
+        assert.equal(this, receiver);
+        effect('items', after);
+        return {
+          *[Symbol.iterator]() { effect('iterator', after); yield prepared; },
+        };
+      },
+      tail() { assert.equal(this, receiver); effect('tail', after); return alternate; },
+      report(error, saved, last) {
+        assert.equal(this, receiver);
+        events.push('report');
+        return [error, saved, last];
+      },
+    };
+    const result = await run(receiver, seed, async () => {
+      await Promise.resolve();
+      effect('await', before);
+    }, select);
+    return { events, result };
+  }
+  const cases = [
+    ['forwardedArrayCatch', 'prior = receiver.prepare();'],
+    ['forwardedArrayBranchCatch', 'if (select) prior = receiver.prepare(); else prior = receiver.other;'],
+  ];
+  for (const [name, prepare] of cases) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export async function run(receiver, seed, step, select) {
+      let prior = seed, saved;
+      try {
+        ${prepare}
+        await step();
+      } catch (last) {
+        try {
+          return [...(select ? (saved = prior, receiver.items()) : (saved = prior, [])), receiver.tail()];
+        } catch (error) {
+          return receiver.report(error, saved, last);
+        }
+      }
+      return prior;
+    }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, 24);
+      for (const select of [false, true]) for (const before of [null, 'prepare', 'other', 'await']) {
+        for (const after of [null, 'items', 'iterator', 'tail']) {
+          assert.deepEqual(await observe(emitted, select, before, after), await observe(original, select, before, after),
+            `${name}-O${level}: ${select} / ${before} / ${after}`);
+        }
+      }
+    }
+  }
+}
+
 try {
   const firstSelection = '(v = p.scan(p.key(), null)) === null || (p.observe, v === undefined) ? p.read(p.slot, null) : v';
   const testSaved = 'w !== null && (p.observe, w !== undefined)';
@@ -840,6 +908,7 @@ try {
   await checkDecisionCursors();
   await testLiteralReferences();
   await checkArrayPredicateContinuations();
+  await checkForwardedArrayCatch();
   await checkBufferedMemberSpread();
   const lateSpreads = {
     twoOptionalSpreads: '[...input.state?.first, ...input.state?.first?.second]',

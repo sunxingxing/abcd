@@ -850,8 +850,9 @@ std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 
-std::variant<std::vector<std::optional<analysis::ValueId>>, EvaluationFailure> IndexCatchSavePhiInputs(
-    const ValueProgram& graph, const EvaluationPlan& plan, const DominatorTree& dominators) {
+std::variant<std::vector<std::optional<analysis::ValueId>>, EvaluationFailure> IndexCatchPhiBindings(
+    const ValueProgram& graph, const EvaluationPlan& plan, const DominatorTree& dominators,
+    CatchPhiBindings bindings) {
   try {
     ValueIdentities computed;
     const auto identities = CatchIdentityFacts(graph, plan, computed);
@@ -859,8 +860,7 @@ std::variant<std::vector<std::optional<analysis::ValueId>>, EvaluationFailure> I
     const auto iteration = plan.for_of ? std::span<const ForOfUseDisposition>{plan.for_of->uses}
                                        : std::span<const ForOfUseDisposition>{};
     bool has_phi_bindings = false;
-    return IndexPhasedPhiAliases(graph, identities, dominators, has_phi_bindings, iteration,
-        CatchPhiBindings::kEquivalent);
+    return IndexPhasedPhiAliases(graph, identities, dominators, has_phi_bindings, iteration, bindings);
   } catch (Error error) { return error; }
     catch (TreeStructureError error) {
       return error == TreeStructureError::kResourceLimit ? Error::kResourceLimit

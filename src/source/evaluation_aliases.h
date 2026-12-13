@@ -42,10 +42,11 @@ struct CatchSnapshotAliases {
 [[nodiscard]] std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
     const analysis::ValueProgram&, const EvaluationPlan&,
     const analysis::DominatorTree* dominators = nullptr);
-// Borrow the original phi binding proof for a physical exception save. The
-// caller still checks availability at the save and retains the raw copies.
-[[nodiscard]] std::variant<std::vector<std::optional<analysis::ValueId>>, EvaluationFailure> IndexCatchSavePhiInputs(
-    const analysis::ValueProgram&, const EvaluationPlan&, const analysis::DominatorTree&);
+// Borrow the original phi binding proof. A physical save still checks its
+// own availability and retains the raw copies. A placement retry can use
+// the index to identify a changed premise and verify its new schedule.
+[[nodiscard]] std::variant<std::vector<std::optional<analysis::ValueId>>, EvaluationFailure> IndexCatchPhiBindings(
+    const analysis::ValueProgram&, const EvaluationPlan&, const analysis::DominatorTree&, CatchPhiBindings);
 struct SelectionSnapshotAliases {
   std::vector<std::optional<analysis::ValueId>> values;
   std::uint64_t work;

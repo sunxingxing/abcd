@@ -716,7 +716,7 @@ void ForwardedPhiSnapshots() {
     // A physical save may read the dominating binding while the original
     // graph retains the later phi and the different incoming catch values.
     const auto save_inputs = std::get<std::vector<std::optional<ValueId>>>(
-        IndexCatchSavePhiInputs(graph, evaluation, order));
+        IndexCatchPhiBindings(graph, evaluation, order, CatchPhiBindings::kEquivalent));
     test::Check(save_inputs[forwarded.value] == root && !save_inputs[caught.value]);
     test::Check(!ValueAvailableAt(graph, order, forwarded, header, 0));
     const auto at = [&](ValueId value, WorkBlockId block) {
@@ -793,7 +793,7 @@ void RetainedCatchPhiInputs() {
     test::Check(phis.IdentityRoot(merged) == (separate_copy ? std::nullopt : std::optional{snapshot}));
     test::Check(!phis.IdentityRoot(outer));
     const auto save_inputs = std::get<std::vector<std::optional<ValueId>>>(
-        IndexCatchSavePhiInputs(graph, plan, dominators));
+        IndexCatchPhiBindings(graph, plan, dominators, CatchPhiBindings::kEquivalent));
     if (separate_copy) test::Check(save_inputs.empty());
     else test::Check(save_inputs[merged.value] == snapshot && !save_inputs[outer.value]);
     bool preserves = false;
