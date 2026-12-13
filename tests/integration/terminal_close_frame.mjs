@@ -21,6 +21,13 @@ const source = `export class Subject { test(left, right) { ${body} } }`;
 const observed = `export class Subject {
   test(left, right, observe) { try { ${body} } catch (error) { observe(error); throw error; } }
 }`;
+const sendable = protectedBody => `export class Subject {
+  constructor() { "use sendable"; }
+  static test(left, right, observe) {
+    observe(Subject);
+    ${protectedBody ? `try { ${body} } catch (error) { observe(error); throw error; }` : body}
+  }
+}`;
 const observedClosure = isAsync => `let tag = 'initial';
   export function setTag(value) { tag = value; }
   export ${isAsync ? 'async ' : ''}function test(left, right, observe) {
@@ -105,11 +112,11 @@ function traceNestedEntry(module, mode) {
   return [events, pending.map(read => read()), module.snapshot()];
 }
 
-function exportRecord(name, text, api, level) {
-  const input = join(directory, name + '.js');
+function exportRecord(name, text, api, level, extension = 'js') {
+  const input = join(directory, name + '.' + extension);
   const out = join(directory, `${name}-${api}-O${level}`);
   writeFileSync(input, text);
-  execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
+  execFileSync(compiler, ['--module', '--merge-abc', `--extension=${extension}`, `--target-api-version=${api}`,
     `--opt-level=${level}`, `--output=${out}.abc`, input]);
   execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '8']);
   const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
@@ -197,6 +204,7 @@ let comparisons = 0;
 let closureComparisons = 0;
 let handlerComparisons = 0;
 let entryComparisons = 0;
+let sendableComparisons = 0;
 try {
   const original = (await load(source)).Subject;
   for (const api of [18, 24]) for (const level of [0, 2]) {
@@ -245,6 +253,44 @@ try {
     assert.ok(conditional && !extra.length && conditional.frame_binding_candidates > 0);
     assert.ok(conditional.frame_close_arrivals.some(row => row.kind === 'close_failure'));
     assert.ok(conditional.frame_entry_access_pc > conditional.pc);
+    for (const protectedBody of [false, true]) {
+      const name = protectedBody ? 'sendable-protected' : 'sendable-prefix';
+      const text = sendable(protectedBody);
+      const {out, record} = exportRecord(name, text, api, level, 'ts');
+      assert.equal(record.source_complete, false, JSON.stringify(record));
+      assert.ok(record.source_approximate && record.approximate_source);
+      const emitted = join(out, record.approximate_source);
+      const content = readFileSync(emitted, 'utf8');
+      assert.match(content, /APPROXIMATE/);
+      execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${out}.recompiled.abc`, emitted]);
+      const {Subject: source} = await load(text);
+      const {Subject: restored} = await load(content);
+      const receiver = class Other {};
+      const check = async (type, mode, mismatch) => {
+        const observations = [];
+        const result = await trace((left, right) => type.test.call(receiver, left, right,
+          value => { observations.push(value); }), mode, mismatch);
+        assert.equal(observations.length, 1);
+        assert.equal(observations[0], type);
+        return result;
+      };
+      // The class read is proved independently of the unresolved frame join.
+      // Check the original binding and ordinary completions without assuming
+      // the alternate physical lexical reads were reproduced.
+      for (const mode of ['exhausted', 'object', 'absent']) {
+        for (const mismatch of [false, true]) {
+          assert.deepEqual(await check(restored, mode, mismatch), await check(source, mode, mismatch),
+            `${name} API ${api} O${level} ${mode} ${mismatch}`);
+          ++sendableComparisons;
+        }
+      }
+      const failure = {};
+      assert.throws(() => restored.test.call(receiver, null, null, type => {
+        assert.equal(type, restored);
+        throw failure;
+      }), error => error === failure);
+    }
   }
   const independent = (await load(independentHandlers)).Subject;
   for (const level of [0, 2]) {
@@ -290,7 +336,8 @@ try {
   }
   console.log(`${comparisons} terminal-close and ${closureComparisons} checked closure-path comparisons, ` +
     `${handlerComparisons} independent-handler comparisons, eight complete ArkTS closure outputs, ` +
-    `four class observer counterexamples, four unsupported alternate slots and ${entryComparisons} module entry comparisons`);
+    `four class observer counterexamples, four unsupported alternate slots, ${entryComparisons} module entry comparisons, ` +
+    `and ${sendableComparisons} Sendable class binding comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

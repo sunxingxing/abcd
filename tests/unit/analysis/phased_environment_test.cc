@@ -564,11 +564,21 @@ std::uint64_t CheckSharedObserverAncestry(
   const auto environments = std::get<EnvironmentIndex>(EnvironmentIndex::Build(definitions));
   const EnvironmentLayoutBindings view{environments, before, allocations};
   std::vector<EnvironmentCreationCaptures> captures;
+  std::vector<EnvironmentFrameAncestor> class_reads;
   for (const auto& observation : frames.Observations()) {
     if (observer == FrameObserver::kClosureCreation)
       captures.push_back({observation.phase, {}, EnvironmentCaptureAncestry::kPreserveChain});
-    else
+    else {
       test::Check(std::holds_alternative<SendableClassLoad>(observation.operation));
+      class_reads.push_back(observation.ancestor);
+    }
+  }
+  if (!class_reads.empty()) {
+    test::Check(std::holds_alternative<std::uint64_t>(frames.VerifyEntryAncestors(class_reads, {})));
+    test::Check(std::get<EnvironmentFrameError>(frames.VerifyEntryAncestors(class_reads, {1})) ==
+        EnvironmentFrameError::kBinding);
+    for (auto& selection : class_reads) ++selection.depth.value;
+    test::Check(std::holds_alternative<std::uint64_t>(frames.VerifyEntryAncestors(class_reads, {1})));
   }
   test::Check(frames.Observations().size() == count && allocations.size() == 4);
   const auto projected = ProjectEnvironmentLayout(flow, frames, ssa, view, captures,
@@ -1174,6 +1184,16 @@ void CheckFrameEntryAndParallelEdges() {
     }
   }
   test::Check(fresh_entry == 1);
+  const ExceptionNodeId entry_phase[]{{0}};
+  test::Check(std::get<EnvironmentFrameError>(loop_frames.VerifyEntryFrames(entry_phase)) ==
+      EnvironmentFrameError::kBinding);
+  const auto balanced = test::Body({
+      byte(Op::kLDA_V8), kCondition, byte(Op::kJEQZ_IMM8), 7,
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kPOPLEXENV),
+      byte(Op::kJMP_IMM8), static_cast<std::uint8_t>(-7), byte(Op::kRETURNUNDEFINED)});
+  const auto balanced_flow = std::get<ExceptionFlow>(BuildExceptionFlow(balanced, profile, 5));
+  const auto balanced_frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(balanced_flow));
+  test::Check(std::holds_alternative<std::uint64_t>(balanced_frames.VerifyEntryFrames(entry_phase)));
 
   auto body = test::Body({
       byte(Op::kNEWLEXENV_IMM8), 1,
@@ -1442,6 +1462,12 @@ void CheckAllocationAbsenceAtJoin() {
   test::Check(!frames.DistanceToAllocation(frames.Observations().front().phase, allocation));
   const EnvironmentFrameAncestor tail{selected.frame, {1}};
   test::Check(std::holds_alternative<std::uint64_t>(frames.VerifyAllocationAbsent(allocation, std::span(&tail, 1))));
+  // Excluding the local frame does not identify the same invocation ancestor.
+  // One arrival selects entry; the other selects its parent.
+  test::Check(std::get<EnvironmentFrameError>(frames.VerifyEntryAncestors(std::span(&tail, 1), {})) ==
+      EnvironmentFrameError::kBinding);
+  test::Check(std::get<EnvironmentFrameError>(frames.VerifyEntryAncestors(std::span(&tail, 1), {1})) ==
+      EnvironmentFrameError::kBinding);
   const EnvironmentFrameAncestor mixed[]{tail, selected};
   test::Check(std::get<EnvironmentFrameError>(frames.VerifyAllocationAbsent(allocation, mixed)) ==
       EnvironmentFrameError::kCorrespondence);
@@ -1736,6 +1762,14 @@ void CheckFrameExceptionRoutes() {
     return std::pair{std::move(flow), cuts};
   };
   const auto [original, from] = build(FrameCleanup::kSeparate);
+  for (const auto cleanup : {FrameCleanup::kSeparate, FrameCleanup::kShared, FrameCleanup::kMissing}) {
+    const auto [flow, sites] = build(cleanup);
+    const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+    const auto& read = frames.Observations().back();
+    test::Check(read.phase == sites.back());
+    const auto selected = frames.VerifyEntryAncestors(std::span(&read.ancestor, 1), {});
+    test::Check(std::holds_alternative<std::uint64_t>(selected) == (cleanup != FrameCleanup::kMissing));
+  }
   const auto check = [&](FrameCleanup cleanup, bool include_read = true,
       bool bounded = false, bool multiple_entries = false) {
     using Position = EnvironmentFrameRoutePosition;

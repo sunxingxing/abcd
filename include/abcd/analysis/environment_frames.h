@@ -122,6 +122,10 @@ class EnvironmentFrames {
   // normalizing consumed locals. Does not identify the actual entry object.
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError> VerifyEntryFrames(
       std::span<const ExceptionNodeId>) const;
+  // Verify one invocation-relative ancestor for every reaching selector.
+  // The caller still establishes the actual entry frame supplied at invocation.
+  [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError> VerifyEntryAncestors(
+      std::span<const EnvironmentFrameAncestor>, CapturedDepth) const;
   // Identity of a known local frame at this use, after normalizing earlier
   // pops. A phi or caller-owned ancestor supplies no allocation witness.
   [[nodiscard]] std::optional<ExceptionNodeId> AllocationBefore(ExceptionNodeId phase) const;
@@ -205,6 +209,9 @@ class EnvironmentFrames {
   BuildObservations(const ExceptionFlow&);
   [[nodiscard]] std::variant<EnvironmentFrameAncestor, EnvironmentFrameError>
   SelectAncestor(EnvironmentFrameAncestor, CapturedDepth) const;
+  template<class Selections>
+  [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
+  VerifyEntryAncestorSelections(const Selections&, CapturedDepth) const;
   enum class SelectionExtent { kFrame, kAncestors };
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
   CompareSelections(const EnvironmentFrames&, std::span<const EnvironmentFrameSelectionPair>,

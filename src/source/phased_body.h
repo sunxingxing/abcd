@@ -191,6 +191,9 @@ class PhasedBody {
   const std::shared_ptr<const analysis::ValueEnvironments>& SendableEnvironments() const;
   std::span<const analysis::GuardedSendableSlot> GuardedSendableSlots() const;
   std::span<const analysis::InstructionId> InitializedSendableLoads() const;
+  // Present when all original class reads agree on an invocation ancestor
+  // despite a projected lexical binding view. Class ownership is checked later.
+  std::optional<analysis::CapturedDepth> PhysicalSendableClassAncestor() const;
   const CellPlan* Cells() const;
   std::optional<ForOfEvaluationInput> ForOfInput() const;
   ExceptionTreeInput TreeInput(const abc::MethodBody& body) const;

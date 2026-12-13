@@ -224,10 +224,15 @@ ClassInnerScopeProof::SelectSendable(SendableClassBinding binding, const FamilyF
     };
     const auto count = std::ranges::count_if(graph.ops, read);
     if (!count) return std::shared_ptr<const ClassInnerScopeProof>{};
-    const auto& env = phased ? phased->Phases().TreeInput(function.Body()).input.environments :
+    const auto phase_input = phased ? std::optional{phased->Phases().TreeInput(function.Body()).input}
+                                    : std::nullopt;
+    const auto& env = phase_input ? phase_input->environments :
         function.Normal().input.Proof().environments;
-    // A representative catch arrival cannot prove the physical SFunctionEnv.
-    need(!env.renewal && (!env.demand || env.demand->alternative_arrivals.empty()));
+    const bool projected = env.renewal || (env.demand && !env.demand->alternative_arrivals.empty());
+    if (projected) {
+      // A representative declaration alone gives no physical frame identity.
+      need(phased && phased->Phases().PhysicalSendableClassAncestor() == entry);
+    }
     ClassInnerScopeProof view(binding);
     view.identity_ = function.Identity();
     view.creator_ = binding.creator;
@@ -246,12 +251,22 @@ ClassInnerScopeProof::SelectSendable(SendableClassBinding binding, const FamilyF
         need(phase.phase == ExceptionPhase::kBefore && phase.instruction.value == site.value);
         at = phase.input.value;
       }
-      need(at < env.before.size());
-      const auto& head = env.before[at];
-      need(head.has_value());
-      const auto selected = env.environments.Ancestor(*head, std::get<SendableClassLoad>(op.operation).depth);
-      const auto* ancestor = std::get_if<EnvironmentRef>(&selected);
-      need(ancestor && *ancestor == EnvironmentRef{entry});
+      if (projected) {
+        const auto& flow = phase_input->flow;
+        need(at < flow.nodes.size());
+        const auto& before = flow.nodes[at];
+        need(before.phase == ExceptionPhase::kBefore && before.instruction.value == site.value &&
+            before.instruction.value < flow.instructions.size());
+        const auto* original = std::get_if<SendableClassLoad>(&flow.instructions[before.instruction.value].operation);
+        need(original && *original == std::get<SendableClassLoad>(op.operation));
+      } else {
+        need(at < env.before.size());
+        const auto& head = env.before[at];
+        need(head.has_value());
+        const auto selected = env.environments.Ancestor(*head, std::get<SendableClassLoad>(op.operation).depth);
+        const auto* ancestor = std::get_if<EnvironmentRef>(&selected);
+        need(ancestor && *ancestor == EnvironmentRef{entry});
+      }
       view.reads_[next++].read = site;
     }
     auto sealed = std::make_shared<ClassInnerScopeProof>(std::move(view));
