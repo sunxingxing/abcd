@@ -4450,7 +4450,13 @@ std::vector<std::optional<OpId>> IndexRetainedLiteralCommits(
       if ((!object.indexed_first || id != last) &&
           value->value < plan.logical_values.size() && plan.logical_values[value->value]) {
         const auto branch = *plan.logical_values[value->value];
-        if (!SavedSelection(plan, *value) || plan.operations[branch.value].consumer == use) return false;
+        const auto consumer = plan.operations[branch.value].consumer;
+        const bool saved = SavedSelection(plan, *value);
+        // The final definition keeps its existing evaluation site. Its own
+        // selection can still supply that operand when the private prefix is
+        // emitted there. A moved earlier definition must read a saved value.
+        if (!saved && id == last && consumer == use) return true;
+        if (!saved || consumer == use) return false;
       }
       if (const auto* result = std::get_if<OpResult>(&graph.values[value->value].origin)) {
         const auto& placement = plan.operations[result->op.value];

@@ -239,6 +239,68 @@ async function checkRetainedObjectMutations() {
   return comparisons;
 }
 
+async function checkRetainedFinalSelection() {
+  const read = async text => (await import('data:text/javascript,' + encodeURIComponent(text))).run;
+  const observe = (run, ready, active, failureAt) => {
+    const events = [];
+    const field = {};
+    const note = (label, value) => {
+      events.push(label);
+      if (label === failureAt) throw failure;
+      return value;
+    };
+    const flags = {
+      get ready() { return note('get ready', function () {
+        assert.equal(this, flags);
+        return note('ready', ready);
+      }); },
+      active(value) { assert.equal(this, flags); assert.equal(value, 7); return note('active', active); },
+      coords() { return note('coords', field); },
+      category() { return note('category', 3); },
+    };
+    try {
+      const result = run(null, flags, field, 3, 7);
+      assert.equal(result.coords, field);
+      assert.equal(Object.getPrototypeOf(result), Object.prototype);
+      return {events, fields: Reflect.ownKeys(result).map(key => [key, Object.getOwnPropertyDescriptor(result, key)])};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {events, threw: true};
+    }
+  };
+  let comparisons = 0;
+  for (const [name, fields] of [['entry-values', 'coords, category'],
+    ['evaluated-values', 'coords: flags.coords(), category: flags.category()']]) {
+    const reference = `export function run(receiver,flags,coords,category,size,condition,make) {
+      return {kind:1, ${fields}, ...((flags.ready() && !!flags.active(size)) && {priority: 8, size})};
+    }`;
+    const original = await read(reference);
+    for (const api of [12, 24]) for (const opt of [0, 2]) {
+      const stem = `retained-final-selection-${name}-${api}-O${opt}`;
+      const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
+      writeFileSync(input, reference);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        `--target-api-version=${api}`, `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${stem} ${JSON.stringify(record?.source_failure)}`);
+      const rendered = readFileSync(join(output, record.source), 'utf8');
+      const restored = await read(rendered);
+      writeFileSync(input, rendered);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        `--target-api-version=${api}`, `--opt-level=${opt}`, `--output=${abc}`, input]);
+      for (const ready of [false, true]) for (const active of [false, true]) {
+        for (const site of [null, 'coords', 'category', 'get ready', 'ready', 'active']) {
+          assert.deepEqual(observe(restored, ready, active, site), observe(original, ready, active, site), stem);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 async function checkSelectedFieldCalls() {
   const dependency = './selected-field-dependency.mjs';
   const url = pathToFileURL(join(root, dependency)).href;
@@ -451,6 +513,7 @@ try {
   }
   comparisons += await checkNestedCatchSnapshots();
   comparisons += await checkRetainedObjectMutations();
+  comparisons += await checkRetainedFinalSelection();
   console.log(JSON.stringify({comparisons, selectedFieldCalls: await checkSelectedFieldCalls()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
