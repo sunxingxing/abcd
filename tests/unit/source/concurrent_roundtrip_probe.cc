@@ -100,7 +100,10 @@ int main(int argc,char**argv) {
  auto hash=Take<corpus::FileFingerprint>(file->Fingerprint());
  auto header=Take<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size),hash.size));
  auto index=Take<abc::MetadataIndex>(abc::BuildMetadataIndex(*file,header));
- if(argc==3) {
+ // A method-only completion proof has no enclosing frame. A metadata check
+ // still reads the compiled module requests and counts raw notification sites.
+ const bool metadata_only = argc == 3 && std::string_view(argv[2]) == "--metadata-only";
+ if(argc==3 && !metadata_only) {
   const auto entity=static_cast<std::uint32_t>(std::stoul(argv[2]));
   const auto m=std::find_if(index.methods.begin(),index.methods.end(),[&](const auto& method){return method.offset.value==entity;});test::Check(m!=index.methods.end());
   const auto body=Take<abc::MethodBody>(abc::DecodeMethodBody(*file,header.profile,*m->code));
@@ -163,6 +166,7 @@ int main(int argc,char**argv) {
      if(std::holds_alternative<analysis::ReturnOperation>(s->operation))f["returns"]=f["returns"].get<unsigned>()+1;
     }
    }
+   if (metadata_only) { j["functions"].push_back(f); continue; }
    if(asynchronous){
     const auto call=Take<abc::CallType>(abc::ReadCallType(*file,header,index,m.annotations));
     const auto frame=Take<abc::FrameLayout>(abc::BuildFrameLayout(m.code->registers,m.code->arguments,abc::DecodeCallFlags(call.value)));

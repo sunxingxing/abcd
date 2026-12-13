@@ -7,5 +7,6 @@
 namespace abcd::source {
 void VerifyConcurrentTree(const analysis::ValueProgram&,const EvaluationPlan&,const FunctionTree&,TreeFlow&);
 void VerifyOriginalConcurrent(const FunctionTree&,const OriginalFlow&);
+bool MatchesConcurrentCaptureSyntax(const FunctionTree&, bool require_signature);
 }
 #endif

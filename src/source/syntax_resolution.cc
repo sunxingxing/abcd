@@ -30,7 +30,8 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
     std::span<const SignatureConstant> signature, const CellPlan* cells,
     const analysis::ValueEnvironments* environments,
     const ObjectDescriptorPlan* object_descriptors, const FilePhasedFunction* phases,
-    const ModuleAliases* modules) {
+    const ModuleAliases* modules,
+    std::optional<ConcurrentParameterCapture> concurrent_parameter) {
   try {
     const auto& identity = context.Identity();
     Require(context.Position().value < index.methods.size() &&
@@ -91,7 +92,7 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
           return SyntaxResolutionFailure{failure};
         }
       }
-      auto directive=ProveConcurrentDirective(context,graph,&body,phases);
+      auto directive=ProveConcurrentDirective(context,graph,&body,phases,concurrent_parameter);
       if(const auto* e=std::get_if<ConcurrentFailure>(&directive))return SyntaxResolutionFailure{*e};
       syntax.concurrent=std::get<ConcurrentDirective>(std::move(directive));
     }

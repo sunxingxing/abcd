@@ -20,8 +20,10 @@ int main(){
  Check(proof.returns.size()==1 && proof.returns[0].notification==OpId{1} && proof.returns[0].returned==OpId{2});
  Check(std::holds_alternative<std::uint64_t>(VerifyConcurrentCompletion(graph,proof)));
  CellPlan cells;cells.cells.push_back({AllocatedCell{{0},{0}},0,0});
- Check(std::holds_alternative<std::uint64_t>(VerifyConcurrentBoundary(graph,&cells)));
+ Check(!std::get<std::optional<ConcurrentParameterCapture>>(VerifyConcurrentBoundary(graph,&cells)));
  cells.cells.push_back({IncomingCell{{0},{1}},0,0}); // Pure forwarding has no accesses, but crosses the boundary.
+ Check(std::get<ConcurrentFailure>(VerifyConcurrentBoundary(graph,&cells)).kind==ConcurrentError::kCaptures);
+ cells.entry_demands.push_back({{0},{1}});
  Check(std::get<ConcurrentFailure>(VerifyConcurrentBoundary(graph,&cells)).kind==ConcurrentError::kCaptures);
  auto bad=proof;bad.returns[0].returned={0};Check(std::holds_alternative<ConcurrentFailure>(VerifyConcurrentCompletion(graph,bad)));
  bad=proof;bad.members[1].reset();Check(std::holds_alternative<ConcurrentFailure>(VerifyConcurrentCompletion(graph,bad)));
