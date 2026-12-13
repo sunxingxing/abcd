@@ -15,8 +15,6 @@ struct FlowUnitQuery {
 enum class FlowUnitRelation : std::uint8_t {kEquivalent,kDifferent,kUnmodeled};
 struct FlowUnitRelations {
   std::vector<FlowUnitRelation> queries;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
 };
 // Compare dynamic-unit partitions at observable accesses, not allocation-site IDs. A path between
 // consecutive observations must reset both units or neither. Closed units use reference/definition

@@ -16,8 +16,6 @@ struct FlowMotion {
   std::vector<std::optional<FlowPoint>> previous;
   // Boundary counts keep the invocation reachability used by the solver.
   std::vector<std::uint8_t> reachable;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
 };
 // Bidirectional universal data flow, seeded at reads, definitions, intrinsic effects
 // and terminal sinks. All completion edges participate. Transparent cycles do

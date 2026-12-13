@@ -46,8 +46,6 @@ struct FlowConstants {
   // Completed occurrence values may differ across reads of one binding.
   // Roots are still proven immutable entry identities, never writable slots.
   std::vector<FlowReadBinding> binding_reads;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
 };
 // All retained successful definitions agree, except dead lexical undefined
 // initialization. Include otherwise dead writes: a normal-result binding may

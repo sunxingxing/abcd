@@ -11,8 +11,6 @@ struct FlowNextAnchors {
   // reaches this same first anchor. A terminal, divergent outcomes or a
   // possible infinite transparent cycle leave the entry absent.
   std::vector<std::optional<FlowPoint>> first;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Reverse dependency elimination (Kahn), O(events + edges), bounded memory.
 // All supplied edges participate: predicate/exception feasibility belongs to

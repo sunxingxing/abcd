@@ -47,7 +47,7 @@ std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
     analysis::detail::DominatorBuilder builder(FlowAdjacency{{flow}}, {flow.entry.value});
     auto linked = builder.Build();
     if (auto* tree = std::get_if<analysis::DominatorTree>(&linked)) {
-      return FlowDominance{std::move(*tree), {}, {}, &flow, flow.TopologyStamp()};
+      return FlowDominance{std::move(*tree), &flow, flow.TopologyStamp()};
     }
     const auto link_error = std::get<analysis::DominatorError>(linked);
     if (link_error != analysis::DominatorError::kInvalidEdge) {
@@ -67,7 +67,7 @@ std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
       }
     }
     auto tree=std::get<analysis::DominatorTree>(std::move(analyzed));
-    return FlowDominance{std::move(tree),std::size_t{},std::uint64_t{},&flow,flow.TopologyStamp()};
+    return FlowDominance{std::move(tree),&flow,flow.TopologyStamp()};
   } catch(analysis::DominatorError error) {
     return error == analysis::DominatorError::kWorkLimit ? TreeStructureError::kWorkLimit :
         TreeStructureError::kResourceLimit;

@@ -11,8 +11,6 @@
 namespace abcd::source {
 struct FlowDominance {
   analysis::DominatorTree tree;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
   const RecoveryFlow* owner = nullptr;
   FlowTopologyStamp topology{};
   [[nodiscard]] bool Matches(const RecoveryFlow& flow) const {
@@ -108,8 +106,6 @@ struct FlowInitializationProgram {
 struct FlowInitializationOrder {
   FlowDominance order;
   std::vector<std::optional<FlowPoint>> declarations;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
   [[nodiscard]] std::size_t RetainedBytes() const {
     return order.tree.nodes.capacity()*sizeof(analysis::DominatorNode)+
         declarations.capacity()*sizeof(std::optional<FlowPoint>);

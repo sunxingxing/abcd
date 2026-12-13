@@ -152,7 +152,6 @@ void PathVariants() {
   }
 }
 void AnchorGraphs() {
-  std::uint64_t previous = 0;
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
     RecoveryFlow flow;
     flow.events.resize(count * 3 + 1);
@@ -171,8 +170,7 @@ void AnchorGraphs() {
     Check(std::holds_alternative<FlowNextAnchors>(built));
     const auto& proof = std::get<FlowNextAnchors>(built);
 
-    previous = proof.work;
-    std::cout << count << " anchor_work=" << proof.work << '\n';
+    Check(proof.first.size() == flow.events.size());
     for (const auto point : proof.first) Check(point == FlowPoint{count * 3});
     Check(std::holds_alternative<FlowNextAnchors>(
         AnalyzeFlowNextAnchors(flow, anchors)));
