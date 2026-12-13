@@ -17,6 +17,115 @@
 namespace {
 using namespace abcd;
 using namespace abcd::source;
+void ForwardProjectedIteratorExit() {
+  using Kind = analysis::FlowEdgeKind;
+  constexpr ControlNodeId entry{0}, bypass{1}, header{2}, body{3}, exhausted{4}, selected{5}, join{6};
+  const ScopedControlEntry root{entry, {}};
+  for (const auto steps : {0U, 1U, 200U, 201U, 400U}) {
+    for (const auto done : {Kind::kTaken, Kind::kFallthrough}) {
+      const bool taken = done == Kind::kTaken;
+      std::vector<ControlVertex> nodes(join.value + 1 + steps);
+      std::vector<ControlLink> arcs;
+      ControlLoopLayout loops;
+      loops.loops.push_back({header, {}});
+      loops.owners.resize(nodes.size(), LoopId{0});
+      analysis::EdgeId selected_edge{};
+      for (std::uint32_t n = 0; n < nodes.size(); ++n) {
+        const ControlNodeId site{n};
+        auto& node = nodes[n];
+        node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+        const auto add = [&](ControlNodeId target) {
+          const auto slot = node.arc_count++;
+          arcs.push_back({site, target, slot ? Kind::kFallthrough : Kind::kTaken, slot});
+        };
+        if (site == header) { add(taken ? exhausted : body); add(taken ? body : exhausted); }
+        else if (site == body) {
+          add(steps ? ControlNodeId{join.value + 1} : header);
+          selected_edge = {static_cast<std::uint32_t>(arcs.size())};
+          add(selected);
+        } else if (n > join.value) {
+          add(n + 1 < nodes.size() ? ControlNodeId{n + 1} : header);
+        } else {
+          loops.owners[n].reset();
+          if (site == entry) { add(header); add(bypass); }
+          else if (site == bypass) { add(exhausted); add(selected); }
+          else if (site != join) add(join);
+          else node.termination = ControlTermination::kAbrupt;
+        }
+      }
+      const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
+      const LoopExitConstraint exhaustion{header, header, done};
+      for (const auto fallback : {ControlFallback::kNone, ControlFallback::kForward}) {
+        const auto proof = fallback == ControlFallback::kNone ? std::span{&exhaustion, 1} :
+            std::span<const LoopExitConstraint>{};
+        bool refused = false;
+        try {
+          (void)BuildLoopControl(graph, {&root, 1}, loops, fallback, {}, proof);
+        } catch (ControlError error) {
+          refused = error == ControlError::kLoopExits;
+        }
+        test::Check(refused);
+      }
+      auto plan = BuildLoopControl(graph, {&root, 1}, loops, ControlFallback::kForward, {}, {&exhaustion, 1});
+      VerifyLoopForwardControl(graph, {&root, 1}, loops, plan, {}, {&exhaustion, 1});
+      test::Check(plan.forward_regions && plan.loops[0].exit == analysis::WorkBlockId{exhausted.value});
+      const auto label = std::ranges::find_if(plan.nodes, [&](const auto& node) {
+        const auto* transfer = std::get_if<RegionTransfer>(&node.synthetic);
+        return transfer && transfer->source == RegionTransferSource{selected_edge};
+      });
+      test::Check(label != plan.nodes.end());
+      std::get<RegionTransfer>(label->synthetic).source = LoopId{0};
+      bool refused = false;
+      try {
+        VerifyLoopForwardControl(graph, {&root, 1}, loops, plan, {}, {&exhaustion, 1});
+      } catch (ControlError error) {
+        refused = error == ControlError::kInvalidGraph;
+      }
+      test::Check(refused);
+    }
+  }
+}
+
+void ForwardNestedIteratorExhaustion() {
+  using Kind = analysis::FlowEdgeKind;
+  constexpr ControlNodeId outer{2}, inner{4}, outer_exit{6}, inner_exit{7};
+  const std::vector<ControlVertex> nodes{
+      {{0}, 2}, {{2}, 2}, {{4}, 2}, {{6}, 2}, {{8}, 2}, {{10}, 1},
+      {{11}, 1}, {{12}, 1}, {{13}, 0, ControlTermination::kAbrupt}};
+  const std::vector<ControlLink> arcs{
+      {{0}, outer, Kind::kTaken, 0}, {{0}, {1}, Kind::kFallthrough, 1},
+      {{1}, outer_exit, Kind::kTaken, 0}, {{1}, inner_exit, Kind::kFallthrough, 1},
+      {outer, {3}, Kind::kTaken, 0}, {outer, outer_exit, Kind::kFallthrough, 1},
+      {{3}, inner, Kind::kTaken, 0}, {{3}, outer, Kind::kFallthrough, 1},
+      {inner, {5}, Kind::kTaken, 0}, {inner, inner_exit, Kind::kFallthrough, 1},
+      {{5}, inner, Kind::kTaken, 0},
+      {outer_exit, {8}, Kind::kTaken, 0}, {inner_exit, {8}, Kind::kTaken, 0}};
+  ControlLoopLayout loops;
+  loops.loops = {{inner, LoopId{1}}, {outer, {}}};
+  loops.owners = {{}, {}, LoopId{1}, LoopId{1}, LoopId{0}, LoopId{0}, {}, {}, {}};
+  const ScopedControlEntry root{{0}, {}};
+  const auto constraints = std::array{
+      LoopExitConstraint{inner, inner, Kind::kFallthrough},
+      LoopExitConstraint{outer, outer, Kind::kFallthrough}};
+  const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
+  bool refused = false;
+  try {
+    (void)BuildLoopControl(graph, {&root, 1}, loops, ControlFallback::kForward, {}, std::span{constraints}.first(1));
+  } catch (ControlError error) {
+    refused = error == ControlError::kLoopExits;
+  }
+  test::Check(refused);
+  const auto plan = BuildLoopControl(graph, {&root, 1}, loops, ControlFallback::kForward, {}, constraints);
+  VerifyLoopForwardControl(graph, {&root, 1}, loops, plan, {}, constraints);
+  test::Check(plan.forward_regions && plan.loops[0].exit == analysis::WorkBlockId{inner_exit.value} &&
+      plan.loops[1].exit == analysis::WorkBlockId{outer_exit.value});
+  test::Check(std::ranges::any_of(plan.nodes, [&](const auto& node) {
+    const auto* transfer = std::get_if<RegionTransfer>(&node.synthetic);
+    return transfer && transfer->source == RegionTransferSource{LoopId{0}} &&
+        plan.forward_regions->regions[transfer->scope.value].target == analysis::WorkBlockId{inner_exit.value};
+  }));
+}
+
 void PreservingContinuation() {
   enum class Placement { kHeader, kLatch, kBoth };
   for (const auto placement : {Placement::kHeader, Placement::kLatch, Placement::kBoth})
@@ -944,6 +1053,8 @@ int main(int argc, char** argv) {
     std::cout << "];\n"; return 0;
   }
   PreservingContinuation();
+  ForwardProjectedIteratorExit();
+  ForwardNestedIteratorExhaustion();
   TerminalBoundaries();
   RequiredLoopActivation();
   SiblingLoopContinuation();
