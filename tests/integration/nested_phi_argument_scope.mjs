@@ -55,6 +55,149 @@ function observe(run, scenario, fault, replace) {
   return {result: run(receiver, value), events};
 }
 
+async function compareSavedBranchInputs() {
+  const branches = choice => `const row = input.row;
+    let out = null;
+    if (row && row.ready) {
+      if (table === row.group.owner) { ${choice} }
+    }`;
+  const assign = `out = table[row.second].value;
+    const winner = table[row.first].value;
+    if (winner) out = winner;`;
+  const eager = `const fallback = table[row.second].value;
+    const primary = table[row.first].value;
+    out = primary || fallback;`;
+  const source = body => `export function run(table, input, hooks) { ${body} }`;
+  const body = choice => `if (input.status !== 0) {
+      input.point = table[input.id].value;
+      ${branches(choice)}
+      const display = hooks.display;
+      display.send("" + out + (input.row?.amount || ""), hooks.range);
+    }
+    return hooks.finish(input);`;
+  const fixtures = {
+    assign: source(body(assign)),
+    eager: source(body(eager)),
+    lazy: source(body('out = table[row.first].value || table[row.second].value;')),
+    observed: source(body(`const fallback = table[row.second].value;
+      hooks.observe(fallback);
+      const primary = table[row.first].value;
+      out = primary || fallback;`)),
+    caught: source(`try { ${body(assign)} } catch (error) { return hooks.caught(error); }`),
+    member: `export class Collector {
+      run(table, input, hooks) {
+        this.started = true;
+        input.a = this.build();
+        input.b = this.build();
+        if (this.status.value !== 0) {
+          const k = this.options.id;
+          input.point = table[k].value;
+          ${branches(assign)}
+          const pair = this.display.pair;
+          input.summary = pair.show("" + out + (input.row?.amount || ""), this.range);
+        }
+        hooks.finish(input);
+      }
+    }`,
+  };
+
+  function trace(module, shape, selected, fault) {
+    const events = [];
+    const sentinel = {};
+    const event = (site, value) => {
+      events.push(site);
+      if (site === fault) throw sentinel;
+      return value;
+    };
+    const table = {};
+    const primary = {toString() { return event('convert-primary', 'P'); }};
+    const fallback = {toString() { return event('convert-fallback', 'F'); }};
+    for (const [key, value] of [['initial', 9], ['primary', selected ? primary : 0], ['fallback', fallback]]) {
+      Object.defineProperty(table, key, {get() {
+        return event(`table-${key}`, {get value() { return event(`value-${key}`, value); }});
+      }});
+    }
+    const row = {
+      get ready() { return event('ready', shape !== 'disabled'); },
+      get group() { return event('group', {get owner() { return event('owner', shape === 'other' ? {} : table); }}); },
+      get first() { return event('key-primary', 'primary'); },
+      get second() { return event('key-fallback', 'fallback'); },
+      get amount() { return event('amount', 7); },
+    };
+    const input = {
+      get status() { return event('status', shape === 'outside' ? 0 : 1); },
+      get id() { return event('initial-key', 'initial'); },
+      get row() { return event('row', shape === 'absent' ? null : row); },
+      set point(value) { assert.equal(value, 9); event('point'); },
+      set summary(value) { events.push(['summary', value]); },
+    };
+    const send = function(value, limit) {
+      assert.equal(this, display);
+      events.push(['send-values', value, limit]);
+      return event('send-call', value);
+    };
+    const display = {
+      get send() { return event('send-lookup', send); },
+      get show() { return event('send-lookup', send); },
+    };
+    const hooks = {
+      get display() { return event('display', display); },
+      get range() { return event('range', 10); },
+      observe(value) { assert.equal(value, fallback); event('observe'); },
+      finish(arg) { assert.equal(arg, input); return event('finish', 23); },
+      caught(error) { assert.equal(error, sentinel); return event('caught', 17); },
+    };
+    const receiver = {
+      set started(value) { assert.equal(value, true); event('start'); },
+      build() { assert.equal(this, receiver); return event('build', {}); },
+      get status() { return {get value() { return input.status; }}; },
+      get options() { return {get id() { return input.id; }}; },
+      get display() { return {get pair() { return hooks.display; }}; },
+      get range() { return hooks.range; },
+    };
+    try {
+      const result = module.Collector ? module.Collector.prototype.run.call(receiver, table, input, hooks)
+        : module.run(table, input, hooks);
+      return {events, result};
+    } catch (error) {
+      assert.equal(error, sentinel);
+      return {events, threw: true};
+    }
+  }
+
+  const module = text => import(`data:text/javascript,${encodeURIComponent(text)}`);
+  const faults = [undefined, 'ready', 'owner', 'key-fallback', 'value-fallback', 'observe', 'key-primary',
+    'value-primary', 'send-lookup', 'convert-primary', 'convert-fallback', 'amount', 'send-call', 'finish'];
+  let comparisons = 0;
+  for (const [name, text] of Object.entries(fixtures)) {
+    const original = await module(text);
+    const input = join(directory, `saved-branch-${name}.js`);
+    writeFileSync(input, text);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `saved-branch-${name}-${api}-O${level}`;
+      const output = join(directory, label);
+      const abc = `${output}.abc`;
+      const options = ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${level}`];
+      execFileSync(compiler, [...options, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const emitted = join(output, row.source);
+      execFileSync(compiler, [...options, `--output=${output}-roundtrip.abc`, emitted]);
+      const recovered = await module(readFileSync(emitted, 'utf8'));
+      for (const shape of ['outside', 'absent', 'disabled', 'other', 'selected']) {
+        for (const selected of [false, true]) for (const fault of faults) {
+          assert.deepEqual(trace(recovered, shape, selected, fault), trace(original, shape, selected, fault),
+            `${label}/${shape}/${selected}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   let comparisons = 0;
   for (const [name, body] of Object.entries(cases)) {
@@ -95,6 +238,7 @@ try {
     }
   }
   console.log(`${comparisons} nested Phi argument comparisons`);
+  console.log(`${await compareSavedBranchInputs()} saved branch input comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

@@ -888,6 +888,23 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         !(Pure(op) && (std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation))) &&
         !(evaluation.cells && IsInitializedCellGuard(graph, *evaluation.cells, id)) && OrderedEvaluation(op);
   };
+  const auto saved_predicate_input = [&](OpId id, const SelectionRegion& selection) {
+    const auto& op = graph.ops[id.value];
+    const auto& placement = evaluation.operations[id.value];
+    if (!placement.temporary || !NormalExpressionRoot(op, placement) ||
+        !HasRetainedEvaluationValue(graph, evaluation, *op.result)) return false;
+    const auto result = ResolveEvaluationValue(evaluation, *op.result);
+    const auto keeps = [&](const SelectionOperand& operand, std::optional<EdgeId> edge) {
+      const auto* snapshot = std::get_if<SelectionSnapshot>(&operand);
+      if (!snapshot || !edge || !edge_inputs[edge->value] ||
+          ResolveEvaluationValue(evaluation, snapshot->value) != result) return false;
+      const auto& use = graph.uses[edge_inputs[edge->value]->value];
+      return use.owner == decltype(use.owner){selection.merged} &&
+          ResolveEvaluationOperand(evaluation, use.operand) == ValueOperand{result};
+    };
+    return keeps(selection.right, selection.evaluate_input) ||
+        (selection.consequent && keeps(*selection.consequent, selection.keep_input));
+  };
   std::vector<OpId> predicate_prefix_roots;
   const auto prove_predicate_prefix = [&](EdgeId entry, std::size_t child, std::span<const SelectionCondition> shared)
       -> std::optional<PredicatePrefixRange> {
@@ -913,7 +930,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (!visit([&](OpId id) {
           const auto& op = graph.ops[id.value];
           if (evaluation.argument_prefixes.Owns(id) ||
-              !NormalDiscardedExpression(op, evaluation.operations[id.value])) return true;
+              (!NormalDiscardedExpression(op, evaluation.operations[id.value]) &&
+               !saved_predicate_input(id, selection))) return true;
           if (!graph.values[op.result->value].domain.IsLanguage()) return false;
           const auto previous = predicate_prefix_roots.capacity();
           RequireTree(GrowSyntax(predicate_prefix_roots, 1), TreeStructureError::kResourceLimit);
@@ -1096,7 +1114,12 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
               argument_literal_member(OpId{id}, enclosing_value) ||
               argument_literal_member(OpId{id}, region.merged) ||
               OwnedGuard(graph, evaluation, modules, id)) continue;
-          if (NormalDiscardedExpression(op, placement)) { needs_predicate_prefix = true; continue; }
+          if (NormalDiscardedExpression(op, placement) || saved_predicate_input(OpId{id}, first)) {
+            // A saved value forwarded by the child still executes before
+            // that child's test, on both outcomes of the inner decision.
+            needs_predicate_prefix = true;
+            continue;
+          }
           // A saved operand may precede this selection, including the member
           // read of a call whose argument is selected here. Preserve its exact
           // occurrence. Domain still proves the full evaluation interval
