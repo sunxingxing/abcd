@@ -1669,8 +1669,18 @@ void UnitCapabilityContract() {
         FlowBindingLifetime{ScopeBindingLifetime{{1},{0},{1}}};
     flow.scopes=scopes;Check(flow.BindingUnit({0})==FlowUnitCapability::kCurrent);
     Check(flow.TransferBinding({0},edge)==FlowUnitTransfer::kPreserved);
+    {
+      flow.bindings[0].allocation=FlowPoint{1};
+      const auto transfer=flow.TransferForBinding({0});
+      Check(transfer(edge)==FlowUnitTransfer::kPreserved);
+      Check(transfer(FlowEdge{{1},{0},FlowCompletion::kNormal})==FlowUnitTransfer::kEnded);
+      Check(transfer(edge)==FlowUnitTransfer::kPreserved);
+    }
+    flow.bindings[0].allocation.reset();
+    Check(flow.TransferBinding({1},edge)==FlowUnitTransfer::kUnmodeled);
     flow.scopes.reset();Check(flow.BindingUnit({0})==FlowUnitCapability::kUnmodeled);
     Check(flow.TransferBinding({0},edge)==FlowUnitTransfer::kUnmodeled);
+    Check(flow.TransferBinding({1},edge)==FlowUnitTransfer::kPreserved);
   }
 }
 // Actual source-adapter execution: a completed conversion initializes a

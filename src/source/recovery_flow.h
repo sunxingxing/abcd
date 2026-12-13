@@ -763,21 +763,21 @@ struct RecoveryFlow {
   }
   // Shared unit transfer owns both scope events and abrupt edge exits.
   // Unmodeled transfer preserves possible demand but invalidates known values.
+  // Borrow only while the graph is unchanged. The binding's capability is
+  // invariant, but each predecessor can reset or leave its unit independently.
+  [[nodiscard]] auto TransferForBinding(SymbolId binding) const & {
+    return [this,binding,capability=BindingUnit(binding)](const FlowEdge& edge) {
+      if(capability==FlowUnitCapability::kUnmodeled)return FlowUnitTransfer::kUnmodeled;
+      if(ResetsBinding(binding,edge.from))return FlowUnitTransfer::kEnded;
+      if(capability==FlowUnitCapability::kCompletionOnly)return FlowUnitTransfer::kPreserved;
+      const auto& lifetime=bindings[binding.value].lifetime;
+      if(const auto* unit=std::get_if<ScopeBindingLifetime>(&lifetime))return scopes->Transfer(unit->scope,edge.from,edge.to);
+      if(const auto* unit=std::get_if<LoopBindingLifetime>(&lifetime))return scopes->LoopTransfer(unit->loop,edge.from,edge.to);
+      return FlowUnitTransfer::kPreserved; // Current enclosing invocation unit.
+    };
+  }
   [[nodiscard]] FlowUnitTransfer TransferBinding(SymbolId binding,const FlowEdge& edge) const {
-    // Value/completion-only inputs carry no lexical unit certificate. Demand
-    // remains valid; missing source lifetime facts cannot establish equality.
-    if(binding.value>=bindings.size())return scopes?FlowUnitTransfer::kUnmodeled:FlowUnitTransfer::kPreserved;
-    const auto capability=BindingUnit(binding);
-    if(capability==FlowUnitCapability::kUnmodeled)return FlowUnitTransfer::kUnmodeled;
-    if(ResetsBinding(binding,edge.from))return FlowUnitTransfer::kEnded;
-    if(capability==FlowUnitCapability::kCompletionOnly)return FlowUnitTransfer::kPreserved;
-    // Capability belongs to the unchanged graph, not either edge endpoint.
-    // Check it once, then use the common scope transfer instead of rebuilding
-    // the same presence/capability decisions for both endpoints.
-    const auto& lifetime=bindings[binding.value].lifetime;
-    if(const auto* unit=std::get_if<ScopeBindingLifetime>(&lifetime))return scopes->Transfer(unit->scope,edge.from,edge.to);
-    if(const auto* unit=std::get_if<LoopBindingLifetime>(&lifetime))return scopes->LoopTransfer(unit->loop,edge.from,edge.to);
-    return FlowUnitTransfer::kPreserved; // Current enclosing invocation unit.
+    return TransferForBinding(binding)(edge);
   }
   [[nodiscard]] bool ResetsBinding(SymbolId binding,FlowPoint point) const {
     if(binding.value>=bindings.size())return false;
