@@ -1382,6 +1382,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     if (flow == EvaluationFlow::kNormal && plan.literals) {
       BuildRetainedLiteralCommits(graph, plan, visible, nullptr, &class_keys, discarded_selections);
       std::vector<DiscardedSelection>{}.swap(discarded_selections);
+      BuildLinearLiteralDefinitions(graph, plan);
     }
     if (plan.literals) {
       // Both flow domains have finished projecting native definitions.

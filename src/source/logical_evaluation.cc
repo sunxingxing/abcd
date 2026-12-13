@@ -1683,6 +1683,7 @@ struct ReferenceOperandReplay {
 struct BoundFieldSelection { OpId field; const DiscardedSelection* selection; };
 struct ReferenceFieldPrefix { OpId field, root; };
 struct ReferenceArgumentPrefix { UseId argument; OpId root; };
+enum class LiteralOperandPlacement { kAllowProposals, kPublishedOnly };
 
 bool BindDiscardedFields(const ValueProgram& graph,
     std::span<const WorkBlockId> path, std::span<const DiscardedSelection* const> effects,
@@ -1720,6 +1721,12 @@ void PublishFieldSelections(LiteralFields& fields, std::span<const BoundFieldSel
 class Domain {
  public:
   Domain(const ValueProgram& graph, const EvaluationPlan& plan, const SelectionIndex& selections,
+      std::vector<Interval>& intervals, DomainIndex& index, const std::vector<SelectionBlock>& used,
+      const SelectedObject& object)
+      : Domain(graph, plan, selections, {}, intervals, index, used, object, {}, {}, object.allocation,
+            nullptr, {}, {}, {}, nullptr, {}, nullptr, {}, LiteralOperandPlacement::kPublishedOnly) {}
+
+  Domain(const ValueProgram& graph, const EvaluationPlan& plan, const SelectionIndex& selections,
       std::span<const SelectionRegion* const> route, std::vector<Interval>& intervals, DomainIndex& index,
       const std::vector<SelectionBlock>& used, const ArrayInitialization& array,
       std::optional<ArrayCallConsumer> consumer = {})
@@ -1740,13 +1747,15 @@ class Domain {
       std::optional<WorkBlockId> arm_entry = {}, std::span<const WorkBlockId> arm_path = {},
       std::span<const BoundFieldSelection> effects = {}, ConstructionMembers* reference_members = nullptr,
       std::optional<OpId> argument_lookup = {}, const SelectionCorridors* linear_corridors = nullptr,
-      std::optional<ArrayCallConsumer> array_consumer = {})
+      std::optional<ArrayCallConsumer> array_consumer = {},
+      LiteralOperandPlacement operand_placement = LiteralOperandPlacement::kAllowProposals)
       : graph_(graph), plan_(plan), selections_(selections), route_(route), intervals_(intervals),
         index_(index), object_(object), array_(array), array_consumer_(array_consumer), field_selections_(effects),
         last_owner_(array_consumer ? array_consumer->call : reference ? *reference : object ? ObjectTail(graph, *object) : array ? ArrayTail(plan, *array) :
             LogicalOwner(graph, plan, selections.consumers[route.back()->branch.value].InlineUse(), route.back()->branch)),
         linear_(linear_start.has_value()),
-        reference_fields_(linear_ || reference_members != nullptr), argument_lookup_(argument_lookup) {
+        reference_fields_((linear_ || reference_members != nullptr) && operand_placement != LiteralOperandPlacement::kPublishedOnly),
+        published_operands_only_(operand_placement == LiteralOperandPlacement::kPublishedOnly), argument_lookup_(argument_lookup) {
     witness_ = EvaluationAt(graph_, plan_, last_owner_, EvaluationObligation::kLogicalJoin);
     const auto owner_block=graph.ops[last_owner_.value].block;
     if (!linear_) Require(!reference_owners.empty() || index.Follows(route.back()->join, owner_block));
@@ -1927,7 +1936,8 @@ class Domain {
           const bool array_argument = array_consumer_ && array_consumer_->use == use && array_->allocation == *producer;
           const bool owned = (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kLogicalLeft || placement.kind == EvaluationKind::kPredicateSnapshot) && placement.consumer == use;
           const bool candidate = Candidate(id, occurrence, *producer, field);
-          if (!owned && !logical && !candidate && !base && !literal && !array_argument) return true;
+          if (!owned && !logical && !candidate && !base && !literal && !array_argument)
+            return !published_operands_only_;
           if (!consume(intervals_[producer->value])) return !owned && !logical && !base && !literal && !array_argument;
           if (candidate && !base && !literal) selected.emplace_back(*producer, use);
           if (literal) ++objects_consumed;
@@ -2076,10 +2086,13 @@ class Domain {
           }
           const auto producer = Producer(use); if (!producer || !Inside(*producer)) continue;
           const auto& placement = plan_.operations[producer->value];
-          if (placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer != use) continue;
           const bool base = field && selections_.fields[id.value] == *producer;
-          if (!base && placement.kind != EvaluationKind::kInline && placement.kind != EvaluationKind::kLogicalLeft &&
-              placement.kind != EvaluationKind::kLogicalValue && placement.kind != EvaluationKind::kPredicateSnapshot) continue;
+          if (!base && ((placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer != use) ||
+              (placement.kind != EvaluationKind::kInline && placement.kind != EvaluationKind::kLogicalLeft &&
+               placement.kind != EvaluationKind::kLogicalValue && placement.kind != EvaluationKind::kPredicateSnapshot))) {
+            Require(!published_operands_only_);
+            continue;
+          }
           witness_ = EvaluationAt(graph_, plan_, *producer, EvaluationObligation::kOperandOwnership);
           witness_.use = witness_.expected_consumer = use; witness_.expected_owner = OperationLocation(graph_, id);
           Require(base || placement.consumer == use);
@@ -2178,6 +2191,7 @@ class Domain {
     return allocation && index_.constructed[allocation->value];
   }
   bool Candidate(OpId id, const OperandUse& occurrence, OpId producer, bool field) const {
+    if (published_operands_only_) return false;
     if (array_consumer_ && id == array_consumer_->call) return false;
     const auto& op = graph_.ops[id.value]; const auto& placement = plan_.operations[producer.value];
     // A staged allocation and its own definitions move as a group. A plain
@@ -2484,6 +2498,7 @@ class Domain {
   OpId last_owner_;
   bool linear_;
   bool reference_fields_ = false;
+  bool published_operands_only_ = false;
   std::optional<OpId> argument_lookup_;
   bool reference_arrays_ = false;
   // Inline ancestors of the selection consumer, outermost last (see ctor).
@@ -2922,6 +2937,49 @@ void PublishReferenceFieldPrefixes(const ValueProgram& graph, EvaluationPlan& pl
     fields.prefix_fields[root.value] = field;
   }
 }
+
+SelectedObject LinearLiteralDefinition(const LiteralPlan& literals, const ObjectInit& literal) {
+  const auto definitions = std::span(literals.definitions).subspan(literal.first, literal.count);
+  return {literal.allocation, std::span{&literal.allocation, 1}, definitions, {}, definitions.back()};
+}
+
+template <class Select>
+std::vector<const ObjectInit*> LinearLiteralDefinitions(const ValueProgram& graph, const EvaluationPlan& plan,
+    const DomainIndex& domain, Select select) {
+  std::vector<const ObjectInit*> ordered;
+  for (const auto& object : plan.literals->objects) {
+    if (StagedNativeObject(graph, object) && select(object)) ordered.push_back(&object);
+  }
+  const auto end = [&](const ObjectInit& object) {
+    return ReferencePosition(graph, domain, plan.literals->definitions[object.first + object.count - 1]);
+  };
+  std::sort(ordered.begin(), ordered.end(), [&](const auto* a, const auto* b) { return end(*a) < end(*b); });
+  return ordered;
+}
+
+void VerifyLinearLiteralDefinitions(const ValueProgram& graph, const EvaluationPlan& plan,
+    const SelectionIndex& index, DomainIndex& domain, std::vector<Interval>& intervals,
+    const std::vector<SelectionBlock>& used, std::vector<std::uint8_t>& objects, std::vector<std::uint8_t>& consumed) {
+  if (!plan.literals || plan.logical_objects.empty()) return;
+  const auto pending = LinearLiteralDefinitions(graph, plan, domain, [&](const ObjectInit& object) {
+    const auto id = object.allocation;
+    return plan.logical_objects[id.value] && !objects[id.value] && !RetainedLiteralAllocation(plan, id);
+  });
+  std::optional<OpId> previous;
+  for (const auto* literal : pending) {
+    const auto object = LinearLiteralDefinition(*plan.literals, *literal);
+    const auto last = object.definitions.back();
+    const auto first = object.allocation;
+    Require(plan.logical_objects[first.value] == last &&
+        LinearReferenceBounds(graph, domain, first, last) &&
+        (!previous || ReferencePosition(graph, domain, *previous) < ReferencePosition(graph, domain, first)));
+    for (const auto field : object.definitions) Require(plan.operations[field.value] == OpEvaluation{EvaluationKind::kInitializer});
+    Domain(graph, plan, index, intervals, domain, used, object).Verify(consumed);
+    objects[first.value] = 1;
+    previous = last;
+  }
+}
+
 void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& plan,
     std::span<const DiscardedSelection> effects) {
   // Only staged literals can contribute definitions to ReferenceObject.
@@ -4613,6 +4671,41 @@ std::vector<std::optional<OpId>> IndexRetainedLiteralCommits(
 }
 }  // namespace
 
+void BuildLinearLiteralDefinitions(const ValueProgram& graph, EvaluationPlan& plan) {
+  if (!plan.literals) return;
+  const auto pending = [&](const ObjectInit& object) {
+    return plan.logical_objects.empty() || !plan.logical_objects[object.allocation.value];
+  };
+  if (std::none_of(plan.literals->objects.begin(), plan.literals->objects.end(), [&](const auto& object) {
+        return StagedNativeObject(graph, object) && pending(object);
+      })) return;
+  DomainIndex domain(graph);
+  const auto index = IndexSelections(graph, plan, {}, domain);
+  std::vector<Interval> intervals(graph.ops.size());
+  const std::vector<SelectionBlock> used;
+  std::vector<std::pair<OpId, UseId>> selected;
+  std::optional<OpId> previous;
+  for (const auto* literal : LinearLiteralDefinitions(graph, plan, domain, pending)) {
+    const auto object = LinearLiteralDefinition(*plan.literals, *literal);
+    const auto first = object.allocation;
+    const auto last = object.definitions.back();
+    const auto root = BeforeLogicalFusion(graph, plan, first.value);
+    if (root.kind != EvaluationKind::kRoot || !LinearReferenceBounds(graph, domain, first, last) ||
+        (previous && ReferencePosition(graph, domain, *previous) >= ReferencePosition(graph, domain, first))) continue;
+    // Replay the native literal at the allocation, using the original field
+    // operands. A spread may call user code, so delaying all writes until
+    // the final definition cannot substitute for this order proof.
+    previous = last;
+    if (!Domain(graph, plan, index, intervals, domain, used, object).Build(selected)) continue;
+    Require(selected.empty());
+    if (plan.logical_objects.empty()) plan.logical_objects.resize(graph.ops.size());
+    if (plan.logical_values.empty()) plan.logical_values.resize(graph.values.size());
+    plan.operations[first.value] = root;
+    plan.logical_objects[first.value] = last;
+    for (const auto field : object.definitions) plan.operations[field.value] = {EvaluationKind::kInitializer};
+  }
+}
+
 void BuildRetainedLiteralCommits(const ValueProgram& graph, EvaluationPlan& plan, std::span<const EvaluationUses> visible, const DominatorTree* phased_dominators,
     const ClassKeyOperands* class_keys, std::span<const DiscardedSelection> effects) {
   if (plan.flow == EvaluationFlow::kNormal) BuildLinearLiteralReferences(graph, plan, effects);
@@ -5148,6 +5241,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       Require(values[target.value] && plan.logical_values[target.value].has_value());
     }
   }
+  VerifyLinearLiteralDefinitions(graph, plan, index, domain_index, intervals, used, objects, consumed);
   for (std::size_t i = 0; i < values.size(); ++i) {
     if (plan.logical_values[i].has_value() == (values[i] != 0) &&
         (!independent_required[i] || local_domains[i])) continue;
