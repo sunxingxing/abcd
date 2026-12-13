@@ -43,13 +43,13 @@ struct ExceptionCopies {
   std::uint64_t work = 0;
 };
 // The single interpretation of an exceptional copy occurrence. A copy that
-// the verified for-of protocol consumes has no executable source staging:
-// its destination belongs to the native iteration or close. Every
+// a verified native enumeration or iterator protocol consumes has no
+// executable source staging: its destination belongs to that protocol. Every
 // consumer (selection discovery, corridors, operands, flow) asks this owner
 // instead of reading raw bundle counts, so all stages agree.
 // An identity phi reads its root directly, so its copies stage nothing either.
 inline bool ConsumedCopyUse(ExceptionCopyProjection projection, PhiCopyUse use) {
-  return use == PhiCopyUse::kIdentity ||
+  return use == PhiCopyUse::kIdentity || use == PhiCopyUse::kForInProtocol ||
          (projection == ExceptionCopyProjection::kForOfProtocol && use == PhiCopyUse::kForOfProtocol);
 }
 inline bool ProtocolConsumedCopy(const ExceptionCopies& exceptions, const PhiCopies& phis,

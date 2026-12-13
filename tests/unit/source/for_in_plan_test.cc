@@ -300,6 +300,64 @@ abc::MethodBody Body(unsigned count, bool caught, bool split = false,
   }
   return body;
 }
+// Two throwing Before ports see different SSA versions of the same private
+// enumerator and different language values in the ordinary snapshot.
+abc::MethodBody ProtectedEnumeratorBody(unsigned aliases) {
+  using Op = abc::Opcode;
+  std::vector<std::uint8_t> bytes;
+  const auto emit = [&](Op op, std::initializer_list<std::uint8_t> operands = {}) {
+    const auto pc = bytes.size();
+    bytes.push_back(static_cast<std::uint8_t>(op));
+    bytes.insert(bytes.end(), operands);
+    return pc;
+  };
+  const auto patch = [&](std::size_t from, std::size_t to) {
+    const auto delta = static_cast<std::uint32_t>(to - from);
+    for (unsigned i = 0; i < sizeof(delta); ++i)
+      bytes[from + 1 + i] = static_cast<std::uint8_t>(delta >> (8 * i));
+  };
+  constexpr std::uint8_t enumerator = 0, key = 1, state = 2, alias = 3, input = 4, visit = 5;
+  emit(Op::kLDUNDEFINED);
+  emit(Op::kSTA_V8, {state});
+  emit(Op::kLDA_V8, {input});
+  emit(Op::kGETPROPITERATOR);
+  emit(Op::kSTA_V8, {enumerator});
+  const auto header = emit(Op::kGETNEXTPROPNAME_V8, {enumerator});
+  emit(Op::kSTA_V8, {key});
+  emit(Op::kLDUNDEFINED);
+  emit(Op::kEQ_IMM8_V8, {0, key});
+  const auto exhausted = emit(Op::kJNEZ_IMM32, {0, 0, 0, 0});
+  const auto protected_begin = emit(Op::kLDA_V8, {visit});
+  emit(Op::kCALLARG1_IMM8_V8, {0, key});
+  emit(Op::kSTA_V8, {state});
+  if (!aliases) emit(Op::kMOV_V8_V8, {enumerator, enumerator});
+  for (unsigned i = 0; i < aliases; ++i) {
+    emit(Op::kMOV_V8_V8, {alias, enumerator});
+    emit(Op::kMOV_V8_V8, {enumerator, alias});
+  }
+  emit(Op::kLDA_V8, {visit});
+  emit(Op::kCALLARG1_IMM8_V8, {0, key});
+  const auto normal = emit(Op::kJMP_IMM32, {0, 0, 0, 0});
+  const auto handler = emit(Op::kLDA_V8, {visit});
+  emit(Op::kCALLARG1_IMM8_V8, {0, state});
+  const auto repeat = emit(Op::kJMP_IMM32, {0, 0, 0, 0});
+  patch(normal, repeat);
+  patch(repeat, header);
+  patch(exhausted, bytes.size());
+  emit(Op::kLDA_V8, {state});
+  emit(Op::kRETURN);
+  auto body = test::Body(bytes);
+  abc::TryRegion region;
+  region.offset = {static_cast<std::uint32_t>(protected_begin)};
+  region.length = static_cast<std::uint32_t>(normal - protected_begin);
+  region.handler_count = 1;
+  body.tries.push_back(region);
+  abc::CatchHandler catch_region;
+  catch_region.offset = {static_cast<std::uint32_t>(handler)};
+  catch_region.length = static_cast<std::uint32_t>(repeat - handler);
+  body.handlers.push_back(catch_region);
+  return body;
+}
 ForInPlan Prove(const ValueProgram& graph) {
   auto result = BuildForInPlan(graph);
   if (const auto* error = std::get_if<ForInFailure>(&result)) {
@@ -687,6 +745,36 @@ EvaluationPlan Evaluated(const ValueProgram& graph) {
   return plan;
 }
 void Evaluation() {
+  for (unsigned aliases : {0U, 1U, 200U, 201U, 400U}) {
+    const auto graph = Import(ProtectedEnumeratorBody(aliases), 4, 2);
+    const auto plan = Evaluated(graph);
+    std::optional<std::size_t> private_input;
+    std::optional<CatchSlotId> ordinary_slot;
+    for (std::size_t b = 0; b < plan.phis->bundles.size(); ++b) {
+      if (!std::holds_alternative<ThrowCopies>(plan.exceptions->placements[b])) continue;
+      const auto& bundle = plan.phis->bundles[b];
+      for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
+        switch (plan.phis->projection[i]) {
+          case PhiCopyUse::kForInProtocol:
+            private_input = i;
+            Check(!plan.exceptions->staging[i]);
+            break;
+          case PhiCopyUse::kRetained:
+            Check(plan.exceptions->staging[i].has_value());
+            ordinary_slot = plan.exceptions->staging[i];
+            break;
+          case PhiCopyUse::kIdentity:
+          case PhiCopyUse::kForOfProtocol:
+            break;
+        }
+      }
+    }
+    Check(private_input && ordinary_slot);
+    auto forged = *plan.exceptions;
+    forged.staging[*private_input] = ordinary_slot;
+    Check(std::get<ExceptionCopyError>(VerifyExceptionCopies(graph, *plan.phis, forged)) ==
+          ExceptionCopyError::kSlot);
+  }
   for (bool caught : {false, true}) for (bool split : {false, true}) {
     const auto graph = Import(Body(1, caught, split), 0, 5);
     const auto plan = Evaluated(graph); Check(plan.for_in->loops.size() == 1);
@@ -832,6 +920,7 @@ int main(int argc, char** argv) {
   if (argc > 2 && std::string_view(argv[1]) == "--emission-file") { emission_checks = true; File(argv[2], argc > 3 ? static_cast<unsigned>(std::stoul(argv[3])) : 0); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--emission") {
     emission_checks = true;
+    for (unsigned aliases : {0U, 1U}) Import(ProtectedEnumeratorBody(aliases), 4, 2);
     SinglePass();
     NestedIterationPrefix();
     ForwardedCopyState();
