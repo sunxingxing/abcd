@@ -596,6 +596,102 @@ async function checkPhasedGuardedArguments() {
   return cases;
 }
 
+async function checkLateGuardedRead() {
+  const fixtures = [
+    ['nullish', 'input.value ?? ""', 'outer.wrap(CALL)'],
+    ['boolean', 'input.value || ""', 'outer.wrap(CALL)'],
+    ['ternary', 'input.flag ? input.value : ""', 'finish(CALL)'],
+    ['optional', 'input.value?.code ?? ""', 'finish(CALL)'],
+  ];
+  const observe = (create, mode, early, replace, fault) => {
+    const events = [];
+    const marker = new Error('injected effect');
+    const event = (label, result) => {
+      events.push(label);
+      if (fault === label) throw marker;
+      return result;
+    };
+    const payload = {get code() { return event('code', 22); }};
+    const describe = args => args.map(value => value === payload ? 'input object' : value);
+    const sink = {get send() {
+      return event('lookup', function (...args) {
+        assert.equal(this, sink);
+        return event('send', describe(args));
+      });
+    }};
+    const input = {
+      get flag() { return event('flag', mode !== 'skipped'); },
+      get value() {
+        if (replace) Object.defineProperty(sink, 'send', {configurable: true, value(...args) {
+          assert.equal(this, sink);
+          return event('replacement', describe(args));
+        }});
+        return event('input', mode === 'empty' ? null : payload);
+      },
+    };
+    const outer = {
+      get wrap() {
+        return event('outer lookup', function (value) {
+          assert.equal(this, outer);
+          return event('wrap', ['wrapped', value]);
+        });
+      },
+      failed(error, saved) {
+        const name = error === marker ? 'injected' : error.name;
+        assert.ok(name === 'injected' || name === 'ReferenceError', name);
+        events.push(['caught', name, saved]);
+        return name;
+      },
+    };
+    const style = {get kind() { return event('kind', 'selected style'); }};
+    const palette = {get style() { return event('style', style); }};
+    let beforeInitialization;
+    const run = create(sink, callback => {
+      if (early) beforeInitialization = callback(input);
+      return palette;
+    }, outer, value => event('finish', ['finished', value]));
+    return {events, beforeInitialization, result: run(input)};
+  };
+  let count = 0;
+  for (const [name, left, wrapper] of fixtures) {
+    const expression = wrapper.replace('CALL', `sink.send(${left}, palette.style.kind)`);
+    const text = `export function create(sink, before, outer, finish) {
+      function run(input) {
+        let saved;
+        try { saved = ${expression}; return saved; }
+        catch (error) { return outer.failed(error, saved); }
+      }
+      const palette = before(run);
+      return run;
+    }`;
+    const original = await import('data:text/javascript,' + encodeURIComponent(text));
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const stem = `late-read-${name}-api${api}-O${opt}`;
+      const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
+      writeFileSync(input, text);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        `--target-api-version=${api}`, `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${stem} ${JSON.stringify(record?.source_failure)}`);
+      const restored = await import('data:text/javascript,' +
+        encodeURIComponent(readFileSync(join(output, record.source), 'utf8')));
+      for (const mode of ['empty', 'present', 'skipped']) {
+        for (const early of [true, false]) for (const replace of [true, false]) {
+          for (const fault of [null, 'outer lookup', 'lookup', 'flag', 'input', 'code', 'style', 'kind', 'send',
+            'replacement', 'wrap', 'finish']) {
+            assert.deepEqual(observe(restored.create, mode, early, replace, fault),
+              observe(original.create, mode, early, replace, fault), `${stem} ${mode} ${early} ${replace} ${fault}`);
+            ++count;
+          }
+        }
+      }
+    }
+  }
+  return count;
+}
+
 async function checkSpreadOperands() {
   const inputs = [
     'result.extra?.options',
@@ -1346,7 +1442,8 @@ try {
   }
   console.log(JSON.stringify({cases, discardedNestedArgumentCases, objectMemberCases: await checkObjectMemberReference(), siblingCases: await checkSiblingOperands(),
     publishedSiblingCases: await checkPublishedSiblingOperands(),
-    phasedGuardedArguments: await checkPhasedGuardedArguments(), nestedFallbackOperands: await checkNestedFallbackOperands(),
+    phasedGuardedArguments: await checkPhasedGuardedArguments(), lateGuardedReads: await checkLateGuardedRead(),
+    nestedFallbackOperands: await checkNestedFallbackOperands(),
     composedEarlierArguments: await checkComposedEarlierArguments(), earlierSelections: await checkEarlierSelections(),
     completedSelectionSnapshots: await checkCompletedSelectionSnapshots(), spreadOperands: await checkSpreadOperands(),
     restoredSnapshotPrefixes: await checkRestoredSnapshotPrefixes(),
