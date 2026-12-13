@@ -155,6 +155,15 @@ void VisitGuardRecoveryReads(const analysis::ValueProgram& graph, const Evaluati
   }
 }
 }  // namespace
+bool IsRetainedImmediateCopy(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::OpId id) {
+  const auto& placement = plan.operations[id.value];
+  return placement.kind == EvaluationKind::kRoot && !placement.consumer &&
+      (placement.temporary == TemporaryReason::kMultipleUses ||
+       placement.temporary == TemporaryReason::kCrossRegionValue) &&
+      ImmediateCopyOperand(graph, id).has_value();
+}
+
 std::optional<analysis::ValueOperand> RepeatedEvaluationOperand(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, const analysis::ValueOperand& operand) {
   using namespace analysis;

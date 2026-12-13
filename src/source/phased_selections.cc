@@ -1154,15 +1154,16 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         const auto* merged = std::get_if<ValueId>(&use.owner);
         if (!value || !merged) return {};
         // The original placement still has priority for a closed expression.
-        // Borrow new literal ownership to resolve a genuinely retained member
-        // Reference. The matching phi occurrence owns this argument, while
-        // the later Reference replay checks where the argument runs.
+        // Borrow the literal's proved operand ownership when a retained
+        // Reference or staged field demands the result. The matching phi
+        // occurrence and later replay still prove where each operand runs.
         // A sealed selection continues to consume these same incoming uses
         // after the member call adopts its argument. Replay the original arm
         // even when this publication has resolved the retained Reference.
         const bool sealed = merged->value < evaluation.logical_values.size() &&
             evaluation.logical_values[merged->value].has_value();
-        if (borrowed_literal && !sealed && !blocked_argument(*merged)) return {};
+        if (borrowed_literal && !sealed && !blocked_argument(*merged) &&
+            !(expanded_prefix && selection_dependency(*merged, kArgumentOrField))) return {};
         if (copies[edge.value] > 1 || retained_effect) {
           // The retained source's writes keep their original edge even
           // when it supplies the only copy. Check any discarded effects in

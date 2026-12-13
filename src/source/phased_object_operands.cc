@@ -481,10 +481,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
         (root != owner && !child_input &&
             !ValueAvailableAt(graph, effects->Dominators(), *value, site.block, site.order))) {
       if (RepeatedEvaluationOperand(graph, plan, operand)) continue;
-      if (immediate_leaves && producer &&
-          plan.operations[producer->op.value] ==
-              OpEvaluation{EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses} &&
-          ImmediateCopyOperand(graph, producer->op)) {
+      if (immediate_leaves && producer && IsRetainedImmediateCopy(graph, plan, producer->op)) {
         const auto slot = std::ranges::lower_bound(native_projections, *allocation, {}, &std::pair<OpId, OpId>::first);
         if (slot != native_projections.end() && slot->first == *allocation) {
           candidate_leaves.emplace_back(*allocation, producer->op);
