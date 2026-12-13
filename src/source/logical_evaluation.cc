@@ -1585,21 +1585,45 @@ OpId ArrayTail(const EvaluationPlan& plan, const ArrayInitialization& array) {
   return ArrayInitializations(plan)->steps[array.first + array.count - 1].operation;
 }
 
+struct ArrayCallConsumer { UseId use; OpId call; };
+
+std::optional<ArrayCallConsumer> ArrayCallUse(const ValueProgram& graph, const EvaluationPlan& plan,
+    const DomainIndex& domain, const ArrayInitialization& array, std::span<const EvaluationUses> visible) {
+  if (visible.empty() || CallSpread(plan.call_spread_contract) != CallSpreadSemantics::kPrivateArgumentsV1) return {};
+  const auto& uses = visible[array.allocation.value];
+  if (!uses.first || uses.multiple) return {};
+  const auto& input = graph.uses[uses.first->value];
+  const auto* call = std::get_if<OpId>(&input.owner);
+  if (!call || input.role != OperandRole::kArgument) return {};
+  const auto& op = graph.ops[call->value];
+  const auto* invoke = std::get_if<ValueInvoke>(&op.operation);
+  // Member calls still use their saved Reference proof. Here the receiver
+  // has no source evaluation and the original callee placement stays fixed.
+  if (!invoke || invoke->form != CallArgumentForm::kApplyArray ||
+      !HasUndefinedApplyReceiver(graph, plan, op)) return {};
+  const auto& tail = graph.ops[ArrayTail(plan, array).value];
+  if (!domain.Follows(tail.block, op.block) || (tail.block == op.block && tail.order >= op.order)) return {};
+  return ArrayCallConsumer{*uses.first, *call};
+}
+
 // Use the construction's original operand order. Include prerequisite
 // selections in its predicate and retain any proved incoming keep edge.
 // Between selections the normal corridor still has to be exact.
 const ArrayInitialization* SelectedArrayRoute(const ValueProgram& graph, const EvaluationPlan& plan,
     const SelectionIndex& index, const DomainIndex& domain, std::span<const SelectionRegion> regions,
-    const SelectionRegion& first, std::vector<const SelectionRegion*>& route) {
+    const SelectionRegion& first, std::vector<const SelectionRegion*>& route,
+    std::span<const EvaluationUses> visible, std::optional<ArrayCallConsumer>& consumer) {
   if (index.array_regions.empty()) return nullptr;
   const auto* array = index.array_regions[first.branch.value].starts;
   if (!array) return nullptr;
   const auto* arrays = ArrayInitializations(plan);
   // A sole phi input owns the complete expression on its original edge.
   // Its independently verified tail still follows the last array event.
-  const auto placement = plan.operations[array->allocation.value].kind;
+  const auto& placement = plan.operations[array->allocation.value];
+  const auto eager_consumer = ArrayCallUse(graph, plan, domain, *array, visible);
   if (arrays->nested[array->allocation.value] ||
-      (placement != EvaluationKind::kRoot && placement != EvaluationKind::kPhiInput)) return nullptr;
+      (placement.kind != EvaluationKind::kRoot && placement.kind != EvaluationKind::kPhiInput &&
+       !(eager_consumer && placement.kind == EvaluationKind::kInline && placement.consumer == eager_consumer->use))) return nullptr;
   const auto& last = graph.ops[ArrayTail(plan, *array).value];
   const auto allocation = graph.ops[array->allocation.value].block;
   const SelectionRegion* previous = nullptr;
@@ -1620,6 +1644,7 @@ const ArrayInitialization* SelectedArrayRoute(const ValueProgram& graph, const E
     previous = region;
   }
   if (route.front() != &first || !domain.Follows(route.back()->join, last.block)) return nullptr;
+  if (placement.kind != EvaluationKind::kPhiInput) consumer = eager_consumer;
   return array;
 }
 
@@ -1681,8 +1706,10 @@ class Domain {
  public:
   Domain(const ValueProgram& graph, const EvaluationPlan& plan, const SelectionIndex& selections,
       std::span<const SelectionRegion* const> route, std::vector<Interval>& intervals, DomainIndex& index,
-      const std::vector<SelectionBlock>& used, const ArrayInitialization& array)
-      : Domain(graph, plan, selections, route, intervals, index, used, {}, {}, {}, {}, &array) {}
+      const std::vector<SelectionBlock>& used, const ArrayInitialization& array,
+      std::optional<ArrayCallConsumer> consumer = {})
+      : Domain(graph, plan, selections, route, intervals, index, used, {}, {}, {}, {}, &array,
+            {}, {}, {}, nullptr, {}, nullptr, consumer) {}
 
   Domain(const ValueProgram& graph, const EvaluationPlan& plan, const SelectionIndex& selections,
       std::span<const SelectionRegion* const> route, std::vector<Interval>& intervals, DomainIndex& index,
@@ -1697,10 +1724,11 @@ class Domain {
       std::optional<OpId> reference = {}, std::optional<OpId> linear_start = {}, const ArrayInitialization* array = nullptr,
       std::optional<WorkBlockId> arm_entry = {}, std::span<const WorkBlockId> arm_path = {},
       std::span<const BoundFieldSelection> effects = {}, ConstructionMembers* reference_members = nullptr,
-      std::optional<OpId> argument_lookup = {}, const SelectionCorridors* linear_corridors = nullptr)
+      std::optional<OpId> argument_lookup = {}, const SelectionCorridors* linear_corridors = nullptr,
+      std::optional<ArrayCallConsumer> array_consumer = {})
       : graph_(graph), plan_(plan), selections_(selections), route_(route), intervals_(intervals),
-        index_(index), object_(object), array_(array), field_selections_(effects),
-        last_owner_(reference ? *reference : object ? ObjectTail(graph, *object) : array ? ArrayTail(plan, *array) :
+        index_(index), object_(object), array_(array), array_consumer_(array_consumer), field_selections_(effects),
+        last_owner_(array_consumer ? array_consumer->call : reference ? *reference : object ? ObjectTail(graph, *object) : array ? ArrayTail(plan, *array) :
             LogicalOwner(graph, plan, selections.consumers[route.back()->branch.value].InlineUse(), route.back()->branch)),
         linear_(linear_start.has_value()),
         reference_fields_(linear_ || reference_members != nullptr), argument_lookup_(argument_lookup) {
@@ -1790,6 +1818,7 @@ class Domain {
       for (const auto field : object_->definitions) index_.owners[field.value] = 1;
       for(const auto allocation:object_->allocations) {Require(!index_.constructed[allocation.value]);index_.constructed[allocation.value]=1;}
     }
+    if (array_consumer_) index_.owners[last_owner_.value] = 1;
     for (const auto owner : chain_) { index_.owners[owner.value] = 1; }
     Dependencies(!reference && !object_ && !array_);
   }
@@ -1810,6 +1839,7 @@ class Domain {
       for (const auto field : object_->definitions) index_.owners[field.value] = 0;
       for(const auto allocation:object_->allocations) index_.constructed[allocation.value]=0;
     }
+    if (array_consumer_) index_.owners[last_owner_.value] = 0;
     for (const auto owner : chain_) index_.owners[owner.value] = 0;
   }
   bool Build(std::vector<std::pair<OpId, UseId>>& selected, std::optional<ValueId> enclosed_keep = {},
@@ -1879,10 +1909,11 @@ class Domain {
           const bool logical = index_.branches[producer->value] == use;
           const bool base = field && selections_.fields[id.value] == *producer;
           const bool literal = Object(*producer) && selections_.object_consumers[producer->value] == use;
+          const bool array_argument = array_consumer_ && array_consumer_->use == use && array_->allocation == *producer;
           const bool owned = (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kLogicalLeft || placement.kind == EvaluationKind::kPredicateSnapshot) && placement.consumer == use;
           const bool candidate = Candidate(id, occurrence, *producer, field);
-          if (!owned && !logical && !candidate && !base && !literal) return true;
-          if (!consume(intervals_[producer->value])) return !owned && !logical && !base && !literal;
+          if (!owned && !logical && !candidate && !base && !literal && !array_argument) return true;
+          if (!consume(intervals_[producer->value])) return !owned && !logical && !base && !literal && !array_argument;
           if (candidate && !base && !literal) selected.emplace_back(*producer, use);
           if (literal) ++objects_consumed;
           if (logical) ++selections_consumed;
@@ -2132,6 +2163,7 @@ class Domain {
     return allocation && index_.constructed[allocation->value];
   }
   bool Candidate(OpId id, const OperandUse& occurrence, OpId producer, bool field) const {
+    if (array_consumer_ && id == array_consumer_->call) return false;
     const auto& op = graph_.ops[id.value]; const auto& placement = plan_.operations[producer.value];
     // A staged allocation and its own definitions move as a group. A plain
     // operand candidate cannot remove the binding used by retained writes.
@@ -2174,7 +2206,10 @@ class Domain {
     if (reference_arrays_ && members != expected) return false;
     if (!array_) return true;
     const auto allocation = array_->allocation;
-    return Inside(allocation) && intervals_[allocation.value].end == serial &&
+    // A call can consume the array's certified effect suffix. The call
+    // itself remains at its original position after callee and arguments.
+    const auto end = array_consumer_ ? serial - Event(last_owner_) : serial;
+    return Inside(allocation) && intervals_[allocation.value].end == end &&
         members == selections_.array_regions[allocation.value].members;
   }
   std::optional<OpId> ArrayOwner(OpId id) const {
@@ -2427,6 +2462,7 @@ class Domain {
   std::span<const SelectionRegion* const> route_; std::vector<Interval>& intervals_;
   DomainIndex& index_; std::optional<SelectedObject> object_;
   const ArrayInitialization* array_;
+  std::optional<ArrayCallConsumer> array_consumer_;
   std::span<const BoundFieldSelection> field_selections_;
   std::vector<BoundFieldSelection> bound_fields_;
   bool valid_field_selections_ = true;
@@ -4007,12 +4043,19 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
         (index.consumers[region.branch.value].reference_only && !index.IsScopedContinuation(region.branch))) continue;
     if (!Available(graph, region, used) || !construction_ready(region)) continue;
     selected.clear(); route.clear();
-    const auto* array = SelectedArrayRoute(graph, plan, index, domain_index, regions, region, route);
+    std::optional<ArrayCallConsumer> array_consumer;
+    const auto* array = SelectedArrayRoute(graph, plan, index, domain_index, regions, region, route,
+        closed_operands.visible, array_consumer);
     if (array) {
       if (!std::ranges::all_of(route, [&](const auto* member) {
             return Available(graph, *member, used) && construction_ready(*member);
-          }) ||
-          !Domain(graph, plan, index, route, intervals, domain_index, used, *array).Build(selected)) continue;
+          })) continue;
+      if (array_consumer && !Domain(graph, plan, index, route, intervals, domain_index, used, *array,
+            array_consumer).Build(selected)) {
+        selected.clear();
+        array_consumer.reset();
+      }
+      if (!array_consumer && !Domain(graph, plan, index, route, intervals, domain_index, used, *array).Build(selected)) continue;
     } else {
       if (SelectedArrayInput(plan, *index.consumers[region.branch.value].InlineUse())) continue;
       route.assign(1, &region);
@@ -4065,6 +4108,8 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
       }
     }
     if (!joint_closure(route) || !prefixes.Ready(route)) continue;
+    if (array_consumer)
+      plan.operations[array->allocation.value] = {EvaluationKind::kInline, array_consumer->use, {}};
     if (object) {
       // The first retained base may have owned the allocation as a snapshot.
       // In a native literal that base is implicit, so restore its sole root.
@@ -4091,7 +4136,8 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
       const auto owner = std::get<OpId>(graph.uses[consumer.value].owner);
       // The consumed join prefix ends at the domain's last included event.
       used[selected_region->join.value].prefix_end = array
-          ? ScopedJoinPrefix(graph, selected_region->join, selected_region == route.back() ? ArrayTail(plan, *array) : owner)
+          ? ScopedJoinPrefix(graph, selected_region->join, selected_region == route.back()
+                ? (array_consumer ? array_consumer->call : ArrayTail(plan, *array)) : owner)
           : selected_region == route.back() && !object
           ? InlineAncestors(graph, plan, owner)
           : selected_region==route.back() && object ? ObjectTail(graph,*object)
@@ -4994,7 +5040,11 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     if (!plan.logical_values[region.merged.value] || values[region.merged.value]) continue;
     Require(Available(graph, region, used) && index.consumers[region.branch.value].InlineUse());
     route.clear();
-    const auto* array = SelectedArrayRoute(graph, plan, index, domain_index, regions, region, route);
+    std::optional<ArrayCallConsumer> array_consumer;
+    const auto* array = SelectedArrayRoute(graph, plan, index, domain_index, regions, region, route,
+        visible, array_consumer);
+    if (array && plan.operations[array->allocation.value].kind != EvaluationKind::kInline)
+      array_consumer.reset();
     if (!array) {
       Require(!SelectedArrayInput(plan, *index.consumers[region.branch.value].InlineUse()));
       route.assign(1, &region);
@@ -5041,7 +5091,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       if (!local_domains.empty()) local_domains[selected_region->merged.value] = 1;
     }
     Require(prefix_domains.Ready(route));
-    if (array) Domain(graph, plan, index, route, intervals, domain_index, used, *array).Verify(consumed);
+    if (array) Domain(graph, plan, index, route, intervals, domain_index, used, *array, array_consumer).Verify(consumed);
     else Domain(graph, plan, index, route, intervals, domain_index, used, object).Verify(consumed);
     for (const auto* member : route) { prefix_domains.Publish(*member); }
     for (const auto* selected_region : route) {
@@ -5049,7 +5099,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       const auto consumer = *index.consumers[selected_region->branch.value].InlineUse();
       const auto owner = std::get<OpId>(graph.uses[consumer.value].owner);
       used[selected_region->join.value].prefix_end = array
-          ? ScopedJoinPrefix(graph, selected_region->join, selected_region == route.back() ? ArrayTail(plan, *array) : owner)
+          ? ScopedJoinPrefix(graph, selected_region->join, selected_region == route.back()
+                ? (array_consumer ? array_consumer->call : ArrayTail(plan, *array)) : owner)
           : selected_region==route.back() && object
           ? ObjectTail(graph,*object)
           : selected_region != route.back() && index.IsScopedContinuation(selected_region->branch)
