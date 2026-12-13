@@ -40,11 +40,9 @@ struct CatchFlowState {
 struct AwaitCatchFlowProof {
   std::vector<CatchFlowState> states;
   std::vector<CatchFlowEvidence> queries;
-  std::size_t peak_bytes = 0;
-  std::uint64_t work = 0;
 };
-struct CatchFlowCost { std::size_t peak_bytes; std::uint64_t work; };
-// A diagnostic payload, separately owned and charged; it does not authorize
+struct VerifiedCatchFlow {};
+// A separately owned diagnostic payload; it does not authorize
 // normalization or effectful IteratorClose projection. Each query is fixed-size.
 struct AwaitCatchFlowDiagnostic {
   std::vector<CatchFlowEvidence> queries;
@@ -53,15 +51,15 @@ struct AwaitCatchFlowDiagnostic {
   bool operator==(const AwaitCatchFlowDiagnostic&) const = default;
 };
 // Revalidates supplied AwaitRegions on the immutable original body. All raw
-// effects/dispatch and register Commit points remain present. Sparse state
-// expansion has a linear admission quota; exhaustion is a resource refusal,
-// never deadness. O((V+E) log V) admitted work, O(V+E) admitted storage.
+// effects/dispatch and register Commit points remain present. For S reachable
+// (event, slot) pairs, closure and summaries use O(S log(S+1)) time and
+// O(S) space in addition to the raw graph and query list.
 [[nodiscard]] std::variant<AwaitCatchFlowProof, CatchFlowFailure> ProveAwaitCatchFlow(
     const abc::MethodBody&, std::span<const AwaitRegion>, abc::ProfileId,
     std::uint64_t frame_size, abc::CodeOffset completion_handler);
 // Rebuilds original effects and dispatch; checks the supplied closure, every
 // successor, query root and summary. Does not trust builder coverage/kill flags.
-[[nodiscard]] std::variant<CatchFlowCost, CatchFlowFailure> VerifyAwaitCatchFlow(
+[[nodiscard]] std::variant<VerifiedCatchFlow, CatchFlowFailure> VerifyAwaitCatchFlow(
     const abc::MethodBody&, std::span<const AwaitRegion>, abc::ProfileId,
     std::uint64_t frame_size, abc::CodeOffset completion_handler,
     const AwaitCatchFlowProof&);

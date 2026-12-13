@@ -12,7 +12,6 @@ using namespace abcd;
 using namespace abcd::analysis;
 namespace {
 constexpr std::uint64_t kFrame = 8;
-constexpr std::size_t kBytes = 1 << 20;
 std::uint8_t Op(abc::Opcode value) { return static_cast<std::uint8_t>(value); }
 // The await protocol with its THROW constant read by `load`, followed by
 // `continuation`. v0 is the generator, v1/v2 the result/mode, v5 a constant.
@@ -133,6 +132,50 @@ int main() {
   }
   split.insert(split.end(), overwrite.begin(), overwrite.end());
   test::Check(Shape(Protocol(split, from_v5, reload)));
+  // The first visit proves v5. A later back edge can invalidate the same
+  // obligation, even if the entry path originally supplied THROW.
+  for (bool preserve : {false, true}) {
+    auto loop = Store(Literal(one), 5);
+    const auto header = loop.size();
+    loop.insert(loop.end(), step.begin(), step.end());
+    const auto update = Store(Literal(preserve ? one : 0), 5);
+    loop.insert(loop.end(), update.begin(), update.end());
+    const auto back = static_cast<std::uint8_t>(header - loop.size());
+    loop.insert(loop.end(), {Op(abc::Opcode::kJEQZ_IMM8), back, Op(abc::Opcode::kRETURN)});
+    test::Check(preserve ? Accepted(loop) : Shape(loop));
+  }
+  // The await is only reachable through dispatch. Its saved register
+  // survives the throw, whereas the accumulator receives the exception.
+  for (bool preserve : {false, true}) {
+    auto code = Store(Literal(preserve ? one : 0), 5);
+    constexpr auto op = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
+    abc::TryRegion region{};
+    region.offset = {static_cast<std::uint32_t>(code.size())};
+    region.length = 2;
+    region.handler_count = 1;
+    code.insert(code.end(), {static_cast<std::uint8_t>(op), static_cast<std::uint8_t>(op >> 8)});
+    abc::CatchHandler handler{};
+    handler.offset = {static_cast<std::uint32_t>(code.size())};
+    code = Protocol(std::move(code), from_v5, reload);
+    handler.length = static_cast<std::uint32_t>(code.size()) - handler.offset.value;
+    auto body = test::Body(code);
+    body.tries.push_back(region);
+    body.handlers.push_back(handler);
+    const auto found = FindAwaitRegions(body, abc::ProfileId::kDynamic1206, kFrame);
+    if (preserve) test::Check(std::get<std::vector<AwaitRegion>>(found).size() == 1);
+    else test::Check(std::get<AwaitRegionFailure>(found).kind == AwaitRegionError::kUnsupportedShape);
+  }
+  // A skipped obligation cannot be certified merely because no visit failed.
+  auto skipped = Protocol(Store(Literal(one), 5), from_v5, reload);
+  const auto skip = static_cast<std::uint8_t>(skipped.size() + 1);
+  skipped.insert(skipped.begin(), {Op(abc::Opcode::kJMP_IMM8), skip});
+  test::Check(Shape(skipped));
+  // Deprecated explicit-value await is an await candidate, but does not
+  // satisfy the accumulator-based protocol. Do not silently skip it.
+  const auto legacy = static_cast<std::uint16_t>(
+      abc::Opcode::kDEPRECATED_ASYNCFUNCTIONAWAITUNCAUGHT_PREF_V8_V8);
+  test::Check(Shape({static_cast<std::uint8_t>(legacy), static_cast<std::uint8_t>(legacy >> 8),
+                     0, 1, Op(abc::Opcode::kRETURN)}));
   // The continuation may overwrite the accumulator, never read the comparison.
   test::Check(Accepted(Protocol({}, Literal(one), Literal(0))));
   test::Check(Shape(Protocol({}, Literal(one), {Op(abc::Opcode::kSTA_V8), 3})));

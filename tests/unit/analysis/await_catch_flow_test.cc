@@ -42,7 +42,7 @@ AwaitCatchFlowProof Run(const Fixture& f) {
   auto result=ProveAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion);
   if(auto* e=std::get_if<CatchFlowFailure>(&result)) {std::cerr<<"flow failure "<<static_cast<unsigned>(e->kind)<<'\n';test::Check(false);}
   auto proof=std::get<AwaitCatchFlowProof>(std::move(result));
-  test::Check(std::holds_alternative<CatchFlowCost>(VerifyAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,proof)));
+  test::Check(std::holds_alternative<VerifiedCatchFlow>(VerifyAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,proof)));
   return proof;
 }
 void Reject(const Fixture& f,const AwaitCatchFlowProof& proof) {
@@ -109,33 +109,48 @@ void Cases() {
 }
 void Dense() {
   // Many distinct queried slots share one handler. The register/event product
-  // is dense: pre-paid sparse admission must refuse, never report unobserved.
+  // is dense. Every query still needs a verified path to the caller exit.
   auto f=Make(std::array<std::uint8_t,2>{0x61,100},800,32);
+  std::size_t cursor = 0;
   for(unsigned r=0;r<f.regions.size();++r) {
     const auto region=f.regions[r];
-    for(auto& site:f.body.instructions) if(site.offset>=region.await&&site.offset<=region.continuation)
+    while (cursor < f.body.instructions.size() && f.body.instructions[cursor].offset <= region.continuation) {
+      auto& site = f.body.instructions[cursor++];
+      if (site.offset < region.await) continue;
       for(unsigned j=0;j<site.decoded.operand_count;++j) {
         auto& operand=site.decoded.operands[j];
         if(operand.kind!=abc::OperandKind::kRegister)continue;
         if(operand.raw_bits==1)operand.raw_bits=2*r+1;
         else if(operand.raw_bits==2)operand.raw_bits=2*r+2;
       }
+    }
   }
   auto found=FindAwaitRegions(f.body,kProfile,kFrame);
   test::Check(std::holds_alternative<std::vector<AwaitRegion>>(found));
   f.regions=std::get<std::vector<AwaitRegion>>(std::move(found));
-  const auto result=ProveAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion);
-  test::Check(std::holds_alternative<CatchFlowFailure>(result));
-  const auto reason=std::get<CatchFlowFailure>(result).kind;
-  test::Check(reason==CatchFlowError::kResourceLimit || reason==CatchFlowError::kWorkLimit);
+  auto proof = Run(f);
+  test::Check(proof.queries.size() == 2 * f.regions.size());
+  for (const auto& query : proof.queries) {
+    // The outer catch stores the exception in v4, while the normal path
+    // exits directly. Both paths must be represented for that slot.
+    test::Check(query.terminal.has_value());
+    if (query.query.slot == abc::RegisterId{4})
+      test::Check(query.outcome == CatchFlowOutcome::kCoveredAndTerminal && query.cover == f.completion);
+    else
+      test::Check(query.outcome == CatchFlowOutcome::kTerminal && !query.cover);
+  }
+  // Every slot crosses all 800 transparent instructions.
+  test::Check(proof.states.size() >= proof.queries.size() * 800);
+  proof.states.erase(proof.states.begin() + proof.states.size() / 2);
+  Reject(f, proof);
 }
 void Scale() {
   const std::array<std::uint8_t,2> handler{0x61,4};
   for(unsigned n:{200U,201U,400U,800U}) {
     auto f=Make(handler,n);auto proof=Run(f);
-    test::Check(proof.states.size()<=8*f.body.instructions.size()*4);
+    test::Check(proof.queries.size() == 2 && proof.states.size() >= 2 * n);
     test::Check(std::holds_alternative<AwaitCatchFlowProof>(ProveAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion)));
-    test::Check(std::holds_alternative<CatchFlowCost>(VerifyAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,proof)));
+    test::Check(std::holds_alternative<VerifiedCatchFlow>(VerifyAwaitCatchFlow(f.body,f.regions,kProfile,kFrame,f.completion,proof)));
     auto many=Make(handler,0,n);const auto shared=Run(many);test::Check(shared.queries.size()==2*n);
 
   }

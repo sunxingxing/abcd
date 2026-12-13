@@ -1125,8 +1125,7 @@ the commits that actually reach the use. It records each distinct step root,
 keeps acquisition boundaries, and rejects a close read that has no qualified
 boundary or reaches the call without a normal commit. The reverse worklist
 replay checks the same roots. The indexes are built once per proof. Static
-transport adds linear work for mixed advances only. Dynamic traversal retains
-its input-sized charged state and edge bounds. Iteration binding checks reuse
+transport adds linear work for mixed advances only. Dynamic traversal follows the reachable protocol states and edges. Iteration binding checks reuse
 the already verified canonical identities from the same graph.
 
 For the pinned Ark lowering, a successful `.return` read overwrites the cached
@@ -1144,7 +1143,14 @@ or at a false initializer. Each such initializer must lead back to a
 fresh acquisition without crossing the step of that activation. An elided
 true store still contributes a conceptual write before the getter. A later
 guard must already observe closed on that path. The analysis shares the
-existing raw edge indexes and caps sparse states and transitions per input.
+existing raw edge indexes. It schedules each distinct combination of protocol,
+optional SSA operand and phase node once, even if several edges reach it.
+The number of distinct queries can exceed the number of phase nodes.
+
+An ordinary try propagates distinct escaping destinations to its parent in
+reverse lexical order. Each enclosing try that a destination leaves needs
+its own port. Storage grows with the resulting region and destination pairs.
+The builder checks the representable control ID range before creating nodes.
 
 The target flow distinguishes step exceptions from inline close exceptions.
 The same loop can send a failed `.return` getter to an inner user catch

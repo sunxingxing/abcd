@@ -884,14 +884,9 @@ class Derivation {
     };
     std::pmr::set<Query> seen(&q_.memory);
     std::pmr::vector<Query> pending(&q_.memory);
-    const auto dimension=writes.size()+preds_.size()+in_.ssa.Values().size()+in_.ssa.AllInputs().size();
-    constexpr std::size_t kStatesPerInput=8;
-    q_.Require(dimension<=SIZE_MAX/kStatesPerInput,CloseEntryError::kResourceLimit);
-    const auto limit=dimension*kStatesPerInput;
-    std::size_t traversed=0;
+    // A protocol, operand and phase identify a complete backwards query.
+    // Repeated edges and cycles cannot enqueue the same query twice.
     const auto add=[&](Query query) {
-      q_.Require(traversed<limit,CloseEntryError::kResourceLimit,query.node);
-      ++traversed;
       if(seen.insert(query).second)pending.push_back(query);
     };
     for(const auto& region:scan_.regions) {

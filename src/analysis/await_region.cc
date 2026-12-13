@@ -151,20 +151,27 @@ struct Matched {
   bool reject_taken;
   bool negated_comparison;
 };
+std::optional<CoroutineTransfer> AwaitTransfer(const abc::DecodedInstruction& instruction,
+                                               std::uint64_t frame_size) {
+  if (instruction.opcode != abc::Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8 &&
+      instruction.opcode != abc::Opcode::kDEPRECATED_ASYNCFUNCTIONAWAITUNCAUGHT_PREF_V8_V8)
+    return std::nullopt;
+  const auto lifted = LiftCoroutineInstruction(instruction, frame_size);
+  const auto* transfer = std::get_if<CoroutineTransfer>(&lifted);
+  if (!transfer || transfer->kind != CoroutineTransferKind::kAwait) return std::nullopt;
+  return *transfer;
+}
+
 std::optional<Matched> MatchDispatch(std::span<const abc::BodyInstruction> sites,
-                                     std::uint64_t frame_size) {
-  if (sites.size() <= kBranch) return std::nullopt;
-  const auto awaited = LiftCoroutineInstruction(sites[kAwait].decoded, frame_size);
-  const auto* wait = std::get_if<CoroutineTransfer>(&awaited);
-  if (!wait || wait->kind != CoroutineTransferKind::kAwait ||
-      !std::holds_alternative<Accumulator>(wait->value))
+                                     std::uint64_t frame_size, const CoroutineTransfer& wait) {
+  if (sites.size() <= kBranch || !std::holds_alternative<Accumulator>(wait.value))
     return std::nullopt;
   const auto suspended = LiftCoroutineInstruction(sites[kSuspend].decoded, frame_size);
   const auto* suspend = std::get_if<CoroutineTransfer>(&suspended);
   if (!suspend || suspend->kind != CoroutineTransferKind::kSuspend ||
       !std::holds_alternative<Accumulator>(suspend->value))
     return std::nullopt;
-  const auto* state = std::get_if<abc::RegisterId>(&wait->state);
+  const auto* state = std::get_if<abc::RegisterId>(&wait.state);
   const auto* suspended_state = std::get_if<abc::RegisterId>(&suspend->state);
   const auto result = CopyRegister(sites[kSaveResult], frame_size, true);
   const auto mode = CopyRegister(sites[kSaveMode], frame_size, true);
@@ -218,9 +225,9 @@ bool RejectsWith(std::span<const abc::BodyInstruction> sites,
 }
 
 std::optional<Matched> Match(std::span<const abc::BodyInstruction> sites,
-                             std::uint64_t frame_size) {
+                             std::uint64_t frame_size, const CoroutineTransfer& wait) {
   if (sites.size() < kStepCount) return std::nullopt;
-  auto matched = MatchDispatch(sites, frame_size);
+  auto matched = MatchDispatch(sites, frame_size, wait);
   if (!matched || matched->reject_taken || matched->negated_comparison ||
       sites[kBranch].branch_target != sites[kContinue].offset ||
       !RejectsWith(sites.subspan(kLoadRejected), frame_size, matched->region.result))
@@ -244,11 +251,17 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile
                              std::uint64_t frame_size,
                              std::span<const ConstantObligation> obligations, const NormalFlow* graph) {
   std::vector<abc::RegisterId> candidates;
+  constexpr auto kNone = std::numeric_limits<std::uint8_t>::max();
+  std::vector<std::uint8_t> required(body.instructions.size(), kNone);
   constexpr auto kSlotBits = std::numeric_limits<std::uint64_t>::digits - 1;
   for (const auto& obligation : obligations) {
-    if (std::ranges::find(candidates, obligation.slot) != candidates.end()) continue;
-    if (candidates.size() == kSlotBits) return false;
-    candidates.push_back(obligation.slot);
+    const auto at = std::ranges::find(candidates, obligation.slot);
+    const auto index = static_cast<std::uint8_t>(at - candidates.begin());
+    if (at == candidates.end()) {
+      if (candidates.size() == kSlotBits) return false;
+      candidates.push_back(obligation.slot);
+    }
+    required[obligation.instruction] = index;
   }
   const auto bit = [&](abc::RegisterId slot) -> std::uint64_t {
     const auto at = std::find(candidates.begin(), candidates.end(), slot);
@@ -329,6 +342,10 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile
     const auto& block = blocks[b];
     for (std::uint32_t i = 0; i < block.instruction_count; ++i) {
       const auto& site = body.instructions[block.first_instruction + i];
+      // Entry facts only lose bits. A missing fact on any visit disproves
+      // the obligation, and a later merge rechecks every affected load.
+      const auto check = required[block.first_instruction + i];
+      if (check != kNone && !(state & (std::uint64_t{1} << check))) return false;
       if (const auto target = dispatch->Find(site.offset)) {
         const auto handler = handler_block(target->handler_pc);
         if (!handler) return false;
@@ -339,22 +356,15 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile
     for (std::uint8_t e = 0; e < block.successor_count; ++e)
       seed(block.successors[e].target.value, state);
   }
+  // Check reachability separately because unreachable blocks never run.
   auto pending = obligations.begin();
   for (std::size_t index = 0; index < blocks.size(); ++index) {
     const auto& block = blocks[index];
     if (pending == obligations.end()) return true;
     const auto end = block.first_instruction + block.instruction_count;
     if (pending->instruction >= end) continue;
-    auto state = entry[index];
     if (visit[index] == Visit::kUnseen) return false;
-    auto cursor = block.first_instruction;
-    while (pending != obligations.end() && pending->instruction < end) {
-      if (pending->instruction < cursor) return false;
-      while (cursor < pending->instruction)
-        state = transfer(state, body.instructions[cursor++]);
-      if (!(state & bit(pending->slot))) return false;
-      ++pending;
-    }
+    while (pending != obligations.end() && pending->instruction < end) ++pending;
   }
   return pending == obligations.end();
 }
@@ -489,7 +499,9 @@ AwaitBranchLayout FindAwaitBranchLayout(const abc::MethodBody& body, abc::Profil
     return unused ? std::nullopt : std::optional{negated};
   };
   for (std::size_t i = 0; sites.size() - i >= kStepCount; ++i) {
-    const auto matched = MatchDispatch(sites.subspan(i), frame_size);
+    const auto wait = AwaitTransfer(sites[i].decoded, frame_size);
+    if (!wait) continue;
+    const auto matched = MatchDispatch(sites.subspan(i), frame_size, *wait);
     if (!matched) continue;
     const auto branch = i + kBranch;
     const auto fallthrough = i + kLoadRejected;
@@ -560,11 +572,10 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
     ResumeAccumulator accumulator(body, frame_size);
     for (std::size_t i = 0; i < sites.size(); ++i) {
       if (!delegated.empty() && delegated[i]) continue;
-      const auto lifted = LiftCoroutineInstruction(sites[i].decoded, frame_size);
-      const auto* transfer = std::get_if<CoroutineTransfer>(&lifted);
-      if (!transfer || transfer->kind != CoroutineTransferKind::kAwait) continue;
       if (sites[i].offset == terminal_settlement) continue;
-      const auto matched = Match(sites.subspan(i), frame_size);
+      const auto wait = AwaitTransfer(sites[i].decoded, frame_size);
+      if (!wait) continue;
+      const auto matched = Match(sites.subspan(i), frame_size, *wait);
       if (!matched || !accumulator.Unobserved(sites[i + kContinue]))
         return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, sites[i].offset};
       regions.push_back(matched->region);
