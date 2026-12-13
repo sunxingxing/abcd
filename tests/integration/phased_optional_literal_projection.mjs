@@ -384,6 +384,107 @@ function observeProtectedCalls(run, kinds, fault, arity) {
   }
 }
 
+function observeGuardedContinuation(run, config, fault) {
+  const events = [];
+  const failure = {};
+  const note = event => {
+    events.push(event);
+    if (event === fault) throw failure;
+  };
+  const inner = { get size() { note('size'); return 37; } };
+  const returned = {
+    get size() { note('first size'); return inner; },
+    get next() {
+      note('next lookup');
+      if (config.nextMissing) return null;
+      return function(argument) {
+        assert.equal(this, returned);
+        assert.equal(argument, 9);
+        note('next call');
+        return inner;
+      };
+    },
+  };
+  const receiver = {
+    get method() {
+      note('method lookup');
+      Object.defineProperty(this, 'method', {configurable: true, get() { assert.fail('method read twice'); }});
+      if (config.method === 'missing') return undefined;
+      if (config.method === 'null') return null;
+      if (config.method === 'noncallable') return 0;
+      return function(...args) {
+        assert.equal(this, receiver);
+        note('method call');
+        assert.equal(args[0], config.argumentMissing ? undefined : config.alternate ? 5 : 11);
+        if (args.length > 1) assert.equal(args[1], 7);
+        if (config.result === 'null') return null;
+        if (config.result === 'undefined') return undefined;
+        if (config.result === 'false') return false;
+        return returned;
+      };
+    },
+    get argument() {
+      note('argument lookup');
+      Object.defineProperty(this, 'method', {configurable: true, get() { assert.fail('callee reread after argument'); }});
+      return config.argumentMissing ? null : { get value() { note('argument value'); return 11; } };
+    },
+  };
+  const hooks = {
+    key() { note('method key'); return 'method'; },
+    sizeKey() { note('size key'); return 'size'; },
+    select() { note('select'); return config.alternate; },
+    fallback() { note('fallback'); return 5; },
+    extra() { note('extra'); return 7; },
+    next() { note('next argument'); return 9; },
+    after() { note('after first call'); },
+    caught(error) {
+      const kind = error === failure ? 'original' : error instanceof TypeError ? 'type' : null;
+      assert.ok(kind);
+      note(`caught ${kind}`);
+      return kind;
+    },
+  };
+  const result = run(receiver, hooks);
+  return {events, result: result === inner ? 'inner' : result};
+}
+
+async function checkGuardedContinuations() {
+  const variants = [
+    ['named', 'return receiver.method?.(receiver.argument?.value)?.size;'],
+    ['computed', 'return receiver[hooks.key()]?.(receiver.argument?.value)?.[hooks.sizeKey()];'],
+    ['chained', 'return receiver.method?.(receiver.argument?.value, hooks.extra())?.next?.(hooks.next())?.size;'],
+    ['selection', 'return receiver.method?.(hooks.select() ? hooks.fallback() : receiver.argument?.value)?.size;'],
+    ['independent', 'const value = receiver.method?.(receiver.argument?.value); hooks.after(); return value?.size;'],
+  ];
+  let comparisons = 0;
+  for (const [name, body] of variants) {
+    const original = `export function run(receiver, hooks) {
+      try { ${body} } catch (error) { return hooks.caught(error); }
+    }`;
+    const {run: expected} = await load(original);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `guarded-continuation-${name}-${api}-${level}`;
+      const output = recoverText(label, original, level, [`--target-api-version=${api}`]);
+      const path = join(directory, `${label}-recovered.mjs`);
+      writeFileSync(path, output);
+      execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${level}`,
+        `--output=${path}.abc`, path]);
+      const {run: actual} = await load(output);
+      for (const config of [{}, {method: 'missing'}, {method: 'null'}, {method: 'noncallable'},
+        {argumentMissing: true}, {result: 'null'}, {result: 'undefined'}, {result: 'false'},
+        {nextMissing: true}, ...(name === 'selection' ? [{alternate: true}] : [])]) {
+        const trace = observeGuardedContinuation(expected, config, undefined);
+        for (const fault of [undefined, ...trace.events.filter(event => !event.startsWith('caught '))]) {
+          assert.deepEqual(observeGuardedContinuation(actual, config, fault),
+            observeGuardedContinuation(expected, config, fault), `${label}/${JSON.stringify(config)}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} protected optional continuation comparisons`);
+}
+
 const sharedFallbackSource = `export class View extends Object {
   constructor() {
     super();
@@ -466,6 +567,7 @@ function recoverText(name, original, level, compilerOptions = []) {
 const recover = (...args) => load(recoverText(...args));
 
 try {
+  await checkGuardedContinuations();
   let cases = 0;
   for (const [member, level] of [[false, 0], [false, 2], [true, 2]]) {
     const name = `literal-${member}-${level}`;
