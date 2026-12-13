@@ -51,15 +51,13 @@ void VerifyRecoveryFlowInputs(const FunctionTree& tree,
       VerifyParameterDefaultInput(tree, *original->parameter_defaults);
   }
   if (tree.parameter_expressions) VerifyParameterExpressionTree(tree);
-  // Validation returns no storage. Preserve its measured peak and work while
-  // returning scratch charges before constructing source flow or its indexes.
 }
 }
 RecoveryFlowInputs RecoveryFlowInputs::Verify(const FunctionTree& tree,
     const OriginalFlow* original) {
   VerifyRecoveryFlowInputs(tree, original);
   auto lexical=BuildLexicalFlowIndex(tree);
-  return RecoveryFlowInputs(tree,original,std::move(lexical),0);
+  return RecoveryFlowInputs(tree,original,std::move(lexical));
 }
 bool RecoveryFlowInputs::Matches(const FunctionTree& tree, const OriginalFlow* original) const {
   return tree_ == &tree && original_ == original &&
@@ -541,10 +539,6 @@ class FlowBuilder {
     else
       VerifyParameterDefaultFlow(tree_, result);
     VerifyClassInitializationRecovery(tree_, result, &topology);
-    // Published buffers own their actual capacities. Construction admission
-    // includes old/new growth overlap, PMR traversal scratch and subordinate
-    // analysis products; these do not survive the builder. Scope construction
-    // retains its conservative charge, including the shared control block.
     return std::move(result);
   }
  private:
@@ -1373,15 +1367,8 @@ class FlowBuilder {
       effects=effects?IntersectSourceEffects(*effects,proof):proof;
     }
   }
-  template<class T> void Reserve(std::vector<T>& values,std::size_t count) {
-    const auto old = values.capacity();
-    values.reserve(count);
-    // The old and new buffers overlap during reserve. Return the old charge
-    // after relocation when this builder owns it. A transferred arena may
-    // contain externally charged capacity, so it keeps conservative admission.
-  }
   template<class T> void Resize(std::vector<T>& values,std::size_t count) {
-    if(count>values.capacity()) Reserve(values,count);
+    if(count>values.capacity()) values.reserve(count);
     values.resize(count);
   }
   template<class T> void ClearAndResize(std::vector<T>& values, std::size_t count) {
@@ -1415,15 +1402,13 @@ class FlowBuilder {
     action=FlowOriginalAction{native.before,native.normal,native.exceptions};
   }
   template<class T> void Append(std::vector<T>& values,T value) {
-    // The published graph owns these buffers directly. Charge geometric growth
-    // including old/new overlap, then move ownership instead of allocating a
-    // second copy at publication. Scratch still uses the scoped PMR resource.
+    // Grow geometrically for generated actions beyond the initial estimate.
     if(values.size()==values.capacity()) {
       constexpr std::size_t growth=2;
       RequireTree(values.size()<values.max_size(),Error::kResourceLimit);
       const auto capacity=values.capacity()?values.capacity()>values.max_size()/growth?
           values.max_size():values.capacity()*growth:1;
-      Reserve(values,capacity);
+      values.reserve(capacity);
     }
     values.push_back(std::move(value));
   }
@@ -1444,15 +1429,23 @@ class FlowBuilder {
     RequireTree(statements <= point_limit - first &&
         expressions <= point_limit - first - statements, Error::kResourceLimit);
     const auto size = first + statements + expressions;
-    // Every source occurrence gets its entry before any generated action.
-    // Publish the entries directly in the owning flow and allocate their
-    // stable prefix using the same growth rule as the remaining event arena.
+    // Expressions commonly add an evaluation and a link beyond their entry.
+    // An omitted statement can hide a whole subtree, so only plan for the
+    // mandatory entries in that case. Keep any reusable edge buffer.
+    const bool no_omissions = std::none_of(projection_.omitted.begin(), projection_.omitted.end(),
+        [](std::uint8_t omitted) { return omitted != 0; });
+    const auto estimate = no_omissions && expressions <= point_limit - size ? size + expressions : size;
+    const auto initial = [&](std::size_t limit) {
+      const auto rounded_limit = std::bit_floor(limit);
+      if (estimate <= rounded_limit) return std::bit_ceil(estimate);
+      return size <= rounded_limit ? std::bit_ceil(size) : size;
+    };
+    if (no_omissions && edges_.capacity() == 0 && size <= edges_.max_size()) {
+      edges_.reserve(initial(edges_.max_size()));
+    }
     const auto sized = [&](auto& rows, auto entry) {
       RequireTree(size <= rows.max_size(), Error::kResourceLimit);
-      if (rows.capacity() < size) {
-        const auto capacity = size <= std::bit_floor(rows.max_size()) ? std::bit_ceil(size) : size;
-        Reserve(rows, capacity);
-      }
+      if (rows.capacity() < size) rows.reserve(initial(rows.max_size()));
       rows.resize(size, entry);
     };
     sized(events_, FlowEvent{.provenance = FlowProvenance::kPreserved});

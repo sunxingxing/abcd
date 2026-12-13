@@ -1585,7 +1585,50 @@ void Scaling() {
       std::cout<<"flow facts size "<<size<<" work "<<work<<'\n';}
   }
 }
+void SparseProjection() {
+  constexpr std::uint32_t count = 1024;
+  FunctionTree tree{};
+  tree.callable = CallableKind::kFunction;
+  tree.strictness = Strictness::kStrict;
+  tree.parameter_scope = {0};
+  tree.body_scope = {1};
+  tree.body = {0};
+  tree.scopes = {{ScopeKind::kParameters, {}}, {ScopeKind::kFunctionBody, ScopeId{0}}};
+  tree.names = {u"input"};
+  tree.origins = {OriginalSite{{0}, {0}}};
+  tree.symbols = {{{0}, {0}, BindingKind::kParameter, DeclarationKind::kParameter, NameEvidence::kMetadata, {}}};
+  tree.parameters = {{{0}, {}, false}};
+  tree.statements.push_back({BlockStmt{{1}, 0, count}, {0}});
+  for (std::uint32_t i = 0; i < count; ++i) {
+    tree.expressions.push_back({SymbolExpr{{0}}, {0}});
+    tree.statements.push_back({ExpressionStmt{{i}}, {0}});
+    tree.children.push_back({i + 1});
+  }
+  Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+  std::vector<std::optional<SymbolId>> aliases(1);
+  std::vector<std::optional<PrimitiveId>> literals(1);
+  std::vector<std::optional<ExprId>> replacements(count);
+  std::vector<std::uint8_t> omitted(count + 1, 1), normal(count);
+  omitted.front() = 0;
+  std::vector<ExpressionEvaluation> evaluations(count, ExpressionEvaluation::kRequired);
+  const LegacyFlowProjection projection{aliases, literals, replacements, omitted, evaluations, normal};
+  auto sparse = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection));
+  Check(sparse.references.empty());
+  const auto sparse_edges = sparse.edges.size();
+  std::fill(omitted.begin(), omitted.end(), 0);
+  auto full = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(sparse)));
+  Check(full.references.size() == count && full.edges.size() > sparse_edges);
+  const auto edges = full.edges.size();
+  const auto events = full.events.size();
+  const auto fresh = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection));
+  Check(edges == fresh.edges.size() && events == fresh.events.size());
+  Check(full.expressions == fresh.expressions && full.statements == fresh.statements);
+  std::fill(omitted.begin() + 1, omitted.end(), 1);
+  auto reset = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(full)));
+  Check(reset.references.empty() && reset.edges.size() == sparse_edges);
+}
 void SourceEvents() {
+  SparseProjection();
   FunctionTree tree{};tree.callable=CallableKind::kFunction;tree.strictness=Strictness::kStrict;
   tree.parameter_scope={0};tree.body_scope={1};tree.body={0};
   tree.scopes={{ScopeKind::kParameters,{}},{ScopeKind::kFunctionBody,ScopeId{0}}};
