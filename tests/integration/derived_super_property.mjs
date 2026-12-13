@@ -111,6 +111,91 @@ async function evaluate(file, name) {
   return outcomes;
 }
 
+async function receiverPrefixCases(directory) {
+  const variants = [
+    {name: 'receiver_named', body: 'super(argument()); this.touch(value());'},
+    {name: 'receiver_computed', body: 'super(argument()); this[key()](value());'},
+    {name: 'receiver_write', body: 'super(argument()); this.written = value();'},
+    {name: 'receiver_delayed', body: 'invoke(effect(), super(argument()));', delayed: true},
+  ];
+  async function observe(file) {
+    const {make} = await import(pathToFileURL(file).href);
+    const results = [];
+    for (const alternate of [false, true]) {
+      for (const failure of [undefined, 'argument', 'super', 'key', 'getter', 'value', 'method', 'setter', 'effect']) {
+        const trace = [];
+        const thrown = new TypeError();
+        let receiver;
+        function mark(stage, result) {
+          trace.push(stage);
+          if (failure === stage) throw thrown;
+          return result;
+        }
+        class Parent {
+          constructor(input) {
+            mark('super');
+            receiver = alternate ? {} : this;
+            receiver.input = input;
+            Object.defineProperties(receiver, {
+              touch: {get() {
+                assert.equal(this, receiver);
+                return mark('getter', function (argument) {
+                  assert.equal(this, receiver);
+                  this.result = mark('method', argument);
+                });
+              }},
+              written: {set(value) {
+                assert.equal(this, receiver);
+                this.result = mark('setter', value);
+              }},
+            });
+            return receiver;
+          }
+        }
+        try {
+          const value = make(Parent, () => mark('argument', 13), () => mark('key', 'touch'),
+            () => mark('value', 17), () => mark('effect', 23), (first, object) => {
+              assert.equal(object, receiver);
+              object.result = mark('invoke', first);
+              return object;
+            });
+          assert.equal(value, receiver);
+          results.push([value.input, value.result, trace]);
+        } catch (error) {
+          assert.equal(error, thrown);
+          results.push([null, null, trace]);
+        }
+      }
+    }
+    return results;
+  }
+  for (const {name, body, delayed = false} of variants) {
+    const original = join(directory, name + '.mjs');
+    writeFileSync(original, `
+      export function make(Parent, argument, key, value, effect, invoke) {
+        class Item extends Parent { constructor() { ${body} } }
+        return new Item();
+      }
+    `);
+    const expected = await observe(original);
+    const extension = delayed ? 'js' : 'ts';
+    for (const level of [0, 2]) {
+      const output = join(directory, `${name}-O${level}`);
+      const compile = (source, path) => execFileSync(compiler, ['--module', '--merge-abc',
+        `--extension=${extension}`, `--opt-level=${level}`, `--output=${path}`, source]);
+      compile(original, output + '.abc');
+      execFileSync(structure, [output + '.abc', output, '--debug-artifacts', '--workers', '8']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(record => record.source_status !== 2);
+      assert.equal(record.source_complete, true, JSON.stringify(record));
+      const recovered = join(output, record.source);
+      if (!delayed) assert.match(readFileSync(recovered, 'utf8'), /super\([^;]+\);\s+this(?:\.|\[)/);
+      compile(recovered, output + '-emitted.abc');
+      assert.deepEqual(await observe(recovered), expected, name);
+    }
+  }
+}
+
 const temp = mkdtempSync(join(tmpdir(), 'abcd-derived-super-'));
 try {
   for (const {name, args = 'mode', body, refused = false, ark} of cases) {
@@ -159,6 +244,7 @@ try {
       }
     }
   }
+  await receiverPrefixCases(temp);
 } finally {
   rmSync(temp, {recursive: true, force: true});
 }
